@@ -385,6 +385,85 @@ describe("dokumentet følger koden", () => {
     expect(read("docs/security/PROCESSING_INVENTORY.md")).toContain("to engangskoder: en avbruddskode `rct_` og, for en uautentisert start, en bekreftelseskode `rcf_`");
   });
 
+  it("fiks-runde 3: dokumentet sier det lead-beslutningene D1 til D8 ba om (streng eierdefinisjon, IdP-forutsetningene, slutten av levetiden, indekskontrollene, kvotenes grenser, best effort-varsler, NOT VERIFIED, CLI-teksten), og kodebeskrivelsene i dem stemmer med koden", () => {
+    const limits = RECOVERY_RATE_DEFAULTS;
+    const recovery = section(6);
+    const rollout = section(9);
+    const known = section(12);
+    const facts = read("modules/core/src/services/recovery-approver-facts.ts");
+    const succession = read("modules/core/src/services/succession-service.ts");
+    const admin = read("modules/core/src/services/recovery-admin-service.ts");
+    const contracts = read("packages/contracts/src/recovery.ts");
+    const dir = join(ROOT, "modules/core/src/db/migrations");
+    const recoveryMigration = read(`modules/core/src/db/migrations/${readdirSync(dir).find((f) => /^\d+_recovery_succession\.sql$/.test(f)) as string}`);
+    const lockMigration = read(`modules/core/src/db/migrations/${readdirSync(dir).find((f) => /^\d+_company_lock_prompt_ledger\.sql$/.test(f)) as string}`);
+
+    // D1: den STRENGE eierdefinisjonen (6.2, punkt 5) er rolle-SQL-en i koden, og succession har fortsatt den eldre og svakere (12)
+    for (const t of ["**Eierdefinisjonen er den STRENGE (fiks-runde 3, lead-beslutning D1, B2 N-A):**", "kun en TYPET eierrolle i `org_roles`", "eierpekeren (`organizations.owner_person_id`) mot en brukbar medlemsrad i SAMME tenant", "`role = 'owner'` og TOM `org_roles` kvalifiserer IKKE alene", "eieren bruker operatørveien (`ops/nas/recovery.sh approve`)", "Pinnet av `wpmc4b-fix3-roles`"]) expect(recovery, t).toContain(t);
+    expect(facts).toContain("'owner' = ANY(pt.org_roles)");
+    expect(facts).toContain("o.tenant_id = pt.tenant_id AND o.owner_person_id = pt.person_id");
+    expect(facts).toContain("c.tenant_id = pt.tenant_id AND c.person_id = pt.person_id AND c.status = 'active'");
+    expect(facts).toContain("s.tenant_id = pt.tenant_id AND s.enabled");
+    for (const t of ["**Eierdefinisjonen i succession er svakere enn i godkjenning og varsling (fiks-runde 3, B2 N-A; INFO, `DEFERRED` til et kode-WP):**", "`subject_is_owner` i `succession-service.ts` har fortsatt den ELDRE, svakere definisjonen", "uten medlemsvindu", "en eierpeker uten krav om en brukbar medlemsrad", "subjektet er ingen godkjenner"]) expect(known, t).toContain(t);
+    // den svakere definisjonen er der fortsatt (rettes den, MÅ dokumentet endres): ingen brukbar-rad-krav og ingen medlemsvindu
+    expect(succession).toContain("pt.status = 'active' AND 'owner' = ANY(pt.org_roles)");
+    expect(succession).toContain("OR EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = $1 AND o.owner_person_id = $2)) AS subject_is_owner");
+    expect(succession).not.toContain("USABLE_MEMBER_PT_SQL");
+
+    // D2: de fem HARDE forutsetningene for en ekte IdP-adapter står i 12, og porten har i dag ingen frist
+    for (const t of ["**IdP-adapterens HARDE forutsetninger (fiks-runde 3, B2 N-B; `BLOCKED_EXTERNAL`, ingen portendring nå):**", "MÅ være bygget (eget WP) FØR en ekte IdP-adapter kobles på", "det er en port, ikke en frivillig forbedring", "(1) tilbakestillingen er idempotent per `recovery_id`", "(2) porten får `deadline_ms` eller et `AbortSignal`", "(3) en revisjonsrad `recovery.blocked` (`idp_unavailable`) ved fristen og en markør `idp_attempted`", "(4) en sen suksess etter at eieren har avbrutt (`cancelByOwner`) avstemmes", "`B2-C1`", "(5) fristen slipper låsene, så samtidige `complete()`-kall kan gi OVERLAPPENDE IdP-kall (`B2-C3`)", "idempotensen i (1) er derfor obligatorisk"]) expect(known, t).toContain(t);
+    const request = /export interface IdentityRecoveryRequest \{[^}]*\}/.exec(contracts)?.[0] ?? "";
+    const port = /export interface IdentityRecoveryPort \{[^}]*\}/.exec(contracts)?.[0] ?? "";
+    expect(request).toContain("recovery_id");
+    expect(port).toContain("resetPasskey(request: IdentityRecoveryRequest)");
+    expect(`${request}\n${port}`).not.toMatch(/deadline|AbortSignal|signal/i);
+    expect(admin).toContain("Promise.race([call, deadline])");
+
+    // D3: slutten av levetiden ved fullføring (PARTIAL), og triggeren som avviser på VEGGKLOKKEN (Y37) er der
+    for (const t of ["**Slutten av levetiden ved fullføring (`PARTIAL`, fiks-runde 3, B2 N-C):**", "`lapsed` (levetiden er passert) leses FØR radlåsen er vunnet og sjekkes ikke på nytt før IdP-kallet", "kun `new_passkey` og `account_recovery`", "(`rejected_by_database`: ingen billett, raden står `approved` til sveipet utløper den)", "`lost_device` har ingen ekstern effekt", "`min(idpTimeoutMs, expires_at - nå)`) er `DEFERRED` til IdP-WP-en", "triggeren avviser på veggklokken, ikke på transaksjonsklokken"]) expect(known, t).toContain(t);
+    expect(recoveryMigration).toContain("IF NEW.state IN ('approved', 'completed') AND clock_timestamp() >= OLD.expires_at THEN");
+
+    // D4: kontrollene og forbehold for migrasjon 168 (9, punkt 1); migrasjonen har ingen `lock_timeout` (derfor `DEFERRED`)
+    for (const t of ["**Kontroller og forbehold for migreringen (fiks-runde 3, B2 N-D; kun dokumentasjon, ingen migrasjonsendring):**", "(a) Kontroller en forhåndsbygd indeks med `indisvalid = true` OG riktig definisjon", "en UGYLDIG eller feil indeks med riktig NAVN hoppes stille over av `IF NOT EXISTS` og blir stående", "(b) `CREATE INDEX IF NOT EXISTS` tar fortsatt en SHARE-lås på `audit_events` til COMMIT, også når indeksene finnes", "(c) Kjør `migrate` rolig eller med api stoppet", "`deadlock detected` med MIGRERINGEN som offer", "(d) `SET LOCAL lock_timeout` i 168 er `DEFERRED`", "pg_get_indexdef(i.indexrelid) AS definition"]) expect(rollout, t).toContain(t);
+    expect(lockMigration).not.toMatch(/lock_timeout/i);
+    expect(lockMigration).toContain("CREATE INDEX IF NOT EXISTS audit_events_class_d_deny_idx");
+
+    // D5 og D6: grensene i 6.1/6.2 og 12 er kodens tall (kvotene og `record_cap`)
+    const members = limits.per_tenant.max / limits.per_subject.max;
+    const sources = limits.per_tenant.max / limits.per_source.max;
+    const perDay = (limits.per_tenant.max * 24) / limits.per_subject.max;
+    expect([members, sources, perDay]).toEqual([20, 12, 480]);
+    expect(recovery).toContain(`**Mettet ikke-tellende kategori (fiks-runde 3, A2-L1; \`DEFERRED\`, LOW, ingen kodeendring):** når kategorien for \`membership_unusable\` og \`rate_limited\` er mettet (${limits.per_tenant.record_cap} per time) lagres verken tikk eller revisjonsraden \`recovery.rate_limited\` for nektede forsøk resten av timen`);
+    expect(recovery).toContain(`Kvotene (subjekt ${limits.per_subject.max} per døgn, pause, kilde) hviler på de TELLENDE tikkene, som alltid lagres, og signalet \`recovery_rate_limited\` gis likevel`);
+    expect(recovery).toContain("unntak: er den ikke-tellende kategorien mettet, lagres det ingen tikk for et nektet forsøk resten av timen, se 6.1, A2-L1");
+    const fill = `${members} brukbare medlemmer x ${limits.per_subject.max} forsøk (subjektkvoten) fra ${sources} kilder`;
+    expect(recovery).toContain(`**Regnestykket (fiks-runde 3, A2-L2; \`PARTIAL\`, LOW, ingen kodeendring):** tenant-taket kan fortsatt fylles med GYLDIGE subjekter: ${fill} (${limits.per_source.max} per time hver) = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time`);
+    expect(recovery).toContain(`En VARIG sperre krever ca. ${perDay} gyldige id-er i døgnet`);
+    expect(known).toContain(`**Tenant-taket kan fylles med GYLDIGE subjekter (\`PARTIAL\`, LOW, fiks-runde 3, A2-L2):** ${fill} = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time; en varig sperre krever ca. ${perDay} gyldige id-er i døgnet`);
+    expect(known).toContain(`(A2-L1, \`DEFERRED\`) er den ikke-tellende kategorien mettet (${limits.per_tenant.record_cap} per time)`);
+
+    // D7: best effort-varsler, tomt mottakersett, ikke et orakel, høyst 20 eiere (kodens `LIMIT 20`), og NOT VERIFIED (13)
+    for (const t of ["**Best effort (fiks-runde 3, A2-I1; INFO):**", "`notifications_delivered` og `sent: 0` også når ingen mottaker er tilgjengelig", "DENY/`notification_failed`", "uten nytt forsøk og er tapt hvis prosessen dør", "`recovery.contact_confirmed` og `recovery.cancelled` finnes alltid", "**Dette svaret er IKKE et konto- eller enhetsorakel (fiks-runde 3, A2-I3):**", "ingen id i kroppen", "unntatt 800 ms-minstetiden", "begrenset til de 20 første (`LIMIT 20` i `recovery-notifier.ts`)"]) expect(recovery, t).toContain(t);
+    expect(read("modules/core/src/services/recovery-notifier.ts")).toContain("ORDER BY person_id LIMIT 20");
+    expect(RECOVERY_REASON_CODES).toContain("notifications_delivered");
+    expect(RECOVERY_REASON_CODES).toContain("notification_failed");
+    const notVerified = section(13);
+    for (const t of ["en ekte IdP-ADAPTER", "vranglås (`deadlock detected`)", "byggetiden for de to indeksene på en ekte, stor `audit_events`", "sommertid", "`enforce` med autentiseringsstyrken `signed` og posture-evidens fra ekte enheter"]) expect(notVerified, t).toContain(t);
+
+    // D8: CLI-teksten i koden og i dokumentet (6.3)
+    expect(read("apps/api/src/recovery-cli.ts")).toContain("AVVIST: no_free_contact_slot (alle ti plassene er i bruk av ventende eller aktive kontakter, eller av en kontakt som er fjernet siste 24 timer)");
+    for (const t of ["Grensen er NØYAKTIG 24 timer", "avviser dry-run med `AVVIST: no_free_contact_slot (...)`", "teksten sier nå også at en kontakt fjernet siste 24 timer opptar en plass (fiks-runde 3, D8: kun teksten er endret, ikke regelen)"]) expect(recovery, t).toContain(t);
+
+    // ledger-linjen DV6-FIKS3 (15) lister de nye DEFERRED/PARTIAL-punktene, og §14 nevner de nye testene
+    const proposals = section(15);
+    for (const t of ["- **DV6-FIKS3 (fiks-runde 3, delta-reviewene A2 og B2; KUN tester, dokumentasjon og én CLI-tekst, ingen annen produksjonskode):**", "(a) de 13 overlevende mutantene er drept av permanente tester", "**Nye `DEFERRED`/`PARTIAL`-punkter (alle i 12):**", "(i) `subject_is_owner`", "(ii) IdP-adapterens fem HARDE forutsetninger", "(iii) slutten av levetiden ved fullføring (`PARTIAL`", "(iv) migrasjon 168", "(v) en mettet ikke-tellende kategori", "(vi) tenant-taket kan fylles med GYLDIGE subjekter (`PARTIAL`, LOW", "(vii) varslene om bekreftelse og avbrudd er best effort", "(viii) høyst 20 org-eiere varsles per start"]) expect(proposals, t).toContain(t);
+    expect(proposals.indexOf("**DV6-FIKS2 ")).toBeGreaterThan(-1);
+    expect(proposals.indexOf("**DV6-FIKS3 ")).toBeGreaterThan(proposals.indexOf("**DV6-FIKS2 "));
+    expect(proposals.indexOf("**LG7**")).toBeGreaterThan(proposals.indexOf("**DV6-FIKS3 "));
+    const tests = section(14);
+    for (const name of ["wpmc4b-fix3-roles", "wpmc4b-fix3-complete", "wpmc4b-fix3-throttle", "wpmc4b-fix3-routes-background"]) expect(tests, name).toContain(`\`${name}\``);
+  });
+
   it("§15: forslagene (D, Q, ledger) står i dokumentet og IKKE i de delte dokumentene (de føres av lead)", () => {
     const text = section(15);
     for (const t of ["**DV2**", "**DV4**", "**DV5**", "**DV6**", "**LG7**", "**Q-forslag", "**Ledger-/matriselinjer:**"]) expect(text, t).toContain(t);
