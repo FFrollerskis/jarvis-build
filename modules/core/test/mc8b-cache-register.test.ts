@@ -163,9 +163,10 @@ describe("SELVTEST: kontrollen feller på en ny uregistrert cache og på en cach
   });
 
   it("en SCOPED_KEY_FN-rad der nøkkelfunksjonen ikke lenger kalles feller K7", () => {
-    const file = "modules/empire/src/aggregate-cache.ts";
-    const text = source(file).replaceAll("aggregateCacheKey(", "weakKey(");
-    expect(hasProblem(checkCacheRegister(register, stores, { files: { [file]: text } }), "K7", "ProcessLocalAggregateCache.entries")).toBe(true);
+    const file = "modules/tool-gateway/src/infisical-org-vault.ts";
+    const text = source(file).replaceAll("resolutionScopeKey(", "weakKey(");
+    expect(text).not.toBe(source(file));
+    expect(hasProblem(checkCacheRegister(register, stores, { files: { [file]: text } }), "K7", "InfisicalMachineIdentityProvider.cache")).toBe(true);
   });
 
   it("en SCOPE_KEYED-nøkkel som mister org feller K8 (skrivenøkkelen treffer ikke lenger)", () => {
