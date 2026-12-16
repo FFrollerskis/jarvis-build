@@ -116,7 +116,9 @@ describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren mel
   it("skannerens *_multi_owner / file_multi_owner / runtime_table_conflict gir ingen funn for eierne og jx.*", () => {
     const run = runProgramIndex({ root: ROOT, env: undefined });
     expect(run.counts.components_total).toBeGreaterThanOrEqual(78);
-    expect(run.findings.length).toBeGreaterThan(0); // skanneren leser ekte data (det finnes kjente funn fra andre pakker)
+    // Skanneren leser ekte data: tabeller og migrasjoner telles. Kanarifuglen er ikke lenger «det finnes funn»: etter PGA-ENFORCE (WP-ADOPT1b) gir `report` 0 funn, og 0 funn er det riktige svaret.
+    expect(run.counts.tables_total).toBeGreaterThan(0);
+    expect(run.counts.migrations_total).toBeGreaterThan(0);
     const involved = new Set([...ownerIds, ...jxIds]);
     expect(multiOwnerFindings(run.findings, involved)).toEqual([]);
   });
