@@ -179,6 +179,8 @@ beforeAll(async () => {
     // Remediering del 1: dev-rutene (/worker/tick, /tools/critical-demo) er av i produksjon;
     // denne testen trenger dem eksplisitt.
     enableDevRoutes: true,
+    // WP-SECFIX4: dev-ruten /worker/tick er en effekt-rute og feiler lukket uten nødbrems-kobling; her kjøres den med bremsen AV (PÅ dekkes av secfix4-*-testene).
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     identity: identityService,
     sessions: sessionService,
     // D-130/D-131: `ApiDeps.channelAuthority` og `ApiDeps.grants` er nå

@@ -1,0 +1,236 @@
+import { readFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
+import type pg from "pg";
+import type { IdentityContext } from "@jarvis/contracts";
+import { withTenantTransaction, writeAudit } from "@jarvis/core";
+
+/**
+ * WP-SECFIX4: nødbremsen (kill switch) på RUTENIVÅ og for PLANLAGTE KJØRINGER i api-prosessen.
+ *
+ * BAKGRUNN. Policy Gateway nekter alt (unntatt selvgjenoppretting) mens den durable bryteren er på - men bare for kall som GÅR gjennom ToolGateway/`policy.authorize`. Noen skrive-ruter og planlagte kjøringer går direkte til
+ * domenet (`/vision/capture/*`, leverandørsynkene, svar-sveipet) og så aldri bremsen. `config/security/kill-switch-routes.json` er den ENE fortegnelsen over hver skrive-rute og hver planlagt kjøring med nøyaktig én klasse:
+ *   effect   starter jobb/opptak/utsendelse/leverandørkall utenfor databasen. Med bremsen PÅ: avvist FØR noe skrives eller køes (503 `effect_blocked`). Tvil er alltid `effect`.
+ *   config   ren konfig/tilstand i Jarvis. Virker, men svaret bærer `kill_switch: "active" | "unreadable"` slik at flater kan kreve typet bekreftelse.
+ *   stop     reduserer risiko (fjerne, trekke tilbake, pause). Virker ALLTID.
+ *   read     leser kun. Uberørt. guarded: håndheves allerede nedstrøms (gateway.execute / policy.authorize / egen vakt). inbound: signert innkommende (leverandøren eier tidspunktet). exempt: kan ikke bremses uten å
+ *            stenge eieren ute (innlogging, gjenoppretting) eller gjøre ingenting utover databasen.
+ * En skrive-rute som IKKE står i registeret behandles som `effect` (standard er nekt), og en vakttest feller koden hvis en rute mangler.
+ *
+ * PRINSIPPER (alle låst av tester):
+ *   1. Bremsen leses PER FORESPØRSEL/KJØRING fra den DELTE durable kilden (`KillSwitch.isActiveDurable`, samme som gatewayen) - ALDRI en prosess-cache. Bare `effect`, `config` og uregistrert leser den (minst mulig lesing, og én
+ *      lesing per forespørsel selv om hooken kalles to ganger).
+ *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
+ *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen.
+ *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
+ *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen bokføres som utført og får aldri nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). Kjøringen tas ikke igjen
+ *      før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
+ */
+export const ROUTE_CLASSES = ["effect", "config", "stop", "read", "guarded", "inbound", "exempt"] as const;
+export type RouteClass = (typeof ROUTE_CLASSES)[number];
+const JOB_KINDS: readonly string[] = ["daily", "interval", "timer", "starter"];
+const ROUTE_KEY = /^(POST|PUT|PATCH|DELETE) \/[a-z][a-z0-9_-]*(\/[a-z0-9_-]+)*$/;
+const REGISTER_SCHEMA = "jarvis.kill-switch-routes/1";
+const REGISTER_FILE = fileURLToPath(new URL("../../../config/security/kill-switch-routes.json", import.meta.url));
+
+/** Det bremsen trenger av kill switchen: den durable lesingen (samme metode som Policy Gateway og ToolGateway bruker). */
+export interface BrakeReader {
+  isActiveDurable(): Promise<boolean>;
+}
+export interface EmergencyBrakeDeps {
+  killSwitch: BrakeReader;
+  /** Valgfri: brukes kun til å skrive revisjonsraden for en avvist forespørsel (beste innsats). */
+  pool?: pg.Pool;
+}
+export type BrakeState = "off" | "active" | "unreadable";
+export type BrakeRefusalReason = "kill_switch_active" | "kill_switch_unreadable";
+export type BrakeDecision =
+  | { kind: "proceed" }
+  | { kind: "mark"; state: "active" | "unreadable" }
+  | { kind: "refuse"; reason: BrakeRefusalReason };
+export interface BrakeRefusal {
+  status: 503;
+  body: { error: "effect_blocked"; reason: BrakeRefusalReason; request_id: string };
+}
+export interface BrakeRegister {
+  routes: ReadonlyMap<string, RouteClass>;
+  jobs: ReadonlyMap<string, RouteClass>;
+}
+
+function invalid(detail: string): never {
+  throw new Error(`kill_switch_register_invalid: ${detail}`);
+}
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function classOf(entry: Record<string, unknown>, label: string): RouteClass {
+  const cls = entry["class"];
+  if (typeof cls !== "string" || !(ROUTE_CLASSES as readonly string[]).includes(cls)) invalid(`${label}: ukjent klasse`);
+  const enforcedBy = entry["enforced_by"];
+  if (cls === "guarded" && (typeof enforcedBy !== "string" || enforcedBy.trim().length === 0)) invalid(`${label}: guarded uten enforced_by`);
+  return cls as RouteClass;
+}
+
+/** STRENG parser (fail closed ved oppstart): ukjent skjema, klasse, jobbart eller rutenøkkel, duplikater og `guarded` uten `enforced_by` avvises. */
+export function parseBrakeRegister(raw: unknown): BrakeRegister {
+  if (!isRecord(raw)) return invalid("filen er ikke et objekt");
+  if (raw["schema"] !== REGISTER_SCHEMA) invalid("feil skjema");
+  const routesRaw = raw["routes"];
+  const jobsRaw = raw["jobs"];
+  if (!Array.isArray(routesRaw)) return invalid("routes er ikke en liste");
+  if (!Array.isArray(jobsRaw)) return invalid("jobs er ikke en liste");
+  const routes = new Map<string, RouteClass>();
+  for (const entry of routesRaw as unknown[]) {
+    if (!isRecord(entry)) return invalid("en rute-oppføring er ikke et objekt");
+    const key = entry["route"];
+    if (typeof key !== "string" || !ROUTE_KEY.test(key)) return invalid(`ugyldig rutenøkkel ${String(key).slice(0, 80)}`);
+    if (routes.has(key)) return invalid(`duplikat rute ${key}`);
+    routes.set(key, classOf(entry, key));
+  }
+  const jobs = new Map<string, RouteClass>();
+  for (const entry of jobsRaw as unknown[]) {
+    if (!isRecord(entry)) return invalid("en jobb-oppføring er ikke et objekt");
+    const name = entry["job"];
+    if (typeof name !== "string" || name.length === 0) return invalid("jobbnavn mangler");
+    if (typeof entry["kind"] !== "string" || !JOB_KINDS.includes(entry["kind"])) return invalid(`${name}: ukjent jobbart`);
+    if (jobs.has(name)) return invalid(`duplikat jobb ${name}`);
+    jobs.set(name, classOf(entry, name));
+  }
+  return { routes, jobs };
+}
+
+let cachedRegister: BrakeRegister | undefined;
+/** Registeret er STATISKE data (leses én gang). Bremsetilstanden caches derimot aldri. Kaster `kill_switch_register_invalid` hvis filen mangler eller er ugyldig. */
+export function brakeRegister(): BrakeRegister {
+  if (cachedRegister === undefined) {
+    let doc: unknown;
+    try {
+      doc = JSON.parse(readFileSync(REGISTER_FILE, "utf8")) as unknown;
+    } catch (err) {
+      return invalid(`kan ikke leses (${err instanceof Error ? err.message.slice(0, 80) : "ukjent feil"})`);
+    }
+    cachedRegister = parseBrakeRegister(doc);
+  }
+  return cachedRegister;
+}
+
+const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** Trenger denne klassen/metoden en lesing av bremsen? Kun skrivende metoder, og kun `effect`, `config` og uregistrert. Ukjent eller tom metode regnes som skriving (strengeste). */
+export function classNeedsBrake(cls: RouteClass | undefined, method: string): boolean {
+  if (READ_METHODS.has(method)) return false;
+  return cls === undefined || cls === "effect" || cls === "config";
+}
+
+/** REN avgjørelse: klasse x metode x bremsetilstand. `effect` og uregistrert nektes, `config` merkes, alt annet (og alt med bremsen AV) slippes uendret gjennom. */
+export function decideBrake(cls: RouteClass | undefined, method: string, state: BrakeState): BrakeDecision {
+  if (state === "off" || !classNeedsBrake(cls, method)) return { kind: "proceed" };
+  if (cls === "config") return { kind: "mark", state };
+  return { kind: "refuse", reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" };
+}
+
+/** Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar eller en manglende leser er `unreadable` (aldri `off`). */
+export async function readBrakeState(reader: BrakeReader | undefined): Promise<BrakeState> {
+  if (reader === undefined) return "unreadable";
+  try {
+    const active = await reader.isActiveDurable();
+    if (active === true) return "active";
+    if (active === false) return "off";
+    return "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+
+interface RequestRoute {
+  method: string;
+  path: string;
+}
+const requestRoutes = new WeakMap<ServerResponse, RequestRoute>();
+const requestStates = new WeakMap<ServerResponse, Promise<BrakeState>>();
+const requestMarkers = new WeakMap<ServerResponse, "active" | "unreadable">();
+
+/** Kalles ÉN gang per forespørsel (i createServer-løkken) med den NORMALISERTE stien rutingen bruker, slik at registeroppslaget og rutingen aldri kan se ulike stier. */
+export function registerBrakeRoute(res: ServerResponse, method: string | undefined, path: string): void {
+  requestRoutes.set(res, { method: method ?? "", path });
+}
+
+function requestIdOf(res: ServerResponse): string {
+  const header = res.getHeader("x-request-id");
+  return typeof header === "string" && header.length > 0 ? header : "unknown";
+}
+
+/** Lesingen deles av alle kall for SAMME forespørsel (én lesing, én avgjørelse), men gjenbrukes aldri mellom forespørsler. */
+function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Promise<BrakeState> {
+  let state = requestStates.get(res);
+  if (state === undefined) {
+    state = readBrakeState(brake?.killSwitch);
+    requestStates.set(res, state);
+  }
+  return state;
+}
+
+/** Beste innsats: en revisjonsfeil skal aldri endre avslaget (og avslaget skal aldri vente på noe annet enn databasen vi allerede leser fra). */
+async function auditRefusal(brake: EmergencyBrakeDeps | undefined, identity: IdentityContext | undefined, reason: BrakeRefusalReason, action: string): Promise<void> {
+  const pool = brake?.pool;
+  if (pool === undefined || identity === undefined) return;
+  try {
+    await withTenantTransaction(pool, identity.tenant_id, (client) =>
+      writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
+    );
+  } catch (err) {
+    console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? err.message.slice(0, 80) : "unknown" }));
+  }
+}
+
+/**
+ * Hooken som kalles etter vellykket autentisering (og i den grant-løse dev-ruten): `undefined` = fortsett, ellers avslaget som skal sendes (503). `config`-ruter merkes (se `withBrakeMarker`) i stedet for å nektes.
+ * En respons som aldri ble registrert (feilkobling) behandles som en uregistrert POST, dvs. strengeste.
+ */
+export async function routeBrake(brake: EmergencyBrakeDeps | undefined, res: ServerResponse, identity?: IdentityContext): Promise<BrakeRefusal | undefined> {
+  const route = requestRoutes.get(res) ?? { method: "POST", path: "(uregistrert)" };
+  const key = `${route.method} ${route.path}`;
+  const cls = brakeRegister().routes.get(key);
+  if (!classNeedsBrake(cls, route.method)) return undefined;
+  if (cls === "config" && brake === undefined) return undefined; // ingen kobling = ingen markør; kun effekt-ruter feiler lukket uten kobling
+  const decision = decideBrake(cls, route.method, await stateOf(brake, res));
+  if (decision.kind === "proceed") return undefined;
+  if (decision.kind === "mark") {
+    requestMarkers.set(res, decision.state);
+    return undefined;
+  }
+  const requestId = requestIdOf(res);
+  console.log(JSON.stringify({ msg: "effect_route_refused_kill_switch", route: key.slice(0, 200), reason: decision.reason, request_id: requestId }));
+  await auditRefusal(brake, identity, decision.reason, key.slice(0, 200));
+  return { status: 503, body: { error: "effect_blocked", reason: decision.reason, request_id: requestId } };
+}
+
+/**
+ * Legger `kill_switch: "active" | "unreadable"` på et OBJEKTSVAR fra en config-rute mens bremsen er på (eller ikke kan leses). Alt annet (arrays, tall, avslag, stopp-/lese-ruter, bremsen AV) returneres som SAMME verdi, og et svar som
+ * allerede har en `kill_switch`-nøkkel overstyres aldri.
+ */
+export function withBrakeMarker<T>(res: ServerResponse, body: T): T {
+  const state = requestMarkers.get(res);
+  if (state === undefined || typeof body !== "object" || body === null || Array.isArray(body)) return body;
+  if (Object.prototype.hasOwnProperty.call(body, "kill_switch")) return body;
+  return { ...body, kill_switch: state };
+}
+
+const lastSkipLog = new Map<string, number>();
+
+/**
+ * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
+ * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid). Feil fra `run` forplanter seg uendret.
+ */
+export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number } = {}): Promise<void> {
+  const state = await readBrakeState(brake);
+  if (state === "off") {
+    await run();
+    return;
+  }
+  const now = Date.now();
+  const every = options.logEveryMs ?? 0;
+  const last = lastSkipLog.get(job);
+  if (every > 0 && last !== undefined && now - last < every) return;
+  lastSkipLog.set(job, now);
+  console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" }));
+}
