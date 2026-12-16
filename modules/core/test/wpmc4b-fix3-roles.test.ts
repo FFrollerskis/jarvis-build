@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RECOVERY_AUDIT_TYPES, recoveryContactSecretKey } from "@jarvis/contracts";
+import { EnvAlertChannelConfigSource, PgRecoveryContactSource } from "@jarvis/core";
 import { FakeRecoveryContactSource } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
@@ -18,6 +19,7 @@ import {
  *  B. (N52/N53) rolle-SQL-en (`ROLE_SQL`) rad for rad: tenant-avgrensningen for eier og custodian, custodianens status og successionflagget, brukbarhetsvinduet
  *  C. (N52/N53) TVERR-TENANT på tjenestenivå: en eier eller custodian i en ANNEN tenant kan ikke godkjenne her
  *  D. (N55) ALLE org-eiere varsles (taket er 20 og gjelder kun denne tenantens brukbare eiere; subjektet er aldri sin egen org-eier)
+ *  D2. (egne mutanter O3, O4, O5) eier-oppslagets SQL har sin EGEN tenant-avgrensning: kilden prøves over admin-poolen (uten RLS), så et manglende tenant-vilkår ikke maskeres av radnivå-sikkerheten
  *  E. (A2-I1) varsler om utfall: revisjonsraden `recovery.notified` (feilet leveranse = DENY, ingen mottaker = ALLOW med `sent: 0`), og bakgrunnsstien er best effort
  * Tidene er databasens; ingen test venter en gjettet tid.
  */
@@ -259,6 +261,33 @@ describe("D: ALLE org-eiere varsles om en recovery (N55), og kun denne tenantens
     await addMember(db, b.org.tenant, {}, c.owner.person);
     await admin.query("UPDATE person_tenants SET status = 'suspended', status_reason = 'zz' WHERE tenant_id = $1 AND person_id = $2", [c.org.tenant, c.owner.person]);
     expect((await c.service.plan(c.org.tenant, c.cast.person)).owners).toEqual([]);
+  });
+});
+
+describe("D2: eier-oppslaget (`ORG_OWNERS_SQL`) har sin EGEN tenant-avgrensning, uavhengig av radnivå-sikkerheten (egne mutanter O3, O4, O5)", () => {
+  // Runtime-rollen er avgrenset av RLS: en test gjennom tjenesten (app-poolen) ser aldri en rad i en annen tenant, selv om et tenant-vilkår manglet i SQL-en. Kilden prøves derfor over ADMIN-poolen (RLS gjelder ikke): da er det kun SQL-ens egne vilkår som avgrenser (forsvar i dybden).
+  const sourceFor = (w: RecoveryWorld): PgRecoveryContactSource => new PgRecoveryContactSource({ pool: admin, channel: new EnvAlertChannelConfigSource({}), secrets: w.secrets });
+  const contactOf = async (tenant: string, person: string): Promise<string> => (await admin.query("SELECT contact_id FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND state = 'active'", [tenant, person])).rows[0].contact_id as string;
+
+  it("(O3, O4) kun DENNE tenantens eiere: en annen tenant med egen eier (rolle og peker) gir ingen ekstra mottaker; med en medeier her er det nøyaktig to, og subjektet er aldri med", async () => {
+    const a = await world();
+    const b = await world();
+    expect(b.owner.person).not.toBe(a.owner.person);
+    const only = await sourceFor(a).orgOwners(a.org.tenant, a.cast.person);
+    expect(only.map((r) => (r.status === "found" ? r.recipient.contact_id : r.status))).toEqual([await contactOf(a.org.tenant, a.owner.person)]);
+    const co = await addCoOwner(db, h, a);
+    const both = await sourceFor(a).orgOwners(a.org.tenant, a.cast.person);
+    expect(both.map((r) => (r.status === "found" ? r.recipient.contact_id : r.status)).sort()).toEqual([await contactOf(a.org.tenant, a.owner.person), await contactOf(a.org.tenant, co.cast.person)].sort());
+    expect(await sourceFor(b).orgOwners(b.org.tenant, b.owner.person)).toEqual([]);
+  });
+
+  it("(O5) en eierpeker som er SUSPENDERT her teller ikke selv om personen er et BRUKBART medlem av en annen tenant (pekeren joines mot medlemsraden i SAMME tenant)", async () => {
+    const b = await world();
+    const c = await world();
+    await addMember(db, b.org.tenant, {}, c.owner.person);
+    await admin.query("UPDATE person_tenants SET status = 'suspended', status_reason = 'zz' WHERE tenant_id = $1 AND person_id = $2", [c.org.tenant, c.owner.person]);
+    expect((await admin.query("SELECT status FROM person_tenants WHERE tenant_id = $1 AND person_id = $2", [b.org.tenant, c.owner.person])).rows[0].status).toBe("active");
+    expect(await sourceFor(c).orgOwners(c.org.tenant, c.cast.person)).toEqual([]);
   });
 });
 
