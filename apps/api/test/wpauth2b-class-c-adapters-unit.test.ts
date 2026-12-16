@@ -7,7 +7,7 @@ import { growthClassCAdapters } from "@jarvis/growth";
 import { operationsClassCAdapters } from "@jarvis/operations";
 import { productClassCAdapters } from "@jarvis/product";
 import { createHash } from "node:crypto";
-import { classCKeyedFingerprint, classCTextFingerprint, createClassCPipeline, defaultClassCAdapters, type ClassCAdapter, type ClassCMutation, type ClassCReadFn } from "@jarvis/tool-gateway";
+import { CLASS_C_COVERAGE, classCKeyedFingerprint, classCTextFingerprint, createClassCPipeline, defaultClassCAdapters, type ClassCAdapter, type ClassCMutation, type ClassCReadFn } from "@jarvis/tool-gateway";
 
 /**
  * WP-AUTH2b del 1: de 17 nye adapterne UTEN database og uten nettverk, mot skriptede lesinger i den formen de EKSISTERENDE lesehandlingene faktisk returnerer (formene er verifisert mot de ekte tjenestene i
@@ -963,6 +963,16 @@ describe("comms.edit_message (kun eksistens og leverandørens bekreftelse kan ob
     const denied = await exec("comms.edit_message", P, { check_message_target: [target({ allowed: false, denial_codes: ["quiet_hours", "no_consent"] }), target()] }, SENT);
     expect(denied.block).toBeNull();
     expect(denied.audit["preflight"].warnings).toEqual(["policy_would_deny:quiet_hours.no_consent"]);
+  });
+
+  it("F-6 (dokumentert gap, ikke bevist): dekningsraden beholder forbeholdet NOT VERIFIED om Slack-trådsvar og historikk-scopes til lesingen er verifisert mot leverandøren i sandkasse", () => {
+    // Transporten (`messageExists` -> conversations.history) er bevisst uendret fordi Slacks egen referanse ikke var nåbar (D-41: aldri gjett). Forbeholdet skal ikke kunne forsvinne stille.
+    const reason = CLASS_C_COVERAGE["comms.edit_message"]?.reason ?? "";
+    expect(reason).toContain("NOT VERIFIED (F-6)");
+    expect(reason).toContain("TRÅD");
+    expect(reason).toContain("message_not_found");
+    expect(reason).toContain("chat:write");
+    expect(reason).toContain("message_unreadable");
   });
 });
 

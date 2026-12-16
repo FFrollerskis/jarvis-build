@@ -190,6 +190,11 @@ export class SlackAdapter implements ChannelAdapter {
     }
   }
 
+  /**
+   * NOT VERIFIED (WP-AUTH2b F-6): `conversations.history` med `latest`+`inclusive`+`limit:1` er ikke bekreftet mot Slacks egen referanse (docs.slack.dev og api.slack.com var ikke nåbare). Om et SVAR I EN TRÅD finnes i history er uverifisert;
+   * gjør det ikke det, gir et trådsvar `false` her (falsk `message_not_found` for klasse C `edit_message` og klasse D `delete_message`). Transporten er bevisst uendret uten verifisert dokumentasjon (D-41: aldri gjett leverandørsemantikk): test trådsvar
+   * i en Slack-sandkasse før `enforce`. Lesingen trenger historikk-scopes (`channels:history`/`groups:history`/`im:history`/`mpim:history`) utover `chat:write`.
+   */
   async messageExists(request: AdapterTarget & { target_message_id: string }, token: string): Promise<boolean> {
     const json = await this.api("conversations.history", token, { channel: request.recipient, latest: request.target_message_id, inclusive: true, limit: 1 }, false);
     const first = (json["messages"] as Array<{ ts?: unknown }> | undefined)?.[0];
