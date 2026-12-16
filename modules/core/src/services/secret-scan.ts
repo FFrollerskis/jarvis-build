@@ -669,6 +669,19 @@ export function setSecretScanObserver(observer: SecretScanObserver | undefined):
   secretScanObserver = observer;
 }
 
+/**
+ * WP-H3: samme observatør, kalt av den STRUKTURERTE skanneren (`secret-scan-structured.ts`) for fjerninger den utfører uten å gå via `applySecretSpans` (sammenslåtte søsken-spenn og verdier under hemmelige nøkkelnavn) - uten dette ville
+ * telleren bare sett enkeltstrenger og gått glipp av revisjons-, outbox- og eksportveiene. Ingen observatør satt = ingenting skjer; observatøren kan aldri påvirke skanningen.
+ */
+export function notifySecretScanRedactions(redactions: number): void {
+  if (secretScanObserver === undefined || !Number.isInteger(redactions) || redactions <= 0) return;
+  try {
+    secretScanObserver({ redactions });
+  } catch {
+    /* telling skal aldri kunne påvirke redigeringen */
+  }
+}
+
 /** Bytter hvert (sammenslått) spenn i `input` med `[REDACTED:<type>]` og teller funn per type (i prioritetsrekkefølge). */
 export function applySecretSpans(input: string, spans: readonly SecretSpan[]): SecretScanResult {
   const merged = mergeSecretSpans(spans);

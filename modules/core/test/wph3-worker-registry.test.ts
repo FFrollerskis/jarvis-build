@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   WORKER_BEAT_BUCKET_MS, WORKER_COUNTER_BUCKET_MS, WORKER_MEASUREMENT_WINDOW_MS, WorkerCounters, WorkerRegistryInputError,
   assertDeadlines, computeAvailability, deadlinesForInterval, deriveWorkerHealth, deriveWorkerOverview, sanitizeDiskReadings, setSecretScanObserver,
-  scanForSecrets, sumWorkerCounter, summarizeWorkerRoles, validateWorkerBeat,
+  scanForSecrets, scanStructuredForSecrets, sumWorkerCounter, summarizeWorkerRoles, validateWorkerBeat,
   type DiskReading, type WorkerBeat, type WorkerRegistryRaw, type WorkerRegistryRow
 } from "../src/index.ts";
-import { tok } from "./support/secret-fixtures.ts";
+import { body, tok } from "./support/secret-fixtures.ts";
 
 /**
  * WP-H3 (Q-64 pkt 8): de RENE reglene i worker-registeret. Ingen database og ingen sanntidsklokke: `nowMs` og fristene er argumenter i hver test (injisert), så resultatet er deterministisk.
@@ -303,6 +303,42 @@ describe("skannerens observatør (telling av fjerninger uten å røre skanningen
     scanForSecrets(`${one} og ${tok.github()}`);
     expect(seen).toEqual([{ redactions: 1 }, { redactions: 2 }]);
     expect(JSON.stringify(seen)).not.toContain(one);
+  });
+
+  it("den STRUKTURERTE skanneren (revisjon, outbox, eksport) teller også - søsken-strenger i ett objekt, enkeltstrenger og verdier under hemmelige nøkkelnavn - og aldri med innhold; ingenting å fjerne gir ingen kall", () => {
+    const seen: Array<{ redactions: number }> = [];
+    setSecretScanObserver((info) => seen.push(info));
+    const a = tok.github(1);
+    const b = tok.github(2);
+    // flere strenger i samme objekt skannes sammen (egen sti som ikke går via `applySecretSpans`): to hemmeligheter = to fjerninger
+    const siblings = scanStructuredForSecrets({ subject: "Tilgang", content: `nøkkel ${a}`, note: `og ${b}` });
+    expect(JSON.stringify(siblings.value)).not.toContain(a);
+    expect(JSON.stringify(siblings.value)).not.toContain(b);
+    expect(seen.reduce((n, i) => n + i.redactions, 0)).toBe(2);
+    seen.length = 0;
+    // en enkelt streng går via `scanForSecrets` (kalles én gang, ikke to ganger)
+    scanStructuredForSecrets(`bare en ${a}`);
+    expect(seen).toEqual([{ redactions: 1 }]);
+    seen.length = 0;
+    // en verdi under et hemmelig nøkkelnavn er også en fjerning
+    scanStructuredForSecrets({ password: body(14, 3) });
+    expect(seen).toEqual([{ redactions: 1 }]);
+    seen.length = 0;
+    scanStructuredForSecrets({ subject: "Kaffe", content: "ingenting å fjerne her", n: 3 });
+    expect(seen).toEqual([]);
+    expect(JSON.stringify(seen)).not.toContain(a);
+  });
+
+  it("den strukturerte skanningen er identisk uten observatør og med en observatør som kaster", () => {
+    const input = { subject: "Tilgang", content: `nøkkel ${tok.github(1)}`, note: `og ${tok.github(2)}`, password: body(14, 3) };
+    const without = scanStructuredForSecrets(input);
+    setSecretScanObserver(() => {
+      throw new Error("telling feilet");
+    });
+    expect(scanStructuredForSecrets(input)).toEqual(without);
+    setSecretScanObserver(undefined);
+    expect(scanStructuredForSecrets(input)).toEqual(without);
+    expect(JSON.stringify(without.value)).toContain("[REDACTED:");
   });
 
   it("en observatør som kaster endrer ikke resultatet; uten observatør er oppførselen uendret", () => {
