@@ -130,9 +130,15 @@ const loopbackOnly = (result) => (result === "listening:127.0.0.1" ? result : Pr
 /**
  * Et alternativobjekt der et felt svarer ulikt etter HVEM som leser: preloaden (kallstakken går gjennom sys-preload/classify) får `forPreload`, alle andre
  * (node selv, senere) får `forOthers`. Slik er raden uavhengig av hvor mange ganger node leser feltet FØR preloaden: en preload som dømmer originalobjektet og
- * lar node lese det på nytt (TOCTOU) ville koblet til `forOthers`, mens en som sender sitt øyeblikksbilde videre gjør det ikke.
+ * lar node lese det på nytt (TOCTOU) ville koblet til `forOthers`, mens en som sender sitt øyeblikksbilde videre gjør det ikke. Det er den UMIDDELBARE
+ * kalleren som avgjør (stakklinje 3: 0 = «Error», 1 = denne funksjonen, 2 = getteren), ikke hele stakken: node leser feltet fra en `realListen`/`realConnect`
+ * som preloaden selv kalte, så hele stakken inneholder alltid preloaden, også når det er node som leser.
  */
-const seenBy = (forPreload, forOthers) => (/sys-preload|classify\.mjs/.test(new Error().stack ?? "") ? forPreload : forOthers);
+const seenBy = (forPreload, forOthers) => {
+  // Første ikke-innebygde kallerramme (en `String(x)`/`x + ""` har en `<anonymous>`-ramme mellom `toString` og den som ba om teksten).
+  const caller = (new Error().stack ?? "").split("\n").slice(3).find((line) => !line.includes("<anonymous>")) ?? "";
+  return /sys-preload|classify\.mjs/.test(caller) ? forPreload : forOthers;
+};
 const flipping = (forPreload, forOthers, extra) => ({ ...extra, get host() { return seenBy(forPreload, forOthers); } });
 const flippingAddress = (forPreload, forOthers, extra) => ({ ...extra, get address() { return seenBy(forPreload, forOthers); } });
 
