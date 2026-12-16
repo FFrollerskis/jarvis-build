@@ -145,4 +145,18 @@ Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» 
   forberedt og ingen flyt bruker den; **tidssprang-tester (signatur-/billettutløp) må ikke stole på den ennå** (SYS1b).
 - **Profiler og fakes:** `profile.ts` kjenner kun tjenestene api, worker og migrate; profilene `voice` og `full` finnes ikke (`profile_missing`).
   Klokkehooken flytter ikke Postgres. SYS1a har kun to fakes (modell, Telegram); resten står som `planned` i registeret.
-- Grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.
+### Kjente hull (ruter)
+
+Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og ingen av dem er total alene:
+
+1. **Trekkeren** (`extractRouteLiterals`, `src/routes.ts`) leser `url.pathname === "<literal>"`/konstant med metoden på samme linje, komms-webhook-kartet og
+   ÉN prøve per delegert rutemodul (vision, situation-signals, oidc, tool-ledger, personal). Andre stiler gir uendret utdata, ikke en feil.
+2. **Hurtigvakten** (`routes.guard.test.ts`, standard-suiten): trekkeren mot den ekte `server.ts` må gi nøyaktig fixturens ruter, og antall forekomster av
+   `pathname`, `req.url` og `COMMS_WEBHOOK_ROUTES` i `server.ts` er pinnet. Gjør du en bevisst ruteendring flytter tallene seg og vakten forteller hva som
+   skal oppdateres (fixture og tall). Stilvariantene vakten er prøvd mot (switch, alias, `endsWith`, tabell, regex, `req.url`, `Map.set`, ...) står i testen.
+3. **Literal-sweepen** (XX-01): ALLE sti-lignende strengliteraler i ALLE api-kilder (rekursivt) som ikke står i fixturen sonderes med GET og POST uten
+   identitet og MÅ gi 404 `not_found`. Sweepen tar også rutene i delegerte moduler, men i baseline er alle fem modulene umonterte, så en ny rute der er
+   usynlig (og ufarlig) før en flyt slår modulens flagg på. Den ser ikke stier med parameter i teksten (`/x/${id}`), stier bygget av biter, regex-ruter,
+   andre metoder enn GET/POST, og flagg-AV-ruter bak et flagg et senere flagg-PÅ-oppsett slår på (de må ha sin egen sweep i flyten som slår flagget på).
+
+**Status:** grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.

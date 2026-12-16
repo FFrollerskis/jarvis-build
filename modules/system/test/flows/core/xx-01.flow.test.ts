@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
   API_SRC_DIR, INFRA_KEYS, NEVER_IN_RUNTIME, REQUIRED_PRELOAD_HOOKS, SERVICE_ENV, System, TEST_ONLY_ENV, allowedKeys, defineFlow, describeRow, extractRouteLiterals, isLoopbackRow,
-  listenersOf, liveGroupMembers, probeRoute, procAvailable, routeKey, sleep, tcpSocketsOf, until,
+  listenersOf, liveGroupMembers, probeRoute, procAvailable, readApiSources, routeKey, sleep, sweepLiterals, tcpSocketsOf, until,
   type ApiHandle, type ManagedProcess, type ServiceName
 } from "../../../src/index.ts";
 
@@ -265,6 +265,30 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
       expect(observed.get(key)?.status, `${key} må være montert i baseline`).not.toBe(404);
       expect(fixture.find((row) => routeKey(row) === key)?.status, `${key} i fixturen`).not.toBe(404);
     }
+  });
+
+  flow.negative("literal-sweep: HVER sti-literal i api-kildene som ikke står i fixturen er umontert (404 not_found), uansett hvordan ruten er skrevet", async () => {
+    // Trekkeren leser bare stilene den kjenner (`url.pathname === "..."`); sweepen leser ALLE sti-literaler i ALLE api-kilder og sonderer dem uten
+    // identitet. En rute skrevet i en annen stil (switch, alias, endsWith, tabell, req.url, Map.set, ny modul) står ikke i fixturen og må da være 404.
+    const fixture = readFixture();
+    const known = new Set(fixture.map(routeKey));
+    const literals = sweepLiterals(readApiSources());
+    // Positiv kontroll: sweepen ser hver rute tabellen ser (rotstien «/» har ingen bokstav og tas av tabellsteget), ellers ville den vært blind for en ny.
+    const seen = new Set(literals);
+    expect(fixture.map((row) => row.path).filter((path) => path !== "/" && !seen.has(path))).toEqual([]);
+    let probed = 0;
+    const mounted: string[] = [];
+    for (const path of literals) {
+      for (const method of ["GET", "POST"] as const) {
+        if (known.has(routeKey({ method, path }))) continue;
+        const result = await probeRoute(api.baseUrl, { method, path });
+        probed += 1;
+        if (result.status !== 404 || result.error !== "not_found") mounted.push(`${method} ${path} -> ${result.status}/${result.error ?? "-"}`);
+      }
+    }
+    expect(literals.length, "sweepen må ha mange kandidater (ellers er kontrollen tom)").toBeGreaterThan(150);
+    expect(probed, "sweepen må faktisk sondere").toBeGreaterThan(200);
+    expect(mounted, "ruter som svarer uten å stå i fixturen: en ny rute skrevet i en stil trekkeren ikke leser?").toEqual([]);
   });
 
   flow.negative("identitet i kroppen avvises før grant, og en ukjent rute gir 404 (aldri 500)", async () => {

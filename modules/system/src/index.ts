@@ -19,6 +19,9 @@ export {
   FLOW_FAKE_IDS, FLOW_PROFILES, FLOW_STATUSES, FlowRowSchema, FlowsFileSchema, SELF_CHECK_ROW, createFlow, defineFlow, defineSelfCheck, flagName, loadFlows, parseFlows, vitestRunner,
   type FlowDefinition, type FlowKind, type FlowRow, type FlowRunner, type FlowTestFn, type FlowTestResult, type FlowsFile
 } from "./flows.ts";
-export { PREFIX_MODULES, extractRouteLiterals, probeRoute, routeKey, type RouteLiteral, type RouteMethod, type RouteProbeResult } from "./routes.ts";
+export {
+  PREFIX_MODULES, ROUTING_TOKENS, countOccurrences, extractRouteLiterals, pathLiterals, probeRoute, readApiSources, routeKey, sweepLiterals,
+  type ApiSourceFile, type RouteLiteral, type RouteMethod, type RouteProbeResult
+} from "./routes.ts";
 export { API_SRC_DIR, REPO_ROOT } from "./paths.ts";
 export { freePort, sleep, until } from "./util.ts";

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SERVICE_ENV } from "../../src/profile.ts";
 import { SYSTEM_PKG_DIR } from "../../src/paths.ts";
-import { PREFIX_MODULES, extractRouteLiterals, routeKey } from "../../src/routes.ts";
+import { PREFIX_MODULES, ROUTING_TOKENS, countOccurrences, extractRouteLiterals, pathLiterals, readApiSources, routeKey, sweepLiterals } from "../../src/routes.ts";
 
 /**
  * Rutetrekkeren (XX-01 bygger rutetabellen på den): prøvd mot syntetisk kildetekst, så en endret kodestil i server.ts gir en HØY feil
@@ -117,5 +117,149 @@ describe("rutefixturen (test/fixtures/baseline-routes.json) er internt konsisten
       expect([200, 400, 401, 403, 503], routeKey(route)).toContain(route.status);
       if (route.status === 503) expect(route.error, routeKey(route)).toBe("not_configured");
     }
+  });
+});
+
+/**
+ * RASK RUTEVAKT (standard-suiten, ingen prosess): den ekte `server.ts` mot fixturen. Før dette kjørte sammenligningen kun i XX-01 (som ikke er
+ * i standard-suiten), og en rute skrevet i en stil trekkeren ikke forstår (switch, alias, `endsWith`, tabell, regex, `req.url`, `Map.set` etter
+ * konstruksjon) ga uendret trekkerutdata og dermed ingen feil. Vakten har tre ledd som til sammen dekker det: (1) trekkeren gir nøyaktig fixturens
+ * ruter, (2) antall forekomster av rutetokenene i `server.ts` er pinnet, (3) stilvarianter prøvd mot den ekte filen viser hva som fanges hvor.
+ */
+const PINNED_SERVER_TOKENS: Readonly<Record<string, number>> = { pathname: 89, "req.url": 2, COMMS_WEBHOOK_ROUTES: 3 };
+
+const ROUTE_ANCHOR = '  if (req.method === "GET" && url.pathname === "/live") {';
+
+describe("rask rutevakt: den ekte server.ts mot rutefixturen", () => {
+  const sources = readApiSources();
+  const sourceOf = (file: string): string => {
+    const found = sources.find((entry) => entry.file === file);
+    if (found === undefined) throw new Error(`api_source_missing:${file}`);
+    return found.text;
+  };
+  const serverText = sourceOf("server.ts");
+  const fixtureKeys = new Set((JSON.parse(readFileSync(join(SYSTEM_PKG_DIR, "test", "fixtures", "baseline-routes.json"), "utf8")) as { routes: Array<{ method: "GET" | "POST"; path: string }> }).routes.map(routeKey));
+
+  /** Hvorfor den raske vakten ville felt en (endret) server.ts og modulkilder; tom liste = vakten er stille. */
+  function fastVerdict(server: string, reader: (file: string) => string): string[] {
+    const reasons: string[] = [];
+    for (const token of ROUTING_TOKENS) {
+      if (countOccurrences(server, token) !== PINNED_SERVER_TOKENS[token]) reasons.push(`token:${token}`);
+    }
+    try {
+      const keys = extractRouteLiterals(server, reader).map(routeKey);
+      if (keys.some((key) => !fixtureKeys.has(key)) || [...fixtureKeys].some((key) => !keys.includes(key))) reasons.push("keys");
+    } catch (error) {
+      reasons.push(`loud:${(error as Error).message.split(":")[0]}`);
+    }
+    return reasons;
+  }
+
+  it("trekkeren gir NØYAKTIG fixturens ruter for den ekte server.ts (ny eller fjernet rute uten oppdatert fixture feiler her, ikke bare i XX-01)", () => {
+    const code = extractRouteLiterals(serverText).map(routeKey);
+    expect(code.filter((key) => !fixtureKeys.has(key))).toEqual([]);
+    expect([...fixtureKeys].filter((key) => !code.includes(key))).toEqual([]);
+    expect(code.length).toBe(fixtureKeys.size);
+    expect(fixtureKeys.size).toBe(82);
+  });
+
+  it("antall forekomster av rutetokenene i server.ts er pinnet (en stilendring i rutingen flytter minst ett tall)", () => {
+    expect(Object.keys(PINNED_SERVER_TOKENS)).toEqual([...ROUTING_TOKENS]);
+    for (const token of ROUTING_TOKENS) {
+      expect(
+        countOccurrences(serverText, token),
+        `server.ts har endret antall «${token}» (pinnet ${PINNED_SERVER_TOKENS[token]}): en rute er lagt til, fjernet eller skrevet i en ny stil. Les endringen, sjekk at rutetrekkeren (src/routes.ts) fortsatt forstår stilen, oppdater test/fixtures/baseline-routes.json og tallet i denne vakten.`
+      ).toBe(PINNED_SERVER_TOKENS[token]);
+    }
+  });
+
+  it("den ekte server.ts og de ekte modulene gir en stille hurtigvakt", () => {
+    expect(fastVerdict(serverText, sourceOf)).toEqual([]);
+    expect(serverText.includes(ROUTE_ANCHOR), "forankringen for stilvariantene finnes ikke lenger i server.ts").toBe(true);
+  });
+
+  interface Variant {
+    readonly id: string;
+    /** Kode satt inn rett foran forankringen i server.ts. */
+    readonly code?: string;
+    /** Eller: tekst lagt til i en delegert rutemodul. */
+    readonly module?: { readonly file: string; readonly append: string };
+    /** Sti-literalen varianten legger til (sweepen skal se den), eller undefined når varianten ikke har en sti-streng. */
+    readonly literal: string | undefined;
+    /** Fanger den raske vakten (tokentall, nøkler eller høylytt trekkerfeil) varianten? */
+    readonly fast: boolean;
+    readonly note: string;
+  }
+  const VARIANTS: readonly Variant[] = [
+    { id: "V1", code: '  if (req.method === "GET" && url.pathname == "/sys-probe-v1") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v1", fast: true, note: "løs likhet" },
+    { id: "V2", code: '  switch (url.pathname) { case "/sys-probe-v2": return json(res, 200, { ok: true }); default: break; }\n', literal: "/sys-probe-v2", fast: true, note: "switch/case" },
+    { id: "V3", code: '  const pAlias = url.pathname;\n  if (req.method === "GET" && pAlias === "/sys-probe-v3") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v3", fast: true, note: "alias" },
+    { id: "V4", code: '  const probeV4Path = "/sys-probe-v4";\n  if (req.method === "POST" && url.pathname === probeV4Path) { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v4", fast: true, note: "sti i en variabel med små bokstaver" },
+    { id: "V5", code: '  if (req.method === "GET" && url.pathname.endsWith("/sys-probe-v5")) { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v5", fast: true, note: "endsWith" },
+    { id: "V6", code: '  if (req.method === "GET" && ["/sys-probe-v6a", "/sys-probe-v6b"].includes(url.pathname)) { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v6a", fast: true, note: "liste med includes" },
+    { id: "V7", code: '  const { pathname: pn7 } = url;\n  if (req.method === "GET" && pn7 === "/sys-probe-v7") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v7", fast: true, note: "destrukturert pathname" },
+    { id: "V8", code: '  const ROUTE_TABLE_V8: Record<string, () => void> = { "/sys-probe-v8": () => json(res, 200, { ok: true }) };\n  if (ROUTE_TABLE_V8[url.pathname] !== undefined) { return ROUTE_TABLE_V8[url.pathname]!(); }\n', literal: "/sys-probe-v8", fast: true, note: "rutetabell" },
+    { id: "V9", code: '  if (req.method === "GET" && /^\\/sys-probe-v9\\/\\d+$/.test(url.pathname)) { return json(res, 200, { ok: true }); }\n', literal: undefined, fast: true, note: "regex (ingen sti-streng: kun den raske vakten ser den)" },
+    { id: "V10", code: '  if (req.method === "PUT" && url.pathname === "/sys-probe-v10") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v10", fast: true, note: "kun PUT (høylytt i trekkeren; sweepen sonderer kun GET og POST)" },
+    { id: "V11", code: '  if (\n    req.method === "POST" &&\n    url.pathname === "/sys-probe-v11"\n  ) { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v11", fast: true, note: "betingelse over flere linjer" },
+    { id: "V12", code: '  if (req.method === "GET" && req.url === "/sys-probe-v12") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v12", fast: true, note: "req.url" },
+    { id: "V13", code: '  COMMS_WEBHOOK_ROUTES.set("/webhooks/comms/sys-probe-v13", COMMS_WEBHOOK_ROUTES.get("/webhooks/comms/slack")!);\n', literal: "/webhooks/comms/sys-probe-v13", fast: true, note: "Map.set etter konstruksjon" },
+    { id: "V14", module: { file: "vision-routes.ts", append: '\n  if (path === "/vision/sys-probe-v14" && req.method === "POST") {}\n' }, literal: "/vision/sys-probe-v14", fast: false, note: "ny rute inne i en delegert modul (kjent hull for den raske vakten; alle delegerte moduler er umonterte i baseline)" },
+    { id: "V15", module: { file: "personal-routes.ts", append: '\n  if (url.pathname === "/personal/sys-probe-v15") {}\n' }, literal: "/personal/sys-probe-v15", fast: false, note: "som V14, i personal-routes" },
+    { id: "V16", code: '  if (url.pathname.startsWith("/sys-new-module/")) { return json(res, 200, { ok: true }); }\n', literal: "/sys-new-module/", fast: true, note: "nytt delegert prefiks (høylytt: ukjent prefiks)" },
+    { id: "V17", code: '  if (req.method === "GET" && url.pathname === "/sys-probe-v17") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v17", fast: true, note: "kontroll: den vanlige stilen trekkeren forstår" }
+  ];
+
+  for (const variant of VARIANTS) {
+    it(`${variant.id} (${variant.note}): hurtigvakten ${variant.fast ? "feller" : "feller IKKE"} varianten, og sweepen ${variant.literal === undefined ? "ser ingen literal" : "ser literalen"}`, () => {
+      const modifiedServer = variant.code === undefined ? serverText : serverText.replace(ROUTE_ANCHOR, `${variant.code}${ROUTE_ANCHOR}`);
+      expect(modifiedServer === serverText, "varianten må faktisk endre kilden").toBe(variant.code === undefined);
+      const reader = (file: string): string => (variant.module !== undefined && file === variant.module.file ? `${sourceOf(file)}${variant.module.append}` : sourceOf(file));
+      expect(fastVerdict(modifiedServer, reader).length > 0).toBe(variant.fast);
+      const base = sweepLiterals(sources);
+      const changed = sweepLiterals(sources.map((entry) => ({ file: entry.file, text: entry.file === "server.ts" ? modifiedServer : reader(entry.file) })));
+      if (variant.literal === undefined) expect(changed).toEqual(base);
+      else {
+        expect(base, "literalen finnes allerede i den ekte kilden").not.toContain(variant.literal);
+        expect(changed).toContain(variant.literal);
+      }
+    });
+  }
+});
+
+describe("literal-sweepens hjelpere", () => {
+  it("pathLiterals tar sti-lignende strenger i alle tre hermetegn og hopper over alt annet", () => {
+    const text = [
+      'a("/alpha/beta") b(\'/gamma\') c(`/delta-x.y`)',
+      'd("/") e("/1/2") f("relative/path") g("/med ${tom}") h("/blandet\') i("/x" + "/y")'
+    ].join("\n");
+    expect(pathLiterals(text)).toEqual(["/alpha/beta", "/gamma", "/delta-x.y", "/x", "/y"]);
+  });
+
+  it("sweepLiterals gir unike, sorterte literaler på tvers av filer", () => {
+    expect(
+      sweepLiterals([
+        { file: "a.ts", text: 'x("/b") y("/a") z("/b")' },
+        { file: "b.ts", text: 'q("/c") r("/a")' }
+      ])
+    ).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("readApiSources leser alle api-kilder rekursivt (også undermapper), og sweepen dekker hver rute i fixturen unntatt rotstien", () => {
+    const sources = readApiSources();
+    expect(sources.length).toBeGreaterThan(100);
+    expect(sources.some((entry) => entry.file.startsWith("control-center/"))).toBe(true);
+    expect(sources.every((entry) => entry.file.endsWith(".ts") && !entry.file.endsWith(".test.ts"))).toBe(true);
+    const literals = new Set(sweepLiterals(sources));
+    const paths = (JSON.parse(readFileSync(join(SYSTEM_PKG_DIR, "test", "fixtures", "baseline-routes.json"), "utf8")) as { routes: Array<{ path: string }> }).routes.map((route) => route.path);
+    expect(paths.filter((path) => path !== "/" && !literals.has(path))).toEqual([]);
+    expect(literals.size).toBeGreaterThan(150);
+  });
+
+  it("countOccurrences teller ikke-overlappende forekomster og avviser et tomt token", () => {
+    expect(countOccurrences("pathname x pathname", "pathname")).toBe(2);
+    expect(countOccurrences("aaaa", "aa")).toBe(2);
+    expect(countOccurrences("ingenting", "pathname")).toBe(0);
+    expect(() => countOccurrences("x", "")).toThrow("count_occurrences_empty_token");
   });
 });

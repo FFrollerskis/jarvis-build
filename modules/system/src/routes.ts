@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { API_SRC_DIR } from "./paths.ts";
 
@@ -104,6 +104,56 @@ export function extractRouteLiterals(serverSource: string, read: ModuleReader = 
     add(moduleMethod(source, sample[1]), sample[1], "module_sample");
   }
   return [...found.values()].sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)));
+}
+
+export interface ApiSourceFile {
+  /** Sti relativt til api-kildemappen, med `/` som skilletegn. */
+  readonly file: string;
+  readonly text: string;
+}
+
+/** Alle `*.ts`-kilder under api-kildemappen (rekursivt, sortert; testfiler ligger ikke her). */
+export function readApiSources(dir: string = API_SRC_DIR): ApiSourceFile[] {
+  const out: ApiSourceFile[] = [];
+  const walk = (current: string, prefix: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isDirectory()) walk(join(current, entry.name), `${prefix}${entry.name}/`);
+      else if (entry.isFile() && entry.name.endsWith(".ts")) out.push({ file: `${prefix}${entry.name}`, text: readFileSync(join(current, entry.name), "utf8") });
+    }
+  };
+  walk(dir, "");
+  return out;
+}
+
+/**
+ * Sti-lignende strengliteraler: `/` + tegn som kan stå i en sti + minst én bokstav, i hermetegn av samme slag (utelater «/», tall og regexer). Tas fra
+ * ALLE api-kilder, ikke bare filer som nevner `pathname`: en ny rutemodul som ruter på annen måte skal likevel sonderes.
+ * Kjent hull: stier med parameter i teksten (`/x/${id}`) og stier bygget av biter er ikke literaler.
+ */
+const PATH_LITERAL = /(["'`])(\/[A-Za-z0-9_\-./]*[A-Za-z][A-Za-z0-9_\-./]*)\1/g;
+
+export function pathLiterals(text: string): string[] {
+  return [...text.matchAll(PATH_LITERAL)].map((match) => match[2] as string);
+}
+
+/** Alle sti-literaler i api-kildene, unike og sortert: kandidatene «literal-sweepen» sonderer uten identitet, uavhengig av hvordan en rute er skrevet i koden. */
+export function sweepLiterals(files: readonly ApiSourceFile[]): string[] {
+  const all = new Set<string>();
+  for (const file of files) for (const literal of pathLiterals(file.text)) all.add(literal);
+  return [...all].sort();
+}
+
+/**
+ * Tokenene en rutestil må bruke for å nå en handler i `server.ts` (`pathname`, `req.url`, komms-webhook-kartet). Antall forekomster er pinnet i
+ * vakten `routes.guard.test.ts`: en ny rute skrevet i en stil trekkeren ikke forstår (switch, alias, tabell, regex, `endsWith`, `Map.set` etter
+ * konstruksjon, ...) flytter minst ett tall og må sees av et menneske, selv om `extractRouteLiterals` gir uendret utdata.
+ */
+export const ROUTING_TOKENS: readonly string[] = ["pathname", "req.url", "COMMS_WEBHOOK_ROUTES"];
+
+/** Antall forekomster av en tekstbit (ikke overlappende) i en kilde. */
+export function countOccurrences(text: string, token: string): number {
+  if (token === "") throw new Error("count_occurrences_empty_token");
+  return text.split(token).length - 1;
 }
 
 export interface RouteProbeResult {
