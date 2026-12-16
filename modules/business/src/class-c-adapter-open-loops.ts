@@ -5,7 +5,11 @@
  *
  *   - resolve: etterpå er status `resolved`, en løsningsgrunn finnes (kun flagget `has_resolution_reason`; grunnen er fritekst og lagres aldri i bevis) og utfallet (`acted`/`dismissed`/ingen) er det som ble oppgitt. Fristen er uendret.
  *     Rollback: MANUELL (handlingen er ikke reverserbar: deteksjonen gjenåpner løkken selv hvis vilkåret fortsatt er sant; det finnes ingen gjenåpningshandling).
- *   - defer: etterpå er `due_at` det oppgitte tidspunktet (sammenlignet som UTC-øyeblikk når verdien har tidssone, ellers kun «satt»), og status er uendret. Rollback: sett fristen tilbake via samme handling.
+ *   - defer: etterpå er `due_at` det oppgitte tidspunktet (sammenlignet som UTC-øyeblikk når verdien har tidssone), og status er uendret. Rollback: sett fristen tilbake via samme handling.
+ *     Uten tidssone (eller klokkeslett) tolker Postgres verdien i sesjonens tidssone, så det eksakte øyeblikket kan ikke påstås: fristen er da `unobservable` (`due_at_without_exact_instant`: verdiktet `unverified`, `coverage.complete=false`;
+ *     fiksrunde 1, A-L6: en tidligere `present`-forventning besto også når fristen ikke ble flyttet). Kallet blokkeres IKKE (D-41: ingen kunstig sperre for eieren; advarselen `due_at_without_timezone_not_exact` står i preflight) -
+ *     oppgi tidssone (`2030-05-01T10:00:00Z`) for et bevist resultat.
+ *   - resolve: en løsningsgrunn er hvilken som helst IKKE-TOM streng (som verktøyskjemaet og transporten: `requireString`, uten trimming; fiksrunde 1, B-I1: adapteren er ikke strengere enn verktøyet er med flagget AV).
  *
  * FINANSAVLEDEDE LØKKER (WP-N1b): for en sky-/ukjent modell svarer `read_open_loop` KUN med det nøytrale merket `finance_withheld` (ingen felt). Da kan ingenting observeres: preflight fortsetter (ingen kunstig sperre for eieren, D-41),
  * etterkontrollen har forventningen `unobservable` og verdiktet blir `unverified` - aldri en stille suksess og aldri en lekkasje av det som holdes tilbake.
@@ -97,7 +101,7 @@ export const businessResolveOpenLoopAdapter: ClassCAdapter = {
   validate: (p) =>
     !nonEmpty(p["tenant_id"]) ? "tenant_id_missing"
     : !nonEmpty(p["open_loop_id"]) ? "open_loop_id_missing"
-    : !nonEmpty(p["resolution_reason"]) ? "resolution_reason_missing"
+    : typeof p["resolution_reason"] !== "string" || p["resolution_reason"].length === 0 ? "resolution_reason_missing" // samme regel som transporten (`requireString`: ikke-tom, ikke trimmet)
     : p["outcome"] !== undefined && p["outcome"] !== null && !OUTCOMES.includes(String(p["outcome"])) ? "outcome_unknown"
     : null,
   before: parts,
@@ -139,7 +143,7 @@ export const businessDeferOpenLoopAdapter: ClassCAdapter = {
     const exact = exactInstant(String(p["due_at"]));
     return [
       { path: "status", op: "unchanged" },
-      exact !== null ? { path: "due_at", op: "equals", value: exact } : { path: "due_at", op: "present" }
+      exact !== null ? { path: "due_at", op: "equals", value: exact } : { path: "due_at", op: "unobservable", reason: "due_at_without_exact_instant" }
     ];
   },
   rollback(p, _m, before) {

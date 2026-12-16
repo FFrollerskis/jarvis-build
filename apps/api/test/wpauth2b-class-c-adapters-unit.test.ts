@@ -285,11 +285,41 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
     expect((await exec("business.defer_open_loop", DEF, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z", status: "resolved" })] }, NOTHING)).reason).toBe("postcondition_mismatch");
   });
 
-  it("defer uten tidssone: eksakt øyeblikk kan ikke påstås (advarsel), kun at fristen er satt; uten tidligere frist er rollback manuell", async () => {
+  it("defer uten tidssone (A-L6): eksakt øyeblikk kan ikke påstås, så fristen er `unobservable` (unverified, coverage.complete=false) i stedet for en vakuøs bekreftelse; kallet blokkeres ikke (advarsel); uten tidligere frist er rollback manuell", async () => {
     const r = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T00:00:00.000Z" })] }, NOTHING);
-    expect(r.audit["preflight"]).toMatchObject({ warnings: ["due_at_without_timezone_not_exact"] });
-    expect(r.audit["verdict"]).toBe("verified");
+    expect(r.audit["preflight"]).toMatchObject({ outcome: "passed", warnings: ["due_at_without_timezone_not_exact"] });
+    expect(r).toMatchObject({ block: null, reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
+    expect(r.audit["violations"]).toEqual([{ path: "due_at", rule: "unobservable", expected: "due_at_without_exact_instant" }]);
+    expect(r.audit["coverage"]).toMatchObject({ complete: false });
+    expect(r.audit["coverage"].unobservable).toContain("due_at");
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual" });
+    // en løkke som allerede HAR en frist og ikke ble flyttet bestod før (`present`): nå er det ikke lenger `verified`
+    const unmoved = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-01-01T00:00:00.000Z" })] }, NOTHING);
+    expect(unmoved).toMatchObject({ reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
+    // klokkeslett uten tidssone er heller ikke et eksakt øyeblikk
+    expect((await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01T10:00:00" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, NOTHING)).audit["verdict"]).toBe("unverified");
+    // med tidssone (Z, +02:00, -0500) er øyeblikket eksakt og bevist
+    for (const due_at of ["2030-05-01T10:00:00Z", "2030-05-01T12:00:00+02:00", "2030-05-01T05:00:00-0500"]) {
+      const exact = await exec("business.defer_open_loop", { ...DEF, due_at }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, NOTHING);
+      expect(exact.audit["verdict"], due_at).toBe("verified");
+      expect(exact.audit["coverage"], due_at).toMatchObject({ complete: true });
+    }
+  });
+
+  it("B-I1: en blank-men-ikke-tom grunn er gyldig også her (verktøyskjemaet og transporten krever kun en ikke-tom streng), så adapteren er ikke strengere i enforce enn verktøyet er med flagget AV; tom streng og ikke-streng avvises", async () => {
+    const resolve = adapterOf("business.resolve_open_loop");
+    expect(resolve.validate({ ...RES, resolution_reason: "   " })).toBeNull();
+    expect(resolve.validate({ ...RES, resolution_reason: "\n" })).toBeNull();
+    expect(resolve.validate({ ...RES, resolution_reason: "" })).toBe("resolution_reason_missing");
+    expect(resolve.validate({ ...RES, resolution_reason: 5 })).toBe("resolution_reason_missing");
+    expect(resolve.validate({ ...RES, resolution_reason: null })).toBe("resolution_reason_missing");
+    const r = await exec("business.resolve_open_loop", { ...RES, resolution_reason: "   " }, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "   " })] }, NOTHING);
+    expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(r.audit["after"].state.has_resolution_reason).toBe(true);
+    // flagget er presist: en tom streng (eller manglende grunn) i etter-lesingen er IKKE en lagret grunn
+    const emptyAfter = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "" })] }, NOTHING);
+    expect(emptyAfter.reason).toBe("postcondition_mismatch");
+    expect(emptyAfter.audit["after"].state.has_resolution_reason).toBe(false);
   });
 });
 
@@ -454,6 +484,21 @@ describe("growth.set_experiment_status / conclude_experiment", () => {
     expect((await exec("growth.set_experiment_status", { ...P, result_summary: SECRETISH }, { get_experiment: [exp(), exp({ status: "running", result_summary: null })] }, NOTHING)).reason).toBe("postcondition_mismatch");
   });
 
+  it("set_experiment_status (A-L5/RJ08): en lest status utenfor tilstandsmaskinen (ukjent streng, feil case, tom streng, null, tall) blokkeres som `unknown_current_status` FØR noe skrives; overgangen vurderes aldri mot en ukjent fra-status", async () => {
+    for (const status of ["bogus", "RUNNING", "", null, 5, true]) {
+      const r = await exec("growth.set_experiment_status", P, { get_experiment: [exp({ status })] }, NOTHING);
+      expect(r.block, String(status)).toBe("class_c_preflight_invalid:unknown_current_status");
+      expect(r.calls.map((c) => c.action), String(status)).toEqual(["get_experiment"]); // kun den ene lesingen; ingen etterlesing, siden skrivingen aldri skjedde
+    }
+    // observe: utfallet endres aldri av blokkeringen, men årsaken står i `would_block`
+    const observed = await exec("growth.set_experiment_status", P, { get_experiment: [exp({ status: "bogus" }), exp({ status: "running" })] }, NOTHING, "observe");
+    expect(observed.block).toBeNull();
+    expect(observed.audit["would_block"]).toEqual(expect.arrayContaining(["preflight:preflight_invalid:unknown_current_status"]));
+    // et eksperiment uten statusfelt i det hele tatt er likeså ukjent
+    const bare: Resp = { data: { experiment_id: "exp-1" } };
+    expect((await exec("growth.set_experiment_status", P, { get_experiment: [bare] }, NOTHING)).block).toBe("class_c_preflight_invalid:unknown_current_status");
+  });
+
   const report = (status: string, outcomes: JsonValue[] = [], variants: JsonValue[] = [{ variant_id: "var-1" }, { variant_id: "var-2" }], plan: JsonValue = { primary_metric: "ctr", metric_direction: "higher" }): Resp => ({
     data: { experiment: { experiment_id: "exp-1", status, hypothesis: SECRETISH }, plan, variants, evaluation: null, evaluation_digest: "d", recent_outcomes: outcomes }
   });
@@ -498,6 +543,11 @@ describe("growth.set_experiment_status / conclude_experiment", () => {
     const noPlan = report("running", [], [{ variant_id: "var-1" }, { variant_id: "var-2" }], null);
     expect((await exec("growth.conclude_experiment", C, { get_experiment_report: [noPlan] }, M)).block).toBe("class_c_preflight_invalid:experiment_plan_missing");
     expect((await exec("growth.conclude_experiment", { experiment_id: "exp-1", decided_by: "owner", verdict: "abandoned" }, { get_experiment_report: [noPlan] }, M)).block).toBe("class_c_preflight_invalid:experiment_plan_missing");
+    // en rapport uten lesbar status (ikke en streng) er ukjent: blokkeres, aldri antatt åpen (A-L5)
+    for (const status of [null, 5, true]) {
+      const unreadable: Resp = { data: { experiment: { experiment_id: "exp-1", status }, plan: { primary_metric: "ctr" }, variants: [{ variant_id: "var-1" }], evaluation: null, evaluation_digest: "d", recent_outcomes: [] } };
+      expect((await exec("growth.conclude_experiment", C, { get_experiment_report: [unreadable] }, M)).block, String(status)).toBe("class_c_preflight_invalid:unknown_current_status");
+    }
   });
 
   it("conclude: dommene gir riktig sluttstatus (abandoned→abandoned, inconclusive→uendret, regelavgjort uten dom→tjenestens egen status) og regelavgjort vinner er tolerert", async () => {
