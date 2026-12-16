@@ -77,6 +77,15 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
    `flow.assertObligations()`. Forpliktelsene (minst ett steg; negativ test og tenant-probe der raden krever dem) telles KUN fra
    BESTÅTTE tester; en feilet, hoppet over eller utelatt negativ test teller ikke. Flyten avsluttes med de to setningene
    `expect(await system.startupFailures()).toEqual([]);` og `await system.assertClean();` direkte i kroppen til en flyttest.
+   **Sluttkontrollen står i SISTE `flow.*`-kall** (kallet som kjører sist i filen; for selvkontrollen i det første), som setninger i kroppen til
+   funksjonen, og INGEN setning foran dem i samme funksjon kan inneholde en `return` (heller ikke en betinget): et tidlig `return` ville hoppet over
+   sluttkontrollen uten at noen ser det. En `return` inne i en nøstet funksjon (en callback) teller ikke. Vakten gir `return_before_final_check:<linje>`.
+   Et steg ETTER sluttkontrollen avvises også (da kjører ikke kontrollen sist).
+   **Stille død er en feil.** `startupFailures()` melder `<navn>: process_exited_unexpectedly code=<k> signal=<s>` for hver tjeneste (api, worker) som
+   var ferdig startet og døde uten at harnessens `stop()` ba om det (OOM, krasj uten logglinje, drap utenfra), også etter en `restart()`. En flyt som med
+   vilje dreper en prosess (for eksempel SIGKILL av en worker) må først vise at dødsfallet er sett (`startupFailures()` inneholder linjen) og deretter
+   tillate det med `system.allowProcessExit("worker", "begrunnelse på minst 12 tegn")`; ukjent navn eller kort begrunnelse kaster. Tillatelsen gjelder
+   navngitt prosess (alle generasjoner) og resten av kjøringen. En engangs-CLI som avslutter med kode 0 (uten readiness) er ferdig, ikke død.
 4. Kryss-tenant: `system.db.addTenant("b")` og en egen `OwnerDevice` for B; bevis at A aldri ser B (`Rows.visibleTo`, `isolationReport`).
 5. Vaktene i standard-suiten (flytene selv kjører ikke der) håndhever punktene over: `flows.guard.test.ts` (pinnede tall og ID-lister,
    se under) og `flow-rules.guard.test.ts` (syntaksvakten `test/support/flow-file-rules.ts` leser filene som syntakstre, og hver regel har en
@@ -98,6 +107,9 @@ på hvilken som helst strøm (`FAILURE_LINE`: navn som ender på `_failed`/`_fai
 `ToolManifestViolationError`, `UnhandledPromiseRejection`, `Uncaught...`) og (b) ALLE andre stderr-linjer (også uten `msg`). En flyt som med
 vilje utløser en feillinje (f.eks. DB-nedetid) må først bevise at linjen finnes (`startupFailures()` inneholder den) og deretter tillate den
 med `system.allowStderr({ msg, match?, reason })`; `reason` må være en ekte begrunnelse (minst 12 tegn) og regelen gjelder kun den flyten.
+Historikken per prosess (alle generasjoner) holdes i minnet som de første 256 kB uavkortet pluss de siste 4 MB; det imellom er merket
+`--- N tegn utelatt ---`. En tidlig feillinje forsvinner altså ikke bak 4 MB senere utdata (loggfilene på disk er alltid komplette).
+`startApi()` velger en ny port for hvert nytt startforsøk (EADDRINUSE eller tidsfrist), ikke den som allerede var tatt.
 
 **Kanarier.** Hemmelighetene harnessen selv lager skannes det etter i ALLE prosesslogger, ved siden av de faste mønstrene: databasepassordet til
 runtime-rollen (registreres av `SystemDb`), hver innrulleringsbillett (`enrollment_ticket:<enhet>`), hver enhetsnøkkel (`device_key:<enhet>`, base64-kroppen til
@@ -141,11 +153,17 @@ ignoreres. En ny hemmelighet en flyt lager (nytt token, ny nøkkel) MÅ registre
 
 Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» gjelder de vektorene matrisevakten viser, ikke alt som er mulig.
 
-- **Ingen sperre på OS-nivå** (nettverks-namespace, `docker --network none`, brannmur): det som går utenom Node sine moduler ses ikke. Et native
-  tillegg (`process.dlopen`/`.node`) kan åpne sokler uten å gå via noen patchet funksjon, og `process.binding` blokkeres kun for navnene
-  `tcp_wrap`, `udp_wrap`, `cares_wrap`, `pipe_wrap`, `tls_wrap`, `process_wrap` og `spawn_sync`. Anbefalt for SYS1b/PROF1: kjør prosessene i
-  `unshare -n` eller `--network none` i tillegg til preloaden (utsatt).
-- **Prosessstart er nektet helt** i api og worker (tom tillatelsesliste); en flyt som trenger en binær må få en fake-binær eller en OS-sperre først.
+- **Ingen sperre på OS-nivå** (nettverks-namespace, `docker --network none`, brannmur): det som går utenom Node sine moduler ses ikke. Det som
+  gjenstår som kjent hull, etter at matrisen dekker `execve`, `inspector.open`, `dgram.bind`, getter-/TOCTOU-kopiering av tilkoblingsargumenter
+  og `::ffff:`-former av «ubundet adresse»:
+  - **Native tillegg** (`.node`-filer, `process.dlopen`) kan åpne sokler uten å gå via noen patchet funksjon.
+  - **`process.binding` utover de sju navnene:** blokkeres kun for `tcp_wrap`, `udp_wrap`, `cares_wrap`, `pipe_wrap`, `tls_wrap`, `process_wrap` og
+    `spawn_sync`; andre interne bindinger er ikke undersøkt.
+  - **Intet OS-lag** (se over). Anbefalt for SYS1b/PROF1: kjør prosessene i `unshare -n` eller `--network none` i tillegg til preloaden (utsatt).
+  - **IPv6 er ikke kjørt** (se «Bevis for rene IPv6-former» under).
+- **Prosessstart er nektet helt** i api og worker (tom tillatelsesliste): `child_process` (spawn, exec, fork, `spawnSync` og de andre), `worker_threads`,
+  og `process.execve` (som erstatter prosessen i stedet for å starte en ny; kun der Node har funksjonen). `inspector.open` er nektet (en åpen
+  inspektør er en lytter og en fjernstyring). En flyt som trenger en binær må få en fake-binær eller en OS-sperre først.
   `spawnAllow` finnes kun for vaktenes egne prober-skript (krever `entryPath`) og kan aldri settes for de ekte inngangene.
 - **Opprydding og SIGKILL:** `exit`, SIGINT (kode 130) og SIGTERM (kode 143) mot testløperen dreper alle api-/worker-grupper, sender SIGQUIT til
   Postgres-postmasteren (kun når kommandolinjen er vår datamappe) og fjerner datamappen og tmp-mappen; en feilet oppstart rydder selv. Bevist ende-til-ende i
@@ -155,16 +173,18 @@ Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» 
   sesjon (`setsid`) forlater prosessgruppen og overlever både `stop()` og en SIGKILL av testløperen (utsatt, ingen OS-sperre).
 - **Pid-gjenbruk og `/proc`:** eierskap til en prosessgruppe er (pid, starttid) fra `/proc/<pid>/stat`, ikke pid alene (`registerGroup`, `ownedGroupAlive`,
   `signalOwnedGroup` i `proc-table.ts`; `stop()`, `killAllSync` og `assertNoOrphans` bruker det). Gjenbruk av pid-en kan ikke fremprovoseres i en test, så vaktene
-  setter en forfalsket starttid i stedet; en leder som er borte mens et medlem lever regnes fortsatt som vår gruppe, og en zombie-leder (tilstand Z) som død.
-  Zombie-leder-tilfellet har ingen test (krever en zombie-fixture, utsatt). Alt rundt `/proc` er Linux-avhengig: prosessgruppemålingen i XX-01, `tcpSocketsOf`
+  setter en forfalsket starttid i stedet; en leder som er borte mens et medlem lever regnes fortsatt som vår gruppe, og en zombie-leder (tilstand Z) som død
+  (zombie-lederen er testet i `proc-table.guard.test.ts`). Alt rundt `/proc` er Linux-avhengig: prosessgruppemålingen i XX-01, `tcpSocketsOf`
   og kommandolinjesjekkene kjører ikke på macOS eller Windows.
 - **Unix-sokler** slippes kun gjennom under harnessens tmp-mappe (rotmappen settes av `ProcessManager` i preload-parametrene, ikke fra miljøet);
   alt annet, `docker.sock` og abstrakte sokler inkludert, er blokkert. En ekte docker-socket-flyt må ha egen sandkasse.
 - **To kjente avvik i hva feilen ser ut som:** HTTP/2-økten rapporterer `connect` rett før `error` (Node pakker en håndtak-løs sokkel), og
   `WebSocket` (undici) kaster årsaken. Matrisen holder derfor HTTP/2 i ett sekund før den regner økten som tilkoblet, og WebSocket-raden krever
   kun «ikke tilkoblet» pluss en logget hendelse.
-- **Bevis for rene IPv6-former er klassifikasjon, ikke tilkobling:** sandkassen har ikke IPv6-grensesnitt; `::1`, `[::1]` og `::ffff:127.x` er testet
-  som navn-/adresseklassifisering, ikke som en faktisk IPv6-forbindelse.
+- **Bevis for rene IPv6-former er klassifikasjon, ikke tilkobling (`NOT VERIFIED`):** sandkassen har ikke IPv6-grensesnitt; `::1`, `[::1]`,
+  `::ffff:127.x`, og de ubundne formene `::`, `::0`, `0:0:0:0:0:0:0:0`, `::ffff:0.0.0.0` og `::ffff:0:0` er testet som navn-/adresseklassifisering
+  (`test/guard/classify.guard.test.ts`; matriseradene L15-L20 kjører de former som kan kjøres på loopback), ikke som en faktisk IPv6-forbindelse
+  eller et `udp6`-bind mot et ekte IPv6-grensesnitt.
 ### Kjente hull (tid)
 
 - **Tidshook (ikke pålitelig ennå):** `Date()` uten `new`, `Intl`, `performance.now`, `process.hrtime`, timere og Postgres `now()` følger ikke tidsflyttet, og
@@ -238,12 +258,15 @@ Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og in
 
 `pnpm check:containment` (`ops/security/check-containment.mjs`, med test i `ops/security/test/`) feiler hvis harnessen eller preloaden nevnes (`sys-preload`,
 `@jarvis/system`, `modules/system`, relative `../../system/src/...`) eller en preload lastes via `NODE_OPTIONS` (`--import`, `--require`, `-r`, `--loader`,
-`--experimental-loader`) på produksjonsflaten. Flaten er: per pakke `src/` (alle ts/tsx/mts/cts/js/jsx/mjs/cjs), `scripts/`, `bin/` og `package.json`;
-hele `infra/`; kode og startfiler under `ops/` og `.github/`; en eventuell rot-`scripts/`; og rotens compose-, Dockerfile-, `Makefile`-, `package.json`- og
-`.env.example`-filer. Linjefortsettelser (`\`-linjeskift, brettet YAML) slås sammen før matching. Hver flate har en test med plantet referanse.
-Unntakene er eksakte filer: preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`). Ikke skannet: dokumentasjon og markdown, pakkenes
-`test/`-mapper (testene er der harnessen brukes), `apps/web/*.html`, `apps/mobile`, og referanser bygget av biter (`"@jarvis/" + "system"`) eller
-dynamiske importer. En annen preload enn harnessens (`node --import ./annen.mjs` i en CMD) fanges kun når den står i en `NODE_OPTIONS`-verdi.
+`--experimental-loader`) på produksjonsflaten. **Flaten er HELE treet** (en tillatelsesliste snudd til en unntaksliste): hver tekstfil, også nye
+toppmapper, rotfiler, `apps/*/Dockerfile`, `.npmrc`, `.devcontainer/`, `.husky/`, `docker/`, `deploy/`, `tools/`, `config/` og md/py/toml-filer under `ops/`.
+Linjefortsettelser (`\`-linjeskift, brettet YAML) slås sammen før matching. Hver flate har en test med plantet referanse.
+Unntakene er korte og eksakte: katalogene `docs/`, `modules/system/` og nøstede worktrees (`.claude/worktrees/`); byggeutdata og avhengigheter
+(`node_modules`, `dist`, `.next`, `.turbo`, `.git`, `.pnpm-store`, `coverage`); binærfiler og låsfiler; og eksakte filer som MÅ nevne harnessen:
+preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt fire konfigurasjonsfiler som kun navngir pakken i en lint-/vitest-/program-
+indeksoppføring (`HARNESS_CONFIG_FILES`; de sjekkes fortsatt for en preload i `NODE_OPTIONS`). Ikke fanget: referanser bygget av biter
+(`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
+(`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi.
 
 - **Harnessen følger med i produksjonsbildene (utsatt):** `modules/system` kopieres inn i alle tre bildene (`COPY modules ./modules` i api-, browser-gateway- og
   voice-gateway-Dockerfilene), og `.dockerignore` utelater det ikke. Det er døde filer (preload, probe-skript, tester) og ingen nye kjøretidspakker, men
