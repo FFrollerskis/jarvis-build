@@ -104,14 +104,15 @@ export function mutate(env: Env, key: DocKey, from: string, to: string): Env {
   return { ...env, docs: { ...env.docs, [key]: text.slice(0, first) + to + text.slice(first + from.length) } };
 }
 
-/** Selvtest-hjelper: kopi av miljøet der den ENE linjen som begynner med `prefix` er endret av `fn`. Kaster hvis ikke nøyaktig én linje begynner med prefikset. */
+/**
+ * Selvtest-hjelper: kopi av miljøet der den ENE linjen som begynner med `prefix` er endret av `fn`. Kaster hvis ikke nøyaktig én linje begynner med prefikset, og (fiksrunde 2, L-1) hvis `fn` ikke endret linjen:
+ * en erstatning som ikke traff ga før en selvtest som testet det uendrede dokumentet og feilet (eller besto) av feil grunn. Samme regel som `mapWhere`, `mapAt` og `editMatch`.
+ */
 export function mapLine(env: Env, key: DocKey, prefix: string, fn: (line: string) => string): Env {
   const lines = env.docs[key].split("\n");
   const hits = lines.map((l, i) => ({ l, i })).filter((x) => x.l.startsWith(prefix));
   if (hits.length !== 1) throw new Error(`selvtest: ${hits.length} linjer begynner med «${prefix.slice(0, 40)}» i ${PATHS[key]} (skal være nøyaktig én)`);
-  const out = lines.slice();
-  out[hits[0]!.i] = fn(hits[0]!.l);
-  return { ...env, docs: { ...env.docs, [key]: out.join("\n") } };
+  return replaceLine(env, key, lines, hits[0]!.i, fn);
 }
 
 /** Verdien, eller en tydelig feil: en selvtest finner stedet sitt ut fra struktur, og registeret har ikke lenger et slikt sted (selvtesten må da tilpasses bevisst, ikke slettes stille). */

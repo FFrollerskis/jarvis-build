@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadEnv, mapLine, need, pointList, pointSegments, registerRows, rowOf, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
+import { loadEnv, mapLine, need, pointList, pointSegments, registerRows, rowOf, splitCells, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import { OWNER_POINT_ROWS, OWNER_POINT_ROWS_FROM, citedOwnerPoints, enforceReferenceProblems, ownerPointProblems, statedOwnerPoints } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
@@ -244,17 +244,52 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
     expect(mentions(stale, "Pkt 1 er besvart (merket [besvart (D-nnn)]) og skal ikke stå som eierens i statuscellen")).toBe(true);
   });
 
-  it("besvart (M3) på en virkelig rad: det første [eier]-punktet i den siste raden besvart og tatt ut av statuscellen er grønt; uten at statuscellen følger med er det rødt", () => {
+  it("besvart (M3) på en rad med statuscellen «Eierens: pkt ….»: det første [eier]-punktet besvart og tatt ut av statuscellen er grønt; uten at statuscellen følger med er det rødt (syntetisk rad alltid, en virkelig rad når en har formen)", () => {
     const d = need(registerRows(env.docs.decisions, "D").pop(), "en D-rad").id;
-    const qid = need([...OWNER_POINT_ROWS].reverse().find((q) => q !== "Q-114" && ownerTagged(q).length >= 2), "en Q-rad (ikke Q-114) med minst to [eier]-punkter");
-    const k = need(ownerTagged(qid)[0], `et [eier]-punkt i ${qid}`)[0];
     const fmt = (ns: number[]): string => (ns.length <= 1 ? ns.join("") : `${ns.slice(0, -1).join(", ")} og ${ns[ns.length - 1]}`);
-    const answeredTag = retag(env, qid, k, `besvart (${d})`);
-    const fixedStatus = mapLine(answeredTag, "questions", `| ${qid} |`, (l) => l.replace(/Eierens: pkt ([^.]*)\./, (_all, list: string) => `Eierens: pkt ${fmt(pointList(list).filter((x) => x !== k))}.`));
-    expect(ownerPointProblems(fixedStatus), `${qid} pkt ${k} besvart (${d})`).toEqual([]);
-    const p = ownerPointProblems(answeredTag);
-    expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`)).toBe(true);
-    expect(mentions(p, `Pkt ${k} er besvart`)).toBe(true);
+    /** Formen selvtesten skriver om. `statedOwnerPoints` godtar også «Alle punkter er eierens» og «pkt n er eierens»; en rad med en av dem kan ikke skrives om her, og velges derfor ikke. */
+    const STATUS_LIST = /Eierens: pkt ([^.]*)\./;
+    const statusCellOf = (base: Env, qid: string): string => {
+      const cells = splitCells(need(rowOf(base.docs.questions, qid), `raden ${qid}`));
+      return cells[cells.length - 1] ?? "";
+    };
+    const answerFirstOwnerPoint = (base: Env, qid: string): void => {
+      const owner = [...pointSegments(need(rowOf(base.docs.questions, qid), `raden ${qid}`))].filter(([, s]) => /^eier\b/.test(s.tag));
+      const k = need(owner[0], `et [eier]-punkt i ${qid}`)[0];
+      const answeredTag = retag(base, qid, k, `besvart (${d})`);
+      const fixedStatus = mapLine(answeredTag, "questions", `| ${qid} |`, (l) => l.replace(STATUS_LIST, (_all, list: string) => `Eierens: pkt ${fmt(pointList(list).filter((x) => x !== k))}.`));
+      expect(ownerPointProblems(fixedStatus), `${qid} pkt ${k} besvart (${d})`).toEqual([]);
+      const p = ownerPointProblems(answeredTag);
+      expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`), qid).toBe(true);
+      expect(mentions(p, `Pkt ${k} er besvart`), qid).toBe(true);
+    };
+    // Syntetisk rad, ALLTID: logikken testes uansett hva registeret inneholder. To lovlige tilstander ga før en falsk rød her (fiksrunde 2, L-1): ingen rad utenom Q-114 med to [eier]-punkter igjen
+    // (eieren har svart), og en rad der statuscellen har en av de andre formene. Den siste raden i listen får to eierpunkter og formen «Eierens: pkt ….», og punktene siteres i en egen N-rad.
+    const synthetic = withDoc(
+      mapLine(env, "questions", `| ${lastRow} |`, () => `| ${lastRow} | Syntetisk (1) [eier] a (2) [eier] b (3) [lead-avgjort (D-497)] c | Åpen. Eierens: pkt 1 og 2. |`),
+      "owner",
+      `${env.docs.owner}\n\n| # | Punkt |\n|---|---|\n| N9999 | Syntetisk: ${lastRow} pkt 1 og 2 |\n`
+    );
+    expect(ownerPointProblems(synthetic)).toEqual([]);
+    answerFirstOwnerPoint(synthetic, lastRow);
+    // En virkelig rad i tillegg, når registeret har en rad (ikke Q-114) med minst to [eier]-punkter OG formen «Eierens: pkt ….». Finnes ingen, er det en lovlig tilstand, og den syntetiske raden over bærer testen.
+    const real = [...OWNER_POINT_ROWS].reverse().find((q) => q !== "Q-114" && ownerTagged(q).length >= 2 && STATUS_LIST.test(statusCellOf(env, q)));
+    if (real !== undefined) answerFirstOwnerPoint(env, real);
+    // De to tilstandene som før ga falsk rød velger nå ingen virkelig rad (ingen kast, ingen omskriving som ikke treffer).
+    const pick = (base: Env): string | undefined =>
+      [...OWNER_POINT_ROWS].reverse().find((q) => q !== "Q-114" && [...pointSegments(need(rowOf(base.docs.questions, q), `raden ${q}`))].filter(([, s]) => /^eier\b/.test(s.tag)).length >= 2 && STATUS_LIST.test(statusCellOf(base, q)));
+    const otherForm = OWNER_POINT_ROWS.filter((q) => q !== "Q-114").reduce((b, q) => mapLine(b, "questions", `| ${q} |`, () => `| ${q} | Syntetisk (1) [eier] a (2) [eier] b | Åpen. Alle punkter er eierens. |`), env);
+    expect(pick(otherForm)).toBeUndefined();
+    const fewLeft = OWNER_POINT_ROWS.filter((q) => q !== "Q-114").reduce((b, q) => mapLine(b, "questions", `| ${q} |`, () => `| ${q} | Syntetisk (1) [eier] a (2) [besvart (${d})] b | Åpen. Eierens: pkt 1. |`), env);
+    expect(pick(fewLeft)).toBeUndefined();
+    expect(pick(synthetic)).toBe(lastRow);
+  });
+
+  it("mapLine kaster når linjen ikke ble endret (fiksrunde 2, L-1): en selvtest som ikke endret noe er vakuøs", () => {
+    expect(() => mapLine(env, "questions", `| ${lastRow} |`, (l) => l)).toThrow(/ga ingen forskjell/);
+    expect(() => mapLine(env, "questions", `| ${lastRow} |`, (l) => l.replace("finnes-ikke-i-raden-xyz", "x"))).toThrow(/ga ingen forskjell/);
+    expect(() => mapLine(env, "questions", "| Q-99999 |", (l) => `${l} x`)).toThrow(/0 linjer begynner med/);
+    expect(mapLine(env, "questions", `| ${lastRow} |`, (l) => `${l} x`).docs.questions).not.toBe(env.docs.questions);
   });
 
   it("runbook-kryssreferansen: «Q-115 pkt 1» byttet med «Q-86 pkt 1», uten «enforce», og Q-115 pkt 1 som ikke handler om enforce, felles", () => {
