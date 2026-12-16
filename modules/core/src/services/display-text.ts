@@ -176,9 +176,12 @@ export function containsHiddenCharacters(value: unknown): boolean {
 /**
  * WP-SECFIX1 fiksrunde 1 (F8): tegn som er usynlige eller nesten usynlige uten å ligge i `Cf`: fyll-tegn (hangul U+3164, U+FFA0, U+115F, U+1160), blank braille (U+2800), combining grapheme joiner (U+034F), khmer-vokaler uten visning
  * (U+17B4, U+17B5), mongolske velgere (U+180B-U+180F) og variasjonsvelgere (U+FE00-U+FE0F, U+E0100-U+E01EF). U+FE0F tillates separat, og bare rett etter et piktogram.
+ * Fiksrunde 2 (F9): khitansk fyll-tegn (U+16FE4), tifinaghsk konsonantforbinder (U+2D7F) og musikalsk null-notehode (U+1D159) vises ikke i vanlige skrifter og ligger ikke i `Cf`. Listen er eksplisitt og ikke uttømmende:
+ * et nytt tegn uten visning føres inn her med en test.
  */
 const EXTRA_INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
-  [0x115f, 0x1160], [0x034f, 0x034f], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xfe00, 0xfe0f], [0xe0100, 0xe01ef]
+  [0x115f, 0x1160], [0x034f, 0x034f], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xfe00, 0xfe0f], [0xe0100, 0xe01ef],
+  [0x16fe4, 0x16fe4], [0x2d7f, 0x2d7f], [0x1d159, 0x1d159]
 ];
 /** Kodepunktene stå som tall i kilden (aldri som selve tegnene): ingen usynlige tegn i filen. */
 const hasExtraInvisible = (text: string): boolean => {

@@ -88,6 +88,7 @@ Feltene står i `external-text-fields.ts`. Etter en slik lesing krever en handli
 - **F5 (identitetslesingene):** `conversation_graph.read_identity` og `list_channel_links` viser motpartens adresse. Lokaldelen velges av avsenderen og har ingen lengdegrense (e-post har ikke mellomrom). Vurdert som lav risiko, ikke utelukket.
 - **F5 (verktøybeskrivelsen er uendret):** beskrivelsen av `get_infra_status` sier fortsatt «Ingen hemmeligheter eller hendelsestekst». Den er pinnet av baseline-fixturen (`description_sha`), så ordlyden er urørt i denne runden selv om svaret nå er `untrusted`. Å rette ordlyden krever regenerering av fixturen etter dens egen dokumentasjon (`DEFERRED`).
 - **F6 («ren tur» er en positiv liste):** sammendragslinjen for store filer/regneark krever at hver grunn bekreftelsen bygges med er kjent som ren; i dag er det bare `owner_action_tier` og `restricted_turn`. En ny taint-grunn, også en uten prefikset `untrusted_`, gir derfor det strenge kortet til den er ført inn i listen (`turnIsClean`) med en test. Rådets forslagsvei (`council_proposal`) og eierens finansforespørsel (`owner_finance_action_request`) bærer aldri valget om sammendragslinje.
+- **F9 (tre tegn uten visning avvises):** khitansk fyll-tegn (U+16FE4), tifinaghsk konsonantforbinder (U+2D7F) og musikalsk null-notehode (U+1D159) avvises nå i alle felt, på lik linje med de andre usynlige tegnene (de fikk før bare merknaden `[OBS ...]` i mottaker-, mål- og beløpsfelt). Listen over usynlige tegn er eksplisitt og ikke uttømmende: et nytt tegn uten visning føres inn i `display-text.ts` med en test.
 
 ## 3. Verifisering
 
@@ -106,6 +107,7 @@ Alt er testet mot lokal Postgres og fakes; ingen live-sending er kjørt. Aktuell
   `apps/api/test/secfix1-fix1-taint-note.test.ts`.
 - Fiksrunde 2: `modules/core/test/secfix1-fix2-url-display.test.ts`, `modules/core/test/secfix1-fix2-card-limits.test.ts`,
   `modules/core/test/secfix1-fix2-proto-keys.test.ts`, `modules/core/test/secfix1-fix2-clean-turn.test.ts`,
+  `modules/core/test/secfix1-fix2-invisible-chars.test.ts`,
   `modules/tool-gateway/test/secfix1-fix2-council-limits.test.ts`, `modules/tool-gateway/test/secfix1-fix2-clean-turn.test.ts`,
   `modules/business/test/secfix1-fix2-email-folding.test.ts`, `modules/business/test/secfix1-fix2-address-lists.test.ts`,
   `modules/support/test/secfix1-fix2-inbox-address-list.test.ts`.
