@@ -13,6 +13,7 @@ const DEVICE_B = "dev-ch02-b";
 const REPLY = "Hei! Jeg er Charlie (sys-fake).";
 const STREAMED = "Hovedstaden i Norge er Oslo (sys-fake).";
 const HARD_LIMIT_ORE = 300_000; // standard hardgrense (3 000 kr) i BudgetGuard: ingen flagg endres
+const APPROVAL_TEST_ORE = 250_000; // mellom godkjenningsnivået (2 000 kr) og hardgrensen
 
 async function costRows(system: System, tenantId: string, purpose: string): Promise<Row[]> {
   return (await system.rows.cost(tenantId)).filter((r) => r["purpose"] === purpose);
@@ -167,6 +168,38 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     const after = await system.rows.cost(owner.tenantId);
     expect(after.length).toBe(costBefore + 1);
     expect(after.at(-1)).toMatchObject({ kind: "model:sys-budget-seed", amount_ore: HARD_LIMIT_ORE });
+  });
+
+  flow.negative("kostnad fra forrige måned teller ikke mot månedsbudsjettet: 3 000 kr rett før månedsskiftet gir fortsatt modellsvar", async () => {
+    const tenant = await system.db.addTenant("lastmonth");
+    const device = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant, deviceId: "dev-ch02-lastmonth" });
+    await device.authorize();
+    await system.db.adminPool.query(
+      "INSERT INTO cost_events (tenant_id, task_id, session_id, kind, amount_ore, currency, at) VALUES ($1, 'task-sys-lastmonth', 'sess-sys-lastmonth', 'model:sys-budget-seed', $2, 'NOK', date_trunc('month', now()) - interval '1 second')",
+      [tenant.tenantId, HARD_LIMIT_ORE]
+    );
+    const before = system.vendors.model.chatCalls.length;
+    const res = await device.chat("hei, hva heter du?");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ reply: REPLY, routed: "model" });
+    expect(system.vendors.model.chatCalls.length).toBeGreaterThan(before);
+  });
+
+  flow.negative("godkjenningsnivået (2 500 kr denne måneden, over 2 000 kr og under hardgrensen) stopper modellkall: «blokkert» med beskjed om godkjenning, ingen modellkall", async () => {
+    const tenant = await system.db.addTenant("approval");
+    const device = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant, deviceId: "dev-ch02-approval" });
+    await device.authorize();
+    await system.db.adminPool.query("INSERT INTO cost_events (tenant_id, task_id, session_id, kind, amount_ore, currency) VALUES ($1, 'task-sys-approval', 'sess-sys-approval', 'model:sys-budget-seed', $2, 'NOK')", [tenant.tenantId, APPROVAL_TEST_ORE]);
+    const callsBefore = await settled(system);
+    const res = await device.chat("fortell meg noe");
+    expect(res.status).toBe(200);
+    const body = res.body as { reply?: string; routed?: string };
+    expect(body.routed).toBe("blocked");
+    expect(body.reply).toContain("2500 kr");
+    expect(body.reply).toMatch(/krever aktiv godkjenning/);
+    expect(await settled(system)).toBe(callsBefore);
+    const blocked = await until("trace_budget_needs_approval", () => readTrace(api.traceFile).find((r) => r["kind"] === "budget" && r["tenant_id"] === tenant.tenantId), 10_000, 100);
+    expect(blocked).toMatchObject({ name: "budget_needs_approval", metadata: { spent_ore: APPROVAL_TEST_ORE } });
   });
 
   flow.tenantProbe("budsjett og kostnad er per tenant: B svares av modellen mens A er blokkert, og ser aldri A sine kostnadsrader", async () => {

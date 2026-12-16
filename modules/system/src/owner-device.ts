@@ -1,3 +1,4 @@
+import { sign } from "node:crypto";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
 import type { SystemDb, TenantSeed } from "./system-db.ts";
 
@@ -117,6 +118,28 @@ export class OwnerDevice {
       if (match === null) throw error;
       return { ok: false, status: Number(match[1]), text: match[2] ?? "" };
     }
+  }
+
+  /**
+   * Negativ probe: SAMME signerte utfordring sendes to ganger til `/session/authorize`. Utfordringen er engangs: første kall skal gi et grant, andre
+   * kall skal avvises (replay). Returnerer begge svarene; kallene setter ikke enhetens eget grant.
+   */
+  async replayChallenge(): Promise<{ first: HttpResult; second: HttpResult }> {
+    const issued = await this.post("/devices/challenge", { device_id: this.deviceId });
+    const challenge = (issued.body as { challenge?: unknown } | undefined)?.challenge;
+    if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}:${issued.text.slice(0, 200)}`);
+    const signature = sign(null, Buffer.from(challenge, "utf8"), this.key.privateKey).toString("base64");
+    const request = {
+      channel: "api",
+      person_id: this.tenant.personId,
+      tenant_id: this.tenant.tenantId,
+      device_id: this.deviceId,
+      memory_space: "personal",
+      device_proof: { challenge, signature }
+    };
+    const first = await this.post("/session/authorize", request);
+    const second = await this.post("/session/authorize", request);
+    return { first, second };
   }
 
   async get(path: string, headers: Record<string, string> = {}): Promise<HttpResult> {

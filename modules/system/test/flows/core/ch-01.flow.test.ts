@@ -213,6 +213,60 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(report.checked.length).toBeGreaterThanOrEqual(100);
   });
 
+  flow.negative("en signert utfordring er engangs: samme bevis to ganger mot /session/authorize gir grant første gang og avvises andre gang (replay)", async () => {
+    const tenant = await system.db.addTenant("replay");
+    const device = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant, deviceId: "dev-ch01-replay" });
+    const { first, second } = await device.replayChallenge();
+    expect(first.status).toBe(200);
+    expect(first.text).toContain("grant_token");
+    expect(second.status).toBe(403);
+    expect(second.body).toMatchObject({ ok: false, reason: "device_proof_invalid" });
+    expect(second.text).not.toContain("grant_token");
+    const issued = (await system.rows.audit(tenant.tenantId)).filter((r) => r["type"] === "session_grant.issued");
+    expect(issued).toHaveLength(1);
+  });
+
+  flow.negative("fjernet medlemskap: et eksisterende grant fryser ikke tilgangen, neste /chat nektes (identiteten slås opp på nytt per forespørsel)", async () => {
+    const tenant = await system.db.addTenant("revoked");
+    const device = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant, deviceId: "dev-ch01-revoked" });
+    await device.authorize();
+    expect((await device.chat("status")).status).toBe(200);
+    const messagesBefore = (await system.rows.messages(tenant.tenantId)).length;
+    await system.db.revokeMembership(tenant);
+    const after = await device.chat("status");
+    expect(after.status).toBe(403);
+    expect(after.body).toMatchObject({ error: "identity_denied", reason: "unknown_membership" });
+    expect((await system.rows.messages(tenant.tenantId)).length).toBe(messagesBefore);
+    // De andre tenantene er upåvirket av at en annen tenants medlemskap ble fjernet.
+    expect((await deviceA.chat("status")).status).toBe(200);
+  });
+
+  flow.negative("databasen faller bort (rollen mister LOGIN og tilkoblingene avsluttes): /ready og /health blir 503, /live forblir 200, og alt er tilbake etterpå; feilen står i loggen og tillates eksplisitt", async () => {
+    const status = async (path: string): Promise<number> => (await fetch(`${api.baseUrl}${path}`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.status).catch(() => -1));
+    expect(await status("/ready")).toBe(200);
+    await system.db.adminPool.query(`ALTER ROLE ${system.db.runtimeUser} NOLOGIN`);
+    let during: { ready: number; health: number; live: number };
+    try {
+      await system.db.adminPool.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", [system.db.runtimeUser]);
+      await until("ready_503_under_utfall", async () => ((await status("/ready")) === 503 ? true : undefined), 20_000, 250);
+      during = { ready: await status("/ready"), health: await status("/health"), live: await status("/live") };
+    } finally {
+      await system.db.adminPool.query(`ALTER ROLE ${system.db.runtimeUser} LOGIN`);
+    }
+    expect(during).toEqual({ ready: 503, health: 503, live: 200 });
+    await until("ready_200_igjen", async () => ((await status("/ready")) === 200 ? true : undefined), 30_000, 250);
+    const again = await deviceA.chat("status");
+    expect(again.status).toBe(200);
+    // Utfallet står i loggen (en `_error`-linje som ikke slutter på `_failed`), og flyten tillater den uttrykkelig: alt annet i stderr er fortsatt en feil.
+    const failures = await until("pg_pool_idle_client_error_i_logg", async () => {
+      const lines = await system.startupFailures();
+      return lines.some((line) => line.includes("pg_pool_idle_client_error")) ? lines : undefined;
+    }, 15_000, 250);
+    expect(failures.every((line) => line.includes("pg_pool_idle_client_error")), failures.join("\n")).toBe(true);
+    system.allowStderr({ msg: "pg_pool_idle_client_error", reason: "flyten avbryter selv databasetilkoblingene (rollen mister LOGIN) for å bevise 503 under utfall" });
+    expect(await system.startupFailures()).toEqual([]);
+  });
+
   flow.step("ingen modellkall, ingen uventet utgående trafikk, ingen hemmeligheter i logg og ingen *_failed", async () => {
     expect(system.vendors.model.callCount).toBe(0);
     expect(await system.startupFailures()).toEqual([]);

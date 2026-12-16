@@ -115,6 +115,11 @@ med `system.allowStderr({ msg, match?, reason })`; `reason` må være en ekte be
 - **Ekte leverandører:** ingen ekte modell, Telegram, bank, e-post, kalender eller annen ekstern tjeneste; kun FakeWorld. Ikke dekket i
   modell-fakeen ennå: Anthropic `/v1/messages`, Gemini `:generateContent`, Ollama `/api/chat`; de fleste leverandørvertene har ingen fake
   (tallet står som ratchet i `hosts.guard.test.ts`).
+- **Prisberegning er ubevist:** budsjettgrensene (godkjenningsnivå og hardgrense) bevises med kostnadsrader flyten selv seeder via admin-SQL (250 000 og
+  300 000 øre), og den lokale modellen bokføres med `amount_ore=0`. Hva en hostet modell faktisk koster per token og hvordan det summeres er ikke kjørt. Testen
+  «forrige måned teller ikke» er kalenderavhengig: i januar ligger forrige måned i et annet år, så en vindusfeil «måned» til «år» kan da ikke skilles ut.
+- **Databaseutfall** er bevist for api-et (CH-01: rollen mister LOGIN, `/ready` og `/health` gir 503, `/live` 200, alt er tilbake etterpå); worker og
+  bakgrunnsløkker under utfall er ikke kjørt, og feillinjene fra utfallet må flyten tillate eksplisitt (`system.allowStderr`).
 - **Mikrofon, kamera, høyttaler og nettleser:** voice-gateway og browser-gateway startes ikke i SYS1a.
 - **Flagg PÅ:** flyter med kapabilitetsflagg (voice, full profil) er `planned`; SYS1a beviser kun baseline (alle flagg AV) pluss modellflagget i CH-02.
 - **Tid:** preloaden har en forberedt tidsflytt og registrerer lange intervaller, men full klokkeakselerasjon er ikke tatt i bruk av noen flyt.

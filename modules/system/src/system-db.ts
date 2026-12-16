@@ -162,6 +162,15 @@ export class SystemDb {
     return seed;
   }
 
+  /**
+   * Admin fjerner personens medlemskap i tenanten (en administrativ handling utenfor api-et; admin-SQL). Eksisterende enheter og grants står igjen:
+   * spørsmålet flyten stiller er om api-et fortsatt godtar dem (identiteten slås opp på nytt per forespørsel).
+   */
+  async revokeMembership(tenant: TenantSeed): Promise<void> {
+    const result = await this.adminPool.query("DELETE FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [tenant.personId, tenant.tenantId]);
+    if (result.rowCount !== 1) throw new Error(`revoke_membership_no_row:${tenant.tenantId}`);
+  }
+
   /** Engangs innrulleringsbillett via den ekte CLI-en (`enroll-ticket-main.ts`, admin-config); billetten vises kun her og lagres kun som hash. */
   async issueEnrollmentTicket(input: { tenantId: string; personId: string; deviceId: string; kind: string }): Promise<string> {
     // Eier-konfigen i env er alltid den ekte eieren (som i produksjon); `--tenant`/`--person` velger hvem billetten gjelder.
