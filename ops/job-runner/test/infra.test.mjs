@@ -781,8 +781,13 @@ describe("E: setup-network.sh (kjørt for ekte mot falsk docker/iptables)", () =
 
   it("kjører mot eksempelkonfigen uten endringer (nettverks-/proxy-verdiene er konsistente med det scriptet forventer)", async () => {
     const w = await makeWorld();
-    const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: join(INFRA, "job-runner.example.json") });
+    // eksempelkonfigen UENDRET bortsett fra vaktfilens sti (N2): ellers ville testen skrevet den ekte /run/jarvis-network-guard når den kjøres som root
+    const config = await writeConfig(w.root);
+    const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
     expect(r.status, r.stderr + r.stdout).toBe(0);
+    const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
+    const used = JSON.parse(await readFile(config, "utf8"));
+    expect({ ...used, runner: { ...used.runner, network_guard_file: undefined } }).toEqual({ ...example, runner: { ...example.runner, network_guard_file: undefined } });
   });
 });
 
