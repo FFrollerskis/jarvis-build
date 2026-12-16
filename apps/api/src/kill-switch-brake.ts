@@ -198,10 +198,30 @@ export async function routeBrake(brake: EmergencyBrakeDeps | undefined, res: Ser
     requestMarkers.set(res, decision.state);
     return undefined;
   }
+  return refusal(brake, res, identity, key, decision.reason);
+}
+
+/** Selve avslaget (felles for rutenivå og håndterer-nivå): logglinje, revisjonsrad (beste innsats) og en klientsikker kropp med KUN error/reason/request_id. */
+async function refusal(brake: EmergencyBrakeDeps | undefined, res: ServerResponse, identity: IdentityContext | undefined, key: string, reason: BrakeRefusalReason): Promise<BrakeRefusal> {
   const requestId = requestIdOf(res);
-  console.log(JSON.stringify({ msg: "effect_route_refused_kill_switch", route: key.slice(0, 200), reason: decision.reason, request_id: requestId }));
-  await auditRefusal(brake, identity, decision.reason, key.slice(0, 200));
-  return { status: 503, body: { error: "effect_blocked", reason: decision.reason, request_id: requestId } };
+  console.log(JSON.stringify({ msg: "effect_route_refused_kill_switch", route: key.slice(0, 200), reason, request_id: requestId }));
+  await auditRefusal(brake, identity, reason, key.slice(0, 200));
+  return { status: 503, body: { error: "effect_blocked", reason, request_id: requestId } };
+}
+
+/**
+ * HÅNDTERER-bremse for en MULTIPLEKSET rute (én sti, flere handlinger): ruten står i klassen `config` (forhåndsvisning, tilbakekall og liste virker under bremsen), men en handling som UTVIDER tilgang eller oppretter noe nytt
+ * (`link` på `/owner/identity-links`, `provision` på `/owner/business-tenants`) skal avvises som en `effect`-rute. Håndtereren kaller denne ETTER autentisering, eier og steg-opp og FØR bekreftelsen og FØR noe skrives, slik at en
+ * sesjon uten steg-opp får samme 403 med bremsen PÅ og AV. Gjenbruker lesingen `routeBrake` allerede har gjort for forespørselen (én lesing per forespørsel), og det samme avslaget, den samme logglinjen og den samme revisjonsraden;
+ * handlingen står i nøkkelen (`POST /sti#handling`). Uten kobling eller ved lesefeil nektes den (fail closed, som en effekt-rute). Markøren fjernes fra et avslått svar: avslaget har nøyaktig error/reason/request_id.
+ */
+export async function brakeExpandingAction(brake: EmergencyBrakeDeps | undefined, res: ServerResponse, identity: IdentityContext, action: string): Promise<BrakeRefusal | undefined> {
+  const route = requestRoutes.get(res) ?? { method: "POST", path: "(uregistrert)" };
+  if (!classNeedsBrake("effect", route.method)) return undefined;
+  const decision = decideBrake("effect", route.method, await stateOf(brake, res));
+  if (decision.kind !== "refuse") return undefined;
+  requestMarkers.delete(res);
+  return refusal(brake, res, identity, `${route.method} ${route.path}#${action}`, decision.reason);
 }
 
 /**

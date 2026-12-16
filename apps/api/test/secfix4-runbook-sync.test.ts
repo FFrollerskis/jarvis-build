@@ -36,6 +36,15 @@ describe("SECFIX4 runbook og register er enige", () => {
     });
   });
 
+  it("effekt-rutene er NØYAKTIG disse ti, i registeret OG i runbooken (en rute som stille flyttes ut av effect i begge filer feller testen)", () => {
+    const EFFECT = [
+      "/personal/family/bootstrap", "/personal/family/data-tenant", "/personal/family/delegation/grant", "/personal/family/invitation/accept", "/personal/family/invite", "/personal/family/share/grant",
+      "/vision/capture/pending", "/vision/capture/request", "/vision/capture/upload", "/worker/tick"
+    ];
+    expect(REGISTER.routes.filter((r) => r.class === "effect").map((r) => r.route.replace(/^POST /, "")).sort()).toEqual(EFFECT);
+    expect([...new Set(ticked(section("### 3.1 `effect`")).filter((t) => t.startsWith("/")))].sort()).toEqual(EFFECT);
+  });
+
   it("hver planlagt kjøring står på SIN klasse i §4 (radens jobbnavn er nøyaktig registerets for klassen), og antallet i raden stemmer", () => {
     const body = section("## 4. Planlagte kjøringer i api-prosessen");
     const jobNames = new Set(REGISTER.jobs.map((j) => j.job));

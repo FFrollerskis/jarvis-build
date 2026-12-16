@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ROUTE_CLASSES, brakeRegister, classNeedsBrake, decideBrake, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, underBrake, withBrakeMarker,
+  ROUTE_CLASSES, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, underBrake, withBrakeMarker,
   type BrakeReader, type BrakeState, type RouteClass
 } from "../src/kill-switch-brake.ts";
 
@@ -63,7 +63,7 @@ describe("SECFIX4 register: streng parser", () => {
       return out;
     };
     expect(reg.routes.size).toBe(134);
-    expect(count(reg.routes)).toEqual({ effect: 4, config: 25, stop: 9, read: 47, guarded: 31, inbound: 9, exempt: 9 });
+    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 9, read: 47, guarded: 31, inbound: 9, exempt: 9 });
     expect(reg.jobs.size).toBe(45);
     expect(count(reg.jobs)).toEqual({ effect: 11, guarded: 10, config: 10, stop: 8, exempt: 5, read: 1 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)
@@ -138,7 +138,7 @@ describe("SECFIX4 avgjørelsen (ren): klasse x metode x tilstand", () => {
       for (const state of STATES) expect(asExpected(decideBrake(cls, method, state)), `${key} ${state}`).toBe(TABLE[cls][state]);
       expect(decideBrake(cls, method, "off").kind, `${key}: AV er uendret`).toBe("proceed");
     }
-    expect(effects).toBe(4);
+    expect(effects).toBe(10);
   });
 });
 
@@ -287,6 +287,68 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
     expect((await attempt("POST", "/vision/capture/request", { killSwitch: reader("on") }, IDENTITY)).out?.body.reason).toBe("kill_switch_active");
     expect((await attempt("POST", "/vision/capture/request", { killSwitch: reader("off"), pool }, IDENTITY)).out).toBeUndefined();
     expect(queries).toEqual([]);
+  });
+});
+
+describe("SECFIX4 F1b brakeExpandingAction: håndterer-bremse for en handling som utvider tilgang på en multipleksert config-rute", () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined); });
+  afterEach(() => { logSpy.mockRestore(); });
+  const refusedLogs = (): Array<Record<string, unknown>> => logSpy.mock.calls.map((c: unknown[]) => JSON.parse(String(c[0])) as Record<string, unknown>).filter((l: Record<string, unknown>) => l["msg"] === "effect_route_refused_kill_switch");
+  /** Som i server.ts: rutekroken (config-ruten leser og merker) kjører først, deretter håndtereren. */
+  const run = async (brake: { killSwitch: BrakeReader; pool?: pg.Pool } | undefined, method = "POST", path = "/owner/identity-links") => {
+    const res = fakeRes();
+    registerBrakeRoute(res, method, path);
+    const hook = await routeBrake(brake, res, IDENTITY);
+    const out = await brakeExpandingAction(brake, res, IDENTITY, "link");
+    return { res, hook, out };
+  };
+
+  it("AV: slipper gjennom; PÅ/ulesbar/manglende kobling: 503 effect_blocked med KUN error/reason/request_id (fail closed som en effekt-rute)", async () => {
+    expect((await run({ killSwitch: reader("off") })).out).toBeUndefined();
+    expect((await run({ killSwitch: reader("on") })).out).toEqual({ status: 503, body: { error: "effect_blocked", reason: "kill_switch_active", request_id: "req-1" } });
+    expect((await run({ killSwitch: reader("throws") })).out?.body.reason).toBe("kill_switch_unreadable");
+    expect((await run(undefined)).out?.body.reason).toBe("kill_switch_unreadable");
+  });
+
+  it("deler lesingen med rutekroken: ÉN lesing per forespørsel selv om begge kalles; markøren fra config-kroken FJERNES fra det avslåtte svaret (avslaget er byte-likt effekt-rutenes)", async () => {
+    const calls = { n: 0 };
+    const { res, hook, out } = await run({ killSwitch: reader("on", calls) });
+    expect(hook).toBeUndefined();
+    expect(out?.status).toBe(503);
+    expect(calls.n).toBe(1);
+    expect(withBrakeMarker(res, out?.body)).toEqual(out?.body);
+    expect(Object.keys(withBrakeMarker(res, out?.body) as object).sort()).toEqual(["error", "reason", "request_id"]);
+  });
+
+  it("uten avslag beholdes markøren (forhåndsvisning/tilbakekall/liste virker og bærer kill_switch)", async () => {
+    const res = fakeRes();
+    registerBrakeRoute(res, "POST", "/owner/identity-links");
+    await routeBrake({ killSwitch: reader("on") }, res, IDENTITY);
+    expect(withBrakeMarker(res, { ok: true })).toEqual({ ok: true, kill_switch: "active" });
+  });
+
+  it("logglinje og revisjonsrad som for en effekt-rute, med handlingen i nøkkelen (POST /sti#handling); en revisjonsfeil eller manglende pool endrer ikke avslaget", async () => {
+    const { pool, queries } = recordingPool();
+    expect((await run({ killSwitch: reader("on"), pool })).out?.body.reason).toBe("kill_switch_active");
+    expect(refusedLogs()).toEqual([{ msg: "effect_route_refused_kill_switch", route: "POST /owner/identity-links#link", reason: "kill_switch_active", request_id: "req-1" }]);
+    const audit = queries.find((q) => /INSERT INTO audit_events/.test(q.sql));
+    expect(audit?.params).toEqual(expect.arrayContaining(["t-1", "p-1", "tool.denied", "DENY", "kill_switch_active", "api_route", "POST /owner/identity-links#link"]));
+    const failing = recordingPool({ failConnect: true });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect((await run({ killSwitch: reader("on"), pool: failing.pool })).out?.status).toBe(503);
+    errSpy.mockRestore();
+    expect((await run({ killSwitch: reader("on") })).out?.status).toBe(503);
+  });
+
+  it("en lesemetode leser aldri bremsen via håndtereren (GET), og en uregistrert respons behandles som en uregistrert POST", async () => {
+    const calls = { n: 0 };
+    const res = fakeRes();
+    registerBrakeRoute(res, "GET", "/owner/identity-links");
+    expect(await brakeExpandingAction({ killSwitch: reader("on", calls) }, res, IDENTITY, "link")).toBeUndefined();
+    expect(calls.n).toBe(0);
+    expect((await brakeExpandingAction({ killSwitch: reader("on") }, fakeRes(), IDENTITY, "link"))?.body.reason).toBe("kill_switch_active");
+    expect(refusedLogs().at(-1)?.["route"]).toBe("POST (uregistrert)#link");
   });
 });
 

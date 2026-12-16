@@ -21,8 +21,8 @@ så aldri bremsen. Dette arbeidet gir dem den SAMME bremsen (samme durable kilde
 
 | Klasse | Betydning | Ruter | Jobber |
 |---|---|---|---|
-| `effect` | starter jobb/opptak/utsendelse/leverandørkall utenfor databasen (eller åpner et henteoppdrag for en agent) | avvises: `503 {"error":"effect_blocked","reason":"kill_switch_active","request_id":...}` FØR noe skrives eller køes | hoppes over med logg, kjøringen regnes som fullført for dagen (se §5) |
-| `config` | ren konfig/tilstand i Jarvis (kun databasen) | virker; objektsvaret får `kill_switch: "active"` (eller `"unreadable"`) | - |
+| `effect` | starter jobb/opptak/utsendelse/leverandørkall utenfor databasen (eller åpner et henteoppdrag for en agent), ELLER utvider tilgang, eksponering eller fullmakt (deling, delegering, medlemskap, nye koblinger) | avvises: `503 {"error":"effect_blocked","reason":"kill_switch_active","request_id":...}` FØR noe skrives eller køes | hoppes over med logg, kjøringen regnes som fullført for dagen (se §5) |
+| `config` | ren konfig/tilstand i Jarvis (kun databasen) som IKKE utvider tilgang, eksponering eller fullmakt | virker; objektsvaret får `kill_switch: "active"` (eller `"unreadable"`) | - |
 | `stop` | reduserer risiko (fjerne, trekke tilbake, avslå, slette etter retensjon) | virker alltid, ingen bremseavhengighet | kjører som før |
 | `read` | leser kun | uberørt | kjører som før |
 | `guarded` | håndheves allerede nedstrøms (`ToolGateway.execute`, `policy.authorize` eller egen stoppvakt); `enforced_by` i registeret peker på punktet | uberørt (ingen dobbelthåndtering) | kjører som før |
@@ -38,7 +38,7 @@ revisjonsfeil endrer ALDRI avgjørelsen. Avvisningen skjer ETTER autentisering (
 
 Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute). Under står hver rute på sin klasse; vakttesten `apps/api/test/secfix4-runbook-sync.test.ts` feller at denne listen og registeret går fra hverandre.
 
-### 3.1 `effect` (4): avvises med 503 mens bremsen er på
+### 3.1 `effect` (10): avvises med 503 mens bremsen er på
 
 | Rute | Hvorfor `effect` | Mens bremsen er PÅ |
 |---|---|---|
@@ -46,14 +46,31 @@ Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute).
 | `/vision/capture/pending` | enhetens hentepunkt for opptaksoppdrag | 503; ingen oppdrag leveres til enheten (køen er frosset) |
 | `/vision/capture/upload` | lagrer bildet og sender det til modellen (klassifisering) | 503; ingenting lagres, ingen modellkall |
 | `/worker/tick` | KUN dev (`enableDevRoutes`): kjører køen én runde uten grant | 503; køen røres ikke (rutesjekken kjører uten grant) |
+| `/personal/family/bootstrap` | oppretter eierens familiekrets: utvider tilgang eller eksponering | 503; ingen medlemsrad |
+| `/personal/family/invite` | oppretter en invitasjon til kretsen | 503; ingen invitasjon |
+| `/personal/family/invitation/accept` | aksepterer en invitasjon og blir medlem | 503; invitasjonen blir stående ventende, ingen medlemsrad |
+| `/personal/family/data-tenant` | velger hvilken tenant delt innsyn leses fra | 503; valget er uendret |
+| `/personal/family/share/grant` | gir innsyn til en annen | 503; ingen deling |
+| `/personal/family/delegation/grant` | gir en annen fullmakt til å handle på vegne av prinsipalen | 503; ingen delegering |
 
-### 3.2 `config` (25): virker, svaret bærer `kill_switch`
+De seks familieutvidende rutene avvises i den GENERELLE rutekroken (etter at grantet er verifisert, FØR trinn-opp-kravet og domenelogikken i håndtereren): en autentisert sesjon uten steg-opp får derfor 503 med bremsen på og 403 `step_up_required` med bremsen av (samme avveining som for en ikke-eier, se §7).
+Det som REDUSERER tilgang virker alltid med bremsen på (`stop`, §3.3): tilbakekalle deling og delegering, trekke tilbake eller avslå en invitasjon, fjerne et medlem, forlate kretsen.
+
+### 3.2 `config` (19): virker, svaret bærer `kill_switch`
 
 `/owner/business-tenants`, `/owner/identity-links`, `/incidents/create`, `/incidents/evidence/add`, `/incidents/diagnosis/create`, `/vision/cameras/register`, `/vision/cameras/update`, `/vision/retention/set`,
 `/situations/signals/subscriptions/subscribe`, `/situations/signals/subscriptions/set-enabled`, `/situations/signals/quiet-bypass`, `/situations/signals/feedback`, `/situations/signals/rule-tuning/reset`,
-`/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/bootstrap`, `/personal/family/invite`, `/personal/family/invitation/accept`, `/personal/family/data-tenant`, `/personal/family/share/grant`,
-`/personal/family/delegation/grant`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`.
-Rutene som UTVIDER eksponering eller fullmakt (`/personal/family/share/grant`, `/personal/family/delegation/grant`, `/owner/identity-links`) er de en flate bør kreve typet bekreftelse for når `kill_switch` er satt.
+`/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`.
+
+**Flere handlinger på én sti.** To av disse rutene har handlinger som bare delvis er rene konfig: `/owner/identity-links` (`preview`, `revoke` og `list` virker under bremsen; `link` kobler en ekstern identitet til en person og AVVISES) og
+`/owner/business-tenants` (`preview` virker; `provision` oppretter en ny tenant og AVVISES). Håndtereren kaller `brakeExpandingAction` (`apps/api/src/kill-switch-brake.ts`) ETTER autentisering, eier og steg-opp og FØR bekreftelsen og FØR noe skrives:
+samme 503 `effect_blocked`, samme logglinje (`effect_route_refused_kill_switch`, med `#link`/`#provision` bak stien) og samme revisjonsrad som en effekt-rute, og samme lesing av bremsen (én per forespørsel). Uten bremsekobling eller ved lesefeil nektes de to handlingene (fail closed).
+En sesjon uten steg-opp får 403 `step_up_required` både med bremsen på og av (steg-opp kommer før bremsen i disse to håndtererne).
+
+**Gjennomgang av alle `config`-ruter (F1c).** Hver rute er lest mot spørsmålet «utvider den tilgang, eksponering, fullmakt eller legitimasjon?». Funnet og flyttet til `effect` (§3.1): de seks familieutvidende rutene. Funnet og bremset i håndtereren: de to handlingene over.
+Gjennomgått, ingen flere: hendelsesregisteret (tre ruter: rader i Jarvis' egen database), kamerakonfigurasjon og retensjon (tre: konfig og lagringstid, selve opptaket er `effect`), signalabonnement og -innstillinger (fem: levering skjer via gatewayen), ledger-avgjørelsen (én:
+registrerer eierens manuelle avgjørelse og kaller aldri en leverandør; en eventuell ny kjøring går uansett gjennom gatewayen), helseinnmating (én: enhetssignert inntak av egne data), og familiens lister, listepunkter og hendelser (fire: delt innhold uten endring av hvem som har tilgang; en «på vegne av»-handling krever en delegering, og den kan ikke gis under bremsen).
+Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med bremsen på, med vilje; om den skal bremses er eierens beslutning (§7).
 
 ### 3.3 `stop` (9): virker alltid
 
@@ -128,6 +145,7 @@ Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og
 | `/chat` selve modellkallet | **PARTIAL** | alle VERKTØYKALL går gjennom gatewayen og nektes; samtalen er med vilje ikke bremset (eieren må kunne snakke med Jarvis for å slå bremsen av) |
 | webhook-utløste leverandørhentinger (`inbound`) | **PARTIAL** | selve mottaket er passivt og endres aldri; en henting som en webhook måtte utløse er ikke kartlagt i denne pakken |
 | `evolution-radar-sweep` og `memory-reembed-boot-kick` | **PARTIAL (bevis)** | `underBrake` er koblet og låst av vakttest + enhetstest; flyttesten viser hopp-loggen for de syv daglige jobbene og `executive-drain`, ikke for disse to (radaren krever konfigurerte kilder, oppstartskicket en ikke-lokal embedding-modell) |
+| innrullering av ny enhet (`exempt`) | **TVIL, eierens beslutning** | den utvider hvilke enheter som kan få en sesjon, men en eier som har mistet enheten må kunne komme inn igjen mens bremsen er på; står som `exempt` med `why` til eieren har bestemt |
 | `/recovery/*` i klasse `exempt` | **TVIL, eierens beslutning** | strengeste regel («tvil er `effect`») ville avvise dem; da kan eieren utestenges mens bremsen er på. Står som `exempt` med `why` til eieren har bestemt |
 | `kill_switch`-feltet i flater | **NOT_BUILT** | ingen flate (nettleser/app) leser feltet og krever typet bekreftelse ennå |
 | en autentisert ikke-eier | merknad | mens bremsen er på får en autentisert ikke-eier 503 `effect_blocked` på en `effect`-rute i stedet for 403 `owner_required` (bremsen leses etter autentisering, før eierportene) |

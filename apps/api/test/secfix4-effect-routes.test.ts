@@ -17,10 +17,18 @@ const EFFECT_ROUTES = REGISTER.routes.filter((r) => r.class === "effect").map((r
 
 type Mode = "on" | "off" | "throws";
 const state: { mode: Mode; reads: number } = { mode: "off", reads: 0 };
-const counters = { requestCapture: 0, listPending: 0, submitUpload: 0, drain: 0, registerCamera: 0, updateCamera: 0, removeCamera: 0, listCameras: 0 };
+const counters = {
+  requestCapture: 0, listPending: 0, submitUpload: 0, drain: 0, registerCamera: 0, updateCamera: 0, removeCamera: 0, listCameras: 0,
+  famBootstrap: 0, famInvite: 0, famAccept: 0, famDataTenant: 0, famShare: 0, famDelegation: 0
+};
 const resetCounters = (): void => { for (const k of Object.keys(counters) as Array<keyof typeof counters>) counters[k] = 0; };
 
 const CAPTURE_REQUEST = { request_id: "req-fixed", camera_id: "cam-1", device_id: "dev-1", state: "pending", requested_at: "2026-12-16T10:00:00.000Z", expires_at: "2026-12-16T10:02:00.000Z", resolved_at: null };
+/** Syntetiske svar fra den falske familietjenesten (kun form; ingen ekte personer). */
+const FAMILY_MEMBER = { person_id: "p-owner", role: "owner", tenant_id: "t-1" };
+const FAMILY_INVITATION = { invitation_id: "inv-fixed", invitee_person_id: "p-guest", role: "adult", state: "pending" };
+const FAMILY_SHARE = { share_id: "shr-fixed", viewer_person_id: "p-guest", category: "location", state: "active" };
+const FAMILY_DELEGATION = { family_delegation_id: "fdl-fixed", agent_person_id: "p-guest", scope: "shared_lists", state: "active" };
 
 interface Probe { token: string | null; body: Record<string, unknown>; offStatus: number; offBody: unknown; effect: () => number }
 const PROBES: Readonly<Record<string, Probe>> = {
@@ -30,7 +38,14 @@ const PROBES: Readonly<Record<string, Probe>> = {
     token: "phone", body: { request_id: "req-fixed", media_type: "image/jpeg", byte_length: 4, sha256: "0".repeat(64), issued_at: "2026-12-16T10:00:00.000Z", signature: "sig", data_base64: "AAAAAA==" }, offStatus: 200,
     offBody: { ok: true, data: { request: { request_id: "req-fixed", state: "fulfilled" }, outcome: { status: "recorded", reason: "ok", classification_status: "classified", detection_count: 1, snapshot_stored: true, inventory_skipped: 0 } } }, effect: () => counters.submitUpload
   },
-  "POST /worker/tick": { token: null, body: {}, offStatus: 200, offBody: { ran: 3 }, effect: () => counters.drain }
+  "POST /worker/tick": { token: null, body: {}, offStatus: 200, offBody: { ran: 3 }, effect: () => counters.drain },
+  // Rutene som UTVIDER tilgang, eksponering eller fullmakt (F1): samme krav som de andre effekt-rutene.
+  "POST /personal/family/bootstrap": { token: "owner", body: {}, offStatus: 200, offBody: { member: FAMILY_MEMBER }, effect: () => counters.famBootstrap },
+  "POST /personal/family/invite": { token: "owner", body: { invitee_person_id: "p-guest", role: "adult" }, offStatus: 200, offBody: { invitation: FAMILY_INVITATION }, effect: () => counters.famInvite },
+  "POST /personal/family/invitation/accept": { token: "owner", body: { invitation_id: "inv-fixed" }, offStatus: 200, offBody: { member: FAMILY_MEMBER }, effect: () => counters.famAccept },
+  "POST /personal/family/data-tenant": { token: "owner", body: { data_tenant_id: "t-data" }, offStatus: 200, offBody: { member: FAMILY_MEMBER }, effect: () => counters.famDataTenant },
+  "POST /personal/family/share/grant": { token: "owner", body: { viewer_person_id: "p-guest", category: "location" }, offStatus: 200, offBody: { share: FAMILY_SHARE }, effect: () => counters.famShare },
+  "POST /personal/family/delegation/grant": { token: "owner", body: { agent_person_id: "p-guest", scope: "shared_lists" }, offStatus: 200, offBody: { delegation: FAMILY_DELEGATION }, effect: () => counters.famDelegation }
 };
 
 const GRANTS: Record<string, Record<string, string>> = {
@@ -65,6 +80,19 @@ function depsWith(brake: "wired" | "absent", auditPoolThrows = false): ApiDeps {
       lastSeen: {},
       inventory: {},
       maxUploadBytes: 64 * 1024
+    },
+    personal: {
+      family: {
+        ownerPersonId: "p-owner",
+        service: {
+          bootstrapOwner: async () => { counters.famBootstrap += 1; return FAMILY_MEMBER; },
+          invite: async () => { counters.famInvite += 1; return FAMILY_INVITATION; },
+          acceptInvitation: async () => { counters.famAccept += 1; return FAMILY_MEMBER; },
+          setDataTenant: async () => { counters.famDataTenant += 1; return FAMILY_MEMBER; },
+          grantShare: async () => { counters.famShare += 1; return FAMILY_SHARE; },
+          grantDelegation: async () => { counters.famDelegation += 1; return FAMILY_DELEGATION; }
+        }
+      }
     }
   } as unknown as ApiDeps;
 }

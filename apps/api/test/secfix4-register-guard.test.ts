@@ -52,10 +52,11 @@ describe("SECFIX4 register: form og innhold", () => {
     }
   });
 
-  it("kandidat 1 og de fire effekt-rutene er klassifisert som effect (strengeste), og tvilstilfellene står der", () => {
-    expect([...ROUTES.values()].filter((r) => r.class === "effect").map((r) => r.route).sort()).toEqual(
-      ["POST /vision/capture/pending", "POST /vision/capture/request", "POST /vision/capture/upload", "POST /worker/tick"]
-    );
+  it("kandidat 1, de fire effekt-rutene og de seks rutene som utvider tilgang/eksponering/fullmakt er klassifisert som effect (strengeste), og tvilstilfellene står der", () => {
+    expect([...ROUTES.values()].filter((r) => r.class === "effect").map((r) => r.route).sort()).toEqual([
+      "POST /personal/family/bootstrap", "POST /personal/family/data-tenant", "POST /personal/family/delegation/grant", "POST /personal/family/invitation/accept", "POST /personal/family/invite", "POST /personal/family/share/grant",
+      "POST /vision/capture/pending", "POST /vision/capture/request", "POST /vision/capture/upload", "POST /worker/tick"
+    ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
       "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
@@ -201,6 +202,28 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(start, "resolveFromGrant finnes").toBeGreaterThan(0);
     expect(has(body, /routeBrake\(/), "server.ts: resolveFromGrant kaller routeBrake").toBe(true);
     expect(body.indexOf("routeBrake("), "routeBrake kommer ETTER verifisering av grant").toBeGreaterThan(body.indexOf("grants.verify("));
+  });
+
+  it("de to multipleksede rutene kaller håndterer-bremsen for den utvidende handlingen: ETTER steg-opp, FØR bekreftelsen og FØR skrivingen (en `active`-sesjon får samme 403 med bremsen PÅ og AV)", () => {
+    const oidc = code("apps/api/src/oidc-routes.ts");
+    const links = oidc.slice(oidc.indexOf("async function handleLinks("));
+    expect(links.length, "handleLinks finnes").toBeGreaterThan(100);
+    const brakeAt = links.indexOf('h.brakeExpanding(identity, "link")');
+    expect(brakeAt, "oidc-routes.ts: link kalles gjennom h.brakeExpanding").toBeGreaterThan(0);
+    expect(brakeAt, "ETTER steg-opp").toBeGreaterThan(links.indexOf("ownerStepUpDenial("));
+    expect(brakeAt, "FØR bekreftelsen").toBeLessThan(links.indexOf('body["confirm"] !== phrase'));
+    expect(brakeAt, "FØR skrivingen").toBeLessThan(links.indexOf("deps.links.createLink("));
+    const server = code("apps/api/src/server.ts");
+    const from = server.indexOf('url.pathname === "/owner/business-tenants"');
+    expect(from, "business-tenants-grenen finnes").toBeGreaterThan(0);
+    const handler = server.slice(from, server.indexOf('url.pathname === "/confirmations"', from));
+    const callAt = handler.indexOf('brakeExpandingAction(deps.emergencyBrake, res, identity, "provision")');
+    expect(callAt, "server.ts: provision kalles gjennom brakeExpandingAction(deps.emergencyBrake, res, identity, ...)").toBeGreaterThan(0);
+    expect(callAt, "ETTER steg-opp").toBeGreaterThan(handler.indexOf('stepUpDenial(identity, "provision_business_tenant")'));
+    expect(callAt, "ETTER forhåndsvisningen (som virker under bremsen)").toBeGreaterThan(handler.indexOf('action === "preview"'));
+    expect(callAt, "FØR bekreftelsen").toBeLessThan(handler.indexOf('parsedBody["confirm"] !== true'));
+    expect(callAt, "FØR skrivingen").toBeLessThan(handler.indexOf("provisionBusinessTenant("));
+    expect(has(server, /brakeExpanding:\s*async\s*\(identity,\s*action\)\s*=>\s*\{[^}]{0,300}brakeExpandingAction\(deps\.emergencyBrake,\s*res,\s*identity,\s*action\)/), "server.ts: OidcRouteHelpers.brakeExpanding bruker den delte bremsen og res").toBe(true);
   });
 
   it("server.ts: createApiServer leser og validerer registeret ved oppstart (en ugyldig eller manglende fil stopper her, aldri midt i en forespørsel)", () => {

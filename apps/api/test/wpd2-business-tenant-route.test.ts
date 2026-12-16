@@ -51,6 +51,8 @@ function makeDeps(withFeature: boolean): ApiDeps {
       })
     },
     owner: { tenant_id: OWNER_TENANT, person_id: OWNER_PERSON },
+    // WP-SECFIX4: `provision` kalles gjennom nødbremsen (fail closed uten kobling); bryteren er AV her, så ruten oppfører seg som før.
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     ...(withFeature ? { businessTenants: { pool: app } } : {})
   } as unknown as ApiDeps;
 }

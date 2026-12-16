@@ -37,7 +37,7 @@ import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-rou
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
-import { brakeRegister, registerBrakeRoute, routeBrake, withBrakeMarker, type EmergencyBrakeDeps } from "./kill-switch-brake.ts";
+import { brakeExpandingAction, brakeRegister, registerBrakeRoute, routeBrake, withBrakeMarker, type EmergencyBrakeDeps } from "./kill-switch-brake.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
 import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
@@ -1476,6 +1476,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       res,
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      brakeExpanding: async (identity, action) => {
+        const refused = await brakeExpandingAction(deps.emergencyBrake, res, identity, action);
+        if (refused === undefined) return false;
+        json(res, refused.status, refused.body);
+        return true;
+      },
       json: (status, body, headers) => json(res, status, body, headers),
       requestId: () => requestIdOf(res)
     });
@@ -1553,6 +1559,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (action === "preview") {
       return json(res, 200, { ok: true, data: { plan, writes: false, confirm_tenant_id_required: plan.tenant_id } });
     }
+    // WP-SECFIX4 (F1b): `provision` oppretter en ny tenant (utvider tilgang) og nektes som en effekt-rute mens nødbremsen er på: etter eier og steg-opp, FØR bekreftelsen og FØR noe skrives. `preview` virker.
+    const braked = await brakeExpandingAction(deps.emergencyBrake, res, identity, "provision");
+    if (braked !== undefined) return json(res, braked.status, braked.body);
     if (parsedBody["confirm"] !== true || parsedBody["confirm_tenant_id"] !== plan.tenant_id) {
       return json(res, 409, { error: "confirmation_required", data: { plan, writes: false, confirm_tenant_id_required: plan.tenant_id }, request_id: requestIdOf(res) });
     }
