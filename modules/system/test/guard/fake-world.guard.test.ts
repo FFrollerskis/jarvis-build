@@ -87,6 +87,22 @@ describe("FakeWorld: modell-leverandøren (OpenAI-kompatibel)", () => {
     const res = await post("/model/x/v1/chat/completions", JSON.stringify({ prompt: "x" }));
     expect(res.status).toBe(400);
   });
+
+  it("strukturerte kall (response_format, minneuttrekket) har egen kø og standard: et chat-steg spises aldri av dem", async () => {
+    vendors.model.script({ kind: "reply", text: "chat-svaret" });
+    const structured = await post("/model/x/v1/chat/completions", chatBody({ response_format: { type: "json_schema", json_schema: { name: "uttrekk", schema: {} } } }));
+    const structuredText = ((await structured.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content;
+    expect(JSON.parse(structuredText as string)).toEqual({ candidates: [] });
+    const chat = await post("/model/x/v1/chat/completions", chatBody());
+    expect(((await chat.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("chat-svaret");
+    expect(vendors.model.calls.map((c) => c.structured)).toEqual([true, false]);
+    expect(vendors.model.chatCalls).toHaveLength(1);
+    vendors.model.scriptStructured({ kind: "reply", text: '{"candidates":[{"x":1}]}' });
+    const scripted = await post("/model/x/v1/chat/completions", chatBody({ response_format: { type: "json_object" } }));
+    expect(((await scripted.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe('{"candidates":[{"x":1}]}');
+    vendors.model.reset();
+    expect(vendors.model.calls).toHaveLength(0);
+  });
 });
 
 describe("FakeWorld: uventet trafikk teller", () => {

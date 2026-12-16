@@ -5,7 +5,7 @@ import { API_SRC_DIR } from "./paths.ts";
 /**
  * Rutetabellen slik `apps/api/src/server.ts` skriver den: hver `url.pathname === "<literal>"` (med metoden på samme linje), konstantene den
  * importerer, komms-webhook-kartet og ett eksempel per delegert rutemodul (`startsWith`-prefiks). Bruken: XX-01 sonderer HVER literal mot den
- * ekte api-prosessen uten identitet og sammenligner med den innsjekkede tabellen (test/flows/core/xx-01.routes.json); en ny rute i server.ts uten
+ * ekte api-prosessen uten identitet og sammenligner med den innsjekkede tabellen (test/fixtures/baseline-routes.json); en ny rute i server.ts uten
  * oppdatert tabell feiler testen (ingen stille drift).
  */
 
