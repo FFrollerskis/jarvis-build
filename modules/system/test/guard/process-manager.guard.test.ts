@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NODE_FLAGS } from "../../src/paths.ts";
 import { cmdlineOf, readProc } from "../../src/proc-table.ts";
-import { ProcessManager, hardExitCleanupCount, onHardExit, type ManagedProcess, type ProcessSpec } from "../../src/process-manager.ts";
+import { CappedHistory, ProcessManager, hardExitCleanupCount, onHardExit, type ManagedProcess, type ProcessSpec } from "../../src/process-manager.ts";
 import { TEST_ONLY_ENV, type ServiceName } from "../../src/profile.ts";
 import { sleep, until } from "../../src/util.ts";
 import { FakeWorld } from "../../src/world/fake-world.ts";
@@ -85,6 +85,13 @@ describe("ProcessManager: oppstartsforsøk (hva som prøves på nytt)", () => {
     expect(p.generation).toBe(3);
   }, 60_000);
 
+  it("to manglende hooks av ni er nok til å avbryte (grensen er én, ikke «de fleste»), og feilen navngir nøyaktig de to", async () => {
+    const p = probe("two-missing-hooks", "idle-probe.mjs", [], { preload: true, preloadPath: join(SUPPORT, "two-missing-preload.mjs"), handshakeTimeoutMs: 5_000, startupTimeoutsMs: [5_000] });
+    await expect(p.start()).rejects.toThrow(/sys_preload_not_active[\s\S]*hooks_missing:dgram,binding(?![\w,])/);
+    await p.stop();
+    expect(p.alive()).toBe(false);
+  }, 60_000);
+
   it("en tidsfrist prøves på nytt, tre forsøk totalt, og ingen prosess blir stående", async () => {
     const p = probe("retry-timeout", "idle-probe.mjs", [], { readiness: { phrase: "denne-frasen-skrives-aldri" }, startupTimeoutsMs: [300, 300, 300] });
     await expect(p.start()).rejects.toThrow(/forsøk 1: timeout:[\s\S]*forsøk 2: timeout:[\s\S]*forsøk 3: timeout:/);
@@ -99,6 +106,66 @@ describe("ProcessManager: oppstartsforsøk (hva som prøves på nytt)", () => {
     expect(p.generation, "første forsøk feilet på håndtrykket, andre lyktes").toBe(2);
     expect(p.alive()).toBe(true);
     await p.stop();
+  }, 60_000);
+});
+
+describe("ProcessManager: historikken mister aldri den tidlige feillinjen, og et nytt forsøk får ny port", () => {
+  it("CappedHistory: kort tekst er uberørt; over taket beholdes starten uavkortet, halen er siste del, og det utelatte telles", () => {
+    const h = new CappedHistory(10, 20);
+    h.push("0123456789");
+    h.push("abcdefghij");
+    expect(h.toString()).toBe("0123456789abcdefghij");
+    h.push("KLMNO");
+    h.push("pqrstUV");
+    const text = h.toString();
+    expect(text.startsWith("0123456789")).toBe(true);
+    expect(text.endsWith("abcdefghijKLMNOpqrstUV".slice(-20))).toBe(true);
+    expect(text).toContain("--- 2 tegn utelatt ---");
+    const split = new CappedHistory(4, 6);
+    split.push("ab");
+    split.push("cdefgh");
+    expect(split.toString()).toBe("abcdefgh");
+    split.push("ijkl");
+    expect(split.toString()).toBe("abcd\n--- 2 tegn utelatt ---\nghijkl");
+  });
+
+  it("en tidlig stderr-linje overlever mer enn 4 MB senere stderr i allStderr() og allOutput() (og dermed i startupFailures)", async () => {
+    const p = probe("flood", "flood-probe.mjs", [], { readiness: { phrase: "FLOOD_DONE" } });
+    await p.start();
+    await p.flush();
+    for (const text of [p.allStderr(), p.allOutput()]) {
+      expect(text).toContain("EARLY_ERROR_LINE zz_early_failure");
+      expect(text).toContain("LATE_ERROR_LINE zz_late_failure");
+      expect(text).toContain("tegn utelatt");
+    }
+    expect(p.output().includes("EARLY_ERROR_LINE")).toBe(false);
+    await p.stop();
+  }, 60_000);
+
+  it("perAttempt kalles før HVERT forsøk med forsøksnummeret (0, 1, 2), og det som returneres gjelder for forsøket", async () => {
+    const calls: number[] = [];
+    const p = probe("per-attempt", "idle-probe.mjs", [], {
+      readiness: { phrase: "denne-frasen-skrives-aldri" },
+      startupTimeoutsMs: [300, 300, 20_000],
+      perAttempt: async (attempt) => {
+        calls.push(attempt);
+        return { env: env(), readiness: attempt < 2 ? { phrase: "denne-frasen-skrives-aldri" } : { phrase: "IDLE_PROBE_READY" } };
+      }
+    });
+    await p.start();
+    expect(calls).toEqual([0, 1, 2]);
+    expect(p.generation, "to forsøk feilet på tidsfristen, det tredje fikk riktig frase").toBe(3);
+    expect(p.alive()).toBe(true);
+    await p.stop();
+  }, 60_000);
+
+  it("perAttempt som kaster gir en vanlig oppstartsfeil, ikke en henging", async () => {
+    const p = probe("per-attempt-throws", "idle-probe.mjs", [], {
+      readiness: IDLE,
+      perAttempt: () => Promise.reject(new Error("ingen_ledig_port"))
+    });
+    await expect(p.start()).rejects.toThrow(/prosess_start_feilet:per-attempt-throws[\s\S]*ingen_ledig_port/);
+    expect(p.alive()).toBe(false);
   }, 60_000);
 });
 

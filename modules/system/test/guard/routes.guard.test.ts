@@ -81,6 +81,15 @@ describe("extractRouteLiterals", () => {
     expect(() => extractRouteLiterals(SERVER.replace("COMMS_WEBHOOK_ROUTES", "ANNET_KART"), read)).toThrow("route_extract_comms_webhook_map_missing");
   });
 
+  it("KASTER for et webhook-kart uten ett eneste oppslag (tomt kart er en feil, ikke «ingen webhook-ruter»), mens ett oppslag er nok", () => {
+    const emptied = SERVER.replace(/\["\/webhooks\/aa", handlerA\],\s*\["\/webhooks\/bb", handlerB\]/, "");
+    expect(emptied).not.toBe(SERVER);
+    expect(() => extractRouteLiterals(emptied, read)).toThrow("route_extract_comms_webhook_map_empty");
+    const one = SERVER.replace(/,\s*\["\/webhooks\/bb", handlerB\]/, "");
+    expect(one).not.toBe(SERVER);
+    expect(extractRouteLiterals(one, read).some((r) => r.path === "/webhooks/aa")).toBe(true);
+  });
+
   it("ingen modulprøve funnet for et kjent prefiks er en feil, ikke en stille utelatelse", () => {
     const empty: Record<string, string> = { ...MODULES, "vision-routes.ts": "// ingen ruter\n" };
     expect(() => extractRouteLiterals(SERVER, (file) => empty[file] ?? "")).toThrow("route_prefix_no_sample:/vision/:vision-routes.ts");

@@ -130,19 +130,25 @@ export class System {
   async startApi(options: StartOptions = {}): Promise<ApiHandle> {
     const started = Date.now();
     const name = options.name ?? "api";
-    const port = await freePort();
     const traceFile = join(this.tmp, `${name}.traces.jsonl`);
-    const env = buildServiceEnv({
-      service: "api",
-      profile: this.profile,
-      infra: this.db.infraEnv(),
-      serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: traceFile, ...(options.flags ?? {}) }
-    });
+    const envFor = (port: number): Record<string, string> =>
+      buildServiceEnv({
+        service: "api",
+        profile: this.profile,
+        infra: this.db.infraEnv(),
+        serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: traceFile, ...(options.flags ?? {}) }
+      });
+    const readinessFor = (port: number) => ({ phrase: "jarvis-api listening", http: { port, paths: ["/live", "/health", "/ready"] } });
+    // Et nytt startforsøk (etter EADDRINUSE eller tidsfrist) får en NY port: å prøve den som allerede var tatt feiler like sikkert hver gang.
+    let port = await freePort();
     const cwd = join(this.tmp, `cwd-${name}`);
     await mkdir(cwd, { recursive: true });
     const proc = await this.procs.spawn({
-      name, service: "api", entry: "main.ts", env, cwd,
-      readiness: { phrase: "jarvis-api listening", http: { port, paths: ["/live", "/health", "/ready"] } }
+      name, service: "api", entry: "main.ts", env: envFor(port), cwd, readiness: readinessFor(port),
+      perAttempt: async (attempt) => {
+        if (attempt > 0) port = await freePort();
+        return { env: envFor(port), readiness: readinessFor(port) };
+      }
     });
     this.timings[`${name}_boot_ms`] = Date.now() - started;
     return { proc, port, baseUrl: `http://127.0.0.1:${port}`, traceFile };

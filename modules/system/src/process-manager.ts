@@ -15,6 +15,38 @@ const HANDSHAKE_TIMEOUT_MS = 20_000;
 const STOP_TERM_WAIT_MS = 8_000;
 const STOP_KILL_WAIT_MS = 5_000;
 const MEMORY_LOG_CAP = 4 * 1024 * 1024;
+/** De første tegnene av historikken som aldri kuttes: en tidlig feillinje skal ikke forsvinne bak megabyte med senere utdata. */
+export const HISTORY_HEAD_CAP = 256 * 1024;
+
+/** Kumulativ historikk: de første `HISTORY_HEAD_CAP` tegnene uavkortet, deretter en hale på høyst `MEMORY_LOG_CAP`; det som ligger imellom er merket som utelatt. */
+export class CappedHistory {
+  #head = "";
+  #tail = "";
+  #dropped = 0;
+
+  constructor(
+    private readonly headCap = HISTORY_HEAD_CAP,
+    private readonly tailCap = MEMORY_LOG_CAP
+  ) {}
+
+  push(text: string): void {
+    let rest = text;
+    if (this.#head.length < this.headCap) {
+      const room = this.headCap - this.#head.length;
+      this.#head += rest.slice(0, room);
+      rest = rest.slice(room);
+    }
+    this.#tail += rest;
+    if (this.#tail.length > this.tailCap) {
+      this.#dropped += this.#tail.length - this.tailCap;
+      this.#tail = this.#tail.slice(-this.tailCap);
+    }
+  }
+
+  toString(): string {
+    return this.#dropped > 0 ? `${this.#head}\n--- ${this.#dropped} tegn utelatt ---\n${this.#tail}` : this.#head + this.#tail;
+  }
+}
 
 /**
  * Hvordan harnessen leser og signalerer en prosessgruppe den har startet. Standarden (`REAL_GROUP_OPS`) sjekker pid-eierskap mot kjernen, så et
@@ -48,6 +80,11 @@ export interface ProcessSpec {
   readonly cwd: string;
   /** Tjenester: loggfrase + (for api) HTTP-helsesjekker. CLI-er (engangskjøring) har ingen readiness. */
   readonly readiness?: { readonly phrase: string; readonly http?: { readonly port: number; readonly paths: readonly string[] } };
+  /**
+   * For en tjeneste med fast port: kalles før HVERT startforsøk (også det første) og gir env + readiness for det forsøket, så et nytt forsøk etter
+   * EADDRINUSE får en ny port i stedet for den som allerede var tatt. Erstatter `env`/`readiness` fra og med første forsøk.
+   */
+  readonly perAttempt?: (attempt: number) => Promise<{ readonly env: Readonly<Record<string, string>>; readonly readiness: ProcessSpec["readiness"] }>;
   /** Overstyrer `STARTUP_TIMEOUTS_MS` (vaktene bruker korte frister). */
   readonly startupTimeoutsMs?: readonly number[];
   /** false = uten preload (kun vaktenes egne prober; flyter bruker alltid preload). */
@@ -90,8 +127,8 @@ export class ManagedProcess {
   #child: ChildProcess | undefined;
   #log = "";
   /** Kumulativt over ALLE generasjoner (aldri nullstilt): en feil før en restart skal fortsatt telle i sluttkontrollen. */
-  #history = "";
-  #historyStderr = "";
+  #history = new CappedHistory();
+  #historyStderr = new CappedHistory();
   #logStream: WriteStream | undefined;
   #stderrStream: WriteStream | undefined;
   #exit: ExitInfo | undefined;
@@ -113,8 +150,14 @@ export class ManagedProcess {
   readonly #world: FakeWorld;
   readonly #logDir: string;
 
+  /** env og readiness for det pågående forsøket: spec-ens egne verdier, eller det `perAttempt` ga for dette forsøket. */
+  #env: Readonly<Record<string, string>>;
+  #readiness: ProcessSpec["readiness"];
+
   constructor(spec: ProcessSpec, world: FakeWorld, logDir: string) {
     assertEnvAllowed(spec.env, spec.service);
+    this.#env = spec.env;
+    this.#readiness = spec.readiness;
     if (spec.spawnAllow !== undefined && spec.spawnAllow.length > 0 && spec.entryPath === undefined) throw new Error(`spawn_allow_only_for_guard_probes:${spec.name}`);
     this.spec = spec;
     this.#ops = spec.groupOps ?? REAL_GROUP_OPS;
@@ -154,14 +197,14 @@ export class ManagedProcess {
     return this.#log;
   }
 
-  /** ALLE generasjoners samlede utdata (taket er 4 MB; eldste kuttes). */
+  /** ALLE generasjoners samlede utdata: de første 256 kB uavkortet + en hale på 4 MB; det imellom er merket «utelatt» (se `CappedHistory`). */
   allOutput(): string {
-    return this.#history;
+    return this.#history.toString();
   }
 
-  /** ALLE generasjoners stderr alene. */
+  /** ALLE generasjoners stderr alene (samme tak som `allOutput`). */
   allStderr(): string {
-    return this.#historyStderr;
+    return this.#historyStderr.toString();
   }
 
   tail(chars = 3000): string {
@@ -191,6 +234,12 @@ export class ManagedProcess {
     const failures: string[] = [];
     for (let attempt = 0; attempt < Math.min(3, timeouts.length); attempt += 1) {
       try {
+        if (this.spec.perAttempt !== undefined) {
+          const next = await this.spec.perAttempt(attempt);
+          assertEnvAllowed(next.env, this.spec.service);
+          this.#env = next.env;
+          this.#readiness = next.readiness;
+        }
         await this.#startOnce(timeouts[attempt] as number);
         return;
       } catch (error) {
@@ -225,21 +274,21 @@ export class ManagedProcess {
     loader.searchParams.set("spawnAllow", JSON.stringify(this.spec.spawnAllow ?? []));
     const entry = this.spec.entryPath ?? join(API_SRC_DIR, this.spec.entry);
     const argv = [...NODE_FLAGS, ...(preload ? ["--import", loader.href] : []), entry, ...(this.spec.args ?? [])];
-    const child = spawn(process.execPath, argv, { env: { ...this.spec.env }, cwd: this.spec.cwd, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    const child = spawn(process.execPath, argv, { env: { ...this.#env }, cwd: this.spec.cwd, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });
     this.#child = child;
     // Gruppen registreres (pid + starttid) FØR noe annet skjer: fra nå av er (pid, starttid) beviset på at et signal treffer VÅR gruppe.
     if (child.pid !== undefined) this.#groups.push(registerGroup(child.pid));
     this.#logStream = createWriteStream(this.logFile, { flags: "a" });
     this.#logStream.write(`--- start ${proc} pid=${child.pid} ---\n`);
     this.#stderrStream = createWriteStream(this.stderrFile, { flags: "a" });
-    this.#history = (this.#history + `--- start ${proc} ---\n`).slice(-MEMORY_LOG_CAP);
+    this.#history.push(`--- start ${proc} ---\n`);
     const onData = (stderr: boolean) => (buf: Buffer): void => {
       const text = buf.toString("utf8");
       this.#log = (this.#log + text).slice(-MEMORY_LOG_CAP);
-      this.#history = (this.#history + text).slice(-MEMORY_LOG_CAP);
+      this.#history.push(text);
       this.#logStream?.write(text);
       if (stderr) {
-        this.#historyStderr = (this.#historyStderr + text).slice(-MEMORY_LOG_CAP);
+        this.#historyStderr.push(text);
         this.#stderrStream?.write(text);
       }
     };
@@ -250,7 +299,7 @@ export class ManagedProcess {
     this.#exitPromise = new Promise<ExitInfo>((resolve) => {
       child.once("exit", (code, signal) => {
         this.#exit = { code, signal };
-        const finishedOneShot = this.spec.readiness === undefined && code === 0 && signal === null;
+        const finishedOneShot = this.#readiness === undefined && code === 0 && signal === null;
         if (this.#serving && !this.#stopRequested && !finishedOneShot) this.#unexpectedExits.push({ code, signal, generation });
         this.#serving = false;
         this.#logStream?.write(`--- exit code=${code} signal=${signal} ---\n`);
@@ -279,11 +328,11 @@ export class ManagedProcess {
         throw new Error(`sys_preload_not_active:${this.spec.name}:${(error as Error).message}\n${this.tail(1500)}`);
       }
     }
-    if (this.spec.readiness === undefined) {
+    if (this.#readiness === undefined) {
       this.#markServing(generation);
       return;
     }
-    const { phrase, http } = this.spec.readiness;
+    const { phrase, http } = this.#readiness;
     await until(
       `log_phrase:${phrase}`,
       () => {
@@ -321,7 +370,7 @@ export class ManagedProcess {
       this.#serving = true;
       return;
     }
-    if (this.spec.readiness !== undefined || exit.code !== 0 || exit.signal !== null) this.#unexpectedExits.push({ ...exit, generation });
+    if (this.#readiness !== undefined || exit.code !== 0 || exit.signal !== null) this.#unexpectedExits.push({ ...exit, generation });
   }
 
   #onMessage(message: Record<string, unknown>): void {
