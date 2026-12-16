@@ -261,6 +261,8 @@ export const ORG_IDENTITY_CACHE_MAX_ENTRIES = 512;
 /** Negativ cache (B-L3): et avslått innloggingsforsøk huskes pr scope-nøkkel i et vindu, så 25 kall mot en tilbakekalt/utilgjengelig identitet gir høyst ÉTT forsøk pr vindu. Tilbakekalt (400/401/403) 30 s; forbigående feil (nettverk, 5xx, ugyldig svar) 5 s. */
 export const ORG_IDENTITY_REVOKED_BACKOFF_MS = 30_000;
 export const ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS = 5_000;
+/** Hvor mange tenantinvalideringer som huskes (WP-MC6a): et pågående innloggingsforsøk varer høyst sekunder, så en kort hale holder. */
+export const ORG_IDENTITY_INVALIDATION_MEMORY = 256;
 
 interface NegativeEntry {
   readonly code: IdentityDenial;
@@ -281,6 +283,13 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
   private readonly cache = new Map<string, Grant>();
   private readonly negative = new Map<string, NegativeEntry>();
   private readonly inflight = new Map<string, Promise<IdentityAcquireResult>>();
+  /**
+   * De siste tenantinvalideringene (WP-MC6a): et innloggingsforsøk som startet før en dekkende invalidering bufres ikke. Rekkefølgen er et TELLERNUMMER (ikke klokken: to hendelser i samme millisekund ville ellers være uavgjort). Begrenset i antall; `invalidationFloor` er
+   * det høyeste nummeret som er glemt, og et forsøk som startet før det behandles som invalidert (konservativt).
+   */
+  private readonly invalidations: Array<{ readonly tenant_id: string; readonly environment: string | null; readonly seq: number }> = [];
+  private invalidationSeq = 0;
+  private invalidationFloor = 0;
 
   constructor(config: { readonly baseUrl: string }, source: IdentityCredentialSource, options: InfisicalIdentityOptions = {}) {
     let baseUrl = "";
@@ -340,6 +349,35 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
     if (parsed.success) this.cache.delete(resolutionScopeKey(parsed.data));
   }
 
+  /**
+   * WP-MC6a (K5): fjerner ALLE bufrede identitetstokens for en tenant (og valgfritt kun ett miljø). Kalles når en tilkobling stoppes (`suspended`/`revoked`/`retired`), så et token som allerede er hentet ikke blir liggende i minnet etter at tilkoblingen er stoppet. Et
+   * innloggingsforsøk som er i gang og ble STARTET før dette kallet bufres ikke når det ferdigstilles (kallet som ventet på det får fortsatt sitt svar: det startet før stoppen). Negative avslag røres ikke (de nekter allerede). Returnerer antall fjernede tokens, aldri innholdet.
+   */
+  invalidateTenant(tenantId: string, environment?: string): number {
+    if (typeof tenantId !== "string" || tenantId === "") return 0;
+    if (environment !== undefined && !isVaultEnvironment(environment)) return 0;
+    this.invalidationSeq += 1;
+    this.invalidations.push({ tenant_id: tenantId, environment: environment ?? null, seq: this.invalidationSeq });
+    if (this.invalidations.length > ORG_IDENTITY_INVALIDATION_MEMORY) {
+      const dropped = this.invalidations.splice(0, this.invalidations.length - ORG_IDENTITY_INVALIDATION_MEMORY);
+      this.invalidationFloor = Math.max(this.invalidationFloor, ...dropped.map((entry) => entry.seq));
+    }
+    let removed = 0;
+    for (const [key, grant] of [...this.cache]) {
+      if (grant.scope.tenant_id === tenantId && (environment === undefined || grant.scope.environment === environment)) {
+        this.cache.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  /** Er det gjort en tenantinvalidering som dekker dette scopet etter at innloggingen startet (tellernummeret `startSeq` ble lest ved start)? En glemt invalidering etter start regnes som en treff (konservativt). */
+  private invalidatedSince(scope: ResolutionScope, startSeq: number): boolean {
+    if (startSeq < this.invalidationFloor) return true;
+    return this.invalidations.some((entry) => entry.seq > startSeq && entry.tenant_id === scope.tenant_id && (entry.environment === null || entry.environment === scope.environment));
+  }
+
   /** Fjerner utløpte oppføringer og kapper antallet FØR en ny settes inn (eldste først; `Map` bevarer innsettingsrekkefølgen). */
   private prune<T>(map: Map<string, T>, expired: (entry: T) => boolean): void {
     for (const [key, entry] of map) if (expired(entry)) map.delete(key);
@@ -359,6 +397,7 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
   }
 
   private async login(scope: ResolutionScope, key: string): Promise<IdentityAcquireResult> {
+    const startSeq = this.invalidationSeq;
     const denied = (code: IdentityDenial): IdentityAcquireResult => ({ status: "denied", code });
     let creds: IdentityCredentials | null;
     try {
@@ -384,6 +423,8 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
     const lifetimeMs = Math.min(expiresIn !== null && expiresIn > 0 ? expiresIn * 1000 : DEFAULT_TOKEN_MS, ORG_IDENTITY_MAX_TOKEN_MS);
     const now = this.now();
     const grant = new Grant(scope, key, now + lifetimeMs, accessToken);
+    // WP-MC6a: en tenantinvalidering etter at innloggingen startet (en tilkobling ble stoppet mens den pågikk): kallet får sitt token, men det bufres ikke.
+    if (this.invalidatedSince(scope, startSeq)) return { status: "granted", grant };
     this.prune(this.cache, (entry) => entry.expires_at_ms <= now);
     this.negative.delete(key);
     this.cache.delete(key);

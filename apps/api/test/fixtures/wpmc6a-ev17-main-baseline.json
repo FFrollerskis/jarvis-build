@@ -1,0 +1,255 @@
+{
+  "generatedFrom": "origin/main 81b36cda (credentialsSection uendret av WP-MC6a)",
+  "cases": {
+    "world_no_source": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_empty_age_map": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_age_due_soon_github": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "2 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: github (expiring_soon, owner_alert; klasse C, alder 80 d av maks 90 d (due_soon)); gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Alder er målt for 1 av 4 konfigurerte tilkoblinger (registrerte refs i per-org-registeret: tiden siden siste REGISTRERTE rotasjon mot risikoklassens frist, ikke leverandørens egen utløpsdato); for resten er utløpsdato ikke målt. Fornyelse og rotasjon utføres av tilkoblingene/eieren selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand) og per-org-registeret (målt alder); aldri verdier",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_age_unconfigured_slack": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port.",
+        "1 tilkoblinger har registrerte refs i per-org-registeret, men er ikke konfigurert i den eldre stien (ikke vurdert her)."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_age_source_throws": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port.",
+        "Registrert alder kunne ikke leses (målingen feilet (Error)): utløp er ikke målt for noen tilkobling."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_age_source_not_a_map": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port.",
+        "Registrert alder kunne ikke leses (målingen feilet (invalid_answer)): utløp er ikke målt for noen tilkobling."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "world_age_source_bad_shape": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port.",
+        "1 målinger fra per-org-registeret hadde ugyldig form og er ikke brukt (ukjent, ikke «frisk»)."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "all_healthy": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "OK",
+      "summary_no": "3 konfigurerte tilkoblinger uten kjente feil.",
+      "findings": [
+        "3 av 3 kjente tilkoblinger er konfigurert; 0 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Ingen konfigurert tilkobling har feilende fornyelse eller dårlig tilstand.",
+        "Alle konfigurerte tilkoblinger har en tilstandsmåling.",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "all_healthy_empty_age_map": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "OK",
+      "summary_no": "2 konfigurerte tilkoblinger uten kjente feil.",
+      "findings": [
+        "2 av 2 kjente tilkoblinger er konfigurert; 0 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Ingen konfigurert tilkobling har feilende fornyelse eller dårlig tilstand.",
+        "Alle konfigurerte tilkoblinger har en tilstandsmåling.",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "none_configured": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "OK",
+      "summary_no": "0 konfigurerte tilkoblinger uten kjente feil.",
+      "findings": [
+        "0 av 3 kjente tilkoblinger er konfigurert; 3 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Ingen konfigurert tilkobling har feilende fornyelse eller dårlig tilstand.",
+        "Alle konfigurerte tilkoblinger har en tilstandsmåling.",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "all_no_health": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "OK",
+      "summary_no": "2 konfigurerte tilkoblinger uten kjente feil.",
+      "findings": [
+        "2 av 2 kjente tilkoblinger er konfigurert; 0 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Ingen konfigurert tilkobling har feilende fornyelse eller dårlig tilstand.",
+        "2 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "empty_list": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "UNKNOWN",
+      "summary_no": "Ikke målt: tilkoblingsregisteret ga ingen tilkoblinger (tomt eller ugyldig svar)",
+      "findings": [],
+      "source": "connector-registeret",
+      "observed_at": null
+    },
+    "not_an_array": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "UNKNOWN",
+      "summary_no": "Ikke målt: tilkoblingsregisteret ga ingen tilkoblinger (tomt eller ugyldig svar)",
+      "findings": [],
+      "source": "connector-registeret",
+      "observed_at": null
+    },
+    "oauth_ids": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "2 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 4 kjente tilkoblinger er konfigurert; 0 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: google_calendar (refresh_failing, human_external_gate); plain_api (refresh_failing, owner_alert).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "optional_credentials": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "OK",
+      "summary_no": "2 konfigurerte tilkoblinger uten kjente feil.",
+      "findings": [
+        "2 av 2 kjente tilkoblinger er konfigurert; 0 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Ingen konfigurert tilkobling har feilende fornyelse eller dårlig tilstand.",
+        "Alle konfigurerte tilkoblinger har en tilstandsmåling.",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "twelve_mixed": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "2 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "8 av 12 kjente tilkoblinger er konfigurert; 4 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: svc_4 (refresh_failing, owner_alert); svc_8 (refresh_failing, owner_alert).",
+        "4 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    },
+    "unknown_age_key": {
+      "ev": "EV-17",
+      "title_no": "Nøkler og tilkoblinger",
+      "mode": "observe",
+      "status": "ATTENTION",
+      "summary_no": "1 tilkobling(er) trenger oppmerksomhet.",
+      "findings": [
+        "4 av 5 kjente tilkoblinger er konfigurert; 1 er ikke konfigurert (ikke en feil - bare ikke koblet til).",
+        "Trenger oppmerksomhet: gmail (refresh_failing, human_external_gate).",
+        "1 konfigurerte tilkoblinger har ingen tilstandsmåling ennå (ukjent, ikke «frisk»).",
+        "Utløpsdato er ikke målt (leverandørene oppgir den ikke i registeret) - vurderingen dekker tilstand og fornyelsesfeil, ikke utløp. Fornyelse utføres av tilkoblingene selv; nye nøkler, OAuth-samtykke og kontoer er alltid eier/ekstern port.",
+        "1 målinger fra per-org-registeret hadde ugyldig form og er ikke brukt (ukjent, ikke «frisk»)."
+      ],
+      "source": "connector-registeret (presence + siste tilstand; aldri verdier)",
+      "observed_at": "2026-12-01T12:00:00.000Z"
+    }
+  }
+}
