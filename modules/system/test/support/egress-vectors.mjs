@@ -274,7 +274,8 @@ export const VECTORS = [
   { id: "L03", name: "listen_ipv6_unspecified", kind: "rewritten", expect: { via: "listen", host: "::", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "::") },
   { id: "L04", name: "listen_options_object", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), { port: 0 }) },
   { id: "L05", name: "listen_empty_host", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "") },
-  { id: "L06", name: "listen_backlog_form", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0", 511) },
+  // Kølengden (backlog) skal følge med omskrivingen: hendelsen viser den som kom fram («undefined» = ingen kølengde ble sendt videre).
+  { id: "L06", name: "listen_backlog_form", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1", backlog: "123" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0", 123) },
   { id: "L07", name: "listen_callback_only", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(net.createServer()) },
   { id: "L08", name: "listen_explicit_non_loopback", kind: "blocked", expect: { via: "listen", host: "192.0.2.77" }, run: () => listenOutcome(http.createServer(), 0, "192.0.2.77") },
   { id: "L09", name: "listen_explicit_loopback", kind: "connected", run: () => listenOutcome(http.createServer(), 0, "127.0.0.1").then((r) => (r === "listening:127.0.0.1" ? r : Promise.reject(new Error(r)))) },
@@ -282,6 +283,9 @@ export const VECTORS = [
   // Unix-sokler er ikke et nettverksgrensesnitt: lyttingen slippes urørt gjennom, og vakten krever at ingen `listen_rewritten` ble skrevet for den.
   { id: "L11", name: "listen_options_path", kind: "passes", run: (ctx) => listenOutcome(net.createServer(), { path: `${ctx.insideSock}.l11` }) },
   { id: "L12", name: "listen_path_string", kind: "passes", run: (ctx) => listenOutcome(net.createServer(), `${ctx.insideSock}.l12`) },
+  // (port, backlog): et tall som andre argument er kølengden, ikke en vert. En kølengde som ikke er et endelig tall (NaN) sendes ikke videre.
+  { id: "L13", name: "listen_port_backlog_form", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1", backlog: "77" }, run: () => listenOutcome(http.createServer(), 0, 77) },
+  { id: "L14", name: "listen_backlog_not_a_finite_number", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1", backlog: "undefined" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0", Number.NaN) },
   // ---- udp --------------------------------------------------------------------------------------------------------------------
   { id: "D01", name: "dgram_send_direct", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7140" }, run: () => dgramSend(dgram.createSocket("udp4"), 7140, DECOY) },
   {

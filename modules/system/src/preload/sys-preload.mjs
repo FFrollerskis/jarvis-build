@@ -244,7 +244,8 @@ function install() {
       return this;
     }
     if (isUnspecifiedHost(options.host)) {
-      emit({ type: "listen_rewritten", via: "listen", host: options.host === undefined || options.host === null || options.host === "" ? "(unspecified)" : String(options.host), port: options.port, to: "127.0.0.1" });
+      // `backlog` er med i hendelsen kun når kalleren ba om en kølengde: da kan en vakt se at den kom fram (kjernen viser den bare i /proc/net/tcp).
+      emit({ type: "listen_rewritten", via: "listen", host: options.host === undefined || options.host === null || options.host === "" ? "(unspecified)" : String(options.host), port: options.port, to: "127.0.0.1", ...(options.backlog === undefined ? {} : { backlog: options.backlog }) });
       options = { ...options, host: "127.0.0.1" };
     }
     return realListen.call(this, options, ...(cb ? [cb] : []));

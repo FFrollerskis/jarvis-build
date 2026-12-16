@@ -118,6 +118,37 @@ describe("ProcessManager: loggfilene", () => {
     expect(p.allStderr()).toContain("drain_error");
     expect(p.allStderr()).not.toContain("zz_probe_failed");
   }, 60_000);
+
+  it("allOutput() har en startmarkør per generasjon og alle generasjoners utdata, mens output() kun har den siste", async () => {
+    const p = probe("generations", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    await p.restart();
+    expect(p.generation).toBe(2);
+    const all = p.allOutput();
+    expect(all).toContain("--- start generations@1 ---");
+    expect(all).toContain("--- start generations@2 ---");
+    expect(all.indexOf("generations@1")).toBeLessThan(all.indexOf("generations@2"));
+    expect(p.output(), "output() er kun siste generasjon").not.toContain("--- start generations@");
+    expect(readFileSync(p.logFile, "utf8")).toContain("--- start generations@2 pid=");
+    await p.stop();
+  }, 60_000);
+
+  it("utdata fra en prosess som slapp ut av gruppen og skriver ETTER stop() krasjer ikke loggingen (strømmene er avsluttet), og havner i minnet", async () => {
+    const p = probe("escapee", "escapee-probe.mjs", [], { readiness: { phrase: "ESCAPEE_READY" } });
+    await p.start();
+    await p.stop();
+    // Den slupne prosessen skriver først etter ett og et halvt sekund, altså lenge etter at stop() er ferdig (og strømmene er avsluttet).
+    await until("late_output",() => (p.allStderr().includes("LATE_STDERR") && p.allOutput().includes("LATE_STDOUT") ? true : undefined), 15_000, 50);
+  }, 60_000);
+
+  it("flush() er trygg når ingen strøm finnes (før start og etter stopp)", async () => {
+    const p = probe("flush-safe", "idle-probe.mjs", [], { readiness: IDLE });
+    await expect(p.flush()).resolves.toBeUndefined();
+    await p.start();
+    await expect(p.flush()).resolves.toBeUndefined();
+    await p.stop();
+    await expect(p.flush()).resolves.toBeUndefined();
+  }, 60_000);
 });
 
 describe("ProcessManager: stopp og orphan-rapportering", () => {
@@ -151,6 +182,19 @@ describe("ProcessManager: stopp og orphan-rapportering", () => {
     await stubborn.stop();
     expect(stubborn.exitInfo()?.signal).toBe("SIGKILL");
     expect(stubborn.allOutput()).toContain("TERM_IGNORED");
+  }, 60_000);
+
+  it("stop() på en prosess som aldri ble startet, og på en som aldri kom i gang (spawn feilet), gjør ingenting og kaster ikke", async () => {
+    const never = probe("never-started", "idle-probe.mjs", [], { readiness: IDLE });
+    await expect(never.stop()).resolves.toBeUndefined();
+    expect(never.generation).toBe(0);
+    expect(never.alive()).toBe(false);
+    // En arbeidsmappe som ikke finnes: spawn feiler asynkront (ENOENT) og prosessen får aldri en pid.
+    const failed = probe("spawn-failed", "idle-probe.mjs", [], { cwd: join(tmp, "finnes-ikke") });
+    await failed.start();
+    await until("spawn_error_logged", () => (failed.output().includes("spawn_error:") ? true : undefined), 10_000, 25);
+    expect(failed.pid).toBeUndefined();
+    await expect(failed.stop()).resolves.toBeUndefined();
   }, 60_000);
 
   it("stop() melder en gruppe som ikke dør (orphan_process_group_alive med navn og pid) i stedet for å late som den er borte", async () => {
@@ -239,7 +283,7 @@ describe("nødopprydding: testløperen avsluttes uten sin vanlige opprydding", (
   }
 
   /** Starter driveren (egen prosess med en ekte gruppe) og venter til gruppen er oppe. */
-  async function startDriver(mode: "exit" | "wait" | "stopall"): Promise<DriverRun> {
+  async function startDriver(mode: "exit" | "bare" | "wait" | "stopall"): Promise<DriverRun> {
     const dir = await mkdtemp(join(tmp, "driver-"));
     const driver = spawn(process.execPath, [...NODE_FLAGS, join(SUPPORT, "pm-driver.ts"), mode, dir], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
@@ -293,6 +337,18 @@ describe("nødopprydding: testløperen avsluttes uten sin vanlige opprydding", (
       expect((await run.exit).code).toBe(0);
       await gone(run);
       expect(cleanups(run), "nødoppryddingen kjørte ikke nøyaktig én gang").toBe(1);
+    } finally {
+      sweep(run);
+    }
+  }, 60_000);
+
+  it("selve ProcessManager installerer exit-kroken: process.exit dreper gruppen også uten at noen nødopprydding er registrert", async () => {
+    const run = await startDriver("bare");
+    try {
+      expect(pidAlive(run.child)).toBe(true);
+      expect((await run.exit).code).toBe(0);
+      await gone(run);
+      expect(cleanups(run), "ingen nødopprydding var registrert").toBe(0);
     } finally {
       sweep(run);
     }
