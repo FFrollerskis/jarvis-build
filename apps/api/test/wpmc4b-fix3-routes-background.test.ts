@@ -81,7 +81,7 @@ describe("A: en bakgrunnsoppgave som KASTER gir fortsatt det faste svaret, og lo
   const cases: Array<["confirm" | "cancel", string]> = [["confirm", "/recovery/confirm"], ["cancel", "/recovery/cancel"]];
 
   it.each(cases)("(Y12, Y15) %s: uten injisert `background` gir et kastende varsel 202 `{ accepted: true }` på gulvet, ingen `unhandledRejection`, og loggen har KUN `{ msg: recovery_event_notification_failed, error: <feilnavnet> }`", async (which, path) => {
-    const deferring = async (input: { defer?: (task: () => Promise<unknown>) => void }): Promise<{ ok: boolean }> => {
+    const deferring = async (input: { readonly defer?: ((task: () => Promise<unknown>) => void) | undefined }): Promise<{ ok: boolean }> => {
       input.defer?.(async () => { throw new TypeError(SECRET_DETAIL); });
       return { ok: true };
     };
