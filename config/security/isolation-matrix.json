@@ -50,9 +50,10 @@
         "scan_paths": ["apps/api/src/control-center/memory.ts", "modules/memory/src"]
       },
       "tables": {
-        "names": ["commitments", "decisions", "entities", "erasure_fingerprints", "erasure_requests", "knowledge_documents", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_sources", "memory_vectors", "memory_versions", "messages", "relations", "summaries"]
+        "names": ["audit_events", "commitments", "decisions", "entities", "erasure_fingerprints", "erasure_requests", "knowledge_documents", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_sources", "memory_vectors", "memory_versions", "messages", "relations", "summaries"]
       },
       "gaps": [
+        { "ref": "memory:MemoryJsonExporter", "text": "Eierens versjonerte JSON-eksport (WP-H3) filtrerer eksplisitt på tenant i hver SELECT og leser ett memory space om gangen under RLS, men raden valideres ikke mot tenant/space/person før den havner i eksporten.", "followup": "Koble RetrievalGuard i MemoryJsonExporter.export (admit per seksjon) med en eksporttest der en fremmed rad fjernes." },
         { "ref": "memory:MemoryExporter", "text": "Eierens eksport leser fem tabeller uten eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake, og validatoren er ikke koblet.", "followup": "Tenant og rom i de fem SELECT-ene og RetrievalGuard (retrieval-registeret)." },
         { "ref": "memory:compileMemoryProfile", "text": "Profilkompilatoren leser med eksplisitte tenant- og romfilter, men raden valideres ikke før den blir tekst (grenen contextWithMeta#profile er WIRED).", "followup": "Koble RetrievalGuard i compileMemoryProfile." },
         { "ref": "memory:MemoryWriter.listProposals", "text": "Forslagslisten filtrerer eksplisitt på tenant, rom og eier, men raden valideres ikke før retur.", "followup": "Koble RetrievalGuard med eier-kolonnen som person." },

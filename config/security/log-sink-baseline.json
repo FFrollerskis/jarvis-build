@@ -10,6 +10,7 @@
     "apps/api/src/worker-main.ts": 5,
     "modules/model-gateway/src/model-gateway.ts": 5,
     "apps/api/src/conversation.ts": 4,
+    "apps/api/src/worker-registry-wiring.ts": 1,
     "modules/memory/src/memory-writer.ts": 4,
     "modules/watchdog/src/watchdog.ts": 4,
     "modules/erasure/src/erasure-service.ts": 3,

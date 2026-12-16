@@ -65,6 +65,7 @@
       { "id": "modules/connector-sdk/src/contract/provenance.ts::<module>.REAL_TRANSPORT_ADAPTERS", "key": "adapter-objekt" },
       { "id": "modules/core/src/security-events/recorder.ts::SecurityEventRecorder.inflight", "key": "løfte (pågående utlevering, tømmes ved avslutning)" },
       { "id": "modules/core/src/services/verified-login.ts::<module>.registry", "key": "forseglet objekt" },
+      { "id": "modules/core/src/services/signal-drain.ts::<module>.FALLBACK", "key": "prosessobjektet (reserve for koordinatoren; WP-H3)" },
       { "id": "modules/core/src/isolation/retrieval-guard.ts::RetrievalGuard.pending", "key": "løfte (pågående rapportering)" },
       { "id": "modules/empire/src/verify-grant.ts::<module>.verifiedProofs", "key": "bevis-objekt" },
       { "id": "modules/expertise/src/funding.ts::<module>.issued", "key": "utstedt objekt" },
@@ -124,6 +125,7 @@
     { "reason_code": "OPERATIONAL_HEALTH", "justification": "Helse-, tilgjengelighets- og tellerdata om selve komponenten (leverandør, verktøy, sjekk); ingen org-innhold og ingen brukerdata.", "stores": [
       { "id": "modules/model-gateway/src/provider-health.ts::ProviderHealthTracker.stats", "key": "leverandør" },
       { "id": "modules/tool-gateway/src/gateway.ts::ToolGateway.health", "key": "toolId" },
+      { "id": "modules/core/src/services/worker-registry.ts::WorkerCounters.counts", "key": "tellertype (WorkerCounterKind; prosesslokale antall uten innhold; WP-H3)" },
       { "id": "modules/watchdog/src/watchdog.ts::Watchdog.actions", "key": "sjekknavn" },
       { "id": "modules/watchdog/src/watchdog.ts::Watchdog.lastAlert", "key": "sjekknavn" },
       { "id": "apps/voice-gateway/src/health.ts::VoiceHealth.stats", "key": "komponent" },

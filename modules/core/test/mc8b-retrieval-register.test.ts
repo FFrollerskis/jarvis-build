@@ -13,7 +13,8 @@ import { ENTRY_LITERAL, ROOT, scanFile, type ScanResult } from "./support/mc8b-r
  */
 const PINNED = {
   /** Øvre grense for antall PARTIAL-rader (RLS + eksplisitt SQL, uten validering før retur). */
-  partialCeiling: 11,
+  // 11 ved levering; 12 etter flettingen av main: WP-H3 la til eksporten `memory:MemoryJsonExporter` (eksplisitt tenant-filter, ikke validert før retur), ført ærlig som PARTIAL.
+  partialCeiling: 12,
   /** Nedre grense for antall WIRED-rader (validering før retur koblet inn). */
   wiredFloor: 32,
   /** Øvre grense for antall hvitelistede symboler (lesinger som ikke er retrieval). */

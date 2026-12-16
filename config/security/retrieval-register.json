@@ -50,6 +50,18 @@
       "tests": []
     },
     {
+      "id": "memory:MemoryJsonExporter",
+      "kind": "export",
+      "file": "modules/memory/src/export-json.ts",
+      "symbols": ["MemoryJsonExporter.export", "MemoryJsonExporter.select", "OWN_ITEMS", "SPACE_SECTIONS"],
+      "guard_entries": [],
+      "scope": ["tenant", "space", "person"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY (WP-H3, lagt til ved flettingen av main): eierens versjonerte JSON-eksport (kontrollsenterruten) leser med eksplisitt tenant_id-filter i hver SELECT, ett memory space om gangen under RLS, og personscope kun for identitetens egen person; radene valideres ikke mot tenant/space/person FOER de havner i eksporten, og eksporten returnerer innhold til eieren.",
+      "followup": "Koble RetrievalGuard (admit per seksjon, tenant/space/person) i MemoryJsonExporter.export, med en eksporttest der en fremmed rad fjernes og gir en revisjonsrad.",
+      "tests": []
+    },
+    {
       "id": "memory:compileMemoryProfile",
       "kind": "retriever",
       "file": "modules/memory/src/profile.ts",
@@ -407,11 +419,11 @@
       "id": "app:control-center.memory",
       "kind": "owner-ui",
       "file": "apps/api/src/control-center/memory.ts",
-      "symbols": ["readMemorySources", "readMemoryItems", "readMemoryProvenance", "readMemoryConflicts", "readErasure", "readGovernanceJournal"],
+      "symbols": ["readMemorySources", "readMemoryItems", "readMemoryProvenance", "readMemoryConflicts", "readErasure", "readGovernanceJournal", "readMemoryDataActivity"],
       "guard_entries": [],
       "scope": ["tenant"],
       "status": "PARTIAL",
-      "reason": "RLS_ONLY: eierens Memory Center (kontrollsenter, egen autentisering) leser under tenant-RLS og er pinnet av wph1-memory-center-db-grunnlaget; radene valideres ikke foer retur.",
+      "reason": "RLS_ONLY: eierens Memory Center (kontrollsenter, egen autentisering) leser under tenant-RLS og er pinnet av wph1-memory-center-db-grunnlaget; radene valideres ikke foer retur. readMemoryDataActivity (WP-H3) leser kun tellere og tidspunkt fra audit_events (memory_data.*) med eksplisitt tenant_id-filter; aldri innhold.",
       "followup": "Koble RetrievalGuard (tenant_id i SELECT) naar wph1-grunnlaget oppdateres.",
       "tests": []
     },

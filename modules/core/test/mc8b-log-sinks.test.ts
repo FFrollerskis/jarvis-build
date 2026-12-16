@@ -10,8 +10,9 @@ import { ROOT } from "./support/mc8b-retrieval-scan.ts";
  * baselinen feller den også (taket skal være lik det faktiske antallet, så en senket terskel ikke kan stå ubrukt). Tallet i testkoden under (`RAW_CEILING`) er pinnet her, ikke i JSON, så en heving er en synlig endring.
  * Klassifiseringen er en snubletråd (formen på uttrykkene), ikke et bevis; det dynamiske beviset står i `apps/api/test/mc8b-log-proof.test.ts`.
  */
-const RAW_CEILING = 84;
-const FILE_CEILING = 39;
+// 84/39 ved levering; 85/40 etter flettingen av main: WP-H3 la til ETT rått kall (`apps/api/src/worker-registry-wiring.ts`, kun en kontrollert konfigurasjonsfeil-tekst eller en konstant) som er ført ærlig inn i baselinen (ikke unntatt).
+const RAW_CEILING = 85;
+const FILE_CEILING = 40;
 
 interface Baseline {
   schema: string;
