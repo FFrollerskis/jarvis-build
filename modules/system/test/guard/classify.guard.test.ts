@@ -75,8 +75,8 @@ describe("snapshotConnectArgs: det som dømmes er det node får", () => {
   it("nodes normaliserte [options, cb]-tuppel beholder symbolet og tilleggselementene, men får et kopiert alternativobjekt", () => {
     const marker = Symbol("normalizedArgs");
     const options = { host: "127.0.0.1", port: 1 };
-    const tuple: unknown[] & { [key: symbol]: unknown } = [options, () => undefined];
-    tuple[marker] = true;
+    const tuple: unknown[] = [options, () => undefined];
+    (tuple as unknown as Record<symbol, unknown>)[marker] = true;
     const out = c.snapshotConnectArgs([tuple]);
     const copy = out[0] as unknown[] & { [key: symbol]: unknown };
     expect(Array.isArray(copy)).toBe(true);

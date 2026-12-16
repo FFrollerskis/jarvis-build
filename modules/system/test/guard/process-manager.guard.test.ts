@@ -170,7 +170,9 @@ describe("ProcessManager: historikken mister aldri den tidlige feillinjen, og et
 });
 
 describe("ProcessManager: avslutninger harnessen ikke ba om (stille død)", () => {
-  const kill = (p: ManagedProcess, signal: NodeJS.Signals): void => process.kill(p.pid as number, signal);
+  const kill = (p: ManagedProcess, signal: NodeJS.Signals): void => {
+    process.kill(p.pid as number, signal);
+  };
 
   it("en tjeneste som drepes utenfra telles (med generasjon, kode og signal); stop() etterpå legger ikke til noe", async () => {
     const p = probe("ux-kill", "idle-probe.mjs", [], { readiness: IDLE });
