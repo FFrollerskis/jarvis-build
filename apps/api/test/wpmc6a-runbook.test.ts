@@ -130,7 +130,9 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
     expect(s3).toContain("5 s (`DEFAULT_CONNECTION_GATE_TIMEOUT_MS`");
     expect(CONNECTION_CANDIDATES_MAX).toBe(50);
     expect(s3).toContain("**50 levende rader** per kall (`CONNECTION_CANDIDATES_MAX`");
-    for (const needle of ["`recheck_connection_unavailable`", "ÉN representant per status", "`observe`", "`enforce`", "`connection.denied`", "`connection.would_deny`", "`legacy`"]) expect(s3, needle).toContain(needle);
+    // fiksrunde 2 (F1): representanten er PER CONNECTOR og status (partisjonen på status alene skjulte en eldre connectors avviklede rad)
+    for (const needle of ["`recheck_connection_unavailable`", "ÉN representant per connector og status", "`observe`", "`enforce`", "`connection.denied`", "`connection.would_deny`", "`legacy`"]) expect(s3, needle).toContain(needle);
+    expect(s3).not.toContain("ÉN representant per status");
   });
 
   it("§5: tidsgrensen for sinkene (2 s), pollerens standardverdier (10 s, 60 s, 100, 3, 200), sidetaket (100) og haleavgrensningen (10 minutter) er de samme som i koden; sinknavnene er konstantene", () => {
