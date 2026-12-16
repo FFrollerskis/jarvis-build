@@ -244,6 +244,9 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     // PROJECT_STATUS-henvisningen «og ett EIER-punkt» som ikke stemmer med overskriften felles også for entall.
     const refWrong = ownerActionProblems(withOwnerSection(env, "Ett EIER-punkt", 1, "to EIER-punkter"));
     expect(mentions(refWrong, "PROJECT_STATUS sier «to EIER-punkter» for §")).toBe(true);
+    // ...og en henvisning i entall («og ett EIER-punkt») mot en overskrift som sier to.
+    const refWrongSingular = ownerActionProblems(withOwnerSection(env, "To EIER-punkter", 2, "ett EIER-punkt"));
+    expect(mentions(refWrongSingular, "PROJECT_STATUS sier «ett EIER-punkt» for §")).toBe(true);
   });
 
   it("OWNER_ACTIONS (M3): et besvart E-punkt føres uten å redigere vakten (BESVART (D-nnn), raden og E-id-en blir stående, «n totalt» teller bare de som venter)", () => {

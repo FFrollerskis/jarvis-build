@@ -199,6 +199,10 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
   it("et nytt, upinnet punkt i §7.6 felles", () => {
     const p = rulePinProblems(appendToSection(env, "adr", ADR_76_HEADING, "* En regel er erstattet."), PINS);
     expect(mentions(p, "har et punkt som ikke er pinnet")).toBe(true);
+    // Også et `- `-punkt er et punkt (samme avgrensning som punktlisten): upinnet, ikke en løs linje.
+    const dash = rulePinProblems(appendToSection(env, "adr", ADR_76_HEADING, "- En regel er erstattet."), PINS);
+    expect(mentions(dash, "har et punkt som ikke er pinnet")).toBe(true);
+    expect(mentions(dash, "har en linje som ikke er et punkt")).toBe(false);
   });
 
   it("eierens ordrette svar i §7.1 svekket felles, og D-523 og ADR-001 §7.1 må være identiske", () => {
@@ -396,6 +400,10 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     const d41 = mapLine(env, "decisions", "| D-41 |", (l) => l.replace(/\s*\|\s*$/, " Tillegg: presisert. |"));
     const d497 = mapLine(d41, "decisions", "| D-497 |", (l) => l.replace(/\s*\|\s*$/, " Tillegg: presisert. |"));
     expect(keyPhraseProblems(d497)).toEqual([]);
+    // En omlinjet frase i ADR-001 (blank slås sammen før søket) er heller ikke en endring.
+    for (const k of KEY_PHRASES.filter((x) => "adr" in x.in)) {
+      expect(keyPhraseProblems(flexMutate(env, "adr", k.phrase, k.phrase.replace(/ /g, "\n"))), k.label).toEqual([]);
+    }
   });
 
   // ---------------------------------------------------------------------------------------------------------------------

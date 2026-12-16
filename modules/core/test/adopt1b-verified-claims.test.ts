@@ -54,6 +54,11 @@ describe("VERIFIED-vakt: hva er en påstand (enhetstester av skanneren)", () => 
   });
 
   it("en påstand felles: «Alt er VERIFIED», «status VERIFIED», og en statuscelle `VERIFIED`", () => {
+    expect(claims("Raden har status VERIFIED i ledgeren")).toBe(1);
+    expect(claims("Funnet er satt til `VERIFIED`")).toBe(1);
+    expect(claims("Funnet settes til VERIFIED i ledgeren")).toBe(1);
+    expect(claims("NAS-kjøringen er nå VERIFIED")).toBe(1);
+    expect(claims("Alt er også `VERIFIED`")).toBe(1);
     expect(claims("- **Alt er `VERIFIED`:** NAS-kjøring gjort")).toBe(1);
     expect(claims("Noe er VERIFIED mot NAS")).toBe(1);
     expect(claims("ikke deployet, men alt er VERIFIED")).toBe(1);
