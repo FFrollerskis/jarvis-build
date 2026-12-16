@@ -16,6 +16,7 @@ import { CONTACT_PATH, SUBJECT_CHAT, channelEnv, ownerApproval, recoveryWorldFac
  *  B. (N21, N22) IdP-fristen: standardfristen BRUKES (ikke bare konstanten), og tidtakeren ryddes med SAMME håndtak
  *  C. (Y37) levetiden går ut MIDT i en transaksjon: databasetriggeren leser veggklokken (godkjenning, fullføring og kjerneløpet «utløper mens IdP-kallet pågår»)
  *  D. (N30) en kontakt fjernet for 23 t 59 min siden opptar fortsatt plassen (tjenesten og databasetriggeren); 24 t 1 min etter er den fri
+ *  E. (B2-C1 «orphan», B2-C3) DOKUMENTERTE BEGRENSNINGER ved en hengende IdP (`BLOCKED_EXTERNAL`): en sen suksess etter avbrutt recovery avstemmes ikke, og en samtidig andre fullføring gir to overlappende IdP-kall; pinnet som DAGENS atferd (runbook 12)
  * Ingen test venter en gjettet tid: de venter på det databasen viser (kø på en lås, databasens klokke forbi `expires_at`).
  */
 let db: Mc3Db;
@@ -303,5 +304,90 @@ describe("D: en kontakt fjernet for 23 t 59 min siden opptar fortsatt plassen (N
     expect(await errorOf(() => insert(1))).toContain("recovery_contact_recent_removal");
     await shiftContactTimes(db, w.org.tenant, oldContact, { removedSecondsAgo: BEYOND_24H_S });
     expect(await errorOf(() => insert(1))).toBe("OK");
+  });
+});
+
+describe("E: DOKUMENTERTE BEGRENSNINGER ved en hengende IdP (`BLOCKED_EXTERNAL`, runbook 12): pinnet som DAGENS atferd, ikke som ønsket atferd (B2-C1 «orphan», B2-C3)", () => {
+  /**
+   * Disse to testene pinner det runbooken (12) kaller IdP-adapterens HARDE forutsetninger. De beskriver en kjent og dokumentert begrensning, IKKE en anbefaling: ingen ekte IdP-adapter er koblet, og porten har ingen frist eller avbrudd (kallet avbrytes ikke, fristen er bare en tidtaker rundt det).
+   * Når IdP-WP-en lander (idempotens per `recovery_id`, `deadline_ms`/`AbortSignal` i porten, revisjonsrad og `idp_attempted`-markør, avstemming av en sen suksess), skal testene endres BEVISST sammen med runbooken; en grønn test her er ikke en godkjenning av atferden.
+   * Ingen test venter en gjettet tid: IdP-en holdes av en port som testen åpner selv, og testene venter på det IdP-en og databasen faktisk viser.
+   */
+  const IDP_DEADLINE_MS = 400;
+
+  /** En ekstern IdP som holdes tilbake til `open()`; den husker hvert kall, hvor mange som er i flukt samtidig og hvor mange som til slutt lyktes (kallene avbrytes aldri). */
+  class GatedIdp implements IdentityRecoveryPort {
+    readonly requests: IdentityRecoveryRequest[] = [];
+    inFlight = 0;
+    maxInFlight = 0;
+    completed = 0;
+    private release: () => void = () => undefined;
+    private readonly gate = new Promise<void>((resolve) => {
+      this.release = resolve;
+    });
+    open(): void {
+      this.release();
+    }
+    async resetPasskey(request: IdentityRecoveryRequest): Promise<IdentityRecoveryResult> {
+      this.requests.push(request);
+      this.inFlight += 1;
+      this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+      try {
+        await this.gate;
+        this.completed += 1;
+        return { ok: true };
+      } finally {
+        this.inFlight -= 1;
+      }
+    }
+  }
+
+  async function hangingScene(): Promise<{ w: RecoveryWorld; id: string; idp: GatedIdp; service: RecoveryAdminService }> {
+    const { w, id } = await approvedWorld("new_passkey");
+    const idp = new GatedIdp();
+    const service = new RecoveryAdminService({ adminPool: admin, runtime: w.service, identity: idp, signals: w.adminSink, idpTimeoutMs: IDP_DEADLINE_MS });
+    return { w, id, idp, service };
+  }
+
+  it("(B2-C1 «orphan») en SEN IdP-suksess etter at eieren har avbrutt: databasen sier `cancelled` (ingen billett, ingen `recovery.completed`), men IdP-en HAR utført tilbakestillingen, og ingenting i Jarvis avstemmer det (ingen `recovery.blocked`-rad, ingen markør)", async () => {
+    const { w, id, idp, service } = await hangingScene();
+    const completing = service.complete({ tenant_id: w.org.tenant, recovery_id: id });
+    await waitFor("IdP-kallet er startet", async () => idp.requests.length === 1);
+    // eieren avbryter mens IdP-kallet henger: avbruddet venter på radlåsen til fristen slipper den
+    const cancelling = w.admin.cancelByOwner({ tenant_id: w.org.tenant, recovery_id: id });
+    expect(await completing).toEqual({ ok: false, code: "idp_unavailable" });
+    expect(await cancelling).toEqual({ ok: true });
+    expect(await stateOf(w.org.tenant, id)).toBe("cancelled");
+    expect(idp.completed).toBe(0);
+    // IdP-en svarer SENT med suksess: tilbakestillingen er gjort hos leverandøren
+    idp.open();
+    await waitFor("det sene IdP-svaret", async () => idp.completed === 1);
+    // ... og Jarvis vet det ikke: raden er fortsatt `cancelled`, og det finnes ingen revisjonsrad som sier at IdP-en ble forsøkt
+    expect(await stateOf(w.org.tenant, id)).toBe("cancelled");
+    expect(await tickets(w.org.tenant)).toBe(0);
+    expect(await auditOf(db, w.org.tenant, "recovery.cancelled")).toHaveLength(1);
+    expect(await auditOf(db, w.org.tenant, "recovery.completed")).toEqual([]);
+    expect(await auditOf(db, w.org.tenant, "recovery.blocked")).toEqual([]);
+    expect(idp.requests).toEqual([{ tenant_id: w.org.tenant, person_id: w.cast.person, recovery_id: id }]);
+  });
+
+  it("(B2-C3) fristen slipper låsene: en SAMTIDIG andre `complete()` slipper inn mens det første IdP-kallet fortsatt henger (kallet avbrytes ikke), så IdP-en har TO kall i flukt for SAMME `recovery_id`; raden står `approved` og ingen billett er utstedt", async () => {
+    const { w, id, idp, service } = await hangingScene();
+    const first = service.complete({ tenant_id: w.org.tenant, recovery_id: id });
+    await waitFor("det første IdP-kallet", async () => idp.requests.length === 1);
+    const second = service.complete({ tenant_id: w.org.tenant, recovery_id: id });
+    expect(await first).toEqual({ ok: false, code: "idp_unavailable" });
+    await waitFor("det andre IdP-kallet", async () => idp.requests.length === 2);
+    // det første kallet henger fortsatt: begge er i flukt samtidig, for samme recovery
+    expect(idp.inFlight).toBe(2);
+    expect(idp.requests.map((r) => r.recovery_id)).toEqual([id, id]);
+    expect(await second).toEqual({ ok: false, code: "idp_unavailable" });
+    expect(idp.maxInFlight).toBe(2);
+    expect(await stateOf(w.org.tenant, id)).toBe("approved");
+    expect(await tickets(w.org.tenant)).toBe(0);
+    // begge lykkes SENT hos IdP-en: to utførte tilbakestillinger for ÉN recovery som fortsatt står `approved` (idempotens per `recovery_id` er derfor en HARD forutsetning)
+    idp.open();
+    await waitFor("begge sene IdP-svar", async () => idp.completed === 2);
+    expect(await stateOf(w.org.tenant, id)).toBe("approved");
   });
 });
