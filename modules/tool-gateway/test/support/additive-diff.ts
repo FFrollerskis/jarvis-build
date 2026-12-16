@@ -95,6 +95,28 @@ export function mainBase(root: string): string | null {
   return null;
 }
 
+/** Kjører testene i CI? (`CI` satt til noe annet enn tomt, `0` eller `false`; GitHub Actions setter `CI=true`.) */
+export function runsInCi(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const value = (env["CI"] ?? "").trim().toLowerCase();
+  return value !== "" && value !== "0" && value !== "false";
+}
+
+/**
+ * Hva vakten gjør når flettebasen mangler (grunn klon uten `origin/main`, ingen git): lokalt `skip` (med melding; en utvikler uten historikk skal ikke stoppes), i CI `fail` (fiksrunde 1, A-M3): en vakt som hoppes over i stillhet i det eneste miljøet som kjører den
+ * automatisk er ingen vakt. CI-jobben henter derfor full historikk (`fetch-depth: 0` i `.github/workflows/ci.yml`).
+ */
+export function missingBaseOutcome(env: Readonly<Record<string, string | undefined>> = process.env): "skip" | "fail" {
+  return runsInCi(env) ? "fail" : "skip";
+}
+
+/**
+ * Ligger pakkens endring ALLEREDE på flettebasen (main har fått den)? Da er differensialet mot main tomt og vakten ikke lenger noe å måle (ellers ville CI på main bli rød rett etter flettingen: ingen endrede filer, ingen tilføyde blokker). `marker` er pakkens
+ * egen merkelapp i en fil pakken har tilføyd kode i; funnet i `base`-versjonen av filen betyr at pakken er en del av main.
+ */
+export function packageAlreadyOnBase(root: string, base: string, probe: { readonly path: string; readonly marker: string }): boolean {
+  return (showAtBase(root, base, probe.path) ?? "").includes(probe.marker);
+}
+
 export function showAtBase(root: string, base: string, path: string): string | null {
   try {
     return git(root, ["show", `${base}:${path}`]);
