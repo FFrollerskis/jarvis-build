@@ -1,7 +1,6 @@
 import type { CapabilityClass, JsonValue } from "@jarvis/contracts";
 import {
-  CARD_AMOUNT_KEYS, CARD_PREVIEW_MAX_CHARS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS,
-  containsHiddenCharacters, sanitizeDisplayText, sanitizeParameterValue, scanForSecrets
+  CARD_PREVIEW_MAX_CHARS, containsHiddenCharacters, describeBoundCall, sanitizeDisplayText, sanitizeParameterValue, scanForSecrets
 } from "@jarvis/core";
 import type { ToolDefinition } from "./gateway.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -97,50 +96,18 @@ export interface CouncilActionsResult {
 /** All modellskrevet tekst på kortet går gjennom den FELLES renseren (@jarvis/core): ren tekst uten usynlige tegn, lenker, markdown og HTML (M4, gjennomgang av PR #315). */
 const clean = sanitizeDisplayText;
 
-const TITLE_KEYS: readonly string[] = ["title", "subject", "name", "summary"];
-const TEXT_KEYS: readonly string[] = ["body", "text", "message", "content", "description", "comment", "note"];
-const SHOWN_VALUE_MAX = 120;
-const SHOWN_TEXT_MAX = 80;
-const SHOWN_LIST_MAX = 4;
-
-function showValue(value: JsonValue | undefined, max: number): string {
-  if (value === undefined || value === null) return "";
-  if (typeof value === "string") return sanitizeParameterValue(value, max);
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value)) {
-    const shown = value.slice(0, SHOWN_LIST_MAX).map((item) => showValue(item, max)).filter((text) => text !== "");
-    return shown.join(", ") + (value.length > SHOWN_LIST_MAX ? ` (+${value.length - SHOWN_LIST_MAX} til)` : "");
-  }
-  return sanitizeParameterValue(JSON.stringify(value), max);
-}
+/** Innledningen på den faste teksten i rådets chat-merknad og kortkontekst; selve innholdet er den delte `describeBoundCall` (@jarvis/core). */
+export const BOUND_SUMMARY_PREFIX = "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):";
 
 /**
- * Den FASTE linjen om hva handlingen faktisk gjør (M4, gjennomgang av PR #315): mottaker, mål, beløp, tittel og et kort tekstutdrag, lest direkte fra de BUNDNE parameterne med de samme nøklene som kortet bruker
- * (`CARD_*_KEYS`) - aldri fra modelltekst. Feltnavnene er faste (fra koden); verdiene er rensede (ingen lenke-/bilde-/HTML-tegn). Står FØR rådets egen, modellskrevne beskrivelse i chat-merknaden og i kortets kontekst.
- * Finnes ingen av dem, sies det, og feltnavnene vises, slik at eieren ikke tror noe er utelatt.
+ * Den FASTE teksten om hva handlingen faktisk gjør (M4, gjennomgang av PR #315; WP-SECFIX1 L1): bygd av den DELTE `describeBoundCall` (@jarvis/core), den samme som chattens egne handlinger og det lagrede kortet bruker, fra de BUNDNE
+ * parameterne - aldri fra modelltekst. Mottaker, mål og beløp først, deretter ALLE øvrige felt sortert, med fulle verdier. Står FØR rådets egen, modellskrevne beskrivelse i chat-merknaden og i kortets kontekst.
+ * Kan parametrene ikke vises i sin helhet (porten avviser slike før dette punktet), sier teksten det i stedet for å vise noe kuttet.
  */
 export function describeBoundParameters(parameters: Record<string, JsonValue>): string {
-  const parts: string[] = [];
-  const firstOf = (keys: readonly string[], accept: (value: JsonValue) => boolean = () => true): [string, JsonValue] | null => {
-    for (const key of keys) {
-      const value = parameters[key];
-      if (value !== undefined && value !== null && accept(value)) return [key, value];
-    }
-    return null;
-  };
-  const add = (label: string, found: [string, JsonValue] | null, max: number, quote = false): void => {
-    if (!found) return;
-    const text = showValue(found[1], max);
-    if (text !== "") parts.push(`${label} (${found[0]}): ${quote ? `«${text}»` : text}`);
-  };
-  add("Mottaker", firstOf(CARD_RECIPIENT_KEYS), SHOWN_VALUE_MAX);
-  add("Mål", firstOf(CARD_TARGET_KEYS), SHOWN_VALUE_MAX);
-  add("Beløp", firstOf(CARD_AMOUNT_KEYS), SHOWN_VALUE_MAX);
-  add("Tittel", firstOf(TITLE_KEYS, (v) => typeof v === "string"), SHOWN_VALUE_MAX, true);
-  add("Tekst", firstOf(TEXT_KEYS, (v) => typeof v === "string"), SHOWN_TEXT_MAX, true);
-  if (parts.length > 0) return `Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet): ${parts.join(" · ")}.`;
-  const fields = Object.keys(parameters).slice(0, 8).map((key) => sanitizeParameterValue(key, 40)).filter((key) => key !== "");
-  return `Handlingen har ingen mottaker, mål, beløp eller tittel i parameterne (felt: ${fields.length > 0 ? fields.join(", ") : "ingen"}). Se bekreftelseskortet for alle parametere.`;
+  const bound = describeBoundCall(parameters);
+  if (!bound.ok) return `${BOUND_SUMMARY_PREFIX} kan ikke vises i sin helhet (${bound.reason}). Ikke godkjenn.`;
+  return `${BOUND_SUMMARY_PREFIX}\n${bound.detail}`;
 }
 
 /** Farlige nøkler (prototype-forurensning) forkastes også her - porten er den betrodde grensen og stoler ikke på at utkastet allerede er sjekket. */

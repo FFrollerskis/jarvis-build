@@ -3,6 +3,8 @@ import type pg from "pg";
 import { canonicalStringify, type ApprovalPromptDenialCode, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
+import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
+import { describeBoundCall, orderedParameterKeys } from "./bound-call-detail.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
 
@@ -13,10 +15,8 @@ import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
 export const CONFIRMATION_TTL_MS = 5 * 60_000;
 
 /** Parametre som uttrykker MOTTAKER/MÅL/BELØP trekkes ut deterministisk (kun for visning + eksplisitt binding; hele parameter-settet hashes uansett). */
-/** Eksportert (M4) slik at avsendere som viser handlingen for eieren bruker NØYAKTIG de samme nøklene som kortet og bindingen. */
-export const CARD_RECIPIENT_KEYS: readonly string[] = ["to", "recipient", "recipients", "channel", "channel_id", "chat_id", "phone", "number"];
-export const CARD_TARGET_KEYS: readonly string[] = ["repo", "spreadsheet_id", "document_id", "file_id", "folder_id", "url", "base_url", "workflow_id", "scenario_id", "container", "instance", "card_id", "payment_id", "issue_number", "pr_number"];
-export const CARD_AMOUNT_KEYS: readonly string[] = ["amount", "amount_ore", "amount_minor", "value", "limit_ore"];
+/** Eksportert (M4) slik at avsendere som viser handlingen for eieren bruker NØYAKTIG de samme nøklene som kortet og bindingen. Listene bor i `card-keys.ts` (WP-SECFIX1: delt med `bound-call-detail.ts` uten importsyklus). */
+export { CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS, CARD_AMOUNT_KEYS };
 
 function pick(parameters: Record<string, JsonValue>, keys: readonly string[]): JsonValue | null {
   for (const key of keys) if (key in parameters) return parameters[key] as JsonValue;
@@ -65,15 +65,33 @@ export function bindingHash(fingerprint: string, expiresAtIso: string, nonce: st
 export const CARD_PREVIEW_MAX_CHARS = 1000;
 
 export function summarizeCall(call: CanonicalCall, taintReasons: string[], display?: string): JsonValue {
-  // Forhåndsvisning for eieren: hemmeligheter fjernet, kuttet. Selve godkjenningen er hashen, ikke denne teksten.
-  const preview = scanForSecrets(JSON.stringify(call.parameters)).text.slice(0, CARD_PREVIEW_MAX_CHARS);
+  // Forhåndsvisning for eieren: hemmeligheter fjernet. Selve godkjenningen er hashen, ikke denne teksten.
+  // WP-SECFIX1 (F1-1, L2): nøklene står i den FASTE rekkefølgen kortet ellers bruker (mottaker, mål, beløp, så resten alfabetisk), aldri modellens innsettingsrekkefølge, så et langt felt aldri skjuler et effektbærende felt bak seg.
+  // Blir forhåndsvisningen kuttet, SIER sammendraget det (`parameters_preview_truncated`, `omitted_keys`, `parameters_chars`), og `detail` bærer hele den bundne teksten (fra `describeBoundCall`) når den kan vises i sin helhet.
+  const entries = orderedParameterKeys(call.parameters).map((key) => ({ key, text: scanForSecrets(`${JSON.stringify(key)}:${JSON.stringify(call.parameters[key])}`).text }));
+  const fullPreview = `{${entries.map((e) => e.text).join(",")}}`;
+  const previewTruncated = fullPreview.length > CARD_PREVIEW_MAX_CHARS;
+  const omittedKeys: string[] = [];
+  if (previewTruncated) {
+    let used = 1; // «{»
+    for (const entry of entries) {
+      used += entry.text.length + 1; // entry + «,» eller «}»
+      if (used > CARD_PREVIEW_MAX_CHARS) omittedKeys.push(entry.key);
+    }
+  }
+  const bound = describeBoundCall(call.parameters);
   return {
     tool: `${call.tool_id}.${call.action}`,
     recipient: pick(call.parameters, CARD_RECIPIENT_KEYS),
     target: pick(call.parameters, CARD_TARGET_KEYS),
     amount: pick(call.parameters, CARD_AMOUNT_KEYS),
     parameter_keys: Object.keys(call.parameters).sort(),
-    parameters_preview: preview,
+    parameters_preview: fullPreview.slice(0, CARD_PREVIEW_MAX_CHARS),
+    parameters_preview_truncated: previewTruncated,
+    parameters_chars: fullPreview.length,
+    ...(previewTruncated ? { omitted_keys: omittedKeys } : {}),
+    detail: bound.ok ? bound.detail : null,
+    ...(bound.ok ? {} : { detail_denial: bound.reason }),
     taint_reasons: taintReasons,
     // WP-F1: eierens lesbare, REDIGERTE sammendrag av hva handlingen gjelder (beløp/leverandørtype) - aldri en del av bindingen, kun visning.
     ...(display !== undefined ? { display: scanForSecrets(display).text.slice(0, 400) } : {})

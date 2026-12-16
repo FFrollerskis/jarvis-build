@@ -1898,16 +1898,98 @@
       confirmationsEl.innerHTML = '<p class="empty">Ingen handlinger venter på bekreftelse.</p>';
       return;
     }
-    confirmationsEl.innerHTML = items.map((c) => {
-      const id = escapeHtml(c.confirmation_id || "");
-      return '<div class="card">' +
-        '<span class="pill">' + escapeHtml((c.tool_id || "") + "." + (c.action || "")) + "</span>" +
-        '<div class="meta">' + escapeHtml(JSON.stringify(c.summary || {})) + "</div>" +
-        '<div class="meta">Årsak: ' + escapeHtml((c.taint_reasons || []).join(", ")) + " · utløper " + escapeHtml(c.expires_at || "") + "</div>" +
-        '<button class="btn small" data-confirm-approve data-confirm-id="' + id + '">Godkjenn og utfør</button> ' +
-        '<button class="btn small" data-confirm-reject data-confirm-id="' + id + '">Avvis</button>' +
-        "</div>";
-    }).join("");
+    // WP-SECFIX1 (F1-1, L1/L2): kortet bygges med DOM-noder og `textContent` (aldri innerHTML med data). Det eieren godkjenner er de BUNDNE parameterne: `summary.detail` (mottaker, mål, beløp og alle øvrige felt, bygd av serveren)
+    // vises i sin helhet, en linje per felt, og en lang verdi foldes sammen med lengden og kan åpnes. Kan settet ikke vises i sin helhet, står det, og forhåndsvisningen er merket kuttet - aldri en stille avkorting.
+    confirmationsEl.textContent = "";
+    for (const c of items) confirmationsEl.appendChild(buildConfirmationCard(c));
+  }
+
+  const BOUND_DETAIL_FOLD = 200;
+  function fillBoundDetail(container, detail) {
+    container.textContent = "";
+    String(detail).split("\n").forEach(function (line) {
+      const row = document.createElement("div");
+      row.className = "meta";
+      row.style.whiteSpace = "pre-wrap";
+      const text = document.createElement("span");
+      row.appendChild(text);
+      if (line.length > BOUND_DETAIL_FOLD) {
+        let folded = true;
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "btn small";
+        const apply = function () {
+          text.textContent = folded ? line.slice(0, BOUND_DETAIL_FOLD) + " … (" + line.length + " tegn totalt) " : line + " ";
+          toggle.textContent = folded ? "Vis hele" : "Skjul";
+        };
+        toggle.addEventListener("click", function () { folded = !folded; apply(); });
+        apply();
+        row.appendChild(toggle);
+      } else {
+        text.textContent = line;
+      }
+      container.appendChild(row);
+    });
+  }
+  /** WP-SECFIX1 (F3-4): taint-grunnen i klartekst; kildene er kun verktøy-id-er (aldri ekstern tekst). */
+  function confirmationTaintNote(reasons) {
+    const sources = new Set();
+    for (const r of Array.isArray(reasons) ? reasons : []) {
+      const s = String(r);
+      if (s.startsWith("untrusted_output:") && /^[a-z0-9_]{1,40}\.[a-z0-9_]{1,80}$/.test(s.slice(17))) sources.add(s.slice(17));
+      else if (s === "untrusted_input:voice") sources.add("taletranskripsjon");
+    }
+    return sources.size === 0 ? "" : "Bygger på ubetrodd innhold fra " + [...sources].sort().join(", ");
+  }
+  function buildConfirmationCard(c) {
+    const summary = (c && c.summary && typeof c.summary === "object") ? c.summary : {};
+    const card = document.createElement("div");
+    card.className = "card";
+    const pill = document.createElement("span");
+    pill.className = "pill";
+    pill.textContent = (c.tool_id || "") + "." + (c.action || "");
+    card.appendChild(pill);
+    const note = confirmationTaintNote(c.taint_reasons);
+    if (note) {
+      const n = document.createElement("div");
+      n.className = "meta";
+      n.textContent = "Advarsel: " + note + ".";
+      card.appendChild(n);
+    }
+    const body = document.createElement("div");
+    if (typeof summary.detail === "string") {
+      fillBoundDetail(body, summary.detail);
+    } else {
+      const warn = document.createElement("div");
+      warn.className = "meta";
+      warn.textContent = "Handlingen kan ikke vises i sin helhet (" + String(summary.detail_denial || "ukjent") + "): ikke godkjenn. Forhåndsvisning (" + String(summary.parameters_chars || "?") + " tegn totalt" + (summary.parameters_preview_truncated ? ", kuttet" : "") + "): " + String(summary.parameters_preview || "");
+      body.appendChild(warn);
+    }
+    card.appendChild(body);
+    if (summary.display) {
+      const d = document.createElement("div");
+      d.className = "meta";
+      d.textContent = String(summary.display);
+      card.appendChild(d);
+    }
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = "Årsak: " + (Array.isArray(c.taint_reasons) ? c.taint_reasons : []).join(", ") + " · utløper " + String(c.expires_at || "");
+    card.appendChild(meta);
+    const approve = document.createElement("button");
+    approve.className = "btn small";
+    approve.setAttribute("data-confirm-approve", "");
+    approve.setAttribute("data-confirm-id", String(c.confirmation_id || ""));
+    approve.textContent = "Godkjenn og utfør";
+    const reject = document.createElement("button");
+    reject.className = "btn small";
+    reject.setAttribute("data-confirm-reject", "");
+    reject.setAttribute("data-confirm-id", String(c.confirmation_id || ""));
+    reject.textContent = "Avvis";
+    card.appendChild(approve);
+    card.appendChild(document.createTextNode(" "));
+    card.appendChild(reject);
+    return card;
   }
 
   async function loadConfirmations() {

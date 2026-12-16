@@ -226,7 +226,18 @@ export interface ChatReply {
   /** §11: streamen ble avbrutt av provider-feil ETTER output-start - aldri skjult. */
   interrupted?: boolean;
   /** D-382: handlinger modellen ba om i denne turen som venter på Tobias' godkjenning (utføres via /confirmations). */
-  confirmations?: Array<{ confirmation_id: string; tool: string; status: string; /** M4: det handlingen faktisk gjør (mottaker/mål/beløp/tittel), fra de bundne parameterne - vises på kortet. Kun for rådets forslag. */ detail?: string }>;
+  confirmations?: Array<{
+    confirmation_id: string; tool: string; status: string;
+    /**
+     * M4 + WP-SECFIX1 (F1-1): det handlingen faktisk gjør (mottaker, mål, beløp og ALLE øvrige felt, sortert), bygd av trusted kode fra de BUNDNE parameterne (`describeBoundCall`) - for både rådets forslag og modellens egne handlinger.
+     * Flatene viser den som ren tekst (`textContent`), og en lang verdi folder de sammen med lengden og lar eieren åpne hele teksten.
+     */
+    detail?: string;
+    /** WP-SECFIX1 (F3-4, L10): «Bygger på ubetrodd innhold fra <verktøy-id-er>» når turen er tainted. Kildene er verktøy-id-er (aldri ekstern tekst). */
+    taint_note?: string;
+    /** WP-SECFIX1 (L10): verktøy-id-ene bak `taint_note` (og `taletranskripsjon` for tale), maskinlesbart. */
+    untrusted_sources?: string[];
+  }>;
 }
 
 // Permissions ligger ALDRI i prompten - Policy/Execution Authority er trusted
@@ -686,15 +697,28 @@ export class ConversationEngine {
         execute: async (call, ctx) => {
           toolsExecuted = true;
           const out = await inner.execute(call, ctx);
-          const o = out.output as { confirmation_required?: boolean; confirmation_id?: string | null; status?: string } | null;
-          if (o && o.confirmation_required === true && typeof o.confirmation_id === "string" && !confirmations.some((c) => c.confirmation_id === o.confirmation_id)) {
-            confirmations.push({ confirmation_id: o.confirmation_id, tool: out.source ?? call.tool_name, status: o.status ?? "confirmation_required" });
+          const o = out.output as { confirmation_required?: boolean; confirmation_id?: string | null; status?: string; detail?: unknown; taint_note?: unknown; untrusted_sources?: unknown } | null;
+          let shown: typeof out = out;
+          if (o && o.confirmation_required === true && typeof o.confirmation_id === "string") {
+            if (!confirmations.some((c) => c.confirmation_id === o.confirmation_id)) {
+              // WP-SECFIX1 (L1, L10): `detail` og taint-grunnen kommer fra executorens trusted lag (bygd av de bundne parameterne og turens taint) - aldri fra modelltekst. De går til klienten med kortet.
+              const sources = Array.isArray(o.untrusted_sources) ? o.untrusted_sources.filter((s): s is string => typeof s === "string") : [];
+              confirmations.push({
+                confirmation_id: o.confirmation_id, tool: out.source ?? call.tool_name, status: o.status ?? "confirmation_required",
+                ...(typeof o.detail === "string" ? { detail: o.detail } : {}),
+                ...(typeof o.taint_note === "string" ? { taint_note: o.taint_note, untrusted_sources: sources } : {})
+              });
+            }
+            // Modellen får ikke se kortets detaljer igjen (de står på kortet til eieren); den trenger bare «bekreftelse kreves» og id-en.
+            const { detail: omittedDetail, taint_note: omittedNote, untrusted_sources: omittedSources, ...modelVisible } = o;
+            void omittedDetail; void omittedNote; void omittedSources;
+            shown = { ...out, output: modelVisible };
           }
           // WP-N1 (R3-1): en LOKAL modell i en tur som ikke var låst (dagstak, `JARVIS_TOOL_TURN_MODEL=off` eller fallback) får det fulle jobbviewet fra `tasks.get_task_status`; bærer det en restricted-origin-jobb (den TRUSTED booleanen
           // `restricted`, satt av `ChatJobs` fra kontrakten - aldri fra tekst, og kun fra denne kilden), låses turen NÅ: brukermeldingen merkes og alle svar som lagres for turen (som kan gjengi resultatet) lagres begrenset. En SKYmodell
           // får det tilbakeholdte viewet uten feltet og trenger ingen lås. Kaster merkingen, feiler turen (`restricted_marking_failed`) som ved lås før modellkallet. Kun med vakten på (`marker` finnes ellers ikke).
           if (marker && !servedByCloudModel(call) && toolOutputBearsRestrictedJob(out.source, out.output)) await marker.lock(["tool_output:tasks.get_task_status"]);
-          return out;
+          return shown;
         }
       });
       // D-431: en fallback uten verktøy-ruten må ikke arve skymodellens navn (en lokal adapter ville fått et ukjent modellnavn).
