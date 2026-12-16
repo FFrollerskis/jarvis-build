@@ -433,4 +433,13 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     expect(adr76StrayLines(e.docs.adr)).toEqual([]);
     expect(mentions(rulePinProblems(e, PINS), "har et punkt som ikke er pinnet")).toBe(true);
   });
+
+  it("§7.6: en innrykket linje ETTER en blank linje hører ikke til punktet over (hashen dekker den ikke) og felles som løs linje", () => {
+    // Samme avgrensning som punktlisten: en blank linje avslutter et punkt, så teksten under er ikke pinnet uten denne kontrollen.
+    const e = appendToSection(env, "adr", ADR_76_HEADING, "  Unntak: en regel er erstattet av planene.");
+    expect(adr76StrayLines(e.docs.adr)).toEqual(["Unntak: en regel er erstattet av planene."]);
+    const p = rulePinProblems(e, PINS);
+    expect(mentions(p, "har en linje som ikke er et punkt og derfor ikke er pinnet")).toBe(true);
+    expect(mentions(p, "har et punkt som ikke er pinnet")).toBe(false);
+  });
 });

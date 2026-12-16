@@ -257,6 +257,8 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     for (const mark of [`BESVART (${d})`, `BESVART ${d}`, `(BESVART ${d})`, `BESVART av eieren (${d})`]) {
       expect(ownerActionProblems(shiftTotal(markE(env, n, mark), -1)), mark).toEqual([]);
     }
+    // «besvart» med små bokstaver i vanlig tekst er IKKE merket: raden venter fortsatt og krever ingen D-henvisning (bare STORE bokstaver er et merke).
+    expect(ownerActionProblems(markE(env, n, "(eieren har ikke besvart dette ennå)")), "«besvart» i vanlig tekst").toEqual([]);
     // Det besvarte punktet trenger ikke stå i listen «venter» (men de andre må), og står det ikke der, er det ikke et funn.
     const list = (omit: number[]): string => `- **EIER-punkter som venter** (§9.3; ${waiting.length - omit.length} totalt): ${waiting.filter((e) => !omit.includes(e)).map((e) => `E${e} x`).join("; ")}.\n\n### Hvor står hva\n`;
     const relevant = (p: string[]): string[] => p.filter((x) => /totalt|står ikke i listen|BESVART|finnes ikke i noen EIER-tabell/.test(x));

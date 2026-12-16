@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EVIDENCE_RE, loadEnv, mapAt, need, prepend, tableRows, withDoc } from "./fixtures/adopt1b-doc-lib.ts";
+import { EVIDENCE_RE, loadEnv, mapAt, need, prepend, tableRows, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import { LEDGER_STATUSES, unevidencedClaims, verifiedClaims, verifiedProblems } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
@@ -84,6 +84,10 @@ describe("VERIFIED-vakt: hva er en påstand (enhetstester av skanneren)", () => 
     expect(unevidencedClaims(`| D-900 | **Tittel** | Se https://example.org/x for bakgrunn. Alt er \`VERIFIED\`. |`)).toHaveLength(1);
     // Lenke i en annen celle: ikke dekket.
     expect(unevidencedClaims(`| D-900 | https://example.org/x | Alt er \`VERIFIED\` |`)).toHaveLength(1);
+    expect(unevidencedClaims(`| D-900 | Alt er \`VERIFIED\` | https://example.org/x |`)).toHaveLength(1);
+    // Lenke i en SENERE setning (samme celle eller samme linje): heller ikke dekket; beviset hører til setningen det står i.
+    expect(unevidencedClaims(`| D-900 | **Tittel** | Alt er \`VERIFIED\`. Se https://example.org/x for bakgrunn. |`)).toHaveLength(1);
+    expect(unevidencedClaims(`- Alt er \`VERIFIED\`. Se ${e}`)).toHaveLength(1);
     // Lenke i samme setning: dekket (stien har punktum, men et punktum uten blank etter skiller ikke).
     expect(unevidencedClaims(`| D-900 | Tittel | Alt er \`VERIFIED\` (${e}). |`)).toHaveLength(0);
     expect(unevidencedClaims(`| D-900 | Tittel | Se https://example.org/x. Alt er \`VERIFIED\` (https://example.org/y). |`)).toHaveLength(0);
@@ -142,6 +146,17 @@ describe("VERIFIED-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", ()
     expect(mentions(p, "påstår VERIFIED uten artefakt i samme setning")).toBe(true);
     expect(verifiedProblems(claim("Alt er `VERIFIED` (docs/evidence/nas-2026-12-20.md).")).filter((x) => x.startsWith("DECISIONS"))).toEqual([]);
     expect(verifiedProblems(claim("Alt er `VERIFIED` (https://example.org/kjoring).")).filter((x) => x.startsWith("DECISIONS"))).toEqual([]);
+  });
+
+  it("D-radene skannes fra D-496 (V05, bevisst avgrenset): en ny påstand i D-496-raden felles, i raden før den (eldre historikk) felles den ikke", () => {
+    const rows = env.docs.decisions.split("\n").map((l, i) => ({ l, i, m: /^\| D-(\d+) \|/.exec(l) })).filter((x) => x.m !== null);
+    const at = (pred: (n: number) => boolean, last: boolean): { l: string; i: number } => need(last ? rows.filter((x) => pred(Number(x.m![1]))).pop() : rows.find((x) => pred(Number(x.m![1]))), "en D-rad");
+    const claim = (row: { i: number }): Env => mapAt(env, "decisions", row.i + 1, (l) => l.replace(/\s*\|\s*$/, " Alt er `VERIFIED`. |"));
+    // Selve D-496-raden (grensen står i runbook §2 og §9: «fra D-496»), og den nyeste raden før den.
+    const first = at((n) => n === 496, false);
+    const older = at((n) => n < 496, true);
+    expect(mentions(verifiedProblems(claim(first)), "DECISIONS (D-496 og nyere)")).toBe(true);
+    expect(verifiedProblems(claim(older)).filter((x) => x.startsWith("DECISIONS"))).toEqual([]);
   });
 
   it("V02 og V03: kolonformen «- Status: VERIFIED» og «markert VERIFIED» felles som ny linje i OWNER_ACTIONS, PROJECT_STATUS og CLAUDE.md", () => {
