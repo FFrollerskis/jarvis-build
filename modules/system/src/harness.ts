@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assertCleanState } from "./clean.ts";
 import { LogScanner, type LogFinding } from "./log-scanner.ts";
 import { ManagedProcess, ProcessManager } from "./process-manager.ts";
 import { buildServiceEnv, loadProfile, type Profile } from "./profile.ts";
@@ -136,11 +137,7 @@ export class System {
 
   /** Flytens sluttkontroll (L4): ingen uventet utgående trafikk, ingen hemmeligheter i prosessloggene. Kaster med detaljer. */
   async assertClean(): Promise<void> {
-    this.procs.collectEgress();
-    const egress = this.world.unexpectedEgress();
-    if (egress.length > 0) throw new Error(`uventet utgående trafikk (${egress.length}):\n${egress.map((e) => `- ${e.kind}: ${e.detail}`).join("\n")}`);
-    const findings = await this.scanLogs();
-    if (findings.length > 0) throw new Error(`hemmeligheter i prosesslogger:\n${findings.map((f) => `- ${f.source} ${f.rule} x${f.count}`).join("\n")}`);
+    await assertCleanState({ world: this.world, collect: () => this.procs.collectEgress(), scan: () => this.scanLogs() });
   }
 
   /** Stopper alt (prosessgrupper, FakeWorld, Postgres) og rydder tmp. Samler feil i stedet for å la en stoppe de andre. */

@@ -1,10 +1,17 @@
 export { System, type ApiHandle, type StartOptions, type SystemOptions } from "./harness.ts";
+export { assertCleanState, type CleanState } from "./clean.ts";
 export { SystemDb, type TenantSeed } from "./system-db.ts";
 export { ManagedProcess, ProcessManager, STARTUP_TIMEOUTS_MS, groupAlive, type ProcessSpec } from "./process-manager.ts";
-export { SERVICE_ENV, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type Profile, type ServiceName } from "./profile.ts";
+export {
+  FIXED_ENV, INFRA_KEYS, NEVER_IN_RUNTIME, SERVICE_ENV, TEST_ONLY_ENV, allowedKeys, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type Profile, type ServiceName
+} from "./profile.ts";
 export { FakeWorld } from "./world/fake-world.ts";
 export { NON_EGRESS_HOSTS, VENDOR_HOSTS } from "./world/hosts.ts";
 export { registerAllVendors, type WorldVendors } from "./world/vendors/index.ts";
 export { OwnerDevice, parseSse, type ChatResult, type HttpResult, type SseEvent } from "./owner-device.ts";
 export { LogScanner, type LogFinding } from "./log-scanner.ts";
 export { Rows, readTrace, type Row } from "./rows.ts";
+export { FLOW_FAKE_IDS, FLOW_PROFILES, FLOW_STATUSES, FlowRowSchema, FlowsFileSchema, defineFlow, flagName, loadFlows, parseFlows, type FlowDefinition, type FlowRow, type FlowsFile } from "./flows.ts";
+export { PREFIX_MODULES, extractRouteLiterals, probeRoute, routeKey, type RouteLiteral, type RouteMethod, type RouteProbeResult } from "./routes.ts";
+export { API_SRC_DIR, REPO_ROOT } from "./paths.ts";
+export { freePort, sleep, until } from "./util.ts";
