@@ -211,8 +211,9 @@ export function describeBoundCall(parameters: Record<string, JsonValue>, options
   if (strict.ok || options.allowBulkDigest !== true || options.tool_id === undefined || options.action === undefined) return strict;
   const registered = bulkContentKeys(options.tool_id, options.action).filter((key) => key in parameters && codePointCount(bulkText(parameters[key])) > BULK_DIGEST_MIN_CHARS);
   if (registered.length === 0) return strict;
-  const rest: Record<string, JsonValue> = {};
-  for (const key of Object.keys(parameters)) if (!registered.includes(key)) rest[key] = parameters[key]!;
+  // Fiksrunde 2 (F3): aldri tilordning `rest[key] = ...` på en nøkkel fra inndata. For `__proto__` (en vanlig egen nøkkel etter `JSON.parse`) er tilordningen en stille no-op, så nøkkelen slapp unna kontrollen under men ble likevel vist på kortet.
+  // `Object.fromEntries` lager alltid en egen nøkkel, så ALLE ikke-registrerte nøkler går gjennom de samme strenge kontrollene.
+  const rest: Record<string, JsonValue> = Object.fromEntries(Object.entries(parameters).filter(([key]) => !registered.includes(key)));
   const restResult = normalDetail(rest);
   if (!restResult.ok) return restResult;
   const digests = new Map<string, { line: string; preview: string }>();
