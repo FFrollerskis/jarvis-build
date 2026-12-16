@@ -2,6 +2,13 @@
 
 Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen (CLAUDE.md: «kort, overskrives»). Overskrevet 2026-12-10 (docs bølge 6); bølge 3 krympet filen fra 2 133 linjer (236 KB) til en kort fil (JARVIS-145). **Historikken er ikke slettet: den ligger i git.** Den siste lange versjonen er `git show 9afb8af7:docs/PROJECT_STATUS.md`; eldre tilstander finnes med `git log -- docs/PROJECT_STATUS.md`. Beslutninger, spørsmål og funn har egne filer (se «Hvor står hva»); her står bare det som gjelder nå, og filen overskrives ved neste bølge.
 
+## Adopsjon av HF1-HF6 (2026-12-16, WP-ADOPT1, D-523)
+
+- **Adopsjonen er navngitt og ført** (D-523; [ADR-001 addendum 1](remediation/ADR-001-dokumenthierarki.md)): eieren har sagt ja til HF1-HF6 som governing plansett (HF6 §24, konfliktrekkefølgen i §24.2), uten regelerstatning. CLAUDE.md regel 1-12, ADR-001 §2.1 til §2.3, D-41, D-64, D-397 og D-497 (med `HARD_EXTERNAL_BLOCKER`) står uendret. Manifestet har seks `plans`-oppføringer `ACTIVE` med `decision_ref` D-523, og `guard.mode` er fortsatt `report`. Bare dokumenter, manifestet og en testtittel er endret (gren `claude/docs-adopt-2026-12`, ikke merget ved skriving).
+- **Konfliktregisteret er [PROGRAM_CONFLICTS.md](PROGRAM_CONFLICTS.md):** 48 rader (5 `RESOLVED_BY_ADOPTION`, 12 `IMPLEMENTED_SAFE_DEFAULT`, 13 `OPEN_OWNER`, 8 `OPEN_LEAD` og 10 `DEFERRED`). De 13 eierradene er samlet i Q-114; tidspunktet for `enforce` og planteksten i repoet står i Q-115.
+- **Planteksten ligger utenfor repoet** (`GOVERNING_INPUT_HELD_EXTERNALLY`; SHA-256-fingeravtrykk i ADR-001 addendum 1 §7.2). Repoet og det gamle, frosne repoet (forelderen) er begge offentlige, og lead kan ikke endre repoinnstillinger (403). Å gjøre repoet privat er eierens handling (Q-115 pkt 2; JARVIS-173, `BLOCKED_EXTERNAL`); `main` har ingen grenbeskyttelse og ingen rulesets.
+- **Programindeksen** (`report`) målt av ADOPT1 på `main` `81b36cda`, før og etter adopsjonen: 37 funn, 80 komponenter og 0 av 17 porter `PASS`. `enforce`-kjøringen av repotesten er allerede rød på `main` (to tester; Q-115 pkt 1). Ingenting er `VERIFIED`.
+
 ## Aktiv status: bølge 6 (2026-12-10)
 
 - **`main` = `20cfe130` (PR #62).** To pakker er MERGET siden docs bølge 5 (`main` `f04b8010`, PR #60): MC7 (#61) og EV18 del a (#62). Lead, to-forelder-merge, eksakt HEAD-/base-guard, stående fullmakt D-497. Rettelsene etter siste MERGE-verdikt er IKKE re-reviewet av en agent (lead leste diffen): MC7 fiks-runde 3 (to listelinjer i produksjonskoden, ellers vakter, tester og tekst) og EV18 fiks-runde 2 (produksjonsdiffen; 6 filer, +155/-53) (D-517 og D-519).
