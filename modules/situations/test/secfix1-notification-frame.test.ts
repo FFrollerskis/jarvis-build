@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_TELEGRAM_MESSAGE_CHARS, UNTRUSTED_EXCERPT_CLOSE, UNTRUSTED_EXCERPT_OPEN, buildInformMessage, buildNotifyMessage } from "../src/service.ts";
+import { MAX_TELEGRAM_MESSAGE_CHARS, UNTRUSTED_EXCERPT_CLOSE, UNTRUSTED_EXCERPT_OPEN, buildInformMessage, buildNotifyMessage, reasonCarriesExternalText } from "../src/service.ts";
 
 /**
  * WP-SECFIX1 (F3-5, L11): varseltekst som bærer `reason` fra en åpen løkke (støttesakens emne m.m.) RAMMES inn som sitert, ubetrodd utdrag. Andre situasjoner (helse, tale, hjem ...) er uendret ord for ord.
@@ -19,6 +19,14 @@ describe("L11: buildInformMessage / buildNotifyMessage med fromOpenLoop", () => 
     expect(n.endsWith(`${UNTRUSTED_EXCERPT_CLOSE} (growth.reduce)`)).toBe(true);
     expect(n.split("«")).toHaveLength(2);
     expect(n.split("»")).toHaveLength(2);
+  });
+
+  it("F13: hvilke situasjoner bærer ekstern tekst i begrunnelsen: åpne løkker og infra-incidenter, ingen andre", () => {
+    expect(reasonCarriesExternalText("pipeline", "ol-1")).toBe(true);
+    expect(reasonCarriesExternalText("infra", null)).toBe(true);
+    expect(reasonCarriesExternalText("spend", null)).toBe(false);
+    expect(reasonCarriesExternalText("health", null)).toBe(false);
+    expect(reasonCarriesExternalText("inbox", null)).toBe(false);
   });
 
   it("andre situasjoner er UENDRET (ingen ramme): samme tekst som før, ord for ord", () => {

@@ -176,7 +176,7 @@ export function extractMatchCandidateEmails(
   const account = accountEmail.trim().toLowerCase();
   const sender = extractEmailAddress(message.from);
   if (sender === null) return [];
-  if (message.sent === "true") return extractCounterpartEmails({ to: message.to, cc: message.cc }, accountEmail).filter((email) => email !== sender);
+  if (message.sent === "true") return extractCounterpartEmails({ ...(message.to !== undefined ? { to: message.to } : {}), ...(message.cc !== undefined ? { cc: message.cc } : {}) }, accountEmail).filter((email) => email !== sender);
   if (sender === account) return [];
   return [sender];
 }
