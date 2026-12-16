@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createFlow, defineFlow, defineSelfCheck, parseFlows, type FlowDefinition, type FlowRow, type FlowRunner, type FlowsFile } from "../../src/flows.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { SELF_CHECK_ROW, createFlow, defineFlow, defineSelfCheck, parseFlows, vitestRunner, type FlowDefinition, type FlowRow, type FlowRunner, type FlowsFile } from "../../src/flows.ts";
 
 /**
  * defineFlow og registerskjemaet: reglene flytfilene og vakten flows.guard.test.ts bygger på, prøvd mot syntetiske registre
@@ -123,12 +123,42 @@ describe("defineFlow: kun registrerte, testede flyter, én gang", () => {
     expect(flow.row).toMatchObject({ negative: true, tenantProbe: true });
     expect(() => defineSelfCheck(fakeRunner().runner)).toThrow("flow_defined_twice:SELF-CHECK");
   });
+
+  it("selvkontrollens rad er pinnet felt for felt (ingen klasse D, baseline, ingen flagg og fakes, testet): en endring må sees", () => {
+    expect(SELF_CHECK_ROW).toMatchObject({
+      id: "SELF-CHECK", priority: "P1", profile: "baseline", flagsOn: [], fakes: [], classD: false, negative: true, tenantProbe: true, status: "tested"
+    });
+  });
+});
+
+describe("vitestRunner: den ekte løperen videresender tidsfristen og påstandskravet til vitest", () => {
+  const timeouts = new Map<string, number>();
+  afterEach(({ task }) => {
+    timeouts.set(task.name, task.timeout);
+  });
+  it("referanse: en vanlig test uten egen tidsfrist", () => {
+    expect(true).toBe(true);
+  });
+  vitestRunner.test("ZZ ekte løper med tidsfrist", async () => {
+    expect(1).toBe(1);
+  }, 123_456);
+  vitestRunner.test("ZZ ekte løper uten tidsfrist", async () => {
+    expect(1).toBe(1);
+  });
+  it("tidsfristen følger testen, uten tidsfrist gjelder konfigurasjonens, og hasAssertions slår på påstandskravet for testen som kjører", () => {
+    expect(timeouts.get("ZZ ekte løper med tidsfrist")).toBe(123_456);
+    expect(timeouts.get("ZZ ekte løper uten tidsfrist")).toBe(timeouts.get("referanse: en vanlig test uten egen tidsfrist"));
+    expect(expect.getState().isExpectingAssertions).toBe(false);
+    vitestRunner.hasAssertions();
+    expect(expect.getState().isExpectingAssertions).toBe(true);
+  });
 });
 
 describe("assertObligations: raden styrer hva flyten må ha, og kun BESTÅTTE tester teller", () => {
   it("kaster når en flyt uten noen steg avsluttes", () => {
     const { flow } = define("ZZ-10", file(row({ id: "ZZ-10", tenantProbe: false, note: "ingen tenant-data i denne flyten" })));
-    expect(() => flow.assertObligations()).toThrow("flow_obligations_missing:ZZ-10:ingen steg");
+    // Nøyaktig melding (ikke bare en delstreng): «ingen bestått test» kommer ikke i tillegg når det ikke finnes noen steg å bestå.
+    expect(() => flow.assertObligations()).toThrow(new Error("flow_obligations_missing:ZZ-10:ingen steg"));
   });
 
   it("kaster når raden krever negativ test eller tenant-probe som aldri ble deklarert, og nevner hva som mangler", async () => {

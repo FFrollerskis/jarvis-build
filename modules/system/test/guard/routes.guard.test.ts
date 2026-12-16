@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SERVICE_ENV } from "../../src/profile.ts";
@@ -254,6 +255,29 @@ describe("literal-sweepens hjelpere", () => {
     const paths = (JSON.parse(readFileSync(join(SYSTEM_PKG_DIR, "test", "fixtures", "baseline-routes.json"), "utf8")) as { routes: Array<{ path: string }> }).routes.map((route) => route.path);
     expect(paths.filter((path) => path !== "/" && !literals.has(path))).toEqual([]);
     expect(literals.size).toBeGreaterThan(150);
+  });
+
+  it("readApiSources tar kun *.ts-FILER (rekursivt, sortert): ikke json/md/txt, og ikke en mappe som heter noe.ts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jarvis-sys-guard-src-"));
+    try {
+      mkdirSync(join(dir, "sub"));
+      mkdirSync(join(dir, "mappe.ts"));
+      writeFileSync(join(dir, "b.ts"), 'x("/b")');
+      writeFileSync(join(dir, "a.ts"), 'x("/a")');
+      writeFileSync(join(dir, "data.json"), '{"p":"/json"}');
+      writeFileSync(join(dir, "README.md"), '"/md"');
+      writeFileSync(join(dir, "sub", "c.ts"), 'x("/c")');
+      writeFileSync(join(dir, "sub", "notat.txt"), '"/txt"');
+      writeFileSync(join(dir, "mappe.ts", "d.ts"), 'x("/d")');
+      expect(readApiSources(dir)).toEqual([
+        { file: "a.ts", text: 'x("/a")' },
+        { file: "b.ts", text: 'x("/b")' },
+        { file: "mappe.ts/d.ts", text: 'x("/d")' },
+        { file: "sub/c.ts", text: 'x("/c")' }
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("countOccurrences teller ikke-overlappende forekomster og avviser et tomt token", () => {

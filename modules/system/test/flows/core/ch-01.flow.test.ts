@@ -226,6 +226,10 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(second.text).not.toContain("grant_token");
     const issued = (await system.rows.audit(tenant.tenantId)).filter((r) => r["type"] === "session_grant.issued");
     expect(issued).toHaveLength(1);
+    // Grantet fra første svar er en bærer-hemmelighet som alle andre: meldt som kanari, så det aldri kan stå i en prosesslogg uten at sluttkontrollen feller det.
+    const grantToken = ((first.body as { grant?: { grant_token?: unknown } } | undefined)?.grant ?? {}).grant_token;
+    expect(typeof grantToken).toBe("string");
+    expect(system.scanner.scanText("/x/logs/api.log", `lekket ${String(grantToken)}`).map((finding) => finding.rule)).toContain("canary:grant:dev-ch01-replay:1");
   });
 
   flow.negative("fjernet medlemskap: et eksisterende grant fryser ikke tilgangen, neste /chat nektes (identiteten slås opp på nytt per forespørsel)", async () => {

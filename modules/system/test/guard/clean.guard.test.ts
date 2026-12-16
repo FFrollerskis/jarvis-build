@@ -65,9 +65,11 @@ describe("LogScanner", () => {
     expect(scanner.scanText("worker.log", "ingenting å se her")).toEqual([]);
   });
 
-  it("ignorerer for korte kanarier (under 8 tegn) i stedet for å gi falske treff på alt", () => {
-    const scanner = new LogScanner().addCanary("kort", "abc");
-    expect(scanner.scanText("x", "abc abc abc")).toEqual([]);
+  it("ignorerer for korte kanarier (under 8 tegn) i stedet for å gi falske treff på alt; akkurat 8 tegn teller", () => {
+    const scanner = new LogScanner().addCanary("kort", "abc").addCanary("sju", "abcdefg").addCanary("atte", "hijklmno");
+    expect(scanner.scanText("x", "abc abc abc abcdefg")).toEqual([]);
+    expect(scanner.scanText("x", "hijklmno og abcdefg")).toEqual([{ source: "x", rule: "canary:atte", count: 1 }]);
+    expect(scanner.canaryNames()).toEqual(["atte"]);
   });
 
   it("en kanari kan unnta ÉN kilde (CLI-en som legitimt viser en engangsbillett): alle andre kilder er fortsatt dekket, og navnene (aldri verdiene) kan leses", () => {

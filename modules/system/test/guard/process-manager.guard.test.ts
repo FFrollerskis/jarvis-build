@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NODE_FLAGS } from "../../src/paths.ts";
 import { cmdlineOf, readProc } from "../../src/proc-table.ts";
-import { ProcessManager, type ManagedProcess, type ProcessSpec } from "../../src/process-manager.ts";
+import { ProcessManager, hardExitCleanupCount, onHardExit, type ManagedProcess, type ProcessSpec } from "../../src/process-manager.ts";
 import { TEST_ONLY_ENV, type ServiceName } from "../../src/profile.ts";
 import { sleep, until } from "../../src/util.ts";
 import { FakeWorld } from "../../src/world/fake-world.ts";
@@ -244,6 +244,16 @@ describe("nødopprydding: testløperen avsluttes uten sin vanlige opprydding", (
     }
     run.kill();
   }
+
+  it("onHardExit: oppryddingen står registrert til den tas bort igjen, og å ta den bort to ganger er harmløst", () => {
+    const before = hardExitCleanupCount();
+    const unhook = onHardExit(() => undefined);
+    expect(hardExitCleanupCount()).toBe(before + 1);
+    unhook();
+    expect(hardExitCleanupCount()).toBe(before);
+    unhook();
+    expect(hardExitCleanupCount()).toBe(before);
+  });
 
   const gone = (run: DriverRun) => until("group_gone", () => (!pidAlive(run.child) && !pidAlive(run.grandchild) ? true : undefined), 10_000, 50);
   const cleanups = (run: DriverRun): number => (existsSync(join(run.dir, "cleanup-ran")) ? readFileSync(join(run.dir, "cleanup-ran"), "utf8").length : 0);

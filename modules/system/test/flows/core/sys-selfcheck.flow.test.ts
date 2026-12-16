@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, cmdlineOf, defineSelfCheck, readProc, until, type ApiHandle, type ManagedProcess, type TenantSeed } from "../../../src/index.ts";
 import { NODE_FLAGS } from "../../../src/paths.ts";
+import { hardExitCleanupCount } from "../../../src/process-manager.ts";
 
 /**
  * Harnessens selvkontroll: sluttkontrollen (`startupFailures`, `assertClean`, `scanLogs`) og kryss-tenant-rapporten (`isolationReport`) er limet alle
@@ -23,7 +24,10 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
   let owner: TenantSeed;
   let tenantB: TenantSeed;
 
+  let cleanupsBefore = 0;
+
   beforeAll(async () => {
+    cleanupsBefore = hardExitCleanupCount();
     system = await System.create({ label: "selfcheck" });
     api = await system.startApi();
     owner = system.db.owner;
@@ -33,6 +37,8 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
   afterAll(async () => {
     try {
       await system?.stop();
+      // En vanlig stopp tar bort nødoppryddingene den selv registrerte (tmp-mappen og databasen): ingenting står igjen å kjøre ved avslutning.
+      expect(hardExitCleanupCount(), "nødoppryddinger som står igjen etter stopp").toBe(cleanupsBefore);
     } finally {
       flow.assertObligations();
     }
@@ -101,6 +107,10 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
 
     expect(() => system.allowStderr({ msg: "zz_unlisted_message", reason: "kort" })).toThrow(/stderr_allow_needs_reason/);
     expect(() => system.allowStderr({ msg: " ", reason: "en lang nok begrunnelse for en tom melding" })).toThrow(/stderr_allow_needs_msg/);
+    // Grensen: elleve tegn er for kort, blanke tegn teller ikke, tolv er nok.
+    expect(() => system.allowStderr({ msg: "zz_boundary_message", reason: "x".repeat(11) })).toThrow(/stderr_allow_needs_reason/);
+    expect(() => system.allowStderr({ msg: "zz_boundary_message", reason: " ".repeat(20) })).toThrow(/stderr_allow_needs_reason/);
+    system.allowStderr({ msg: "zz_boundary_message", reason: "x".repeat(12) });
     system.allowStderr({ msg: "zz_unlisted_message", reason: "selvkontrollens egen prosess skriver denne linjen med vilje" });
     const afterFirst = (await system.startupFailures()).filter((line) => line.startsWith("failer: "));
     expect(afterFirst.some((line) => line.includes('"zz_unlisted_message"'))).toBe(false);

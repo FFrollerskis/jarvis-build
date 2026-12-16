@@ -83,6 +83,13 @@ export class OwnerDevice {
     if (typeof grant === "string") this.#secrets?.addCanary(`grant:${this.deviceId}:${(this.#grantCount += 1)}`, grant);
   }
 
+  /** Utsteder en grant via den kanoniske veien og melder den som kanari: ALLE grants som mintes av en enhet går gjennom her. */
+  async #mint(request: Parameters<typeof mintGrant>[1]): Promise<string> {
+    const grant = await mintGrant(this.baseUrl, request, this.key);
+    this.#noteGrant(grant);
+    return grant;
+  }
+
   /** Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. Enhetsnøkkelen og grantene meldes som kanarier (billetten gjør databasen selv). */
   static async enroll(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string }): Promise<OwnerDevice> {
     const key = generateDeviceKey();
@@ -116,8 +123,7 @@ export class OwnerDevice {
   /** `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). */
   async authorize(): Promise<string> {
     // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
-    this.#grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: "api" }, this.key);
-    this.#noteGrant(this.#grant);
+    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: "api" });
     return this.#grant;
   }
 
@@ -127,8 +133,7 @@ export class OwnerDevice {
    */
   async tryAuthorizeAs(other: TenantSeed): Promise<{ ok: true; grant: string } | { ok: false; status: number; text: string }> {
     try {
-      const grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" }, this.key);
-      this.#noteGrant(grant);
+      const grant = await this.#mint({ device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" });
       return { ok: true, grant };
     } catch (error) {
       const match = /^mintGrant_(?:challenge_)?failed:(\d+):([\s\S]*)$/.exec((error as Error).message);

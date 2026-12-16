@@ -474,6 +474,11 @@ export function onHardExit(cleanup: () => void): () => void {
   };
 }
 
+/** Hvor mange nødoppryddinger som står registrert nå (vaktene og selvkontrollen beviser at en stoppet kjøring har tatt bort sin egen). */
+export function hardExitCleanupCount(): number {
+  return HARD_EXIT_CLEANUPS.size;
+}
+
 /** Eier alle prosesser en test starter: stopper dem samlet og beviser at ingen lever igjen. */
 export class ProcessManager {
   readonly #processes = new Map<string, ManagedProcess>();
