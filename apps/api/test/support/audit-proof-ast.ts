@@ -13,7 +13,7 @@ import ts from "typescript";
  *     der hjelperen selv har et slikt kall på sin første parameter (ett nivå; hjelper-av-hjelper følges ikke);
  *   - kreves: revisjon OG endring i SAMME transaksjonsfunksjon, i hvilken som helst rekkefølge. Unntak (`options.auditIsEffect`, eksplisitt per handling): revisjonsraden ER effekten, så endring kreves ikke.
  * Det feller: revisjon etter transaksjonen, mot en annen tilkobling (`this.pool`), uten await, i en annen eller nøstet funksjon, betinget (if/løkke/&&/switch/catch), etter en `return`, i en blokk der klienten er skygget eller omtilordnet,
- * og en transaksjon uten annen endring enn revisjonen (kun lesing, kun lås, endring via en annen tilkobling, endring i en annen transaksjon). `ok` betyr kun at formen er riktig; GRENSENE under er pinnet av `wpauth2b-internal-audit-guard.test.ts` (seksjon A2):
+ * og en transaksjon uten annen endring enn revisjonen (kun lesing, kun lås, endring via en annen tilkobling, endring i en annen transaksjon). `ok` betyr kun at formen er riktig; GRENSENE under er pinnet av `wpauth2b-internal-audit-guard.test.ts` (seksjon A4):
  * flere transaksjoner i samme metode (det holder at ÉN har endring og revisjon), tidlig `return`/`throw` i en `if` før revisjonen, SQL mot en annen tabell enn den tjenesten påstår, en svelget revisjonsfeil i `try` (Postgres avbryter da hele transaksjonen).
  */
 export interface AuditProofTarget { scope: string; method: string }

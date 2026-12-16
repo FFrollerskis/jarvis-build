@@ -42,7 +42,7 @@ describe("nøklet avtrykk: kan ikke gjettes ved å hashe kandidater (B-F2)", () 
     for (let i = 0; i < 10_000; i += 1) space.push(`+1202555${String(i).padStart(4, "0")}`);
     const attack = new Set(space.flatMap((candidate) => attackerHashes(candidate, ["contact_phones", "contact_phone"])));
     expect(attack.size).toBeGreaterThan(40_000); // angrepet er faktisk regnet ut
-    for (const target of ["+12025550123", "+12025550199", "+12025554711"]) {
+    for (const target of ["+12025550123", "+12025550199", "+12025550142"]) {
       expect(attack.has(classCTextFingerprint(target).sha256_12), `kontroll: det gamle avtrykket av ${target} MÅ kunne finnes`).toBe(true);
       expect(attack.has(classCKeyedFingerprint.value("contact_phones", target).hmac_12), `${target}: nøklet avtrykk`).toBe(false);
       expect(attack.has(classCKeyedFingerprint.set("contact_phones", [target]).hmac_12), `${target}: nøklet sett`).toBe(false);
