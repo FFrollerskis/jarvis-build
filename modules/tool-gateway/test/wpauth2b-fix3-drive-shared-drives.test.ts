@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
 import { GoogleDriveTransport, resetGoogleAccessTokenCache } from "@jarvis/tool-gateway";
+import { scanDriveUrls, type DriveUrlRule, type DriveUrlScan } from "./support/drive-url-guard.ts";
 
 /**
  * WP-AUTH2b fiksrunde 3 (M2): Drive-kall skal sende `supportsAllDrives=true`, ellers gir filer i DELTE STASJONER 404 (Googles guide for delte stasjoner krever parameteren for apper; i referansen er det kun
@@ -18,6 +19,9 @@ import { GoogleDriveTransport, resetGoogleAccessTokenCache } from "@jarvis/tool-
  * Her: (1) en TABELL over ALLE handlinger i `GoogleDriveTransport` (metode, sti og forventet parameter, for HVERT kall en handling gjør, også forhåndslesingen i `assertNotStale` og `move`), (2) en dekningskontroll
  * som feller tabellen når en NY handling legges til transporten uten en rad, (3) en kildevakt som feller en NY Drive-URL i kildekoden som verken går gjennom hjelperen `allDrives(` eller står på den eksplisitte unntakslisten
  * (med begrunnelse), og (4) de to «404 = allerede borte»-stiene som er beholdt (en retry etter en vellykket sletting), mens preflight stopper et manglende mål FØR sletting (se `wpauth2b-class-c-adapters.test.ts`).
+ *
+ * Fiksrunde 4 (L-B): kildevakten (3) er SYNTAKSTRE-basert (`support/drive-url-guard.ts`) i stedet for en linje-regex, og vakten selv er testet mot de fem omgåelsene delta-review 3 fant (en base-URL uten avsluttende
+ * skråstrek, et kall via variabelen, en URL satt sammen av segmenter, `allDrives(` bare i en kommentar og `allDrives(` som et ubrukt hjelpekall). Unntakslisten (tre begrunnede rader) er pinnet til tre og vokser ikke stille.
  */
 const DOC = "application/vnd.google-apps.document";
 
@@ -162,10 +166,9 @@ describe("«404 = allerede borte» er beholdt for permanent sletting og sletting
   });
 });
 
-/** Kildevakten: ingen NY Drive-URL i produksjonskoden uten parameteren (eller en eksplisitt, begrunnet unntaksrad). */
+/** Kildevakten: ingen NY Drive-URL i produksjonskoden uten `allDrives(` rundt strengen (eller en eksplisitt, begrunnet unntaksrad). Skanneren (syntakstre, fiksrunde 4) står i `support/drive-url-guard.ts` og er testet nedenfor. */
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-const DRIVE_URL = /\bdrive\/v3\//;
-/** Unntak: (fil, tekst som må stå på linjen, begrunnelse). Ingenting annet enn disse får en Drive-URL uten `allDrives(` på samme linje. */
+/** Unntak: (fil, tekst som må stå på den FYSISKE linjen, begrunnelse). Ingenting annet enn disse får en Drive-URL uten `allDrives(` rundt strengen. Listen er pinnet til tre rader og vokser ikke stille. */
 const EXCEPTIONS: Array<{ file: string; needle: string; why: string }> = [
   { file: "modules/tool-gateway/src/live-transports.ts", needle: "/export?mimeType=", why: "files.export dokumenterer kun mimeType (ingen supportsAllDrives)" },
   { file: "modules/core/scripts/lib/google-drive-reauth-lib.ts", needle: "files/root?fields=id", why: "rotprobe av brukerens egen disk i reauth-skriptet (ingen fil i en delt stasjon)" },
@@ -185,36 +188,110 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
 }
 
 describe("kildevakt: en ny Drive-URL i produksjonskoden må gå gjennom allDrives( eller stå på den eksplisitte unntakslisten", () => {
-  const found: Array<{ file: string; line: number; text: string }> = [];
+  const scans: Array<{ file: string; scan: DriveUrlScan }> = [];
   for (const top of ["apps", "modules", "packages", "ops"]) {
     let files: string[] = [];
     try { files = sourceFiles(join(ROOT, top)); } catch { files = []; }
     for (const path of files) {
       const text = readFileSync(path, "utf8");
-      if (!DRIVE_URL.test(text)) continue;
-      text.split("\n").forEach((line, index) => {
-        if (DRIVE_URL.test(line)) found.push({ file: relative(ROOT, path), line: index + 1, text: line });
-      });
+      if (!/drive/i.test(text)) continue; // forhåndsfilter: en fil som ikke nevner «drive» kan verken ha en Drive-URL, en «drive»+«v3»-liste eller en GoogleDrive*-klasse
+      scans.push({ file: relative(ROOT, path), scan: scanDriveUrls(text, path) });
     }
   }
+  const violations = scans.flatMap(({ file, scan }) => scan.violations.map((violation) => ({ file, ...violation })));
 
-  it("vakten ser Drive-URL-ene i transporten (ellers er den blind)", () => {
-    expect(found.filter((f) => f.file === "modules/tool-gateway/src/live-transports.ts").length).toBeGreaterThanOrEqual(15);
+  it("vakten ser Drive-URL-ene i transporten (ellers er den blind): minst 15 strenger, og alle unntatt files.export ligger direkte i et allDrives(-kall", () => {
+    const transport = scans.find((s) => s.file === "modules/tool-gateway/src/live-transports.ts");
+    expect(transport, "live-transports.ts er skannet").toBeDefined();
+    expect(transport!.scan.hits.length).toBeGreaterThanOrEqual(15);
+    expect(transport!.scan.hits.filter((hit) => hit.wrapped).length).toBeGreaterThanOrEqual(14);
+    expect(transport!.scan.hits.filter((hit) => !hit.wrapped), "kun files.export står utenfor allDrives(").toHaveLength(1);
   });
 
-  it("hver Drive-URL (utenom kommentarer) bruker allDrives( på samme linje eller står på unntakslisten", () => {
-    const violations = found
-      .filter((f) => !/^\s*(\/\/|\*|\/\*)/.test(f.text))
-      .filter((f) => !f.text.includes("allDrives("))
-      .filter((f) => !EXCEPTIONS.some((e) => e.file === f.file && f.text.includes(e.needle)))
-      .map((f) => `${f.file}:${f.line}: ${f.text.trim().slice(0, 120)}`);
-    expect(violations).toEqual([]);
+  it("hver Drive-URL-streng er en direkte del av et allDrives(-kall, og hvert fetch i GoogleDrive*-klassene tar en allDrives(-URL, eller linjen står på unntakslisten", () => {
+    const unexcused = violations
+      .filter((v) => !EXCEPTIONS.some((e) => e.file === v.file && v.text.includes(e.needle)))
+      .map((v) => `${v.file}:${v.line} [${v.rules.join(",")}]: ${v.text.trim().slice(0, 120)}`);
+    expect(unexcused).toEqual([]);
   });
 
-  it("unntakslisten er ikke stale: hver rad treffer nøyaktig en linje i kildekoden", () => {
+  it("unntakslisten er pinnet til tre rader og er ikke stale: hver rad treffer nøyaktig én feilende linje, og det finnes ingen andre", () => {
+    expect(EXCEPTIONS).toHaveLength(3);
     for (const e of EXCEPTIONS) {
-      const hits = found.filter((f) => f.file === e.file && f.text.includes(e.needle));
+      const hits = violations.filter((v) => v.file === e.file && v.text.includes(e.needle));
       expect(hits.length, `${e.file}: ${e.needle} (${e.why})`).toBe(1);
     }
+    expect(violations).toHaveLength(EXCEPTIONS.length);
+  });
+});
+
+describe("kildevakten selv (L-B): de fem omgåelsene fra delta-review 3 felles, og de ærlige formene slipper gjennom", () => {
+  const URL_X = "https://www.googleapis.com/drive/v3/files/x";
+  const inFunction = (body: string): string => `async function probe(headers: Record<string, string>, id: string): Promise<void> {\n${body}\n}\n`;
+  const inDriveClass = (body: string): string => `class GoogleDriveTransport {\n  async probe(headers: Record<string, string>, id: string): Promise<void> {\n${body}\n  }\n}\n`;
+  const rulesOf = (source: string): DriveUrlRule[] => [...new Set(scanDriveUrls(source).violations.flatMap((violation) => violation.rules))].sort();
+
+  /** (navn, kilde, reglene som MÅ felle den). De seks første er probene fra delta-review 3 (`guard-bypass.mjs`: én kontroll og de fem omgåelsene); resten er varianter jeg fant. */
+  const CAUGHT: Array<[string, string, DriveUrlRule[]]> = [
+    ["kontroll: ny URL uten allDrives(", inFunction(`const r = await fetch("${URL_X}", { headers });`), ["literal"]],
+    ["omgåelse 1: base-URL uten avsluttende skråstrek", inFunction('const BASE = "https://www.googleapis.com/drive/v3";'), ["literal"]],
+    ["omgåelse 2: kall via variabelen (basen står et annet sted)", inDriveClass("const r = await fetch(`${BASE}/files/x`, { headers });"), ["consumer"]],
+    ["omgåelse 3: URL satt sammen av segmenter", inFunction('const u = ["https://www.googleapis.com", "drive", "v3", "files"].join("/");'), ["segments"]],
+    ["omgåelse 4: allDrives( kun i en kommentar på samme linje", inFunction(`const r = await fetch("${URL_X}"); // allDrives( kommer senere`), ["literal"]],
+    ["omgåelse 5: allDrives( som ubrukt hjelpekall", inFunction(`void allDrives("x"); const r = await fetch("${URL_X}");`), ["literal"]],
+    ["variant: allDrives( bare i en tekststreng", inFunction(`const note = "allDrives("; const r = await fetch("${URL_X}");`), ["literal"]],
+    ["variant: URL som andre argument til allDrives(", inFunction(`const r = allDrives("x", "${URL_X}");`), ["literal"]],
+    ["variant: URL i en lukket funksjon inni allDrives(", inFunction(`const r = allDrives("x", () => fetch("${URL_X}"));`), ["literal"]],
+    ["variant: URL i en funksjon som er FØRSTE argument til allDrives(", inFunction(`const r = allDrives(() => fetch("${URL_X}"));`), ["literal"]],
+    ["variant: mal-streng uten allDrives(", inFunction("const r = await fetch(`https://www.googleapis.com/drive/v3/files/${id}`, { headers });"), ["literal"]],
+    ["variant: opplastings-URL (`upload/drive/v3`) uten allDrives(", inFunction('const r = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=media", { headers });'), ["literal"]],
+    ["variant: sammensatt med segmentet «drive/v3» uten ledende skråstrek", inFunction('const u = "https://www.googleapis.com/" + "drive/v3/files";'), ["literal"]],
+    ["variant: segmenter som argumenter", inFunction('const u = posix.join("https://www.googleapis.com", "drive", "v3", "files");'), ["segments"]],
+    ["variant: en let-variabel er ikke godt nok (kan omtilordnes)", inDriveClass(`let url = allDrives(new URL("${URL_X}")); const r = await fetch(url, { headers });`), ["consumer"]],
+    ["variant: en parameter er ikke godt nok", inDriveClass("const r = await fetch(id, { headers });"), ["consumer"]],
+    ["variant: en const som ikke er satt til allDrives(...) er ikke godt nok", inDriveClass("const url = new URL(`https://example.invalid/${id}`); const r = await fetch(url, { headers });"), ["consumer"]],
+    ["variant: guardedFetch med en URL som ikke går gjennom allDrives(", inDriveClass("const r = await guardedFetch(`https://example.invalid/${id}`, { headers });"), ["consumer"]]
+  ];
+  for (const [name, source, rules] of CAUGHT) {
+    it(`felles (${[...rules].sort().join("+")}): ${name}`, () => {
+      expect(rulesOf(source)).toEqual([...rules].sort());
+    });
+  }
+
+  it("rød-først-beviset: den GAMLE linjevakten (regex pr. linje, `allDrives(` hvor som helst på linjen) slapp alle fem omgåelsene gjennom, men feller kontrollen; den nye feller alle seks", () => {
+    const oldLineGuard = (line: string): boolean => /\bdrive\/v3\//.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line) && !line.includes("allDrives(");
+    const bypasses = CAUGHT.filter(([name]) => name.startsWith("omgåelse "));
+    expect(bypasses).toHaveLength(5);
+    for (const [name, source] of bypasses) expect(source.split("\n").some(oldLineGuard), `den gamle vakten slapp gjennom: ${name}`).toBe(false);
+    const control = CAUGHT.find(([name]) => name.startsWith("kontroll"))!;
+    expect(control[1].split("\n").some(oldLineGuard), "den gamle vakten feller den enkle kontrollen").toBe(true);
+    for (const [name, source] of [control, ...bypasses]) expect(scanDriveUrls(source).violations.length, `den nye vakten feller: ${name}`).toBeGreaterThan(0);
+  });
+
+  /** Ærlige former: INGEN falsk alarm (hver av dem er et mønster transporten faktisk bruker). */
+  const HONEST: Array<[string, string]> = [
+    ["allDrives( rundt en tekststreng", inFunction(`const r = await fetch(allDrives("${URL_X}"), { headers });`)],
+    ["allDrives( over flere linjer rundt en new URL med mal-streng", inFunction("const url = allDrives(\n  new URL(\n    `https://www.googleapis.com/drive/v3/files/${id}`\n  )\n);")],
+    ["const-variabel satt til allDrives(new URL(...)) og brukt i guardedFetch i en GoogleDrive*-klasse", inDriveClass(`const url = allDrives(new URL("${URL_X}")); url.searchParams.set("q", "x"); const r = await guardedFetch(url, { headers });`)],
+    ["opplastings-URL rundt allDrives( i en GoogleDrive*-klasse", inDriveClass("const r = await guardedFetch(allDrives(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`), { headers });")],
+    ["en annen leverandørs fetch i en klasse som ikke heter GoogleDrive*", "class OtherTransport {\n  async probe(): Promise<void> { await fetch(\"https://example.invalid/x\"); }\n}\n"],
+    ["en variabel satt til allDrives(...) i en omsluttende funksjon, brukt i en indre funksjon", inDriveClass(`const url = allDrives(new URL("${URL_X}")); const run = async () => fetch(url, { headers }); await run();`)]
+  ];
+  it("ærlige former gir ingen feil (ingen falsk alarm)", () => {
+    for (const [name, source] of HONEST) expect(scanDriveUrls(source).violations, name).toEqual([]);
+  });
+
+  it("kommentarer teller ikke: en URL i en kommentar er verken et treff eller en feil", () => {
+    const source = inFunction(`// ${URL_X}\n/** ${URL_X} (drive/v3) */`);
+    expect(scanDriveUrls(source)).toEqual({ hits: [], violations: [] });
+  });
+
+  it("treffene og feilene bærer linjen der strengen står (ikke kallets første linje), og tekst for unntakslisten er den fysiske linjen", () => {
+    const source = inFunction(`const r = await fetch(\n  "${URL_X}",\n  { headers }\n);`);
+    const scan = scanDriveUrls(source);
+    expect(scan.hits).toEqual([{ line: 3, wrapped: false }]);
+    expect(scan.violations).toHaveLength(1);
+    expect(scan.violations[0]).toMatchObject({ line: 3, rules: ["literal"] });
+    expect(scan.violations[0]!.text.trim()).toBe(`"${URL_X}",`);
   });
 });
