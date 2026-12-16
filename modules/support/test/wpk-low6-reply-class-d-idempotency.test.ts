@@ -108,7 +108,9 @@ async function newTicket(support: SupportService): Promise<string> {
   threadSeq += 1;
   const result = await support.ingestMessage(TENANT, "business", {
     channel: "email", source_type: "gmail", source_instance_id: "acct-low6", source_thread_id: `thread-low6-${threadSeq}`, source_message_id: `msg-low6-${threadSeq}`,
-    subject: `LOW 6 sak ${threadSeq}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched"
+    subject: `LOW 6 sak ${threadSeq}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched",
+    // WP-SECFIX1 (L3 b): mottakeren må stå på saken - avsenderen fra kildetråden registreres som motpart.
+    counterpart_email: "kunde@example.no"
   });
   return result.ticket.ticket_id;
 }

@@ -111,7 +111,9 @@ afterEach(() => {
 
 async function replyToFreshTicket(gateway: ToolGateway, idemSuffix: string) {
   const support = new SupportService(appPool);
-  const ticket = await support.createTicket(TENANT, "business", { subject: `Cred wiring ${idemSuffix}` });
+  // WP-SECFIX1 (L3 b): mottakeren må stå på saken - saken får en kontakt med mottakerens adresse.
+  const contact = await new BusinessService(appPool).createContact(TENANT, "business", { name: "Kunde", email: `kunde-${idemSuffix}@example.no` });
+  const ticket = await support.createTicket(TENANT, "business", { subject: `Cred wiring ${idemSuffix}`, contact_id: contact.contact_id });
   return gateway.execute({
     identity, tool_id: "support", action: "reply",
     parameters: {

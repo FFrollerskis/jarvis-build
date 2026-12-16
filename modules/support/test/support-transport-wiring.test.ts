@@ -52,6 +52,10 @@ describe("AG: risikoklasser er effekt-baserte, ingen ordinaer support-jobb er kl
   });
 });
 
+/** WP-SECFIX1 (L3 b): mottakeren må stå på saken - en kontakt med mottakerens adresse. */
+const businessWithContactEmail = (email: string): BusinessService =>
+  ({ getContact: async () => ({ contact_id: "ct-1", email }) }) as unknown as BusinessService;
+
 function fakeSupportService(ticket: { ticket_id: string; channel: string; source_type: string; source_instance_id: string | null; source_thread_id: string | null; subject: string; company_id: string | null; contact_id: string | null; entity_resolution: string }) {
   const ingestCalls: unknown[] = [];
   return {
@@ -79,9 +83,9 @@ describe("J: reply ruter GJENNOM eksisterende email.send (ToolGateway), ALDRI en
     } as unknown as ToolGateway;
     const support = fakeSupportService({
       ticket_id: "sup-tk-1", channel: "email", source_type: "gmail", source_instance_id: "acct-1",
-      source_thread_id: "thread-1", subject: "Test", company_id: null, contact_id: null, entity_resolution: "unmatched"
+      source_thread_id: "thread-1", subject: "Test", company_id: null, contact_id: "ct-1", entity_resolution: "unmatched"
     });
-    const emailService = new SupportEmailService(gateway, {} as unknown as BusinessService, support);
+    const emailService = new SupportEmailService(gateway, businessWithContactEmail("kunde@example.com"), support);
     const result = await emailService.reply("tenant-x", "business", {
       person_id: "system", tenant_id: "tenant-x", memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active"
     } as never, "sup-tk-1", { to: "kunde@example.com", subject: "Re: Test", body: "Svar", idempotency_key: "reply-1" });
@@ -96,9 +100,9 @@ describe("K: reply-idempotens", () => {
     const gateway = { execute: async () => { gatewayCalls++; return { ok: true, data: {} }; } } as unknown as ToolGateway;
     const support = fakeSupportService({
       ticket_id: "sup-tk-2", channel: "email", source_type: "gmail", source_instance_id: "acct-1",
-      source_thread_id: "thread-2", subject: "Test2", company_id: null, contact_id: null, entity_resolution: "unmatched"
+      source_thread_id: "thread-2", subject: "Test2", company_id: null, contact_id: "ct-1", entity_resolution: "unmatched"
     });
-    const emailService = new SupportEmailService(gateway, {} as unknown as BusinessService, support);
+    const emailService = new SupportEmailService(gateway, businessWithContactEmail("a@b.no"), support);
     const identity = { person_id: "system", tenant_id: "tenant-x", memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active" } as never;
     const first = await emailService.reply("tenant-x", "business", identity, "sup-tk-2", { to: "a@b.no", subject: "S", body: "B", idempotency_key: "idem-42" });
     const second = await emailService.reply("tenant-x", "business", identity, "sup-tk-2", { to: "a@b.no", subject: "S", body: "B", idempotency_key: "idem-42" });
@@ -117,9 +121,9 @@ describe("AJ: audit-privacy - reply-eventet lagrer ALDRI raatt meldingsinnhold (
     const gateway = { execute: async () => ({ ok: true, data: {} }) } as unknown as ToolGateway;
     const support = fakeSupportService({
       ticket_id: "sup-tk-3", channel: "email", source_type: "gmail", source_instance_id: "acct-1",
-      source_thread_id: "thread-3", subject: "Test3", company_id: null, contact_id: null, entity_resolution: "unmatched"
+      source_thread_id: "thread-3", subject: "Test3", company_id: null, contact_id: "ct-1", entity_resolution: "unmatched"
     });
-    const emailService = new SupportEmailService(gateway, {} as unknown as BusinessService, support);
+    const emailService = new SupportEmailService(gateway, businessWithContactEmail("a@b.no"), support);
     const secretBody = "HEMMELIG-KUNDEDATA-1234567890";
     await emailService.reply(
       "tenant-x", "business",

@@ -54,7 +54,9 @@ afterAll(async () => {
 function customerMessage(thread: string, id: string) {
   return {
     channel: "email" as const, source_type: "gmail", source_instance_id: "acct-1", source_thread_id: thread,
-    source_message_id: id, subject: `Tråd ${thread}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched" as const
+    source_message_id: id, subject: `Tråd ${thread}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched" as const,
+    // WP-SECFIX1 (L3 b): mottakeren må stå på saken - avsenderen fra kildetråden registreres som motpart.
+    counterpart_email: "k@example.no"
   };
 }
 
