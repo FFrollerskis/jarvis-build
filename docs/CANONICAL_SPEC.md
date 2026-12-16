@@ -6,7 +6,7 @@
 **Kilde:** [docs/input/01_Jarvis_Masterplan_v2.1.md](input/01_Jarvis_Masterplan_v2.1.md) (masterplan v2.1, 12. august 2026) + kritisk gjennomgang dokumentert i [DECISIONS_AND_ASSUMPTIONS.md](DECISIONS_AND_ASSUMPTIONS.md).
 
 Dette dokumentet er den autoritative spesifikasjonen. Ved motstrid mellom dokumenter gjelder:
-`CANONICAL_SPEC.md` > øvrige docs/-dokumenter > masterplan-PDF > eldre notater.
+`CANONICAL_SPEC.md` > øvrige docs/-dokumenter > masterplan-PDF > eldre notater. Fra 2026-12-16 rangeres planene HF1-HF6 over dette dokumentet (ADR-001 addendum 1 §7.3, D-523); den strengeste sikkerhetsregelen vinner fortsatt (ADR-001 §2.1).
 
 ---
 
