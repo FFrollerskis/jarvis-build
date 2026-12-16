@@ -30,7 +30,8 @@ repoet er offentlig lesbart og planene er merket «Privat», så de oppbevares u
 i `docs/input/` fra før). De er adoptert som governing plansett 2026-12-16 (D-523, ADR-001 addendum 1): rangert under
 D-beslutningene og «Ufravikelige regler» 1-12, over de øvrige docs; konflikter etter HF6 §24.2 og
 [docs/PROGRAM_CONFLICTS.md](docs/PROGRAM_CONFLICTS.md) (ingen stille vinner). Regel 1-12 og ADR-001 §2.1 er UENDRET:
-erstatning av en regel krever fortsatt eierens NAVNGITTE D-beslutning (Q-86 pkt 2). Planenes tekst ligger fortsatt
+den strengeste sikkerhetsregelen vinner fortsatt, også mot en plan, og erstatning av en regel krever fortsatt eierens
+NAVNGITTE D-beslutning (Q-86 pkt 2). Planenes tekst ligger fortsatt
 utenfor repoet (offentlig/privat-spørsmålet, Q-97 og Q-115 pkt 2).
 
 Beslutningslogg: [docs/DECISIONS_AND_ASSUMPTIONS.md](docs/DECISIONS_AND_ASSUMPTIONS.md) (D-xx = beslutninger, K-xx = kritikkfunn, A-xx = antakelser).

@@ -14,7 +14,7 @@
 Auditen (`FINAL_AUDIT_REPORT*.md`, HEAD `35075a2`) fant at det ikke finnes noe formelt besluttet svar på «hvilket dokument gjelder»:
 
 * `CLAUDE.md` og `CANONICAL_SPEC.md` rangerer CANONICAL_SPEC øverst, men CANONICAL_SPEC er selv «Utkast v1.0 – venter på Tobias sin godkjenning».
-* Masterplan **v4.0** (Sovereign Autonomy) er de facto det alt UA-arbeid siterer, men er **aldri adoptert** ved en D-beslutning og er ikke nevnt i hierarkiet i `CLAUDE.md`. Overskriften i v4.0-filen er en konverteringsmerknad, ikke Tobias-tekst.
+* Masterplan **v4.0** (Sovereign Autonomy) er de facto det alt UA-arbeid siterer, men er **aldri adoptert** ved en D-beslutning og er ikke nevnt i hierarkiet i `CLAUDE.md` (historikk per 2026-10-01; fra 2026-12-16 er v4.0 adoptert som HF1, se §7). Overskriften i v4.0-filen er en konverteringsmerknad, ikke Tobias-tekst.
 * `CLAUDE.md` sier fortsatt «Fase 0 – ingen applikasjonskode godkjent» og har regel 2/8 (signert godkjenning, ingen destruktive handlinger uten bekreftelse) side om side med regel 11 (eier-suverenitet, A–D styrer *hvordan*, ikke *om*).
 * Implisitt adopsjon (D-37, D-41, D-64, D-120, D-169/D-170) har overstyrt eldre klausuler (D-06, D-08, D-09, CANONICAL §1.1/§1.2) **uten** at noen D-beslutning navngir hva som erstattes.
 

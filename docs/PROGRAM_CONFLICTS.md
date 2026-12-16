@@ -12,27 +12,19 @@ HF6 §24.2 krever at to regler fra ulike planer som fortsatt kolliderer, føres 
 
 **Kilder:** analysene av hver plan (utenfor repoet, fordi planteksten er privat, Q-97) og repoets egne D-rader, Q-rader og kode. Radene er skrevet i egne ord uten sitater; plan-interne id-er (`D-MC-07`, `D-PROG-05`, `EV-9`) står som referanser til planen, aldri som repoets D-numre.
 
-## 2. Konfliktprosedyren (HF6 §24.2 i egne ord)
+## 2. Konfliktprosedyren
 
-Nivå 1 og 2 i [ADR-001 addendum 1 §7.3](remediation/ADR-001-dokumenthierarki.md) (D-beslutninger og «Ufravikelige regler» 1-12) og ADR-001 §2.1 (strengeste sikkerhetsregel vinner til eieren navngir regelen som viker) gjelder FØR trinnene under og setter ingen plan over seg. Trinnene avgjør bare motstrid mellom planene:
+Prosedyren står én gang, i [ADR-001 addendum 1 §7.5](remediation/ADR-001-dokumenthierarki.md) (HF6 §24.2, parafrasert); registeret gjengir den ikke. Kort: nivå 1 og 2 i §7.3 (D-beslutninger og «Ufravikelige regler» 1-12) og ADR-001 §2.1 (strengeste sikkerhetsregel vinner til eieren navngir regelen som viker) gjelder FØR trinnene og setter ingen plan over seg; trinnene avgjør bare motstrid mellom planene; kolliderer to regler likevel, føres en rad her med scope, eier, versjoner, kontrakter og en midlertidig, nedgradert oppførsel. Ingen stille vinner.
 
-1. Det som kommer utenfra (lov, plattformvilkår, kontrakter og tredjeparters rettigheter) er en ytre grense som ingen intern plan kan flytte.
-2. Ved motstrid mellom to planer avgjør den kanoniske eieren av domenet (§24.1): en spesifikk eierregel slår en allmenn omtale i en annen plan.
-3. HF3 avgjør juridisk tenant, kryss-organisasjon, secrets, root og recovery, hva en leverandør får se (datagrensen) og konstitusjonell sikkerhet.
-4. HF2 avgjør selvendring, evaluering, release, aktivering av evner og tilbakerulling, og alt som hindrer at evolusjon gir seg selv mer myndighet.
-5. HF1 avgjør eierens autonomi og behandlingen av utførelse, så lenge handlingen er dekket av legitim myndighet og ingen strengere grense i HF3 eller HF2 gjelder.
-6. HF4, HF5 og HF6 avgjør bare i sine egne data- og arbeidsflytdomener; ingen av dem kan gi myndighet til seg selv eller til hverandre.
-7. Kolliderer to regler likevel, føres en rad i dette registeret med scope, eier, versjoner, kontrakter og en midlertidig, nedgradert oppførsel. Ingen stille vinner.
+**Kanonisk eier** i hver rad er domeneeieren etter §24.1 (hvilken plan som avgjør hva står i §7.5 trinn 3 til 6; en rad navngir eieren selv).
 
-**Kanonisk eier** i hver rad er domeneeieren etter §24.1: HF1 for produktmål, eierautonomi og UA-fasene; UA/Core under HF1 for runtime, kontekstbygger, verktøy- og connector-transport og observabilitetsgrunnlag; HF3 for juridisk tenant, medlemskap, authority, leverandørens datagrense og sikkerhetsplanet; HF2 for selvforbedring, evaluering, release, selvhelbredelse, Capability Registry og styring og gjenoppretting; HF4 for Empire-UX og gjenbrukbar ekspertintelligens; HF5 for kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon, kontrollsenter og virkning og arbeidsflate; HF6 for erfaringslæring, øving, lært evidens og benchmark.
-
-**Trinn 3 og 5 er kandidater til regelerstatning** (Q-86 pkt 2): en rad som ville latt HF3-forrang eller HF1-forrang overstyre en D-beslutning, en av reglene 1-12 eller ADR-001 §2.3, står som `OPEN_OWNER` med trygg standard og blir aldri avgjort av registeret.
+**Trinn 3 og 5 i §7.5 er kandidater til regelerstatning** (Q-86 pkt 2): en rad som ville latt HF3-forrang eller HF1-forrang overstyre en D-beslutning, en av reglene 1-12 eller ADR-001 §2.3, står som `OPEN_OWNER` med trygg standard og blir aldri avgjort av registeret.
 
 ## 3. Statusvokabular (bare disse fem)
 
 | Status | Betyr | Hvem handler | Krav til raden |
 |---|---|---|---|
-| `RESOLVED_BY_ADOPTION` | D-523 (med ADR-001 addendum 1) løser konflikten; ingen kode gjenstår. | ingen | D-523 og berørt avsnitt er nevnt. |
+| `RESOLVED_BY_ADOPTION` | D-523 (med ADR-001 addendum 1) løser konflikten (delvis på leads tolkning i D-523 pkt d, med eierens veto-rett); ingen kode gjenstår. | ingen | D-523 og berørt avsnitt er nevnt. |
 | `IMPLEMENTED_SAFE_DEFAULT` | Kode, konfigurasjon og/eller tester på `main` implementerer den trygge standarden. Ikke verifisert mot NAS eller live, og ikke en aktivering av planens funksjon: standarden er normalt dormant eller bak flagg AV. | lead vedlikeholder raden | filer og D-nnn er oppgitt og kontrollert (finnes). |
 | `OPEN_OWNER` | Løsningen krever eierens egen handling: navngitt D-beslutning om en regel som skal vike, nøkkel eller konto, betaling, jus, fysisk handling eller NAS, eller repoinnstilling. Trygg standard gjelder til da. | eieren | lenke til Q-nn. |
 | `OPEN_LEAD` | Lead kan avgjøre under D-497 (`[lead-avgjort (D-497)]`; eieren kan nedlegge veto). Trygg standard gjelder til da. | lead | trygg standard og hva som avgjør raden. |
@@ -230,7 +222,7 @@ HF3 eier juridisk tenant, medlemskap, authority og leverandørens datagrense. Ra
 - **Komponenter og kontrakter:** `core.identity`, `core.security-events`; `mc.org-authority` (planned).
 - **Midlertidig oppførsel:** oppstartsvakt som nekter å starte når en ekstern tenant står i `owner_tenants` (`external_tenant_in_owner_tenants_refusing_to_start`, bak flaggene `JARVIS_MC_MEMBERSHIP_V2` og `JARVIS_MC_AUTHORITY_V2`, AV som standard); organisasjon er en 1:1-profil på tenant; per-organisasjon-sveip og fan-out er utsatt til MC-9.
 - **Status:** `IMPLEMENTED_SAFE_DEFAULT`
-- **Merknad:** vakten er bygget og testet, men dormant; fan-out og alt utover vakten gjenstår (JARVIS-136), så raden kan ikke lukkes uten MC-9.
+- **Merknad:** vakten er bygget og testet, men dormant; fan-out og alt utover vakten gjenstår (JARVIS-136), så raden kan ikke lukkes uten MC-9. Vakten slår bare inn når flaggene er PÅ og er sett i tester, ikke mot en ekte oppstart; i dag er det at ingen ekstern tenant finnes som beskytter.
 - **Referanse:** D-507, D-517 (AU6), Q-54, Q-48, JARVIS-136; `apps/api/src/mc-membership.ts`, `apps/api/src/authority-v2-wiring.ts`, `apps/api/test/wpmc2-startup-wiring.test.ts`, `apps/api/test/wpmc7-startup-wiring.test.ts`.
 - **Hvem avgjør:** ingen åpen avgjørelse nå; lead vedlikeholder. Skjebnen til `JARVIS_OWNER_EXTRA_TENANTS` (Q-54, alternativ A gjelder) avtales når temaet blir aktuelt.
 
@@ -456,11 +448,11 @@ HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon
 
 #### PCF-5-08 · RPO- og RTO-mål for gjenoppretting
 
-- **Konflikt:** JX-1 krever målt gjenoppretting, men målene er uavklart: Q-62 (alternativ A: RPO høyst 25 timer og RTO høyst 60 minutter) står mot `CANONICAL_SPEC` Tier 1 (RPO høyst 2 timer, RTO høyst 4 timer). Et svakere mål ville erstatte et strengere.
+- **Konflikt:** JX-1 krever målt gjenoppretting, men målene er uavklart: Q-62 (alternativ A: RPO høyst 25 timer og RTO høyst 60 minutter) står mot `CANONICAL_SPEC` Tier 1 (RPO høyst 2 timer, RTO høyst 4 timer). Målene er strengere i hver sin dimensjon: Tier 1 har det strengeste RPO-målet og Q-62 alternativ A det strengeste RTO-målet, så ingen av de to tekstene kan velges uten at en dimensjon blir svakere.
 - **Planer og §:** HF5 JX-1; `docs/CANONICAL_SPEC.md` (Tier 1); Q-62.
 - **Kanonisk eier (§24.1):** ingen plan: målet er eierens valg; HF5 måler.
 - **Komponenter og kontrakter:** `jx.resilience` (planned); `jx.continuity-audit` (NAS-baselinen J00-J10 måler og påstår intet mål).
-- **Midlertidig oppførsel:** det strengere målet (`CANONICAL_SPEC` Tier 1) gjelder; JX-0 måler (J08) uten å påstå et mål; O08 står `UNKNOWN` til målet er satt.
+- **Midlertidig oppførsel:** den strengeste verdien per dimensjon er arbeidsmål (RPO høyst 2 timer fra Tier 1, RTO høyst 60 minutter fra Q-62 alternativ A); intet mål er påvist oppnådd (`NOT VERIFIED`); JX-0 måler (J08) uten å påstå et mål; O08 står `UNKNOWN` til målet er satt.
 - **Status:** `OPEN_OWNER`
 - **Referanse:** Q-62, Q-107 pkt 4, Q-114 pkt 6; D-512.
 - **Hvem avgjør:** eieren (valg av mål; restore-drill på NAS er eierens handling).
@@ -498,7 +490,7 @@ HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumren
 - **Planer og §:** HF6 §24.3 og D-PROG-03; `docs/CANONICAL_SPEC.md`; ADR-001 §2.2.
 - **Kanonisk eier (§24.1):** HF6 (PG1).
 - **Komponenter og kontrakter:** `program.canonical-index` (built_unwired; `guard.mode` er `report`).
-- **Midlertidig oppførsel:** `config/program/` er programindeksen for komponenter, eierskap og kontrakter, men erklæres ikke som `CANONICAL_SPEC`; prosa-spesifikasjonen står uendret; indeksen håndheves ikke (`guard.mode=report`).
+- **Midlertidig oppførsel:** `config/program/` er programindeksen for komponenter, eierskap og kontrakter, men erklæres ikke som `CANONICAL_SPEC`; prosa-spesifikasjonen står uendret; indeksen håndheves ikke (`guard.mode=report`). Ingen prosa-krav i `CANONICAL_SPEC` (heller ikke sikkerhetskravene som gjelder via ADR-001 §2.1) faller bort ved en slik erklæring uten en navngitt D-beslutning.
 - **Status:** `OPEN_LEAD`
 - **Referanse:** D-498, D-523, Q-115; `docs/runbooks/WPPGA_PROGRAM_INDEX.md`.
 - **Hvem avgjør:** lead under D-497 (en erklæring med ADR-tillegg, tidligst når indeksen er ført og `enforce` vurderes).
