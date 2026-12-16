@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
-import { RetrievalGuard, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
+import { RetrievalGuard, type RetrievalScope, type RetrievalViolation, type RetrievalViolationSink, type RowAccessors } from "@jarvis/core";
 import { LocalHashEmbedding, MemoryRetriever } from "@jarvis/memory";
 
 /**
@@ -98,7 +98,7 @@ describe("hvert søkeledd: en fremmed rad på kjent posisjon fjernes FØR ranger
 
 describe("tilleggsspørringene: relasjonsutvidelse, tidsversjoner, motstridsversjoner", () => {
   it("relasjonsutvidelsen: en fremmed relatert rad kommer aldri med (kun egne), og den fremmede ID-en berøres ikke", async () => {
-    const { guard } = collectingGuard();
+    const { guard, reports } = collectingGuard();
     const { pool, calls } = scriptedPool((sql) => {
       if (/ts_rank_cd\(m\.fts/.test(sql)) return [itemRow("mem-top", A)];
       if (/memory_item_entities me1/.test(sql)) return [{ ...itemRow("mem-rel-foreign", B), via: "relation" }, { ...itemRow("mem-rel-own", A), via: "link" }];
@@ -109,6 +109,28 @@ describe("tilleggsspørringene: relasjonsutvidelse, tidsversjoner, motstridsvers
     expect(ids(results)).toEqual(["mem-rel-own", "mem-top"]);
     expect((calls.find((c) => /^UPDATE memory_items/.test(c.sql))?.params[0] as string[]).sort()).toEqual(["mem-rel-own", "mem-top"]);
     expect(guard.violations).toBe(1);
+    // den fremmede raden fjernes av LEDDETS egen vakt (ikke først av sikkerhetsnettet `#final`): to lag, hver for seg synlig
+    expect(reports.map((r) => r.entry)).toEqual(["memory:MemoryRetriever.search"]);
+  });
+
+  it("sikkerhetsnettet `#final`: selv om vaktene i leddene skulle mangle (simulert), kommer ingen fremmed rad ut, og bruddet rapporteres under #final", async () => {
+    const reports: Array<{ entry: string; violations: readonly RetrievalViolation[] }> = [];
+    const sink: RetrievalViolationSink = { report: (scope, violations) => void reports.push({ entry: scope.entry, violations }) };
+    /** En fremtidig spørring som glemmer vakten: alle ledd-vakter er bypasset, kun den siste kontrollen er virksom. */
+    class FinalOnlyGuard extends RetrievalGuard {
+      override admit<T>(rows: readonly T[], scope: RetrievalScope, accessors: RowAccessors<T> = {}): T[] {
+        return scope.entry.endsWith("#final") ? super.admit(rows, scope, accessors) : [...rows];
+      }
+    }
+    const guard = new FinalOnlyGuard({ sink });
+    const { pool, calls } = scriptedPool((sql) => (/ts_rank_cd\(m\.fts/.test(sql) ? [itemRow("mem-foreign", B), itemRow("mem-own", A)] : undefined));
+    const retr = new MemoryRetriever(pool, embeddings, { guard });
+    const results = await retr.search(identity(), { spaces: ["personal"], query: QUERY, kinds: ["item"], limit: 5 });
+    await guard.drain();
+    expect(ids(results)).toEqual(["mem-own"]);
+    expect(reports.map((r) => r.entry)).toEqual(["memory:MemoryRetriever.search#final"]);
+    expect(reports[0]?.violations.map((v) => v.reason)).toEqual(["tenant_mismatch"]);
+    expect((calls.find((c) => /^UPDATE memory_items/.test(c.sql))?.params[0] as string[]).sort()).toEqual(["mem-own"]); // «sist brukt» skrives aldri for en fremmed id
   });
 
   it("tidssøket: en fremmed versjonsrad (eller en versjon som peker på en fremmed item-rad) fjernes", async () => {

@@ -85,6 +85,24 @@ describe("klassifiseringen (MC8a-manifest + annotasjoner)", () => {
     expect(() => loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: migrations })).toThrow(/to klasser/);
   });
 
+  it("en ukjent klasse i en `-- jarvis-class:`-annotasjon og en ugyldig rolle i runtime_parent_allowlist gjør klassifiseringen ubrukelig (aldri stille droppet)", () => {
+    const dir = tempDir("mc8b-iso-allow-");
+    const migrations = join(dir, "migrations");
+    mkdirSync(migrations);
+    writeFileSync(join(migrations, "001_x.sql"), "CREATE TABLE b (tenant_id text);\n-- jarvis-class: b ORG_OWNED\n");
+    const load = (allow) => {
+      writeFileSync(join(dir, "m.json"), JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: [], runtime_parent_allowlist: allow }));
+      return loadIsolationClasses({ manifestPath: join(dir, "m.json"), migrationsDir: migrations });
+    };
+    // gyldige former: `{ role, reason }` (slik manifestet har dem) og ren streng, sortert
+    expect(load([{ role: "pg_read_all_data", reason: "r" }, "pg_monitor"]).parentAllowlist).toEqual(["pg_monitor", "pg_read_all_data"]);
+    for (const bad of ["x'; DROP TABLE tenants; --", "Rolle", "a b", "", 5, null, { role: "Bad-Role" }, {}]) {
+      expect(() => load([bad]), JSON.stringify(bad)).toThrow(IsolationConfigError);
+    }
+    writeFileSync(join(migrations, "002_y.sql"), "-- jarvis-class: c SUPERSECRET\n");
+    expect(() => load([])).toThrow(/ugyldig tabell- eller klassenavn/);
+  });
+
   it("et ugyldig tabellnavn i klassifiseringen når aldri SQL-et (kun `[a-z_][a-z0-9_]*`)", () => {
     const base = { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] };
     for (const evil of ["x'; DROP TABLE tenants; --", "Tenants", "a b", "", "a.b", "x".repeat(70)]) {
@@ -181,6 +199,20 @@ describe("runPostRestoreIsolation", () => {
     expect(await runPostRestoreIsolation(cannedRunner(`${REPORT_MARKER}{}\n`), "d")).toMatchObject({ ok: false, error: expect.stringMatching(/ingen lesbar rapport/) });
     expect(await runPostRestoreIsolation(cannedRunner(line(report())), "d", { load: { manifestPath: "/finnes/ikke.json" } })).toMatchObject({ ok: false, error: expect.stringMatching(/kunne ikke settes opp/) });
     expect(await runPostRestoreIsolation(cannedRunner(line(report())), "d", { sqlPath: "/finnes/ikke.sql" })).toMatchObject({ ok: false, error: expect.stringMatching(/kunne ikke settes opp/) });
+  });
+
+  it("psql startes ALLTID med -X (ingen ~/.psqlrc), -q -A -t, ON_ERROR_STOP=1 og skriptet på stdin (-f -): uten ON_ERROR_STOP gir en feilet setning exit 0 og en delvis rapport", async () => {
+    let seen;
+    const runner = {
+      mode: "direct",
+      endpoint: "127.0.0.1:1",
+      command: (tool, args, opts) => {
+        seen = { tool, args, opts };
+        return cannedRunner(line(report())).command();
+      }
+    };
+    expect(await runPostRestoreIsolation(runner, "restore_verify_x")).toMatchObject({ ok: true });
+    expect(seen).toEqual({ tool: "psql", args: ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"], opts: { database: "restore_verify_x" } });
   });
 
   it("en ren rapport er ok og bærer tellerne videre (uten radinnhold)", async () => {

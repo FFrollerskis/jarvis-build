@@ -188,6 +188,17 @@ describe("RetrievalGuard: rapportering som fail-closed og best-effort", () => {
     expect(line).not.toContain(secretish);
   });
 
+  it("konsollsinken teller overtredelsene PER GRUNN (to fremmede rader fra samme tenant og én uten tenant gir tenant_mismatch: 2 og tenant_missing: 1, aldri 1 per grunn)", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const checked = validateRetrievedRows([row(B), { id: "uten-tenant" }, row(B), row(A)], scope());
+    expect(checked.violations.map((v) => v.reason)).toEqual(["tenant_mismatch", "tenant_missing", "tenant_mismatch"]);
+    consoleViolationSink.report(scope(), checked.violations);
+    const parsed = JSON.parse(String(errors.mock.calls[0]?.[0])) as { count: number; reasons: Record<string, number>; foreign_tenant_fingerprints: string[] };
+    expect(parsed.count).toBe(3);
+    expect(parsed.reasons).toEqual({ tenant_mismatch: 2, tenant_missing: 1 });
+    expect(parsed.foreign_tenant_fingerprints).toEqual([fp(B)]); // to rader fra samme fremmede tenant gir ETT fingeravtrykk
+  });
+
   it("standardvakt (ingen sink) logger via konsollsinken og fjerner raden", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const guard = new RetrievalGuard();

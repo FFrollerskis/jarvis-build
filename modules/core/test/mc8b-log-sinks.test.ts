@@ -74,6 +74,20 @@ describe("SELVTEST: klassifiseringen feller på rå feiltekst og slipper trygge 
     expect(classify(`console.error(JSON.stringify({ msg: "x", error: err instanceof Error ? err.message : String(err) }));`)).toEqual(["RAW"]);
   });
 
+  it("RAW: feilen slått sammen med tekst (`+`), og HVER egenskap som bærer feiltekst eller leverandørdata (en fjernet egenskap i listen er en synlig endring)", () => {
+    expect(classify(`console.warn("feil: " + err);`)).toEqual(["RAW"]);
+    expect(classify(`console.warn(err + " feilet");`)).toEqual(["RAW"]);
+    for (const prop of ["message", "stack", "cause", "response", "body", "data", "detail", "details", "text", "original", "errors", "where", "hint", "cmd"]) {
+      expect(classify(`console.error(JSON.stringify({ msg: "x", v: error.${prop} }));`), prop).toEqual(["RAW"]);
+    }
+  });
+
+  it("SAFE: klasse/kode/status og sammenligninger skriver ikke feilteksten (name, code, status, err === undefined)", () => {
+    for (const prop of ["name", "code", "status"]) expect(classify(`console.error(JSON.stringify({ msg: "x", v: error.${prop} }));`), prop).toEqual(["SAFE"]);
+    expect(classify(`console.log(err === undefined);`)).toEqual(["SAFE"]);
+    expect(classify(`console.log(err !== null && "ok");`)).toEqual(["SAFE"]);
+  });
+
   it("SAFE: kun klasse/kode, instanceof, kontrollflyt, hjelpere som gir etikett, og felt uten feilobjekt", () => {
     expect(classify(`console.error(JSON.stringify({ msg: "x", error: err instanceof Error ? err.name : "unknown" }));`)).toEqual(["SAFE"]);
     expect(classify(`console.error(JSON.stringify({ msg: "x", code: (err as { code?: string }).code }));`)).toEqual(["SAFE"]);

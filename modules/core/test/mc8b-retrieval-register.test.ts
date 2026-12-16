@@ -123,9 +123,44 @@ describe("SELVTEST: kontrollen feller på en ny, uregistrert lesing (ikke bare p
     (broken.entries.find((e) => e.id === "core:MessageStore.history") as { reason: string }).reason = "kort";
     (broken.allowlist[0] as { reason_code: string }).reason_code = "BECAUSE";
     const problems = checkRegister(broken, scan);
-    expect(problems.some((p) => p.startsWith("R6:") && p.includes("finnes-ikke"))).toBe(true);
+    expect(problems.some((p) => p.startsWith("R6:") && p.includes("testfilen modules/vision/test/finnes-ikke.test.ts finnes ikke"))).toBe(true);
     expect(problems.some((p) => p.startsWith("R7:") && p.includes("core:MessageStore.history"))).toBe(true);
     expect(problems.some((p) => p.startsWith("R1:") && p.includes("BECAUSE"))).toBe(true);
+  });
+
+  it("en WIRED-rad uten guard_entries, uten test, med en testfil som ikke finnes eller som ikke nevner inngangen, feller R6 med hver sin melding", () => {
+    const rowOf = (draft: Register): Register["entries"][number] => draft.entries.find((e) => e.id === "vision:VisionService.listRooms") as Register["entries"][number];
+    const r6 = (draft: Register): string[] => checkRegister(draft, scan).filter((p) => p.startsWith("R6:") && p.includes("vision:VisionService.listRooms"));
+
+    const noGuard = clone();
+    rowOf(noGuard).guard_entries = [];
+    expect(r6(noGuard).some((p) => p.includes("WIRED uten guard_entries"))).toBe(true);
+
+    const noTests = clone();
+    rowOf(noTests).tests = [];
+    expect(r6(noTests).some((p) => p.includes("WIRED uten test"))).toBe(true);
+
+    const missing = clone();
+    rowOf(missing).tests = ["modules/vision/test/finnes-ikke.test.ts"];
+    expect(r6(missing).filter((p) => p.includes("testfilen modules/vision/test/finnes-ikke.test.ts finnes ikke"))).toHaveLength(1);
+    expect(r6(missing).some((p) => p.includes("nevner verken"))).toBe(false); // en manglende fil leses ikke videre (ingen følgefeil)
+
+    const unrelated = clone();
+    rowOf(unrelated).tests = ["modules/core/test/mc8b-object-claims.test.ts"]; // finnes, men nevner hverken inngangen, metoden eller symbolet
+    expect(r6(unrelated).some((p) => p.includes("nevner verken inngangen, metoden eller symbolet"))).toBe(true);
+  });
+
+  it("et WIRED verktøy hvis testfil ikke kaller handlingen (verktøynavnet står der, handlingen gjør ikke) feller R6", () => {
+    const broken = clone();
+    (broken.entries.find((e) => e.id === "tool:conversation_graph.read") as { action: string }).action = "no_such_action";
+    const problems = checkRegister(broken, scan).filter((p) => p.startsWith("R6:"));
+    expect(problems.some((p) => p.includes("tool:conversation_graph.read") && p.includes("kaller ikke verktøyet") && p.includes("no_such_action"))).toBe(true);
+  });
+
+  it("et verktøy uten noen delegat feller R8", () => {
+    const broken = clone();
+    (broken.entries.find((e) => e.id === "tool:memory.search") as { delegates_to: string[] }).delegates_to = [];
+    expect(checkRegister(broken, scan).some((p) => p.startsWith("R8:") && p.includes("tool:memory.search") && p.includes("delegerer ikke til noen rad"))).toBe(true);
   });
 
   it("et WIRED verktøy som delegerer til en PARTIAL-rad, og et verktøy med ukjent delegat eller handling, feller R8", () => {
@@ -146,6 +181,25 @@ describe("SELVTEST: kontrollen feller på en ny, uregistrert lesing (ikke bare p
     const problems = checkRegister(broken, scan);
     expect(problems.some((p) => p.startsWith("R3:") && p.includes("er dekket av både"))).toBe(true);
     expect(problems.some((p) => p.startsWith("R2:"))).toBe(true);
+  });
+});
+
+describe("SELVTEST: skanneren ser lesinger i malstrenger med innsatte uttrykk og i klasse-egenskaper", () => {
+  const symbolsOf = (text: string): string[] => scanFile("synthetic/example.ts", text).selects.map((s) => s.symbol).sort();
+
+  it("en SELECT i en malstreng med innsatte uttrykk er en lesing, også når SELECT og FROM står i hver sin del av malstrengen", () => {
+    expect(symbolsOf("export class A { async f(c: Q, id: string) { return c.query(`SELECT a FROM t WHERE id = ${id}`); } }")).toEqual(["A.f"]);
+    expect(symbolsOf("export class B { async g(c: Q, cols: string) { return c.query(`SELECT ${cols} FROM t`); } }")).toEqual(["B.g"]);
+    expect(symbolsOf("export async function h(c: Q, table: string) { return c.query(`SELECT * FROM ${table}`); }")).toEqual(["h"]);
+  });
+
+  it("en lesing i en klasse-egenskap (pilfunksjon) regnes som en lesing under egenskapens navn", () => {
+    expect(symbolsOf("export class C { readonly peek = async (c: Q) => c.query(\"SELECT a FROM t\"); }")).toEqual(["C.peek"]);
+    expect(scanFile("synthetic/example.ts", "export class C { readonly peek = async (c: Q) => c.query(\"SELECT a FROM t\"); }").declared.has("C.peek")).toBe(true);
+  });
+
+  it("uten SELECT ... FROM er det ingen lesing (malstreng uten SELECT, og SELECT uten FROM)", () => {
+    expect(symbolsOf("export class D { f(id: string) { return `UPDATE t SET a = ${id}`; } g() { return `SELECT ${1}`; } }")).toEqual([]);
   });
 });
 

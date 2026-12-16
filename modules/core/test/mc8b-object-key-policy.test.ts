@@ -39,9 +39,15 @@ describe("build: kanonisk form og round-trip", () => {
 });
 
 describe("avvisning: traversering og absolutte stier", () => {
-  const traversal = ["..", ".", "...", "a/../b", "../a", "a/..", "a/./b", "a..b", "..a", "a/..b/c", "%2e%2e", "..%2f", "%2E%2E/a", "a/%2e%2e/b"];
-  it.each(traversal)("avviser %s", (path) => {
-    expect(["segment_traversal", "segment_invalid", "segment_empty"], path).toContain(code(() => build(path)));
+  // NØYAKTIG avvisningskode per form (ikke bare «avvist»): en svekket sjekk som lar en traverseringsform falle gjennom til en annen regel er en synlig endring.
+  // Prosentkodede former har ingen egen tolkning: `%` er ikke i hvitelisten, så de avvises som `segment_invalid` (ingen dekoding å glemme).
+  const traversal: Array<[string, ObjectKeyErrorCode]> = [
+    ["..", "segment_traversal"], [".", "segment_traversal"], ["...", "segment_traversal"], ["a/../b", "segment_traversal"], ["../a", "segment_traversal"], ["a/..", "segment_traversal"],
+    ["a/./b", "segment_traversal"], ["a..b", "segment_traversal"], ["..a", "segment_traversal"], ["a/..b/c", "segment_traversal"], ["..%2f", "segment_traversal"],
+    ["%2e%2e", "segment_invalid"], ["%2E%2E/a", "segment_invalid"], ["a/%2e%2e/b", "segment_invalid"]
+  ];
+  it.each(traversal)("avviser %s med %s", (path, expected) => {
+    expect(code(() => build(path)), path).toBe(expected);
   });
 
   it("absolutte stier, tomme segmenter, ledende/avsluttende skråstrek, backslash og stasjonsbokstaver avvises", () => {
@@ -50,6 +56,12 @@ describe("avvisning: traversering og absolutte stier", () => {
     }
     expect(code(() => build(""))).toBe("path_required");
     expect(code(() => build([]))).toBe("path_required");
+  });
+
+  it("tomme segmenter har sin egen kode (segment_empty, ikke segment_invalid): ledende, doble og avsluttende skråstrek og et tomt listeledd", () => {
+    for (const path of ["/etc/passwd", "a//b", "a/b/", "/"]) expect(code(() => build(path)), JSON.stringify(path)).toBe("segment_empty");
+    expect(code(() => build(["a", ""]))).toBe("segment_empty");
+    expect(code(() => build(["", "a"]))).toBe("segment_empty");
   });
 
   it("parse avviser ikke-kanoniske og feilrotede nøkler", () => {
@@ -152,6 +164,45 @@ describe("lengdegrenser", () => {
     expect(code(() => policy.parse(`org/${ORG}/vision_snapshot/${many.join("/")}`))).toBe("key_too_many_segments");
     expect(() => build(many.slice(0, OBJECT_KEY_MAX_SEGMENTS - 3))).not.toThrow();
   });
+
+  it("nøkkellengden: NØYAKTIG grensen er OK for build, prefix og parse, og ett tegn over avvises som key_too_long", () => {
+    // `org/org-a/vision_snapshot/` er 26 tegn; segmentene (hvert ≤ 100 tegn, 5 stk) fyller opp til nøyaktig ønsket total lengde
+    const segmentsForKeyLength = (total: number): string[] => {
+      const out: string[] = [];
+      let remaining = total - `org/${ORG}/vision_snapshot/`.length;
+      while (remaining > 0) {
+        const take = Math.min(100, remaining);
+        out.push("a".repeat(take));
+        remaining -= take + 1; // + skilletegnet til neste segment
+      }
+      return out;
+    };
+    const at = segmentsForKeyLength(OBJECT_KEY_MAX_LENGTH);
+    const over = segmentsForKeyLength(OBJECT_KEY_MAX_LENGTH + 1);
+    const key = build(at);
+    expect(key).toHaveLength(OBJECT_KEY_MAX_LENGTH);
+    expect(policy.parse(key).segments).toEqual(at);
+    expect(policy.prefix({ org_id: ORG, data_class: "vision_snapshot", path: at })).toHaveLength(OBJECT_KEY_MAX_LENGTH);
+    expect(`org/${ORG}/vision_snapshot/${over.join("/")}`).toHaveLength(OBJECT_KEY_MAX_LENGTH + 1);
+    expect(code(() => build(over))).toBe("key_too_long");
+    expect(code(() => policy.prefix({ org_id: ORG, data_class: "vision_snapshot", path: over }))).toBe("key_too_long");
+    expect(code(() => policy.parse(`org/${ORG}/vision_snapshot/${over.join("/")}`))).toBe("key_too_long");
+  });
+
+  it("segmentantall: 13 segmenter (16 deler med org/org-id/klasse) er grensen; 14, 15 og 16 avvises i build og prefix, og parse tar 16 deler men ikke 17", () => {
+    const limit = OBJECT_KEY_MAX_SEGMENTS - 3;
+    const segs = (count: number): string[] => Array.from({ length: count }, (_, i) => `s${i}`);
+    const prefixOf = (count: number): string => policy.prefix({ org_id: ORG, data_class: "vision_snapshot", path: segs(count) });
+    expect(() => build(segs(limit))).not.toThrow();
+    expect(() => prefixOf(limit)).not.toThrow();
+    for (const count of [limit + 1, limit + 2, limit + 3]) {
+      expect(code(() => build(segs(count))), `build ${count}`).toBe("key_too_many_segments");
+      expect(code(() => prefixOf(count)), `prefix ${count}`).toBe("key_too_many_segments");
+    }
+    const asKey = (count: number): string => `org/${ORG}/vision_snapshot/${segs(count).join("/")}`;
+    expect(policy.parse(asKey(limit)).segments).toHaveLength(limit);
+    expect(code(() => policy.parse(asKey(limit + 1)))).toBe("key_too_many_segments");
+  });
 });
 
 describe("tenant-grensen: assertBelongsToOrg og assertUnderPrefix sammenligner SEGMENTER, aldri strengprefiks", () => {
@@ -181,5 +232,11 @@ describe("tenant-grensen: assertBelongsToOrg og assertUnderPrefix sammenligner S
     expect(code(() => policy.assertUnderPrefix(build("x"), "org/org-a/vision_snapshot/"))).not.toBe("no_error");
     expect(code(() => policy.assertUnderPrefix(build("x"), "org/org-a"))).toBe("key_wrong_root");
     expect(code(() => policy.prefix({ org_id: "", data_class: "vision_snapshot" }))).toBe("org_invalid");
+  });
+
+  it("et prefiks med feil rot avvises som key_wrong_root (ikke bare «ikke kanonisk»): annen rot og ledende skråstrek", () => {
+    expect(code(() => policy.assertUnderPrefix(build("x"), "orgs/org-a/vision_snapshot"))).toBe("key_wrong_root");
+    expect(code(() => policy.assertUnderPrefix(build("x"), "/org/org-a/vision_snapshot"))).toBe("key_wrong_root");
+    expect(code(() => policy.assertUnderPrefix(build("x"), "vision_snapshot/org-a/x"))).toBe("key_wrong_root");
   });
 });

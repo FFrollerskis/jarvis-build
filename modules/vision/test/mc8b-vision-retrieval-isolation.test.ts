@@ -361,6 +361,9 @@ describe("DA3: øyeblikksbilde-lagring - nøkkeleierskap", () => {
     expect(snapshotKeyBelongsToTenant(own, `${A} `)).toBe(false);
     expect(snapshotKeyBelongsToTenant(own, A.toUpperCase())).toBe(false);
     expect(snapshotKeyBelongsToTenant(own, "")).toBe(false);
+    // selv en nøkkel bygget for den TOMME tenanten (hash av "") tilhører aldri «ingen tenant»: tomt tenant-id er alltid avvist, ikke bare «ikke samme prefiks»
+    const emptyTenantKey = `snapshots/${createHash("sha256").update("").digest("hex").slice(0, 16)}/vis-snap-1`;
+    expect(snapshotKeyBelongsToTenant(emptyTenantKey, "")).toBe(false);
     expect(snapshotKeyBelongsToTenant(own.replace("snapshots/", "snapshots//"), A)).toBe(false);
     expect(snapshotKeyBelongsToTenant(`${own}/sub`, A)).toBe(false);
     expect(snapshotKeyBelongsToTenant(own.slice(0, own.lastIndexOf("/") + 1), A)).toBe(false); // ingen id

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
@@ -25,9 +25,11 @@ import { seedTenant, startVisionDb, type VisionDb } from "../../../modules/visio
  *  2. `runBackup` lager et ekte, age-kryptert sett (globals + én dump per database + manifest med radtall). `runRestoreVerify` gjenoppretter det i en TOM, separat klynge og sammenligner
  *     tabeller og radtall - og kjører så isolasjonsbeviset (`post-restore-isolation.sql`) som runtime-rollen mot den gjenopprettede databasen.
  *  3. Beviset er ikke tomt: antallet skjulte rader stemmer med en UAVHENGIG telling som superuser, og samme dom/tellere gis på kilden og på den gjenopprettede databasen.
- *  4. MUTANTER: hvert av ~17 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)`, bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
- *     NULL-bar tenant_id, droppet FK, ukjent tabell, skrivbar GLOBAL, PLATFORM-tilgang utover unntaket, USER_OWNED-lekkasje, RLS av på person_tenants) gjøres på den gjenopprettede databasen og MÅ gi
- *     `ok: false` med riktig regel; tilbakestilling gir ren dom igjen.
+ *  4. MUTANTER: hvert av 24 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)`, bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
+ *     NULL-bar tenant_id, droppet FK, ukjent tabell, skrivbar GLOBAL, PLATFORM-tilgang utover unntaket, USER_OWNED-lekkasje, RLS av på person_tenants, utvidet WITH CHECK, UPDATE uten WITH CHECK,
+ *     omdøpt tenant_id, people-lekkasje uten RLS på person_tenants, og en fiendtlig `public.iso_v` som ville svelget funnene hvis search_path lot `public` gå foran) gjøres på den gjenopprettede
+ *     databasen og MÅ gi `ok: false` med riktig regel; tilbakestilling gir ren dom igjen. I tillegg: oppdelte (riktige) policyer gir ren dom, `own_rows_visible` stemmer med en uavhengig telling, og et
+ *     skript der en setning feiler stopper (ON_ERROR_STOP).
  *  5. Ende-til-ende: et brudd i KILDEN (BYPASSRLS på appens gruppe-rolle) følger med sikkerhetskopien og stoppes av `runRestoreVerify` selv (`ok: false`, `stage: "isolation"`), selv om restoren stemmer med manifestet.
  *
  * Ikke bevist her (NOT VERIFIED): kjøring på NAS med Docker-runner (`mode: docker/container`), restore av et ekte produksjonssett, og at roller/passord på den ekte scratch-serveren er slik som her.
@@ -224,7 +226,54 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
       detail: [{ rule: "platform_app_access", table: "scheduler_state", detail: /^SELECT,INSERT,UPDATE,DELETE$/ }]
     },
     { name: "USER_OWNED people lekker (ny USING (true))", apply: ["CREATE POLICY mc8b_people_leak ON people FOR SELECT USING (true)"], revert: ["DROP POLICY mc8b_people_leak ON people"], rules: ["cross_tenant_read", "policy_true"], exact: true, detail: [{ rule: "cross_tenant_read", table: "people", detail: /^jarvis_app:real_1=\d+/ }] },
-    { name: "RLS slått av på person_tenants", apply: ["ALTER TABLE person_tenants DISABLE ROW LEVEL SECURITY"], revert: ["ALTER TABLE person_tenants ENABLE ROW LEVEL SECURITY", "ALTER TABLE person_tenants FORCE ROW LEVEL SECURITY"], rules: ["cross_tenant_read", "rls_not_forced"], exact: true }
+    { name: "RLS slått av på person_tenants", apply: ["ALTER TABLE person_tenants DISABLE ROW LEVEL SECURITY"], revert: ["ALTER TABLE person_tenants ENABLE ROW LEVEL SECURITY", "ALTER TABLE person_tenants FORCE ROW LEVEL SECURITY"], rules: ["cross_tenant_read", "rls_not_forced"], exact: true },
+    {
+      name: "WITH CHECK bredt ut på en INSERT-policy (tenant OR true: kryss-tenant-skriving)",
+      apply: ["CREATE POLICY mc8b_wide_insert ON audit_events FOR INSERT WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true) OR true)"],
+      revert: ["DROP POLICY mc8b_wide_insert ON audit_events"],
+      rules: ["policy_scope"],
+      exact: true,
+      detail: [{ rule: "policy_scope", table: "audit_events", detail: /^mc8b_wide_insert:check$/ }]
+    },
+    {
+      name: "FOR ALL-policy med riktig USING men utvidet WITH CHECK",
+      apply: ["CREATE POLICY mc8b_wide_all ON audit_events FOR ALL USING (tenant_id = current_setting('jarvis.tenant_id', true)) WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true) OR true)"],
+      revert: ["DROP POLICY mc8b_wide_all ON audit_events"],
+      rules: ["policy_scope"],
+      exact: true,
+      detail: [{ rule: "policy_scope", table: "audit_events", detail: /^mc8b_wide_all:check$/ }]
+    },
+    {
+      name: "UPDATE-policy uten WITH CHECK",
+      apply: ["CREATE POLICY mc8b_nocheck ON audit_events FOR UPDATE USING (tenant_id = current_setting('jarvis.tenant_id', true))"],
+      revert: ["DROP POLICY mc8b_nocheck ON audit_events"],
+      rules: ["policy_with_check_missing"],
+      exact: true,
+      detail: [{ rule: "policy_with_check_missing", table: "audit_events", detail: /^mc8b_nocheck$/ }]
+    },
+    {
+      name: "ORG_OWNED-tabell uten tenant_id (kolonnen omdøpt)",
+      apply: ["ALTER TABLE cost_events RENAME COLUMN tenant_id TO tenant_id_x"],
+      revert: ["ALTER TABLE cost_events RENAME COLUMN tenant_id_x TO tenant_id"],
+      rules: ["org_no_tenant_id", "policy_scope"],
+      detail: [{ rule: "org_no_tenant_id", table: "cost_events", detail: /^$/ }]
+    },
+    {
+      name: "people lekker OG RLS er av på person_tenants (medlemskapssjekken stoler ikke på RLS)",
+      apply: ["ALTER TABLE person_tenants DISABLE ROW LEVEL SECURITY", "CREATE POLICY mc8b_people_leak_open ON people FOR SELECT USING (true)"],
+      revert: ["DROP POLICY mc8b_people_leak_open ON people", "ALTER TABLE person_tenants ENABLE ROW LEVEL SECURITY", "ALTER TABLE person_tenants FORCE ROW LEVEL SECURITY"],
+      rules: ["cross_tenant_read", "policy_true", "rls_not_forced"],
+      exact: true,
+      detail: [{ rule: "cross_tenant_read", table: "people", detail: /^jarvis_app:real_1=\d+/ }]
+    },
+    {
+      name: "fiendtlig public.iso_v som svelger innsettinger (search_path må utelukke public, ellers blir et ekte brudd borte)",
+      apply: ["CREATE TABLE public.iso_v (rule text, tbl text, detail text)", "CREATE RULE mc8b_swallow AS ON INSERT TO public.iso_v DO INSTEAD NOTHING", "ALTER TABLE cost_events NO FORCE ROW LEVEL SECURITY"],
+      revert: ["DROP TABLE public.iso_v", "ALTER TABLE cost_events FORCE ROW LEVEL SECURITY"],
+      rules: ["rls_not_forced", "unclassified_table"],
+      exact: true,
+      detail: [{ rule: "rls_not_forced", table: "cost_events", detail: /^enabled,not-forced$/ }]
+    }
   ];
 
   it("utgangspunktet er rent (ingen ukjente brudd før mutantene)", async () => {
@@ -262,6 +311,62 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
     } finally {
       for (const fk of fks) await scratchPool.query(`ALTER TABLE cost_events ADD CONSTRAINT "${fk.conname}" ${fk.def}`);
     }
+  });
+
+  it("oppdelte policyer (egne SELECT-, INSERT-, UPDATE- og DELETE-policyer, riktig avgrenset) gir ren dom: en INSERT-policy har ingen USING og er ikke et brudd", async () => {
+    const scope = "tenant_id = current_setting('jarvis.tenant_id', true)";
+    await exec([
+      "DROP POLICY audit_events_tenant_isolation ON audit_events",
+      `CREATE POLICY mc8b_split_r ON audit_events FOR SELECT USING (${scope})`,
+      `CREATE POLICY mc8b_split_a ON audit_events FOR INSERT WITH CHECK (${scope})`,
+      `CREATE POLICY mc8b_split_w ON audit_events FOR UPDATE USING (${scope}) WITH CHECK (${scope})`,
+      `CREATE POLICY mc8b_split_d ON audit_events FOR DELETE USING (${scope})`
+    ]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res, JSON.stringify(res.violations)).toMatchObject({ ok: true, violations_total: 0 });
+    } finally {
+      await exec([
+        "DROP POLICY mc8b_split_r ON audit_events",
+        "DROP POLICY mc8b_split_a ON audit_events",
+        "DROP POLICY mc8b_split_w ON audit_events",
+        "DROP POLICY mc8b_split_d ON audit_events",
+        `CREATE POLICY audit_events_tenant_isolation ON audit_events FOR ALL USING (${scope}) WITH CHECK (${scope})`
+      ]);
+    }
+  });
+
+  it("own_rows_visible stemmer NØYAKTIG med en uavhengig telling av det runtime-rollene ser (rom-innstillingen settes som appen gjør, ellers skjules egne rader i memory-lignende tabeller)", async () => {
+    const iso = isolationOf(report1, "jarvis_test");
+    const present = new Set(((await scratchPool.query("SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id'")).rows as Array<{ table_name: string }>).map((r) => r.table_name));
+    const orgTables = loadIsolationClasses().classes.ORG_OWNED.filter((t) => present.has(t));
+    const spaces = ((await scratchPool.query("SELECT memory_space_id FROM memory_spaces ORDER BY memory_space_id")).rows as Array<{ memory_space_id: string }>).map((r) => r.memory_space_id).join(",");
+    expect(spaces.length).toBeGreaterThan(0);
+    let own = 0;
+    const client = await scratchPool.connect();
+    try {
+      for (const role of ["jarvis_app", LOGIN]) {
+        for (const tenant of [A, B]) {
+          await client.query("BEGIN");
+          await client.query(`SET LOCAL ROLE ${role}`);
+          await client.query("SELECT set_config('jarvis.tenant_id', $1, true), set_config('jarvis.memory_spaces', $2, true)", [tenant, spaces]);
+          for (const table of orgTables) own += ((await client.query(`SELECT count(*)::int AS n FROM public."${table}" WHERE tenant_id = $1`, [tenant])).rows[0] as { n: number }).n;
+          await client.query("ROLLBACK");
+        }
+      }
+    } finally {
+      client.release();
+    }
+    expect(own).toBeGreaterThan(0);
+    expect((iso.counts as Record<string, number>)["own_rows_visible"]).toBe(own);
+  });
+
+  it("et skript der en setning feiler stopper (ON_ERROR_STOP): exit ≠ 0 gir feilen fra psql, ikke «ingen rapport» etter at resten av skriptet kjørte", async () => {
+    const failing = join(work, "failing-isolation.sql");
+    await writeFile(failing, "SELECT 1/0;\nSELECT 'etterpå';\n");
+    const res = await runPostRestoreIsolation(scratchRunner, scratchDb, { sqlPath: failing });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^isolasjonsskriptet feilet: psql script failed \(3\)/);
   });
 
   it("etter alle mutantene og tilbakestillingene er databasen ren igjen (mutantene lekket ikke inn i hverandre)", async () => {

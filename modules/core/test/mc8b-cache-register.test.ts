@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALLOWED_GLOBAL_CODES, CACHE_REGISTER_PATH, ORG_STATUSES, checkCacheRegister, loadCacheRegister, type CacheRegister } from "./support/mc8b-cache-register.ts";
+import { ALLOWED_GLOBAL_CODES, CACHE_REGISTER_PATH, ORG_STATUSES, TENANT_WORDS, checkCacheRegister, loadCacheRegister, type CacheRegister } from "./support/mc8b-cache-register.ts";
 import { productionSourceRoots, scanCacheStores, scanCacheStoresInSource, type CacheStore } from "./support/mc8b-cache-scan.ts";
 import { ROOT } from "./support/mc8b-retrieval-scan.ts";
 
@@ -110,6 +110,40 @@ describe("SELVTEST: kontrollen feller på en ny uregistrert cache og på en cach
     bad.org_dependent = bad.org_dependent.filter((e) => e.id !== id);
     bad.global.find((g) => g.reason_code === "OPERATIONAL_HEALTH")?.stores.push({ id, key: "påstått global" });
     expect(hasProblem(checkCacheRegister(bad, stores), "K5", id)).toBe(true);
+  });
+
+  it.each(["tenantId", "tenant_id", "orgId", "org_id", "org", "personId", "person_id", "identity", "identity.person", "sessionKey", "session"])("K5 kjenner %s igjen som en org-/person-dimensjon i en nøkkel", (key) => {
+    expect(TENANT_WORDS.test(key)).toBe(true);
+  });
+
+  it.each(["sessionId", "session_id", "requestId", "path", "ip", "digest", "hostname"])("K5 regner %s IKKE som en org-dimensjon (en rå id er en unik id, ikke en org)", (key) => {
+    expect(TENANT_WORDS.test(key)).toBe(false);
+  });
+
+  it("en global cache hvis skrivenøkkel nevner org, person eller økt (ikke bare «tenant») feller K5", () => {
+    for (const word of ["orgId", "personId", "identity", "session"]) {
+      const text = [`const registry = new Map<string, number>();`, `export function remember(${word}: string): void { registry.set(${word}, 1); }`].join("\n");
+      const found = scanCacheStoresInSource("synthetic/global.ts", text);
+      expect(found.map((s) => s.id), word).toEqual(["synthetic/global.ts::<module>.registry"]);
+      const bad = clone();
+      bad.global.find((g) => g.reason_code === "OPERATIONAL_HEALTH")?.stores.push({ id: "synthetic/global.ts::<module>.registry", key: "påstått global" }); // ikke OBJECT_IDENTITY: der er nøkkelen selve objektet og K5 gjelder ikke
+      expect(hasProblem(checkCacheRegister(bad, [...stores, ...found]), "K5", "synthetic/global.ts::<module>.registry"), word).toBe(true);
+    }
+  });
+
+  it("en SCOPE_KEYED-rad hvis lagring ikke har noen synlig skriving feller K8 (nøkkelen kan ikke kontrolleres)", () => {
+    const mutated = withMutatedStores(INDEXER, (text) => `${text}\nclass LookupCache { get(): undefined { return undefined; } }\nexport class Holder { private readonly lookup = new LookupCache(); }\n`);
+    const bad = clone();
+    bad.org_dependent.push({ id: `${INDEXER}::Holder.lookup`, key: "tenant|x", data_class: "knowledge", policy_version: "NOT_APPLICABLE", env: "NOT_APPLICABLE", action: "test", status: "SCOPE_KEYED", scope_regex: "tenant" });
+    expect(hasProblem(checkCacheRegister(bad, mutated), "K8", "ingen skriving funnet")).toBe(true);
+  });
+
+  it("en HELPER-rad uten policy_version eller env i nøkkelen feller K6", () => {
+    for (const patch of [{ policy_version: "NOT_APPLICABLE" }, { env: "PROCESS_LOCAL" }, { policy_version: "TTL_BOUNDED", env: "NOT_APPLICABLE" }]) {
+      const bad = clone();
+      Object.assign(bad.org_dependent.find((e) => e.id === `${INDEXER}::KnowledgeEntityIndexer.cache`)!, patch);
+      expect(hasProblem(checkCacheRegister(bad, stores), "K6", "policy_version og env i nøkkelen"), JSON.stringify(patch)).toBe(true);
+    }
   });
 
   it("en HELPER-rad uten hjelperen i kilden feller K6", () => {
@@ -228,5 +262,20 @@ describe("SELVTEST: skanneren ser lagringene kontrollen er avhengig av", () => {
     expect(byName.get("registry")?.writes[0]).toContain("tenantId");
     expect(byName.get("late")?.writes[0]).toContain("#tenant");
     expect(byName.has("CONSTANT_TABLE")).toBe(false); // aldri skrevet etter opprettelse = oppslagstabell, ikke cache
+  });
+
+  it("finner `{}`-lagringer som skrives med `felt[nøkkel] = verdi`, og hverken fylte oppslagstabeller eller en `{}` som aldri skrives", () => {
+    const text = [
+      "const bucket: Record<string, number> = {};",
+      "export function bump(tenantId: string): void { bucket[`${tenantId}|a`] = 1; }",
+      "const TABLE = { a: 1 };",
+      "export function read(k: string): number | undefined { return (TABLE as Record<string, number>)[k]; }",
+      "const untouched: Record<string, number> = {};",
+      "export function peek(): number | undefined { return untouched['x']; }"
+    ].join("\n");
+    const found = scanCacheStoresInSource("synthetic/bucket.ts", text);
+    expect(found.map((s) => [s.name, s.kind])).toEqual([["bucket", "{}"]]);
+    expect(found[0]?.writes).toHaveLength(1);
+    expect(found[0]?.writes[0]).toContain("tenantId");
   });
 });

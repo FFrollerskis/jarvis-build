@@ -204,5 +204,15 @@ describe("verifisering: forfalskning og feil signatur feiler lukket", () => {
     expect(await codeOf(() => verify(signer, tamper(signed, { expires_at_ms: signed.claim.issued_at_ms })))).toBe("ttl_exceeds_maximum");
     expect(await codeOf(() => verify(signer, tamper(signed, { operation: "delete" as unknown as "read" })))).toBe("operation_invalid");
     expect(await codeOf(() => verify(signer, tamper(signed, { object_prefix: "org/org-a/vision_snapshot/snap/2026/" })))).toBe("claim_malformed");
+    expect(await codeOf(() => verify(signer, tamper(signed, { data_class: "export_bundle" })))).toBe("org_mismatch"); // dataklassen i kravet er ikke den prefikset tilhører: formsjekken feller FØR signaturen
+  });
+
+  it("et krav hvis data_class ikke er prefiksets dataklasse avvises som org_mismatch selv med en GYLDIG signatur (formsjekken stoler ikke på signaturen)", async () => {
+    const signer = new TestClaimSigner();
+    const signed = await issue(signer);
+    const forged: ObjectAccessClaim = { ...signed.claim, data_class: "export_bundle" }; // prefikset er fortsatt org/org-a/vision_snapshot/...
+    const resigned: SignedObjectClaim = { claim: forged, signature: signer.sign(canonicalClaimPayload(forged)) };
+    expect(await codeOf(() => verify(signer, resigned))).toBe("org_mismatch");
+    expect(await codeOf(() => verify(signer, signed))).toBe("no_error"); // kontroll: det uforfalskede kravet godtas
   });
 });
