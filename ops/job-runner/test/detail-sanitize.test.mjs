@@ -179,23 +179,46 @@ describe("F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (redactedDeta
 
   it("interne stier skjules FØR kuttet: en sti som krysser kuttgrensen etterlater ingen prefiks av den", () => {
     const scrub = [["/var/lib/jarvis-job-runner/jobs", "<jobs>"]];
-    const out = errors.redactedDetail(`${"x".repeat(10)}/var/lib/jarvis-job-runner/jobs/abc/work`, { scrub, max: 20 });
+    const out = errors.redactedDetail(`${"x".repeat(10)}/var/lib/jarvis-job-runner/jobs/abc/work`, { registry: null, scrub, max: 20 });
     expect(out).toBe("xxxxxxxxxx<jobs>/abc");
     expect(out).not.toContain("/var");
-    expect(errors.redactedDetail("sti /var/lib/jarvis-job-runner/jobs/x og <jobs>", { scrub })).toBe("sti <jobs>/x og <jobs>");
+    expect(errors.redactedDetail("sti /var/lib/jarvis-job-runner/jobs/x og <jobs>", { registry: null, scrub })).toBe("sti <jobs>/x og <jobs>");
   });
 
   it("renser IGJEN etter redigering/skjuling: en erstatningstekst er heller ikke betrodd (linjeskift og usynlige tegn)", () => {
-    const out = errors.redactedDetail("x /p/q y", { scrub: [["/p/q", `A\n${cp(0x200b)}B${cp(0xe0041)}`]] });
+    const out = errors.redactedDetail("x /p/q y", { registry: null, scrub: [["/p/q", `A\n${cp(0x200b)}B${cp(0xe0041)}`]] });
     expect(out).toBe("x A B y");
   });
 
-  it("uten registry og scrub er det ren rensing og kutt; standardtak 200, eget tak respekteres; kutt på kodepunktgrense", () => {
-    expect(errors.redactedDetail("a\nb")).toBe("a b");
-    expect(Array.from(errors.redactedDetail("z".repeat(900)))).toHaveLength(200);
-    expect(Array.from(errors.redactedDetail("z".repeat(900), { max: 120 }))).toHaveLength(120);
-    expect(errors.redactedDetail(`${"A".repeat(119)}${cp(0x1f600)}${"B".repeat(10)}`, { max: 120 })).toBe(`${"A".repeat(119)}${cp(0x1f600)}`);
-    expect(errors.redactedDetail("")).toBe("");
+  it("med `registry: null` (bevisst, uten redigering) og uten scrub er det ren rensing og kutt; standardtak 200, eget tak respekteres; kutt på kodepunktgrense", () => {
+    expect(errors.redactedDetail("a\nb", { registry: null })).toBe("a b");
+    expect(Array.from(errors.redactedDetail("z".repeat(900), { registry: null }))).toHaveLength(200);
+    expect(Array.from(errors.redactedDetail("z".repeat(900), { registry: null, max: 120 }))).toHaveLength(120);
+    expect(errors.redactedDetail(`${"A".repeat(119)}${cp(0x1f600)}${"B".repeat(10)}`, { registry: null, max: 120 })).toBe(`${"A".repeat(119)}${cp(0x1f600)}`);
+    expect(errors.redactedDetail("", { registry: null })).toBe("");
+  });
+
+  it("SECFIX11-fix2 F3: `registry: null` er den eneste veien til ren rensing: ingenting maskeres (heller ikke en registrert verdi i en annen instans), resten virker som før", () => {
+    expect(errors.redactedDetail(`fail ${SECRET}`, { registry: null })).toBe(`fail ${SECRET}`);
+    expect(errors.redactedDetail(`fail ${splitBy(cp(0x200b))}`, { registry: null })).toBe(`fail ${SECRET}`);
+    expect(errors.redactedDetail("x /p/q y\n", { registry: null, scrub: [["/p/q", "<p>"]] })).toBe("x <p> y");
+  });
+
+  it("SECFIX11-fix2 F3: `registry` MÅ oppgis - uten nøkkelen, eller med `undefined` (en glemt kobling), kaster redactedDetail en TypeError i stedet for å hoppe stille over redigeringen", () => {
+    const hostile = `fail ${SECRET}`;
+    for (const options of [undefined, null, {}, { scrub: [] }, { max: 50 }, { registry: undefined }, { registry: undefined, scrub: [["/a/b", "<x>"]], max: 50 }]) {
+      expect(() => errors.redactedDetail(hostile, /** @type {never} */ (options)), JSON.stringify(options)).toThrow(TypeError);
+      expect(() => errors.redactedDetail(hostile, /** @type {never} */ (options)), JSON.stringify(options)).toThrow(/registry/);
+    }
+    // en glemt kobling skal aldri bli en klientsynlig feilkode: RunnerError er ikke veien ut (API-et gjør alt annet til internal_error uten detaljer)
+    let thrown;
+    try {
+      errors.redactedDetail("x", /** @type {never} */ ({}));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).not.toBeInstanceOf(RunnerError);
+    expect(String(/** @type {Error} */ (thrown).message)).not.toContain(SECRET);
   });
 
   it("rensingen kommer FØR størrelsesgrensen for redigering (100 000): usynlig fyll eller whitespace kan ikke skyve en hemmelighet over grensen", () => {
@@ -298,5 +321,14 @@ describe("F3: hver detail-vei bruker den felles rekkefølgen (docker, git)", () 
     expect(Array.from((await run("z".repeat(900))).detail)).toHaveLength(200);
     expect((await run(`${"A".repeat(190)}${SECRET}`)).detail).toBe(`${"A".repeat(190)}[REDACTED]`);
     expect((await run(`${"A".repeat(196)}${SECRET}`)).detail).toBe(`${"A".repeat(196)}[RED`);
+  });
+
+  it("SECFIX11-fix2 F3: en DockerClient/HostGit bygd uten registry (en glemt kobling) gir en høylytt TypeError ved første feil på HVER vei, aldri en stille detail uten redigering", async () => {
+    const docker = new DockerClient({ exec: failing(`Error: ${SECRET} avvist`) });
+    for (const [name, call] of DOCKER_CALLS) await expect(call(docker), `docker ${name}`).rejects.toThrow(TypeError);
+    await expect(gitWith(`fatal: ${SECRET} avvist`, /** @type {never} */ (undefined)).mustGit(["x"], {}, "steg_feilet", 422)).rejects.toThrow(TypeError);
+    // samme med et register: ingen TypeError, og hemmeligheten er maskert (kontroll: probeen er følsom)
+    const registry = registryWith(SECRET);
+    await expect(new DockerClient({ exec: failing(`Error: ${SECRET} avvist`), registry }).create(["create"], {})).rejects.toMatchObject({ code: "container_create_failed", detail: "Error: [REDACTED] avvist" });
   });
 });

@@ -62,15 +62,20 @@ export function cleanUntrustedText(value, max = MAX_DETAIL_LENGTH) {
  * det de delte; (2) REDIGER kjente hemmeligheter på den rensede teksten (redigering før rensing lot en hemmelighet delt av et kontrolltegn slippe ut i klartekst
  * når `RunnerError` til slutt fjernet tegnet); (3) skjul interne stier; (4) KUTT på kodepunktgrense (kutt før redigering ville latt en prefiks av en hemmelighet
  * eller sti som krysser grensen stå igjen) og (5) RENS IGJEN (erstatningsteksten er heller ikke betrodd).
+ *
+ * SECFIX11-fix2 F3: `registry` MÅ oppgis. En glemt kobling (manglende nøkkel, eller `undefined` fordi kalleren ikke fikk registeret sitt) kaster en `TypeError`
+ * (programmeringsfeil, høylytt; API-et gjør den til `internal_error` uten detaljer) i stedet for å hoppe stille over redigeringen. En kaller som BEVISST vil
+ * rense uten å redigere sender `registry: null`.
  * @param {unknown} raw rå, agent-/verktøystyrt tekst
- * @param {{ registry?: { redact(text: string): string }, scrub?: ReadonlyArray<readonly [string, string]>, max?: number }} [options]
+ * @param {{ registry: { redact(text: string): string } | null, scrub?: ReadonlyArray<readonly [string, string]>, max?: number }} options
  * @returns {string}
  */
-export function redactedDetail(raw, options = {}) {
-  const { registry, scrub, max = MAX_DETAIL_LENGTH } = options;
+export function redactedDetail(raw, options) {
+  const { registry, scrub, max = MAX_DETAIL_LENGTH } = options ?? {};
+  if (registry === undefined) throw new TypeError("redactedDetail: registry er påkrevd (registry: null = bevisst rensing uten redigering)");
   let text = normalizeUntrusted(raw);
   if (text.length > MAX_REDACT_INPUT) text = text.slice(0, MAX_REDACT_INPUT);
-  if (registry !== undefined) text = registry.redact(text);
+  if (registry !== null) text = registry.redact(text);
   if (scrub !== undefined) text = scrubPaths(text, scrub);
   return cleanUntrustedText(text, max);
 }
