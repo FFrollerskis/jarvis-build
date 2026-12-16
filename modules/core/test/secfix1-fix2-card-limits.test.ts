@@ -72,3 +72,70 @@ describe("F2: describeBoundCall gir et riktig avslag for store verdier (ikke noe
     if (r.ok) expect(r.bulk_digest_keys).toEqual(["content"]);
   });
 });
+
+/**
+ * Fiksrunde 2 (F6): grensene for hvor mye struktur kortet viser er EKSAKTE, ikke bare «langt over». Roten teller som én node, hvert element i en liste og hver verdi i et objekt som én; nøkler er ikke noder. Opptil 2000 noder og dybde 12 går;
+ * én node til eller ett nivå til gir `too_complex_for_card`. Testes mot vakten direkte: kortets egen størrelsesgrense (4000 tegn) stopper en så stor verdi før en eksakt grense kan sees gjennom `describeBoundCall`.
+ */
+describe("F6: node- og dybdegrensene er eksakte", () => {
+  const strings = (n: number): string[] => Array.from({ length: n }, () => "a");
+  const chain = (depth: number, leaf: unknown = "a"): unknown => {
+    let v = leaf;
+    for (let i = 0; i < depth; i++) v = i % 2 === 0 ? [v] : { k: v };
+    return v;
+  };
+
+  it("liste: roten + 1999 elementer = 2000 noder går; 2000 elementer = 2001 noder gir too_complex_for_card", () => {
+    expect(findCardCharacterProblem(strings(1999))).toBeNull();
+    expect(findCardCharacterProblem(strings(2000))).toBe("too_complex_for_card");
+    expect(findCardCharacterProblem(strings(1))).toBeNull();
+    expect(findCardCharacterProblem(strings(0))).toBeNull();
+  });
+
+  it("andre blader teller likt: tall, null og boolske verdier er også noder", () => {
+    expect(findCardCharacterProblem(Array.from({ length: 1999 }, () => 1))).toBeNull();
+    expect(findCardCharacterProblem(Array.from({ length: 2000 }, () => 1))).toBe("too_complex_for_card");
+    expect(findCardCharacterProblem(Array.from({ length: 2000 }, () => null))).toBe("too_complex_for_card");
+    expect(findCardCharacterProblem(Array.from({ length: 2000 }, () => true))).toBe("too_complex_for_card");
+  });
+
+  it("objekt: nøkler er ikke noder, hver verdi er én (1999 verdier går, 2000 gir too_complex_for_card)", () => {
+    const keys = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
+    expect(findCardCharacterProblem(keys(1999))).toBeNull();
+    expect(findCardCharacterProblem(keys(2000))).toBe("too_complex_for_card");
+  });
+
+  it("nøstet liste: den indre listen er én node til", () => {
+    expect(findCardCharacterProblem([strings(1998)])).toBeNull(); // 1 + 1 + 1998 = 2000
+    expect(findCardCharacterProblem([strings(1999)])).toBe("too_complex_for_card"); // 2001
+  });
+
+  it("tellingen går på tvers av søsken, ikke per gren", () => {
+    expect(findCardCharacterProblem([strings(999), strings(998)])).toBeNull(); // 1 + 2 + 1997 = 2000
+    expect(findCardCharacterProblem([strings(999), strings(999)])).toBe("too_complex_for_card"); // 2001
+    expect(findCardCharacterProblem({ a: strings(999), b: strings(998) })).toBeNull();
+    expect(findCardCharacterProblem({ a: strings(999), b: strings(999) })).toBe("too_complex_for_card");
+  });
+
+  it("dybde: bladet på nivå 12 går, nivå 13 gir too_complex_for_card (lister, objekter og blandet)", () => {
+    for (const make of [
+      (d: number): unknown => { let v: unknown = "a"; for (let i = 0; i < d; i++) v = [v]; return v; },
+      (d: number): unknown => { let v: unknown = "a"; for (let i = 0; i < d; i++) v = { k: v }; return v; },
+      (d: number): unknown => chain(d)
+    ]) {
+      expect(findCardCharacterProblem(make(11))).toBeNull();
+      expect(findCardCharacterProblem(make(12))).toBeNull();
+      expect(findCardCharacterProblem(make(13))).toBe("too_complex_for_card");
+      expect(findCardCharacterProblem(make(14))).toBe("too_complex_for_card");
+    }
+  });
+
+  it("en tom liste på nivå 13 teller også som for dyp (nivået sjekkes ved inngangen, før innholdet)", () => {
+    let v: unknown = [];
+    for (let i = 0; i < 13; i++) v = [v];
+    expect(findCardCharacterProblem(v)).toBe("too_complex_for_card");
+    let w: unknown = [];
+    for (let i = 0; i < 12; i++) w = [w];
+    expect(findCardCharacterProblem(w)).toBeNull();
+  });
+});

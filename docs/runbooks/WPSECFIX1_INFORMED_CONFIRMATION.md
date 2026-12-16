@@ -68,6 +68,7 @@ Feltene står i `external-text-fields.ts`. Etter en slik lesing krever en handli
 - **F5 (`operations.*` er gjennomgått under et vilkår):** synken fra Todoist inn i `operations_tasks` er ikke bygget. Når den bygges, må lesingene flippes til `untrusted` og feltet registreres i samme endring.
 - **F5 (identitetslesingene):** `conversation_graph.read_identity` og `list_channel_links` viser motpartens adresse. Lokaldelen velges av avsenderen og har ingen lengdegrense (e-post har ikke mellomrom). Vurdert som lav risiko, ikke utelukket.
 - **F5 (verktøybeskrivelsen er uendret):** beskrivelsen av `get_infra_status` sier fortsatt «Ingen hemmeligheter eller hendelsestekst». Den er pinnet av baseline-fixturen (`description_sha`), så ordlyden er urørt i denne runden selv om svaret nå er `untrusted`. Å rette ordlyden krever regenerering av fixturen etter dens egen dokumentasjon (`DEFERRED`).
+- **F6 («ren tur» er en positiv liste):** sammendragslinjen for store filer/regneark krever at hver grunn bekreftelsen bygges med er kjent som ren; i dag er det bare `owner_action_tier` og `restricted_turn`. En ny taint-grunn, også en uten prefikset `untrusted_`, gir derfor det strenge kortet til den er ført inn i listen (`turnIsClean`) med en test. Rådets forslagsvei (`council_proposal`) og eierens finansforespørsel (`owner_finance_action_request`) bærer aldri valget om sammendragslinje.
 
 ## 3. Verifisering
 

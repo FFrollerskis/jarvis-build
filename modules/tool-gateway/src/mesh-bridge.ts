@@ -557,6 +557,7 @@ export class MeshToolExecutor {
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
         // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
+        // Fiksrunde 2 (F6): to ledd som hvert for seg må holde: turen er ikke tainted, OG hver grunn i listen er kjent ren (`turnIsClean` er en positiv liste, så en ukjent grunn gir det strenge kortet).
         const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
         const bound = describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
         if (!bound.ok) {

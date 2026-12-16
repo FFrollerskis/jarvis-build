@@ -142,9 +142,19 @@ export function bulkContentKeys(toolId: string, action: string): string[] {
   return BULK_CONTENT_FIELDS.filter((f) => f.tool_id === toolId && f.action === action).map((f) => f.key);
 }
 
-/** Sant når grunnene ikke inneholder ubetrodd innhold (`untrusted_output:...`, `untrusted_input:...`): bare da kan et masseinnholdsfelt få en sammendragslinje. */
+/**
+ * Grunnene som IKKE gjør en tur uren: handlingsnivået i seg selv (`owner_action_tier`, satt av agentveien for hvert handlingsverktøy) og en låst tur (`restricted_turn`, satt når samtalemotoren har låst turen til lokal modell). Ingen av dem sier noe om
+ * at beslutningsgrunnlaget inneholder ubetrodd materiale. Alle grunnstrenger som finnes i koden er gått gjennom (fiksrunde 2, F6): de to eneste `mark()`-stedene setter `untrusted_input:<flate>` og `untrusted_output:<verktøy>`; agentveien legger til de to
+ * over; rådets forslagsvei (`council_proposal`) og eierens finansforespørsel (`owner_finance_action_request`) bærer aldri masseinnholdsvalget og står heller ikke her.
+ */
+const CLEAN_TURN_REASONS: ReadonlySet<string> = new Set(["owner_action_tier", "restricted_turn"]);
+
+/**
+ * Sant når HVER grunn er kjent som ren (ingen grunner = ren): bare da kan et masseinnholdsfelt få en sammendragslinje. En POSITIV liste, ikke en prefikssjekk: en ukjent eller fremtidig grunn, også en uten prefikset `untrusted_`, gir
+ * en uren tur (fail-closed). Ny grunn som skal regnes som ren må føres inn i listen over, med test; ellers får kortet det strenge utseendet.
+ */
 export function turnIsClean(reasons: ReadonlyArray<string>): boolean {
-  return !reasons.some((r) => r.startsWith("untrusted_"));
+  return reasons.every((r) => CLEAN_TURN_REASONS.has(r));
 }
 
 function bulkText(value: JsonValue | undefined): string {
