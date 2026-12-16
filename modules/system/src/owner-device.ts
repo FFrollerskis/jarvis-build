@@ -1,0 +1,113 @@
+import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
+import type { SystemDb, TenantSeed } from "./system-db.ts";
+
+export interface HttpResult {
+  readonly status: number;
+  readonly text: string;
+  /** Parset JSON-kropp, eller undefined for ikke-JSON. */
+  readonly body: unknown;
+  readonly contentType: string;
+}
+
+export interface SseEvent {
+  readonly event: string;
+  readonly data: unknown;
+}
+
+export interface ChatResult extends HttpResult {
+  /** Satt kun for SSE-kall (`Accept: text/event-stream`). */
+  readonly events: readonly SseEvent[];
+}
+
+async function toResult(res: Response): Promise<HttpResult> {
+  const text = await res.text();
+  let body: unknown;
+  try {
+    body = text === "" ? undefined : JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  return { status: res.status, text, body, contentType: res.headers.get("content-type") ?? "" };
+}
+
+export function parseSse(text: string): SseEvent[] {
+  const events: SseEvent[] = [];
+  for (const block of text.split("\n\n")) {
+    let event = "message";
+    const data: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+    }
+    if (data.length === 0) continue;
+    const raw = data.join("\n");
+    try {
+      events.push({ event, data: JSON.parse(raw) });
+    } catch {
+      events.push({ event, data: raw });
+    }
+  }
+  return events;
+}
+
+/**
+ * En ekte eier-enhet: eget Ed25519-nøkkelpar, innrullert via den ekte veien (CLI-billett + `/devices/register`), og `/session/authorize`
+ * med signert utfordring (grant-klienten fra apps/api/test/support). Ingen identitetsfelt sendes noen gang i en kontrollrute: kun grant.
+ */
+export class OwnerDevice {
+  readonly baseUrl: string;
+  readonly tenant: TenantSeed;
+  readonly deviceId: string;
+  readonly key: TestDeviceKey;
+  #grant: string | undefined;
+
+  private constructor(baseUrl: string, tenant: TenantSeed, deviceId: string, key: TestDeviceKey) {
+    this.baseUrl = baseUrl;
+    this.tenant = tenant;
+    this.deviceId = deviceId;
+    this.key = key;
+  }
+
+  /** Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. */
+  static async enroll(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string }): Promise<OwnerDevice> {
+    const key = generateDeviceKey();
+    const ticket = await input.db.issueEnrollmentTicket({ tenantId: input.tenant.tenantId, personId: input.tenant.personId, deviceId: input.deviceId, kind: "api_client" });
+    const device = new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key);
+    const res = await device.post("/devices/register", {
+      tenant_id: input.tenant.tenantId,
+      person_id: input.tenant.personId,
+      device: { device_id: input.deviceId, public_key_pem: key.publicKeyPem },
+      enrollment: { kind: "enrollment_ticket", ticket }
+    });
+    if (res.status !== 200) throw new Error(`device_register_failed:${res.status}:${res.text.slice(0, 300)}`);
+    return device;
+  }
+
+  get grantToken(): string | undefined {
+    return this.#grant;
+  }
+
+  /** `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). */
+  async authorize(): Promise<string> {
+    this.#grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: this.tenant.memorySpaceId, channel: "api" }, this.key);
+    return this.#grant;
+  }
+
+  async get(path: string, headers: Record<string, string> = {}): Promise<HttpResult> {
+    return toResult(await fetch(`${this.baseUrl}${path}`, { headers, signal: AbortSignal.timeout(30_000) }));
+  }
+
+  async post(path: string, body: unknown, headers: Record<string, string> = {}): Promise<HttpResult> {
+    return toResult(
+      await fetch(`${this.baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) })
+    );
+  }
+
+  /** `/chat` med grant (standard: enhetens egen). `grant: null` utelater grant helt (negativ test). `sse: true` ber om en SSE-strøm. */
+  async chat(message: string, options: { sse?: boolean; grant?: string | null; provider?: string } = {}): Promise<ChatResult> {
+    const grant = options.grant === undefined ? (this.#grant ?? (await this.authorize())) : options.grant;
+    const body: Record<string, unknown> = { message, ...(grant === null ? {} : { grant_token: grant }), ...(options.provider !== undefined ? { provider: options.provider } : {}) };
+    const res = await this.post("/chat", body, options.sse === true ? { accept: "text/event-stream" } : {});
+    return { ...res, events: options.sse === true ? parseSse(res.text) : [] };
+  }
+}

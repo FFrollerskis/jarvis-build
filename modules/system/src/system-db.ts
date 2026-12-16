@@ -1,0 +1,186 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { withTenantTransaction } from "@jarvis/core";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { ManagedProcess, type ProcessManager } from "./process-manager.ts";
+import { buildServiceEnv, type Profile } from "./profile.ts";
+import type { FakeWorld } from "./world/fake-world.ts";
+
+const SUPERUSER = "postgres";
+// Kun en loopback-bundet engangs-Postgres i testens egen tmp-mappe; samme fastsatte verdi som identitetsbeviset i startLeasedEmbeddedPostgres bruker.
+const SUPERUSER_PASSWORD = "pw";
+
+export interface TenantSeed {
+  readonly tenantId: string;
+  readonly personId: string;
+  readonly memorySpaceId: string;
+  readonly name: string;
+}
+
+export interface SystemDbDeps {
+  readonly world: FakeWorld;
+  readonly procs: ProcessManager;
+  readonly profile: Profile;
+  /** Rotmappe for denne kjøringen (cwd/HOME til CLI-prosessene ligger under den). */
+  readonly tmp: string;
+}
+
+/**
+ * Ekte embedded PostgreSQL (fenced port-lease + identitetsbevis) med den ekte migreringsveien: `apps/api/src/migrate-main.ts` kjøres som
+ * prosess med ADMIN-config, akkurat som compose-tjenesten `migrate`. Runtime-rollen (`NOSUPERUSER NOBYPASSRLS`) lages av samme CLI
+ * (`ensureRuntimeRole`); api og worker kobler KUN til som den. Eier-tenant/-person seedes av `seedOwner` i samme kjøring.
+ */
+export class SystemDb {
+  readonly host = "127.0.0.1";
+  readonly database = "jarvis_sys";
+  readonly adminUser = SUPERUSER;
+  readonly adminPassword = SUPERUSER_PASSWORD;
+  readonly runtimeUser = "jarvis_sys_rt";
+  /** Komponert i kjøretid (aldri en bokstavelig i kildekoden). */
+  readonly runtimePassword: string = `rt${randomBytes(18).toString("hex")}`;
+  readonly owner: TenantSeed = { tenantId: "tenant-sys-owner", personId: "person-sys-owner", memorySpaceId: "personal", name: "SysOwner" };
+  readonly port: number;
+  readonly adminPool: pg.Pool;
+  #runtimePool: pg.Pool | undefined;
+  #cliCount = 0;
+  #tenantCount = 0;
+  readonly #stopPg: () => Promise<void>;
+  readonly #deps: SystemDbDeps;
+  readonly #dataDir: string;
+
+  private constructor(deps: SystemDbDeps, port: number, stopPg: () => Promise<void>, dataDir: string) {
+    this.#deps = deps;
+    this.port = port;
+    this.#stopPg = stopPg;
+    this.#dataDir = dataDir;
+    this.adminPool = new pg.Pool({ host: this.host, port, database: this.database, user: this.adminUser, password: this.adminPassword, max: 4 });
+    this.adminPool.on("error", () => undefined);
+  }
+
+  /** Starter Postgres, oppretter databasen og kjører den ekte migreringen (inkl. eier-seed og runtime-rolle). */
+  static async start(deps: SystemDbDeps): Promise<SystemDb> {
+    const dataDir = await mkdtemp(join(tmpdir(), "jarvis-sys-pg-"));
+    const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dataDir, user: SUPERUSER, password: SUPERUSER_PASSWORD, port, persistent: false }));
+    const db = new SystemDb(deps, leased.port, async () => {
+      await leased.stop();
+      await rm(dataDir, { recursive: true, force: true });
+    }, dataDir);
+    try {
+      await leased.postgres.createDatabase(db.database);
+      await db.migrate();
+    } catch (error) {
+      await db.stop().catch(() => undefined);
+      throw error;
+    }
+    return db;
+  }
+
+  get dataDir(): string {
+    return this.#dataDir;
+  }
+
+  /** Infra-env (kun nøklene compose setter som literaler) til en tjeneste som kobler til denne databasen. */
+  infraEnv(): Record<string, string> {
+    return {
+      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      HOME: join(this.#deps.tmp, "home"),
+      JARVIS_DB_HOST: this.host,
+      JARVIS_DB_PORT: String(this.port),
+      JARVIS_DB_NAME: this.database
+    };
+  }
+
+  /** Env api/worker får for DB-tilgang: kun runtime-rollen (aldri admin). */
+  runtimeServiceEnv(): Record<string, string> {
+    return { JARVIS_DB_USER: this.runtimeUser, JARVIS_DB_PASSWORD: this.runtimePassword };
+  }
+
+  #cliEnv(owner: { tenantId: string; personId: string; name: string }): Record<string, string> {
+    return buildServiceEnv({
+      service: "migrate",
+      profile: this.#deps.profile,
+      infra: this.infraEnv(),
+      serviceEnv: {
+        JARVIS_DB_ADMIN_USER: this.adminUser,
+        JARVIS_DB_ADMIN_PASSWORD: this.adminPassword,
+        ...this.runtimeServiceEnv(),
+        JARVIS_TENANT_ID: owner.tenantId,
+        JARVIS_OWNER_PERSON_ID: owner.personId,
+        JARVIS_OWNER_NAME: owner.name
+      }
+    });
+  }
+
+  async #runCli(entry: string, args: readonly string[], owner: { tenantId: string; personId: string; name: string }): Promise<string> {
+    this.#cliCount += 1;
+    const name = `${entry.replace(/-main\.ts$/, "")}-${this.#cliCount}`;
+    const cwd = join(this.#deps.tmp, `cwd-${name}`);
+    await mkdir(cwd, { recursive: true });
+    await mkdir(join(this.#deps.tmp, "home"), { recursive: true });
+    const proc: ManagedProcess = this.#deps.procs.create({ name, service: "migrate", entry, args, env: this.#cliEnv(owner), cwd });
+    await proc.start();
+    let exit: { code: number | null; signal: NodeJS.Signals | null };
+    try {
+      exit = await proc.waitForExit(120_000);
+    } catch (error) {
+      const tail = proc.tail(2500);
+      await proc.stop();
+      throw new Error(`${(error as Error).message}\n${tail}`);
+    }
+    await proc.stop();
+    if (exit.code !== 0) throw new Error(`cli_failed:${entry}:exit=${exit.code}\n${proc.tail(2500)}`);
+    return proc.output();
+  }
+
+  /** Den ekte `migrate`-tjenesten: migrasjoner, eier-seed (tenant/person/enheter/memory space) og runtime-rolle. */
+  async migrate(): Promise<string> {
+    const output = await this.#runCli("migrate-main.ts", [], this.owner);
+    if (!output.includes("migrations_complete")) throw new Error(`migrate_incomplete\n${output.slice(-1500)}`);
+    return output;
+  }
+
+  /** En ny, frisk tenant + person (+ memory space med egen id) per flyt, seedet som røyktesten gjør; enheten innrulleres via den ekte veien. */
+  async addTenant(label: string): Promise<TenantSeed> {
+    this.#tenantCount += 1;
+    const slug = `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${this.#tenantCount}`;
+    const seed: TenantSeed = { tenantId: `tenant-sys-${slug}`, personId: `person-sys-${slug}`, memorySpaceId: `personal-sys-${slug}`, name: `Sys ${label}` };
+    await this.adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $2, 'person')", [seed.tenantId, seed.name]);
+    await this.adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1, $2)", [seed.personId, seed.name]);
+    await this.adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [seed.personId, seed.tenantId]);
+    await this.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, 'personal')", [seed.memorySpaceId, seed.tenantId]);
+    return seed;
+  }
+
+  /** Engangs innrulleringsbillett via den ekte CLI-en (`enroll-ticket-main.ts`, admin-config); billetten vises kun her og lagres kun som hash. */
+  async issueEnrollmentTicket(input: { tenantId: string; personId: string; deviceId: string; kind: string }): Promise<string> {
+    // Eier-konfigen i env er alltid den ekte eieren (som i produksjon); `--tenant`/`--person` velger hvem billetten gjelder.
+    const output = await this.#runCli("enroll-ticket-main.ts", ["--kind", input.kind, "--tenant", input.tenantId, "--person", input.personId, "--device", input.deviceId, "--ttl-minutes", "15"], this.owner);
+    const match = /billett[^\n]*\n\s*\n\s+([A-Za-z0-9_-]{32,})\s*\n/.exec(output);
+    if (!match) throw new Error("enroll_ticket_not_found_in_output");
+    return match[1] as string;
+  }
+
+  /** Runtime-rollens egen pool (samme rolle api/worker bruker: RLS gjelder). */
+  runtimePool(): pg.Pool {
+    if (this.#runtimePool === undefined) {
+      this.#runtimePool = new pg.Pool({ host: this.host, port: this.port, database: this.database, user: this.runtimeUser, password: this.runtimePassword, max: 3 });
+      this.#runtimePool.on("error", () => undefined);
+    }
+    return this.#runtimePool;
+  }
+
+  /** Les som runtime-rollen med RLS-kontekst for `tenantId` (samme mekanisme som tjenestene: `set_config('jarvis.tenant_id')`). */
+  async asTenant<T>(tenantId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    return withTenantTransaction(this.runtimePool(), tenantId, fn);
+  }
+
+  async stop(): Promise<void> {
+    await this.#runtimePool?.end().catch(() => undefined);
+    await this.adminPool.end().catch(() => undefined);
+    await this.#stopPg();
+  }
+}
