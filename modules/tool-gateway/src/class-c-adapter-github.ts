@@ -45,6 +45,31 @@ function isPlainToken(value: unknown, max = 255): value is string {
 const normaliseTitle = (title: string): string => title.replace(/\s+/g, " ").trim();
 const baseOf = (p: Record<string, JsonValue>): string => (typeof p["base"] === "string" && p["base"] !== "" ? p["base"] : "main");
 
+/**
+ * F-4 (fiksrunde 1): leverandørens `html_url` er UBETRODD tekst som ellers ville stått ordrett i append-only bevis og i et notat eieren leser. Den tas kun med når den er NØYAKTIG GitHub-adressen kallet selv peker på, og ellers utelates den
+ * (kommentar-id og issue-/PR-nummer står der uansett): `https://github.com/<eier>/<repo>/(issues|pull)/<nummer>#issuecomment-<id>` for en kommentar og `https://github.com/<eier>/<repo>/pull/<nummer>` for en PR, med kallets eget repo,
+ * nummer og (for kommentaren) kommentar-id. Tegnsettet er ASCII (ingen Unicode-bretting), eier/repo sammenlignes uten hensyn til store/små bokstaver (GitHub-navn skiller ikke), og en lenke over 200 tegn utelates (bevis kuttes ved 200, og en
+ * avkuttet lenke er verre enn ingen). Et omdøpt/overført repo gir en annen adresse og utelates da.
+ */
+const GITHUB_COMMENT_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/(?:issues|pull)\/([1-9][0-9]{0,9})#issuecomment-([0-9]{1,20})$/;
+const GITHUB_PULL_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]{0,9})$/;
+const MAX_URL_CHARS = 200;
+/** Rollback-notatet kuttes ved 200 tegn (`class-c-pipeline.ts` `MAX_STRING`; et kuttet notat gir `rollback.complete = false`): valgfri tekst tas bare med når hele notatet er under denne budsjettgrensen (margin for sladding). */
+const NOTE_BUDGET = 190;
+const sameRepoSlug = (owner: string | undefined, name: string | undefined, repo: string | null): boolean => repo !== null && `${owner ?? ""}/${name ?? ""}`.toLowerCase() === repo.toLowerCase();
+
+function commentUrlOf(value: unknown, repo: string | null, issueNumber: unknown, commentId: string | null): string | null {
+  if (typeof value !== "string" || value.length > MAX_URL_CHARS || typeof issueNumber !== "string" || commentId === null) return null;
+  const match = GITHUB_COMMENT_URL.exec(value);
+  return match !== null && sameRepoSlug(match[1], match[2], repo) && match[3] === issueNumber && match[4] === commentId ? value : null;
+}
+
+function pullUrlOf(value: unknown, repo: string | null, prNumber: string | null): string | null {
+  if (typeof value !== "string" || value.length > MAX_URL_CHARS || prNumber === null) return null;
+  const match = GITHUB_PULL_URL.exec(value);
+  return match !== null && sameRepoSlug(match[1], match[2], repo) && match[3] === prNumber ? value : null;
+}
+
 /** Repoet NØYAKTIG slik transporten løser det (`resolveGithubRepo`: omsluttende blanke trimmes); `null` hvis det ikke er en gyldig `eier/repo`. Brukes også i lesingene (de får det normaliserte slugget). */
 function repoOf(p: Record<string, JsonValue>): string | null {
   try {
@@ -162,10 +187,10 @@ export const githubCreatePrAdapter: ClassCAdapter = {
       if (mutation.external_id === null || !/^[0-9]{1,10}$/.test(mutation.external_id)) return null;
       return [{ id: "pr", action: "get_pull_request", parameters: { repo: repoOf(p) ?? null, pr_number: mutation.external_id } }];
     },
-    snapshot(_p, _mutation, reads): ClassCSnapshot {
+    snapshot(p, mutation, reads): ClassCSnapshot {
       const pr = asObject(dataOf(reads, "pr"));
       if (pr === null) throw new Error("class_c_github_pr_unreadable");
-      return { state: { pr: prState(pr) }, context: { html_url: typeof pr["html_url"] === "string" ? pr["html_url"] : null, head_sha: typeof pr["head_sha"] === "string" ? pr["head_sha"] : null } };
+      return { state: { pr: prState(pr) }, context: { html_url: pullUrlOf(pr["html_url"], repoOf(p), mutation.external_id), head_sha: typeof pr["head_sha"] === "string" ? pr["head_sha"] : null } };
     }
   },
 
@@ -215,7 +240,7 @@ const ISSUE_NUMBER_PATTERN = /^[1-9][0-9]{0,9}$/;
  *   - etterkontroll: den NYE lesehandlingen `github.get_issue_comment` (klasse A, `class-c-extension-tools.ts`) på kommentar-ID-en transporten returnerte: kommentaren finnes, har den returnerte id-en og tilhører det ønskede issue-/PR-nummeret.
  *   - TEKSTEN: aldri tilbake-lest i klartekst (innhold lagres ikke i bevis). Lesehandlingen gir kun avtrykk `{sha256_12, length}`; om det stemmer med den oppgitte teksten står i `context.body_matches_request` (BEVIS, ikke en forventning):
  *     om GitHub normaliserer linjeskift eller blanke er IKKE verifisert, og en falsk uoverensstemmelse ville blokkert en vellykket kommentar i `enforce`. Derfor `unobservable: ["body"]` (`coverage.complete: false`; verdiktet `verified` betyr «kommentaren finnes på riktig issue», aldri «teksten er riktig»).
- *   - rollback: MANUELL (kommentaren fjernes i GitHub; en slett-handling er ikke registrert: DEFERRED. Leverandøren tilbyr den og eieren skal ha den (D-41): klasse D styrer HVORDAN den bygges, ikke OM, så «klasse D» er IKKE et D-41-unntak; Q-forslag C). Planen oppgir id og lenke.
+ *   - rollback: MANUELL (kommentaren fjernes i GitHub; en slett-handling er ikke registrert: DEFERRED. Leverandøren tilbyr den og eieren skal ha den (D-41): klasse D styrer HVORDAN den bygges, ikke OM, så «klasse D» er IKKE et D-41-unntak; Q-forslag C). Planen oppgir id og, når leverandørens lenke er kallets egen GitHub-adresse (F-4: ellers utelates den, også fra `context.html_url`), lenken.
  * IKKE VERIFISERT mot ekte GitHub (kun mot fake-leverandør etter dokumentert form): at `GET /repos/{eier}/{repo}/issues/comments/{id}` er lesbar med samme fine-grained-tillatelse som POST-en (forventet «Issues» eller «Pull requests»: les).
  */
 export const githubCommentOnIssueAdapter: ClassCAdapter = {
@@ -240,14 +265,14 @@ export const githubCommentOnIssueAdapter: ClassCAdapter = {
       if (mutation.external_id === null || !COMMENT_ID_PATTERN.test(mutation.external_id)) return null;
       return [{ id: "comment", action: "get_issue_comment", parameters: { repo: repoOf(p) ?? null, comment_id: mutation.external_id } }];
     },
-    snapshot(p, _mutation, reads): ClassCSnapshot {
+    snapshot(p, mutation, reads): ClassCSnapshot {
       const comment = asObject(dataOf(reads, "comment"));
       if (comment === null || typeof comment["id"] !== "string") throw new Error("class_c_github_comment_unreadable");
       const wanted = typeof p["body"] === "string" ? (textFingerprint(p["body"]) as unknown as Obj) : null;
       return {
         state: { comment: { exists: true, id: comment["id"], issue_number: typeof comment["issue_number"] === "string" ? comment["issue_number"] : null } },
         context: {
-          html_url: typeof comment["html_url"] === "string" ? comment["html_url"] : null,
+          html_url: commentUrlOf(comment["html_url"], repoOf(p), p["issue_number"], mutation.external_id),
           body_fingerprint: asObject(comment["body_fingerprint"]),
           body_matches_request: wanted !== null && JSON.stringify(asObject(comment["body_fingerprint"])) === JSON.stringify(wanted)
         }
@@ -264,11 +289,11 @@ export const githubCommentOnIssueAdapter: ClassCAdapter = {
   },
 
   rollback(p, mutation) {
-    const url = typeof asObject(mutation.data)?.["html_url"] === "string" ? String(asObject(mutation.data)?.["html_url"]) : null;
-    return {
-      kind: "manual",
-      steps: [],
-      note: `Fjern kommentar ${mutation.external_id ?? "(ukjent id)"} på issue/PR ${String(p["issue_number"])} i GitHub${url !== null ? ` (${url})` : ""}; Jarvis har ingen slett-handling for kommentarer (DEFERRED).`
-    };
+    // F-4: id-en tas bare med når den er en kommentar-id (som i `after.reads`), og lenken kun når den er kallets egen GitHub-adresse OG notatet fortsatt får plass under sladdegrensen (200 tegn: ellers kuttes selve anvisningen og planen blir ufullstendig).
+    const id = mutation.external_id !== null && COMMENT_ID_PATTERN.test(mutation.external_id) ? mutation.external_id : null;
+    const url = commentUrlOf(asObject(mutation.data)?.["html_url"], repoOf(p), p["issue_number"], id);
+    const note = (link: string): string => `Fjern kommentar ${id ?? "(ukjent id)"} på issue/PR ${String(p["issue_number"])} i GitHub${link}; Jarvis har ingen slett-handling for kommentarer (DEFERRED).`;
+    const withLink = url === null ? null : note(` (${url})`);
+    return { kind: "manual", steps: [], note: withLink !== null && withLink.length <= NOTE_BUDGET ? withLink : note("") };
   }
 };

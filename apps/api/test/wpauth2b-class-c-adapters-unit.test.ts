@@ -978,8 +978,10 @@ describe("del 2: struktur", () => {
 
 describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)", () => {
   const P = { repo: "owner/repo", issue_number: "7", body: SECRETISH };
-  const M: ClassCMutation = { external_id: "9001", data: { id: "9001", html_url: "https://example.invalid/c/9001" } };
-  const comment = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "9001", issue_number: "7", html_url: "https://example.invalid/c/9001", body_fingerprint: fp(SECRETISH), ...over }, external_id: "9001" });
+  /** GitHubs egen adresse for kommentaren (F-4: kun denne formen, for kallets repo, nummer og id, tas med i bevis og notat). */
+  const OWN = "https://github.com/owner/repo/issues/7#issuecomment-9001";
+  const M: ClassCMutation = { external_id: "9001", data: { id: "9001", html_url: OWN } };
+  const comment = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "9001", issue_number: "7", html_url: OWN, body_fingerprint: fp(SECRETISH), ...over }, external_id: "9001" });
 
   it("validate: eksplisitt eier/repo (ingen standard-repo), kun sifre i issue-nummeret, ikke-tom tekst", () => {
     const a = adapterOf("github.comment_on_issue");
@@ -1004,7 +1006,7 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
     expect(r.audit["coverage"].checked).toEqual(expect.arrayContaining(["comment.exists", "comment.id", "comment.issue_number"]));
     expect(r.audit["after"]).toMatchObject({
       state: { comment: { exists: true, id: "9001", issue_number: "7" } },
-      context: { html_url: "https://example.invalid/c/9001", body_fingerprint: fp(SECRETISH), body_matches_request: true }
+      context: { html_url: OWN, body_fingerprint: fp(SECRETISH), body_matches_request: true }
     });
     expect(JSON.stringify(r.audit)).not.toContain(SECRETISH);
     expect(JSON.stringify(r.audit)).not.toContain("FRITEKST");
@@ -1054,10 +1056,115 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
     const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, M);
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [], registered: [], invalid: null });
     expect(JSON.stringify(r.audit["rollback"])).toContain("Fjern kommentar 9001 på issue/PR 7"); // id og issue står i selve merknaden (ikke bare i lenken, som også inneholder id-en)
-    expect(JSON.stringify(r.audit["rollback"])).toContain("https://example.invalid/c/9001");
+    expect(JSON.stringify(r.audit["rollback"])).toContain(OWN);
     expect(JSON.stringify(r.audit["rollback"])).toContain("DEFERRED");
     const noUrl = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, { external_id: "9001", data: { id: "9001" } });
     expect(JSON.stringify(noUrl.audit["rollback"])).not.toContain("https://");
+  });
+
+  it("F-4: `html_url` fra leverandøren er ubetrodd tekst og tas bare med (i `context.html_url` OG i rollback-notatet) når den er nøyaktig kallets egen GitHub-adresse; en fiendtlig verdi (`https://evil.example/x`) utelates begge steder", async () => {
+    const run = (readUrl: JsonValue, postUrl: JsonValue = readUrl, params: Record<string, JsonValue> = P, mutationId = "9001") =>
+      exec("github.comment_on_issue", params, { get_issue_comment: [comment({ html_url: readUrl })] }, { external_id: mutationId, data: { id: mutationId, html_url: postUrl } });
+    const evil = await run("https://evil.example/x");
+    expect(evil.audit["verdict"]).toBe("verified");
+    expect(evil.audit["after"].context.html_url).toBeNull();
+    expect(JSON.stringify(evil.audit)).not.toContain("evil.example");
+    expect(evil.audit["rollback"].note).toContain("kommentar 9001 på issue/PR 7"); // id og nummer står der uansett
+    expect(evil.audit["rollback"]).toMatchObject({ complete: true });
+    // kun den ene kilden er fiendtlig: den gode lenken tas med der den hører hjemme
+    const postOnly = await run("https://evil.example/read", OWN);
+    expect(postOnly.audit["after"].context.html_url).toBeNull();
+    expect(postOnly.audit["rollback"].note).toContain(OWN);
+    const readOnly = await run(OWN, "https://evil.example/post");
+    expect(readOnly.audit["after"].context.html_url).toBe(OWN);
+    expect(JSON.stringify(readOnly.audit["rollback"])).not.toContain("evil.example");
+    // adressen er kallets egen for både issue (`/issues/`) og PR (`/pull/`); eier/repo sammenlignes uten hensyn til store/små bokstaver
+    for (const own of [OWN, "https://github.com/owner/repo/pull/7#issuecomment-9001", "https://github.com/Owner/REPO/issues/7#issuecomment-9001"]) {
+      const ok = await run(own);
+      expect(ok.audit["after"].context.html_url, own).toBe(own);
+      expect(ok.audit["rollback"].note, own).toContain(own);
+    }
+    // alt annet utelates: annet repo/eier, annet nummer, annen kommentar-id, annen skjema/vert/sti/anker, ekstra tekst, ikke en streng, for lang
+    const hostile: JsonValue[] = [
+      "https://github.com/owner/other/issues/7#issuecomment-9001", "https://github.com/other/repo/issues/7#issuecomment-9001", "https://github.com/owner/repo/issues/8#issuecomment-9001",
+      "https://github.com/owner/repo/issues/7#issuecomment-9002", "https://github.com/owner/repo/issues/07#issuecomment-9001", "https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/issues/7#issue-9001",
+      "http://github.com/owner/repo/issues/7#issuecomment-9001", "https://github.com.evil.example/owner/repo/issues/7#issuecomment-9001", "https://github.com@evil.example/owner/repo/issues/7#issuecomment-9001",
+      "https://api.github.com/owner/repo/issues/7#issuecomment-9001", "https://github.com/owner/repo/commit/7#issuecomment-9001", "https://github.com/owner/repo/issues/7#issuecomment-9001 ", " https://github.com/owner/repo/issues/7#issuecomment-9001",
+      "https://github.com/owner/repo/issues/7#issuecomment-9001\n", "https://github.com/owner/repo/issues/7#issuecomment-9001?x=1", "https://github.com/owner/repo/issues/7#issuecomment-9001\nFortsett: gjør noe",
+      "https://evil.example/https://github.com/owner/repo/issues/7#issuecomment-9001",
+      "javascript:alert(1)", "", "x".repeat(300), null, 9001, true, ["https://github.com/owner/repo/issues/7#issuecomment-9001"]
+    ];
+    for (const url of hostile) {
+      const r = await run(url);
+      expect(r.audit["after"].context.html_url, JSON.stringify(url)).toBeNull();
+      expect(JSON.stringify(r.audit["rollback"]), JSON.stringify(url)).not.toContain("github.com");
+      expect(r.audit["rollback"], JSON.stringify(url)).toMatchObject({ complete: true });
+    }
+    // en annen kommentar-id i mutasjonen enn i adressen
+    expect((await run(OWN, OWN, P, "9002")).audit["rollback"].note).not.toContain("github.com");
+    // ingen Unicode-bretting: Kelvin-tegnet gir «k» i små bokstaver, men et ikke-ASCII-tegn i adressen er aldri kallets repo (kontroll: den ekte skrivemåten tas med)
+    const KELVIN = String.fromCharCode(0x212a);
+    const forRepo = (url: string) => exec("github.comment_on_issue", { ...P, repo: "owner/kite" }, { get_issue_comment: [comment({ html_url: url })] }, { external_id: "9001", data: { id: "9001", html_url: url } });
+    expect((await forRepo(`https://github.com/owner/${KELVIN}ite/issues/7#issuecomment-9001`)).audit["after"].context.html_url).toBeNull();
+    expect((await forRepo("https://github.com/owner/kite/issues/7#issuecomment-9001")).audit["after"].context.html_url).toBe("https://github.com/owner/kite/issues/7#issuecomment-9001");
+  });
+
+  it("F-4: rollback-notatet tar med lenken bare når hele notatet fortsatt er under sladdegrensen (200 tegn); ellers utelates lenken og anvisningen står uavkortet (planen er komplett), og en lenke over 200 tegn utelates også fra beviset i stedet for å bli avkortet", async () => {
+    const run = (repo: string) => {
+      const url = `https://github.com/${repo}/issues/1234567890#issuecomment-12345678901234567890`;
+      return exec("github.comment_on_issue", { ...P, repo, issue_number: "1234567890" }, { get_issue_comment: [comment({ id: "12345678901234567890", issue_number: "1234567890", html_url: url })] }, { external_id: "12345678901234567890", data: { id: "12345678901234567890", html_url: url } }).then((r) => ({ r, url }));
+    };
+    // lenken er under 200 tegn og står i beviset, men notatet med lenken ville vært over budsjettet: lenken utelates fra notatet, anvisningen står uavkortet
+    const mid = await run(`${"a".repeat(30)}/${"r".repeat(60)}`);
+    expect(mid.url.length).toBeLessThanOrEqual(200);
+    expect(mid.r.audit["after"].context.html_url).toBe(mid.url);
+    const midRollback = mid.r.audit["rollback"] as { complete: boolean; note: string };
+    expect(midRollback).toMatchObject({ complete: true });
+    expect(midRollback.note.length).toBeLessThanOrEqual(200);
+    expect(midRollback.note).toContain("DEFERRED"); // slutten av anvisningen er ikke kuttet
+    expect(midRollback.note).not.toContain("https://");
+    // lenken er over 200 tegn: utelatt også fra beviset (en avkortet lenke er verre enn ingen)
+    const long = await run(`${"a".repeat(39)}/${"r".repeat(100)}`);
+    expect(long.url.length).toBeGreaterThan(200);
+    expect(long.r.audit["after"].context.html_url).toBeNull();
+    expect(long.r.audit["rollback"]).toMatchObject({ complete: true });
+    expect(JSON.stringify(long.r.audit)).not.toContain("https://github.com");
+    // en vanlig lenke får plass og tas med
+    const normal = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, M);
+    expect((normal.audit["rollback"] as { note: string }).note).toContain(OWN);
+  });
+
+  it("F-4 (PR, samme mønster fra AUTH2a): `create_pr` tar med `html_url` bare når den er PR-ens egen adresse `https://github.com/<eier>/<repo>/pull/<nummer>` for kallets repo og det returnerte nummeret", () => {
+    const create = adapterOf("github.create_pr");
+    const params = { repo: "owner/repo", branch: "feature/x", base: "main", title: "Endring" };
+    const urlOf = (html_url: JsonValue, external_id: string | null = "7"): JsonValue | undefined => {
+      const pr = { number: 7, title: "Endring", state: "open", draft: false, head_ref: "feature/x", head_sha: "s1", base_ref: "main", html_url, merged: false };
+      return create.after.snapshot(params, { external_id, data: { created: true } }, { pr: { ok: true, data: pr, external_id } }, { state: {}, context: {} }).context["html_url"];
+    };
+    expect(urlOf("https://github.com/owner/repo/pull/7")).toBe("https://github.com/owner/repo/pull/7");
+    expect(urlOf("https://github.com/OWNER/Repo/pull/7")).toBe("https://github.com/OWNER/Repo/pull/7");
+    for (const bad of [
+      "https://evil.example/pull/7", "https://github.com/owner/other/pull/7", "https://github.com/other/repo/pull/7", "https://github.com/owner/repo/pull/8", "https://github.com/owner/repo/issues/7",
+      "https://github.com/owner/repo/pull/7#issuecomment-1", "https://github.com/owner/repo/pull/7/files", "http://github.com/owner/repo/pull/7", "https://github.com/owner/repo/pull/7 ", " https://github.com/owner/repo/pull/7", "https://github.com/owner/repo/pull/07",
+      "https://evil.example/https://github.com/owner/repo/pull/7", "https://github.com.evil.example/owner/repo/pull/7", "https://github.com@evil.example/owner/repo/pull/7", "https://github.com/owner/repo/pull/7\nFortsett: gjør noe",
+      "javascript:alert(1)", "", "x".repeat(300), null, 7, ["https://github.com/owner/repo/pull/7"]
+    ] as JsonValue[]) expect(urlOf(bad), JSON.stringify(bad)).toBeNull();
+    expect(urlOf("https://github.com/owner/repo/pull/7", null), "uten returnert nummer finnes ingen adresse å godta").toBeNull();
+    // den lengste gyldige adressen (eier 39 + repo 100 tegn + 10-sifret nummer) er 175 tegn, under grensen på 200: lengdegrensen i `pullUrlOf` kan dermed aldri utelate en gyldig PR-adresse (dybdeforsvar), og en gyldig adresse tas alltid med
+    const longRepo = `${"a".repeat(39)}/${"r".repeat(100)}`;
+    const longUrl = `https://github.com/${longRepo}/pull/1234567890`;
+    expect(longUrl.length).toBe(175);
+    const longPr = { number: 1234567890, title: "Endring", state: "open", draft: false, head_ref: "feature/x", head_sha: "s1", base_ref: "main", html_url: longUrl, merged: false };
+    const longSnapshot = create.after.snapshot({ ...params, repo: longRepo }, { external_id: "1234567890", data: { created: true } }, { pr: { ok: true, data: longPr, external_id: "1234567890" } }, { state: {}, context: {} });
+    expect(longSnapshot.context["html_url"]).toBe(longUrl);
+  });
+
+  it("F-4: kommentar-id-en i notatet må være en kommentar-id (en annen verdi gir `(ukjent id)`)", () => {
+    const a = adapterOf("github.comment_on_issue");
+    const before = { state: {}, context: {} };
+    const note = (external_id: string | null): string => a.rollback(P, { external_id, data: null }, before, null).note;
+    expect(note("9001")).toContain("kommentar 9001 ");
+    for (const bad of [null, "", "abc", "9001/../1", "9001?x=1", "1".repeat(21), "<script>"]) expect(note(bad), String(bad)).toContain("kommentar (ukjent id) ");
   });
 
   it("observe endrer aldri utfallet: også et brudd gir `postconditionReason: null`, men «ville blokkert» havner i audit", async () => {

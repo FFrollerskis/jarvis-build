@@ -51,6 +51,8 @@ export class FakeGithub {
   commentOnIssue: number | null = null;
   /** WP-AUTH2b: leverandøren normaliserer teksten (CRLF til LF, trimmer): avtrykket av den lagrede teksten er et annet enn av den innsendte. */
   normalizeBody = false;
+  /** Fiksrunde 1 (F-4): en fiendtlig/feilaktig `html_url` i stedet for GitHubs egen adresse (kommentar-POST/-GET og PR-svar). `null` = realistisk adresse (`https://github.com/<eier>/<repo>/...`, som GitHub gir). */
+  htmlUrlOverride: string | null = null;
 
   handle(url: URL, init: RequestInit): Response | null {
     const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -70,9 +72,12 @@ export class FakeGithub {
         return json(status, { message: "injected_failure_once" });
       }
     }
+    // GitHub gir `html_url` som `https://github.com/<eier>/<repo>/pull/<nummer>` (PR) og `.../issues/<nummer>#issuecomment-<id>` (kommentar); `htmlUrlOverride` simulerer en annen/fiendtlig verdi.
+    const prUrl = (n: number): string => this.htmlUrlOverride ?? `https://github.com/${repoOwner}/${m[2]}/pull/${n}`;
+    const commentUrl = (issue: number, id: number): string => this.htmlUrlOverride ?? `https://github.com/${repoOwner}/${m[2]}/issues/${issue}#issuecomment-${id}`;
     const view = (pr: FakePr) => ({
       number: pr.number, title: pr.title, state: pr.state, draft: pr.draft, head: { ref: pr.head, sha: this.branches.get(pr.head) ?? "sha-unknown", label: `${pr.headOwner ?? repoOwner}:${pr.head}` }, base: { ref: pr.base },
-      html_url: `https://github.example.invalid/pr/${pr.number}`, merged: pr.merged, mergeable: null, mergeable_state: null
+      html_url: prUrl(pr.number), merged: pr.merged, mergeable: null, mergeable_state: null
     });
     let b = /^\/branches\/(.+)$/.exec(rest);
     if (b !== null && method === "GET") {
@@ -105,7 +110,7 @@ export class FakeGithub {
       }
       const pr: FakePr = { number: this.nextNumber++, title: body.title, state: "open", draft: this.forceDraft, head: headRef, headOwner: sameRepo ? null : headOwner, base: this.forceBase ?? body.base, merged: false, body: body.body ?? null };
       this.prs.push(pr);
-      return json(201, { number: pr.number, html_url: `https://github.example.invalid/pr/${pr.number}` });
+      return json(201, { number: pr.number, html_url: prUrl(pr.number) });
     }
     // WP-AUTH2b: kommentarer (`POST /issues/{n}/comments` skriver, `GET /issues/comments/{id}` leser)
     b = /^\/issues\/(\d+)\/comments$/.exec(rest);
@@ -115,13 +120,13 @@ export class FakeGithub {
       const text = (JSON.parse(String(init.body)) as { body: string }).body;
       const id = this.nextCommentId++;
       if (!this.ignoreComment) this.comments.set(id, { id, issue: this.commentOnIssue ?? issue, body: this.normalizeBody ? text.replace(/\r\n/g, "\n").trim() : text });
-      return json(201, { id, html_url: `https://github.example.invalid/c/${id}` });
+      return json(201, { id, html_url: commentUrl(this.commentOnIssue ?? issue, id) });
     }
     b = /^\/issues\/comments\/(\d+)$/.exec(rest);
     if (b !== null && method === "GET") {
       const comment = this.comments.get(Number(b[1]));
       if (comment === undefined) return json(404, { message: "Not Found" });
-      return json(200, { id: comment.id, issue_url: `https://api.github.example.invalid/repos/${repoOwner}/${m[2]}/issues/${comment.issue}`, html_url: `https://github.example.invalid/c/${comment.id}`, body: comment.body });
+      return json(200, { id: comment.id, issue_url: `https://api.github.example.invalid/repos/${repoOwner}/${m[2]}/issues/${comment.issue}`, html_url: commentUrl(comment.issue, comment.id), body: comment.body });
     }
     b = /^\/pulls\/(\d+)$/.exec(rest);
     if (b !== null) {

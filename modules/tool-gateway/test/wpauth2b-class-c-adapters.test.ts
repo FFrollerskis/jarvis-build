@@ -284,7 +284,7 @@ describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ek
       coverage: { complete: false, unobservable: ["body"] },
       preflight: { outcome: "passed", reads: [] },
       before: { state: { comment: null } },
-      after: { state: { comment: { exists: true, id: "9001", issue_number: "7" } }, context: { html_url: "https://github.example.invalid/c/9001", body_fingerprint: fpOf(BODY), body_matches_request: true } },
+      after: { state: { comment: { exists: true, id: "9001", issue_number: "7" } }, context: { html_url: "https://github.com/owner/repo/issues/7#issuecomment-9001", body_fingerprint: fpOf(BODY), body_matches_request: true } },
       rollback: { kind: "manual", complete: true, steps: [] }
     });
     expect(JSON.stringify(block)).not.toContain(BODY);
@@ -298,7 +298,7 @@ describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ek
     const read = await new GithubTransport().invoke("get_issue_comment", { repo: "owner/repo", comment_id: created.external_id ?? "" }, SECRET);
     expect(read).toEqual({
       external_id: "9001",
-      data: { id: "9001", issue_number: "7", html_url: "https://github.example.invalid/c/9001", body_fingerprint: fpOf(BODY) }
+      data: { id: "9001", issue_number: "7", html_url: "https://github.com/owner/repo/issues/7#issuecomment-9001", body_fingerprint: fpOf(BODY) }
     });
     expect(JSON.stringify(read)).not.toContain("Syntetisk");
     expect(classCTextFingerprint(BODY)).toEqual(fpOf(BODY));
@@ -404,6 +404,43 @@ describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ek
     const key = "auth2b-gh-comment-secrets";
     await rig("enforce").run("github", "comment_on_issue", C, key);
     expect(JSON.stringify(await auditSince(w)) + (await stored(key))).not.toContain(SECRET);
+  });
+
+  it("F-4: en `html_url` som ikke er kallets egen GitHub-adresse (her en fiendtlig verdi fra leverandøren) står verken i `context.html_url` eller i rollback-notatet; id og issue-nummer står der uansett og planen er komplett", async () => {
+    github.htmlUrlOverride = "https://evil.example/x";
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("github", "comment_on_issue", C, "auth2b-gh-comment-evil-url")).toMatchObject({ ok: true, external_id: "9001" });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ verdict: "verified", after: { context: { html_url: null } }, rollback: { kind: "manual", complete: true } });
+    expect(JSON.stringify(block)).not.toContain("evil.example");
+    expect(block["rollback"].note).toContain("kommentar 9001");
+    expect(block["rollback"].note).toContain("issue/PR 7");
+  });
+
+  it("F-4: leverandørens egen adresse (`https://github.com/<eier>/<repo>/issues/<nummer>#issuecomment-<id>` for kallets repo, nummer og id) tas med i beviset og i rollback-notatet, og notatet er komplett (under 200 tegn)", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("github", "comment_on_issue", C, "auth2b-gh-comment-own-url")).toMatchObject({ ok: true });
+    const block = await lastClassC(w);
+    const own = "https://github.com/owner/repo/issues/7#issuecomment-9001";
+    expect(block).toMatchObject({ after: { context: { html_url: own } }, rollback: { complete: true } });
+    expect(block["rollback"].note).toContain(own);
+    expect(block["rollback"].note.length).toBeLessThanOrEqual(200);
+  });
+
+  it("F-4 (PR, samme mønster fra AUTH2a): `create_pr` tar med `html_url` kun når den er PR-ens egen GitHub-adresse (`https://github.com/<eier>/<repo>/pull/<nummer>` for kallets repo og det returnerte nummeret)", async () => {
+    const C_PR = { repo: "owner/repo", branch: "feature/x", base: "main", title: "Endring" };
+    const w = await mark();
+    expect(await rig("enforce").run("github", "create_pr", C_PR, "auth2b-gh-pr-own-url")).toMatchObject({ ok: true, external_id: "1" });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", after: { context: { html_url: "https://github.com/owner/repo/pull/1" } } });
+    github.htmlUrlOverride = "https://evil.example/pull/2";
+    github.prs.length = 0;
+    const w2 = await mark();
+    expect(await rig("enforce").run("github", "create_pr", C_PR, "auth2b-gh-pr-evil-url")).toMatchObject({ ok: true });
+    const evil = await lastClassC(w2);
+    expect(evil).toMatchObject({ after: { context: { html_url: null } } });
+    expect(JSON.stringify(evil)).not.toContain("evil.example");
   });
 });
 
