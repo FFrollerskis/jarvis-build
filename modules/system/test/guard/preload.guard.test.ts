@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { groupAlive, ProcessManager, type ManagedProcess } from "../../src/process-manager.ts";
 import { NODE_FLAGS, PRELOAD_PATH, REPO_ROOT } from "../../src/paths.ts";
 import { FakeWorld } from "../../src/world/fake-world.ts";
-import { registerAllVendors } from "../../src/world/vendors/index.ts";
+import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SUPPORT = resolve(HERE, "..", "support");
@@ -16,13 +16,14 @@ const SYSTEM_PKG = join(REPO_ROOT, "modules", "system", "package.json");
 
 let tmp: string;
 let world: FakeWorld;
+let vendors: WorldVendors;
 let procs: ProcessManager;
 const env = (): Record<string, string> => ({ PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: tmp });
 
 beforeAll(async () => {
   tmp = await mkdtemp(join(tmpdir(), "jarvis-sys-guard-preload-"));
   world = await FakeWorld.start();
-  registerAllVendors(world);
+  vendors = registerAllVendors(world);
   procs = new ProcessManager(world, join(tmp, "logs"));
 }, 60_000);
 
@@ -74,6 +75,25 @@ describe("preload: egress-blokkering (L4)", () => {
     expect(world.unexpectedEgress().every((e) => e.kind === "blocked_egress")).toBe(true);
     await p.stop();
   }, 120_000);
+
+  it("kjente leverandørverter med fake (modell, Telegram) omdirigeres til FakeWorld med opprinnelig vert bevart, og teller ikke som egress", async () => {
+    vendors.model.reset();
+    vendors.model.script({ kind: "reply", text: "svar via preload" });
+    const before = world.unexpectedEgress().length;
+    const p = probe("routed", "routed-fetch-probe.mjs");
+    await p.start();
+    const exit = await p.waitForExit(60_000);
+    expect(exit.code, p.tail()).toBe(0);
+    const results = JSON.parse((/PROBE_RESULT (\{.*\})/.exec(p.output()) as RegExpExecArray)[1] as string) as Record<string, Record<string, unknown>>;
+    expect(results["model_hosted"], JSON.stringify(results)).toEqual({ status: 200, content: "svar via preload" });
+    expect(results["telegram_get_me"], JSON.stringify(results)).toEqual({ status: 200, ok: true });
+    expect(vendors.model.calls).toHaveLength(1);
+    expect(vendors.model.calls[0]).toMatchObject({ host: "api.openai.com", model: "probe-model" });
+    expect(world.requests("telegram").some((r) => r.path.endsWith("/getMe"))).toBe(true);
+    p.collectEgress();
+    expect(world.unexpectedEgress().slice(before)).toEqual([]);
+    await p.stop();
+  }, 60_000);
 
   it("beviser INNE I prosessen at blokkeringen er aktiv (selvtest over IPC), og at et langt intervall huskes og kan utløses", async () => {
     const p = probe("idle", "idle-probe.mjs");

@@ -80,6 +80,8 @@ describe("buildServiceEnv: den eneste veien til en prosess-env", () => {
     const testOnly = TEST_ONLY_ENV[0] as string;
     expect(attempt("api", { [testOnly]: "x" })).toThrow(/not_in_service_env|test_only/);
     expect(() => buildServiceEnv({ service: "api", infra: { ...baseInfra, NODE_OPTIONS: "--x" }, serviceEnv: {} })).toThrow(/env_infra_key_invalid:NODE_OPTIONS/);
+    // Siste sikring på den ferdige env-en (andre linje etter navnekontrollene i buildServiceEnv): et ukjent navn slipper aldri gjennom.
+    expect(() => assertEnvAllowed({ SYS_NOT_A_REAL_KEY: "1" }, "api")).toThrow(/env_key_not_in_service_env:api:SYS_NOT_A_REAL_KEY/);
     expect(() => assertEnvAllowed({ JARVIS_DB_ADMIN_USER: "postgres" }, "api")).toThrow(/env_never_in_runtime:api:JARVIS_DB_ADMIN_USER/);
     expect(() => assertEnvAllowed({ [testOnly]: "x" }, "worker")).toThrow(/env_test_only_key:worker/);
   });

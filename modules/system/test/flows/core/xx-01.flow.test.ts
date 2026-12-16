@@ -205,6 +205,20 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
       expect(res.status, field).toBe(400);
       expect(((await res.json()) as { error?: string }).error).toBe("identity_field_forbidden");
     }
+    // Ingen montert grant-rute tar imot identitet fra kroppen: HVER rute som krever grant avviser identitetsfeltet FØR grant sjekkes.
+    const grantRoutes = readFixture().filter((row) => row.method === "POST" && row.status === 401 && row.error === "grant_required");
+    expect(grantRoutes.length, "rutetabellen må ha et realistisk antall grant-ruter (ellers er kontrollen tom)").toBeGreaterThanOrEqual(30);
+    const accepted: string[] = [];
+    for (const route of grantRoutes) {
+      const res = await fetch(`${api.baseUrl}${route.path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tenant_id: "tenant-attacker", grant_token: "ikke-en-grant" })
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (res.status !== 400 || body.error !== "identity_field_forbidden") accepted.push(`${route.path}: ${res.status}/${body.error ?? "-"}`);
+    }
+    expect(accepted, "ruter som ikke avviser tenant_id i kroppen").toEqual([]);
     for (const method of ["GET", "POST"] as const) {
       const unknown = await probeRoute(api.baseUrl, { method, path: "/__sys_unknown_route__" });
       expect(unknown.status).toBe(404);
