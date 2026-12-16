@@ -58,9 +58,12 @@ export class DockerClient {
    * @param {string} name
    */
   async assertNetworkInternal(name) {
-    const r = await this.exec(["network", "inspect", "--format", "{{.Internal}} {{.Driver}}", name], { timeoutMs: 15_000 });
+    // SECFIX11 N2: også `enable_icc` MÅ stå eksplisitt til `false` (Docker-standarden er `true`: jobb-containere kan ellers nå hverandre).
+    // Et manglende valg gir tom streng og nektes (fail-closed).
+    const template = '{{.Internal}} {{.Driver}} {{index .Options "com.docker.network.bridge.enable_icc"}}';
+    const r = await this.exec(["network", "inspect", "--format", template, name], { timeoutMs: 15_000 });
     if (r.status !== 0) throw new RunnerError("job_network_missing", 503, this.detail(r));
-    if (r.stdout.toString("utf8").trim() !== "true bridge") throw new RunnerError("job_network_not_internal", 503);
+    if (r.stdout.toString("utf8").trim() !== "true bridge false") throw new RunnerError("job_network_not_internal", 503);
   }
 
   /**

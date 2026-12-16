@@ -582,6 +582,22 @@ describe("G: oppstartssjekker og docker-feil (fail-closed)", () => {
     expect(h.service.manager.activeJobs).toBe(0);
   });
 
+  it("N2 (L-2a): enable_icc=true (eller manglende valg) på jobbnettverket nektes som job_network_not_internal, ved oppstart og per jobb", async () => {
+    for (const icc of ["true", ""]) {
+      const h = await harness({ autoStart: false, beforeStart: ({ fake }) => { fake.state.networkIcc = icc; } });
+      await expect(h.service.start()).rejects.toMatchObject({ code: "job_network_not_internal" });
+    }
+    const h = await harness();
+    h.fake.state.networkIcc = "true";
+    const r = await h.api({ method: "POST", path: "/v1/jobs", body: { repo: "owner/repo" } });
+    expect(r.status).toBe(503);
+    expect(r.json.error).toBe("job_network_not_internal");
+    expect(h.fake.calls.some((c) => c.args[0] === "create")).toBe(false);
+    expect(h.service.manager.activeJobs).toBe(0);
+    h.fake.state.networkIcc = "false";
+    await expect(h.createJob()).resolves.toMatchObject({ job_id: expect.any(String) });
+  });
+
   it("docker utilgjengelig ved oppstart: tjenesten starter ikke", async () => {
     const h = await harness({ autoStart: false, beforeStart: ({ fake }) => { fake.state.daemonDown = true; } });
     await expect(h.service.start()).rejects.toMatchObject({ code: "docker_unavailable" });
