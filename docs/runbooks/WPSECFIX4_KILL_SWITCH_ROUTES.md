@@ -40,6 +40,7 @@ revisjonsfeil endrer ALDRI avgjørelsen. Avvisningen skjer ETTER autentisering (
 
 `kill_switch`-markøren legges kun på objektsvar fra `config`-ruter (også feilsvar), aldri på lister/tall, aldri på `stop`/`read`/`guarded`, aldri med bremsen AV (svarene er da byte-like som før), og et svar som allerede har en `kill_switch`-nøkkel overstyres aldri.
 Markøren settes KUN når den autentiserte identiteten er eieren, med samme eier-port som `owner_required` (`ApiDeps.ownerGate`): en ikke-eier, en delegert identitet, en annen persons enhet, en forespørsel uten identitet og en drift uten eier-port får aldri markøren, selv om ruten virker likevel. Er portens svar ikke nøyaktig `true` eller kaster den, regnes identiteten som ikke-eier. Avvisningen av `effect`-ruter er uendret og lik for alle.
+Markøren legges kun på RENE objekter (en literal eller et objekt uten prototype, uten egen `toJSON`): en klasseinstans, en `Date`, et `Map` eller et objekt med egen serialisering returneres uendret uten markør, fordi en kopi ville mistet prototype og `toJSON` og dermed endret svaret.
 
 ## 3. Rutene (alle er POST) - rute, klasse, oppførsel
 
@@ -142,7 +143,7 @@ Jobber der klassen alene kan villede, med det som faktisk skjer:
 
 ## 5. Slik holdes registeret riktig (ny rute eller jobb)
 
-1. Legg ruten/jobben i `config/security/kill-switch-routes.json` med nøyaktig én klasse og en kort `why`. **Tvil er `effect`.** `guarded` krever `enforced_by` (punktet som faktisk nekter med bremsen på). En `effect`-jobb krever `"gate": "underBrake"` og et `underBrake(killSwitch, "<jobb>", ...)`-kall.
+1. Legg ruten/jobben i `config/security/kill-switch-routes.json` med nøyaktig én klasse og en kort `why`. **Tvil er `effect`.** `guarded` krever `enforced_by` (punktet som faktisk nekter med bremsen på). En `effect`-jobb krever `"gate": "underBrake"` og et `underBrake(killSwitch, "<jobb>", ...)`-kall. Parseren håndhever begrunnelsen og porten allerede ved oppstart (ikke bare vakttesten): en `effect`- eller `exempt`-oppføring uten `why`, en `effect`-jobb uten `gate: "underBrake"` og en `guarded`-oppføring uten `enforced_by` stopper api-prosessen med `kill_switch_register_invalid`.
 2. Legg ruten på samme klasse i listen i §3 (eller jobben i §4): `secfix4-runbook-sync.test.ts` feller avvik.
 3. En `effect`-rute får en rad i `apps/api/test/secfix4-effect-routes.test.ts` (rød probe: bremsen PÅ gir 503 og ingen bivirkning; bremsen AV gir uendret svar).
 4. En skrive-rute som mangler i registeret avvises av bremsen (fail closed) OG feller `secfix4-register-guard.test.ts`. Registeret er en kildeskanning (naiv): en rute bygget dynamisk fra en variabel fanges ikke - hold rutenavn som bokstavelige strenger.
@@ -193,7 +194,7 @@ Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en se
 | Test | Hva den viser | Kommando (fra repo-roten) |
 |---|---|---|
 | `apps/api/test/secfix4-register-guard.test.ts` | hver skrive-rute/jobb i kilden står i registeret; hver `effect`-jobb har `underBrake`; `main.ts` og `comms-wiring.ts` kobler bryteren; `main.ts` starter api-prosessens drenering via `executiveDrainTick(killSwitch, ...)` og gir revisjonen samme `killSwitch` og `pool` (`emergencyBrake`) | `pnpm exec vitest run apps/api/test/secfix4-register-guard.test.ts` |
-| `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør (kun til eieren), `underBrake`; avvisningsloggen `effect_route_refused_kill_switch` fra den ekte `routeBrake`; api-prosessens dreneringstikk (`executiveDrainTick`): dempet logg (én linje i vinduet), tar igjen med en gang bremsen er av, en feil i dreneringen går til feilbehandleren og blir aldri en ubehandlet avvisning | samme mønster |
+| `apps/api/test/secfix4-brake-unit.test.ts` | parser (også `effect`/`exempt` uten begrunnelse og en `effect`-jobb uten `gate: "underBrake"`), beslutningstabell, fail closed, markør (kun til eieren, kun på rene objekter), `underBrake`; avvisningsloggen `effect_route_refused_kill_switch` fra den ekte `routeBrake`; api-prosessens dreneringstikk (`executiveDrainTick`): dempet logg (én linje i vinduet), tar igjen med en gang bremsen er av, en feil i dreneringen går til feilbehandleren og blir aldri en ubehandlet avvisning | samme mønster |
 | `apps/api/test/secfix4-brake-deadline.test.ts` | fristen på lesingen: en lesing som aldri svarer gir `unreadable` (503 / hoppet kjøring) etter fristen; raske svar er uendret; et sent svar endrer ingenting; ingen hengende tidtaker; ugyldig frist faller tilbake til 3 sekunder | samme mønster |
 | `modules/tool-gateway/test/secfix4-scheduler-skip.test.ts` | en daglig kjøring som returnerer `{ skipped: "kill_switch" }` avsluttes med markøren (fake pool); kun det nøyaktige utfallet gir markør; feil og vanlig kjøring er uendret | samme mønster |
 | `modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts` | ekte Postgres: hoppet dag har `completed_at` + markør og kalles ikke på nytt; kjørt dag har tom `last_error`; helse-leseren viser `skipped` og aldri feil | samme mønster (DB) |

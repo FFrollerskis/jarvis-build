@@ -676,3 +676,70 @@ describe("SECFIX4 F8: executive-drain-tikket (api-prosessens egen drenering): de
     }
   });
 });
+
+describe("SECFIX4 F9: begrunnelse og port i registeret håndheves ved oppstart (ikke bare av vakttesten), og markøren legges kun på rene objekter", () => {
+  const baseDoc = (): Record<string, unknown> => ({
+    schema: "jarvis.kill-switch-routes/1",
+    routes: [{ route: "POST /a/b", class: "read", file: "apps/api/src/server.ts" }],
+    jobs: [{ job: "x-job", kind: "daily", class: "read", file: "apps/api/src/main.ts" }]
+  });
+  const withRoute = (entry: Record<string, unknown>): unknown => ({ ...baseDoc(), routes: [{ route: "POST /a/b", file: "apps/api/src/server.ts", ...entry }] });
+  const withJob = (entry: Record<string, unknown>): unknown => ({ ...baseDoc(), jobs: [{ job: "x-job", kind: "daily", file: "apps/api/src/main.ts", ...entry }] });
+  const NO_WHY: Array<[string, Record<string, unknown>]> = [["mangler", {}], ["tom", { why: "" }], ["blank", { why: "   " }], ["ikke en streng", { why: 7 }], ["null", { why: null }]];
+
+  it("en `effect`- eller `exempt`-RUTE uten begrunnelse (mangler, tom, blank, ikke en streng) avvises ved oppstart; med en begrunnelse parses den", () => {
+    for (const cls of ["effect", "exempt"]) {
+      for (const [name, why] of NO_WHY) expect(() => parseBrakeRegister(withRoute({ class: cls, ...why })), `rute ${cls}: why ${name}`).toThrow(/kill_switch_register_invalid: .*uten why/);
+      expect(parseBrakeRegister(withRoute({ class: cls, why: "en begrunnelse" })).routes.get("POST /a/b"), cls).toBe(cls);
+    }
+  });
+
+  it("en `exempt`-JOBB uten begrunnelse avvises; en `effect`-JOBB trenger både begrunnelse og port", () => {
+    for (const [name, why] of NO_WHY) {
+      expect(() => parseBrakeRegister(withJob({ class: "exempt", ...why })), `exempt-jobb: why ${name}`).toThrow(/kill_switch_register_invalid: .*uten why/);
+      expect(() => parseBrakeRegister(withJob({ class: "effect", gate: "underBrake", ...why })), `effect-jobb: why ${name}`).toThrow(/kill_switch_register_invalid: .*uten why/);
+    }
+    expect(parseBrakeRegister(withJob({ class: "exempt", why: "en begrunnelse" })).jobs.get("x-job")).toBe("exempt");
+    expect(parseBrakeRegister(withJob({ class: "effect", why: "en begrunnelse", gate: "underBrake" })).jobs.get("x-job")).toBe("effect");
+  });
+
+  it("en `effect`-JOBB uten `gate: \"underBrake\"` (mangler, annen verdi, feil type, feil bokstaver) avvises; en effect-RUTE og andre jobbklasser trenger ingen port", () => {
+    const gates: Array<[string, Record<string, unknown>]> = [["mangler", {}], ["tom", { gate: "" }], ["annen verdi", { gate: "none" }], ["feil bokstaver", { gate: "underbrake" }], ["feil type", { gate: true }], ["null", { gate: null }]];
+    for (const [name, gate] of gates) {
+      expect(() => parseBrakeRegister(withJob({ class: "effect", why: "en begrunnelse", ...gate })), `effect-jobb: gate ${name}`).toThrow(/kill_switch_register_invalid: .*gate/);
+    }
+    expect(parseBrakeRegister(withRoute({ class: "effect", why: "en begrunnelse" })).routes.get("POST /a/b"), "en rute har ingen gate").toBe("effect");
+    for (const cls of ["config", "stop", "read"]) expect(parseBrakeRegister(withJob({ class: cls })).jobs.get("x-job"), `${cls}-jobb uten gate`).toBe(cls);
+  });
+
+  it("kravene er ikke strammet for mer enn nødvendig: de andre klassene trenger verken `why` eller `gate` (`guarded` krever fortsatt `enforced_by`)", () => {
+    for (const cls of ["config", "stop", "read", "inbound"]) {
+      expect(parseBrakeRegister(withRoute({ class: cls })).routes.get("POST /a/b"), `rute ${cls}`).toBe(cls);
+      expect(parseBrakeRegister(withJob({ class: cls })).jobs.get("x-job"), `jobb ${cls}`).toBe(cls);
+    }
+    expect(parseBrakeRegister(withRoute({ class: "guarded", enforced_by: "gateway.execute" })).routes.get("POST /a/b")).toBe("guarded");
+    expect(() => parseBrakeRegister(withRoute({ class: "guarded" }))).toThrow(/guarded uten enforced_by/);
+  });
+
+  it("withBrakeMarker: KUN rene objekter (literal, eller uten prototype) får markøren; en klasseinstans, Date, Map og et objekt med `toJSON` returneres som SAMME verdi med uendret serialisering (en spredning ville mistet prototype og `toJSON`)", async () => {
+    const res = fakeRes();
+    registerBrakeRoute(res, "POST", "/vision/cameras/register");
+    expect(await routeBrake({ killSwitch: reader("on") }, res, IDENTITY, asOwner)).toBeUndefined();
+    class Reply {
+      constructor(readonly ok: boolean) {}
+      describe(): string { return "svar"; }
+    }
+    const instance = new Reply(true);
+    const date = new Date(0);
+    const map = new Map([["a", 1]]);
+    const withToJson = { ok: true, toJSON: () => ({ serialisert: true }) };
+    for (const odd of [instance, date, map, withToJson]) expect(withBrakeMarker(res, odd)).toBe(odd);
+    expect(withBrakeMarker(res, instance).describe(), "prototypen er bevart").toBe("svar");
+    expect(JSON.stringify(withBrakeMarker(res, withToJson))).toBe(JSON.stringify({ serialisert: true }));
+    expect(JSON.stringify(withBrakeMarker(res, date))).toBe(JSON.stringify(date));
+    expect(JSON.stringify(withBrakeMarker(res, map))).toBe(JSON.stringify(map));
+    const bare = Object.assign(Object.create(null) as Record<string, unknown>, { ok: true });
+    expect(JSON.stringify(withBrakeMarker(res, bare)), "et objekt uten prototype er et rent objekt").toBe(JSON.stringify({ ok: true, kill_switch: "active" }));
+    expect(JSON.stringify(withBrakeMarker(res, { ok: true, data: { n: 1 } }))).toBe(JSON.stringify({ ok: true, data: { n: 1 }, kill_switch: "active" }));
+  });
+});

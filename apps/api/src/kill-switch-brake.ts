@@ -65,15 +65,19 @@ function invalid(detail: string): never {
 }
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-function classOf(entry: Record<string, unknown>, label: string): RouteClass {
+function classOf(entry: Record<string, unknown>, label: string, isJob: boolean): RouteClass {
   const cls = entry["class"];
   if (typeof cls !== "string" || !(ROUTE_CLASSES as readonly string[]).includes(cls)) invalid(`${label}: ukjent klasse`);
   const enforcedBy = entry["enforced_by"];
   if (cls === "guarded" && (typeof enforcedBy !== "string" || enforcedBy.trim().length === 0)) invalid(`${label}: guarded uten enforced_by`);
+  // En effekt- eller unntaksklassifisering skal alltid være begrunnet, og en effekt-JOBB skal ha porten `underBrake` (kallet selv låses av vakttesten): kravene stilles også her, slik at en feil fil stopper oppstarten.
+  const why = entry["why"];
+  if ((cls === "effect" || cls === "exempt") && (typeof why !== "string" || why.trim().length === 0)) invalid(`${label}: ${cls} uten why`);
+  if (isJob && cls === "effect" && entry["gate"] !== "underBrake") invalid(`${label}: effect-jobb uten gate underBrake`);
   return cls as RouteClass;
 }
 
-/** STRENG parser (fail closed ved oppstart): ukjent skjema, klasse, jobbart eller rutenøkkel, duplikater og `guarded` uten `enforced_by` avvises. */
+/** STRENG parser (fail closed ved oppstart): ukjent skjema, klasse, jobbart eller rutenøkkel, duplikater, `guarded` uten `enforced_by`, `effect`/`exempt` uten `why` og en `effect`-jobb uten `gate: "underBrake"` avvises. */
 export function parseBrakeRegister(raw: unknown): BrakeRegister {
   if (!isRecord(raw)) return invalid("filen er ikke et objekt");
   if (raw["schema"] !== REGISTER_SCHEMA) invalid("feil skjema");
@@ -87,7 +91,7 @@ export function parseBrakeRegister(raw: unknown): BrakeRegister {
     const key = entry["route"];
     if (typeof key !== "string" || !ROUTE_KEY.test(key)) return invalid(`ugyldig rutenøkkel ${String(key).slice(0, 80)}`);
     if (routes.has(key)) return invalid(`duplikat rute ${key}`);
-    routes.set(key, classOf(entry, key));
+    routes.set(key, classOf(entry, key, false));
   }
   const jobs = new Map<string, RouteClass>();
   for (const entry of jobsRaw as unknown[]) {
@@ -96,7 +100,7 @@ export function parseBrakeRegister(raw: unknown): BrakeRegister {
     if (typeof name !== "string" || name.length === 0) return invalid("jobbnavn mangler");
     if (typeof entry["kind"] !== "string" || !JOB_KINDS.includes(entry["kind"])) return invalid(`${name}: ukjent jobbart`);
     if (jobs.has(name)) return invalid(`duplikat jobb ${name}`);
-    jobs.set(name, classOf(entry, name));
+    jobs.set(name, classOf(entry, name, true));
   }
   return { routes, jobs };
 }
@@ -260,13 +264,22 @@ export async function brakeExpandingAction(brake: EmergencyBrakeDeps | undefined
   return refusal(brake, res, identity, `${route.method} ${route.path}#${action}`, decision.reason);
 }
 
+/** Et RENT objekt: en literal eller et objekt uten prototype, uten egen serialisering (`toJSON`). Kun slike kan kopieres med spredning uten å miste noe. */
+function isPlainBody(body: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(body);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return typeof (body as { toJSON?: unknown }).toJSON !== "function";
+}
+
 /**
  * Legger `kill_switch: "active" | "unreadable"` på et OBJEKTSVAR fra en config-rute mens bremsen er på (eller ikke kan leses), og kun når `routeBrake` har funnet at den autentiserte identiteten er eieren. Alt annet (arrays, tall, avslag,
  * stopp-/lese-ruter, bremsen AV, en ikke-eier) returneres som SAMME verdi, og et svar som allerede har en `kill_switch`-nøkkel overstyres aldri.
+ * KUN rene objekter merkes: markøren legges på en KOPI (`{ ...body }`), og en kopi mister prototypen og `toJSON` til en klasseinstans, en `Date`, et `Map` eller et objekt med egen serialisering, så svaret ville blitt serialisert annerledes.
+ * Slike verdier returneres derfor uendret (uten markør): markøren er kun et hint til flaten, og et svar skal aldri endre form av at bremsen er på.
  */
 export function withBrakeMarker<T>(res: ServerResponse, body: T): T {
   const state = requestMarkers.get(res);
-  if (state === undefined || typeof body !== "object" || body === null || Array.isArray(body)) return body;
+  if (state === undefined || typeof body !== "object" || body === null || Array.isArray(body) || !isPlainBody(body)) return body;
   if (Object.prototype.hasOwnProperty.call(body, "kill_switch")) return body;
   return { ...body, kill_switch: state };
 }
