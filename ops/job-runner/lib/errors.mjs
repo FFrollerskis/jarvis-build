@@ -1,3 +1,5 @@
+import { scrubPaths } from "./log.mjs";
+
 /**
  * WP-C1: feil som kan vises til klienten (worker) - stabil kode + HTTP-status + en KORT, renset detalj.
  * Alt annet (uventede unntak) blir `internal_error` uten detaljer; interne feilmeldinger lekker aldri ut av API-et.
@@ -5,22 +7,44 @@
 export const MAX_DETAIL_LENGTH = 200;
 
 /**
- * Kontroll- og formateringstegn som aldri skal ut i en `detail`: C0/C1, DEL, soft hyphen, bidi-/isolasjonstegn, nullbredde,
- * linje-/avsnittsskille, BOM og interlinear-annotering. Bygges med `String.fromCodePoint` (ingen `\\uXXXX`-literaler i kilden).
+ * SECFIX11-fix1 F3: hvor mye av den RENSEDE teksten som leses videre til redigering (CPU: stderr fra en feilet `git bundle create` kan være titalls MiB agentstyrt
+ * tekst, og redigering er O(tekst x hemmeligheter)). Samme størrelsesorden som den gamle bundle-veien (`cleanUntrustedText(stderr, 100_000)`), og målt ETTER rensingen:
+ * en agent kan ikke bruke usynlige tegn/whitespace som fyll for å skyve en hemmelighet over grensen. Grensen ligger ~500 ganger bak det endelige kuttet; en prefiks
+ * av en registrert hemmelighet kunne bare stå igjen i svaret hvis hele den rensede teksten var kopier av en hemmelighet på over ca. 5 KiB (`PARTIAL`, runbook kap. 16).
  */
-const STRIP_RANGES = [
-  [0x00, 0x1f],
-  [0x7f, 0x9f],
-  [0xad, 0xad],
-  [0x61c, 0x61c],
-  [0x180e, 0x180e],
-  [0x200b, 0x200f],
-  [0x2028, 0x202e],
-  [0x2060, 0x206f],
-  [0xfeff, 0xfeff],
-  [0xfff9, 0xfffb],
-];
-const STRIP_RE = new RegExp(`[${STRIP_RANGES.map(([a, b]) => `${String.fromCodePoint(a)}-${String.fromCodePoint(b)}`).join("")}]`, "gu");
+export const MAX_REDACT_INPUT = 100_000;
+
+/**
+ * SECFIX11-fix1 F2: kodepunkter som aldri skal ut i en `detail`, definert etter KATEGORI i stedet for en håndplukket liste: kontroll (Cc), format (Cf:
+ * soft hyphen, bidi/isolasjon, nullbredde, BOM, tagtegn, interlinear ...), linje-/avsnittsskille (Zl/Zp), privat bruk (Co), ikke tildelt (Cn, også
+ * reserverte usynlige) og enslige surrogater (Cs). Dessuten de usynlige Default_Ignorable-tegnene som ligger UTENFOR disse kategoriene: CGJ, hangul-fyllere,
+ * khmer-vokaler, mongolske variasjonsvelgere, braille-blank og objekt-erstatning, samt variasjonsvelgerne U+FE00-FE0F og U+E0100-E01EF. Alle stripper vi:
+ * de kan skjule tekst, delt en hemmelighet eller lurt en leser. (`Zl`/`Zp` er i praksis allerede tatt av whitespace-trinnet: bevisst redundans.)
+ * Bygges med `String.fromCodePoint` (ingen `\\uXXXX`-literaler i kilden).
+ */
+const INVISIBLE_POINTS = [0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180f, 0x2800, 0x3164, 0xffa0, 0xfffc];
+const INVISIBLE_RANGES = [[0xfe00, 0xfe0f], [0xe0100, 0xe01ef]];
+const STRIP_RE = new RegExp(
+  `[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cn}\\p{Cs}${INVISIBLE_POINTS.map((n) => String.fromCodePoint(n)).join("")}${INVISIBLE_RANGES.map(([a, b]) => `${String.fromCodePoint(a)}-${String.fromCodePoint(b)}`).join("")}]`,
+  "gu"
+);
+
+/** Rensing uten kutt: whitespace -> ETT mellomrom, usynlige tegn fjernes (limer sammen det de delte), mellomrom som støter sammen slås sammen igjen. */
+function normalizeUntrusted(/** @type {unknown} */ value) {
+  return String(value).replace(/\s+/g, " ").replace(STRIP_RE, "").replace(/\s+/g, " ").trim();
+}
+
+/** De første `max` KODEPUNKTENE (aldri midt i et surrogatpar), uten å bygge en array av hele teksten. */
+function takeCodePoints(/** @type {string} */ text, /** @type {number} */ max) {
+  let out = "";
+  let count = 0;
+  for (const ch of text) {
+    if (count >= max) break;
+    out += ch;
+    count += 1;
+  }
+  return out.trimEnd();
+}
 
 /**
  * SECFIX11 N6 (I-5): tekst som stammer fra containeren/agenten er UBETRODD (aldri en instruks, aldri strukturert). Whitespace
@@ -30,8 +54,25 @@ const STRIP_RE = new RegExp(`[${STRIP_RANGES.map(([a, b]) => `${String.fromCodeP
  * @returns {string}
  */
 export function cleanUntrustedText(value, max = MAX_DETAIL_LENGTH) {
-  const text = String(value).replace(/\s+/g, " ").replace(STRIP_RE, "").trim();
-  return Array.from(text).slice(0, max).join("");
+  return takeCodePoints(normalizeUntrusted(value), max);
+}
+
+/**
+ * SECFIX11-fix1 F3 (A-L1, A-L2, N6): ÉN rekkefølge for HVER tekst som ender i en `detail` (docker, git, bundle, push): (1) RENS, så usynlige tegn limer sammen
+ * det de delte; (2) REDIGER kjente hemmeligheter på den rensede teksten (redigering før rensing lot en hemmelighet delt av et kontrolltegn slippe ut i klartekst
+ * når `RunnerError` til slutt fjernet tegnet); (3) skjul interne stier; (4) KUTT på kodepunktgrense (kutt før redigering ville latt en prefiks av en hemmelighet
+ * eller sti som krysser grensen stå igjen) og (5) RENS IGJEN (erstatningsteksten er heller ikke betrodd).
+ * @param {unknown} raw rå, agent-/verktøystyrt tekst
+ * @param {{ registry?: { redact(text: string): string }, scrub?: ReadonlyArray<readonly [string, string]>, max?: number }} [options]
+ * @returns {string}
+ */
+export function redactedDetail(raw, options = {}) {
+  const { registry, scrub, max = MAX_DETAIL_LENGTH } = options;
+  let text = normalizeUntrusted(raw);
+  if (text.length > MAX_REDACT_INPUT) text = text.slice(0, MAX_REDACT_INPUT);
+  if (registry !== undefined) text = registry.redact(text);
+  if (scrub !== undefined) text = scrubPaths(text, scrub);
+  return cleanUntrustedText(text, max);
 }
 
 export class RunnerError extends Error {

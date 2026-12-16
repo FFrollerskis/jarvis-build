@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { assertRequestToken, assertWellFormedToken, TOKEN_SOURCE_TIMEOUT_MS } from "./credentials.mjs";
-import { CancelToken, ConfigError, RunnerError, cleanUntrustedText } from "./errors.mjs";
+import { CancelToken, ConfigError, RunnerError, redactedDetail } from "./errors.mjs";
 import { ensurePrivateDir, forceRemoveTree } from "./fsutil.mjs";
 import { UUID_V4 } from "./schemas.mjs";
 import { buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
@@ -371,8 +371,8 @@ export class JobManager {
     if (created.status !== 0) {
       const stderr = created.stderr.toString("utf8");
       if (/empty bundle/i.test(stderr)) throw new RunnerError("no_changes", 422, "no_commits_beyond_the_base");
-      // stderr er agentstyrt (UBETRODD, N6): først rense (limer en hemmelighet delt av kontrolltegn sammen), så redigere, så kappe.
-      throw new RunnerError("bundle_create_failed", 422, cleanUntrustedText(this.logger.registry.redact(cleanUntrustedText(stderr, 100_000)), 160));
+      // stderr er agentstyrt (UBETRODD, N6): den felles rekkefølgen (F3) rens -> rediger -> kutt (160) -> rens igjen.
+      throw new RunnerError("bundle_create_failed", 422, redactedDetail(stderr, { registry: this.logger.registry, max: 160 }));
     }
     const token = await this.obtainToken(job.slug, req.gitToken);
     try {

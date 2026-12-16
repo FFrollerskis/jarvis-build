@@ -1,9 +1,8 @@
 import { copyFile, lstat, mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { credentialHelperArgs, GIT_CREDENTIAL_TOKEN_ENV } from "./credentials.mjs";
-import { RunnerError } from "./errors.mjs";
+import { RunnerError, redactedDetail } from "./errors.mjs";
 import { forceRemoveTree } from "./fsutil.mjs";
-import { scrubPaths } from "./log.mjs";
 import { runProcess } from "./process.mjs";
 
 /**
@@ -245,10 +244,9 @@ export class HostGit {
     return `${this.remote.protocol}://${this.remote.host}/${slug}.git`;
   }
 
-  /** Kort, renset feildetalj fra git (aldri hemmeligheter; kuttet). */
+  /** Kort, renset feildetalj fra git (aldri hemmeligheter; kuttet). SECFIX11-fix1 F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (den felles rekkefølgen i `redactedDetail`). */
   sanitize(result) {
-    const text = `${result.stderr.toString("utf8")} ${result.stdout.toString("utf8")}`.replace(/\s+/g, " ").trim();
-    return scrubPaths(this.registry.redact(text), this.scrub).slice(0, 200);
+    return redactedDetail(`${result.stderr.toString("utf8")} ${result.stdout.toString("utf8")}`, { registry: this.registry, scrub: this.scrub });
   }
 
   /**
@@ -523,7 +521,8 @@ export class HostGit {
     });
     const lines = pushed.stdout.toString("utf8").split("\n");
     const refLine = lines.find((l) => l.includes(`:refs/heads/${p.branch}`));
-    if (!refLine || /^[!+-]/.test(refLine)) throw new RunnerError("push_rejected", 502, refLine?.slice(0, 120));
+    // Ref-linjen kommer fra git/serveren (UBETRODD tekst): samme vei som alle andre detail (F3), tak 120.
+    if (!refLine || /^[!+-]/.test(refLine)) throw new RunnerError("push_rejected", 502, refLine === undefined ? undefined : redactedDetail(refLine, { registry: this.registry, scrub: this.scrub, max: 120 }));
     return { commitSha: sha, baseSha: p.baseSha, commits, filesChanged: entries.length };
   }
 }

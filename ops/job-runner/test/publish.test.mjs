@@ -723,6 +723,63 @@ describe("N6 (I-5): `detail` fra containeren er agentstyrt (UBETRODD) tekst og r
     expect(pub.json.error).toBe("bundle_create_failed");
     expect(pub.text).not.toContain(secret);
   });
+
+  // SECFIX11-fix1 F3: ÉN rekkefølge (rens -> rediger -> skjul stier -> kutt -> rens igjen) for alle detail-veier, også de to som bundle_create_failed ikke dekker.
+  const FAKE_SECRET = ["fake", "token", "for", "test", "9z8y7x"].join("-");
+
+  it("F3: bundle_create_failed - kuttet (160) kommer ETTER redigeringen: en hemmelighet som krysser grensen etterlater ingen prefiks, og detail er nøyaktig 160 tegn", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    await h.exec(job.job_id, ["true"], { env: { PER_CALL_SECRET: FAKE_SECRET } });
+    const stderr = `${"A".repeat(155)}${FAKE_SECRET.slice(0, 8)}${ESC}${FAKE_SECRET.slice(8)} ${"Z".repeat(300)}`;
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") && argv.includes("create") ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) } : undefined);
+    const pub = await publish(h, job.job_id, "jarvis/f3-a");
+    expect(pub.json.error).toBe("bundle_create_failed");
+    expect(pub.json.detail).toBe(`${"A".repeat(155)}[REDA`);
+    expect(Array.from(pub.json.detail)).toHaveLength(160);
+    expect(pub.text).not.toContain("fake");
+  });
+
+  /** `git_bin` er en vanlig konfignøkkel: en innpakning svarer på `push` med skallkommandoen `pushCommand` (exit 0) og kjører ellers den ekte git. */
+  async function pushWrapper(/** @type {string} */ pushCommand) {
+    const dir = await makeTempDir("jr-pushwrap-");
+    const wrapper = join(dir, "git");
+    await writeFile(wrapper, `#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase " $* " in\n  *" push "*) ${pushCommand}; exit 0;;\nesac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+    return wrapper;
+  }
+  const publishWithPushOutput = async (/** @type {string} */ pushCommand, /** @type {string} */ branch) => {
+    const h = await harness({ runner: { git_bin: await pushWrapper(pushCommand) } });
+    const job = await h.createJob();
+    await h.exec(job.job_id, ["true"], { env: { PER_CALL_SECRET: FAKE_SECRET } });
+    expect((await commitAs(h, job.job_id, `echo x > f3.txt && git checkout -q -b ${branch}`)).json.code).toBe(0);
+    return { h, pub: await publish(h, job.job_id, branch) };
+  };
+
+  it("F3: push_rejected - detail fra den avviste ref-linjen renses, redigeres (hemmelighet delt av kontrolltegn) og kappes på 120 tegn (rød før fiksen: ingen redigering, klartekst)", async () => {
+    const reason = `${FAKE_SECRET.slice(0, 8)}${ESC}${FAKE_SECRET.slice(8)} ${"x".repeat(300)}`;
+    const { pub } = await publishWithPushOutput(`printf '!\\t%s\\t[remote rejected] (%s)\\n' "$last" "${reason}"`, "jarvis/f3-b");
+    expect(pub.status).toBe(502);
+    expect(pub.json.error).toBe("push_rejected");
+    expect(pub.json.detail).toContain("[REDACTED]");
+    expect(pub.json.detail).not.toMatch(CONTROL);
+    expect(Array.from(pub.json.detail)).toHaveLength(120);
+    expect(pub.text).not.toContain(FAKE_SECRET.slice(0, 8));
+  });
+
+  it("F3: push_rejected skjuler interne stier (jobbkatalogen blir <jobs>) som alle andre detail", async () => {
+    // innpakningen skriver prosessens arbeidskatalog (jobbens `verify.git` under `base_dir`) i ref-linjen
+    const { h, pub } = await publishWithPushOutput(`printf '!\\t%s\\t(%s)\\n' "$last" "$PWD"`, "jarvis/f3-d");
+    expect(pub.json.error).toBe("push_rejected");
+    expect(pub.json.detail).toContain("<jobs>/");
+    expect(pub.text).not.toContain(h.baseDir);
+    expect(Array.from(pub.json.detail)).toHaveLength(120);
+  });
+
+  it("F3: push_rejected uten noen ref-linje i utdataene har ingen detail (feltet utelates, ikke en tom streng)", async () => {
+    const { pub } = await publishWithPushOutput("true", "jarvis/f3-c");
+    expect(pub.status).toBe(502);
+    expect(pub.json).toEqual({ error: "push_rejected" });
+  });
 });
 
 describe("L: nektelisten gjelder HVER commit, ikke bare sluttdiffen (SECFIX11 N3 / L-3)", () => {

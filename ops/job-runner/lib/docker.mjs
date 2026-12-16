@@ -1,5 +1,4 @@
-import { RunnerError } from "./errors.mjs";
-import { scrubPaths } from "./log.mjs";
+import { RunnerError, redactedDetail } from "./errors.mjs";
 import { runProcess } from "./process.mjs";
 
 /**
@@ -46,9 +45,9 @@ export class DockerClient {
     this.scrub = options.scrub ?? [];
   }
 
-  /** @param {ProcessResult} r */
+  /** SECFIX11-fix1 F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (den felles rekkefølgen i `redactedDetail`). @param {ProcessResult} r */
   detail(r) {
-    return scrubPaths(this.registry.redact(`${r.stderr.toString("utf8")} ${r.stdout.toString("utf8")}`.replace(/\s+/g, " ").trim()), this.scrub).slice(0, 200);
+    return redactedDetail(`${r.stderr.toString("utf8")} ${r.stdout.toString("utf8")}`, { registry: this.registry, scrub: this.scrub });
   }
 
   /** Daemon nåbar? Returnerer server-versjon. */
