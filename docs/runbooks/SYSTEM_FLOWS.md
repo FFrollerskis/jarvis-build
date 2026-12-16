@@ -90,4 +90,9 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 - **Mikrofon, kamera, høyttaler og nettleser:** voice-gateway og browser-gateway startes ikke i SYS1a.
 - **Flagg PÅ:** flyter med kapabilitetsflagg (voice, full profil) er `planned`; SYS1a beviser kun baseline (alle flagg AV) pluss modellflagget i CH-02.
 - **Tid:** preloaden har en forberedt tidsflytt og registrerer lange intervaller, men full klokkeakselerasjon er ikke tatt i bruk av noen flyt.
+- **Egress-sperren er i prosessen, ikke i operativsystemet:** preloaden fanger Node-nivå (`fetch`, sockets, dns, dgram) i api- og worker-prosessen
+  selv. Den sendes som `--import` på kommandolinjen (aldri via `NODE_OPTIONS`), så barneprosesser og binærer appene selv starter (for eksempel
+  docker-CLI) arver den ikke, og et native bibliotek som åpner egne sockets ses ikke; det finnes ingen nettverks-namespace. Målt etter oppstart
+  i baseline: hver prosessgruppe har kun node-lederen, ingen barn. En flyt som får appene til å spawne binærer må bruke fake-binærer eller få
+  en sperre på OS-nivå (SYS1b).
 - Grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.
