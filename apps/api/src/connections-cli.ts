@@ -441,8 +441,13 @@ async function list(ctx: RunCtx, args: ConnectionsCliArgs): Promise<number> {
 interface AccessOutlook {
   readonly a: ConnectionAccessDecision;
   readonly b: ConnectionAccessDecision;
-  /** De ANDRE radene gatewayen ser for connectoren (id og status; aldri en verdi). */
+  /** De ANDRE radene gatewayen ser for connectoren for personen utfallet gjelder (id og status; aldri en verdi). For en ikke-delegert rad er det en person uten egne delegerte rader: kun de ikke-delegerte radene. */
   readonly siblings: ReadonlyArray<{ readonly connection_id: string; readonly status: ConnectionStatus }>;
+  /**
+   * Delegerte rader for PERSONER for samme connector i omfanget (fiksrunde 2, F4), kun når raden som vises ikke selv er delegert (en delegert rad avgjøres for sin egen person, og andre personers rader berøres ikke). De er ikke søsken i utfallet over (gatewayen leser en delegert rad kun
+   * for personen selv), men en stoppet organisasjonsrad stopper dem også. Avviklede rader (endestasjon) er ikke med. Id, status og person; aldri en verdi.
+   */
+  readonly delegated: ReadonlyArray<{ readonly connection_id: string; readonly status: ConnectionStatus; readonly person_id: string }>;
   /** Rader for connectoren som ikke lot seg tolke: utilgjengelige for gatewayen (fail closed). */
   readonly invalid: number;
 }
@@ -454,16 +459,22 @@ async function accessOutlook(ctx: RunCtx, row: ConnectionRow, after?: Connection
   const read = await readRegistryForCall(new PgConnectionReader(ctx.pool), {
     tenant_id: subject.tenant_id, environment: subject.environment, connector_ids: [subject.connector_id], person_id: person, ...(after !== undefined ? { override: after } : {})
   });
+  // Alle radene for (tenant, miljø, connector) leses ÉN gang (registeret, ikke porten): grunnlaget for de skjulte tilbakekalte radene og for de delegerte radene under.
+  const scoped = await new ConnectionRegistry(ctx.pool, { catalog: ctx.catalog }).list(subject.tenant_id, { environment: subject.environment, connector_id: subject.connector_id });
   // Porten leser kun den SIST endrede tilbakekalte raden: eldre tilbakekalte rader for samme connector stopper den likevel når den synlige avvikles. Forhåndsvisningen tar dem med så en «etter endringen» ikke lover mer enn gatewayen ville gi.
   const seen = new Set(read.candidates.map((c) => c.row.connection_id));
-  const hidden = (await new ConnectionRegistry(ctx.pool, { catalog: ctx.catalog }).list(subject.tenant_id, { environment: subject.environment, connector_id: subject.connector_id, statuses: ["revoked"] }))
-    .filter((r) => !seen.has(r.connection_id) && r.connection_id !== subject.connection_id && (r.mode !== "delegated_user" || r.delegated_person_id === person));
+  const hidden = scoped.filter((r) => r.status === "revoked" && !seen.has(r.connection_id) && r.connection_id !== subject.connection_id && (r.mode !== "delegated_user" || r.delegated_person_id === person));
+  // En ikke-delegert rad avgjøres for en person UTEN delegerte rader, så personers delegerte rader for samme connector er ikke søsken over. De listes for seg (fiksrunde 2, F4; delta B LOW-3) så forhåndsvisningen ikke later som de ikke finnes: en stoppet organisasjonsrad stopper dem også (deny-wins).
+  const delegated = subject.mode === "delegated_user" ? [] : scoped
+    .filter((r) => r.mode === "delegated_user" && r.status !== "retired")
+    .map((r) => ({ connection_id: r.connection_id, status: r.status, person_id: r.delegated_person_id ?? "-" }));
   const full = { ...read, candidates: [...read.candidates, ...hidden.map((r) => ({ row: r, facts: null }))] };
   const now = nowOf(ctx);
   return {
     a: decideFromRegistryRead(full, { action_class: "A", person_id: person, now }),
     b: decideFromRegistryRead(full, { action_class: "B", person_id: person, now }),
     siblings: full.candidates.filter((c) => c.row.connection_id !== subject.connection_id).map((c) => ({ connection_id: c.row.connection_id, status: c.row.status })),
+    delegated,
     invalid: read.invalid
   };
 }
@@ -472,6 +483,9 @@ const decisionText = (d: ConnectionAccessDecision): string => (d.kind === "deny"
 const SIBLINGS_SHOWN = 10;
 const siblingText = (siblings: AccessOutlook["siblings"]): string =>
   `${siblings.slice(0, SIBLINGS_SHOWN).map((s) => `${s.connection_id} (${s.status})`).join(", ")}${siblings.length > SIBLINGS_SHOWN ? ` og ${siblings.length - SIBLINGS_SHOWN} til` : ""}`;
+/** Id, status og person per delegert rad (høyst `SIBLINGS_SHOWN`, så «og N til»). All utskrift går gjennom `terminalSafe` (`guardedIo`); en person-id som ikke samsvarer med `CONNECTION_PERSON_ID_RE` gir en rad som ikke lar seg tolke og er aldri med her. */
+const delegatedText = (rows: AccessOutlook["delegated"]): string =>
+  `${rows.slice(0, SIBLINGS_SHOWN).map((d) => `${d.connection_id} (${d.status}, person ${d.person_id})`).join(", ")}${rows.length > SIBLINGS_SHOWN ? ` og ${rows.length - SIBLINGS_SHOWN} til` : ""}`;
 
 /** Linjene for en forhåndsvisning: utfallet per handlingsklasse (samme format som før), hvilken ANNEN rad som nekter (deny-wins), de andre radene og rader som ikke lot seg tolke. */
 function outlookLines(subject: ConnectionRow, o: AccessOutlook, when: "now" | "after"): string[] {
@@ -483,6 +497,7 @@ function outlookLines(subject: ConnectionRow, o: AccessOutlook, when: "now" | "a
     lines.push(`  MERK: ${id} (en ANNEN rad for ${subject.connector_id}) nekter: ${code}. Deny-wins: en tilbakekalt eller suspendert rad stopper connectoren i hele omfanget (tenant, miljø) til den er avviklet (retire) eller gjenopptatt (resume), uansett denne raden.`);
   }
   if (o.siblings.length > 0) lines.push(`  andre rader for ${subject.connector_id} i omfanget (${o.siblings.length}): ${siblingText(o.siblings)}`);
+  if (o.delegated.length > 0) lines.push(`  delegerte rader for personer (${o.delegated.length}): ${delegatedText(o.delegated)}; de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også`);
   if (o.invalid > 0) lines.push(`  ADVARSEL: ${o.invalid} rad(er) for ${subject.connector_id} lot seg ikke tolke og regnes som utilgjengelige av gatewayen (fail closed); reparer dem i databasen (${UNREADABLE_HELP}).`);
   return lines;
 }
@@ -706,7 +721,9 @@ function stopEffectText(row: ConnectionRow, command: "revoke" | "suspend", outlo
   const others = outlook.siblings.filter((s) => s.status !== "retired");
   const scope = row.mode === "delegated_user" ? `for personen ${row.delegated_person_id ?? "-"} (tenant ${row.tenant_id}, miljø ${row.environment})` : `for HELE omfanget (tenant ${row.tenant_id}, miljø ${row.environment}; også en persons delegerte tilkoblinger)`;
   const open = command === "revoke" ? "Connectoren åpnes igjen først når denne raden er avviklet (retire); en tilbakekalt rad kommer aldri tilbake." : "Connectoren åpnes igjen med resume (eller retire).";
-  return `  EFFEKT (deny-wins): connectoren ${row.connector_id} er STOPPET ${scope} så lenge ${row.connection_id} er ${command === "revoke" ? "tilbakekalt" : "suspendert"}, også for andre rader for samme connector: ${others.length === 0 ? "ingen andre rader finnes nå" : `${siblingText(others)} er berørt`}. ${open}`;
+  // «ingen andre rader» er kun sant når heller ingen delegerte rader for personer finnes (fiksrunde 2, F4): ellers sier teksten hva som faktisk mangler, og de delegerte radene står i linjen under.
+  const none = outlook.delegated.length === 0 ? "ingen andre rader finnes nå" : "ingen andre ikke-delegerte rader finnes nå, men delegerte rader for personer er også berørt (listet under)";
+  return `  EFFEKT (deny-wins): connectoren ${row.connector_id} er STOPPET ${scope} så lenge ${row.connection_id} er ${command === "revoke" ? "tilbakekalt" : "suspendert"}, også for andre rader for samme connector: ${others.length === 0 ? none : `${siblingText(others)} er berørt`}. ${open}`;
 }
 
 /** Nødbrems for hele organisasjonen: suspend-all/revoke-all (`--confirm` = tenant-id). */

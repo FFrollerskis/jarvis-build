@@ -152,6 +152,104 @@ describe("planen for revoke/suspend/resume/retire sier hva som FAKTISK skjer for
   });
 });
 
+/** En aktiv delegert rad for en NY person i tenanten (organisasjonens provider-verifisering for connectoren godkjennes). */
+async function delegatedFor(tenant: string, over: { connector_id?: string; environment?: string } = {}): Promise<{ person: string; row: Awaited<ReturnType<typeof kit.active>> }> {
+  const person = await kit.member(tenant);
+  const connector = over.connector_id ?? "gmail";
+  const row = await kit.active({ tenant_id: tenant, mode: "delegated_user", connector_id: connector, delegated_person_id: person, data_class: "PRIVATE", ...(over.environment !== undefined ? { environment: over.environment } : {}) });
+  await kit.passProvider(tenant, connector, null);
+  return { person, row };
+}
+const delegatedLine = (out: string): string | undefined => out.split("\n").find((l) => l.startsWith("  delegerte rader for personer ("));
+
+describe("delegerte rader for personer (fiksrunde 2, F4; delta B LOW-3): forhåndsvisningen av en ORG-eid rad overser dem ikke", () => {
+  it("C1a: org-eid aktiv rad + aktiv delegert rad for en annen person: revoke (dry-run og utført) nevner den delegerte raden med id, status og person, og sier ikke «ingen andre rader finnes nå»; personens rad nektes faktisk etterpå", async () => {
+    const t = await freshTenant();
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    const { person, row: delegated } = await delegatedFor(t);
+    const dry = await cli(["revoke", "--tenant", t, "--connection", org.connection_id, "--reason", "leak"]);
+    expect(dry.code, dry.err).toBe(0);
+    expect(dry.out).toContain(`  delegerte rader for personer (1): ${delegated.connection_id} (active, person ${person}); de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også`);
+    expect(dry.out).not.toContain("ingen andre rader finnes nå");
+    expect(dry.out).toContain("ingen andre ikke-delegerte rader finnes nå, men delegerte rader for personer er også berørt (listet under)");
+    expect(dry.out).toContain("tilgang etter endringen, klasse A (lesing): NEKTET (connection_revoked)");
+    expect(dry.out).toContain("DRY-RUN: ingenting er skrevet");
+    expect(await statusOf(org.connection_id)).toBe("active");
+    expect(await statusOf(delegated.connection_id)).toBe("active");
+    const done = await cli(["revoke", "--tenant", t, "--connection", org.connection_id, "--reason", "leak", "--confirm", org.connection_id]);
+    expect(done.code, done.err).toBe(0);
+    expect(delegatedLine(done.out)).toBe(`  delegerte rader for personer (1): ${delegated.connection_id} (active, person ${person}); de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også`);
+    expect(await statusOf(org.connection_id)).toBe("revoked");
+    // påstanden i linjen er sann: den delegerte raden er urørt, men nektes av den stoppede organisasjonsraden (deny-wins)
+    expect(await statusOf(delegated.connection_id)).toBe("active");
+    const shownDelegated = await cli(["show", "--tenant", t, "--connection", delegated.connection_id]);
+    expect(shownDelegated.out).toContain("klasse A (lesing): NEKTET (connection_revoked)");
+    expect(shownDelegated.out).toContain(`MERK: ${org.connection_id} (en ANNEN rad for gmail) nekter: connection_revoked`);
+  });
+
+  it("show av den org-eide raden og suspend/resume/retire-planene viser samme linje (også for en tilbakekalt delegert rad); en delegert rad vises ikke for seg selv, og uten delegerte rader er utskriften som før", async () => {
+    const t = await freshTenant();
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    const alone = await cli(["revoke", "--tenant", t, "--connection", org.connection_id, "--reason", "leak"]);
+    expect(delegatedLine(alone.out)).toBeUndefined();
+    expect(alone.out).toContain("ingen andre rader finnes nå");
+    expect(alone.out).not.toContain("delegerte rader");
+    const { person, row: delegated } = await delegatedFor(t);
+    const shown = await cli(["show", "--tenant", t, "--connection", org.connection_id]);
+    expect(delegatedLine(shown.out)).toBe(`  delegerte rader for personer (1): ${delegated.connection_id} (active, person ${person}); de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også`);
+    for (const command of ["suspend", "retire"]) {
+      const plan = await cli([command, "--tenant", t, "--connection", org.connection_id, "--reason", "owner_decision"]);
+      expect(delegatedLine(plan.out), command).toContain(`${delegated.connection_id} (active, person ${person})`);
+    }
+    // C1b: en TILBAKEKALT delegert rad med aktiv organisasjonsrad: show av den delegerte raden nekter for personen (klasse A og B), den aktive org-raden er ikke «ANNEN rad som nekter», og en delegert rad lister ikke andre delegerte rader
+    await kit.registry.revoke(t, delegated.connection_id, "leak", ACTOR);
+    const shownDelegated = await cli(["show", "--tenant", t, "--connection", delegated.connection_id]);
+    expect(shownDelegated.out).toContain("klasse A (lesing): NEKTET (connection_revoked)");
+    expect(shownDelegated.out).toContain("klasse B (skriving): NEKTET (connection_revoked)");
+    expect(shownDelegated.out).not.toContain("en ANNEN rad");
+    expect(shownDelegated.out).toContain(`andre rader for gmail i omfanget (1): ${org.connection_id} (active)`);
+    expect(delegatedLine(shownDelegated.out)).toBeUndefined();
+    // org-raden ser den tilbakekalte delegerte raden i listen (status revoked), og dens eget utfall for preview-personen er uendret tillatt
+    const orgAgain = await cli(["show", "--tenant", t, "--connection", org.connection_id]);
+    expect(orgAgain.out).toContain("tilgang akkurat nå, klasse A (lesing): tillatt");
+    expect(delegatedLine(orgAgain.out)).toContain(`${delegated.connection_id} (revoked, person ${person})`);
+  });
+
+  it("kun delegerte rader for SAMME connector og miljø som ikke er avviklet telles: en annen connector, et annet miljø og en avviklet rad nevnes ikke (da gjelder «ingen andre rader finnes nå» som før)", async () => {
+    const t = await freshTenant();
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    await delegatedFor(t, { connector_id: "slack" });
+    await delegatedFor(t, { environment: "staging" });
+    const retired = await delegatedFor(t);
+    await kit.registry.retire(t, retired.row.connection_id, "owner_decision", ACTOR);
+    const plan = await cli(["revoke", "--tenant", t, "--connection", org.connection_id, "--reason", "leak"]);
+    expect(plan.code, plan.err).toBe(0);
+    expect(delegatedLine(plan.out)).toBeUndefined();
+    expect(plan.out).toContain("ingen andre rader finnes nå");
+    expect(plan.out).not.toContain("delegerte rader");
+  });
+
+  it("høyst 10 delegerte rader listes og resten telles («og N til»); id-ene er uten verdier og person-id-ene vises", async () => {
+    const t = await freshTenant();
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    const made: Array<{ person: string; id: string }> = [];
+    for (let i = 0; i < 12; i += 1) {
+      const d = await delegatedFor(t);
+      made.push({ person: d.person, id: d.row.connection_id });
+    }
+    const plan = await cli(["revoke", "--tenant", t, "--connection", org.connection_id, "--reason", "leak"]);
+    expect(plan.code, plan.err).toBe(0);
+    const line = delegatedLine(plan.out) as string;
+    expect(line).toContain("delegerte rader for personer (12): ");
+    expect(line).toContain(" og 2 til; de gjelder kun sin egen person");
+    expect(line.match(/conn_[a-z2-7]{26}/g)).toHaveLength(10);
+    // de ti første i opprettelsesrekkefølgen, med sin person
+    for (const m of made.slice(0, 10)) expect(line).toContain(`${m.id} (active, person ${m.person})`);
+    for (const m of made.slice(10)) expect(line).not.toContain(m.id);
+    expect(plan.out).not.toMatch(/sref_|JARVIS_/);
+  }, 240_000);
+});
+
 describe("register og link: ADVARSEL ved overlapp (aldri en blokkering)", () => {
   it("register av en andre levende rad for samme (tenant, miljø, connector, modus): ADVARSEL i dry-run og ved utførelse med den førstes id; registreringen skjer", async () => {
     const t = await freshTenant();

@@ -272,6 +272,13 @@ describe("CLI (§9) og oppstart (§10) er last mot koden", () => {
     for (const needle of ["<suspend|revoke> --tenant <tenant> --connection <id> --reason <årsak> --confirm <id>", "UTFØRES ikke når dry-run selv feiler", "høyst 200 linjer", "ingen ny semantikk i `--confirm`"]) expect(s9, needle).toContain(needle);
   });
 
+  it("§9 (fiksrunde 2, F4): forhåndsvisningen av en organisasjonseid rad lister personers delegerte rader (linjeformatet står både i CLI-en og i runbooken), og «ingen andre rader finnes nå» står kun uten dem", () => {
+    const cli = readFileSync(join(ROOT, "apps/api/src/connections-cli.ts"), "utf8");
+    const s9 = section("## 9. CLI-er", "## 10.");
+    for (const text of ["delegerte rader for personer (", "de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også"]) expect(cli, text).toContain(text);
+    for (const needle of ["`delegerte rader for personer (N): <id> (<status>, person <person>)`", "høyst ti, så «og N til»", "avviklede er ikke med", "de gjelder kun sin egen person, men en stoppet organisasjonsrad stopper dem også", "«ingen andre rader finnes nå» står kun når heller ingen delegerte rader finnes"]) expect(s9, needle).toContain(needle);
+  });
+
   it("§11 (fiksrunde 1, A-M1): sekvensgjenopprettingen og unikhetsreglene dokumentet navngir finnes i koden og i migrasjonene", () => {
     const s11 = section("## 11. Rollback og gjenoppretting", "## 12.");
     const backup = readFileSync(join(ROOT, "modules/watchdog/src/backup.ts"), "utf8");
