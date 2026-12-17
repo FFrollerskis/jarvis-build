@@ -320,6 +320,11 @@ describe("C: utskriften er terminalsikker (MC-4a), og pakketekst skrives aldri",
     const lone = jsonTerminalSafe(`"${String.fromCharCode(0xd800)}"`);
     expect(lone).not.toContain(String.fromCharCode(0xd800));
     expect(JSON.parse(lone)).toBe(String.fromCharCode(0xd800));
+    // `JSON.stringify` escaper allerede ESC og de andre styretegnene under 0x20, så en rå ESC når kun funksjonen når den kalles direkte med ren tekst: den må likevel aldri slippe gjennom
+    const raw = jsonTerminalSafe(`"a${ESC}[0mb${String.fromCharCode(0x07)}c"`);
+    expect(raw).not.toContain(ESC);
+    expect(raw).not.toContain(String.fromCharCode(0x07));
+    expect(JSON.parse(raw)).toBe(`a${ESC}[0mb${String.fromCharCode(0x07)}c`);
   });
 
   it("describePlan: tellere og lukkede tilstander, ærlig om at den ordrette kontrollen ikke kjørte, og aldri pakketekst", () => {

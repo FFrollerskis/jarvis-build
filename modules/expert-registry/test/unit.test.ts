@@ -104,6 +104,24 @@ describe("firstBrokenSeq", () => {
     for (const seq of ["0", "01", "1.0", "-1", "1e3", "", "1".repeat(19)]) expect(firstBrokenSeq([{ ...c[0]!, seq }]), seq).toBe(seq);
   });
 
+  it("en rad med riktig egen hash men feil lenke (omregnet entry_hash etter at prev_hash ble byttet) pekes ut av lenkekontrollen alene, og en omregnet rad uten at etterfølgeren følger med brekker kjeden", () => {
+    const c = chainOf(4);
+    const relinked = (index: number, prev_hash: string): StoredChainRow[] =>
+      c.map((r, i) => {
+        if (i !== index) return r;
+        const row: ChainRow = { ...r, prev_hash };
+        return { ...row, entry_hash: transitionEntryHash(row) };
+      });
+    // raden er selvkonsistent (entry_hash stemmer med innholdet), så kun `prev_hash`-sammenligningen kan peke den ut
+    expect(firstBrokenSeq(relinked(2, "9".repeat(64)))).toBe("3");
+    expect(firstBrokenSeq(relinked(1, GENESIS_HASH))).toBe("2");
+    // første rad med en annen forgjenger enn genesis
+    expect(firstBrokenSeq(relinked(0, "9".repeat(64)))).toBe("1");
+    // en omregnet hash på en rad midt i kjeden uten at neste rad peker på den nye hashen: brudd ved NESTE rad
+    const rehashed = c.map((r, i) => (i === 1 ? { ...r, actor_ref: "user:intruder", entry_hash: transitionEntryHash({ ...r, actor_ref: "user:intruder" }) } : r));
+    expect(firstBrokenSeq(rehashed)).toBe("3");
+  });
+
   it("en utelatt hale er en gyldig, kortere kjede (kjent begrensning uten eksternt sjekkpunkt)", () => {
     expect(firstBrokenSeq(chainOf(5).slice(0, 3))).toBeNull();
   });

@@ -301,6 +301,7 @@ describe("verifyRegistry oppdager endringer i TypeScript-leddet alene (uavhengig
     ["teksten har feil form", (d) => ({ ...d, versions: d.versions.map((v) => ({ ...v, canonical_json: "{}" })) }), (id) => `${label(id)}:pack_shape`],
     ["risikoklassen er endret i kolonnen", (d) => ({ ...d, versions: d.versions.map((v) => ({ ...v, risk_class: "high" })) }), (id) => `${label(id)}:column_mismatch`],
     ["antall claims er endret i kolonnen", (d) => ({ ...d, versions: d.versions.map((v) => ({ ...v, claim_count: v.claim_count + 1 })) }), (id) => `${label(id)}:column_mismatch`],
+    ["versjons-ID-en er ikke innholdsavtrykket av teksten (kontrollen i leseren alene, uavhengig av CHECK-en i databasen)", (d) => ({ ...d, versions: d.versions.map((v) => ({ ...v, version_id: `exv1_${"e".repeat(64)}` })) }), () => `exv1_${"e".repeat(12)}:version_id_mismatch`],
     ["minnerommet er endret på versjonen", (d) => ({ ...d, versions: d.versions.map((v) => ({ ...v, memory_space_id: "personal" as const })) }), (id) => `${label(id)}:space_mismatch`],
     ["ekspertens domene er endret", (d) => ({ ...d, experts: d.experts.map((e) => ({ ...e, domain: "other_domain" })) }), (id) => `${label(id)}:identity_mismatch`],
     ["en claim-projeksjon er endret", (d) => ({ ...d, claims: d.claims.map((c, i) => (i === 0 ? { ...c, statement_sha256: sha("other") } : c)) }), (id) => `${label(id)}:projection_mismatch`],

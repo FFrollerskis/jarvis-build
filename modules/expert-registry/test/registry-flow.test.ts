@@ -76,9 +76,27 @@ describe("registerVersion: innsending", () => {
     const before = await snapshot(T_A);
     const second = await register(T_A, draftPack({ expert_id: uid("idem"), scope: companyScope(T_A), variant: "two" }), { idempotency_key: key });
     expect(second).toMatchObject({ ok: false, code: "idempotency_conflict" });
+    // dry-run skriver ingenting (så databasens unike nøkkel kan aldri slå til), men må likevel si sannheten om en nøkkelkonflikt: kun tjenestens egen kontroll kan avvise her
+    const planned = await register(T_A, draftPack({ expert_id: uid("idem"), scope: companyScope(T_A), variant: "three" }), { idempotency_key: key, dry_run: true });
+    expect(planned).toMatchObject({ ok: false, code: "idempotency_conflict" });
     const after = await snapshot(T_A);
     expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
   });
+
+  it("samtidige identiske registreringer: nøyaktig én `registered`, resten `already_registered`, én ekspert, én versjon og én overgang (tjenesten tar ekspertlåsen før den leser)", async () => {
+    const expert_id = uid("race");
+    const draft = draftPack({ expert_id, scope: companyScope(T_A), variant: expert_id });
+    const results = await Promise.all(Array.from({ length: 6 }, () => register(T_A, draft)));
+    expect(results.filter((r) => !r.ok).map((r) => (r.ok ? "" : r.code))).toEqual([]);
+    expect(results.map((r) => (r.ok ? r.outcome : "denied")).sort()).toEqual(["already_registered", "already_registered", "already_registered", "already_registered", "already_registered", "registered"]);
+    const rows = await h.db.adminPool.query<{ experts: string; versions: string; transitions: string }>(
+      `SELECT (SELECT count(*) FROM experts WHERE tenant_id = $1 AND expert_id = $2) AS experts, (SELECT count(*) FROM expert_versions WHERE tenant_id = $1 AND expert_id = $2) AS versions,
+              (SELECT count(*) FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2) AS transitions`,
+      [T_A, expert_id]
+    );
+    expect(rows.rows[0]).toEqual({ experts: "1", versions: "1", transitions: "1" });
+    expect((await auditOf(T_A, "expertise.version_registered")).filter((a) => a.payload.includes(expert_id))).toHaveLength(1);
+  }, 60_000);
 
   it("dry-run gjør alle kontrollene men skriver ingenting (heller ikke revisjon), også ved avvisning", async () => {
     const before = await snapshot(T_A);
@@ -124,10 +142,46 @@ describe("registerVersion: innsending", () => {
     expect(denials.at(-2)?.reason).toBe("scope_unresolvable");
   });
 
+  it("en gyldig kilde av klassen `internal_empire_shared` med `share_ref` i en selskapspakke avvises av registerets egen kontroll (share_ref), ikke av biblioteket, uten at referansene gjengis", async () => {
+    const before = await snapshot(T_A);
+    const auditBefore = (await auditOf(T_A, "expertise.import_denied")).length;
+    const draft = draftPack({ expert_id: uid("share-ref"), scope: companyScope(T_A) });
+    (draft["sources"] as Raw[]).push(publicSource("src-shared", { kind: "company_internal", evidence_class: "internal_empire_shared", origin_ref: "empire:omega", share_ref: "share:partner" }));
+    const result = await register(T_A, draft);
+    expect(result).toMatchObject({ ok: false, code: "scope_unresolvable", detail: "share_ref" });
+    expect(JSON.stringify(result)).not.toMatch(/omega|partner/);
+    const after = await snapshot(T_A);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+    const denials = await auditOf(T_A, "expertise.import_denied");
+    expect(denials.length).toBe(auditBefore + 1);
+    expect(denials.at(-1)?.reason).toBe("scope_unresolvable");
+    expect(denials.at(-1)?.payload).not.toMatch(/omega|partner/);
+    // samme pakke uten den delte kilden er gyldig: avvisningen skyldes kilden og ikke noe annet i utkastet
+    const clean = draftPack({ expert_id: uid("share-ref-ok"), scope: companyScope(T_A) });
+    expect(await register(T_A, clean, { dry_run: true })).toMatchObject({ ok: true, outcome: "would_register" });
+  });
+
   it("scope som ikke kan løses mot Mission Control (feil selskap, ukjent enhet, ikke-medlem) avvises", async () => {
     expect(await register(T_A, draftPack({ expert_id: uid("wrong-company"), scope: companyScope(T_B) }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
     expect(await register(T_A, draftPack({ expert_id: uid("no-unit"), scope: businessUnitScope(T_A, "ghost-unit") }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
     expect(await register(T_A, draftPack({ expert_id: uid("stranger"), scope: privateScope(P_B, T_A) }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
+  });
+
+  it("en privat scope løses kun for et BRUKBART medlemskap (aktivt og innenfor gyldighetsvinduet): suspendert, utløpt og ikke-begynt løses aldri", async () => {
+    const seed = async (person: string, status: string, from: string | null, to: string | null): Promise<void> => {
+      await h.db.adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [person]);
+      await h.db.adminPool.query("INSERT INTO person_tenants (person_id, tenant_id, status, status_reason, valid_from, valid_to) VALUES ($1, $2, $3, $4, $5, $6)", [person, T_A, status, status === "active" ? null : "test", from, to]);
+    };
+    await seed("person-susp", "suspended", null, null);
+    await seed("person-expired", "active", "2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z");
+    await seed("person-future", "active", "2999-01-01T00:00:00Z", null);
+    await seed("person-usable", "active", null, null);
+    for (const person of ["person-susp", "person-expired", "person-future"]) {
+      expect(await register(T_A, draftPack({ expert_id: uid("unusable"), scope: privateScope(person, T_A) })), person).toMatchObject({ ok: false, code: "scope_unresolvable" });
+      expect(await register(T_A, draftPack({ expert_id: uid("unusable-nocompany"), scope: privateScope(person) })), person).toMatchObject({ ok: false, code: "scope_unresolvable" });
+    }
+    expect(await register(T_A, draftPack({ expert_id: uid("usable"), scope: privateScope("person-usable", T_A) }), { dry_run: true })).toMatchObject({ ok: true, outcome: "would_register" });
+    expect(await register(T_A, draftPack({ expert_id: uid("usable-nocompany"), scope: privateScope("person-usable") }), { dry_run: true })).toMatchObject({ ok: true, outcome: "would_register" });
   });
 
   it("en pakke med en hemmelighet avvises som secret_in_pack uten at funnet gjengis i resultat, revisjon eller rader", async () => {
@@ -142,6 +196,22 @@ describe("registerVersion: innsending", () => {
     expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
     const all = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND payload::text LIKE '%PRIVATE%'", [T_A]);
     expect(all.rows[0]?.n).toBe("0");
+  });
+
+  it("hemmelighetsvakten leser hele det rå utkastet FØR kompileringen: en hemmelighet i et felt kompileringen ikke tar med (ukjent felt, nøkkelnavn) gir likevel secret_in_pack", async () => {
+    const marker = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+    const before = await snapshot(T_A);
+    const inUnknownField = draftPack({ expert_id: uid("secret-field"), scope: companyScope(T_A) });
+    inUnknownField["notes"] = `Use this key ${marker} to sign.`;
+    const inKeyName = draftPack({ expert_id: uid("secret-key"), scope: companyScope(T_A) });
+    inKeyName[`k ${marker}`] = "x";
+    for (const draft of [inUnknownField, inKeyName]) {
+      const r = await register(T_A, draft);
+      expect(r).toMatchObject({ ok: false, code: "secret_in_pack", detail: null });
+      expect(JSON.stringify(r)).not.toContain("PRIVATE");
+    }
+    const after = await snapshot(T_A);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
   });
 
   it("en gyldig, men for stor pakke (over taket på kanonisk tekst) avvises som pack_too_large uten at noe skrives og uten at teksten gjengis; en mindre pakke er fortsatt gyldig", async () => {

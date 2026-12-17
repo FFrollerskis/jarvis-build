@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { firstBrokenSeq, stateOf, type StoredChainRow } from "../src/chain.ts";
-import { chainRows, inRegistryTx } from "../src/store.ts";
+import { projectClaims, projectSources } from "../src/projections.ts";
+import { chainRows, inRegistryTx, insertClaims, insertSources, insertTransition } from "../src/store.ts";
+import { actorMetaOf } from "../src/validate.ts";
 import { verifyRegistry } from "../src/reader.ts";
 import { compiled } from "./support/compile.ts";
 import { draftPack, companyScope, privateScope, type Raw } from "./support/fixtures.ts";
@@ -49,6 +51,27 @@ const failureOf = async (tenant: string, fn: (c: import("pg").PoolClient) => Pro
 const expectCode = (f: DbFailure | null, text: string): void => {
   expect(f, `forventet avvisning med ${text}`).not.toBeNull();
   expect(f?.message).toContain(text);
+};
+
+/** Som `failureOf`, men transaksjonen RULLES ALLTID TILBAKE: for å vise at en rad er gyldig (eller ugyldig) på innsettingstidspunktet uten at de utsatte kontrollene ved commit trer inn og uten at noe blir liggende. */
+const probeOf = async (tenant: string, fn: (c: import("pg").PoolClient) => Promise<unknown>): Promise<DbFailure | null> => {
+  const client = await h.db.appPool.connect();
+  try {
+    await client.query("BEGIN");
+    try {
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      await client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", ["personal,business"]);
+      await fn(client);
+      return null;
+    } catch (e) {
+      const err = e as { code?: string; message: string; constraint?: string };
+      return { code: err.code, message: `${err.message}${err.constraint === undefined ? "" : ` [${err.constraint}]`}` };
+    } finally {
+      await client.query("ROLLBACK");
+    }
+  } finally {
+    client.release();
+  }
 };
 
 describe("rettigheter og append-only (alle åtte tabeller)", () => {
@@ -347,14 +370,18 @@ interface RawVersion {
   readonly claim_count?: number;
   readonly source_count?: number;
   readonly previous?: string | null;
+  /** Kolonneverdier som skal avvike fra teksten for å bryte akkurat én binding. */
+  readonly risk?: string;
+  readonly freshness?: number;
+  readonly schema?: string;
 }
 
 async function insertRawVersion(client: import("pg").ClientBase, tenant: string, v: RawVersion): Promise<string> {
   const versionId = v.version_id ?? `exv1_${sha256(`jarvis.expertise.pack-content/v1\n${v.canonical}`)}`;
   await client.query(
     `INSERT INTO expert_versions (tenant_id, version_id, expert_id, memory_space_id, previous_version_id, canonical_json, pack_schema_version, risk_class, freshness_window_days, claim_count, source_count, compile_report_digest, actor_ref, source)
-     VALUES ($1, $2, $3, $4, $5, $6, 'expert-pack/1', 'low', 180, $7, $8, $9, 'user:person-a', 'test')`,
-    [tenant, versionId, v.expert_id, v.space ?? "business", v.previous ?? null, v.canonical, v.claim_count ?? 3, v.source_count ?? 2, sha256("report")]
+     VALUES ($1, $2, $3, $4, $5, $6, $10, $11, $12, $7, $8, $9, 'user:person-a', 'test')`,
+    [tenant, versionId, v.expert_id, v.space ?? "business", v.previous ?? null, v.canonical, v.claim_count ?? 3, v.source_count ?? 2, sha256("report"), v.schema ?? "expert-pack/1", v.risk ?? "low", v.freshness ?? 180]
   );
   return versionId;
 }
@@ -403,7 +430,155 @@ describe("versjonsvakten og de utsatte kontrollene ved commit", () => {
   it("en versjon uten `registered`-overgang kan ikke committes (version_without_registration)", async () => {
     const ref = await fresh(T_A, "vg-noreg");
     const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "ny", previous_version_id: ref.version_id }));
-    await expect(asApp(h.db, T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id }))).rejects.toThrow(/version_without_registration|projection_incomplete/);
+    // registreringskontrollen kommer FØR projeksjonskontrollen i samme funksjon: uten projeksjoner og uten overgang er det nøyaktig denne som må slå til
+    await expect(asApp(h.db, T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id }))).rejects.toThrow(/version_without_registration/);
+  });
+
+  it("en overgang som ikke er `registered` for en versjon uten registrering nektes umiddelbart (not_registered), også for en versjon satt inn i samme transaksjon", async () => {
+    const ref = await fresh(T_A, "tr-unreg");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "uten-registrering", previous_version_id: ref.version_id }));
+    const failure = await probeOf(T_A, async (cl) => {
+      const versionId = await insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id });
+      await insertFreshness(cl, { tenant: T_A, expert_id: ref.expert_id, version_id: versionId, space: "business" }, "verified");
+    });
+    expectCode(failure, "expert_registry:not_registered");
+  });
+
+  it.each([
+    ["risk_class", { risk: "high" }],
+    ["freshness_window_days", { freshness: 90 }],
+    ["pack_schema_version", { schema: "expert-pack/2" }],
+    ["source_count", { source_count: 1 }],
+    ["claim_count", { claim_count: 2 }],
+    ["previous_version_id (kolonnen sier ingen forgjenger, teksten har en)", { previous: null }]
+  ] as Array<[string, Partial<RawVersion>]>)("kolonnen %s som ikke stemmer med teksten gir content_binding_mismatch (hver binding for seg)", async (_name, override) => {
+    const ref = await fresh(T_A, "vg-bind");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "binding", previous_version_id: ref.version_id }));
+    const good = { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id };
+    // kontroll: uten overstyring er raden gyldig på innsettingstidspunktet (kun de utsatte kontrollene gjenstår ved commit, og transaksjonen rulles tilbake)
+    expect(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, good))).toBeNull();
+    expectCode(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { ...good, ...override })), "expert_registry:content_binding_mismatch");
+  });
+
+  it("kolonnen expert_id må være den samme som i teksten (content_binding_mismatch) også når eksperten finnes", async () => {
+    const ref = await fresh(T_A, "vg-bind-a");
+    const other = await fresh(T_A, "vg-bind-b");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "binding-expert", previous_version_id: ref.version_id }));
+    expectCode(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: other.expert_id, canonical: c.canonical, previous: ref.version_id })), "expert_registry:content_binding_mismatch");
+  });
+
+  it("hvert felt i ekspertens identitet for seg: en tekst som endrer domene, anskaffelsesmodus eller noe i scope (art, eier, selskap, tilgang) gir expert_identity_mismatch", async () => {
+    const ref = await fresh(T_A, "vg-ident");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "identitet", previous_version_id: ref.version_id }));
+    type Loose = { expert: { domain: string; acquisition_mode: string; jurisdictions: string[]; scope: Record<string, string | null> } };
+    const edited = (edit: (pack: Loose) => void): string => {
+      const pack = JSON.parse(c.canonical) as Loose;
+      edit(pack);
+      return JSON.stringify(pack);
+    };
+    const cases: Array<[string, string]> = [
+      ["domain", edited((p) => { p.expert.domain = "other_domain"; })],
+      ["acquisition_mode", edited((p) => { p.expert.acquisition_mode = "assisted_research"; })],
+      ["scope.kind", edited((p) => { p.expert.scope["kind"] = "restricted"; })],
+      ["scope.owner_ref", edited((p) => { p.expert.scope["owner_ref"] = "company:annen"; })],
+      ["scope.company_ref", edited((p) => { p.expert.scope["company_ref"] = "company:annen"; })],
+      ["scope.access_ref", edited((p) => { p.expert.scope["access_ref"] = "acl:ny"; })],
+      ["jurisdictions (utvidet)", edited((p) => { p.expert.jurisdictions = [...p.expert.jurisdictions, "NO"]; })]
+    ];
+    for (const [name, canonical] of cases) {
+      const failure = await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical, previous: ref.version_id }));
+      expect(failure, name).not.toBeNull();
+      expect(failure?.message, name).toContain("expert_registry:expert_identity_mismatch");
+    }
+    // kontroll: den uendrede teksten passerer identitetskontrollen
+    expect(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id }))).toBeNull();
+  });
+
+  it("jurisdiksjonene må være samme MENGDE i begge retninger: en tekst som har færre enn ekspertens gir også expert_identity_mismatch", async () => {
+    const expert_id = uid("vg-jur2");
+    const first = await registerOk(h, T_A, draftPack({ expert_id, scope: companyScope(T_A), jurisdictions: ["GLOBAL", "NO"], variant: "to" }));
+    const narrower = compiled(draftPack({ expert_id, scope: companyScope(T_A), jurisdictions: ["GLOBAL"], variant: "en", previous_version_id: first.plan.version_id }));
+    expectCode(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id, canonical: narrower.canonical, previous: first.plan.version_id })), "expert_registry:expert_identity_mismatch");
+    const same = compiled(draftPack({ expert_id, scope: companyScope(T_A), jurisdictions: ["GLOBAL", "NO"], variant: "samme", previous_version_id: first.plan.version_id }));
+    expect(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id, canonical: same.canonical, previous: first.plan.version_id }))).toBeNull();
+  });
+
+  it("canonical_json har et tak på 2 MiB i databasen (expert_versions_size_ck): nøyaktig taket er lov, én byte mer nektes", async () => {
+    const ref = await fresh(T_A, "vg-size");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "stor", previous_version_id: ref.version_id }));
+    const padded = (bytes: number): string => {
+      const base = Buffer.byteLength(JSON.stringify({ ...(JSON.parse(c.canonical) as object), pad: "" }), "utf8");
+      return JSON.stringify({ ...(JSON.parse(c.canonical) as object), pad: "x".repeat(bytes - base) });
+    };
+    const limit = 2_097_152;
+    const atLimit = padded(limit);
+    expect(Buffer.byteLength(atLimit, "utf8")).toBe(limit);
+    expect(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: atLimit, previous: ref.version_id }))).toBeNull();
+    const over = padded(limit + 1);
+    expect(Buffer.byteLength(over, "utf8")).toBe(limit + 1);
+    expectCode(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: over, previous: ref.version_id })), "expert_versions_size_ck");
+  }, 60_000);
+
+  it("antall projeksjonsrader må stemme med versjonens tellere, hver for seg: for få claims, for få kilder og for mange claims nektes ved commit, riktige tall committer", async () => {
+    const ref = await fresh(T_A, "vg-count");
+    const c = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "teller", previous_version_id: ref.version_id }));
+    const claims = projectClaims(c.pack);
+    const sources = projectSources(c.pack);
+    expect([claims.length, sources.length]).toEqual([3, 2]);
+    const meta = actorMetaOf({ person_id: P_A, source: "test" });
+    const attempt = (claimRows: typeof claims, sourceRows: typeof sources): Promise<void> =>
+      asApp(h.db, T_A, async (cl) => {
+        const versionId = await insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: c.canonical, previous: ref.version_id });
+        await insertClaims(cl, T_A, { version_id: versionId, expert_id: ref.expert_id, space: "business", claims: claimRows, meta });
+        await insertSources(cl, T_A, { version_id: versionId, expert_id: ref.expert_id, space: "business", sources: sourceRows, meta });
+        await insertTransition(cl, T_A, { expert_id: ref.expert_id, version_id: versionId, space: "business", kind: "registered", idempotency_key: `reg-${versionId}`, meta });
+      });
+    await expect(attempt(claims.slice(0, 2), sources)).rejects.toThrow(/projection_incomplete/);
+    await expect(attempt(claims, sources.slice(0, 1))).rejects.toThrow(/projection_incomplete/);
+    await expect(attempt([...claims, { ...claims[0]!, claim_id: "c-extra" }], sources)).rejects.toThrow(/projection_incomplete/);
+    await expect(attempt(claims, [...sources, { ...sources[0]!, source_id: "src-extra" }])).rejects.toThrow(/projection_incomplete/);
+    await expect(attempt(claims, sources)).resolves.toBeUndefined();
+  });
+
+  it("en privat ekspert må ligge i minnerommet `personal`, og ingen annen scope kan ligge der (experts_private_space_ck)", async () => {
+    const insertExpert = (space: string, kind: string, owner: string, company: string | null, person: string | null): Promise<DbFailure | null> =>
+      probeOf(T_A, (cl) =>
+        cl.query(
+          `INSERT INTO experts (tenant_id, expert_id, memory_space_id, domain, jurisdictions, scope_kind, scope_owner_ref, scope_company_ref, owner_person_id, acquisition_mode, actor_ref, source)
+           VALUES ($1, $2, $3, 'saas_pricing', '{GLOBAL}', $4, $5, $6, $7, 'manual_curated', 'user:person-a', 'test')`,
+          [T_A, uid("space-ck"), space, kind, owner, company, person]
+        )
+      );
+    expectCode(await insertExpert("business", "private", "user:person-a", `company:${T_A}`, "person-a"), "experts_private_space_ck");
+    expectCode(await insertExpert("personal", "company", `company:${T_A}`, `company:${T_A}`, null), "experts_private_space_ck");
+    // kontroll: riktige kombinasjoner er gyldige på innsettingstidspunktet (den utsatte kontrollen «ekspert uten versjon» gjenstår ved commit, og transaksjonen rulles tilbake)
+    expect(await insertExpert("personal", "private", "user:person-a", `company:${T_A}`, "person-a")).toBeNull();
+    expect(await insertExpert("business", "company", `company:${T_A}`, `company:${T_A}`, null)).toBeNull();
+  });
+
+  it("hver overgangsart bærer nøyaktig sine egne felt (expert_version_transitions_shape_ck): freshness_checked uten utfall, og et utfall på feil art, nektes", async () => {
+    const ref = await fresh(T_A, "tr-shape");
+    const insertRaw = (kind: string, outcome: string | null, reason: string | null): Promise<DbFailure | null> =>
+      probeOf(T_A, (cl) =>
+        cl.query(
+          `INSERT INTO expert_version_transitions (tenant_id, expert_id, version_id, memory_space_id, kind, freshness_outcome, recall_reason, actor_ref, source, idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'service:system', 'test', $8)`,
+          [T_A, ref.expert_id, ref.version_id, ref.space, kind, outcome, reason, uid("shape")]
+        )
+      );
+    expectCode(await insertRaw("freshness_checked", null, null), "expert_version_transitions_shape_ck");
+    expectCode(await insertRaw("freshness_checked", "verified", "factual_defect"), "expert_version_transitions_shape_ck");
+    expect(await insertRaw("freshness_checked", "verified", null)).toBeNull();
+  });
+
+  it("alle åtte tabeller har en BEFORE TRUNCATE-trigger på setningsnivå (hver for seg, uavhengig av CASCADE-testen)", async () => {
+    // tgtype: 1 = rad, 2 = BEFORE, 32 = TRUNCATE; en BEFORE TRUNCATE-setningstrigger er altså 34 (maske 35)
+    const r = await h.db.adminPool.query<{ relname: string; n: string }>(
+      `SELECT c.relname, count(*)::text AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE NOT t.tgisinternal AND c.relname = ANY($1) AND (t.tgtype & 35) = 34 GROUP BY c.relname`,
+      [[...TABLES]]
+    );
+    expect(Object.fromEntries(r.rows.map((x) => [x.relname, x.n]))).toEqual(Object.fromEntries(TABLES.map((t) => [t, "1"])));
   });
 
   it("en versjon med ufullstendige projeksjoner kan ikke committes (projection_incomplete)", async () => {
