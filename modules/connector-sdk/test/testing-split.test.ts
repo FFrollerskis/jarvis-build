@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import * as main from "../src/index.ts";
 import * as testing from "../src/testing.ts";
 // @ts-expect-error -- harness-typer finnes kun i testing-inngangen: typecheck feiler hvis hovedinngangen begynner å eksportere dem (og `ContractAdapter` mangler da feilen her)
@@ -26,18 +27,54 @@ const HARNESS_SYMBOLS = ["FAKE_DEFECTS", "createFakeConnector", "VirtualClock", 
 /** Mønstre for test-doubles: Fake*, create*Fake*, FAKE_*, Virtual*, Scripted*, InMemory*, Mock*, Canary. */
 const DOUBLE_PATTERNS: readonly RegExp[] = [/^Fake/, /Fake/, /^FAKE_/, /^Virtual/, /^Scripted/, /^InMemory/, /^Mock/, /Canary/i, /^create.*Fake/];
 
-/** Alle kildefiler som nås fra en inngang via relative importer (også `import type` - strengere enn kjøretidsgrafen). */
-function importGraph(entry: string): Set<string> {
-  const seen = new Set<string>();
+/** Hva en grafvandring fant: filene som nås, hver fils literale spesifikatorer, uavgjørbare innlastinger og relative spesifikatorer som ikke løste seg til en kildefil. */
+export interface ImportWalk {
+  readonly files: Set<string>;
+  readonly specs: Array<{ readonly file: string; readonly spec: string }>;
+  readonly opaque: Array<{ readonly file: string; readonly load: OpaqueLoad }>;
+  readonly unresolved: Array<{ readonly file: string; readonly spec: string }>;
+}
+
+/** Den kildefilen en relativ spesifikator peker på (med eller uten filendelse, mappe-`index.ts`, `.js` -> `.ts`), eller `null` når ingen slik fil finnes. */
+function resolveRelative(from: string, spec: string): string | null {
+  const target = resolve(dirname(from), spec);
+  for (const candidate of [target, `${target}.ts`, join(target, "index.ts"), target.replace(/\.m?js$/, ".ts")]) {
+    if (/\.(ts|mts|cts)$/.test(candidate) && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Alle kildefiler som nås fra en inngang via relative modulreferanser av ALLE former, funnet med TypeScript-parseren (`scanModuleReferences`, ikke en regex): `import`/`export ... from` (også `import type`: strengere enn kjøretidsgrafen),
+ * side-effekt-import, literal `import()`, `require()`, `import x = require()` og `createRequire(...)()`. En relativ spesifikator som ikke løser seg til en fil står i `unresolved` (aldri stille hoppet over). Bare spesifikatorer
+ * som peker ut av pakken (pakkenavn, `node:`) følges ikke, men står i `specs` så de kan sjekkes. Uavgjørbare innlastinger (beregnet spesifikator, alias, lagret `createRequire`, `eval`/`new Function`) samles i `opaque`.
+ */
+export function walkImports(entry: string): ImportWalk {
+  const files = new Set<string>();
+  const specs: Array<{ file: string; spec: string }> = [];
+  const opaque: Array<{ file: string; load: OpaqueLoad }> = [];
+  const unresolved: Array<{ file: string; spec: string }> = [];
   const stack = [entry];
   while (stack.length > 0) {
     const file = stack.pop()!;
-    if (seen.has(file)) continue;
-    seen.add(file);
-    const text = readFileSync(file, "utf8");
-    for (const m of text.matchAll(/\bfrom\s*"(\.{1,2}\/[^"]+)"/g)) stack.push(resolve(dirname(file), m[1]!));
+    if (files.has(file)) continue;
+    files.add(file);
+    const scan = scanModuleReferences(file, readFileSync(file, "utf8"));
+    for (const load of scan.opaque) opaque.push({ file, load });
+    for (const spec of scan.literal) {
+      specs.push({ file, spec });
+      if (!spec.startsWith(".")) continue;
+      const next = resolveRelative(file, spec);
+      if (next === null) unresolved.push({ file, spec });
+      else stack.push(next);
+    }
   }
-  return seen;
+  return { files, specs, opaque, unresolved };
+}
+
+/** Alle kildefiler som nås fra en inngang (se `walkImports`). */
+function importGraph(entry: string): Set<string> {
+  return walkImports(entry).files;
 }
 
 const rel = (p: string): string => relative(PKG, p).split(sep).join("/");
@@ -78,21 +115,97 @@ describe("hovedinngangen har ingen fake-/harness-symboler (D-396)", () => {
   });
 });
 
-describe("import-grafen: hovedinngangen når aldri contract/ eller testing.ts", () => {
-  const graph = [...importGraph(join(SRC, "index.ts"))].map(rel);
+describe("import-grafen: hovedinngangen når aldri contract/ eller testing.ts, uansett importform", () => {
+  const walk = walkImports(join(SRC, "index.ts"));
+  const graph = [...walk.files].map(rel);
 
-  it("ingen fil som nås fra src/index.ts ligger i src/contract/ eller er src/testing.ts", () => {
+  it("ingen fil som nås fra src/index.ts (statisk, `export ... from`, side-effekt, literal `import()`/`require()`/`createRequire()()`) ligger i src/contract/ eller er src/testing.ts", () => {
     expect(graph.filter((f) => f.startsWith("src/contract/") || f === "src/testing.ts")).toEqual([]);
   });
 
-  it("grafen er ikke tom (testen er ikke vakuøs): manifest, validator, vakt og gjeld er med", () => {
+  it("ingen fil som nås fra src/index.ts har en spesifikator som peker til test-/harness-koden, heller ikke via pakkens eget navn (`@jarvis/connector-sdk/testing`) eller en relativ sti til contract/, test/ eller scripts/", () => {
+    const offenders = walk.specs.filter(({ file, spec }) => reachesSdkTesting(spec, file)).map(({ file, spec }) => `${rel(file)}: ${spec}`);
+    expect(offenders).toEqual([]);
+  });
+
+  it("hver relative spesifikator i grafen løser seg til en kildefil (ingen blir stille hoppet over)", () => {
+    expect(walk.unresolved.map(({ file, spec }) => `${rel(file)}: ${spec}`)).toEqual([]);
+  });
+
+  it("ingen fil som nås fra src/index.ts har en innlasting statisk analyse ikke kan avgjøre (beregnet spesifikator, require-alias, lagret createRequire, eval/new Function)", () => {
+    expect(walk.opaque.map(({ file, load }) => `${rel(file)}:${load.line}: ${load.form}: ${load.code}`)).toEqual([]);
+  });
+
+  it("grafen er ikke tom (testen er ikke vakuøs): manifest, validator, vakt og gjeld er med, og hver fil er faktisk skannet", () => {
     for (const f of ["src/manifest.ts", "src/validate.ts", "src/guard.ts", "src/debt.ts", "src/health-state.ts", "src/manifests/github.ts"]) expect(graph, f).toContain(f);
+    expect(graph.length).toBeGreaterThanOrEqual(10);
+    expect(walk.specs.length).toBeGreaterThanOrEqual(graph.length - 1); // hver fil unntatt inngangen er nådd via minst én spesifikator
   });
 
   it("testing-inngangen når kittet, harnessen og klokken, og de når ikke tilbake til hovedbarrelen (src/index.ts)", () => {
     const t = [...importGraph(join(SRC, "testing.ts"))].map(rel);
     for (const f of ["src/contract/kit.ts", "src/contract/fake.ts", "src/contract/clock.ts", "src/contract/scoring.ts"]) expect(t, f).toContain(f);
     expect(t).not.toContain("src/index.ts");
+  });
+});
+
+describe("grafvandreren følger hver importform og melder det den ikke kan avgjøre (selvtest på en konstruert filtre)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "connector-sdk-walk-"));
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+  const write = (name: string, code: string): string => {
+    const file = join(dir, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, code);
+    return file;
+  };
+  const leaf = (name: string): string => write(name, "export const leaf = 1;\n");
+  const names = (walk: ImportWalk): string[] => [...walk.files].map((f) => relative(dir, f).split(sep).join("/")).sort();
+
+  it("hver literal form fører til målfilen: import, import type, side-effekt, export *, export { } from, import(), require(), import x = require(), createRequire()(), mal-literal, uten filendelse og mappe-index", () => {
+    leaf("t/a.ts"); leaf("t/b.ts"); leaf("t/c.ts"); leaf("t/d.ts"); leaf("t/e.ts"); leaf("t/f.ts"); leaf("t/g.ts"); leaf("t/h.ts"); leaf("t/i.ts"); leaf("t/j.ts"); leaf("t/k/index.ts");
+    const entry = write("entry.ts", [
+      'import { leaf } from "./t/a.ts";', 'import type { X } from "./t/b.ts";', 'import "./t/c.ts";', 'export * from "./t/d.ts";', 'export { leaf as other } from "./t/e.ts";',
+      'const lazy = () => import("./t/f.ts");', 'const eager = require("./t/g.ts");', 'import h = require("./t/h.ts");', 'const made = createRequire(import.meta.url)("./t/i.ts");',
+      "const tpl = () => import(`./t/j.ts`);", 'import "./t/k";', "void [leaf, lazy, eager, h, made, tpl];"
+    ].join("\n"));
+    const walk = walkImports(entry);
+    expect(names(walk)).toEqual(["entry.ts", "t/a.ts", "t/b.ts", "t/c.ts", "t/d.ts", "t/e.ts", "t/f.ts", "t/g.ts", "t/h.ts", "t/i.ts", "t/j.ts", "t/k/index.ts"]);
+    expect(walk.unresolved).toEqual([]);
+    expect(walk.opaque).toEqual([]);
+  });
+
+  it("flere nivåer følges (en fil nådd via en annen), og en syklus gir ingen uendelig løkke", () => {
+    write("deep/a.ts", 'import "./b.ts";\n');
+    write("deep/b.ts", 'export * from "./c.ts";\n');
+    write("deep/c.ts", 'import "./a.ts";\nimport "./d.ts";\n');
+    leaf("deep/d.ts");
+    expect(names(walkImports(join(dir, "deep", "a.ts")))).toEqual(["deep/a.ts", "deep/b.ts", "deep/c.ts", "deep/d.ts"]);
+  });
+
+  it("en relativ spesifikator uten fil er `unresolved` (ikke hoppet over), og pakkespesifikatorer følges ikke men står i `specs`", () => {
+    const entry = write("odd.ts", 'import "./missing.ts";\nimport "node:fs";\nimport "@jarvis/connector-sdk/testing";\n');
+    const walk = walkImports(entry);
+    expect(walk.unresolved.map((u) => u.spec)).toEqual(["./missing.ts"]);
+    expect(walk.specs.map((s) => s.spec).sort()).toEqual(["./missing.ts", "@jarvis/connector-sdk/testing", "node:fs"]);
+    expect(names(walk)).toEqual(["odd.ts"]);
+    expect(reachesSdkTesting("@jarvis/connector-sdk/testing", entry)).toBe(true);
+  });
+
+  it("uavgjørbare innlastinger i en fil som nås meldes (beregnet spesifikator, alias, lagret createRequire, eval, new Function), også to nivåer ned", () => {
+    const forms: Array<[string, string, OpaqueForm]> = [
+      ["computed", 'export const f = () => import(("./contract/" + "kit") + ".ts");', "computed_specifier"],
+      ["alias", "export const r = require;", "require_alias"],
+      ["stored", 'import { createRequire as make } from "node:module";\nexport const m = make;', "stored_require_factory"],
+      ["evaluated", 'export const e = () => eval("1");', "dynamic_code"],
+      ["constructed", 'export const c = () => new Function("return 1");', "dynamic_code"]
+    ];
+    for (const [name, code, form] of forms) {
+      write(`op/${name}.ts`, code);
+      const entry = write(`op/${name}-entry.ts`, `import "./${name}.ts";\n`);
+      const walk = walkImports(entry);
+      expect(walk.opaque.map((o) => o.load.form), name).toContain(form);
+      expect(names(walk), name).toContain(`op/${name}.ts`);
+    }
   });
 });
 
