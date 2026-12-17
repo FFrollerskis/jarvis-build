@@ -289,6 +289,9 @@ describe("feilkoder", () => {
     expect(mapped({ code: "23505", constraint: "expert_version_transitions_approval_once", message: "dup" }).code).toBe("approval_replayed");
     for (const c of ["expert_version_transitions_idempotency_key", "expert_evals_idempotency_key", "expert_recall_events_idempotency_key"]) expect(mapped({ code: "23505", constraint: c, message: "dup" }).code).toBe("idempotency_conflict");
     expect(mapped({ code: "23505", constraint: "expert_versions_pkey", message: "dup" }).code).toBe("version_exists");
+    // samme ekspert-id i det andre minnerommet: primærnøkkelen på experts er siste skanse og gir samme lukkede kode som oppslaget før skrivingen
+    expect(mapped({ code: "23505", constraint: "experts_pkey", message: "dup" })).toMatchObject({ code: "expert_identity_mismatch", detail: "space" });
+    expect(mapped({ code: "23505", constraint: "experts_space_key", message: "dup" }).code).toBe("concurrent_write");
     expect(mapped({ code: "23505", constraint: "something_else", message: "dup" }).code).toBe("concurrent_write");
     expect(mapped({ code: "23514", message: "check constraint violated with a value" }).code).toBe("database_constraint");
     expect(mapped({ code: "42501", message: "new row violates row-level security policy for table experts" }).code).toBe("tenant_mismatch");

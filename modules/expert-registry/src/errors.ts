@@ -103,6 +103,8 @@ export function mapDatabaseError(error: unknown): unknown {
     if (constraint === "expert_version_transitions_approval_once") return new RegistryError("approval_replayed");
     if (IDEMPOTENCY_CONSTRAINTS.has(constraint)) return new RegistryError("idempotency_conflict");
     if (constraint === "expert_versions_pkey") return new RegistryError("version_exists");
+    // samme ekspert-id finnes allerede i det ANDRE minnerommet (den smale skrivetransaksjonen ser kun pakkens eget rom): primærnøkkelen på `experts` er siste skanse etter oppslaget i `service.ts`, og gir samme lukkede kode som det
+    if (constraint === "experts_pkey") return new RegistryError("expert_identity_mismatch", "space");
     return new RegistryError("concurrent_write");
   }
   if (e?.code === "23514") return new RegistryError("database_constraint");

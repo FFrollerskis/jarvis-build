@@ -8,7 +8,7 @@ import { isDriverError, isRegistryError, mapDatabaseError, type RegistryErrorCod
 import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type PackFacts } from "./projections.ts";
 import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import {
-  findExpert, findTransitionByKey, findVersion, inRegistryTx, insertClaims, insertExpert, insertSources, insertTransition, insertVersion, lockExpert, spaceForScope, versionExistsForExpert,
+  findExpert, findExpertSpace, findTransitionByKey, findVersion, inRegistryTx, insertClaims, insertExpert, insertSources, insertTransition, insertVersion, lockExpert, spaceForScope, versionExistsForExpert,
   type RegistrySpace
 } from "./store.ts";
 import { actorMetaOf, assertIdempotencyKey, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
@@ -164,6 +164,11 @@ export async function registerVersion(deps: RegistryWriteDeps, request: Register
     const scope = await deps.scopes.resolve(request.tenant_id, prepared.pack.expert.scope);
     if (!scope.ok) return reject("scope_unresolvable");
     const key = request.idempotency_key ?? registerKey(prepared.version_id);
+
+    // Identiteten gjelder på tvers av de to minnerommene. Skrivetransaksjonen under er smal (kun pakkens eget rom) og ser ikke en ekspert med samme id i det ANDRE rommet; derfor slås eksperten opp i en egen, liten lesetransaksjon med begge rom,
+    // FØR skrivingen og FØR dry-run-grenen: dry-run og ekte kjøring gir samme lukkede svar, og ingenting skrives. Primærnøkkelen på `experts` er siste skanse (`mapDatabaseError`) for en registrering i det andre rommet mellom oppslaget og skrivingen.
+    const existingSpace = await findExpertSpace(deps.pool, request.tenant_id, prepared.facts.expert_id);
+    if (existingSpace !== null && existingSpace !== prepared.space) return reject("expert_identity_mismatch", "space");
 
     return await inRegistryTx(deps.pool, request.tenant_id, [prepared.space], async (client): Promise<RegisterResult> => {
       const f = prepared.facts;

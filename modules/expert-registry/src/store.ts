@@ -64,6 +64,19 @@ export async function findExpert(client: pg.PoolClient, tenantId: string, expert
   return r.rows[0] ?? null;
 }
 
+const BOTH_SPACES: readonly RegistrySpace[] = ["personal", "business"];
+
+/**
+ * Minnerommet en ekspert ligger i (`null` = finnes ikke), slått opp i en EGEN, liten lesetransaksjon med BEGGE rom i konteksten. Skrivetransaksjonen er bevisst smal (kun pakkens eget rom: RLS er grensen) og kan derfor ikke se en ekspert med samme id i det
+ * andre rommet; dette oppslaget lukker det hullet FØR skrivingen og FØR dry-run-grenen. Kun SELECT: skriver ingenting og tar ingen lås.
+ */
+export async function findExpertSpace(pool: pg.Pool, tenantId: string, expertId: string): Promise<RegistrySpace | null> {
+  return inRegistryTx(pool, tenantId, BOTH_SPACES, async (client) => {
+    const r = await client.query<{ memory_space_id: RegistrySpace }>("SELECT memory_space_id FROM experts WHERE tenant_id = $1 AND expert_id = $2", [tenantId, expertId]);
+    return r.rows[0]?.memory_space_id ?? null;
+  });
+}
+
 export async function listExpertRows(client: pg.PoolClient, tenantId: string): Promise<ExpertRow[]> {
   const r = await client.query<ExpertRow>(`SELECT ${EXPERT_COLUMNS} FROM experts WHERE tenant_id = $1 ORDER BY expert_id`, [tenantId]);
   return r.rows;
