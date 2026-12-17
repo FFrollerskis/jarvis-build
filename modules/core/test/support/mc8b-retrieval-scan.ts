@@ -27,7 +27,8 @@ const RETURNING_READ = /\b(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\b[\s\S]{0,6000}
 const CONTENT_COLUMNS = /(^|[\s,.(])(?:\*|content|body|text|summary|subject|title|payload|transcript|excerpt|snippet|description|notes?|data|value|raw|embedding|blob)(?=$|[\s,)])/i;
 /**
  * `COPY <tabell> [(kolonner)] TO STDOUT | PROGRAM | '<fil>'` (fiksrunde 2, F7): tabellformen av COPY leser hele tabellen. Spørringsformen `COPY (SELECT ... FROM ...) TO` har SELECT ... FROM og treffes allerede; `COPY ... FROM` er en
- * innlasting og er ikke en lesing. Formen kreves HEL (navn, valgfri kolonneliste, `TO` og ett av målene), slik at vanlig tekst som «copy settings to the clipboard» ikke treffer. Et innsatt tabellnavn i en malstreng
+ * innlasting og er ikke en lesing. Formen kreves HEL (navn, valgfri kolonneliste, `TO` og ett av målene), slik at vanlig tekst som «copy settings to the clipboard» ikke treffer. KJENT FALSK POSITIV (fiksrunde 3, F6): prosa i en strengliteral
+ * som har HELE formen (`copy <ord> to program`, `copy <ord> to '...'`) treffer også; den må klassifiseres eller omformuleres (snubletråden feiler mot den trygge siden). Et innsatt tabellnavn i en malstreng
  * (`COPY ${t} TO STDOUT`) har bare linjeskiftet mellom delene igjen (delene settes sammen med `\n`), og godtas derfor som navn.
  */
 const COPY_READ = /(?:^|[;(\s])COPY(?:\s+"?[a-z_]\w*"?(?:\s*\.\s*"?[a-z_]\w*"?)?|[ \t]*\n\s*)\s*(?:\([^)]*\)\s*)?TO\s+(?:STDOUT\b|PROGRAM\b|')/i;

@@ -263,6 +263,20 @@ describe("F3 (b): nedstengingsdrain (falsk prosess)", () => {
     expect(proc.listenerCount("SIGTERM")).toBe(0);
   });
 
+  it("deltakeren i koordinatoren heter `retrieval_guard` (kun diagnostikk, men pinnet: en omdøping er en bevisst, synlig endring), uansett antall vakter (delta-review 2, B21)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { proc } = fakeProc();
+    const coordinator = (): { participants: Set<{ name: string }> } | undefined => (proc as unknown as Record<symbol, { participants: Set<{ name: string }> } | undefined>)[Symbol.for("jarvis.signal-drain.v1")];
+    expect(coordinator()).toBeUndefined(); // lazy: ingen koordinator og ingen deltaker før det første bruddet
+    const guards = [RetrievalGuard.forPool(fakePool().pool, { shutdownProc: proc }), RetrievalGuard.forPool(fakePool().pool, { shutdownProc: proc })];
+    for (const g of guards) g.admit(foreign(), scope());
+    expect([...(coordinator()?.participants ?? [])].map((p) => p.name)).toEqual(["retrieval_guard"]);
+    for (const g of guards) {
+      await g.drain();
+      g.detachFromShutdown();
+    }
+  });
+
   it("SIGINT gir det samme som SIGTERM", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { proc, calls } = fakeProc();
