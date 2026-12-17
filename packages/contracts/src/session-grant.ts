@@ -152,7 +152,12 @@ export const DeviceEnrollmentDenialReasonSchema = z.enum([
    * WP-S1 (JARVIS-111): en enhet med lavere tillit (typen har ingen step-up-kanal) kan ikke vitne for å re-nøkle en ANNEN enhet som har en step-up-kanal; da ville en kompromittert Watch/stemme-enhet kunne overta en
    * iPhone/Mac/nettleser-enhet og dermed omgå kanalbindingen. Kun i modus `enforce` (i `observe` tillates det og revideres som «ville nektet»).
    */
-  "authorizing_device_kind_not_allowed"
+  "authorizing_device_kind_not_allowed",
+  /**
+   * WP-SECFIX2 (F10-1, E1): en signatur fra en enhet kan kun opprette en NY enhet. Å bytte nøkkel på en EKSISTERENDE enhetsrad (en annen enhets, enhetens egen eller en nøkkelløs seed-rad) krever eierens engangsbillett
+   * (`enrollment_ticket`) for den raden, i ALLE moduser (ikke bare `enforce`).
+   */
+  "enrollment_ticket_required"
 ]);
 export type DeviceEnrollmentDenialReason = z.infer<typeof DeviceEnrollmentDenialReasonSchema>;
 
@@ -180,8 +185,11 @@ const EnrollmentDeviceIdSchema = z.string().refine(isNewDeviceId, { message: "de
 /**
  * Enhetsbeviset som kan AUTORISERE en innrullering: en fersk challenge/respons
  * fra en enhet som ALLEREDE er innrullert på samme person i samme tenant.
- * Dekker både «legg til ny enhet fra en jeg allerede har» og «roter nøkkelen
- * på denne enheten» (en enhet kan autorisere sin egen re-nøkling).
+ * Dekker «legg til ny enhet fra en jeg allerede har». WP-SECFIX2 (E1): beviset
+ * kan IKKE rotere nøkkelen på en eksisterende rad, heller ikke enhetens egen;
+ * det krever eierens billett (`enrollment_ticket_required`).
+ * WP-SECFIX2: challengen må være utstedt for formålet `enroll`, og signaturen
+ * dekker SHA-256 av den NYE nøkkelen (`buildDeviceProofMessage`).
  */
 export const EnrollmentDeviceProofSchema = z
   .object({

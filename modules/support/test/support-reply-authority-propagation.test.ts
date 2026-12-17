@@ -101,8 +101,10 @@ class BusinessInternalSecretProviderPlusEmail extends BusinessInternalSecretProv
 }
 
 async function replyParams(support: SupportService, tenantId: string, idemSuffix: string) {
-  const ticket = await support.createTicket(tenantId, "business", { subject: `Authority ${idemSuffix}` });
   const input = { to: `kunde-${idemSuffix}@example.no`, subject: "Re: Authority", body: "Svar" };
+  // WP-SECFIX1 (L3 b): mottakeren må stå på saken - saken får en kontakt med mottakerens adresse.
+  const contact = await new BusinessService(appPool).createContact(tenantId, "business", { name: "Kunde", email: input.to });
+  const ticket = await support.createTicket(tenantId, "business", { subject: `Authority ${idemSuffix}`, contact_id: contact.contact_id });
   return {
     ticket, input,
     parameters: {

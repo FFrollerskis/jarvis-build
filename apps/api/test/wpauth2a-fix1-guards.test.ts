@@ -2,8 +2,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { agreementsClassCAdapters } from "@jarvis/agreements";
 import { businessClassCAdapters } from "@jarvis/business";
+import { commsClassCAdapters } from "@jarvis/comms";
 import { growthClassCAdapters } from "@jarvis/growth";
+import { operationsClassCAdapters } from "@jarvis/operations";
+import { productClassCAdapters } from "@jarvis/product";
 import {
   assessClassCAdapterReads,
   defaultClassCAdapters,
@@ -25,7 +29,10 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 
 const defs = productionClassCUniverse();
-const adapters: ClassCAdapter[] = [...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters()];
+const adapters: ClassCAdapter[] = [
+  ...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters(),
+  ...operationsClassCAdapters(), ...productClassCAdapters(), ...agreementsClassCAdapters(), ...commsClassCAdapters()
+];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // A-L6: alle lesinger en adapter kan foreta er klasse A-lesehandlinger (eller handlingens egen preflight_action)
@@ -47,7 +54,43 @@ const SAMPLES: Record<string, ClassCAdapterReadSample[]> = {
   "drive.move": [{ parameters: { file_id: "file-1", new_parent_folder_id: "folder-b" }, mutation: { external_id: "file-1", data: null } }],
   "drive.trash": [{ parameters: { file_id: "file-1" }, mutation: { external_id: "file-1", data: null } }],
   "growth.set_campaign_status": [{ parameters: { tenant_id: "tenant-x", campaign_id: "camp-1", status: "active" }, mutation: { external_id: "camp-1", data: null } }],
-  "business.update_lead_status": [{ parameters: { tenant_id: "tenant-x", lead_id: "lead-1", status: "qualified" }, mutation: { external_id: "lead-1", data: null } }]
+  "business.update_lead_status": [{ parameters: { tenant_id: "tenant-x", lead_id: "lead-1", status: "qualified" }, mutation: { external_id: "lead-1", data: null } }],
+  // WP-AUTH2b del 1 (17 nye adaptere)
+  "business.close_lead": [
+    { parameters: { tenant_id: "tenant-x", lead_id: "lead-1", outcome: "converted" }, mutation: { external_id: "lead-1", data: null } },
+    { parameters: { tenant_id: "tenant-x", lead_id: "lead-1", outcome: "disqualified", reason: "ikke aktuell" }, mutation: { external_id: "lead-1", data: null } }
+  ],
+  "business.close_opportunity": [{ parameters: { tenant_id: "tenant-x", opportunity_id: "opp-1", outcome: "won", final_value_ore: 1000 }, mutation: { external_id: "opp-1", data: null } }],
+  "business.delete_lead": [{ parameters: { tenant_id: "tenant-x", lead_id: "lead-1" }, mutation: { external_id: "lead-1", data: { deleted: true, entity_id: "lead-1" } } }],
+  "business.delete_opportunity": [{ parameters: { tenant_id: "tenant-x", opportunity_id: "opp-1" }, mutation: { external_id: "opp-1", data: { deleted: true, entity_id: "opp-1" } } }],
+  "business.update_opportunity_stage": [{ parameters: { tenant_id: "tenant-x", opportunity_id: "opp-1", stage: "proposal" }, mutation: { external_id: "opp-1", data: null } }],
+  "business.resolve_open_loop": [{ parameters: { tenant_id: "tenant-x", open_loop_id: "loop-1", resolution_reason: "løst", outcome: "acted" }, mutation: { external_id: "loop-1", data: null } }],
+  "business.defer_open_loop": [{ parameters: { tenant_id: "tenant-x", open_loop_id: "loop-1", due_at: "2030-01-01T10:00:00Z" }, mutation: { external_id: "loop-1", data: null } }],
+  "growth.set_experiment_status": [{ parameters: { tenant_id: "tenant-x", experiment_id: "exp-1", status: "running" }, mutation: { external_id: "exp-1", data: null } }],
+  "growth.conclude_experiment": [{ parameters: { experiment_id: "exp-1", decided_by: "owner", verdict: "winner", winner_variant_id: "var-1" }, mutation: { external_id: "out-1", data: null } }],
+  "operations.set_status": [{ parameters: { tenant_id: "tenant-x", task_id: "task-1", status: "in_progress" }, mutation: { external_id: "task-1", data: null } }],
+  "operations.escalate_task": [{ parameters: { tenant_id: "tenant-x", task_id: "task-1" }, mutation: { external_id: "task-1", data: null } }],
+  "product.set_status": [{ parameters: { tenant_id: "tenant-x", item_id: "item-1", status: "triaged" }, mutation: { external_id: "item-1", data: null } }],
+  "contract.set_status": [{ parameters: { tenant_id: "tenant-x", contract_id: "contract-1", status: "review" }, mutation: { external_id: "contract-1", data: null } }],
+  "drive.create_folder": [
+    { parameters: { name: "ny-mappe" }, mutation: { external_id: "folder-9", data: null } },
+    { parameters: { name: "ny-mappe", parent_folder_id: "folder-a" }, mutation: { external_id: "folder-9", data: null } }
+  ],
+  "comms.contacts_create": [{ parameters: { given_name: "Syntetisk", emails: ["syntetisk@example.test"] }, mutation: { external_id: "people/c100", data: null } }],
+  "comms.contacts_update": [{ parameters: { resource_name: "people/c100", etag: "etag-1", given_name: "Syntetisk" }, mutation: { external_id: "people/c100", data: null } }],
+  "comms.edit_message": [{
+    parameters: { request_id: "req-edit-0001", channel: "slack", account_ref: "acct-1", recipient: "C0SYNTH01", target_message_id: "1700000000.000100", text: "Ny tekst" },
+    mutation: { external_id: "1700000000.000100", data: { status: "sent" } }
+  }],
+  // WP-AUTH2b del 2 (D-41-kapabilitet): tre nye adaptere (alle lesinger er eksisterende klasse A-handlinger i samme verktøy, eller de to utvidelsesverktøyene `github.get_issue_comment` / `drive.untrash` som er klasse A / C)
+  "github.comment_on_issue": [
+    { parameters: { repo: "owner/repo", issue_number: "7", body: "Syntetisk kommentar" }, mutation: { external_id: "9001", data: { id: "9001", html_url: "https://example.invalid/c/9001" } } }
+  ],
+  "vercel.upsert_env": [
+    { parameters: { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: "synthetic-value" }, mutation: { external_id: "env-1", data: null } },
+    { parameters: { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: "synthetic-value", target: ["production", "preview"], sensitive: true }, mutation: { external_id: "env-1", data: null } }
+  ],
+  "drive.untrash": [{ parameters: { file_id: "file-1" }, mutation: { external_id: "file-1", data: null } }]
 };
 
 /** En syntetisk adapter (basert på en ekte) som foretar de oppgitte lesingene. */
@@ -84,6 +127,41 @@ describe("A-L6: ingen adapter kan lese med en handling som ikke er en klasse A-l
     // inspect_lead er IKKE registrert som klasse A: den er handlingens preflight_action (skjult leseaksjon)
     expect(defs.find((d) => d.tool_id === "business" && d.action === "inspect_lead")).toBeUndefined();
     expect(defs.find((d) => d.tool_id === "business" && d.action === "update_lead_status")?.preflight_action).toBe("inspect_lead");
+  });
+
+  it("WP-AUTH2b del 2: de tre D-41-adapterne leser kun de pinnede handlingene (to nye klasse A/C-utvidelsesverktøy er registrert kun bak flagget; vercel leser eksisterende list_env)", () => {
+    const actions = (key: string): string[] => {
+      const adapter = adapters.find((a) => a.key === key)!;
+      return [...new Set(SAMPLES[key]!.flatMap((s) => [...adapter.before.reads(s.parameters), ...(adapter.after.reads(s.parameters, s.mutation ?? { external_id: null, data: null }, { state: {}, context: {} }) ?? [])].map((r) => r.action)))].sort();
+    };
+    expect(actions("github.comment_on_issue")).toEqual(["get_issue_comment"]);
+    expect(actions("vercel.upsert_env")).toEqual(["list_env"]);
+    expect(actions("drive.untrash")).toEqual(["get_metadata"]);
+    // utvidelsesverktøyene finnes i produksjonsuniverset (flagg på) med riktig klasse: lesingen er klasse A, gjenopprettingen klasse C
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "github.get_issue_comment")?.capability_class).toBe("A");
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "drive.untrash")?.capability_class).toBe("C");
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "vercel.list_env")?.capability_class).toBe("A");
+  });
+
+  it("WP-AUTH2b: de 17 nye adapterne leser kun de pinnede, EKSISTERENDE handlingene (ingen ny registrert lese-handling, ingen endret preflight_action)", () => {
+    const actions = (key: string): string[] => {
+      const adapter = adapters.find((a) => a.key === key)!;
+      return [...new Set(SAMPLES[key]!.flatMap((s) => [...adapter.before.reads(s.parameters), ...(adapter.after.reads(s.parameters, s.mutation ?? { external_id: null, data: null }, { state: {}, context: {} }) ?? [])].map((r) => r.action)))].sort();
+    };
+    const pinned: Record<string, string[]> = {
+      "business.close_lead": ["inspect_lead"], "business.delete_lead": ["inspect_lead"],
+      "business.close_opportunity": ["inspect_opportunity"], "business.delete_opportunity": ["inspect_opportunity"], "business.update_opportunity_stage": ["inspect_opportunity"],
+      "business.resolve_open_loop": ["read_open_loop"], "business.defer_open_loop": ["read_open_loop"],
+      "growth.set_experiment_status": ["get_experiment"], "growth.conclude_experiment": ["get_experiment_report"],
+      "operations.set_status": ["get_task"], "operations.escalate_task": ["get_task"], "product.set_status": ["get_item"], "contract.set_status": ["get_contract"],
+      "drive.create_folder": ["get_metadata"],
+      "comms.contacts_create": ["contacts_get"], "comms.contacts_update": ["contacts_get"], "comms.edit_message": ["check_message_target"]
+    };
+    for (const [k, expected] of Object.entries(pinned)) expect(actions(k), k).toEqual(expected);
+    // de skjulte leseaksjonene (`inspect_*`) er handlingens EGEN preflight_action (uendret fra main): adapteren kan lese dem, men de er ikke registrert som klasse A
+    for (const k of ["business.close_lead", "business.delete_lead"]) expect(defs.find((d) => `${d.tool_id}.${d.action}` === k)?.preflight_action, k).toBe("inspect_lead");
+    for (const k of ["business.close_opportunity", "business.delete_opportunity", "business.update_opportunity_stage"]) expect(defs.find((d) => `${d.tool_id}.${d.action}` === k)?.preflight_action, k).toBe("inspect_opportunity");
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "comms.edit_message")?.preflight_action).toBe("check_message_target");
   });
 
   it("vakten feller en adapter som leser en muterende handling (klasse D, C og B), en uregistrert handling og en klasse A-handling fra et ANNET verktøy", () => {

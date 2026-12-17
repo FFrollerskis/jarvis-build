@@ -238,6 +238,14 @@ export class BusinessService {
     });
   }
 
+  /** WP-SECFIX1 (L3 b): ÉN kontakt på id (tenant-/space-skopet, kun lesing), `null` hvis den ikke finnes. */
+  async getContact(tenantId: string, memorySpace: MemorySpace, contactId: string): Promise<BusinessContact | null> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND contact_id = $2`, [tenantId, contactId]);
+      return (rows[0] as BusinessContact | undefined) ?? null;
+    });
+  }
+
   /**
    * D-396 (JARVIS-049): navnebasert oppslag. «Hva skjer med kunde X?» krevde tidligere en `company_id` modellen ikke kunne vite - nå finner
    * den selskapet fra navn/domene først. ILIKE-jokertegn i søket (`%`, `_`, `\\`) escapes slik at søket alltid er en ren delstreng.

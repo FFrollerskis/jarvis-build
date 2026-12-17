@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
+import { validateRetrievedRows, type RetrievalGuard } from "@jarvis/core";
 import { registrableDomain } from "./claim-verification.ts";
 import {
   ENTITY_KINDS,
@@ -152,22 +153,34 @@ export interface MentionedDocument {
   mention_count: number;
 }
 
+/**
+ * WP-MC8b (DA2): leser fra knowledge-grafen valideres mot forespurt (tenant, rom) FØR de brukes. Med en `guard` rapporteres fjernede rader (konsoll + revisjon); uten (eldre kallere)
+ * fjernes de stille, men aldri returnert. Ingen atferdsendring for legitime rader.
+ */
+function admitGraphRows<T>(rows: readonly T[], entry: string, tenantId: string, spaces: readonly MemorySpace[], guard: RetrievalGuard | undefined): T[] {
+  const scope = { entry, tenantId, spaces };
+  return guard ? guard.admit(rows, scope) : validateRetrievedRows(rows, scope).admitted;
+}
+
 /** Ikke-slettede dokumenter som nevner en av kandidatene, mest nevnt først (maks 500). RLS og eksplisitt skoping til (tenant, rom). */
-export async function documentsMentioning(client: pg.PoolClient, tenantId: string, spaces: readonly MemorySpace[], targets: readonly MentionTarget[]): Promise<MentionedDocument[]> {
+export async function documentsMentioning(client: pg.PoolClient, tenantId: string, spaces: readonly MemorySpace[], targets: readonly MentionTarget[], guard?: RetrievalGuard): Promise<MentionedDocument[]> {
   if (targets.length === 0) return [];
   const result = await client.query(
-    `SELECT l.knowledge_document_id, max(l.mention_count)::int AS mention_count
+    `SELECT l.knowledge_document_id, l.tenant_id, l.memory_space_id, max(l.mention_count)::int AS mention_count
        FROM knowledge_links l
        JOIN knowledge_entities e ON e.tenant_id = l.tenant_id AND e.memory_space_id = l.memory_space_id AND e.entity_id = l.entity_id
        JOIN unnest($1::text[], $2::text[]) AS t(kind, canonical_key) ON t.kind = e.kind AND t.canonical_key = e.canonical_key
        JOIN knowledge_documents d ON d.tenant_id = l.tenant_id AND d.memory_space_id = l.memory_space_id AND d.knowledge_document_id = l.knowledge_document_id AND d.deleted = false
       WHERE l.tenant_id = $3 AND l.memory_space_id = ANY($4::text[])
-      GROUP BY l.knowledge_document_id
+      GROUP BY l.knowledge_document_id, l.tenant_id, l.memory_space_id
       ORDER BY max(l.mention_count) DESC, l.knowledge_document_id
       LIMIT 500`,
     [targets.map((t) => t.kind), targets.map((t) => t.key), tenantId, [...spaces]]
   );
-  return result.rows as MentionedDocument[];
+  return admitGraphRows(result.rows as Array<MentionedDocument & { tenant_id: string; memory_space_id: string }>, "knowledge:entity-graph.documentsMentioning", tenantId, spaces, guard).map((r) => ({
+    knowledge_document_id: r.knowledge_document_id,
+    mention_count: r.mention_count
+  }));
 }
 
 const HIT_ENTITIES_MAX = 10;
@@ -178,19 +191,25 @@ export async function loadEntitiesForDocuments(
   client: pg.PoolClient,
   tenantId: string,
   spaces: readonly MemorySpace[],
-  documentIds: readonly string[]
+  documentIds: readonly string[],
+  guard?: RetrievalGuard
 ): Promise<Map<string, Array<{ kind: string; name: string }>>> {
   const out = new Map<string, Array<{ kind: string; name: string }>>();
   if (documentIds.length === 0) return out;
   const rows = await client.query(
-    `SELECT l.knowledge_document_id, e.kind, e.display_name
+    `SELECT l.knowledge_document_id, l.tenant_id, l.memory_space_id, e.tenant_id AS entity_tenant_id, e.kind, e.display_name
        FROM knowledge_links l
        JOIN knowledge_entities e ON e.tenant_id = l.tenant_id AND e.memory_space_id = l.memory_space_id AND e.entity_id = l.entity_id
       WHERE l.tenant_id = $1 AND l.memory_space_id = ANY($2::text[]) AND l.knowledge_document_id = ANY($3::text[])
       ORDER BY l.knowledge_document_id, l.mention_count DESC, e.kind, e.display_name`,
     [tenantId, [...spaces], [...documentIds]]
   );
-  for (const row of rows.rows as Array<{ knowledge_document_id: string; kind: string; display_name: string }>) {
+  // Både lenken og entiteten (som bærer visningsnavnet) må tilhøre forespurt tenant.
+  type GraphRow = { knowledge_document_id: string; tenant_id: string; memory_space_id: string; entity_tenant_id: string; kind: string; display_name: string };
+  const ownLinks = admitGraphRows(rows.rows as GraphRow[], "knowledge:entity-graph.loadEntitiesForDocuments", tenantId, spaces, guard);
+  const entityScope = { entry: "knowledge:entity-graph.loadEntitiesForDocuments#entity", tenantId, spaces };
+  const own = guard ? guard.admit(ownLinks, entityScope, { tenantOf: (r) => r.entity_tenant_id }) : validateRetrievedRows(ownLinks, entityScope, { tenantOf: (r) => r.entity_tenant_id }).admitted;
+  for (const row of own) {
     if (!(ENTITY_KINDS as readonly string[]).includes(row.kind)) continue;
     const list = out.get(row.knowledge_document_id) ?? [];
     if (list.length >= HIT_ENTITIES_MAX) continue;

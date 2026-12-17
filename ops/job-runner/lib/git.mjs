@@ -1,9 +1,8 @@
 import { copyFile, lstat, mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { credentialHelperArgs, GIT_CREDENTIAL_TOKEN_ENV } from "./credentials.mjs";
-import { RunnerError } from "./errors.mjs";
+import { RunnerError, redactedDetail } from "./errors.mjs";
 import { forceRemoveTree } from "./fsutil.mjs";
-import { scrubPaths } from "./log.mjs";
 import { runProcess } from "./process.mjs";
 
 /**
@@ -245,10 +244,9 @@ export class HostGit {
     return `${this.remote.protocol}://${this.remote.host}/${slug}.git`;
   }
 
-  /** Kort, renset feildetalj fra git (aldri hemmeligheter; kuttet). */
+  /** Kort, renset feildetalj fra git (aldri hemmeligheter; kuttet). SECFIX11-fix1 F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (den felles rekkefølgen i `redactedDetail`). */
   sanitize(result) {
-    const text = `${result.stderr.toString("utf8")} ${result.stdout.toString("utf8")}`.replace(/\s+/g, " ").trim();
-    return scrubPaths(this.registry.redact(text), this.scrub).slice(0, 200);
+    return redactedDetail(`${result.stderr.toString("utf8")} ${result.stdout.toString("utf8")}`, { registry: this.registry, scrub: this.scrub });
   }
 
   /**
@@ -475,25 +473,41 @@ export class HostGit {
 
     // Utdatataket utledes av `max_files` (maks `max_files + 1` oppføringer à maks DIFF_ENTRY_MAX_BYTES): en diff innenfor grensen kan aldri avkortes, og en avkortet diff (flere filer enn
     // grensen, eller absurd lange stier) feiler lukket - uten dette kunne stier etter kuttpunktet (f.eks. `.github/workflows/x.yml`) aldri blitt sjekket mot nektelisten (A-F2).
-    let diff;
-    try {
-      diff = await this.mustGit(
-        hardened(["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-textconv", "--no-ext-diff", p.baseSha, sha]),
-        { ...inRepo, timeoutMs: 60_000, maxOutputBytes: (p.limits.maxFiles + 1) * this.diffEntryBytes + 1 },
-        "bundle_invalid", 422
-      );
-    } catch (error) {
-      if (error instanceof RunnerError && error.code === "git_output_truncated") throw new RunnerError("bundle_too_many_files", 422, `max=${p.limits.maxFiles};diff_output_truncated`);
-      throw error;
-    }
-    const entries = parseRawDiff(diff.stdout);
-    if (entries.length === 0) throw new RunnerError("no_changes", 422, "tree_identical_to_the_base");
-    if (entries.length > p.limits.maxFiles) throw new RunnerError("bundle_too_many_files", 422, `max=${p.limits.maxFiles}`);
     const denyPaths = compileDenyPaths(p.limits.denyPaths);
-    for (const entry of entries) {
-      if (entry.oldMode === "160000" || entry.newMode === "160000") throw new RunnerError("path_denied", 422, "submodule_changes_not_allowed");
-      assertPathAllowedCompiled(entry.path, denyPaths);
-    }
+    /** @param {string[]} rev to commit-uttrykk som `diff-tree` sammenligner */
+    const rawDiff = async (rev) => {
+      try {
+        const out = await this.mustGit(
+          hardened(["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-textconv", "--no-ext-diff", ...rev]),
+          { ...inRepo, timeoutMs: 60_000, maxOutputBytes: (p.limits.maxFiles + 1) * this.diffEntryBytes + 1 },
+          "bundle_invalid", 422
+        );
+        const found = parseRawDiff(out.stdout);
+        if (found.length > p.limits.maxFiles) throw new RunnerError("bundle_too_many_files", 422, `max=${p.limits.maxFiles}`);
+        return found;
+      } catch (error) {
+        if (error instanceof RunnerError && error.code === "git_output_truncated") throw new RunnerError("bundle_too_many_files", 422, `max=${p.limits.maxFiles};diff_output_truncated`);
+        throw error;
+      }
+    };
+    const assertEntriesAllowed = (/** @type {ReturnType<typeof parseRawDiff>} */ found) => {
+      for (const entry of found) {
+        if (entry.oldMode === "160000" || entry.newMode === "160000") throw new RunnerError("path_denied", 422, "submodule_changes_not_allowed");
+        assertPathAllowedCompiled(entry.path, denyPaths);
+      }
+    };
+
+    // N3 (L-3): nektelisten gjelder HVER commit i `<base>..<tip>`, ikke bare sluttdiffen. Ellers kunne commit 1 legge til `.github/workflows/x.yml` og commit 2 fjerne den: sluttdiffen er ren,
+    // men grenen på GitHub inneholder en commit med nektet sti. Lineær historikk (merge-commits er avvist over), så hver commit har nøyaktig én forelder. `--no-renames` og `-z` som for sluttdiffen
+    // (et navnebytte skjuler aldri den gamle stien, og stier med linjeskift/mellomrom parses entydig). Per-commit-diffen har samme fil-tak (`max_files`) og feiler lukket på avkorting.
+    const listed = await this.mustGit(hardened(["rev-list", "--reverse", `${p.baseSha}..${sha}`]), { ...inRepo, timeoutMs: 30_000 }, "bundle_invalid", 422);
+    const commitIds = listed.stdout.toString("utf8").split("\n").filter((line) => line !== "");
+    if (commitIds.length !== commits || commitIds.some((id) => !SHA1.test(id))) throw new RunnerError("bundle_invalid", 422, "commit_list_inconsistent");
+    for (const id of commitIds) assertEntriesAllowed(await rawDiff([`${id}^`, id]));
+
+    const entries = await rawDiff([p.baseSha, sha]);
+    if (entries.length === 0) throw new RunnerError("no_changes", 422, "tree_identical_to_the_base");
+    assertEntriesAllowed(entries);
 
     // Push: kun den verifiserte SHA-en, kun mot refs/heads/<prefiks>..., aldri force/sletting (refspec har ingen `+` og ingen tom kilde).
     const url = this.remoteUrl(p.slug);
@@ -507,7 +521,8 @@ export class HostGit {
     });
     const lines = pushed.stdout.toString("utf8").split("\n");
     const refLine = lines.find((l) => l.includes(`:refs/heads/${p.branch}`));
-    if (!refLine || /^[!+-]/.test(refLine)) throw new RunnerError("push_rejected", 502, refLine?.slice(0, 120));
+    // Ref-linjen kommer fra git/serveren (UBETRODD tekst): samme vei som alle andre detail (F3), tak 120.
+    if (!refLine || /^[!+-]/.test(refLine)) throw new RunnerError("push_rejected", 502, refLine === undefined ? undefined : redactedDetail(refLine, { registry: this.registry, scrub: this.scrub, max: 120 }));
     return { commitSha: sha, baseSha: p.baseSha, commits, filesChanged: entries.length };
   }
 }

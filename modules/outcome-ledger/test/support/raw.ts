@@ -1,0 +1,41 @@
+import type pg from "pg";
+import { PERSON_A, TENANT_A } from "./fixtures.ts";
+import { tryQuery, type DbFailure } from "./db.ts";
+
+/**
+ * Rå rader for tester som må sette inn utenom skriveporten (negative tester av skjemaet, gamle rader til oppbevaring, rader med token-form til eksporten). Alt går mot tabellene direkte som den tilkoblingen kalleren gir.
+ */
+export type Row = Record<string, unknown>;
+
+let seq = 0;
+export const hex = (n: number): string => n.toString(16).padStart(32, "0");
+export const newId = (prefix: string): string => `${prefix}_${hex((seq += 1))}`;
+export const base = (tenant = TENANT_A, space = "business"): Row => ({ tenant_id: tenant, memory_space_id: space, actor_person_id: PERSON_A, source: "growth_experiment_projector", task_id: "task-1", session_id: "session-1", content_digest: "a".repeat(64) });
+
+export const experimentRow = (over: Row = {}): Row => ({
+  id: newId("oex"), ...base(), idempotency_key: `ek-${seq}`, domain: "ads", method: "ab_test", control_arm_key: "control", treatment_arm_keys: ["variant_b"], control_share_bp: 5000, min_sample_per_arm: 100, primary_metric_key: "ctr",
+  primary_metric_kind: "proportion", expected_direction: "increase", window_start: "2026-03-02T00:00:00Z", window_end: "2026-03-09T00:00:00Z", status: "registered", ...over
+});
+export const decisionRow = (over: Row = {}): Row => ({
+  id: newId("odc"), ...base(), idempotency_key: `dk-${seq}`, domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative", subject_kind: "campaign", subject_id: "campaign-1", risk_class: "B", expected_metric_key: "ctr",
+  expected_direction: "increase", expected_window_days: 7, decided_at: "2026-03-02T01:00:00Z", ...over
+});
+export const actionRow = (decisionId: string, over: Row = {}): Row => ({ id: newId("oac"), ...base(), idempotency_key: `ak-${seq}`, decision_id: decisionId, action_ref_kind: "tool_execution", action_ref_id: "exec-1", status: "executed", acted_at: "2026-03-02T01:05:00Z", ...over });
+export const observationRow = (decisionId: string, experimentId: string | null, arm: string | null, over: Row = {}): Row => ({
+  id: newId("oob"), ...base(), idempotency_key: `ok-${seq}`, decision_id: decisionId, experiment_id: experimentId, arm_key: arm, metric_key: "ctr", metric_kind: "proportion", treatment_n: 1000, treatment_value: 120, control_n: 1000, control_value: 90,
+  window_start: "2026-03-02T00:00:00Z", window_end: "2026-03-09T00:00:00Z", measurement_source_kind: "growth_experiment_outcome", measurement_source_id: "outcome-1", source_trust: "deterministic", verifier_kind: "rule", outcome_state: "SUCCESS",
+  data_quality: "ok", confounders: [], method: experimentId === null ? "none" : "ab_test", causal_confidence: experimentId === null ? "none" : "high", ...over
+});
+
+/** Forsøker innsettingen i et savepoint (krever en åpen transaksjon) og gir feilen eller null. */
+export async function tryInsert(client: pg.ClientBase, table: string, row: Row): Promise<DbFailure | null> {
+  const cols = Object.keys(row);
+  return tryQuery(client, `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, cols.map((c) => row[c]));
+}
+
+/** Setter inn en rad som SKAL lykkes (ingen savepoint: virker både i en transaksjon og utenfor). */
+export async function mustInsert(client: pg.ClientBase, table: string, row: Row): Promise<string> {
+  const cols = Object.keys(row);
+  await client.query(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, cols.map((c) => row[c]));
+  return row["id"] as string;
+}

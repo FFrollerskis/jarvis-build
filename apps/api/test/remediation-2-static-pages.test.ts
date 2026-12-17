@@ -111,9 +111,12 @@ describe("JARVIS-066: sikkerhetsheadere og nonce-CSP", () => {
     expect(out).not.toContain("<script>x");
     expect(out.match(/content="([^"]*)"/)?.[1]).toContain("&quot;");
   });
-  it("staticPageHeaders: connect-src begrenset til samme opprinnelse + tale-gatewayen (port 3020)", () => {
+  it("staticPageHeaders: connect-src er kun samme opprinnelse + EKSAKTE tale-gateway-kilder (WP-SECFIX2 F4-4: aldri jokertegn, se secfix2-csp-gateway-hosts.test.ts)", () => {
     const csp = staticPageHeaders("N")["content-security-policy"] as string;
-    expect(csp).toContain("connect-src 'self' ws://*:3020 wss://*:3020");
+    expect(csp).toContain("connect-src 'self';");
+    expect(csp).not.toMatch(/\*/);
+    const withGateway = staticPageHeaders("N", ["ws://nas.example:3020", "wss://nas.example:3020"])["content-security-policy"] as string;
+    expect(withGateway).toContain("connect-src 'self' ws://nas.example:3020 wss://nas.example:3020;");
   });
 });
 

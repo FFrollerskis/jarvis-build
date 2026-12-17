@@ -189,10 +189,11 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
     timeout_ms: 10_000,
     rate_limit_per_minute: 30
   };
-  const read = (action: string, description: string, extra: z.ZodRawShape = {}): ToolDefinition => ({
+  // WP-SECFIX1 (F3-1, L7): `trust` er `untrusted` for lesinger som bærer ekstern fritekst (`reason` fra åpne løkker).
+  const read = (action: string, description: string, extra: z.ZodRawShape = {}, trust: "internal" | "untrusted" = "internal"): ToolDefinition => ({
     tool_id: "situations", action, description, input_schema: record(extra),
     capability_class: "A", scopes: ["situations.read"], reversible: true,
-    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
+    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common, output_trust: trust
   });
   const control = (action: string, description: string, extra: z.ZodRawShape, rollback: string): ToolDefinition => ({
     tool_id: "situations", action, description, input_schema: record(extra),
@@ -200,7 +201,7 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
     rollback_procedure: rollback, idempotent_external: true, ...common
   });
   return [
-    read("get_queue", "Les åpne situasjoner (prioritert kø) i kallerens tenant/space, valgfritt per domene", { domain: z.string().optional(), include_resolved: z.boolean().optional() }),
+    read("get_queue", "Les åpne situasjoner (prioritert kø) i kallerens tenant/space, valgfritt per domene", { domain: z.string().optional(), include_resolved: z.boolean().optional() }, "untrusted"),
     read("get_pause_state", "Les hvilke situasjonsdomener som er pauset akkurat nå"),
     read("get_notification_policy", "Les eierens varslingspolicy (stille timer / re-suppress)"),
     read("list_autonomy_policies", "Les eierens auto-ACT-bindinger per domene"),

@@ -1,10 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import { createPool, DeviceEnrollmentService, DeviceService, fingerprintPem, runMigrations, SessionGrantService, type DeviceEnrollmentResult } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { FamilyService, type FamilyActor } from "../src/index.ts";
@@ -122,10 +123,12 @@ function rig(): { gated: GatedDevices; enrollment: DeviceEnrollmentService } {
 
 /** En `device_proof`-forespørsel: `authorizing` signerer en ferskt utstedt utfordring og autoriserer innrullering/rotasjon av `target` med en NY nøkkel. */
 function proof(gated: GatedDevices, c: Circle, authorizing: Keyed, targetId: string): { tenant_id: string; person_id: string; device: { device_id: string; kind: string; public_key_pem: string }; enrollment: { kind: "device_proof"; authorizing_device_id: string; challenge: string; signature: string } } {
-  const challenge = gated.issueChallenge(authorizing.id);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), authorizing.keys.privateKey).toString("base64");
+  // WP-SECFIX2 (F1-5): innrullingsbeviset er bundet til formålet `enroll` og til nøkkelen som innrulleres.
+  const newPem = pemOf(generateKeyPairSync("ed25519"));
+  const challenge = gated.issueChallenge(authorizing.id, "enroll");
+  const signature = signDeviceProof(authorizing.keys.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(newPem) });
   return {
-    tenant_id: c.tenant, person_id: c.adult, device: { device_id: targetId, kind: "mobile", public_key_pem: pemOf(generateKeyPairSync("ed25519")) },
+    tenant_id: c.tenant, person_id: c.adult, device: { device_id: targetId, kind: "mobile", public_key_pem: newPem },
     enrollment: { kind: "device_proof", authorizing_device_id: authorizing.id, challenge, signature }
   };
 }
@@ -145,7 +148,8 @@ describe("A: fjerning mot en SAMTIDIG device_proof-innrullering som roterer en a
       await waitBlocked(1); // den andre transaksjonen står blokkert på en rad innrulleringen holder
       gate.release();
       const results = await within(Promise.all([enrolling, ending]), 40_000, "deadlock eller hengende transaksjon");
-      expect(results, "innrullering, fjerning").toEqual(["ok", "ok"]);
+      // WP-SECFIX2 (F10-1): at D1 roterer en ANNEN rad (D2) med en signatur nektes nå (`enrollment_ticket_required`), men først ETTER at begge radene er låst i stigende rekkefølge: låsrekkefølgen er like viktig for et avslag (en vranglås ville fortsatt feilet fjerningen).
+      expect(results, "innrullering, fjerning").toEqual(["denied:enrollment_ticket_required", "ok"]);
       expect(await memberStatus(c)).toBe(how);
       expect(await isActive(`dev-lo-b-auth-${c.n}`), "D1 tilbakekalt").toBe(false);
       expect(await isActive(`dev-lo-a-target-${c.n}`), "D2 (rotert) tilbakekalt").toBe(false);
@@ -163,7 +167,7 @@ describe("A: fjerning mot en SAMTIDIG device_proof-innrullering som roterer en a
     const removing = settle(svc.removeMember(act(c, c.owner), c.adult));
     await waitBlocked(1);
     gate.release();
-    expect(await within(Promise.all([enrolling, removing]), 40_000, "hengende")).toEqual(["ok", "ok"]);
+    expect(await within(Promise.all([enrolling, removing]), 40_000, "hengende")).toEqual(["denied:enrollment_ticket_required", "ok"]);
     expect(await memberStatus(c)).toBe("removed");
     expect([await isActive(`dev-lo-a-auth-${c.n}`), await isActive(`dev-lo-b-target-${c.n}`)]).toEqual([false, false]);
   }, 90_000);
@@ -220,7 +224,7 @@ describe("A2: fjerningen er MIDT I FLUKT (holder sin første enhetsrad) når inn
 });
 
 describe("B: to innrulleringer som krysser hverandre (D1 autoriserer rotasjon av D2, og D2 autoriserer rotasjon av D1)", () => {
-  it("ingen deadlock: den første lykkes, den andre får det legitime avslaget `authorizing_device_proof_invalid` (nøkkelen den bygde på er rotert) - ikke 40P01 (RØD på main)", async () => {
+  it("ingen deadlock: begge får avslaget `enrollment_ticket_required` (WP-SECFIX2: en signatur re-nøkler ikke en annen rad, så ingen nøkkel er rotert) - ikke 40P01 (RØD på main)", async () => {
     const c = await mkCircle();
     const a = await mkKeyed(c, `dev-lo-a-cross-${c.n}`);
     const b = await mkKeyed(c, `dev-lo-b-cross-${c.n}`);
@@ -234,8 +238,10 @@ describe("B: to innrulleringer som krysser hverandre (D1 autoriserer rotasjon av
     await waitBlocked(1);
     gate.release();
     const results = await within(Promise.all([e1, e2]), 40_000, "deadlock eller hengende innrullering");
-    expect(results).toEqual(["ok", "denied:authorizing_device_proof_invalid"]);
+    expect(results).toEqual(["denied:enrollment_ticket_required", "denied:enrollment_ticket_required"]);
     expect([await isActive(a.id), await isActive(b.id)], "ingen enhet er tilbakekalt av dette").toEqual([true, true]);
+    expect([(await admin.query("SELECT public_key_pem FROM devices WHERE device_id = $1", [a.id])).rows[0]?.public_key_pem, (await admin.query("SELECT public_key_pem FROM devices WHERE device_id = $1", [b.id])).rows[0]?.public_key_pem], "ingen nøkkel er byttet")
+      .toEqual([pemOf(a.keys), pemOf(b.keys)]);
   }, 90_000);
 });
 

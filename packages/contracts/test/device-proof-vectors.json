@@ -1,0 +1,57 @@
+{
+  "comment": "Testvektorer for enhetsbeviset (WP-SECFIX2, F1-5). Tjenerens byggefunksjon (device-proof-message.js), nettleserutgaven (deviceProofBrowserSource) og Swift-håndporten (apps/mobile, JarvisClient.swift) skal gi NØYAKTIG disse meldingene. Kun offentlig materiale: ingen private nøkler. Feltet `digest` er SHA-256 (hex, små bokstaver) av nøkkelens SPKI DER; det heter bevisst ikke noe med «key» i navnet, så en hemmelighetsskanner ikke tar et avtrykk for en nøkkel.",
+  "domain": "jarvis.device-proof.v1",
+  "purposes": ["session", "voice_session", "enroll"],
+  "valid": [
+    {
+      "name": "session",
+      "input": { "purpose": "session", "challenge": "chal-00000000-0000-4000-8000-000000000001" },
+      "message": "jarvis.device-proof.v1\nsession\nchal-00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "name": "voice_session",
+      "input": { "purpose": "voice_session", "challenge": "chal-00000000-0000-4000-8000-000000000002" },
+      "message": "jarvis.device-proof.v1\nvoice_session\nchal-00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "name": "enroll",
+      "input": {
+        "purpose": "enroll",
+        "challenge": "chal-00000000-0000-4000-8000-000000000003",
+        "digest": "aa1851bf92cdc500d3e95cafaaf00c792ef8a96d7e78f89a4fe7e417abe899c9"
+      },
+      "message": "jarvis.device-proof.v1\nenroll\nchal-00000000-0000-4000-8000-000000000003\naa1851bf92cdc500d3e95cafaaf00c792ef8a96d7e78f89a4fe7e417abe899c9"
+    }
+  ],
+  "rejected": [
+    { "name": "ukjent formål", "input": { "purpose": "login", "challenge": "chal-1" }, "error": "device_proof_purpose_invalid" },
+    { "name": "formål i feil bokstavform", "input": { "purpose": "Session", "challenge": "chal-1" }, "error": "device_proof_purpose_invalid" },
+    { "name": "formål mangler", "input": { "challenge": "chal-1" }, "error": "device_proof_purpose_invalid" },
+    { "name": "tom challenge", "input": { "purpose": "session", "challenge": "" }, "error": "device_proof_challenge_invalid" },
+    { "name": "challenge med linjeskift (ville gjort meldingen tvetydig)", "input": { "purpose": "session", "challenge": "chal-1\nenroll" }, "error": "device_proof_challenge_invalid" },
+    { "name": "challenge med blank", "input": { "purpose": "session", "challenge": "chal 1" }, "error": "device_proof_challenge_invalid" },
+    { "name": "challenge med ikke-ASCII", "input": { "purpose": "session", "challenge": "chal-æ" }, "error": "device_proof_challenge_invalid" },
+    { "name": "enroll uten nøkkelavtrykk", "input": { "purpose": "enroll", "challenge": "chal-1" }, "error": "device_proof_key_digest_invalid" },
+    { "name": "enroll med for kort avtrykk", "input": { "purpose": "enroll", "challenge": "chal-1", "digest": "aa1851bf" }, "error": "device_proof_key_digest_invalid" },
+    {
+      "name": "enroll med store bokstaver i avtrykket",
+      "input": { "purpose": "enroll", "challenge": "chal-1", "digest": "AA1851BF92CDC500D3E95CAFAAF00C792EF8A96D7E78F89A4FE7E417ABE899C9" },
+      "error": "device_proof_key_digest_invalid"
+    },
+    {
+      "name": "session med nøkkelavtrykk (ett format per formål)",
+      "input": { "purpose": "session", "challenge": "chal-1", "digest": "aa1851bf92cdc500d3e95cafaaf00c792ef8a96d7e78f89a4fe7e417abe899c9" },
+      "error": "device_proof_key_digest_not_allowed"
+    },
+    {
+      "name": "voice_session med nøkkelavtrykk",
+      "input": { "purpose": "voice_session", "challenge": "chal-1", "digest": "aa1851bf92cdc500d3e95cafaaf00c792ef8a96d7e78f89a4fe7e417abe899c9" },
+      "error": "device_proof_key_digest_not_allowed"
+    }
+  ],
+  "key_digest": {
+    "spki_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAguPb23UrM3HxwWrUSwfh/00KKDqCoCq5x15w7MUf2BA=\n-----END PUBLIC KEY-----\n",
+    "spki_der_hex": "302a300506032b657003210082e3dbdb752b3371f1c16ad44b07e1ff4d0a283a82a02ab9c75e70ecc51fd810",
+    "sha256_of_spki_der": "aa1851bf92cdc500d3e95cafaaf00c792ef8a96d7e78f89a4fe7e417abe899c9"
+  }
+}

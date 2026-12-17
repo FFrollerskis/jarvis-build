@@ -59,6 +59,8 @@ function apiDeps(oidc: Extract<OidcWiring, { state: "on" }>): Partial<ApiDeps> {
     channelAuthority: new ChannelSessionAuthority({ pool: db.app, devices, sessions, identity, grants }),
     ownerGate: gate,
     rateLimits: { perIpPerMinute: 100_000, authPerIpPerMinute: 100_000, perDevicePerMinute: 100_000 },
+    // WP-SECFIX4: `link` kalles gjennom nødbremsen (fail closed uten kobling); bryteren er AV her, så ruten oppfører seg som før.
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     oidc: oidc.api
   };
 }

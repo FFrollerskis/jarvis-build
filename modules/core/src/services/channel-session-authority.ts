@@ -66,9 +66,9 @@ export interface ChannelSessionAuthorityDeps extends DeviceAuthorityDeps {
 
 /** Nøyaktig de to feltene `DeviceService`s eksisterende challenge-/respons-flyt bruker. */
 export interface ChannelDeviceProof {
-  /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge()`. */
+  /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge(deviceId, "session")`. */
   challenge: string;
-  /** Base64-signatur over nonce-en, laget med enhetens private nøkkel. */
+  /** Base64-signatur over den domeneskilte meldingen for formålet `session` (ikke den rå nonce-en), laget med enhetens private nøkkel. */
   signature: string;
 }
 
@@ -194,11 +194,13 @@ export class ChannelSessionAuthority {
     //    tilbake er NØYAKTIG nøkkelen dette beviset gjaldt - D-131b krever at
     //    `authorizeProvenDevice()` låser og sammenligner mot DENNE, ikke en
     //    senere, uavhengig lesing (se den filens filhode).
+    //    WP-SECFIX2 (F1-5): beviset er bundet til formålet `session` (utstedt for `/session/authorize`); et bevis utstedt for tale eller innrullering gir `device_proof_invalid`.
     const proven = await this.deps.devices.verifyChallenge(
       evidence.tenant_id,
       evidence.device_id,
       evidence.device_proof.challenge,
       evidence.device_proof.signature,
+      { purpose: "session" },
       evidence.person_id
     );
     if (!proven) {

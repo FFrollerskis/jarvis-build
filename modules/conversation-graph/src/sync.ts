@@ -4,7 +4,7 @@
  * INGEN nye credentials/scopes (D-108 uendret). Gjenbruker BEVISST samme
  * TRUSTED vei og samme deterministiske motpart-e-post-utledning som
  * `@jarvis/business` sin host-bevist `BusinessEventSyncService` (D-57/60)
- * - `extractCounterpartEmails`/`BusinessService.findContactsByEmail` -
+ * - `extractMatchCandidateEmails`/`BusinessService.findContactsByEmail` -
  * IKKE en ny/parallell utlednings-logikk. Bygget som en EGEN, tynn
  * synk-tjeneste her (ikke en endring INNI `BusinessEventSyncService`) for
  * å unngå en sirkulaer pakkeavhengighet (`@jarvis/business` avhenger
@@ -23,7 +23,7 @@
 
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
-import { extractCounterpartEmails, type BusinessService } from "@jarvis/business";
+import { extractMatchCandidateEmails, type BusinessService } from "@jarvis/business";
 import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { ConversationGraphService } from "./service.ts";
@@ -39,6 +39,8 @@ interface GmailMessage {
   from?: string;
   to?: string;
   cc?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (SENT-etiketten, satt av transporten); ellers innkommende. */
+  sent?: string;
 }
 
 export class ConversationGraphSyncService {
@@ -74,7 +76,9 @@ export class ConversationGraphSyncService {
     for (const message of messages) {
       stats.scanned++;
       if (!message.id) continue;
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 fiksrunde 1 (F5): innkommende e-post gir kun avsenderen (From) som kandidat; To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender kan ikke lenke en kjent
+      // kontakts adresse til en identitet via To/Cc.
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       for (const email of counterparts) {
         const contacts = await this.business.findContactsByEmail(tenantId, memorySpace, email);
         const linkedContactId = contacts.length === 1 ? contacts[0]!.contact_id : undefined;
