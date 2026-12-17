@@ -681,6 +681,16 @@ describe("flagget når containeren, og leses kun der det skal", () => {
     expect(code(raw("apps/api/src/control-center/register.ts"))).toMatch(/flagOn\(wiring\.env, CONNECTOR_DEBT_SECTION_FLAG\)/);
   });
 
+  /**
+   * Siste ledd i kjeden (prosessmiljøet -> `registerControlCenters`) kan ikke prøves her uten å starte hele API-prosessen mot en ekte database (for tungt og for tregt til en vanlig test), så den festes som kildetekst: `main.ts` kaller
+   * `registerControlCenters` nøyaktig én gang og gir den det EKTE prosessmiljøet. Et tomt eller utelatt `env` ville stille latt flagget stå AV i drift uten at noen test merket det. En ekte oppstart med flagget PÅ og AV er ikke en del av CI (NOT VERIFIED).
+   */
+  it("`main.ts` gir `registerControlCenters` det ekte prosessmiljøet (`env: process.env`), og kaller det nøyaktig én gang", () => {
+    const main = code(raw("apps/api/src/main.ts"));
+    expect(main.match(/registerControlCenters\(/g)).toHaveLength(1);
+    expect(main.match(/registerControlCenters\(controlCenters, \{\s*pool, env: process\.env,/g)).toHaveLength(1);
+  });
+
   it("api bruker KUN SDK-ets hovedinngang (aldri `/testing`: fake-harness, kontraktskitt og bro), og SDK står som en vanlig (ikke dev-) avhengighet", () => {
     for (const file of walk(join(ROOT, "apps/api/src"))) expect(code(readFileSync(file, "utf8")), file).not.toMatch(/@jarvis\/connector-sdk\/testing/);
     const pkg = JSON.parse(raw("apps/api/package.json")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
