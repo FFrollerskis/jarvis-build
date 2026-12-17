@@ -284,7 +284,9 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
 
   it("kost per konvertering er et forholdstall av summer: vakten støtter det ikke (`insufficient_evidence`), uansett hva kilden sa (vinneren er målt, SUCCESS: det er metrikken som stopper påstanden, ikke dommen)", () => {
     expect(s.cpa.verdict).toBe("winner");
-    expect(observationOf(view, s.cpa, "b").record).toMatchObject({ metric_kind: "ratio_of_sums", method: "ab_test", outcome_state: "SUCCESS" });
+    // F-A11 (b): også den LAGREDE tilliten og `controlled` bæres av metrikkporten: uten den ville raden stått med medium/high ved siden av insufficient_evidence
+    expect(observationOf(view, s.cpa, "b").record).toMatchObject({ metric_kind: "ratio_of_sums", method: "ab_test", outcome_state: "SUCCESS", causal_confidence: "low" });
+    expect(observationOf(view, s.cpa, "b").assessment).toMatchObject({ claim: "insufficient_evidence", reason: "metric_unsupported", causal_confidence: "low", controlled: false });
     expect(claimOf(view, s.cpa)).toBe("insufficient_evidence/metric_unsupported");
   });
 

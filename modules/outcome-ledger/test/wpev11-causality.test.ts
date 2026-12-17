@@ -417,6 +417,20 @@ describe("observasjonens metrikk må være designets forhåndsregistrerte primæ
     const ratioPrimary = classifyClaim(input({ metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } }));
     expect(ratioPrimary.reason).toBe("metric_unsupported");
   });
+
+  // F-A11 (b): kost per klikk, kost per konvertering og avkastning på annonsekostnad er forholdstall av summer, slik projektoren skriver dem. ALLE andre porter står åpne (A/B, primærmetrikk, utvalg, deterministisk kilde, forhåndsregistrert, lukket),
+  // så KUN metrikkslaget stopper påstanden. Da er det ikke nok å låse at årsaken er `metric_unsupported`: den lagrede tilliten og `controlled` bæres av samme port, og uten den ville tilliten blitt `medium`/`high` ved siden av `insufficient_evidence`.
+  it.each([["cpc"], ["cpa"], ["roas"]])("%s (forholdstall av summer): kun metrikkslaget stopper påstanden, og vurderingen er insufficient_evidence/metric_unsupported, IKKE kontrollert, med kausal tillit low (aldri medium eller high)", (metric) => {
+    const facts = { metric_key: metric, metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } } as const;
+    const ratio = input(facts);
+    expect(classifyClaim(ratio)).toEqual({ claim: "insufficient_evidence", reason: "metric_unsupported", causal_confidence: "low", controlled: false, effect: null });
+    expect(deriveCausalConfidence(ratio)).toBe("low");
+    // kontroll: samme oppsett med en støttet metrikk er et kontrollert, høy-tillit funn (alle andre porter ER åpne), så forskjellen kommer bare fra metrikkslaget
+    const proportion = classifyClaim(input({ metric_key: metric, metric_kind: "proportion", treatment: { n: 1000, value: 120 }, control: { n: 1000, value: 90 } }));
+    expect(proportion).toMatchObject({ claim: "improved", reason: "controlled_effect", causal_confidence: "high", controlled: true });
+    // og samme forholdstall mot et eksperiment som ikke er lukket forblir low (aldri medium)
+    expect(deriveCausalConfidence(input(facts, { status: "running", closed_at: null }))).toBe("low");
+  });
 });
 
 describe("«lukket» vurderes ved skriving, ikke ved lesing (F-A4)", () => {
