@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { OutcomeDecisionRecord, OutcomeExperimentRecord, OutcomeObservationInput, OutcomeObservationRecord, OutcomeReadScope, OutcomeWriteContext, OutcomeWriteResult } from "@jarvis/contracts";
+import type { OutcomeDecisionRecord, OutcomeExperimentRecord, OutcomeLedgerCounts, OutcomeObservationInput, OutcomeObservationRecord, OutcomeReadScope, OutcomeWriteContext, OutcomeWriteResult } from "@jarvis/contracts";
 import { OutcomeLedgerError, OBSERVATION_SCAN_CAP, PgOutcomeLedgerReader, STRATEGY_DECISION_CAP } from "../src/index.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
 import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
@@ -406,5 +406,44 @@ describe("tellinger til rapporten (kun tall)", () => {
     expect(counts.observations).toBe(extra + 1);
     const total = counts.claims_by_domain_method.reduce((sum, g) => sum + Object.values(g.claims).reduce((a, b) => a + b, 0), 0);
     expect(total).toBe(OBSERVATION_SCAN_CAP);
+  });
+
+  // L04 (testhull, koden var riktig): `truncated` betyr «det finnes FLERE enn taket», ikke «taket er nådd». Testen over (taket + 6) ligger langt over grensen og kan ikke skille `>` fra `>=`; denne står på selve grensen, på begge sider av den.
+  it("taket på observasjoner er en eksakt grense (L04): NØYAKTIG OBSERVATION_SCAN_CAP gir truncated false og alle påstandene telles; ÉN til gir truncated true og påstandene er fortsatt bare taket", async () => {
+    expect(OBSERVATION_SCAN_CAP).toBe(5000);
+    const c = ctx({ tenant_id: TENANT_B, person_id: PERSON_B, memory_space_id: "shared" });
+    const scope = scopeB("shared");
+    const claimTotal = (counts: OutcomeLedgerCounts): number => counts.claims_by_domain_method.reduce((sum, g) => sum + Object.values(g.claims).reduce((a, b) => a + b, 0), 0);
+    // (tenant B, rommet shared) er ikke brukt av noen annen test i filen: telleren starter på null
+    expect(await reader.counts(scope)).toMatchObject({ observations: 0, truncated: false });
+    // én ekte kjede (én observasjon) og så massesatte observasjoner på samme beslutning, med egne id-er og nøkler (andre enn testen over)
+    const { decision, experiment } = await chain({ context: c });
+    const addBulk = async (from: number, to: number): Promise<void> => {
+      await db.adminPool.query(
+        `INSERT INTO outcome_ledger_observations (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, decision_id, experiment_id, arm_key, metric_key, metric_kind,
+            treatment_n, treatment_value, control_n, control_value, window_start, window_end, measurement_source_kind, measurement_source_id, source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence)
+         SELECT 'oob_' || lpad(to_hex(g + 1900000), 32, '0'), $1, 'shared', $2, 'growth_experiment_projector', 'task-bulk', 'session-bulk', 'scan-' || g, repeat('d', 64), $3, $4, 'variant_b', 'ctr', 'proportion',
+            1000, 120, 1000, 90, '2026-03-02T00:00:00Z', '2026-03-09T00:00:00Z', 'growth_experiment_outcome', 'scan-' || g, 'deterministic', 'rule', 'SUCCESS', 'ok', '{}', 'ab_test', 'high'
+           FROM generate_series($5::int, $6::int) AS g`,
+        [TENANT_B, PERSON_B, decision.id, experiment.id, from, to]
+      );
+    };
+    const stored = (): Promise<number> => adminCount(db.adminPool, "outcome_ledger_observations", "tenant_id = $1 AND memory_space_id = 'shared'", [TENANT_B]);
+    // 1 + (taket - 1) = NØYAKTIG taket: ingenting er avkortet, og HVER av dem er en påstand i tellingen
+    await addBulk(1, OBSERVATION_SCAN_CAP - 1);
+    expect(await stored()).toBe(OBSERVATION_SCAN_CAP);
+    const atCap = await reader.counts(scope);
+    expect(atCap.truncated).toBe(false);
+    expect(atCap.observations).toBe(OBSERVATION_SCAN_CAP);
+    expect(claimTotal(atCap)).toBe(OBSERVATION_SCAN_CAP);
+    expect(atCap.claims_by_domain_method).toHaveLength(1);
+    expect(atCap.claims_by_domain_method[0]?.claims.improved).toBe(OBSERVATION_SCAN_CAP);
+    // taket + 1 = ÉN over: de 5000 nyeste telles, den eldste faller ut av påstandstellingen, og flagget sier det (observasjonene i totalen er alle)
+    await addBulk(OBSERVATION_SCAN_CAP, OBSERVATION_SCAN_CAP);
+    expect(await stored()).toBe(OBSERVATION_SCAN_CAP + 1);
+    const over = await reader.counts(scope);
+    expect(over.truncated).toBe(true);
+    expect(over.observations).toBe(OBSERVATION_SCAN_CAP + 1);
+    expect(claimTotal(over)).toBe(OBSERVATION_SCAN_CAP);
   });
 });
