@@ -10,9 +10,9 @@ Kilder i repoet: D-472 (WP-I), D-489 (WP-T1, `JARVIS_TOOL_REQUEST_DIGEST`), D-41
 
 | Del | Status | Bevis |
 |---|---|---|
-| `real_transport`-bro: `createRealTransportBridge`, `ProviderWorld`, `scaleDefinitions`, modulprivat merking av adapteren (kun `src/testing.ts` eksporterer broen, aldri hovedinngangen) | `BUILT_UNWIRED` (dev/CI) | `modules/connector-sdk/src/contract/real-transport.ts`, `test/real-transport/bridge-safety.test.ts` |
-| GitHub gjennom broen (ekte `GithubTransport`, ekte `ToolGateway`, embedded Postgres, falsk leverandør) | `BUILT_UNWIRED`; kjører i `pnpm test` | `src/contract/worlds/github-world.ts`, `test/real-transport/github.real.contract.test.ts` |
-| Cloudflare gjennom broen | `BUILT_UNWIRED`; kjører i `pnpm test` | `src/contract/worlds/cloudflare-world.ts`, `test/real-transport/cloudflare.real.contract.test.ts` |
+| `real_transport`-bro: `createRealTransportBridge`, `ProviderWorld`, `scaleDefinitions`, modulprivat merking av adapteren (kun `src/testing.ts` eksporterer broen, aldri hovedinngangen) | `BUILT_UNWIRED` (dev/CI) | `modules/connector-sdk/src/contract/real-transport.ts`, `test/real-transport/bridge-safety.test.ts` (inkl. feiloversettelsen gren for gren) |
+| GitHub gjennom broen (ekte `GithubTransport`, ekte `ToolGateway`, embedded Postgres, falsk leverandør) | `BUILT_UNWIRED`; kjører i `pnpm test` | `src/contract/worlds/github-world.ts`, `test/real-transport/github.real.contract.test.ts`, `test/real-transport/worlds.test.ts` (ren: verdenens tilstandsskifter) |
+| Cloudflare gjennom broen | `BUILT_UNWIRED`; kjører i `pnpm test` | `src/contract/worlds/cloudflare-world.ts`, `test/real-transport/cloudflare.real.contract.test.ts`, `test/real-transport/worlds.test.ts` |
 | Stripe gjennom broen | `NOT_BUILT` (§4.3) | - |
 | Google Drive og Vercel gjennom broen | `NOT_BUILT`: transportene finnes, men begge har bare skeleton-manifester (kittet krever et fullt manifest; manifestbølgen er I2b) | - |
 | Vakthardning 3a/3b/3c (21 regler) | `WIRED` som CI-port | `src/guard.ts`, `test/guard.test.ts`, `test/testing-split.test.ts` |
