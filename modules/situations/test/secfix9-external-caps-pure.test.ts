@@ -124,9 +124,10 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     expect(wide).toContain("pipeline");
     expect(wide).toContain("test_actuator.close");
     expect(wide).toContain("step-up");
-    expect(wide).not.toContain("(*)");
+    expect(wide).toContain("i domenet pipeline resten av døgnet");
+    expect(wide).not.toMatch(/pipeline \(/);
     const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3);
-    expect(scoped).toContain("rule:home_assistant:door_open_too_long");
+    expect(scoped).toContain("i domenet home (rule:home_assistant:door_open_too_long) resten av døgnet");
   });
 
   it("varselet om hengende claim nevner situasjon, domene og fristen, og lover aldri en automatisk gjenutførelse", () => {

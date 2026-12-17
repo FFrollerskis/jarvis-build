@@ -8,9 +8,10 @@ import {
   MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES
 } from "../src/external-trigger-caps.ts";
 import { MAX_INFORM_DELIVERIES_PER_SWEEP, SituationEngineValidationError, UNTRUSTED_EXCERPT_CLOSE, UNTRUSTED_EXCERPT_OPEN } from "../src/service.ts";
+import { SituationSignalBus } from "../src/signal-bus.ts";
 import { runSituationSweep, unhealthySituationSweep, type IncidentReader } from "../src/sweep.ts";
 import type { SituationCandidateInput } from "../src/types.ts";
-import { OWNER, TENANT_A, TENANT_B, identity, startG4Db, type G4Db } from "./support/wpg4-db.ts";
+import { NOW, OWNER, TENANT_A, TENANT_B, actorOwner, identity, minutesAgo, startG4Db, type G4Db } from "./support/wpg4-db.ts";
 
 /**
  * WP-SECFIX9 (R-HIGH): tak på det eksterne parter kan utløse. Ende-til-ende mot ekte Postgres (NOSUPERUSER/NOBYPASSRLS, FORCE RLS), ekte `SituationEngine`, ekte `ToolGateway`/`PolicyGateway`, ekte `OpenLoopService` og den ekte
@@ -263,6 +264,29 @@ describe("T1: avsendertaket (motorsnivå)", () => {
     expect(await sql(`SELECT origin_key FROM situations WHERE situation_id = $1`, [id])).toEqual([{ origin_key: "contact:x" }]);
   });
 
+  it("en ny varselsyklus for en avsenderstyrt sak beholder sitatrammen og kuttet selv når kandidaten ikke oppgir bøtten (re-evaluering etter resuppress-vinduet)", async () => {
+    const id = await seedCandidate(1, { domain: "support", origin_key: "contact:x" });
+    const again = await db.engine.evaluateCandidate(TENANT_A, SPACE, { domain: "support", detection_key: "sf9-direct:support:1", priority: "high", confidence: 0.9, reason: "z".repeat(300) }, nowBase + 400 * 3_600_000);
+    expect(again.newly_actionable).toBe(true);
+    const message = String(((await sql(`SELECT inform_message FROM situations WHERE situation_id = $1`, [id]))[0] as { inform_message: string }).inform_message);
+    expect(message).toContain(UNTRUSTED_EXCERPT_OPEN);
+    const excerpt = message.slice(message.indexOf(UNTRUSTED_EXCERPT_OPEN) + UNTRUSTED_EXCERPT_OPEN.length, message.lastIndexOf(UNTRUSTED_EXCERPT_CLOSE));
+    expect(excerpt.length).toBeGreaterThan(0);
+    expect(excerpt.length).toBeLessThanOrEqual(EXTERNAL_EXCERPT_MAX_CHARS);
+  });
+
+  it("samlebokføringen er anker-betinget: en situasjon som fikk en ny varselsyklus (nytt anker) mens samlevarselet ble laget forblir ventende (aldri en stille «dekket»)", async () => {
+    for (let i = 0; i < 3; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
+    const [stale, fresh] = await db.engine.listPendingInformNotifications(TENANT_A, SPACE);
+    await sql(`UPDATE situations SET last_notified_at = last_notified_at + interval '1 minute' WHERE situation_id = $1`, [stale!.situation.situation_id]);
+    const markHeldSummarised = (db.engine as unknown as { markHeldSummarised(tenantId: string, space: string, items: readonly unknown[]): Promise<number> }).markHeldSummarised.bind(db.engine);
+    expect(await markHeldSummarised(TENANT_A, SPACE, [stale, fresh])).toBe(1);
+    expect(await sql(`SELECT situation_id, inform_mode FROM situations WHERE situation_id = ANY($1::text[]) ORDER BY inform_mode NULLS LAST`, [[stale!.situation.situation_id, fresh!.situation.situation_id]])).toEqual([
+      { situation_id: fresh!.situation.situation_id, inform_mode: "summary" },
+      { situation_id: stale!.situation.situation_id, inform_mode: null }
+    ]);
+  });
+
   it("samlevarselet er evidens-først: et samlevarsel som allerede er sendt (krasj før bokføring) sendes IKKE på nytt, og situasjonene bokføres", async () => {
     const gw = db.newGateway();
     for (let i = 0; i < 5; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
@@ -478,6 +502,34 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(capMessages(gw)).toHaveLength(1);
     expect(capMessages(gw)[0]).toContain("pipeline");
     expect(capMessages(gw)[0]).not.toContain("operations");
+  }, 120_000);
+
+  it("taket gjelder PER BINDING (domene + skop): en regelbinding med tak 1 stopper seg selv, den domenebrede bindingen har sin egen teller og sitt eget tak", async () => {
+    const DOOR = "home_assistant:door_open_too_long";
+    const bus = new SituationSignalBus({ pool: db.appPool, engine: db.engine, domainPauses: db.domainPauses, subscriptions: (t, s) => db.registry.listEnabled(t, s), now: () => NOW });
+    await db.registry.subscribe(TENANT_A, "home", { source: "home_assistant", event_type: "door_open_too_long", filter: { entities: [{ entity_id: "cover.garasje", role: "garage_door" }, { entity_id: "cover.carport", role: "garage_door" }] } }, actorOwner);
+    await db.registry.subscribe(TENANT_A, "home", { source: "home_assistant", event_type: "water_leak", filter: { entities: [{ entity_id: "binary_sensor.lekkasje", role: "leak" }] } }, actorOwner);
+    const published = await bus.publishBatch(TENANT_A, "home", [
+      { source: "home_assistant", entity_id: "cover.garasje", role: "garage_door", state: "open", last_changed: minutesAgo(90) },
+      { source: "home_assistant", entity_id: "cover.carport", role: "garage_door", state: "open", last_changed: minutesAgo(90) },
+      { source: "home_assistant", entity_id: "binary_sensor.lekkasje", role: "leak", state: "on", last_changed: minutesAgo(1) }
+    ]);
+    expect(published.evaluated).toBe(3);
+    const bindHome = (over: Record<string, unknown>) =>
+      db.engine.setAutonomyPolicy(TENANT_A, "home", { domain: "home", tool_id: "test_actuator", action: "close", parameters: { situation_id: "{{situation_id}}" }, ...over } as never, OWNER);
+    await bindHome({ max_acts_per_day: 5 });
+    await bindHome({ rule: DOOR, max_acts_per_day: 1 });
+    const gw = db.newGateway();
+    const r = await db.engine.autoActPending(TENANT_A, "home", gw.gateway, identity(TENANT_A, "home"));
+    expect(r).toMatchObject({ attempted: 2, succeeded: 2, capped: 1 });
+    expect(closes(gw)).toHaveLength(2);
+    const rows = await sql(`SELECT scope_key, acts_in_window, cap_reached_at IS NOT NULL AS capped FROM situation_autonomy_policies WHERE tenant_id = $1 AND domain = 'home' ORDER BY scope_key`, [TENANT_A]);
+    expect(rows).toEqual([
+      { scope_key: "*", acts_in_window: 1, capped: false },
+      { scope_key: `rule:${DOOR}`, acts_in_window: 1, capped: true }
+    ]);
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain(`rule:${DOOR}`);
   }, 120_000);
 
   it("tenant-isolert: tenant A sitt tak stopper ikke tenant B sin binding (og motsatt)", async () => {
