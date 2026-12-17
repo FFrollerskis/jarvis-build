@@ -328,13 +328,13 @@ toppmapper, rotfiler, `apps/*/Dockerfile`, `.npmrc`, `.devcontainer/`, `.husky/`
 Linjefortsettelser (`\`-linjeskift, brettet YAML) slås sammen før matching. Hver flate har en test med plantet referanse.
 Unntakene er korte og eksakte: katalogene `docs/`, `modules/system/` og nøstede worktrees (`.claude/worktrees/`); byggeutdata og avhengigheter
 (`node_modules`, `dist`, `.next`, `.turbo`, `.git`, `.pnpm-store`, `coverage`); binærfiler og låsfiler; og eksakte filer som MÅ nevne harnessen:
-preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt ni filer (`HARNESS_CONFIG_FILES`; de sjekkes fortsatt for en preload i
-`NODE_OPTIONS`): fire som kun navngir pakken i en lint-/vitest-/program-indeksoppføring (`eslint.config.mjs`, `vitest.config.ts`, `vitest.system.config.ts`,
+preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt tolv filer (`HARNESS_CONFIG_FILES`; de sjekkes fortsatt for en preload i
+`NODE_OPTIONS`); SYS1a la inn ni: fire som kun navngir pakken i en lint-/vitest-/program-indeksoppføring (`eslint.config.mjs`, `vitest.config.ts`, `vitest.system.config.ts`,
 `config/program/components/sys.flows.json`) og fem repoomfattende kildevakter og fikstur som fester harnessens eksakte unntak og derfor må navngi den:
 `wpmc13a-structure-guard` (tre eksakte treff: to beregnede dynamiske `import()` og én `node:module`-import i harnessen, sammenlignet som lik liste slik at et
 nytt treff feiler), `d396-fake-export-guard` (den ene falske verdenen `FakeWorld`), `wpmc4a-fix1-surfaces` (rollen `HARNESS` for `owner-device.ts`, som ikke kaller
 noen nøkkelprimitiv), `secret-sink-baseline.json` (skrivestedene i `system-db.ts`: én syntetisk tenant i en kastbar Postgres, og i `scheduler.ts`: en ferdig rad per daglig jobb i `scheduler_state`, begge klassifisert `safe`) og `d423-runtime-deps-guard` (de to
-festede test-only-importene `embedded-postgres` og `vitest`, og at harnesspakken er privat og uten avhengige). Ikke fanget: referanser bygget av biter
+festede test-only-importene `embedded-postgres` og `vitest`, og at harnesspakken er privat og uten avhengige). MC8b og SECFIX2 la inn tre til (D-528 og D-546): `mc8b-cache-scan.ts` og `mc8b-cache-register.test.ts` (cache-skanneren og testen som låser den eksakte listen `TEST_ONLY_PACKAGES` over testpakker skanneren ikke teller som produksjonskode; listen nevner `modules/system`) og `secfix2-client-guard.test.ts` (vakten over hvilke filer som får kalle `/devices/challenge`; den nevner harnessens enhetshjelper). Ikke fanget: referanser bygget av biter
 (`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
 (`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi. Delta-review 2 fant i tillegg (utsatt til SYS1b): symlenker leses ikke
 (en lenke til en fil som nevner harnessen slipper forbi), byggemappene over hoppes over på ALLE nivåer og ikke bare på pakkerot, og treet leses fra
