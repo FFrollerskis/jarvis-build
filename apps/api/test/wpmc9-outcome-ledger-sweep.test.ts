@@ -424,6 +424,36 @@ describe("WP-MC9a: med en installert runtime følger sveipet org-beslutningen (e
     await expect(failOnSweepFailures(NAME, (collector) => runOutcomeLedgerSweepForAllTenants(sweepDeps(), collector, RUN))).resolves.toBeUndefined();
   });
 
+  it("enforce, A6 ETTER at listen er bygd (orgen ble ekstern i owner_tenants mellom listingen og iterasjonen): orgen står i listen, men kroppen kjører aldri for den (`ran: false` fra `inOrgRuntime`); den er IKKE en feil, telles ikke som feilet, og de andre behandles som vanlig", async () => {
+    const real = new MemoryFacts(FACTS, ["t-ext"]);
+    let listed = false;
+    // En utdatert liste: A6-funnet er ikke gjort når `sweepTargets` planlegger (alle tre kommer med), men er gjort når hver tenant avgjøres på nytt i `inOrgRuntime`.
+    const stale: OrgFactsReader = {
+      readOrg: (tenantId) => real.readOrg(tenantId),
+      readExternalOwnerTenants: (ownerTenants) => (listed ? real.readExternalOwnerTenants(ownerTenants) : Promise.resolve([])),
+      readConnections: (query) => real.readConnections(query)
+    };
+    const runtime = install("enforce", stale, ["t-own", "t-ext"]);
+    const planOriginal = runtime.plan.bind(runtime);
+    vi.spyOn(runtime, "plan").mockImplementation(async (sweep, legacy) => {
+      const planned = await planOriginal(sweep, legacy);
+      listed = true;
+      return planned;
+    });
+    const admit = vi.spyOn(runtime, "admit");
+    listTenants.mockResolvedValue(LIST);
+    const seen = recordBodies();
+    const failures = new SweepFailureCollector();
+    const summary = await runOutcomeLedgerSweepForAllTenants(sweepDeps(), failures, RUN);
+    expect(admit.mock.calls).toEqual(LIST.map((t) => [NAME, t])); // alle tre stod i den planlagte listen og avgjøres på nytt per iterasjon
+    expect(tenantsOf(seen, "projection")).toEqual(["t-own", "t-none"]);
+    expect(tenantsOf(seen, "retention")).toEqual(["t-own", "t-none"]);
+    expect(summary).toMatchObject({ tenants: 3, failed_tenants: 0, projected: 4, deleted: { decisions: 2, observations: 4, experiments: 2 } });
+    expect(failures.failures).toEqual([]);
+    expect(errorLines).toEqual([]);
+    expect(audits).toEqual([{ tenant_id: "t-ext", type: "org_runtime.fanout_excluded", sweep: NAME, code: "external_tenant_in_owner_tenants", mode: "enforce", environment: "prod", retention: true }]);
+  });
+
   it("observe, A6: ville blitt ekskludert, men kjører likevel; sammendrag og logglinjer er identiske med uten runtime, og revisjonsraden sier `would_exclude`", async () => {
     const base = await baseline();
     install("observe", new MemoryFacts(FACTS, ["t-ext"]), ["t-own", "t-ext"]);

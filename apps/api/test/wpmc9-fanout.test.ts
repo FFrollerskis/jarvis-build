@@ -147,11 +147,15 @@ function spyPool(real: pg.Pool, onTenant: (tenantId: string) => void): pg.Pool {
   });
 }
 
-/** Faktaporten med skriptede avvik: fakta som ikke lar seg lese, og en tenant som er eierkontrollert FØRSTE gang den leses og ekstern senere (listen er da utdatert når iterasjonen kommer). */
+/**
+ * Faktaporten med skriptede avvik: fakta som ikke lar seg lese, en tenant som er eierkontrollert FØRSTE gang den leses og ekstern senere (listen er da utdatert når iterasjonen kommer), og (`staleExternalReads`) at de første lesingene av «ekstern org i owner_tenants» ikke ser noe funn:
+ * A6 er da ikke gjort når listen bygges, men gjort når hver tenant avgjøres på nytt per iterasjon (en org som ble ekstern i owner_tenants mellom listingen og iterasjonen).
+ */
 class ScriptedFacts implements OrgFactsReader {
   readonly calls = new Map<string, number>();
+  private externalReads = 0;
 
-  constructor(private readonly inner: OrgFactsReader, private readonly unavailable: ReadonlySet<string>, private readonly flip: string | undefined) {}
+  constructor(private readonly inner: OrgFactsReader, private readonly unavailable: ReadonlySet<string>, private readonly flip: string | undefined, private readonly staleExternalReads = 0) {}
 
   async readOrg(tenantId: string): Promise<OrgBaseFacts> {
     const n = (this.calls.get(tenantId) ?? 0) + 1;
@@ -162,6 +166,8 @@ class ScriptedFacts implements OrgFactsReader {
   }
 
   readExternalOwnerTenants(ownerTenants: readonly string[]): Promise<readonly string[]> {
+    this.externalReads += 1;
+    if (this.externalReads <= this.staleExternalReads) return Promise.resolve([]);
     return this.inner.readExternalOwnerTenants(ownerTenants);
   }
 
@@ -494,6 +500,8 @@ interface Scenario {
   readonly unavailable?: readonly string[];
   readonly flip?: string;
   readonly ownerTenants?: readonly string[];
+  /** Antall første lesinger av «ekstern org i owner_tenants» som ikke ser noe funn (se `ScriptedFacts`). Bruk kun i de eksplisitte testene: `verify` kjenner ikke dette oppsettet. */
+  readonly staleExternal?: number;
 }
 
 const SCENARIOS: readonly Scenario[] = [
@@ -548,10 +556,10 @@ async function auditSince(maxId: string): Promise<AuditRow[]> {
 }
 
 function newRuntime(sc: Scenario, signals: OrgRuntimeSignal[]): { rt: ReturnType<typeof createOrgRuntime>; facts: ScriptedFacts } {
-  const facts = new ScriptedFacts(new PgOrgFactsReader(app), new Set(sc.unavailable ?? []), sc.flip);
+  const facts = new ScriptedFacts(new PgOrgFactsReader(app), new Set(sc.unavailable ?? []), sc.flip, sc.staleExternal);
   const rt = createOrgRuntime({
     pool: app, mode: sc.mode === "enforce" ? "enforce" : "observe", environment: "prod", ownerTenants: sc.ownerTenants ?? [], connectionsMode: "off", facts, signals: { emit: (s) => signals.push(s) },
-    cacheTtlMs: sc.flip === undefined ? 30_000 : 0, log: () => undefined
+    cacheTtlMs: sc.flip === undefined && sc.staleExternal === undefined ? 30_000 : 0, log: () => undefined
   });
   return { rt, facts };
 }
@@ -811,6 +819,18 @@ describe("WP-MC9a fan-out: EV11-utfallslagersveipet (rad 24): oppbevaringen føl
     expect(summaryOf(run)).toMatchObject({ tenants: 3, failed_tenants: 1, deleted: { decisions: 2 } });
     expect(run.outcome.failed).toEqual([B]);
     expect(run.audit).toEqual([]);
+  });
+
+  it("enforce, A6 ETTER at listen er bygd (B ble ekstern i owner_tenants mellom listingen og iterasjonen): B står i listen, men kroppen kjører aldri for B (`ran: false`); B beholder sin utløpte beslutning, er ikke en feil og telles ikke som feilet; A og N får sin slettet", async () => {
+    // De to første lesingene av «ekstern org i owner_tenants» er listebyggingen (A og B står i owner_tenants): uten funn. Fra iterasjonen av gjelder det sanne: B er ekstern.
+    const run = await execute(sweep, { id: "ev11-a6-stale", mode: "enforce", ownerTenants: [A, B], staleExternal: 2 });
+    expect(uniqueSorted(run.hits.map((h) => h.tenant))).toEqual([A, N]);
+    expect(run.outcome.rows).toEqual([A, N]);
+    expect(summaryOf(run)).toMatchObject({ tenants: 3, failed_tenants: 0, deleted: { decisions: 2 } });
+    expect(run.outcome.failed).toEqual([]);
+    expect(run.audit.map((r) => `${r.tenant_id}|${r.type}|${r.reason}`)).toEqual([`${B}|org_runtime.fanout_excluded|external_tenant_in_owner_tenants`]);
+    expect(run.audit[0]?.payload).toMatchObject({ retention: true, retention_effect: "not_run" });
+    expect(run.facts?.calls.get(B)).toBe(2); // avgjort to ganger: inkludert da listen ble bygd, ekskludert i iterasjonen
   });
 });
 
