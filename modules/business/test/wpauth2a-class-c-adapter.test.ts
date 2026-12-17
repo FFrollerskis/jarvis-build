@@ -75,8 +75,11 @@ const newLead = async (): Promise<string> => ((await pipeline.createLead(BIZ, "b
 const leadRow = async (id: string) => (await admin.query("SELECT status, closed_at FROM business_leads WHERE lead_id = $1", [id])).rows[0] as { status: string; closed_at: Date | null };
 
 describe("business.update_lead_status: klasse C-adapter mot den ekte tjenesten", () => {
-  it("adapteren dekker nøyaktig denne handlingen og bruker tjenestens egne konstanter", () => {
-    expect(businessClassCAdapters().map((a) => a.key)).toEqual(["business.update_lead_status"]);
+  it("adapteren dekker nøyaktig denne handlingen og bruker tjenestens egne konstanter (AUTH2b la til syv søsken i samme liste)", () => {
+    expect(businessClassCAdapters().map((a) => a.key)).toEqual([
+      "business.update_lead_status", "business.close_lead", "business.close_opportunity", "business.delete_lead", "business.delete_opportunity", "business.update_opportunity_stage",
+      "business.resolve_open_loop", "business.defer_open_loop"
+    ]);
     for (const status of LEAD_STATUSES) expect(businessUpdateLeadStatusAdapter.validate({ tenant_id: "t", lead_id: "l", status })).toBeNull();
     for (const status of ["Qualified", "", "won", undefined as never]) expect(businessUpdateLeadStatusAdapter.validate({ tenant_id: "t", lead_id: "l", status })).toBe("status_unknown");
     expect(businessUpdateLeadStatusAdapter.validate({ tenant_id: "t", lead_id: "", status: "new" })).toBe("lead_id_missing");

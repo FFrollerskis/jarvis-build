@@ -10,6 +10,9 @@ export * from "./churn-service.ts";
 export * from "./transport.ts";
 // WP-AUTH2a (JARVIS-014): klasse C-adapter for leadstatus (bruker tjenestens egne konstanter og den eksisterende inspect-lesingen).
 export * from "./class-c-adapter.ts";
+// WP-AUTH2b (JARVIS-014): resten av pipelinens skrivehandlinger (lukk, slett, stadium) og open loops (løs, utsett).
+export * from "./class-c-adapter-pipeline.ts";
+export * from "./class-c-adapter-open-loops.ts";
 export * from "./credential.ts";
 export * from "./open-loop-types.ts";
 export * from "./confidence.ts";

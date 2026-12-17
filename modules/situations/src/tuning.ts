@@ -228,18 +228,20 @@ export class FeedbackService implements RuleThresholdSource {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7340466))", [`situation-tuning|${tenantId}|${memorySpace}|${ruleKey}`]);
   }
 
-  /** Markerer alle ubrukte stemmer for regelen som brukt (kun kolonnen `consumed_at` kan endres; selve stemmen består som historikk). */
-  private async consumeVotes(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, ruleKey: string, nowMs: number): Promise<void> {
-    await client.query(
+  /** Markerer alle ubrukte stemmer for regelen som brukt (kun kolonnen `consumed_at` kan endres; selve stemmen består som historikk). Returnerer hvor mange stemmer som ble brukt. */
+  private async consumeVotes(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, ruleKey: string, nowMs: number): Promise<number> {
+    const result = await client.query(
       `UPDATE situation_feedback SET consumed_at = to_timestamp($4::double precision / 1000.0)
        WHERE tenant_id = $1 AND memory_space_id = $2 AND rule_key = $3 AND consumed_at IS NULL`,
       [tenantId, memorySpace, ruleKey, nowMs]
     );
+    return result.rowCount ?? 0;
   }
 
   /**
    * Tilbakestiller ÉN regel til standard (revidert) og nullstiller de ventende stemmene (en tilbakestilling kan ikke omgås av gamle stemmer som utløser en ny endring ved neste tilbakemelding).
-   * Returnerer om en tuning-rad ble fjernet.
+   * Returnerer om en tuning-rad ble fjernet. Fiksrunde 1 (F5): revisjonsraden skrives UBETINGET når noe ble endret, også når kun ventende stemmer ble brukt (`removed: false`, `consumed_votes: n`); en ren no-op (ingen rad og ingen
+   * ventende stemmer) endrer ingenting og skriver ingenting. `removed`/`consumed_votes` er tillegg i nyttelasten: `from` og `memory_space` er uendret.
    */
   async resetTuning(tenantId: string, memorySpace: MemorySpace, ruleKey: string, actor: FeedbackActor): Promise<boolean> {
     const personId = this.assertOwner(actor);
@@ -251,14 +253,14 @@ export class FeedbackService implements RuleThresholdSource {
         `DELETE FROM situation_rule_tuning WHERE tenant_id = $1 AND memory_space_id = $2 AND rule_key = $3 RETURNING threshold`,
         [tenantId, memorySpace, ruleKey]
       );
-      await this.consumeVotes(client, tenantId, memorySpace, ruleKey, nowMs);
+      const consumed = await this.consumeVotes(client, tenantId, memorySpace, ruleKey, nowMs);
       const removed = rows[0] as { threshold: string | number } | undefined;
-      if (removed !== undefined) {
-        await writeAudit(client, { tenant_id: tenantId, person_id: personId, ...(actor.session_id !== undefined ? { session_id: actor.session_id } : {}) }, {
-          type: "situation.rule_tuning_reset", decision: "reset", tool_id: "situations", action: "reset_rule_tuning", capability_class: "C",
-          payload: { rule_key: ruleKey, from: Number(removed.threshold), memory_space: memorySpace }, ...(actor.task_id !== undefined ? { task_id: actor.task_id } : {})
-        });
-      }
+      if (removed === undefined && consumed === 0) return false; // ren no-op: ingen tilstandsendring, ingen revisjon
+      await writeAudit(client, { tenant_id: tenantId, person_id: personId, ...(actor.session_id !== undefined ? { session_id: actor.session_id } : {}) }, {
+        type: "situation.rule_tuning_reset", decision: "reset", tool_id: "situations", action: "reset_rule_tuning", capability_class: "C",
+        payload: { rule_key: ruleKey, memory_space: memorySpace, removed: removed !== undefined, consumed_votes: consumed, ...(removed !== undefined ? { from: Number(removed.threshold) } : {}) },
+        ...(actor.task_id !== undefined ? { task_id: actor.task_id } : {})
+      });
       return removed !== undefined;
     });
   }

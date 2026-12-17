@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { isSelfRecoveryAction } from "@jarvis/policy";
 import {
-  CLASS_D_EXEMPT_ACTIONS, DIGEST_EXCLUDED_PARAMETERS, SECRET_LIKE_PARAMETER_NAME, SECRET_NAME_NOT_A_SECRET,
-  buildToolManifest, decideIdempotency, inferEffect, isClassDExempt, isJarvisCoreNamespace, type ToolDefinition
+  CLASS_C_EXTENSION_TOOL_KEYS, CLASS_D_EXEMPT_ACTIONS, DIGEST_EXCLUDED_PARAMETERS, SECRET_LIKE_PARAMETER_NAME, SECRET_NAME_NOT_A_SECRET,
+  buildToolManifest, decideIdempotency, firstWaveTools, inferEffect, isClassDExempt, isJarvisCoreNamespace, type ToolDefinition
 } from "@jarvis/tool-gateway";
-import { productionDefinitions } from "./support/wpt1-production-definitions.ts";
+import { conditionalDefinitionsStamped, productionDefinitions } from "./support/wpt1-production-definitions.ts";
 
 /**
  * WP-T1 K4 (JARVIS-102): vakten som tvinger hver skrivehandling til å ta stilling til nøkkelkravet. Produksjonsregisteret (samme sammensetning som `part3-tool-manifest.test.ts`) får `idempotency` fra den deterministiske
@@ -47,6 +47,22 @@ describe("K4: produksjonsregisteret er merket fra den deterministiske nøkkelkra
     const removed = pinned.filter((r) => !pinnedRows.some((w) => w.key === r.key)).map((r) => r.key);
     const changed = pinnedRows.filter((r) => pinnedByKey.has(r.key) && JSON.stringify(pinnedByKey.get(r.key)) !== JSON.stringify(r)).map((r) => `${r.key}: ${JSON.stringify(pinnedByKey.get(r.key))} -> ${JSON.stringify(r)}`);
     expect({ added, removed, changed }, "ta stilling til nøkkelkravet for hver ny/endret handling (se idempotency-requirements.ts), regenerer fixturen og forklar endringen").toEqual({ added: [], removed: [], changed: [] });
+  });
+
+  it("A-L4 (WP-AUTH2b): de to flaggstyrte utvidelsesverktøyene står IKKE i produksjonsregisteret med flagget AV (festet liste uendret, uavhengig av miljøet), men har en eksplisitt nøkkelkrav-beslutning via `conditionalDefinitionsStamped()`", () => {
+    const keysOf = (list: readonly ToolDefinition[]): string[] => list.map((d) => `${d.tool_id}.${d.action}`);
+    const extensions = [...CLASS_C_EXTENSION_TOOL_KEYS];
+    for (const key of extensions) expect(keysOf(defs), key).not.toContain(key);
+    // alt flagget PÅ legger til (registeret med flagget PÅ minus registeret med flagget AV) er stemplet i den betingede listen: et nytt utvidelsesverktøy uten stempel feller testen
+    const off = keysOf(firstWaveTools({}, { classCExtensions: false }));
+    const added = keysOf(firstWaveTools({}, { classCExtensions: true })).filter((key) => !off.includes(key));
+    expect(added).toEqual(extensions);
+    const stamped = new Map(conditionalDefinitionsStamped().map((d) => [`${d.tool_id}.${d.action}`, d]));
+    for (const key of extensions) expect(["required", "optional", "none"], key).toContain(stamped.get(key)?.idempotency);
+    // lesingen (klasse A) krever aldri nøkkel; gjenopprettingen er idempotent hos leverandøren (samme kall gir samme tilstand): `optional`
+    expect(stamped.get("github.get_issue_comment")).toMatchObject({ capability_class: "A", idempotency: "none" });
+    expect(stamped.get("drive.untrash")).toMatchObject({ capability_class: "C", idempotency: "optional" });
+    expect(decideIdempotency(stamped.get("drive.untrash")!).rule).toBe("R7a_external_idempotent");
   });
 
   it("A-L3: klasse B/C/D med effekt `read` er en kjent, kort liste (en NY feilklassifisert skrivehandling uten skriveeffekt feller testen), og de er `none`", () => {

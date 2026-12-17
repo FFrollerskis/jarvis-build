@@ -21,8 +21,8 @@
     "files": [
       "modules/agreements/src/index.ts"
     ],
-    "fingerprint": "sha256:30637099e3cba930c8c57e975193979f7a188a70ac197cd8438239a7fe4da60a",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:f22c78fd523568503590ee5bb905ff449bd2d54f205aad6aea6acfe5598becd1",
+    "changed_at": "2026-12-16T14:06:18.692Z"
   },
   "code_paths": [
     "modules/agreements"
