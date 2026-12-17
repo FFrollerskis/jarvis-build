@@ -6,6 +6,7 @@ import type { SweepName } from "./sweep-registry.ts";
 /**
  * WP-MC9 del a (A2/A5): installasjonspunktet og de to krokene sveipene kaller. Uten en installert runtime er begge krokene RENE gjennomløp (`sweepTargets` gir listen urørt, `inOrgRuntime` kjører kroppen urørt): flagget AV gir byte-identisk oppførsel med før MC9. Selve installasjonen
  * (`installOrgRuntime`) kalles kun fra wiring-modulen i `apps/api` (del b); en vakt-test feiler på produksjonskode som kaller den andre steder.
+ * `runInOrgRuntime` (scope.ts) er selve kontekstinngangen: den eksporteres IKKE fra `@jarvis/core`, og kun de to kallene i `inOrgRuntime` under bruker den (fiksrunde 1, F4; samme vakt-test feiler enhver annen bruk i produksjonskode).
  *
  * To håndhevingspunkter, én avgjørelse: `sweepTargets` innsnevrer LISTEN (enforce), `inOrgRuntime` tar SAMME avgjørelse én gang til per iterasjon (listen kan være 30 s gammel) og kjører kroppen i orgens kjøretidskontekst. `observe` endrer aldri et utfall: hele den gamle listen, kroppen kjører,
  * og en feil i selve kroken svelges (loggføres med kode/feilklasse, aldri innhold). `enforce` svelger ingenting: en uventet planleggerfeil forplanter seg, og en tenant uten lesbare fakta (`unavailable`) står igjen i listen og feiler per iterasjon med den typede feilen `org_facts_unavailable`, som sveipets

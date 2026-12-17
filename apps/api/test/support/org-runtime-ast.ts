@@ -215,6 +215,59 @@ export function scanInstallCalls(file: string, text: string): InstallCall[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Kontekstinngangen: hver bruk av et navn (fiksrunde 1, F4: `runInOrgRuntime`)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface NamedUse {
+  readonly file: string;
+  readonly line: number;
+  /**
+   * `call` = kall (`f(`, `x.f(`, `x?.f(`, `x["f"](`, også i parentes eller med `as`), `declaration` = funksjonsdeklarasjonen, `module` = import- eller eksportspesifikasjon (navnet flyttes mellom moduler),
+   * `reference` = alt annet som leser navnet (alias, argument, `.call`/`.apply`/`.bind`, kommauttrykk, objektverdi, destrukturering, elementtilgang uten kall).
+   */
+  readonly kind: "call" | "declaration" | "module" | "reference";
+  readonly container: string;
+}
+
+/** Pakker oppover: `(f)(`, `(f as X)(` og `(f!)(` er fortsatt et kall av `f`. */
+function outermostWrapper(node: ts.Node): ts.Node {
+  let cur = node;
+  while (cur.parent !== undefined && (ts.isParenthesizedExpression(cur.parent) || ts.isAsExpression(cur.parent) || ts.isNonNullExpression(cur.parent) || ts.isSatisfiesExpression(cur.parent))) cur = cur.parent;
+  return cur;
+}
+
+/**
+ * Hver bruk av identifikatoren `name` i en kilde: kall, referanse eller flytting mellom moduler. Kommentarer og tekststrenger er ikke bruk (AST ser dem ikke som identifikatorer); en NØKKEL i et objektliteral eller en typesignatur (`{ name: 1 }`) og en typereferanse er det heller ikke.
+ * Skanneren er en navnebasert snublewire: en dynamisk oppslagsstreng (`core["run" + "In"]`) ser den ikke. Den feller likevel de naturlige omgåelsene (alias, `.call`, destrukturering, reeksport), så en ny inngang må velges åpent i stedet for å glippe forbi.
+ */
+export function scanNamedUses(file: string, text: string, name: string): NamedUse[] {
+  const sf = sourceOf(file, text);
+  const out: NamedUse[] = [];
+  const add = (node: ts.Node, kind: NamedUse["kind"]): void => {
+    out.push({ file, line: lineOf(sf, node), kind, container: containerName(node) });
+  };
+  const isCalled = (node: ts.Node): boolean => {
+    const wrapped = outermostWrapper(node);
+    return ts.isCallExpression(wrapped.parent) && wrapped.parent.expression === wrapped;
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === name) {
+      const parent = node.parent;
+      const isKeyOrType = (ts.isPropertyAssignment(parent) && parent.name === node) || (ts.isPropertySignature(parent) && parent.name === node) || ts.isTypeReferenceNode(parent) || ts.isTypeQueryNode(parent);
+      // `x.f(`: det er egenskapskallet (`x.f`) som er kalleuttrykket, ikke identifikatoren alene.
+      const callee = ts.isPropertyAccessExpression(parent) && parent.name === node ? parent : node;
+      if (ts.isFunctionDeclaration(parent) && parent.name === node) add(node, "declaration");
+      else if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent)) add(node, "module");
+      else if (!isKeyOrType) add(node, isCalled(callee) ? "call" : "reference");
+    }
+    if (ts.isElementAccessExpression(node) && literalOf(node.argumentExpression) === name) add(node, isCalled(node) ? "call" : "reference");
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Produksjonskoden
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 

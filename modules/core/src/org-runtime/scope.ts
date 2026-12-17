@@ -42,6 +42,7 @@ function frozenCopy(ctx: OrgRuntimeContext): Readonly<OrgRuntimeContext> {
 /**
  * Kjører `fn` under `ctx`. Konteksten valideres mot `OrgRuntimeContextSchema` FØR noe kjøres (en ugyldig kontekst kaster `org_runtime_context_invalid`, aldri en stille korreksjon). Kaller `fn` seg selv inn i en annen tenant, kaster det
  * `org_runtime_nested_org`; samme tenant beholder den ytterste konteksten. Returnerer det `fn` returnerer (også et løfte), og feil fra `fn` passerer uendret.
+ * INTERN inngang (fiksrunde 1, F4): barrelen (`index.ts`) eksporterer den ikke, og en vakt-test feller all bruk i produksjonskode utenom `inOrgRuntime` i install.ts, så en org kun kan velges av planleggerens avgjørelse.
  */
 export function runInOrgRuntime<T>(ctx: OrgRuntimeContext, fn: () => T): T {
   const parsed = OrgRuntimeContextSchema.safeParse(ctx);

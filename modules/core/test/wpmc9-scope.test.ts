@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { OrgRuntimeContext } from "@jarvis/contracts";
-import { OrgRuntimeError, currentOrgRuntime, isOrgRuntimeError, runInOrgRuntime } from "../src/index.ts";
+import * as barrel from "../src/index.ts";
+import { OrgRuntimeError, currentOrgRuntime, isOrgRuntimeError } from "../src/index.ts";
+// Kontekstinngangen er INTERN (ikke i barrelen, fiksrunde 1, F4): testen importerer den direkte fra scope.ts.
+import { runInOrgRuntime } from "../src/org-runtime/scope.ts";
 
 /**
  * WP-MC9 del a (A2, A7): den ambiente org-konteksten (`scope.ts`). Ren, uten database: konteksten er en `AsyncLocalStorage` som kun settes av `runInOrgRuntime`, validert FØR noe kjøres, frosset, og aldri lekker til en annen asynkron kjede eller til neste iterasjon.
@@ -211,5 +214,19 @@ describe("WP-MC9 scope: validering før noe kjøres", () => {
     expect(isOrgRuntimeError(new Error("org_runtime_error: org_facts_unavailable"))).toBe(false);
     expect(isOrgRuntimeError("org_facts_unavailable")).toBe(false);
     expect(isOrgRuntimeError(undefined)).toBe(false);
+  });
+});
+
+describe("WP-MC9 scope: kontekstinngangen er INTERN (fiksrunde 1, F4)", () => {
+  it("barrelen (`@jarvis/core`) eksporterer IKKE runInOrgRuntime, verken som navn eller via `export *`; de øvrige navnene og krokene er der", () => {
+    const names = Object.keys(barrel);
+    expect(names).not.toContain("runInOrgRuntime");
+    for (const name of ["OrgRuntimeError", "isOrgRuntimeError", "currentOrgRuntime", "createOrgRuntime", "installOrgRuntime", "isOrgRuntimeInstalled", "inOrgRuntime", "sweepTargets", "orgRuntimeFailure"]) expect(names, name).toContain(name);
+    expect((barrel as Record<string, unknown>)["runInOrgRuntime"]).toBeUndefined();
+  });
+
+  it("inngangen virker fortsatt direkte fra scope.ts (testene og installasjonen bruker den derfra), og barrelens lesefunksjon ser samme kontekst", () => {
+    expect(barrel.currentOrgRuntime).toBe(currentOrgRuntime);
+    expect(runInOrgRuntime(ctx("tenant-a"), () => barrel.currentOrgRuntime()?.tenant_id)).toBe("tenant-a");
   });
 });

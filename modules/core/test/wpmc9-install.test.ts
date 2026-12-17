@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgRuntimeContext } from "@jarvis/contracts";
 import {
-  OrgRuntimeError, currentOrgRuntime, inOrgRuntime, installOrgRuntime, isOrgRuntimeError, isOrgRuntimeInstalled, orgRuntimeFailure, runInOrgRuntime, sweepTargets,
+  OrgRuntimeError, currentOrgRuntime, inOrgRuntime, installOrgRuntime, isOrgRuntimeError, isOrgRuntimeInstalled, orgRuntimeFailure, sweepTargets,
   type OrgRuntime, type SweepDecision, type SweepPlan
 } from "../src/index.ts";
+// Kontekstinngangen er INTERN (ikke i barrelen, fiksrunde 1, F4): testen som trenger den å importere den direkte fra scope.ts.
+import { runInOrgRuntime } from "../src/org-runtime/scope.ts";
 
 /**
  * WP-MC9 del a (A2, A5, A7): installasjonspunktet og de to krokene (`sweepTargets`, `inOrgRuntime`) mot en FALSK runtime (ingen database): uten runtime er begge rene gjennomløp, `enforce` innsnevrer listen og stopper kroppen, `observe` endrer aldri et utfall og svelger

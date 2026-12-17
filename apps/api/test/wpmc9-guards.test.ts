@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { NON_FANOUT_SCHEDULER_JOBS, SWEEP_REGISTRY } from "@jarvis/core";
+import * as coreExports from "@jarvis/core";
 import { CONNECTOR_REGISTRY } from "@jarvis/tool-gateway";
 import {
-  FANOUT_FN_PATTERN, productionSourceFiles, readRepoFile, scanFanoutFunctions, scanInstallCalls, scanSchedulerBlocks, scanTenantEnumerations,
-  type FanoutFunction, type SchedulerBlock, type TenantEnumeration
+  FANOUT_FN_PATTERN, productionSourceFiles, readRepoFile, scanFanoutFunctions, scanInstallCalls, scanNamedUses, scanSchedulerBlocks, scanTenantEnumerations,
+  type FanoutFunction, type NamedUse, type SchedulerBlock, type TenantEnumeration
 } from "./support/org-runtime-ast.ts";
 
 /**
@@ -12,12 +13,15 @@ import {
  *  2. en `run*ForAllTenants`-funksjon uten registerrad, og en registerrad uten funksjon;
  *  3. en fan-out-funksjon som ikke går gjennom planleggeren (`sweepTargets`/`inOrgRuntime`) eller som oppgir feil sveipnavn (copy-paste);
  *  4. en tenant-oppramsing (`listBusinessTenantIds`/`listAllTenantIds`/rå SQL mot katalogfunksjonene) som verken går gjennom `sweepTargets(` eller står i den begrunnede kontrollplan-listen;
- *  5. et produksjonskall til `installOrgRuntime(` utenfor wiring-modulen (`apps/api/src/org-runtime-wiring.ts`, bygges i del b).
+ *  5. et produksjonskall til `installOrgRuntime(` utenfor wiring-modulen (`apps/api/src/org-runtime-wiring.ts`, bygges i del b);
+ *  6. (fiksrunde 1, F4) enhver bruk av kontekstinngangen `runInOrgRuntime` i produksjonskode utenom de to kallene i `inOrgRuntime` (install.ts), og at `@jarvis/core` eksporterer den.
  * Skannerne er selv prøvd mot syntetiske kilder først (alias, egenskapskall, rå SQL, kommentar, import), så en blind skanner ikke kan få en vakt til å «bestå».
  */
 
 const WIRING_MODULE = "apps/api/src/org-runtime-wiring.ts";
 const MAIN = "apps/api/src/main.ts";
+const SCOPE_MODULE = "modules/core/src/org-runtime/scope.ts";
+const INSTALL_MODULE = "modules/core/src/org-runtime/install.ts";
 
 describe("WP-MC9 skannerne selv: tenant-oppramsing", () => {
   const scan = (text: string): TenantEnumeration[] => scanTenantEnumerations("x.ts", text);
@@ -93,6 +97,58 @@ describe("WP-MC9 skannerne selv: fan-out-funksjoner, planlagte jobber og install
     expect(scanInstallCalls("x.ts", `import { installOrgRuntime } from "@jarvis/core";\ninstallOrgRuntime(rt);`)).toEqual([{ file: "x.ts", line: 2 }]);
     expect(scanInstallCalls("x.ts", `core.installOrgRuntime(rt); core?.installOrgRuntime(rt);`)).toHaveLength(2);
     expect(scanInstallCalls("x.ts", `import { installOrgRuntime } from "@jarvis/core";\n// installOrgRuntime(rt)\nconst s = "installOrgRuntime(rt)";`)).toEqual([]);
+  });
+});
+
+describe("WP-MC9 skannerne selv: bruk av kontekstinngangen runInOrgRuntime (F4)", () => {
+  const scan = (text: string): NamedUse[] => scanNamedUses("x.ts", text, "runInOrgRuntime");
+  const kinds = (text: string): string[] => scan(text).map((use) => use.kind);
+
+  it("kall i alle former er `call`: direkte, egenskap, valgfri kjede, elementtilgang (streng og mal), parentes, `as` og `!`", () => {
+    expect(kinds(`runInOrgRuntime(ctx, fn);`)).toEqual(["call"]);
+    expect(kinds(`core.runInOrgRuntime(ctx, fn);`)).toEqual(["call"]);
+    expect(kinds(`core?.runInOrgRuntime(ctx, fn);`)).toEqual(["call"]);
+    expect(kinds(`core["runInOrgRuntime"](ctx, fn);`)).toEqual(["call"]);
+    expect(kinds("core[`runInOrgRuntime`](ctx, fn);")).toEqual(["call"]);
+    expect(kinds(`(runInOrgRuntime)(ctx, fn);`)).toEqual(["call"]);
+    expect(kinds(`(runInOrgRuntime as never as (a: unknown, b: unknown) => void)(ctx, fn);`)).toEqual(["call"]);
+    expect(kinds(`(core.runInOrgRuntime!)(ctx, fn);`)).toEqual(["call"]);
+  });
+
+  it("omgåelser som ikke er et direkte kall er `reference` (alias, argument, call/apply/bind, kommauttrykk, objektverdi, destrukturering, elementtilgang uten kall)", () => {
+    expect(kinds(`const run = runInOrgRuntime;`)).toEqual(["reference"]);
+    expect(kinds(`Reflect.apply(runInOrgRuntime, undefined, [ctx, fn]);`)).toEqual(["reference"]);
+    expect(kinds(`runInOrgRuntime.call(undefined, ctx, fn);`)).toEqual(["reference"]);
+    expect(kinds(`runInOrgRuntime.bind(undefined, ctx)(fn);`)).toEqual(["reference"]);
+    expect(kinds(`(0, runInOrgRuntime)(ctx, fn);`)).toEqual(["reference"]);
+    expect(kinds(`const o = { runInOrgRuntime };`)).toEqual(["reference"]);
+    expect(kinds(`const o = { run: runInOrgRuntime };`)).toEqual(["reference"]);
+    expect(kinds(`const o = { runInOrgRuntime: runInOrgRuntime };`)).toEqual(["reference"]);
+    expect(kinds(`const { runInOrgRuntime } = core;`)).toEqual(["reference"]);
+    expect(kinds(`const { runInOrgRuntime: run } = core;`)).toEqual(["reference"]);
+    expect(kinds(`const run = core.runInOrgRuntime;`)).toEqual(["reference"]);
+    expect(kinds(`const run = core["runInOrgRuntime"];`)).toEqual(["reference"]);
+  });
+
+  it("flytting mellom moduler er `module` (import, import med alias, navngitt reeksport, reeksport som default), funksjonsdeklarasjonen er `declaration`", () => {
+    expect(kinds(`import { runInOrgRuntime } from "./scope.ts";`)).toEqual(["module"]);
+    expect(kinds(`import { runInOrgRuntime as run } from "./scope.ts";`)).toEqual(["module"]);
+    expect(kinds(`export { runInOrgRuntime } from "./scope.ts";`)).toEqual(["module"]);
+    expect(kinds(`export { runInOrgRuntime as default } from "./scope.ts";`)).toEqual(["module"]);
+    expect(kinds(`export function runInOrgRuntime<T>(ctx: C, fn: () => T): T { return fn(); }`)).toEqual(["declaration"]);
+  });
+
+  it("kommentar, tekststreng, objektnøkkel, typenøkkel, typeof og et annet navn (inOrgRuntime, runInOrgRuntimeLater) er IKKE bruk", () => {
+    expect(scan("// runInOrgRuntime(ctx, fn)\n/* runInOrgRuntime */ const s = \"runInOrgRuntime(ctx, fn)\"; const t = `runInOrgRuntime`;")).toEqual([]);
+    expect(scan(`const o = { runInOrgRuntime: 1 }; type T = { runInOrgRuntime: string }; type F = typeof runInOrgRuntime;`)).toEqual([]);
+    expect(scan(`inOrgRuntime("a", "t", async () => 1); runInOrgRuntimeLater(ctx, fn); myrunInOrgRuntime(1);`)).toEqual([]);
+  });
+
+  it("kontaineren og linjen er riktige: kall i en navngitt funksjon, i en pilfunksjon i en variabel og på toppnivå", () => {
+    expect(scan(`export async function inOrgRuntime() { return runInOrgRuntime(a, b); }`).map((use) => use.container)).toEqual(["inOrgRuntime"]);
+    expect(scan(`const go = () => runInOrgRuntime(a, b);`).map((use) => use.container)).toEqual(["go"]);
+    expect(scan(`runInOrgRuntime(a, b);`).map((use) => use.container)).toEqual(["<toppnivå>"]);
+    expect(scan("a;\n\nrunInOrgRuntime(a, b);\n").map((use) => use.line)).toEqual([3]);
   });
 });
 
@@ -265,5 +321,38 @@ describe("WP-MC9 vakt: installasjonen av org-runtime (A2)", () => {
       if (!files.includes(file)) continue;
       expect(scanInstallCalls(file, readRepoFile(file)), file).toEqual([]);
     }
+  });
+});
+
+describe("WP-MC9 vakt: kontekstinngangen `runInOrgRuntime` er intern (fiksrunde 1, F4)", () => {
+  const files = productionSourceFiles();
+  const uses: NamedUse[] = files.flatMap((file) => scanNamedUses(file, readRepoFile(file), "runInOrgRuntime"));
+
+  it("skanneren ser både definisjonen og den ene brukeren (ikke en blind skanning som består)", () => {
+    expect(files).toContain(SCOPE_MODULE);
+    expect(files).toContain(INSTALL_MODULE);
+    expect(uses.filter((use) => use.file === SCOPE_MODULE)).toHaveLength(1);
+    expect(uses.filter((use) => use.file === INSTALL_MODULE)).toHaveLength(3);
+  });
+
+  it("funksjonen er deklarert NØYAKTIG ett sted (scope.ts), og INGEN annen produksjonsfil enn install.ts kaller, importerer, reeksporterer, aliaser eller sender den videre", () => {
+    expect(uses.filter((use) => use.kind === "declaration").map((use) => use.file)).toEqual([SCOPE_MODULE]);
+    const foreign = uses.filter((use) => use.kind !== "declaration" && use.file !== INSTALL_MODULE);
+    expect(
+      foreign,
+      `runInOrgRuntime brukes utenfor ${INSTALL_MODULE}: ${foreign.map((use) => `${use.file}:${use.line} (${use.kind} i ${use.container})`).join(", ")}. En org-kontekst settes KUN av inOrgRuntime-kroken etter planleggerens avgjørelse; en annen inngang kunne latt kode velge en org uten den.`
+    ).toEqual([]);
+  });
+
+  it("i install.ts: én import og NØYAKTIG to kall, begge inne i `inOrgRuntime` (observe- og enforce-grenen)", () => {
+    const inInstall = uses.filter((use) => use.file === INSTALL_MODULE);
+    expect(inInstall.map((use) => use.kind)).toEqual(["module", "call", "call"]);
+    for (const call of inInstall.filter((use) => use.kind === "call")) expect(call.container, `${call.file}:${call.line}`).toBe("inOrgRuntime");
+  });
+
+  it("`@jarvis/core` eksporterer den ikke (heller ikke via `export *`), mens de øvrige navnene fra scope.ts og krokene er der", () => {
+    const names = Object.keys(coreExports);
+    expect(names).not.toContain("runInOrgRuntime");
+    for (const name of ["OrgRuntimeError", "isOrgRuntimeError", "currentOrgRuntime", "createOrgRuntime", "installOrgRuntime", "inOrgRuntime", "sweepTargets"]) expect(names, name).toContain(name);
   });
 });
