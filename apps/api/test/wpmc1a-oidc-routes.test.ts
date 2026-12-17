@@ -52,6 +52,8 @@ function makeDeps(oidc: OidcApiDeps | undefined, rateLimits?: ApiDeps["rateLimit
     owner: { tenant_id: T_OWNER, person_id: P_OWNER },
     ownerGate: ownerPredicate({ owner_person_id: P_OWNER, owner_tenants: [T_OWNER] }),
     rateLimits: rateLimits ?? { perIpPerMinute: 100_000, authPerIpPerMinute: 100_000, perDevicePerMinute: 100_000 },
+    // WP-SECFIX4: `link` kalles gjennom nødbremsen (fail closed uten kobling); bryteren er AV her, så ruten oppfører seg som før.
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     ...(oidc !== undefined ? { oidc } : {})
   } as unknown as ApiDeps;
 }

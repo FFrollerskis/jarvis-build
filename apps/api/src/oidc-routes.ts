@@ -36,6 +36,8 @@ export interface OidcRouteHelpers {
   res: ServerResponse;
   authed(keys: readonly string[], maxBytes?: number): Promise<{ identity: IdentityContext; body: Record<string, unknown> } | null>;
   requireOwner(identity: IdentityContext, subject: { tool_id: string; action: string }): Promise<boolean>;
+  /** WP-SECFIX4 (F1b): nødbremsen for en handling som UTVIDER tilgang. Sender selv 503 `effect_blocked` og gir `true` når bremsen er på eller ikke kan leses (kalles FØR noe skrives). */
+  brakeExpanding(identity: IdentityContext, action: string): Promise<boolean>;
   json(status: number, body: unknown, headers?: Record<string, string>): void;
   requestId(): string;
 }
@@ -191,6 +193,8 @@ async function handleLinks(deps: OidcApiDeps, h: OidcRouteHelpers): Promise<void
     }
     const denial = ownerStepUpDenial(identity);
     if (denial !== undefined) return h.json(403, { error: "step_up_required", reason: denial, request_id: requestId });
+    // WP-SECFIX4 (F1b): `link` utvider tilgang og nektes som en effekt-rute mens nødbremsen er på (etter eier og steg-opp, FØR bekreftelsen og FØR noe skrives); forhåndsvisning, tilbakekall og liste virker.
+    if (await h.brakeExpanding(identity, "link")) return;
     // B-L5: et feilet forsøk ekkoer ALDRI frasen (preview er den eneste kilden): ellers kunne en blind kaller lese svaret og sende det rett tilbake uten å ha sammenlignet hashen.
     if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", request_id: requestId });
     const created = await deps.links.createLink(identity, { person_id: targetPerson, issuer: deps.issuer, subject });
