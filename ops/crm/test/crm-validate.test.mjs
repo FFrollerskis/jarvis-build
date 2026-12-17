@@ -111,7 +111,12 @@ describe("validateInventory: strengt mot lukkede lister, tellere og innholdshash
     ["modul filtelling", (i) => { i.modules[0].files += 1; }],
     ["modul ekstra nøkkel", (i) => { i.modules[0].extra = 1; }],
     ["not_analysed ukjent kode", (i) => { i.not_analysed.push("weird"); }],
-    ["not_analysed duplikat", (i) => { i.not_analysed.push(i.not_analysed[0]); }]
+    ["not_analysed duplikat", (i) => { i.not_analysed.push(i.not_analysed[0]); }],
+    // samme antall felt, men ett navn byttet: kun et krav om at ALLE navnene er til stede fanger dette (ingen senere kontroll ser etter feltet)
+    ["limits: nøkkel byttet navn (samme antall felt)", (i) => { i.limits.max_findingz = i.limits.max_findings; delete i.limits.max_findings; }],
+    ["totals: nøkkel byttet navn (samme antall felt)", (i) => { i.totals.bytes_readz = i.totals.bytes_read; delete i.totals.bytes_read; }],
+    ["symlenke: module byttet navn (samme antall felt)", (i) => { i.symlinks[0].modulez = i.symlinks[0].module; delete i.symlinks[0].module; }],
+    ["avgrenset katalog: module byttet navn (samme antall felt)", (i) => { i.pruned_dirs[0].modulez = i.pruned_dirs[0].module; delete i.pruned_dirs[0].module; }]
   ];
   it.each(MUTATIONS)("avvises (innholdshash regnet ut på nytt): %s", (_name, mutate) => {
     const copy = deepCopy(base);
@@ -250,6 +255,26 @@ describe("planOutput: utdata aldri i kilden, repoet eller et git-arbeidstre", ()
     expect(codeOf(() => planOutput(`${ok}${String.fromCharCode(0)}`, ctx))).toBe("usage");
   });
 
+  it("et git-arbeidstre HØYERE opp enn den dypeste eksisterende mappen er også forbudt (katalog eller fil kalt .git), og en ren kjede godtas", () => {
+    const w = ws("plan-output-ancestor");
+    const repo = join(w.base, "fake-repo");
+    realFs.mkdirSync(repo);
+    const ctx = { sourceReal: realFs.realpathSync(w.src), repoRoot: repo };
+    const dirRepo = join(w.base, "other-dir-repo");
+    realFs.mkdirSync(join(dirRepo, ".git"), { recursive: true });
+    realFs.mkdirSync(join(dirRepo, "a", "b"), { recursive: true });
+    expect(codeOf(() => planOutput(join(dirRepo, "a", "b", "out"), ctx))).toBe("output_in_git_worktree");
+    expect(codeOf(() => planOutput(join(dirRepo, "a", "b", "c", "d", "out"), ctx))).toBe("output_in_git_worktree");
+    const fileRepo = join(w.base, "other-file-repo");
+    realFs.mkdirSync(join(fileRepo, "a"), { recursive: true });
+    realFs.writeFileSync(join(fileRepo, ".git"), "gitdir: /nowhere\n");
+    expect(codeOf(() => planOutput(join(fileRepo, "a", "out"), ctx))).toBe("output_in_git_worktree");
+    const clean = join(w.base, "clean", "a", "b");
+    realFs.mkdirSync(clean, { recursive: true });
+    expect(planOutput(join(clean, "out"), ctx)).toBe(join(clean, "out"));
+    expect(planOutput(join(clean, "c", "d", "out"), ctx)).toBe(join(clean, "c", "d", "out"));
+  });
+
   it("kilden kan også gjenkjennes kun ut fra sha256 av stien (slik gaten og rapporten kjenner den)", () => {
     const w = ws("plan-output-id");
     writeTree(w.src, { "a.txt": "a\n" });
@@ -382,7 +407,7 @@ describe("crm-inventory main(): kommandolinjen feiler lukket", () => {
   });
 
   it("nekter en kilde inne i repoet", async () => {
-    const r = await run(["--source", join(REPO_ROOT, "docs"), "--out", join(makeWorkspace("x").base, "o")]);
+    const r = await run(["--source", join(REPO_ROOT, "docs"), "--out", join(ws("repo-source").base, "o")]);
     expect(r.code).toBe(2);
     expect(r.err).toContain("repoet");
   });

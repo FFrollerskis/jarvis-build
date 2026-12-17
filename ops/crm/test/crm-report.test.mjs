@@ -367,6 +367,31 @@ describe("applyMapping: den håndutfylte mappingen", () => {
     expect(err.message.startsWith("mapping")).toBe(true);
   });
 
+  it("grensene er inklusive: notat på 500 og eiergodkjenning på 200 tegn godtas, ett tegn til avvises", () => {
+    const ok = applyMapping(miniInv, mappingFor(miniInv, { ".": goodEntry({ note: "n".repeat(500), owner_approval: "a".repeat(200) }) }), REGISTRY);
+    expect(ok[0].note).toHaveLength(500);
+    expect(ok[0].owner_approval).toHaveLength(200);
+    for (const over of [{ note: "n".repeat(501) }, { owner_approval: "a".repeat(201) }]) {
+      expect(() => applyMapping(miniInv, mappingFor(miniInv, { ".": goodEntry(over) }), REGISTRY)).toThrow(MappingError);
+    }
+  });
+
+  it("en målkomponent av feil type gir en melding om typen (for hver avgjørelse), ikke bare om registeret", () => {
+    for (const bad of [5, 0, true, {}, ["ua.business"]]) {
+      for (const decision of ["reuse", "reject", "undecided"]) {
+        const entry = goodEntry({ decision, target_component: bad, reason_code: decision === "undecided" ? null : "out_of_scope", risk: decision === "reuse" ? "low" : null });
+        let err;
+        try {
+          applyMapping(miniInv, mappingFor(miniInv, { ".": entry }), REGISTRY);
+        } catch (e) {
+          err = e;
+        }
+        expect(err, `${decision} ${JSON.stringify(bad)}`).toBeInstanceOf(MappingError);
+        expect(err.message).toContain("må være tekst eller null");
+      }
+    }
+  });
+
   it("nøkler som heter som objektegenskaper avvises som ukjente moduler (JSON.parse gir egne egenskaper), uten å forurense noe", () => {
     for (const key of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) {
       const text = `{"schema_version":"${MAPPING_SCHEMA_VERSION}","inventory_content_hash":"${miniInv.content_hash}","modules":{${JSON.stringify(key)}:${JSON.stringify(emptyEntry())}}}`;
@@ -556,6 +581,47 @@ describe("renderReport: innhold", () => {
     const { text } = await render(inv);
     expect(tableWith(text, "Tabellkandidat").rows).toHaveLength(200);
     expect(text).toContain("... og 50 til (se inventory.json)");
+  });
+
+  it("listen over nøkkel-lignende filnavn kappes ved NØYAKTIG 200: 200 gir ingen «og N til», 201 gir «og 1 til»", async () => {
+    const listFor = async (n) => {
+      const w = ws(`report-cap-${n}`);
+      writeTree(w.src, Object.fromEntries(Array.from({ length: n }, (_, i) => [`secrets/s${String(i).padStart(3, "0")}.txt`, "x\n"])));
+      const inv = await inventoryOf(w.src);
+      expect(inv.categories.secret_candidate).toBe(n);
+      const lines = (await render(inv)).text.split("\n");
+      return { items: lines.filter((l) => l.startsWith("- secrets")), more: lines.filter((l) => l.startsWith("... og ")) };
+    };
+    const exact = await listFor(200);
+    expect(exact.items).toHaveLength(200);
+    expect(exact.more).toEqual([]);
+    const over = await listFor(201);
+    expect(over.items).toHaveLength(200);
+    expect(over.more).toEqual(["... og 1 til (se inventory.json)"]);
+  });
+
+  it("mulig utgåtte deler: de 20 første vises, resten står som «og N til» (20 gir ingen slik rest)", async () => {
+    const lineFor = async (n) => {
+      const w = ws(`report-retired-${n}`);
+      writeTree(w.src, { "package.json": "{}\n", ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`old-${String(i).padStart(2, "0")}/a.js`, "x\n"])) });
+      const inv = await inventoryOf(w.src);
+      expect(inv.modules[0].possibly_retired).toHaveLength(n);
+      const prefix = `- ${escapeMd(".")} (kilderoten): `;
+      const line = (await render(inv)).text.split("\n").find((l) => l.startsWith(prefix));
+      const body = line.slice(prefix.length);
+      const rest = /^(.*?)(?: \.\.\. og (\d+) til)?$/.exec(body);
+      return { shown: rest[1].split(", "), more: rest[2] };
+    };
+    const twenty = await lineFor(20);
+    expect(twenty.shown).toHaveLength(20);
+    expect(twenty.more).toBeUndefined();
+    expect(twenty.shown[0]).toBe(escapeMd("old-00"));
+    expect(twenty.shown[19]).toBe(escapeMd("old-19"));
+    const many = await lineFor(25);
+    expect(many.shown).toHaveLength(20);
+    expect(many.shown[19]).toBe(escapeMd("old-19"));
+    expect(many.more).toBe("5");
+    expect((await lineFor(21)).more).toBe("1");
   });
 
   it("er deterministisk og uten tidsstempler: samme inndata gir byte-lik tekst", async () => {
@@ -866,6 +932,28 @@ describe("crm-report main()", () => {
     expect(boom.err).toContain("RangeError");
     expect(boom.err).not.toContain("private");
     expect(realFs.existsSync(s.w.out("b"))).toBe(false);
+  });
+
+  it("siste port: finner skanneren noe i hele rapport- eller mappingteksten, skrives ingenting (exit 2), og uten funn lykkes samme kjøring", async () => {
+    const s = stage("cli-lastgate", miniCrm());
+    const { invFile } = await s.prepare();
+    const real = await getScanner();
+    const flagging = (marker) => ({
+      scanForSecrets: (t) => (t.includes(marker) ? { text: "[REDACTED]", findings: [{ kind: "named_secret", count: 1 }] } : real.scanForSecrets(t)),
+      scanSecretSpans: real.scanSecretSpans
+    });
+    const rep = await run(["--inventory", invFile, "--out", s.w.out("rep")], { scanner: flagging("## 1. Tellinger") });
+    expect(rep.code).toBe(2);
+    expect(rep.err).toContain("rapporten inneholder noe som ligner en hemmelighet (named_secret): ingenting er skrevet");
+    expect(rep.out).toBe("");
+    expect(realFs.existsSync(s.w.out("rep"))).toBe(false);
+    const init = await run(["--inventory", invFile, "--out", s.w.out("init"), "--init-mapping"], { scanner: flagging('"inventory_content_hash"') });
+    expect(init.code).toBe(2);
+    expect(init.err).toContain("mapping.json inneholder noe som ligner en hemmelighet (named_secret): ingenting er skrevet");
+    expect(realFs.existsSync(s.w.out("init"))).toBe(false);
+    const ok = await run(["--inventory", invFile, "--out", s.w.out("ok")], { scanner: flagging("denne teksten finnes ikke i rapporten") });
+    expect(ok.code).toBe(0);
+    expect(realFs.existsSync(join(s.w.out("ok"), REPORT_FILE))).toBe(true);
   });
 
   it("registeret kan ikke leses: exit 2 uten rapport (verktøyet gjetter aldri på målkomponenter)", async () => {

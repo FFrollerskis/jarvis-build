@@ -165,6 +165,22 @@ describe("symlenker, ulesbare oppføringer og spesialfiler", () => {
     expect(verdict.verdict).toBe("FAIL");
     expect(codes(verdict)).toEqual(["unreadable_file"]);
   });
+
+  it("et håndlaget, GYLDIG inventar med en fil i kategorien dependency_cache er FAIL dependency_cache ALENE (inventaret beskjærer slike kataloger selv, så kategorien når kun gaten via et redigert inventar)", async () => {
+    const { inv } = await evaluateTree(cleanFiles());
+    expect(inv.categories.dependency_cache).toBe(0);
+    const copy = deepCopy(inv);
+    const target = copy.files.find((f) => f.category === "source");
+    target.category = "dependency_cache";
+    copy.categories.source -= 1;
+    copy.categories.dependency_cache += 1;
+    const verdict = evaluateGate(reseal(copy));
+    expect(verdict.verdict).toBe("FAIL");
+    expect(verdict.reasons).toEqual([{ code: "dependency_cache", severity: "FAIL", count: 1, examples: [target.path] }]);
+    // utenfor omfanget teller den ikke
+    const scoped = evaluateGate(reseal(copy), { intended: ["docs"] });
+    expect(codes(scoped)).not.toContain("dependency_cache");
+  });
 });
 
 describe("avkortet, tomt og ugyldig inventar er aldri en stille PASS", () => {

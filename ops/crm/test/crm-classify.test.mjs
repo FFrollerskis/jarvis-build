@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CATEGORIES, escapeBytes, escapeName, isSafeDisplayPath, isSafeModuleId, isSafeText, canonicalJson, decodeName, errCode, isInsideOrEqual, parseFlags, parseLimit, sha256Hex, ToolError } from "../crm-common.mjs";
+import { CATEGORIES, assertNoSecrets, escapeBytes, escapeName, isSafeDisplayPath, isSafeModuleId, isSafeText, canonicalJson, decodeName, errCode, isInsideOrEqual, parseFlags, parseLimit, secretKinds, sha256Hex, ToolError } from "../crm-common.mjs";
 import { classifyContent, classifyEntry, extOf, pruneKindOf } from "../crm-inventory.mjs";
 
 /**
@@ -185,6 +185,17 @@ describe("classifyContent: magiske bytes og endelse må stemme for tillatte bin�
     expect(classifyContent(Buffer.concat([Buffer.alloc(5, 1), ascii("x".repeat(500))]), "txt").content).toBe("text");
   });
 
+  it("grensene for kontrolltegn: mer enn åtte OG mer enn én prosent av innholdet gir binær, ellers er det tekst", () => {
+    const ctl = (n, total) => Buffer.concat([Buffer.alloc(n, 1), ascii("a".repeat(total - n))]);
+    expect(classifyContent(ctl(8, 100), "txt").content).toBe("text");
+    expect(classifyContent(ctl(9, 100), "txt").content).toBe("binary_disguised");
+    expect(classifyContent(ctl(9, 5000), "txt").content).toBe("text");
+    expect(classifyContent(ctl(9, 900), "txt").content).toBe("text");
+    expect(classifyContent(ctl(9, 899), "txt").content).toBe("binary_disguised");
+    expect(classifyContent(ctl(9, 5000), "dat").content).toBe("text");
+    expect(classifyContent(ctl(9, 100), "dat").content).toBe("binary_unknown");
+  });
+
   it("UTF-16 med BOM er tekst og dekodes (både LE og BE); ugyldig UTF-16 er binær", () => {
     const le = Buffer.concat([b(0xff, 0xfe), Buffer.from("hei verden", "utf16le")]);
     const be = Buffer.from(le).swap16();
@@ -192,6 +203,17 @@ describe("classifyContent: magiske bytes og endelse må stemme for tillatte bin�
     expect(classifyContent(be, "txt")).toMatchObject({ content: "text", text: "hei verden", utf16: true });
     expect(classifyContent(Buffer.concat([b(0xff, 0xfe), Buffer.from("odd", "utf16le"), b(0x41)]), "txt").content).toBe("binary_disguised");
     expect(classifyContent(Buffer.concat([b(0xff, 0xfe, 0x00, 0xd8, 0x41, 0x00)]), "dat").content).toBe("binary_unknown");
+  });
+
+  it("UTF-16 som dekodes til en null-byte er binær (tekst inneholder aldri NUL), og samme tekst uten NUL er tekst", () => {
+    const withNul = `ab${String.fromCharCode(0)}cd`;
+    const le = (s) => Buffer.concat([b(0xff, 0xfe), Buffer.from(s, "utf16le")]);
+    const be = (s) => Buffer.concat([b(0xfe, 0xff), Buffer.from(s, "utf16le").swap16()]);
+    expect(classifyContent(le(withNul), "txt").content).toBe("binary_disguised");
+    expect(classifyContent(be(withNul), "txt").content).toBe("binary_disguised");
+    expect(classifyContent(le(withNul), "dat").content).toBe("binary_unknown");
+    expect(classifyContent(le("abcd"), "txt")).toMatchObject({ content: "text", text: "abcd", utf16: true });
+    expect(classifyContent(be("abcd"), "txt")).toMatchObject({ content: "text", text: "abcd", utf16: true });
   });
 
   it("ugyldig UTF-8 (Latin-1) er fortsatt tekst, men markeres og dekodes tapsbringende", () => {
@@ -228,6 +250,8 @@ describe("tegn og stier: escape er injektivt og aldri rå kontrolltegn", () => {
   });
   it("escapeBytes: ugyldig UTF-8 skrives byte for byte, og omvendt skråstrek dobles", () => {
     expect(escapeBytes(Buffer.from([0x61, 0xff, 0x62, 0x5c, 0x0a]))).toBe(`a${BS}x{ff}b${BS}${BS}${BS}x{0a}`);
+    // grensene for synlig ASCII: 0x20 og 0x7e står rått, 0x1f og 0x7f (DEL) og alt over skrives som x{HH}
+    expect(escapeBytes(Buffer.from([0x1f, 0x20, 0x7e, 0x7f, 0x80]))).toBe(`${BS}x{1f} ~${BS}x{7f}${BS}x{80}`);
     expect(decodeName(Buffer.from([0xff, 0x61]))).toMatchObject({ valid: false });
     expect(decodeName(Buffer.from("æøå"))).toEqual({ text: "æøå", valid: true });
   });
@@ -283,6 +307,34 @@ describe("hjelpere: kanonisk JSON, hash, feilkoder og kommandolinje", () => {
       expect(thrown.exitCode).toBe(2);
       expect(thrown.message).not.toContain(hostile);
     }
+  });
+  it("parseFlags: bare spesifikasjonens EGNE valg gjelder (en arvet egenskap er ikke et kjent valg)", () => {
+    const values = Object.create({ "--arvet": "once" });
+    values["--eget"] = "once";
+    const spec = { values, bools: [] };
+    expect(parseFlags(["--eget", "1"], spec)).toEqual(new Map([["--eget", "1"]]));
+    expect(() => parseFlags(["--arvet", "1"], spec)).toThrow(ToolError);
+    for (const name of ["--constructor", "--toString", "--__proto__", "--hasOwnProperty", "--valueOf"]) expect(() => parseFlags([name, "1"], { values: {}, bools: [] })).toThrow(ToolError);
+  });
+  it("secretKinds og assertNoSecrets: en funntype utenfor det lukkede ordforrådet blir unknown_type (et funn skjules aldri) og står aldri rått i meldingen", () => {
+    const odd = "Odd Kind /etc/passwd";
+    const finding = (kind) => ({ kind, count: 1 });
+    const fake = (findings) => ({ scanSecretSpans: () => [], scanForSecrets: () => ({ text: "x", findings }) });
+    const hostile = fake([finding(odd), finding("private_key"), finding("UPPER"), finding("a".repeat(41)), finding("private_key")]);
+    expect(secretKinds(hostile, "t")).toEqual(["private_key", "unknown_type"]);
+    expect(secretKinds(fake([finding("a".repeat(40))]), "t")).toEqual(["a".repeat(40)]);
+    expect(secretKinds(fake([]), "t")).toEqual([]);
+    let err;
+    try {
+      assertNoSecrets(hostile, "t", "teksten");
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ToolError);
+    expect(err).toMatchObject({ code: "output_contains_secret", exitCode: 2 });
+    expect(err.message).toContain("teksten inneholder noe som ligner en hemmelighet (private_key, unknown_type)");
+    expect(err.message).not.toContain(odd);
+    expect(() => assertNoSecrets(fake([]), "t", "teksten")).not.toThrow();
   });
   it("parseLimit: kun sifre mellom 1 og taket", () => {
     expect(parseLimit("--x", "5", 10)).toBe(5);
