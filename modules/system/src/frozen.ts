@@ -6,7 +6,8 @@ import { REPO_ROOT } from "./paths.ts";
  * Selvendring er frosset (D-397): ingen produksjonskode konstruerer `SelfModificationService`, registrerer verktøyene dens eller gir Telegram-polleren handlere for `/godkjenn` og `/avvis`.
  * Flyten EV-02 beviser oppførselen mot de ekte prosessene; denne skanneren beviser det som ikke kan observeres utenfra uansett hvor lenge man venter: at KODEVEIEN ikke finnes, og dermed at
  * ingen flaggkombinasjon kan åpne den (en kodevei som ikke finnes kan ikke slås på). Skanneren er en tekstskanning og beviser ikke alt (se «Avgrensning» i flyten): den finner import, konstruksjon,
- * verktøyregistrering og handlernøkler, ikke en kodevei bygget av biter eller via eval.
+ * verktøyregistrering og handlernøkler, ikke en kodevei bygget av biter eller via eval. Dessuten finner den tabellene selvendringen bruker (se `REQUESTS_TABLE` og `LEDGER_WRITE`), så en daglig jobb
+ * som leser eller skriver dem ikke kan skjules av at flyten markerer jobbene som kjørt på forhånd (`settleDailySchedulers`). Hva den IKKE finner står i `frozen.guard.test.ts` og i runbooken.
  */
 
 export interface ScannedSource {
@@ -75,6 +76,13 @@ const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)(["'`])([^"'`
 const CONSTRUCT = /\bnew\s+SelfModificationService\b/;
 const POLLER_HANDLER = /\b(?:approveSelfMod|rejectSelfMod)\b/;
 const TOOL_REGISTRATION = /\btool_id\s*:\s*["'`]self_modification["'`]/;
+/**
+ * Tabellene selvendringen bruker. Utenfor modulen nevner INGEN produksjonskode forespørselstabellen (enhver omtale er et funn, også en ren lesing), og INGEN skriver til endringsregisteret.
+ * Lesing av endringsregisteret er lovlig (kontrollsenteret og selvmodellen leser det) og er ikke et funn. Navnene settes sammen av biter, så skanneren ikke flagger sin egen kilde
+ * (`modules/system/src` er også produksjonskilde).
+ */
+const REQUESTS_TABLE = new RegExp(`\\b${["self", "modification", "requests"].join("_")}\\b`);
+const LEDGER_WRITE = new RegExp(`\\b(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|TRUNCATE(?:\\s+TABLE)?)\\s+(?:ONLY\\s+)?(?:"?\\w+"?\\.)?"?${["evolution", "change", "ledger"].join("_")}\\b`, "i");
 
 export function scanFrozenSurface(files: readonly ScannedSource[], mutators: readonly string[]): FrozenScan {
   const denied = new Set(mutators);
@@ -84,6 +92,8 @@ export function scanFrozenSurface(files: readonly ScannedSource[], mutators: rea
     if (file.startsWith(SELF_MODIFICATION_MODULE_DIR)) continue;
     if (CONSTRUCT.test(text)) findings.push(`construct:${file}`);
     if (TOOL_REGISTRATION.test(text)) findings.push(`tool_registration:${file}`);
+    if (REQUESTS_TABLE.test(text)) findings.push(`request_table:${file}`);
+    if (LEDGER_WRITE.test(text)) findings.push(`ledger_write:${file}`);
     if (file.startsWith("apps/") && POLLER_HANDLER.test(text)) findings.push(`poller_handler:${file}`);
     let imports = false;
     for (const match of text.matchAll(SPECIFIER)) {

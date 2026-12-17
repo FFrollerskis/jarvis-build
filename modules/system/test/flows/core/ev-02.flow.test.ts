@@ -10,7 +10,8 @@ import {
  * EV-02 (NEGATIV): selvendring er frosset (D-397). De ekte prosessene (api + worker) startes mot embedded Postgres med alt en gjenopplivet selvendring ville trengt konfigurert (Telegram-polleren på,
  * GitHub-repo og -token satt), og flyten viser fire ting: (1) eierens egne `/godkjenn` og `/avvis` i den konfigurerte Telegram-chatten har ingen handler, mens `/status` i samme chat svarer;
  * (2) ingen rute, ingen kontrollhandling og ingen sti-literal i api-et leder til selvendring, hverken uten identitet eller med eierens grant; (3) ingen produksjonskode konstruerer tjenesten, registrerer
- * verktøyene eller gir polleren handlerne, og ingen flagg er oppkalt etter den, så ingen flaggkombinasjon kan åpne en kodevei som ikke finnes; (4) etter at api-et har vært oppe lenger enn selvendringens
+ * verktøyene eller gir polleren handlerne, ingen kode utenfor selvendringsmodulen nevner forespørselstabellen eller skriver til endringsregisteret, og ingen flagg er oppkalt etter den, så ingen
+ * flaggkombinasjon kan åpne en kodevei som ikke finnes; (4) etter at api-et har vært oppe lenger enn selvendringens
  * gamle 60-sekundssveip har ingen prosess lest eller skrevet tabellen eller endringsregisteret, ingen jobb eller melding er opprettet og ingenting har gått til GitHub.
  *
  * Avgrensning (ikke bevist her): at INGEN annen flaggkombinasjon enn den flyten starter med gir samme oppførsel er sluttet fra kodeskanningen (en tekstskanning: den finner import, konstruksjon, verktøyregistrering
@@ -18,7 +19,8 @@ import {
  * (kun revisjonsspor, egen flaggstyrt handling) hører til EV-01 og er av her.
  *
  * Flyten varer lenger enn et minutt (sveipet kunne først kjøre 60 s etter oppstart), og api-ets daglige jobber tar igjen dagens kjøringer ved første tikk. Flyten starter derfor api-et slik det oppfører
- * seg etter en omstart på en dag der alle dagens jobber allerede er kjørt (se scheduler.ts). Fake-tokenene er komponert i kjøretid og ikke leverandørformet.
+ * seg etter en omstart på en dag der alle dagens jobber allerede er kjørt (se scheduler.ts). Det betyr også at en daglig jobb som rører selvendringens tabeller aldri kjører her; det er kodeskanningen (3)
+ * som fanger den, ikke tellingene i (4). Fake-tokenene er komponert i kjøretid og ikke leverandørformet.
  */
 const flow = defineFlow("EV-02");
 
@@ -231,7 +233,7 @@ describe(`${flow.id} selvendring er frosset: ingen sti til /godkjenn og ingen mu
     expect(literals.filter((literal) => FROZEN_WORDS.test(literal))).toEqual([]);
   });
 
-  flow.negative("ingen kodevei (uavhengig av flagg): ingen produksjonskode konstruerer selvendringstjenesten, registrerer verktøyene eller gir polleren handlere, og ingen flagg er oppkalt etter den", () => {
+  flow.negative("ingen kodevei (uavhengig av flagg): ingen produksjonskode konstruerer selvendringstjenesten, registrerer verktøyene, gir polleren handlere eller rører selvendringens tabeller, og ingen flagg er oppkalt etter den", () => {
     const files = readProductionSources();
     const names = files.map((file) => file.file);
     expect(files.length, "hele produksjonskoden er skannet").toBeGreaterThan(500);

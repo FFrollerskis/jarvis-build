@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readProductionSources, scanFrozenSurface, selfModificationMutators, type ScannedSource } from "../../src/frozen.ts";
 
@@ -56,6 +59,89 @@ describe("scanFrozenSurface: rene regler er lov, utførende deler gir funn", () 
       source("apps/api/src/comment.ts", "// `SelfModificationService` konstrueres IKKE, og `/godkjenn` har ingen handler (selvendring er frosset).\n")
     );
     expect(result.findings).toEqual(["construct:apps/api/src/main.ts", "poller_handler:apps/api/src/main.ts", "tool_registration:modules/x/src/reg.ts"]);
+  });
+
+  it("tabellene selvendringen bruker: forespørselstabellen (også en ren lesing) og skriving til endringsregisteret er funn; lesing av endringsregisteret og modulens egen kode er det ikke", () => {
+    const result = scan(
+      source("apps/api/src/job-read.ts", 'await pool.query("SELECT count(*) FROM self_modification_requests");\n'),
+      source("apps/api/src/job-write.ts", "await pool.query(`INSERT INTO evolution_change_ledger (change_id) VALUES ($1)`, [id]);\n"),
+      source("modules/x/src/job-update.ts", 'await pool.query("update public.evolution_change_ledger SET decision = $1");\n'),
+      source("modules/x/src/job-delete.ts", 'await pool.query(`DELETE FROM "evolution_change_ledger"`);\n'),
+      source("apps/api/src/reader.ts", 'await pool.query("SELECT decision, count(*)::int AS n FROM evolution_change_ledger GROUP BY decision");\n'),
+      source("modules/self-modification/src/service.ts", 'await pool.query("INSERT INTO self_modification_requests (request_id) VALUES ($1)");\nawait pool.query("INSERT INTO evolution_change_ledger (change_id) VALUES ($1)");\n')
+    );
+    expect(result.findings).toEqual([
+      "ledger_write:apps/api/src/job-write.ts",
+      "ledger_write:modules/x/src/job-delete.ts",
+      "ledger_write:modules/x/src/job-update.ts",
+      "request_table:apps/api/src/job-read.ts"
+    ]);
+  });
+});
+
+/**
+ * Avgrensningen, låst slik den er i dag: hva skanneren finner og ikke finner. Listen over det den IKKE finner er blindsonene i runbooken («Kjente hull (SYS2a)»); endres skanneren, skal denne listen og
+ * runbooken endres sammen, så ingen tror den dekker mer (eller mindre) enn den gjør. Hver variant er en syntetisk kodebit i en api-fil.
+ */
+describe("avgrensningen: hva skanneren finner og ikke finner i dag", () => {
+  const FILE = "apps/api/src/probe.ts";
+  type Variant = readonly [what: string, text: string, findings: readonly string[]];
+
+  const FOUND: readonly Variant[] = [
+    ["konstruksjon", "const s = new SelfModificationService(pool);", [`construct:${FILE}`]],
+    ["konstruksjon over to linjer", "const s = new\n  SelfModificationService(pool);", [`construct:${FILE}`]],
+    ["navngitt import", 'import { SelfModificationService } from "@jarvis/self-modification";', [`import:${FILE}:SelfModificationService`]],
+    ["navngitt import med alias", 'import { SelfModificationService as SM } from "@jarvis/self-modification";', [`import:${FILE}:SelfModificationService`]],
+    ["navngitt import over flere linjer", 'import {\n  other,\n  SelfModificationService,\n} from "@jarvis/self-modification";', [`import:${FILE}:SelfModificationService`]],
+    ["namespace-import", 'import * as sm from "@jarvis/self-modification";', [`namespace_import:${FILE}`]],
+    ["relativ sti til en utførende fil", 'import { SelfModificationTransport } from "../../self-modification/src/transport.ts";', [`import:${FILE}:SelfModificationTransport`]],
+    ["re-eksport av alt", 'export * from "@jarvis/self-modification";', [`namespace_import:${FILE}`]],
+    ["navngitt re-eksport", 'export { SelfModificationService } from "@jarvis/self-modification";', [`import:${FILE}:SelfModificationService`]],
+    ["dynamisk import med literal", 'const m = await import("@jarvis/self-modification");', [`dynamic_import:${FILE}`]],
+    ["require med literal", 'const m = require("@jarvis/self-modification");', [`dynamic_import:${FILE}`]],
+    ["verktøyregistrering", '{ tool_id: "self_modification", action: "propose" }', [`tool_registration:${FILE}`]],
+    ["verktøyregistrering med enkle anførselstegn", "{ tool_id: 'self_modification' }", [`tool_registration:${FILE}`]],
+    ["handlernøkkel i api-et", 'new TelegramCommandPoller(t, c, { approveSelfMod: async () => "x" }, send)', [`poller_handler:${FILE}`]]
+  ];
+
+  const NOT_FOUND: readonly Variant[] = [
+    ["spesifikator satt sammen av biter", 'const m = await import("@jarvis/self-" + "modification");', []],
+    ["spesifikator som mal-streng", 'const m = await import(`@jarvis/self-${"modification"}`);', []],
+    ["spesifikator i en const", 'const p = "@jarvis/self-modification"; const m = await import(p);', []],
+    ["konstruksjon via namespace-medlem etter en import som ikke er literal", "const m = await import(p); const s = new m.SelfModificationService(pool);", []],
+    ["konstruksjon via omdøpt destrukturering etter en import som ikke er literal", "const { SelfModificationService: S } = await import(p); const s = new S(pool);", []],
+    ["verktøy-id i en const", 'const ID = "self_modification"; reg({ tool_id: ID, action: "propose" })', []],
+    ["verktøy-id satt sammen av biter", "reg({ tool_id: `self_${'modification'}` })", []],
+    ["verktøy-id som nøkkel i anførselstegn", '{ "tool_id": "self_modification" }', []],
+    ["handlernøkkel satt sammen av biter", 'const h = { ["approve" + "SelfMod"]: async () => "x" };', []]
+  ];
+
+  it.each(FOUND)("finner: %s", (_what, text, findings) => {
+    expect(scan(source(FILE, text)).findings).toEqual(findings);
+  });
+
+  it.each(NOT_FOUND)("finner IKKE: %s", (_what, text, findings) => {
+    expect(scan(source(FILE, text)).findings).toEqual(findings);
+  });
+
+  it("finner heller ikke en handlernøkkel utenfor apps/, og en import av rene regler er aldri et funn", () => {
+    const outside = scan(source("modules/tool-gateway/src/zz.ts", 'new TelegramCommandPoller(t, c, { approveSelfMod: async () => "x" }, send)'));
+    expect(outside.findings).toEqual([]);
+    expect(scan(source(FILE, 'import { evaluateGates } from "@jarvis/self-modification";')).findings).toEqual([]);
+  });
+
+  it("filene skanneren aldri leser: mapper som heter test, build, generated og lignende, og endelsene cjs, cts og jsx", () => {
+    const root = mkdtempSync(join(tmpdir(), "jarvis-sys-guard-frozen-"));
+    try {
+      for (const rel of ["seen.ts", "seen.mjs", "build/skipped.ts", "generated/skipped.ts", "fixtures/skipped.ts", "test/skipped.ts", "skipped.cjs", "skipped.cts", "skipped.jsx"]) {
+        const full = join(root, "apps/a/src", rel);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, "const s = new SelfModificationService(pool);\n");
+      }
+      expect(readProductionSources(root).map((file) => file.file)).toEqual(["apps/a/src/seen.mjs", "apps/a/src/seen.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
