@@ -1068,9 +1068,12 @@ async function sendStaticPage(res: ServerResponse, file: string, deps: ApiDeps |
   }
   const html = await readFile(file, "utf8");
   const nonce = randomBytes(16).toString("base64");
+  // WP-SECFIX2 (fiksrunde 1): selve siden bygges FØR statuslinjen sendes. Kaster byggingen (f.eks. vokteren for de innsatte skriptene), har ingenting gått ut ennå, og den globale feilbehandleren svarer 500 med en nøytral
+  // kropp i stedet for en 200 med tom kropp.
+  const body = renderStaticPage(html, nonce, deps?.owner);
   // WP-SECFIX2 (F4-4 d): sidens egen vert fra `Host`-headeren (strengt validert) + eierens konfigurerte verter; aldri jokertegn.
   res.writeHead(200, staticPageHeaders(nonce, voiceGatewayConnectSources(res.req.headers.host, deps?.voiceGatewayHosts)));
-  res.end(renderStaticPage(html, nonce, deps?.owner));
+  res.end(body);
 }
 
 async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps): Promise<void> {
