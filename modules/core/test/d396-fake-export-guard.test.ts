@@ -44,7 +44,9 @@ const BASELINE: Record<string, string> = {
   "packages/contracts/src/mobility.ts#FakeMobilityAdapter": "dev/test-adapter bak MobilityAdapter",
   "packages/provider-adapters/src/scripted.ts#ScriptedAdapter": "deterministisk modelladapter (tester, `scripted`-provider i mesh)",
   "modules/empire/src/aggregate-cache.ts#ProcessLocalAggregateCache": "referanseimplementasjon av AggregateCacheStore bak porten (MCE3 erstatter den med en varig lagring); pakken er DORMANT uten importør",
-  "modules/empire/src/replay-guard.ts#ProcessLocalReplayGuard": "referanseimplementasjon av ReplayGuard bak porten (MCE2 erstatter den med en delt, varig guard); pakken er DORMANT uten importør"
+  "modules/empire/src/replay-guard.ts#ProcessLocalReplayGuard": "referanseimplementasjon av ReplayGuard bak porten (MCE2 erstatter den med en delt, varig guard); pakken er DORMANT uten importør",
+  // WP-SYS1a: `modules/system` er en ren TESTHARNESS (hermetisk fullsystem-kjøring). `FakeWorld` er den lokale fake-verdenen (utgående nettverk går til fakes). Ingen produksjonskode kan referere pakken (`pnpm check:containment`).
+  "modules/system/src/world/fake-world.ts#FakeWorld": "testharness (SYS1a): lokal fake-verden for systemflytene; kun for tester, ikke nåbar fra produksjonskode (check:containment)"
 };
 
 /** Prosess-lokale referanseimplementasjoner som bevisst IKKE har et fake-prefiks (navnet beskriver hva de er: en tellerbok). Må finnes som eksportert klasse i filen. */

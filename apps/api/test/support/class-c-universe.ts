@@ -21,6 +21,8 @@ export function productionClassCUniverse(): ToolDefinition[] {
   const t = {} as unknown as ToolTransport;
   const growthTransports = Object.fromEntries(GROWTH_WRITE_PROVIDERS.map((p) => [p, t]));
   return firstWaveTools({}, {
+    // WP-AUTH2b: de flaggstyrte klasse C-utvidelsene (lesehandlinger for readback og `drive.untrash`) er med, med flagget PÅ.
+    classCExtensions: true,
     additionalTools: [
       ...homeAssistantTools({ invoke: async () => ({}) } as never),
       ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { controlCenters: [...ALL_CONTROL_CENTER_IDS], goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true }),

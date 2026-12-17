@@ -186,7 +186,7 @@ describe("D: Spotify - cachet utveksling og rotert refresh-token persisteres", (
 describe("E: Vercel - full D-41-kapabilitet med teamId på alle kall", () => {
   it("list_projects/read_deployment/list_env (uten verdier) går mot de verifiserte endepunktene", async () => {
     const calls = stubFetch((url) => {
-      if (url.includes("/v9/projects/prj_1/env")) return { json: { envs: [{ id: "e1", key: "DATABASE_URL", type: "encrypted", target: ["production"], value: "SKAL-ALDRI-VISES" }] } };
+      if (url.includes("/v10/projects/prj_1/env")) return { json: { envs: [{ id: "e1", key: "DATABASE_URL", type: "encrypted", target: ["production"], value: "SKAL-ALDRI-VISES" }] } };
       if (url.includes("/v9/projects")) return { json: { projects: [{ id: "prj_1", name: "jarvis", framework: "nextjs", link: { repo: "tsworkflow/jarvisbuild" } }] } };
       if (url.includes("/v13/deployments/dpl_1")) return { json: { id: "dpl_1", name: "jarvis", url: "jarvis.vercel.app", readyState: "READY", target: "production", createdAt: 1_726_000_000_000 } };
       return { json: {} };
@@ -200,7 +200,9 @@ describe("E: Vercel - full D-41-kapabilitet med teamId på alle kall", () => {
     expect((dep.data as { state: string }).state).toBe("READY");
     const env = await transport.invoke("list_env", { project: "prj_1" }, "tok");
     expect(JSON.stringify(env.data)).not.toContain("SKAL-ALDRI-VISES");
-    expect(env.data).toEqual({ envs: [{ id: "e1", key: "DATABASE_URL", type: "encrypted", target: ["production"], updated_at: null }] });
+    // Fiksrunde 3 (M1): v10 (dokumentert endepunkt), `visibility` (null når leverandøren ikke sender den) og `partial` følger med; verdien er fortsatt aldri med.
+    expect(calls[2]!.url).toBe("https://api.vercel.com/v10/projects/prj_1/env?teamId=team_x");
+    expect(env.data).toEqual({ envs: [{ id: "e1", key: "DATABASE_URL", type: "encrypted", visibility: null, target: ["production"], updated_at: null }], partial: false, partial_reason: null });
   });
 
   it("upsert_env/promote/rollback/cancel bruker riktig metode og sti", async () => {

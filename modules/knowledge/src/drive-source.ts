@@ -25,7 +25,12 @@ interface DriveFile {
   size_bytes: string | null;
 }
 
-/** §18: eksplisitt scope - "whole_drive" må velges bevisst, finnes ingen default. */
+/**
+ * §18: eksplisitt scope - "whole_drive" må velges bevisst, finnes ingen default. `whole_drive` er rot-listingen av Min disk og det som er delt med brukeren: den gir IKKE innholdet i delte stasjoner, fordi transporten
+ * (`GoogleDriveTransport.listFiles`) sender `includeItemsFromAllDrives` kun for en mappe-listing (fiksrunde 4, M-1; guiden for delte stasjoner, https://developers.google.com/workspace/drive/api/guides/enable-shareddrives, lest 2026-12-16:
+ * uten parameteren returneres ikke elementer fra delte stasjoner).
+ * Rot-listing av delte stasjoner er `DEFERRED` (D-41-gap): den krever et eksplisitt scope (egen scope-type eller `driveId`) og `corpora=drive` med `driveId` for fullstendighet.
+ */
 export type GoogleDriveScope = { kind: "folder"; folder_id: string } | { kind: "whole_drive" };
 
 /**
@@ -104,7 +109,8 @@ export function driveReadKind(mimeType: string): DriveReadKind {
  *   listing = tombstone"-mekanismen. `list_files` spør alltid med
  *   `trashed=false`, så en papirkurv-lagt fil forsvinner naturlig fra neste
  *   listing. Dette er en DETERMINISTISK full-scan-strategi, ikke sann
- *   inkrementell sync - dokumentert bevisst valg, ikke en forglemmelse.
+ *   inkrementell sync - dokumentert bevisst valg, ikke en forglemmelse. Konsekvens for `whole_drive`: befolkningen må være kjent og stabil (ellers blir fravær et tombstone-grunnlag), så rot-listingen utvides IKKE til
+ *   delte stasjoner uten et eiervalg; om en listing av delte stasjoner under standard `corpora=user` er fullstendig og stabil er `NOT VERIFIED` (kun lest, ikke kjørt mot en ekte delt stasjon).
  * - Mappe-scope er REKURSIV (hele undertreet under `folder_id`), men
  *   IMPORTERER ALDRI hele driven når konfigurert for én mappe - `list_files`
  *   sendes alltid med et eksplisitt `folder_id`-filter i mappe-scope.

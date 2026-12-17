@@ -475,10 +475,16 @@ describe("C: FeedbackService - eier, audit, brukte stemmer, nedkjøling, tilbake
     // alle stemmer er nå brukt: en ny enkelt «støy» tuner ikke (trenger tre nye)
     expect((await vote(ids[5]!, "noise")).tuning).toEqual({ action: "none", reason: "too_few_votes" });
     expect(await tuningRow()).toBeUndefined();
-    // tilbakestilling av en regel uten rad er ufarlig, og returnerer false uten revisjon
+    // tilbakestilling av en regel uten rad men med den ene ventende stemmen over (fiksrunde 1, F5): returnerer false, bruker stemmen og reviderer det (`removed:false`, `consumed_votes:1`)
     const b2 = await maxAuditId();
     expect(await feedback.resetTuning(TENANT_A, "home", "home_assistant:door_open_too_long", actorOwner)).toBe(false);
-    expect(await auditSince(b2, "situation.rule_tuning_reset")).toHaveLength(0);
+    const consumedOnly = await auditSince(b2, "situation.rule_tuning_reset");
+    expect(consumedOnly).toHaveLength(1);
+    expect(consumedOnly[0]!.payload).toEqual({ rule_key: "home_assistant:door_open_too_long", memory_space: "home", removed: false, consumed_votes: 1 });
+    // en ren no-op (ingen rad og ingen ventende stemmer) er ufarlig, returnerer false og reviderer ingenting
+    const b3 = await maxAuditId();
+    expect(await feedback.resetTuning(TENANT_A, "home", "home_assistant:door_open_too_long", actorOwner)).toBe(false);
+    expect(await auditSince(b3, "situation.rule_tuning_reset")).toHaveLength(0);
   });
 
   it("flagg AV: tilbakemeldingen REGISTRERES, men en terskel flyttes aldri, terskelkilden er tom og alle regler bruker standard", async () => {

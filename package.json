@@ -14,7 +14,8 @@
     "typecheck": "pnpm -r run typecheck",
     "check:containment": "node ops/security/check-containment.mjs",
     "check:schema-classes": "node --experimental-transform-types modules/core/scripts/check-schema-classes.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:system": "vitest run --config vitest.system.config.ts --maxWorkers=1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
