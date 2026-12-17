@@ -5,7 +5,8 @@ import { OwnerDevice, System, defineFlow, until, type ApiHandle, type HttpResult
  * PO-02: step-up for klasse D og serverens kanalbinding, observe mot enforce. To ekte api-prosesser mot SAMME database (standard `observe` og `enforce`),
  * enheter av hver type innrullert via den ekte billettveien, ekte Ed25519-nøkler og `/session/authorize`. Klasse D-handlingen er «åpne kill switch igjen»
  * (`/executive/mutate`, `deactivate_kill_switch`): den krever en signert enhetsøkt fra en kanal eieren selv sitter foran (web, desktop, api, mobile), mens
- * å STANSE (`activate_kill_switch`) er unntatt og skal virke fra alle flater. Beviset går på tilstanden i `owner_control_state` og på radene i
+ * å STANSE (`activate_kill_switch`) er unntatt og skal virke fra alle flater. Flyten viser kanalkravet; at økten må være SIGNERT viser den ikke (alle grants
+ * her er signerte, og det finnes ingen annen inngang å prøve med; se runbooken, «Kjente hull (SYS2a)»). Beviset går på tilstanden i `owner_control_state` og på radene i
  * `audit_events`/`policy_decisions`, ikke bare på statuskoder. Forventningene (enhetstype -> kanal, hvem som er lavtillit) står skrevet ut her og er ikke
  * hentet fra produksjonstabellen de skal prøve.
  */

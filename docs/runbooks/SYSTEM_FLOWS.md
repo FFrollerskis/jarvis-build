@@ -285,6 +285,10 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
 - **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobb i flukt og jobb i kø), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
   aldri infra-verktøy, og en coding-jobb krever Docker, så worker-siden lar seg ikke kjøre hermetisk. Ledningen i `worker-main.ts` (lageret bygges fra den delte tabellen, og verktøyene gates mot det) er i stedet
   låst av en kildevakt, `apps/api/test/wpsys2a-worker-infra-wiring.test.ts`. Den beviser formen i koden, ikke at en kjørende worker faktisk nekter et infra-kall; raden har en `note` om det i `config/system/flows.json`.
+- **PO-02: tre forhold er `NOT_PROVEN_HERMETIC` (flytbeviset er `DEFERRED`).** Hvert av dem er likevel pinnet av en test utenfor flyten.
+  (1) At step-up krever en signert enhetsøkt vises ikke av flyten: enhetsbevist autorisasjon utsteder bare signerte grants, så flyten har ingen annen inngang å prøve med (kravet er enhetstestet i `apps/api/test/part3-step-up.test.ts`).
+  (2) Kanalbindingen i innrullingstjenesten utøves ikke av flyten (ledningen fra flaggverdien i `main.ts` er pinnet av `apps/api/test/wps1-stepup-gate-wiring.test.ts`).
+  (3) Kanalbindingen for org-økter er flaggstyrt (`JARVIS_MC_ORG_SESSIONS`, av i flyten) og enhetstestet i `modules/core/test`, og ledningen er pinnet av `apps/api/test/wpmc3-startup-wiring.test.ts`.
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.
