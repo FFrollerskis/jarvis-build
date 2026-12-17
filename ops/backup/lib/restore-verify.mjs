@@ -3,6 +3,7 @@ import { createReadStream, existsSync, readFileSync, readdirSync, statSync } fro
 import { join } from "node:path";
 import { SYSTEM_IDENTIFIER_RE, sha256File } from "./backup.mjs";
 import { GLOBALS_MAX_BYTES, GlobalsRejectedError, sanitizeGlobals } from "./globals-filter.mjs";
+import { isJarvisDatabase, runPostRestoreIsolation } from "./post-restore-isolation.mjs";
 import { INVENTORY_SQL, psqlOnce } from "./psql-session.mjs";
 import { requireBinary, utcStamp } from "./tools.mjs";
 
@@ -205,6 +206,9 @@ export async function checkScratchServer(scratchRunner, manifest) {
  * (and afterwards drops) databases whose names start with `restore_verify_`. Reports names
  * and counts only - never row data.
  *
+ * WP-MC8b DA6: for Jarvis-databasen (manifestet forventer `schema_migrations` og `tenants`) kjøres i tillegg isolasjonsbeviset (`post-restore-isolation.*`) mot den gjenopprettede
+ * databasen som runtime-rollen; et brudd, et ukjent oppsett eller en rapport som ikke kan leses gir `ok: false` (`stage: "isolation"` når restoren ellers stemte med manifestet).
+ *
  * Rekkefølge (review F1/F2): manifestet valideres → endepunkt-sammenligning (billig førstelinje) → integritet (SHA-256 før dekryptering) →
  * scratch-serveren verifiseres TOM → først da skrives noe (roller fra det FILTRERTE globals.sql, så databasene). `allowSameServer` omgår KUN endepunkt-sammenligningen:
  * tom-sjekken er alltid på. Settet er ubetrodd; `pg_restore` kjører SQL fra dumpen som SUPERUSER på scratch-serveren (kan f.eks. `COPY … PROGRAM`), så scratch MÅ være en
@@ -244,6 +248,7 @@ export async function runRestoreVerify({ setDir, identityFile, scratchRunner, al
   const stamp = utcStamp(now);
   const report = { ok: true, stage: "complete", set: manifest.set, source_endpoint: manifest.source.endpoint.slice(0, 120), scratch_endpoint: scratchRunner.endpoint, integrity, databases: [] };
   const created = [];
+  const isolationFailed = [];
   try {
     // 3. roles first (RLS policies and owners reference them). Pre-existing roles are fine.
     // Review F2: globals.sql er UBETRODD SQL (age er ikke autentisert). Den dekrypteres til MINNET, whitelist-filtreres (ingen psql-metakommandoer, kun kjente
@@ -276,6 +281,15 @@ export async function runRestoreVerify({ setDir, identityFile, scratchRunner, al
       }
       const ok = missing.length === 0 && extra.length === 0 && mismatches.length === 0;
       if (!ok) report.ok = false;
+      // WP-MC8b DA6: en vellykket restore er ikke nok - den gjenopprettede Jarvis-databasen skal OGSÅ være tenant-isolert som runtime-rollen (RLS tvunget, policyer,
+      // rolleflagg, atferd med ekte tenant-kontekster). Brudd, ukjent oppsett og en rapport som ikke lar seg lese gir `ok: false` (aldri stille exit 0, jf. D-372).
+      // Hvilke databaser som er Jarvis-databasen avgjør MANIFESTET (infisical/langfuse har et annet skjema og får `skipped`).
+      let isolation = { skipped: true, reason: "ikke Jarvis-databasen (manifestet har ikke markørtabellene schema_migrations og tenants)" };
+      if (isJarvisDatabase(entry)) {
+        log(`verifying tenant isolation in ${scratchDb}`);
+        isolation = await runPostRestoreIsolation(scratchRunner, scratchDb);
+        if (!isolation.ok) isolationFailed.push(entry.database);
+      }
       report.databases.push({
         database: entry.database,
         ok,
@@ -284,8 +298,17 @@ export async function runRestoreVerify({ setDir, identityFile, scratchRunner, al
         total_rows_expected: entry.tables.reduce((a, t) => a + t.rows, 0),
         missing_tables: missing,
         extra_tables: extra,
-        row_count_mismatches: mismatches
+        row_count_mismatches: mismatches,
+        isolation
       });
+    }
+    if (isolationFailed.length > 0) {
+      const restoreMatched = report.ok;
+      report.ok = false;
+      if (restoreMatched) {
+        report.stage = "isolation";
+        report.error = `isolasjonsbeviset feilet etter restore i ${isolationFailed.length} database(r): se databases[].isolation (restoren stemte med manifestet)`;
+      }
     }
   } catch (err) {
     report.ok = false;

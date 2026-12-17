@@ -10,6 +10,8 @@ export * from "./funnel.ts";
 export * from "./transport.ts";
 export * from "./tools.ts";
 export * from "./owner-actions.ts";
+// WP-AUTH2b (JARVIS-014): klasse C-adaptere for kontakter (opprett, oppdater) og meldingsredigering.
+export * from "./class-c-adapter.ts";
 export * from "./reads.ts";
 export * from "./contacts.ts";
 export * from "./meetings.ts";

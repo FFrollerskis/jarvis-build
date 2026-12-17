@@ -9,6 +9,7 @@
  */
 import type { JsonValue } from "@jarvis/contracts";
 import type { ClassCAdapter, ClassCReads } from "@jarvis/tool-gateway";
+import { growthExperimentClassCAdapters } from "./class-c-adapter-experiment.ts";
 import { CAMPAIGN_TRANSITIONS, canTransitionCampaign } from "./state-machine.ts";
 import type { CampaignStatus } from "./types.ts";
 
@@ -95,4 +96,5 @@ export const growthSetCampaignStatusAdapter: ClassCAdapter = {
   }
 };
 
-export const growthClassCAdapters = (): ClassCAdapter[] => [growthSetCampaignStatusAdapter];
+/** WP-AUTH2b: eksperimentadapterne ligger i egen fil (`class-c-adapter-experiment.ts`); denne fabrikken er fortsatt det ENE settet apps/api kobler inn. */
+export const growthClassCAdapters = (): ClassCAdapter[] => [growthSetCampaignStatusAdapter, ...growthExperimentClassCAdapters()];

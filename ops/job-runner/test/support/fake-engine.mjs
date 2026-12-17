@@ -20,7 +20,9 @@ export async function startFakeEngine(options = {}) {
   const networkName = options.networkName ?? "jarvis-jobs";
   const dir = await mkdtemp(join(tmpdir(), "jr-engine-"));
   const socketPath = join(dir, "docker.sock");
-  const state = { internal: options.internal ?? true };
+  // `icc`: verdien av `com.docker.network.bridge.enable_icc` motoren melder (SECFIX11 N2a); `undefined` = valget finnes ikke i Options (Docker-standarden er da «på»).
+  /** @type {{ internal: boolean, icc: string | undefined }} */
+  const state = { internal: options.internal ?? true, icc: "icc" in options ? options.icc : "false" };
   /** @type {Array<{ method: string, path: string, query: URLSearchParams, body: any, rawBody: string }>} */
   const requests = [];
   /** @type {Map<string, { id: string, name: string, config: any, running: boolean }>} */
@@ -64,7 +66,7 @@ export async function startFakeEngine(options = {}) {
       let m = /^\/networks\/([^/]+)$/.exec(path);
       if (method === "GET" && m) {
         if (decodeURIComponent(m[1] ?? "") !== networkName) return reply(res, 404, { message: `network ${m[1]} not found` });
-        return reply(res, 200, { Name: networkName, Id: "net0123456789ab", Driver: "bridge", Internal: state.internal, Scope: "local", Options: {}, IPAM: { Config: [] }, Containers: {} });
+        return reply(res, 200, { Name: networkName, Id: "net0123456789ab", Driver: "bridge", Internal: state.internal, Scope: "local", Options: state.icc === undefined ? {} : { "com.docker.network.bridge.enable_icc": state.icc }, IPAM: { Config: [] }, Containers: {} });
       }
       if (method === "POST" && path === "/containers/create") {
         const name = url.searchParams.get("name") ?? "";

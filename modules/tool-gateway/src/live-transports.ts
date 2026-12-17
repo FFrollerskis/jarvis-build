@@ -6,6 +6,7 @@ import {
   assertSingleEmailAddress,
   UnsafeOutboundParameterError,
   encodePathSegment,
+  GITHUB_NUMERIC_ID_PATTERN,
   guardedFetch,
   isRetrySafeStatus
 } from "./url-safety.ts";
@@ -584,8 +585,10 @@ export class GoogleCalendarTransport implements ToolTransport {
  *   fra neste vellykkede listing (tombstone-mekanismen i `KnowledgeSyncService`).
  * - `read_document`: Google Docs → text/plain-eksport; tekstlige MIME-typer
  *   leses rått; alt annet kaster `drive_unsupported_content_<mime>`.
- * - `get_metadata`: id/name/parents/trashed/headRevisionId/modifiedTime -
- *   brukes som preflight/konflikt-sjekk FØR mutasjon (se under).
+ * - `get_metadata`: id/name/parents/trashed/headRevisionId/modifiedTime
+ *   (+ fra fiksrunde 3: `explicitlyTrashed` og `capabilities.canTrash/canUntrash`,
+ *   boolean eller `null` = ukjent) - brukes som preflight/konflikt-sjekk FØR
+ *   mutasjon (se under).
  * - `read_permissions`: lister delinger på en fil.
  *
  * Handlinger (skriv, kapabilitetsklasse C - reversible): `create_file`,
@@ -677,6 +680,29 @@ interface DriveMetadata {
   parents: string[];
   headRevisionId: string | null;
   modifiedTime: string | null;
+  /** Fiksrunde 3 (L7): `explicitlyTrashed` (Drive: lagt i papirkurven selv, ikke bare via en forelder). `null` = leverandøren sa ingenting (eller noe som ikke er en boolean). Brukes kun i diagnostikken. */
+  explicitlyTrashed: boolean | null;
+  /** Fiksrunde 3 (L7): `capabilities.canTrash`/`canUntrash` (Drive: kan innlogget bruker legge filen i papirkurven / gjenopprette den). `null` = ukjent (aldri et avslag): kun eksplisitt `false` er et nei. */
+  capabilities: { canTrash: boolean | null; canUntrash: boolean | null };
+}
+
+/** Rå svarform fra `files.get` for feltene `getMetadata` ber om: alt kan mangle, og de to nye feltene tolkes strengt (se `driveBoolean`). */
+type RawDriveMetadata = Partial<Omit<DriveMetadata, "explicitlyTrashed" | "capabilities">> & { explicitlyTrashed?: unknown; capabilities?: unknown };
+
+/** Kun en ekte boolean gis videre; alt annet (streng, tall, objekt, manglende) er `null` = ukjent. */
+const driveBoolean = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
+
+/**
+ * Fiksrunde 3 (M2): legger `supportsAllDrives=true` på et Drive-kall. Googles guide for delte stasjoner krever parameteren for apper (uten den gir en fil i en delt stasjon 404), og referansen dokumenterer den på
+ * `files.get/create/update/delete/copy/list` og `permissions.*` (kun `supportsTeamDrives` er utfaset; lest 2026-12-16). `files.export` (kun `mimeType`) og `files.emptyTrash` (kun `driveId`) har den IKKE og får den ikke.
+ * Hver Drive-URL i transporten går gjennom denne hjelperen, og kildevakten i `wpauth2b-fix3-drive-shared-drives.test.ts` feller en ny URL som ikke gjør det.
+ */
+function allDrives(url: string): string;
+function allDrives(url: URL): URL;
+function allDrives(url: string | URL): string | URL {
+  if (typeof url === "string") return `${url}${url.includes("?") ? "&" : "?"}supportsAllDrives=true`;
+  url.searchParams.set("supportsAllDrives", "true");
+  return url;
 }
 
 export class GoogleDriveTransport implements ToolTransport {
@@ -692,15 +718,17 @@ export class GoogleDriveTransport implements ToolTransport {
   }
 
   private async getMetadata(fileId: string, auth: Record<string, string>): Promise<DriveMetadata> {
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`);
-    url.searchParams.set("fields", "id,name,mimeType,trashed,parents,headRevisionId,modifiedTime");
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`));
+    url.searchParams.set("fields", "id,name,mimeType,trashed,parents,headRevisionId,modifiedTime,explicitlyTrashed,capabilities(canTrash,canUntrash)");
     const response = await guardedFetch(url, { headers: auth });
     await this.assertOk(response, fileId);
-    const body = (await response.json()) as Partial<DriveMetadata>;
+    const body = (await response.json()) as RawDriveMetadata;
+    const capabilities = typeof body.capabilities === "object" && body.capabilities !== null && !Array.isArray(body.capabilities) ? (body.capabilities as Record<string, unknown>) : {};
     return {
       id: body.id ?? fileId, name: body.name ?? "", mimeType: body.mimeType ?? "",
       trashed: body.trashed ?? false, parents: body.parents ?? [],
-      headRevisionId: body.headRevisionId ?? null, modifiedTime: body.modifiedTime ?? null
+      headRevisionId: body.headRevisionId ?? null, modifiedTime: body.modifiedTime ?? null,
+      explicitlyTrashed: driveBoolean(body.explicitlyTrashed), capabilities: { canTrash: driveBoolean(capabilities["canTrash"]), canUntrash: driveBoolean(capabilities["canUntrash"]) }
     };
   }
 
@@ -741,6 +769,9 @@ export class GoogleDriveTransport implements ToolTransport {
         return this.move(parameters, auth);
       case "trash":
         return this.setTrashed(parameters, auth, true);
+      case "untrash":
+        // WP-AUTH2b (D-41): motsatt verdi av `trash` mot SAMME endepunkt (`files.update` med `trashed: false`); handlingen er kun registrert med klasse C-pipelinen på (`class-c-extension-tools.ts`).
+        return this.setTrashed(parameters, auth, false);
       case "delete_permanent":
         return this.deletePermanent(parameters, auth);
       case "create_permission":
@@ -758,7 +789,10 @@ export class GoogleDriveTransport implements ToolTransport {
     const folderId = parameters["folder_id"] ? String(parameters["folder_id"]) : undefined;
     const pageToken = parameters["page_token"] ? String(parameters["page_token"]) : undefined;
     const q = folderId ? `'${folderId}' in parents and trashed=false` : "trashed=false";
-    const url = new URL("https://www.googleapis.com/drive/v3/files");
+    const url = allDrives(new URL("https://www.googleapis.com/drive/v3/files"));
+    // Fiksrunde 4 (M-1): `includeItemsFromAllDrives` KUN for en mappe-listing (q avgrenser til barna av én mappe, også i en delt stasjon). Rot-listingen (kunnskapskilden `whole_drive`) beholder befolkningen Min disk og det som er delt
+    // med brukeren: uten parameteren returneres ikke elementer fra delte stasjoner (https://developers.google.com/workspace/drive/api/guides/enable-shareddrives, lest 2026-12-16). Rot-listing av delte stasjoner er `DEFERRED`.
+    if (folderId) url.searchParams.set("includeItemsFromAllDrives", "true");
     url.searchParams.set("q", q);
     url.searchParams.set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)");
     url.searchParams.set("pageSize", "100");
@@ -803,14 +837,14 @@ export class GoogleDriveTransport implements ToolTransport {
       // Forms/Drawings/binærformater/bilder/PDF - utenfor allowlisten.
       throw new Error(`drive_unsupported_content_${mimeType || "unknown"}`);
     }
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(documentId, "document_id")}?alt=media`, { headers: auth });
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(documentId, "document_id")}?alt=media`), { headers: auth });
     await this.assertOk(response, documentId);
     return { data: { content: await readResponseTextCapped(response, DRIVE_READ_MAX_BYTES), content_type: mimeType } };
   }
 
   private async readPermissions(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions`);
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions`));
     url.searchParams.set("fields", "permissions(id,type,role,emailAddress,domain)");
     const response = await guardedFetch(url, { headers: auth });
     await this.assertOk(response, fileId);
@@ -832,7 +866,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const metadata: Record<string, JsonValue> = { name, mimeType, ...(parentFolderId ? { parents: [parentFolderId] } : {}) };
 
     if (isFolder) {
-      const response = await guardedFetch("https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,parents", {
+      const response = await guardedFetch(allDrives("https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,parents"), {
         method: "POST",
         headers: { ...auth, "content-type": "application/json" },
         body: JSON.stringify(metadata)
@@ -847,7 +881,7 @@ export class GoogleDriveTransport implements ToolTransport {
       `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
       `--${boundary}\r\ncontent-type: ${mimeType}\r\n\r\n${content}\r\n` +
       `--${boundary}--`;
-    const response = await guardedFetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,headRevisionId", {
+    const response = await guardedFetch(allDrives("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,headRevisionId"), {
       method: "POST",
       headers: { ...auth, "content-type": `multipart/related; boundary=${boundary}` },
       body: multipartBody
@@ -862,7 +896,7 @@ export class GoogleDriveTransport implements ToolTransport {
     await this.assertNotStale(fileId, parameters, auth);
     const content = String(parameters["content"] ?? "");
     const mimeType = String(parameters["mime_type"] ?? "text/plain");
-    const response = await guardedFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodePathSegment(fileId, "file_id")}?uploadType=media&fields=id,name,headRevisionId`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/upload/drive/v3/files/${encodePathSegment(fileId, "file_id")}?uploadType=media&fields=id,name,headRevisionId`), {
       method: "PATCH",
       headers: { ...auth, "content-type": mimeType },
       body: content
@@ -876,7 +910,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const fileId = String(parameters["file_id"]);
     await this.assertNotStale(fileId, parameters, auth);
     const newName = String(parameters["new_name"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ name: newName })
@@ -891,7 +925,7 @@ export class GoogleDriveTransport implements ToolTransport {
     await this.assertNotStale(fileId, parameters, auth);
     const newParentId = String(parameters["new_parent_folder_id"]);
     const meta = await this.getMetadata(fileId, auth);
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`);
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`));
     url.searchParams.set("addParents", newParentId);
     if (meta.parents.length > 0) url.searchParams.set("removeParents", meta.parents.join(","));
     url.searchParams.set("fields", "id,name,parents");
@@ -904,7 +938,7 @@ export class GoogleDriveTransport implements ToolTransport {
   private async setTrashed(parameters: Record<string, JsonValue>, auth: Record<string, string>, trashed: boolean) {
     const fileId = String(parameters["file_id"]);
     await this.assertNotStale(fileId, parameters, auth);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name,trashed`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name,trashed`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ trashed })
@@ -917,7 +951,7 @@ export class GoogleDriveTransport implements ToolTransport {
   /** `files.delete` er PERMANENT (bekreftet mot Drive API v3-dokumentasjonen) - flytter IKKE til papirkurv. */
   private async deletePermanent(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`, { method: "DELETE", headers: auth });
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`), { method: "DELETE", headers: auth });
     if (response.status === 404) {
       // Allerede borte - idempotent utfall for en retry, ikke en feil.
       return { external_id: fileId, data: { id: fileId, already_deleted: "true" } };
@@ -933,7 +967,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const body: Record<string, JsonValue> = { role, type };
     if (parameters["email_address"] !== undefined) body["emailAddress"] = String(parameters["email_address"]);
     if (parameters["domain"] !== undefined) body["domain"] = String(parameters["domain"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions?fields=id,type,role`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions?fields=id,type,role`), {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify(body)
@@ -947,7 +981,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const fileId = String(parameters["file_id"]);
     const permissionId = String(parameters["permission_id"]);
     const role = String(parameters["role"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}?fields=id,role`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}?fields=id,role`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ role })
@@ -960,7 +994,7 @@ export class GoogleDriveTransport implements ToolTransport {
   private async deletePermission(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
     const permissionId = String(parameters["permission_id"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}`), {
       method: "DELETE", headers: auth
     });
     if (response.status === 404) {
@@ -1395,6 +1429,84 @@ export class SentryTransport implements ToolTransport {
   }
 }
 
+/** Fiksrunde 3 (M1): målene Vercel kjenner (`target`), i kanonisk rekkefølge. */
+const VERCEL_TARGET_ORDER: readonly string[] = ["production", "preview", "development"];
+/** Fiksrunde 3 (M1): en leverandørfeilkode (`error.code`) er kun en KORT KODE: et trygt tegnsett og en kort lengde, aldri fritekst (`message`/`value` kan gjengi den innsendte verdien og leses aldri). */
+const VERCEL_CODE = /^[A-Za-z0-9_.-]{1,60}$/;
+
+const asRecord = (value: JsonValue | undefined): Record<string, JsonValue> | null => (value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, JsonValue>) : null);
+
+/**
+ * Fiksrunde 3 (M1): `vercel_error_<status>` og, når leverandørens feilsvar har en `error.code` som er en trygg kode, `:<kode>` (team-regelen «Separate Production Secret Values» kan avvise standardmålene, og årsaken skal stå i klartekst i
+ * feilkoden i stedet for å forsvinne bak en statuskode). Kun KODEN tas med: meldingen (fritekst) kan inneholde den innsendte verdien. En kropp som ikke kan leses gir kun statusen.
+ */
+async function vercelErrorMessage(response: Response): Promise<string> {
+  const base = `vercel_error_${response.status}`;
+  try {
+    const raw = asRecord(asRecord(JSON.parse(await response.text()) as JsonValue)?.["error"])?.["code"];
+    if (typeof raw === "string") return `${base}:${VERCEL_CODE.test(raw) ? raw : "invalid_code"}`;
+  } catch {
+    // ingen lesbar kropp: kun statusen
+  }
+  return base;
+}
+
+interface VercelEnvRow { id: string | null; key: string; type: string | null; visibility: string | null; target: string[]; updated_at: string | null }
+
+/**
+ * Fiksrunde 3 (M1/L2): tolker svaret fra `GET /v10/projects/{idOrName}/env` (OpenAPI `filterProjectEnvs`, lest 2026-12-16). Tre dokumenterte former: en ren liste, `{envs, pagination}` og `{envs, hiddenProductionEnvCount}`; en
+ * `{envs}` uten tilleggsfelt godtas også (den formen eldre kode og tester har brukt). Alt annet er ULESBART (kaster `vercel_env_list_unreadable`): en ukjent form er aldri «ingen variabler». `value` (leverandøren SENDER den i listesvaret) leses
+ * ALDRI; kun `id`, `key`, `type`, `visibility`, `target` og `updatedAt` tas med. Listen er `partial` når leverandøren antyder flere sider (`pagination.next` er ikke eksplisitt `null`) eller skjuler produksjonsvariabler for dette tokenet
+ * (`hiddenProductionEnvCount` er ikke eksplisitt `0`): endepunktet dokumenterer ingen `limit`/`until`-parametere, så de andre sidene kan ikke leses, og en delvis liste kan aldri påstås å være «alle variabler».
+ */
+function parseVercelEnvList(body: JsonValue | null): { envs: VercelEnvRow[]; partial: boolean; partial_reason: string | null } {
+  const unreadable = (): never => { throw new Error("vercel_env_list_unreadable"); };
+  const container = asRecord(body ?? undefined);
+  const rows = Array.isArray(body) ? body : container !== null && Array.isArray(container["envs"]) ? container["envs"] : unreadable();
+  let reason: string | null = null;
+  if (container !== null) {
+    if ("pagination" in container && asRecord(container["pagination"])?.["next"] !== null) reason = "more_pages";
+    else if ("hiddenProductionEnvCount" in container && container["hiddenProductionEnvCount"] !== 0) reason = "hidden_production_envs";
+  }
+  const envs = rows.map((raw): VercelEnvRow => {
+    const e = asRecord(raw) ?? unreadable();
+    const key = e["key"];
+    if (typeof key !== "string") return unreadable();
+    const target = e["target"];
+    const targets = Array.isArray(target) ? (target.every((t) => typeof t === "string") ? (target as string[]) : unreadable()) : typeof target === "string" ? [target] : target === undefined || target === null ? [] : unreadable();
+    const updatedAt = e["updatedAt"];
+    const stamp = typeof updatedAt === "number" && updatedAt > 0 ? new Date(updatedAt) : null;
+    return {
+      id: typeof e["id"] === "string" ? e["id"] : null, key, type: typeof e["type"] === "string" ? e["type"] : null,
+      visibility: typeof e["visibility"] === "string" ? e["visibility"] : null, target: targets,
+      updated_at: stamp !== null && Number.isFinite(stamp.getTime()) ? stamp.toISOString() : null
+    };
+  });
+  return { envs, partial: reason !== null, partial_reason: reason };
+}
+
+/**
+ * Fiksrunde 3 (M1/L1): 201-svaret fra opprettelsen har et PÅKREVD `failed[]` (hver oppføring `{error: {code, message, target?, ...}}`). En ikke-tom liste er en FEIL, med KODER og målnavn i klartekst
+ * (`vercel_upsert_failed:<kode>:<mål>+<mål>,...`, maks fem oppføringer, resten telles): `message` og `value` (som kan gjengi den innsendte verdien) leses aldri. Et `failed` som mangler lar etterlesingen avgjøre (feltet er
+ * påkrevd i skjemaet, men fraværet beviser ikke en feil); et `failed` som ikke er en liste er en ulesbar respons (`vercel_upsert_response_invalid`), aldri en stille suksess.
+ */
+function assertUpsertAccepted(body: JsonValue | null): void {
+  const failed = asRecord(body ?? undefined)?.["failed"];
+  if (failed === undefined) return;
+  if (!Array.isArray(failed)) throw new Error("vercel_upsert_response_invalid");
+  if (failed.length === 0) return;
+  const described = failed.slice(0, 5).map((entry) => {
+    const fields = asRecord(asRecord(entry)?.["error"]) ?? {};
+    const rawCode = fields["code"];
+    const code = typeof rawCode === "string" && VERCEL_CODE.test(rawCode) ? rawCode : "invalid_code";
+    const named = Array.isArray(fields["target"]) ? fields["target"] : [fields["target"]];
+    const targets = VERCEL_TARGET_ORDER.filter((t) => named.includes(t));
+    return targets.length > 0 ? `${code}:${targets.join("+")}` : code;
+  });
+  if (failed.length > 5) described.push(`+${failed.length - 5}_more`);
+  throw new Error(`vercel_upsert_failed:${described.join(",")}`);
+}
+
 /**
  * D-242/D-248 (funnet UAVHENGIG to ganger, samme bug, se D-248 sin egen
  * lærdomskolonne i DECISIONS_AND_ASSUMPTIONS.md): `vercel` har hatt en
@@ -1433,8 +1545,8 @@ export class SentryTransport implements ToolTransport {
  * D-388 (D-41 full kapabilitet for Vercel - den «bredere vurderingen» D-248 utsatte). Endepunkter verifisert
  * 2026-10-04 mot Vercel sin REST-API-dokumentasjon (via Vercel sitt eget dokumentasjonssøk):
  *   - `GET /v6/deployments` (list, `projectId`/`limit`/`teamId`), `GET /v13/deployments/{id}` (én),
- *   - `GET /v9/projects` (list), `GET /v9/projects/{idOrName}/env` (env-nøkler; VERDIER returneres ALDRI til modellen),
- *   - `POST /v10/projects/{idOrName}/env?upsert=true` (opprett/oppdater env, klasse C),
+ *   - `GET /v9/projects` (list), `GET /v10/projects/{idOrName}/env` (env-nøkler; fiksrunde 3, tidligere v9: transporten leser aldri VERDIER, selv om Vercel sender dem i listesvaret),
+ *   - `POST /v10/projects/{idOrName}/env?upsert=true` (opprett/oppdater env, klasse C; `type: sensitive` for en hemmelighet, fiksrunde 3),
  *   - `POST /v10/projects/{projectId}/promote/{deploymentId}` (promoter til produksjon, bygger ikke på nytt, klasse C),
  *   - `POST /v1/projects/{projectId}/rollback/{deploymentId}` (rull tilbake produksjon, klasse C),
  *   - `PATCH /v12/deployments/{id}/cancel` (avbryt pågående bygg, klasse B).
@@ -1452,13 +1564,13 @@ export class VercelTransport implements ToolTransport {
     return `https://api.vercel.com${path}${qs ? `?${qs}` : ""}`;
   }
 
-  private async call(method: "GET" | "POST" | "PATCH", path: string, credential: string, query: Record<string, string> = {}, body?: JsonValue): Promise<JsonValue | null> {
+  private async call(method: "GET" | "POST" | "PATCH", path: string, credential: string, query: Record<string, string> = {}, body?: JsonValue, withErrorCode = false): Promise<JsonValue | null> {
     const response = await guardedFetch(await this.url(path, query), {
       method,
       headers: { authorization: `Bearer ${credential}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {})
     });
-    if (!response.ok) throw new Error(`vercel_error_${response.status}`);
+    if (!response.ok) throw new Error(withErrorCode ? await vercelErrorMessage(response) : `vercel_error_${response.status}`);
     const text = await response.text();
     return text ? (JSON.parse(text) as JsonValue) : null;
   }
@@ -1476,16 +1588,20 @@ export class VercelTransport implements ToolTransport {
     }
     if (action === "list_env") {
       const project = String(parameters["project"]);
-      const body = (await this.call("GET", `/v9/projects/${encodeURIComponent(project)}/env`, credential)) as { envs?: Array<{ id: string; key: string; type?: string; target?: string[] | string; updatedAt?: number }> } | null;
-      // Verdier (også `plain`) returneres ALDRI - kun nøkkel/type/mål (D-41: lesing uten å eksponere hemmeligheter til modellen).
-      return { data: { envs: (body?.envs ?? []).map((e) => ({ id: e.id, key: e.key, type: e.type ?? null, target: Array.isArray(e.target) ? e.target : e.target ? [e.target] : [], updated_at: e.updatedAt ? new Date(e.updatedAt).toISOString() : null })) } };
+      // Fiksrunde 3 (M1/L2): `GET /v10/projects/{idOrName}/env` (`filterProjectEnvs`) med tre dokumenterte svarformer; en ukjent form er ulesbar, en delvis liste er merket `partial`.
+      // VERDIER leses ALDRI av transporten (policy: D-41, lesing uten å eksponere hemmeligheter til modellen): Vercel SELV sender `value` i listesvaret (feltet er påkrevd i skjemaet), og en dekryptert verdi kan hentes med et
+      // eget endepunkt (`GET /v1/projects/{idOrName}/env/{id}`) som IKKE brukes. Kun nøkkel, type, visibility, mål og tidspunkt tas med.
+      return { data: parseVercelEnvList(await this.call("GET", `/v10/projects/${encodeURIComponent(project)}/env`, credential)) as unknown as JsonValue };
     }
     if (action === "upsert_env") {
       const project = String(parameters["project"]);
       const target = Array.isArray(parameters["target"]) ? (parameters["target"] as string[]) : ["production", "preview", "development"];
+      // Fiksrunde 3 (M1/L1): `encrypted` er IKKE write-only (en lesbar Config-verdi), kun `sensitive` er det (Secret). En skriving som ikke ble bedt lesbar sender derfor `sensitive`; `sensitive: false` sender lesbar `plain`.
+      // Ingen `visibility` sendes (forespørselsskjemaet har ikke feltet), og en leverandørnekt (HTTP-feil eller `failed[]`) gir en feil, ALDRI en stille nedgradering til en lesbar type.
       const body = await this.call("POST", `/v10/projects/${encodeURIComponent(project)}/env`, credential, { upsert: "true" }, {
-        key: String(parameters["key"]), value: String(parameters["value"]), type: parameters["sensitive"] === false ? "plain" : "encrypted", target
-      });
+        key: String(parameters["key"]), value: String(parameters["value"]), type: parameters["sensitive"] === false ? "plain" : "sensitive", target
+      }, true);
+      assertUpsertAccepted(body);
       const created = (body as { created?: { id?: string } | Array<{ id?: string }> } | null)?.created;
       const id = Array.isArray(created) ? created[0]?.id : created?.id;
       return { external_id: id ?? `${project}:${String(parameters["key"])}`, data: { key: String(parameters["key"]), target } };
@@ -1554,7 +1670,7 @@ export class GithubApiError extends Error {
 }
 
 /**
- * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - den dokumenterte formen for bl.a. duplikat-PR). KUN til å gjenkjenne duplikater
+ * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - formen som er ANTATT for bl.a. duplikat-PR; IKKE dokumentert, NOT VERIFIED: se kommentaren ved `create_pr`). KUN til å gjenkjenne duplikater
  * i `create_pr` når kallet kommer fra klasse C-pipelinen i `enforce` (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret).
  * Lagres i et `WeakMap` ved siden av feilen, IKKE som et felt på `GithubApiError`: feilobjektet har da nøyaktig de samme egenskapene som på main (flagg AV og observe er atferdslikt main, N-2), og uten enforce-konteksten leses ikke
  * engang kroppen for detaljer (se `githubFetchRaw`).
@@ -1577,7 +1693,7 @@ function githubErrorMessages(rawBody: string): string[] {
   }
 }
 
-/** Er dette GitHubs «finnes allerede»-valideringsfeil (422)? Både den gamle formen (i `message`) og den dokumenterte (`errors[].message`) gjenkjennes. */
+/** Er dette GitHubs «finnes allerede»-valideringsfeil (422)? Både den gamle formen (i `message`) og den antatte (`errors[].message`, ikke dokumentert: NOT VERIFIED) gjenkjennes. */
 function isGithubAlreadyExists(err: unknown): boolean {
   return err instanceof GithubApiError && err.httpStatus === 422 && (/already exists/i.test(err.message) || (githubErrorDetails.get(err) ?? []).some((m) => /already exists/i.test(m)));
 }
@@ -1855,6 +1971,25 @@ export class GithubTransport implements ToolTransport {
         };
       }
 
+      case "get_issue_comment": {
+        // WP-AUTH2b (readback for `comment_on_issue`): `GET /repos/{eier}/{repo}/issues/comments/{id}` gir id, `issue_url` (slutter på `/issues/{nummer}`), `html_url` og `body`. Teksten returneres ALDRI (innhold leses aldri tilbake til bevis);
+        // kun avtrykk `{sha256_12, length}`. Kun registrert med klasse C-pipelinen på (`class-c-extension-tools.ts`).
+        const commentId = ghRequireString(parameters, "comment_id");
+        // F6 (B-F6 + A-I3): en GitHub-kommentar-id er et positivt heltall. En annen verdi (`..`, `/`, `%2f`, `1?x=1`) avvises FØR noen forespørsel (verktøyskjemaet og adapteren sjekker samme mønster: dybdeforsvar), og selve segmentet kodes uansett.
+        if (!GITHUB_NUMERIC_ID_PATTERN.test(commentId)) throw new Error("github_invalid_parameter:comment_id");
+        const response = await githubFetch(`${base}/issues/comments/${encodePathSegment(commentId, "comment_id")}`, { headers });
+        const c = (await response.json()) as { id: number; issue_url?: string | null; html_url?: string | null; body?: string | null };
+        const issueMatch = typeof c.issue_url === "string" ? /\/issues\/(\d+)$/.exec(c.issue_url) : null;
+        const text = typeof c.body === "string" ? c.body : "";
+        return {
+          external_id: String(c.id),
+          data: {
+            id: String(c.id), issue_number: issueMatch?.[1] ?? null, html_url: c.html_url ?? null,
+            body_fingerprint: { sha256_12: createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12), length: text.length }
+          }
+        };
+      }
+
       // --- SKRIV, reversibel (klasse B) -----------------------------------
       case "create_branch": {
         const branch = ghRequireString(parameters, "branch");
@@ -1973,8 +2108,8 @@ export class GithubTransport implements ToolTransport {
           // eget `base`-spørreparameter), IKKE bare det første treffet for
           // riktig head. En generisk 422 (annen valideringsfeil) rekastes uendret.
           //
-          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHubs dokumenterte duplikatsvar er
-          // `message: "Validation Failed"` med detaljen i `errors[].message` («A pull request already exists for ...»), så et regex mot `message` alene traff aldri (IKKE VERIFISERT mot ekte GitHub uten nett).
+          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHub dokumenterer for 422 kun «Validation failed, or the endpoint has been spammed.» (`https://docs.github.com/en/rest/pulls/pulls`, lest 2026-12-16): duplikatformen er IKKE dokumentert,
+          // men ANTATT fra praksis (`message: "Validation Failed"` med detaljen i `errors[].message`, «A pull request already exists for ...»; NOT VERIFIED mot ekte GitHub), så et regex mot `message` alene traff aldri, og oppslaget gjøres derfor på HVER 422.
           // Ved HVER 422 på opprettelsen slås en åpen PR for samme head/base opp via liste-API-et: finnes den, er opprettelsen idempotent; ellers rekastes den opprinnelige feilen uendret (et mislykket oppslag
           // på en 422 som IKKE gjenkjennes som «finnes allerede» skjuler aldri den opprinnelige feilen). head kan være kryss-fork-formen `eier:gren` (sendes uendret til GitHub), da brukes den som oppslagsform
           // i stedet for `repoeier:gren`. UTEN enforce-konteksten (flagg AV, `observe` og alle kall utenfor pipelinen) gjelder grenen under, ORDRETT som på main (N-2: flagg AV og observe er atferdslikt main).

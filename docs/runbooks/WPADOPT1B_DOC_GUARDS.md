@@ -1,7 +1,7 @@
 # WP-ADOPT1b: mekaniske dokumentvakter for adopsjonen (D-523) og de delte registrene, og PGA-ENFORCE
 
-**Status (2026-12-16): BYGGET OG TESTET I BYGGEMILJØET (kun tekstlesende tester: ingen database, ingen nettverk, ingen PDF) - IKKE MERGET, IKKE KJØRT I CI, IKKE KJØRT PÅ NAS-en, INGENTING ER `VERIFIED`.**
-Beslutning: D-527 (forslag i byggerapporten; lead fører den, denne grenen rører ikke `DECISIONS_AND_ASSUMPTIONS.md`). Branch `claude/wp-adopt1b-guards`. `CORE_DEPENDENCY_DECISION_REQUIRED=false` (ingen leverandør, ingen connector; D-64 er uberørt).
+**Status (2026-12-16): BYGGET, TESTET I BYGGEMILJØET OG MERGET (PR #69, `70a35bcb`; kun tekstlesende tester: ingen database, ingen nettverk, ingen PDF) - IKKE KJØRT I CI (`build-test`) OG IKKE PÅ NAS-en (ingen kjøretidsatferd), INGENTING ER `VERIFIED`.**
+Beslutning: D-527 (ført i docs bølge 8). Branch `claude/wp-adopt1b-guards`. `CORE_DEPENDENCY_DECISION_REQUIRED=false` (ingen leverandør, ingen connector; D-64 er uberørt).
 Migrasjon: **ingen**. Flagg/`SERVICE_ENV`: **ingen**. Tabeller og data: **ingen**. Kjøretidsatferd: **uendret** (den ene kodefilen som er rørt er feilkode-registeret, §6). Ingen ny avhengighet, ingen endring under `.github/`.
 Pakken endrer ingen regel: den gjør det vanskelig å endre en regel, en id eller et tall UTEN at noen merker det (adopsjonen D-523 lovet at ingen regel erstattes; før denne pakken sto løftet bare i prosa).
 Statusord: BYGGET OG TESTET (kommandoutdata i §8) / DEFERRED (§9) / NOT VERIFIED (§10).
@@ -124,8 +124,8 @@ Resultat, fiksrunde 2 (2026-12-16, samme tre pluss fiksrundens commits): de syv 
 
 ## 10. NOT VERIFIED og handlinger for eier og lead
 
-- NOT VERIFIED: ingenting av dette er kjørt i CI, på NAS-en eller merget; vaktene er bare kjørt i byggemiljøet. Eieren kan ikke «verifisere» pakken på NAS-en (ingen kjøretidsatferd); det som gjenstår er CI-kjøringen (`build-test`) og den uavhengige reviewen.
-- Lead: føre D-527 (forslag i byggerapporten), flytte tellerne og radene som følger av pakken (siste D, «Under arbeid»), oppdatere funnregisteret (JARVIS-125, -148, -166), vurdere om `guard.mode` skal bli `enforce` (Q-115 pkt 1; baseline er tom og `report` gir 0 funn), og regenerere fingeravtrykket for `ev.safety-constitution` (`node --experimental-transform-types packages/contracts/scripts/program-index.ts fingerprint ev.safety-constitution --write --bump minor`) etter at signeringen i EV0-PR-en har endret `config/evolution/constitution.v1.json`.
+- NOT VERIFIED: ingenting av dette er kjørt i CI eller på NAS-en; vaktene er bare kjørt i byggemiljøet. Eieren kan ikke «verifisere» pakken på NAS-en (ingen kjøretidsatferd); det som gjenstår er CI-kjøringen (`build-test`) og den uavhengige reviewen.
+- Lead: UTFØRT i DOCW8 (docs bølge 8): D-527 er ført, tellerne og radene som følger av pakken er flyttet (siste D, «Under arbeid») og funnregisteret er oppdatert (JARVIS-125, -148, -166). Gjenstår: vurdere om `guard.mode` skal bli `enforce` (Q-115 pkt 1; baseline er tom og `report` gir 0 funn), og regenerere fingeravtrykket for `ev.safety-constitution` (`node --experimental-transform-types packages/contracts/scripts/program-index.ts fingerprint ev.safety-constitution --write --bump minor`) etter at signeringen i EV0-PR-en har endret `config/evolution/constitution.v1.json`.
 - Eier: ingen handling (ingen regel er endret, ingen nøkkel eller godkjenning trengs).
 
 ## 11. Tilbakerulling

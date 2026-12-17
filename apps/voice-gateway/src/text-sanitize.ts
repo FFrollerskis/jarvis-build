@@ -14,7 +14,9 @@
  * ingen modellkall.
  */
 export function sanitizeForSpeech(text: string): string {
-  let out = text;
+  // WP-SECFIX10 fiksrunde 2 (G1): formattegn (Unicode-kategori Cf: null-bredde-mellomrom, myk bindestrek, toveistegn, tag-tegn m.fl.)
+  // uttales aldri og skal heller ikke lagres i ekkovernets minne. Fjernes FØRST, slik at reglene under ser den faktiske teksten.
+  let out = text.replace(/\p{Cf}/gu, "");
 
   // Kodeblokk-gjerder (```lang / ```) - fjernes helt, beholder innholdet.
   out = out.replace(/```[a-zA-Z0-9]*\n?/g, "");

@@ -1,5 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
+import { TenantScopedCache } from "@jarvis/core";
 import { DeterministicEntityExtractor, ENTITY_LIMITS, type EntityExtractor, type KnownEntity } from "./entity-extractor.ts";
 import { replaceDocumentLinks } from "./entity-graph.ts";
 import type { KnowledgeEntityIndexPort } from "./sync.ts";
@@ -11,7 +12,13 @@ export interface KnowledgeEntityIndexerOptions {
   known_cache_ms?: number | undefined;
   /** Klokke (tester). */
   now?: (() => number) | undefined;
+  /** Miljønavnet som inngår i cachenøkkelen (WP-MC8b). Standard `process`: cachen er prosesslokal og deles aldri mellom miljøer. */
+  cache_env?: string | undefined;
 }
+
+/** WP-MC8b (DA4): cachenøkkelen er (org, dataklasse, policy-versjon, miljø, rom). Versjonen økes når radformen i cachen endres, så en eldre oppføring aldri serveres. */
+const KNOWN_CACHE_DATA_CLASS = "knowledge_known_entities";
+const KNOWN_CACHE_VERSION = "1";
 
 /**
  * WP-D1 (UA-2): den DETERMINISTISKE entitetsindekseringen (`KnowledgeEntityIndexPort`). For hvert dokument: les minnets kjente navn for SAMME rom (kun lesing, aldri skriving til minnet), trekk ut
@@ -24,9 +31,11 @@ export class KnowledgeEntityIndexer implements KnowledgeEntityIndexPort {
   private readonly extractor: EntityExtractor;
   private readonly knownCacheMs: number;
   private readonly now: () => number;
-  private readonly cache = new Map<string, { at: number; known: KnownEntity[] }>();
+  private readonly cacheEnv: string;
+  private readonly cache = new TenantScopedCache<{ at: number; known: KnownEntity[] }>();
 
   constructor(options: KnowledgeEntityIndexerOptions = {}) {
+    this.cacheEnv = options.cache_env ?? "process";
     this.extractor = options.extractor ?? new DeterministicEntityExtractor();
     if (this.extractor.method !== "deterministic") throw new Error("entity_indexer_requires_deterministic_extractor");
     this.version = `${this.extractor.name}@${this.extractor.version}`;
@@ -45,9 +54,9 @@ export class KnowledgeEntityIndexer implements KnowledgeEntityIndexPort {
     });
   }
 
-  /** Minnets entiteter for (tenant, rom). Cachen er nøklet på begge, så et rom aldri ser et annet rommets navn. */
+  /** Minnets entiteter for (tenant, rom). Cachen er nøklet på org, dataklasse, versjon, miljø og rom (`tenantCacheKey`), så en tenant eller et rom aldri ser et annet rommets navn. */
   private async loadKnown(client: pg.PoolClient, tenantId: string, space: MemorySpace): Promise<KnownEntity[]> {
-    const key = `${tenantId}\u0000${space}`;
+    const key = { org_id: tenantId, data_class: KNOWN_CACHE_DATA_CLASS, policy_version: KNOWN_CACHE_VERSION, env: this.cacheEnv, key: space };
     const cached = this.cache.get(key);
     const at = this.now();
     if (cached !== undefined && at - cached.at <= this.knownCacheMs) return cached.known;

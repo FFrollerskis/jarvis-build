@@ -59,8 +59,12 @@ export type {
   ClassCVerifyResult,
   ClassCViolation
 } from "./class-c-pipeline.ts";
+// WP-AUTH2b fiksrunde 1 (B-F2): nøklet avtrykk (HMAC, per-prosess-nøkkel) for personopplysninger med lav entropi i klasse C-bevis. Nøkkelen eksporteres aldri.
+export { classCKeyedFingerprint, createClassCKeyedFingerprinter } from "./class-c-fingerprint.ts";
+export type { ClassCKeyedFingerprint, ClassCKeyedFingerprinter } from "./class-c-fingerprint.ts";
 export * from "./class-c-adapters.ts";
 export * from "./class-c-coverage.ts";
+export * from "./class-c-extension-tools.ts";
 export * from "./finance-class-d.ts";
 export * from "./integrations.ts";
 export * from "./home-assistant.ts";

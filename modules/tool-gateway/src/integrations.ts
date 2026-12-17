@@ -3,6 +3,7 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import type { MemoryWriter } from "@jarvis/memory";
 import { authorizeDockerTarget, type DockerMutationAction } from "./docker-target-policy.ts";
 import { authorizeGceTarget, type GceMutationAction } from "./gce-target-policy.ts";
+import { classCExtensionTools, classCExtensionsEnabled } from "./class-c-extension-tools.ts";
 import type { ToolDefinition, ToolTransport } from "./gateway.ts";
 import { withheldFromCloudTransport } from "./finance-withheld.ts";
 import { applyIdempotencyDecisions } from "./idempotency-requirements.ts";
@@ -107,6 +108,11 @@ export function firstWaveTools(
      * separat registreringsløkke. Ren tilføyelse på slutten av listen.
      */
     additionalTools?: readonly ToolDefinition[];
+    /**
+     * WP-AUTH2b: registrer de nye klasse C-verktøyene (`class-c-extension-tools.ts`: lesehandlinger for readback og `drive.untrash`). Utelatt = følger `JARVIS_CLASS_C_PIPELINE`
+     * (på for `observe`/`enforce`, AV ellers: registeret er da identisk med main). Kun tester og universbyggere setter den eksplisitt.
+     */
+    classCExtensions?: boolean;
   } = {}
 ): ToolDefinition[] {
   const transport = (key: string) => transports[key] ?? new UnconfiguredHttpTransport(key);
@@ -223,14 +229,14 @@ export function firstWaveTools(
       output_trust: "untrusted", transport: transport("vercel")
     },
     {
-      tool_id: "vercel", action: "list_env", description: "List miljøvariabel-NØKLER for et prosjekt (GET /v9/projects/{id}/env) - verdier returneres aldri",
+      tool_id: "vercel", action: "list_env", description: "List miljøvariabel-NØKLER, typer og mål for et prosjekt (GET /v10/projects/{id}/env) - transporten leser aldri verdier (policy), selv om Vercel sender dem i listesvaret; `partial: true` betyr en delvis liste",
       input_schema: record({ project: z.string().min(1).max(200) }), capability_class: "A", scopes: ["env:read"],
       reversible: true, rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 20, credential_ref: "JARVIS_VERCEL_TOKEN",
       output_trust: "untrusted", transport: transport("vercel")
     },
     {
-      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg",
+      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg. Standard lagres verdien som Secret (`type: sensitive`, write-only); `sensitive: false` lagrer en lesbar `plain` Config-verdi. En valgfri Vercel-teamregel («Separate Production Secret Values») kan avvise standardmålene (alle tre med samme verdi) og gi en feilkode; angi da `target` selv",
       input_schema: record({
         project: z.string().min(1).max(200), key: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/), value: z.string().max(65_536),
         target: z.array(z.enum(["production", "preview", "development"])).min(1).optional(), sensitive: z.boolean().optional()
@@ -4411,6 +4417,8 @@ export function firstWaveTools(
       timeout_ms: 10_000, rate_limit_per_minute: 10, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("business")
     },
+    // WP-AUTH2b: DORMANT-sett (kun med klasse C-pipelinen på); på SLUTTEN, før additionalTools, så posisjonelle tester og flagg-AV-baselinene er uberørt.
+    ...((config.classCExtensions ?? classCExtensionsEnabled()) ? classCExtensionTools(transport) : []),
     ...(config.additionalTools ?? [])
   ]);
 }
