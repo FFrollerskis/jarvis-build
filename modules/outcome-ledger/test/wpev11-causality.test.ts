@@ -297,6 +297,22 @@ describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, D-497)"
     expect(pooledProportionZ({ n: 10, value: -1 }, { n: 10, value: 1 })).toBeNull();
   });
 
+  // C35 (søsteren): vakten mot en verdi utenfor [0, n] står likt i begge estimatorene. Testen over dekker bare behandlingsarmen (11 av 10 og -1 av 10 mot 1 av 10); kontrollarmen var ikke dekket.
+  // Hvert tilfelle er valgt så den samlede variansen UVAKTET er endelig og ikke 0 (z ville vært et tall, ikke null), så bare vakten gir null.
+  it("samlet-varians-z: vakten mot en verdi utenfor [0, n] gjelder KONTROLLARMEN også, og grensene (0 og n) er gyldige i begge armer", () => {
+    expect(pooledProportionZ({ n: 10, value: 1 }, { n: 10, value: 11 })).toBeNull();
+    expect(pooledProportionZ({ n: 10, value: 5 }, { n: 10, value: -1 })).toBeNull();
+    for (const [label, treatment, control] of [
+      ["behandling: alle treff", { n: 10, value: 10 }, { n: 10, value: 5 }],
+      ["kontroll: alle treff", { n: 10, value: 5 }, { n: 10, value: 10 }],
+      ["behandling: ingen treff", { n: 10, value: 0 }, { n: 10, value: 5 }],
+      ["kontroll: ingen treff", { n: 10, value: 5 }, { n: 10, value: 0 }]
+    ] as const) {
+      const z = pooledProportionZ(treatment, control);
+      expect(z !== null && Number.isFinite(z) && z !== 0, label).toBe(true);
+    }
+  });
+
   it("snitt (Welch) er uendret: en påstand følger intervallet alene, og estimators_disagree gis aldri for snitt", () => {
     const reasons = new Set<OutcomeClaimReason>();
     for (const diff of [-3, -2, -1, 0, 1, 2, 3]) {
@@ -664,6 +680,40 @@ describe("estimateEffect mot en uavhengig utregning", () => {
     expect(estimateEffect({ kind: "mean", treatment: { n: 1, value: 1, spread: 1 }, control: { n: 10, value: 1, spread: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
     expect(estimateEffect({ kind: "mean", treatment: { n: 10, value: 1 }, control: { n: 10, value: 1, spread: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
     expect(estimateEffect({ kind: "proportion", treatment: { n: 10, value: 11 }, control: { n: 10, value: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
+  });
+
+  // C35 (testhull, koden var riktig): `estimateEffect` avviser en verdi utenfor [0, n] i hver arm (`value < 0`, `value > n`) som no_numbers. Det eksisterende tilfellet (11 av 10 mot 1 av 10) avvises av et NaN lenger ned (standardfeilen er roten av et negativt tall), ikke av vakten,
+  // så å fjerne vakten fikk ingen test til å feile. Tilfellene under er valgt så den UVAKTEDE standardfeilen er endelig: uten vakten ville estimatoren gitt ok: true med en meningsløs effekt (andeler utenfor [0, 1]), så det er vakten, og bare den, som avviser.
+  it("andel: en verdi over n eller under 0 i hver arm er no_numbers, også når standardfeilen uvaktet ville vært endelig (C35)", () => {
+    const unguardedSe = (t: OutcomeArmSummary, c: OutcomeArmSummary): number => Math.sqrt(((t.value / t.n) * (1 - t.value / t.n)) / t.n + ((c.value / c.n) * (1 - c.value / c.n)) / c.n);
+    const outside: ReadonlyArray<readonly [string, OutcomeArmSummary, OutcomeArmSummary]> = [
+      ["behandling: treff over n", { n: 100, value: 101 }, { n: 100, value: 50 }],
+      ["kontroll: treff over n", { n: 100, value: 50 }, { n: 100, value: 101 }],
+      ["behandling: negativ verdi", { n: 100, value: -1 }, { n: 100, value: 50 }],
+      ["kontroll: negativ verdi", { n: 100, value: 50 }, { n: 100, value: -1 }]
+    ];
+    for (const [label, treatment, control] of outside) {
+      expect(Number.isFinite(unguardedSe(treatment, control)), `${label}: uten vakten er standardfeilen endelig (testen er ikke vakuøs)`).toBe(true);
+      expect(estimateEffect({ kind: "proportion", treatment, control }), label).toEqual({ ok: false, reason: "no_numbers" });
+    }
+  });
+
+  it("andel: grensene er gyldige: value lik n og value lik 0 i hver arm gir ok: true med en endelig effekt (vakten avviser bare det som er utenfor)", () => {
+    const edges: ReadonlyArray<readonly [string, OutcomeArmSummary, OutcomeArmSummary, number]> = [
+      ["behandling: alle treff", { n: 100, value: 100 }, { n: 100, value: 50 }, 0.5],
+      ["kontroll: alle treff", { n: 100, value: 50 }, { n: 100, value: 100 }, -0.5],
+      ["behandling: ingen treff", { n: 100, value: 0 }, { n: 100, value: 50 }, -0.5],
+      ["kontroll: ingen treff", { n: 100, value: 50 }, { n: 100, value: 0 }, 0.5]
+    ];
+    for (const [label, treatment, control, diff] of edges) {
+      const r = estimateEffect({ kind: "proportion", treatment, control });
+      expect(r.ok, label).toBe(true);
+      if (!r.ok) continue;
+      // den ene armen står på grensen (varians 0), den andre er 50/100: standardfeil sqrt(0,25 / 100) = 0,05
+      expect(r.effect.diff, label).toBeCloseTo(diff, 12);
+      expect(r.effect.ci_low, label).toBeCloseTo(diff - OUTCOME_Z_95 * 0.05, 12);
+      expect(r.effect.ci_high, label).toBeCloseTo(diff + OUTCOME_Z_95 * 0.05, 12);
+    }
   });
 
   it("identiske andeler 0 og 0 gir et degenerert intervall som aldri utelukker 0", () => {
