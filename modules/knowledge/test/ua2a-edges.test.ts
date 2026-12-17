@@ -596,13 +596,16 @@ describe("kildeidentitet som tilstandstabellen kan bære: instans opptil 1024 te
     }
   }, 60_000);
 
-  it("grensen er 1024 for instans og 128 for type: nøyaktig på grensen virker; én over (og tom) gir `unavailable` uten kast, uten at kilden listes og uten dokumenter eller tilstand", async () => {
+  it("grensen er 1024 for instans og 128 for type (og ett tegn er nok): nøyaktig på grensene virker; én over (og tom) gir `unavailable` uten kast, uten at kilden listes og uten dokumenter eller tilstand", async () => {
     const atLimit: Array<[string, string, string]> = [
       ["instans 1024", TYPE, padded(uniq("grense-"), 1024)],
       ["type 128", "t".repeat(128), uniq("typegrense")],
       // Grensen er også i byte (UTF-8): 2 byte per tegn gir nøyaktig 2048 byte ved 1024 tegn; 3 byte per tegn gir 2046 byte ved 682 tegn.
       ["instans 1024 tegn à 2 byte (2048 byte)", TYPE, "\u00e9".repeat(1024)],
-      ["instans 682 CJK-tegn (2046 byte)", TYPE, cjk(682)]
+      ["instans 682 CJK-tegn (2046 byte)", TYPE, cjk(682)],
+      // Nedre grense: ett enkelt tegn er lov (kun tom er avvist, se under), både som instans og som type.
+      ["instans 1 tegn", TYPE, "q"],
+      ["type 1 tegn", "z", uniq("typemin")]
     ];
     for (const [name, type, instance] of atLimit) {
       const source = withIdentity(type, instance);
