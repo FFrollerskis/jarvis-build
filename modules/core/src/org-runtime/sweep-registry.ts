@@ -99,7 +99,7 @@ const ROWS = [
   },
   {
     job_name: "memory-reembed-sweep", fn: "runMemoryReembedSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
-    reason: "Re-embedding av minner som mangler vektor for gjeldende modell. `assertLocalEmbedding` (`modules/memory/src/embedding.ts`) er FØRSTE setning i sveipet og kaster `memory_embedding_must_be_local` for en sky-leverandør før noen tenant leses: lokal-kun. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett, kontrollert ved oppstart kun med `JARVIS_LOCAL_MODEL_URL_GUARD=on`). Kalles også 30 s etter oppstart (`maxRows: 500`)."
+    reason: "Re-embedding av minner som mangler vektor for gjeldende modell. `assertLocalEmbedding` (`modules/memory/src/embedding.ts`) er FØRSTE setning i sveipet og kaster `memory_embedding_must_be_local` for en sky-leverandør før noen tenant leses: lokal-kun. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett, kontrollert ved oppstart kun når URL-vakten for lokale modeller er slått på: `apps/api/src/local-model-endpoints.ts`). Kalles også 30 s etter oppstart (`maxRows: 500`)."
   },
   {
     job_name: "memory-resensitize-sweep", fn: "runMemoryResensitizeSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
