@@ -206,10 +206,11 @@ describe("D-446: retry-backoff (tasks.not_before)", () => {
   });
 
   it("ventetiden gjennom fail() er begrenset til en time selv når backoff_seconds * 2^(forsøk-1) er enormt", async () => {
-    const job = contract({ max_attempts: 1000, backoff_seconds: 30 });
+    // WP-SECFIX6 (R10): kontrakten tillater nå høyst 3 forsøk. Rader lagret FØR taket kan fortsatt bære et høyere tall, så scenarioet settes opp direkte i tabellen (SQL-grensen skal holde like fullt).
+    const job = contract({ max_attempts: 3, backoff_seconds: 30 });
     await queue.enqueue(TENANT, job);
     await queue.claimNext("w", 60, ["executive"]);
-    await adminPool.query("UPDATE tasks SET attempts = 40 WHERE task_id = $1", [job.task_id]);
+    await adminPool.query("UPDATE tasks SET attempts = 40, contract = jsonb_set(contract, '{retry_policy,max_attempts}', '1000'::jsonb) WHERE task_id = $1", [job.task_id]);
     expect(await queue.fail(TENANT, job.task_id, "w", "feil")).toBe("created");
     const wait = secondsAhead((await row(job.task_id)).not_before);
     expect(wait).toBeGreaterThan(3500);

@@ -871,7 +871,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // `SelfModificationService.proposeCodeChange()` under - ALDRI to parallelle
   // `TaskService`-konstruksjoner mot samme pool. Hevet hit (tidligere lenger ned)
   // FORDI selfModificationService (rett under) nå trenger den ved konstruksjon.
-  const taskService = new TaskService(pool, queue, policy, { codingRepoAllowlist: allowedReposFromEnv(process.env) });
+  // WP-SECFIX6 (R10): lesing av en oppgave er avgrenset til den som la den inn; eieren (samme predikat som resten av styreflaten) ser alle i egen tenant.
+  const taskService = new TaskService(pool, queue, policy, { codingRepoAllowlist: allowedReposFromEnv(process.env), mayReadAllTasks: ownerPredicate(ownerAuthority) });
   // D-125/task #123 (D-214): `sendTelegram` hevet hit (tidligere lenger ned, kun
   // brukt av Telegram-pollerens svarbane/DailyScheduler) - `SelfModificationService`
   // sin nye owner-varsling (se `notify` under) trenger DEN SAMME, allerede
