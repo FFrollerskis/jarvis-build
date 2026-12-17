@@ -29,9 +29,20 @@ const WINDOW_END = "2026-03-09T00:00:00.000Z";
 const REGISTERED_BEFORE = "2026-03-01T12:00:00.000Z";
 const MIN = 100;
 
-const experiment = (over: Partial<ClaimExperimentFacts> = {}): ClaimExperimentFacts => ({ method: "ab_test", min_sample_per_arm: MIN, registered_at: REGISTERED_BEFORE, window_start: WINDOW_START, status: "closed", expected_direction: "increase", ...over });
+const experiment = (over: Partial<ClaimExperimentFacts> = {}): ClaimExperimentFacts => ({
+  method: "ab_test",
+  min_sample_per_arm: MIN,
+  registered_at: REGISTERED_BEFORE,
+  window_start: WINDOW_START,
+  status: "closed",
+  expected_direction: "increase",
+  primary_metric_key: "ctr",
+  primary_metric_kind: "proportion",
+  ...over
+});
 const observation = (over: Partial<ClaimObservationFacts> = {}): ClaimObservationFacts => ({
   method: "ab_test",
+  metric_key: "ctr",
   metric_kind: "proportion",
   treatment: { n: 1000, value: 120 },
   control: { n: 1000, value: 90 },
@@ -42,7 +53,11 @@ const observation = (over: Partial<ClaimObservationFacts> = {}): ClaimObservatio
   confounders: [],
   ...over
 });
-const input = (o: Partial<ClaimObservationFacts> = {}, e: Partial<ClaimExperimentFacts> | null = {}, superseded = false): ClaimInput => ({ observation: observation(o), experiment: e === null ? null : experiment(e), superseded });
+/** Designets primærmetrikk følger observasjonens metrikk som standard (så de eksisterende testene av snitt og forholdstall er uendret); en test som vil ha en ANNEN metrikk gir `primary_metric_*` eksplisitt. */
+const input = (o: Partial<ClaimObservationFacts> = {}, e: Partial<ClaimExperimentFacts> | null = {}, superseded = false): ClaimInput => {
+  const obs = observation(o);
+  return { observation: obs, experiment: e === null ? null : experiment({ primary_metric_key: obs.metric_key, primary_metric_kind: obs.metric_kind, ...e }), superseded };
+};
 
 describe("positiv kontroll og de fem påstandene", () => {
   it("et forhåndsregistrert, lukket A/B-eksperiment med deterministiske tall og nok utvalg gir improved", () => {
@@ -349,11 +364,56 @@ describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, D-497)"
       ["outcome_unusable", base({ outcome_state: "UNKNOWN" })],
       ["interval_includes_zero", base({ treatment: { n: 1000, value: 100 } })],
       ["no_numbers", base({ treatment: { n: 0, value: 0 } })],
-      ["estimators_disagree", base({ treatment: { n: 30, value: 13 }, control: { n: 30, value: 6 } }, { min_sample_per_arm: FLOOR })]
+      ["estimators_disagree", base({ treatment: { n: 30, value: 13 }, control: { n: 30, value: 6 } }, { min_sample_per_arm: FLOOR })],
+      ["metric_not_primary", base({ metric_key: "bounce_rate" }, { primary_metric_key: "ctr" })]
     ];
     for (const [expected, i] of table) expect(classifyClaim(i).reason, expected).toBe(expected);
     // tabellen dekker NØYAKTIG ordforrådet: en ny årsak uten en rad her (eller en rad uten årsak i kontrakten) feiler
     expect([...new Set(table.map(([reason]) => reason))].sort()).toEqual([...OUTCOME_CLAIM_REASONS].sort());
+  });
+});
+
+describe("observasjonens metrikk må være designets forhåndsregistrerte primærmetrikk (F-A3)", () => {
+  const mean = (n: number, value: number, spread: number): OutcomeArmSummary => ({ n, value, spread });
+
+  it("en annen nøkkel, et annet slag eller begge gir metric_not_primary (aldri improved/worsened) og tillit low; samme nøkkel og slag gir påstanden som før", () => {
+    const cases: ReadonlyArray<readonly [string, Partial<ClaimObservationFacts>, Partial<ClaimExperimentFacts>]> = [
+      ["annen nøkkel, samme slag", { metric_key: "bounce_rate" }, { primary_metric_key: "ctr" }],
+      ["samme nøkkel, annet slag (snitt mot andel)", { metric_kind: "mean", treatment: mean(1000, 22, 5), control: mean(1000, 20, 5) }, { primary_metric_key: "ctr", primary_metric_kind: "proportion" }],
+      ["samme nøkkel, annet slag (andel mot snitt)", {}, { primary_metric_key: "ctr", primary_metric_kind: "mean" }],
+      ["annen nøkkel og annet slag", { metric_key: "revenue_per_visit", metric_kind: "mean", treatment: mean(1000, 22, 5), control: mean(1000, 20, 5) }, { primary_metric_key: "ctr", primary_metric_kind: "proportion" }]
+    ];
+    for (const [label, o, e] of cases) {
+      const i = input(o, e);
+      const a = classifyClaim(i);
+      expect(a.claim, label).toBe("insufficient_evidence");
+      expect(a.reason, label).toBe("metric_not_primary");
+      expect(a.controlled, label).toBe(false);
+      expect(a.effect, label).toBeNull();
+      expect(a.causal_confidence, label).toBe("low");
+      expect(deriveCausalConfidence(i), label).toBe("low");
+    }
+    const same = classifyClaim(input({}, { primary_metric_key: "ctr", primary_metric_kind: "proportion" }));
+    expect(same.claim).toBe("improved");
+    expect(same.causal_confidence).toBe("high");
+  });
+
+  it("det er den FORHÅNDSREGISTRERTE metrikken som teller: cherry-picking (første metrikk uten effekt, andre med effekt) gir bare én mulig påstand, på primærmetrikken", () => {
+    const primaryFlat = classifyClaim(input({ treatment: { n: 1000, value: 100 }, control: { n: 1000, value: 100 } }));
+    expect(primaryFlat.claim).toBe("no_detectable_change");
+    const secondaryWin = classifyClaim(input({ metric_key: "revenue_per_visit", metric_kind: "mean", treatment: mean(1000, 10, 1), control: mean(1000, 5, 1) }, { primary_metric_key: "ctr", primary_metric_kind: "proportion" }));
+    expect(secondaryWin.claim).toBe("insufficient_evidence");
+    expect(secondaryWin.reason).toBe("metric_not_primary");
+  });
+
+  it("rekkefølgen i stigen: forholdstall (ikke støttet) kommer før metric_not_primary, og metric_not_primary før for lite utvalg", () => {
+    const ratio = classifyClaim(input({ metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } }, { primary_metric_kind: "proportion" }));
+    expect(ratio.reason).toBe("metric_unsupported");
+    const smallAndOther = classifyClaim(input({ metric_key: "bounce_rate", treatment: { n: 10, value: 5 }, control: { n: 10, value: 1 } }, { primary_metric_key: "ctr" }));
+    expect(smallAndOther.reason).toBe("metric_not_primary");
+    // et forholdstall som ER primærmetrikken (slik projektoren registrerer cpc/cpa/roas) er fortsatt metric_unsupported, ikke metric_not_primary
+    const ratioPrimary = classifyClaim(input({ metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } }));
+    expect(ratioPrimary.reason).toBe("metric_unsupported");
   });
 });
 
@@ -404,22 +464,27 @@ describe("uttømmende oppramsing over vokabularene", () => {
     let worsened = 0;
     const violations: string[] = [];
     for (const method of OUTCOME_CAUSAL_METHODS) for (const metric_kind of OUTCOME_METRIC_KINDS) for (const source_trust of OUTCOME_SOURCE_TRUST) for (const data_quality of OUTCOME_DATA_QUALITIES) for (const outcome_state of CI_OUTCOME_STATES)
-      for (const status of statuses) for (const registered_at of regs) for (const pair of armPairs) for (const expected_direction of directions) for (const superseded of [false, true]) for (const expMethod of OUTCOME_CAUSAL_METHODS) {
+      for (const status of statuses) for (const registered_at of regs) for (const pair of armPairs) for (const expected_direction of directions) for (const superseded of [false, true]) for (const expMethod of OUTCOME_CAUSAL_METHODS) for (const primary of [true, false]) {
         if (expMethod === "none") continue;
         const kind = metric_kind;
         // standardavvik 10 gjør at «flat» (9,2 mot 9,0) også er flat for gjennomsnitt: z * 10 * sqrt(2/1000) ≈ 0,88 > 0,2.
         const treatment = kind === "mean" ? { ...pair.treatment, value: pair.treatment.value / 10, spread: 10 } : pair.treatment;
         const control = pair.control === undefined ? undefined : kind === "mean" ? { ...pair.control, value: pair.control.value / 10, spread: 10 } : pair.control;
-        const i: ClaimInput = { observation: { method, metric_kind: kind, treatment, control, window_start: WINDOW_START, source_trust, data_quality, outcome_state, confounders: [] }, experiment: experiment({ method: expMethod, status, registered_at, expected_direction }), superseded };
+        const i: ClaimInput = {
+          observation: { method, metric_key: "ctr", metric_kind: kind, treatment, control, window_start: WINDOW_START, source_trust, data_quality, outcome_state, confounders: [] },
+          experiment: experiment({ method: expMethod, status, registered_at, expected_direction, primary_metric_key: primary ? "ctr" : "other_metric", primary_metric_kind: kind }),
+          superseded
+        };
         const a = classifyClaim(i);
         combos += 1;
-        const label = `${method}/${expMethod}/${metric_kind}/${source_trust}/${data_quality}/${outcome_state}/${status}/${registered_at}/${pair.label}/${expected_direction}/${superseded}`;
+        const label = `${method}/${expMethod}/${metric_kind}/${source_trust}/${data_quality}/${outcome_state}/${status}/${registered_at}/${pair.label}/${expected_direction}/${superseded}/${primary ? "primær" : "annen metrikk"}`;
         const check = (ok: boolean, what: string): void => { if (!ok) violations.push(`${what}: ${label}`); };
         if (a.claim === "improved") {
           improved += 1;
           check(method === "ab_test" || method === "holdout", "improved uten kontrollert metode");
           check(expMethod === method, "improved med annen designmetode");
           check(registered_at === REGISTERED_BEFORE, "improved uten forhåndsregistrering");
+          check(primary, "improved på en metrikk som ikke er den forhåndsregistrerte primærmetrikken");
           check(status === "closed", "improved på et eksperiment som ikke er lukket");
           check(source_trust === "deterministic", "improved uten deterministisk kilde");
           check(data_quality === "ok", "improved med dårlig datakvalitet");

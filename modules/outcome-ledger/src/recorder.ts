@@ -26,7 +26,7 @@ import {
   type OutcomeWriteResult
 } from "@jarvis/contracts";
 import { scanStructuredForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
-import { deriveCausalConfidence, validateDesign, type ClaimExperimentFacts } from "./causality.ts";
+import { deriveCausalConfidence, experimentFactsOf, validateDesign, type ClaimExperimentFacts } from "./causality.ts";
 import { isDriverError, mapDatabaseError, OutcomeLedgerError } from "./errors.ts";
 import { canonicalJson, normalizeIso, sha256Hex } from "./json.ts";
 import * as store from "./store.ts";
@@ -110,6 +110,8 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
         const experiment = await store.findExperiment(client, scope, i.experiment_id);
         if (experiment === null) throw new OutcomeLedgerError("parent_not_found");
         if (i.arm !== experiment.control_arm_key && !experiment.treatment_arm_keys.includes(i.arm as string)) throw new OutcomeLedgerError("design_invalid");
+        // Beslutningen forventer eksperimentets FORHÅNDSREGISTRERTE primærmetrikk (ikke en metrikk valgt etterpå); databasen binder ikke dette, så porten gjør det.
+        if (i.expected_metric_key !== experiment.primary_metric_key) throw new OutcomeLedgerError("design_invalid");
       }
       const record = await store.insertDecision(client, {
         ...tagged(idOf("odc", scope, i.idempotency_key), scope, c, i.idempotency_key, digest),
@@ -148,10 +150,12 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
         const experiment = await store.findExperiment(client, scope, i.experiment_id);
         if (experiment === null) throw new OutcomeLedgerError("parent_not_found");
         if (!experiment.treatment_arm_keys.includes(i.arm_key as string) || experiment.method !== i.method) throw new OutcomeLedgerError("design_invalid");
-        facts = { method: experiment.method, min_sample_per_arm: experiment.min_sample_per_arm, registered_at: experiment.registered_at, window_start: experiment.window_start, status: experiment.status, expected_direction: experiment.expected_direction };
+        // Observasjonen måler eksperimentets FORHÅNDSREGISTRERTE primærmetrikk (nøkkel og slag); en annen metrikk på samme eksperiment er en forskjellig, ikke forhåndsregistrert måling.
+        if (i.metric_key !== experiment.primary_metric_key || i.metric_kind !== experiment.primary_metric_kind) throw new OutcomeLedgerError("design_invalid");
+        facts = experimentFactsOf(experiment);
       }
       const confidence = deriveCausalConfidence({
-        observation: { method: i.method, metric_kind: i.metric_kind, treatment: i.treatment, control: i.control, window_start: i.window_start, source_trust: i.source_trust, data_quality: i.data_quality, outcome_state: i.outcome_state, confounders: i.confounders },
+        observation: { method: i.method, metric_key: i.metric_key, metric_kind: i.metric_kind, treatment: i.treatment, control: i.control, window_start: i.window_start, source_trust: i.source_trust, data_quality: i.data_quality, outcome_state: i.outcome_state, confounders: i.confounders },
         experiment: facts,
         superseded: false
       });

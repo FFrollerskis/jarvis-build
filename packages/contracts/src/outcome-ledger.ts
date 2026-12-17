@@ -129,7 +129,8 @@ export const OUTCOME_CLAIM_REASONS = Object.freeze([
   "outcome_unusable",
   "interval_includes_zero",
   "no_numbers",
-  "estimators_disagree"
+  "estimators_disagree",
+  "metric_not_primary"
 ] as const);
 export type OutcomeClaimReason = (typeof OUTCOME_CLAIM_REASONS)[number];
 export const OutcomeClaimReasonSchema = z.enum(OUTCOME_CLAIM_REASONS);

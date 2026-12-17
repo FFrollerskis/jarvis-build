@@ -155,8 +155,8 @@ describe("avvik kun ved marginen: intervallet er likt, men VEKST avgjør på sam
 describe("påstandsvakten er aldri mildere enn vekstens samlet-varians-test for andeler (F-A1)", () => {
   const WINDOW_START = "2026-03-02T00:00:00.000Z";
   const closedClaim = (treatment: { n: number; value: number }, control: { n: number; value: number }, expected_direction: "increase" | "decrease" = "increase"): ClaimInput => ({
-    observation: { method: "ab_test", metric_kind: "proportion", treatment, control, window_start: WINDOW_START, source_trust: "deterministic", data_quality: "ok", outcome_state: "SUCCESS", confounders: [] },
-    experiment: { method: "ab_test", min_sample_per_arm: 30, registered_at: "2026-03-01T12:00:00.000Z", window_start: WINDOW_START, status: "closed", expected_direction },
+    observation: { method: "ab_test", metric_key: "ctr", metric_kind: "proportion", treatment, control, window_start: WINDOW_START, source_trust: "deterministic", data_quality: "ok", outcome_state: "SUCCESS", confounders: [] },
+    experiment: { method: "ab_test", min_sample_per_arm: 30, registered_at: "2026-03-01T12:00:00.000Z", window_start: WINDOW_START, status: "closed", expected_direction, primary_metric_key: "ctr", primary_metric_kind: "proportion" },
     superseded: false
   });
   const hits = (n: number): number[] => [...new Set([0, 1, 4, 5, 6, Math.round(n * 0.1), Math.round(n * 0.25), Math.round(n * 0.5), Math.round(n * 0.75), n - 6, n - 5, n - 4, n - 1, n])].filter((x) => x >= 0 && x <= n).sort((a, b) => a - b);

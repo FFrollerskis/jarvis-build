@@ -13,6 +13,7 @@ import {
   type OutcomeDataQuality,
   type OutcomeDirection,
   type OutcomeEffect,
+  type OutcomeExperimentRecord,
   type OutcomeExperimentStatus,
   type OutcomeMetricKind,
   type OutcomeSourceTrust,
@@ -159,10 +160,28 @@ export interface ClaimExperimentFacts {
   readonly window_start: string;
   readonly status: OutcomeExperimentStatus;
   readonly expected_direction: OutcomeDirection;
+  /** Den FORHÅNDSREGISTRERTE primærmetrikken (nøkkel og slag): bare en observasjon av den kan bære en kontrollert påstand (en metrikk valgt etterpå er `metric_not_primary`). */
+  readonly primary_metric_key: string;
+  readonly primary_metric_kind: OutcomeMetricKind;
+}
+
+/** Eksperimentets fakta til vakten fra den lagrede raden: ÉN avbildning for leseren og skriveporten (de kan aldri komme ulikt ut). */
+export function experimentFactsOf(e: Pick<OutcomeExperimentRecord, "method" | "min_sample_per_arm" | "registered_at" | "window_start" | "status" | "expected_direction" | "primary_metric_key" | "primary_metric_kind">): ClaimExperimentFacts {
+  return {
+    method: e.method,
+    min_sample_per_arm: e.min_sample_per_arm,
+    registered_at: e.registered_at,
+    window_start: e.window_start,
+    status: e.status,
+    expected_direction: e.expected_direction,
+    primary_metric_key: e.primary_metric_key,
+    primary_metric_kind: e.primary_metric_kind
+  };
 }
 
 export interface ClaimObservationFacts {
   readonly method: OutcomeCausalMethod;
+  readonly metric_key: string;
   readonly metric_kind: OutcomeMetricKind;
   readonly treatment: OutcomeArmSummary;
   readonly control?: OutcomeArmSummary | undefined;
@@ -185,12 +204,16 @@ interface Gates {
   readonly aborted: boolean;
   readonly qualityOk: boolean;
   readonly metricSupported: boolean;
+  readonly metricPrimary: boolean;
   readonly controlPresent: boolean;
   readonly sampleOk: boolean;
   readonly trustOk: boolean;
   readonly preregistered: boolean;
   readonly closed: boolean;
 }
+
+/** Alt som må gjelde for kontrollert evidens (uten kravet om at eksperimentet er lukket: det skiller `medium` fra `high`). */
+const controlledEvidenceOf = (g: Gates): boolean => g.designPresent && !g.aborted && g.qualityOk && g.metricSupported && g.metricPrimary && g.controlPresent && g.sampleOk && g.trustOk && g.preregistered;
 
 const isControlled = (method: OutcomeCausalMethod): boolean => (OUTCOME_CONTROLLED_METHODS as readonly string[]).includes(method);
 
@@ -223,6 +246,7 @@ function gatesOf(input: ClaimInput): Gates {
     aborted: designPresent && e.status === "aborted",
     qualityOk: o.data_quality === "ok",
     metricSupported: o.metric_kind !== "ratio_of_sums",
+    metricPrimary: designPresent && o.metric_key === e.primary_metric_key && o.metric_kind === e.primary_metric_kind,
     controlPresent,
     sampleOk: designPresent && sampleGate(o, e.min_sample_per_arm),
     trustOk: o.source_trust === "deterministic",
@@ -242,8 +266,7 @@ export function deriveCausalConfidence(input: ClaimInput): OutcomeCausalConfiden
   if (o.method === "none" || noNumbers(o)) return "none";
   if (!isControlled(o.method)) return "low";
   const g = gatesOf(input);
-  const evidenceOk = g.designPresent && !g.aborted && g.qualityOk && g.metricSupported && g.controlPresent && g.sampleOk && g.trustOk && g.preregistered;
-  if (!evidenceOk) return "low";
+  if (!controlledEvidenceOf(g)) return "low";
   return o.confounders.length === 0 && g.closed ? "high" : "medium";
 }
 
@@ -260,7 +283,7 @@ export function classifyClaim(input: ClaimInput): OutcomeAssessment {
   const o = input.observation;
   const confidence = deriveCausalConfidence(input);
   const g = gatesOf(input);
-  const controlledEvidence = isControlled(o.method) && g.designPresent && !g.aborted && g.qualityOk && g.metricSupported && g.controlPresent && g.sampleOk && g.trustOk && g.preregistered;
+  const controlledEvidence = isControlled(o.method) && controlledEvidenceOf(g);
 
   if (input.superseded) return assessment("insufficient_evidence", "superseded", confidence, false, null);
   if (o.outcome_state === "UNKNOWN" || o.outcome_state === "ABORTED") return assessment("insufficient_evidence", "outcome_unusable", confidence, false, null);
@@ -274,6 +297,7 @@ export function classifyClaim(input: ClaimInput): OutcomeAssessment {
   if (g.aborted) return assessment("insufficient_evidence", "experiment_aborted", confidence, false, null);
   if (!g.qualityOk) return assessment("insufficient_evidence", "data_quality", confidence, false, null);
   if (!g.metricSupported) return assessment("insufficient_evidence", "metric_unsupported", confidence, false, null);
+  if (!g.metricPrimary) return assessment("insufficient_evidence", "metric_not_primary", confidence, false, null);
   if (!g.controlPresent) return assessment("insufficient_evidence", "control_missing", confidence, false, null);
   if (!g.sampleOk) return assessment("insufficient_evidence", "sample_too_small", confidence, false, null);
   if (!g.trustOk) return assessment("observed_after", "source_not_deterministic", confidence, controlledEvidence, null);

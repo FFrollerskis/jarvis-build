@@ -12,7 +12,6 @@ import {
   type OutcomeCursorPage,
   type OutcomeDecisionRecord,
   type OutcomeDecisionTree,
-  type OutcomeExperimentRecord,
   type OutcomeLedgerCounts,
   type OutcomeLedgerReader,
   type OutcomeLedgerRow,
@@ -21,7 +20,7 @@ import {
   type OutcomeStrategyKey,
   type OutcomeTrackRecord
 } from "@jarvis/contracts";
-import { classifyClaim, type ClaimExperimentFacts } from "./causality.ts";
+import { classifyClaim, experimentFactsOf } from "./causality.ts";
 import { OutcomeLedgerError } from "./errors.ts";
 import { buildTrackRecord } from "./experience.ts";
 import * as store from "./store.ts";
@@ -49,8 +48,6 @@ function scopeOf(raw: OutcomeReadScope): LedgerScope {
   return parsed.data;
 }
 
-const factsOf = (e: OutcomeExperimentRecord): ClaimExperimentFacts => ({ method: e.method, min_sample_per_arm: e.min_sample_per_arm, registered_at: e.registered_at, window_start: e.window_start, status: e.status, expected_direction: e.expected_direction });
-
 export interface AssessedObservation {
   readonly record: OutcomeObservationRecord;
   readonly assessment: OutcomeAssessment;
@@ -70,8 +67,8 @@ export async function assessObservations(client: pg.PoolClient, scope: LedgerSco
     const experiment = record.experiment_id === undefined ? undefined : experimentById.get(record.experiment_id);
     const isSuperseded = superseded.has(record.id);
     const assessment = classifyClaim({
-      observation: { method: record.method, metric_kind: record.metric_kind, treatment: record.treatment, control: record.control, window_start: record.window_start, source_trust: record.source_trust, data_quality: record.data_quality, outcome_state: record.outcome_state, confounders: record.confounders },
-      experiment: experiment === undefined ? null : factsOf(experiment),
+      observation: { method: record.method, metric_key: record.metric_key, metric_kind: record.metric_kind, treatment: record.treatment, control: record.control, window_start: record.window_start, source_trust: record.source_trust, data_quality: record.data_quality, outcome_state: record.outcome_state, confounders: record.confounders },
+      experiment: experiment === undefined ? null : experimentFactsOf(experiment),
       superseded: isSuperseded
     });
     return { record, assessment, decision: decisionById.get(record.decision_id) ?? null, superseded: isSuperseded };

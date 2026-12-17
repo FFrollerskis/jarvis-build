@@ -416,6 +416,25 @@ describe("forelder- og designsjekk", () => {
     must(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec") })));
   });
 
+  it("beslutning og observasjon bindes til eksperimentets forhåndsregistrerte primærmetrikk (F-A3): en annen nøkkel eller et annet slag gir design_invalid og ingen rad; primærmetrikken og en ukontrollert observasjon uten eksperiment er uendret", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const before = await total();
+    const other: ReadonlyArray<readonly [string, Parameters<typeof observationInput>[3]]> = [
+      ["annen nøkkel og annet slag", { metric_key: "revenue_per_visit", metric_kind: "mean", treatment: { n: 1000, value: 10, spread: 1 }, control: { n: 1000, value: 5, spread: 1 } }],
+      ["samme nøkkel, annet slag", { metric_kind: "mean", treatment: { n: 1000, value: 10, spread: 1 }, control: { n: 1000, value: 5, spread: 1 } }],
+      ["annen nøkkel, samme slag", { metric_key: "bounce_rate" }],
+      ["ukjent nøkkel", { metric_key: "something_else_entirely" }]
+    ];
+    for (const [label, over] of other) expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), ...over }))), label).toBe("design_invalid");
+    expect(reason(await recorder.recordDecision(c, decisionInput(experiment.id, "control", { idempotency_key: k("dec"), expected_metric_key: "something_else_entirely" })))).toBe("design_invalid");
+    expect(await total()).toBe(before);
+    must(await recorder.recordDecision(c, decisionInput(experiment.id, "control", { idempotency_key: k("dec"), expected_metric_key: "ctr" })));
+    must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") })));
+    // uten eksperiment finnes ingen forhåndsregistrert metrikk å binde til
+    const plain = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec"), expected_metric_key: "revenue_per_visit" }))).record;
+    must(await recorder.recordObservation(c, observationInput(plain.id, undefined, undefined, { idempotency_key: k("obs"), method: "none", metric_key: "revenue_per_visit", metric_kind: "mean", treatment: { n: 50, value: 3, spread: 1 }, control: undefined })));
+  });
+
   it("utvalgsgulvet (30 per arm) gjelder på skrivestien: 1, 2, 3 og 29 gir invalid_input og ingen rad; 30 og et høyere krav registreres (F-A1)", async () => {
     const before = await total();
     for (const bad of [1, 2, 3, 29]) expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), min_sample_per_arm: bad }))), String(bad)).toBe("invalid_input");
