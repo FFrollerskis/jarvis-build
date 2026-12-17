@@ -394,7 +394,12 @@ describe("fix1 F3 (b): en delvis håndhevet ref sier hva som IKKE stoppes", () =
     JARVIS_TELEGRAM_CHAT_ID: ["IKKE:running_telegram_poller", "secret_reader", "tool_gateway"],
     JARVIS_STRIPE_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
     JARVIS_VIPPS_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
-    JARVIS_NEONOMICS_WEBHOOK_API_KEY: ["IKKE:worker_webhook_reader", "secret_reader"]
+    JARVIS_NEONOMICS_WEBHOOK_API_KEY: ["IKKE:worker_webhook_reader", "secret_reader"],
+    // fix1 F10: OAuth-klientens id og hemmelighet leses av transporten utenom den revokasjonsbevisste leseren (hvelvet først, miljøet som reserve); kun gateway-gruppen stopper dem, så `secret_reader` oppgis ikke
+    JARVIS_GOOGLE_CLIENT_ID: ["IKKE:google_oauth_client_reader", "tool_gateway"],
+    JARVIS_GOOGLE_CLIENT_SECRET: ["IKKE:google_oauth_client_reader", "tool_gateway"],
+    JARVIS_FIKEN_CLIENT_ID: ["IKKE:fiken_oauth_client_reader", "tool_gateway"],
+    JARVIS_FIKEN_CLIENT_SECRET: ["IKKE:fiken_oauth_client_reader", "tool_gateway"]
   };
 
   it("hver av dem godtas, svarer nøyaktig hva som håndhever og hva som IKKE stoppes", () => {
@@ -544,6 +549,60 @@ describe("fix1 F9 OT12: en ref bare en ikke-bygd (backlog) connector kjenner sva
       const answer = revoke(ref);
       expect(answer.ok, `${ref} ble svart som håndhevet`).toBe(false);
       expect(revokeCode(ref), ref).toBe(`unknown_revoke_ref:${ref.slice(0, 40)}`);
+    }
+  });
+});
+
+/**
+ * fix1 F10 (A LOW-8): `enforced_by` skal bare nevne en håndhever som faktisk stopper refen.
+ *  - modellnøklene leses av leverandøradapterne (og kodejobben) selv: ModelGateway-pausen og kodejobbens modellnøkkel-port stopper dem, aldri den revokasjonsbevisste leseren;
+ *  - OAuth-klientens id og hemmelighet (Google, Fiken) leses av transporten utenom leseren: kun gateway-gruppen (hele connectoren nektes) stopper dem;
+ *  - hver `IKKE:`-merking står mot en lesevei som finnes i kilden (en foreldet merking skjuler ellers at veien er lukket, eller at en ny er åpnet).
+ */
+describe("fix1 F10: enforced_by oppgir bare det som faktisk stopper refen", () => {
+  it("modellnøklene: modellgatewayen (pausen) og kodejobbens modellnøkkel-port, aldri secret_reader (adapterne leser nøkkelen selv)", () => {
+    expect(revokeOk("ANTHROPIC_API_KEY")).toEqual(["model_gateway", "coding_job_model_key"]);
+    expect(revokeOk("GEMINI_API_KEY")).toEqual(["model_gateway"]);
+    expect(revokeOk("OPENAI_API_KEY")).toEqual(["model_gateway", "IKKE:voice_gateway_stt_tts"]);
+    let seen = 0;
+    for (const [, refs] of providerCredentialRefs()) {
+      for (const ref of refs) {
+        seen += 1;
+        expect(revokeOk(ref), ref).not.toContain("secret_reader");
+      }
+    }
+    expect(seen, "modellregisteret må ha nøkler (ellers er løkken tom)").toBeGreaterThanOrEqual(6);
+  });
+
+  it("OAuth-klientens id og hemmelighet (Google, Fiken): kun gateway-gruppen stopper dem, svaret oppgir ikke secret_reader og sier hva som leses utenom leseren", () => {
+    for (const ref of ["JARVIS_GOOGLE_CLIENT_ID", "JARVIS_GOOGLE_CLIENT_SECRET"]) expect(revokeOk(ref), ref).toEqual(["tool_gateway", "IKKE:google_oauth_client_reader"]);
+    for (const ref of ["JARVIS_FIKEN_CLIENT_ID", "JARVIS_FIKEN_CLIENT_SECRET"]) expect(revokeOk(ref), ref).toEqual(["tool_gateway", "IKKE:fiken_oauth_client_reader"]);
+  });
+
+  it("det øvrige er uendret: connectorens refresh-token leses gjennom leseren, og github-refene beholder secret_reader og kodejobbens git-tilgang", () => {
+    expect(revokeOk("JARVIS_GOOGLE_TOKEN")).toEqual(["tool_gateway", "secret_reader"]);
+    expect(revokeOk("JARVIS_FIKEN_REFRESH_TOKEN")).toEqual(["tool_gateway", "secret_reader"]);
+    expect(revokeOk("JARVIS_GITHUB_TOKEN")).toEqual(["tool_gateway", "secret_reader", "coding_job_git"]);
+    expect(revokeOk("JARVIS_STRIPE_WEBHOOK_SECRET")).toEqual(["secret_reader", "IKKE:worker_webhook_reader"]);
+  });
+
+  /** Hver merking mot leseveien den beskriver: filen og teksten som viser at refen fortsatt leses utenom (eller bare én gang ved oppstart gjennom) leseren. */
+  const MARKING_SOURCES: ReadonlyArray<{ marking: string; file: string; contains: readonly string[] }> = [
+    { marking: "voice_gateway_stt_tts", file: "apps/voice-gateway/src/stt.ts", contains: ['process.env["OPENAI_API_KEY"]'] },
+    { marking: "langfuse_trace_sink", file: "modules/model-gateway/src/trace.ts", contains: ['process.env["LANGFUSE_SECRET_KEY"]'] },
+    { marking: "running_telegram_poller", file: "apps/api/src/main.ts", contains: ['(await readSecretProvider.get("JARVIS_TELEGRAM_TOKEN"))', "new TelegramCommandPoller(telegramToken, telegramChatId"] },
+    { marking: "worker_webhook_reader", file: "apps/api/src/worker-main.ts", contains: ['process.env["JARVIS_STRIPE_WEBHOOK_SECRET"]', 'process.env["JARVIS_VIPPS_WEBHOOK_SECRET"]', 'process.env["JARVIS_NEONOMICS_WEBHOOK_API_KEY"]'] },
+    { marking: "google_oauth_client_reader", file: "modules/tool-gateway/src/live-transports.ts", contains: ["googleClientSource ? googleClientSource(ref) : readEnvConfig(ref)"] },
+    { marking: "fiken_oauth_client_reader", file: "modules/finance/src/fiken-transport.ts", contains: ['const clientId = process.env["JARVIS_FIKEN_CLIENT_ID"];', 'const clientSecret = process.env["JARVIS_FIKEN_CLIENT_SECRET"];'] }
+  ];
+
+  it("hver IKKE:-merking som resolveren kan svare står mot en lesevei som finnes i kilden (foreldet merking: fjern den; ny lesevei: merk den)", () => {
+    const used = new Set<string>();
+    for (const ref of acceptedRefs()) for (const v of revokeOk(ref)) if (v.startsWith("IKKE:")) used.add(v.slice("IKKE:".length));
+    expect([...used].sort()).toEqual(MARKING_SOURCES.map((m) => m.marking).sort());
+    for (const { marking, file, contains } of MARKING_SOURCES) {
+      const text = readFileSync(resolve(REPO_ROOT, file), "utf8");
+      for (const needle of contains) expect(text.includes(needle), `${marking}: «${needle}» står ikke lenger i ${file}`).toBe(true);
     }
   });
 });

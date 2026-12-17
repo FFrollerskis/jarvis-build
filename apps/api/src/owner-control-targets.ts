@@ -19,7 +19,7 @@ import { MODEL_FREEZE_PREFIX, echoName, freezeTargetError, knownModelProviders, 
  *    (`gmail` -> `email`, `google_calendar` -> `calendar`, ...; samme oversettelse som kontrollsenteret bruker). `git` er et kjent alias for `github`; `home_assistant`/`home-assistant` fryser begge formene. `owner_controls` kan ikke fryses (selvgjenoppretting).
  *    Alt annet avvises med en kode som navngir gyldige mål (`unknown_freeze_target`). Det som lagres er de OVERSATTE id-ene.
  *  - TILBAKEKALL: godtas kun en ref en kodevei faktisk leser: et registrert verktøys credential (og hele konnektorens refs), en bygd konnektors ref, finance-/comms-leverandørenes refs, modellleverandørenes nøkler eller en kjent direkte leser
- *    (webhook-hemmeligheter m.fl., lest gjennom den revokasjonsbevisste leseren). Svaret sier hva som håndhever den (`enforced_by`), og en `IKKE:<hva>`-merking sist når en lesevei tilbakekallet ikke når (`PARTLY_ENFORCED`). En ref ingen kodevei
+ *    (webhook-hemmeligheter m.fl., lest gjennom den revokasjonsbevisste leseren). Svaret sier hva som håndhever den (`enforced_by`: kun håndhevere som faktisk stopper refen), og en `IKKE:<hva>`-merking sist når en lesevei tilbakekallet ikke når (`PARTLY_ENFORCED`, `GROUP_ONLY`). En ref ingen kodevei
  *    kjenner avvises (`unknown_revoke_ref`), og en kjent ref som leses uten tilbakekallingsvakt (en annen prosess, eller rått fra miljøet) avvises ærlig (`revoke_ref_not_enforced`, årsak i `KNOWN_UNENFORCED`).
  *
  * Avvisningskodene gjengir aldri innlimt tekst som ikke er et navn: kun en navn-formet streng står i koden (avkortet), alt annet som `len=<antall tegn>` (`echoName` i `provider-pause.ts`).
@@ -86,6 +86,24 @@ const PARTLY_ENFORCED: Readonly<Record<string, string>> = {
   JARVIS_NEONOMICS_WEBHOOK_API_KEY: "worker_webhook_reader"
 };
 
+/**
+ * Refs en bygd connector eier, men som BARE leses utenom den revokasjonsbevisste leseren (fix1 F10): OAuth-klientens id og hemmelighet leses av transporten selv (Google: hvelvet først og miljøet som reserve; Fiken: miljøet). Tilbakekall
+ * stopper dem kun gjennom ToolGateway-gruppen (hele connectoren nektes), så svaret oppgir IKKE `secret_reader` (leseren er ikke involvert) og merkes `IKKE:<hva>` sist:
+ *  - `google_oauth_client_reader`: klient-id og -hemmelighet for Google-connectorene;
+ *  - `fiken_oauth_client_reader`: klient-id og -hemmelighet for Fiken.
+ */
+const GROUP_ONLY: Readonly<Record<string, string>> = {
+  JARVIS_GOOGLE_CLIENT_ID: "google_oauth_client_reader",
+  JARVIS_GOOGLE_CLIENT_SECRET: "google_oauth_client_reader",
+  JARVIS_FIKEN_CLIENT_ID: "fiken_oauth_client_reader",
+  JARVIS_FIKEN_CLIENT_SECRET: "fiken_oauth_client_reader"
+};
+
+/** Oppslag som aldri treffer prototypen (`__proto__`, `constructor`): kun egne nøkler i tabellen. */
+function ownEntry(table: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
 function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): string[] {
   return [
     ...registry.flatMap((c) => [...c.credential_refs, ...(c.optional_credential_refs ?? [])]),
@@ -144,16 +162,20 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
   const registry = deps.registry ?? CONNECTOR_REGISTRY;
   const env = deps.env ?? process.env;
   return (ref) => {
-    const unenforced = Object.prototype.hasOwnProperty.call(KNOWN_UNENFORCED, ref) ? KNOWN_UNENFORCED[ref] : undefined;
+    const unenforced = ownEntry(KNOWN_UNENFORCED, ref);
     if (unenforced !== undefined) return { ok: false, code: `revoke_ref_not_enforced:${echoName(ref, "ref", 28)};${unenforced}` };
+    const groupOnly = ownEntry(GROUP_ONLY, ref);
     const enforcedBy = new Set<string>();
     const toolRefs = new Set(deps.tools().map((d) => d.credential_ref));
     if (toolRefs.has(ref)) enforcedBy.add("tool_gateway");
     for (const toolRef of toolRefs) if (connectorRefGroup(toolRef, registry).includes(ref)) { enforcedBy.add("tool_gateway"); break; }
     if (Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS).includes(ref) || Object.values(COMMS_PROVIDER_CREDENTIAL_REFS).includes(ref)) enforcedBy.add("tool_gateway");
-    for (const def of registry) {
-      if (NOT_BUILT.has(def.category)) continue;
-      if (def.credential_refs.includes(ref) || (def.optional_credential_refs ?? []).includes(ref)) enforcedBy.add("secret_reader");
+    // `secret_reader` = refen leses gjennom den revokasjonsbevisste leseren. Det gjør hverken klient-refene i `GROUP_ONLY` eller modellnøklene (adapterne leser dem selv; modellgatewayen og kodejobbens port stopper dem): fix1 F10.
+    if (groupOnly === undefined) {
+      for (const def of registry) {
+        if (NOT_BUILT.has(def.category) || def.category === "model_provider") continue;
+        if (def.credential_refs.includes(ref) || (def.optional_credential_refs ?? []).includes(ref)) enforcedBy.add("secret_reader");
+      }
     }
     for (const refs of providerCredentialRefs(registry).values()) if (refs.includes(ref)) enforcedBy.add("model_gateway");
     if (directReaderRefs(env).has(ref)) enforcedBy.add("secret_reader");
@@ -161,7 +183,7 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
     if (connectorRefGroup("JARVIS_GITHUB_TOKEN", registry).includes(ref)) enforcedBy.add("coding_job_git");
     if (ref === BUSINESS_INTERNAL_CREDENTIAL_REF) enforcedBy.add("tool_gateway"); // egen intern fellesref: tilbakekall virker, men selvgjenoppretting er unntatt (D-166)
     if (enforcedBy.size === 0) return { ok: false, code: `unknown_revoke_ref:${echoName(ref, "ref", 40)}` };
-    const partly = Object.prototype.hasOwnProperty.call(PARTLY_ENFORCED, ref) ? PARTLY_ENFORCED[ref] : undefined;
+    const partly = ownEntry(PARTLY_ENFORCED, ref) ?? groupOnly;
     return { ok: true, enforced_by: [...enforcedBy, ...(partly !== undefined ? [`IKKE:${partly}`] : [])] };
   };
 }

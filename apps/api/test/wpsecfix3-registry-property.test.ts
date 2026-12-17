@@ -293,3 +293,59 @@ describe("tilbakekall: hver godtatt ref stopper noe (ingen godtatt no-op)", () =
     for (const bad of ["JARVIS_FINNES_IKKE_TEST", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_ELEVENLABS_API_KEY", "x"]) expect(revokeResolver(bad).ok, bad).toBe(false);
   });
 });
+
+/**
+ * fix1 F10: svarene fra tilbakekall er et LUKKET språk. Hver `enforced_by`-verdi og hver `IKKE:`-merking som noen ref i hele registeret kan få er festet her: en ny verdi, en forsvunnet verdi eller en merking som endrer navn
+ * feiler testen (og må vurderes mot det koden faktisk stopper), i stedet for å glippe stille forbi en leser av svaret.
+ */
+describe("fix1 F10: enforced_by-vokabularet og delvis-merkingene er festet over hele registeret", () => {
+  const VOCABULARY = ["coding_job_git", "coding_job_model_key", "model_gateway", "secret_reader", "tool_gateway"];
+  const MARKINGS = [
+    "IKKE:fiken_oauth_client_reader", "IKKE:google_oauth_client_reader", "IKKE:langfuse_trace_sink", "IKKE:running_telegram_poller", "IKKE:voice_gateway_stt_tts", "IKKE:worker_webhook_reader"
+  ];
+  const answerOf = (ref: string): string[] => {
+    const r = revokeResolver(ref);
+    if (!r.ok) throw new Error(`${ref} ble avvist: ${r.code}`);
+    return [...r.enforced_by];
+  };
+
+  it("hver godtatt ref svarer kun med verdier fra vokabularet og festede merkinger, uten duplikater, og hver verdi og hver merking brukes av minst én ref", () => {
+    const values = new Set<string>();
+    const marks = new Set<string>();
+    for (const ref of knownRefs()) {
+      const answer = answerOf(ref);
+      expect(new Set(answer).size, `${ref} har duplikater: ${answer.join(",")}`).toBe(answer.length);
+      expect(answer.length, `${ref} svarer uten håndhever`).toBeGreaterThan(0);
+      for (const v of answer) (v.startsWith("IKKE:") ? marks : values).add(v);
+    }
+    expect([...values].sort()).toEqual(VOCABULARY);
+    expect([...marks].sort()).toEqual(MARKINGS);
+  });
+
+  it("hver verdi er festet til minst ett kjent eksempel (og modellnøklene oppgir aldri secret_reader)", () => {
+    expect(answerOf("JARVIS_GITHUB_TOKEN")).toEqual(expect.arrayContaining(["tool_gateway", "secret_reader", "coding_job_git"]));
+    expect(answerOf("ANTHROPIC_API_KEY")).toEqual(["model_gateway", "coding_job_model_key"]);
+    expect(answerOf("GEMINI_API_KEY")).toEqual(["model_gateway"]);
+    for (const [, refs] of providerCredentialRefs()) for (const ref of refs) expect(answerOf(ref), ref).not.toContain("secret_reader");
+  });
+
+  it("en merking står alltid SIST og i tillegg til minst én ekte håndhever, og en ref som bare gruppen stopper oppgir aldri secret_reader", () => {
+    let marked = 0;
+    let groupOnly = 0;
+    for (const ref of knownRefs()) {
+      const answer = answerOf(ref);
+      const idx = answer.findIndex((v) => v.startsWith("IKKE:"));
+      if (idx < 0) continue;
+      marked += 1;
+      expect(idx, `${ref}: merkingen skal stå sist`).toBe(answer.length - 1);
+      expect(answer.slice(0, idx).length, `${ref}: merkingen skal komme i tillegg til en håndhever`).toBeGreaterThan(0);
+      expect(answer.filter((v) => v.startsWith("IKKE:")).length, `${ref}: én merking`).toBe(1);
+      if (answer[idx] === "IKKE:google_oauth_client_reader" || answer[idx] === "IKKE:fiken_oauth_client_reader") {
+        expect(answer, `${ref}: leses utenfor den revokasjonsbevisste leseren, så bare gruppen i verktøygatewayen stopper den`).toEqual(["tool_gateway", answer[idx]]);
+        groupOnly += 1;
+      }
+    }
+    expect(marked, "de festede merkingene treffer nøyaktig disse refene (Langfuse, Telegram x2, webhook x3, OpenAI, Google x2, Fiken x2)").toBe(11);
+    expect(groupOnly, "klient-id og klient-hemmelighet for Google og Fiken").toBe(4);
+  });
+});
