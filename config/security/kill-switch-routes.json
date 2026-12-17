@@ -168,6 +168,7 @@
     { "job": "business-scoring-recalc", "kind": "daily", "class": "config", "file": "apps/api/src/main.ts", "why": "Deterministisk omregning, kun databasen." },
     { "job": "support-inbox-sync", "kind": "daily", "class": "guarded", "file": "apps/api/src/main.ts", "enforced_by": "Gmail-lesing via ToolGateway.execute; isDeliberatePause", "why": "Support-innboks via gatewayen." },
     { "job": "growth-action-recommendation-sweep", "kind": "daily", "class": "config", "file": "apps/api/src/main.ts", "why": "Genererer anbefalinger (databasen); ingen utførelse." },
+    { "job": "evolution-outcome-ledger-sweep", "kind": "daily", "class": "config", "file": "apps/api/src/main.ts", "why": "Fører avgjorte vekst-eksperimenter inn i utfallslageret og sletter beslutningstrær eldre enn oppbevaringshorisonten: kun databasen, ingen leverandørkall. Oppbevaringsdelen er en stoppklasse-handling (sletting reduserer risiko), derfor kjører jobben også med bremsen på." },
     { "job": "location-retention-sweep", "kind": "daily", "class": "stop", "file": "apps/api/src/main.ts", "why": "Sletter utløpte posisjonsdata (retensjon)." },
     { "job": "health-retention-sweep", "kind": "daily", "class": "stop", "file": "apps/api/src/main.ts", "why": "Sletter utløpte helsedata (retensjon)." },
     { "job": "vision-retention-sweep", "kind": "daily", "class": "stop", "file": "apps/api/src/main.ts", "why": "Sletter utløpte observasjoner (retensjon)." },
