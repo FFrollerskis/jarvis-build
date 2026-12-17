@@ -15,7 +15,7 @@ Gren: `claude/wp-secfix2-device-proof-purpose`. Ingen migrasjon, ingen ny tabell
 | F1-5 L3 | ALLE klienter i repoet signerer den nye meldingen; en statisk vakt feller enhver klient som signerer den rå challengen | `WIRED` (Swift: `NOT VERIFIED`) | `apps/web/*.html`, `apps/web/device-key.js`, `apps/mobile/Sources/JarvisKit/JarvisClient.swift` | `secfix2-client-guard`, `secfix2-device-key-store` |
 | F1-5 L4 | Ingen kompatibilitetsflagg: det gamle formatet (signatur over den rå challengen) og en challenge uten lagret formål avvises alltid | `WIRED` | `modules/core/src/services/device-service.ts` | matrisen del B |
 | F4-4 | Nettleserens enhetsnøkkel er en IKKE-eksporterbar `CryptoKey` i IndexedDB, med trygg flytting fra `localStorage` | `WIRED` (Chromium; andre nettlesere `NOT VERIFIED`) | `apps/web/device-key.js` | `secfix2-device-key-store`, `secfix2-device-key-browser` (ekte Chromium) |
-| F4-4 d | CSP `connect-src` låst til sidens egen vert på port 3020 pluss eierens eksplisitte verter, aldri jokertegn | `WIRED` | `apps/api/src/voice-gateway-hosts.ts`, `server.ts`, `main.ts` | `secfix2-csp-gateway-hosts`, `secfix2-device-proof-flow` |
+| F4-4 d | CSP `connect-src` låst til sidens egen vert på port 3020 pluss eierens eksplisitte verter (kun DNS-navn og IPv4; en IPv6-literal avvises med en tydelig årsak ved oppstart, fiksrunde 1), aldri jokertegn | `WIRED` | `apps/api/src/voice-gateway-hosts.ts`, `server.ts`, `main.ts` | `secfix2-csp-gateway-hosts`, `secfix2-device-proof-flow` |
 | W1 | All HTML-innsetting går gjennom `escapeHtml`; oppslagstabeller leses med `Object.hasOwn`; statisk vakt felt en ny ukodet innsetting | `WIRED` | `apps/web/dashboard.html`, `apps/web/index.html` | `secfix2-html-sink-guard` |
 | E1 (a) | Innrulling: beviset er bundet til formålet `enroll` OG nøkkelavtrykket av den nye nøkkelen | `WIRED` | `modules/core/src/services/device-enrollment-service.ts` | matrisen del A og C, `secfix2-probes` |
 | E1 (b, c) | `device_proof` kan KUN opprette en NY enhetsrad; å bytte nøkkel på en eksisterende rad (den egne, en annen enhets eller en nøkkelløs seed-rad) krever eierens billett (`enrollment_ticket_required`) i ALLE moduser (fiksrunde 1: også den egne raden) | `WIRED` | samme | matrisen del D, `secfix2-device-proof-flow` |
@@ -104,9 +104,17 @@ Før: `connect-src 'self' ws://*:3020 wss://*:3020`, altså Voice Gateway på HV
 
 | Flagg | Standard | Effekt |
 |---|---|---|
-| `JARVIS_VOICE_GATEWAY_HOSTS` | tom (kun sidens egen vert på port 3020) | Kommadelt liste av EKSAKTE verter (`vert` eller `vert:port`, standardport 3020) der Voice Gateway står når den er på en ANNEN vert enn siden. Jokertegn, skjema, sti, brukerinfo, tomme elementer, port over 65535 eller ugyldig verdi: `api` nekter å starte (`voice_gateway_hosts_invalid_refusing_to_start`; kun koden logges, aldri verdien). |
+| `JARVIS_VOICE_GATEWAY_HOSTS` | tom (kun sidens egen vert på port 3020) | Kommadelt liste av EKSAKTE verter (`vert` eller `vert:port`, port 1-65535, standardport 3020) der Voice Gateway står når den er på en ANNEN vert enn siden. Kun DNS-navn og IPv4-adresser: en IPv6-literal (`[::1]`) støttes IKKE (bruk et vertsnavn). Jokertegn, skjema, sti, brukerinfo, tomme elementer, port over 65535 eller ugyldig verdi: `api` nekter å starte (`voice_gateway_hosts_invalid_refusing_to_start`; kun koden og eventuelt årsaken logges, aldri verdien). |
 
 Flagget står i `.env.example`, sendes videre av `infra/local/docker-compose.yml` og er med i `infra/local/service-env.mjs`. Eksempel (en egen, ikke-reservert vert må settes av eieren selv): `JARVIS_VOICE_GATEWAY_HOSTS=voice.example:3020`.
+
+**Hvorfor ikke IPv6-literaler (fiksrunde 1, F4):** nettleserens `connect-src` har ingen skrivemåte for en IPv6-adresse i hakeparenteser; en slik kilde ville bli ignorert og tilkoblingen blokkert uten synlig årsak. Derfor avvises den ved oppstart med en tydelig kode i stedet. En side som åpnes på en IPv6-adresse får heller ingen egen gateway-kilde fra `Host`-headeren: åpne siden via vertsnavn, eller sett vertsnavnet i `JARVIS_VOICE_GATEWAY_HOSTS`.
+
+**Ugyldig verdi: `api` starter ikke. Slik ser du det og retter det:**
+
+1. Se loggen: `docker compose --env-file .env -f infra/local/docker-compose.yml logs api`. Den viser én linje med `"msg":"voice_gateway_hosts_invalid_refusing_to_start"` og `"code":"voice_gateway_hosts_invalid"`. Er en av oppføringene en IPv6-literal (begynner med `[` og har `]`), står det i tillegg `"reason":"ipv6_literal_not_supported"`. Verdien selv logges aldri; finn feilen ved å lese `JARVIS_VOICE_GATEWAY_HOSTS` i `.env`.
+2. Rett `JARVIS_VOICE_GATEWAY_HOSTS` i `.env`: kommadelte oppføringer, hver `vert` eller `vert:port` med DNS-navn eller IPv4 (`voice.example`, `voice.example:3020`, `192.0.2.11`). IPv6-literal: bruk et vertsnavn som peker til adressen. Ikke jokertegn, skjema (`ws://`), sti, `@`, mellomrom inne i en oppføring eller tomme elementer (heller ikke avsluttende komma). Er du usikker: sett variabelen tom (da gjelder kun sidens egen vert på port 3020).
+3. Start `api` på nytt (`docker compose --env-file .env -f infra/local/docker-compose.yml up -d api`) og kontroller at linjen er borte og at `api` er sunn.
 
 ## 7. HTML-innsetting (W1)
 
@@ -144,7 +152,7 @@ Flagget står i `.env.example`, sendes videre av `infra/local/docker-compose.yml
 
 Bruk en testenhet/sandbox-tenant for trinn som endrer enheter; produksjonsenheter røres kun på de trinnene som sier det.
 
-1. **Sikkerhetskopi og utrulling:** ta sikkerhetskopi etter vanlig rutine, oppdater koden og bygg om og start `api` (bildet må bygges om: sidene ligger i bildet). Ingen migrasjon. Sett `JARVIS_VOICE_GATEWAY_HOSTS` kun hvis Voice Gateway står på en annen vert enn siden. Kontroller at `api` starter (ingen `voice_gateway_hosts_invalid_refusing_to_start` i loggen).
+1. **Sikkerhetskopi og utrulling:** ta sikkerhetskopi etter vanlig rutine, oppdater koden og bygg om og start `api` (bildet må bygges om: sidene ligger i bildet). Ingen migrasjon. Sett `JARVIS_VOICE_GATEWAY_HOSTS` kun hvis Voice Gateway står på en annen vert enn siden. Kontroller at `api` starter (ingen `voice_gateway_hosts_invalid_refusing_to_start` i loggen; står den der, er verdien ugyldig, se rettelsen i §6, og husk at IPv6-literaler ikke støttes).
 2. **Last alle åpne faner på nytt** og logg inn på dashbordet og forsiden. Forventet: ingen rødt banner, økten opprettes. I nettleserens utviklerverktøy (Application) skal `localStorage` ikke lenger ha `jarvis.devicekey`, og IndexedDB skal ha `jarvis-device-key` med post `device`.
 3. **Kontroller at nøkkelen ikke kan eksporteres** (utviklerverktøyets konsoll på en side fra Jarvis):
 

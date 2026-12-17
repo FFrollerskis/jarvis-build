@@ -205,10 +205,12 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess, migrasjon 300) - KUN med JARVIS_WORKER_REGISTRY=on (eksakt). AV: `null`, ingen tabell leses eller skrives, ingen timer, ingen observatør og ingen ny loggline (identisk med main).
   // PÅ med en ugyldig verdi (intervall, disk-sti, bygg-id) stopper oppstarten (fail closed; kun problemkodene i meldingen).
   const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
-  // WP-SECFIX2 (F4-4 d): hvilke EKSTRA verter nettleseren kan nå Voice Gateway på (CSP `connect-src`; sidens egen vert er alltid med). Tom/manglende = ingen. Ugyldig verdi (jokertegn, skjema, sti, ugyldig port) stopper oppstarten (fail closed; kun koden i loggen, aldri verdien).
+  // WP-SECFIX2 (F4-4 d): hvilke EKSTRA verter nettleseren kan nå Voice Gateway på (CSP `connect-src`; sidens egen vert er alltid med). Tom/manglende = ingen. Ugyldig verdi (jokertegn, skjema, sti, ugyldig port, IPv6-literal) stopper oppstarten (fail closed; kun koden og eventuelt årsaken i loggen, aldri verdien).
   const voiceGatewayHosts = parseVoiceGatewayHosts(process.env["JARVIS_VOICE_GATEWAY_HOSTS"]);
   if (!voiceGatewayHosts.ok) {
-    console.error(JSON.stringify({ msg: "voice_gateway_hosts_invalid_refusing_to_start", code: voiceGatewayHosts.code }));
+    console.error(JSON.stringify({
+      msg: "voice_gateway_hosts_invalid_refusing_to_start", code: voiceGatewayHosts.code, ...(voiceGatewayHosts.reason !== undefined ? { reason: voiceGatewayHosts.reason } : {})
+    }));
     process.exit(1);
   }
   // WP-E1 (UA-5, JARVIS-068): incident-produsentene (AV som standard) - parses tidlig, fordi driftsstatus-verktøyet (`executive.get_infra_status`) og produsent-løkka begge leser den.

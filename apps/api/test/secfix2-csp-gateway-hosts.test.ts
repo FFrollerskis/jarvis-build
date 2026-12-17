@@ -10,6 +10,18 @@ import { deviceProofBrowserSource } from "@jarvis/contracts";
 import { createApiServer, renderStaticPage, staticPageHeaders, type ApiDeps } from "../src/server.ts";
 import { hostnameFromHostHeader, normalizeGatewayHostname, parseVoiceGatewayHosts, voiceGatewayConnectSources } from "../src/voice-gateway-hosts.ts";
 
+/** Et gyldig DNS-navn med nøyaktig `total` tegn (etiketter på høyst 63 tegn, adskilt av punktum). */
+function dnsNameOfLength(total: number): string {
+  const labels: string[] = [];
+  let remaining = total;
+  while (remaining > 0) {
+    const take = Math.min(63, remaining);
+    labels.push("a".repeat(take));
+    remaining -= take + 1;
+  }
+  return labels.join(".");
+}
+
 /**
  * WP-SECFIX2 (F4-4 d): CSP `connect-src` for de statiske sidene låses til sidens EGEN vert på port 3020 (fra `Host`-headeren, strengt validert) pluss eksakte, konfigurerte verter
  * (`JARVIS_VOICE_GATEWAY_HOSTS`). Aldri jokertegn, aldri en vert som ikke består valideringen. En side som bærer enhetsnøkkelen og talebeviset kan dermed ikke sende dem til en vilkårlig lagret adresse.
@@ -20,11 +32,47 @@ describe("hostnameFromHostHeader: kun et strengt gyldig vertsnavn slipper inn", 
     ["localhost:3010", "localhost"],
     ["LOCALHOST", "localhost"],
     ["pc.sf2.example", "pc.sf2.example"],
-    ["pc.sf2.example:443", "pc.sf2.example"],
-    ["[::1]:3010", "[::1]"],
-    ["[2001:db8::1]", "[2001:db8::1]"]
+    ["pc.sf2.example:443", "pc.sf2.example"]
   ])("%s -> %s", (header, expected) => {
     expect(hostnameFromHostHeader(header)).toBe(expected);
+  });
+
+  // WP-SECFIX2 (fiksrunde 1, F4): en IPv6-literal i hakeparenteser er IKKE en gyldig vertskilde i `connect-src` (nettleseren ignorerer hele kilden), så den støttes ikke: en side åpnet på en slik adresse får ingen egen gateway-kilde, og
+  // `JARVIS_VOICE_GATEWAY_HOSTS` avviser den med en tydelig årsak (egne tester under). Bruk vertsnavn.
+  it.each([
+    "[::1]:3010",
+    "[::1]",
+    "[2001:db8::1]",
+    "[2001:db8::1]:443",
+    "[::1;x]:3010",
+    "[::1];connect-src *",
+    "[;]",
+    "[::1]x",
+    " [::1]"
+  ])("en IPv6-literal avvises: %j", (header) => {
+    expect(hostnameFromHostHeader(header)).toBeNull();
+  });
+
+  it("en Host-header lengre enn 300 tegn avvises før noe annet vurderes, også når vertsnavnet etter trimming ville vært gyldig", () => {
+    expect(hostnameFromHostHeader(`valid.example${" ".repeat(300)}`)).toBeNull();
+    expect(hostnameFromHostHeader(`valid.example${" ".repeat(10)}`)).toBe("valid.example");
+  });
+
+  // Porten i headeren brukes ikke (kun vertsnavnet), men en port som ikke er 1-5 sifre er ikke en gyldig Host-header.
+  it("porten i Host-headeren har ett til fem sifre; ellers avvises hele headeren", () => {
+    expect(hostnameFromHostHeader("pc.example:1")).toBe("pc.example");
+    expect(hostnameFromHostHeader("pc.example:12345")).toBe("pc.example");
+    expect(hostnameFromHostHeader("pc.example:123456")).toBeNull();
+    expect(hostnameFromHostHeader("pc.example:")).toBeNull();
+  });
+
+  it("vertsnavnets øvre grense er 253 tegn: 253 godtas, 254 avvises (også i Host-headeren)", () => {
+    const name253 = dnsNameOfLength(253);
+    const name254 = dnsNameOfLength(254);
+    expect(name253).toHaveLength(253);
+    expect(name254).toHaveLength(254);
+    expect(hostnameFromHostHeader(name253)).toBe(name253);
+    expect(hostnameFromHostHeader(name254)).toBeNull();
   });
 
   it.each([
@@ -59,10 +107,25 @@ describe("parseVoiceGatewayHosts: eksakte verter, aldri jokertegn", () => {
   });
 
   it("normaliserer til vert:port (standardport 3020), små bokstaver og uten duplikater", () => {
-    expect(parseVoiceGatewayHosts("Voice.SF2.Example, pc.example:4020 ,voice.sf2.example:3020,[::1],[::1]:3021")).toEqual({
+    expect(parseVoiceGatewayHosts("Voice.SF2.Example, pc.example:4020 ,voice.sf2.example:3020,192.0.2.11,192.0.2.11:3021")).toEqual({
       ok: true,
-      hosts: ["voice.sf2.example:3020", "pc.example:4020", "[::1]:3020", "[::1]:3021"]
+      hosts: ["voice.sf2.example:3020", "pc.example:4020", "192.0.2.11:3020", "192.0.2.11:3021"]
     });
+  });
+
+  // WP-SECFIX2 (fiksrunde 1, F4): hele verdien er ugyldig så snart ÉN oppføring er en IPv6-literal, og årsaken er maskinlesbar (aldri verdien selv).
+  it.each([
+    "[::1]",
+    "[::1]:3021",
+    "[2001:db8::1]",
+    "[2001:db8::1]:4020",
+    "[::1;x]",
+    "[::1;connect-src *]",
+    "voice.example,[::1]",
+    "[::1],voice.example",
+    " [::1] "
+  ])("en IPv6-literal i %j gir ok=false med årsaken ipv6_literal_not_supported", (raw) => {
+    expect(parseVoiceGatewayHosts(raw)).toEqual({ ok: false, code: "voice_gateway_hosts_invalid", reason: "ipv6_literal_not_supported" });
   });
 
   it.each([
@@ -86,11 +149,24 @@ describe("parseVoiceGatewayHosts: eksakte verter, aldri jokertegn", () => {
     expect(parseVoiceGatewayHosts(raw)).toEqual({ ok: false, code: "voice_gateway_hosts_invalid" });
   });
 
-  it("normalizeGatewayHostname godtar kun DNS-navn, IPv4 og IPv6-literal", () => {
+  it("vertsnavnets øvre grense (253 tegn) gjelder også for JARVIS_VOICE_GATEWAY_HOSTS", () => {
+    const name253 = dnsNameOfLength(253);
+    expect(normalizeGatewayHostname(name253)).toBe(name253);
+    expect(normalizeGatewayHostname(dnsNameOfLength(254))).toBeNull();
+    expect(parseVoiceGatewayHosts(name253)).toEqual({ ok: true, hosts: [`${name253}:3020`] });
+    expect(parseVoiceGatewayHosts(dnsNameOfLength(254))).toEqual({ ok: false, code: "voice_gateway_hosts_invalid" });
+  });
+
+  it("normalizeGatewayHostname godtar kun DNS-navn og IPv4 (en IPv6-literal er ikke en gyldig CSP-kilde)", () => {
     expect(normalizeGatewayHostname(" Nas.Example ")).toBe("nas.example");
     expect(normalizeGatewayHostname("192.0.2.11")).toBe("192.0.2.11");
     expect(normalizeGatewayHostname("*")).toBeNull();
     expect(normalizeGatewayHostname("a:b")).toBeNull();
+    expect(normalizeGatewayHostname("[::1]")).toBeNull();
+    expect(normalizeGatewayHostname("[2001:db8::1]")).toBeNull();
+    expect(normalizeGatewayHostname("[::1;x]")).toBeNull();
+    expect(normalizeGatewayHostname("a;b.example")).toBeNull();
+    expect(normalizeGatewayHostname("a_b.example")).toBeNull();
   });
 });
 
@@ -109,6 +185,12 @@ describe("voiceGatewayConnectSources", () => {
 
   it("hopper over en ugyldig konfigurert oppføring i stedet for å slippe den inn", () => {
     expect(voiceGatewayConnectSources(undefined, ["*", "ws://x", "ok.example"])).toEqual(["ws://ok.example:3020", "wss://ok.example:3020"]);
+  });
+
+  it("en IPv6-literal gir aldri en kilde: verken fra Host-headeren eller fra konfigurasjonen", () => {
+    expect(voiceGatewayConnectSources("[::1]:3010", [])).toEqual([]);
+    expect(voiceGatewayConnectSources("[2001:db8::1]", ["[::1]:3020", "[2001:db8::1]"])).toEqual([]);
+    expect(voiceGatewayConnectSources("192.0.2.11:3010", ["[::1]:3020"])).toEqual(["ws://192.0.2.11:3020", "wss://192.0.2.11:3020"]);
   });
 });
 
@@ -169,6 +251,15 @@ describe("ekte server: CSP følger Host-headeren og eierens konfigurerte verter"
     expect(res.csp).not.toContain("evil");
   });
 
+  it("en side åpnet på en IPv6-literal får ingen egen gateway-kilde (kun konfigurerte verter), og policyen har aldri hakeparenteser", async () => {
+    for (const host of ["[::1]:3010", "[2001:db8::1]"]) {
+      const res = await get("/voice", host);
+      expect(res.status, host).toBe(200);
+      expect(res.csp, host).toContain("connect-src 'self' ws://voice.other.example:3020 wss://voice.other.example:3020;");
+      expect(res.csp, host).not.toMatch(/[[\]]/);
+    }
+  });
+
   it("de delte skriptene er satt inn med nonce, i riktig rekkefølge, og stedfortrederen er borte (voice, dashboard, chat, control)", async () => {
     for (const path of ["/voice", "/dashboard", "/chat", "/control"]) {
       const res = await get(path, "192.0.2.11:3010");
@@ -221,6 +312,20 @@ describe("ekte main.ts: en ugyldig JARVIS_VOICE_GATEWAY_HOSTS stopper oppstarten
       const line = res.stderr.trim().split("\n").filter((l) => l.startsWith("{")).at(-1) as string;
       expect(JSON.parse(line)).toEqual({ msg: "voice_gateway_hosts_invalid_refusing_to_start", code: "voice_gateway_hosts_invalid" });
       expect(res.stderr).not.toContain("sf2-secret");
+      expect(res.stdout).not.toContain("jarvis-api listening");
+    },
+    180_000
+  );
+
+  it.each(["[::1]", "[2001:db8::1]:4020", "voice.example,[::1]:3020"])(
+    "en IPv6-literal i verdien (%s): exit 1 med koden OG årsaken ipv6_literal_not_supported i loggen, aldri verdien",
+    (hosts) => {
+      const res = boot(hosts);
+      expect(res.status).toBe(1);
+      const line = res.stderr.trim().split("\n").filter((l) => l.startsWith("{")).at(-1) as string;
+      expect(JSON.parse(line)).toEqual({ msg: "voice_gateway_hosts_invalid_refusing_to_start", code: "voice_gateway_hosts_invalid", reason: "ipv6_literal_not_supported" });
+      expect(res.stderr).not.toContain("::1");
+      expect(res.stderr).not.toContain("2001");
       expect(res.stdout).not.toContain("jarvis-api listening");
     },
     180_000
