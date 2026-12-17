@@ -9,7 +9,8 @@
 #   /opt/jarvis-job-runner/ops/job-runner/**                        (uten test/)
 #   /opt/jarvis-job-runner/modules/tasks/src/job-container-spec.mjs (delt container-spesifikasjon - EN kilde, se docs/runbooks/JOB_RUNNER.md)
 #   /opt/jarvis-job-runner/infra/job-runner/setup-network.sh
-#   /etc/systemd/system/jarvis-job-runner.service, jarvis-egress-proxy.service
+#   /etc/systemd/system/jarvis-job-runner.service, jarvis-egress-proxy.service,
+#   jarvis-job-network-check.service + jarvis-job-network-check.timer (N2: vaktfilen; timeren AKTIVERES ikke av dette skriptet)
 #   /etc/jarvis/job-runner.example.json, /etc/jarvis/job-runner.token (kun hvis den mangler)
 #   /var/lib/jarvis-job-runner (0700) og /var/lib/jarvis-job-runner/sock (0750, socket-katalogen worker monterer; persistent)
 set -euo pipefail
@@ -108,6 +109,8 @@ say "systemd-enheter -> $UNITS"
 install -d -m 0755 "$UNITS"
 install -m 0644 "$HERE/jarvis-job-runner.service" "$UNITS/jarvis-job-runner.service"
 install -m 0644 "$HERE/jarvis-egress-proxy.service" "$UNITS/jarvis-egress-proxy.service"
+install -m 0644 "$HERE/jarvis-job-network-check.service" "$UNITS/jarvis-job-network-check.service"
+install -m 0644 "$HERE/jarvis-job-network-check.timer" "$UNITS/jarvis-job-network-check.timer"
 
 # --- /etc/jarvis: eksempel alltid, ekte konfig ALDRI, token kun hvis den mangler ---
 say "konfig -> $ETC"
@@ -136,6 +139,9 @@ Installert. Neste steg (se docs/runbooks/JOB_RUNNER.md for detaljer):
   2. Legg PAT-filen (fine-grained, ETT repo, Contents: write + Pull requests: write) i $ETC/git-token-<repo>
      med: chown jarvis-runner og chmod 0400 (KUN runner-brukeren; worker skal aldri kunne lese den). Selve tokenet skal ALDRI limes inn i chat eller env.
      (Valgfritt for GitHub App: sett repoet til { "source": "request" } i git_credentials i stedet for token_file - se kapittel 15 i runbooken.)
-  3. sudo systemctl enable --now jarvis-egress-proxy jarvis-job-runner
+  3. sudo systemctl enable --now jarvis-egress-proxy
+     sudo systemctl enable --now jarvis-job-network-check.timer
+     sudo systemctl start jarvis-job-network-check.service   # lager vaktfilen NÅ; uten en fersk vaktfil nekter runneren alle jobber (job_network_guard_stale)
+     sudo systemctl enable --now jarvis-job-runner
   4. ACCEPTANCE_REPO=<sandbox-repo> ops/job-runner/acceptance.sh
 MSG

@@ -4,6 +4,8 @@ export * from "./service.ts";
 export * from "./transport.ts";
 // WP-AUTH2a (JARVIS-014): klasse C-adapter for kampanjens statusovergang (bruker den ekte tilstandsmaskinen).
 export * from "./class-c-adapter.ts";
+// WP-AUTH2b (JARVIS-014): eksperimentstatus og konkludering av eksperiment.
+export * from "./class-c-adapter-experiment.ts";
 export * from "./google-ads-transport.ts";
 export * from "./meta-ads-transport.ts";
 export * from "./action-recommendation-sweep.ts";

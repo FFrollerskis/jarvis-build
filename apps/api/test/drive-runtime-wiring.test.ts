@@ -282,7 +282,8 @@ describe("M: BO-05 daglig morgenlevering bruker DailyBrief.deliverViaTelegram() 
 
 describe("D: alle 14 implementerte Drive-handlinger forblir registrert i firstWaveTools() (uendret siden D-41/D-42) - denne fiksen la KUN til registreringsveien inn i runtime, ikke definisjonene selv", () => {
   it("firstWaveTools({ drive: <transport> }) inneholder alle A/C/D-klasse Drive-handlingene", () => {
-    const definitions = firstWaveTools({});
+    // WP-AUTH2b (A-L4): pinnet til registeret med klasse C-flagget AV (`JARVIS_CLASS_C_PIPELINE` utelatt). Med `observe`/`enforce` kommer en 15. handling (`drive.untrash`, se wpauth2b-class-c-extension-registry.test.ts).
+    const definitions = firstWaveTools({}, { classCExtensions: false });
     const driveActions = definitions.filter((d) => d.tool_id === "drive").map((d) => d.action);
     const expectedA = ["list_files", "read_document", "get_metadata", "read_permissions"];
     const expectedC = ["create_file", "create_folder", "update_content", "rename", "move", "trash"];
@@ -294,7 +295,7 @@ describe("D: alle 14 implementerte Drive-handlinger forblir registrert i firstWa
   });
 
   it("E: risikoklassene er uendret - A for lesing, C for reversible skriveoperasjoner, D for destruktive/tilgangsstyring", () => {
-    const definitions = firstWaveTools({});
+    const definitions = firstWaveTools({}, { classCExtensions: false });
     const byAction = new Map(definitions.filter((d) => d.tool_id === "drive").map((d) => [d.action, d.capability_class]));
     expect(byAction.get("list_files")).toBe("A");
     expect(byAction.get("read_document")).toBe("A");

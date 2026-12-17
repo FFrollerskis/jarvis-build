@@ -3,6 +3,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatesMemory } from "./owner-stated-memory.ts";
 import type { JobContract, JsonValue } from "@jarvis/contracts";
+import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import type { TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -387,7 +388,9 @@ export interface ConfirmationGate {
   checkAndConsume(
     call: { tool_id: string; action: string; parameters: Record<string, JsonValue> },
     who: { tenant_id: string; person_id: string; device_id?: string | null; session_id?: string | null },
-    taintReasons: string[]
+    taintReasons: string[],
+    /** F9: la kortet vise masseinnhold som sammendragslinje. Settes bare av agentveien i en REN tur. */
+    options?: { allowBulkDigest?: boolean }
   ): Promise<{ ok: true; confirmation_id: string } | { ok: false; reason: string; confirmation_id?: string }>;
 }
 
@@ -398,6 +401,34 @@ export interface MeshToolGuards {
 /** Del 3: delegert jobb - gatewayen håndhever kontraktens `allowed_tools` og eier-/tenant-identitet i tillegg til skjemafilteret. */
   jobContract?: JobContract;
 }
+
+/**
+ * WP-SECFIX1 (F3-4, L10): taint-grunnen eieren ser på kortet. Kildene er KUN verktøy-id-ene som taintet turen (`untrusted_output:<tool_id>.<action>`, satt av executoren fra definisjonens tillitsmerke) og tale (`untrusted_input:voice`):
+ * aldri rå ekstern tekst, og aldri en verdi som ikke har formen til en verktøy-id (en uventet grunn utelates i stedet for å gjengis). Sortert og uten duplikater. Ingen kilder = ingen merknad (`null`).
+ */
+/**
+ * WP-SECFIX1 fiksrunde 1 (F12): et bekreftelseskort er bare ekte når SELVE EXECUTOREN laget det. Kallene executoren har laget kort for huskes her (identitet, ikke innhold): en verktøyoutput kan speile feltene `confirmation_required` og
+ * `confirmation_id` uten å kunne sette dette merket, så samtalemotoren viser aldri et kort fra en output som bare ser ut som et.
+ */
+const EXECUTOR_CARD_CALLS = new WeakSet<object>();
+export function markExecutorConfirmationCard(call: object): void { EXECUTOR_CARD_CALLS.add(call); }
+export function isExecutorConfirmationCard(call: object): boolean { return EXECUTOR_CARD_CALLS.has(call); }
+
+// Taint-grunnen (F3-4): beskrivelsen står i kommentaren over F12-blokken. Formen til en verktøy-id (bindestrek tillatt i tjenestenavnet, F7) må være lik kopien i dashbordet.
+const TOOL_ID_SHAPE = /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/;
+export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note: string; untrusted_sources: string[] } | null {
+  const sources = new Set<string>();
+  for (const reason of reasons) {
+    if (reason.startsWith("untrusted_output:")) {
+      const tool = reason.replace(/^untrusted_output:/, "");
+      if (TOOL_ID_SHAPE.test(tool)) sources.add(tool);
+    } else if (reason === "untrusted_input:voice") sources.add("taletranskripsjon");
+  }
+  if (sources.size === 0) return null;
+  const sorted = [...sources].sort();
+  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}`, untrusted_sources: sorted };
+}
+const taintNoteFor = describeTaintNote;
 
 export class MeshToolExecutor {
   constructor(
@@ -523,12 +554,25 @@ export class MeshToolExecutor {
         const identity = this.identity as { tenant_id: string; person_id: string; device_id?: string; session_id?: string };
         // WP-N1 (F2-A1): en bekreftelse opprettet i en LÅST tur bærer `restricted_turn`, så godkjenningsruten kan utføre en delegert jobb med `restrictedOrigin`. Uten merket på turen (vakten AV) er listen NØYAKTIG som før N1.
         const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true ? [RESTRICTED_TURN_REASON] : [])];
+        // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
+        // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
+        // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
+        // Fiksrunde 2 (F6): to ledd som hvert for seg må holde: turen er ikke tainted, OG hver grunn i listen er kjent ren (`turnIsClean` er en positiv liste, så en ukjent grunn gir det strenge kortet).
+        const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
+        const bound = describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
+        if (!bound.ok) {
+          if (bound.reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
+          if (bound.reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
+          const blockedByTaint = !cleanTurn && bulkContentKeys(mapped.tool_id, mapped.action).some((k) => k in (parameters as Record<string, unknown>));
+          return this.failure(call, "CONFIRMATION_TOO_LARGE_FOR_CARD", at, blockedByTaint ? { ...failCtx, bulk_blocked_by_taint: true } : failCtx);
+        }
         const check = gate
-          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons)
+          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons, { allowBulkDigest: cleanTurn })
           : ({ ok: false, reason: "confirmation_unavailable" } as { ok: false; reason: string; confirmation_id?: string });
         if (!check.ok) {
           // WP-MC4b (anti-MFA-fatigue, kun med flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt, så INGEN bekreftelse er opprettet. Meldingen sier det som det er (ikke «lagt til bekreftelse»), og modellen skal ikke prøve igjen nå.
           const promptBlocked = check.reason === "approval_prompt_rate_limited" || check.reason === "approval_prompt_suppressed";
+          if (!promptBlocked) markExecutorConfirmationCard(call);
           return {
             tool_call_id: call.tool_call_id, tool_name: call.tool_name, execution_id: "none",
             success: false,
@@ -539,8 +583,10 @@ export class MeshToolExecutor {
               message: promptBlocked
                 ? "Det er sendt for mange godkjenningsforespørsler nylig (eller denne ble nylig avvist eller ikke besvart), så ingen ny forespørsel er sendt. Ikke prøv igjen nå - spør hva eieren vil i stedet."
                 : check.reason === "confirmation_rejected"
-                ? "Tobias avviste denne handlingen. Ikke prøv igjen - spør hva han vil i stedet."
-                : "Handlingen er lagt til bekreftelse. Forklar Tobias kort hva som vil skje og be ham godkjenne (knapp i chatten/dashbordet). Når han godkjenner, utføres handlingen automatisk - kall IKKE verktøyet på nytt."
+                ? "Eieren avviste denne handlingen. Ikke prøv igjen - spør hva eieren vil i stedet."
+                : "Handlingen er lagt til bekreftelse. Si kort at den venter på eierens godkjenning (knapp i chatten/dashbordet). Kortet viser eieren de bundne detaljene (mottaker, mål, beløp og alle felt), så ikke beskriv dem selv. Når eieren godkjenner, utføres handlingen automatisk - kall IKKE verktøyet på nytt.",
+              // WP-SECFIX1 (L1, L10): det kortet viser eieren er bygd av trusted kode fra de bundne parameterne (`detail`), og taint-grunnen (`taint_note`) navngir kun verktøy-id-er. `conversation.ts` flytter begge til klienten og holder dem UTE av det modellen ser.
+              ...(promptBlocked ? {} : { detail: bound.detail, ...(taintNoteFor(turn?.taint?.reasons ?? []) ?? {}) })
             },
             error_category: check.reason.toUpperCase(), at, trust: "internal", source: key
           };
