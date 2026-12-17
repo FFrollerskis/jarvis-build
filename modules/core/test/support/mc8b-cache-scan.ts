@@ -32,7 +32,8 @@ const WRITE_METHODS = new Set(["set", "add"]);
 const MUTATING_METHODS = new Set(["set", "add", "delete", "clear"]);
 
 /**
- * Test-harness-pakker er IKKE produksjonskode og skannes ikke: `modules/system` (SYS1a) holder prosessminne i testprosessene, er `private`, ingen annen pakke avhenger av den og den ligger ikke i noe image.
+ * Test-harness-pakker er IKKE produksjonskode og skannes ikke: `modules/system` (SYS1a) holder prosessminne i testprosessene, er `private`, ingen annen pakke avhenger av den, og ingen produksjonskode importerer eller starter den
+ * (imagene kopierer `modules/` men installerer ikke dens devDependencies, jf. d423). Skanneromfanget er dermed innsnevret med denne ene, pinnede pakken.
  * EKSAKT liste, pinnet av `mc8b-cache-register.test.ts` (en ny pakke her er en synlig, bevisst endring; testen krever også `private` og at ingen annen workspace-pakke avhenger av den).
  */
 export const TEST_ONLY_PACKAGES: readonly string[] = ["modules/system"];
