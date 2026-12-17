@@ -90,6 +90,9 @@
       { "id": "modules/tool-gateway/src/oauth-refresh.ts::<module>.liveCaches", "key": "WeakRef til cache-objektet" },
       { "id": "modules/watchdog/src/backup.ts::<module>.EXACT_POOLS", "key": "pool-proxy-objekt" },
       { "id": "apps/api/src/http-guard.ts::<module>.bodyGuards", "key": "forespørselsobjekt" },
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestRoutes", "key": "respons-objekt (rute for én forespørsel; WP-SECFIX4)" },
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestStates", "key": "respons-objekt (bremselesing for én forespørsel; WP-SECFIX4)" },
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestMarkers", "key": "respons-objekt (bremsemarkør for én forespørsel; WP-SECFIX4)" },
       { "id": "apps/api/src/server.ts::<module>.limiterRegistry", "key": "respons-objekt" },
       { "id": "apps/browser-gateway/src/browser-engine.ts::PlaywrightBrowserEngine.recycleTargets", "key": "nettleser-objekt (Playwright Browser som skal resirkuleres; ingen data; WP-SECFIX10)" },
       { "id": "apps/voice-gateway/src/limits.ts::ConnectionTracker.tickets", "key": "billett-objekt" },
@@ -147,7 +150,8 @@
       { "id": "modules/core/src/services/policy-audit-sink.ts::PgPolicyAuditSink.lastLogAt", "key": "loggmelding" },
       { "id": "modules/self-modification/src/service.ts::SelfModificationService.loggedBlocked", "key": "request_id (og :budget)" },
       { "id": "modules/tool-gateway/src/github-app-auth.ts::GitHubAppAuth.#lastLogAt", "key": "rateKey" },
-      { "id": "modules/tool-gateway/src/github-token-provider.ts::AppCredentialCore.#lastLogAt", "key": "rateKey" }
+      { "id": "modules/tool-gateway/src/github-token-provider.ts::AppCredentialCore.#lastLogAt", "key": "rateKey" },
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.lastSkipLog", "key": "jobbnavn (demper loggen for en hoppet planlagt kjøring; WP-SECFIX4)" }
     ] },
     { "reason_code": "IP_OR_PATH_KEYED", "justification": "Nøkkelen er klientadresse/rute og verdien er en teller; ingen org-data.", "stores": [
       { "id": "apps/api/src/http-guard.ts::RateLimiter.buckets", "key": "klientnøkkel (adresse/rute)" },
