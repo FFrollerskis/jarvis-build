@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CATEGORIES, DECISIONS, REASON_CODES, REPO_ROOT, RISKS, ToolError, canonicalJson } from "../crm-common.mjs";
 import { evaluateGate } from "../crm-import-gate.mjs";
-import { MAPPING_FILE, MAPPING_SCHEMA_VERSION, MappingError, REPORT_FILE, USAGE, applyMapping, emptyEntry, escapeMd, initialMapping, loadComponentIds, main, renderReport, unescapeMd } from "../crm-report.mjs";
+import { MAPPING_FILE, MAPPING_SCHEMA_VERSION, MappingError, REPORT_FILE, USAGE, applyMapping, assertMappingFreeOfSecrets, emptyEntry, escapeMd, initialMapping, loadComponentIds, main, renderReport, unescapeMd } from "../crm-report.mjs";
 import { captureIo, deepCopy, getScanner, githubToken, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, pseudo, readAllText, reseal, snapshot, tableWith, tablesOf, writeTree } from "./helpers.mjs";
 
 /**
@@ -64,7 +64,7 @@ beforeAll(async () => {
   writeTree(w.src, miniCrm());
   miniInv = await inventoryOf(w.src);
 });
-const goodEntry = (over = {}) => ({ decision: "reuse", target_component: "ua.business", reason_code: "domain_logic_reusable", risk: "low", note: "", owner_approval: "", ...over });
+const goodEntry = (over = {}) => ({ decision: "reuse", target_component: "ua.business", reason_code: "domain_logic_reusable", risk: "low", note: "", owner_approval: "godkjent av eieren", ...over });
 const mappingFor = (inv, modules) => ({ schema_version: MAPPING_SCHEMA_VERSION, inventory_content_hash: inv.content_hash, modules });
 const render = async (inv, raw = null, options = {}) => {
   const rows = applyMapping(inv, raw, REGISTRY);
@@ -243,6 +243,7 @@ describe("initialMapping: alt undecided, bundet til inventaret", () => {
     expect(Object.keys(parsed.modules).sort()).toEqual(["__proto__", "constructor", "hasOwnProperty", "toString"]);
     parsed.modules.constructor.decision = "reject";
     parsed.modules.constructor.reason_code = "out_of_scope";
+    parsed.modules.constructor.owner_approval = "godkjent av eieren";
     const rows = applyMapping(inv, parsed, REGISTRY);
     expect(rows.find((r) => r.id === "constructor")).toMatchObject({ decision: "reject", reason_code: "out_of_scope", prefilled: false });
     expect(rows.filter((r) => r.decision === "undecided")).toHaveLength(3);
@@ -259,13 +260,13 @@ describe("applyMapping: den håndutfylte mappingen", () => {
 
   it("gyldige avgjørelser påføres; moduler som ikke står i mappingen forblir undecided og forhåndsutfylt", () => {
     const raw = mappingFor(miniInv, {
-      ".": goodEntry({ decision: "extract", target_component: "ua.comms", reason_code: "api_contract_reusable", risk: "medium", note: "kun kontrakten", owner_approval: "" }),
+      ".": goodEntry({ decision: "extract", target_component: "ua.comms", reason_code: "api_contract_reusable", risk: "medium", note: "kun kontrakten", owner_approval: "godkjent av eieren" }),
       reports: goodEntry({ decision: "reject", target_component: null, reason_code: "licence_unclear", risk: null, note: "" })
     });
     const before = JSON.stringify(raw);
     const rows = applyMapping(miniInv, raw, REGISTRY);
     expect(JSON.stringify(raw)).toBe(before);
-    expect(rows[0]).toEqual({ id: ".", decision: "extract", target_component: "ua.comms", reason_code: "api_contract_reusable", risk: "medium", note: "kun kontrakten", owner_approval: "", prefilled: false });
+    expect(rows[0]).toEqual({ id: ".", decision: "extract", target_component: "ua.comms", reason_code: "api_contract_reusable", risk: "medium", note: "kun kontrakten", owner_approval: "godkjent av eieren", prefilled: false });
     expect(rows[1]).toMatchObject({ id: "reports", decision: "reject", target_component: null, reason_code: "licence_unclear", prefilled: false });
     const partial = applyMapping(miniInv, mappingFor(miniInv, { reports: goodEntry({ decision: "rewrite", target_component: "jx.crm-calls" }) }), REGISTRY);
     expect(partial.map((r) => [r.id, r.decision, r.prefilled])).toEqual([[".", "undecided", true], ["reports", "rewrite", false]]);
@@ -467,10 +468,18 @@ describe("renderReport: innhold", () => {
     expect(text).not.toContain("mapping.json ble ikke oppgitt");
     expect(text).toContain("forhåndsutfylt som undecided: 0 av 2");
     expect(text).toContain("reuse 1, extract 0, rewrite 0, reject 1, undecided 0");
-    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 1.");
+    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 0.");
     const rows = tableWith(text, "Modul").rows;
-    expect(rows[0].slice(4, 10)).toEqual(["reuse", escapeMd("ua.business"), escapeMd("domain_logic_reusable"), "low", "(tom)", "bruk kontrakten"]);
+    expect(rows[0].slice(4, 10)).toEqual(["reuse", escapeMd("ua.business"), escapeMd("domain_logic_reusable"), "low", "godkjent av eieren", "bruk kontrakten"]);
     expect(rows[1].slice(4, 10)).toEqual(["reject", "(ikke satt)", escapeMd("licence_unclear"), "(ikke satt)", "godkjent av eier", ""]);
+    // «(tom)» og tellingen står for en rad uten godkjenning (en mapping kan ikke lenger gi det for en avgjørelse, så raden lages for hånd): rapporten skjuler det aldri
+    const hand = applyMapping(miniInv, raw, REGISTRY).map((r) => (r.id === "." ? { ...r, owner_approval: "" } : r));
+    const manual = renderReport({ inventory: miniInv, rows: hand, verdict: evaluateGate(miniInv), scanner: await getScanner(), mappingGiven: true });
+    expect(manual).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 1.");
+    expect(tableWith(manual, "Modul").rows[0].slice(4, 10)).toEqual(["reuse", escapeMd("ua.business"), escapeMd("domain_logic_reusable"), "low", "(tom)", "bruk kontrakten"]);
+    // en undecided-rad uten godkjenning står også som «(tom)», men telles ikke som en avgjørelse uten godkjenning
+    expect(tableWith(none.text, "Modul").rows[0][8]).toBe("(tom)");
+    expect(none.text).toContain("uten eiergodkjenning: 0.");
   });
 
   it("tabell- og API-kandidater vises med fil og linje, og Business Graph-feltet er TOMT i hver rad", async () => {
@@ -969,6 +978,111 @@ describe("unescapeMd og siste port på den uescapede teksten (fiksrunde 1, F4b)"
   });
 });
 
+describe("mapping.json: en avgjørelse krever eiergodkjenning (fiksrunde 1, F6b)", () => {
+  const DECIDED = { reuse: {}, extract: { decision: "extract" }, rewrite: { decision: "rewrite" }, reject: { decision: "reject", target_component: null } };
+  const BLANK = ["", " ", "\n\t ", String.fromCodePoint(0x200b), String.fromCodePoint(0x202e), String.fromCodePoint(0xa0), String.fromCodePoint(0x2028), String.fromCodePoint(0xfeff)];
+  const apply = (entry) => applyMapping(miniInv, mappingFor(miniInv, { ".": entry }), REGISTRY);
+
+  it("reuse, extract, rewrite og reject uten en eiergodkjenning med synlig tekst avvises (exit 2, kun feltsti), også når den bare er blanke eller usynlige tegn", () => {
+    for (const [decision, over] of Object.entries(DECIDED)) {
+      for (const approval of BLANK) {
+        let err;
+        try {
+          apply(goodEntry({ ...over, owner_approval: approval }));
+        } catch (e) {
+          err = e;
+        }
+        expect(err, `${decision} ${JSON.stringify(approval)}`).toBeInstanceOf(MappingError);
+        expect(err).toMatchObject({ code: "mapping_invalid", exitCode: 2, message: `mapping.modules nr. 1.owner_approval: påkrevd for ${decision}` });
+      }
+      expect(apply(goodEntry({ ...over, owner_approval: "ok" }))[0]).toMatchObject({ decision, owner_approval: "ok" });
+      expect(apply(goodEntry({ ...over, owner_approval: " ok " }))[0].owner_approval).toBe(" ok ");
+    }
+  });
+
+  it("undecided trenger ingen eiergodkjenning (og kan ha en), og de andre feltfeilene har fortsatt forrang med sin egen feltsti", () => {
+    for (const approval of ["", " ", "avventer eieren"]) {
+      const rows = apply(goodEntry({ decision: "undecided", target_component: null, reason_code: null, risk: null, owner_approval: approval }));
+      expect(rows[0]).toMatchObject({ decision: "undecided", owner_approval: approval });
+    }
+    for (const [entry, fragment] of [
+      [goodEntry({ target_component: null, owner_approval: "" }), ".target_component"],
+      [goodEntry({ reason_code: null, owner_approval: "" }), ".reason_code"],
+      [goodEntry({ risk: null, owner_approval: "" }), ".risk"],
+      [goodEntry({ decision: "bogus", owner_approval: "" }), ".decision"]
+    ]) expect(() => apply(entry), fragment).toThrow(fragment);
+  });
+
+  it("hele kommandoen: en avgjørelse uten godkjenning gir exit 2 og ingen rapport; med godkjenning skrives rapporten", async () => {
+    const s = stage("cli-f6b", miniCrm(), (inv) => mappingFor(inv, { ".": goodEntry({ owner_approval: "" }) }));
+    const { invFile, mapFile } = await s.prepare();
+    const bad = await run(["--inventory", invFile, "--out", s.w.out("bad"), "--mapping", mapFile]);
+    expect(bad.code).toBe(2);
+    expect(bad.err).toBe("mapping.modules nr. 1.owner_approval: påkrevd for reuse\n");
+    expect(bad.out).toBe("");
+    expect(realFs.existsSync(s.w.out("bad"))).toBe(false);
+    const fixed = join(s.w.base, "mapping-ok.json");
+    realFs.writeFileSync(fixed, JSON.stringify(mappingFor(JSON.parse(realFs.readFileSync(invFile, "utf8")), { ".": goodEntry() })));
+    const ok = await run(["--inventory", invFile, "--out", s.w.out("ok"), "--mapping", fixed]);
+    expect(ok.code).toBe(0);
+    expect(realFs.readFileSync(join(s.w.out("ok"), REPORT_FILE), "utf8")).toContain("godkjent av eieren");
+  });
+});
+
+describe("mapping.json: hemmeligheter i notat og eiergodkjenning avvises (fiksrunde 1, F6a)", () => {
+  const FIELDS = ["note", "owner_approval"];
+  const values = () => [githubToken(151), slackToken(152), jwtToken(153), webhookUrl(154), `se ${githubToken(155)} her`, plantedSecrets(156).named, plantedSecrets(157).pem.replaceAll("\n", " ")];
+
+  it("assertMappingFreeOfSecrets: avviser med feltsti og funntyper, aldri verdien (også verdier med tegnsetting som escapingen ville skjult)", async () => {
+    const scanner = await getScanner();
+    for (const field of FIELDS) {
+      for (const value of values()) {
+        const raw = mappingFor(miniInv, { ".": goodEntry(), reports: goodEntry({ [field]: value }) });
+        let err;
+        try {
+          assertMappingFreeOfSecrets(scanner, raw);
+        } catch (e) {
+          err = e;
+        }
+        expect(err, `${field}: ${value.slice(0, 5)}`).toBeInstanceOf(MappingError);
+        expect(err).toMatchObject({ code: "mapping_invalid", exitCode: 2 });
+        expect(err.message).toMatch(new RegExp(`^mapping\\.modules nr\\. 2\\.${field}: ligner en hemmelighet \\([a-z_, ]+\\); fjern den fra mapping\\.json$`));
+        for (const part of alnumParts(value)) expect(err.message.includes(part)).toBe(false);
+      }
+    }
+  });
+
+  it("assertMappingFreeOfSecrets: rene felt, feilformede mappinger og for lange felt gir ingen feil her (resten er applyMappings jobb)", async () => {
+    const scanner = await getScanner();
+    const clean = mappingFor(miniInv, { ".": goodEntry({ note: "bruk kontrakten", owner_approval: "godkjent av eieren" }) });
+    const long = mappingFor(miniInv, { ".": goodEntry({ note: `${githubToken(158)}${"x".repeat(600)}` }) });
+    const longApproval = mappingFor(miniInv, { ".": goodEntry({ owner_approval: `${githubToken(159)}${"y".repeat(250)}` }) });
+    for (const raw of [clean, null, undefined, 5, "x", [], {}, { modules: null }, { modules: [] }, { modules: { ".": 5 } }, { modules: { ".": null } }, { modules: { ".": { note: 5, owner_approval: null } } }, long, longApproval]) {
+      expect(() => assertMappingFreeOfSecrets(scanner, raw)).not.toThrow();
+    }
+    // de for lange feltene avvises likevel av selve valideringen, uten å vise verdien
+    expect(() => applyMapping(miniInv, long, REGISTRY)).toThrow(/\.note: må være tekst på høyst 500 tegn/);
+    expect(() => applyMapping(miniInv, longApproval, REGISTRY)).toThrow(/\.owner_approval: må være tekst på høyst 200 tegn/);
+    expect(() => assertMappingFreeOfSecrets(null, clean)).toThrow(ToolError);
+    expect(() => assertMappingFreeOfSecrets(null, mappingFor(miniInv, {}))).toThrow(ToolError);
+    expect(() => assertMappingFreeOfSecrets({ scanForSecrets: () => ({ text: "", findings: [] }) }, clean)).toThrow(ToolError);
+  });
+
+  it("mappinger med en hemmelighet i notat eller godkjenning leses ikke av rapporten: exit 2, ingenting skrevet, og verdien står ikke i noen utskrift", async () => {
+    for (const field of FIELDS) {
+      const value = field === "note" ? `se ${githubToken(161)}` : slackToken(162);
+      const s = stage(`cli-f6a-${field}`, miniCrm(), (inv) => mappingFor(inv, { ".": goodEntry(), reports: goodEntry({ decision: "undecided", target_component: null, reason_code: null, risk: null, [field]: value }) }));
+      const { invFile, mapFile } = await s.prepare();
+      const r = await run(["--inventory", invFile, "--out", s.w.out("rep"), "--mapping", mapFile]);
+      expect(r.code, field).toBe(2);
+      expect(r.err).toMatch(new RegExp(`^mapping\\.modules nr\\. 2\\.${field}: ligner en hemmelighet \\((github_token|slack_token)\\); fjern den fra mapping\\.json\\n$`));
+      expect(r.out).toBe("");
+      for (const part of alnumParts(value)) expect(r.out + r.err).not.toContain(part);
+      expect(realFs.existsSync(s.w.out("rep"))).toBe(false);
+    }
+  });
+});
+
 describe("crm-report main()", () => {
   it("--init-mapping skriver et tomt mapping.json (modus 0600), og kjøres det igjen overskrives ingenting", async () => {
     const s = stage("cli-init", miniCrm());
@@ -1021,7 +1135,7 @@ describe("crm-report main()", () => {
     expect(text).toContain(escapeMd("ua.business"));
     expect(text).toContain("kun datamodellen");
     expect(text).toContain(`\`${inv.content_hash}\``);
-    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 1.");
+    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 0.");
   });
 
   it("--intended og --licence-decided og --history-accepted regnes med i dommen i rapporten", async () => {

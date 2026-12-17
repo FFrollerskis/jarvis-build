@@ -360,7 +360,54 @@ export function parseLimit(name, text, hard) {
   return n;
 }
 
-/** Leser en JSON-fil med størrelsestak (en fil over taket leses aldri). En innledende byte-order-mark (U+FEFF) tåles: en mapping.json redigert for hånd i en Windows-editor får gjerne en. */
+/** En nøkkel skrevet med escape (`"\u0061"`) regnes som tegnene den står for. Feilformet tekst gir et uspesifisert svar, men aldri et unntak. */
+function decodedKey(raw) {
+  try {
+    return JSON.parse(`"${raw}"`);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Linjenummeret (fra 1) til den første nøkkelen som står to ganger i samme objekt i en JSON-tekst, ellers `null`. `JSON.parse` lar den SISTE verdien vinne i det stille: en gjentatt nøkkel i en håndskrevet mapping.json eller et redigert inventar kan skjule en verdi eller en avgjørelse.
+ * Forutsetter tekst som `JSON.parse` har godtatt (annen tekst gir et uspesifisert svar, men aldri et unntak eller en evig løkke). Én gjennomgang uten rekursjon (ett nøkkelsett per åpent objekt), så dyp nøsting er trygt og kostnaden er lineær. Nøkkelen selv gjengis aldri.
+ */
+export function findDuplicateKey(text) {
+  const s = String(text);
+  const open = []; // per åpent objekt: settet av nøkler som er sett; per åpen liste: null
+  let line = 1;
+  let wantKey = false; // sann når neste tekst er en nøkkel (rett etter «{» og etter «,» i et objekt)
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c === 0x0a) line += 1;
+    else if (c === 0x22) {
+      let end = i + 1;
+      while (end < s.length && s.charCodeAt(end) !== 0x22) end += s.charCodeAt(end) === 0x5c ? 2 : 1;
+      if (wantKey) {
+        const raw = s.slice(i + 1, end);
+        const key = raw.includes("\\") ? decodedKey(raw) : raw;
+        const seen = open[open.length - 1];
+        if (seen.has(key)) return line;
+        seen.add(key);
+        wantKey = false;
+      }
+      i = end;
+    } else if (c === 0x7b) {
+      open.push(new Set());
+      wantKey = true;
+    } else if (c === 0x5b) {
+      open.push(null);
+      wantKey = false;
+    } else if (c === 0x7d || c === 0x5d) {
+      open.pop();
+      wantKey = false;
+    } else if (c === 0x2c) wantKey = open.length > 0 && open[open.length - 1] !== null;
+  }
+  return null;
+}
+
+/** Leser en JSON-fil med størrelsestak (en fil over taket leses aldri). En innledende byte-order-mark (U+FEFF) tåles: en mapping.json redigert for hånd i en Windows-editor får gjerne en. En nøkkel som står to ganger i samme objekt avvises (se `findDuplicateKey`). */
 export function readJsonFile(path, maxBytes, what) {
   let st;
   try {
@@ -376,11 +423,16 @@ export function readJsonFile(path, maxBytes, what) {
   } catch (e) {
     throw new ToolError("input_unreadable", `${what} kan ikke leses (${errCode(e)})`);
   }
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  let value;
   try {
-    return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    value = JSON.parse(body);
   } catch {
     throw new ToolError("input_invalid", `${what} er ikke gyldig JSON`);
   }
+  const duplicate = findDuplicateKey(body);
+  if (duplicate !== null) throw new ToolError("input_invalid", `${what} har en duplikat nøkkel (linje ${duplicate}): hver nøkkel kan kun stå én gang i et objekt`);
+  return value;
 }
 
 /** Er dette filen som ble startet (realpath på begge sider, så et kall via en symlenke også kjører kommandoen)? */

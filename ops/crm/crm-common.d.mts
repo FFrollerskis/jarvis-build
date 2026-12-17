@@ -92,6 +92,7 @@ export declare function writeNewFile(dir: string, name: string, text: string): v
 
 export declare function parseFlags(argv: readonly string[], spec: { values: Record<string, "once" | "many">; bools: readonly string[] }): Map<string, string | string[] | true>;
 export declare function parseLimit(name: string, text: unknown, hard: number): number;
+export declare function findDuplicateKey(text: unknown): number | null;
 export declare function readJsonFile(path: string, maxBytes: number, what: string): unknown;
 export declare function isEntrypoint(metaUrl: string): boolean;
 export declare const defaultIo: () => Io;

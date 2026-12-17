@@ -74,11 +74,21 @@ describe("kjeden med hemmeligheter plantet overalt (alle tre verktøyene som egn
     run.gate = runCli(CLI.gate, ["--inventory", invFile, "--out", w.out("gate")]);
     run.init = runCli(CLI.report, ["--inventory", invFile, "--out", w.out("map"), "--init-mapping"]);
     const mapping = JSON.parse(realFs.readFileSync(join(w.out("map"), "mapping.json"), "utf8"));
-    mapping.modules["."] = { decision: "extract", target_component: "ua.business", reason_code: "data_model_reusable", risk: "medium", note: `se ${S[7].token}`, owner_approval: `${S[8].named}` };
-    mapping.modules.reports = { decision: "reject", target_component: null, reason_code: "licence_unclear", risk: null, note: "", owner_approval: "" };
+    mapping.modules["."] = { decision: "extract", target_component: "ua.business", reason_code: "data_model_reusable", risk: "medium", note: "se kontrakten", owner_approval: "godkjent av eieren" };
+    mapping.modules.reports = { decision: "reject", target_component: null, reason_code: "licence_unclear", risk: null, note: "", owner_approval: "godkjent av eieren" };
     run.filled = join(w.base, "mapping-filled.json");
     realFs.writeFileSync(run.filled, JSON.stringify(mapping, null, 2));
     run.report = runCli(CLI.report, ["--inventory", invFile, "--out", w.out("rep"), "--mapping", run.filled]);
+    // fiksrunde 1 (F6a): en hemmelighet i notatet eller godkjenningen gjør at mappingen ikke leses (før ble den redigert i rapporten)
+    run.where = {};
+    for (const [key, module, field, value] of [["leakyNote", ".", "note", `se ${S[7].token}`], ["leakyApproval", "reports", "owner_approval", S[8].named]]) {
+      const leaky = JSON.parse(JSON.stringify(mapping));
+      leaky.modules[module][field] = value;
+      run.where[key] = `nr. ${Object.keys(leaky.modules).indexOf(module) + 1}.${field}`;
+      const file = join(w.base, `mapping-${key}.json`);
+      realFs.writeFileSync(file, JSON.stringify(leaky));
+      run[key] = runCli(CLI.report, ["--inventory", invFile, "--out", w.out(key), "--mapping", file]);
+    }
   }, 120_000);
 
   it("inventaret: exit 0, komplett, og to kjøringer gir byte-lik inventory.json", () => {
@@ -121,6 +131,7 @@ describe("kjeden med hemmeligheter plantet overalt (alle tre verktøyene som egn
       expect(r.error).toBeUndefined();
       texts.push({ what: "stdout/stderr", text: `${r.stdout}\n${r.stderr}` });
     }
+    for (const r of [run.leakyNote, run.leakyApproval]) texts.push({ what: "stdout/stderr (avvist mapping)", text: `${r.stdout}\n${r.stderr}` });
     for (const dir of ["inv1", "inv2", "gate", "map", "rep"]) texts.push(...readAllText(w.out(dir)).map((f) => ({ what: relative(w.base, f.path), text: f.text })));
     expect(texts.length).toBeGreaterThan(8);
     for (const { what, text } of texts) for (const secret of ALL) expect(text.includes(secret), `${what} viser en plantet hemmelighet`).toBe(false);
@@ -143,7 +154,7 @@ describe("kjeden med hemmeligheter plantet overalt (alle tre verktøyene som egn
     expect(tables.some((n) => n.includes("REDACTED"))).toBe(true);
   });
 
-  it("rapporten har avgjørelsene fra mappingen, redigerer notatet og godkjenningen, og har tomme Business Graph-felt", () => {
+  it("rapporten har avgjørelsene fra mappingen, redigerer stier og tabellnavn, og har tomme Business Graph-felt", () => {
     expect(run.init.status).toBe(0);
     expect(run.report.status).toBe(0);
     const text = realFs.readFileSync(join(w.out("rep"), "report.md"), "utf8");
@@ -152,12 +163,24 @@ describe("kjeden med hemmeligheter plantet overalt (alle tre verktøyene som egn
     expect(text).toContain("licence\\_unclear");
     expect(text).toContain("REDACTED");
     expect(text).toContain("Dom: **FAIL**");
-    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 1.");
+    expect(text).toContain("Avgjørelser (ikke undecided) uten eiergodkjenning: 0.");
     const candidates = tableWith(text, "Tabellkandidat");
     expect(candidates.header.at(-1)).toBe("Business Graph-felt");
     expect(candidates.rows.some((r) => r[0] === "customers")).toBe(true);
     expect(candidates.rows.some((r) => r[0].includes("REDACTED"))).toBe(true);
     for (const row of candidates.rows) expect(row.at(-1)).toBe("");
+  });
+
+  it("en mapping med en hemmelighet i notatet eller eiergodkjenningen leses ikke (fiksrunde 1, F6a): exit 2, ingen utdatamappe og ingen verdi i utskriften", () => {
+    expect(run.where).toEqual({ leakyNote: "nr. 1.note", leakyApproval: expect.stringMatching(/^nr\. [2-9]\.owner_approval$/) });
+    for (const key of ["leakyNote", "leakyApproval"]) {
+      expect(run[key].status, run[key].stderr).toBe(2);
+      expect(run[key].stderr).toMatch(new RegExp(`^mapping\\.modules ${run.where[key].replaceAll(".", "\\.")}: ligner en hemmelighet \\([a-z_, ]+\\); fjern den fra mapping\\.json\\n$`));
+      expect(run[key].stdout).toBe("");
+      expect(realFs.existsSync(w.out(key))).toBe(false);
+      expect(realFs.existsSync(join(w.src, key))).toBe(false);
+    }
+    expect(run.report.status).toBe(0);
   });
 
   it("er verdt å gjenta: en ny rapport i en ny mappe er byte-lik, og i samme mappe overskrives aldri noe", () => {
@@ -209,7 +232,7 @@ describe("en ren kilde gir PASS hele veien", () => {
     expect(init.status, init.stderr).toBe(0);
     const mapping = JSON.parse(realFs.readFileSync(join(w.out("map"), "mapping.json"), "utf8"));
     expect(Object.keys(mapping.modules)).toEqual([".", "reports"]);
-    mapping.modules["."] = { decision: "rewrite", target_component: "jx.crm-calls", reason_code: "framework_mismatch", risk: "high", note: "skrives på nytt", owner_approval: "" };
+    mapping.modules["."] = { decision: "rewrite", target_component: "jx.crm-calls", reason_code: "framework_mismatch", risk: "high", note: "skrives på nytt", owner_approval: "godkjent av eieren" };
     const filled = join(w.base, "filled.json");
     realFs.writeFileSync(filled, JSON.stringify(mapping));
     const report = runCli(CLI.report, ["--inventory", invFile, "--out", w.out("rep"), "--mapping", filled]);

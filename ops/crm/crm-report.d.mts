@@ -33,6 +33,7 @@ export declare function unescapeMd(text: unknown): string;
 export declare function loadComponentIds(repoRoot?: string): Set<string>;
 export declare function emptyEntry(): MappingEntry;
 export declare function initialMapping(inventory: unknown): Mapping;
+export declare function assertMappingFreeOfSecrets(scanner: Scanner, raw: unknown): void;
 export declare function applyMapping(inventory: unknown, raw: unknown, componentIds: ReadonlySet<string>): MappingRow[];
 export declare function renderReport(input: { inventory: Inventory; rows: readonly MappingRow[]; verdict: GateVerdict; scanner: Scanner; mappingGiven: boolean }): string;
 

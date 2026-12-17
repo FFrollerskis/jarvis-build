@@ -2,7 +2,7 @@
 // WP-JX4a (HF5 JX-4 del a, JX4-04): RAPPORTMAL for CRM-inventaret. Lager en norsk Markdown-rapport fra `inventory.json` og en HÅNDUTFYLT `mapping.json`. Verktøyet forhåndsutfyller ALT som `undecided` og AVGJØR INGENTING: avgjørelsene (reuse, extract, rewrite, reject) og eiergodkjenningen er eierens.
 //   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] --init-mapping          (skriver et tomt mapping.json: alle moduler undecided)
 //   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]   (skriver report.md)
-// Ubetrodd inndata: inventaret valideres strengt, mapping.json er LUKKET (kun kjente felt, avgjørelser, årsakskoder og risikonivåer; målkomponent må finnes i config/program/components) og all tekst fra dem kommer ut escapet (Markdown og HTML) og skannet av den FELLES hemmelighetsskanneren.
+// Ubetrodd inndata: inventaret valideres strengt, mapping.json er LUKKET (kun kjente felt, avgjørelser, årsakskoder og risikonivåer; målkomponent må finnes i config/program/components; en avgjørelse krever en eiergodkjenning med synlig tekst; en hemmelighet i notat eller godkjenning og en gjentatt JSON-nøkkel avvises) og all tekst fra dem kommer ut escapet (Markdown og HTML) og skannet av den FELLES hemmelighetsskanneren.
 // Rapporten viser: tellinger, moduler med avgjørelse, tabell-/API-kandidater (Business Graph-feltene står TOMME: kartlegging mot Business Graph er JX4b), lisenser, hemmelighetsfunn (antall og stier, aldri verdier), importgatens dom og hva som IKKE er analysert.
 // Verktøyet importerer, kopierer og flytter ingenting. Utdata skrives aldri over en eksisterende fil og aldri inne i kilden, repoet eller et git-arbeidstre. Exit: 0 = skrevet, 2 = nektet eller kan ikke kjøre (ingenting skrevet).
 import { readdirSync, readFileSync } from "node:fs";
@@ -28,6 +28,7 @@ import {
   planSource,
   readJsonFile,
   requireScanner,
+  secretKinds,
   writeNewFile
 } from "./crm-common.mjs";
 import { GATE_REASON_TEXT, evaluateGate, normaliseOptions } from "./crm-import-gate.mjs";
@@ -44,6 +45,8 @@ const MAX_APPROVAL = 200;
 const ROW_CAP = 200;
 const ENTRY_KEYS = ["decision", "target_component", "reason_code", "risk", "note", "owner_approval"];
 const DECISIONS_WITH_TARGET = new Set(["reuse", "extract", "rewrite"]);
+/** Minst ett synlig tegn: ikke kontroll-, format- eller skilletegn (`\p{C}` og `\p{Z}` dekker også alt `\s` står for). En godkjenning av bare mellomrom eller usynlige tegn er ingen godkjenning. */
+const VISIBLE_TEXT = /[^\p{C}\p{Z}]/u;
 
 export class MappingError extends ToolError {
   /** @param {string} message */
@@ -174,12 +177,33 @@ function validateEntry(e, where, componentIds) {
     if (e.target_component !== null) throw new MappingError(`${where}.target_component: må være null for ${e.decision}`);
     if (e.decision === "reject" && e.reason_code === null) throw new MappingError(`${where}.reason_code: påkrevd for reject`);
   }
+  // en avgjørelse er eierens: uten en eiergodkjenning med synlig tekst er den ikke tatt (undecided trenger ingen)
+  if (e.decision !== "undecided" && !VISIBLE_TEXT.test(e.owner_approval)) throw new MappingError(`${where}.owner_approval: påkrevd for ${e.decision}`);
   return { decision: e.decision, target_component: e.target_component, reason_code: e.reason_code, risk: e.risk, note: e.note, owner_approval: e.owner_approval };
 }
 
 /**
+ * mapping.json er håndskrevet fritekst: en hemmelighet i `note` eller `owner_approval` skal ikke redigeres bort i det stille mens filen beholder den i klartekst, den skal AVVISES (exit 2, ingenting skrevet). Meldingen har feltsti og funntyper, aldri verdien.
+ * Ser kun på tekstfelt innenfor lengdetaket (resten avvises av `applyMapping`); feil form og ukjente felt er også `applyMapping` sin jobb. Kalles av `main` før `applyMapping`.
+ */
+export function assertMappingFreeOfSecrets(scanner, raw) {
+  requireScanner(scanner);
+  if (!isObj(raw) || !isObj(raw.modules)) return;
+  Object.keys(raw.modules).forEach((id, i) => {
+    const entry = raw.modules[id];
+    if (!isObj(entry)) return;
+    for (const [field, max] of [["note", MAX_NOTE], ["owner_approval", MAX_APPROVAL]]) {
+      const value = entry[field];
+      if (typeof value !== "string" || value.length > max) continue;
+      const kinds = secretKinds(scanner, value);
+      if (kinds.length > 0) throw new MappingError(`mapping.modules nr. ${i + 1}.${field}: ligner en hemmelighet (${kinds.join(", ")}); fjern den fra mapping.json`);
+    }
+  });
+}
+
+/**
  * Slår inventaret og en håndutfylt mapping (`raw`, eller null) sammen til én rad per modul, i inventarets rekkefølge. Moduler som ikke står i mapping får en `undecided`-rad (`prefilled: true`).
- * Kaster `MappingError` ved ukjent modul, ukjent eller ekstra felt, avgjørelse eller kode utenfor listene, ukjent målkomponent eller en mapping for et annet inventar. Meldingene har kun feltstier, aldri verdier.
+ * Kaster `MappingError` ved ukjent modul, ukjent eller ekstra felt, avgjørelse eller kode utenfor listene, ukjent målkomponent, en avgjørelse uten eiergodkjenning eller en mapping for et annet inventar. Meldingene har kun feltstier, aldri verdier.
  */
 export function applyMapping(inventory, raw, componentIds) {
   const inv = validateInventory(inventory);
@@ -422,6 +446,7 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     }
     const mappingGiven = flags.has("--mapping");
     const raw = mappingGiven ? readJsonFile(flags.get("--mapping"), MAX_MAPPING_BYTES, "mapping.json") : null;
+    if (raw !== null) assertMappingFreeOfSecrets(scanner, raw);
     const componentIds = deps.componentIds !== undefined ? deps.componentIds : loadComponentIds(deps.repoRoot);
     const rows = applyMapping(inventory, raw, componentIds);
     const verdict = evaluateGate(inventory, gateOptions);

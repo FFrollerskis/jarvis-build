@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import * as realFs from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { afterAll, describe, expect, it } from "vitest";
+import { findDuplicateKey } from "../crm-common.mjs";
 import { evaluateGate } from "../crm-import-gate.mjs";
 import { validateInventory } from "../crm-inventory.mjs";
 import { CLI, REPO, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, runCli, snapshot, writeTree } from "./helpers.mjs";
@@ -524,6 +526,157 @@ describe("fiendtlig JSON til importgaten og rapporten", () => {
     }
     expect(runCli(CLI.report, ["--inventory", invFile, "--out", w.out("r2"), "--mapping", w.base]).status).toBe(2);
     expect(realFs.existsSync(w.out("r2"))).toBe(false);
+  });
+});
+
+describe("duplikate JSON-nøkler avvises i inventory.json og mapping.json (fiksrunde 1, F6c)", () => {
+  const BOM = CP(0xfeff);
+  const MESSAGE = (what, line) => `${what} har en duplikat nøkkel (linje ${line}): hver nøkkel kan kun stå én gang i et objekt\n`;
+
+  it("findDuplicateKey: en gjentatt nøkkel i samme objekt gir linjenummeret, på alle nivåer, i objekter i lister og når nøkkelen er skrevet med escape", () => {
+    expect(findDuplicateKey('{"a":1,"a":2}')).toBe(1);
+    expect(findDuplicateKey(["{", '  "a": 1,', '  "b": {', '    "c": 1,', '    "c": 2', "  }", "}"].join("\n"))).toBe(5);
+    expect(findDuplicateKey(["{", '"a":1,', '"b":2,', '"c":3,', '"b":4}'].join("\r\n"))).toBe(5);
+    const DUPLICATES = [
+      '{"l":[{"x":1},{"y":2,"y":3}]}',
+      '{"a":{"b":1},"a":{"b":2}}',
+      '{"a":[1,2],"b":{"c":null},"a":3}',
+      '{"x":{"y":{"z":1,"z":2}}}',
+      '{"a":[{"b":1}],"a":2}',
+      '{"a":"}","a":1}',
+      '{"a":"x\\"}","a":1}',
+      '{"a":"x\\\\","a":1}',
+      '{"a":1,"\\u0061":2}',
+      '{"a/b":1,"a\\/b":2}',
+      '{"\\"":1,"\\"":2}',
+      '{"":1,"":2}',
+      '{"__proto__":1,"__proto__":2}',
+      `${BOM}{"a":1,"a":2}`
+    ];
+    for (const text of DUPLICATES) expect(findDuplicateKey(text), text).toBe(1);
+  });
+
+  it("findDuplicateKey: samme nøkkel i ulike objekter, verdier som ligner nøkler og tegnsetting inne i tekst er ikke duplikater", () => {
+    const FINE = [
+      '{"a":1,"b":{"a":2}}',
+      '[{"a":1},{"a":2}]',
+      '{"l":[{"a":1},{"a":2}],"m":[{"a":3}]}',
+      '{"a":"a","b":["a","a"],"c":"c","d":{"d":"d"}}',
+      '{"a":"x\\"}","b":1}',
+      '{"a":"x\\\\","b":1}',
+      '{"a":"}{][,:","b":"\\"","c":"\\\\\\""}',
+      JSON.stringify({ "a,b": 1, "{": 2, "}": 3, "[": 4, "]": 5, ":": 6, '"': 7, "\\": 8, '\\"': 9, "x\\": 10, "": 11, "a ": 12, A: 13, a: 14 }),
+      '{"a":1,"a ":2,"\\u0061b":3}',
+      '{"__proto__":1,"constructor":2,"toString":3,"hasOwnProperty":4}',
+      `{"a":"${CP(0x2028)}","b":1}`,
+      "[]",
+      "{}",
+      "[[],[[]]]",
+      "null",
+      "42",
+      '"x"',
+      '["a","a"]',
+      '["b","b","b"]',
+      '{"l":["x","x","x"]}',
+      '{"b":{"a":2},"a":1}',
+      "[1,1]",
+      '{"a":{},"b":[]}',
+      ""
+    ];
+    for (const text of FINE) expect(findDuplicateKey(text), text).toBeNull();
+  });
+
+  it("findDuplicateKey: linjenummeret teller kun linjeskift utenfor tekst, og feilformet tekst gir aldri unntak eller evig løkke", () => {
+    expect(findDuplicateKey(`{\n"a":"${CP(0x2028)}x",\n"a":1}`)).toBe(3);
+    expect(findDuplicateKey('{\n\n\n"a":1,\n"b":{\n"x":1},\n"a":2}')).toBe(7);
+    for (const text of ['{"a', '{"a":1,"a', '"\\', '{"a":"\\u00', "{", "}}}", ",,,", '{"a":1,', '{"a"', '[{"a":1},{"a":1', "\0", '{"a":"\\', ']"a"', '{"a\\', '{["a"', '{}"a"', '{"x":{}"a","a"', ',"a"']) {
+      expect(() => findDuplicateKey(text), JSON.stringify(text)).not.toThrow();
+      const found = findDuplicateKey(text);
+      expect(found === null || Number.isInteger(found), JSON.stringify(text)).toBe(true);
+    }
+  });
+
+  it("findDuplicateKey: 100 000 nivåer dyp nøsting gir ingen stakkoverflyt (ingen rekursjon), og en duplikat helt nederst finnes", () => {
+    const N = 100_000;
+    expect(findDuplicateKey("[".repeat(N) + "]".repeat(N))).toBeNull();
+    expect(findDuplicateKey('{"a":'.repeat(N) + "1" + "}".repeat(N))).toBeNull();
+    expect(findDuplicateKey('{"a":'.repeat(N) + '{"b":1,"b":2}' + "}".repeat(N))).toBe(1);
+  });
+
+  it("findDuplicateKey: kostnaden er lineær (200 000 ulike nøkler i ett objekt, og en duplikat helt til slutt)", () => {
+    const keys = Array.from({ length: 200_000 }, (_, i) => `"k${i}":${i}`);
+    const text = `{${keys.join(",\n")}}`;
+    const t0 = performance.now();
+    expect(findDuplicateKey(text)).toBeNull();
+    expect(findDuplicateKey(`${text.slice(0, -1)},\n"k0":1}`)).toBe(200_001);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+
+  it("gate og rapport: et inventar med en gjentatt nøkkel avvises med exit 2 og linjenummer, også med BOM, og ingenting skrives; uten gjentakelsen er det uendret", () => {
+    const w = ws("adv-dup-inv");
+    writeTree(w.src, cleanFiles());
+    expect(runCli(CLI.inventory, ["--source", w.src, "--out", w.out("inv")]).status).toBe(0);
+    const text = realFs.readFileSync(join(w.out("inv"), "inventory.json"), "utf8");
+    const line = '  "truncated": false,\n';
+    expect(text.split(line)).toHaveLength(2);
+    const dup = text.replace(line, `${line}${line}`);
+    const at = dup.slice(0, dup.indexOf(line)).split("\n").length + 1;
+    const good = join(w.base, "good.json");
+    realFs.writeFileSync(good, text);
+    expect(runCli(CLI.gate, ["--inventory", good]).status).toBe(0);
+    expect(runCli(CLI.report, ["--inventory", good, "--out", w.out("rep-good")]).status).toBe(0);
+    for (const [name, body] of [["dup", dup], ["dup-bom", BOM + dup]]) {
+      const file = join(w.base, `${name}.json`);
+      realFs.writeFileSync(file, body);
+      const gate = runCli(CLI.gate, ["--inventory", file, "--out", w.out(`gate-${name}`)]);
+      expect(gate.status, name).toBe(2);
+      expect(gate.stderr).toBe(MESSAGE("inventaret", at));
+      expect(gate.stdout).toBe("");
+      expect(realFs.existsSync(w.out(`gate-${name}`))).toBe(false);
+      const rep = runCli(CLI.report, ["--inventory", file, "--out", w.out(`rep-${name}`)]);
+      expect(rep.status, name).toBe(2);
+      expect(rep.stderr).toBe(MESSAGE("inventaret", at));
+      expect(realFs.existsSync(w.out(`rep-${name}`))).toBe(false);
+    }
+  });
+
+  it("rapporten: en mapping.json med en gjentatt nøkkel avvises med exit 2 (siste verdi vinner aldri i det stille), og nøkkelen står ikke i meldingen", () => {
+    const w = ws("adv-dup-map");
+    writeTree(w.src, cleanFiles());
+    expect(runCli(CLI.inventory, ["--source", w.src, "--out", w.out("inv")]).status).toBe(0);
+    const invFile = join(w.out("inv"), "inventory.json");
+    expect(runCli(CLI.report, ["--inventory", invFile, "--out", w.out("map"), "--init-mapping"]).status).toBe(0);
+    const base = JSON.parse(realFs.readFileSync(join(w.out("map"), "mapping.json"), "utf8"));
+    const init = JSON.stringify(base.modules["."]);
+    const first = JSON.stringify({ decision: "reject", target_component: null, reason_code: "out_of_scope", risk: null, note: "FORSTE", owner_approval: "avvist av eieren" });
+    const hash = JSON.stringify(base.inventory_content_hash);
+    const wrap = (modules) => `{"schema_version":"1.0.0","inventory_content_hash":${hash},"modules":{${modules}}}`;
+    const secretKey = plantedSecrets(171).token;
+    const CASES = {
+      "modul-id gjentatt": wrap(`".":${init},"reports":${first},"reports":${init}`),
+      "modul-id gjentatt med escape": wrap(`".":${init},"\\u002e":${init}`),
+      "felt gjentatt": wrap(`".":{"decision":"reject","decision":"undecided","target_component":null,"reason_code":null,"risk":null,"note":"","owner_approval":""}`),
+      "toppnivå gjentatt": `{"schema_version":"1.0.0","schema_version":"1.0.0","inventory_content_hash":${hash},"modules":{}}`,
+      "nøkkel som ligner en hemmelighet": wrap(`${JSON.stringify(secretKey)}:${init},${JSON.stringify(secretKey)}:${init}`)
+    };
+    const control = join(w.base, "kontroll.json");
+    realFs.writeFileSync(control, wrap(`".":${init},"reports":${first}`));
+    const ok = runCli(CLI.report, ["--inventory", invFile, "--out", w.out("rep-ok"), "--mapping", control]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(realFs.readFileSync(join(w.out("rep-ok"), "report.md"), "utf8")).toContain("FORSTE");
+    for (const [name, body] of Object.entries(CASES)) {
+      for (const [label, content] of [["", body], [" med BOM", BOM + body]]) {
+        const file = join(w.base, `dup-${name.replaceAll(" ", "-")}${label.replaceAll(" ", "-")}.json`);
+        realFs.writeFileSync(file, content);
+        const out = w.out(`rep-${name.replaceAll(" ", "-")}${label.replaceAll(" ", "-")}`);
+        const r = runCli(CLI.report, ["--inventory", invFile, "--out", out, "--mapping", file]);
+        expect(r.status, name + label).toBe(2);
+        expect(r.stderr, name + label).toBe(MESSAGE("mapping.json", 1));
+        expect(r.stdout).toBe("");
+        expect(r.stderr.includes(secretKey.slice(4))).toBe(false);
+        expect(realFs.existsSync(out)).toBe(false);
+      }
+    }
   });
 });
 
