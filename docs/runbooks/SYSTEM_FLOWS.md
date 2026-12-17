@@ -272,6 +272,9 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
 - **Kodeskanneren er en tekstskanning** (`frozen.ts`): den finner import, konstruksjon, verktøyregistrering og handlernøkler, men ikke en kodevei bygget av biter eller via `eval`. EV-02 starter heller ikke
   api-et med alle flagg på (profilen `full` finnes ikke ennå); at ingen flaggkombinasjon åpner funksjonen er sluttet fra skanningen.
+- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobb i flukt og jobb i kø), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
+  aldri infra-verktøy, og en coding-jobb krever Docker, så worker-siden lar seg ikke kjøre hermetisk. Ledningen i `worker-main.ts` (lageret bygges fra den delte tabellen, og verktøyene gates mot det) er i stedet
+  låst av en kildevakt, `apps/api/test/wpsys2a-worker-infra-wiring.test.ts`. Den beviser formen i koden, ikke at en kjørende worker faktisk nekter et infra-kall; raden har en `note` om det i `config/system/flows.json`.
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.

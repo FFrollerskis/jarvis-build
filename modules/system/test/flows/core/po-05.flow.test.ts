@@ -3,11 +3,13 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, until, type ApiHandle, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed } from "../../../src/index.ts";
 
 /**
- * PO-05: bremsene virker på tvers av api OG worker. To lag, to ekte prosesser mot samme database, ingen leverandørnett utenom modell- og Telegram-fakene:
+ * PO-05: bremsene på tvers av api OG worker: kill switch virker i api og worker, infra-modus er bevist i api. To lag, to ekte prosesser mot samme database, ingen leverandørnett utenom modell- og Telegram-fakene:
  *  1. Kill switch (den globale bremsen, `owner_control_state`): ALLE verktøykall nektes (`kill_switch_active`) i api (chat, ruter, Telegram-svar) og i worker (en jobb som
  *     allerede kjører og en som allerede ligger i køen). Å stanse virker fra alle eierflater, å åpne igjen krever step-up (klasse D). Resultatet står i policy- og revisjonsradene.
  *  2. Infra-modus (`/infra/pause|degrade|resume`): en SNEVRERE bryter som kun stanser infra-verktøyenes mutasjoner (pause: B/C/D, degrade: D); lesing og alle andre verktøy går som før.
  *     Beviset er klasse D-handlingen `postgres_ops.terminate_backend` (eierens egen database, uten leverandørnett: uten oppsatt database nektes den uansett lenger ned) og policy-radene.
+ *     BEVIST KUN I API (alle infra-radene har process=api): en executive-jobb tilbyr aldri infra-verktøy og en coding-jobb krever Docker, så workerens side av infra-modus lar seg ikke kjøre hermetisk.
+ *     Ledningen i `worker-main.ts` er i stedet låst av kildevakten `apps/api/test/wpsys2a-worker-infra-wiring.test.ts` (formen i koden, ikke en kjøring).
  * Modellen er skriptet (verktøykallet er `check_my_capabilities`, en intern lesing uten leverandør), og Telegram-fakene eier en innkommende kommando (`/status`) og svaret på den.
  */
 const flow = defineFlow("PO-05");
@@ -66,7 +68,7 @@ const ms = (value: unknown): number => (value instanceof Date ? value.getTime() 
 const label = (row: Row): string => `${String(row["tool_id"])}.${String(row["action"])} ${String(row["decision"])} ${String(row["reason"])} ${String(row["process"])}`;
 const payloadOf = (row: Row | undefined): Record<string, unknown> => (row?.["payload"] ?? {}) as Record<string, unknown>;
 
-describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, resume åpner igjen`, () => {
+describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøykall nektes, resume åpner igjen`, () => {
   let system: System;
   let api: ApiHandle;
   let worker: ManagedProcess;
