@@ -36,16 +36,17 @@ describe("L-5: frys-målet valideres ved SKRIVING (model:Anthropic ga «Utført�
     }
   });
 
-  it("stor bokstav, tomt navn, mellomrom, sti, kolon, for langt navn og en leverandør ingen adapter har avvises med tydelig feilkode - og navnet vises avkortet og uten spesialtegn", () => {
-    expect(freezeTargetError("model:Anthropic")).toBe("invalid_model_freeze_target:Anthropic");
-    expect(freezeTargetError("model:")).toBe("invalid_model_freeze_target:");
-    expect(freezeTargetError("model:a b")).toBe("invalid_model_freeze_target:a?b");
-    expect(freezeTargetError("model:../etc/passwd")).toBe("invalid_model_freeze_target:..?etc?passwd");
+  it("stor bokstav, tomt navn, mellomrom, sti, kolon, for langt navn og en leverandør ingen adapter har avvises med tydelig feilkode - navnet gjengis kun når det ser ut som et navn (små bokstaver, tall og _.:-, avkortet), ellers står bare lengden (fix1 F3 c)", () => {
+    expect(freezeTargetError("model:Anthropic")).toBe("invalid_model_freeze_target:len=9");
+    expect(freezeTargetError("model:")).toBe("invalid_model_freeze_target:len=0");
+    expect(freezeTargetError("model:a b")).toBe("invalid_model_freeze_target:len=3");
+    expect(freezeTargetError("model:../etc/passwd")).toBe("invalid_model_freeze_target:len=13");
     expect(freezeTargetError("model:a:b")).toBe("invalid_model_freeze_target:a:b");
-    expect(freezeTargetError(`model:${"x".repeat(80)}`)).toBe(`invalid_model_freeze_target:${"x".repeat(40)}`);
+    expect(freezeTargetError(`model:${"x".repeat(80)}`)).toBe("invalid_model_freeze_target:len=80");
+    expect(freezeTargetError(`model:${"x".repeat(50)}`)).toBe(`invalid_model_freeze_target:${"x".repeat(14)}`);
     expect(freezeTargetError("model:finnes_ikke")).toBe("unknown_model_provider:finnes_ikke");
-    expect(freezeTargetError("model:anthropic ")).toBe("invalid_model_freeze_target:anthropic?");
-    expect(freezeTargetError("model:ANTHROPIC<script>")).toBe("invalid_model_freeze_target:ANTHROPIC?script?");
+    expect(freezeTargetError("model:anthropic ")).toBe("invalid_model_freeze_target:len=10");
+    expect(freezeTargetError("model:ANTHROPIC<script>")).toBe("invalid_model_freeze_target:len=17");
     // bare «model:»-navnerommet er case-sensitivt: «MODEL:anthropic» er et vanlig (ukjent) tool_id-navn og validering av modellnavn gjelder ikke
     expect(freezeTargetError("MODEL:anthropic")).toBeNull();
   });

@@ -7,7 +7,7 @@ import {
   CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, PERSONAL_SECRET_REFS, connectorRefGroup, type ConnectorDefinition, type ToolDefinition
 } from "@jarvis/tool-gateway";
 import { connectorViews } from "./control-center/integration.ts";
-import { MODEL_FREEZE_PREFIX, freezeTargetError, knownModelProviders, providerCredentialRefs } from "./provider-pause.ts";
+import { MODEL_FREEZE_PREFIX, echoName, freezeTargetError, knownModelProviders, providerCredentialRefs } from "./provider-pause.ts";
 
 /**
  * WP-SECFIX3 (L1 c / L2): «utført» skal aldri bety at ingenting ble stanset.
@@ -19,9 +19,10 @@ import { MODEL_FREEZE_PREFIX, freezeTargetError, knownModelProviders, providerCr
  *    (`gmail` -> `email`, `google_calendar` -> `calendar`, ...; samme oversettelse som kontrollsenteret bruker). `git` er et kjent alias for `github`; `home_assistant`/`home-assistant` fryser begge formene. `owner_controls` kan ikke fryses (selvgjenoppretting).
  *    Alt annet avvises med en kode som navngir gyldige mål (`unknown_freeze_target`). Det som lagres er de OVERSATTE id-ene.
  *  - TILBAKEKALL: godtas kun en ref en kodevei faktisk leser: et registrert verktøys credential (og hele konnektorens refs), en bygd konnektors ref, finance-/comms-leverandørenes refs, modellleverandørenes nøkler eller en kjent direkte leser
- *    (webhook-hemmeligheter m.fl., lest gjennom den revokasjonsbevisste leseren). Svaret sier hva som håndhever den (`enforced_by`). En ref ingen kodevei kjenner avvises (`unknown_revoke_ref`), og en kjent ref en annen prosess leser selv
- *    avvises ærlig (`revoke_ref_not_enforced`).
+ *    (webhook-hemmeligheter m.fl., lest gjennom den revokasjonsbevisste leseren). Svaret sier hva som håndhever den (`enforced_by`), og en `IKKE:<hva>`-merking sist når en lesevei tilbakekallet ikke når (`PARTLY_ENFORCED`). En ref ingen kodevei
+ *    kjenner avvises (`unknown_revoke_ref`), og en kjent ref som leses uten tilbakekallingsvakt (en annen prosess, eller rått fra miljøet) avvises ærlig (`revoke_ref_not_enforced`, årsak i `KNOWN_UNENFORCED`).
  *
+ * Avvisningskodene gjengir aldri innlimt tekst som ikke er et navn: kun en navn-formet streng står i koden (avkortet), alt annet som `len=<antall tegn>` (`echoName` i `provider-pause.ts`).
  * Opphevelse (`unfreeze_connector`/`restore_credential`) er ALLTID tillatt, også for gamle mål som aldri hadde virkning.
  */
 
@@ -33,8 +34,6 @@ export interface OwnerControlTargetCatalog {
 }
 
 const NOT_BUILT = new Set<ConnectorDefinition["category"]>(["backlog", "backlog_d64_gate"]);
-/** Navnet eieren skrev, avkortet og uten spesialtegn (aldri et rått tegn inn i en feilkode). */
-const shown = (value: string, max: number): string => value.slice(0, max).replace(/[^A-Za-z0-9_.:-]/g, "?");
 
 /**
  * Feilkodene må overleve to ting: (1) transporten viser kun de første 80 tegnene av en feil (`tool_failed:<kode>`, og `executive.*` legger enda et `tool_failed:` foran), så HELE koden inkl. gyldige mål skal være høyst 68 tegn; (2) feilteksten
@@ -56,14 +55,36 @@ export function directReaderRefs(env: NodeJS.ProcessEnv = process.env): Readonly
   return refs;
 }
 
-/** Refs som er kjent MEN ikke håndheves av noen kodevei i dag (egen prosess som leser miljøet direkte). Avvises ærlig med årsak i stedet for å meldes som utført. */
+/**
+ * Refs som er kjent MEN ikke håndheves av noen kodevei i dag. Avvises ærlig med årsak i stedet for å meldes som utført (og i stedet for `unknown_revoke_ref`, som sier at ingen kodevei leser den):
+ *  - `voice_reads_env`: stemmegatewayen er en egen prosess som leser nøkkelen fra sitt eget miljø;
+ *  - `read_raw_env` (fix1 F3 a): api og/eller worker leser verdien rett fra miljøet, utenom den revokasjonsbevisste leseren (Wallester webhook-basic-auth, Google Ads utviklertoken). `DEFERRED`: leses de bak leseren senere, skal oppføringen fjernes
+ *    (en test låser at ingen annen kodevei eier dem, så en stale oppføring ikke skjuler en ekte vei).
+ */
 const KNOWN_UNENFORCED: Readonly<Record<string, string>> = {
   JARVIS_DEEPGRAM_API_KEY: "voice_reads_env",
-  JARVIS_ELEVENLABS_API_KEY: "voice_reads_env"
+  JARVIS_ELEVENLABS_API_KEY: "voice_reads_env",
+  JARVIS_WALLESTER_WEBHOOK_BASIC_USER: "read_raw_env",
+  JARVIS_WALLESTER_WEBHOOK_BASIC_PASSWORD: "read_raw_env",
+  JARVIS_GOOGLE_ADS_DEVELOPER_TOKEN: "read_raw_env"
 };
 
-/** Modellnøkler som i tillegg leses av en prosess tilbakekallet ikke når (stemmegatewayen bruker `OPENAI_API_KEY` for tale). Tas med i svaret så eieren ser hullet. */
-const PARTLY_ENFORCED: Readonly<Record<string, string>> = { OPENAI_API_KEY: "voice_gateway_stt_tts" };
+/**
+ * Refs som GODTAS (en kodevei stopper dem), men som i tillegg har en lesevei tilbakekallet ikke når. Svaret får en `IKKE:<hva som ikke stoppes>`-merking SIST i `enforced_by`, så eieren ser hullet i stedet for å tro at alt er stanset:
+ *  - `voice_gateway_stt_tts`: stemmegatewayen bruker `OPENAI_API_KEY` for tale (egen prosess);
+ *  - `langfuse_trace_sink` (fix1 F3 b): trace-sinken leser nøkkelen fra miljøet ved oppstart og fortsetter å eksportere til neste omstart (verktøykallene stoppes av gatewayen);
+ *  - `running_telegram_poller`: den innkommende Telegram-polleren leser token og chat-id én gang ved oppstart. En kjørende poller beholder dem til neste omstart (etter omstart med tilbakekalt ref starter den ikke);
+ *  - `worker_webhook_reader`: workeren leser webhook-hemmelighetene for Stripe, Vipps og Neonomics rett fra miljøet (api-lesingen er håndhevet; workeren har ingen innkommende webhook-vei i dag).
+ */
+const PARTLY_ENFORCED: Readonly<Record<string, string>> = {
+  OPENAI_API_KEY: "voice_gateway_stt_tts",
+  LANGFUSE_SECRET_KEY: "langfuse_trace_sink",
+  JARVIS_TELEGRAM_TOKEN: "running_telegram_poller",
+  JARVIS_TELEGRAM_CHAT_ID: "running_telegram_poller",
+  JARVIS_STRIPE_WEBHOOK_SECRET: "worker_webhook_reader",
+  JARVIS_VIPPS_WEBHOOK_SECRET: "worker_webhook_reader",
+  JARVIS_NEONOMICS_WEBHOOK_API_KEY: "worker_webhook_reader"
+};
 
 function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): string[] {
   return [
@@ -110,7 +131,7 @@ export function createFreezeTargetResolver(deps: OwnerControlTargetCatalog): (ta
     }
     if (targets.size > 0) return { ok: true, targets: [...targets] };
     const hint = registry.some((c) => c.id === id && c.category === "model_provider") ? `;use=${MODEL_FREEZE_PREFIX}${id}` : registry.some((c) => c.id === id && NOT_BUILT.has(c.category)) ? ";connector_not_built" : FREEZE_VALID_TARGETS_HINT;
-    return { ok: false, code: `unknown_freeze_target:${shown(id, 14)}${hint}` };
+    return { ok: false, code: `unknown_freeze_target:${echoName(id, "id", 14)}${hint}` };
   };
 }
 
@@ -124,7 +145,7 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
   const env = deps.env ?? process.env;
   return (ref) => {
     const unenforced = Object.prototype.hasOwnProperty.call(KNOWN_UNENFORCED, ref) ? KNOWN_UNENFORCED[ref] : undefined;
-    if (unenforced !== undefined) return { ok: false, code: `revoke_ref_not_enforced:${shown(ref, 28)};${unenforced}` };
+    if (unenforced !== undefined) return { ok: false, code: `revoke_ref_not_enforced:${echoName(ref, "ref", 28)};${unenforced}` };
     const enforcedBy = new Set<string>();
     const toolRefs = new Set(deps.tools().map((d) => d.credential_ref));
     if (toolRefs.has(ref)) enforcedBy.add("tool_gateway");
@@ -139,7 +160,7 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
     if (ref === "ANTHROPIC_API_KEY") enforcedBy.add("coding_job_model_key");
     if (connectorRefGroup("JARVIS_GITHUB_TOKEN", registry).includes(ref)) enforcedBy.add("coding_job_git");
     if (ref === BUSINESS_INTERNAL_CREDENTIAL_REF) enforcedBy.add("tool_gateway"); // egen intern fellesref: tilbakekall virker, men selvgjenoppretting er unntatt (D-166)
-    if (enforcedBy.size === 0) return { ok: false, code: `unknown_revoke_ref:${shown(ref, 40)}` };
+    if (enforcedBy.size === 0) return { ok: false, code: `unknown_revoke_ref:${echoName(ref, "ref", 40)}` };
     const partly = Object.prototype.hasOwnProperty.call(PARTLY_ENFORCED, ref) ? PARTLY_ENFORCED[ref] : undefined;
     return { ok: true, enforced_by: [...enforcedBy, ...(partly !== undefined ? [`IKKE:${partly}`] : [])] };
   };

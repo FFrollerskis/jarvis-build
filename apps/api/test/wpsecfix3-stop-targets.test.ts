@@ -6,7 +6,7 @@ import { clipRedacted, scanForSecrets } from "@jarvis/core";
 import { OwnerControlsService } from "@jarvis/owner-controls";
 import { CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, PERSONAL_SECRET_REFS } from "@jarvis/tool-gateway";
 import { createFreezeTargetResolver, createRevokeTargetResolver, directReaderRefs, ownerControlTargetResolvers } from "../src/owner-control-targets.ts";
-import { createOwnerControlsService, providerCredentialRefs } from "../src/provider-pause.ts";
+import { createOwnerControlsService, echoName, freezeTargetError, providerCredentialRefs } from "../src/provider-pause.ts";
 import { productionClassCUniverse } from "./support/class-c-universe.ts";
 
 /**
@@ -87,16 +87,18 @@ describe("L2: frys-mål oversettes til det som håndheves, eller avvises", () =>
 
   it("model:-mål følger modellregisteret (uendret), og store bokstaver/ukjente navn avvises", () => {
     expect(targetsOf("model:anthropic")).toEqual(["model:anthropic"]);
-    expect(freezeCode("model:Anthropic")).toBe("invalid_model_freeze_target:Anthropic");
+    expect(freezeCode("model:Anthropic")).toBe("invalid_model_freeze_target:len=9"); // fix1 F3 (c): en blandet bokstavtype er ikke et navn, så den gjengis som lengde
     expect(freezeCode("model:finnes_ikke")).toBe("unknown_model_provider:finnes_ikke");
   });
 
-  it("prototype-navn og spesialtegn gir avslag (aldri unntak), og feilkoden viser navnet avkortet og uten spesialtegn", () => {
+  it("prototype-navn og spesialtegn gir avslag (aldri unntak), og feilkoden viser navnet avkortet og aldri med spesialtegn (fix1 F3 c: ikke navn-formede strenger gis som lengde)", () => {
     for (const bad of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) expect(freezeCode(bad), bad).toContain("unknown_freeze_target:");
-    const long = freezeCode(`gmail ${"x".repeat(200)}<script>`);
+    const pasted = `gmail ${"x".repeat(200)}<script>`;
+    const long = freezeCode(pasted);
+    expect(long).toBe(`unknown_freeze_target:len=${pasted.length};valid=tool|connector|model:<p>`);
     const shownId = long.slice("unknown_freeze_target:".length, long.indexOf(";"));
     expect(shownId.length).toBeLessThanOrEqual(14);
-    expect(shownId).toMatch(/^[A-Za-z0-9_.:?-]+$/);
+    expect(shownId).toMatch(/^[A-Za-z0-9_.:?=-]+$/);
   });
 
   it("hvert bygde, fryseklart connector i registeret oversettes til minst ett registrert verktøy-mål (ingen godtatt no-op)", () => {
@@ -133,7 +135,9 @@ describe("L1 c: tilbakekall godtas bare for en ref en kodevei leser, og svaret s
   it("feilkodene overlever transporten: høyst 68 tegn (tool_failed: og executive-gjennomslaget kutter ved 80) og uendret av scanForSecrets (aldri «[REDACTED:named_secret]»)", () => {
     const worst = [
       freezeCode("x".repeat(200)), freezeCode("anthropic"), freezeCode("apple_music"), freezeCode("owner_controls"), freezeCode("model:Anthropic"), freezeCode(`model:${"y".repeat(60)}`),
-      revokeCode("JARVIS_FINNES_IKKE_TEST".padEnd(120, "X")), revokeCode("JARVIS_DEEPGRAM_API_KEY"), revokeCode("JARVIS_ELEVENLABS_API_KEY"), revokeCode("JARVIS_FINNES_IKKE_TOKEN")
+      revokeCode("JARVIS_FINNES_IKKE_TEST".padEnd(120, "X")), revokeCode("JARVIS_DEEPGRAM_API_KEY"), revokeCode("JARVIS_ELEVENLABS_API_KEY"), revokeCode("JARVIS_FINNES_IKKE_TOKEN"),
+      // fix1 F3: de nye kodene (rå lesing, lengde i stedet for innlimt tekst, lengste navn-formede ref og mål-id)
+      revokeCode("JARVIS_WALLESTER_WEBHOOK_BASIC_PASSWORD"), revokeCode("JARVIS_GOOGLE_ADS_DEVELOPER_TOKEN"), revokeCode("A".repeat(64)), revokeCode("J".repeat(200)), freezeCode("a".repeat(64)), freezeCode(`model:${"a".repeat(64)}`)
     ];
     for (const code of worst) {
       expect(code.length, code).toBeLessThanOrEqual(68);
@@ -324,6 +328,222 @@ describe("kildevakt: komposisjonsrøttene kobler den revokasjonsbevisste leseren
     for (const [name, text] of [["main.ts", main], ["worker-main.ts", worker]] as const) {
       const rawReads = text.match(/\b(baseSecretProvider|baseToolSecretProvider)\.get\(/g) ?? [];
       expect(rawReads, name).toEqual([]);
+    }
+  });
+});
+
+/**
+ * fix1 F3 (B L1-L3) og OT12: ærlige svar.
+ *  (a) refs som leses rått (miljøet direkte, uten tilbakekallingsvakt) avvises med sann årsak (`read_raw_env`) i stedet for «ingen kodevei leser den»;
+ *  (b) en ref som er håndhevet, men også har en lesevei tilbakekallet ikke når, svarer med en `IKKE:`-merking som sier hva som fortsatt virker;
+ *  (c) avvisningskodene gjengir kun det som ser ut som et NAVN (store bokstaver for en ref, små for et mål-id), alt annet gis som lengde (`len=<n>`).
+ */
+const SHAPE_REF = /^[A-Z0-9_.:-]{3,64}$/;
+const SHAPE_ID = /^[a-z0-9_.:-]{3,64}$/;
+const RAW_ENV_REFS = ["JARVIS_WALLESTER_WEBHOOK_BASIC_USER", "JARVIS_WALLESTER_WEBHOOK_BASIC_PASSWORD", "JARVIS_GOOGLE_ADS_DEVELOPER_TOKEN"] as const;
+
+/** Alle refs eierens tilbakekall kan treffe (bygde connectorer, verktøy, finance/comms, modellnøkler, direkte lesere): kilden til «ingen annen ref har en merking»-kontrollene. */
+function acceptedRefs(): string[] {
+  const refs = new Set<string>();
+  for (const def of CONNECTOR_REGISTRY) {
+    if (def.category === "backlog" || def.category === "backlog_d64_gate") continue;
+    for (const ref of [...def.credential_refs, ...(def.optional_credential_refs ?? [])]) refs.add(ref);
+  }
+  for (const d of universe) refs.add(d.credential_ref);
+  for (const ref of [...Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS), ...Object.values(COMMS_PROVIDER_CREDENTIAL_REFS)]) refs.add(ref);
+  for (const [, modelRefs] of providerCredentialRefs()) for (const ref of modelRefs) refs.add(ref);
+  for (const ref of directReaderRefs({})) refs.add(ref);
+  return [...refs].filter((ref) => revoke(ref).ok).sort();
+}
+
+describe("fix1 F3 (a): refs som leses rått avvises ærlig med årsaken read_raw_env", () => {
+  it("hver av dem svarer revoke_ref_not_enforced med årsak read_raw_env (ikke unknown_revoke_ref: refen LESES, den stoppes bare ikke)", () => {
+    for (const ref of RAW_ENV_REFS) expect(revokeCode(ref), ref).toBe(`revoke_ref_not_enforced:${ref.slice(0, 28)};read_raw_env`);
+  });
+
+  it("koden overlever transporten: høyst 68 tegn og uendret av scanForSecrets", () => {
+    for (const ref of RAW_ENV_REFS) {
+      const code = revokeCode(ref);
+      expect(code.length, code).toBeLessThanOrEqual(68);
+      expect(clipRedacted(`tool_failed:${code}`, 80), code).toBe(`tool_failed:${code}`.slice(0, 80));
+      expect(scanForSecrets(code).text, code).toBe(code);
+    }
+  });
+
+  it("ingen annen kodevei eier dem (ingen connector, verktøy eller direkte leser): leser noen dem bak vakten senere, må oppføringen fjernes", () => {
+    const owned = new Set<string>([...directReaderRefs({}), ...universe.map((d) => d.credential_ref), ...CONNECTOR_REGISTRY.flatMap((c) => [...c.credential_refs, ...(c.optional_credential_refs ?? [])])]);
+    for (const ref of RAW_ENV_REFS) expect(owned.has(ref), `${ref} har fått en leser bak vakten: fjern den fra KNOWN_UNENFORCED`).toBe(false);
+  });
+
+  it("tjenesten kaster og skriver ingenting for dem, og gjenoppretting (rydding av en gammel rad) er fortsatt alltid tillatt", async () => {
+    const writes: string[] = [];
+    const ownerControls = { revokeCredentialDurable: async (ref: string) => { writes.push(`revoke:${ref}`); }, restoreCredentialDurable: async (ref: string) => { writes.push(`restore:${ref}`); } };
+    const service = createOwnerControlsService({} as never, ownerControls as never, undefined, ownerControlTargetResolvers(catalog));
+    for (const ref of RAW_ENV_REFS) {
+      await expect(service.revokeCredential(ref, "test", "person-owner")).rejects.toThrow("read_raw_env");
+      await service.restoreCredential(ref, "person-owner");
+    }
+    expect(writes).toEqual(RAW_ENV_REFS.map((ref) => `restore:${ref}`));
+  });
+});
+
+describe("fix1 F3 (b): en delvis håndhevet ref sier hva som IKKE stoppes", () => {
+  const PARTIAL: Readonly<Record<string, readonly string[]>> = {
+    LANGFUSE_SECRET_KEY: ["IKKE:langfuse_trace_sink", "tool_gateway"],
+    JARVIS_TELEGRAM_TOKEN: ["IKKE:running_telegram_poller", "secret_reader", "tool_gateway"],
+    JARVIS_TELEGRAM_CHAT_ID: ["IKKE:running_telegram_poller", "secret_reader", "tool_gateway"],
+    JARVIS_STRIPE_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
+    JARVIS_VIPPS_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
+    JARVIS_NEONOMICS_WEBHOOK_API_KEY: ["IKKE:worker_webhook_reader", "secret_reader"]
+  };
+
+  it("hver av dem godtas, svarer nøyaktig hva som håndhever og hva som IKKE stoppes", () => {
+    for (const [ref, expected] of Object.entries(PARTIAL)) expect([...revokeOk(ref)].sort(), ref).toEqual([...expected].sort());
+  });
+
+  it("ingen annen ref (blant alle godtatte) har en IKKE:-merking enn de festede (OpenAI-nøkkelen har sin egen, stemmegatewayen)", () => {
+    const marked = acceptedRefs().filter((ref) => revokeOk(ref).some((v) => v.startsWith("IKKE:"))).sort();
+    expect(marked).toEqual([...Object.keys(PARTIAL), "OPENAI_API_KEY"].sort());
+  });
+
+  it("merkingen er ALLTID i tillegg til en ekte håndhever (en delvis ref er aldri svart som uten virkning), og står sist", () => {
+    for (const ref of [...Object.keys(PARTIAL), "OPENAI_API_KEY"]) {
+      const answer = revokeOk(ref);
+      const marks = answer.filter((v) => v.startsWith("IKKE:"));
+      expect(marks.length, ref).toBe(1);
+      expect(answer.length, ref).toBeGreaterThan(1);
+      expect(answer[answer.length - 1], ref).toBe(marks[0]);
+    }
+  });
+});
+
+describe("fix1 F3 (c): avvisningskodene gjengir kun navn-formede strenger, ellers lengden", () => {
+  /** Deterministisk tallgenerator: fuzzen skal kunne gjentas eksakt (samme tegn hver gang). */
+  function lcg(seed: number): () => number {
+    let s = seed >>> 0;
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 2 ** 32;
+    };
+  }
+  const pick = (rnd: () => number, chars: string): string => chars[Math.floor(rnd() * chars.length)] as string;
+  const word = (rnd: () => number, chars: string, length: number): string => Array.from({ length }, () => pick(rnd, chars)).join("");
+  const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-";
+  const LOWER = "abcdefghijklmnopqrstuvwxyz0123456789_.:-";
+  const MIXED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-/ <>\"'\\\n\t\x00\x07\x1bÅøæ=;|,$%&*()[]{}~`!@#^+?";
+
+  /** Et token-formet innlim (blandede store og små bokstaver, tall og skilletegn) bygd under kjøring: aldri en bokstavelig verdi i kilden. */
+  function pasted(rnd: () => number, prefix: string, length: number): string {
+    const body = word(rnd, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", length);
+    return `${prefix}a${"Q"}${body.slice(2)}`;
+  }
+
+  const modelCode = (name: string): string => {
+    const code = freezeTargetError(`model:${name}`);
+    if (code === null) throw new Error(`forventet avslag for model:${name}`);
+    return code;
+  };
+
+  it("echoName: ref-formen er store bokstaver, tall og _.:- (3 til 64 tegn); mål-id-formen er de samme tegnene med små bokstaver", () => {
+    expect(echoName("JARVIS_X", "ref", 40)).toBe("JARVIS_X");
+    expect(echoName("jarvis_x", "ref", 40)).toBe("len=8");
+    expect(echoName("jarvis_x", "id", 14)).toBe("jarvis_x");
+    expect(echoName("JARVIS_X", "id", 14)).toBe("len=8");
+    expect(echoName("Jarvis_x", "id", 14)).toBe("len=8");
+    expect(echoName("A1_.:-", "ref", 40)).toBe("A1_.:-");
+    expect(echoName("a1_.:-", "id", 14)).toBe("a1_.:-");
+  });
+
+  it("grensene: 2 tegn gir lengde, 3 og 64 gjengis, 65 gir lengde; avkortingen gjelder først etter formtesten", () => {
+    for (const [shape, ch] of [["ref", "A"], ["id", "a"]] as const) {
+      expect(echoName(ch.repeat(2), shape, 40), shape).toBe("len=2");
+      expect(echoName(ch.repeat(3), shape, 40), shape).toBe(ch.repeat(3));
+      expect(echoName(ch.repeat(64), shape, 40), shape).toBe(ch.repeat(40));
+      expect(echoName(ch.repeat(65), shape, 40), shape).toBe("len=65");
+      expect(echoName("", shape, 40), shape).toBe("len=0");
+    }
+  });
+
+  it("ethvert tegn utenfor formen gir lengde: mellomrom, linjeskift, kontrolltegn, skråstrek, anførselstegn, æøå og emoji", () => {
+    for (const bad of [" ", "\n", "\t", "\x00", "\x07", "\x1b", "/", "\\", "\"", "'", "<", ">", "=", ";", "|", ",", "å", "Å", "😀", "é"]) {
+      expect(echoName(`AB${bad}CD`, "ref", 40), JSON.stringify(bad)).toBe(`len=${`AB${bad}CD`.length}`);
+      expect(echoName(`ab${bad}cd`, "id", 40), JSON.stringify(bad)).toBe(`len=${`ab${bad}cd`.length}`);
+    }
+    expect(echoName("ABCD\n", "ref", 40)).toBe("len=5"); // en avsluttende linjeskift er ikke et navn (JS-`$` matcher kun ved slutten)
+  });
+
+  it("frys, tilbakekall og modellnavn: et token-formet innlim står aldri i koden, bare lengden (ingen 6-tegns bit av det)", () => {
+    const rnd = lcg(20_260_501);
+    const samples = [pasted(rnd, "ghp_", 34), pasted(rnd, "sk-ant-api03-", 80), pasted(rnd, "xoxb-", 40), pasted(rnd, "eyJ", 120), pasted(rnd, "", 40), pasted(rnd, "AKIA", 16), pasted(rnd, "", 11)];
+    for (const paste of samples) {
+      expect(SHAPE_REF.test(paste) || SHAPE_ID.test(paste), paste.length.toString()).toBe(false);
+      const codes = [freezeCode(paste), revokeCode(paste), modelCode(paste)];
+      expect(codes[0], "frys").toBe(`unknown_freeze_target:len=${paste.length};valid=tool|connector|model:<p>`);
+      expect(codes[1], "tilbakekall").toBe(`unknown_revoke_ref:len=${paste.length}`);
+      expect(codes[2], "modell").toBe(`invalid_model_freeze_target:len=${paste.length}`);
+      for (const code of codes) for (let i = 0; i + 6 <= paste.length; i += 1) expect(code.includes(paste.slice(i, i + 6)), `${code} inneholder ${i}`).toBe(false);
+    }
+  });
+
+  it("fuzz: for 600 tilfeldige strenger er hver kode nøyaktig «navn avkortet» når formen passer og ellers «len=<n>» (alle fire kodene)", () => {
+    const rnd = lcg(0x5eed5eed);
+    let echoedRef = 0;
+    let echoedId = 0;
+    let masked = 0;
+    for (let n = 0; n < 600; n += 1) {
+      const kind = n % 3;
+      const length = Math.floor(rnd() * 80);
+      const s = word(rnd, kind === 0 ? UPPER : kind === 1 ? LOWER : MIXED, length);
+      if (freeze(s).ok || s === "owner_controls" || s.startsWith("model:") || revoke(s).ok || /^(__proto__|constructor)$/.test(s)) continue;
+      const expectedRef = SHAPE_REF.test(s) ? s.slice(0, 40) : `len=${s.length}`;
+      const expectedId = SHAPE_ID.test(s) ? s.slice(0, 14) : `len=${s.length}`;
+      expect(revokeCode(s), JSON.stringify(s)).toBe(`unknown_revoke_ref:${expectedRef}`);
+      expect(freezeCode(s), JSON.stringify(s)).toBe(`unknown_freeze_target:${expectedId};valid=tool|connector|model:<p>`);
+      const modelError = freezeTargetError(`model:${s}`);
+      const invalidName = !/^[a-z0-9_]{1,40}$/.test(s);
+      if (modelError !== null) expect(modelError, JSON.stringify(s)).toBe(`${invalidName ? "invalid_model_freeze_target" : "unknown_model_provider"}:${expectedId}`);
+      if (SHAPE_REF.test(s)) echoedRef += 1;
+      else if (SHAPE_ID.test(s)) echoedId += 1;
+      else masked += 1;
+    }
+    expect(echoedRef, "fuzzen må treffe ref-formen").toBeGreaterThan(20);
+    expect(echoedId, "fuzzen må treffe id-formen").toBeGreaterThan(20);
+    expect(masked, "fuzzen må treffe det som maskeres").toBeGreaterThan(100);
+  });
+
+  it("avkortingene: ukjent ref 40 tegn, ikke-håndhevet ref 28, mål-id og modellnavn 14; navn lenger enn 64 tegn gjengis ikke i det hele tatt", () => {
+    expect(revokeCode("A".repeat(64))).toBe(`unknown_revoke_ref:${"A".repeat(40)}`);
+    expect(revokeCode("A".repeat(65))).toBe("unknown_revoke_ref:len=65");
+    expect(freezeCode("a".repeat(64))).toBe(`unknown_freeze_target:${"a".repeat(14)};valid=tool|connector|model:<p>`);
+    expect(freezeCode("a".repeat(65))).toBe("unknown_freeze_target:len=65;valid=tool|connector|model:<p>");
+    expect(modelCode("a".repeat(20))).toBe(`unknown_model_provider:${"a".repeat(14)}`);
+    expect(modelCode("a".repeat(50))).toBe(`invalid_model_freeze_target:${"a".repeat(14)}`);
+    expect(modelCode("a".repeat(65))).toBe("invalid_model_freeze_target:len=65");
+  });
+
+  it("det som allerede var navn (kjente eksempler) gjengis som før, og små bokstaver i en modellnavn-feil gir lengde", () => {
+    expect(freezeCode("finnes_ikke")).toBe("unknown_freeze_target:finnes_ikke;valid=tool|connector|model:<p>");
+    expect(freezeCode("anthropic")).toBe("unknown_freeze_target:anthropic;use=model:anthropic");
+    expect(freezeCode("apple_music")).toBe("unknown_freeze_target:apple_music;connector_not_built");
+    expect(revokeCode("JARVIS_FINNES_IKKE_TEST")).toBe("unknown_revoke_ref:JARVIS_FINNES_IKKE_TEST");
+    expect(modelCode("finnes_ikke")).toBe("unknown_model_provider:finnes_ikke");
+    expect(modelCode("Anthropic")).toBe("invalid_model_freeze_target:len=9");
+    expect(freezeCode("__proto__")).toBe("unknown_freeze_target:__proto__;valid=tool|connector|model:<p>");
+    expect(revokeCode("__proto__")).toBe("unknown_revoke_ref:len=9");
+  });
+});
+
+describe("fix1 F9 OT12: en ref bare en ikke-bygd (backlog) connector kjenner svares aldri som håndhevet", () => {
+  it("hver slik ref avvises (unknown_revoke_ref), aldri «håndhevet via secret_reader»", () => {
+    const built = new Set<string>(acceptedRefs());
+    for (const ref of RAW_ENV_REFS) built.add(ref);
+    const backlogOnly = [...new Set(CONNECTOR_REGISTRY.filter((c) => c.category === "backlog" || c.category === "backlog_d64_gate").flatMap((c) => [...c.credential_refs, ...(c.optional_credential_refs ?? [])]))].filter((ref) => !built.has(ref)).sort();
+    expect(backlogOnly.length, "listen må faktisk ha backlog-refs (ellers er testen tom)").toBeGreaterThanOrEqual(5);
+    expect(backlogOnly).toContain("JARVIS_APPLE_MUSIC_TOKEN");
+    for (const ref of backlogOnly) {
+      const answer = revoke(ref);
+      expect(answer.ok, `${ref} ble svart som håndhevet`).toBe(false);
+      expect(revokeCode(ref), ref).toBe(`unknown_revoke_ref:${ref.slice(0, 40)}`);
     }
   });
 });

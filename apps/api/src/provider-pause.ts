@@ -47,15 +47,27 @@ export function knownModelProviders(registry: readonly ConnectorDefinition[] = C
 }
 
 /**
+ * WP-SECFIX3 fix1 (F3 c): hvordan en avvisningskode gjengir det eieren skrev. Kodene havner i svar, revisjon og transkript, og et navnefelt kan ha fått limt inn noe annet enn et navn. Derfor gjengis KUN en streng som ser ut som et navn:
+ *  - `ref` (credential-ref, et miljøvariabelnavn): store bokstaver, tall og `_.:-`;
+ *  - `id` (verktøy-, connector- og leverandørnavn): små bokstaver, tall og `_.:-`;
+ * 3 til 64 tegn, og så avkortet til `max`. Alt annet (blandet bokstavtype, mellomrom, kontrolltegn, for kort eller for lang) gis som `len=<antall tegn>`: lengden viser eieren at det ikke var et navn, uten at innholdet gjentas.
+ * Formtesten er ingen hemmelighetsdeteksjon: en innlimt streng som tilfeldigvis har navnets form gjengis også, og `max` er det som begrenser hvor mye av den som kan stå i koden.
+ */
+const ECHO_SHAPES = { ref: /^[A-Z0-9_.:-]{3,64}$/, id: /^[a-z0-9_.:-]{3,64}$/ } as const;
+export function echoName(value: string, shape: keyof typeof ECHO_SHAPES, max: number): string {
+  return ECHO_SHAPES[shape].test(value) ? value.slice(0, max) : `len=${value.length}`;
+}
+
+/**
  * Gjennomgang av PR #316 (L-5): validering av et frys-mål ved SKRIVING. Uten denne ga `model:Anthropic` (stor bokstav), `model:` eller `model:finnes_ikke` «Utført» uten å pause noe: raden ble lagret, men
  * `providerOfFreezeTarget` leser bare små bokstaver/tall/understrek, og ingen leverandør har navnet, så eieren trodde leverandøren var stanset mens den fortsatt ble brukt.
  * Returnerer `null` når målet er greit (et vanlig `tool_id` røres ikke - den veien er uendret), ellers en kort feilkode som vises til eieren. Gjelder KUN frysing: å gjenoppta et (gammelt, ugyldig) mål skal
- * alltid være mulig.
+ * alltid være mulig. Navnet gjengis i koden etter `echoName`-regelen (kun navn-formede strenger, ellers lengden).
  */
 export function freezeTargetError(target: string, known: ReadonlySet<string> = knownModelProviders()): string | null {
   if (!target.startsWith(MODEL_FREEZE_PREFIX)) return null;
   const name = target.slice(MODEL_FREEZE_PREFIX.length);
-  const shown = name.slice(0, 40).replace(/[^A-Za-z0-9_.:-]/g, "?");
+  const shown = echoName(name, "id", 14);
   if (!PROVIDER_NAME.test(name)) return `invalid_model_freeze_target:${shown}`;
   if (!known.has(name)) return `unknown_model_provider:${shown}`;
   return null;
