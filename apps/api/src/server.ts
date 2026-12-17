@@ -44,6 +44,7 @@ import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleO
 import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
+import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
 import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
 // WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
@@ -51,7 +52,7 @@ import { deviceProofBrowserSource, isDeviceProofPurpose } from "@jarvis/contract
 // WP-SECFIX2 (F4-4 d): hvilke verter nettleseren kan nå Voice Gateway på (CSP `connect-src`), uten jokertegn.
 import { voiceGatewayConnectSources } from "./voice-gateway-hosts.ts";
 import {
-  FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
+  FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, MAX_WEBHOOK_BODY_BYTES, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
 } from "./http-guard.ts";
 
 /**
@@ -161,8 +162,9 @@ export interface ApiDeps {
    * (samme mønster som `tasks`/`incidents`/`brief`). Denne ruten leser
    * RÅ body direkte (IKKE via `readBody()`, som JSON-parser og dermed
    * ødelegger byte-for-byte-signaturen Stripe krever) - se egen gren under.
+   * WP-SECFIX6 (R6): `bodyRead` (valgfri) er lesefristen/samtidighetsgrensen for webhook-kroppene (som `comms.webhooks.bodyRead`); standardverdiene gjelder når den mangler, og `main.ts` setter den aldri.
    */
-  finance?: { service: FinanceService; cards?: CardService };
+  finance?: { service: FinanceService; cards?: CardService; bodyRead?: Partial<WebhookBodyReadConfig> };
   /**
    * Remediering del 1 (JARVIS-001/063): dev-/demo-rutene `/worker/tick` (uautentisert
    * kødrenering) og `/tools/critical-demo` (klasse D-stub) er DEAKTIVERT i produksjon.
@@ -710,9 +712,33 @@ async function readBodyOrUndefined(req: IncomingMessage): Promise<unknown> {
  * dermed gjort HMAC-signaturverifisering (som må hashe EKSAKT det Stripe
  * sendte) umulig å reprodusere korrekt. Størrelsesgrensen gjelder FØR
  * signaturkontrollen (JARVIS-063).
+ * WP-SECFIX6 (R6): lesingen går gjennom `readRawBodyGuarded` (størrelsesgrense FØR signaturkontrollen, lesefrist for HELE kroppen og en felles samtidighetsgrense for store kropper, som komms-webhookene).
+ * 413/408/503 kommer derfra (503 med `retry-after` og lukket forbindelse). Vakten er ÉN per finansoppsett (`deps.finance`), delt av de fire leverandørrutene.
  */
-async function readRawBody(req: IncomingMessage): Promise<Buffer> {
-  return readRawBodyLimited(req);
+async function readFinanceWebhookBody(req: IncomingMessage, res: ServerResponse, finance: { readonly bodyRead?: Partial<WebhookBodyReadConfig> }): Promise<Buffer> {
+  const guard = webhookBodyGuardFor(finance, finance.bodyRead);
+  try {
+    return await readRawBodyGuarded(req, MAX_WEBHOOK_BODY_BYTES, guard);
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 503) {
+      res.setHeader("retry-after", String(guard.config.retryAfterSeconds));
+      res.setHeader("connection", "close");
+    }
+    throw err;
+  }
+}
+
+/**
+ * WP-SECFIX6 (R6): en finans-webhook som ikke består (ugyldig signatur/nøkkel ELLER manglende oppsett hos oss) får UTE nøyaktig samme svar for begge tilfellene (leverandørens eget avvisningssvar), så en uautentisert
+ * avsender ikke kan lese av om en leverandør er satt opp. Forskjellen står kun i den interne loggen (leverandør, fast årsakskode og forespørsels-id; aldri kropp, header eller hemmelighet).
+ * Gjentakelse: leverandøren får fortsatt et ikke-2xx-svar og prøver igjen (se kommentarene ved hver rute; leverandørenes egen dokumentasjon er IKKE bekreftet i denne pakken).
+ */
+function financeWebhookRefusal(
+  res: ServerResponse, provider: "stripe" | "vipps" | "neonomics" | "wallester", reason: "credential_rejected" | "not_configured",
+  outward: { readonly status: number; readonly error: string }, extraHeaders: Record<string, string> = {}
+): void {
+  console.error(JSON.stringify({ msg: "finance_webhook_refused", provider, reason, request_id: requestIdOf(res) }));
+  json(res, outward.status, { error: outward.error, request_id: requestIdOf(res) }, extraHeaders);
 }
 
 function json(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
@@ -750,7 +776,9 @@ interface RateLimiters {
 const AUTH_ROUTES: ReadonlySet<string> = new Set([
   "/devices/challenge", "/devices/register", "/session/authorize", "/voice/session/authorize",
   // WP-D2: HMAC-autentisert, offentlig nåbar rute - samme strenge per-IP-grense som de andre autentiseringsflatene (en gyldig avsender trenger få, store kall).
-  "/webhooks/product-usage"
+  "/webhooks/product-usage",
+  // WP-SECFIX6 (R6): de fire finans-webhookene er signatur-/nøkkelautentiserte og offentlig nåbare uten identitet: samme strenge per-IP-grense (per sti) som de andre autentiseringsflatene.
+  "/webhooks/stripe", "/webhooks/vipps", "/webhooks/neonomics", "/webhooks/wallester"
 ]);
 
 /**
@@ -1998,6 +2026,14 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (reservedKey !== null) {
       return json(res, 400, { error: "task_rejected", reason: "reserved_input_key", key: reservedKey, request_id: requestIdOf(res) });
     }
+    // WP-SECFIX6 (R4): en kontrakt som kan gi ekstern effekt (kodejobb, eller verktøyjobb med et skrivende/ukjent verktøy) krever den suverene eieren OG step-up (signert enhetsøkt), på linje med de andre skrivende
+    // kontrollrutene. Ren analyse og verktøyjobber med kun lesing beholder grant-kravet. Interne tjenestekall (chat-jobber, reparasjon, selvendring) går via `TaskService` direkte og er uendret.
+    const submitEffect = taskContractExternalEffect(authed.body["contract"], deps.executive?.gateway ?? deps.incidents?.gateway);
+    if (submitEffect !== null) {
+      if (!(await requireOwner(res, deps, authed.identity, { tool_id: "tasks", action: "submit_task" }))) return;
+      const submitStepUp = stepUpDenial(authed.identity, "tasks_submit");
+      if (submitStepUp) return json(res, 403, { error: "step_up_required", reason: submitStepUp, request_id: requestIdOf(res) });
+    }
     // WP-MC2 (M2, kun med `deps.orgMembershipV2.orgWriteGate` = flagg PÅ): en organisasjon uten skrivetilgang (suspended, offboarding, archived, delete_pending, deleted) tar ikke imot nye oppgaver; porten feiler lukket.
     const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
     if (orgWriteGate !== undefined) {
@@ -2017,7 +2053,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // autentiseringen ER HMAC-signaturverifiseringen (`Stripe-Signature`-
     // headeren), håndhevet inni `ingestStripeWebhookEvent()` - SAMME
     // "signatur ER autentisering"-prinsipp som ethvert annet webhook-mottak.
-    const rawBody = await readRawBody(req);
+    const rawBody = await readFinanceWebhookBody(req, res, deps.finance);
     const signatureHeader = req.headers["stripe-signature"];
     try {
       const result = await deps.finance.service.ingestStripeWebhookEvent(
@@ -2029,11 +2065,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const status = result.status === "failed_retryable" ? 502 : 200;
       return json(res, status, { received: true, status: result.status, event_id: result.eventId });
     } catch (err) {
+      // WP-SECFIX6 (R6): samme svar utad for ugyldig signatur og manglende oppsett (forskjellen står kun i loggen).
       if (err instanceof InvalidWebhookSignatureError) {
-        return json(res, 400, { error: "invalid_signature", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "stripe", "credential_rejected", { status: 400, error: "invalid_signature" });
       }
       if (err instanceof StripeCredentialsUnavailableError || err instanceof StripeTenantNotConfiguredError) {
-        return json(res, 503, { error: "not_configured", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "stripe", "not_configured", { status: 400, error: "invalid_signature" });
       }
       throw err;
     }
@@ -2045,7 +2082,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // (Host/X-Ms-Date/X-Ms-Content-Sha256/Authorization-headere, se
     // vipps-webhook.ts) - `method`/`pathAndQuery` deltar i den signerte
     // strengen og MÅ derfor speile den faktiske forespørselen eksakt.
-    const rawBody = await readRawBody(req);
+    const rawBody = await readFinanceWebhookBody(req, res, deps.finance);
     const hostHeader = req.headers["host"];
     const dateHeader = req.headers["x-ms-date"];
     const contentHashHeader = req.headers["x-ms-content-sha256"];
@@ -2065,10 +2102,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, status, { received: true, status: result.status, event_id: result.eventId });
     } catch (err) {
       if (err instanceof InvalidWebhookSignatureError) {
-        return json(res, 401, { error: "invalid_signature", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "vipps", "credential_rejected", { status: 401, error: "invalid_signature" });
       }
       if (err instanceof VippsCredentialsUnavailableError || err instanceof VippsTenantNotConfiguredError) {
-        return json(res, 503, { error: "not_configured", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "vipps", "not_configured", { status: 401, error: "invalid_signature" });
       }
       throw err;
     }
@@ -2226,7 +2263,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // Tobias selv velger ved registrering i Merchant-portalen, sendt av
     // Neonomics i `x-api-key`-headeren. IKKE HMAC (Stripe) og IKKE
     // forespørselssignering (Vipps) - se neonomics-webhook.ts.
-    const rawBody = await readRawBody(req);
+    const rawBody = await readFinanceWebhookBody(req, res, deps.finance);
     const apiKeyHeader = req.headers["x-api-key"];
     try {
       const result = await deps.finance.service.ingestNeonomicsWebhookEvent(
@@ -2239,10 +2276,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, status, { received: true, status: result.status, event_id: result.eventId });
     } catch (err) {
       if (err instanceof InvalidWebhookSignatureError) {
-        return json(res, 401, { error: "invalid_api_key", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "neonomics", "credential_rejected", { status: 401, error: "invalid_api_key" });
       }
       if (err instanceof NeonomicsCredentialsUnavailableError || err instanceof NeonomicsTenantNotConfiguredError) {
-        return json(res, 503, { error: "not_configured", request_id: requestIdOf(res) });
+        return financeWebhookRefusal(res, "neonomics", "not_configured", { status: 401, error: "invalid_api_key" });
       }
       throw err;
     }
@@ -2256,7 +2293,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // ingestWallesterWebhookEvent(). IKKE HMAC (Stripe), IKKE
     // forespørselssignering (Vipps), IKKE API-nøkkel (Neonomics) - se
     // wallester-webhook.ts.
-    const rawBody = await readRawBody(req);
+    const rawBody = await readFinanceWebhookBody(req, res, deps.finance);
     const authHeader = req.headers["authorization"];
     // Owner-provided primary-source-audit (PR #62 runde 4): Wallester
     // Business ekko-er X-Request-ID for korrelasjon - fanges opp her og
@@ -2275,10 +2312,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, status, { received: true, status: result.status, event_id: result.eventId }, echoHeaders);
     } catch (err) {
       if (err instanceof InvalidWebhookSignatureError) {
-        return json(res, 401, { error: "invalid_basic_auth", request_id: requestIdOf(res) }, echoHeaders);
+        return financeWebhookRefusal(res, "wallester", "credential_rejected", { status: 401, error: "invalid_basic_auth" }, echoHeaders);
       }
       if (err instanceof WallesterCredentialsUnavailableError || err instanceof WallesterTenantNotConfiguredError) {
-        return json(res, 503, { error: "not_configured", request_id: requestIdOf(res) }, echoHeaders);
+        return financeWebhookRefusal(res, "wallester", "not_configured", { status: 401, error: "invalid_basic_auth" }, echoHeaders);
       }
       throw err;
     }
@@ -2379,12 +2416,15 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         "incident_id", "source_type", "status", "source_ref", "summary", "observed_at", "contradicts_evidence_id"
       ]);
       if (!authed) return;
+      // WP-SECFIX6 (R5): beviset føres som EIERENS påstand (`asserted_by: "owner"`), så kalleren må BLI den suverene eieren (samme predikat som kontrollsentrene), ikke bare en autentisert person i tenanten.
+      if (!(await requireOwner(res, deps, authed.identity, { tool_id: "incidents", action: "add_evidence" }))) return;
       const status = fieldOptionalString(authed.body, "status");
       const sourceRef = fieldOptionalString(authed.body, "source_ref");
       const contradicts = fieldOptionalString(authed.body, "contradicts_evidence_id");
       try {
         const evidence = await service.addEvidence(
           authed.identity.tenant_id, authed.identity.memory_space_id, fieldString(authed.body, "incident_id"), {
+            asserted_by: "owner",
             source_type: fieldString(authed.body, "source_type") as never, ...(status !== undefined ? { status: status as never } : {}),
             ...(sourceRef !== undefined ? { source_ref: sourceRef } : {}), summary: fieldString(authed.body, "summary"),
             observed_at: fieldString(authed.body, "observed_at"),
@@ -2492,6 +2532,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         "supporting_evidence_ids", "contradicting_evidence_ids"
       ]);
       if (!authed) return;
+      // WP-SECFIX6 (R5): kilden `owner` er bare sann når kalleren ER den suverene eieren; modell-assistert diagnose føres også kun på eierens vegne. Porten kommer før noe skrives.
+      if (!(await requireOwner(res, deps, authed.identity, { tool_id: "incidents", action: "create_diagnosis" }))) return;
       const status = fieldOptionalString(authed.body, "status");
       const supersedes = fieldOptionalString(authed.body, "supersedes_diagnosis_id");
       const supporting = fieldOptionalStringArray(authed.body, "supporting_evidence_ids");
@@ -2528,6 +2570,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (req.method === "POST" && url.pathname === "/infra/execution/mutate") {
       const authed = await authedRequest(req, res, deps, ["target", "action", "target_image", "idempotency_key", "incident_id"]);
       if (!authed) return;
+      // WP-SECFIX6 (R2): Docker-mutasjonene er klasse D med step-up på verktøydefinisjonen. Ruten sier det samme tydelig FØR noe journalføres (som `/infra/cloud/mutate`): andre enn den suverene eieren nektes, og en svak økt får `step_up_required`.
+      if (!(await requireOwner(res, deps, authed.identity, { tool_id: "infra", action: "execute_mutation" }))) return;
+      const executionStepUp = stepUpDenial(authed.identity, "infra_execution_mutate");
+      if (executionStepUp) return json(res, 403, { error: "step_up_required", reason: executionStepUp, request_id: requestIdOf(res) });
       // D-105 host-fix: `action` er valgfri - default `redeploy_container`
       // (bakoverkompatibelt med D105_INFRA_OPS_V2_HOST_ACCEPTANCE.md sine
       // eksisterende eksempler, som ikke sender `action`). Nye kall bruker
@@ -2727,8 +2773,13 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (!authed) return;
       const toolId = fieldString(authed.body, "tool_id");
       const recoveryAction = fieldString(authed.body, "action");
+      // WP-SECFIX6 (R5): gjenoppretting er en skrivehandling mot en leverandør og føres i `infra_recovery_actions` uten aktør, så den MÅ stoppes for andre enn den suverene eieren FØR noe journalføres
+      // (et avslått forsøk fra en annen person ville ellers stå i journalen som et eierforsøk og kunne brenne idempotensnøkkelen).
+      if (!(await requireOwner(res, deps, authed.identity, { tool_id: "infra", action: "attempt_recovery" }))) return;
       // M2: gjenoppretting av en skymutasjon (Cloudflare/Postgres-drift/Infisical) er selv en skrivehandling mot skyen og krever samme step-up som selve mutasjonen (gatewayen håndhever det uansett).
-      if (CLOUD_CONTROL_TOOL_IDS.has(toolId)) {
+      // WP-SECFIX6 (R2): det samme gjelder enhver handling hvis verktøydefinisjon krever step-up (Docker/GCE-mutasjonene).
+      const recoveryDefinition = typeof gateway.get === "function" ? gateway.get(toolId, recoveryAction) : undefined;
+      if (CLOUD_CONTROL_TOOL_IDS.has(toolId) || recoveryDefinition?.step_up_required === true) {
         const recoveryStepUp = stepUpDenial(authed.identity, "cloud_recovery");
         if (recoveryStepUp) return json(res, 403, { error: "step_up_required", reason: recoveryStepUp, request_id: requestIdOf(res) });
       }
@@ -2758,6 +2809,11 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         toolCall: { tool_id: "infra", action, capability_class: "B", parameters: {} }
       });
       if (decision.decision !== "ALLOW") return json(res, 403, { decision: decision.decision, reason: decision.reason });
+      // WP-SECFIX6 (R3): å oppheve en pause åpner for ekstern effekt igjen og krever step-up (signert enhetsøkt) som de øvrige skrivende kontrollrutene. `pause` og `degrade` REDUSERER risiko og forblir uten krav.
+      if (action === "resume") {
+        const resumeStepUp = stepUpDenial(authed.identity, "infra_resume");
+        if (resumeStepUp) return json(res, 403, { error: "step_up_required", reason: resumeStepUp, request_id: requestIdOf(res) });
+      }
       const reason = fieldOptionalString(authed.body, "reason");
       // D-438: varig overgang (delt med workeren), kun for eieren. Feiler lagringen etter en innstramming, er DENNE prosessen likevel stanset (strengeste-av) - men
       // kalleren får feilen, ikke en falsk suksess: den delte modusen (og dermed workeren) er da IKKE endret.
