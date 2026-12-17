@@ -560,6 +560,45 @@ describe("WP-MC9 planlegger: tilkoblingsfakta (V3 og per_org)", () => {
     expect(r.facts.calls.conn).toHaveLength(2);
   });
 
+  it("tilkoblingsfakta caches per (tenant, connectorer) (fiksrunde 1, F5a): et sveip med ANDRE connectorer leser på nytt og arver aldri svaret til et annet sveip, og samme nøkkel leses kun én gang", async () => {
+    const r = rig({ connections: "enforce" });
+    r.facts.orgs.set("tenant-a", BUSINESS_OWNED);
+    r.facts.orgs.set("tenant-x", BUSINESS_OWNED);
+    // Svaret er FORSKJELLIG per (tenant, connectorer): stripe er brukbar for A og avslått for X, vipps er avslått for A, og gmail+kalender er brukbar for A.
+    const answers = new Map<string, SweepConnectionFacts>([
+      ["tenant-a|stripe", { kind: "allow" }],
+      ["tenant-x|stripe", { kind: "deny", code: "connection_revoked" }],
+      ["tenant-a|vipps", { kind: "deny", code: "connection_revoked" }],
+      ["tenant-a|gmail,google_calendar", { kind: "allow" }]
+    ]);
+    r.facts.readConnections = async (query) => {
+      r.facts.calls.conn.push(query);
+      return answers.get(`${query.tenant_id}|${query.connector_ids.join(",")}`) ?? { kind: "legacy" };
+    };
+    const reads = (): string[] => r.facts.calls.conn.map((q) => `${q.tenant_id}:${q.connector_ids.join("+")}:${q.environment}`);
+    const revoked = { kind: "exclude", code: "connection_not_usable" } as const;
+
+    expect(await r.runtime.admit("stripe-payment-sync", "tenant-a")).toEqual({ kind: "include" });
+    expect(await r.runtime.admit("stripe-payment-sync", "tenant-x")).toEqual(revoked);
+    expect(reads()).toEqual(["tenant-a:stripe:prod", "tenant-x:stripe:prod"]);
+
+    // Et ANNET sveip (andre connectorer) for samme tenant: ny lesing, og avgjørelsen er IKKE stripe-svaret til A (en delt nøkkel uten connectorene ville gitt `include` her).
+    expect(await r.runtime.admit("vipps-payment-sync", "tenant-a")).toEqual(revoked);
+    expect(reads()).toEqual(["tenant-a:stripe:prod", "tenant-x:stripe:prod", "tenant-a:vipps:prod"]);
+
+    // Samme nøkkel igjen (også i en annen rekkefølge): fra cachen, ingen ny lesing, samme avgjørelse.
+    expect(await r.runtime.admit("stripe-payment-sync", "tenant-a")).toEqual({ kind: "include" });
+    expect(await r.runtime.admit("vipps-payment-sync", "tenant-a")).toEqual(revoked);
+    expect(await r.runtime.admit("stripe-payment-sync", "tenant-x")).toEqual(revoked);
+    expect(reads()).toHaveLength(3);
+
+    // Flere connectorer i ett sveip: nøkkelen er HELE listen (gmail og kalender leses i ett oppslag, og gjentas fra cachen).
+    expect(await r.runtime.admit("business-events-sync", "tenant-a")).toEqual({ kind: "include" });
+    expect(await r.runtime.admit("business-events-sync", "tenant-a")).toEqual({ kind: "include" });
+    expect(reads()).toEqual(["tenant-a:stripe:prod", "tenant-x:stripe:prod", "tenant-a:vipps:prod", "tenant-a:gmail+google_calendar:prod"]);
+  });
+  // MERKNAD: miljøet er også en del av nøkkelen (`connectionKey` i planner.ts), men er KONSTANT per runtime-instans (`createOrgRuntime({ environment })`; cachen eies av instansen), så en endring som dropper miljøet fra nøkkelen er en EKVIVALENT mutant: ingen observerbar oppførsel endres, og den testes derfor ikke separat.
+
   it("en lesefeil på tilkoblingene gir unavailable (aldri en stille ekskludering eller ta-med)", async () => {
     const r = rig({ registry: registryWith(perOrgRow) });
     r.facts.orgs.set("tenant-b", BUSINESS_EXTERNAL);
