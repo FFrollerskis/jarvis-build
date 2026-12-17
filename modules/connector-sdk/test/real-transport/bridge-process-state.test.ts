@@ -17,6 +17,8 @@ import { buildBridge, identities, startBridgeDatabase, type BridgeDatabase } fro
 const REPO = createGithubWorld().fixtures.repo;
 const READ = { action: "github.read_repo_meta", parameters: { repo: REPO } as Record<string, JsonValue>, identity: identities.owner };
 const consoleNow = (): Record<"log" | "info" | "warn" | "error" | "debug", unknown> => ({ log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug });
+/** `ok`, eller feilkoden og -teksten (redaksjonssikker per kontrakten): en feilet flight skal si hvorfor i testutskriften. */
+const outcomeOf = (result: { ok: boolean; error?: { code: string; message: string } }): string => (result.ok ? "ok" : `${result.error?.code ?? "?"}: ${result.error?.message ?? ""}`);
 
 interface Deferred { promise: Promise<void>; resolve: () => void }
 function deferred(): Deferred {
@@ -92,6 +94,14 @@ describe("broen etterlater prosessen som den var (global fetch og console), og t
     const flight = bridge.adapter.invoke(READ);
     started.push(flight.catch(() => undefined));
     return flight;
+  };
+  /** Starter to flighter i samme bro slik at den første flightens forespørsel alltid er den første holdte (ankomstrekkefølgen er ellers ikke styrt, og en holdt forespørsel går ut på tid i flightens egen tidsgrense). */
+  const flyTwo = async (bridge: RealTransportBridge, w: ControlledWorld): Promise<readonly [ReturnType<typeof fly>, ReturnType<typeof fly>]> => {
+    const first = fly(bridge);
+    await w.arrived(1);
+    const second = fly(bridge);
+    await w.arrived(2);
+    return [first, second];
   };
 
   /**
@@ -171,18 +181,17 @@ describe("broen etterlater prosessen som den var (global fetch og console), og t
     await withSentinel(async (sentinel, originalConsole) => {
       const w = world({ hold: true });
       const { bridge } = await buildBridge(db, githubRecipe(w.world), "default");
-      const flights = [fly(bridge), fly(bridge)];
-      await w.arrived(2);
+      const flights = await flyTwo(bridge, w);
       const interceptor = globalThis.fetch;
       expect(interceptor).not.toBe(sentinel);
       const [first, second] = order;
       w.open(first);
-      expect((await flights[first]!).ok).toBe(true);
+      expect(outcomeOf(await flights[first]!)).toBe("ok");
       // Den ene flighten er ferdig, den andre flyr fortsatt: avlyttingen står og gjenopprettes ikke ennå.
       expect(globalThis.fetch).toBe(interceptor);
       expect(consoleNow().log).not.toBe(originalConsole.log);
       w.open(second);
-      expect((await flights[second]!).ok).toBe(true);
+      expect(outcomeOf(await flights[second]!)).toBe("ok");
       expect(globalThis.fetch).toBe(sentinel);
       expect(consoleNow()).toEqual(originalConsole);
       expect(w.seen).toHaveLength(2);
@@ -193,8 +202,7 @@ describe("broen etterlater prosessen som den var (global fetch og console), og t
     await withSentinel(async () => {
       const w = world({ hold: true });
       const built = await buildBridge(db, githubRecipe(w.world), "default");
-      const flights = [fly(built.bridge), fly(built.bridge)];
-      await w.arrived(2);
+      const flights = await flyTwo(built.bridge, w);
       w.open(0);
       await flights[0];
       console.info("marker-while-second-flight-runs");
