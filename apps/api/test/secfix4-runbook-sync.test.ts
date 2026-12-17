@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -311,5 +311,28 @@ describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
     expect(covered("config/security/"), "katalogen er dekket").toBe(false);
     expect(covered("apps/api/src/kill-switch-brake.ts"), "bremsemodulen er dekket").toBe(false);
     expect(constitution.issued_by, "konstitusjonen er et usignert utkast").toMatch(/^UNSIGNED-DRAFT/);
+  });
+});
+
+/**
+ * TESTTABELLVAKT (fiksrunde 2, F4): §9 lister HVER `secfix4-*`-testfil (en ny testfil uten rad feller testen), og raden for stiformtesten sier hva den viser. Ren filanalyse.
+ */
+describe("SECFIX4 §9 lister hver secfix4-testfil", () => {
+  const s9 = (): string => section("## 9. Tester og kommandoer");
+
+  it("hver secfix4-testfil i apps/api/test, modules/tool-gateway/test og modules/incidents/test har en rad i §9-tabellen", () => {
+    let found = 0;
+    for (const dir of ["apps/api/test", "modules/tool-gateway/test", "modules/incidents/test"]) {
+      for (const file of readdirSync(join(ROOT, dir)).filter((f) => /^secfix4-.*\.test\.ts$/.test(f))) {
+        found += 1;
+        expect(tableRow(s9(), `${dir}/${file}`), `§9 lister ${dir}/${file}`).not.toBe("");
+      }
+    }
+    expect(found, "antall secfix4-testfiler").toBeGreaterThanOrEqual(15);
+  });
+
+  it("raden for stiformtesten sier at registeroppslaget bruker den normaliserte stien, at en stopp-rute ikke utestenges av ikke-kanoniske former, og at en effekt-rute ikke slipper gjennom dem", () => {
+    const row = tableRow(s9(), "apps/api/test/secfix4-registry-path-forms.test.ts");
+    for (const phrase of ["normaliserte sti", "ikke-kanoniske", "`stop`", "`effect`"]) expect(row, phrase).toContain(phrase);
   });
 });
