@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { JobContract } from "@jarvis/contracts";
+import { signDeviceProof, type JobContract } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { PgTaskQueue } from "@jarvis/tasks";
@@ -132,10 +132,11 @@ async function post(baseUrl: string, path: string, body: unknown, headers: Recor
 
 /** Eierens enhet beviser besittelse (utfordring signert med den private nøkkelen) og får et grant: samme vei som en ekte klient. */
 async function mintGrant(baseUrl: string): Promise<string> {
-  const issued = await post(baseUrl, "/devices/challenge", { device_id: DEVICE });
+  // WP-SECFIX2 (F1-5): beviset er bundet til formålet (`session` for `/session/authorize`) via det delte, domeneseparerte formatet.
+  const issued = await post(baseUrl, "/devices/challenge", { device_id: DEVICE, purpose: "session" });
   const challenge = issued.body["challenge"];
   if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}:${JSON.stringify(issued.body)}`);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), deviceKey.privateKey).toString("base64");
+  const signature = signDeviceProof(deviceKey.privateKey, { purpose: "session", challenge });
   const authorized = await post(baseUrl, "/session/authorize", { channel: "web", person_id: PERSON, tenant_id: TENANT, device_id: DEVICE, memory_space: "personal", device_proof: { challenge, signature } });
   const grant = authorized.body["grant"] as { grant_token?: string } | undefined;
   if (typeof grant?.grant_token !== "string") throw new Error(`authorize_failed:${authorized.status}:${JSON.stringify(authorized.body)}`);
