@@ -86,6 +86,17 @@ describe("F4: alt som ikke er et brett er like strengt som før", () => {
     expect(extractEmailAddress(`Kari${CRLF} <kari@kunde.test>${String.fromCodePoint(0x00)}`)).toBeNull();
     expect(extractEmailAddress(`Kari${CRLF} <kari@kunde.test>${String.fromCodePoint(0x202e)}`)).toBeNull();
   });
+
+  it("C0/C1-kontrolltegn utenfor brett (NEL U+0085, VT, FF, U+001C-U+001F, DEL og U+0080/U+009F) gir null, også inne i visningsnavnet og sammen med et gyldig brett (SECFIX1 delta-review 2, L-4)", () => {
+    for (const cp of [0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x1f, 0x7f, 0x80, 0x85, 0x9f]) {
+      const ch = String.fromCodePoint(cp);
+      const label = `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+      expect(extractEmailAddress(`Kari${ch} <kari@kunde.test>`), `${label} i visningsnavnet`).toBeNull();
+      expect(extractEmailAddress(`Kari${CRLF} ${ch}<kari@kunde.test>`), `${label} etter et gyldig brett`).toBeNull();
+      expect(extractEmailAddress(`kari@kunde.test${ch}`), `${label} etter bar adresse`).toBeNull();
+      expect(extractEmailAddress(`${ch}kari@kunde.test`), `${label} foran bar adresse`).toBeNull();
+    }
+  });
 });
 
 describe("F4: brettede headere gir kontaktkobling gjennom resten av kjeden", () => {
