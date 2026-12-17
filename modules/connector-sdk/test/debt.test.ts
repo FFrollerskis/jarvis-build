@@ -68,6 +68,19 @@ describe("connector-gjeld: ren lesemodell over vedlikeholdsjournal, auth-helse, 
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: null, expected_interval_hours: 24 } })), "sync_lag").level).toBe("unknown");
   });
 
+  it("grensene er inklusive: nøyaktig 1,5 og 3 ganger forventet intervall er varsel og høy; rett under er lavere", () => {
+    const level = (lag: number): string => factor(computeConnectorDebt(base({ sync: { lag_hours: lag, expected_interval_hours: 24 } })), "sync_lag").level;
+    expect([level(35.9), level(36), level(71.9), level(72)]).toEqual(["ok", "watch", "watch", "high"]);
+    expect([DEFAULT_DEBT_THRESHOLDS.sync_lag_watch_x, DEFAULT_DEBT_THRESHOLDS.sync_lag_high_x]).toEqual([1.5, 3]);
+  });
+
+  it("«se på connectoren» krever høy vedlikeholdstid OG minst to hendelser (incident/outage): grensen er nøyaktig to", () => {
+    const review = (events: number): boolean => computeConnectorDebt(base({ ledger: [{ event_kind: "incident", events, minutes: 600 }] })).review_for_retirement;
+    expect([review(0), review(1), review(2), review(3)]).toEqual([false, false, true, true]);
+    // ...og hendelsene må være incident/outage, ikke en annen art
+    expect(computeConnectorDebt(base({ ledger: [{ event_kind: "manual_fix", events: 5, minutes: 600 }] })).review_for_retirement).toBe(false);
+  });
+
   it("review LOW: ugyldige målinger (NaN, 0 eller negativt intervall, NaN/negativ/uendelig forsinkelse) er UKJENT - aldri stille «ok» (fail-open)", () => {
     const bad: Array<[string, { lag_hours: number | null; expected_interval_hours: number }]> = [
       ["NaN-intervall", { lag_hours: 80, expected_interval_hours: Number.NaN }],

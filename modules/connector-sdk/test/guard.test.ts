@@ -234,6 +234,16 @@ describe("mutasjonstester: hver regel biter", () => {
     expect(two.violations.map((v) => `${v.rule}:${v.connector_id}`)).toEqual(["skeleton_baseline_grew:aa_first", "skeleton_baseline_grew:zz_second"]);
   });
 
+  it("WP-I2a 3a: uten overstyring er den frosne øvre grensen den COMMITTEDE kopien, ikke baselinen kallet selv oppgir - en id kallet legger til i baselinen alene feller også da", () => {
+    const registry = [...CONNECTOR_REGISTRY, newBuiltEntry()];
+    // Samme kall som CLI-en og PORTEN (ingen `skeleton_baseline_frozen`), men med en egen baseline: hjelperen `guard` setter alltid den frosne grensen selv og kan derfor ikke se standardverdien.
+    const call = (baseline: readonly string[]): string[] =>
+      runManifestGuard({ definitions, authored: FULL_MANIFESTS, registry, fileExists, readEvidence, decisionExists, skeleton_baseline: baseline }).violations.map((v) => `${v.rule}:${v.connector_id}`);
+    expect(call([...pendingBaseline(FULL_MANIFESTS), "brand_new_vendor"])).toEqual(["skeleton_baseline_grew:brand_new_vendor"]);
+    // Kontroll: den committede baselinen alene er en delmengde av kopien, så bare den manglende manifestoppføringen meldes.
+    expect(call(pendingBaseline(FULL_MANIFESTS))).toEqual(["built_connector_unreviewed:brand_new_vendor"]);
+  });
+
   it("WP-I2a 3b: en teststi som finnes men ikke nevner connectoren er ikke bevis (test_evidence_unrelated) - hvilken som helst kategori, hvilken som helst status", () => {
     const files: Record<string, string> = { "modules/x/test/unrelated.test.ts": "describe('noe helt annet', () => { it('virker', () => expect(1 + 1).toBe(2)); });" };
     const over = { exists: (p: string) => p in files || fileExists(p), read: (p: string) => files[p] ?? readEvidence(p) };
@@ -298,6 +308,22 @@ describe("mutasjonstester: hver regel biter", () => {
     expect(guard([two], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations).toEqual([]);
     // ÆRLIG GRENSE (kjent og dokumentert): et nevn i en kommentar teller. Reglene stopper en feil eller urelatert sti, ikke en villet omgåelse.
     expect(run("// github create_issue\n").map((x) => x.rule)).toEqual([]);
+  });
+
+  it("WP-I2a 3b: sifre i navnet teller - «github2» er ikke «github3» og ikke «github» (skrivemåte og skilletegn er uten betydning, tallet er det ikke)", () => {
+    const m = clone(FULL_MANIFESTS[0]!);
+    m.identity.id = "github2";
+    const run = (text: string): string[] => {
+      const files: Record<string, string> = { "modules/x/test/digits.test.ts": text };
+      const mm = clone(m);
+      mm.tests.contract = { status: "present", paths: ["modules/x/test/digits.test.ts"] };
+      return guard([mm], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations
+        .filter((x) => x.path.startsWith("tests.contract") && (x.rule === "test_evidence_unrelated" || x.rule === "test_evidence_without_action")).map((x) => `${x.rule} ${x.path}`);
+    };
+    expect(run("const c = 'github2'; call('create_issue');")).toEqual([]);
+    expect(run("const c = 'GitHub-2'; call('createIssue');")).toEqual([]);
+    expect(run("const c = 'github3'; call('create_issue');")).toEqual(["test_evidence_unrelated tests.contract.paths[0]"]);
+    expect(run("const c = 'github'; call('create_issue');")).toEqual(["test_evidence_unrelated tests.contract.paths[0]"]);
   });
 
   it("WP-I2a 3b: scopes_verified_against_docs: true krever dato (verified_on) og minst én dokumentasjonsreferanse - også gjennom vakten (validatoren håndhever det, validate.ts d41_verified_*)", () => {

@@ -358,6 +358,8 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["member.createRequire kalt med en gang", 'Module.createRequire(import.meta.url)("node:fs");'],
       ["require som feltnavn", "const o = { require: 1 }; o.require;"], ["require som parameternavn (deklarasjon)", "function f(require: number) { return 1; }"],
       ["require som metodenavn", "class A { require() { return 1; } }"], ["require.cache (medlemsoppslag)", "const c = require.cache;"],
+      ["createRequire som egen funksjon (deklarasjon, ikke bruk)", "function createRequire(x: number) { return x; }"], ["createRequire som feltnavn", "const o = { createRequire: 1 };"],
+      ["createRequire som parameternavn", "function f(createRequire: number) { return 1; }"], ["createRequire som metodenavn", "class B { createRequire() { return 1; } }"],
       ["evaluate er ikke eval", "evaluate(x); const evalResult = 1;"], ["Function som type", "const f: Function = () => 1; type G = Function;"], ["import type", 'import type { X } from "node:fs";'],
       ["export uten kilde", "export { a };\nexport const b = 1;"], ["import.meta.url (ikke et kall)", "const u = import.meta.url;"]
     ];
