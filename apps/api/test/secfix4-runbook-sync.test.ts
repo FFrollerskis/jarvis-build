@@ -336,3 +336,50 @@ describe("SECFIX4 §9 lister hver secfix4-testfil", () => {
     for (const phrase of ["normaliserte sti", "ikke-kanoniske", "`stop`", "`effect`"]) expect(row, phrase).toContain(phrase);
   });
 });
+
+/**
+ * GENERELLE FORBEHOLD (fiksrunde 2, F6): tre punkter uten kodeendring som §7 skal si rett ut. (a) Vakten er en naiv kildeskanning (§5 sier hva den ikke ser; §7 peker dit). (b) En jobb som kan hoppes over må vurderes mot markøren før den tas inn i
+ * vedlikeholdsplanens dekningsliste (EV-19; latent: i dag står kun `guarded`-jobber der). (c) Eierens egne feilsvar på en `config`-rute bærer markøren (bevisst avveining; atferden er låst av `secfix4-multiplexed-brake.test.ts`).
+ * Ren filanalyse; kodepåstandene sjekkes mot kilden og feller testen når de ikke lenger stemmer.
+ */
+describe("SECFIX4 F6: tre generelle forbehold står i §7", () => {
+  const s7 = (): string => section("## 7. Kjente hull og tvil");
+
+  it("(a) vakten er en naiv kildeskanning: §7 sier det og peker på §5, som sier hva den ikke ser, og vakttesten sier det samme om seg selv", () => {
+    const row = tableRow(s7(), "er en naiv kildeskanning");
+    expect(row, "raden finnes").not.toBe("");
+    for (const phrase of ["`secfix4-register-guard`", "**PARTIAL**", "ikke en bevisst omgåelse", "§5"]) expect(row, phrase).toContain(phrase);
+    const s5 = section("## 5. Slik holdes registeret riktig");
+    for (const phrase of ["ikke et bevis mot en bevisst omgåelse", "fanges IKKE", "**PARTIAL**"]) expect(s5, `§5: ${phrase}`).toContain(phrase);
+    expect(read("apps/api/test/secfix4-register-guard.test.ts"), "vakttesten om seg selv").toContain("fanges IKKE av denne naive vakten");
+  });
+
+  it("(b) en jobb som kan hoppes over må vurderes mot markøren før den tas inn i vedlikeholdsplanens dekningsliste (EV-19): raden er DEFERRED og latent, og sier hva som står der i dag", () => {
+    const row = tableRow(s7(), "vedlikeholdsplanens dekningsliste (EV-19)");
+    expect(row, "raden finnes").not.toBe("");
+    for (const phrase of ["**DEFERRED**", "latent", "`MAINTENANCE_COVERAGE`", "`apps/api/src/evolution-source.ts`", "`completed_at`", "kun `guarded`-jobber", "`connector-health-sweep`", "`daily-brief`", "vurderes mot markøren"]) expect(row, phrase).toContain(phrase);
+  });
+
+  it("(b) sant i koden: dekningslisten har i dag KUN de to `guarded`-jobbene, og vedlikeholdsplanen leser completed_at uten å se på last_error eller markøren (endres noe av dette, skal §4 og raden rettes eller fjernes)", () => {
+    const source = read("apps/api/src/evolution-source.ts");
+    const start = source.indexOf("export const MAINTENANCE_COVERAGE");
+    expect(start, "MAINTENANCE_COVERAGE finnes").toBeGreaterThanOrEqual(0);
+    const jobs = [...new Set([...source.slice(start, source.indexOf("\n};", start)).matchAll(/by: "scheduler", job: "([a-z0-9-]+)"/g)].map((m) => m[1]!))].sort();
+    expect(jobs, "planlagte jobber i dekningslisten").toEqual(["connector-health-sweep", "daily-brief"]);
+    for (const job of jobs) expect(REGISTER.jobs.find((j) => j.job === job)?.class, `${job} er guarded i registeret`).toBe("guarded");
+    const at = source.indexOf("export async function maintenanceSection(");
+    expect(at, "maintenanceSection finnes").toBeGreaterThanOrEqual(0);
+    const body = source.slice(at, source.indexOf("\n}\n", at)); // selve funksjonen
+    expect(body, "utsnittet er funksjonen").toContain("max(completed_at)");
+    expect(body, "leser ikke last_error").not.toContain("last_error");
+    expect(body, "kjenner ikke markøren").not.toContain("skipped_kill_switch");
+  });
+
+  it("(c) eierens egne feilsvar på en config-rute bærer markøren: §7 sier at det er en bevisst avveining, et hint og ikke en feilkode, og at en annen enn eieren aldri får den; §2 og §9 stemmer", () => {
+    const row = tableRow(s7(), "eierens egne feilsvar");
+    expect(row, "raden finnes").not.toBe("");
+    for (const phrase of ["`config`", "bevisst avveining", "også et feilsvar", "403 `step_up_required`", "et hint", "ikke en feilkode", "en annen enn eieren", "aldri markøren"]) expect(row, phrase).toContain(phrase);
+    expect(section("## 2. Klassene og hva som skjer når bremsen er PÅ"), "§2 sier at markøren også legges på feilsvar").toContain("(også feilsvar)");
+    expect(tableRow(section("## 9. Tester og kommandoer"), "apps/api/test/secfix4-multiplexed-brake.test.ts"), "§9-raden for testen som låser atferden").toContain("eierens egne feilsvar");
+  });
+});

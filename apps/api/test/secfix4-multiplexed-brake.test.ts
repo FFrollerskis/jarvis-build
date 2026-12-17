@@ -220,3 +220,39 @@ describe("SECFIX4 F1b: /owner/business-tenants - kun `provision` er en effekt-ha
     expect(counters.poolTouched).toBe(0);
   });
 });
+
+/**
+ * Fiksrunde 2 (F6): eierens EGNE feilsvar på en `config`-rute bærer markøren mens bremsen er på (bevisst avveining, runbook §7): markøren er et hint til eierens flate, ikke en feilkode, og legges på alle objektsvar fra ruten, også et 403. Et svar til en
+ * annen enn eieren får den aldri, og med bremsen AV er svaret uten den. Ingen database og ingen bivirkning: sesjonen uten steg-opp stanses før noe skrives.
+ */
+describe("SECFIX4 fiks2 F6: eierens egne feilsvar på en config-rute bærer markøren", () => {
+  const CASES = [[LINKS, linkBody()], [TENANTS, tenantBody()]] as const;
+
+  it("bremsen PÅ eller ulesbar: 403 step_up_required fra eierens `active`-sesjon har kill_switch (active/unreadable), og feilkoden er den samme som uten markør", async () => {
+    for (const [path, body] of CASES) {
+      for (const [mode, marker] of [["on", "active"], ["throws", "unreadable"]] as const) {
+        state.mode = mode;
+        const res = await post(wired, path, "owner-active", body);
+        expect(res.status, `${path} ${mode}`).toBe(403);
+        expect(res.body, `${path} ${mode}`).toMatchObject({ error: "step_up_required", kill_switch: marker });
+      }
+    }
+    expect(counters).toMatchObject({ createLink: 0, poolTouched: 0 });
+  });
+
+  it("bremsen AV: samme 403 uten kill_switch (svaret er byte-likt som før); en annen enn eieren får aldri kill_switch, heller ikke med bremsen på", async () => {
+    for (const [path, body] of CASES) {
+      state.mode = "off";
+      const off = await post(wired, path, "owner-active", body);
+      expect(off.status, path).toBe(403);
+      expect(Object.keys(off.body), `${path}: bremsen AV`).not.toContain("kill_switch");
+      for (const mode of ["on", "throws"] as const) {
+        state.mode = mode;
+        const other = await post(wired, path, "other", body);
+        expect(other.status, `${path} ${mode}`).toBe(403);
+        expect(Object.keys(other.body), `${path} ${mode}: en annen enn eieren`).not.toContain("kill_switch");
+      }
+    }
+    expect(counters).toMatchObject({ createLink: 0, poolTouched: 0 });
+  });
+});
