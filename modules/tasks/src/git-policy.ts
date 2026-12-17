@@ -157,9 +157,23 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
   "-c", "submodule.recurse=false"
 ];
 
-/** Hardening for rent lokale git-kall (ingen nettverk): hooks av og ingen eksterne transporter. */
+/**
+ * Hardening for rent lokale git-kall (ingen nettverk): hooks av og ingen eksterne transporter. WP-SECFIX3 (fix1): i tillegg faste verdier for alt som styrer HVA `git log`/`git diff` viser frem, fordi hemmelighetsvakten
+ * (`job-change-scan.ts`) leser nettopp den teksten og repoets konfig er skrivbar for agenten (`-c` har høyere presedens enn repoets konfig):
+ *  - `--no-replace-objects`: les de ekte objektene (det som pushes), ikke erstatningsobjekter;
+ *  - `i18n.logOutputEncoding=UTF-8`: commit-meldinger skrives alltid i samme koding som vakten leser;
+ *  - `log.showRoot=true`: en rot-commit vises som en endring (diff mot tomt tre);
+ *  - `diff.ignoreSubmodules=none`: endringer i submodul-pekere (og stiene deres) vises;
+ *  - `core.quotePath=false`: filnavn skrives som de er, ikke som oktal-escapede sekvenser.
+ * Andre nøkler som påvirker utskriften er vurdert og ikke låst fordi de ikke endrer hva vakten ser (se `docs/runbooks/WPSECFIX3_STOP_CONTROLS.md`). Alle linjene her er `-c <nøkkel>=<verdi>`-par, bortsett fra det ene flagget først.
+ */
 export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
+  "--no-replace-objects",
   "-c", "core.hooksPath=/dev/null",
   "-c", "protocol.allow=never",
-  "-c", "core.fsmonitor=false"
+  "-c", "core.fsmonitor=false",
+  "-c", "i18n.logOutputEncoding=UTF-8",
+  "-c", "log.showRoot=true",
+  "-c", "diff.ignoreSubmodules=none",
+  "-c", "core.quotePath=false"
 ];

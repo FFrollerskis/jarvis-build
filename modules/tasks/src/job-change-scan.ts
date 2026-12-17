@@ -1,0 +1,95 @@
+import type { JobOutputGuard, JobOutputLeak } from "./job-output-guard.ts";
+import type { ExecResult } from "./sandbox.ts";
+
+/**
+ * WP-SECFIX3 (fix1, B-M1): vakten leser det jobben faktisk publiserer.
+ *
+ * Skanningen leser porcelain-tekst fra `git` inne i sandboxen (commit-melding og identitet, så diffene), og alt `git` skriver ut styres av konfig som agenten selv kan skrive (`.git/config`, `.gitattributes`, refs). Derfor:
+ *  - alle lokale git-kall får faste `-c`-verdier og `--no-replace-objects` fra `GIT_LOCAL_HARDENING_ARGS` (git-policy.ts), som har høyere presedens enn repoets konfig;
+ *  - commit-melding og identitet leses som ren tekst (egen `git log`-lesing med `%x00` mellom commits) og skannes med `checkText`, aldri gjennom diff-tolkeren; diffene leses med TOMT format (`--format=`), så ingenting annet enn diff-tekst står igjen der;
+ *  - diffene leses uten tekstkonvertering (`--no-textconv`), uten eksterne programmer og uten rename-deteksjon;
+ *  - en commit som er skrevet i en annen tegnkoding enn UTF-8 kan ikke leses som tekst: jobben stopper lukket (`secret_scan_incomplete`) i stedet for å anta at teksten er ren;
+ *  - HEAD må stå på jobb-branchen: det er den som skannes og den som committes og pushes.
+ *
+ * Kjent begrensning (DEFERRED): vakten leser tekst som git viser frem, ikke selve objektene. Strukturell løsning: objektskanning (`rev-list --objects` + `cat-file --batch`) med differanse mot basen.
+ */
+
+/** Utfører `git <args>` lokalt i sandboxen (med `GIT_LOCAL_HARDENING_ARGS` foran) - samme som `localGit` i kodejobben. */
+export type LocalGit = (args: string[]) => ExecResult | Promise<ExecResult>;
+
+/** Et objekt-id (SHA-1 eller SHA-256) slik `git rev-parse` skriver det ut. */
+export const OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** Diff slik vakten leser den: rå tekst også for binærfiler, uten farger, eksterne diff-programmer, tekstkonvertering og rename-deteksjon, og uten kontekstlinjer (kun tilføyde linjer er nye). */
+const PATCH_ARGS = ["--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0"] as const;
+
+/** Per commit: kodingen i commit-hodet (`%e`, tom for UTF-8), et skilletegn, så identitet og melding. `%x00` avslutter hver commit. Meldingen står aldri i samme utskrift som en diff. */
+const COMMIT_TEXT_FORMAT = "--format=%e%x01%an%n%ae%n%cn%n%ce%n%B%x00";
+const FIELD_SEPARATOR = "\x01";
+const RECORD_SEPARATOR = "\x00";
+
+/**
+ * Utgangspunktet jobb-branchen måles mot: HEAD før agenten kjører. Et tomt repo (ingen commit ennå) har ingen HEAD - da er utgangspunktet det tomme treet, så alt agenten legger til skannes som nytt.
+ * En git-feil (verken «finnes» eller «ingen commit ennå») stopper lukket.
+ */
+export async function resolveBaseSha(git: LocalGit): Promise<string> {
+  const head = await git(["rev-parse", "-q", "--verify", "HEAD"]);
+  if (head.code === 0) {
+    const sha = head.stdout.trim();
+    if (!OBJECT_ID_PATTERN.test(sha)) throw new Error("secret_scan_incomplete");
+    return sha;
+  }
+  if (head.code !== 1) throw new Error("secret_scan_incomplete");
+  const emptyTree = await git(["hash-object", "-t", "tree", "/dev/null"]);
+  const sha = emptyTree.stdout.trim();
+  if (emptyTree.code !== 0 || !OBJECT_ID_PATTERN.test(sha)) throw new Error("secret_scan_incomplete");
+  return sha;
+}
+
+export interface JobChangeScanInput {
+  git: LocalGit;
+  guard: JobOutputGuard;
+  /** Utgangspunktet fra `resolveBaseSha` (før agenten kjørte). */
+  baseSha: string;
+  /** Jobb-branchen (`jarvis/<task_id>`): HEAD må stå på den. */
+  branch: string;
+}
+
+/**
+ * Skanner alt som er i ferd med å bli publisert: commits agenten selv har laget (melding, identitet, hver diff - også mot hver forelder for en sammenslåing) og det som ligger staget (blir jobbens egen commit).
+ * Returnerer første lekkasje, `null` når alt er rent. Kaster `job_head_not_on_branch` når HEAD ikke står på jobb-branchen og `secret_scan_incomplete` når noe ikke kan leses helt (git-feil, avkortet utskrift, ukjent tegnkoding).
+ */
+export async function scanJobChanges(input: JobChangeScanInput): Promise<JobOutputLeak | null> {
+  const { git, guard, baseSha, branch } = input;
+  const read = async (args: string[]): Promise<string> => {
+    const out = await git(args);
+    if (out.code !== 0 || (out.stderr ?? "").includes("[output_truncated]")) throw new Error("secret_scan_incomplete");
+    return out.stdout;
+  };
+
+  const head = await git(["symbolic-ref", "-q", "HEAD"]);
+  if (head.code !== 0 || head.stdout.trim() !== `refs/heads/${branch}`) throw new Error("job_head_not_on_branch");
+
+  // Ingen commit ennå (tomt repo, agenten har ikke committet): bare det staget finnes, og `git log` har ingenting å lese.
+  const born = await git(["rev-parse", "-q", "--verify", "HEAD"]);
+  if (born.code !== 0 && born.code !== 1) throw new Error("secret_scan_incomplete");
+  if (born.code === 0) {
+    const range = `${baseSha}..HEAD`;
+    for (const record of (await read(["log", COMMIT_TEXT_FORMAT, range])).split(RECORD_SEPARATOR)) {
+      const text = record.startsWith("\n") ? record.slice(1) : record; // `git log --format` avslutter hver commit med et linjeskift
+      if (text === "") continue;
+      const separator = text.indexOf(FIELD_SEPARATOR); // formatet har alltid skilletegnet; uten det er «kodingen» hele teksten, som ikke er en UTF-8-betegnelse og stopper lukket under
+      if (!isUtf8Label(text.slice(0, separator))) throw new Error("secret_scan_incomplete");
+      const leak = guard.checkText("commit-message", text.slice(separator + 1));
+      if (leak) return leak;
+    }
+    const historyLeak = guard.checkPatch(await read(["log", "-p", "-m", "--format=", ...PATCH_ARGS, range]));
+    if (historyLeak) return historyLeak;
+  }
+  return guard.checkPatch(await read(["diff", "--cached", ...PATCH_ARGS, baseSha]));
+}
+
+/** Tom (git utelater kodingen for UTF-8) eller en UTF-8-betegnelse; alt annet kan git ha omkodet til noe vakten ikke gjenkjenner. */
+function isUtf8Label(label: string): boolean {
+  return label === "" || /^utf-?8$/i.test(label);
+}

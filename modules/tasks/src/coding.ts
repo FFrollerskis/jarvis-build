@@ -4,6 +4,7 @@ import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
+import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
 import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
@@ -401,8 +402,8 @@ export function createCodingHandler(deps: {
         must("clone", await sandbox.exec("git", netArgs(["clone", "--", cloneUrl, "."]), undefined, await networkEnv()));
       }
       await ctx.assertNotCancelled();
-      // WP-SECFIX3 (S-M2): utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push).
-      const baseSha = (await localGit(["rev-parse", "HEAD"])).stdout.trim();
+      // WP-SECFIX3 (S-M2): utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet (fix1, F7).
+      const baseSha = await resolveBaseSha(localGit);
       must("branch", await run("git", ["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
       const description = await deps.agent.modify(run, task.contract.goal);
@@ -426,18 +427,14 @@ export function createCodingHandler(deps: {
       }
       must("add", await run("git", ["add", "-A"]));
       // WP-SECFIX3 (S-M2): alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
-      const readGit = async (args: string[]): Promise<string> => {
-        const out = await localGit(args);
-        if (out.code !== 0 || (out.stderr ?? "").includes("[output_truncated]")) throw new Error("secret_scan_incomplete");
-        return out.stdout;
-      };
-      const patchArgs = ["--text", "--no-color", "--no-ext-diff", "--no-renames", "-U0"];
-      // `--format` uten `Author:`/`Date:`-etiketter (de ser ut som «navn: verdi» for skanneren) og med et NUL-merke først på hver commit, så en melding aldri kan forveksles med hunk-innhold.
-      const changeLeak = outputGuard.checkPatch(await readGit(["log", "-p", "-m", "--format=%x00%an%n%ae%n%cn%n%ce%n%B", ...patchArgs, `${baseSha}..HEAD`]))
-        ?? outputGuard.checkPatch(await readGit(["diff", "--cached", ...patchArgs, baseSha]));
+      // fix1 (B-M1): commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
+      const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
       if (changeLeak) throw jobOutputLeakError(changeLeak);
       must("commit", await run("git", ["commit", "-m", `jarvis: ${task.contract.goal}`]));
-      let commitSha = (await run("git", ["rev-parse", "HEAD"])).stdout.trim();
+      const revParsed = await run("git", ["rev-parse", "HEAD"]);
+      let commitSha = revParsed.stdout.trim();
+      // fix1 (B-M1): det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
+      if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
       const diff = await localGit(["show", "--stat", "HEAD"]);
       await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", diff.stdout);
       // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
@@ -456,7 +453,8 @@ export function createCodingHandler(deps: {
         if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
         commitSha = published.commitSha;
       } else {
-        must("push", await sandbox.exec("git", netArgs(["push", "origin", `${branch}:${branch}`]), undefined, await networkEnv()));
+        // fix1 (B-M1): pusher den skannede commiten på SHA (aldri `branch:branch`: referansen kan ha flyttet seg siden skanningen), og ingen tagger følger med selv om repoets konfig ber om det.
+        must("push", await sandbox.exec("git", netArgs(["-c", "push.followTags=false", "push", "origin", `${commitSha}:refs/heads/${branch}`]), undefined, await networkEnv()));
       }
       await deps.artifacts.save(task.tenant_id, task.task_id, "pr-proposal", "pr.json",
         JSON.stringify({ branch, title: `jarvis: ${task.contract.goal}`, body: description, merge: "KREVER MENNESKELIG GODKJENNING" }));
