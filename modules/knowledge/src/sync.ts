@@ -6,7 +6,7 @@ import { isFingerprintErased, scanForSecrets } from "@jarvis/core";
 import { KnowledgeSourceError, type KnowledgeRecord, type KnowledgeSource, type KnowledgeUnchangedRecord, type SourceErrorClass } from "./source.ts";
 import { classifyKnowledgeSensitivity, type KnowledgeSensitivity, type KnowledgeTrustLevel } from "./sensitivity.ts";
 import { exceedsCeiling, resolveSourcePolicy, type KnowledgeSourcePolicy } from "./source-policy.ts";
-import { DEFAULT_FULL_RESYNC_HOURS, SyncStateConflictError, findState, generationOf, isFullResyncDue, type KnowledgeSyncStateOptions, type SyncStateScope } from "./sync-state.ts";
+import { DEFAULT_FULL_RESYNC_HOURS, SyncStateConflictError, findState, generationOf, isFullResyncDueFor, type KnowledgeSyncStateOptions, type SyncStateScope } from "./sync-state.ts";
 
 /** UA-2 P0 §9: idempotent sync-rapport - en ny kjøring uten kildeendringer skal være nær no-op. */
 export interface SyncReport {
@@ -380,7 +380,8 @@ export class KnowledgeSyncService {
           const clock = await client.query("SELECT now()::text AS at");
           const at = (clock.rows[0] as { at: string }).at;
           // «Siste fulle lesing» flyttes kun av en kjøring som faktisk leste alt innhold og der ingen post feilet; ellers beholdes det forrige målepunktet (en feilet post leses igjen neste gang fordi dens lagrede versjon ikke stemmer).
-          const fullDone = prepared.full_read && report.failed === 0;
+          // `advance_full_listing: false` (en løpsdel som ikke er den siste, se `force_full`) flytter aldri målepunktet: det flyttes først når HELE løpet er ferdig.
+          const fullDone = prepared.full_read && report.failed === 0 && stateOptions.advance_full_listing !== false;
           const committed = await stateOptions.store.commit(
             scope,
             { kind: "listing_watermark", expected_generation: prepared.generation, cursor: null, watermark_at: at, full_listing_at: fullDone ? at : prepared.previous_full_listing_at },
@@ -412,9 +413,8 @@ export class KnowledgeSyncService {
     return withMemoryTransaction(this.pool, scope.tenant_id, [scope.memory_space_id], async (client) => {
       const snapshot = await options.store.read(scope, client);
       const watermark = findState(snapshot, "listing_watermark");
-      const cursor = findState(snapshot, "listing_cursor");
-      const invalid = (watermark?.invalid ?? null) !== null || (cursor?.invalid ?? null) !== null;
-      const due = isFullResyncDue(now, watermark?.full_listing_at ?? null, invalid, options.full_resync_hours ?? DEFAULT_FULL_RESYNC_HOURS);
+      // `force_full`: kalleren (e-postinntak i deler) har avgjort ÉN gang for hele løpet at alt leses i sin helhet; ellers avgjør tilstanden.
+      const due = options.force_full === true || isFullResyncDueFor(snapshot, now, options.full_resync_hours ?? DEFAULT_FULL_RESYNC_HOURS);
       const watermarkAt = watermark?.watermark_exact ?? null;
       const known: ReadonlyMap<string, string> = due || watermarkAt === null ? new Map<string, string>() : await this.loadKnownVersions(client, scope, watermarkAt);
       return { generation: generationOf(watermark), known, full_read: known.size === 0, previous_full_listing_at: watermark?.full_listing_at ?? null };

@@ -301,13 +301,27 @@ export function isFullResyncDue(now: Date, fullListingAt: Date | null, invalid: 
   return !(ageMs >= -FULL_RESYNC_CLOCK_SKEW_MS && ageMs < hours * 3_600_000);
 }
 
+/**
+ * Er en full lesing forfalt etter dette øyeblikksbildet av tilstanden? Samme regel som tjenesten bruker før hver synk; e-postinntaket i deler bruker den ÉN gang per løp (ikke per del: den første delen flytter ellers målepunktet, og de neste delene ville ikke lenger vært «forfalt»).
+ */
+export function isFullResyncDueFor(snapshot: SyncStateSnapshot, now: Date, hours: number = DEFAULT_FULL_RESYNC_HOURS): boolean {
+  const watermark = findState(snapshot, "listing_watermark");
+  const cursor = findState(snapshot, "listing_cursor");
+  const invalid = (watermark?.invalid ?? null) !== null || (cursor?.invalid ?? null) !== null;
+  return isFullResyncDue(now, watermark?.full_listing_at ?? null, invalid, hours);
+}
+
 /** Det tjenesten (og e-posthåndtereren) får: porten + intervallet. Utelatt = tilstanden er AV og synken er byte-lik før denne pakken. */
 export interface KnowledgeSyncStateOptions {
   store: KnowledgeSyncStateStore;
   /** Timer mellom tvungne fulle innholdslesinger. Utelatt = 168. */
   full_resync_hours?: number;
-  /** Sjekkpunkt som skrives i SAMME transaksjon som dokumentene i denne synken (e-postinntak i deler). Et sjekkpunkt er en ugjennomsiktig markør fra vår egen kode. */
+  /** Sjekkpunkt som skrives i SAMME transaksjon som dokumentene i denne synken (e-postinntak i deler). Et sjekkpunkt er en ugjennomsiktig markør fra vår egen kode; `cursor: null` lukker sjekkpunktet (siste del). */
   checkpoint?: { key: string; cursor: string | null };
+  /** Avgjort av KALLEREN én gang for et løp i flere deler: `true` = denne synken leser alt innhold uten versjonsgenvei, som en forfalt full lesing. Utelatt = tjenesten avgjør selv fra tilstanden (én enkelt synk). */
+  force_full?: boolean;
+  /** `false` = denne synken flytter aldri «siste fulle lesing», selv om den leste alt. Brukes av en løpsdel som ikke er den siste: kun siste del av et løp som var tvunget full, flytter målepunktet. Utelatt = flyttes når synken leste alt og ingenting feilet (som før). */
+  advance_full_listing?: boolean;
 }
 
 /** Fabrikk for worker: `off` gir `undefined` (ingen tilstand, ingen lesing/skriving av den nye tabellen eller kolonnen). */

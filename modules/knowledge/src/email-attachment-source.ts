@@ -40,6 +40,9 @@ interface GmailMessageSummary {
   account: string;
 }
 
+/** WP-UA2a (pkt 6): en melding i vinduet fra `EmailAttachmentKnowledgeSource.fetchWindow()` (kun metadata og meldingstekst). */
+export type EmailMessageSummary = GmailMessageSummary;
+
 /** Detaljen på en side/et bilde som verken OCR eller vision fant innhold i (en deterministisk «tom» side, ikke en feil). */
 const NO_CONTENT_DETAIL = "vision_no_content_found";
 
@@ -141,6 +144,27 @@ export class EmailAttachmentKnowledgeSource implements KnowledgeSource {
    */
   async list(options: KnowledgeListOptions = {}): Promise<KnowledgeListResult> {
     const { messages } = await this.fetchMessages();
+    return this.listMessages(messages, options);
+  }
+
+  /**
+   * WP-UA2a (pkt 6): henter meldingsvinduet ÉN gang (ett `list_messages`-kall) og sorterer det deterministisk (stigende meldings-id), slik at et inntak i deler kan dele det i faste deler og gjenoppta etter et avbrudd. Kaster `KnowledgeSourceError` akkurat som `list()`.
+   * Selve vinduet er kun metadata og meldingstekst fra postkassen (aldri vedleggsinnhold: det hentes først når en del behandles).
+   */
+  async fetchWindow(): Promise<EmailMessageSummary[]> {
+    const { messages } = await this.fetchMessages();
+    return [...messages].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  /**
+   * WP-UA2a (pkt 6): en kilde som behandler KUN disse allerede hentede meldingene (en del av vinduet fra `fetchWindow`): ingen nytt `list_messages`-kall, samme utvinning, samme `partial`-listing, og `tombstone_scope` er nøyaktig disse meldingene - et dokument i en
+   * melding utenfor delen røres aldri av denne delen. Unionen av alle deler gir dermed samme sluttilstand som ett løp over hele vinduet.
+   */
+  forMessages(messages: readonly EmailMessageSummary[]): KnowledgeSource {
+    return { source_type: this.source_type, source_instance_id: this.source_instance_id, list: (options: KnowledgeListOptions = {}) => this.listMessages(messages, options) };
+  }
+
+  private async listMessages(messages: readonly GmailMessageSummary[], options: KnowledgeListOptions): Promise<KnowledgeListResult> {
     const records: KnowledgeRecord[] = [];
     const skipped: SkippedRecord[] = [];
     const unchanged: KnowledgeUnchangedRecord[] = [];
