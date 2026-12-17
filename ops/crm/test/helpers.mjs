@@ -119,6 +119,42 @@ export function captureIo() {
   return { io: { out: (s) => out.push(String(s)), err: (s) => err.push(String(s)) }, out: () => out.join(""), err: () => err.join("") };
 }
 
+// ---- tabeller i Markdown-rapporten
+const BACKSLASH = String.fromCharCode(92);
+/** Celler i én tabellrad (`| a | b |`): en omvendt skråstrek escaper tegnet etter seg, så `\|` er ikke en celleskiller. */
+export function splitCells(line) {
+  const cells = [];
+  let cur = "";
+  for (let i = 1; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === BACKSLASH) {
+      cur += ch + (line[i + 1] ?? "");
+      i += 1;
+    } else if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  return cells;
+}
+/** Alle tabeller i en Markdown-tekst: `{ header, separator, rows }` med cellene som lister. */
+export function tablesOf(text) {
+  const lines = text.split("\n");
+  const tables = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!lines[i].startsWith("|")) continue;
+    const block = [];
+    while (i < lines.length && lines[i].startsWith("|")) {
+      block.push(lines[i]);
+      i += 1;
+    }
+    tables.push({ header: splitCells(block[0]), separator: splitCells(block[1]), rows: block.slice(2).map(splitCells) });
+  }
+  return tables;
+}
+/** Tabellen hvis første overskriftscelle er `firstHeader` (eller undefined). */
+export const tableWith = (text, firstHeader) => tablesOf(text).find((t) => t.header[0] === firstHeader);
+
 // ---- øyeblikksbilder (kilden skal være uendret etter en kjøring)
 /** Sortert liste av alle oppføringer under `root` med type og (for filer) størrelse og sha256 av innholdet. */
 export function snapshot(root) {

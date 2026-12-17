@@ -360,7 +360,7 @@ export function parseLimit(name, text, hard) {
   return n;
 }
 
-/** Leser en JSON-fil med størrelsestak (en fil over taket leses aldri). */
+/** Leser en JSON-fil med størrelsestak (en fil over taket leses aldri). En innledende byte-order-mark (U+FEFF) tåles: en mapping.json redigert for hånd i en Windows-editor får gjerne en. */
 export function readJsonFile(path, maxBytes, what) {
   let st;
   try {
@@ -377,7 +377,7 @@ export function readJsonFile(path, maxBytes, what) {
     throw new ToolError("input_unreadable", `${what} kan ikke leses (${errCode(e)})`);
   }
   try {
-    return JSON.parse(text);
+    return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     throw new ToolError("input_invalid", `${what} er ikke gyldig JSON`);
   }

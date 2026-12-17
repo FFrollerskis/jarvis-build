@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CATEGORIES, DECISIONS, REASON_CODES, REPO_ROOT, RISKS, ToolError, canonicalJson } from "../crm-common.mjs";
 import { evaluateGate } from "../crm-import-gate.mjs";
 import { MAPPING_FILE, MAPPING_SCHEMA_VERSION, MappingError, REPORT_FILE, USAGE, applyMapping, emptyEntry, escapeMd, initialMapping, loadComponentIds, main, renderReport } from "../crm-report.mjs";
-import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, reseal, snapshot, writeTree } from "./helpers.mjs";
+import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, reseal, snapshot, tableWith, tablesOf, writeTree } from "./helpers.mjs";
 
 /**
  * WP-JX4a (JX4-04): rapportmalen. Verktøyet forhåndsutfyller alt som `undecided`; mapping.json er lukket; all tekst fra inventaret og mappingen kommer ut escapet og skannet; Business Graph-feltene står TOMME (JX4b).
@@ -56,38 +56,6 @@ function readEscaped(text) {
   return out;
 }
 const flatten = (s) => s.replace(BREAKS_ALL, " ");
-
-// ---- tabeller i rapporten
-function splitCells(line) {
-  const cells = [];
-  let cur = "";
-  for (let i = 1; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === BS) {
-      cur += ch + (line[i + 1] ?? "");
-      i += 1;
-    } else if (ch === "|") {
-      cells.push(cur.trim());
-      cur = "";
-    } else cur += ch;
-  }
-  return cells;
-}
-function tablesOf(text) {
-  const lines = text.split("\n");
-  const tables = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!lines[i].startsWith("|")) continue;
-    const block = [];
-    while (i < lines.length && lines[i].startsWith("|")) {
-      block.push(lines[i]);
-      i += 1;
-    }
-    tables.push({ header: splitCells(block[0]), separator: splitCells(block[1]), rows: block.slice(2).map(splitCells) });
-  }
-  return tables;
-}
-const tableWith = (text, firstHeader) => tablesOf(text).find((t) => t.header[0] === firstHeader);
 
 // ---- inventar og mapping
 let miniInv;
