@@ -137,13 +137,13 @@ describe("vitestRunner: den ekte løperen videresender tidsfristen og påstandsk
     timeouts.set(task.name, task.timeout);
   });
   it("referanse: en vanlig test uten egen tidsfrist", () => {
-    expect(true).toBe(true);
+    expect(timeouts).toBeInstanceOf(Map);
   });
   vitestRunner.test("ZZ ekte løper med tidsfrist", async () => {
-    expect(1).toBe(1);
+    expect(timeouts).toBeInstanceOf(Map);
   }, 123_456);
   vitestRunner.test("ZZ ekte løper uten tidsfrist", async () => {
-    expect(1).toBe(1);
+    expect(timeouts).toBeInstanceOf(Map);
   });
   it("tidsfristen følger testen, uten tidsfrist gjelder konfigurasjonens, og hasAssertions slår på påstandskravet for testen som kjører", () => {
     expect(timeouts.get("ZZ ekte løper med tidsfrist")).toBe(123_456);
