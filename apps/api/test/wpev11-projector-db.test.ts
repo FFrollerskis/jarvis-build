@@ -316,10 +316,11 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
   it("strategihistorikken per (domene, beslutningsslag, strategi) er RÅDGIVENDE: tre kontrollerte forbedringer av `creative` gir signalet `review_candidate` (et signal til eieren), aldri en tillatelse", async () => {
     const record = await reader.trackRecord({ tenant_id: tenant, memory_space_id: "business" }, { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" });
     expect(record).toEqual({
-      key: { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" }, observations: 9, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate",
+      key: { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" }, observations: 9, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate", truncated: false,
       claims: { improved: 3, worsened: 0, no_detectable_change: 0, observed_after: 4, insufficient_evidence: 2 }
     });
-    expect(Object.values(record).filter((v) => typeof v === "boolean")).toEqual([]);
+    // den eneste boolske verdien er avkortingsmarkøren (L-1); ingenting i svaret kan leses som en tillatelse
+    expect(Object.entries(record).filter(([, v]) => typeof v === "boolean").map(([name]) => name)).toEqual(["truncated"]);
   });
 });
 

@@ -33,7 +33,7 @@ import type { LedgerScope } from "./store.ts";
 
 /** Tak for observasjoner som påstandstelling og historikk leser per kall; en lengre historikk gir `truncated: true`, aldri en stille avkorting. */
 export const OBSERVATION_SCAN_CAP = 5000;
-/** Tak for beslutninger i en strategihistorikk. */
+/** Tak for beslutninger i en strategihistorikk (de nyeste leses; har strategien flere, er `truncated: true` i svaret, L-1). */
 export const STRATEGY_DECISION_CAP = 1000;
 /** Største side en markørlesing returnerer. */
 export const MAX_PAGE = 500;
@@ -134,10 +134,13 @@ export class PgOutcomeLedgerReader implements OutcomeLedgerReader {
     if (!parsedKey.success) throw new OutcomeLedgerError("invalid_input");
     const key = parsedKey.data;
     return store.inScope(this.pool, scope, async (client) => {
-      const decisions = await store.decisionsOfStrategy(client, scope, key, STRATEGY_DECISION_CAP);
+      // én mer enn taket: er den der, finnes det eldre beslutninger som ikke leses, og svaret sier det (`truncated`) i stedet for å avkorte stille (L-1)
+      const fetched = await store.decisionsOfStrategy(client, scope, key, STRATEGY_DECISION_CAP + 1);
+      const truncated = fetched.length > STRATEGY_DECISION_CAP;
+      const decisions = fetched.slice(0, STRATEGY_DECISION_CAP);
       const observations = await store.observationsOfDecisions(client, scope, decisions.map((d) => d.id));
       const assessed = (await assessObservations(client, scope, observations)).filter((a) => !a.superseded);
-      return buildTrackRecord(key, assessed.map((a) => ({ assessment: a.assessment, outcome_state: a.record.outcome_state, experiment_id: a.record.experiment_id })));
+      return buildTrackRecord(key, assessed.map((a) => ({ assessment: a.assessment, outcome_state: a.record.outcome_state, experiment_id: a.record.experiment_id })), truncated);
     });
   }
 

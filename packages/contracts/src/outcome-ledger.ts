@@ -489,6 +489,8 @@ export type OutcomeClaimCounts = z.infer<typeof ClaimCountsSchema>;
 /**
  * Historikk per (domene, beslutningsslag, strategi). `observations` og `claims` er per OBSERVASJON; `controlled_improved` er antallet DISTINKTE eksperimenter med minst ett kontrollert `improved` (F-A6: duplikater og flere armer av ett eksperiment er én evidens).
  * `trust_signal` er RÅDGIVENDE: ingen boolsk verdi her kan leses som tillatelse, og ingenting endrer budsjett, autonominivå, modellvei, porter eller terskler.
+ * `truncated` (L-1) er den ENESTE boolske verdien og er en avkortingsmarkør, aldri en tillatelse: den er `true` når strategien har flere beslutninger enn leseren leser per kall (de `STRATEGY_DECISION_CAP` nyeste). De eldste beslutningene og observasjonene deres er da IKKE
+ * med i tellingene eller i `trust_signal`: en eldre negativ observasjon kan mangle, så `hold` og `review_candidate` er da ikke et bevis på at ingen negative finnes (signalet kan fortsatt bare senke tillit). En forbruker MÅ lese feltet før den bruker signalet.
  */
 export const OutcomeTrackRecordSchema = z
   .object({
@@ -497,7 +499,8 @@ export const OutcomeTrackRecordSchema = z
     claims: ClaimCountsSchema,
     controlled_improved: CountSchema,
     negative_observed: CountSchema,
-    trust_signal: OutcomeTrustSignalSchema
+    trust_signal: OutcomeTrustSignalSchema,
+    truncated: z.boolean()
   })
   .strict();
 export type OutcomeTrackRecord = z.infer<typeof OutcomeTrackRecordSchema>;

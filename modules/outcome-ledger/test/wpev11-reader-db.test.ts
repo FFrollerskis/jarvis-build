@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { OutcomeDecisionRecord, OutcomeExperimentRecord, OutcomeObservationInput, OutcomeObservationRecord, OutcomeReadScope, OutcomeWriteContext, OutcomeWriteResult } from "@jarvis/contracts";
-import { OutcomeLedgerError, OBSERVATION_SCAN_CAP, PgOutcomeLedgerReader } from "../src/index.ts";
+import { OutcomeLedgerError, OBSERVATION_SCAN_CAP, PgOutcomeLedgerReader, STRATEGY_DECISION_CAP } from "../src/index.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
 import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
 import { PERSON_A, PERSON_B, TENANT_A, TENANT_B, TIMES, actionInput, ctx, decisionInput, experimentInput, observationInput } from "./support/fixtures.ts";
@@ -246,7 +246,8 @@ describe("strategihistorikk og erfaringsmotor (rådgivende)", () => {
     expect((await reader.trackRecord(scopeA(), key("hist_two"))).trust_signal).toBe("hold");
     const bad = await reader.trackRecord(scopeA(), key("hist_bad"));
     expect(bad).toMatchObject({ observations: 5, controlled_improved: 4, negative_observed: 1, trust_signal: "lower" });
-    expect(Object.keys(bad).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "trust_signal"]);
+    expect(Object.keys(bad).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "truncated", "trust_signal"]);
+    expect(good.truncated).toBe(false);
   });
 
   it("uavhengighet (F-A6): tre armer i ÉTT eksperiment og tre duplikater på én arm er ÉN evidens (hold); tre distinkte eksperimenter er review_candidate", async () => {
@@ -332,6 +333,37 @@ describe("strategihistorikk og erfaringsmotor (rådgivende)", () => {
     expect((await reader.trackRecord(scopeA("project"), key("hist_scoped"))).observations).toBe(0);
     expect((await reader.trackRecord(scopeA(), key("hist_unknown_strategy"))).trust_signal).toBe("hold");
     await expect(reader.trackRecord(scopeA(), { domain: "ads", decision_kind: "Bad Kind", strategy_key: "x" } as never)).rejects.toMatchObject({ reason: "invalid_input" });
+  });
+
+  it("taket på 1000 beslutninger (L-1): nøyaktig 1000 gir truncated false og den eldste forverringen teller; 1001 gir truncated true (aldri en stille avkorting), og den eldste leses da ikke", async () => {
+    expect(STRATEGY_DECISION_CAP).toBe(1000);
+    const c = ctx({ tenant_id: TENANT_B, person_id: PERSON_B, memory_space_id: "home" });
+    const scope = scopeB("home");
+    const strategy = key("hist_cap");
+    // den ELDSTE beslutningen har en negativ observasjon (verifikatoren sa FAILED, uten eksperiment); alle de andre har ingen observasjoner
+    const oldest = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("cap-dec"), strategy_key: strategy.strategy_key })));
+    must(await recorder.recordObservation(c, observationInput(oldest.id, undefined, undefined, { idempotency_key: k("cap-obs"), method: "none", outcome_state: "FAILED" })));
+    const addNewer = async (from: number, to: number): Promise<void> => {
+      await db.adminPool.query(
+        `INSERT INTO outcome_ledger_decisions (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, domain, decision_kind, strategy_key, subject_kind, subject_id, risk_class,
+            expected_metric_key, expected_direction, expected_window_days, decided_at)
+         SELECT 'odc_' || lpad(to_hex(g + 700000), 32, '0'), $1, 'home', $2, 'growth_experiment_projector', 'task-bulk', 'session-bulk', 'cap-' || g, repeat('c', 64), 'ads', 'ad_variant_test', $3, 'campaign', 'campaign-' || g, 'B',
+            'ctr', 'increase', 7, '2026-03-02T01:00:00Z'
+           FROM generate_series($4::int, $5::int) AS g`,
+        [TENANT_B, PERSON_B, strategy.strategy_key, from, to]
+      );
+    };
+    // 1 + 999 = nøyaktig taket: alt leses, ingenting er avkortet, og den eldste forverringen er med
+    await addNewer(1, 999);
+    expect(await adminCount(db.adminPool, "outcome_ledger_decisions", "tenant_id = $1 AND memory_space_id = 'home' AND strategy_key = $2", [TENANT_B, strategy.strategy_key])).toBe(STRATEGY_DECISION_CAP);
+    expect(await reader.trackRecord(scope, strategy)).toMatchObject({ observations: 1, negative_observed: 1, trust_signal: "lower", truncated: false });
+    // 1 + 1000 = ÉN over taket: de 1000 nyeste leses, den eldste faller ut av tellingen (og dermed av signalet), og flagget sier det
+    await addNewer(1000, 1000);
+    const cut = await reader.trackRecord(scope, strategy);
+    expect(cut).toMatchObject({ observations: 0, negative_observed: 0, controlled_improved: 0, trust_signal: "hold", truncated: true });
+    // et annet rom og en annen strategi i samme tenant er upåvirket
+    expect(await reader.trackRecord(scopeB("personal"), strategy)).toMatchObject({ observations: 0, truncated: false });
+    expect(await reader.trackRecord(scope, key("hist_cap_other"))).toMatchObject({ observations: 0, truncated: false });
   });
 });
 

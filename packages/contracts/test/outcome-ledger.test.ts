@@ -265,7 +265,19 @@ describe("strengt: ukjente felt, fritekst og ikke-endelige tall avvises", () => 
     }
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, treatment: { n: 1.5, value: 1 } }).success).toBe(false);
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, treatment: { n: -1, value: 0 } }).success).toBe(false);
-    expect(OutcomeTrackRecordSchema.safeParse({ key: { domain: "ads", decision_kind: "kk", strategy_key: "ss" }, observations: Number.NaN, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold" }).success).toBe(false);
+    // basisen er gyldig (inkl. `truncated`), så avvisningen under skyldes NaN og ikke en manglende nøkkel
+    const trackRecord = { key: { domain: "ads", decision_kind: "kk", strategy_key: "ss" }, observations: 0, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold", truncated: false };
+    expect(OutcomeTrackRecordSchema.safeParse(trackRecord).success).toBe(true);
+    expect(OutcomeTrackRecordSchema.safeParse({ ...trackRecord, observations: Number.NaN }).success).toBe(false);
+  });
+
+  it("strategihistorikken bærer `truncated` (L-1): påkrevd og boolsk, så en avkortet historikk aldri kan utelates eller gis en annen form enn ja/nei", () => {
+    const record = { key: { domain: "ads", decision_kind: "kk", strategy_key: "ss" }, observations: 3, claims: { improved: 3, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate" };
+    expect(OutcomeTrackRecordSchema.safeParse({ ...record, truncated: false }).success).toBe(true);
+    expect(OutcomeTrackRecordSchema.safeParse({ ...record, truncated: true }).success).toBe(true);
+    expect(OutcomeTrackRecordSchema.safeParse(record).success).toBe(false);
+    for (const bad of [undefined, null, "true", "false", 0, 1]) expect(OutcomeTrackRecordSchema.safeParse({ ...record, truncated: bad }).success, String(bad)).toBe(false);
+    expect(OutcomeTrackRecordSchema.safeParse({ ...record, truncated: false, extra: 1 }).success).toBe(false);
   });
 
   it("minste utvalg per arm: gulvet er 30 (D-497, ett utvalg under det bærer ingen normaltilnærming) og taket er 1 000 000 000", () => {

@@ -74,7 +74,19 @@ describe("trustSignalOf: sannhetstabell", () => {
 describe("buildTrackRecord", () => {
   it("tom historikk: ingen observasjoner, alle tellere 0 og hold", () => {
     const r = buildTrackRecord(KEY, []);
-    expect(r).toEqual({ key: KEY, observations: 0, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold" });
+    expect(r).toEqual({ key: KEY, observations: 0, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold", truncated: false });
+  });
+
+  it("truncated (L-1): standard false; kalleren som vet at historikken er avkortet oppgir true; det endrer verken tellinger eller signal og består skjemaet", () => {
+    const items = [...controlledImproved(3), item("worsened", false)];
+    const whole = buildTrackRecord(KEY, items);
+    const cut = buildTrackRecord(KEY, items, true);
+    expect(whole.truncated).toBe(false);
+    expect(buildTrackRecord(KEY, items, false)).toEqual(whole);
+    expect(cut.truncated).toBe(true);
+    expect({ ...cut, truncated: false }).toEqual(whole);
+    expect(OutcomeTrackRecordSchema.parse(cut)).toEqual(cut);
+    expect(buildTrackRecord(KEY, [], true)).toEqual({ key: KEY, observations: 0, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold", truncated: true });
   });
 
   it("teller hver påstand, og resultatet består kontraktens strenge skjema", () => {
@@ -231,10 +243,13 @@ describe("«dårligere annonseutfall senker tillit og øker aldri budsjett»", (
       }
     };
     collect(record);
-    expect(Object.keys(record).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "trust_signal"]);
+    expect(Object.keys(record).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "truncated", "trust_signal"]);
     for (const k of keys) expect(k, k).not.toMatch(/budget|allow|permit|grant|limit|autonomy|route|threshold|gate|enable|approve/i);
-    // ingen boolsk verdi på toppnivået som kan leses som en rettighet
-    for (const v of Object.values(record)) expect(typeof v).not.toBe("boolean");
+    // ingen boolsk verdi på toppnivået som kan leses som en rettighet; det ENESTE unntaket er avkortingsflagget `truncated` (L-1), som sier at historikken er ufullstendig og aldri kan leses som en tillatelse
+    for (const [name, v] of Object.entries(record)) {
+      if (name === "truncated") expect(typeof v).toBe("boolean");
+      else expect(typeof v, name).not.toBe("boolean");
+    }
   });
 
   it("pakkens kjøretidsflater har ingen funksjon eller konstant som handler om budsjett, autonomi, modellvei eller terskler", () => {
