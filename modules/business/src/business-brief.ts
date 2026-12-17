@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { deliverChunkedTextViaTelegramDetailed, type BriefItem, type BriefSource, type ToolGateway } from "@jarvis/tool-gateway";
@@ -271,21 +271,25 @@ export async function runBusinessWeeklyBriefForAllTenants(
   identityFor: (tenantId: string) => IdentityContext,
   memorySpace: MemorySpace = "business"
 ): Promise<BusinessWeeklyBriefDeliveryResult> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org. Briefen går til EIEREN med eierens identitet, så en ekstern org tas ikke med i `enforce`: `generateWeeklyBrief` kalles aldri for den, og `attempted` teller kun
+  // tenanter der briefen faktisk ble forsøkt (en policy-ekskludert org er IKKE en feil). Uten installert runtime er begge krokene rene gjennomløp.
+  const tenantIds = await sweepTargets("business-weekly-brief", () => listBusinessTenantIds(pool, 200));
   const result: BusinessWeeklyBriefDeliveryResult = { attempted: 0, delivered: 0, chunks_sent: 0, errors: [] };
   for (const tenantId of tenantIds) {
-    result.attempted += 1;
     try {
-      const brief = await generateWeeklyBrief(pool, tenantId, memorySpace);
-      const delivery = await deliverChunkedTextViaTelegramDetailed(
-        gateway,
-        identityFor(tenantId),
-        renderWeeklyBrief(brief),
-        `business-weekly-brief-${tenantId}-${brief.generated_at}`
-      );
-      result.chunks_sent += delivery.chunks_sent;
-      if (delivery.ok) result.delivered += 1;
-      else result.errors.push(`${tenantId}:delivery_failed`);
+      await inOrgRuntime("business-weekly-brief", tenantId, async () => {
+        result.attempted += 1;
+        const brief = await generateWeeklyBrief(pool, tenantId, memorySpace);
+        const delivery = await deliverChunkedTextViaTelegramDetailed(
+          gateway,
+          identityFor(tenantId),
+          renderWeeklyBrief(brief),
+          `business-weekly-brief-${tenantId}-${brief.generated_at}`
+        );
+        result.chunks_sent += delivery.chunks_sent;
+        if (delivery.ok) result.delivered += 1;
+        else result.errors.push(`${tenantId}:delivery_failed`);
+      });
     } catch (err) {
       // Én tenant sin feil skal aldri velte hele sveipet for andre tenants (samme disiplin som open-loop-sweep.ts).
       result.errors.push(`${tenantId}:${err instanceof Error ? `${err.name}:${err.message.slice(0, 120)}` : "unknown_error"}`);

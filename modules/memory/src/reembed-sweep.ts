@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { listAllTenantIds, listTenantMemorySpaces } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { upsertVector, type VectorRefKind } from "./vectors.ts";
@@ -38,27 +38,38 @@ export async function runMemoryReembedSweepForAllTenants(
   const summary: ReembedSweepSummary = { embeddedByTenant: {}, failed: [], truncated: false };
   let remaining = maxRows;
 
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Vektorfyllingen går gjennom en embedding-leverandør (lokal), så sveipet er `uses_model` i registeret: en ekstern org
+  // tas ikke med i `enforce` (en policy-ekskludert org er IKKE en feil). Grensen `remaining` sjekkes FØR hver tenant, utenfor kroken.
+  const tenantIds = await sweepTargets("memory-reembed-sweep", () => listAllTenantIds(pool, 200));
   for (const tenantId of tenantIds) {
     if (remaining <= 0) { summary.truncated = true; break; }
-    let spaces: string[];
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
+      await inOrgRuntime("memory-reembed-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
+          return;
+        }
+        for (const space of spaces) {
+          if (remaining <= 0) { summary.truncated = true; break; }
+          try {
+            const n = await reembedSpace(pool, provider, tenantId, space as MemorySpace, remaining, batchSize);
+            remaining -= n;
+            if (n > 0) summary.embeddedByTenant[`${tenantId}:${space}`] = n;
+          } catch (err) {
+            const failure = { tenant_id: tenantId, memory_space_id: space, error: (err as Error).message.slice(0, 200) };
+            summary.failed.push(failure);
+            console.error(JSON.stringify({ msg: "memory_reembed_sweep_failed", ...failure }));
+          }
+        }
+      });
     } catch (err) {
-      summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
-      continue;
-    }
-    for (const space of spaces) {
-      if (remaining <= 0) { summary.truncated = true; break; }
-      try {
-        const n = await reembedSpace(pool, provider, tenantId, space as MemorySpace, remaining, batchSize);
-        remaining -= n;
-        if (n > 0) summary.embeddedByTenant[`${tenantId}:${space}`] = n;
-      } catch (err) {
-        const failure = { tenant_id: tenantId, memory_space_id: space, error: (err as Error).message.slice(0, 200) };
-        summary.failed.push(failure);
-        console.error(JSON.stringify({ msg: "memory_reembed_sweep_failed", ...failure }));
-      }
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
+      summary.failed.push(failure);
+      console.error(JSON.stringify({ msg: "memory_reembed_sweep_failed", ...failure }));
     }
   }
   console.log(JSON.stringify({ msg: "memory_reembed_sweep_done", model: provider.model, embedded: summary.embeddedByTenant, failed: summary.failed.length, truncated: summary.truncated }));

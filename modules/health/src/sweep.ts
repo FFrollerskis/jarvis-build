@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listAllTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, sweepTargets } from "@jarvis/core";
 import type { HealthService } from "./service.ts";
 
 /**
@@ -37,12 +37,15 @@ export async function runHealthRetentionSweepForAllTenants(
   pool: pg.Pool,
   health: HealthService
 ): Promise<HealthRetentionSweepResult> {
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONSSVEIP: en policy-ekskludert org (IKKE en feil) får ingen sletting etter policy i dette sveipet.
+  const tenantIds = await sweepTargets("health-retention-sweep", () => listAllTenantIds(pool, 200));
   const result: HealthRetentionSweepResult = { succeeded: 0, purgedByTenant: {}, failed: [] };
   for (const tenantId of tenantIds) {
     try {
-      result.purgedByTenant[tenantId] = await health.purgeExpiredObservations(tenantId);
-      result.succeeded += 1;
+      await inOrgRuntime("health-retention-sweep", tenantId, async () => {
+        result.purgedByTenant[tenantId] = await health.purgeExpiredObservations(tenantId);
+        result.succeeded += 1;
+      });
     } catch (err) {
       // Én tenant sin purge-feil skal aldri velte hele sveipet for andre tenants
       // - men den skal heller ALDRI forsvinne stille (se JSDoc over).

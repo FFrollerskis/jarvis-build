@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { IdentityContext, RunCorrelation, SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { GmailIngressStats, SupportEmailService } from "./email-ingress.ts";
 
 /**
@@ -25,7 +25,8 @@ export async function runSupportInboxSyncForAllTenants(
   /** WP-K (JARVIS-054): kjøringens oppgave-/spor-ID (`ScheduledRun`) - ender i revisjonsradene og policy-journalen til `person_id: "system"`-kallet. */
   correlation?: Partial<RunCorrelation>
 ): Promise<Record<string, GmailIngressStats>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("support-inbox-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, GmailIngressStats> = {};
   for (const tenantId of tenantIds) {
     const identity: IdentityContext = {
@@ -34,7 +35,9 @@ export async function runSupportInboxSyncForAllTenants(
       channel: "api", auth_strength: "active"
     };
     try {
-      results[tenantId] = await emailService.ingestFromGmail(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      await inOrgRuntime("support-inbox-sync", tenantId, async () => {
+        results[tenantId] = await emailService.ingestFromGmail(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      });
     } catch (err) {
       console.error(JSON.stringify({
         msg: "support_inbox_sync_tenant_failed", tenant_id: tenantId,
