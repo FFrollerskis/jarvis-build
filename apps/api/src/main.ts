@@ -10,6 +10,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
@@ -206,6 +207,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess, migrasjon 300) - KUN med JARVIS_WORKER_REGISTRY=on (eksakt). AV: `null`, ingen tabell leses eller skrives, ingen timer, ingen observatør og ingen ny loggline (identisk med main).
   // PÅ med en ugyldig verdi (intervall, disk-sti, bygg-id) stopper oppstarten (fail closed; kun problemkodene i meldingen).
   const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
+  // WP-SECFIX2 (F4-4 d): hvilke EKSTRA verter nettleseren kan nå Voice Gateway på (CSP `connect-src`; sidens egen vert er alltid med). Tom/manglende = ingen. Ugyldig verdi (jokertegn, skjema, sti, ugyldig port, IPv6-literal) stopper oppstarten (fail closed; kun koden og eventuelt årsaken i loggen, aldri verdien).
+  const voiceGatewayHosts = parseVoiceGatewayHosts(process.env["JARVIS_VOICE_GATEWAY_HOSTS"]);
+  if (!voiceGatewayHosts.ok) {
+    console.error(JSON.stringify({
+      msg: "voice_gateway_hosts_invalid_refusing_to_start", code: voiceGatewayHosts.code, ...(voiceGatewayHosts.reason !== undefined ? { reason: voiceGatewayHosts.reason } : {})
+    }));
+    process.exit(1);
+  }
   // WP-E1 (UA-5, JARVIS-068): incident-produsentene (AV som standard) - parses tidlig, fordi driftsstatus-verktøyet (`executive.get_infra_status`) og produsent-løkka begge leser den.
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
@@ -1691,6 +1700,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // Del 2 (JARVIS-065): den validerte eier-identiteten fyller visningsfeltene i /chat, /dashboard og /voice
     // (aldri autoritet - den kommer fra et verifisert grant). Uten denne svarer sidene 503 `owner_not_configured`.
     owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id },
+    // WP-SECFIX2 (F4-4 d): eksakte, konfigurerte verter for Voice Gateway i sidenes CSP (ved siden av sidens egen vert).
+    voiceGatewayHosts: voiceGatewayHosts.hosts,
     // WP-E1 review (M3): eier-porten for incident-livssyklus, reparasjon, driftsoversikt og skymutasjoner = DET SAMME predikatet som kontrollsentrene (`ownerPredicate`), bygget fra DEN SAMME `ownerAuthority`
     // som Policy Gateway. Ingen egen sammenligning her - uten verdien nektes alle (`owner_required`).
     ownerGate: ownerPredicate(ownerAuthority),

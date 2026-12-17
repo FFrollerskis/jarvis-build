@@ -8,6 +8,8 @@ import { TrustAuditDedupe, postureEvidenceAggSql, trustCheck } from "./device-tr
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 // N-H1 (fiks-runde 2): egen importlinje (ikke i kontraktimporten over), så en stablet gren som utvider den linjen flettes uten konflikt
 import { isNewDeviceId } from "@jarvis/contracts";
+// WP-SECFIX2 (F1-5): egen importlinje for formålsbindingen av enhetsbeviset (ÉN delt meldingsbygger i kontraktene, ingen kopi her)
+import { buildDeviceProofMessage, isDeviceProofPurpose, type DeviceProofPurpose } from "@jarvis/contracts";
 
 /**
  * D-131b (uavhengig arkitektkontroll av PR #79, HEAD 72c4d0e - TOCTOU-funn):
@@ -61,6 +63,83 @@ export function assertEd25519PublicKeyPem(pem: string): KeyObject {
 }
 
 /**
+ * WP-SECFIX2 (fiksrunde 1, F3): kastes av `canonicalDeviceKeyPem` når teksten ikke er nøyaktig én gyldig offentlig-nøkkel-blokk (privat nøkkel, flere blokker, tekst rundt, kontrolltegn, uvanlig lengde, ugyldig innhold).
+ * Innrullering svarer `invalid_public_key` (400), og teksten lagres aldri.
+ */
+export class InvalidDeviceKeyError extends Error {
+  constructor() {
+    super("invalid_public_key");
+    this.name = "InvalidDeviceKeyError";
+  }
+}
+
+/** Øvre grense for lengden på en innkommende nøkkeltekst. En Ed25519-nøkkel er 113 tegn; grensen gir romslig plass til blanke og stopper alt uvanlig langt før noe parses. */
+export const DEVICE_KEY_PEM_MAX_LENGTH = 1024;
+const PUBLIC_KEY_PEM_HEADER = "-----BEGIN PUBLIC KEY-----";
+const PUBLIC_KEY_PEM_FOOTER = "-----END PUBLIC KEY-----";
+const BASE64_BODY = /^[A-Za-z0-9+/=\s]+$/;
+
+/**
+ * WP-SECFIX2 (fiksrunde 1, F3): den KANONISKE teksten for en innkommende enhetsnøkkel: `-----BEGIN PUBLIC KEY-----`, SPKI-kroppen i 64-tegns linjer og ett linjeskift på slutten (slik Node og nettleseren skriver den). Samme nøkkel gir alltid
+ * samme tekst, uansett linjeskift, blanke eller linjelengde i det klienten sendte, så lagringsavtrykket (`fingerprintPem`, SHA-256 av teksten) ikke kan varieres med skrivemåten.
+ *
+ * Strengere enn `assertEd25519PublicKeyPem` (som `createPublicKey` gjør løs): teksten må være NØYAKTIG én `PUBLIC KEY`-blokk, uten tekst, kommentarer eller PEM-hoder rundt, uten kontrolltegn (også NUL, som Postgres avviser) og uten tegn
+ * utenfor ASCII, ikke lengre enn `DEVICE_KEY_PEM_MAX_LENGTH`, og kroppen må være nøyaktig en Ed25519 SPKI-nøkkel. En privat nøkkel, to blokker eller en annen etikett gir `InvalidDeviceKeyError`; en gyldig nøkkel av annen type gir
+ * `UnsupportedDeviceKeyError`. Kun for NYE innkommende nøkler: eldre rader leses uendret (ingen migrasjon).
+ */
+export function canonicalDeviceKeyPem(pem: string): string {
+  if (typeof pem !== "string" || pem.length === 0 || pem.length > DEVICE_KEY_PEM_MAX_LENGTH) throw new InvalidDeviceKeyError();
+  for (let index = 0; index < pem.length; index += 1) {
+    const code = pem.charCodeAt(index);
+    // Kun synlig ASCII og de vanlige blanke (linjeskift, vognretur, tabulator, mellomrom).
+    if (!(code === 0x0a || code === 0x0d || code === 0x09 || (code >= 0x20 && code <= 0x7e))) throw new InvalidDeviceKeyError();
+  }
+  const trimmed = pem.trim();
+  if (!trimmed.startsWith(PUBLIC_KEY_PEM_HEADER) || !trimmed.endsWith(PUBLIC_KEY_PEM_FOOTER)) throw new InvalidDeviceKeyError();
+  const body = trimmed.slice(PUBLIC_KEY_PEM_HEADER.length, trimmed.length - PUBLIC_KEY_PEM_FOOTER.length);
+  if (!BASE64_BODY.test(body)) throw new InvalidDeviceKeyError();
+  const der = Buffer.from(body.replace(/\s+/g, ""), "base64");
+  let key: KeyObject;
+  try {
+    key = createPublicKey({ key: der, format: "der", type: "spki" });
+  } catch {
+    throw new InvalidDeviceKeyError();
+  }
+  if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") throw new UnsupportedDeviceKeyError(key.asymmetricKeyType);
+  // Kroppen skal være NØYAKTIG nøkkelens SPKI (ingen ekstra byte etter nøkkelen).
+  if (!der.equals(key.export({ type: "spki", format: "der" }))) throw new InvalidDeviceKeyError();
+  return key.export({ type: "spki", format: "pem" }).toString();
+}
+
+/** Den kanoniske teksten for en tekst som kan stå i en eldre rad (løs lesing hvis den strenge nekter), eller `null` når den ikke er en Ed25519-nøkkel. */
+function canonicalOrLooseDeviceKeyPem(pem: string): string | null {
+  try {
+    return canonicalDeviceKeyPem(pem);
+  } catch {
+    // en eldre rad kan stå i en skrivemåte den strenge kontrollen ikke godtar: prøv den løse lesingen under
+  }
+  try {
+    return assertEd25519PublicKeyPem(pem).export({ type: "spki", format: "pem" }).toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * WP-SECFIX2 (fiksrunde 1, F3): avtrykkene en nøkkel kan stå under i tilbakekallingsledgeren (`revoked_device_keys`): avtrykket av teksten slik den er gitt (rå) og av den kanoniske teksten. Rader og ledger-rader skrevet før
+ * kanoniseringen har kun det rå avtrykket; nye har begge. Det rå står først. Avtrykkene er aldri nøkkelmaterialet.
+ */
+function deviceKeyFingerprints(pem: string): string[] {
+  const fingerprints = [fingerprintPem(pem)];
+  const canonical = canonicalOrLooseDeviceKeyPem(pem);
+  if (canonical !== null) {
+    const canonicalFingerprint = fingerprintPem(canonical);
+    if (!fingerprints.includes(canonicalFingerprint)) fingerprints.push(canonicalFingerprint);
+  }
+  return fingerprints;
+}
+
+/**
  * Enhetsidentitet (fase 8-fundament): enheter registreres server-side med
  * offentlig nøkkel (genereres på enheten - Secure Enclave på iPhone/Watch).
  * Klient-sendt device_id alene stoles aldri på: forhøyet auth_strength og
@@ -74,10 +153,27 @@ export class ChallengeLimitError extends Error {
   }
 }
 
-/** Øvre grenser for utestående (ikke-forbrukte, ikke-utløpte) nonces. Minnet er aldri ubegrenset. */
-const MAX_OUTSTANDING_CHALLENGES = 5_000;
-const MAX_OUTSTANDING_CHALLENGES_PER_DEVICE = 10;
-const CHALLENGE_TTL_MS = 60_000;
+/** WP-SECFIX2 (F1-5): kastes av `issueChallenge()` når formålet mangler eller ikke er i det lukkede settet - en challenge uten formål utstedes aldri (ruten avviser det med 400 før den kommer hit; dette er forsvar i dybden for alle andre kallere). */
+export class DeviceProofPurposeError extends Error {
+  constructor() {
+    super("device_proof_purpose_invalid");
+    this.name = "DeviceProofPurposeError";
+  }
+}
+
+/**
+ * WP-SECFIX2 (F1-5): hva forbrukeren av et enhetsbevis oppgir at beviset er til. `purpose` MÅ være det samme formålet challengen ble utstedt for (`/session/authorize` = `session`, `/voice/session/authorize` = `voice_session`,
+ * innrullering med enhetsbevis = `enroll`). For `enroll` er `enrolled_key_sha256` SHA-256 (SPKI DER) av nøkkelen som skal innrulleres, og signaturen må være laget over nettopp den.
+ */
+export interface DeviceProofBinding {
+  readonly purpose: DeviceProofPurpose;
+  readonly enrolled_key_sha256?: string;
+}
+
+/** Øvre grenser for utestående (ikke-forbrukte, ikke-utløpte) nonces. Minnet er aldri ubegrenset. Eksportert slik at testene låser oppførselen mot SELVE konstantene (aldri kopierte tall). */
+export const MAX_OUTSTANDING_CHALLENGES = 5_000;
+export const MAX_OUTSTANDING_CHALLENGES_PER_DEVICE = 10;
+export const CHALLENGE_TTL_MS = 60_000;
 
 /** Det en innrulling/seeding oppgir om en enhet. `kind` er den eldre fritekst-etiketten (informativ, ALDRI autoritet); typen er `device_kind`. */
 export interface RegisterDeviceInput {
@@ -105,6 +201,8 @@ export interface EnrollmentTargetRow {
   /** Den eldre fritekst-etiketten (`devices.kind`), uendret. */
   label: string;
   has_key: boolean;
+  /** WP-SECFIX2 (F10-4): avtrykket (`fingerprintPem`) av nøkkelen raden har NÅ, `null` for en nøkkelløs rad. Kun til revisjon (aldri nøkkelmaterialet). */
+  key_fingerprint: string | null;
   revoked: boolean;
   device_kind: DeviceKind;
   device_kind_source: DeviceKindSource;
@@ -123,7 +221,8 @@ function resolveRegisteredKind(device: RegisterDeviceInput): { device_kind: Devi
 }
 
 export class DeviceService {
-  private readonly challenges = new Map<string, { device_id: string; expires: number }>();
+  /** WP-SECFIX2 (F1-5): `purpose` lagres sammen med challengen. En oppføring uten gyldig formål (kan ikke utstedes av denne koden; forsvar mot en eldre/feilaktig skriver) er ugyldig for ALLE forbrukere. */
+  private readonly challenges = new Map<string, { device_id: string; purpose: DeviceProofPurpose; expires: number }>();
 
   constructor(private readonly pool: pg.Pool) {}
 
@@ -148,7 +247,8 @@ export class DeviceService {
     device: RegisterDeviceInput
   ): Promise<boolean> {
     if (!isNewDeviceId(device.device_id)) throw new InvalidDeviceIdError(); // N-H1: ingen enhetsrad med en id som ikke kan tilbakekalles (btree-radgrensen), uansett kaller
-    assertEd25519PublicKeyPem(device.public_key_pem); // valider PEM OG nøkkeltype før lagring
+    // WP-SECFIX2 (fiksrunde 1, F3): streng validering (én offentlig Ed25519-blokk) og KANONISK tekst: det er den kanoniske teksten som lagres, uansett hvordan kalleren skrev PEM-en. Tilbakekallingsoppslaget sjekker teksten slik den ble gitt OG den kanoniske.
+    const canonicalPem = canonicalDeviceKeyPem(device.public_key_pem);
     if (await this.isKeyRevokedOn(client, principal.tenant_id, device.public_key_pem)) {
       throw new RevokedDeviceKeyError();
     }
@@ -170,7 +270,7 @@ export class DeviceService {
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ${conflict}
          RETURNING device_id`,
-        [device.device_id, principal.tenant_id, principal.person_id, device.kind, device.public_key_pem, resolved.device_kind, resolved.device_kind_source]
+        [device.device_id, principal.tenant_id, principal.person_id, device.kind, canonicalPem, resolved.device_kind, resolved.device_kind_source]
       );
     } catch (err) {
       // En kolliderende rad i en ANNEN tenant er ikke synlig under RLS, så
@@ -242,27 +342,31 @@ export class DeviceService {
     if (device.revoked_at !== null) {
       return true;
     }
-    const fingerprint = device.public_key_pem ? fingerprintPem(device.public_key_pem) : null;
+    // WP-SECFIX2 (fiksrunde 1, F3): raden beholder det RÅ avtrykket (kolonnen sammenlignes mot grants og «tilbakekall alt», som regner av teksten slik den står), mens ledgeren får BÅDE det rå og det kanoniske, så nøkkelen ikke kan
+    // rulles inn igjen i en annen skrivemåte.
+    const fingerprints = device.public_key_pem ? deviceKeyFingerprints(device.public_key_pem) : [];
+    const fingerprint = fingerprints[0] ?? null;
     await client.query(
       `UPDATE devices SET revoked_at = now(), revoked_key_fingerprint = $3, revoked_reason = $4, public_key_pem = NULL
         WHERE device_id = $1 AND tenant_id = $2`,
       [principal.device_id, principal.tenant_id, fingerprint, reason]
     );
-    if (fingerprint) {
+    if (fingerprints.length > 0) {
       await client.query(
         `INSERT INTO revoked_device_keys (tenant_id, key_fingerprint, device_id, reason)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, key_fingerprint) DO NOTHING`,
-        [principal.tenant_id, fingerprint, principal.device_id, reason]
+         SELECT $1::text, fingerprint, $3::text, $4::text FROM unnest($2::text[]) AS fingerprint
+         ON CONFLICT (tenant_id, key_fingerprint) DO NOTHING`,
+        [principal.tenant_id, fingerprints, principal.device_id, reason]
       );
     }
     return true;
   }
 
-  /** `true` hvis nøkkelen (fingerprint) tidligere er tilbakekalt i denne tenanten. */
+  /** `true` hvis nøkkelen (fingerprint) tidligere er tilbakekalt i denne tenanten. WP-SECFIX2 (fiksrunde 1, F3): sjekker avtrykket av teksten slik den er gitt OG av den kanoniske teksten (eldre ledger-rader har kun det rå). */
   async isKeyRevokedOn(client: pg.PoolClient, tenantId: string, publicKeyPem: string): Promise<boolean> {
     const result = await client.query(
-      "SELECT 1 FROM revoked_device_keys WHERE tenant_id = $1 AND key_fingerprint = $2",
-      [tenantId, fingerprintPem(publicKeyPem)]
+      "SELECT 1 FROM revoked_device_keys WHERE tenant_id = $1 AND key_fingerprint = ANY($2::text[])",
+      [tenantId, deviceKeyFingerprints(publicKeyPem)]
     );
     return (result.rowCount ?? 0) > 0;
   }
@@ -276,8 +380,12 @@ export class DeviceService {
     return (result.rowCount ?? 0) > 0;
   }
 
-  /** Challenge-respons: klienten signerer en engangs-nonce med enhetsnøkkelen. */
-  issueChallenge(deviceId: string): string {
+  /**
+   * Challenge-respons: klienten signerer en engangs-nonce med enhetsnøkkelen. WP-SECFIX2 (F1-5): challengen utstedes FOR ET FORMÅL (`session`, `voice_session` eller `enroll`), som lagres sammen med den; det klienten signerer er den domeneskilte
+   * meldingen (`buildDeviceProofMessage` i kontraktene), ikke den rå strengen. Mangler formålet eller er det ukjent, utstedes ingenting (`DeviceProofPurposeError`).
+   */
+  issueChallenge(deviceId: string, purpose: DeviceProofPurpose): string {
+    if (!isDeviceProofPurpose(purpose)) throw new DeviceProofPurposeError();
     const now = Date.now();
     // Utløpte nonces ryddes FØR grensen sjekkes - ellers ville en rolig periode
     // etter et flom-forsøk fortsatt vært avvist.
@@ -299,7 +407,7 @@ export class DeviceService {
       throw new ChallengeLimitError("global");
     }
     const challenge = `chal-${randomUUID()}`;
-    this.challenges.set(challenge, { device_id: deviceId, expires: now + CHALLENGE_TTL_MS });
+    this.challenges.set(challenge, { device_id: deviceId, purpose, expires: now + CHALLENGE_TTL_MS });
     return challenge;
   }
 
@@ -323,12 +431,17 @@ export class DeviceService {
    * eier. Uten den svarer metoden kun på «holder noen den private nøkkelen til
    * enhet X?», og en kaller som holder sin EGEN registrerte enhetsnøkkel kunne
    * derfor bevise enheten mens den påsto en ANNEN persons `person_id`.
+   *
+   * WP-SECFIX2 (F1-5): `binding` er FORBRUKERENS formål (og for `enroll` nøkkelavtrykket). Challengen forbrukes ved første forsøk fra riktig enhet, og den er kun gyldig for formålet den ble utstedt for: et annet formål (eller en
+   * oppføring uten gyldig lagret formål) gir `null` og brenner challengen. Det som verifiseres er den domeneskilte meldingen (`buildDeviceProofMessage`), aldri den rå strengen: en signatur over bare challengen (gammelt format) er ugyldig.
+   * `binding` står FØR `personId` med vilje: et gammelt kall `(tenant, device, challenge, signature, person)` kompilerer ikke og gir ved kjøring `null` (aldri en stille aksept).
    */
   async verifyChallenge(
     tenantId: string,
     deviceId: string,
     challenge: string,
     signatureB64: string,
+    binding: DeviceProofBinding,
     personId?: string
   ): Promise<string | null> {
     const pending = this.challenges.get(challenge);
@@ -336,12 +449,22 @@ export class DeviceService {
       return null;
     }
     this.challenges.delete(challenge); // engangs - replay av challenge er umulig
+    // F1-5: formålet er bestemt ved utstedelsen. Forbrukeren må oppgi det SAMME; ellers er beviset ikke til dette formålet (og er brent).
+    if (typeof binding !== "object" || binding === null || !isDeviceProofPurpose(pending.purpose) || pending.purpose !== binding.purpose) {
+      return null;
+    }
+    let message: string;
+    try {
+      message = buildDeviceProofMessage({ purpose: pending.purpose, challenge, ...(binding.enrolled_key_sha256 !== undefined ? { enrolled_key_sha256: binding.enrolled_key_sha256 } : {}) });
+    } catch {
+      return null; // en melding som ikke kan bygges entydig (feil nøkkelavtrykk for formålet) er et ugyldig bevis
+    }
     const proven = await this.publicKeyFromDb(tenantId, deviceId, personId);
     if (!proven) {
       return null;
     }
     try {
-      const ok = verify(null, Buffer.from(challenge, "utf8"), proven.key, Buffer.from(signatureB64, "base64"));
+      const ok = verify(null, Buffer.from(message, "utf8"), proven.key, Buffer.from(signatureB64, "base64"));
       return ok ? proven.fingerprint : null;
     } catch {
       return null;
@@ -388,7 +511,12 @@ export class DeviceService {
       [principal.device_id, principal.tenant_id, principal.person_id]
     );
     const row = result.rows[0] as { kind: string; public_key_pem: string | null; revoked_at: Date | null; device_kind: DeviceKind; device_kind_source: DeviceKindSource } | undefined;
-    return row ? { label: row.kind, has_key: Boolean(row.public_key_pem), revoked: row.revoked_at !== null, device_kind: row.device_kind, device_kind_source: row.device_kind_source } : null;
+    return row
+      ? {
+        label: row.kind, has_key: Boolean(row.public_key_pem), key_fingerprint: row.public_key_pem ? fingerprintPem(row.public_key_pem) : null,
+        revoked: row.revoked_at !== null, device_kind: row.device_kind, device_kind_source: row.device_kind_source
+      }
+      : null;
   }
 
   /**
@@ -413,14 +541,27 @@ export class DeviceService {
 
   /**
    * Fiks-runde 1 (A-L3): antall AKTIVE enheter i tenanten med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett (`device_kind_source = 'legacy_label'`). Vises i `stepup_binding` i `/infra/status`
-   * (kun for eieren), og runbooken krever 0 (eller en eksplisitt akseptert liste) FØR `enforce`. Predikatet er `isUnreviewedStepUpDevice` i kontraktene (typelisten kommer derfra, aldri en kopi her); en databasetest
+   * (kun for eieren), og runbooken krever 0 (eller en eksplisitt akseptert liste) FØR `enforce`. WP-SECFIX2: tellingen omfatter også step-up-rader hvis siste innrullering var en annen enhets `device_proof` (se kroppen). Predikatet for `legacy_label`-delen er `isUnreviewedStepUpDevice` i kontraktene (typelisten kommer derfra, aldri en kopi her); en databasetest
    * låser at SQL-en og funksjonen gir samme svar for alle kombinasjoner av type, kilde og tilbakekalling. Tenant-RLS gjelder (`withTenantTransaction`).
    */
   async countUnreviewedStepUpDevices(tenantId: string): Promise<number> {
+    // WP-SECFIX2 (F10-1 ledd e): en aktiv step-up-rad telles også når den SISTE innrullingen (`device.enrolled`) av raden var et `device_proof` som IKKE kom fra raden selv (`authorizing_device_id` mangler eller er en annen enhet). Slik
+    // skrev koden før WP-SECFIX2 (i `observe`) en rad som var re-nøklet - eller en nøkkelløs seed-rad som var tatt i bruk - av en annen enhets signatur, uten at kilden sa `legacy_label`. En senere billett-innrullering (eierens
+    // handling) eller en egen rotasjon blir den siste hendelsen og rydder raden. `DISTINCT ON` leser tenantens `device.enrolled`-hendelser ÉN gang (ingen korrelert delspørring pr enhet).
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
       client.query(
-        `SELECT (count(*))::int AS n FROM devices
-          WHERE tenant_id = $1 AND revoked_at IS NULL AND device_kind_source = 'legacy_label' AND device_kind = ANY($2::text[])`,
+        `WITH latest_enrollment AS (
+           SELECT DISTINCT ON (device_id) device_id, payload FROM audit_events
+            WHERE tenant_id = $1 AND type = 'device.enrolled' AND device_id IS NOT NULL
+            ORDER BY device_id, audit_id DESC
+         )
+         SELECT (count(*))::int AS n FROM devices d
+           LEFT JOIN latest_enrollment le ON le.device_id = d.device_id
+          WHERE d.tenant_id = $1 AND d.revoked_at IS NULL AND d.device_kind = ANY($2::text[])
+            AND (
+              d.device_kind_source = 'legacy_label'
+              OR (le.payload->>'enrollment_method' = 'device_proof' AND COALESCE(le.payload->>'authorizing_device_id', '') <> d.device_id)
+            )`,
         [tenantId, [...STEP_UP_DEVICE_KINDS]]
       )
     );

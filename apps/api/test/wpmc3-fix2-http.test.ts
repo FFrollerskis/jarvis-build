@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { signDeviceProof } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, IdentityService, MessageStore, OrgSessionService, SessionGrantService, SessionService, VoiceSessionAuthority,
   createPool, runMigrations
@@ -121,9 +122,9 @@ async function call(x: Harness, method: string, path: string, opts: { body?: unk
 }
 
 async function authorize(x: Harness, tenant: string): Promise<string> {
-  const issued = await call(x, "POST", "/devices/challenge", { body: { device_id: devs[tenant] } });
+  const issued = await call(x, "POST", "/devices/challenge", { body: { device_id: devs[tenant], purpose: "session" } });
   const challenge = issued.body["challenge"] as string;
-  const evidence = { person_id: PERSON, tenant_id: tenant, device_id: devs[tenant], memory_space: "business", device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), keyPair.privateKey).toString("base64") } };
+  const evidence = { person_id: PERSON, tenant_id: tenant, device_id: devs[tenant], memory_space: "business", device_proof: { challenge, signature: signDeviceProof(keyPair.privateKey, { purpose: "session", challenge }) } };
   const r = await call(x, "POST", "/session/authorize", { body: { channel: "web", ...evidence } });
   if (r.status !== 200) throw new Error(`authorize_failed:${r.status}:${r.text}`);
   return (r.body["grant"] as { grant_token: string }).grant_token;

@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEVICE_KINDS, type Channel, type DeviceKind } from "@jarvis/contracts";
+import { DEVICE_KINDS, signDeviceProof, type Channel, type DeviceKind } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority,
   DeviceService,
@@ -63,12 +63,13 @@ async function addDevice(deviceId: string, kind: DeviceKind, source?: string): P
   return k;
 }
 
-function evidence(deviceId: string): { person_id: string; tenant_id: string; device_id: string; memory_space: "personal"; device_proof: { challenge: string; signature: string } } {
-  const challenge = devices.issueChallenge(deviceId);
+/** WP-SECFIX2 (F1-5): beviset er bundet til formålet; `session` for kanalautoriteten (standard), `voice_session` for taleautoriteten. */
+function evidence(deviceId: string, purpose: "session" | "voice_session" = "session"): { person_id: string; tenant_id: string; device_id: string; memory_space: "personal"; device_proof: { challenge: string; signature: string } } {
+  const challenge = devices.issueChallenge(deviceId, purpose);
   const k = keys.get(deviceId) as ReturnType<typeof generateKeyPairSync>;
   return {
     person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal",
-    device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") }
+    device_proof: { challenge, signature: signDeviceProof(k.privateKey, { purpose, challenge }) }
   };
 }
 
@@ -241,7 +242,7 @@ describe("WP-S1 K2 F: fail-closed ved en type databasen ikke skal kunne innehold
       const enforce = new ChannelSessionAuthority({ ...enforceDeps, devices: bogusDevices });
       const observe = new ChannelSessionAuthority({ ...observeDeps, devices: bogusDevices });
       const k = keys.get(deviceId) as ReturnType<typeof generateKeyPairSync>;
-      const ev = () => { const challenge = bogusDevices.issueChallenge(deviceId); return { person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal" as const, device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") } }; };
+      const ev = () => { const challenge = bogusDevices.issueChallenge(deviceId, "session"); return { person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal" as const, device_proof: { challenge, signature: signDeviceProof(k.privateKey, { purpose: "session", challenge }) } }; };
       expect(await enforce.authorize("web", ev()), `enforce ${String(bogus)}`).toEqual({ ok: false, reason: "channel_not_allowed_for_device_kind" });
       expect((await observe.authorize("web", ev())).ok, `observe ${String(bogus)}`).toBe(true);
     }
@@ -255,10 +256,10 @@ describe("WP-S1 K2 voice: VoiceSessionAuthority bruker SAMME kjerne - kanalen vo
     for (const kind of DEVICE_KINDS) {
       const deviceId = deviceIdOf(kind);
       const allowedVoice = ALLOWED[kind].includes("voice");
-      const e = await voiceEnforce.authorize(evidence(deviceId));
+      const e = await voiceEnforce.authorize(evidence(deviceId, "voice_session"));
       expect(e.ok, `enforce ${kind}`).toBe(allowedVoice);
       if (!e.ok) expect(e).toEqual({ ok: false, reason: "channel_not_allowed_for_device_kind" });
-      expect((await voiceObserve.authorize(evidence(deviceId))).ok, `observe ${kind}`).toBe(true);
+      expect((await voiceObserve.authorize(evidence(deviceId, "voice_session"))).ok, `observe ${kind}`).toBe(true);
     }
   });
 });
@@ -267,9 +268,9 @@ describe("WP-S1 K2 E: ingen TOCTOU - typen leses under radlåsen i SAMME transak
   it("E1: typen endret FØR autorisasjonstransaksjonen (etter beviset) gjelder: enforce bruker den nye typen, ikke typen beviset ble gitt for", async () => {
     const deviceId = "dev-s1-toctou-1";
     const k = await addDevice(deviceId, "web_browser");
-    const challenge = devices.issueChallenge(deviceId);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64");
-    const proven = await devices.verifyChallenge(TENANT, deviceId, challenge, signature, PERSON);
+    const challenge = devices.issueChallenge(deviceId, "session");
+    const signature = signDeviceProof(k.privateKey, { purpose: "session", challenge });
+    const proven = await devices.verifyChallenge(TENANT, deviceId, challenge, signature, { purpose: "session" }, PERSON);
     expect(proven).not.toBeNull();
     // en fullført endring i vinduet mellom bevis og autorisasjon (admin med eksplisitt tillatelse, som runbookens SQL)
     const admin = await adminPool.connect();
@@ -286,9 +287,9 @@ describe("WP-S1 K2 E: ingen TOCTOU - typen leses under radlåsen i SAMME transak
   it("E2: ekte overlappende transaksjoner - en pågående typeendring (radlås) BLOKKERER autorisasjonen, som deretter ser den NYE typen", async () => {
     const deviceId = "dev-s1-toctou-2";
     const k = await addDevice(deviceId, "web_browser");
-    const challenge = devices.issueChallenge(deviceId);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64");
-    const proven = (await devices.verifyChallenge(TENANT, deviceId, challenge, signature, PERSON)) as string;
+    const challenge = devices.issueChallenge(deviceId, "session");
+    const signature = signDeviceProof(k.privateKey, { purpose: "session", challenge });
+    const proven = (await devices.verifyChallenge(TENANT, deviceId, challenge, signature, { purpose: "session" }, PERSON)) as string;
 
     const holder = await adminPool.connect();
     let pending: Promise<unknown> | undefined;
@@ -314,9 +315,9 @@ describe("WP-S1 K2 E: ingen TOCTOU - typen leses under radlåsen i SAMME transak
   it("E3: motsatt rekkefølge - en pågående autorisasjon (radlås) holder en samtidig typeendring tilbake til den er ferdig", async () => {
     const deviceId = "dev-s1-toctou-3";
     const k = await addDevice(deviceId, "web_browser");
-    const challenge = devices.issueChallenge(deviceId);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64");
-    const proven = (await devices.verifyChallenge(TENANT, deviceId, challenge, signature, PERSON)) as string;
+    const challenge = devices.issueChallenge(deviceId, "session");
+    const signature = signDeviceProof(k.privateKey, { purpose: "session", challenge });
+    const proven = (await devices.verifyChallenge(TENANT, deviceId, challenge, signature, { purpose: "session" }, PERSON)) as string;
 
     const authClient = await appPool.connect();
     let change: Promise<void> | undefined;
