@@ -13,8 +13,9 @@ import type { HealthState } from "./health-state.ts";
  * «ingen utfasing»-tilstand (Integrasjonssenteret viser det samme). Scoren er et grovt sorteringsverktøy for eierens vedlikeholdsbudsjett - ikke en dom, og `review_for_retirement` er en oppfordring til å se på
  * connectoren, aldri en beslutning om å avvikle den.
  *
- * WIRING MOT INTEGRASJONSSENTERET: DEFERRED. Senteret leser i dag vedlikeholdsjournalen aggregert per connector (ikke per `event_kind`), og `wph0-integration-center.test.ts` låser seksjonslisten; å eksponere gjelden
- * krever en ny gruppert spørring (`GROUP BY connector_id, event_kind`), en ny seksjon og en avhengighet fra apps/api til denne pakken. Se `docs/runbooks/WPI_CONNECTOR_SDK.md`.
+ * WIRING MOT INTEGRASJONSSENTERET (WP-I2a): WIRED bak `JARVIS_CONNECTOR_DEBT_SECTION=on` (AV som standard, DORMANT til eieren slår det på). `apps/api/src/control-center/integration.ts` leser vedlikeholdsjournalen gruppert per
+ * `event_kind` (`GROUP BY connector_id, event_kind`, tenant-RLS) og auth-feil gruppert fra revisjonssporet, avbilder `AuditToolRow`/`JobState`/`CONNECTOR_API_FACTS` til `DebtInput` og viser resultatet som en SISTE seksjon `debt`
+ * (kun connector-id, tall og minutter). Uten flagget er seksjonslisten uendret (seks seksjoner). Se `docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md`.
  */
 
 export const DEBT_EVENT_KINDS = ["incident", "credential_rotation", "api_change", "manual_fix", "upgrade", "outage", "other"] as const;
@@ -37,6 +38,8 @@ export interface DebtInput {
   ledger: readonly DebtLedgerGroup[] | null;
   /** `null` = auth-helse er ikke målt (ingen kall/ingen helsesveip). */
   auth: { failures_in_window: number; current_health: HealthState | null } | null;
+  /** Vinduet (døgn) auth-feilene er talt over, når det avviker fra `window_days` (Integrasjonssenterets revisjonsvindu er 7 døgn, vedlikeholdsvinduet 30). Brukes kun i teksten, så den aldri påstår et lengre vindu enn det som ble målt. */
+  auth_window_days?: number;
   /** `null` = connectoren har ingen daglig synk-jobb. `lag_hours: null` = jobben finnes, men forsinkelsen er ikke målt. */
   sync: { lag_hours: number | null; expected_interval_hours: number } | null;
   /** `null` = API-fakta er ikke oppgitt. `deprecation_documented` = repoet dokumenterer en kjent utfasing (CONNECTOR_API_FACTS.deprecation_no). */
@@ -140,7 +143,8 @@ export function computeConnectorDebt(input: DebtInput, overrides: Partial<DebtTh
   else {
     const f = input.auth.failures_in_window;
     const now = input.auth.current_health === "auth_failed";
-    factors.push({ id: "auth_failures", value: f, unit: "feil", level: now ? "high" : bump(f, t.auth_failures_watch, t.auth_failures_high), detail_no: `${f} auth-feil siste ${window} døgn${now ? "; auth feiler akkurat nå" : ""}` });
+    const authWindow = input.auth_window_days ?? window;
+    factors.push({ id: "auth_failures", value: f, unit: "feil", level: now ? "high" : bump(f, t.auth_failures_watch, t.auth_failures_high), detail_no: `${f} auth-feil siste ${authWindow} døgn${now ? "; auth feiler akkurat nå" : ""}` });
   }
 
   // Synk-forsinkelse.

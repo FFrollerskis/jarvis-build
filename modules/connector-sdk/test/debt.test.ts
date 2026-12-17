@@ -48,6 +48,18 @@ describe("connector-gjeld: ren lesemodell over vedlikeholdsjournal, auth-helse, 
     expect(factor(now, "auth_failures").detail_no).toContain("akkurat nå");
   });
 
+  it("WP-I2a: auth-feilene kan være talt over et kortere vindu enn journalen, og teksten sier det (aldri et lengre vindu enn det som ble målt)", () => {
+    const same = computeConnectorDebt(base({ window_days: 30, auth: { failures_in_window: 2, current_health: "healthy" } }));
+    expect(factor(same, "auth_failures").detail_no).toBe("2 auth-feil siste 30 døgn");
+    expect(factor(same, "maintenance_hours").detail_no).toContain("siste 30 døgn");
+    const shorter = computeConnectorDebt(base({ window_days: 30, auth_window_days: 7, auth: { failures_in_window: 2, current_health: "healthy" } }));
+    expect(factor(shorter, "auth_failures").detail_no).toBe("2 auth-feil siste 7 døgn");
+    expect(factor(shorter, "auth_failures").level).toBe("watch");
+    // vedlikeholdsfaktorene beholder journalens vindu
+    expect(factor(shorter, "maintenance_hours").detail_no).toContain("siste 30 døgn");
+    expect(factor(shorter, "incident_count").detail_no).toContain("siste 30 døgn");
+  });
+
   it("synk-forsinkelse som multiplum av forventet intervall; ingen synk-jobb og ikke-målt forsinkelse er ukjent", () => {
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: 30, expected_interval_hours: 24 } })), "sync_lag").level).toBe("ok");
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: 40, expected_interval_hours: 24 } })), "sync_lag").level).toBe("watch");
