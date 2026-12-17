@@ -119,7 +119,7 @@ const observation = (s: Spot, actor: string, key: string, decisionId: string, ex
 
 /**
  * ÉTT rom: to eksperimenter (e1 = P1, e2 = P2) og fem beslutningstrær.
- *   T1  d1 (P1, e1): handling a1 (P1), observasjon o1 (P1) og o1b (P2) som ERSTATTER o1.   -> P1 og P2 er begge i treet
+ *   T1  d1 (P1, e1): handling a1 (P1), observasjon o1 (P2) og o1b (P2) som ERSTATTER o1.   -> P1 og P2 er begge i treet (en erstatning er en ny måling av SAMME skriver, F-A7: kjeden krysser aldri aktører)
  *   T2  d2 (P2): a2 (P2), o2 (P2).                                                           -> kun P2
  *   T3  d3 (P2): a3 (P2), o3 (P1).                                                           -> en observasjon av P1 på P2s beslutning
  *   T4  d4 (P2, e1): o4 (P2).                                                                -> P2s beslutning på P1s eksperiment
@@ -131,7 +131,7 @@ async function seedSpot(s: Spot): Promise<void> {
   const e2 = await experiment(s, P2, "e2");
   const d1 = await decision(s, P1, "d1", e1);
   await action(s, P1, "a1", d1);
-  const o1 = await observation(s, P1, "o1", d1, e1);
+  const o1 = await observation(s, P2, "o1", d1, e1);
   await observation(s, P2, "o1b", d1, e1, o1);
   const d2 = await decision(s, P2, "d2", null);
   await action(s, P2, "a2", d2);
@@ -309,6 +309,62 @@ describe("person-scope: beslutningstreet slettes som en enhet, andre personer og
     const after = await counts(A);
     expect(after).toEqual({ ...times(PER_SPOT, 3), outcome_ledger_decisions: PER_SPOT.outcome_ledger_decisions * 3 + 1 });
     expect(await counts(B)).toEqual(PER_SPOT);
+  });
+});
+
+describe("rom uten memory_spaces-rad (F-A10): lageret har ingen fremmednøkkel dit, så tenant- og person-scope må finne radene likevel", () => {
+  // A har memory_spaces-rader for business, personal, project og health, men IKKE for home og shared; B har bare business. Skriveren godtar rader i alle lærbare rom, uavhengig av om `memory_spaces` har en rad.
+  const EXTRA = ["home", "shared"] as const;
+  const P1_PER_SPOT: Counts = { outcome_ledger_observations: 4, outcome_ledger_actions: 2, outcome_ledger_decisions: 3, outcome_ledger_experiments: 1 };
+  async function seedExtra(): Promise<void> {
+    for (const space of EXTRA) await seedSpot({ tenant: A, space });
+    await seedSpot({ tenant: B, space: "home" });
+  }
+
+  it("memory_space-scope tar et rom som oppgis eksplisitt, også uten memory_spaces-rad (regresjonsvakt: det var tenant- og person-scope som tapte dem)", async () => {
+    await seedExtra();
+    const { preview } = await eraseConfirmed({ type: "memory_space", tenant_id: A, memory_space_id: "home" });
+    expect(ledgerOf(preview.affected)).toEqual(PER_SPOT);
+    expect(await counts(A, "home")).toEqual(ZERO);
+    expect(await counts(A, "shared")).toEqual(PER_SPOT);
+    expect(await counts(B, "home")).toEqual(PER_SPOT);
+  });
+
+  it("tenant-scope: alle lærbare rom i tenanten, også de uten memory_spaces-rad; forhåndsvisning = utført sletting; en annen tenant (også i `home`) er urørt", async () => {
+    await seedExtra();
+    expect(await counts(A)).toEqual(times(PER_SPOT, 5));
+    const { preview } = await eraseConfirmed({ type: "tenant", tenant_id: A });
+    expect(ledgerOf(preview.affected)).toEqual(times(PER_SPOT, 5));
+    expect(await counts(A)).toEqual(ZERO);
+    for (const space of EXTRA) expect(await counts(A, space), `rom ${space}`).toEqual(ZERO);
+    expect(await counts(B)).toEqual(times(PER_SPOT, 2));
+    expect(await counts(B, "home")).toEqual(PER_SPOT);
+  });
+
+  it("person-scope: personens beslutningstrær i ALLE lærbare rom, også de uten memory_spaces-rad; andre aktørers trær og en annen tenant står", async () => {
+    await seedExtra();
+    const { preview } = await eraseConfirmed({ type: "person", tenant_id: A, person_id: P1 });
+    expect(ledgerOf(preview.affected)).toEqual(times(P1_PER_SPOT, 5));
+    for (const space of [...A_SPACES, ...EXTRA]) {
+      expect(await keys("outcome_ledger_decisions", A, space), `beslutninger ${space}`).toEqual(["d2", "d5"]);
+      expect(await keys("outcome_ledger_observations", A, space), `observasjoner ${space}`).toEqual(["o2", "o5"]);
+      expect(await keys("outcome_ledger_experiments", A, space), `eksperimenter ${space}`).toEqual(["e2"]);
+    }
+    expect(await counts(A, undefined, P1), "ingen rad med P1 som aktør igjen i A").toEqual(ZERO);
+    expect(await counts(B)).toEqual(times(PER_SPOT, 2));
+  });
+
+  it("et rom MED memory_spaces-rad telles bare én gang (forhåndsvisningen er identisk med det som slettes, ellers ville utføringen avvist `plan_changed`), og to kjøringer gir samme svar", async () => {
+    await seedExtra();
+    const scope: ErasureScope = { type: "tenant", tenant_id: A };
+    const preview = await service.previewErasure(scope);
+    const again = await service.previewErasure(scope);
+    expect(again.affected).toEqual(preview.affected);
+    expect(ledgerOf(preview.affected)).toEqual(times(PER_SPOT, 5));
+    const result = await service.executeErasure({ scope, requestId: `req-ev11-${randomUUID()}`, identity: identity(A), expectedCounts: preview.affected });
+    expect(result.status).toBe("completed");
+    expect(ledgerOf(result.record_counts as Record<string, number>)).toEqual(times(PER_SPOT, 5));
+    expect(ledgerOf((await service.previewErasure(scope)).affected)).toEqual(ZERO);
   });
 });
 

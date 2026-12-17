@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { ErasureScope } from "./scope.ts";
-import { partitionSpaces, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
+import { ledgerOnlySpaces, partitionSpaces, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
 
 export interface KnowledgeIdentity {
   source_type: string;
@@ -528,11 +528,17 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // observasjon i samme beslutningstre), så barna MÅ slettes FØR foreldrene: observasjoner, handlinger, beslutninger, eksperimenter. Alle fire har en RESTRICTIVE memory-space-RLS-policy og slettes derfor HER, INNENFOR rommets RLS-kontekst (etter
   // `setTenantOnlyContext` ville de stille gitt 0 rader, ikke en feil: samme RLS-blind-spørrings-feilklasse som `context_observations` under person-scope). Lageret er kun i rom som kan læres av (aldri `health`/`guest`), og det er en ren
   // evidensmodell uten fritekst: space- og tenant-scope tar ALT i rommet. `session_id`/`task_id` i radene er rene korrelasjons-id-er (ingen FK), så conversation-scope røres bevisst IKKE (se docs/runbooks/WPEV11_OUTCOME_LEDGER.md).
+  await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
+  return result;
+}
+
+/** WP-EV11: utfallslagerets fire tabeller i ÉTT rom, alle aktører. Kalleren har satt rommets RLS-kontekst (nøyaktig dette rommet). Barn før foreldre (FK-ene har ingen kaskade). */
+async function planOutcomeLedgerOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  const tv = [tenantId, space];
   add(result, "outcome_ledger_observations", await run(client, mode, "outcome_ledger_observations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "outcome_ledger_actions", await run(client, mode, "outcome_ledger_actions", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "outcome_ledger_decisions", await run(client, mode, "outcome_ledger_decisions", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "outcome_ledger_experiments", await run(client, mode, "outcome_ledger_experiments", "tenant_id = $1 AND memory_space_id = $2", tv));
-  return result;
 }
 
 export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
@@ -641,6 +647,15 @@ async function outcomeLedgerDecisionIdsOfPerson(client: pg.PoolClient, tenantId:
     [tenantId, personId]
   );
   return (r.rows as Array<{ id: string }>).map((row) => row.id);
+}
+
+/** WP-EV11: personens beslutningstrær (se `outcomeLedgerDecisionIdsOfPerson`) og egne eksperimenter innenfor den gjeldende RLS-gruppen (kalleren har satt `jarvis.memory_spaces`). Eksperimentene sist: beslutningene som peker på dem er allerede i mengden. */
+async function planOutcomeLedgerOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string): Promise<void> {
+  const ledgerTreeValues = [tenantId, await outcomeLedgerDecisionIdsOfPerson(client, tenantId, personId)];
+  add(result, "outcome_ledger_observations", await run(client, mode, "outcome_ledger_observations", "tenant_id = $1 AND decision_id = ANY($2::text[])", ledgerTreeValues));
+  add(result, "outcome_ledger_actions", await run(client, mode, "outcome_ledger_actions", "tenant_id = $1 AND decision_id = ANY($2::text[])", ledgerTreeValues));
+  add(result, "outcome_ledger_decisions", await run(client, mode, "outcome_ledger_decisions", "tenant_id = $1 AND id = ANY($2::text[])", ledgerTreeValues));
+  add(result, "outcome_ledger_experiments", await run(client, mode, "outcome_ledger_experiments", "tenant_id = $1 AND actor_person_id = $2", [tenantId, personId]));
 }
 
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
@@ -774,13 +789,14 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // WP-EV11 (migrasjon 285): utfallslageret er person-merket via `actor_person_id` (RESTRICTIVE memory-space-RLS, derfor HER innenfor `forEachSpaceGroup`). Beslutningstrær slettes som en enhet (se `outcomeLedgerDecisionIdsOfPerson`): observasjoner,
     // handlinger og beslutninger i mengden (hvilken som helst aktør i treet), og deretter personens egne eksperimenter. Eksperimentene sist: alle beslutninger som peker på dem er allerede i mengden (FK uten kaskade). `health`-gruppen har aldri
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
-    const ledgerTreeValues = [tenantId, await outcomeLedgerDecisionIdsOfPerson(client, tenantId, personId)];
-    add(result, "outcome_ledger_observations", await run(client, mode, "outcome_ledger_observations", "tenant_id = $1 AND decision_id = ANY($2::text[])", ledgerTreeValues));
-    add(result, "outcome_ledger_actions", await run(client, mode, "outcome_ledger_actions", "tenant_id = $1 AND decision_id = ANY($2::text[])", ledgerTreeValues));
-    add(result, "outcome_ledger_decisions", await run(client, mode, "outcome_ledger_decisions", "tenant_id = $1 AND id = ANY($2::text[])", ledgerTreeValues));
-    add(result, "outcome_ledger_experiments", await run(client, mode, "outcome_ledger_experiments", "tenant_id = $1 AND actor_person_id = $2", ownedValues));
+    await planOutcomeLedgerOfPerson(client, mode, result, tenantId, personId);
     return result;
   });
+  // WP-EV11 (F-A10): lagerets lærbare rom uten `memory_spaces`-rad er ikke med i `forEachSpaceGroup` (bygd av `tenantSpaces`); de tas her, ett rom per RLS-kontekst, og summeres inn i samme plan.
+  for (const space of ledgerOnlySpaces(await tenantSpaces(client, tenantId))) {
+    await setSpaceContext(client, tenantId, [space]);
+    await planOutcomeLedgerOfPerson(client, mode, memory, tenantId, personId);
+  }
 
   await setTenantOnlyContext(client, tenantId);
   const cv = [tenantId, personId];
@@ -801,6 +817,11 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
     const partial = await planMemorySpaceInContext(client, mode, tenantId, space);
     for (const [table, n] of Object.entries(partial.recordCounts)) add(combined, table, n);
     combined.knowledgeIdentities.push(...partial.knowledgeIdentities);
+  }
+  // WP-EV11 (F-A10): lagerets lærbare rom uten `memory_spaces`-rad (se `ledgerOnlySpaces`): kun de fire lagertabellene, ett rom per RLS-kontekst.
+  for (const space of ledgerOnlySpaces(spaces)) {
+    await setSpaceContext(client, tenantId, [space]);
+    await planOutcomeLedgerOfSpace(client, mode, combined, tenantId, space);
   }
   await setTenantOnlyContext(client, tenantId);
   add(combined, "messages", await run(client, mode, "messages", "tenant_id = $1", [tenantId]));
