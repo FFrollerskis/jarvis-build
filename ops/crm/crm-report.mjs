@@ -27,6 +27,7 @@ import {
   planOutput,
   planSource,
   readJsonFile,
+  replanOutput,
   requireScanner,
   secretKinds,
   writeNewFile
@@ -435,10 +436,12 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const inventory = validateInventory(readJsonFile(invPath, MAX_INVENTORY_BYTES, "inventaret"));
     const sourceReal = flags.has("--source") ? planSource(flags.get("--source"), deps.repoRoot) : undefined;
-    const outDir = planOutput(out, { sourceReal, sourceId: inventory.source_id, repoRoot: deps.repoRoot });
+    const outCtx = { sourceReal, sourceId: inventory.source_id, repoRoot: deps.repoRoot };
+    const outDir = planOutput(out, outCtx);
     if (init) {
       const text = canonicalJson(initialMapping(inventory));
       assertNoSecrets(scanner, text, MAPPING_FILE);
+      replanOutput(out, outCtx, outDir);
       ensureOutputDir(outDir);
       writeNewFile(outDir, MAPPING_FILE, text);
       io.out(`Tomt ${MAPPING_FILE} skrevet (${inventory.modules.length} moduler, alle undecided). Fyll det ut for hånd: verktøyet avgjør ingenting.\n`);
@@ -454,6 +457,7 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     assertNoSecrets(scanner, text, "rapporten");
     // escapingen kan skjule en hemmelighet for skanneren (`ghp\_...`): teksten skannes også slik en leser ser den
     assertNoSecrets(scanner, unescapeMd(text), "rapporten (uescapet)");
+    replanOutput(out, outCtx, outDir);
     ensureOutputDir(outDir);
     writeNewFile(outDir, REPORT_FILE, text);
     io.out(`Rapport skrevet: ${REPORT_FILE}\n`);

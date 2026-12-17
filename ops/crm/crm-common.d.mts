@@ -87,6 +87,7 @@ export declare const REPO_ROOT: string;
 export declare function repoRootsOf(repoRoot?: string): string[];
 export declare function planSource(sourceArg: unknown, repoRoot?: string): string;
 export declare function planOutput(outArg: unknown, ctx?: { sourceReal?: string; sourceId?: string; repoRoot?: string }): string;
+export declare function replanOutput(outArg: unknown, ctx: { sourceReal?: string; sourceId?: string; repoRoot?: string } | undefined, planned: string): void;
 export declare function ensureOutputDir(dir: string): void;
 export declare function writeNewFile(dir: string, name: string, text: string): void;
 

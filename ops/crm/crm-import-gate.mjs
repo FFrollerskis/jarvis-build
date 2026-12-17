@@ -22,6 +22,7 @@ import {
   planOutput,
   planSource,
   readJsonFile,
+  replanOutput,
   requireScanner,
   writeNewFile
 } from "./crm-common.mjs";
@@ -240,11 +241,13 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     const verdict = evaluateGate(raw, options);
     const sourceReal = flags.has("--source") ? planSource(flags.get("--source"), deps.repoRoot) : undefined;
     let outDir = null;
+    let outCtx;
     if (flags.has("--out")) {
       // Kilde-id kun fra et VALIDERT og forseglet inventar (dommen har da en innholdshash): et ugyldig eller endret inventar har ingen pålitelig kilde-id, og da skrives ingenting uten at kilden er oppgitt med --source.
       const sourceId = verdict.inventory_content_hash === null ? undefined : raw.source_id;
       if (sourceId === undefined && sourceReal === undefined) throw new ToolError("usage", "--out kan ikke kontrolleres mot kilden: inventaret er ugyldig eller endret (ingen pålitelig source_id). Rett inventaret, eller oppgi kildemappen med --source");
-      outDir = planOutput(flags.get("--out"), { sourceReal, sourceId, repoRoot: deps.repoRoot });
+      outCtx = { sourceReal, sourceId, repoRoot: deps.repoRoot };
+      outDir = planOutput(flags.get("--out"), outCtx);
     }
     const redact = (s) => scanner.scanForSecrets(String(s)).text;
     const safeVerdict = { ...verdict, reasons: verdict.reasons.map((r) => ({ ...r, examples: r.examples.map(redact) })), scope: { ...verdict.scope, intended: verdict.scope.intended === null ? null : verdict.scope.intended.map(redact) } };
@@ -253,6 +256,7 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     if (outDir !== null) {
       const json = canonicalJson(safeVerdict);
       assertNoSecrets(scanner, json, GATE_FILE);
+      replanOutput(flags.get("--out"), outCtx, outDir);
       ensureOutputDir(outDir);
       writeNewFile(outDir, GATE_FILE, json);
     }

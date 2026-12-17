@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as realFs from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ToolError, ensureOutputDir, planOutput, planSource, repoRootsOf, sha256Hex, writeNewFile, REPO_ROOT } from "../crm-common.mjs";
+import { ToolError, ensureOutputDir, planOutput, planSource, replanOutput, repoRootsOf, sha256Hex, writeNewFile, REPO_ROOT } from "../crm-common.mjs";
 import { InventoryError, main, validateInventory } from "../crm-inventory.mjs";
 import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, reseal, snapshot, writeTree } from "./helpers.mjs";
 
@@ -292,6 +292,39 @@ describe("planOutput: utdata aldri i kilden, repoet eller et git-arbeidstre", ()
     expect(codeOf(() => planOutput(join(w.base, "elsewhere"), { sourceId, repoRoot: join(w.base, "no-such-repo") }))).toBe("repo_unresolvable");
   });
 
+  it("replanOutput (fiksrunde 1, F8): samme mål passerer, og et mål som er flyttet av en symlenke eller har havnet i kilden eller repoet nektes", () => {
+    const w = ws("replan");
+    writeTree(w.src, { "a.txt": "a\n" });
+    const repo = join(w.base, "fake-repo");
+    realFs.mkdirSync(repo);
+    const ctx = { sourceReal: realFs.realpathSync(w.src), repoRoot: repo };
+    const ut = join(w.base, "ut");
+    const planned = planOutput(ut, ctx);
+    expect(() => replanOutput(ut, ctx, planned)).not.toThrow();
+    realFs.mkdirSync(ut);
+    expect(() => replanOutput(ut, ctx, planned)).not.toThrow();
+    const moved = join(w.base, "flyttet");
+    const plannedMoved = planOutput(moved, ctx);
+    const other = join(w.base, "annen");
+    realFs.mkdirSync(other);
+    link(other, moved);
+    expect(codeOf(() => replanOutput(moved, ctx, plannedMoved))).toBe("output_changed");
+    const intoSource = join(w.base, "til-kilden");
+    const plannedIntoSource = planOutput(intoSource, ctx);
+    link(w.src, intoSource);
+    expect(codeOf(() => replanOutput(intoSource, ctx, plannedIntoSource))).toBe("output_inside_source");
+    const intoRepo = join(w.base, "til-repoet");
+    const plannedIntoRepo = planOutput(intoRepo, ctx);
+    link(repo, intoRepo);
+    expect(codeOf(() => replanOutput(intoRepo, ctx, plannedIntoRepo))).toBe("output_in_repo");
+    const byId = { sourceId: sha256Hex(realFs.realpathSync(w.src)), repoRoot: repo };
+    const idOut = join(w.base, "via-id");
+    const plannedById = planOutput(idOut, byId);
+    link(w.src, idOut);
+    expect(codeOf(() => replanOutput(idOut, byId, plannedById))).toBe("output_inside_source");
+    expect(codeOf(() => replanOutput(ut, ctx, `${planned}-annet`))).toBe("output_changed");
+  });
+
   it("ensureOutputDir og writeNewFile: moduser 0700/0600, aldri overskriving, aldri gjennom en symlenke", () => {
     const w = ws("write");
     const dir = join(w.base, "o", "ut");
@@ -415,5 +448,80 @@ describe("crm-inventory main(): kommandolinjen feiler lukket", () => {
     const r = await run(["--source", join(REPO_ROOT, "docs"), "--out", join(ws("repo-source").base, "o")]);
     expect(r.code).toBe(2);
     expect(r.err).toContain("repoet");
+  });
+
+  it("et inventar som verktøyets egen validator avviser skrives aldri (fiksrunde 1, F7): en visningssti over 4096 tegn etter escaping gir exit 2 og ingenting skrevet", async () => {
+    const seg = String.fromCodePoint(1).repeat(250); // hvert tegn blir \u{1} (5 tegn) i visningen: 1250 tegn per ledd
+    const w = ws("main-f7");
+    writeTree(w.src, { [[seg, seg, seg, seg, "f.txt"].join("/")]: "x\n", "ok.txt": "ok\n" });
+    const r = await run(["--source", w.src, "--out", w.out()]);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/^inventaret avvises av verktøyets egen validator \([^)]+\): ingenting er skrevet\n$/);
+    expect(r.err.length).toBeLessThan(200);
+    expect(realFs.existsSync(w.out())).toBe(false);
+    // tre ledd (under 4096 tegn) er et gyldig inventar, og uten den lange stien er det som før
+    const ok = ws("main-f7-ok");
+    writeTree(ok.src, { [[seg, seg, seg, "f.txt"].join("/")]: "x\n" });
+    const good = await run(["--source", ok.src, "--out", ok.out()]);
+    expect(good.code, good.err).toBe(0);
+    const written = JSON.parse(realFs.readFileSync(join(ok.out(), "inventory.json"), "utf8"));
+    expect(written.files.some((f) => f.path.length > 3000 && f.path.length <= 4096)).toBe(true);
+    expect(validateInventory(written)).toBe(written);
+  });
+
+  it("utdatamappen byttet mot en symlenke til kilden etter planleggingen (reviewerens TOCTOU): nektes før noe skrives, og kilden er uendret (fiksrunde 1, F8)", async () => {
+    const w = ws("main-f8-source");
+    writeTree(w.src, miniCrm());
+    realFs.mkdirSync(w.out(), { mode: 0o700 });
+    const before = snapshot(w.src);
+    let swaps = 0;
+    const swap = () => {
+      swaps += 1;
+      if (swaps === 1) {
+        realFs.renameSync(w.out(), `${w.out()}-flyttet`);
+        realFs.symlinkSync(w.src, w.out());
+      }
+    };
+    const r = await run(["--source", w.src, "--out", w.out()], { fs: { readdirSync: (p, o) => { swap(); return realFs.readdirSync(p, o); } } });
+    expect(swaps).toBeGreaterThan(0);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("kildemappen");
+    expect(snapshot(w.src)).toBe(before);
+    expect(realFs.existsSync(join(w.src, "inventory.json"))).toBe(false);
+    expect(realFs.readdirSync(`${w.out()}-flyttet`)).toEqual([]);
+  });
+
+  it("utdatamappen byttet mot en symlenke til en annen mappe etter planleggingen: nektes også (målet er ikke lenger det som ble sjekket)", async () => {
+    const w = ws("main-f8-other");
+    writeTree(w.src, miniCrm());
+    realFs.mkdirSync(w.out(), { mode: 0o700 });
+    const other = join(w.base, "annen");
+    realFs.mkdirSync(other);
+    let swaps = 0;
+    const swap = () => {
+      swaps += 1;
+      if (swaps === 1) {
+        realFs.renameSync(w.out(), `${w.out()}-flyttet`);
+        realFs.symlinkSync(other, w.out());
+      }
+    };
+    const r = await run(["--source", w.src, "--out", w.out()], { fs: { readdirSync: (p, o) => { swap(); return realFs.readdirSync(p, o); } } });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe("utdatamappen er endret siden den ble sjekket: ingenting er skrevet\n");
+    expect(realFs.readdirSync(other)).toEqual([]);
+    expect(realFs.readdirSync(`${w.out()}-flyttet`)).toEqual([]);
+  });
+
+  it("uten noen bytte skrives inventaret som før (kontroll for F8: den nye sjekken nekter ikke en vanlig, ikke-eksisterende eller eksisterende utdatamappe)", async () => {
+    const w = ws("main-f8-control");
+    writeTree(w.src, miniCrm());
+    realFs.mkdirSync(w.out("fins"), { mode: 0o700 });
+    for (const out of [w.out("fins"), join(w.out("ny"), "dypt", "nede")]) {
+      const r = await run(["--source", w.src, "--out", out]);
+      expect(r.code, r.err).toBe(0);
+      expect(realFs.existsSync(join(out, "inventory.json"))).toBe(true);
+    }
   });
 });

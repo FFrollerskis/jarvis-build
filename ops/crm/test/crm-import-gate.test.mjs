@@ -629,6 +629,35 @@ describe("crm-import-gate main()", () => {
     expect((await run(["--inventory", file, "--intended", `../${secret}`])).code).toBe(2);
   });
 
+  it("utdatamappen byttet mot en symlenke til kilden etter planleggingen: gate.json havner aldri i kilden (fiksrunde 1, F8)", async () => {
+    const w = ws("main-f8");
+    writeTree(w.src, cleanFiles());
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    realFs.mkdirSync(w.out(), { mode: 0o700 });
+    const real = await getScanner();
+    let swaps = 0;
+    const scanner = {
+      scanSecretSpans: real.scanSecretSpans,
+      scanForSecrets: (t) => {
+        swaps += 1;
+        if (swaps === 1) {
+          realFs.renameSync(w.out(), `${w.out()}-flyttet`);
+          realFs.symlinkSync(w.src, w.out());
+        }
+        return real.scanForSecrets(t);
+      }
+    };
+    const before = snapshot(w.src);
+    const r = await run(["--inventory", file, "--out", w.out()], { scanner });
+    expect(swaps).toBeGreaterThan(0);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("kildemappen");
+    expect(snapshot(w.src)).toBe(before);
+    expect(realFs.existsSync(join(w.src, "gate.json"))).toBe(false);
+    expect(realFs.readdirSync(`${w.out()}-flyttet`)).toEqual([]);
+  });
+
   it("et ugyldig inventar gir FAIL (exit 1) med inventory_invalid, ikke et unntak", async () => {
     const w = ws("main-invalid");
     writeTree(w.src, cleanFiles());

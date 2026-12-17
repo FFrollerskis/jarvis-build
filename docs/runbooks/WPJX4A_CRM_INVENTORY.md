@@ -38,6 +38,8 @@ node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE-
 
 Én utdatamappe kan holde alle filene (`inventory.json`, `gate.json`, `mapping.json`, `report.md`). Verktøyene overskriver ALDRI en eksisterende fil (exit 2): velg en ny mappe eller fjern filen selv. Mapper opprettes med modus 0700 og filer med 0600.
 
+Utdatamappen sjekkes mot kilden, repoet og git-arbeidstrær både FØR arbeidet starter og på nytt rett før den opprettes og filen skrives: en mappe som i mellomtiden er byttet mot en symlenke (til kilden, repoet eller en annen mappe) nektes med exit 2. Et vindu på mikrosekunder mellom den siste sjekken og selve skrivingen gjenstår, og det krever lokal skriverett i utdatamappens forelder (`PARTIAL`; se §10). Inventaret valideres av verktøyets egen validator før det skrives: en visningssti som blir over 4096 tegn etter escaping (et kontrolltegn blir 5 eller 6 tegn) gir exit 2 og ingenting skrevet, ikke et inventar som gaten senere avviser.
+
 | Verktøy | Exit |
 |---|---|
 | `crm-inventory.mjs` | 0 skrevet og komplett; 3 skrevet, men AVKORTET av et tak (se `truncated` i filen); 2 nektet eller kan ikke kjøre (ingenting skrevet) |
@@ -113,6 +115,7 @@ Testene bruker kun syntetiske mapper i en midlertidig katalog utenfor repoet; he
 | Kartlegging mot Business Graph, sammenslåing og deduplisering med reversibel splitt, importkjøringer, import- og kopieringsflyt, og kobling av gaten som forutsetning for en import | `DEFERRED` til WP-JX4b |
 | Telefoni, leverandørvalg (D-64-porten), `CRMOutcome` og `CallCompleted` | `DEFERRED` til JX-5 |
 | Modellbasert analyse av kode og tabeller; deteksjon av arbeidsflyter; åpning av arkiver; skanning av git-historikk; lesing av databasedumper | `DEFERRED` (ikke bygget; står som «ikke analysert» i hver rapport) |
+| Å åpne utdatamappen med `O_DIRECTORY\|O_NOFOLLOW` og kontrollere den med `fstat` (lukker det siste mikrosekundvinduet mellom den siste sjekken og skrivingen, se §3) | `DEFERRED` (til da: `PARTIAL`) |
 | Eierbeslutning per modul og godkjenning (`owner_approval`) | eierens: verktøyene fyller aldri ut noe |
 
 ## 11. Tilbakeføring

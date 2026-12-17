@@ -48,6 +48,7 @@ import {
   parseLimit,
   planOutput,
   planSource,
+  replanOutput,
   requireScanner,
   sha256Hex,
   writeNewFile
@@ -920,10 +921,19 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     }
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const sourceReal = planSource(source, deps.repoRoot);
-    const outDir = planOutput(out, { sourceReal, repoRoot: deps.repoRoot });
+    const outCtx = { sourceReal, repoRoot: deps.repoRoot };
+    const outDir = planOutput(out, outCtx);
     const inventory = buildInventory({ sourceReal, limits }, { scanner, fs: deps.fs });
+    // et inventar som verktøyets egen validator avviser (for eksempel en visningssti over 4096 tegn etter escaping) skrives aldri: gaten og rapporten ville avvist det
+    try {
+      validateInventory(inventory);
+    } catch (e) {
+      if (e instanceof InventoryError) throw new ToolError("inventory_self_invalid", `inventaret avvises av verktøyets egen validator (${e.message}): ingenting er skrevet`);
+      throw e;
+    }
     const text = canonicalJson(inventory);
     assertNoSecrets(scanner, text, "inventaret");
+    replanOutput(out, outCtx, outDir);
     ensureOutputDir(outDir);
     writeNewFile(outDir, INVENTORY_FILE, text);
     const t = inventory.totals;

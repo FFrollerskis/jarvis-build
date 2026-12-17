@@ -1083,6 +1083,64 @@ describe("mapping.json: hemmeligheter i notat og eiergodkjenning avvises (fiksru
   });
 });
 
+describe("utdatamappen byttet etter planleggingen (fiksrunde 1, F8)", () => {
+  it("mot en symlenke til kilden: verken report.md eller mapping.json havner i kilden, exit 2", async () => {
+    for (const extra of [[], ["--init-mapping"]]) {
+      const s = stage(`cli-f8-${extra.length}`, miniCrm());
+      const { invFile } = await s.prepare();
+      realFs.mkdirSync(s.w.out(), { mode: 0o700 });
+      const real = await getScanner();
+      let swaps = 0;
+      const scanner = {
+        scanSecretSpans: real.scanSecretSpans,
+        scanForSecrets: (t) => {
+          swaps += 1;
+          if (swaps === 1) {
+            realFs.renameSync(s.w.out(), `${s.w.out()}-flyttet`);
+            realFs.symlinkSync(s.w.src, s.w.out());
+          }
+          return real.scanForSecrets(t);
+        }
+      };
+      const before = snapshot(s.w.src);
+      const r = await run(["--inventory", invFile, "--out", s.w.out(), ...extra], { scanner });
+      expect(swaps, extra.join(" ")).toBeGreaterThan(0);
+      expect(r.code, extra.join(" ")).toBe(2);
+      expect(r.out).toBe("");
+      expect(r.err).toContain("kildemappen");
+      expect(snapshot(s.w.src)).toBe(before);
+      expect(realFs.existsSync(join(s.w.src, REPORT_FILE))).toBe(false);
+      expect(realFs.existsSync(join(s.w.src, MAPPING_FILE))).toBe(false);
+      expect(realFs.readdirSync(`${s.w.out()}-flyttet`)).toEqual([]);
+    }
+  });
+
+  it("mot en symlenke til en annen mappe: nektes også (målet er ikke lenger det som ble sjekket), og ingenting skrives dit", async () => {
+    const s = stage("cli-f8-other", miniCrm());
+    const { invFile } = await s.prepare();
+    realFs.mkdirSync(s.w.out(), { mode: 0o700 });
+    const other = join(s.w.base, "annen");
+    realFs.mkdirSync(other);
+    const real = await getScanner();
+    let swaps = 0;
+    const scanner = {
+      scanSecretSpans: real.scanSecretSpans,
+      scanForSecrets: (t) => {
+        swaps += 1;
+        if (swaps === 1) {
+          realFs.renameSync(s.w.out(), `${s.w.out()}-flyttet`);
+          realFs.symlinkSync(other, s.w.out());
+        }
+        return real.scanForSecrets(t);
+      }
+    };
+    const r = await run(["--inventory", invFile, "--out", s.w.out()], { scanner });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe("utdatamappen er endret siden den ble sjekket: ingenting er skrevet\n");
+    expect(realFs.readdirSync(other)).toEqual([]);
+  });
+});
+
 describe("crm-report main()", () => {
   it("--init-mapping skriver et tomt mapping.json (modus 0600), og kjøres det igjen overskrives ingenting", async () => {
     const s = stage("cli-init", miniCrm());

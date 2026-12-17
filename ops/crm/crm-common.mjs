@@ -282,6 +282,14 @@ export function planOutput(outArg, { sourceReal, sourceId, repoRoot = REPO_ROOT 
   return target;
 }
 
+/**
+ * Gjør `planOutput`-sjekken på nytt RETT FØR utdatamappen opprettes og filen skrives: mappen kan være byttet mot en symlenke (til kilden eller repoet) i mellomtiden, og et inventar kan ta minutter å bygge. Målet må være nøyaktig det som ble planlagt første gang.
+ * Et vindu på mikrosekunder gjenstår mellom denne sjekken og selve skrivingen (`O_NOFOLLOW` gjelder kun siste ledd), og det krever skriverett i utdatamappens forelder (PARTIAL). Å åpne mappen med `O_DIRECTORY|O_NOFOLLOW` og sjekke den med `fstat` er DEFERRED.
+ */
+export function replanOutput(outArg, ctx, planned) {
+  if (planOutput(outArg, ctx) !== planned) throw new ToolError("output_changed", "utdatamappen er endret siden den ble sjekket: ingenting er skrevet");
+}
+
 /** Oppretter utdatamappen (modus 0700) først når alle sjekker er bestått. */
 export function ensureOutputDir(dir) {
   try {
