@@ -407,6 +407,14 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
       const members = liveGroupMembers(pid);
       expect(members.map((m) => m.pid), `${proc.spec.name}: prosessgruppen ${pid}`).toEqual([pid]);
     }
+    // WP-SECFIX6 (R6): rutesweepen sonderer de fire finans-webhookene uten identitet. Hvert avslag logges på stderr med en fast årsakskode (leverandør og `not_configured`/`credential_rejected`, aldri kropp,
+    // header eller hemmelighet). Linjene vises FØR tillatelsen (en tillatelse skal aldri skjule en tom detektor), og tillatelsen gjelder kun denne meldingen.
+    const financeRefusals = (await system.startupFailures()).filter((line) => line.includes("finance_webhook_refused"));
+    expect(financeRefusals.length).toBeGreaterThanOrEqual(4);
+    system.allowStderr({
+      msg: "finance_webhook_refused",
+      reason: "rutesweepen (XX-01) sonderer de fire finans-webhookene uten identitet, og hvert avslag logges med en fast årsakskode uten kropp eller hemmelighet"
+    });
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
     console.log(`XX-01 timings ${JSON.stringify(system.timings)}`);
