@@ -48,11 +48,12 @@ const listTenants = vi.mocked(listBusinessTenantIds);
 const project = vi.mocked(projectTenant);
 const retention = vi.mocked(runOutcomeRetention);
 
+// Tellerne er parvis ULIKE og ikke 0 (kandidater 3, føringer 2, ikke-representerbare 1; nye rader 1/2/3/4; slettet 1/2/3/4), så en kryssbundet teller (f.eks. handlinger lagt til beslutninger) gir et annet sammendrag enn orakelet.
 const projection = (tenant: string, over: Partial<TenantProjectionSummary> = {}): TenantProjectionSummary => ({
-  tenant_id: tenant, candidates: 2, capped: false, projected: 2, skipped: { design_changed: 1 }, observations_unrepresentable: 0, rows_new: { experiments: 1, decisions: 2, observations: 2, status_advances: 1 }, failed: 0, first_failure_code: null, ...over
+  tenant_id: tenant, candidates: 3, capped: false, projected: 2, skipped: { design_changed: 1 }, observations_unrepresentable: 1, rows_new: { experiments: 1, decisions: 2, observations: 3, status_advances: 4 }, failed: 0, first_failure_code: null, ...over
 });
 const swept = (tenant: string, over: Partial<Awaited<ReturnType<typeof runOutcomeRetention>>> = {}): Awaited<ReturnType<typeof runOutcomeRetention>> => ({
-  tenant_id: tenant, decisions_deleted: 1, actions_deleted: 0, observations_deleted: 2, experiments_deleted: 1, more_pending: false, ...over
+  tenant_id: tenant, decisions_deleted: 1, actions_deleted: 2, observations_deleted: 3, experiments_deleted: 4, more_pending: false, ...over
 });
 
 const logLines: Array<Record<string, unknown>> = [];
@@ -197,6 +198,11 @@ const SCENARIOS: readonly Scenario[] = [
       expect(c.failures).toEqual([]);
       expect(c.errors).toEqual([]);
       expect(c.log).toHaveLength(1);
+      // Hver teller summeres fra SITT felt (tre tenanter): ingen er bundet til et annet.
+      expect(JSON.parse(c.log[0] ?? "{}")).toMatchObject({
+        tenants: 3, failed_tenants: 0, candidates: 9, projected: 6, capped_tenants: 0, observations_unrepresentable: 3, skipped: { design_changed: 3 },
+        rows_new: { experiments: 3, decisions: 6, observations: 9, status_advances: 12 }, deleted: { decisions: 3, actions: 6, observations: 9, experiments: 12 }, retention_more_pending: false
+      });
     }
   },
   {
@@ -415,7 +421,7 @@ describe("WP-MC9a: med en installert runtime følger sveipet org-beslutningen (e
     const summary = await runOutcomeLedgerSweepForAllTenants(sweepDeps(), failures, RUN);
     expect(tenantsOf(seen, "projection")).toEqual(["t-own", "t-none"]);
     expect(tenantsOf(seen, "retention")).toEqual(["t-own", "t-none"]);
-    expect(summary).toMatchObject({ tenants: 2, failed_tenants: 0, projected: 4, deleted: { decisions: 2, observations: 4, experiments: 2 } });
+    expect(summary).toMatchObject({ tenants: 2, failed_tenants: 0, candidates: 6, projected: 4, deleted: { decisions: 2, actions: 4, observations: 6, experiments: 8 } });
     expect(failures.failures).toEqual([]);
     expect(errorLines).toEqual([]);
     expect(audits).toEqual([{ tenant_id: "t-ext", type: "org_runtime.fanout_excluded", sweep: NAME, code: "external_tenant_in_owner_tenants", mode: "enforce", environment: "prod", retention: true }]);
@@ -448,7 +454,7 @@ describe("WP-MC9a: med en installert runtime følger sveipet org-beslutningen (e
     expect(admit.mock.calls).toEqual(LIST.map((t) => [NAME, t])); // alle tre stod i den planlagte listen og avgjøres på nytt per iterasjon
     expect(tenantsOf(seen, "projection")).toEqual(["t-own", "t-none"]);
     expect(tenantsOf(seen, "retention")).toEqual(["t-own", "t-none"]);
-    expect(summary).toMatchObject({ tenants: 3, failed_tenants: 0, projected: 4, deleted: { decisions: 2, observations: 4, experiments: 2 } });
+    expect(summary).toMatchObject({ tenants: 3, failed_tenants: 0, candidates: 6, projected: 4, deleted: { decisions: 2, actions: 4, observations: 6, experiments: 8 } });
     expect(failures.failures).toEqual([]);
     expect(errorLines).toEqual([]);
     expect(audits).toEqual([{ tenant_id: "t-ext", type: "org_runtime.fanout_excluded", sweep: NAME, code: "external_tenant_in_owner_tenants", mode: "enforce", environment: "prod", retention: true }]);
