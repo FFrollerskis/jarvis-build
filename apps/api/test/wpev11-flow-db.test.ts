@@ -334,7 +334,7 @@ describe("D: feil og konfigurasjon gir lukkede koder, UNKNOWN og aldri en delvis
     const bad = await addTenant(db.adminPool, "tenant-ev11-flow-bad");
     await seedExperiment(services, good, { tag: "good", control: { impressions: 2000, clicks: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 160 } }] });
     await seedExperiment(services, bad, { tag: "bad", control: { impressions: 2000, clicks: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 160 } }] });
-    const real = new OutcomeRecorder(db.appPool);
+    const real = new OutcomeRecorder(db.appPool, { source: "growth_experiment_projector" });
     const failing: OutcomeRecorderPort = {
       registerExperiment: (ctx, input) => (ctx.tenant_id === bad ? Promise.reject(new Error("boom-hemmelig-detalj")) : real.registerExperiment(ctx, input)),
       advanceExperimentStatus: (ctx, update) => real.advanceExperimentStatus(ctx, update),

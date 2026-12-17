@@ -59,7 +59,7 @@ const WORSE = { treatment: { n: 1000, value: 60 }, control: { n: 1000, value: 90
 beforeAll(async () => {
   db = await startLedgerDb("ev11-reader");
   await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: PERSON_A }, { tenant_id: TENANT_B, person_id: PERSON_B }]);
-  recorder = new OutcomeRecorder(db.appPool);
+  recorder = new OutcomeRecorder(db.appPool, { source: "growth_experiment_projector" });
   reader = new PgOutcomeLedgerReader(db.appPool);
 }, 180_000);
 
@@ -128,6 +128,22 @@ describe("beslutningstreet", () => {
     const byId = new Map(tree?.observations.map((o) => [o.record.id, o.assessment]));
     expect(byId.get(observation.id)).toMatchObject({ claim: "insufficient_evidence", reason: "superseded" });
     expect(byId.get(corrected.id)).toMatchObject({ claim: "worsened" });
+  });
+
+  it("eierens inngang gir aldri en påstand (F-A5, probe T3d/P12): et utslag som ser sterkt ut vurderes som observed_after fordi kilden ikke er deterministisk, og eieren kan ikke skrive maskinavgjort tillit", async () => {
+    const owner = new OutcomeRecorder(db.appPool, { source: "owner_confirmed_entry" });
+    const c = ctx({ source: "owner_confirmed_entry" });
+    const experiment = must(await owner.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), min_sample_per_arm: 30 })));
+    must(await owner.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "running" }));
+    must(await owner.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "closed" }));
+    const decision = must(await owner.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec") })));
+    const strong = { treatment: { n: 1000, value: 600 }, control: { n: 1000, value: 100 } } as const;
+    expect(await owner.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), ...strong }))).toEqual({ ok: false, reason: "source_not_allowed" });
+    const written = must(await owner.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), ...strong, source_trust: "owner_confirmed", verifier_kind: "owner" })));
+    expect(written.causal_confidence).toBe("low");
+    const tree = await reader.decisionTree(scopeA(), decision.id);
+    expect(tree?.observations).toHaveLength(1);
+    expect(tree?.observations[0]?.assessment).toMatchObject({ claim: "observed_after", reason: "source_not_deterministic", causal_confidence: "low" });
   });
 
   it("ukjent id gir null, og en annen tenant eller et annet rom finner den ikke (kryss-tenant- og kryss-rom-probe)", async () => {

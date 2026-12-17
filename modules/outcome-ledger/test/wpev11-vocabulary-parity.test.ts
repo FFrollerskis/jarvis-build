@@ -8,6 +8,7 @@ import {
   EVENT_REF_KINDS,
   OUTCOME_ACTION_ID_FORMAT,
   OUTCOME_ACTION_STATUSES,
+  OUTCOME_BACKDATE_LIMIT_DAYS,
   OUTCOME_CAUSAL_CONFIDENCE,
   OUTCOME_CAUSAL_METHODS,
   OUTCOME_CONFOUNDERS,
@@ -19,10 +20,12 @@ import {
   OUTCOME_DOMAINS,
   OUTCOME_EXPERIMENT_ID_FORMAT,
   OUTCOME_EXPERIMENT_STATUSES,
+  OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP,
   OUTCOME_ID_FORMAT,
   OUTCOME_LEARNABLE_SPACES,
   OUTCOME_LEDGER_TABLES,
   OUTCOME_MAX_CONFOUNDERS,
+  OUTCOME_MAX_WINDOW_DAYS,
   OUTCOME_METRIC_KINDS,
   OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_OBSERVATION_ID_FORMAT,
@@ -198,6 +201,22 @@ describe("tallgrenser: SQL og kontraktens skjema godtar og avviser det samme ved
     expect(OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR).toBe(30);
     expect(checkExpression("outcome_ledger_experiments_min_sample_ck")).toBe(`min_sample_per_arm BETWEEN ${OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR} AND 1000000000`);
     for (const [n, ok] of [[0, false], [1, false], [29, false], [30, true], [31, true], [1_000_000_000, true], [1_000_000_001, false]] as const) expect(OutcomeExperimentInputSchema.safeParse(experimentInput({ min_sample_per_arm: n })).success, String(n)).toBe(ok);
+  });
+
+  it("holdout: kontrollandel høyst 5000 bp (F-A5), samme tall i SQL og kontraktens skjema; ab_test og control_period er uberørt", () => {
+    expect(OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP).toBe(5000);
+    expect(checkExpression("outcome_ledger_experiments_holdout_share_ck")).toBe(`method <> 'holdout' OR control_share_bp <= ${OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP}`);
+    for (const [bp, ok] of [[1, true], [5000, true], [5001, false], [9999, false]] as const) expect(OutcomeExperimentInputSchema.safeParse(experimentInput({ method: "holdout", control_share_bp: bp })).success, `holdout ${bp}`).toBe(ok);
+    for (const method of ["ab_test", "control_period"] as const) expect(OutcomeExperimentInputSchema.safeParse(experimentInput({ method, control_share_bp: 9999 })).success, method).toBe(true);
+  });
+
+  it("vindu høyst 366 døgn og bakdateringsgulv 4016 døgn (F-A4/F-A5): samme tall i SQL og kontrakten (4016 = høyeste oppbevaring 3650 + høyeste vindu 366)", () => {
+    expect(OUTCOME_MAX_WINDOW_DAYS).toBe(366);
+    expect(OUTCOME_BACKDATE_LIMIT_DAYS).toBe(4016);
+    expect(checkExpression("outcome_ledger_experiments_window_span_ck")).toBe(`window_end - window_start <= interval '${OUTCOME_MAX_WINDOW_DAYS} days'`);
+    expect(checkExpression("outcome_ledger_observations_window_span_ck")).toBe(`window_end - window_start <= interval '${OUTCOME_MAX_WINDOW_DAYS} days'`);
+    expect(checkExpression("outcome_ledger_experiments_registered_floor_ck")).toBe(`recorded_at - registered_at <= interval '${OUTCOME_BACKDATE_LIMIT_DAYS} days'`);
+    expect(checkExpression("outcome_ledger_decisions_decided_floor_ck")).toBe(`recorded_at - decided_at <= interval '${OUTCOME_BACKDATE_LIMIT_DAYS} days'`);
   });
 
   it("1..8 behandlingsarmer", () => {

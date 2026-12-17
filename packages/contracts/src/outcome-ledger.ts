@@ -176,6 +176,16 @@ export const OUTCOME_MIN_EVENTS_PER_ARM = 5;
 /** Høyeste vindusbredde i døgn for et design og for en observasjon (ett år og en skuddag; zod og CHECK i migrasjon 285). Et lengre vindu er ikke ett målevindu, og hindrer at en måling dekker «hele fremtiden». */
 export const OUTCOME_MAX_WINDOW_DAYS = 366;
 const MS_PER_DAY = 86_400_000;
+/** Et holdout holder tilbake et MINDRETALL: kontrollandelen er høyst 50 % (zod, CHECK i migrasjon 285 og `validateDesign` på skrivestien). */
+export const OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP = 5000;
+/**
+ * Hvor langt FØR lagringstidspunktet `registered_at` og `decided_at` kan ligge (CHECK i migrasjon 285): høyeste oppbevaring (3650 døgn) pluss høyeste vindu (366 døgn) = 4016 døgn. Et strammere gulv (for eksempel 366 døgn) ville avvist ekte data: vekstregisteret kan avgjøre et utfall
+ * lenge etter at planen ble satt, og lageret leser utfall opp til oppbevaringsgrensen. ÆRLIG GRENSE: gulvet stopper det grove (år 2000), ikke bakdatering innenfor 4016 døgn; det som hindrer bakdatering er at BARE vekst-projektoren (en instans bundet til sin kilde) kan oppgi `registered_at`,
+ * og at databasen setter `registered_at` lik lagringstidspunktet for alle andre kilder.
+ */
+export const OUTCOME_BACKDATE_LIMIT_DAYS = OUTCOME_RETENTION_MAX_DAYS + OUTCOME_MAX_WINDOW_DAYS;
+/** Eldste tidspunkt en oppgitt `registered_at` eller `decided_at` kan ha i zod (zod kjenner ikke DB-klokka; det RELATIVE gulvet over er databasens). Ingen data i et system fra 2026 er eldre. */
+export const OUTCOME_EARLIEST_TIME = "2015-01-01T00:00:00.000Z";
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Formater (låst: ingen fritekst i noe som lagres eller sendes)
@@ -265,13 +275,25 @@ function windowIssues(value: { window_start: string; window_end: string }, ctx: 
   else if (span > OUTCOME_MAX_WINDOW_DAYS * MS_PER_DAY) ctx.addIssue({ code: "custom", path: ["window_end"], message: "window_too_long" });
 }
 
-function experimentIssues(value: { control_arm_key: string; treatment_arm_keys: string[]; window_start: string; window_end: string }, ctx: z.RefinementCtx): void {
+function experimentIssues(value: { method: OutcomeDesignMethod; control_share_bp: number; control_arm_key: string; treatment_arm_keys: string[]; window_start: string; window_end: string }, ctx: z.RefinementCtx): void {
   if (new Set(value.treatment_arm_keys).size !== value.treatment_arm_keys.length) ctx.addIssue({ code: "custom", path: ["treatment_arm_keys"], message: "duplicate_arm" });
   if (value.treatment_arm_keys.includes(value.control_arm_key)) ctx.addIssue({ code: "custom", path: ["control_arm_key"], message: "control_is_also_treatment" });
+  if (value.method === "holdout" && value.control_share_bp > OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP) ctx.addIssue({ code: "custom", path: ["control_share_bp"], message: "holdout_share_too_large" });
   windowIssues(value, ctx);
 }
 
-export const OutcomeExperimentInputSchema = z.object(ExperimentFields).strict().superRefine(experimentIssues);
+/** Skrivesiden: en oppgitt tid kan ikke være eldre enn `OUTCOME_EARLIEST_TIME` (et år 2000 er ikke en forhåndsregistrering). Gjelder INPUT, aldri lagrede poster: databasen har det relative gulvet. */
+function notBeforeEarliest(value: string | undefined, path: string, ctx: z.RefinementCtx): void {
+  if (value !== undefined && Date.parse(value) < Date.parse(OUTCOME_EARLIEST_TIME)) ctx.addIssue({ code: "custom", path: [path], message: "time_before_floor" });
+}
+
+export const OutcomeExperimentInputSchema = z
+  .object(ExperimentFields)
+  .strict()
+  .superRefine((value, ctx) => {
+    experimentIssues(value, ctx);
+    notBeforeEarliest(value.registered_at, "registered_at", ctx);
+  });
 export type OutcomeExperimentInput = z.infer<typeof OutcomeExperimentInputSchema>;
 
 export const OutcomeExperimentRecordSchema = z
@@ -317,7 +339,13 @@ function decisionIssues(value: { experiment_id?: string | undefined; arm?: strin
   if ((value.experiment_id === undefined) !== (value.arm === undefined)) ctx.addIssue({ code: "custom", path: ["arm"], message: "experiment_and_arm_together" });
 }
 
-export const OutcomeDecisionInputSchema = z.object(DecisionFields).strict().superRefine(decisionIssues);
+export const OutcomeDecisionInputSchema = z
+  .object(DecisionFields)
+  .strict()
+  .superRefine((value, ctx) => {
+    decisionIssues(value, ctx);
+    notBeforeEarliest(value.decided_at, "decided_at", ctx);
+  });
 export type OutcomeDecisionInput = z.infer<typeof OutcomeDecisionInputSchema>;
 
 export const OutcomeDecisionRecordSchema = z

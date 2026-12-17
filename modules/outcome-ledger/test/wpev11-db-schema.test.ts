@@ -228,6 +228,8 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
   type Case = readonly [label: string, over: Row, constraint: string | readonly string[]];
 
   it("eksperimenter", async () => {
+    const DAY = 86_400_000;
+    const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
     const cases: Case[] = [
       ["id", { id: "x_1" }, "outcome_ledger_experiments_id_ck"],
       ["rom", { memory_space_id: "health" }, "outcome_ledger_experiments_space_ck"],
@@ -261,6 +263,11 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       ["vindu over 366 døgn (F-A4)", { window_end: "2027-03-04T00:00:00Z" }, "outcome_ledger_experiments_window_span_ck"],
       ["vindu 366 døgn og ett sekund (F-A4)", { window_end: "2027-03-03T00:00:01Z" }, "outcome_ledger_experiments_window_span_ck"],
       ["registrert i fremtiden", { registered_at: "2999-01-01T00:00:00Z" }, "outcome_ledger_experiments_registered_ck"],
+      // F-A5: bakdateringsgulvet (4016 døgn før lagringen) og holdout som holder tilbake et mindretall
+      ["registrert i år 1999", { registered_at: "1999-01-01T00:00:00Z" }, "outcome_ledger_experiments_registered_floor_ck"],
+      ["registrert 4016 døgn og ett minutt før lagringen", { registered_at: ago(4016 * DAY + 60_000) }, "outcome_ledger_experiments_registered_floor_ck"],
+      ["holdout med kontrollandel 5001", { method: "holdout", control_share_bp: 5001 }, "outcome_ledger_experiments_holdout_share_ck"],
+      ["holdout med kontrollandel 9999", { method: "holdout", control_share_bp: 9999 }, "outcome_ledger_experiments_holdout_share_ck"],
       ["status", { status: "finished" }, "outcome_ledger_experiments_status_ck"]
     ];
     await sandbox(admin, async () => {
@@ -269,6 +276,9 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 30 })), "gulvet er inklusivt").toBeNull();
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 1_000_000_000 })), "taket er inklusivt").toBeNull();
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ window_end: "2027-03-03T00:00:00Z" })), "366 døgn er innenfor (inklusivt)").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ registered_at: ago(4016 * DAY - 60_000) })), "4016 døgn minus ett minutt bakover er innenfor gulvet").toBeNull();
+      for (const share of [1, 2500, 5000]) expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ method: "holdout", control_share_bp: share })), `holdout ${share}`).toBeNull();
+      for (const [method, share] of [["ab_test", 1], ["ab_test", 9999], ["control_period", 9999]] as const) expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ method, control_share_bp: share })), `${method} ${share}`).toBeNull();
       for (const [label, over, constraint] of cases) {
         const failure = await tryInsert(admin, "outcome_ledger_experiments", experimentRow(over));
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
@@ -279,6 +289,8 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
 
   it("beslutninger", async () => {
     const ahead = (ms: number): string => new Date(Date.now() + ms).toISOString();
+    const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
+    const DAY = 86_400_000;
     const cases: Case[] = [
       ["id", { id: "oex_1" }, "outcome_ledger_decisions_id_ck"],
       ["rom", { memory_space_id: "health" }, "outcome_ledger_decisions_space_ck"],
@@ -304,12 +316,16 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       ["datert 10 minutter frem", { decided_at: ahead(600_000) }, "outcome_ledger_decisions_decided_ck"],
       ["datert 1 time frem", { decided_at: ahead(3_600_000) }, "outcome_ledger_decisions_decided_ck"],
       ["datert 1 døgn frem", { decided_at: ahead(86_400_000) }, "outcome_ledger_decisions_decided_ck"],
-      ["datert 1 år frem", { decided_at: ahead(366 * 86_400_000) }, "outcome_ledger_decisions_decided_ck"]
+      ["datert 1 år frem", { decided_at: ahead(366 * 86_400_000) }, "outcome_ledger_decisions_decided_ck"],
+      // F-A5: etterregistrering er tillatt, men ikke lenger tilbake enn 4016 døgn før lagringen (høyeste oppbevaring + høyeste vindu)
+      ["datert i år 1999", { decided_at: "1999-01-01T00:00:00Z" }, "outcome_ledger_decisions_decided_floor_ck"],
+      ["datert 4016 døgn og ett minutt bakover", { decided_at: ago(4016 * DAY + 60_000) }, "outcome_ledger_decisions_decided_floor_ck"]
     ];
     await sandbox(admin, async () => {
       expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow())).toBeNull();
       expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: ahead(120_000) })), "to minutter frem er innenfor klokketoleransen").toBeNull();
-      expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: "1999-01-01T00:00:00Z" })), "bakover i tid er alltid tillatt (etterregistrering)").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: ago(4016 * DAY - 60_000) })), "bakover i tid er tillatt (etterregistrering) helt til gulvet, 4016 døgn minus ett minutt").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: ago(365 * DAY) })), "ett år bakover").toBeNull();
       for (const [label, over, constraint] of cases) {
         const failure = await tryInsert(admin, "outcome_ledger_decisions", decisionRow(over));
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
@@ -408,6 +424,10 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
         ["målekilde-id", controlled({ measurement_source_id: "a b" }), "outcome_ledger_observations_source_id_ck"],
         ["målekilde model_verified", controlled({ source_trust: "model_verified", causal_confidence: "low" }), "outcome_ledger_observations_trust_ck"],
         ["målekilde llm", controlled({ source_trust: "llm_judged", causal_confidence: "low" }), "outcome_ledger_observations_trust_ck"],
+        // F-A5: eierens inngang er aldri maskinavgjort (beltet til skriveportens binding): tillit og verifikator er eierens
+        ["eierens inngang med maskinavgjort tillit", controlled({ source: "owner_confirmed_entry", causal_confidence: "low" }), "outcome_ledger_observations_owner_source_ck"],
+        ["eierens inngang med eierbekreftet tillit og regel som verifikator", controlled({ source: "owner_confirmed_entry", source_trust: "owner_confirmed", verifier_kind: "rule", causal_confidence: "low" }), "outcome_ledger_observations_owner_source_ck"],
+        ["eierens inngang med maskinavgjort tillit og eier som verifikator", controlled({ source: "owner_confirmed_entry", source_trust: "deterministic", verifier_kind: "owner", causal_confidence: "low" }), "outcome_ledger_observations_owner_source_ck"],
         ["verifikator", controlled({ verifier_kind: "llm" }), "outcome_ledger_observations_verifier_ck"],
         ["verifikator-ref", controlled({ verifier_ref: "a b" }), "outcome_ledger_observations_verifier_ck"],
         ["utfallstilstand", controlled({ outcome_state: "DONE" }), "outcome_ledger_observations_state_ck"],
@@ -441,6 +461,11 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       for (const trust of ["deterministic", "owner_confirmed"]) {
         expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ source_trust: trust, verifier_kind: trust === "owner_confirmed" ? "owner" : "rule", causal_confidence: "low" })), trust).toBeNull();
       }
+      // F-A5: vekst-projektoren beholder alle kombinasjonene (uendret kapabilitet), og eierens inngang slipper inn med eierens tillit og verifikator
+      for (const [trust, verifier] of [["deterministic", "rule"], ["owner_confirmed", "owner"], ["owner_confirmed", "rule"], ["deterministic", "owner"]] as const) {
+        expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ source_trust: trust, verifier_kind: verifier, causal_confidence: "low" })), `projektor ${trust}/${verifier}`).toBeNull();
+      }
+      expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ source: "owner_confirmed_entry", source_trust: "owner_confirmed", verifier_kind: "owner", causal_confidence: "low" })), "eierens inngang med eierens tillit").toBeNull();
       // Gyldige tall på grensene slipper inn (de negative testene over er ikke bare avvist fordi alt avvises): null og store endelige verdier, og et snitt uten kontrollarm.
       for (const [label, row] of [
         ["snitt med null-verdier", controlled({ metric_kind: "mean", treatment_spread: 0, control_spread: 0, treatment_value: 0, control_value: 0 })],
@@ -459,6 +484,34 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
     expect(byName.get("outcome_ledger_observations_window_recorded_ck")).toBe("CHECK window_end <= recorded_at");
     expect(byName.get("outcome_ledger_observations_window_span_ck")).toBe("CHECK window_end - window_start <= '366 days'::interval");
     expect(byName.get("outcome_ledger_experiments_window_span_ck")).toBe("CHECK window_end - window_start <= '366 days'::interval");
+  });
+
+  it("et eksperiment fra en annen kilde enn vekst-projektoren er registrert når det lagres (F-A5): en oppgitt registered_at overstyres av stempelet, projektoren beholder kildens eget tidspunkt, og uten triggerne avviser CHECK-en en forskjell", async () => {
+    await sandbox(admin, async () => {
+      const owner = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ source: "owner_confirmed_entry", registered_at: "2026-03-01T00:00:00Z" }));
+      const stamped = await admin.query<{ same: boolean; recent: boolean }>("SELECT registered_at = recorded_at AS same, registered_at > now() - interval '1 minute' AS recent FROM outcome_ledger_experiments WHERE id = $1", [owner]);
+      expect(stamped.rows[0]).toEqual({ same: true, recent: true });
+      const projector = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ registered_at: "2026-03-01T00:00:00Z" }));
+      const kept = await admin.query<{ kept: boolean }>("SELECT registered_at = '2026-03-01T00:00:00Z' AS kept FROM outcome_ledger_experiments WHERE id = $1", [projector]);
+      expect(kept.rows[0]?.kept).toBe(true);
+      // uten triggerne (replica-modus: siste skanse) er det CHECK-en som holder
+      await admin.query("SET LOCAL session_replication_role = 'replica'");
+      expectFailure(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ source: "owner_confirmed_entry", registered_at: "2026-03-01T00:00:00Z" })), "23514", "outcome_ledger_experiments_registered_source_ck");
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ source: "owner_confirmed_entry" })), "uten oppgitt registered_at er begge DB-klokka").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ registered_at: "2026-03-01T00:00:00Z" })), "projektoren kan oppgi kildens eget tidspunkt også her").toBeNull();
+    });
+  });
+
+  it("F-A5-CHECK-ene er pinnet (definisjonene kan ikke observeres fullt via rader): holdout-andel, bakdateringsgulv (4016 døgn), kildebindingen og eierens tillit", async () => {
+    const names = ["outcome_ledger_experiments_holdout_share_ck", "outcome_ledger_experiments_registered_floor_ck", "outcome_ledger_experiments_registered_source_ck", "outcome_ledger_decisions_decided_floor_ck", "outcome_ledger_observations_owner_source_ck"];
+    const defs = await admin.query<{ conname: string; def: string }>("SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = ANY ($1::text[])", [names]);
+    const byName = new Map(defs.rows.map((r) => [r.conname, r.def.replace(/[()\s]+/g, " ").trim()]));
+    expect([...byName.keys()].sort()).toEqual([...names].sort());
+    expect(byName.get("outcome_ledger_experiments_holdout_share_ck")).toBe("CHECK method <> 'holdout'::text OR control_share_bp <= 5000");
+    expect(byName.get("outcome_ledger_experiments_registered_floor_ck")).toBe("CHECK recorded_at - registered_at <= '4016 days'::interval");
+    expect(byName.get("outcome_ledger_experiments_registered_source_ck")).toBe("CHECK source = 'growth_experiment_projector'::text OR registered_at = recorded_at");
+    expect(byName.get("outcome_ledger_decisions_decided_floor_ck")).toBe("CHECK recorded_at - decided_at <= '4016 days'::interval");
+    expect(byName.get("outcome_ledger_observations_owner_source_ck")).toBe("CHECK source <> 'owner_confirmed_entry'::text OR source_trust = 'owner_confirmed'::text AND verifier_kind = 'owner'::text");
   });
 
   it("uncontrolled_ck er en BEVISST dobbeltsikring av confidence_floor_ck (samme radmengde): en svekkelse kan ikke observeres via rader, så definisjonene er pinnet", async () => {

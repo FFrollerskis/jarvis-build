@@ -15,7 +15,7 @@ import type { EvolutionSection } from "@jarvis/executive";
 import { PgOutcomeLedgerReader, retentionDaysFromEnv } from "@jarvis/outcome-ledger";
 import { OutcomeRecorder, runOutcomeRetention } from "@jarvis/outcome-ledger/writer";
 import type { EvolutionContext } from "./evolution-source.ts";
-import { failureCode, projectTenant, type ProjectionRun, type ProjectorDeps } from "./outcome-ledger-projector.ts";
+import { failureCode, PROJECTOR_SOURCE, projectTenant, type ProjectionRun, type ProjectorDeps } from "./outcome-ledger-projector.ts";
 
 /**
  * WP-EV11 punkt 8: KOBLINGEN av utfalls- og evidenslageret (HF2 EV-11) i api-prosessen, KUN med `JARVIS_EV_OUTCOME_LEDGER=on` (eksakt). Flagget leses ÉN gang per prosess, her. Koblingen er det ENESTE stedet som bygger skriveporten og oppbevaringsjobben (importgraf-vakten i modulen).
@@ -199,7 +199,8 @@ export async function startOutcomeLedger(args: OutcomeLedgerStartupArgs): Promis
   const pool = args.pool;
   const log = args.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   const reader = args.reader ?? new PgOutcomeLedgerReader(pool);
-  const recorder = args.recorder ?? new OutcomeRecorder(pool);
+  // Skriveren er bundet til ÉN kilde ved konstruksjonen (F-A5): den eneste produsenten i drift er vekst-projektoren, så bare dens kilde kan skrive; eierens inngang er ikke koblet (`BUILT_UNWIRED`).
+  const recorder = args.recorder ?? new OutcomeRecorder(pool, { source: PROJECTOR_SOURCE });
   // Migrasjon 285: en lesing mot lageret (en tenant som ikke finnes gir 0 rader). Mangler tabellene kaster den (42P01) og oppstarten nektes: aldri «alt i orden».
   await reader.counts({ tenant_id: PROBE_TENANT, memory_space_id: "business" });
   const deps: ProjectorDeps = { pool, recorder, reader };

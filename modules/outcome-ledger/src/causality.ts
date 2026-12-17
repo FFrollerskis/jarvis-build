@@ -1,6 +1,7 @@
 import {
   OUTCOME_CONFIDENCE_LEVEL,
   OUTCOME_CONTROLLED_METHODS,
+  OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP,
   OUTCOME_MIN_EVENTS_PER_ARM,
   OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_Z_95,
@@ -61,9 +62,6 @@ export interface DesignReport {
   readonly preregistered: boolean;
 }
 
-/** Et holdout-design holder tilbake et MINDRETALL: kontrollandelen er høyst 50 %. */
-export const HOLDOUT_MAX_CONTROL_SHARE_BP = 5000;
-
 export function validateDesign(design: DesignInput): DesignReport {
   const problems: DesignProblem[] = [];
   const registered = Date.parse(design.registered_at);
@@ -75,7 +73,7 @@ export function validateDesign(design: DesignInput): DesignReport {
   if (new Set(design.treatment_arm_keys).size !== design.treatment_arm_keys.length) problems.push("arms_duplicate");
   if (design.treatment_arm_keys.includes(design.control_arm_key)) problems.push("control_is_treatment");
   if (!Number.isInteger(design.control_share_bp) || design.control_share_bp < 1 || design.control_share_bp > 9999) problems.push("share_out_of_range");
-  else if (design.method === "holdout" && design.control_share_bp > HOLDOUT_MAX_CONTROL_SHARE_BP) problems.push("holdout_share_too_large");
+  else if (design.method === "holdout" && design.control_share_bp > OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP) problems.push("holdout_share_too_large");
   if (!Number.isInteger(design.min_sample_per_arm) || design.min_sample_per_arm < OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR) problems.push("min_sample_invalid");
   const preregistered = !problems.includes("time_invalid") && registered < start;
   return { ok: problems.length === 0, problems, preregistered };

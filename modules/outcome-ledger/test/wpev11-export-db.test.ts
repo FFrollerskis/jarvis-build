@@ -31,7 +31,7 @@ async function seedChain(tenant: string, person: string, space: OutcomeReadScope
 beforeAll(async () => {
   db = await startLedgerDb("ev11-export");
   await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: PERSON_A }, { tenant_id: TENANT_B, person_id: PERSON_B }]);
-  recorder = new OutcomeRecorder(db.appPool);
+  recorder = new OutcomeRecorder(db.appPool, { source: "growth_experiment_projector" });
 }, 180_000);
 
 afterAll(async () => {

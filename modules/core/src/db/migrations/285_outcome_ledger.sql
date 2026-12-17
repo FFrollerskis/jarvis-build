@@ -79,6 +79,8 @@ CREATE TABLE outcome_ledger_experiments (
     AND NOT (control_arm_key = ANY (treatment_arm_keys))
   ),
   CONSTRAINT outcome_ledger_experiments_share_ck CHECK (control_share_bp BETWEEN 1 AND 9999),
+  -- Et holdout holder tilbake et MINDRETALL: kontrollandelen er høyst 50 % (5000 basispoeng).
+  CONSTRAINT outcome_ledger_experiments_holdout_share_ck CHECK (method <> 'holdout' OR control_share_bp <= 5000),
   CONSTRAINT outcome_ledger_experiments_min_sample_ck CHECK (min_sample_per_arm BETWEEN 30 AND 1000000000),
   CONSTRAINT outcome_ledger_experiments_metric_ck CHECK (primary_metric_key ~ '^[a-z][a-z0-9_.-]{1,63}$'),
   CONSTRAINT outcome_ledger_experiments_metric_kind_ck CHECK (primary_metric_kind IN ('proportion', 'mean', 'ratio_of_sums')),
@@ -87,6 +89,10 @@ CREATE TABLE outcome_ledger_experiments (
   -- Et målevindu er høyst 366 døgn (ett år og en skuddag).
   CONSTRAINT outcome_ledger_experiments_window_span_ck CHECK (window_end - window_start <= interval '366 days'),
   CONSTRAINT outcome_ledger_experiments_registered_ck CHECK (registered_at <= recorded_at),
+  -- Ikke eldre enn 4016 døgn før lagringen (høyeste oppbevaring 3650 + høyeste vindu 366): stopper år 2000, ikke bakdatering innenfor gulvet (det gjør kildebindingen under).
+  CONSTRAINT outcome_ledger_experiments_registered_floor_ck CHECK (recorded_at - registered_at <= interval '4016 days'),
+  -- Bare vekst-projektoren kan oppgi `registered_at` (kildens eget tidspunkt); alle andre kilder er registrert når raden lagres (triggeren `outcome_ledger_stamp` setter det).
+  CONSTRAINT outcome_ledger_experiments_registered_source_ck CHECK (source = 'growth_experiment_projector' OR registered_at = recorded_at),
   CONSTRAINT outcome_ledger_experiments_status_ck CHECK (status IN ('registered', 'running', 'closed', 'aborted'))
 );
 CREATE INDEX outcome_ledger_experiments_cursor_idx ON outcome_ledger_experiments (tenant_id, memory_space_id, recorded_at, id);
@@ -142,7 +148,9 @@ CREATE TABLE outcome_ledger_decisions (
   CONSTRAINT outcome_ledger_decisions_direction_ck CHECK (expected_direction IN ('increase', 'decrease')),
   CONSTRAINT outcome_ledger_decisions_window_ck CHECK (expected_window_days BETWEEN 1 AND 366),
   CONSTRAINT outcome_ledger_decisions_arm_ck CHECK ((experiment_id IS NULL) = (arm IS NULL) AND (arm IS NULL OR arm ~ '^[a-z][a-z0-9_.-]{1,63}$')),
-  CONSTRAINT outcome_ledger_decisions_decided_ck CHECK (decided_at - recorded_at <= interval '5 minutes')
+  CONSTRAINT outcome_ledger_decisions_decided_ck CHECK (decided_at - recorded_at <= interval '5 minutes'),
+  -- Ikke eldre enn 4016 døgn før lagringen (samme gulv som `registered_at`).
+  CONSTRAINT outcome_ledger_decisions_decided_floor_ck CHECK (recorded_at - decided_at <= interval '4016 days')
 );
 CREATE INDEX outcome_ledger_decisions_cursor_idx ON outcome_ledger_decisions (tenant_id, memory_space_id, recorded_at, id);
 CREATE INDEX outcome_ledger_decisions_strategy_idx ON outcome_ledger_decisions (tenant_id, memory_space_id, domain, decision_kind, strategy_key);
@@ -273,6 +281,8 @@ CREATE TABLE outcome_ledger_observations (
   CONSTRAINT outcome_ledger_observations_source_kind_ck CHECK (measurement_source_kind ~ '^[a-z][a-z0-9_.-]{1,63}$'),
   CONSTRAINT outcome_ledger_observations_source_id_ck CHECK (measurement_source_id ~ '^[A-Za-z0-9._:-]{1,128}$'),
   CONSTRAINT outcome_ledger_observations_trust_ck CHECK (source_trust IN ('deterministic', 'owner_confirmed')),
+  -- Eierens inngang er aldri maskinavgjort: tillit og verifikator er eierens. Maskinavgjort tillit (`deterministic`/`rule`) har bare vekst-projektoren (skriveporten binder det til kilden; dette er beltet).
+  CONSTRAINT outcome_ledger_observations_owner_source_ck CHECK (source <> 'owner_confirmed_entry' OR (source_trust = 'owner_confirmed' AND verifier_kind = 'owner')),
   CONSTRAINT outcome_ledger_observations_verifier_ck CHECK (verifier_kind IN ('rule', 'owner') AND (verifier_ref IS NULL OR verifier_ref ~ '^[A-Za-z0-9._:-]{1,128}$')),
   CONSTRAINT outcome_ledger_observations_state_ck CHECK (outcome_state IN ('SUCCESS', 'FAILED', 'PARTIAL', 'UNKNOWN', 'ABORTED')),
   CONSTRAINT outcome_ledger_observations_quality_ck CHECK (data_quality IN ('ok', 'degraded', 'unknown')),
@@ -301,9 +311,13 @@ CREATE INDEX outcome_ledger_observations_actor_idx ON outcome_ledger_observation
 -- Triggere --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 -- `recorded_at` settes ALLTID av DB-klokka (aldri av kalleren): en skriver kan ikke bakdatere hvilken rekkefølge raden ble lagt inn i.
+-- Et eksperiment fra en annen kilde enn vekst-projektoren er registrert NÅR det lagres: en oppgitt `registered_at` overstyres (samme regel som for `recorded_at`; CHECK `registered_source_ck` er beltet).
 CREATE FUNCTION outcome_ledger_stamp() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   NEW.recorded_at := clock_timestamp();
+  IF TG_TABLE_NAME = 'outcome_ledger_experiments' AND NEW.source IS DISTINCT FROM 'growth_experiment_projector' THEN
+    NEW.registered_at := NEW.recorded_at;
+  END IF;
   RETURN NEW;
 END;
 $$;

@@ -92,6 +92,18 @@ describe("pakkens inngangspunkter", () => {
   });
 });
 
+describe("kilden er bundet ved konstruksjonen (F-A5)", () => {
+  it("den eneste produksjonskonstruksjonen av skriveren er koblingen, og den binder skriveren til vekst-projektorens kilde; eierens inngang er ikke konstruert noe sted i produksjon", () => {
+    const constructions = production.filter((f) => /\bnew\s+OutcomeRecorder\s*\(/.test(f.text)).map((f) => f.path);
+    expect(constructions).toEqual(["apps/api/src/outcome-ledger-wiring.ts"]);
+    const wiring = production.find((f) => f.path === "apps/api/src/outcome-ledger-wiring.ts")?.text ?? "";
+    expect(wiring).toContain("new OutcomeRecorder(pool, { source: PROJECTOR_SOURCE })");
+    const projector = production.find((f) => f.path === "apps/api/src/outcome-ledger-projector.ts")?.text ?? "";
+    expect(projector).toContain('export const PROJECTOR_SOURCE = "growth_experiment_projector";');
+    expect(production.filter((f) => /\bnew\s+OutcomeRecorder\s*\([^)]*owner_confirmed_entry/.test(f.text)).map((f) => f.path)).toEqual([]);
+  });
+});
+
 describe("pakkens egne avhengigheter", () => {
   const sourceFiles = walk(join(PKG, "src"));
   const ALLOWED_EXTERNAL = new Set(["@jarvis/contracts", "@jarvis/core", "pg", "zod", "node:crypto"]);

@@ -23,7 +23,8 @@ import {
   type OutcomeRecorderPort,
   type OutcomeRejectReason,
   type OutcomeWriteContext,
-  type OutcomeWriteResult
+  type OutcomeWriteResult,
+  type OutcomeWriteSource
 } from "@jarvis/contracts";
 import { scanStructuredForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { deriveCausalConfidence, experimentFactsOf, validateDesign, type ClaimExperimentFacts } from "./causality.ts";
@@ -39,7 +40,13 @@ import type { LedgerScope } from "./store.ts";
  *   5. hemmelighetsskanning av ALT kallerbestemt (et funn AVVISER med `secret_detected`: aldri redigering av lagrede data); 6. idempotens (samme nøkkel + samme digest = gjentakelse som gir raden; samme nøkkel + annen digest = `idempotency_conflict`);
  *   7. forelder- og designsjekk; 8. innsetting og `audit_events` i SAMME transaksjon. Avslag revideres også (best effort, egen transaksjon, kun faste koder og id-er), og resultatet bærer ALLTID en lukket årsak, aldri databasetekst.
  * Produsenten kan ikke oppgi kausal tillit: den utledes her fra designet (`deriveCausalConfidence`).
+ * KILDEN ER BUNDET TIL INSTANSEN (F-A5): `new OutcomeRecorder(pool, { source })`. Kallerens `ctx.source` må være nøyaktig den (ellers `source_not_allowed`), så en kaller kan ikke gi seg ut for en annen kilde; reglene under hviler på instansens kilde, ikke på kallerens påstand.
+ * Bare instansen bundet til vekst-projektoren kan oppgi `registered_at`, føre et eksperiment som `closed` og skrive maskinavgjort tillit (`deterministic`/`rule`); alle andre kilder (eierens inngang) skriver `owner_confirmed`/`owner`.
+ * ÆRLIG GRENSE: en kilde er en prosessintern tillitsgrense (koden i api-prosessen), ikke en autentisering; den som kan konstruere en instans bundet til projektorens kilde kan skrive som projektoren. Importgraf-vakten fester at bare koblingen konstruerer den.
  */
+
+/** Kilden som kan oppgi `registered_at`, føre et eksperiment som `closed` og skrive maskinavgjort tillit. */
+const PROJECTOR_SOURCE: OutcomeWriteSource = "growth_experiment_projector";
 
 const Id = z.string().regex(OUTCOME_ID_FORMAT);
 const ContextShape = z.object({ tenant_id: Id, memory_space_id: z.string().max(40), person_id: Id, source: z.string().max(80), task_id: Id, session_id: Id }).strict();
@@ -56,14 +63,27 @@ interface Written<T> {
   readonly audit: { readonly action: string; readonly payload: Record<string, string | number | boolean | null> };
 }
 
+export interface OutcomeRecorderOptions {
+  /** Skrivekilden instansen er bundet til (regel 4). Hver operasjon avvises med `source_not_allowed` når kallerens `ctx.source` er en annen. */
+  readonly source: OutcomeWriteSource;
+}
+
 export class OutcomeRecorder implements OutcomeRecorderPort {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly source: OutcomeWriteSource;
+
+  constructor(private readonly pool: pg.Pool, options: OutcomeRecorderOptions) {
+    const source: unknown = (options as Partial<OutcomeRecorderOptions> | undefined)?.source;
+    // En ubundet eller ukjent kilde er en programmeringsfeil som skal stoppe ved oppstart, aldri en skriver som godtar alt.
+    if (typeof source !== "string" || !(OUTCOME_WRITE_SOURCES as readonly string[]).includes(source)) throw new RangeError("outcome_recorder_source_invalid");
+    this.source = source as OutcomeWriteSource;
+  }
 
   registerExperiment(ctx: OutcomeWriteContext, input: OutcomeExperimentInput): Promise<OutcomeWriteResult<OutcomeExperimentRecord>> {
     return this.execute("register_experiment", ctx, input, OutcomeExperimentInputSchema, async (client, scope, c, i): Promise<Written<OutcomeExperimentRecord>> => {
-      if (i.registered_at !== undefined && c.source !== "growth_experiment_projector") throw new OutcomeLedgerError("invalid_input");
+      // Kildens eget registreringstidspunkt kan bare gis av instansen bundet til vekst-projektoren (andre kilder er registrert når de lagres: DB-klokka).
+      if (i.registered_at !== undefined && this.source !== PROJECTOR_SOURCE) throw new OutcomeLedgerError("invalid_input");
       // Et eksperiment kan bare FØRES som allerede lukket av kilden som projiserer et avsluttet eksperiment fra vekstregisteret; en annen kilde registrerer det som `registered` og går via statusmaskinen (OL002), så lukketidspunktet er alltid DB-klokka.
-      if (i.status === "closed" && c.source !== "growth_experiment_projector") throw new OutcomeLedgerError("source_not_allowed");
+      if (i.status === "closed" && this.source !== PROJECTOR_SOURCE) throw new OutcomeLedgerError("source_not_allowed");
       const digest = sha256Hex(canonicalJson({ kind: "experiment", ...i, window_start: normalizeIso(i.window_start), window_end: normalizeIso(i.window_end), registered_at: i.registered_at === undefined ? null : normalizeIso(i.registered_at) }));
       const existing = await store.findExperimentByKey(client, scope, i.idempotency_key);
       if (existing !== null) return replayOrConflict(existing, digest, "register_experiment", "experiment");
@@ -140,6 +160,8 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
 
   recordObservation(ctx: OutcomeWriteContext, input: OutcomeObservationInput): Promise<OutcomeWriteResult<OutcomeObservationRecord>> {
     return this.execute("record_observation", ctx, input, OutcomeObservationInputSchema, async (client, scope, c, i): Promise<Written<OutcomeObservationRecord>> => {
+      // Maskinavgjort tillit (`deterministic`/`rule`) har bare vekst-projektoren; alle andre kilder (eierens inngang) skriver eierens egen tillit og verifikator. Kilden er instansens, aldri kallerens påstand.
+      if (this.source !== PROJECTOR_SOURCE && (i.source_trust !== "owner_confirmed" || i.verifier_kind !== "owner")) throw new OutcomeLedgerError("source_not_allowed");
       const digest = sha256Hex(canonicalJson({ kind: "observation", ...i, window_start: normalizeIso(i.window_start), window_end: normalizeIso(i.window_end) }));
       const existing = await store.findObservationByKey(client, scope, i.idempotency_key);
       if (existing !== null) return replayOrConflict(existing, digest, "record_observation", "observation");
@@ -192,8 +214,8 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
     };
     // 2. rommet er lærbart
     if (!isOutcomeLearnableSpace(loose.memory_space_id)) return deny("space_not_learnable");
-    // 3. kilden og målekilden er tillatt
-    if (!(OUTCOME_WRITE_SOURCES as readonly string[]).includes(loose.source)) return deny("source_not_allowed");
+    // 3. kilden er den instansen er bundet til (ikke kallerens påstand), og målekilden er tillatt
+    if (loose.source !== this.source) return deny("source_not_allowed");
     const trust = typeof rawInput === "object" && rawInput !== null ? (rawInput as { source_trust?: unknown }).source_trust : undefined;
     if (trust !== undefined && !(OUTCOME_SOURCE_TRUST as readonly unknown[]).includes(trust)) return deny("source_not_allowed");
     const ctx = loose as OutcomeWriteContext;

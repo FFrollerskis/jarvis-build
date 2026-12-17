@@ -8,6 +8,10 @@ import {
   EVENT_REF_KINDS,
   MemorySpaceSchema,
   OUTCOME_ACTION_STATUSES,
+  OUTCOME_BACKDATE_LIMIT_DAYS,
+  OUTCOME_EARLIEST_TIME,
+  OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP,
+  OUTCOME_MAX_WINDOW_DAYS,
   OUTCOME_CAUSAL_CONFIDENCE,
   OUTCOME_CAUSAL_METHODS,
   OUTCOME_CLAIMS,
@@ -323,6 +327,52 @@ describe("tverrfeltsregler", () => {
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, metric_kind: "mean", treatment: { n: 10, value: -2, spread: 1 }, control: { n: 10, value: 2, spread: 1 } }).success).toBe(true);
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, metric_kind: "ratio_of_sums", treatment: { n: 10, value: -0.5 }, control: { n: 10, value: 0.5 } }).success).toBe(false);
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, metric_kind: "ratio_of_sums", treatment: { n: 10, value: 0.5 }, control: { n: 10, value: 0.5 } }).success).toBe(true);
+  });
+
+  it("holdout holder tilbake et mindretall (F-A5): kontrollandelen er høyst 5000 bp, i input og i lagret post; ab_test og control_period er uberørt", () => {
+    expect(OUTCOME_HOLDOUT_MAX_CONTROL_SHARE_BP).toBe(5000);
+    const issuesOf = (result: { success: boolean; error?: { issues: Array<{ message: string; path: Array<string | number> }> } }): string[] => (result.success ? [] : (result.error?.issues ?? []).map((i) => `${i.path.join(".")}:${i.message}`));
+    for (const [bp, ok] of [[1, true], [2500, true], [4999, true], [5000, true], [5001, false], [9999, false]] as const) {
+      const input = OutcomeExperimentInputSchema.safeParse({ ...experimentInput, method: "holdout", control_share_bp: bp });
+      expect(input.success, `holdout ${bp}`).toBe(ok);
+      if (!ok) expect(issuesOf(input), `holdout ${bp}`).toContain("control_share_bp:holdout_share_too_large");
+      const record = OutcomeExperimentRecordSchema.safeParse({ ...experimentInput, ...ctxTags, id: `oex_${hex(32)}`, registered_at: T0, status_changed_at: null, method: "holdout", control_share_bp: bp });
+      expect(record.success, `lagret holdout ${bp}`).toBe(ok);
+    }
+    for (const method of ["ab_test", "control_period"] as const) {
+      for (const bp of [1, 5000, 5001, 9999]) expect(OutcomeExperimentInputSchema.safeParse({ ...experimentInput, method, control_share_bp: bp }).success, `${method} ${bp}`).toBe(true);
+    }
+  });
+
+  it("oppgitt registered_at og decided_at har et absolutt gulv (F-A5): før 2015-01-01 avvises i input med time_before_floor, gulvet selv og senere er innenfor; lagrede poster har det relative gulvet i databasen", () => {
+    expect(OUTCOME_EARLIEST_TIME).toBe("2015-01-01T00:00:00.000Z");
+    expect(OUTCOME_BACKDATE_LIMIT_DAYS).toBe(OUTCOME_RETENTION_MAX_DAYS + OUTCOME_MAX_WINDOW_DAYS);
+    expect(OUTCOME_BACKDATE_LIMIT_DAYS).toBe(4016);
+    const messages = (result: { success: boolean; error?: { issues: Array<{ message: string; path: Array<string | number> }> } }): string[] => (result.success ? [] : (result.error?.issues ?? []).map((i) => `${i.path.join(".")}:${i.message}`));
+    for (const [label, value, ok] of [
+      ["ett millisekund før gulvet", "2014-12-31T23:59:59.999Z", false],
+      ["år 2000", "2000-01-01T00:00:00.000Z", false],
+      ["år 1999 uten millisekunder", "1999-01-01T00:00:00Z", false],
+      ["epoken", "1970-01-01T00:00:00.000Z", false],
+      ["gulvet selv", "2015-01-01T00:00:00.000Z", true],
+      ["ett millisekund etter gulvet", "2015-01-01T00:00:00.001Z", true],
+      ["et vanlig tidspunkt", T0, true]
+    ] as const) {
+      const experiment = OutcomeExperimentInputSchema.safeParse({ ...experimentInput, registered_at: value });
+      const decision = OutcomeDecisionInputSchema.safeParse({ ...decisionInput, decided_at: value });
+      expect(experiment.success, `registered_at ${label}`).toBe(ok);
+      expect(decision.success, `decided_at ${label}`).toBe(ok);
+      if (!ok) {
+        expect(messages(experiment), label).toContain("registered_at:time_before_floor");
+        expect(messages(decision), label).toContain("decided_at:time_before_floor");
+      }
+    }
+    // uten registered_at (databasen setter den) gjelder ingenting; et ikke-tidsformat avvises som før av formatet, ikke av gulvet
+    expect(OutcomeExperimentInputSchema.safeParse(experimentInput).success).toBe(true);
+    expect(OutcomeExperimentInputSchema.safeParse({ ...experimentInput, registered_at: "i går" }).success).toBe(false);
+    // gulvet gjelder skrivesiden: en lagret post bærer tidspunkter databasen allerede har godtatt (det relative gulvet), så lesing feiler aldri på dem
+    expect(OutcomeExperimentRecordSchema.safeParse({ ...experimentInput, ...ctxTags, id: `oex_${hex(32)}`, registered_at: "2014-12-31T23:59:59.999Z", status_changed_at: null }).success).toBe(true);
+    expect(OutcomeDecisionRecordSchema.safeParse({ ...decisionInput, ...ctxTags, id: `odc_${hex(32)}`, decided_at: "2014-12-31T23:59:59.999Z" }).success).toBe(true);
   });
 
   it("vinduer går fremover, armer er unike og kontrollarmen er aldri også en behandlingsarm", () => {

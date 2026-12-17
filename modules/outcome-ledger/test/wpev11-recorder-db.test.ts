@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { OUTCOME_REJECT_REASONS, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
+import { OUTCOME_REJECT_REASONS, OUTCOME_WRITE_SOURCES, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
 import { validateDesign } from "../src/causality.ts";
 import * as store from "../src/store.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
@@ -19,7 +19,9 @@ vi.mock("../src/causality.ts", async (importOriginal) => {
 });
 
 let db: LedgerDb;
+/** Skriveren bundet til vekst-projektoren (standardkonteksten `ctx()`), og skriveren bundet til eierens inngang (F-A5): kilden er instansens, aldri kallerens påstand. */
 let recorder: OutcomeRecorder;
+let ownerRecorder: OutcomeRecorder;
 let n = 0;
 const k = (prefix: string): string => `${prefix}-${(n += 1)}`;
 
@@ -60,10 +62,19 @@ async function closedChain(space: "business" | "project" = "business", tenant = 
   return { c, experiment, decision };
 }
 
+/** Eierens inngang (F-A5): eksperiment og beslutning skrevet av den eierbundne skriveren; eieren kan ikke føre et eksperiment som lukket ved registrering. */
+async function ownerChain(tenant = TENANT_A) {
+  const c = ctx({ source: "owner_confirmed_entry", tenant_id: tenant, person_id: tenant === TENANT_A ? PERSON_A : PERSON_B });
+  const experiment = must(await ownerRecorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp") }))).record;
+  const decision = must(await ownerRecorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec") }))).record;
+  return { c, experiment, decision };
+}
+
 beforeAll(async () => {
   db = await startLedgerDb("ev11-recorder");
   await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: PERSON_A }, { tenant_id: TENANT_B, person_id: PERSON_B }]);
-  recorder = new OutcomeRecorder(db.appPool);
+  recorder = new OutcomeRecorder(db.appPool, { source: "growth_experiment_projector" });
+  ownerRecorder = new OutcomeRecorder(db.appPool, { source: "owner_confirmed_entry" });
 }, 180_000);
 
 afterAll(async () => {
@@ -294,7 +305,7 @@ describe("kilder, rom og form", () => {
     expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: "model_verified" as never })))).toBe("source_not_allowed");
     expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: "llm_judged" as never })))).toBe("source_not_allowed");
     expect(await total()).toBe(before + 2);
-    const owner = must(await recorder.registerExperiment(ctx({ source: "owner_confirmed_entry" }), experimentInput({ idempotency_key: k("exp") }))).record;
+    const owner = must(await ownerRecorder.registerExperiment(ctx({ source: "owner_confirmed_entry" }), experimentInput({ idempotency_key: k("exp") }))).record;
     expect(owner.source).toBe("owner_confirmed_entry");
   });
 
@@ -402,13 +413,34 @@ describe("forelder- og designsjekk", () => {
 
   it("registered_at kan bare oppgis av vekst-projektoren, og aldri i fremtiden", async () => {
     const owner = ctx({ source: "owner_confirmed_entry" });
-    expect(reason(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered })))).toBe("invalid_input");
+    expect(reason(await ownerRecorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered })))).toBe("invalid_input");
     const projector = must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered }))).record;
     expect(projector.registered_at).toBe("2026-03-01T12:00:00.000000Z");
     expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: "2999-01-01T00:00:00.000Z" })))).toBe("design_invalid");
-    const dbClock = must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
+    const dbClock = must(await ownerRecorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
     expect(Date.parse(dbClock.registered_at)).toBeLessThanOrEqual(Date.parse(dbClock.recorded_at));
     expect(Date.parse(dbClock.registered_at)).toBeGreaterThan(Date.parse("2026-12-01T00:00:00.000Z"));
+  });
+
+  it("registered_at og decided_at har et gulv også på skrivestien (F-A5, probe P13): år 2000 gir invalid_input (zod-gulvet), 4017 døgn bakover gir design_invalid (databasens gulv), 4015 døgn bakover lagres", async () => {
+    const ago = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
+    const before = await total();
+    for (const [label, value, expected] of [["år 2000", "2000-01-01T00:00:00.000Z", "invalid_input"], ["ett millisekund før zod-gulvet", "2014-12-31T23:59:59.999Z", "invalid_input"], ["4017 døgn bakover", ago(4017), "design_invalid"]] as const) {
+      expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: value, status: "closed" }))), `registered_at ${label}`).toBe(expected);
+      expect(reason(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec"), decided_at: value }))), `decided_at ${label}`).toBe(expected);
+    }
+    expect(await total()).toBe(before);
+    const old = must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: ago(4015), status: "closed" }))).record;
+    expect(Date.parse(old.registered_at)).toBeLessThan(Date.parse(ago(4000)));
+    must(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec"), decided_at: ago(4015) })));
+  });
+
+  it("holdout holder tilbake et mindretall på skrivestien (F-A5, probe P16): kontrollandel over 5000 gir invalid_input og ingen rad; 5000 og lavere registreres; ab_test og control_period er uberørt", async () => {
+    const before = await total();
+    for (const share of [5001, 9999]) expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), method: "holdout", control_share_bp: share }))), `holdout ${share}`).toBe("invalid_input");
+    expect(await total()).toBe(before);
+    for (const share of [1, 2500, 5000]) expect(must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), method: "holdout", control_share_bp: share }))).record.control_share_bp, `holdout ${share}`).toBe(share);
+    for (const [method, share] of [["ab_test", 1], ["ab_test", 9999], ["control_period", 9999]] as const) expect(must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), method, control_share_bp: share }))).record.control_share_bp, `${method} ${share}`).toBe(share);
   });
 
   it("en beslutning kan ikke være datert mer enn fem minutter frem i tid", async () => {
@@ -512,16 +544,85 @@ describe("kausal tillit utledes av skriveren", () => {
   it("status closed ved registrering kan bare gis av vekst-projektoren (F-A4): en annen kilde registrerer som registered og går via statusmaskinen; alle andre statuser er uendret", async () => {
     const owner = ctx({ source: "owner_confirmed_entry" });
     const before = await total();
-    expect(reason(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status: "closed" })))).toBe("source_not_allowed");
+    expect(reason(await ownerRecorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status: "closed" })))).toBe("source_not_allowed");
     expect(await total()).toBe(before);
     expect((await auditRows("outcome_ledger.write_denied")).some((r) => r.reason === "source_not_allowed" && r.action === "register_experiment")).toBe(true);
-    for (const status of ["registered", "running", "aborted"] as const) expect(must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status }))).record.status, status).toBe(status);
+    for (const status of ["registered", "running", "aborted"] as const) expect(must(await ownerRecorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status }))).record.status, status).toBe(status);
     // eierens vei til closed er statusmaskinen: registered -> running -> closed
-    const viaMachine = must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
-    must(await recorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "running" }));
-    expect(must(await recorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "closed" })).record.status).toBe("closed");
+    const viaMachine = must(await ownerRecorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
+    must(await ownerRecorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "running" }));
+    expect(must(await ownerRecorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "closed" })).record.status).toBe("closed");
     // projektoren kan fortsatt føre et allerede avsluttet eksperiment som lukket
     expect(must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), status: "closed", registered_at: TIMES.registered }))).record.status).toBe("closed");
+  });
+});
+
+describe("kilden er bundet til skriveren, og maskinavgjort tillit er bare vekst-projektorens (F-A5)", () => {
+  it("kallerens ctx.source må være instansens: den projektorbundne skriveren avviser eierkilden og omvendt, for alle fem operasjoner, uten rader og med revidert avslag", async () => {
+    const { experiment, decision } = await closedChain();
+    const owned = await ownerChain();
+    const before = await total();
+    const denied = (await auditRows("outcome_ledger.write_denied")).length;
+    const asOwner = ctx({ source: "owner_confirmed_entry" });
+    const asProjector = ctx();
+    const attempts: ReadonlyArray<readonly [string, () => Promise<OutcomeWriteResult<unknown>>]> = [
+      ["register: projektorskriver, eierkilde", () => recorder.registerExperiment(asOwner, experimentInput({ idempotency_key: k("exp") }))],
+      ["advance: projektorskriver, eierkilde", () => recorder.advanceExperimentStatus(asOwner, { experiment_id: experiment.id, status: "running" })],
+      ["decision: projektorskriver, eierkilde", () => recorder.recordDecision(asOwner, decisionInput(undefined, undefined, { idempotency_key: k("dec") }))],
+      ["action: projektorskriver, eierkilde", () => recorder.recordAction(asOwner, actionInput(decision.id, { idempotency_key: k("act") }))],
+      ["observation: projektorskriver, eierkilde", () => recorder.recordObservation(asOwner, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") }))],
+      ["register med registered_at: eierskriver, projektorkilde", () => ownerRecorder.registerExperiment(asProjector, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered }))],
+      ["register closed: eierskriver, projektorkilde", () => ownerRecorder.registerExperiment(asProjector, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: "closed" }))],
+      ["advance: eierskriver, projektorkilde", () => ownerRecorder.advanceExperimentStatus(asProjector, { experiment_id: owned.experiment.id, status: "running" })],
+      ["decision: eierskriver, projektorkilde", () => ownerRecorder.recordDecision(asProjector, decisionInput(undefined, undefined, { idempotency_key: k("dec") }))],
+      ["action: eierskriver, projektorkilde", () => ownerRecorder.recordAction(asProjector, actionInput(owned.decision.id, { idempotency_key: k("act") }))],
+      ["observation (maskinavgjort): eierskriver, projektorkilde", () => ownerRecorder.recordObservation(asProjector, observationInput(owned.decision.id, owned.experiment.id, "variant_b", { idempotency_key: k("obs") }))]
+    ];
+    for (const [label, attempt] of attempts) expect(reason(await attempt()), label).toBe("source_not_allowed");
+    expect(await total()).toBe(before);
+    const rows = await auditRows("outcome_ledger.write_denied");
+    expect(rows.length).toBe(denied + attempts.length);
+    expect(rows.slice(denied).every((r) => r.reason === "source_not_allowed")).toBe(true);
+  });
+
+  it("konstruktøren krever en kjent kilde: ingen, tomt objekt, ukjent kilde, tom streng og feil type stopper ved oppstart (aldri en skriver som godtar alt)", () => {
+    const bad: ReadonlyArray<readonly [string, unknown]> = [
+      ["ingen valg", undefined],
+      ["tomt objekt", {}],
+      ["ukjent kilde", { source: "model_gateway" }],
+      ["tom streng", { source: "" }],
+      ["feil type", { source: 5 }],
+      ["null", { source: null }],
+      ["nesten riktig", { source: "growth-experiment-projector" }]
+    ];
+    for (const [label, options] of bad) expect(() => new OutcomeRecorder(db.appPool, options as never), label).toThrow(RangeError);
+    expect(() => new OutcomeRecorder(db.appPool, undefined as never)).toThrow("outcome_recorder_source_invalid");
+    for (const source of OUTCOME_WRITE_SOURCES) expect(() => new OutcomeRecorder(db.appPool, { source }), source).not.toThrow();
+  });
+
+  it("eierens inngang skriver bare eierbekreftet tillit med eier som verifikator: deterministic/rule, deterministic/owner og owner_confirmed/rule gir source_not_allowed uten rad; owner_confirmed/owner lagres med tillit low", async () => {
+    const { c, experiment, decision } = await ownerChain();
+    const before = await total();
+    const combos = [["deterministic", "rule"], ["deterministic", "owner"], ["owner_confirmed", "rule"]] as const;
+    for (const [trust, verifier] of combos) {
+      expect(reason(await ownerRecorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: trust, verifier_kind: verifier }))), `${trust}/${verifier}`).toBe("source_not_allowed");
+    }
+    expect(await total()).toBe(before);
+    expect((await auditRows("outcome_ledger.write_denied")).some((r) => r.reason === "source_not_allowed" && r.action === "record_observation" && r.person_id === PERSON_A)).toBe(true);
+    const stored = must(await ownerRecorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: "owner_confirmed", verifier_kind: "owner" }))).record;
+    expect(stored).toMatchObject({ source: "owner_confirmed_entry", source_trust: "owner_confirmed", verifier_kind: "owner", causal_confidence: "low" });
+    // uten eksperiment (ukontrollert) gjelder samme binding
+    const plain = must(await ownerRecorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec") }))).record;
+    expect(reason(await ownerRecorder.recordObservation(c, observationInput(plain.id, undefined, undefined, { idempotency_key: k("obs"), method: "none" })))).toBe("source_not_allowed");
+    expect(must(await ownerRecorder.recordObservation(c, observationInput(plain.id, undefined, undefined, { idempotency_key: k("obs"), method: "none", source_trust: "owner_confirmed", verifier_kind: "owner" }))).record.causal_confidence).toBe("none");
+  });
+
+  it("vekst-projektorens skriver kan fortsatt skrive maskinavgjort og eierbekreftet tillit (uendret kapabilitet): deterministic/rule gir high; owner_confirmed gir low uansett verifikator", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const write = async (over: Parameters<typeof observationInput>[3]) => must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), ...over }))).record;
+    expect(await write({})).toMatchObject({ source_trust: "deterministic", verifier_kind: "rule", causal_confidence: "high" });
+    expect(await write({ source_trust: "owner_confirmed", verifier_kind: "owner" })).toMatchObject({ source_trust: "owner_confirmed", verifier_kind: "owner", causal_confidence: "low" });
+    expect(await write({ source_trust: "owner_confirmed", verifier_kind: "rule" })).toMatchObject({ source_trust: "owner_confirmed", verifier_kind: "rule", causal_confidence: "low" });
   });
 });
 

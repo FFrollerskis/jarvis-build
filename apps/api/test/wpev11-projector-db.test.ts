@@ -47,7 +47,7 @@ const FLAT = { impressions: 2000, clicks: 104 } as const;
 beforeAll(async () => {
   db = await startEv11Db("wpev11p");
   services = growthServices(db.appPool, db.adminPool);
-  recorder = new OutcomeRecorder(db.appPool);
+  recorder = new OutcomeRecorder(db.appPool, { source: "growth_experiment_projector" });
   reader = new PgOutcomeLedgerReader(db.appPool);
   deps = { pool: db.appPool, recorder, reader };
 }, 240_000);
