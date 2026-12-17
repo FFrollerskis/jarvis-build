@@ -99,11 +99,14 @@ export interface OrgRuntimeDeps {
   readonly ownerTenants: readonly string[];
   /** MC6a-modusen (`JARVIS_MC_CONNECTIONS`); standard leses fra prosessmiljøet. */
   readonly connectionsMode?: ConnectionsMode;
-  /** Leseren for V3/per_org; standard `PgConnectionReader(pool)`. Ignoreres når `facts` er satt. */
+  /**
+   * Leseren for V3/per_org; standard `PgConnectionReader(pool)`. Ignoreres når `facts` er satt. MERK: serversidegrensene (`lock_timeout`/`statement_timeout`) gjelder kun transaksjoner som åpnes via den innpakkede poolen (`timeboxedPool`); en leser med EGEN pool får kun den ytre grensen,
+   * og en avbrutt lesing kan holde en forbindelse til låsen slippes. Wiring (del b) injiserer derfor aldri en leser eller faktaport med egen pool.
+   */
   readonly connectionReader?: ConnectionReader;
   /** Registeret; standard `SWEEP_REGISTRY`. Testene gir syntetiske rader (f.eks. et `per_org`-sveip). */
   readonly registry?: ReadonlyMap<string, SweepFanoutSpec>;
-  /** Faktaporten; standard `PgOrgFactsReader(pool, connectionReader)`. */
+  /** Faktaporten; standard `PgOrgFactsReader(pool, connectionReader)`. Samme forbehold som for `connectionReader`: en egen faktaport bruker sin egen pool og de grensene den selv setter. */
   readonly facts?: OrgFactsReader;
   readonly audit?: OrgRuntimeAuditSink;
   readonly signals?: OrgRuntimeSignalSink;

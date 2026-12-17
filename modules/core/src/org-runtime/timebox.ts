@@ -1,8 +1,8 @@
 import type pg from "pg";
 
 /**
- * WP-MC9 del a, fiksrunde 1 (F1): TIDSGRENSER PÅ PLANLEGGERENS FAKTALESINGER. De tre lesingene (`readOrg`, `readExternalOwnerTenants`, `readConnections`) kjører FØR sveipets kropp på den delte poolen, og poolen har ingen `statement_timeout`/`lock_timeout`: en `ACCESS EXCLUSIVE`-lås på
- * `organizations` (eller `service_connections`) lot `plan()` henge i BÅDE `enforce` og `observe`, og `DailyScheduler` fornyer claimet mens jobben henger (ingen annen instans overtar). Kroppen kjørte aldri (ingen fail-open), men sveipet sto stille uten signal. To lag:
+ * WP-MC9 del a, fiksrunde 1 (F1): TIDSGRENSER PÅ PLANLEGGERENS FAKTALESINGER. De tre lesingene (`readOrg`, `readExternalOwnerTenants`, `readConnections`) kjører FØR sveipets kropp på den delte poolen, og poolen har ingen `statement_timeout`/`lock_timeout`: en langvarig tabelllås på
+ * en av tabellene lesingene bruker lot `plan()` henge i BÅDE `enforce` og `observe`, og den daglige planleggeren som eier jobben fornyer claimet mens den henger (ingen annen instans overtar). Kroppen kjørte aldri (ingen fail-open), men sveipet sto stille uten signal. To lag:
  *  1. SERVEREN AVBRYTER (`timeboxedPool`): HVER transaksjon som åpnes via den innpakkede poolen (alle tre lesestiene bruker `withTenantTransaction`, som kun kaller `pool.connect()`) starter med transaksjonslokale `lock_timeout` og `statement_timeout`, rett ETTER `BEGIN` og FØR tenant-konteksten.
  *     En setning som venter på en lås eller går for lenge avbrytes av Postgres (SQLSTATE `55P03`/`57014`), transaksjonen ruller tilbake og forbindelsen frigjøres: en hengende lesing holder ikke en pooltilkobling. Grensene er `SET LOCAL`-aktige (`set_config(..., true)`): ingenting lekker til neste bruker av forbindelsen.
  *  2. DEN YTRE GRENSEN (`boundedFactsRead`): `Promise.race` mot en timer (ryddes alltid i `finally`) rundt HELE lesingen, slik at også ventetid på en pooltilkobling og en server som ikke svarer avgrenses. Samme mønster som `bounded()` i `connections/gate.ts`.
