@@ -190,7 +190,12 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", 
 
 /** Repoets rot og, i et git-arbeidstre, hovedutsjekken (`gitdir:` i `.git`-fila peker inn i hovedrepoets `.git/worktrees`). */
 export function repoRootsOf(repoRoot = REPO_ROOT) {
-  const real = realpathSync(repoRoot);
+  let real;
+  try {
+    real = realpathSync(repoRoot);
+  } catch (e) {
+    throw new ToolError("repo_unresolvable", `repoets rot kan ikke løses opp (${errCode(e)}): verktøyet nekter å fortsette uten å vite hvor repoet ligger`);
+  }
   const roots = [real];
   try {
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(real, ".git"), "utf8"));

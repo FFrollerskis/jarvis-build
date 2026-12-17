@@ -1,0 +1,565 @@
+import { spawnSync } from "node:child_process";
+import * as realFs from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { canonicalJson, isSafeDisplayPath } from "../crm-common.mjs";
+import { buildInventory, resolveLimits, validateInventory } from "../crm-inventory.mjs";
+import { getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, pseudo, snapshot, writeTree } from "./helpers.mjs";
+
+/**
+ * WP-JX4a (JX4-02): inventaret over en syntetisk CRM-mappe. Alt her kjører mot ekte midlertidige mapper utenfor repoet (aldri mot repoet), med den DELTE hemmelighetsskanneren. Hemmelighetsverdier bygges ved kjøring.
+ */
+const spaces = [];
+const ws = (label) => {
+  const w = makeWorkspace(label);
+  spaces.push(w);
+  return w;
+};
+afterAll(() => {
+  for (const w of spaces) w.cleanup();
+});
+const eacces = () => Object.assign(new Error("EACCES: permission denied, open '/private/customer/path'"), { code: "EACCES" });
+const pathEndsWith = (p, tail) => Buffer.from(p).toString("utf8").endsWith(tail);
+const byPath = (inv, path) => inv.files.find((f) => f.path === path);
+
+describe("inventar over et syntetisk CRM", () => {
+  it("kategorier, moduler, språk, rammeverk, lisenser, tabell- og API-kandidater, ruter og utgåtte deler", async () => {
+    const w = ws("basic");
+    writeTree(w.src, miniCrm());
+    const inv = await inventoryOf(w.src);
+    expect(inv.totals).toMatchObject({ files: 16, symlinks: 0, pruned_dirs: 0, special_files: 0, unreadable: 0, unscanned: 0, findings: 0 });
+    expect(inv.truncated).toBe(false);
+    expect(inv.truncation).toEqual([]);
+    expect(inv.categories).toEqual({ source: 3, migration: 2, api_definition: 1, ui: 2, test: 1, config: 3, doc: 2, licence: 1, build_output: 0, dependency_cache: 0, binary: 1, data_dump: 0, secret_candidate: 0, unknown: 0 });
+    expect(inv.modules.map((m) => [m.id, m.files])).toEqual([[".", 14], ["reports", 2]]);
+    const [root, reports] = inv.modules;
+    expect(root.frameworks).toEqual(["express", "react"]);
+    expect(root.languages).toEqual({ javascript: 4, sql: 2 });
+    expect(root.manifests).toEqual([{ name: "package.json", count: 1 }]);
+    expect(root.lockfiles).toEqual([{ name: "package-lock.json", count: 1 }]);
+    expect(root.licence_status).toBe("declared_known");
+    expect(root.licence_fields).toEqual([{ manifest: "package.json", value: "MIT" }]);
+    expect(root.licence_files).toEqual(["LICENSE"]);
+    expect(root.table_candidates).toEqual([
+      { name: "customers", path: "db/migrations/001_init.sql", line: 1 },
+      { name: "public.orders", path: "db/migrations/001_init.sql", line: 3 },
+      { name: "notes", path: "db/migrations/002_extra.sql", line: 1 }
+    ]);
+    expect(root.api_definition_files).toEqual(["api/openapi.yaml"]);
+    expect(root.route_pattern_count).toBe(2);
+    expect(root.possibly_retired).toEqual(["legacy"]);
+    expect(reports.frameworks).toEqual(["flask", "sqlalchemy"]);
+    expect(reports.languages).toEqual({ python: 1 });
+    expect(reports.licence_status).toBe("declared_unknown");
+    expect(reports.licence_fields).toEqual([{ manifest: "reports/pyproject.toml", value: "Proprietary-Custom" }]);
+    expect(reports.route_pattern_count).toBe(1);
+    expect(byPath(inv, "assets/logo.png")).toMatchObject({ category: "binary", content: "binary_allowed", module: "." });
+    expect(byPath(inv, "reports/app.py").module).toBe("reports");
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("samme kilde to ganger gir byte-lik inventory.json (sortert, ingen tidsstempler, ingen absolutte stier)", async () => {
+    const w = ws("determinism");
+    writeTree(w.src, miniCrm());
+    const a = canonicalJson(await inventoryOf(w.src));
+    const b = canonicalJson(await inventoryOf(w.src));
+    expect(a).toBe(b);
+    expect(a).not.toContain(w.base);
+    expect(a).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("rekkefølgen filsystemet leverer navn i har ingen betydning", async () => {
+    const w = ws("order");
+    writeTree(w.src, miniCrm());
+    const normal = canonicalJson(await inventoryOf(w.src));
+    const reversed = canonicalJson(await inventoryOf(w.src, {}, { readdirSync: (p, o) => realFs.readdirSync(p, o).reverse() }));
+    expect(reversed).toBe(normal);
+  });
+
+  it("kilden er uendret etter en kjøring (navn, typer, størrelser og innholdshash)", async () => {
+    const w = ws("readonly");
+    writeTree(w.src, { ...miniCrm(), ".env": "A=b\n" });
+    link("package.json", join(w.src, "alias.json"));
+    const before = snapshot(w.src);
+    await inventoryOf(w.src);
+    expect(snapshot(w.src)).toBe(before);
+  });
+
+  it("alle stier i inventaret er trygge visningsstier uten absolutte deler", async () => {
+    const w = ws("paths");
+    writeTree(w.src, miniCrm());
+    const inv = await inventoryOf(w.src);
+    for (const f of inv.files) expect(isSafeDisplayPath(f.path)).toBe(true);
+    expect(JSON.stringify(inv)).not.toContain(w.base);
+  });
+});
+
+describe("symlenker følges aldri", () => {
+  it("klassifiserer inni roten, utenfor roten og uløselige (dinglende og sløyfe), og følger ingen", async () => {
+    const w = ws("symlinks");
+    const outside = join(w.base, "outside");
+    writeTree(outside, { "secret.txt": "not part of the source\n", "deep/x.txt": "x\n" });
+    writeTree(w.src, { "real.txt": "hello\n", "sub/inner.txt": "inner\n" });
+    link("real.txt", join(w.src, "link-file"));
+    link("sub", join(w.src, "link-dir"));
+    link(join(outside, "secret.txt"), join(w.src, "out-file"));
+    link(outside, join(w.src, "out-dir"));
+    link("nope/missing", join(w.src, "dangling"));
+    link("loop-b", join(w.src, "loop-a"));
+    link("loop-a", join(w.src, "loop-b"));
+    link("..", join(w.src, "up"));
+    link(".", join(w.src, "self"));
+    const inv = await inventoryOf(w.src);
+    const cls = Object.fromEntries(inv.symlinks.map((s) => [s.path, s.class]));
+    expect(cls).toEqual({ "link-file": "inside_root", "link-dir": "inside_root", "out-file": "outside_root", "out-dir": "outside_root", dangling: "unresolved", "loop-a": "unresolved", "loop-b": "unresolved", up: "outside_root", self: "inside_root" });
+    expect(inv.files.map((f) => f.path)).toEqual(["real.txt", "sub/inner.txt"]);
+    expect(JSON.stringify(inv)).not.toContain("secret.txt");
+    expect(JSON.stringify(inv)).not.toContain(outside);
+    expect(inv.totals.symlinks).toBe(9);
+  });
+
+  it("selve kildemappen kan ikke være en symlenke ut av kontroll: roten løses opp før vandringen", async () => {
+    const w = ws("rootlink");
+    writeTree(w.src, { "a.txt": "a\n" });
+    link(w.src, join(w.base, "alias-to-src"));
+    const inv = await inventoryOf(join(w.base, "alias-to-src"));
+    expect(inv.files.map((f) => f.path)).toEqual(["a.txt"]);
+  });
+});
+
+describe("spesialfiler og ulesbare oppføringer", () => {
+  it("en FIFO åpnes aldri (ville blitt hengende) og registreres som spesialfil", () => {
+    const w = ws("fifo");
+    writeTree(w.src, { "ok.txt": "ok\n" });
+    const mk = spawnSync("mkfifo", [join(w.src, "pipe")]);
+    expect(mk.status).toBe(0);
+    const t0 = Date.now();
+    return inventoryOf(w.src).then((inv) => {
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(inv.special_files).toEqual([{ path: "pipe", kind: "fifo" }]);
+      expect(inv.files.map((f) => f.path)).toEqual(["ok.txt"]);
+      expect(inv.totals.special_files).toBe(1);
+    });
+  });
+
+  it("en fil som ikke kan åpnes (EACCES) blir uleset, flagget og oppført som ulesbar, uten stien fra systemfeilen", async () => {
+    const w = ws("unreadable");
+    writeTree(w.src, { "ok.js": "x\n", "locked.txt": "hidden\n", "forbidden/inner.txt": "y\n" });
+    const inv = await inventoryOf(w.src, {}, {
+      openSync: (p, f) => {
+        if (pathEndsWith(p, "/locked.txt")) throw eacces();
+        return realFs.openSync(p, f);
+      },
+      readdirSync: (p, o) => {
+        if (pathEndsWith(p, "/forbidden")) throw eacces();
+        return realFs.readdirSync(p, o);
+      }
+    });
+    expect(inv.unreadable).toEqual([
+      { path: "forbidden", kind: "directory", error: "EACCES" },
+      { path: "locked.txt", kind: "file", error: "EACCES" }
+    ]);
+    expect(byPath(inv, "locked.txt")).toMatchObject({ content: "unread", sha256: null, flags: ["read_error"] });
+    expect(inv.totals).toMatchObject({ unreadable: 2, unscanned: 1 });
+    expect(JSON.stringify(inv)).not.toContain("private");
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("en ulesbar rotkatalog gir et gyldig inventar med «.» som ulesbar katalog", async () => {
+    const w = ws("rootdenied");
+    writeTree(w.src, { "a.txt": "a\n" });
+    const inv = await inventoryOf(w.src, {}, { readdirSync: () => { throw eacces(); } });
+    expect(inv.unreadable).toEqual([{ path: ".", kind: "directory", error: "EACCES" }]);
+    expect(inv.files).toEqual([]);
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("lstat-feil og åpne-feil uten kode gir kun UNKNOWN", async () => {
+    const w = ws("lstatfail");
+    writeTree(w.src, { "a.txt": "a\n", "b.txt": "b\n" });
+    const inv = await inventoryOf(w.src, {}, {
+      lstatSync: (p) => {
+        if (pathEndsWith(p, "/a.txt")) throw new Error("boom /private/x");
+        return realFs.lstatSync(p);
+      }
+    });
+    expect(inv.unreadable).toEqual([{ path: "a.txt", kind: "file", error: "UNKNOWN" }]);
+    expect(JSON.stringify(inv)).not.toContain("boom");
+  });
+});
+
+describe("tak: aldri stille avkorting", () => {
+  it("antall oppføringer (file_count_cap)", async () => {
+    const w = ws("cap-files");
+    writeTree(w.src, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${String(i).padStart(2, "0")}.txt`, `${i}\n`])));
+    const inv = await inventoryOf(w.src, { maxFiles: 10 });
+    expect(inv.truncated).toBe(true);
+    expect(inv.truncation).toEqual([{ reason: "file_count_cap", count: 20 }]);
+    expect(inv.files).toHaveLength(10);
+    expect(inv.files.map((f) => f.path)).toEqual(Array.from({ length: 10 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`));
+  });
+
+  it("antall oppføringer teller også kataloger og symlenker", async () => {
+    const w = ws("cap-entries");
+    writeTree(w.src, { "d1/a.txt": "a\n", "d2/b.txt": "b\n", "d3/c.txt": "c\n" });
+    link("d1", join(w.src, "l1"));
+    const inv = await inventoryOf(w.src, { maxFiles: 3 });
+    expect(inv.truncated).toBe(true);
+    expect(inv.truncation[0].reason).toBe("file_count_cap");
+  });
+
+  it("dybde (depth_cap): kataloger under taket er ikke vandret inn i, og det står i inventaret", async () => {
+    const w = ws("cap-depth");
+    writeTree(w.src, { "a/b/c/in.txt": "1\n", "a/b/c/d/e/out.txt": "2\n", "top.txt": "3\n" });
+    const inv = await inventoryOf(w.src, { maxDepth: 3 });
+    expect(inv.truncated).toBe(true);
+    expect(inv.truncation).toEqual([{ reason: "depth_cap", count: 1 }]);
+    expect(inv.files.map((f) => f.path)).toEqual(["a/b/c/in.txt", "top.txt"]);
+    const full = await inventoryOf(w.src, { maxDepth: 5 });
+    expect(full.truncated).toBe(false);
+    expect(full.files).toHaveLength(3);
+  });
+
+  it("filstørrelse (file_size_cap): en for stor fil leses ikke, men står i inventaret som uleset", async () => {
+    const w = ws("cap-size");
+    writeTree(w.src, { "small.js": "x\n", "big.js": "y".repeat(100) });
+    const inv = await inventoryOf(w.src, { maxFileBytes: 50 });
+    expect(inv.truncation).toEqual([{ reason: "file_size_cap", count: 1 }]);
+    expect(byPath(inv, "big.js")).toMatchObject({ size: 100, sha256: null, content: "unread", category: "source", flags: ["oversize_not_read"] });
+    expect(byPath(inv, "small.js").content).toBe("text");
+    expect(inv.totals.unscanned).toBe(1);
+  });
+
+  it("sum av lest data (total_bytes_cap): resten leses ikke", async () => {
+    const w = ws("cap-total");
+    writeTree(w.src, Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`f${i}.txt`, "z".repeat(100)])));
+    const inv = await inventoryOf(w.src, { maxTotalBytes: 250 });
+    expect(inv.truncation).toEqual([{ reason: "total_bytes_cap", count: 3 }]);
+    expect(inv.files.filter((f) => f.content === "unread").map((f) => f.flags)).toEqual([["total_cap_not_read"], ["total_cap_not_read"], ["total_cap_not_read"]]);
+    expect(inv.totals.bytes_read).toBe(200);
+  });
+
+  it("funn (findings_cap) og kandidater (candidates_cap)", async () => {
+    const w = ws("cap-findings");
+    const files = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`f${i}.txt`, `${plantedSecrets(i + 1).token}\n`]));
+    writeTree(w.src, files);
+    const inv = await inventoryOf(w.src, { maxFindings: 3 });
+    expect(inv.secret_findings).toHaveLength(3);
+    expect(inv.truncation).toEqual([{ reason: "findings_cap", count: 2 }]);
+    const w2 = ws("cap-cands");
+    writeTree(w2.src, { "db/migrations/001.sql": Array.from({ length: 5 }, (_, i) => `CREATE TABLE t${i} (id int);`).join("\n") });
+    const inv2 = await inventoryOf(w2.src, { maxCandidates: 2 });
+    expect(inv2.modules[0].table_candidates).toHaveLength(2);
+    expect(inv2.truncation).toEqual([{ reason: "candidates_cap", count: 3 }]);
+  });
+
+  it("flere tak samtidig står alle i truncation, i fast rekkefølge", async () => {
+    const w = ws("cap-multi");
+    writeTree(w.src, { "a/b/c/d/deep.txt": "1\n", "big.txt": "y".repeat(100), "x1.txt": "1\n", "x2.txt": "2\n" });
+    const inv = await inventoryOf(w.src, { maxDepth: 2, maxFileBytes: 50 });
+    expect(inv.truncation.map((t) => t.reason)).toEqual(["depth_cap", "file_size_cap"]);
+  });
+
+  it("en svært stor (sparse) fil leses ikke og tar ingen tid", async () => {
+    const w = ws("huge");
+    writeTree(w.src, { "small.txt": "s\n" });
+    realFs.writeFileSync(join(w.src, "huge.bin"), "");
+    realFs.truncateSync(join(w.src, "huge.bin"), 300 * 1024 * 1024);
+    const t0 = Date.now();
+    const inv = await inventoryOf(w.src);
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(byPath(inv, "huge.bin")).toMatchObject({ size: 300 * 1024 * 1024, content: "unread", sha256: null });
+    expect(inv.truncation).toEqual([{ reason: "file_size_cap", count: 1 }]);
+    expect(inv.totals.bytes_read).toBe(2);
+  });
+
+  it("resolveLimits: kun heltall mellom 1 og den harde grensen", () => {
+    expect(resolveLimits({}).maxDepth).toBe(40);
+    expect(resolveLimits({ maxDepth: 5 }).maxDepth).toBe(5);
+    for (const bad of [{ maxDepth: 0 }, { maxFiles: 1.5 }, { maxFileBytes: -1 }, { maxDepth: 10 ** 9 }, { maxFiles: "10" }, { maxTotalBytes: Number.NaN }]) expect(() => resolveLimits(bad)).toThrow();
+  });
+});
+
+describe("kataloger vi ikke vandrer inn i", () => {
+  it("dyp node_modules, dist og .git registreres som én rad hver, og innholdet er ikke med", async () => {
+    const w = ws("pruned");
+    const deep = Array.from({ length: 25 }, (_, i) => `d${i}`).join("/");
+    writeTree(w.src, { "src/index.js": "x\n", [`node_modules/${deep}/z.js`]: "z\n", "node_modules/pkg/package.json": "{}\n", "dist/bundle.js": "b\n", ".git/config": "[core]\n", ".git/objects/aa/bb": "obj\n", "web/vendor/lib.php": "<?php\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.files.map((f) => f.path)).toEqual(["src/index.js"]);
+    expect(inv.pruned_dirs.map((d) => [d.path, d.kind])).toEqual([[".git", "vcs_metadata"], ["dist", "build_output"], ["node_modules", "dependency_cache"], ["web/vendor", "dependency_cache"]]);
+    expect(inv.totals.pruned_dirs).toBe(4);
+    expect(inv.truncated).toBe(false);
+  });
+
+  it("en .git-FIL (arbeidstre- eller submodul-peker) er også versjonskontroll og leses ikke", async () => {
+    const w = ws("gitfile");
+    writeTree(w.src, { ".git": "gitdir: ../elsewhere/.git/worktrees/x\n", "a.txt": "a\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.pruned_dirs).toEqual([{ path: ".git", kind: "vcs_metadata", module: "." }]);
+    expect(inv.files.map((f) => f.path)).toEqual(["a.txt"]);
+  });
+
+  it("navnet sammenlignes uten hensyn til store og små bokstaver", async () => {
+    const w = ws("prunecase");
+    writeTree(w.src, { "Node_Modules/x.js": "x\n", "DIST/y.js": "y\n", "ok.js": "z\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.pruned_dirs.map((d) => d.path)).toEqual(["DIST", "Node_Modules"]);
+  });
+});
+
+describe("filnavn fra en fiendtlig kilde", () => {
+  const BS = String.fromCharCode(92);
+  it("linjeskift, tab, ESC, bidi, null-bredde, NBSP, linjeskille og ugyldig UTF-8 blir synlig escape; stiene er trygge og ulike", async () => {
+    const w = ws("names");
+    const ch = (cp) => String.fromCodePoint(cp);
+    const names = [`new${"\n"}line.js`, `tab${"\t"}.js`, `esc${ch(0x1b)}[31m.js`, `rtl${ch(0x202e)}gnp.js`, `zw${ch(0x200b)}.js`, `nb${ch(0xa0)}sp.js`, `ls${ch(0x2028)}.js`, `bs${BS}x.js`, `lit${BS}u{a}.js`];
+    for (const n of names) realFs.writeFileSync(join(w.src, n), "x\n");
+    realFs.writeFileSync(Buffer.concat([Buffer.from(`${w.src}/bad-`), Buffer.from([0xff, 0xfe]), Buffer.from(".js")]), "bad\n");
+    const inv = await inventoryOf(w.src);
+    expect(inv.files).toHaveLength(names.length + 1);
+    const paths = inv.files.map((f) => f.path);
+    expect(new Set(paths).size).toBe(paths.length);
+    for (const p of paths) {
+      expect(isSafeDisplayPath(p)).toBe(true);
+      expect(/[\p{C}\p{Zl}\p{Zp}]/u.test(p)).toBe(false);
+    }
+    expect(/\p{Cf}/u.test(canonicalJson(inv))).toBe(false);
+    const bad = inv.files.find((f) => f.path.startsWith("bad-"));
+    expect(bad.flags).toContain("name_invalid_utf8");
+    expect(bad.path).toBe(`bad-${BS}x{ff}${BS}x{fe}.js`);
+    expect(inv.files.filter((f) => f.flags.includes("name_escaped")).length).toBeGreaterThanOrEqual(8);
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("modulnavnet (toppmappe) fra et fiendtlig navn er også trygt", async () => {
+    const w = ws("namemod");
+    realFs.mkdirSync(join(w.src, `evil${String.fromCodePoint(0x202e)}dir`));
+    realFs.writeFileSync(join(w.src, `evil${String.fromCodePoint(0x202e)}dir`, "a.js"), "x\n");
+    const inv = await inventoryOf(w.src);
+    expect(inv.modules).toHaveLength(1);
+    expect(inv.modules[0].id.includes(String.fromCodePoint(0x202e))).toBe(false);
+    expect(validateInventory(inv)).toBe(inv);
+  });
+});
+
+describe("innhold: tom, binær, ikke-UTF-8, UTF-16", () => {
+  it("0 byte: flagget empty, hash av tom streng, kategori etter navn; 0 byte med .png er binary_mismatch", async () => {
+    const w = ws("empty");
+    writeTree(w.src, { "empty.js": "", "empty.png": "" });
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "empty.js")).toMatchObject({ size: 0, content: "text", category: "source", flags: ["empty"], sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" });
+    expect(byPath(inv, "empty.png")).toMatchObject({ content: "binary_mismatch", category: "binary" });
+  });
+
+  it("binær forkledd som tekst og tekst forkledd som bilde", async () => {
+    const w = ws("disguise");
+    writeTree(w.src, { "evil.js": Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0]), "photo.png": "this is text, not a png\n", "ok.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), "data.bin": Buffer.from([0, 1, 2, 3]), "x.pdf": "%PDF-1.4\n" });
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "evil.js")).toMatchObject({ content: "binary_disguised", category: "binary" });
+    expect(byPath(inv, "photo.png")).toMatchObject({ content: "binary_mismatch", category: "binary" });
+    expect(byPath(inv, "ok.png").content).toBe("binary_allowed");
+    expect(byPath(inv, "data.bin").content).toBe("binary_unknown");
+    expect(byPath(inv, "x.pdf").content).toBe("binary_allowed");
+  });
+
+  it("ikke-UTF-8-innhold skannes likevel (tapsbringende dekoding) og markeres", async () => {
+    const w = ws("latin1");
+    const token = plantedSecrets(4).token;
+    writeTree(w.src, { "caf.txt": Buffer.concat([Buffer.from("caf"), Buffer.from([0xe9]), Buffer.from(`\nkey ${token}\n`)]) });
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "caf.txt").flags).toEqual(["invalid_utf8", "sha256_withheld"]);
+    expect(inv.secret_findings).toEqual([{ path: "caf.txt", line: 2, kind: "github_token" }]);
+  });
+
+  it("UTF-16 med BOM skannes som tekst, og funnet får riktig linjenummer", async () => {
+    const w = ws("utf16");
+    const token = plantedSecrets(5).token;
+    writeTree(w.src, { "wide.txt": Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`first\n${token}\n`, "utf16le")]) });
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "wide.txt").flags).toContain("utf16_text");
+    expect(inv.secret_findings).toEqual([{ path: "wide.txt", line: 2, kind: "github_token" }]);
+  });
+});
+
+describe("hemmeligheter: kun sti, linje og type; aldri verdi", () => {
+  it("et funn i innhold: type og linje, sha256 holdes tilbake, og verdien står ingen steder", async () => {
+    const w = ws("secret-content");
+    const s = plantedSecrets(7);
+    writeTree(w.src, { "config/settings.txt": `line one\n${s.token}\n`, "keys/id_rsa": `${s.pem}\n`, "app.env.sample": `${s.named}\n`, "clean.txt": "nothing\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.secret_findings).toEqual(
+      expect.arrayContaining([
+        { path: "config/settings.txt", line: 2, kind: "github_token" },
+        { path: "keys/id_rsa", line: 1, kind: "private_key" },
+        { path: "app.env.sample", line: 1, kind: "named_secret" }
+      ])
+    );
+    for (const p of ["config/settings.txt", "keys/id_rsa", "app.env.sample"]) expect(byPath(inv, p)).toMatchObject({ sha256: null });
+    expect(byPath(inv, "config/settings.txt").flags).toContain("sha256_withheld");
+    expect(byPath(inv, "clean.txt").sha256).toMatch(/^[0-9a-f]{64}$/);
+    const text = canonicalJson(inv);
+    for (const v of [s.token, s.aws, s.named.split("=")[1], ...s.pem.split("\n").slice(1, 3)]) expect(text).not.toContain(v);
+  });
+
+  it("et funn per linje og type, selv når skanneren gir flere treff (PEM-blokk)", async () => {
+    const w = ws("secret-dedupe");
+    writeTree(w.src, { "k.txt": `${plantedSecrets(8).pem}\n` });
+    const inv = await inventoryOf(w.src);
+    expect(inv.secret_findings.filter((f) => f.path === "k.txt" && f.kind === "private_key")).toHaveLength(1);
+  });
+
+  it("filnavn som ligner en hemmelighet: stien redigeres, funnet har linje 0, og sha256 holdes tilbake", async () => {
+    const w = ws("secret-name");
+    const token = plantedSecrets(9).token;
+    writeTree(w.src, { [`docs/${token}.md`]: "harmless\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.files).toHaveLength(1);
+    const f = inv.files[0];
+    expect(f.path).toBe("docs/[REDACTED:github_token].md");
+    expect(f.flags).toEqual(expect.arrayContaining(["name_redacted", "sha256_withheld"]));
+    expect(f.sha256).toBeNull();
+    expect(inv.secret_findings).toEqual([{ path: "docs/[REDACTED:github_token].md", line: 0, kind: "github_token" }]);
+    expect(canonicalJson(inv)).not.toContain(token);
+  });
+
+  it("katalognavn som ligner en hemmelighet: ett funn på katalogen, alle stier under er redigert", async () => {
+    const w = ws("secret-dirname");
+    const token = plantedSecrets(10).token;
+    writeTree(w.src, { [`${token}/a.txt`]: "a\n", [`${token}/b.txt`]: "b\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.files.map((f) => f.path)).toEqual(["[REDACTED:github_token]/a.txt", "[REDACTED:github_token]/b.txt"]);
+    expect(inv.secret_findings).toEqual([{ path: "[REDACTED:github_token]", line: 0, kind: "github_token" }]);
+    expect(canonicalJson(inv)).not.toContain(token);
+  });
+
+  it("lisensfelt, tabellnavn og modulnavn med hemmelighetsform redigeres før de skrives", async () => {
+    const w = ws("secret-fields");
+    const tokenA = plantedSecrets(11).token;
+    const tokenB = plantedSecrets(12).token;
+    writeTree(w.src, { "package.json": JSON.stringify({ name: "x", license: tokenA }), "db/migrations/001.sql": `CREATE TABLE ${tokenB} (id int);\n` });
+    const inv = await inventoryOf(w.src);
+    expect(inv.modules[0].licence_fields).toEqual([{ manifest: "package.json", value: "[REDACTED:github_token]" }]);
+    expect(inv.modules[0].licence_status).toBe("declared_unknown");
+    expect(inv.modules[0].table_candidates[0].name).toBe("[REDACTED:github_token]");
+    const text = canonicalJson(inv);
+    expect(text).not.toContain(tokenA);
+    expect(text).not.toContain(tokenB);
+  });
+
+  it("nøkkel-/credential-lignende filnavn flagges uten å lese verdien, og sha256 holdes tilbake", async () => {
+    const w = ws("secret-candidates");
+    writeTree(w.src, { ".env": "A=1\n", "id_rsa": "not really a key\n", "config/credentials.json": "{}\n", "certs/server.pem": "x\n", ".env.example": "A=\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.categories.secret_candidate).toBe(4);
+    for (const p of [".env", "id_rsa", "config/credentials.json", "certs/server.pem"]) expect(byPath(inv, p)).toMatchObject({ category: "secret_candidate", sha256: null, flags: ["sha256_withheld"] });
+    expect(byPath(inv, ".env.example")).toMatchObject({ category: "config" });
+    expect(byPath(inv, ".env.example").sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("skanneren er påkrevd: uten den feiler bygging lukket", () => {
+    const w = ws("noscanner");
+    writeTree(w.src, { "a.txt": "a\n" });
+    expect(() => buildInventory({ sourceReal: realFs.realpathSync(w.src) }, {})).toThrow(/skanner/);
+    expect(() => buildInventory({ sourceReal: realFs.realpathSync(w.src) }, { scanner: { scanForSecrets: () => ({}) } })).toThrow(/skanner/);
+  });
+});
+
+describe("moduler, manifester, rammeverk og lisenser", () => {
+  it("nærmeste manifest avgjør modulen; uten manifest brukes toppmappen; filer i roten hører til «.»", async () => {
+    const w = ws("modules");
+    writeTree(w.src, { "x.txt": "x\n", "crm-a/a.js": "a\n", "crm-a/lib/b.js": "b\n", "crm-b/package.json": "{}\n", "crm-b/src/c.js": "c\n", "crm-b/tools/package.json": "{}\n", "crm-b/tools/t.js": "t\n" });
+    const inv = await inventoryOf(w.src);
+    const mod = Object.fromEntries(inv.files.map((f) => [f.path, f.module]));
+    expect(mod).toEqual({ "x.txt": ".", "crm-a/a.js": "crm-a", "crm-a/lib/b.js": "crm-a", "crm-b/package.json": "crm-b", "crm-b/src/c.js": "crm-b", "crm-b/tools/package.json": "crm-b/tools", "crm-b/tools/t.js": "crm-b/tools" });
+    expect(inv.modules.map((m) => m.id)).toEqual([".", "crm-a", "crm-b", "crm-b/tools"]);
+  });
+
+  it("symlenker og avgrensede kataloger får modul fra stien, og modulen finnes i listen", async () => {
+    const w = ws("modules-links");
+    writeTree(w.src, { "app/package.json": "{}\n", "app/node_modules/x.js": "x\n", "other/a.txt": "a\n" });
+    link("a.txt", join(w.src, "other", "l"));
+    const inv = await inventoryOf(w.src);
+    expect(inv.pruned_dirs).toEqual([{ path: "app/node_modules", kind: "dependency_cache", module: "app" }]);
+    expect(inv.symlinks).toEqual([{ path: "other/l", class: "inside_root", module: "other" }]);
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("rammeverkstegn per manifesttype, uten falske treff på lignende navn", async () => {
+    const w = ws("frameworks");
+    writeTree(w.src, {
+      "js/package.json": JSON.stringify({ name: "js", dependencies: { express: "4", "express-validator": "7" }, devDependencies: { react: "18", vue: "3" } }),
+      "py/requirements.txt": "Django==4.2\ndjango-cors-headers==4\nflask-cors==4\nfastapi\n# sqlalchemy is not used\n",
+      "rb/Gemfile": "source 'https://rubygems.org'\ngem 'rails', '~> 7.0'\ngem 'sinatra-contrib'\n",
+      "java/pom.xml": "<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>\n",
+      "net/App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup/></Project>\n',
+      "php/composer.json": JSON.stringify({ name: "a/b", require: { "laravel/framework": "^10" } }),
+      "none/package.json": JSON.stringify({ name: "none", dependencies: { reactor: "1", "react-dom": "18" } })
+    });
+    const inv = await inventoryOf(w.src);
+    const fw = Object.fromEntries(inv.modules.map((m) => [m.id, m.frameworks]));
+    expect(fw.js).toEqual(["express", "react", "vue"]);
+    expect(fw.py).toEqual(["django", "fastapi", "sqlalchemy"]);
+    expect(fw.rb).toEqual(["rails"]);
+    expect(fw.java).toEqual(["spring_boot"]);
+    expect(fw.net).toEqual(["dotnet_aspnet"]);
+    expect(fw.php).toEqual(["laravel"]);
+    expect(fw.none).toEqual([]);
+  });
+
+  it("lisensstatus: kjent id, ukjent id, bare fil og mangler; et uleselig JSON-manifest gir ingen data", async () => {
+    const w = ws("licences");
+    writeTree(w.src, {
+      "known/package.json": JSON.stringify({ name: "k", license: "Apache-2.0" }),
+      "unknown/package.json": JSON.stringify({ name: "u", license: "UNLICENSED" }),
+      "expr/package.json": JSON.stringify({ name: "e", license: "(MIT OR Apache-2.0)" }),
+      "fileonly/package.json": JSON.stringify({ name: "f" }),
+      "fileonly/LICENSE": "text\n",
+      "missing/package.json": JSON.stringify({ name: "m" }),
+      "broken/package.json": "{ not json",
+      "old/package.json": JSON.stringify({ name: "o", licenses: [{ type: "MIT", url: "x" }] }),
+      "py/pyproject.toml": '[project]\nlicense = { text = "BSD-3-Clause" }\n',
+      "mvn/pom.xml": "<project><licenses><license><name>Apache-2.0</name></license></licenses></project>\n"
+    });
+    const inv = await inventoryOf(w.src);
+    const st = Object.fromEntries(inv.modules.map((m) => [m.id, m.licence_status]));
+    expect(st).toEqual({ known: "declared_known", unknown: "declared_unknown", expr: "declared_unknown", fileonly: "file_only", missing: "missing", broken: "missing", old: "declared_known", py: "declared_known", mvn: "declared_known" });
+  });
+
+  it("tabellkandidater: varianter av CREATE TABLE telles, men kun i .sql-filer og kun navnet", async () => {
+    const w = ws("tables");
+    writeTree(w.src, {
+      "db/migrations/001.sql": ['CREATE TABLE "Quoted" (id int);', "create table `tick` (id int);", "CREATE TEMP TABLE scratch (id int);", "CREATE TABLE IF NOT EXISTS app.items (id int);", "-- CREATE TABLE in_comment (x int);", "CREATE TABLE !!bad (x int);"].join("\n"),
+      "notes.txt": "CREATE TABLE only_in_text (id int);\n"
+    });
+    const inv = await inventoryOf(w.src);
+    const db = inv.modules.find((m) => m.id === "db");
+    expect(db.table_candidates.map((t) => [t.name, t.line])).toEqual([["Quoted", 1], ["tick", 2], ["scratch", 3], ["app.items", 4], ["in_comment", 5]]);
+  });
+
+  it("rutemønstre telles i kildefiler, ikke i testfiler eller dokumentasjon", async () => {
+    const w = ws("routes");
+    writeTree(w.src, { "src/a.js": "app.get('/a', h);\nrouter.post('/b', h);\n", "src/a.test.js": "app.get('/a', h);\n", "docs/x.md": "app.get('/a', h);\n", "svc/Ctl.java": "@GetMapping(\"/x\")\n@PostMapping(\"/y\")\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.modules.reduce((n, m) => n + m.route_pattern_count, 0)).toBe(4);
+  });
+
+  it("mulig utgåtte deler: kun navnetegn, korteste sti", async () => {
+    const w = ws("retired");
+    writeTree(w.src, { "package.json": "{}\n", "old/a.js": "a\n", "old/inner/legacy.js": "b\n", "src/backup-2020/x.js": "c\n", "src/main.js": "d\n", "notes.bak": "e\n" });
+    const inv = await inventoryOf(w.src);
+    expect(inv.modules[0].possibly_retired).toEqual(["notes.bak", "old", "src/backup-2020"]);
+  });
+});
+
+describe("CLI-grensesnittet i prosessen", () => {
+  it("buildInventory avviser manglende kilde", async () => {
+    const scanner = await getScanner();
+    expect(() => buildInventory({}, { scanner })).toThrow();
+    expect(() => buildInventory({ sourceReal: "" }, { scanner })).toThrow();
+  });
+  it("pseudo er deterministisk og frøavhengig (hjelper for testene)", () => {
+    expect(pseudo(10, 1)).toBe(pseudo(10, 1));
+    expect(pseudo(10, 1)).not.toBe(pseudo(10, 2));
+  });
+});

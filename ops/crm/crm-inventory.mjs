@@ -229,13 +229,18 @@ const controlHeavy = (units) => {
 };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: false });
-const UTF16LE = new TextDecoder("utf-16le", { fatal: false, ignoreBOM: true });
+const UTF16LE_STRICT = new TextDecoder("utf-16le", { fatal: true, ignoreBOM: true });
 function decodeUtf16(buf, little) {
   const body = buf.subarray(2);
   if (body.length % 2 !== 0) return null;
   const bytes = little ? body : Buffer.from(body).swap16();
-  const text = UTF16LE.decode(bytes);
-  if (!text.isWellFormed() || text.includes(String.fromCharCode(0))) return null;
+  let text;
+  try {
+    text = UTF16LE_STRICT.decode(bytes);
+  } catch {
+    return null;
+  }
+  if (text.includes(String.fromCharCode(0))) return null;
   const units = [];
   for (let i = 0; i < text.length; i += 1) units.push(text.charCodeAt(i));
   return controlHeavy(units) ? null : text;
@@ -305,28 +310,40 @@ const ROUTE_PATTERNS = [
 ];
 const ROUTE_COUNT_CAP = 1_000_000;
 
+/** Antall rutemønstre i en tekst. Treff som overlapper (`@app.route(` treffer to mønstre) telles én gang. Kun et TALL: stien, metoden og parametrene tolkes ikke. */
 function countRoutes(text) {
-  let n = 0;
+  const spans = [];
   for (const base of ROUTE_PATTERNS) {
     const re = new RegExp(base.source, base.flags);
-    while (re.exec(text) !== null && n < ROUTE_COUNT_CAP) n += 1;
+    for (let m = re.exec(text); m !== null && spans.length < ROUTE_COUNT_CAP; m = re.exec(text)) spans.push([m.index, m.index + m[0].length]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let n = 0;
+  let end = -1;
+  for (const [s, e] of spans) {
+    if (s < end) continue;
+    n += 1;
+    end = e;
   }
   return n;
 }
 
+/** CREATE TABLE-kandidater (kun navnet og linjen). De første `cap` beholdes; resten telles (`dropped`) uten å lagres. */
 function tableCandidates(text, cap) {
   const found = [];
   const offsets = [];
+  let dropped = 0;
   const re = new RegExp(TABLE_RE.source, TABLE_RE.flags);
-  for (let m = re.exec(text); m !== null && found.length < cap; m = re.exec(text)) {
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
     const name = (m[1] ?? "").replace(/[`"[\]]/g, "");
-    if (TABLE_NAME_RE.test(name)) {
+    if (!TABLE_NAME_RE.test(name)) continue;
+    if (found.length < cap) {
       found.push(name);
       offsets.push(m.index);
-    }
+    } else dropped += 1;
   }
   const lines = linesAt(text, offsets);
-  return found.map((name, i) => ({ name, line: lines[i] ?? 1 }));
+  return { items: found.map((name, i) => ({ name, line: lines[i] ?? 1 })), dropped };
 }
 
 function frameworksOfText(text) {
@@ -543,9 +560,9 @@ export function buildInventory(opts, deps = {}) {
         }
         if (ext === "sql") {
           const room = Math.max(0, limits.maxCandidates - st.candidateCount);
-          const tables = tableCandidates(text, room + 1);
-          if (tables.length > room) cut("candidates_cap", tables.length - room);
-          extra.tables = tables.slice(0, room);
+          const tables = tableCandidates(text, room);
+          if (tables.dropped > 0) cut("candidates_cap", tables.dropped);
+          extra.tables = tables.items;
           st.candidateCount += extra.tables.length;
         }
         if (category === "source") extra.routes = countRoutes(text);
