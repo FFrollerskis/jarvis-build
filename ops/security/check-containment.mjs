@@ -232,6 +232,106 @@ export function checkEnvExample(text) {
   return violations;
 }
 
+/** SYS1a: den ene preloaden i repoet (`node --import`, kun i de spawnede testprosessene). Containment kjenner filen og at den bærer sin test-only-merknad. */
+export const SYSTEM_PRELOAD_FILE = "modules/system/src/preload/sys-preload.mjs";
+/**
+ * The files that MAY name the harness because they define or exercise this very rule (the preload itself, this guard and its test, which plant
+ * references on purpose). Exact paths only: a new file that names the harness anywhere else on the surface is a violation.
+ */
+export const HARNESS_AWARE_FILES = [SYSTEM_PRELOAD_FILE, "ops/security/check-containment.mjs", "ops/security/test/check-containment.test.mjs"];
+/**
+ * Root/program configuration that MAY name the harness package by path (lint override, vitest include/exclude of its tests, the program-index
+ * component for the harness) without wiring it into anything. Exact paths; these files are still checked for a NODE_OPTIONS preload.
+ */
+export const HARNESS_CONFIG_FILES = ["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json"];
+/** The harness is named by its preload, its package, its directory, or a relative sibling path from another package (`../../system/src/...`). */
+const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])|(?<![\w.-])(?:\.\.\/)+system\/(?:src|test)\//;
+/**
+ * A node preload (`--import`, `--require`, `-r`, `--loader`, `--experimental-loader`) inside a NODE_OPTIONS value. The value ends at a newline or a
+ * shell separator, so `NODE_OPTIONS=--max-old-space-size=2048 && rm -r x` is not a preload.
+ */
+const NODE_PRELOAD_FLAG = /NODE_OPTIONS[^\n;&|]*?(?:--(?:import|require|loader|experimental-loader)(?![\w-])|(?<![\w-])-r(?=\s))/;
+
+/**
+ * Joins continuation lines before matching, so a flag moved to the next line does not hide it: a backslash-newline (Dockerfile, shell) and, in
+ * YAML, an indented line that is neither a key, a list item nor a comment (folded `>`/`>-` values and wrapped quoted scalars).
+ */
+export function joinContinuations(label, text) {
+  const joined = text.replace(/\\\r?\n[ \t]*/g, " ");
+  if (!/\.ya?ml$/i.test(label)) return joined;
+  const out = [];
+  for (const line of joined.split(/\r?\n/)) {
+    const previous = out.length > 0 ? out[out.length - 1] : "";
+    const continuation = previous.trim() !== "" && /^\s+\S/.test(line) && !/^\s*(?:#|-(?:\s|$))/.test(line) && !/^\s*["']?[\w./-]+["']?\s*:(?:\s|$)/.test(line);
+    if (continuation) out[out.length - 1] = `${previous} ${line.trim()}`;
+    else out.push(line);
+  }
+  return out.join("\n");
+}
+
+/**
+ * Systemharnessen (`modules/system`) og preloaden er KUN testmiljø. `files` = produksjonsflaten (label -> tekst): compose, Dockerfiler, appenes
+ * startskript og produksjonskildene. Ingen av dem refererer harnessen/preloaden eller laster en preload via NODE_OPTIONS; preloaden selv må finnes og bære merknaden.
+ * Teksten matches etter at fortsettelseslinjer er slått sammen (`joinContinuations`).
+ */
+export function checkSystemHarness(files) {
+  const violations = [];
+  for (const [label, raw] of Object.entries(files)) {
+    if (HARNESS_AWARE_FILES.includes(label)) continue;
+    const text = joinContinuations(label, raw);
+    if (!HARNESS_CONFIG_FILES.includes(label) && HARNESS_REFERENCE.test(text)) {
+      violations.push(`${label}: references the SYS1a system harness/preload (test-only - it must never be wired into compose, Dockerfiles, start scripts or production sources)`);
+    }
+    if (NODE_PRELOAD_FLAG.test(text)) {
+      violations.push(`${label}: loads a node preload via NODE_OPTIONS (--import/--require/-r/--loader) - the only preload in the repo is the test-only SYS1a preload, passed on the command line of spawned test processes only`);
+    }
+  }
+  const preload = files[SYSTEM_PRELOAD_FILE];
+  if (!preload) violations.push(`${SYSTEM_PRELOAD_FILE}: missing (containment must know the test-only SYS1a preload)`);
+  else if (!/never wired into compose, Dockerfiles or any start script/.test(preload)) {
+    violations.push(`${SYSTEM_PRELOAD_FILE}: lost its test-only header (it must state that it is never wired into compose, Dockerfiles or any start script)`);
+  }
+  return violations;
+}
+
+/** Build output and caches only: nothing hand-written lives here. */
+const SURFACE_SKIP_DIRS = new Set(["node_modules", "dist", ".next", ".turbo", ".git", ".pnpm-store", "coverage"]);
+/**
+ * The whole exempt list (repo-relative directory prefixes): the documentation (it describes the harness by name), the harness package itself, and
+ * nested worktree checkouts (a second copy of the repo, not part of this tree). Everything else is scanned: a new directory, root file or file type
+ * is on the surface from the day it is added, with no list to remember to extend.
+ */
+const SURFACE_EXEMPT_PREFIXES = ["docs/", "modules/system/", ".claude/worktrees/"];
+/** Binary assets and lockfiles: no text a start command or preload flag can hide in. */
+const BINARY_FILE = /\.(?:png|jpe?g|gif|ico|webp|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|tar|bin|wasm|mp3|mp4|wav)$/i;
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/;
+
+const isTextFile = (rel) => !BINARY_FILE.test(rel) && !LOCKFILE.test(rel);
+
+function collectFiles(repoRoot, out, dir) {
+  const abs = dir === "" ? repoRoot : join(repoRoot, dir);
+  for (const entry of readdirSync(abs, { withFileTypes: true })) {
+    if (SURFACE_SKIP_DIRS.has(entry.name)) continue;
+    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
+    if (SURFACE_EXEMPT_PREFIXES.some((prefix) => `${rel}/`.startsWith(prefix))) continue;
+    if (entry.isDirectory()) collectFiles(repoRoot, out, rel);
+    else if (entry.isFile() && isTextFile(rel)) out[rel] = readFileSync(join(repoRoot, rel), "utf8");
+  }
+}
+
+/**
+ * The production surface the harness must never be wired into (label -> text): EVERY text file in the tree except the short exempt list above
+ * (`docs/`, `modules/system/`, nested worktrees, build output, binaries, lockfiles). That covers per-package Dockerfiles and root files, `.npmrc`,
+ * `.devcontainer/`, `.husky/`, `docker/`, `deploy/`, `tools/`, `config/`, and the md/py/toml/ini files under `ops/`. The preload file itself is
+ * read separately so the rule can require its header.
+ */
+export function harnessSurface(repoRoot) {
+  const out = {};
+  collectFiles(repoRoot, out, "");
+  if (existsSync(join(repoRoot, SYSTEM_PRELOAD_FILE))) out[SYSTEM_PRELOAD_FILE] = readFileSync(join(repoRoot, SYSTEM_PRELOAD_FILE), "utf8");
+  return out;
+}
+
 export function checkScratchImageMatchesCompose(composeText, scriptText) {
   const compose = /image:\s*(pgvector\/pgvector:\S+)/.exec(composeText)?.[1];
   const script = /^IMAGE="([^"]+)"/m.exec(scriptText)?.[1];
@@ -257,6 +357,7 @@ export function runChecks(repoRoot) {
   violations.push(...checkEntrypoints(files));
   violations.push(...checkEnvExample(read(".env.example")));
   violations.push(...checkScratchImageMatchesCompose(compose, read("ops/backup/nas-restore-verify.sh")));
+  violations.push(...checkSystemHarness(harnessSurface(repoRoot)));
   return violations;
 }
 

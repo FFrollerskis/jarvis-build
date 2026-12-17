@@ -1,0 +1,294 @@
+# Systemflyter: ekte api og worker mot FakeWorld (SYS1a)
+
+**Formål:** vise at hele komposisjonen henger sammen. De ekte inngangene (`apps/api/src/main.ts`, `apps/api/src/worker-main.ts`)
+startes som OS-prosesser mot ekte Postgres (embedded, ekte migrering, runtime-roller uten superuser/BYPASSRLS), og alle ytre
+grenser (modell, Telegram, ...) er en lokal **FakeWorld** på loopback. Ingen produksjonskode endres for å få det til, og ingen
+omgåelsesvariabler finnes.
+
+**Hermetisk grønn er IKKE «verifisert».** Alt her er kodet og hermetisk testet. Ekte NAS, ekte leverandører, mikrofon/kamera og
+ekte Docker-nett er `NOT VERIFIED` (§7).
+
+## 1. Kjøring
+
+Embedded Postgres nekter å kjøre som root: kjør som OS-bruker `postgres`, med lav prioritet og tidsgrense.
+
+```bash
+chmod -R a+rX modules/system config/system   # kun hvis filene er laget av root
+su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH; cd <repo> && nice -n 10 timeout -k 5 600 pnpm test:system'
+# én flyt:  ... pnpm test:system modules/system/test/flows/core/ch-01.flow.test.ts
+```
+
+- `pnpm test:system` = `vitest run --config vitest.system.config.ts --maxWorkers=1`: én tung testfil om gangen (hver fil starter egen
+  Postgres og egne prosesser; ca. 8 til 16 s per fil). Ikke kjør flere flyter parallelt, og ikke start dem på en maskin med høy last.
+- Standard-suiten (`pnpm test`) ekskluderer `modules/system/test/flows/**`; de **raske vaktene** i `modules/system/test/guard/**`
+  kjører der (og med `pnpm exec vitest run modules/system/test/guard`).
+- Typecheck: `cd modules/system && pnpm exec tsc --noEmit -p tsconfig.json`.
+- Feilsøking: `SYS_KEEP_TMP=1` (settes kun for testløperen, aldri for de spawnede prosessene) beholder tmp-mappen med prosessloggene
+  (`logs/*.log`) og sporene (`*.traces.jsonl`). En feilet oppstart viser loggtail i feilmeldingen.
+
+## 2. Delene
+
+| Del | Fil (`modules/system/src/`) | Rolle |
+|---|---|---|
+| `System` | `harness.ts` | Én instans per testfil: DB, FakeWorld, `startApi()`, `startWorker()`, `assertClean()`, `stop()` |
+| `SystemDb` | `system-db.ts` | Embedded Postgres, ekte `migrate-main.ts`, runtime-roller, eier-seed, `addTenant()` for kryss-tenant |
+| `ProcessManager` | `process-manager.ts`, `proc-table.ts` | Spawner de ekte inngangene i egen prosessgruppe, readiness med tak, loggtail, `restart()`, dreper hele gruppen. Eierskap til en gruppe er (pid, starttid) fra `/proc`, aldri pid alene; nødopprydding ved `exit`, SIGINT og SIGTERM (§7) |
+| `sys-preload.mjs` | `preload/` | `node --import` (kun testmiljø): ruter kjente leverandørverter til FakeWorld, blokkerer og logger alt annet utgående, håndtrykk før oppstart |
+| `FakeWorld` | `world/` | `127.0.0.1:0`, én fil per leverandør i `world/vendors/`, forespørselslogg, skriptbar, `unexpectedEgress()` |
+| `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
+| `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
+
+## 3. Profiler og flagg
+
+- Profil = `infra/local/profiles/<navn>.env` med seksjonene `[all]`, `[api]`, `[worker]`, `[migrate]`. `baseline` har alle flagg AV
+  (`JARVIS_ENV=dev`). Voice/full-profiler hører til neste pakke.
+- Prosess-env bygges KUN av `buildServiceEnv`: nøklene tjenesten får i produksjon (`SERVICE_ENV[tjeneste]` i `infra/local/service-env.mjs`)
+  pluss profil og per-kjøring-verdier. Navn utenfor listen, test-only-nøkler og hemmelighetsnavn avvises. Harnessen arver ingenting
+  fra testprosessen, og hver spawnet prosess får `NEVER_IN_RUNTIME` assertert tom.
+- Et flagg en flyt slår på settes med `system.startApi({ flags: { NAVN: "verdi" } })` og MÅ stå i radens `flagsOn` (vakten sjekker det).
+- Hemmeligheter i fixtures komponeres i kjøretid og er aldri leverandørformede; profilene har ingen hemmeligheter.
+
+## 4. FakeWorld
+
+- SYS1a har to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
+  hostede verter rutes av preloaden) og Telegram Bot API.
+- Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
+  (`net`, TLS, HTTP/2, WebSocket, pg), unix-sokler utenfor harnessens tmp-mappe, dns (`lookup`, `resolve*`, `reverse`, `lookupService`, også
+  `promises` og `Resolver`), dgram (`send`, `connect`), prosessstart (`spawn`/`exec`/`fork`, også de synkrone), `worker_threads`
+  (`eval`/`data:`, og alltid med preloaden), `process.binding` mot nettverks- og prosessmodulene, og `listen` utenfor loopback (en `listen` uten vert
+  skrives om til 127.0.0.1). Hver vektor har egne rader i `test/guard/egress-matrix.guard.test.ts` (blokkert, feilkode, logget med `seq`/`ts`/`proc`,
+  kontroller som skal slippe gjennom) og en selvtest som kjører inne i prosessene (`proc.selfTest()`; probene står i loggene som `probe:true` og
+  teller ikke). Barneprosessene får en TOM `PATH` (en mappe harnessen eier). En forespørsel mot FakeWorld som ingen leverandør kjenner teller også.
+  **En flyt feiler hvis `world.unexpectedEgress()` ikke er tom** (`await system.assertClean()`). Grensene står i §7 «Kjente hull».
+- Ny leverandør: én ny fil i `world/vendors/`, oppføring i `VENDOR_REGISTRARS` og i `world/hosts.ts` (`VENDOR_HOSTS`). Vakten
+  `hosts.guard.test.ts` krever at hver ekstern vert i produksjonskoden er klassifisert; antall verter uten fake er en ratchet som bare kan gå ned.
+
+## 5. Slik legger du til en flyt
+
+1. Finn raden i `config/system/flows.json` og sett `status: "tested"`; fyll `flagsOn`, `fakes`, `negative`, `tenantProbe`.
+   Klasse D-flyter MÅ ha negativ test; `tenantProbe: false` krever forklaring i `note`.
+2. Lag `modules/system/test/flows/<gruppe>/<id i små bokstaver>.flow.test.ts` (mal: `core/ch-01.flow.test.ts`). Filen har nøyaktig ett
+   `const flow = defineFlow("<ID>");` (bokstavelig id) og skriver testene som `flow.step("navn", async () => { ... })`,
+   `flow.negative("navn", ...)` og `flow.tenantProbe("navn", ...)`, hver som en ren setning direkte i `describe`-kroppen. Disse kallene
+   REGISTRERER selve testen (og kjører `expect.hasAssertions()` først); en bar `flow.negative("navn")` uten funksjon, `it`/`test`/`skip`/
+   `only`/`todo`, tomme steg og `process.env` er forbudt (se punkt 5).
+3. `beforeAll`: `System.create({ label })` og `startApi()` (eventuelt `startWorker()`); `afterAll`: `await system.stop()` og
+   `flow.assertObligations()`. Forpliktelsene (minst ett steg; negativ test og tenant-probe der raden krever dem) telles KUN fra
+   BESTÅTTE tester; en feilet, hoppet over eller utelatt negativ test teller ikke. Flyten avsluttes med de to setningene
+   `expect(await system.startupFailures()).toEqual([]);` og `await system.assertClean();` direkte i kroppen til en flyttest.
+   **Sluttkontrollen står i SISTE `flow.*`-kall** (kallet som kjører sist i filen; for selvkontrollen i det første), som setninger i kroppen til
+   funksjonen, og INGEN setning foran dem i samme funksjon kan inneholde en `return` (heller ikke en betinget): et tidlig `return` ville hoppet over
+   sluttkontrollen uten at noen ser det. En `return` inne i en nøstet funksjon (en callback) teller ikke. Vakten gir `return_before_final_check:<linje>`.
+   Et steg ETTER sluttkontrollen avvises også (da kjører ikke kontrollen sist).
+   **Stille død er en feil.** `startupFailures()` melder `<navn>: process_exited_unexpectedly code=<k> signal=<s>` for hver tjeneste (api, worker) som
+   var ferdig startet og døde uten at harnessens `stop()` ba om det (OOM, krasj uten logglinje, drap utenfra), også etter en `restart()`. En flyt som med
+   vilje dreper en prosess (for eksempel SIGKILL av en worker) må først vise at dødsfallet er sett (`startupFailures()` inneholder linjen) og deretter
+   tillate det med `system.allowProcessExit("worker", "begrunnelse på minst 12 tegn")`; ukjent navn eller kort begrunnelse kaster. Tillatelsen gjelder
+   navngitt prosess (alle generasjoner) og resten av kjøringen. En engangs-CLI som avslutter med kode 0 (uten readiness) er ferdig, ikke død.
+4. Kryss-tenant: `system.db.addTenant("b")` og en egen `OwnerDevice` for B; bevis at A aldri ser B (`Rows.visibleTo`, `isolationReport`).
+5. Vaktene i standard-suiten (flytene selv kjører ikke der) håndhever punktene over: `flows.guard.test.ts` (pinnede tall og ID-lister,
+   se under) og `flow-rules.guard.test.ts` (syntaksvakten `test/support/flow-file-rules.ts` leser filene som syntakstre, og hver regel har en
+   negativ kontroll mot en bevisst brutt fil).
+6. Kjør flyten tre ganger på rad; alle tre må være grønne.
+
+**Ratchetene er eksakte.** `planned`-tallet, settet av `tested`/`blocked_external`-rader, listene over rader uten negativ test og uten
+tenant-probe og en digest over (id, status, klasse, N/T-flagg) er pinnet i `flows.guard.test.ts` med `toBe`/`toEqual`; en endring, også
+en forbedring, må skje samtidig i registeret og i vakten, så ingen rad flytter seg stille. Det samme gjelder `UNFAKED_HOSTS_MAX`.
+
+**Selvkontrollen** (`flows/core/sys-selfcheck.flow.test.ts`, `defineSelfCheck()`, ikke en matriserad) beviser at kontrollene selv biter:
+en isolasjonsrapport med positiv kontroll (en bevisst for åpen RLS-policy må gi brudd for begge tenants), logg-skanneren (kanari, feillinjer
+og stderr), `assertClean()` mot en prosess som forsøker utgående trafikk, og `world.unexpectedEgress()`. Hver slik negativ test må feile
+på en ødelagt kontroll; uten dem kan en tom kontroll gi grønt uten at noen ser det.
+
+**stderr-regelen.** I en ren kjøring skal stderr til api og worker være tom, bortsett fra linjer en regel eksplisitt tillater
+(`PROFILE_STDERR_ALLOW` i `harness.ts`, i baseline kun én: konstitusjonen er usignert). `system.startupFailures()` feiler på (a) feillinjer
+på hvilken som helst strøm (`FAILURE_LINE`: navn som ender på `_failed`/`_failure`/`_error`/`_unhandled*`/`_refusing_to_start`, `startup_failed`,
+`ToolManifestViolationError`, `UnhandledPromiseRejection`, `Uncaught...`) og (b) ALLE andre stderr-linjer (også uten `msg`). En flyt som med
+vilje utløser en feillinje (f.eks. DB-nedetid) må først bevise at linjen finnes (`startupFailures()` inneholder den) og deretter tillate den
+med `system.allowStderr({ msg, match?, reason })`; `reason` må være en ekte begrunnelse (minst 12 tegn) og regelen gjelder kun den flyten.
+Historikken per prosess (alle generasjoner) holdes i minnet som de første 256 kB uavkortet pluss de siste 4 MB; det imellom er merket
+`--- N tegn utelatt ---`. En tidlig feillinje forsvinner altså ikke bak 4 MB senere utdata (loggfilene på disk er alltid komplette).
+`startApi()` velger en ny port for hvert nytt startforsøk (EADDRINUSE eller tidsfrist), ikke den som allerede var tatt.
+
+**Kanarier.** Hemmelighetene harnessen selv lager skannes det etter i ALLE prosesslogger, ved siden av de faste mønstrene: databasepassordet til
+runtime-rollen (registreres av `SystemDb`), hver innrulleringsbillett (`enrollment_ticket:<enhet>`), hver enhetsnøkkel (`device_key:<enhet>`, base64-kroppen til
+PKCS8-nøkkelen) og hvert grant (`grant:<enhet>:<n>`). Den som lager en hemmelighet registrerer den (`SecretSink`, `LogScanner.addCanary`); `canaryNames()` viser
+kun navnene. Det eneste unntaket er billett-CLI-ens egen logg (`enroll-ticket-<n>.log`), som viser billetten for eieren med vilje. Verdier under åtte tegn
+ignoreres. En ny hemmelighet en flyt lager (nytt token, ny nøkkel) MÅ registreres på samme måte, ellers skannes det ikke etter den.
+
+## 6. Regler
+
+- **Ingen produksjonsendring** for å få en flyt til å virke. Trenger flyten det: stopp og meld behovet (egen pakke).
+- **Ingen omgåelsesvariabler** og ingen flagg tjenesten ikke får i produksjon.
+- **Ekte identitet:** ekte Ed25519-enhetsnøkler og ekte signerte godkjenninger; aldri stubbet identitet eller grant.
+- **Alle ytre grenser via FakeWorld;** utgående trafikk utenfor blokkeres, logges og feiler flyten.
+- **Alle ventinger har tak** (oppstart, readiness, stopp). Ved vanlig stopp, `exit`, SIGINT og SIGTERM dreper harnessen hele prosessgrupper, stopper Postgres og
+  fjerner datamappen og tmp-mappen; api og worker følger dessuten testløperen i døden (`disconnect` gir `exit(143)`). Det gjelder IKKE SIGKILL av testløperen
+  (§7, «Opprydding og SIGKILL»). Ingen foreldreløse betyr her: ingen etter en avslutning harnessen får kjøre kode i.
+- **Negative påstander bevises med et stille vindu forankret i en positiv hendelse** (poll med tak, så «ingen ny hendelse i N ms»), ikke med en fast `sleep`.
+  Et vindu kan aldri bevise at en effekt aldri kommer; det kan bare utelukke effekter innenfor vinduet (§7, «Kjente hull (tid)»).
+- **Syntetiske data** (repoet er offentlig); ingen personnavn, verter eller hemmeligheter i fixtures.
+- Hver flyt har negativ test og kryss-tenant-probe (eller en begrunnet unntaksnote i registeret).
+
+## 7. Grenser: det dette IKKE beviser (`NOT VERIFIED`)
+
+- **NAS og ekte Docker-nett** (compose-nettverk, volumer, `docker.sock`, Home Assistant, ekte vault/Infisical): ikke kjørt her.
+- **Ekte leverandører:** ingen ekte modell, Telegram, bank, e-post, kalender eller annen ekstern tjeneste; kun FakeWorld. Ikke dekket i
+  modell-fakeen ennå: Anthropic `/v1/messages`, Gemini `:generateContent`, Ollama `/api/chat`; de fleste leverandørvertene har ingen fake
+  (tallet står som ratchet i `hosts.guard.test.ts`).
+- **Prisberegning er ubevist:** budsjettgrensene (godkjenningsnivå og hardgrense) bevises med kostnadsrader flyten selv seeder via admin-SQL (250 000 og
+  300 000 øre), og den lokale modellen bokføres med `amount_ore=0`. Hva en hostet modell faktisk koster per token og hvordan det summeres er ikke kjørt. Testen
+  «forrige måned teller ikke» er kalenderavhengig: i januar ligger forrige måned i et annet år, så en vindusfeil «måned» til «år» kan da ikke skilles ut.
+- **Databaseutfall** er bevist for api-et (CH-01: rollen mister LOGIN, `/ready` og `/health` gir 503, `/live` 200, alt er tilbake etterpå); worker og
+  bakgrunnsløkker under utfall er ikke kjørt, og feillinjene fra utfallet må flyten tillate eksplisitt (`system.allowStderr`).
+- **Mikrofon, kamera, høyttaler og nettleser:** voice-gateway og browser-gateway startes ikke i SYS1a.
+- **Flagg PÅ:** flyter med kapabilitetsflagg (voice, full profil) er `planned`; SYS1a beviser kun baseline (alle flagg AV) pluss modellflagget i CH-02.
+- **Tid:** preloaden har en forberedt tidsflytt og registrerer lange intervaller, men full klokkeakselerasjon er ikke tatt i bruk av noen flyt.
+- **Egress-sperren er i prosessen, ikke i operativsystemet.** Preloaden patcher Node-nivå (`fetch`, sockets, dns, dgram, prosessstart, workers,
+  `process.binding`, `listen`) i api- og worker-prosessen selv. Den sendes som `--import` på kommandolinjen (aldri via `NODE_OPTIONS`). Målt
+  etter oppstart i baseline (XX-01, `/proc/*/stat`): hver prosessgruppe har kun node-lederen, ingen barn, og lytter kun på loopback.
+
+### Kjente hull (egress og prosesser)
+
+Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» gjelder de vektorene matrisevakten viser, ikke alt som er mulig.
+
+- **Ingen sperre på OS-nivå** (nettverks-namespace, `docker --network none`, brannmur): det som går utenom Node sine moduler ses ikke. Det som
+  gjenstår som kjent hull, etter at matrisen dekker `execve`, `inspector.open`, `dgram.bind`, getter-/TOCTOU-kopiering av tilkoblingsargumenter
+  og `::ffff:`-former av «ubundet adresse»:
+  - **Native tillegg** (`.node`-filer, `process.dlopen`) kan åpne sokler uten å gå via noen patchet funksjon.
+  - **`process.binding` utover de sju navnene:** blokkeres kun for `tcp_wrap`, `udp_wrap`, `cares_wrap`, `pipe_wrap`, `tls_wrap`, `process_wrap` og
+    `spawn_sync`; andre interne bindinger er ikke systematisk undersøkt. Delta-review 2 fant at minst én diagnostikk-binding har nettvirkning og
+    ennå ikke er blokkert (utsatt til SYS1b; ingen kjent bibliotekkode kaller den, kun bevisst omgåelse).
+  - **Intet OS-lag** (se over). Anbefalt for SYS1b/PROF1: kjør prosessene i `unshare -n` eller `--network none` i tillegg til preloaden (utsatt).
+  - **IPv6 er ikke kjørt** (se «Bevis for rene IPv6-former» under).
+- **Prosessstart er nektet helt** i api og worker (tom tillatelsesliste): `child_process` (spawn, exec, fork, `spawnSync` og de andre), `worker_threads`,
+  og `process.execve` (som erstatter prosessen i stedet for å starte en ny; kun der Node har funksjonen). `inspector.open` er nektet (en åpen
+  inspektør er en lytter og en fjernstyring). En flyt som trenger en binær må få en fake-binær eller en OS-sperre først.
+  `spawnAllow` finnes kun for vaktenes egne prober-skript (krever `entryPath`) og kan aldri settes for de ekte inngangene.
+- **Opprydding og SIGKILL:** `exit`, SIGINT (kode 130) og SIGTERM (kode 143) mot testløperen dreper alle api-/worker-grupper, sender SIGQUIT til
+  Postgres-postmasteren (kun når kommandolinjen er vår datamappe) og fjerner datamappen og tmp-mappen; en feilet oppstart rydder selv. Bevist ende-til-ende i
+  selvkontrollen (SIGTERM midt i en kjøring med ekte `System`) og mot en ekte `ProcessManager` i vaktene. En SIGKILL av testløperen kan ingen krok fange: api og
+  worker dør via `disconnect`-vakten (`exit(143)`), men postmasteren og mappene `jarvis-sys-*` i tmp blir liggende (utsatt: opprydding av gamle mapper via en eierfil).
+- **Barnebarn:** vakten mot foreldreløse rammer kun lederen. Prosessstart er nektet, så det skal ikke finnes barnebarn; et som likevel ble startet i en egen
+  sesjon (`setsid`) forlater prosessgruppen og overlever både `stop()` og en SIGKILL av testløperen (utsatt, ingen OS-sperre).
+- **Pid-gjenbruk og `/proc`:** eierskap til en prosessgruppe er (pid, starttid) fra `/proc/<pid>/stat`, ikke pid alene (`registerGroup`, `ownedGroupAlive`,
+  `signalOwnedGroup` i `proc-table.ts`; `stop()`, `killAllSync` og `assertNoOrphans` bruker det). Gjenbruk av pid-en kan ikke fremprovoseres i en test, så vaktene
+  setter en forfalsket starttid i stedet; en leder som er borte mens et medlem lever regnes fortsatt som vår gruppe, og en zombie-leder (tilstand Z) som død
+  (zombie-lederen er testet i `proc-table.guard.test.ts`). Alt rundt `/proc` er Linux-avhengig: prosessgruppemålingen i XX-01, `tcpSocketsOf`
+  og kommandolinjesjekkene kjører ikke på macOS eller Windows.
+- **Unix-sokler** slippes kun gjennom under harnessens tmp-mappe (rotmappen settes av `ProcessManager` i preload-parametrene, ikke fra miljøet);
+  alt annet, `docker.sock` og abstrakte sokler inkludert, er blokkert. En ekte docker-socket-flyt må ha egen sandkasse.
+- **To kjente avvik i hva feilen ser ut som:** HTTP/2-økten rapporterer `connect` rett før `error` (Node pakker en håndtak-løs sokkel), og
+  `WebSocket` (undici) kaster årsaken. Matrisen holder derfor HTTP/2 i ett sekund før den regner økten som tilkoblet, og WebSocket-raden krever
+  kun «ikke tilkoblet» pluss en logget hendelse.
+- **Nærliggende argumentformer er ikke dekket (utsatt til SYS1b, delta-review 2):** klassifiseringen av tilkoblings- og bind-argumenter dekker formene ekte
+  biblioteker sender, men ikke alle former Node selv aksepterer (en liste med ekstra egenskaper i stedet for opsjoner, `fd`-verdier som ikke er positive
+  heltall, `path`/`handle` sammen med `port`). En slik form slipper forbi egress-hooken, men bare ved bevisst omgåelse (ingen kjent bibliotekkode sender dem).
+  Motsatt feil: arvede egenskaper på et opsjonsobjekt kan gi en høylytt FALSK RØD (aldri en falsk grønn) under preloaden. SYS1b skal lukke formene og legge
+  dem i egress-matrisen (`test/guard/egress-matrix.guard.test.ts`).
+- **Stille-død-kontrollen har ett kappløp (LOW, utsatt):** et krasj helt rett før `stop()` kan tapes hvis forelderens hendelsesløkke er blokkert; flytene kaller
+  `startupFailures()` lenge etter, så det har ingen praktisk virkning. Et SIGKILL umiddelbart etterfulgt av `flush()` må vente på `waitForExit` først, slik
+  selvkontrollen gjør.
+- **Bevis for rene IPv6-former er klassifikasjon, ikke tilkobling (`NOT VERIFIED`):** sandkassen har ikke IPv6-grensesnitt; `::1`, `[::1]`,
+  `::ffff:127.x`, og de ubundne formene `::`, `::0`, `0:0:0:0:0:0:0:0`, `::ffff:0.0.0.0` og `::ffff:0:0` er testet som navn-/adresseklassifisering
+  (`test/guard/classify.guard.test.ts`; matriseradene L15-L20 kjører de former som kan kjøres på loopback), ikke som en faktisk IPv6-forbindelse
+  eller et `udp6`-bind mot et ekte IPv6-grensesnitt.
+### Kjente hull (tid)
+
+- **Tidshook (ikke pålitelig ennå):** `Date()` uten `new`, `Intl`, `performance.now`, `process.hrtime`, timere og Postgres `now()` følger ikke tidsflyttet, og
+  `clearTimeout` på et intervallhåndtak fjerner ikke registreringen av det lange intervallet (kun `clearInterval` gjør det). Hooken er forberedt og ingen flyt
+  bruker den; **tidssprang-tester (signatur-/billettutløp) må ikke stole på den ennå** (SYS1b).
+- **Et stille vindu beviser ikke «aldri».** En negativ påstand («ingen modellkall etter en nektet melding») bevises ved å vente på en positiv hendelse (sporet
+  `budget_hard_blocked`, at worker-ens drain-løkke har kjørt to nye runder i XX-01) og deretter se at målet er uendret i et stille vindu (`settled()` i CH-02: 1,5 s
+  uten endring, poll hvert 100 ms, tak 20 s). En effekt som kommer senere enn vinduet ses ikke, og uten en positiv hendelse å vente på (en melding som avvises
+  før noe annet skjer) finnes bare vinduet.
+- **Prioritetsgrinden (chat først) er av i CH-02.** Standard i api-et er at bakgrunnsformål (minneuttrekket) venter til det har vært stille i 4 s etter en
+  chat-tur, i opptil 90 s (`JARVIS_BACKGROUND_YIELD_QUIET_MS`, `JARVIS_BACKGROUND_YIELD_MAX_MS`). Da avhenger antall modellkall og tidspunktet for en nektet
+  meldings feillinje av tid; en tidligere versjon av CH-02 var grønn fordi uttrekkene ikke rakk å kjøre før flyten var slutt (observert da de stille vinduene ble
+  lengre). CH-02 setter `JARVIS_BACKGROUND_YIELD_MAX_MS=0` (står i `flagsOn`), så uttrekket kommer rett etter svaret og vinduene ser det. **Standardoppførselen
+  (grinden på) er ikke bevist av noen flyt.**
+- **En nektet melding gir en feillinje (observasjon, ikke endret her).** Når budsjettvakten nekter en melding, nektes også minneuttrekket for den, og api-ets
+  fire-and-forget-løkke logger det som `conversation_memory_ingest_failed` på stderr. CH-02 viser linjen (hardgrense og godkjenningsnivå) før den tillates med
+  `system.allowStderr` på nøyaktig den feilteksten. Om en forventet budsjettnektelse bør logges som feil er en produksjonsbeslutning utenfor SYS1a.
+
+### Kjente hull (kryss-tenant)
+
+`isolationReport` leser hver tabell med `tenant_id` og RLS PÅ som runtime-rollen (199 tabeller da SYS1a ble skrevet) med RLS-konteksten satt til hver tenant,
+men en tom tabell beviser ingenting. Rapporten har derfor tre lister: `checked` (kontrollert), `proven` (HVER tenant ser minst én egen rad og ingen fremmede: bevist i begge
+retninger med ekte data på alle sider) og `blind` (kontrollert, men ikke bevist: tom for minst en tenant, rader proben ikke ser (f.eks. RESTRICTIVE
+minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenanter eller et brudd). De er disjunkte og gir til sammen `checked`.
+
+- I CH-01 er **9 av 199** tabeller `proven`; de øvrige 190 er `blind` (ingen flyt skriver i dem for begge tenantene). «Ingen brudd» gjelder altså bare disse ni
+  tabellene med ekte data, ikke alle 199.
+- En flyt som påstår å isolere en tabell MÅ skrive rader for begge tenantene i den og forvente at tabellen står i `proven` (CH-01: `audit_events`, `messages`;
+  CH-02: `audit_events`, `messages`, `cost_events`). Selvkontrollen viser at en tabell med rader for kun én tenant (`devices`, `device_enrollment_tickets`) og en tabell
+  med en bevisst åpen policy (`memory_spaces`) havner i `blind`.
+
+### Kjente hull (miljø og avhengigheter)
+
+- **`OwnerDevice` importerer testhjelp fra en annen pakke:** `apps/api/test/support/grant-client.ts` (signeringen av enhetsutfordringen). Endrer api-pakken
+  det grensesnittet, brekker harnessen; eieren av den filen må vite at harnessen bruker den.
+- **Baseline kjører `JARVIS_ENV=dev`** (compose-standarden er også dev). Produksjonsmodus er ikke dekket; blant annet seeder api-et en dev-klient kun utenfor
+  produksjon. `System.addTenant()` oppretter tenanter og personer med admin-SQL, ikke gjennom innrulleringsflyten.
+- **`--no-warnings` (`NODE_FLAGS`) skjuler alle Node-advarsler i api og worker**, også sikkerhetsrelevante; det trengs for å skjule meldingen om eksperimentell
+  typestripping. Prosessadvarsler er derfor ikke synlige i loggene.
+- **`PROBE_HOSTS`** (`192.0.2.250`, `sys-preload-selftest.invalid`) er selvtestens egne mål og telles ikke i `world.unexpectedEgress()`; de er fortsatt blokkert
+  og logget (`probe:true`).
+- **`PATH`** til api og worker arves fra testløperen (inkludert `node_modules/.bin`); prosessstart er nektet, så det har ingen virkning, men det er ikke
+  tomt slik barneprosessenes `PATH` er.
+- **Ingen CI-kobling:** `pnpm test:system` kjøres ikke av standard-suiten eller CI. En WP som legger til eller endrer en rute i `server.ts` flytter rutetallene
+  i `routes.guard` (standard-suiten feiler og sier hva som skal oppdateres), men XX-01-sweepen kjører først når noen kjører `pnpm test:system`; noen må eie den
+  kjøringen.
+
+### Kjente hull (utvidelse: SYS1b)
+
+- `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilene `voice` og `full` finnes ikke (`profile_missing`). En ny tjeneste
+  (voice-gateway, browser-gateway) trenger en ny `ServiceName`, en oppføring i `SERVICE_ENV` og en spawn-vei i `ProcessManager`; flytradene for dem står
+  `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
+- SYS1a har kun to fakes (modell og Telegram); resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
+- Ikke gjort her og utsatt: sperre på OS-nivå (se over), tidshook som flytter Postgres, og opprydding av gamle `jarvis-sys-*`-mapper etter en SIGKILL.
+- **Flytfilvakten er navnebasert (utsatt, delta-review 2):** `flow-file-rules.ts` feller de vanlige formene (tidlig eller betinget retur, `try`, hjelper,
+  `afterAll`, to `describe`-blokker, kommentar eller streng i stedet for kall), men ikke en bevisst indirekte bruk av `flow` (alias, destrukturering, `bind`,
+  `flow["step"]`) og heller ikke setninger ETTER sluttkontrollen i samme steg; `allowProcessExit` og `allowStderr` er ikke statisk begrenset. Alt krever bevisst
+  omgåelse. SYS1b: flagg enhver bruk av `flow` utenom `flow.<metode>(...)`-setninger og krev at de to kontrollsetningene er de to siste i siste steg.
+- **To testhull (utsatt):** env-kontrollen på `perAttempt` i `ProcessManager` og port-rotasjonen i `startApi` etter en feilet oppstart har ingen test (det
+  siste krever en ekte portkollisjon eller en injiserbar portvelger).
+
+### Kjente hull (ruter)
+
+Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og ingen av dem er total alene:
+
+1. **Trekkeren** (`extractRouteLiterals`, `src/routes.ts`) leser `url.pathname === "<literal>"`/konstant med metoden på samme linje, komms-webhook-kartet og
+   ÉN prøve per delegert rutemodul (vision, situation-signals, oidc, tool-ledger, personal; den sjette, minnedata-modulen fra H3, er dormant bak sitt
+   flagg og har ingen egen prøve, men dekkes av literal-sweepen under). Andre stiler gir uendret utdata, ikke en feil.
+2. **Hurtigvakten** (`routes.guard.test.ts`, standard-suiten): trekkeren mot den ekte `server.ts` må gi nøyaktig fixturens ruter, og antall forekomster av
+   `pathname`, `req.url` og `COMMS_WEBHOOK_ROUTES` i `server.ts` er pinnet. Gjør du en bevisst ruteendring flytter tallene seg og vakten forteller hva som
+   skal oppdateres (fixture og tall). Stilvariantene vakten er prøvd mot (switch, alias, `endsWith`, tabell, regex, `req.url`, `Map.set`, ...) står i testen.
+3. **Literal-sweepen** (XX-01): ALLE sti-lignende strengliteraler i ALLE api-kilder (rekursivt) som ikke står i fixturen sonderes med GET og POST uten
+   identitet og MÅ gi 404 `not_found`. Sweepen tar også rutene i delegerte moduler, men i baseline er alle seks modulene umonterte, så en ny rute der er
+   usynlig (og ufarlig) før en flyt slår modulens flagg på. Den ser ikke stier med parameter i teksten (`/x/${id}`), stier bygget av biter, regex-ruter,
+   andre metoder enn GET/POST, og flagg-AV-ruter bak et flagg et senere flagg-PÅ-oppsett slår på (de må ha sin egen sweep i flyten som slår flagget på).
+
+### Kjente hull (containment)
+
+`pnpm check:containment` (`ops/security/check-containment.mjs`, med test i `ops/security/test/`) feiler hvis harnessen eller preloaden nevnes (`sys-preload`,
+`@jarvis/system`, `modules/system`, relative `../../system/src/...`) eller en preload lastes via `NODE_OPTIONS` (`--import`, `--require`, `-r`, `--loader`,
+`--experimental-loader`) på produksjonsflaten. **Flaten er HELE treet** (en tillatelsesliste snudd til en unntaksliste): hver tekstfil, også nye
+toppmapper, rotfiler, `apps/*/Dockerfile`, `.npmrc`, `.devcontainer/`, `.husky/`, `docker/`, `deploy/`, `tools/`, `config/` og md/py/toml-filer under `ops/`.
+Linjefortsettelser (`\`-linjeskift, brettet YAML) slås sammen før matching. Hver flate har en test med plantet referanse.
+Unntakene er korte og eksakte: katalogene `docs/`, `modules/system/` og nøstede worktrees (`.claude/worktrees/`); byggeutdata og avhengigheter
+(`node_modules`, `dist`, `.next`, `.turbo`, `.git`, `.pnpm-store`, `coverage`); binærfiler og låsfiler; og eksakte filer som MÅ nevne harnessen:
+preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt fire konfigurasjonsfiler som kun navngir pakken i en lint-/vitest-/program-
+indeksoppføring (`HARNESS_CONFIG_FILES`; de sjekkes fortsatt for en preload i `NODE_OPTIONS`). Ikke fanget: referanser bygget av biter
+(`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
+(`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi. Delta-review 2 fant i tillegg (utsatt til SYS1b): symlenker leses ikke
+(en lenke til en fil som nevner harnessen slipper forbi), byggemappene over hoppes over på ALLE nivåer og ikke bare på pakkerot, og treet leses fra
+arbeidsmappen i stedet for fra `git ls-files` (en lokal, usporet fil som nevner harnessen feller kontrollen lokalt; CI på et rent uttrekk er upåvirket).
+
+- **Harnessen følger med i produksjonsbildene (utsatt):** `modules/system` kopieres inn i alle tre bildene (`COPY modules ./modules` i api-, browser-gateway- og
+  voice-gateway-Dockerfilene), og `.dockerignore` utelater det ikke. Det er døde filer (preload, probe-skript, tester) og ingen nye kjøretidspakker, men
+  preloaden ligger i bildet. Anbefalt for en egen pakke: utelat `modules/system/src` og `modules/system/test` i `.dockerignore` og behold `package.json`, så
+  `--frozen-lockfile` stemmer. Docker-bygg er ikke kjørt her (ingen daemon).
+
+**Status:** grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.
