@@ -23,7 +23,7 @@ import { writeAudit } from "./audit-writer.ts";
 import type { ChannelBindingMode } from "./device-authority.ts";
 import { trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 import {
-  InvalidDeviceIdError, RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, fingerprintPem, type DeviceService
+  InvalidDeviceIdError, RevokedDeviceKeyError, UnsupportedDeviceKeyError, canonicalDeviceKeyPem, fingerprintPem, type DeviceService
 } from "./device-service.ts";
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 import type { SessionGrantService } from "./session-grant-service.ts";
@@ -233,8 +233,11 @@ export class DeviceEnrollmentService {
 
     // Valider nøkkelmaterialet FØR noe annet: en ugyldig PEM skal aldri komme
     // så langt som til å konsumere en billett eller en nonce.
+    // WP-SECFIX2 (fiksrunde 1, F3): STRENG validering (nøyaktig én offentlig Ed25519-blokk; ingen privat nøkkel, flere blokker, tekst rundt, NUL/kontrolltegn eller uvanlig lengde) og KANONISK tekst. Avtrykkene i revisjonen regnes av den
+    // kanoniske teksten, og `registerDeviceOn` lagrer den, så samme nøkkel gir samme avtrykk uansett skrivemåte. Avvist her = `invalid_public_key` (400), aldri en 500.
+    let canonicalPem: string;
     try {
-      assertEd25519PublicKeyPem(request.device.public_key_pem);
+      canonicalPem = canonicalDeviceKeyPem(request.device.public_key_pem);
     } catch (err) {
       // JARVIS-051: kun Ed25519 kan verifisere noe som helst - en RSA-enhet skal avvises HER,
       // ikke først som en forvirrende «ugyldig signatur» ved bruk.
@@ -414,7 +417,7 @@ export class DeviceEnrollmentService {
             target_device_kind: displayKindLabel(target.device_kind),
             target_had_key: target.has_key,
             previous_key_fingerprint: target.key_fingerprint,
-            attempted_key_fingerprint: fingerprintPem(request.device.public_key_pem)
+            attempted_key_fingerprint: fingerprintPem(canonicalPem)
           }, undefined, wouldDeny ?? undefined);
         }
 
@@ -467,7 +470,7 @@ export class DeviceEnrollmentService {
               // WP-SECFIX2 (F10-4): hvem som gikk god (`null` = eierens billett, ingen autoriserende enhet), og avtrykkene (SHA-256 av PEM-teksten, aldri nøkkelmaterialet) av nøkkelen raden hadde (`null` = ny eller nøkkelløs rad) og nøkkelen den har nå.
               authorizing_device_id: request.enrollment.kind === "device_proof" ? request.enrollment.authorizing_device_id : null,
               previous_key_fingerprint: target?.key_fingerprint ?? null,
-              new_key_fingerprint: fingerprintPem(request.device.public_key_pem),
+              new_key_fingerprint: fingerprintPem(canonicalPem),
               rotated,
               revoked_grants: revoked,
               // WP-S1: hva serveren bestemte (og hvem som bestemte det), hva som ble endret, og hva klienten PÅSTO (kun revisjon).

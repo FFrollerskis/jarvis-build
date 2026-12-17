@@ -63,6 +63,83 @@ export function assertEd25519PublicKeyPem(pem: string): KeyObject {
 }
 
 /**
+ * WP-SECFIX2 (fiksrunde 1, F3): kastes av `canonicalDeviceKeyPem` når teksten ikke er nøyaktig én gyldig offentlig-nøkkel-blokk (privat nøkkel, flere blokker, tekst rundt, kontrolltegn, uvanlig lengde, ugyldig innhold).
+ * Innrullering svarer `invalid_public_key` (400), og teksten lagres aldri.
+ */
+export class InvalidDeviceKeyError extends Error {
+  constructor() {
+    super("invalid_public_key");
+    this.name = "InvalidDeviceKeyError";
+  }
+}
+
+/** Øvre grense for lengden på en innkommende nøkkeltekst. En Ed25519-nøkkel er 113 tegn; grensen gir romslig plass til blanke og stopper alt uvanlig langt før noe parses. */
+export const DEVICE_KEY_PEM_MAX_LENGTH = 1024;
+const PUBLIC_KEY_PEM_HEADER = "-----BEGIN PUBLIC KEY-----";
+const PUBLIC_KEY_PEM_FOOTER = "-----END PUBLIC KEY-----";
+const BASE64_BODY = /^[A-Za-z0-9+/=\s]+$/;
+
+/**
+ * WP-SECFIX2 (fiksrunde 1, F3): den KANONISKE teksten for en innkommende enhetsnøkkel: `-----BEGIN PUBLIC KEY-----`, SPKI-kroppen i 64-tegns linjer og ett linjeskift på slutten (slik Node og nettleseren skriver den). Samme nøkkel gir alltid
+ * samme tekst, uansett linjeskift, blanke eller linjelengde i det klienten sendte, så lagringsavtrykket (`fingerprintPem`, SHA-256 av teksten) ikke kan varieres med skrivemåten.
+ *
+ * Strengere enn `assertEd25519PublicKeyPem` (som `createPublicKey` gjør løs): teksten må være NØYAKTIG én `PUBLIC KEY`-blokk, uten tekst, kommentarer eller PEM-hoder rundt, uten kontrolltegn (også NUL, som Postgres avviser) og uten tegn
+ * utenfor ASCII, ikke lengre enn `DEVICE_KEY_PEM_MAX_LENGTH`, og kroppen må være nøyaktig en Ed25519 SPKI-nøkkel. En privat nøkkel, to blokker eller en annen etikett gir `InvalidDeviceKeyError`; en gyldig nøkkel av annen type gir
+ * `UnsupportedDeviceKeyError`. Kun for NYE innkommende nøkler: eldre rader leses uendret (ingen migrasjon).
+ */
+export function canonicalDeviceKeyPem(pem: string): string {
+  if (typeof pem !== "string" || pem.length === 0 || pem.length > DEVICE_KEY_PEM_MAX_LENGTH) throw new InvalidDeviceKeyError();
+  for (let index = 0; index < pem.length; index += 1) {
+    const code = pem.charCodeAt(index);
+    // Kun synlig ASCII og de vanlige blanke (linjeskift, vognretur, tabulator, mellomrom).
+    if (!(code === 0x0a || code === 0x0d || code === 0x09 || (code >= 0x20 && code <= 0x7e))) throw new InvalidDeviceKeyError();
+  }
+  const trimmed = pem.trim();
+  if (!trimmed.startsWith(PUBLIC_KEY_PEM_HEADER) || !trimmed.endsWith(PUBLIC_KEY_PEM_FOOTER)) throw new InvalidDeviceKeyError();
+  const body = trimmed.slice(PUBLIC_KEY_PEM_HEADER.length, trimmed.length - PUBLIC_KEY_PEM_FOOTER.length);
+  if (!BASE64_BODY.test(body)) throw new InvalidDeviceKeyError();
+  const der = Buffer.from(body.replace(/\s+/g, ""), "base64");
+  let key: KeyObject;
+  try {
+    key = createPublicKey({ key: der, format: "der", type: "spki" });
+  } catch {
+    throw new InvalidDeviceKeyError();
+  }
+  if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") throw new UnsupportedDeviceKeyError(key.asymmetricKeyType);
+  // Kroppen skal være NØYAKTIG nøkkelens SPKI (ingen ekstra byte etter nøkkelen).
+  if (!der.equals(key.export({ type: "spki", format: "der" }))) throw new InvalidDeviceKeyError();
+  return key.export({ type: "spki", format: "pem" }).toString();
+}
+
+/** Den kanoniske teksten for en tekst som kan stå i en eldre rad (løs lesing hvis den strenge nekter), eller `null` når den ikke er en Ed25519-nøkkel. */
+function canonicalOrLooseDeviceKeyPem(pem: string): string | null {
+  try {
+    return canonicalDeviceKeyPem(pem);
+  } catch {
+    // en eldre rad kan stå i en skrivemåte den strenge kontrollen ikke godtar: prøv den løse lesingen under
+  }
+  try {
+    return assertEd25519PublicKeyPem(pem).export({ type: "spki", format: "pem" }).toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * WP-SECFIX2 (fiksrunde 1, F3): avtrykkene en nøkkel kan stå under i tilbakekallingsledgeren (`revoked_device_keys`): avtrykket av teksten slik den er gitt (rå) og av den kanoniske teksten. Rader og ledger-rader skrevet før
+ * kanoniseringen har kun det rå avtrykket; nye har begge. Det rå står først. Avtrykkene er aldri nøkkelmaterialet.
+ */
+function deviceKeyFingerprints(pem: string): string[] {
+  const fingerprints = [fingerprintPem(pem)];
+  const canonical = canonicalOrLooseDeviceKeyPem(pem);
+  if (canonical !== null) {
+    const canonicalFingerprint = fingerprintPem(canonical);
+    if (!fingerprints.includes(canonicalFingerprint)) fingerprints.push(canonicalFingerprint);
+  }
+  return fingerprints;
+}
+
+/**
  * Enhetsidentitet (fase 8-fundament): enheter registreres server-side med
  * offentlig nøkkel (genereres på enheten - Secure Enclave på iPhone/Watch).
  * Klient-sendt device_id alene stoles aldri på: forhøyet auth_strength og
@@ -170,7 +247,8 @@ export class DeviceService {
     device: RegisterDeviceInput
   ): Promise<boolean> {
     if (!isNewDeviceId(device.device_id)) throw new InvalidDeviceIdError(); // N-H1: ingen enhetsrad med en id som ikke kan tilbakekalles (btree-radgrensen), uansett kaller
-    assertEd25519PublicKeyPem(device.public_key_pem); // valider PEM OG nøkkeltype før lagring
+    // WP-SECFIX2 (fiksrunde 1, F3): streng validering (én offentlig Ed25519-blokk) og KANONISK tekst: det er den kanoniske teksten som lagres, uansett hvordan kalleren skrev PEM-en. Tilbakekallingsoppslaget sjekker teksten slik den ble gitt OG den kanoniske.
+    const canonicalPem = canonicalDeviceKeyPem(device.public_key_pem);
     if (await this.isKeyRevokedOn(client, principal.tenant_id, device.public_key_pem)) {
       throw new RevokedDeviceKeyError();
     }
@@ -192,7 +270,7 @@ export class DeviceService {
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ${conflict}
          RETURNING device_id`,
-        [device.device_id, principal.tenant_id, principal.person_id, device.kind, device.public_key_pem, resolved.device_kind, resolved.device_kind_source]
+        [device.device_id, principal.tenant_id, principal.person_id, device.kind, canonicalPem, resolved.device_kind, resolved.device_kind_source]
       );
     } catch (err) {
       // En kolliderende rad i en ANNEN tenant er ikke synlig under RLS, så
@@ -264,27 +342,31 @@ export class DeviceService {
     if (device.revoked_at !== null) {
       return true;
     }
-    const fingerprint = device.public_key_pem ? fingerprintPem(device.public_key_pem) : null;
+    // WP-SECFIX2 (fiksrunde 1, F3): raden beholder det RÅ avtrykket (kolonnen sammenlignes mot grants og «tilbakekall alt», som regner av teksten slik den står), mens ledgeren får BÅDE det rå og det kanoniske, så nøkkelen ikke kan
+    // rulles inn igjen i en annen skrivemåte.
+    const fingerprints = device.public_key_pem ? deviceKeyFingerprints(device.public_key_pem) : [];
+    const fingerprint = fingerprints[0] ?? null;
     await client.query(
       `UPDATE devices SET revoked_at = now(), revoked_key_fingerprint = $3, revoked_reason = $4, public_key_pem = NULL
         WHERE device_id = $1 AND tenant_id = $2`,
       [principal.device_id, principal.tenant_id, fingerprint, reason]
     );
-    if (fingerprint) {
+    if (fingerprints.length > 0) {
       await client.query(
         `INSERT INTO revoked_device_keys (tenant_id, key_fingerprint, device_id, reason)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, key_fingerprint) DO NOTHING`,
-        [principal.tenant_id, fingerprint, principal.device_id, reason]
+         SELECT $1::text, fingerprint, $3::text, $4::text FROM unnest($2::text[]) AS fingerprint
+         ON CONFLICT (tenant_id, key_fingerprint) DO NOTHING`,
+        [principal.tenant_id, fingerprints, principal.device_id, reason]
       );
     }
     return true;
   }
 
-  /** `true` hvis nøkkelen (fingerprint) tidligere er tilbakekalt i denne tenanten. */
+  /** `true` hvis nøkkelen (fingerprint) tidligere er tilbakekalt i denne tenanten. WP-SECFIX2 (fiksrunde 1, F3): sjekker avtrykket av teksten slik den er gitt OG av den kanoniske teksten (eldre ledger-rader har kun det rå). */
   async isKeyRevokedOn(client: pg.PoolClient, tenantId: string, publicKeyPem: string): Promise<boolean> {
     const result = await client.query(
-      "SELECT 1 FROM revoked_device_keys WHERE tenant_id = $1 AND key_fingerprint = $2",
-      [tenantId, fingerprintPem(publicKeyPem)]
+      "SELECT 1 FROM revoked_device_keys WHERE tenant_id = $1 AND key_fingerprint = ANY($2::text[])",
+      [tenantId, deviceKeyFingerprints(publicKeyPem)]
     );
     return (result.rowCount ?? 0) > 0;
   }
