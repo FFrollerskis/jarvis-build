@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect } from "vitest";
-import { OwnerDevice, System, defineFlow, readApiSources, until, type ApiHandle, type ChatResult, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed } from "../../../src/index.ts";
+import {
+  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, until,
+  type ApiHandle, type ChatResult, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed
+} from "../../../src/index.ts";
 
 /**
  * CH-07: «list PR-er i bakgrunnen». Eierens melding i chatten går hurtigbanen (ingen modell) og api-prosessen oppretter en bakgrunnsjobb via Tool Gateway og policy; den ENE
@@ -66,16 +69,6 @@ function envelopeOf(message: ModelMessage | undefined): Envelope {
   return (JSON.parse(complete) as { jarvis_data_envelope: Envelope }).jarvis_data_envelope;
 }
 
-/** Navnene på api-ets daglige jobber (`new DailyScheduler(pool, "<navn>", …)`), lest fra kildene så en ny jobb følger med; briefen bruker standardnavnet. */
-function dailyJobNames(): string[] {
-  const names = new Set<string>(["daily-brief"]);
-  for (const file of readApiSources()) for (const match of file.text.matchAll(/new DailyScheduler\(\s*pool,\s*"([a-z0-9-]+)"/g)) names.add(match[1] as string);
-  return [...names].sort();
-}
-/** Dagens dato slik schedulerne regner den (Europe/Oslo, `YYYY-MM-DD`). */
-const osloDate = (): string => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-const SETTLED_BY = "sys-flow-settled";
-
 const toolMessages = (call: ModelCall | undefined): ModelMessage[] => (call?.messages ?? []).filter((m) => m.role === "tool");
 const ms = (value: unknown): number => (value instanceof Date ? value.getTime() : Date.parse(String(value).replace(" ", "T").replace(/\+00$/, "Z")));
 const payloadOf = (row: Row | undefined): Record<string, unknown> => (row?.["payload"] ?? {}) as Record<string, unknown>;
@@ -136,8 +129,6 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     (await system.rows.messages(tenant.tenantId)).filter((m) => m["role"] === "assistant" && String(m["content"]).startsWith(`Bakgrunnsjobben «${title}»`));
   const telegramFor = (title: string): Array<{ chatId: string; text: string }> => system.vendors.telegram.sent.filter((s) => s.text.includes(`«${title}»`));
   const githubCalls = () => system.vendors.github.requests;
-  /** Daglige jobber som har en rad i `scheduler_state` (ikke tenant-skopet): alle skal være de flyten selv markerte som ferdige. */
-  const schedulerRows = async (): Promise<Row[]> => (await system.db.adminPool.query("SELECT job_name, claimed_by FROM scheduler_state ORDER BY job_name")).rows as Row[];
   const modelCalls = (since: number): ModelCall[] => system.vendors.model.chatCalls.slice(since) as ModelCall[];
 
   /** Eierens melding i chatten; venter til api har skrevet jobbraden og returnerer den nye jobbens id. */
@@ -173,12 +164,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
       JARVIS_GITHUB_REPO: SLUG,
       JARVIS_GITHUB_TOKEN: GITHUB_TOKEN
     };
-    const jobNames = dailyJobNames();
-    if (jobNames.length < 20) throw new Error(`for_faa_daglige_jobber:${jobNames.length}`);
-    await system.db.adminPool.query(
-      "INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) SELECT name, $2::date, $3, now() FROM unnest($1::text[]) AS name ON CONFLICT DO NOTHING",
-      [jobNames, osloDate(), SETTLED_BY]
-    );
+    await settleDailySchedulers(system.db.adminPool);
     api = await system.startApi({ flags: { ...workerFlags, JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID } });
     worker = await system.startWorker({ flags: workerFlags });
     owner = system.db.owner;
@@ -202,9 +188,9 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);
     await until("Telegram-polleren spør etter oppdateringer", () => (system.vendors.telegram.methods.includes("getUpdates") ? true : undefined), 30_000, 250);
-    const settled = await schedulerRows();
+    const settled = await schedulerRows(system.db.adminPool);
     expect(settled.length, "alle api-ets daglige jobber er markert som kjørt i dag").toBeGreaterThanOrEqual(20);
-    expect(settled.every((r) => r["claimed_by"] === SETTLED_BY)).toBe(true);
+    expect(settled.every((r) => r.claimed_by === SETTLED_BY)).toBe(true);
     expect(githubCalls()).toEqual([]);
     expect(await system.rows.count("tasks", owner.tenantId)).toBe(0);
     expect(await jobsOf(ownerActor())).toEqual([]);
@@ -431,7 +417,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect(worker.alive()).toBe(true);
     expect(api.proc.alive()).toBe(true);
     // Flyten varte lenger enn første scheduler-tikk, og ingen daglig jobb kjørte ved siden av de markerte (en jobb utenfor listen ville ha lagt igjen en egen rad).
-    expect((await schedulerRows()).filter((r) => r["claimed_by"] !== SETTLED_BY)).toEqual([]);
+    expect(await unsettledSchedulerRows(system.db.adminPool)).toEqual([]);
     expect(system.world.unexpectedEgress()).toEqual([]);
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
