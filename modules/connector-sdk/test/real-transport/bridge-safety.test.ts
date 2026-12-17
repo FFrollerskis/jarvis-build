@@ -4,8 +4,8 @@ import { ToolGateway, type ToolDefinition } from "@jarvis/tool-gateway";
 import { GITHUB_MANIFEST } from "../../src/manifests/github.ts";
 import { adapterKindOf } from "../../src/contract/provenance.ts";
 import {
-  RealTransportRefusedError, createFakeConnector, createGithubWorld, createObservations, createRealTransportBridge, productionShapeProblems, scaleDefinitions,
-  type GithubWorld, type OwnerControlsPort, type RealTransportBridgeConfig, type WorldRequest
+  RealTransportRefusedError, classifyGatewayFailure, createFakeConnector, createGithubWorld, createObservations, createRealTransportBridge, productionShapeProblems, scaleDefinitions,
+  type GithubWorld, type OwnerControlsPort, type ProviderWorld, type RealTransportBridgeConfig, type WorldRequest
 } from "../../src/testing.ts";
 import { githubRecipe } from "./github-recipe.ts";
 import { OWNER, buildBridge, identities, startBridgeDatabase, toIdentityContext, type BridgeDatabase } from "./support.ts";
@@ -100,6 +100,80 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
     expect(adapterKindOf(bridge.adapter)).toBe("real_transport");
     expect(adapterKindOf({ ...bridge.adapter })).toBe("fake_from_manifest");
     expect(adapterKindOf(Object.create(bridge.adapter) as object)).toBe("fake_from_manifest");
+  });
+
+  it("kittets nullstilling av feil (`injectFault(null)`) gjenskaper forbrukte eksempelmål; å SETTE en feil gjør det ikke", async () => {
+    const config = baseConfig();
+    const original = config.world;
+    let provisions = 0;
+    const world: ProviderWorld = { ...original, provision: () => { provisions += 1; original.provision(); } };
+    const bridge = await createRealTransportBridge({ ...config, world });
+    const start = provisions;
+    bridge.adapter.injectFault({ kind: "network" });
+    expect(provisions).toBe(start);
+    bridge.adapter.injectFault(null);
+    expect(provisions).toBe(start + 1);
+  });
+});
+
+describe("feiloversettelsen fra gateway-årsak til kittets feilvokabular (ren funksjon, hver gren)", () => {
+  const as = (reason: string, ctx: { ledgerStatus?: string | null; read?: boolean } = {}): string => {
+    const e = classifyGatewayFailure(reason, { ledgerStatus: ctx.ledgerStatus ?? null, read: ctx.read ?? false });
+    return `${e.category}/${e.code}/${e.retryable ? "retry" : "ikke-retry"}`;
+  };
+
+  it("gatewayens egne avslag og tilstander får hver sin kategori, og bare rate_limited er retry-bar", () => {
+    const table: Array<[string, string]> = [
+      ["idempotency_key_required", "invalid_input/idempotency_key_required/ikke-retry"],
+      ["class_d_idempotency_key_required", "invalid_input/idempotency_key_required/ikke-retry"],
+      ["idempotency_key_reuse_mismatch", "conflict/idempotency_key_reuse_mismatch/ikke-retry"],
+      ["idempotency_key_invalid:x", "invalid_input/idempotency_key_invalid/ikke-retry"],
+      ["request_digest_invalid", "invalid_input/request_digest_invalid/ikke-retry"],
+      ["invalid_parameters:repo", "invalid_input/invalid_parameters/ikke-retry"],
+      ["connector_frozen", "paused/connector_frozen/ikke-retry"],
+      ["connection_unavailable", "paused/connection_unavailable/ikke-retry"],
+      ["connection_paused", "paused/connection_unavailable/ikke-retry"],
+      ["rate_limited", "rate_limit/rate_limited/retry"],
+      ["Rate_Limited", "rate_limit/rate_limited/retry"],
+      ["class_d_pipeline_incomplete", "policy/class_d_pipeline_incomplete/ikke-retry"],
+      ["class_c_preflight_missing", "policy/class_c_preflight_missing/ikke-retry"],
+      ["credential_revoked", "authority/credential_revoked/ikke-retry"],
+      ["scope_mismatch:admin", "authority/scope_mismatch_admin/ikke-retry"],
+      ["postcondition_unverified:x", "other/postcondition_unverified/ikke-retry"],
+      ["preflight_target_not_found", "other/preflight_failed/ikke-retry"],
+      ["something_else:x", "other/something_else_x/ikke-retry"],
+      ["", "other/other/ikke-retry"]
+    ];
+    for (const [reason, want] of table) expect(as(reason), reason).toBe(want);
+  });
+
+  it("ukjent utfall er aldri retry-bart (tidsavbrudd gir kategorien timeout, alt annet network), uavhengig av ledger-status", () => {
+    for (const ctx of [{ ledgerStatus: "failed", read: true }, { ledgerStatus: null, read: false }] as const) {
+      expect(as("tool_failed:tool_timeout", ctx)).toBe("timeout/outcome_unknown/ikke-retry");
+      expect(as("postcondition_unverified:tool_timeout_outcome_unknown", ctx)).toBe("timeout/outcome_unknown/ikke-retry");
+      expect(as("execution_in_flight_or_outcome_unknown", ctx)).toBe("network/outcome_unknown/ikke-retry");
+      expect(as("tool_failed:outcome_unknown:transport_network", ctx)).toBe("network/outcome_unknown/ikke-retry");
+    }
+  });
+
+  it("feil fra leverandøren (`tool_failed:`) klassifiseres etter innholdet, og retry avgjøres av ledger-status og om kallet var en lesing", () => {
+    expect(as("tool_failed:github_http_401")).toBe("auth/tool_failed/ikke-retry");
+    expect(as("tool_failed:github_http_403 forbidden")).toBe("auth/tool_failed/ikke-retry");
+    expect(as("tool_failed:github_http_429")).toBe("rate_limit/tool_failed/retry");
+    expect(as("tool_failed:github_http_404")).toBe("not_found/tool_failed/ikke-retry");
+    expect(as("tool_failed:github_http_422")).toBe("invalid_input/tool_failed/ikke-retry");
+    expect(as("tool_failed:weird")).toBe("other/tool_failed/ikke-retry");
+    for (const [body, category] of [["request timeout", "timeout"], ["github_http_503", "network"]] as const) {
+      expect(as(`tool_failed:${body}`, { ledgerStatus: "failed" })).toBe(`${category}/tool_failed/retry`);
+      expect(as(`tool_failed:${body}`, { ledgerStatus: null, read: true })).toBe(`${category}/tool_failed/retry`);
+      expect(as(`tool_failed:${body}`, { ledgerStatus: "unverified", read: false })).toBe(`${category}/tool_failed/ikke-retry`);
+    }
+  });
+
+  it("meldingen er gatewayens årsak uredigert (original skrivemåte), kuttet til 500 tegn", () => {
+    const e = classifyGatewayFailure("Rate_Limited", { ledgerStatus: null, read: false });
+    expect(e.message).toBe("Rate_Limited");
+    expect(classifyGatewayFailure("x".repeat(600), { ledgerStatus: null, read: false }).message).toHaveLength(500);
   });
 });
 
