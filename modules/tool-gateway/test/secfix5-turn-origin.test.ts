@@ -43,7 +43,7 @@ describe("B: owner_stated fra en turs opprinnelse", () => {
     const seen: Array<Record<string, unknown>> = [];
     const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
     const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, turn as never);
-    await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "tobias.kaffe", content: "Tobias liker svart kaffe" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
+    await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "eieren.kaffe", content: "Eieren liker svart kaffe" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
     return seen[0]!;
   };
   const WORDS = "Husk at jeg liker svart kaffe";
@@ -141,7 +141,7 @@ describe("E: lås satt ETTER at executoren er laget når verktøykallet (P6, gje
   const identity = { person_id: "p", tenant_id: "t", memory_space_id: "personal", session_id: "s", device_id: "d" };
   const surface = curatedReadOnlyMeshTools();
   const callTool = async (executor: MeshToolExecutor): Promise<void> => {
-    await executor.execute({ tool_call_id: `c-${Math.random()}`, tool_name: "suggest_memory", arguments: { subject: "a.b", content: "Tobias liker svart kaffe" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: `k-${Math.random()}` });
+    await executor.execute({ tool_call_id: `c-${Math.random()}`, tool_name: "suggest_memory", arguments: { subject: "a.b", content: "Eieren liker svart kaffe" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: `k-${Math.random()}` });
   };
   const harness = () => {
     const requests: Array<Record<string, unknown>> = [];

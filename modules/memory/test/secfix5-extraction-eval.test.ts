@@ -15,7 +15,7 @@ import { tracesToOwnerText } from "../src/extraction.ts";
 const OLD_STOP = new Set([
   "dette", "deres", "hadde", "være", "blir", "skal", "ikke", "fordi", "hvor", "hvis", "uten", "gjøre", "faktisk", "også", "veldig",
   "noen", "disse", "denne", "alle", "andre", "mellom", "etter", "eller", "siden",
-  "brukeren", "brukerens", "eieren", "eierens", "tobias", "jarvis", "charlie", "personen", "samtalen", "assistenten", "sier", "snakker"
+  "brukeren", "brukerens", "eieren", "eierens", "jarvis", "charlie", "personen", "samtalen", "assistenten", "sier", "snakker"
 ]);
 const oldTokens = (v: string): string[] => (v.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((t) => !OLD_STOP.has(t));
 function oldTraces(candidate: { content: string }, ownerText: string): boolean {

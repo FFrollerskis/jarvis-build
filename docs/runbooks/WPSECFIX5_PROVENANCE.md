@@ -1,0 +1,101 @@
+# WP-SECFIX5 - proveniens over tid (taint som overlever turgrensen)
+
+**Status: BYGGET OG KOBLET (`WIRED`) i api-prosessen (samtalemotoren, jobbleveringene, minneuttrekket) og i verktøylaget, IKKE VERIFISERT (`NOT VERIFIED`) på eierens NAS/host.** Alt under er testet mot embedded Postgres og mot den EKTE `ConversationEngine`, `MeshToolExecutor`, `MessageStore` og `MemoryWriter`; ingen produksjonskjøring, ingen ekte leverandørkall, ingen ekte enhet er brukt. Ingen flagg (kontrollen er alltid på), én migrasjon (304, kun nye kolonner), ingen ny tabell, rute, jobb eller avhengighet. Hva som IKKE er dekket står i §8 (`DEFERRED`/`PARTIAL`).
+
+## 1. Hva var hullet, og hva er bygget
+
+Taint (`TurnTaint`) levde bare i minnet i ÉN tur. Innhold et verktøy hentet fra ubetrodd kilde (e-post, web, støtte-/jobbresultat) kunne stå i assistentens svar og komme tilbake som historikk i neste tur uten at noe merke fulgte med: neste tur startet rent, og handlinger som krever bekreftelse bare i en tainted tur gikk igjennom. Jobbleveringer (verktøyoutput lagret som vanlig assistentmelding), samtaleuttrekket til minnet og talte turer hadde samme hull.
+
+| Punkt | Kapabilitet | Status | Test |
+|---|---|---|---|
+| P1 | Meldingsraden bærer proveniens (`tainted`, `taint_sources`, `spoken`, migrasjon 304). Assistentsvar fra en tainted tur lagres merket; jobbleveringer lagres ALLTID merket | WIRED | `modules/core/test/secfix5-messages-provenance.test.ts`, `apps/api/test/secfix5-provenance-flow.test.ts`, `apps/api/test/secfix5-job-delivery.test.ts` |
+| P2 | Neste tur starter tainted når historikken som sendes til modellen inneholder en merket rad (`history_taint:<kilde>`); `tasks.delegate_background_task` krever bekreftelse også i turen etter en innboks-lesing | WIRED | `apps/api/test/secfix5-provenance-flow.test.ts` |
+| P3 | `TurnContext.user_message` (eierens rå, betrodde melding) fylles aldri med modellskrevet jobbtekst; bakgrunnsturen har egen opprinnelse (`message_origin: "job_prompt"`); `owner_stated` settes bare for `owner_typed` | WIRED | `modules/tool-gateway/test/secfix5-turn-origin.test.ts` |
+| P4 | Samtaleuttrekket til minnet: (a) `tracesToOwnerText` stiller SAMME krav som `memory.propose` (antall OG andel, samme funksjon `ownerTextSupports`); (b) en kandidat som ikke består går til KARANTENE (forslag eieren kan godkjenne), ikke til aktivt minne og ikke stille forkastet; (c) assistentsvar fra merkede rader og jobbleveringer sendes aldri som `recent_turns` til uttrekket | WIRED | `modules/memory/test/secfix5-trace-support.test.ts`, `secfix5-extraction-quarantine.test.ts`, `secfix5-extraction-eval.test.ts`, `apps/api/test/secfix5-provenance-flow.test.ts` |
+| P5 | Måling mot minne-evalen før/etter P4 (tall i rapporten; ingen bryter) | WIRED (syntetisk korpus), live-eval `BLOCKED_EXTERNAL` | `modules/memory/test/secfix5-extraction-eval.test.ts` |
+| P6 | En `restricted`-lås satt ETTER at executoren ble laget når turkopien executoren leser (delt ved referanse, ikke øyeblikksbilde) | WIRED (var et reelt hull) | `modules/tool-gateway/test/secfix5-turn-origin.test.ts` (E) og pinnen i `apps/api/test/d367-memory-proposals-route.test.ts` |
+| P7 | `delegate_code_task` (spesialistdelegering) er fortsatt ikke koblet: vakttest feller en kallkjede i `src` som ikke går via `MeshToolExecutor` | WIRED (CI-port) | `modules/model-gateway/test/secfix5-specialist-unwired.test.ts` |
+| P8 | `memory.search` beholder `internal` fordi aktivt minne er rent (P4) OG sammendragene aldri bygger på ubetrodd/karantenert minne | WIRED | `modules/memory/test/secfix5-summary-provenance.test.ts` |
+| P9 | Leveringssveipet henter KUN eierens egne ferdige jobber (`owner_person_id`-filter); en annen persons jobb leveres, claimes og varsles ikke | WIRED; per-person leveringssti `DEFERRED` (§8) | `apps/api/test/secfix5-job-delivery.test.ts` |
+| P10 | En tale-tur er merket `spoken` på raden og regnes av samtaleuttrekket som IKKE eier-skrevet (alle kandidater til karantene til eieren bekrefter på en skrevet flate); `owner_stated` settes aldri fra en talt tur | WIRED | `apps/api/test/secfix5-provenance-flow.test.ts`, `modules/core/test/secfix5-messages-provenance.test.ts`, `modules/tool-gateway/test/secfix5-turn-origin.test.ts` |
+
+## 2. Hva som merkes (raden i `messages`)
+
+| Rad | `tainted` | `taint_sources` | `spoken` |
+|---|---|---|---|
+| Eierens egen skrevne melding (web, Telegram, dashbord) | `false` | `{}` | `false` |
+| Eierens melding på talekanalen | `false` | `{}` | `true` |
+| Assistentsvar fra en ren tur | `false` | `{}` | `false` |
+| Assistentsvar fra en tur som leste ubetrodd innhold (verktøyoutput eller en merket rad i historikken) | `true` | verktøy-id-er (`<tjeneste>.<handling>`) | `false` |
+| Assistentsvar på talekanalen | `true` | `input:voice` (pluss eventuelle verktøy-id-er) | `true` |
+| Jobblevering (ferdig, feilet, avbrutt eller låst) | ALLTID `true` | `tasks.job_delivery` | `false` |
+| Hurtigbanens jobbstatus når et jobbresultat vises | `true` | `tasks.get_task_status` | `false` |
+| Rader skrevet før migrasjon 304 | `false` (kolonnestandard) | `{}` | `false` |
+
+`taint_sources` inneholder KUN verktøy-id-er eller `input:<flate>`, aldri rå tekst: formen sjekkes i `MessageStore.save` (maks 16 kilder, `CHECK`-begrensning i databasen). En rad med kilder er alltid `tainted`. `spoken` utledes inne i `MessageStore.save` fra `identity.channel === "voice"`; en kaller kan ikke sette eller kreve den. App-rollen har bare INSERT på de tre kolonnene (ingen UPDATE): et merke kan ikke fjernes av en feil i appen.
+
+Merking er fail-closed: oppgir en kaller taint uten gyldige kilder, merkes raden likevel `tainted` (med tom kildeliste).
+
+## 3. Hva eieren ser
+
+- **Bekreftelseskortet** (en handling som krever bekreftelse i en tainted tur) har feltet `taint_note`: «Bygger på ubetrodd innhold fra <kilde>». Kommer taint fra en merket rad i historikken, står det « (tidligere i samtalen)» (alle kilder gamle) eller « (delvis tidligere i samtalen)». En talt tur nevner «taletranskripsjon».
+- **Karantene-forslag** fra samtaleuttrekket (§4) ligger sammen med alle andre forslag i dashbordets minneliste (`POST /memory/proposals`, handlingene `list_proposals`, `approve_proposal`, `reject_proposal`; D-367). Modellen har ikke disse handlingene på sin verktøyflate: den kan aldri godkjenne sine egne forslag.
+- Det kommer INGEN melding i chatten om at et faktum gikk til karantene (`PARTIAL`: eieren må åpne forslagslisten).
+
+## 4. Karantene-forslag: slik godkjennes de
+
+1. Samtaleuttrekket legger en kandidat i karantene i tre tilfeller: (a) kandidaten kan ikke spores til eierens egne ord (`ownerTextSupports`: minst 2 betydningsbærende ord OG minst 60 % av dem i eierens ytring); (b) hele turen var talt (`spoken`): alle kandidater, uten et ordsporingskrav og uten verbatim-episode; (c) kilden var allerede ubetrodd (innlimt innhold).
+2. Forslaget har status `quarantined`, tillitsnivå `untrusted` og en egen kilde (`<session_id>:quarantine` eller `<session_id>:spoken`), så det aldri arver tilliten til den betrodde samtalekilden. Det brukes ikke av gjenfinningen og ikke av sammendragene før det er godkjent.
+3. Eieren åpner dashbordets minneliste og velger **godkjenn** (`approve_proposal` = `promoteFromQuarantine`, klasse B via Policy Gateway: raden blir `active`, tillit `internal`, embedding skrives, revisjonshendelse `memory.promoted`) eller **avvis** (`reject_proposal`: raden blir `invalidated`, revisjonshendelse `memory.rejected`).
+4. Et forslag fra en talt tur kan altså først bli minne når eieren selv godkjenner det på en skrevet flate (dashbordet).
+
+## 5. Autoritetsmodell (hva som håndheves i deterministisk kode)
+
+- **Merket rad i historikken gir tainted tur** (`resolveTurnRouting` leser merkene i de siste 20 radene FØR D-384-oppdelingen, `markHistoryTaint` rett etter ruting og FØR modellkallet). Eksakt `tainted === true` teller; en rad som mangler eller har uleselige kilder gir `history_taint:unknown` (fail-closed).
+- **Taint forplanter seg**: et svar fra en tur som startet tainted lagres selv merket (`taintProvenanceOf` tar med `history_taint:`-kildene). Se konsekvensen i §7.
+- **Opprinnelsen til turens melding** (`TurnContext.message_origin`): `owner_typed` (skrevne flater), `spoken` (talekanalen), `job_prompt` (bakgrunnsturen). `owner_stated` på `memory.propose` krever `owner_typed`. Bakgrunnsturens `user_message` er tom; modellskrevet jobbtekst er aldri «eierens melding». Eneste produksjonsleser av `user_message` er `owner_stated`-sjekken i `mesh-bridge.ts`.
+- **Executorens turvisning** (`viewWithoutOwnerMessage`): en levende visning (`Object.create(turn, ...)`) som skjuler eierteksten, ikke en kopi. Dermed når en `restricted`-lås satt etter at executoren ble laget også kallet (F9-3).
+- **Felles sporingskrav** (`modules/memory/src/owner-support.ts`): `MIN_SUPPORTED_TOKENS = 2` og `MIN_SUPPORT_RATIO = 0.6`, brukt av både `ownerStatesMemory` (verktøy) og `tracesToOwnerText` (uttrekk).
+- **Sammendrag**: `generateDaily` leser aldri rader med `trust_level = 'untrusted'`; karantenerader (`status = 'quarantined'`) er uansett utenfor.
+- **Leveringssveipet** filtrerer på `owner_person_id` (§1, P9).
+
+## 6. Data, tabeller og tilgang
+
+Migrasjon `304_messages_provenance.sql` (additiv, forover-kun): `messages.tainted boolean NOT NULL DEFAULT false`, `messages.taint_sources text[] NOT NULL DEFAULT '{}'`, `messages.spoken boolean NOT NULL DEFAULT false`, to `CHECK`-begrensninger (kilder krever `tainted`; maks 16 kilder). RLS og `messages_tenant_isolation` er uendret. Ingen ny tabell, derfor ingen endring i slettedekningen (`d395`). Raden er eid av `core.conversation` i programindeksen (`state_store.migrations`). Gamle rader og alle umerkede turer er `false`/`{}`, atferden er som før.
+
+## 7. Kjente avveininger (les dette før produksjon)
+
+1. **Taint blir «klistrende» i en sesjon.** En sesjon er eierens kontinuerlige samtale på tvers av kanaler (ingen «ny samtale»-handling). Leser én tur ubetrodd innhold, lagres svaret merket; neste tur starter tainted og lagrer svaret merket, og slik videre så lenge en merket rad ligger i de siste 20 radene (hver ny merket svarrad fornyer vinduet). Konsekvens: i resten av samtalen krever alle handlinger som krever bekreftelse i en tainted tur (klasse C/D, utgående, betalt eller ekstern skriving, delegering til bakgrunnsjobb) en NY, bundet eierbekreftelse. Dette er trygt (fail-closed) men gir flere bekreftelser. Alternativet «begrenset» (la `history_taint:` ikke føres videre i svaret) er IKKE bygget fordi et svar som gjengir det ubetrodde innholdet da ville blitt lagret umerket og gjort neste tur ren. Valget er leverandørens (lead/eier), se rapporten.
+2. **Sporingskravet koster treff.** På et syntetisk korpus (63 saker, ikke ekte samtaler) beholdt gammel regel 34 av 35 legitime fakta som aktivt minne (97 %), ny regel 31 av 35 (89 %); de ekstra fire går til karantene i stedet for å tapes (korte fakta med ett konkret ord, rene tall, omskrevne fakta). Plantede kandidater som delte ETT ord med eierens ytring: gammel regel slapp 19 av 20 gjennom, ny regel 0 av 20.
+3. **Restrisiko i delingsandelen:** en kandidat som gjengir eierens egne ord og legger til noen få nye ord kan passere ved 60 % andel (målt: 2 av 3 plantede «ekko»-kandidater passerte). Dekkes ikke av dette arbeidet.
+
+## 8. Ikke dekket (`DEFERRED`/`PARTIAL`)
+
+| Hull | Status | Hva som mangler |
+|---|---|---|
+| En annen persons ferdige jobb leveres ikke av eierens sveip (P9) | DEFERRED | En per-person leveringssti: et sveip med den personens identitet og varslingskanal. Inntil da blir jobben liggende uten `delivered_at`. |
+| Rader skrevet før migrasjon 304 | PARTIAL | Gamle jobbleveringer og gamle svar bærer ikke merke; de teller som rene. |
+| Telegram-talemeldinger | NOT_BUILT | Kanalen er «skrevet»; en transkribert talemelding på Telegram får `owner_typed`. Kun talekanalen (`voice`) er merket `spoken`. |
+| Innlimt innhold i eierens egen skrevne melding | PARTIAL | Innlimt tekst (`pasted`) går fortsatt via den eksisterende ubetrodde-kilde-regelen, ikke via radmerket. |
+| `INVALIDATE`-kandidater fra uttrekket | uendret | De er kun gyldige mot et eksisterende minne med samme emne og behandles som før; de får ikke ordsporingskravet. |
+| Verbatim-episoder for talt tekst | NOT_BUILT | En talt tur gir ingen episode og ingen hint; bare karantene-forslag. |
+| Ekko-beskyttelse i voice-gateway (en enhet er ikke en taler) | utenfor dette arbeidet | Eget arbeid (`SECFIX10`). Her er bare radmerket og uttrekksreglene bygget. |
+| Sky-variant av ruting | PARTIAL | Bruker det samme (overmengde-)vinduet for historikktaint; ikke egen måling. |
+| Live embedding-/uttrekkseval mot ekte modell | BLOCKED_EXTERNAL | Kun det syntetiske korpuset er kjørt. |
+
+## 9. Eierens trinn på NAS (alt `NOT VERIFIED`)
+
+1. Rull ut migrasjon 304 (`pnpm run db:migrate` i api-containeren; kun nye kolonner). Kontroller i `psql`: `\d messages` viser `tainted`, `taint_sources`, `spoken`.
+2. Få Jarvis til å lese en e-post eller et støtteresultat via chat, og be deretter om en handling som krever bekreftelse (f.eks. «gjør dette i bakgrunnen»). Kortet skal nå ha `taint_note` med «(tidligere i samtalen)» også i turen ETTER lesingen.
+3. La en bakgrunnsjobb bli ferdig. Leveringen i chatten skal ha `tainted = true` og `taint_sources = {tasks.job_delivery}`: `SELECT role, tainted, taint_sources FROM messages ORDER BY created_at DESC LIMIT 5;`
+4. Si noe til Jarvis via mikrofonen («husk at …»). Raden skal ha `spoken = true`; ingenting skal bli aktivt minne uten at du har godkjent forslaget i dashbordets minneliste.
+5. Si det samme skrevet; det skal bli aktivt minne direkte (eierens egne ord).
+
+## 10. Rollback / bryter
+
+Ingen bryter: kontrollen er alltid på (`MC8b`-prinsippet: en sikkerhetskontroll uten av-knapp). Rollback er å rulle tilbake api-koden til forrige versjon; migrasjon 304 er additiv og forover-kun, og eldre kode ignorerer kolonnene (men taint overlever da ikke turgrensen). Kolonnene fjernes ikke.
+
+## 11. Testkommandoer
+
+- DB-tester kjører som postgres-brukeren. Alle nye filer: `pnpm exec vitest run modules/core/test/secfix5-messages-provenance.test.ts modules/memory/test/secfix5-trace-support.test.ts modules/memory/test/secfix5-extraction-quarantine.test.ts modules/memory/test/secfix5-extraction-eval.test.ts modules/memory/test/secfix5-summary-provenance.test.ts modules/tool-gateway/test/secfix5-turn-origin.test.ts modules/model-gateway/test/secfix5-specialist-unwired.test.ts apps/api/test/secfix5-provenance-flow.test.ts apps/api/test/secfix5-job-delivery.test.ts`
+- Bevisst oppdaterte pinner (endret oppførsel, ikke løsnet): `wpn1-engine-guard`, `wpn1-job-delivery`, `wpn1-job-status`, `wpn1-confirmation-path`, `wpn1-flag-off-differential`, `wpn1-message-store-sql`, `mc8b-context-retrieval-isolation`, `memory-search-wiring`, `d367-memory-proposals-route`, `llm-extraction`, `secret-sink-baseline.json` (meldingsskriving 3 til 4: den nye INSERT-grenen kjører etter samme hemmelighetsskanning).

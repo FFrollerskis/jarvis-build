@@ -15,7 +15,7 @@ describe("P4a: tracesToOwnerText krever antall OG andel støttede ord (som memor
   });
 
   it("en kandidat som eieren faktisk sa (alle konkrete ord står i ytringen) består fortsatt", () => {
-    expect(tracesToOwnerText({ content: "Tobias bor i Trondheim." }, "Jeg bor i Trondheim.")).toBe(true);
+    expect(tracesToOwnerText({ content: "Eieren bor i Trondheim." }, "Jeg bor i Trondheim.")).toBe(true);
     expect(tracesToOwnerText({ content: "Brukeren har prosjektet closearena.com" }, "jeg driver closearena.com")).toBe(true);
   });
 
