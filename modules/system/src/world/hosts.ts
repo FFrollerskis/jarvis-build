@@ -94,6 +94,11 @@ export const NON_EGRESS_HOSTS: readonly string[] = [
   "docs.google.com",
   "modelcontextprotocol.io",
   "code.claude.com",
+  // dokumentasjonskilder i kapabilitetsrevisjonen for klasse C-adapterne (`modules/tool-gateway/src/class-c-coverage.ts`): lenker i begrunnelsestekster, ingen utgående kall
+  "developers.google.com",
+  "docs.github.com",
+  "docs.slack.dev",
+  "vercel.com",
   "jarvis.internal",
   "homeassistant.local",
   "example.com",
