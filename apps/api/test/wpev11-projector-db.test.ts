@@ -458,6 +458,68 @@ describe("D: avvik og kantfall (hvert i sin egen tenant)", () => {
     expect(await project(tenant)).toMatchObject({ rows_new: { experiments: 0, decisions: 0, observations: 0, status_advances: 0 } });
   });
 
+  it("en erstatning er en NY MÅLING av det samme (F-A7/L2): en annen skrivers observasjon i samme beslutningstre (eierens egen) blir aldri erstattet, og projektoren erstatter sin EGEN forrige måling", async () => {
+    const tenant = await freshTenant("supersede-own");
+    const seeded = await seedExperiment(services, tenant, { tag: "so", control: { impressions: 100, clicks: 5 }, treatments: [{ key: "b", arm: { impressions: 100, clicks: 9 } }] });
+    expect(await project(tenant)).toMatchObject({ projected: 1, rows_new: { experiments: 1, decisions: 1, observations: 1, status_advances: 0 } });
+    const first = observationOf(await readLedger(reader, tenant), seeded, "b").record;
+    // eieren fører en egen observasjon i SAMME beslutning (annen skriver og annen målekilde-type); den er den SISTE i treet
+    const ownerRecorder = new OutcomeRecorder(db.appPool, { source: "owner_confirmed_entry" });
+    const ownerCtx: OutcomeWriteContext = { tenant_id: tenant, memory_space_id: "business", person_id: "owner-person", source: "owner_confirmed_entry", task_id: "task-ev11-owner", session_id: "sess-ev11-owner" };
+    const ownerWrite = await ownerRecorder.recordObservation(ownerCtx, {
+      idempotency_key: "own-obs-1", decision_id: first.decision_id, experiment_id: need(first.experiment_id, "experiment"), arm_key: need(first.arm_key, "arm"), metric_key: first.metric_key, metric_kind: first.metric_kind,
+      treatment: first.treatment, ...(first.control === undefined ? {} : { control: first.control }), window_start: first.window_start, window_end: first.window_end,
+      measurement_source_kind: "owner_entry", measurement_source_id: "own-1", source_trust: "owner_confirmed", verifier_kind: "owner", outcome_state: "SUCCESS", data_quality: "ok", confounders: [], method: first.method
+    });
+    expect(ownerWrite.ok).toBe(true);
+    // lokkeobservasjoner (rå rader utenom skriveporten, nyere enn projektorens egen): hver avviker i NØYAKTIG én dimensjon som en erstatning må ha felles (skriver, målekilde-type, metrikknøkkel, metrikkslag, vindusstart)
+    const decoy = async (n: number, over: { actor?: string; kind?: string; key?: string; metricKind?: string; spread?: number; startShiftDays?: number }): Promise<string> => {
+      const id = `oob_${(0xdec0 + n).toString(16).padStart(32, "0")}`;
+      await db.adminPool.query(
+        `INSERT INTO outcome_ledger_observations (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, decision_id, experiment_id, arm_key, metric_key, metric_kind,
+           treatment_n, treatment_value, treatment_spread, control_n, control_value, control_spread, window_start, window_end, measurement_source_kind, measurement_source_id, source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence)
+         SELECT $2::text, tenant_id, memory_space_id, COALESCE($3::text, actor_person_id), source, task_id, session_id, $4::text, content_digest, decision_id, experiment_id, arm_key, COALESCE($5::text, metric_key), COALESCE($6::text, metric_kind),
+           treatment_n, treatment_value, COALESCE($7::float8, treatment_spread), control_n, control_value, COALESCE($7::float8, control_spread), window_start + (COALESCE($8::int, 0) * interval '1 day'), window_end, COALESCE($9::text, measurement_source_kind), $10::text,
+           source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence
+         FROM outcome_ledger_observations WHERE id = $1`,
+        [first.id, id, over.actor ?? null, `decoy-${n}`, over.key ?? null, over.metricKind ?? null, over.spread ?? null, over.startShiftDays ?? null, over.kind ?? null, `decoy-src-${n}`]
+      );
+      return id;
+    };
+    const decoys = [
+      await decoy(1, { actor: "system-b" }),
+      await decoy(2, { kind: "other_source" }),
+      await decoy(3, { key: "cvr" }),
+      await decoy(4, { metricKind: "mean", spread: 5 }),
+      await decoy(5, { startShiftDays: 1 })
+    ];
+    // to nye regelavgjørelser etter hverandre (mer data): først en uavgjort til (kjede på tre), så en vinner
+    const decide = async (offsetDays: number, label: string, control: { impressions: number; clicks: number }, treated: { impressions: number; clicks: number }) => {
+      const prov = ownerProvenance(label);
+      await services.registry.recordObservation(tenant, "business", need(seeded.variants["control"], "control"), { observed_on: addDays(seeded.window_start, offsetDays), ...control, source_type: "provider_sync" }, prov);
+      await services.registry.recordObservation(tenant, "business", need(seeded.variants["b"], "b"), { observed_on: addDays(seeded.window_start, offsetDays), ...treated, source_type: "provider_sync" }, prov);
+      return services.registry.recordOutcome(tenant, "business", seeded.experiment_id, { decided_by: "rule" }, prov);
+    };
+    const second = await decide(1, "so2", { impressions: 200, clicks: 10 }, { impressions: 200, clicks: 18 });
+    expect(second.outcome.verdict).toBe("inconclusive");
+    expect(await project(tenant)).toMatchObject({ candidates: 1, projected: 1, failed: 0, skipped: {}, rows_new: { experiments: 0, decisions: 0, observations: 1, status_advances: 0 } });
+    const third = await decide(3, "so3", { impressions: 3900, clicks: 195 }, { impressions: 3900, clicks: 351 });
+    expect(third.outcome.verdict).toBe("winner");
+    expect(await project(tenant)).toMatchObject({ candidates: 1, projected: 1, failed: 0, skipped: {}, rows_new: { experiments: 0, decisions: 0, observations: 1, status_advances: 1 } });
+    const view = await readLedger(reader, tenant);
+    expect(view.observations).toHaveLength(1 + 1 + decoys.length + 2);
+    const own = need(view.observations.find((o) => o.record.measurement_source_id === "own-1"), "owner observation");
+    const mid = need(view.observations.find((o) => o.record.measurement_source_id === second.outcome.outcome_id), "second observation");
+    const fresh = need(view.observations.find((o) => o.record.measurement_source_id === third.outcome.outcome_id), "third observation");
+    // hver ny måling erstatter projektorens EGEN forrige (kjeden første -> andre -> tredje), og INGEN annen observasjon i treet blir erstattet
+    expect(mid.record.supersedes).toBe(first.id);
+    expect(fresh.record.supersedes).toBe(mid.record.id);
+    expect(view.observations.filter((o) => o.assessment.reason === "superseded").map((o) => o.record.id).sort()).toEqual([first.id, mid.record.id].sort());
+    expect(own.assessment.reason).not.toBe("superseded");
+    for (const id of decoys) expect(view.observations.find((o) => o.record.id === id)?.assessment.reason, id).not.toBe("superseded");
+    expect(fresh.assessment).toMatchObject({ claim: "improved", reason: "controlled_effect" });
+  });
+
   it("lagerets eksperiment er allerede avbrutt av en annen produsent: å flytte det til `closed` er en ugyldig overgang og hoppes over (`status_conflict`), uten nye observasjoner", async () => {
     const tenant = await freshTenant("conflict");
     const seeded = await seedExperiment(services, tenant, { tag: "cf", control: { impressions: 100, clicks: 5 }, treatments: [{ key: "b", arm: { impressions: 100, clicks: 9 } }] });

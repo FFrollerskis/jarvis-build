@@ -442,11 +442,24 @@ function unwrap<T>(result: Written<T>, skipOn: Readonly<Record<string, SkipReaso
   throw new Rejected(result.reason);
 }
 
-/** Observasjonen en ny observasjon erstatter: den SISTE andre observasjonen i beslutningstreet (en annen kilde enn denne utfallet). `null` = ingen. */
-async function priorObservation(reader: OutcomeLedgerReader, tenantId: string, decisionId: string, outcomeId: string): Promise<string | null> {
+/**
+ * Observasjonen en ny observasjon erstatter: den SISTE andre målingen AV DET SAMME i beslutningstreet (F-A7/L2). Lageret godtar bare en erstatning med samme metrikk (nøkkel og slag), samme målevindu (start), samme målekilde-type og samme skriver,
+ * så en annen skrivers observasjon i samme tre (f.eks. eierens egen) er aldri et mål: projektoren erstatter bare sin EGEN forrige måling av denne armen. Finnes ingen slik, føres observasjonen uten `supersedes`. `null` = ingen.
+ */
+async function priorObservation(reader: OutcomeLedgerReader, tenantId: string, decisionId: string, outcomeId: string, next: NonNullable<ProjectedArm["observation"]>): Promise<string | null> {
   const tree = await reader.decisionTree({ tenant_id: tenantId, memory_space_id: PROJECTOR_SPACE }, decisionId);
   if (tree === null) return null;
-  const others = tree.observations.map((o) => o.record).filter((r) => r.measurement_source_id !== outcomeId);
+  const others = tree.observations
+    .map((o) => o.record)
+    .filter(
+      (r) =>
+        r.measurement_source_id !== outcomeId &&
+        r.actor_person_id === PROJECTOR_PERSON &&
+        r.measurement_source_kind === next.measurement_source_kind &&
+        r.metric_key === next.metric_key &&
+        r.metric_kind === next.metric_kind &&
+        Date.parse(r.window_start) === Date.parse(next.window_start)
+    );
   if (others.length === 0) return null;
   others.sort((a, b) => (a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return others[others.length - 1]!.id;
@@ -473,7 +486,7 @@ async function writeProjection(deps: ProjectorDeps, ctx: OutcomeWriteContext, pr
       continue;
     }
     const decisionId = decisionIds.get(arm.variant_key) as string;
-    const prior = await priorObservation(deps.reader, ctx.tenant_id, decisionId, projection.outcome_id);
+    const prior = await priorObservation(deps.reader, ctx.tenant_id, decisionId, projection.outcome_id, arm.observation);
     const observation = unwrap(
       await deps.recorder.recordObservation(ctx, { ...arm.observation, decision_id: decisionId, experiment_id: registered.id, ...(prior === null ? {} : { supersedes: prior }) }),
       SKIP_ON_DESIGN

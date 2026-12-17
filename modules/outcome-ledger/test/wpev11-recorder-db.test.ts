@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { OUTCOME_REJECT_REASONS, OUTCOME_WRITE_SOURCES, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
+import { OUTCOME_REJECT_REASONS, OUTCOME_WRITE_SOURCES, type OutcomeObservationInput, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
 import { validateDesign } from "../src/causality.ts";
 import * as store from "../src/store.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
@@ -409,6 +409,27 @@ describe("forelder- og designsjekk", () => {
     const other = await closedChain();
     expect(reason(await recorder.recordObservation(other.c, observationInput(other.decision.id, other.experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: first.id })))).toBe("parent_not_found");
     expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: "oob_00000000000000000000000000000000" })))).toBe("parent_not_found");
+  });
+
+  it("supersedes er en NY MÅLING av det samme (F-A7/L2, probe T7/P15): annen metrikk, annet målevindu (start), annen målekilde-type eller annen skriver gir design_invalid og skriver ingenting; tall, vindusslutt, kilde-id og utfallstilstand kan endres", async () => {
+    await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: "ev11-person-a2" }]);
+    // uten eksperiment (kontrollperiode) er metrikken fri, så det er denne regelen (og bare den) som holder en erstatning til samme måling
+    const c = ctx();
+    const decision = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec") }))).record;
+    const measure = (over: Partial<OutcomeObservationInput> = {}): OutcomeObservationInput =>
+      observationInput(decision.id, undefined, undefined, { idempotency_key: k("obs"), method: "control_period", metric_key: "sales", outcome_state: "FAILED", ...over });
+    const first = must(await recorder.recordObservation(c, measure())).record;
+    const before = await total();
+    expect(reason(await recorder.recordObservation(c, measure({ supersedes: first.id, metric_key: "visits" })))).toBe("design_invalid");
+    expect(reason(await recorder.recordObservation(c, measure({ supersedes: first.id, metric_kind: "mean", treatment: { n: 1000, value: 5, spread: 2 }, control: { n: 1000, value: 4, spread: 2 } })))).toBe("design_invalid");
+    expect(reason(await recorder.recordObservation(c, measure({ supersedes: first.id, window_start: "2026-03-03T00:00:00.000Z" })))).toBe("design_invalid");
+    expect(reason(await recorder.recordObservation(c, measure({ supersedes: first.id, measurement_source_kind: "other_system" })))).toBe("design_invalid");
+    expect(reason(await recorder.recordObservation(ctx({ person_id: "ev11-person-a2" }), measure({ supersedes: first.id })))).toBe("design_invalid");
+    expect(await total()).toBe(before);
+    // en NY måling av det samme (andre tall, kortere vindusslutt, ny kilde-id, annen utfallstilstand) er en gyldig erstatning
+    const fresh = must(await recorder.recordObservation(c, measure({ supersedes: first.id, treatment: { n: 1000, value: 130 }, window_end: "2026-03-08T00:00:00.000Z", measurement_source_id: "outcome-2", outcome_state: "SUCCESS" }))).record;
+    expect(fresh.supersedes).toBe(first.id);
+    expect(await total()).toBe(before + 1);
   });
 
   it("registered_at kan bare oppgis av vekst-projektoren, og aldri i fremtiden", async () => {

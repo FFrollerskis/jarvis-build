@@ -367,11 +367,14 @@ BEGIN
 END;
 $$;
 
--- Observasjon: armen er beslutningens arm og en BEHANDLINGSarm; metoden er eksperimentets metode.
+-- Observasjon: armen er beslutningens arm og en BEHANDLINGSarm; metoden er eksperimentets metode. En erstatning (`supersedes`) er en NY MÅLING av det samme (F-A7/L2): samme metrikk (nøkkel og slag), samme målevindu (start; slutten kan være
+-- en senere avlesning), samme målekilde-type og samme skriver. Samme beslutning (og dermed samme arm og eksperiment) binder FK-en og armvakten; en erstattet rad i en ANNEN beslutning lar FK-en melde (23503). Slik kan en annen skriver,
+-- en annen metrikk eller et annet vindu aldri fjerne en negativ observasjon fra historikken; den samme skriveren kan fortsatt rette sin egen måling.
 CREATE FUNCTION outcome_ledger_observations_guard_insert() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   d public.outcome_ledger_decisions%ROWTYPE;
   e public.outcome_ledger_experiments%ROWTYPE;
+  o public.outcome_ledger_observations%ROWTYPE;
 BEGIN
   SELECT * INTO d FROM public.outcome_ledger_decisions x WHERE x.tenant_id = NEW.tenant_id AND x.memory_space_id = NEW.memory_space_id AND x.id = NEW.decision_id;
   IF NOT FOUND THEN
@@ -386,6 +389,12 @@ BEGIN
       IF NOT (NEW.arm_key = ANY (e.treatment_arm_keys)) OR NEW.method <> e.method THEN
         RAISE EXCEPTION 'outcome_ledger_arm_not_in_design: observasjonen strider mot eksperimentets arm eller metode' USING ERRCODE = 'OL003';
       END IF;
+    END IF;
+  END IF;
+  IF NEW.supersedes IS NOT NULL THEN
+    SELECT * INTO o FROM public.outcome_ledger_observations x WHERE x.tenant_id = NEW.tenant_id AND x.memory_space_id = NEW.memory_space_id AND x.id = NEW.supersedes AND x.decision_id = NEW.decision_id;
+    IF FOUND AND (o.metric_key <> NEW.metric_key OR o.metric_kind <> NEW.metric_kind OR o.window_start <> NEW.window_start OR o.measurement_source_kind <> NEW.measurement_source_kind OR o.actor_person_id <> NEW.actor_person_id) THEN
+      RAISE EXCEPTION 'outcome_ledger_supersedes_mismatch: en erstatning må være en ny måling av det samme (metrikk, vindu, målekilde og skriver)' USING ERRCODE = 'OL003';
     END IF;
   END IF;
   RETURN NEW;

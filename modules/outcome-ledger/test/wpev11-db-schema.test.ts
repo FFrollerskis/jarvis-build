@@ -576,6 +576,51 @@ describe("fremmednøkler og triggerne OL003", () => {
     });
   });
 
+  it("OL003 (F-A7/L2): en erstatning må være en NY MÅLING av det samme: samme metrikk (nøkkel og slag), målevindu (start), målekilde-type og skriver; tall, vindusslutt, kilde-id og utfallstilstand kan endres", async () => {
+    await sandbox(admin, async () => {
+      const e = await mustInsert(admin, "outcome_ledger_experiments", experimentRow());
+      const d = await mustInsert(admin, "outcome_ledger_decisions", decisionRow({ experiment_id: e, arm: "variant_b" }));
+      const first = await mustInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b"));
+      const replace = (over: Row): Promise<DbFailure | null> => tryInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: first, ...over }));
+      // hver dimensjon alene
+      expectFailure(await replace({ metric_key: "cvr" }), "OL003");
+      expectFailure(await replace({ metric_kind: "mean", treatment_spread: 10, control_spread: 10 }), "OL003");
+      expectFailure(await replace({ window_start: "2026-03-03T00:00:00Z" }), "OL003");
+      expectFailure(await replace({ measurement_source_kind: "other_system" }), "OL003");
+      expectFailure(await replace({ actor_person_id: PERSON_B }), "OL003");
+      // og alle samtidig
+      expectFailure(await replace({ metric_key: "cvr", window_start: "2026-03-03T00:00:00Z", measurement_source_kind: "other_system", actor_person_id: PERSON_B }), "OL003");
+      // en NY måling av det samme (andre tall, annen vindusslutt, ny kilde-id, annen utfallstilstand) er en gyldig erstatning, og kjeden kan fortsette
+      expect(await replace({ treatment_value: 60, window_end: "2026-03-08T00:00:00Z", measurement_source_id: "outcome-2", outcome_state: "UNKNOWN" })).toBeNull();
+      const second = await mustInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: first, window_end: "2026-03-07T00:00:00Z" }));
+      expect(await tryInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: second, treatment_value: 130 }))).toBeNull();
+      // vakten sammenligner med den ERSTATTEDE raden (ikke med den første i kjeden)
+      expectFailure(await tryInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: second, actor_person_id: PERSON_B })), "OL003");
+    });
+  });
+
+  it("OL003 (F-A7/L2) skygger ikke for fremmednøkkelen: en erstatning i en ANNEN beslutning gir 23503 (ikke OL003), også når metrikk og skriver avviker; en ikke-eksisterende erstattet rad gir 23503", async () => {
+    await sandbox(admin, async () => {
+      const e = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ treatment_arm_keys: ["variant_b", "variant_c"] }));
+      const d1 = await mustInsert(admin, "outcome_ledger_decisions", decisionRow({ experiment_id: e, arm: "variant_b" }));
+      const d2 = await mustInsert(admin, "outcome_ledger_decisions", decisionRow({ experiment_id: e, arm: "variant_c" }));
+      const o1 = await mustInsert(admin, "outcome_ledger_observations", observationRow(d1, e, "variant_b"));
+      expectFailure(await tryInsert(admin, "outcome_ledger_observations", observationRow(d2, e, "variant_c", { supersedes: o1, metric_key: "cvr", actor_person_id: PERSON_B })), "23503", "outcome_ledger_observations_supersedes_fk");
+      expectFailure(await tryInsert(admin, "outcome_ledger_observations", observationRow(d1, e, "variant_b", { supersedes: "oob_00000000000000000000000000000000", metric_key: "cvr" })), "23503", "outcome_ledger_observations_supersedes_fk");
+    });
+  });
+
+  it("OL003 (F-A7/L2) gjelder også appens rolle under RLS (vakten leser den erstattede raden som appen)", async () => {
+    await sandbox(app, async () => {
+      const e = await mustInsert(app, "outcome_ledger_experiments", experimentRow());
+      const d = await mustInsert(app, "outcome_ledger_decisions", decisionRow({ experiment_id: e, arm: "variant_b" }));
+      const first = await mustInsert(app, "outcome_ledger_observations", observationRow(d, e, "variant_b"));
+      expectFailure(await tryInsert(app, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: first, actor_person_id: PERSON_B })), "OL003");
+      expectFailure(await tryInsert(app, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: first, window_start: "2026-03-03T00:00:00Z" })), "OL003");
+      expect(await tryInsert(app, "outcome_ledger_observations", observationRow(d, e, "variant_b", { supersedes: first, treatment_value: 100 }))).toBeNull();
+    }, { tenant: TENANT_A, spaces: "business" });
+  });
+
   it("OL003: beslutningens arm må finnes i eksperimentet; observasjonens arm må være beslutningens og en behandlingsarm; metoden må være eksperimentets", async () => {
     await sandbox(admin, async () => {
       const e = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ treatment_arm_keys: ["variant_b", "variant_c"] }));

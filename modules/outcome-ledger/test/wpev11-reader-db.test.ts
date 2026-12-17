@@ -275,6 +275,26 @@ describe("strategihistorikk og erfaringsmotor (rådgivende)", () => {
     expect(await reader.trackRecord(scopeA(), key("indep_three"))).toMatchObject({ observations: 6, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate" });
   });
 
+  it("en negativ observasjon kan ikke skjules av en annen skriver, målekilde-type eller et annet vindu (F-A7/L2, probe P15/T7): lower består; en NY måling fra samme skriver erstatter den fortsatt", async () => {
+    const worse = await chain({ strategy: "hist_hidden", ...WORSE });
+    expect(await reader.trackRecord(scopeA(), key("hist_hidden"))).toMatchObject({ observations: 1, negative_observed: 1, trust_signal: "lower" });
+    await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: "ev11-person-a2" }]);
+    const neutral = { treatment: { n: 1000, value: 100 }, control: { n: 1000, value: 100 } };
+    // en annen person, en annen målekilde-type og et annet vindu forsøker å erstatte forverringen med en nøytral måling
+    for (const [label, who, over] of [
+      ["annen skriver", ctx({ person_id: "ev11-person-a2" }), {}],
+      ["annen målekilde-type", worse.c, { measurement_source_kind: "other_system" }],
+      ["annet vindu", worse.c, { window_start: "2026-03-03T00:00:00.000Z" }]
+    ] as const) {
+      const result = await recorder.recordObservation(who, observationInput(worse.decision.id, worse.experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: worse.observation.id, ...neutral, ...over }));
+      expect(result.ok, label).toBe(false);
+    }
+    expect(await reader.trackRecord(scopeA(), key("hist_hidden"))).toMatchObject({ observations: 1, negative_observed: 1, trust_signal: "lower" });
+    // den samme skriveren kan fortsatt rette sin egen måling (en ny måling av det samme)
+    must(await recorder.recordObservation(worse.c, observationInput(worse.decision.id, worse.experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: worse.observation.id, ...neutral })));
+    expect(await reader.trackRecord(scopeA(), key("hist_hidden"))).toMatchObject({ observations: 1, negative_observed: 0, trust_signal: "hold" });
+  });
+
   it("uten kontrollert evidens kan historikken aldri bli review_candidate (eierbekreftet, ikke forhåndsregistrert, kontrollperiode)", async () => {
     for (let i = 0; i < 5; i += 1) await chain({ strategy: "hist_owner", source_trust: "owner_confirmed" });
     const owner = await reader.trackRecord(scopeA(), key("hist_owner"));
