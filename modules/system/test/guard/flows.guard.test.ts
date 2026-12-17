@@ -41,7 +41,7 @@ const PINNED = {
 };
 
 /** Forkortelsen i flytmatrisen (`fakes`) -> leverandør-id i FakeWorld. En tested flyt kan bare bruke fakes som finnes. */
-const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google" };
+const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github" };
 
 const FLOWS_DIR = join(SYSTEM_PKG_DIR, "test", "flows");
 
