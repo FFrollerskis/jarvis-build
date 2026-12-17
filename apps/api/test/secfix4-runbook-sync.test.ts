@@ -197,3 +197,48 @@ describe("SECFIX4 lesefristen: runbooken sier hva fristen binder og hva den ikke
     expect(read("apps/api/src/kill-switch-brake.ts"), "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
   });
 });
+
+/**
+ * MARKØRVAKT (fiksrunde 2, F2): hoppemarkøren (`last_error = 'skipped_kill_switch'`) skiller ikke «bremsen er PÅ» fra «bremsen kunne ikke leses», og en jobb som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted`
+ * tømmer den ikke; leserne sammenligner mot den faste markøren). §4, §7 og §9 skal si det. Ren filanalyse.
+ */
+describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og at last_error ikke er tom for enhver jobb som kjørte", () => {
+  const limitation = (): string => {
+    const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
+    const at = s4.indexOf("**Kjent begrensning (bevisst)");
+    expect(at, "«Kjent begrensning» står i §4").toBeGreaterThanOrEqual(0);
+    return s4.slice(at);
+  };
+  const s7row = (): string => tableRow(section("## 7. Kjente hull og tvil"), "markøren for en hoppet daglig sveip skiller ikke");
+
+  it("§4 sier at leserne sammenligner last_error mot den faste markøren, og at en jobb som kjørte etter et feilet forsøk kan ha en gammel last_error", () => {
+    const text = limitation();
+    for (const phrase of ["sammenligner `last_error` mot den faste markøren", "en gammel `last_error`", "`markCompleted` tømmer den ikke"]) expect(text, phrase).toContain(phrase);
+  });
+
+  it("verken §4 eller testtabellen i §9 påstår at en jobb som kjørte har tom last_error", () => {
+    expect(RUNBOOK.match(/jobb som kjørte har `last_error` tom/g) ?? [], "§4").toEqual([]);
+    expect(RUNBOOK.match(/kjørt dag har tom `last_error`/g) ?? [], "§9").toEqual([]);
+  });
+
+  it("§4 sier at markøren IKKE skiller «bremsen er PÅ» fra «bremsen kunne ikke leses», at begge gir en hoppet dag uten nytt forsøk, at merkelappen kan villede, og at fiksen er DEFERRED", () => {
+    const text = limitation();
+    for (const phrase of ["skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»", "uten nytt forsøk", "merkelappen kan villede", "**DEFERRED**", "SECFIX4b"]) expect(text, phrase).toContain(phrase);
+  });
+
+  it("§7 har en egen DEFERRED-rad for det samme punktet", () => {
+    const text = s7row();
+    expect(text, "raden finnes").not.toBe("");
+    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "uten nytt forsøk", "merkelappen kan villede"]) expect(text, phrase).toContain(phrase);
+  });
+
+  it("påstandene er sanne i koden: markCompleted tømmer ikke last_error, og det finnes ÉN hoppmarkør (ingen egen for ulesbar); endres det, skal §4 og §7 rettes", () => {
+    const scheduler = read("modules/tool-gateway/src/scheduler.ts");
+    const start = scheduler.indexOf("async markCompleted()");
+    expect(start, "markCompleted finnes").toBeGreaterThanOrEqual(0);
+    const completed = scheduler.slice(start, scheduler.indexOf("\n  }\n", start)); // selve metodekroppen (ikke kommentaren til neste metode)
+    expect(completed, "utsnittet er metoden").toContain("UPDATE scheduler_state SET completed_at = now()");
+    expect(completed, "markCompleted rører ikke last_error").not.toContain("last_error");
+    expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun én markørtekst").toEqual(['"skipped_kill_switch"']);
+  });
+});
