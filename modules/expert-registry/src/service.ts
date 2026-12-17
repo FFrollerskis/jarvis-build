@@ -135,7 +135,7 @@ function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedTex
   } catch {
     return reject("invalid_input", "scan_failed");
   }
-  // Funnet gjengis aldri (hverken type, sti eller verdi): kun at pakken ble avvist.
+  // Lag 1 av hemmelighetsvakten (utkastet FØR kompilering; lag 2 står under, lag 3 i `store.insertVersion`). Funnet gjengis aldri (hverken type, sti eller verdi): kun at pakken ble avvist.
   if (secretFindings > 0) return reject("secret_in_pack");
 
   const compiled = compileDraftPack(draft, quarantined === undefined ? { now } : { now, quarantined });
@@ -149,6 +149,7 @@ function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedTex
   // kanonisk tekst og versjons-ID under ÉN vakt (versjons-ID-en kanoniserer den samme pakken på nytt og kan ikke feile når den første lyktes, men hører likevel hjemme under samme vakt)
   const { canonical, versionId } = canonicalized(() => ({ canonical: canonicalPackJson(pack), versionId: versionIdOf(pack) }));
   if (Buffer.byteLength(canonical, "utf8") > MAX_PACK_BYTES) return reject("pack_too_large");
+  // Lag 2 av hemmelighetsvakten: IKKE overflødig. Det fanger tekst som først blir sammenhengende etter kompileringen, og dry-run når aldri lag 3. Samme lukkede svar som lag 1 (ingen detalj).
   if (containsSecret(canonical)) return reject("secret_in_pack");
   // `empire` har ingen id-kilde før MCE1/MCE2, og en kilde med `share_ref` er en kryss-organisasjonsdeling som ikke kan løses her: begge avvises lukket (aldri en stille lagring av en referanse som ikke kan bevises).
   if (pack.expert.scope.kind === EMPIRE_KIND) return reject("scope_unresolvable", "unsupported_kind");

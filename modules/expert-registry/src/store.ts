@@ -129,7 +129,7 @@ export async function versionExistsForExpert(client: pg.PoolClient, tenantId: st
 
 export async function insertVersion(client: pg.PoolClient, tenantId: string, input: { facts: PackFacts; version_id: string; canonical_json: string; space: RegistrySpace; compile_report_digest: string; meta: ActorMeta }): Promise<void> {
   assertNoSecretsInMeta({ ...input.meta });
-  // `canonical_json` er den ENESTE fritekstkolonnen i registeret (SEC2/K7e). `service.ts` har allerede avvist en pakke med hemmelighet (to lag), men SQL-laget stoler ikke på det: selve pakketeksten skannes her, rett før innsettingen. Funnet gjengis aldri.
+  // `canonical_json` er den ENESTE fritekstkolonnen i registeret (SEC2/K7e). Hemmelighetsvakten har tre lag med ulik utgang: `service.ts` skanner utkastet før kompilering og den kanoniske teksten etter kompilering (begge gir `secret_in_pack` uten detalj, også i dry-run), og dette er lag 3: SQL-laget stoler ikke på tjenesten, så selve pakketeksten skannes her, rett før innsettingen (`secret_in_pack` med detalj `sink`). Funnet gjengis aldri.
   if (containsSecret(input.canonical_json)) throw new RegistryError("secret_in_pack", "sink");
   const f = input.facts;
   await client.query(
