@@ -76,6 +76,39 @@ let counter = 0;
 const uniq = (prefix: string): string => `${prefix}-${(counter += 1)}`;
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Ventetid med tak: gir `"timeout"` i stedet for å henge hvis løftet ikke avgjøres innen `ms` (en regresjon skal gi en tydelig feil, ikke en test som henger). */
+const within = <T>(ms: number, promise: Promise<T>): Promise<T | "timeout"> => Promise.race([promise, sleep(ms).then(() => "timeout" as const)]);
+
+interface HeldEmbedding {
+  embeddings: CountingEmbedding;
+  /** Antall embedding-kall som er STARTET (også det som holdes). */
+  entered: () => number;
+  /** Avgjøres når det første kallet er startet: en synk står da midt i skrivingen og holder transaksjonslåsen. */
+  firstCallStarted: Promise<void>;
+  release: () => void;
+}
+/**
+ * En embedding-leverandør som holder igjen KUN det første kallet (til testen slipper det). Første kall betyr at synken har tatt transaksjonslåsen og står midt i skrivingen: testen trenger hverken forsinkelser eller gjetting på tid
+ * for å vite hvem som har låsen, og kan kjøre en andre synk mens den første står stille.
+ */
+function holdFirstEmbedding(): HeldEmbedding {
+  let entered = 0;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let started: () => void = () => undefined;
+  const firstCallStarted = new Promise<void>((resolve) => (started = resolve));
+  class HoldFirst extends CountingEmbedding {
+    override async embed(text: string): Promise<number[]> {
+      entered += 1;
+      if (entered === 1) {
+        started();
+        await gate;
+      }
+      return super.embed(text);
+    }
+  }
+  return { embeddings: new HoldFirst(), entered: () => entered, firstCallStarted, release: () => release() };
+}
 
 function scopeOf(instance: string, space: MemorySpace = "personal", tenant: string = T): SyncStateScope {
   return { tenant_id: tenant, memory_space_id: space, source_type: "ua2a_test", source_instance_id: instance };
@@ -850,6 +883,42 @@ describe("tjenesten: commit i samme transaksjon, ett skriv om gangen, ingen dupl
     expect((await stateRows(instance))[0]?.generation, "markøren er flyttet nøyaktig én gang").toBe(1);
     expect(embeddings.calls, "taperen embedder aldri").toBe(3);
   });
+
+  it("to synker mot EKSISTERENDE, endrede dokumenter: den andre er `busy` og embedder ingenting mens den første holder låsen, og kun vinnerens skriving står igjen (låsen har egen virkning, ikke bare generasjonskonflikten)", async () => {
+    const instance = uniq("svc-lock-update");
+    const state = stateOn();
+    expect(await new KnowledgeSyncService(appPool, new CountingEmbedding()).sync(identity, "personal", versionedSource(instance, items3, newCounters()), { sync_state: state })).toMatchObject({ created: 3, failed: 0 });
+    // Alle tre er endret i kilden (ny versjonsmarkør og nytt innhold): begge synkene har lest den samme, uendrede tilstanden og vil oppdatere de samme tre radene.
+    const changed = (): Item[] => items3().map((item) => ({ ...item, content: `${item.content} (endret)`, version: "v2" }));
+
+    const held = holdFirstEmbedding();
+    const svc = new KnowledgeSyncService(appPool, held.embeddings);
+    const winnerRun = svc.sync(identity, "personal", versionedSource(instance, changed, newCounters()), { sync_state: state });
+    let loserRun: Promise<SyncReport> | undefined;
+    let loser: SyncReport | "timeout" | undefined;
+    try {
+      expect(await within(30_000, held.firstCallStarted), "vinneren står midt i skrivingen").toBeUndefined();
+      // Den andre synken starter først nå, mens vinneren holder låsen. Uten lås-sjekken ville den begynt å skrive de samme radene og blitt stående og vente på vinnerens radlås: tidsavbruddet under er da feilen.
+      loserRun = svc.sync(identity, "personal", versionedSource(instance, changed, newCounters()), { sync_state: state });
+      loser = await within(20_000, loserRun);
+      expect(held.entered(), "den andre synken har ikke embeddet noe (kun vinnerens første kall er startet)").toBe(1);
+    } finally {
+      held.release();
+      await Promise.allSettled([winnerRun, ...(loserRun !== undefined ? [loserRun] : [])]);
+    }
+    expect(loser).toEqual({ scanned: 0, created: 0, updated: 0, unchanged: 0, tombstoned: 0, reactivated: 0, failed: 0, suppressed: 0, skipped: 0, sync_state: "busy" });
+    const won = await winnerRun;
+    expect(won).toMatchObject({ updated: 3, created: 0, failed: 0 });
+    expect(won.sync_state).toBeUndefined();
+    expect(held.entered(), "kun vinnerens tre embedding-kall").toBe(3);
+    const stored = await adminPool.query("SELECT external_id, content, version, source_version FROM knowledge_documents WHERE source_type = 'ua2a_test' AND source_instance_id = $1 ORDER BY external_id", [instance]);
+    expect(stored.rows).toEqual([
+      { external_id: "a", content: "alfa dokument om kaffe (endret)", version: 2, source_version: "v2" },
+      { external_id: "b", content: "beta dokument om te (endret)", version: 2, source_version: "v2" },
+      { external_id: "c", content: "gamma dokument om vann (endret)", version: 2, source_version: "v2" }
+    ]);
+    expect((await stateRows(instance)).find((row) => row.state_kind === "listing_watermark")?.generation, "markøren er flyttet av vinneren alene").toBe(2);
+  }, 120_000);
 
   it("en synk som leste tilstanden før en annen rakk å committe er utdatert: den avbrytes etter låsen FØR noen embedding (conflict), og dokumentene fra vinneren står urørt", async () => {
     const instance = uniq("svc-race-stale");
