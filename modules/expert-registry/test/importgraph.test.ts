@@ -1,16 +1,34 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as barrel from "../src/index.ts";
 import * as writer from "../src/writer.ts";
-import { ambientUse, importsOf, PKG, readFiles, registryEscapes, ROOT, rel, stringsOf, walk, type AmbientKind, type EscapeKind } from "./support/ast.ts";
+import {
+  ambientUse,
+  analyse,
+  foldExpression,
+  importsOf,
+  PKG,
+  readFiles,
+  registryEscapes,
+  ROOT,
+  rel,
+  stringsOf,
+  walk,
+  type AmbientKind,
+  type Escape,
+  type EscapeKind,
+  type ImportRef,
+  type RepoFile
+} from "./support/ast.ts";
 
 /**
  * WP-EX0b: IMPORTGRAF-VAKT (AST) og tripwires for ekspertregisteret. Samme metode som kapabilitetsregisterets (EV18): skrive-flaten (`./writer`) kan bare importeres av filene som listes under, lese-flaten har ingen skrivefunksjoner, `@jarvis/expertise` importeres
  * kun av adapteren, og delene som aldri kan avhenge av registeret (tool-gateway, policy, core, contracts, expertise, erasure) importerer det aldri. Registeret er DORMANT: den eneste inngangen er eier-CLI-en i `apps/api` (`expert-registry-{cli,main}.ts`),
  * og `server.ts`, `main.ts` og `worker-main.ts` nevner det ikke. En ny importør er en bevisst, synlig endring i listene under, aldri en stille import.
  *
- * Dette er TRIPWIRES, ikke bevis: en fil kan alltid gjøre noe jeg ikke har tenkt på (SQL satt sammen av biter, `import.meta.resolve`, kode generert i bygget). Den siste kontrollen er review av enhver ny import og databasens egen sperre (RLS, rettigheter, triggere).
+ * Dette er TRIPWIRES, ikke en sikkerhetsgrense og ikke bevis. Vakten leser ferdig dekodede strengverdier fra syntakstreet (escape-sekvenser, og bokstavelige biter som er slått sammen med `+` eller står i en mal, er allerede én verdi), aldri rå kildetekst, og ALLE filer
+ * analyseres (ingen forhåndsfiltrering på tekst). Den ser det kildekoden sier, ikke alt koden kan gjøre, og ikke verdier som først finnes under kjøring. Den virkelige grensen er databasens rettigheter og RLS (migrasjon 190); den siste kontrollen på kode er review av enhver ny import.
  */
 
 /** De ENESTE filene utenfor pakken som får importere skrive-flaten (`@jarvis/expert-registry/writer`): eier-CLI-en. Ingen rute, ingen jobb, ingen modellverktøy. */
@@ -40,7 +58,6 @@ const isReaderSpecifier = (s: string): boolean => s === PACKAGE_NAME || /\/src\/
 
 const SCOPE = ["apps", "modules", "packages", "ops", "infra"] as const;
 const everything = readFiles(SCOPE).filter((f) => !f.path.startsWith("modules/expert-registry/"));
-const outside = everything.filter((f) => f.text.includes("expert-registry"));
 
 interface Hit {
   readonly file: string;
@@ -48,15 +65,47 @@ interface Hit {
   readonly typeOnly: boolean;
 }
 
-const hits: Hit[] = [];
-const supportHits: Hit[] = [];
-for (const f of outside) {
-  for (const ref of importsOf(f.text, f.path)) {
-    if (ref.specifier === null) continue;
-    if (isPackageSpecifier(ref.specifier) || isInternalPath(ref.specifier)) hits.push({ file: f.path, specifier: ref.specifier, typeOnly: ref.typeOnly });
-    if (isSupportPath(ref.specifier)) supportHits.push({ file: f.path, specifier: ref.specifier, typeOnly: ref.typeOnly });
-  }
+/**
+ * En fil og det vakten ser i den: importene og de skjulte veiene, begge fra samme syntakstre (dekodede verdier). Dette er den ENESTE veien en fil blir analysert på, og HVER fil analyseres: ingenting filtrerer på rå tekst først (en verdi kan skrives med
+ * escape-sekvenser eller deles i biter, så rå tekst sier ikke hva verdien er).
+ */
+interface Scanned extends RepoFile {
+  readonly imports: readonly ImportRef[];
+  readonly escapes: readonly Escape[];
 }
+const scan = (files: readonly RepoFile[]): Scanned[] => files.map((f) => ({ ...f, ...analyse(f.text, f.path) }));
+
+/** Importene av pakken (hovedinngang, subpath eller en sti inn i kildekoden) og av pakkens test-støtte; spesifieren er verdien etter dekoding og sammenslåing av bokstavelige biter. */
+function importHitsOf(files: readonly Scanned[]): { readonly hits: Hit[]; readonly supportHits: Hit[] } {
+  const hits: Hit[] = [];
+  const supportHits: Hit[] = [];
+  for (const f of files) {
+    for (const ref of f.imports) {
+      if (ref.specifier === null) continue;
+      if (isPackageSpecifier(ref.specifier) || isInternalPath(ref.specifier)) hits.push({ file: f.path, specifier: ref.specifier, typeOnly: ref.typeOnly });
+      if (isSupportPath(ref.specifier)) supportHits.push({ file: f.path, specifier: ref.specifier, typeOnly: ref.typeOnly });
+    }
+  }
+  return { hits, supportHits };
+}
+
+interface RepoScan {
+  readonly scanned: readonly Scanned[];
+  readonly hits: readonly Hit[];
+  readonly supportHits: readonly Hit[];
+}
+let repoScan: RepoScan | undefined;
+/** Hele repoet analyseres første gang noen spør (alle filer parses, det tar noen sekunder) og gjenbrukes av alle testene i filen. */
+const repo = (): RepoScan => {
+  if (repoScan === undefined) {
+    const scanned = scan(everything);
+    repoScan = { scanned, ...importHitsOf(scanned) };
+  }
+  return repoScan;
+};
+beforeAll(() => {
+  repo();
+}, 120_000);
 
 const srcFiles = walk(join(PKG, "src"));
 const srcName = (file: string): string => rel(file).replace("modules/expert-registry/src/", "");
@@ -182,33 +231,33 @@ describe("pakkens inngangspunkter", () => {
   });
 });
 
-describe("hvem importerer registeret", () => {
-  const importersOf = (pred: (h: Hit) => boolean): string[] => [...new Set(hits.filter(pred).map((h) => h.file))].sort();
+const importersOf = (list: readonly Hit[], pred: (h: Hit) => boolean): string[] => [...new Set(list.filter(pred).map((h) => h.file))].sort();
 
+describe("hvem importerer registeret", () => {
   it("bare listede kallere importerer skrive-flaten (`/writer`, service, store)", () => {
-    expect(importersOf((h) => isWriterSpecifier(h.specifier))).toEqual([...ALLOWED_WRITER_IMPORTERS].sort());
+    expect(importersOf(repo().hits, (h) => isWriterSpecifier(h.specifier))).toEqual([...ALLOWED_WRITER_IMPORTERS].sort());
   });
 
   it("bare listede kallere importerer lese-flaten (pakken er DORMANT: kun eier-CLI-en og flytsuiten)", () => {
-    expect(importersOf((h) => isReaderSpecifier(h.specifier))).toEqual([...ALLOWED_READER_IMPORTERS].sort());
+    expect(importersOf(repo().hits, (h) => isReaderSpecifier(h.specifier))).toEqual([...ALLOWED_READER_IMPORTERS].sort());
   });
 
   it("hver import av pakken er enten hovedinngangen, `/writer` eller en kjent intern fil: ingen ukjent subpath og ingen ukjent intern sti", () => {
-    expect(hits.length).toBeGreaterThan(0);
-    expect(hits.filter((h) => !isWriterSpecifier(h.specifier) && !isReaderSpecifier(h.specifier)).map((h) => `${h.file} -> ${h.specifier}`)).toEqual([]);
-    expect(hits.filter((h) => isPackageSpecifier(h.specifier) && h.specifier !== PACKAGE_NAME && h.specifier !== WRITER_SPECIFIER).map((h) => `${h.file} -> ${h.specifier}`)).toEqual([]);
+    expect(repo().hits.length).toBeGreaterThan(0);
+    expect(repo().hits.filter((h) => !isWriterSpecifier(h.specifier) && !isReaderSpecifier(h.specifier)).map((h) => `${h.file} -> ${h.specifier}`)).toEqual([]);
+    expect(repo().hits.filter((h) => isPackageSpecifier(h.specifier) && h.specifier !== PACKAGE_NAME && h.specifier !== WRITER_SPECIFIER).map((h) => `${h.file} -> ${h.specifier}`)).toEqual([]);
   });
 
   it("de eneste importørene i apps/* er CLI-en og prosessinngangen i apps/api/src (og flytsuiten i apps/api/test)", () => {
-    expect([...new Set(hits.filter((h) => h.file.startsWith("apps/")).map((h) => h.file))].sort()).toEqual([...ALLOWED_READER_IMPORTERS].sort());
+    expect([...new Set(repo().hits.filter((h) => h.file.startsWith("apps/")).map((h) => h.file))].sort()).toEqual([...ALLOWED_READER_IMPORTERS].sort());
   });
 
   it("pakkens test-støtte importeres utenfra kun av flytsuiten", () => {
-    expect([...new Set(supportHits.map((h) => h.file))].sort()).toEqual([...ALLOWED_SUPPORT_IMPORTERS].sort());
+    expect([...new Set(repo().supportHits.map((h) => h.file))].sort()).toEqual([...ALLOWED_SUPPORT_IMPORTERS].sort());
   });
 
   it("tool-gateway, policy, core, contracts, expertise og erasure importerer ALDRI pakken (ingen syklus, ingen beslutningsvei)", () => {
-    for (const root of NEVER_IMPORT_ROOTS) expect(hits.filter((h) => h.file.startsWith(`${root}/`)), root).toEqual([]);
+    for (const root of NEVER_IMPORT_ROOTS) expect(repo().hits.filter((h) => h.file.startsWith(`${root}/`)), root).toEqual([]);
   });
 
   it("ingen annen pakke deklarerer pakken som avhengighet (package.json), kun apps/api", () => {
@@ -225,14 +274,35 @@ describe("hvem importerer registeret", () => {
   });
 });
 
+const UNCONNECTED = ["server.ts", "main.ts", "worker-main.ts"] as const;
+/** Brudd for api- og worker-inngangene (fra de analyserte filene): en import av pakken eller dens test-støtte, en streng som nevner pakken eller tabellene, og beregnet lasting. Verdiene er dekodet, så en escape-sekvens eller en sammensatt streng teller likt. */
+const connectionProblems = (files: readonly Scanned[]): string[] => {
+  const out: string[] = [];
+  for (const name of UNCONNECTED) {
+    const file = files.find((f) => f.path === `apps/api/src/${name}`);
+    if (file === undefined) {
+      out.push(`${name}: mangler`);
+      continue;
+    }
+    const found = importHitsOf([file]);
+    for (const h of [...found.hits, ...found.supportHits]) out.push(`${name}: importerer ${h.specifier}`);
+    for (const e of file.escapes) out.push(`${name}:${e.line}:${e.kind}`);
+  }
+  return out;
+};
+
 describe("api og worker er ikke koblet", () => {
   it("server.ts, main.ts og worker-main.ts nevner hverken registeret, tabellene, flagget eller biblioteket (ingen rute, ingen jobb, ingen modellverktøy)", () => {
-    for (const name of ["server.ts", "main.ts", "worker-main.ts"]) {
+    for (const name of UNCONNECTED) {
       const text = readFileSync(join(ROOT, "apps", "api", "src", name), "utf8");
       expect(text.length, name).toBeGreaterThan(100);
       expect(text, name).not.toMatch(/expert-registry|expert_registry|JARVIS_EXPERTISE|@jarvis\/expertise/i);
       expect(stringsOf(text, name).filter((s) => /\bexpert_/i.test(s.value)).map((s) => `${name}:${s.line}`), name).toEqual([]);
     }
+  });
+
+  it("de tre inngangene har heller ingen import, streng eller beregnet lasting som når registeret når verdiene er dekodet (escape-sekvenser og sammensatte strenger teller likt)", () => {
+    expect(connectionProblems(repo().scanned)).toEqual([]);
   });
 });
 
@@ -258,67 +328,78 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "modules/expertise/test/guards-fix2.test.ts": "selvtest av SQL-relasjonsvakten (A-E3): fiksturer med registertabellnavn; ingen spørring mot noen database",
   "modules/expertise/test/guards-repo.test.ts": "selvtest av SQL-vakten (analyzeTableName og SELECT INTO-fiksturer) og importørvakten; ingen spørring mot noen database"
 };
-/** Produksjonskode (`src`) der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse. TOM: ingen produksjonskode i appene eller i de delene som aldri kan avhenge av registeret laster noe beregnet. */
+/**
+ * Produksjonskode der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse: `src` i ALLE apper, moduler og pakker (ikke bare de delene som aldri kan avhenge av registeret). TOM: ingen produksjonskode laster noe
+ * beregnet i dag (kontrollert mot hele treet); en ny beregnet lasting må begrunnes her, synlig.
+ */
 const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, string>> = {};
-const inProductionScope = (path: string): boolean => /^apps\/[^/]+\/src\//.test(path) || NEVER_IMPORT_ROOTS.some((root) => path.startsWith(`${root}/src/`));
+const inProductionScope = (path: string): boolean => /^(apps|modules|packages)\/[^/]+\/src\//.test(path);
 
 const importerFiles = new Set([...ALLOWED_WRITER_IMPORTERS, ...ALLOWED_READER_IMPORTERS]);
-const escapesIn = (kinds: readonly EscapeKind[], files: ReadonlyArray<{ path: string; text: string }>, prefilter: RegExp): string[] => {
+const escapesIn = (kinds: readonly EscapeKind[], files: readonly Scanned[]): string[] => {
   const out: string[] = [];
-  for (const f of files) {
-    if (!prefilter.test(f.text)) continue;
-    for (const e of registryEscapes(f.text, f.path)) if (kinds.includes(e.kind)) out.push(`${f.path}:${e.line}:${e.kind}`);
-  }
+  for (const f of files) for (const e of f.escapes) if (kinds.includes(e.kind)) out.push(`${f.path}:${e.line}:${e.kind}`);
   return out;
 };
 const filesOf = (hitList: readonly string[]): string[] => [...new Set(hitList.map((h) => h.split(":")[0] as string))].sort();
+const DYNAMIC_KINDS: readonly EscapeKind[] = ["non_literal_import", "non_literal_require", "create_require"];
+/** Beregnet lasting i produksjonskode, uten de listede unntakene. */
+const dynamicLoadsIn = (files: readonly Scanned[]): string[] => escapesIn(DYNAMIC_KINDS, files.filter((f) => inProductionScope(f.path) && DYNAMIC_LOAD_EXCEPTIONS[f.path] === undefined));
 
-describe("skjulte veier inn: strengliteraler med registerets navn og beregnet lasting", () => {
-  it("ingen fil utenfor pakken har pakkenavnet (eller en sti inn i den) som strengliteral, med unntak av de listede importørene og unntakene", () => {
-    const files = everything.filter((f) => !importerFiles.has(f.path) && PACKAGE_NAME_MENTIONS[f.path] === undefined);
-    expect(escapesIn(["spelling_package"], files, /expert-registry/)).toEqual([]);
+describe("skjulte veier inn: strengverdier med registerets navn og beregnet lasting", () => {
+  it("ingen fil utenfor pakken har pakkenavnet (eller en sti inn i den) som strengverdi, med unntak av de listede importørene og unntakene", () => {
+    const files = repo().scanned.filter((f) => !importerFiles.has(f.path) && PACKAGE_NAME_MENTIONS[f.path] === undefined);
+    expect(escapesIn(["spelling_package"], files)).toEqual([]);
   }, 60_000);
 
-  it("ingen fil utenfor pakken har tabellnavnene som strengliteral, med unntak av de listede", () => {
-    const files = everything.filter((f) => TABLE_NAME_MENTIONS[f.path] === undefined);
-    expect(escapesIn(["spelling_table"], files, /expert/i)).toEqual([]);
+  it("ingen fil utenfor pakken har tabellnavnene som strengverdi, med unntak av de listede", () => {
+    const files = repo().scanned.filter((f) => TABLE_NAME_MENTIONS[f.path] === undefined);
+    expect(escapesIn(["spelling_table"], files)).toEqual([]);
   }, 60_000);
 
   it("skanningen er ikke vakuøs: uten unntak finner den NØYAKTIG de listede filene (og ingen andre)", () => {
-    expect(filesOf(escapesIn(["spelling_table"], everything, /expert/i))).toEqual(Object.keys(TABLE_NAME_MENTIONS).sort());
-    expect(filesOf(escapesIn(["spelling_package"], everything.filter((f) => !importerFiles.has(f.path)), /expert-registry/))).toEqual(Object.keys(PACKAGE_NAME_MENTIONS).sort());
+    const { scanned } = repo();
+    expect(filesOf(escapesIn(["spelling_table"], scanned))).toEqual(Object.keys(TABLE_NAME_MENTIONS).sort());
+    expect(filesOf(escapesIn(["spelling_package"], scanned.filter((f) => !importerFiles.has(f.path))))).toEqual(Object.keys(PACKAGE_NAME_MENTIONS).sort());
     // importørene selv har pakkenavnet som streng (importlinjen): skanningen ser dem alle når de ikke unntas
-    expect(filesOf(escapesIn(["spelling_package"], everything.filter((f) => importerFiles.has(f.path)), /expert-registry/))).toEqual([...importerFiles].sort());
+    expect(filesOf(escapesIn(["spelling_package"], scanned.filter((f) => importerFiles.has(f.path))))).toEqual([...importerFiles].sort());
   }, 60_000);
 
   it("unntakslistene råtner ikke: hver listet fil finnes, har faktisk treffet den er unntatt for, og en begrunnelse på minst 20 tegn", () => {
+    const { scanned } = repo();
     for (const path of Object.keys(TABLE_NAME_MENTIONS)) {
-      const file = everything.find((f) => f.path === path);
+      const file = scanned.find((f) => f.path === path);
       expect(file, path).toBeDefined();
-      expect(registryEscapes(file?.text ?? "", path).some((e) => e.kind === "spelling_table"), path).toBe(true);
+      expect(file?.escapes.some((e) => e.kind === "spelling_table"), path).toBe(true);
       expect(TABLE_NAME_MENTIONS[path]?.length ?? 0, path).toBeGreaterThan(20);
     }
     for (const path of Object.keys(PACKAGE_NAME_MENTIONS)) {
-      const file = everything.find((f) => f.path === path);
+      const file = scanned.find((f) => f.path === path);
       expect(file, path).toBeDefined();
-      expect(registryEscapes(file?.text ?? "", path).some((e) => e.kind === "spelling_package"), path).toBe(true);
+      expect(file?.escapes.some((e) => e.kind === "spelling_package"), path).toBe(true);
       expect(PACKAGE_NAME_MENTIONS[path]?.length ?? 0, path).toBeGreaterThan(20);
       expect(importerFiles.has(path), `${path} er en importør og trenger ikke unntak`).toBe(false);
     }
-    for (const path of Object.keys(DYNAMIC_LOAD_EXCEPTIONS)) expect(everything.some((f) => f.path === path), path).toBe(true);
+    for (const path of Object.keys(DYNAMIC_LOAD_EXCEPTIONS)) expect(scanned.some((f) => f.path === path), path).toBe(true);
   });
 
-  it("ingen produksjonskode i appene og i tool-gateway, policy, core, contracts, expertise og erasure laster noe beregnet (`import(x)`, `require(x)`, `createRequire`), med unntak av de listede", () => {
-    const files = everything.filter((f) => inProductionScope(f.path) && DYNAMIC_LOAD_EXCEPTIONS[f.path] === undefined);
-    // vakten leser faktisk en bred mengde produksjonsfiler (ikke en tom mengde som alltid består)
+  it("ingen produksjonskode (`src` i apps, modules og packages) laster noe beregnet (`import(x)`, `require(x)`, `createRequire`), med unntak av de listede", () => {
+    const { scanned } = repo();
+    const files = scanned.filter((f) => inProductionScope(f.path) && DYNAMIC_LOAD_EXCEPTIONS[f.path] === undefined);
+    // vakten leser faktisk en bred mengde produksjonsfiler (ikke en tom mengde som alltid består), også i moduler utenfor de seks som aldri kan importere registeret
     expect(files.length).toBeGreaterThan(150);
     expect(files.some((f) => f.path.startsWith("apps/api/src/"))).toBe(true);
     expect(files.some((f) => f.path.startsWith("modules/core/src/"))).toBe(true);
     expect(files.some((f) => f.path.startsWith("modules/expertise/src/"))).toBe(true);
     expect(files.some((f) => f.path.startsWith("modules/erasure/src/"))).toBe(true);
-    expect(escapesIn(["non_literal_import", "non_literal_require", "create_require"], files, /import\s*\(|require|createRequire/)).toEqual([]);
+    expect(files.some((f) => f.path.startsWith("modules/memory/src/"))).toBe(true);
+    expect(files.some((f) => f.path.startsWith("packages/provider-adapters/src/"))).toBe(true);
+    expect(dynamicLoadsIn(scanned)).toEqual([]);
   }, 60_000);
 });
+
+/** Skråstreken som innleder en escape-sekvens, laget ved kjøring: en fikstur med en ekte escape-sekvens skrives som tekst uten at denne filen selv inneholder en. */
+const BS = String.fromCharCode(92);
 
 /** Fiksturer for detektoren: hver må felle vakten (som en importør, en stavemåte eller en beregnet lasting). */
 const VARIANTS: ReadonlyArray<{ name: string; text: string; needs: readonly EscapeKind[] }> = [
@@ -337,12 +418,28 @@ const VARIANTS: ReadonlyArray<{ name: string; text: string; needs: readonly Esca
   },
   { name: "relativ sti inn i kildekoden", text: 'export * from "../../../modules/expert-registry/src/service.ts";', needs: ["spelling_package"] },
   { name: "re-eksport", text: 'export * from "@jarvis/expert-registry/writer";', needs: ["spelling_package"] },
-  { name: "relativ sti inn i test-støtten", text: 'export * from "../../../modules/expert-registry/test/support/db.ts";', needs: ["spelling_package"] }
+  { name: "relativ sti inn i test-støtten", text: 'export * from "../../../modules/expert-registry/test/support/db.ts";', needs: ["spelling_package"] },
+  { name: "pakkenavnet med en hex-escape i importlinjen (verdien er pakkenavnet)", text: `import { registryStatus } from "@jarvis/expert${BS}x2dregistry";\nexport const v9 = registryStatus;`, needs: ["spelling_package"] },
+  { name: "pakkenavnet med en unicode-escape i en dynamisk import", text: `export async function v10(): Promise<unknown> {\n  return import("@jarvis/expert${BS}u002dregistry/writer");\n}`, needs: ["spelling_package"] },
+  { name: "dynamisk import av pakken med spesifieren slått sammen av to biter", text: 'export async function v11(): Promise<unknown> {\n  return import("@jarvis/expert" + "-registry/writer");\n}', needs: ["spelling_package"] },
+  { name: "require av pakken med spesifieren slått sammen av to biter", text: 'declare const require: (name: string) => unknown;\nexport const v12 = require("@jarvis/expert" + "-registry");', needs: ["spelling_package"] },
+  { name: "dynamisk import av pakken med spesifieren i en mal med bokstavelig innsetting", text: 'export async function v13(): Promise<unknown> {\n  return import(`@jarvis/${"expert-registry"}/writer`);\n}', needs: ["spelling_package"] },
+  { name: "tabellnavnet delt i tre biter og slått sammen i en SQL-streng", text: 'export const v15 = "SELECT version_id FROM ex" + "pert_ver" + "sions WHERE tenant_id = $1";', needs: ["spelling_table"] },
+  { name: "tabellnavnet i en mal med bokstavelige innsettinger", text: 'export const v16 = `SELECT 1 FROM ${"expert_"}${"claims"}`;', needs: ["spelling_table"] },
+  { name: "tabellnavnet slått sammen i parentes og med typepåstand", text: 'export const v17 = ("SELECT 1 FROM expert_" + "evals") as string;', needs: ["spelling_table"] },
+  { name: "tabellnavnet skrevet med en hex-escape for understreken", text: `export const v18 = "SELECT 1 FROM expert${BS}x5fsources";`, needs: ["spelling_table"] },
+  { name: "tabellen experts i SQL-posisjon, delt i to biter", text: 'export const v19 = "SELECT 1 FROM " + "experts";', needs: ["spelling_table"] }
 ];
 
 /** Fiksturer der KUN ÉN vei er til stede (ingen annen vakt kan felle dem): hver detektor må stå på egne ben. */
 const SINGLES: ReadonlyArray<{ name: string; text: string; kinds: readonly EscapeKind[] }> = [
-  { name: "bare beregnet import (delene ligner ikke pakken)", text: 'const part = ["@jarvis", "expert" + "-regis" + "try/writer"].join("/");\nexport const f = () => import(part);', kinds: ["non_literal_import"] },
+  { name: "bare beregnet import (delene ligner ikke pakken)", text: 'const part = ["@jarvis", "expert", "-regis", "try/writer"].join("");\nexport const f = () => import(part);', kinds: ["non_literal_import"] },
+  { name: "bare beregnet import (spesifieren bygges av et funksjonskall)", text: 'const parts = ["..", "..", "somewhere", "src", "index.ts"];\nexport const f = (): Promise<unknown> => import(parts.join("/"));', kinds: ["non_literal_import"] },
+  { name: "import med spesifieren i en mal med innsetting som ikke er bokstavelig", text: "export const f = (name: string): Promise<unknown> => import(`./plugins/${name}.ts`);", kinds: ["non_literal_import"] },
+  { name: "pakkenavnet delt i to biter: nøyaktig ett treff (verdien, ikke bitene)", text: 'export const f = () => import("@jarvis/expert" + "-registry");', kinds: ["spelling_package"] },
+  { name: "pakkenavnet delt i tre biter og slått sammen i en vanlig streng", text: 'export const name = "@jarvis/" + "expert" + "-regis" + "try/writer";', kinds: ["spelling_package"] },
+  { name: "tabellnavnet delt i to biter der den første ender på prefikset: ett treff, ikke to", text: 'export const sql = "SELECT 1 FROM expert_" + "versions";', kinds: ["spelling_table"] },
+  { name: "tabellnavnet i en mal med bokstavelige innsettinger: ett treff", text: 'export const sql = `SELECT 1 FROM ${"expert_"}${"claims"}`;', kinds: ["spelling_table"] },
   { name: "bare beregnet require", text: 'declare const require: (name: string) => unknown;\nconst name = "a" + "b";\nexport const r = require(name);', kinds: ["non_literal_require"] },
   { name: "bare createRequire (importert og kalt, ingen bokstavelig pakke)", text: 'import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nexport const z = load(String(Date.now()));', kinds: ["create_require", "create_require"] },
   { name: "createRequire som medlem (`module.createRequire`)", text: 'import * as m from "node:module";\nexport const load = m.createRequire(import.meta.url);', kinds: ["create_require"] },
@@ -376,7 +473,10 @@ const HARMLESS: ReadonlyArray<{ name: string; text: string }> = [
   { name: "bokstavelig require", text: 'declare const require: (name: string) => unknown;\nexport const fs = require("node:fs");' },
   { name: "ordet experts i vanlig tekst uten SQL-posisjon", text: 'export const label = "ask the experts";\nexport const key = "experts";' },
   { name: "regulært uttrykk som nevner tabellen (ikke en streng)", text: "export const re = /expert_versions/;" },
-  { name: "en annen tabell med lignende navn", text: 'export const sql = "SELECT 1 FROM expert_versions_archive, expertise_notes, my_experts_view";' }
+  { name: "en annen tabell med lignende navn", text: 'export const sql = "SELECT 1 FROM expert_versions_archive, expertise_notes, my_experts_view";' },
+  { name: "biter som slås sammen men ikke danner et registernavn (SQL og en import av en lokal fil)", text: 'export const q = "SELECT 1 FROM " + "tenants";\nexport const load = (): Promise<unknown> => import("./local" + ".ts");' },
+  { name: "en mal med bokstavelige innsettinger som ikke danner et registernavn", text: 'export const t = `a${"b"}c`;' },
+  { name: "escape-sekvenser som ikke danner et registernavn", text: `export const s = "tab${BS}t, linjeskift${BS}n og ${BS}x41";` }
 ];
 
 describe("vakten fanger de skjulte veiene (mutantfiler) og kun dem", () => {
@@ -402,6 +502,136 @@ describe("vakten fanger de skjulte veiene (mutantfiler) og kun dem", () => {
     const found = registryEscapes('const a = 1;\nexport const sql = "SELECT 1 FROM expert_versions";\n', "line.ts");
     expect(found).toEqual([{ kind: "spelling_table", line: 2, what: "table" }]);
     expect(JSON.stringify(found)).not.toContain("SELECT");
+  });
+
+  it("den samlede analysen (`analyse`, som skanner hele repoet) gir nøyaktig det `importsOf` og `registryEscapes` gir hver for seg, for alle fiksturene", () => {
+    for (const f of [...VARIANTS, ...SINGLES, ...HARMLESS]) {
+      expect(analyse(f.text, "fixture.ts"), f.name).toEqual({ imports: importsOf(f.text, "fixture.ts"), escapes: registryEscapes(f.text, "fixture.ts") });
+    }
+  });
+});
+
+describe("sammenslåing av bokstavelige biter til én verdi", () => {
+  const FOLDED: ReadonlyArray<{ code: string; value: string | null }> = [
+    { code: '"a"', value: "a" },
+    { code: "`a`", value: "a" },
+    { code: '"a" + "b"', value: "ab" },
+    { code: "'a' + `b` + \"c\"", value: "abc" },
+    { code: '"a" + ("b" + "c")', value: "abc" },
+    { code: '("a" + "b")', value: "ab" },
+    { code: '("a" + "b") as const', value: "ab" },
+    { code: '"a" satisfies string', value: "a" },
+    { code: '<string>"a"', value: "a" },
+    { code: '"a"!', value: "a" },
+    { code: '`x${"y"}z`', value: "xyz" },
+    { code: '`${"a"}${"b"}`', value: "ab" },
+    { code: '`x${"y" + "z"}w`', value: "xyzw" },
+    { code: '`x${`y${"z"}`}`', value: "xyz" },
+    { code: '"a" + b', value: null },
+    { code: 'a + "b"', value: null },
+    { code: '"a" + 1', value: null },
+    { code: '"a" - "b"', value: null },
+    { code: '"a" + ("b" + c)', value: null },
+    { code: "`x${y}z`", value: null },
+    { code: '`x${"y" + z}`', value: null },
+    { code: '["a", "b"].join("")', value: null },
+    { code: '"a".concat("b")', value: null },
+    { code: "b", value: null },
+    { code: "1", value: null }
+  ];
+
+  it.each(FOLDED.map((c) => ({ ...c })))("$code gir $value", ({ code, value }) => {
+    expect(foldExpression(code)).toBe(value);
+  });
+});
+
+describe("selve skanningen (de samme funksjonene som kontrollerer repoet) ser veiene som ikke står i klartekst", () => {
+  const synth = (files: Readonly<Record<string, string>>): Scanned[] => scan(Object.entries(files).map(([path, text]) => ({ path, text })));
+  const CLEAN = "export const clean = 1;\n";
+  const HEX_IMPORT = `import { registryStatus } from "@jarvis/expert${BS}x2dregistry";\nexport const probe = registryStatus;\n`;
+  const SPLIT_IMPORT = 'export const probe = (): Promise<unknown> => import("@jarvis/expert" + "-registry");\n';
+  const COMPUTED_IMPORT = 'const parts = ["..", "..", "somewhere", "src", "index.ts"];\nexport const probe = (): Promise<unknown> => import(parts.join("/"));\n';
+  const SPLIT_TABLE = 'export const head = "SELECT version_id FROM ex" + "pert_ver" + "sions WHERE tenant_id = $1";\n';
+  /** De to andre api-inngangene, rene (`connectionProblems` krever at alle tre finnes). */
+  const cleanEntries = { "apps/api/src/main.ts": CLEAN, "apps/api/src/worker-main.ts": CLEAN } as const;
+
+  it("en ren filmengde gir ingen treff i noen av kontrollene (fiksturene under er ikke vakuøse)", () => {
+    const files = synth({ ...cleanEntries, "apps/api/src/server.ts": CLEAN, "modules/memory/src/zz.ts": CLEAN });
+    expect(importHitsOf(files)).toEqual({ hits: [], supportHits: [] });
+    expect(escapesIn(["spelling_package", "spelling_table", ...DYNAMIC_KINDS], files)).toEqual([]);
+    expect(dynamicLoadsIn(files)).toEqual([]);
+    expect(connectionProblems(files)).toEqual([]);
+  });
+
+  it("en import med escape-sekvens i pakkenavnet er en import av pakken: importørlistene, api-inngangene og delene som aldri kan importere den ser den", () => {
+    const files = synth({ ...cleanEntries, "apps/api/src/server.ts": HEX_IMPORT, "modules/tool-gateway/src/zz.ts": HEX_IMPORT, "modules/memory/src/zz.ts": CLEAN });
+    const { hits } = importHitsOf(files);
+    expect(hits.map((h) => `${h.file} -> ${h.specifier}`)).toEqual(["apps/api/src/server.ts -> @jarvis/expert-registry", "modules/tool-gateway/src/zz.ts -> @jarvis/expert-registry"]);
+    expect(importersOf(hits, (h) => isReaderSpecifier(h.specifier))).toEqual(["apps/api/src/server.ts", "modules/tool-gateway/src/zz.ts"]);
+    expect(hits.filter((h) => NEVER_IMPORT_ROOTS.some((root) => h.file.startsWith(`${root}/`))).map((h) => h.file)).toEqual(["modules/tool-gateway/src/zz.ts"]);
+    expect(connectionProblems(files)).toEqual(["server.ts: importerer @jarvis/expert-registry", "server.ts:1:spelling_package"]);
+    expect(filesOf(escapesIn(["spelling_package"], files))).toEqual(["apps/api/src/server.ts", "modules/tool-gateway/src/zz.ts"]);
+  });
+
+  it("en dynamisk import med spesifieren slått sammen av biter er en import av pakken, ikke en ukjent beregnet lasting", () => {
+    const files = synth({ ...cleanEntries, "apps/api/src/server.ts": SPLIT_IMPORT });
+    const { hits } = importHitsOf(files);
+    expect(hits.map((h) => `${h.file} -> ${h.specifier}`)).toEqual(["apps/api/src/server.ts -> @jarvis/expert-registry"]);
+    expect(connectionProblems(files)).toEqual(["server.ts: importerer @jarvis/expert-registry", "server.ts:1:spelling_package"]);
+    expect(dynamicLoadsIn(files)).toEqual([]);
+  });
+
+  it.each(UNCONNECTED.map((name) => ({ name })))("$name: en import av pakken akkurat i denne inngangen fanges (de to andre er rene)", ({ name }) => {
+    const files = synth(Object.fromEntries(UNCONNECTED.map((n) => [`apps/api/src/${n}`, n === name ? HEX_IMPORT : CLEAN])));
+    expect(connectionProblems(files)).toEqual([`${name}: importerer @jarvis/expert-registry`, `${name}:1:spelling_package`]);
+  });
+
+  it("beregnet lasting fanges i `src` i alle apper, moduler og pakker (ikke bare i de seks delene), og ikke i test- og skriptmapper", () => {
+    const files = synth({
+      "modules/memory/src/zz.ts": COMPUTED_IMPORT,
+      "packages/provider-adapters/src/zz.ts": COMPUTED_IMPORT,
+      "apps/web/src/zz.ts": COMPUTED_IMPORT,
+      "modules/memory/test/zz.test.ts": COMPUTED_IMPORT,
+      "modules/memory/scripts/zz.ts": COMPUTED_IMPORT
+    });
+    expect(dynamicLoadsIn(files)).toEqual(["modules/memory/src/zz.ts:2:non_literal_import", "packages/provider-adapters/src/zz.ts:2:non_literal_import", "apps/web/src/zz.ts:2:non_literal_import"]);
+    expect(escapesIn(DYNAMIC_KINDS, files)).toHaveLength(5);
+  });
+
+  it("alle tre slags beregnet lasting (import, require og createRequire) teller som beregnet lasting i produksjonskode", () => {
+    const files = synth({
+      "modules/policy/src/a.ts": COMPUTED_IMPORT,
+      "modules/policy/src/b.ts": 'declare const require: (name: string) => unknown;\nexport const probe = require(String(Date.now()));\n',
+      "modules/policy/src/c.ts": 'import { createRequire } from "node:module";\nexport const probe = createRequire(import.meta.url);\n'
+    });
+    expect(dynamicLoadsIn(files)).toEqual(["modules/policy/src/a.ts:2:non_literal_import", "modules/policy/src/b.ts:2:non_literal_require", "modules/policy/src/c.ts:1:create_require", "modules/policy/src/c.ts:2:create_require"]);
+  });
+
+  it("et tabellnavn delt i biter fanges i hele treet, også i en fil som ikke har ordet i klartekst", () => {
+    const files = synth({ "modules/memory/src/zz.ts": SPLIT_TABLE, "modules/memory/src/ok.ts": CLEAN });
+    expect(SPLIT_TABLE.includes("expert")).toBe(false);
+    expect(escapesIn(["spelling_table"], files)).toEqual(["modules/memory/src/zz.ts:1:spelling_table"]);
+  });
+
+  it("pakkenavnet med en escape-sekvens i en vanlig streng (ikke en import) fanges som stavemåte", () => {
+    const files = synth({ "modules/memory/src/zz.ts": `export const p = "expert${BS}x2dregistry/writer";\n`, "modules/memory/src/ok.ts": CLEAN });
+    expect(escapesIn(["spelling_package"], files)).toEqual(["modules/memory/src/zz.ts:1:spelling_package"]);
+  });
+});
+
+describe("strengtokener (SQL-skrivevakten og api-vakten)", () => {
+  const valuesOf = (code: string): string[] => stringsOf(code, "t.ts").map((s) => s.value);
+
+  it("biter slått sammen med pluss eller i en mal med bokstavelige innsettinger er ÉN verdi; det som ikke kan slås sammen beholder bitene", () => {
+    expect(valuesOf('const a = "UPDATE x " + "SET a = 1";')).toEqual(["UPDATE x SET a = 1"]);
+    expect(valuesOf('const b = `UPDATE ${"x"} SET a = 1`;')).toEqual(["UPDATE x SET a = 1"]);
+    expect(valuesOf('const c = "UPDATE x " + y + " SET a = 1";')).toEqual(["UPDATE x ", " SET a = 1"]);
+    expect(valuesOf("const d = `UPDATE ${y} SET a = 1`;")).toEqual(["UPDATE ", " SET a = 1"]);
+  });
+
+  it("en skrivesetning delt i biter ses av SQL-skrivevakten, og en ordinær lesing gjør det ikke", () => {
+    expect(valuesOf('const q = "INSERT " + "INTO t (a) VALUES ($1)";').some((v) => WRITE_SQL.test(v))).toBe(true);
+    expect(valuesOf('const q = "SELECT a FROM " + "t";').some((v) => WRITE_SQL.test(v))).toBe(false);
   });
 });
 
