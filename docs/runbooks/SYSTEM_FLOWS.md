@@ -265,8 +265,9 @@ CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad)
 klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). At klasse D uten godkjenning og step-up nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05.
 
 - **Daglige jobber og klokkeslett.** Api-et har rundt 28 `DailyScheduler`-jobber som tar igjen dagens kjøringer ved første tikk, 60 s etter oppstart. En flyt som varer lenger enn ett minutt
-  får da støy som avhenger av klokkeslettet (stderr og utgående kall). CH-07 og EV-02 kaller derfor `settleDailySchedulers(system.db.adminPool)` før `startApi()` (rader i `scheduler_state` markert
-  ferdige i dag, navnene leses fra api-kildene) og avslutter med `unsettledSchedulerRows`; PO-05 (rett under ett minutt) flytter i stedet morgenbriefen med `JARVIS_BRIEF_HOUR`. Det dekker ikke hva jobbene gjør når de faktisk kjører.
+  får da støy som avhenger av klokkeslettet (stderr og utgående kall). CH-07, EV-02 og PO-05 kaller derfor `settleDailySchedulers(system.db.adminPool)` før `startApi()` (rader i `scheduler_state` markert
+  ferdige i dag, navnene leses fra api-kildene) og avslutter med `unsettledSchedulerRows`; en ny flyt som starter api-et MÅ gjøre det samme, uansett hvor rask den er (PO-05 var tidligere avhengig av å bli ferdig før
+  det første tikket og feilet når den ble 24-35 s tregere enn normalt; med settle består den også med 35 s kunstig forsinkelse). Det dekker ikke hva jobbene gjør når de faktisk kjører.
 - **Lange flyter.** En worker som dør midt i en jobb gjenopptas først når leasen (60 s) er utløpt, så CH-07 tar ca. to minutter og EV-02 venter bevisst til api-et har vært oppe i 80 s. Kjør dem én om gangen.
 - **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.

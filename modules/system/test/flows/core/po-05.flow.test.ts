@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect } from "vitest";
-import { OwnerDevice, System, defineFlow, until, type ApiHandle, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed } from "../../../src/index.ts";
+import {
+  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, until,
+  type ApiHandle, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed
+} from "../../../src/index.ts";
 
 /**
  * PO-05: bremsene på tvers av api OG worker: kill switch virker i api og worker, infra-modus er bevist i api. To lag, to ekte prosesser mot samme database, ingen leverandørnett utenom modell- og Telegram-fakene:
@@ -171,8 +174,10 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     system.scanner.addCanary("telegram_token", TELEGRAM_TOKEN);
     system.vendors.model.setDefault({ kind: "reply", text: "Hei (sys-fake)." });
     commonFlags = { JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`, JARVIS_TOOL_TURN_MODEL: "off", JARVIS_POLICY_AUDIT_SINK: "db" };
+    // Api-ets daglige jobber tar igjen dagens kjøringer 60 s etter oppstart (og avhenger da av klokkeslettet): de er ferdigmarkert FØR api-et starter, så flyten er uavhengig av både hastighet og klokkeslett.
+    await settleDailySchedulers(system.db.adminPool);
     api = await system.startApi({
-      flags: { ...commonFlags, JARVIS_BACKGROUND_YIELD_MAX_MS: "0", JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID, JARVIS_BRIEF_HOUR: "23" }
+      flags: { ...commonFlags, JARVIS_BACKGROUND_YIELD_MAX_MS: "0", JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID }
     });
     worker = await system.startWorker({ flags: commonFlags });
     owner = system.db.owner;
@@ -201,6 +206,9 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(await infraRows()).toEqual([]);
     expect(await infraStatus()).toMatchObject({ infra_mode: { mode: "NORMAL" }, infra_mode_shared_readable: true, infra_mode_in_sync: true });
     await until("Telegram-polleren spør etter oppdateringer", () => (system.vendors.telegram.methods.includes("getUpdates") ? true : undefined), 30_000, 250);
+    const settled = await schedulerRows(system.db.adminPool);
+    expect(settled.length, "alle api-ets daglige jobber er markert som kjørt i dag").toBeGreaterThanOrEqual(20);
+    expect(settled.every((r) => r.claimed_by === SETTLED_BY)).toBe(true);
   });
 
   flow.step("åpen brems (api): chat-turen bruker verktøyet, policy sier ALLOW og revisjonsraden peker på avgjørelsen", async () => {
@@ -600,6 +608,8 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     }
     expect(await killSwitchOn(), "bremsen er åpen ved slutten").toBe(false);
     expect(await infraRows(), "infra-modus er normal ved slutten").toEqual([]);
+    // Ingen daglig jobb kjørte ved siden av de ferdigmarkerte (en jobb utenfor listen ville ha lagt igjen en egen rad og støy i policy-radene mens bremsen sto på).
+    expect(await unsettledSchedulerRows(system.db.adminPool)).toEqual([]);
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
   });
