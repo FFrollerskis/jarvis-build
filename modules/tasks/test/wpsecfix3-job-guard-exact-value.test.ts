@@ -574,27 +574,34 @@ describe("F6 d: kodejobben stopper FØR commit og push når eksakt-testen i sand
     await expectStopped(harness, origin, claimed(), value.split("\n"), /^secret_in_job_output file=LEAK\.txt rule=jobenv:ANTHROPIC_API_KEY$/);
   }, 60_000);
 
-  it("en ren jobb fullføres og pusher nøyaktig den skannede commiten; eksakt-testen kjører én gang, før commit, uten verdien i kommando eller env", async () => {
+  it("en ren jobb fullføres og pusher nøyaktig den skannede commiten; eksakt-testen kjører to ganger (før commit og mot den endelige commiten), uten verdien i kommando eller env", async () => {
     const key = makeKey();
     const { runner, harness } = redacting(new ScriptAgent(), key);
     const task = claimed();
     const result = await harness.handler(task, jobContext);
-    expectPushedExactly(harness, origin, task, result);
+    const commit = expectPushedExactly(harness, origin, task, result);
 
     const isScan = (argv: string[]): boolean => argv[0] === "node" && argv[2] === JOB_ENV_SCAN_SCRIPT;
-    expect(runner.argvs.filter(isScan)).toHaveLength(1);
-    const scanAt = runner.argvs.findIndex(isScan);
+    const scanAts = runner.argvs.flatMap((argv, at) => (isScan(argv) ? [at] : []));
+    expect(scanAts).toHaveLength(2);
+    const [firstScanAt, finalScanAt] = scanAts as [number, number];
     const commitAt = runner.argvs.findIndex((argv) => argv[0] === "git" && argv.includes("commit"));
     const pushAt = runner.argvs.findIndex((argv) => argv[0] === "git" && argv.includes("push"));
-    expect(scanAt).toBeGreaterThan(0);
-    expect(scanAt).toBeLessThan(commitAt);
-    expect(commitAt).toBeLessThan(pushAt);
+    expect(firstScanAt).toBeGreaterThan(0);
+    expect(firstScanAt).toBeLessThan(commitAt); // skanning før commit: en lekkasje stopper før commiten finnes
+    expect(commitAt).toBeLessThan(finalScanAt); // skanning av den ferdige commiten ...
+    expect(finalScanAt).toBeLessThan(pushAt); // ... og før noe pushes
 
-    const config = JSON.parse(runner.argvs[scanAt]?.[3] ?? "{}") as { names: string[]; min: number; base: string; git: string[] };
-    expect(config.names).toEqual([NAME]);
-    expect(config.min).toBe(MIN_JOB_ENV_SECRET_LENGTH);
-    expect(config.git).toEqual([...GIT_LOCAL_HARDENING_ARGS]);
-    expect(config.base).toBe(git(origin, "rev-parse", "main"));
+    const configAt = (at: number) => JSON.parse(runner.argvs[at]?.[3] ?? "{}") as { names: string[]; min: number; base: string; git: string[]; tip?: string };
+    const [first, final] = [configAt(firstScanAt), configAt(finalScanAt)];
+    for (const config of [first, final]) {
+      expect(config.names).toEqual([NAME]);
+      expect(config.min).toBe(MIN_JOB_ENV_SECRET_LENGTH);
+      expect(config.git).toEqual([...GIT_LOCAL_HARDENING_ARGS]);
+      expect(config.base).toBe(git(origin, "rev-parse", "main"));
+    }
+    expect(first.tip).toBeUndefined(); // før commit: HEAD og indeksen
+    expect(final.tip).toBe(commit); // etter commit: den endelige SHA-en (den som pushes) som øvre ende, ikke HEAD
     expect(JSON.stringify(runner.argvs)).not.toContain(key);
     expect(runner.extraEnvs.every((env) => env === undefined)).toBe(true);
   }, 60_000);

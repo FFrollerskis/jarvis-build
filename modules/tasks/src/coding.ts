@@ -455,11 +455,17 @@ export function createCodingHandler(deps: {
       // fix1 (F6): runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
       const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha });
       if (envLeak) throw jobOutputLeakError(envLeak);
-      must("commit", await run("git", ["commit", "-m", `jarvis: ${task.contract.goal}`]));
+      // fix2: commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
+      must("commit", await run("git", ["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
       const revParsed = await run("git", ["rev-parse", "HEAD"]);
       let commitSha = revParsed.stdout.trim();
       // fix1 (B-M1): det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
       if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
+      // fix2: den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (uforanderlig; ikke HEAD) FØR noe pushes, så det som pushes er nøyaktig det som er skannet.
+      const finalChangeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch, commitSha });
+      if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
+      const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha });
+      if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
       const diff = await localGit(["show", "--stat", "HEAD"]);
       await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", diff.stdout);
       // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE

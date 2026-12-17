@@ -50,11 +50,17 @@ export const makeKey = (bytes = 16): string => `k${randomBytes(bytes).toString("
 export interface Call { command: string; args: string[] }
 export type SandboxRun = (command: string, args: string[]) => Promise<ExecResult>;
 
-/** Sandbox som redirigerer den github-formede URL-en til et lokalt bare-repo og husker alle kall. `beforePush` kjører i sandboxen rett FØR push-kallet videresendes. */
+/** Meldingsprefikset kodejobbens egen commit alltid har (`jarvis: <mål>`): slik skilles den fra commits agenten selv lager. */
+export const HANDLER_COMMIT_MESSAGE_PREFIX = "jarvis: ";
+/** Er dette kodejobbens egen `git commit` (ikke en commit agenten lager)? */
+export const isHandlerCommit = (args: readonly string[]): boolean => args.includes("commit") && args.some((a) => a.startsWith(HANDLER_COMMIT_MESSAGE_PREFIX));
+
+/** Sandbox som redirigerer den github-formede URL-en til et lokalt bare-repo og husker alle kall. `beforeCommit` og `beforePush` kjører i sandboxen rett FØR henholdsvis kodejobbens egen commit og push-kallet videresendes. */
 export class SpyRunner implements SandboxRunner {
   readonly name = "secfix3-gitstate-spy";
   readonly calls: Call[] = [];
   readonly createdEnvs: Array<Record<string, string>> = [];
+  beforeCommit?: (run: SandboxRun) => Promise<void>;
   beforePush?: (run: SandboxRun) => Promise<void>;
   /** Gir et svar i stedet for å kjøre kallet (tester som trenger at git svarer noe bestemt). Får kallet og alle tidligere kall. */
   answer?: (call: Call, earlier: Call[]) => ExecResult | undefined;
@@ -65,6 +71,7 @@ export class SpyRunner implements SandboxRunner {
     const exec = async (command: string, args: string[], timeoutMs?: number, extraEnv?: Record<string, string>): Promise<ExecResult> => {
       let rewritten = args.map((a) => (a === GITHUB_SHAPED_URL ? this.origin : a));
       if (command === "git") {
+        if (isHandlerCommit(rewritten)) await this.beforeCommit?.((c, a) => Promise.resolve(sandbox.exec(c, a)));
         const idx = rewritten.findIndex((a) => a === "clone" || a === "push");
         if (idx >= 0) {
           if (rewritten[idx] === "push") await this.beforePush?.((c, a) => Promise.resolve(sandbox.exec(c, a)));

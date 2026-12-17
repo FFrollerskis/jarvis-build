@@ -11,7 +11,12 @@ import type { ExecResult } from "./sandbox.ts";
  *  - en commit som er skrevet i en annen tegnkoding enn UTF-8 kan ikke leses som tekst: jobben stopper lukket (`secret_scan_incomplete`) i stedet for å anta at teksten er ren;
  *  - HEAD må stå på jobb-branchen: det er den som skannes og den som committes og pushes.
  *
- * Kjent begrensning (DEFERRED): vakten leser tekst som git viser frem, ikke selve objektene. Strukturell løsning: objektskanning (`rev-list --objects` + `cat-file --batch`) med differanse mot basen.
+ * Skanningen kjøres to ganger (WP-SECFIX3 fix2): før kodejobbens egen commit (indeksen og det agenten har committet, så en lekkasje stopper før commiten finnes) og etter den, mot den ENDELIGE commiten (`commitSha`). Den siste
+ * leser området `baseSha..<commitSha>` på SHA, aldri HEAD eller indeksen: commit-objekter er uforanderlige, så det som skannes er nøyaktig det som pushes (kodejobben pusher `<sha>:refs/heads/<branch>`). Den ser også det
+ * kodejobbens egen commit fikk med seg som skanningen før commit ikke leste (indeksen endret mellom skanning og commit, en skjult forelder eller forfatter fra en pågående sammenslåing eller cherry-pick).
+ * I tillegg leses hvert commit-objekt i området som rå tekst (`scanCommitObjects`): hoder som vanlig utskrift ikke viser (signatur, ekstra hoder, koding) blir tekst vakten sammenligner med.
+ *
+ * Kjent begrensning (DEFERRED): vakten leser porcelain-tekst fra git av den siste commiten, låst mot konfig agenten kan skrive, pluss rå commit-objekter som tekst. Strukturell løsning: objektskanning (`rev-list --objects` + `cat-file --batch`) med differanse mot basen.
  */
 
 /** Utfører `git <args>` lokalt i sandboxen (med `GIT_LOCAL_HARDENING_ARGS` foran) - samme som `localGit` i kodejobben. */
@@ -27,6 +32,11 @@ export const PATCH_ARGS = ["--text", "--no-color", "--no-ext-diff", "--no-textco
 export const COMMIT_TEXT_FORMAT = "--format=%e%x01%an%n%ae%n%cn%n%ce%n%B%x00";
 const FIELD_SEPARATOR = "\x01";
 const RECORD_SEPARATOR = "\x00";
+
+/** Tak på antall commits i området som leses som rå objekter (én `git`-kjøring hver). Over taket stopper skanningen lukket (`secret_scan_incomplete`) i stedet for å lese bare en del. */
+export const MAX_COMMIT_OBJECTS = 100;
+/** Tak på samlet tekst (tegn) fra rå commit-objekter. Over taket stopper skanningen lukket. */
+export const MAX_COMMIT_OBJECT_CHARS = 8 * 1024 * 1024;
 
 /**
  * Utgangspunktet jobb-branchen måles mot: HEAD før agenten kjører. Et tomt repo (ingen commit ennå) har ingen HEAD - da er utgangspunktet det tomme treet, så alt agenten legger til skannes som nytt.
@@ -53,19 +63,32 @@ export interface JobChangeScanInput {
   baseSha: string;
   /** Jobb-branchen (`jarvis/<task_id>`): HEAD må stå på den. */
   branch: string;
+  /**
+   * Satt = skanning av den ENDELIGE commiten (etter kodejobbens egen commit): området `baseSha..<commitSha>` leses på SHA, og HEAD, branch-referansen og indeksen leses ikke. Må være en objekt-id.
+   * Utelatt = skanning før commit (indeksen og commits agenten har laget, `baseSha..HEAD`).
+   */
+  commitSha?: string;
+}
+
+/** Utfører `git <args>` og returnerer stdout. Alt annet enn exit 0 uten avkortet utskrift er `secret_scan_incomplete`: aldri stille ren. */
+async function readGit(git: LocalGit, args: string[]): Promise<string> {
+  const out = await git(args);
+  if (out.code !== 0 || (out.stderr ?? "").includes("[output_truncated]")) throw new Error("secret_scan_incomplete");
+  return out.stdout;
 }
 
 /**
  * Skanner alt som er i ferd med å bli publisert: commits agenten selv har laget (melding, identitet, hver diff - også mot hver forelder for en sammenslåing) og det som ligger staget (blir jobbens egen commit).
+ * Med `commitSha`: den ferdige commiten og alt den peker på (`baseSha..<commitSha>`, også de rå commit-objektene), uten HEAD og indeks.
  * Returnerer første lekkasje, `null` når alt er rent. Kaster `job_head_not_on_branch` når HEAD ikke står på jobb-branchen og `secret_scan_incomplete` når noe ikke kan leses helt (git-feil, avkortet utskrift, ukjent tegnkoding).
  */
 export async function scanJobChanges(input: JobChangeScanInput): Promise<JobOutputLeak | null> {
-  const { git, guard, baseSha, branch } = input;
-  const read = async (args: string[]): Promise<string> => {
-    const out = await git(args);
-    if (out.code !== 0 || (out.stderr ?? "").includes("[output_truncated]")) throw new Error("secret_scan_incomplete");
-    return out.stdout;
-  };
+  const { git, guard, baseSha, branch, commitSha } = input;
+
+  if (commitSha !== undefined) {
+    if (!OBJECT_ID_PATTERN.test(commitSha) || !OBJECT_ID_PATTERN.test(baseSha)) throw new Error("secret_scan_incomplete"); // aldri en revisjon som `HEAD` eller et navn: kun en objekt-id
+    return (await scanRange(git, guard, `${baseSha}..${commitSha}`)) ?? (await scanCommitObjects({ git, guard, baseSha, tip: commitSha }));
+  }
 
   const head = await git(["symbolic-ref", "-q", "HEAD"]);
   if (head.code !== 0 || head.stdout.trim() !== `refs/heads/${branch}`) throw new Error("job_head_not_on_branch");
@@ -74,19 +97,54 @@ export async function scanJobChanges(input: JobChangeScanInput): Promise<JobOutp
   const born = await git(["rev-parse", "-q", "--verify", "HEAD"]);
   if (born.code !== 0 && born.code !== 1) throw new Error("secret_scan_incomplete");
   if (born.code === 0) {
-    const range = `${baseSha}..HEAD`;
-    for (const record of (await read(["log", COMMIT_TEXT_FORMAT, range])).split(RECORD_SEPARATOR)) {
-      const text = record.startsWith("\n") ? record.slice(1) : record; // `git log --format` avslutter hver commit med et linjeskift
-      if (text === "") continue;
-      const separator = text.indexOf(FIELD_SEPARATOR); // formatet har alltid skilletegnet; uten det er «kodingen» hele teksten, som ikke er en UTF-8-betegnelse og stopper lukket under
-      if (!isUtf8Label(text.slice(0, separator))) throw new Error("secret_scan_incomplete");
-      const leak = guard.checkText("commit-message", text.slice(separator + 1));
-      if (leak) return leak;
-    }
-    const historyLeak = guard.checkPatch(await read(["log", "-p", "-m", "--format=", ...PATCH_ARGS, range]));
+    const historyLeak = await scanRange(git, guard, `${baseSha}..HEAD`);
     if (historyLeak) return historyLeak;
   }
-  return guard.checkPatch(await read(["diff", "--cached", ...PATCH_ARGS, baseSha]));
+  return guard.checkPatch(await readGit(git, ["diff", "--cached", ...PATCH_ARGS, baseSha]));
+}
+
+/** Commit-melding og identitet per commit i `range` (ren tekst), så diffene (tomt format; hver forelder for en sammenslåing). */
+async function scanRange(git: LocalGit, guard: JobOutputGuard, range: string): Promise<JobOutputLeak | null> {
+  for (const record of (await readGit(git, ["log", COMMIT_TEXT_FORMAT, range])).split(RECORD_SEPARATOR)) {
+    const text = record.startsWith("\n") ? record.slice(1) : record; // `git log --format` avslutter hver commit med et linjeskift
+    if (text === "") continue;
+    const separator = text.indexOf(FIELD_SEPARATOR); // formatet har alltid skilletegnet; uten det er «kodingen» hele teksten, som ikke er en UTF-8-betegnelse og stopper lukket under
+    if (!isUtf8Label(text.slice(0, separator))) throw new Error("secret_scan_incomplete");
+    const leak = guard.checkText("commit-message", text.slice(separator + 1));
+    if (leak) return leak;
+  }
+  return guard.checkPatch(await readGit(git, ["log", "-p", "-m", "--format=", ...PATCH_ARGS, range]));
+}
+
+export interface CommitObjectScanInput {
+  git: LocalGit;
+  guard: JobOutputGuard;
+  /** Utgangspunktet (objekt-id) fra `resolveBaseSha`. */
+  baseSha: string;
+  /** Øverste commit (objekt-id) i området `baseSha..tip`. */
+  tip: string;
+}
+
+/**
+ * Leser hvert commit-objekt i `baseSha..tip` som rå tekst (`git cat-file commit <id>`: tree-, forelder-, forfatter- og committer-linjer, alle andre hoder med fortsettelseslinjer, f.eks. signatur, og meldingen) og sammenligner den med vakten
+ * (`checkText`, felt `commit-object`). Vanlig utskrift (`git log`) viser ikke slike hoder, så dette dekker innhold i en commit som ingen av de andre lesingene når.
+ * Tak på antall commits (`MAX_COMMIT_OBJECTS`) og samlet tekst (`MAX_COMMIT_OBJECT_CHARS`): over taket, git-feil, avkortet utskrift eller noe som ikke er en objekt-id gir `secret_scan_incomplete`. Returnerer første lekkasje, ellers `null`.
+ */
+export async function scanCommitObjects(input: CommitObjectScanInput): Promise<JobOutputLeak | null> {
+  const { git, guard, baseSha, tip } = input;
+  if (!OBJECT_ID_PATTERN.test(baseSha) || !OBJECT_ID_PATTERN.test(tip)) throw new Error("secret_scan_incomplete");
+  const listed = await readGit(git, ["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${baseSha}..${tip}`]);
+  const ids = listed.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  if (ids.length > MAX_COMMIT_OBJECTS || ids.some((id) => !OBJECT_ID_PATTERN.test(id))) throw new Error("secret_scan_incomplete");
+  let total = 0;
+  for (const id of ids) {
+    const text = await readGit(git, ["cat-file", "commit", id]);
+    total += text.length;
+    if (total > MAX_COMMIT_OBJECT_CHARS) throw new Error("secret_scan_incomplete");
+    const leak = guard.checkText("commit-object", text);
+    if (leak) return leak;
+  }
+  return null;
 }
 
 /** Tom (git utelater kodingen for UTF-8) eller en UTF-8-betegnelse; alt annet kan git ha omkodet til noe vakten ikke gjenkjenner. */

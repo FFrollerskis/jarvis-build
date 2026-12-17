@@ -164,8 +164,11 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
  *  - `i18n.logOutputEncoding=UTF-8`: commit-meldinger skrives alltid i samme koding som vakten leser;
  *  - `log.showRoot=true`: en rot-commit vises som en endring (diff mot tomt tre);
  *  - `diff.ignoreSubmodules=none`: endringer i submodul-pekere (og stiene deres) vises;
- *  - `core.quotePath=false`: filnavn skrives som de er, ikke som oktal-escapede sekvenser.
- * Andre nøkler som påvirker utskriften er vurdert og ikke låst fordi de ikke endrer hva vakten ser (se `docs/runbooks/WPSECFIX3_STOP_CONTROLS.md`). Alle linjene her er `-c <nøkkel>=<verdi>`-par, bortsett fra det ene flagget først.
+ *  - `core.quotePath=false`: filnavn skrives som de er, ikke som oktal-escapede sekvenser;
+ *  - `commit.gpgsign=false`: ingen commit i jobben signeres. En jobb trenger aldri signering, og et signeringsprogram og en signaturtekst i commit-hodet er konfig og innhold vakten ikke leser (kodejobbens egen commit får ellers et
+ *    hode med det programmet skriver). En commit agenten selv ber om med `-S` er agentens egen og leses som rå tekst i skanningen av den endelige commiten (`job-change-scan.ts`).
+ * Andre nøkler som påvirker utskriften eller commit-objektet er vurdert og ikke låst fordi de ikke endrer hva vakten ser eller hva commiten inneholder (se `docs/runbooks/WPSECFIX3_STOP_CONTROLS.md`).
+ * `i18n.commitEncoding` står IKKE her: den låses kun på kodejobbens egen commit (`coding.ts`), slik at en commit agenten selv har skrevet i en annen koding fortsatt stopper skanningen lukket. Alle linjene her er `-c <nøkkel>=<verdi>`-par, bortsett fra det ene flagget først.
  */
 export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
   "--no-replace-objects",
@@ -175,5 +178,6 @@ export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
   "-c", "i18n.logOutputEncoding=UTF-8",
   "-c", "log.showRoot=true",
   "-c", "diff.ignoreSubmodules=none",
-  "-c", "core.quotePath=false"
+  "-c", "core.quotePath=false",
+  "-c", "commit.gpgsign=false"
 ];

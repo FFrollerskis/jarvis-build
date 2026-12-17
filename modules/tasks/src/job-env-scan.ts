@@ -28,7 +28,8 @@ import type { ExecResult } from "./sandbox.ts";
 export const JOB_ENV_SCAN_TIMEOUT_MS = 120_000;
 
 /**
- * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, fmt, patch, base, names }`). Kun ASCII, under 8192 tegn (grensen for ett argv-element hos runneren), uten mal-strenger.
+ * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, fmt, patch, base, names }`, og `tip` (en objekt-id) når den endelige commiten skannes: da leses `base..tip` og verken HEAD eller indeksen).
+ * Kun ASCII, under 8192 tegn (grensen for ett argv-element hos runneren), uten mal-strenger.
  * `\x00`/`\x01` skrives som escape-sekvenser i selve skriptet (String.raw bevarer skråstrekene).
  */
 export const JOB_ENV_SCAN_SCRIPT: string = String.raw`"use strict";
@@ -90,10 +91,10 @@ const scanPatch = (patch) => {
   for (const s of sections) { scan(s.file, "patch"); scan(s.lines.join("\n"), "patch"); }
 };
 try {
-  const head = run(["rev-parse", "-q", "--verify", "HEAD"]);
+  const head = cfg.tip ? { status: 0 } : run(["rev-parse", "-q", "--verify", "HEAD"]);
   if (head.error || (head.status !== 0 && head.status !== 1)) throw new Error("git");
   if (head.status === 0) {
-    const range = cfg.base + "..HEAD";
+    const range = cfg.base + ".." + (cfg.tip || "HEAD");
     for (const record of read(["log", cfg.fmt, range]).split("\x00")) {
       const text = record.startsWith("\n") ? record.slice(1) : record;
       if (text === "") continue;
@@ -103,7 +104,7 @@ try {
     }
     scanPatch(read(["log", "-p", "-m", "--format="].concat(cfg.patch, [range])));
   }
-  scanPatch(read(["diff", "--cached"].concat(cfg.patch, [cfg.base])));
+  if (!cfg.tip) scanPatch(read(["diff", "--cached"].concat(cfg.patch, [cfg.base])));
   out.push("DONE");
 } catch (error) {
   out.push("INCOMPLETE:" + (error instanceof Error && /^(git|encoding)$/.test(error.message) ? error.message : "internal"));
@@ -122,6 +123,11 @@ export interface JobEnvScanInput {
   jobEnv: Readonly<Record<string, string>>;
   /** Utgangspunktet fra `resolveBaseSha` (før agenten kjørte). */
   baseSha: string;
+  /**
+   * Satt = skanning av den ENDELIGE commiten (etter kodejobbens egen commit): skriptet leser `baseSha..<commitSha>` på SHA og hverken HEAD eller indeksen (config-feltet `tip`). Må være en objekt-id.
+   * Utelatt = skanning før commit (`baseSha..HEAD` og indeksen).
+   */
+  commitSha?: string;
 }
 
 const HIT_LINE = /^HIT:(\d+):(message|patch)$/;
@@ -133,8 +139,8 @@ const HIT_LINE = /^HIT:(\d+):(message|patch)$/;
 export async function scanJobEnvInSandbox(input: JobEnvScanInput): Promise<JobOutputLeak | null> {
   const names = jobEnvScanNames(input.jobEnv);
   if (names.length === 0) return null;
-  if (!OBJECT_ID_PATTERN.test(input.baseSha)) throw new Error("secret_scan_incomplete");
-  const config = { min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base: input.baseSha, names };
+  if (!OBJECT_ID_PATTERN.test(input.baseSha) || (input.commitSha !== undefined && !OBJECT_ID_PATTERN.test(input.commitSha))) throw new Error("secret_scan_incomplete");
+  const config = { min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base: input.baseSha, ...(input.commitSha !== undefined ? { tip: input.commitSha } : {}), names };
   let result: ExecResult;
   try {
     result = await input.exec("node", ["-e", JOB_ENV_SCAN_SCRIPT, JSON.stringify(config)], JOB_ENV_SCAN_TIMEOUT_MS);

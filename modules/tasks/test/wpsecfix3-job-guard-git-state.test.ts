@@ -71,14 +71,14 @@ describe("F1: vakten leser samme tekst som pushes (melding og identitet som ren 
     await expectStopped(harness, origin, claimed(), [key], /^secret_in_job_output file=LEAK\.txt rule=jobenv:ANTHROPIC_API_KEY$/);
   }, 60_000);
 
-  it("det som skannes er det som pushes: en branch-referanse flyttet etter skanningen endrer ikke hva som pushes", async () => {
+  it("pushen bruker SHA-en til commiten som er skannet: en branch-referanse flyttet etter commit endrer ikke hva som pushes", async () => {
     const key = makeKey();
     const harness = setup({ origin, credential: { value: key } });
     const task = claimed();
     const branch = `jarvis/${task.task_id}`;
     let moved = "";
     harness.runner.beforePush = async (run) => {
-      // Etter skanning og commit: legg en ny commit (med nøkkelen i) oppå og flytt branch-referansen dit.
+      // Etter commit og skanning av den: legg en ny commit (med nøkkelen i) oppå og flytt branch-referansen dit.
       const script = [
         'printf %s "$ANTHROPIC_API_KEY" > moved.txt',
         "git add -f moved.txt",

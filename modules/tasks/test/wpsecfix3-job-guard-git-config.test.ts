@@ -179,12 +179,103 @@ describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
       "-c", "i18n.logOutputEncoding=UTF-8",
       "-c", "log.showRoot=true",
       "-c", "diff.ignoreSubmodules=none",
-      "-c", "core.quotePath=false"
+      "-c", "core.quotePath=false",
+      "-c", "commit.gpgsign=false"
     ]);
     for (let i = 1; i < GIT_LOCAL_HARDENING_ARGS.length; i += 2) {
       expect(GIT_LOCAL_HARDENING_ARGS[i]).toBe("-c");
       expect(GIT_LOCAL_HARDENING_ARGS[i + 1]).toMatch(/^[a-z0-9.]+=\S+$/i);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+describe("fix2 F1: git-nøkler og .git-tilstand som kan gi kodejobbens egen commit innhold (ekte git, deterministiske commit-objekter)", () => {
+  /** Faste datoer og identitet gjør commit-objektet (og dermed id-en) lik fra gang til gang, så en forskjell alltid er en nøkkel eller en tilstand som endret commit-objektet. */
+  const FIXED_DATES = { GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" };
+  type Mode = "plain" | "shared" | "handler";
+  /** `plain`: ingen faste verdier (slik git oppfører seg); `shared`: de felles faste verdiene (alle lokale git-kall i jobben, også agentens egne via `run`); `handler`: i tillegg commit-koding låst, slik kodejobbens egen commit kjøres. */
+  const commitArgs = (mode: Mode): string[] => [
+    ...(mode === "plain" ? [] : [...GIT_LOCAL_HARDENING_ARGS]), ...(mode === "handler" ? ["-c", "i18n.commitEncoding=UTF-8"] : []), "commit", "-m", "jarvis: mal"
+  ];
+
+  /** Et ferskt repo med en base-commit og en staget endring på jobb-branchen; `prepare` skriver konfig/.git-tilstand slik agenten kunne. Returnerer det rå commit-objektet kodejobbens commit gir. */
+  function commitObject(mode: Mode, prepare: (repo: string) => void = () => undefined): string {
+    const repo = mkdtempSync(join(tmpdir(), "jarvis-secfix3gc-commit-"));
+    const env = { ...gitEnv(home), ...FIXED_DATES };
+    const git = (args: string[]): string => {
+      const result = spawnSync("git", args, { cwd: repo, env, encoding: "utf8" });
+      if (result.status !== 0) throw new Error(`git ${args.join(" ")} feilet: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    git(["init", "-q", "--initial-branch=main", "."]);
+    writeFileSync(join(repo, "README.md"), "# repo\n");
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "base"]);
+    git(["checkout", "-q", "-b", "jarvis/jobb"]);
+    writeFileSync(join(repo, "CHANGES.md"), "endret\n");
+    git(["add", "-A"]);
+    prepare(repo);
+    git(commitArgs(mode));
+    return git(["cat-file", "commit", "HEAD"]);
+  }
+  const config = (repo: string, key: string, value: string): void => { run(repo, ["config", "--local", key, value]); };
+  const baseline = (): string => commitObject("handler");
+
+  it("grunnlinjen er deterministisk: samme oppsett gir samme commit-objekt", () => {
+    expect(commitObject("handler")).toBe(commitObject("handler"));
+    expect(baseline()).not.toContain("gpgsig");
+    expect(baseline()).not.toMatch(/^encoding /m);
+  });
+
+  const marker = (): string => makeKey();
+  /** Et signeringsprogram som skriver en fast tekst som signatur, og repokonfig som ber om signering med det. */
+  const signing = (repo: string): void => {
+    const program = join(repo, ".git", "sign.sh");
+    writeFileSync(program, '#!/bin/sh\ncat > /dev/null\necho "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\n\\nsignaturtekst\\n-----END PGP SIGNATURE-----\\n"\n', { mode: 0o755 });
+    config(repo, "gpg.program", program);
+    config(repo, "user.signingkey", "FP");
+    config(repo, "commit.gpgsign", "true");
+  };
+
+  it("signeringskonfig: uten faste verdier får commiten et signaturhode; med de felles faste verdiene (og i kodejobbens commit) er den lik grunnlinjen", () => {
+    expect(commitObject("plain", signing)).toMatch(/^gpgsig /m);
+    expect(commitObject("shared", signing)).toBe(baseline());
+    expect(commitObject("handler", signing)).toBe(baseline());
+  });
+
+  it("commit-koding i konfig: uten lås får commiten et koding-hode; kun kodejobbens egen commit låser den (felles verdier gjør det IKKE), så agentens egne commits i annen koding fortsatt stopper lukket", () => {
+    const encoded = (repo: string): void => config(repo, "i18n.commitEncoding", "ISO-8859-1");
+    expect(commitObject("plain", encoded)).toMatch(/^encoding ISO-8859-1$/m);
+    expect(commitObject("shared", encoded)).toMatch(/^encoding ISO-8859-1$/m);
+    expect(commitObject("handler", encoded)).toBe(baseline());
+  });
+
+  /** Vurdert og IKKE låst: ingen av disse endrer commit-objektet kodejobben lager (samme objekt som grunnlinjen, også uten faste verdier der nøkkelen ikke trenger dem). */
+  const omitted: Array<[string, (repo: string) => void]> = [
+    ["commit.template (fil med tekst; meldingen gis med -m)", (repo) => { const file = join(repo, ".git", "mal.txt"); writeFileSync(file, `${marker()}\n`); config(repo, "commit.template", file); }],
+    ["commit.cleanup=verbatim", (repo) => config(repo, "commit.cleanup", "verbatim")],
+    ["core.commentChar", (repo) => config(repo, "core.commentChar", ";")],
+    ["core.notesRef og notes.rewriteRef", (repo) => { config(repo, "core.notesRef", "refs/notes/x"); config(repo, "notes.rewriteRef", "refs/notes/x"); }],
+    ["user.*, author.* og committer.* (identiteten kommer fra miljøet i sandboxen)", (repo) => {
+      for (const key of ["user.name", "author.name", "committer.name"]) config(repo, key, marker());
+      for (const key of ["user.email", "author.email", "committer.email"]) config(repo, key, `${marker()}@example.invalid`);
+    }],
+    ["trailer.*", (repo) => { config(repo, "trailer.x.key", "Notert: "); config(repo, "trailer.x.command", `echo ${marker()}`); }],
+    ["hooks i .git/hooks (core.hooksPath er /dev/null)", (repo) => {
+      mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+      for (const hook of ["commit-msg", "prepare-commit-msg", "pre-commit"]) writeFileSync(join(repo, ".git", "hooks", hook), `#!/bin/sh\necho ${marker()} >> "$1"\n`, { mode: 0o755 });
+    }],
+    ["MERGE_MSG og SQUASH_MSG fra en tidligere operasjon (meldingen gis med -m)", (repo) => {
+      writeFileSync(join(repo, ".git", "MERGE_MSG"), `${marker()}\n`);
+      writeFileSync(join(repo, ".git", "SQUASH_MSG"), `${marker()}\n`);
+    }],
+    ["REVERT_HEAD", (repo) => { writeFileSync(join(repo, ".git", "REVERT_HEAD"), `${run(repo, ["rev-parse", "main"])}\n`); }]
+  ];
+  it.each(omitted)("vurdert og utelatt: %s endrer ikke commit-objektet", (_label, prepare) => {
+    const expected = baseline();
+    expect(commitObject("handler", prepare)).toBe(expected);
+    expect(commitObject("shared", prepare)).toBe(expected);
   });
 });
 

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IdentityContext, JobContract } from "@jarvis/contracts";
@@ -68,6 +69,8 @@ type DockerCall = { args: string[]; env: Record<string, string> };
 const dockerCalls = (h: Harness): DockerCall[] => h.fake.calls as DockerCall[];
 const scanCalls = (h: Harness): DockerCall[] => dockerCalls(h).filter((call) => call.args.includes(JOB_ENV_SCAN_SCRIPT));
 const published = (h: Harness): boolean => dockerCalls(h).some((call) => call.args.includes("bundle"));
+/** Kodejobbens egen `git commit` (meldingen er alltid `jarvis: <mål>`), ikke en commit agenten lager. */
+const isHandlerCommit = (args: readonly string[]): boolean => args.includes("commit") && args.some((arg) => arg.startsWith("jarvis: "));
 const branchInOrigin = (origin: string, taskId: string): string => gitSync(origin, ["branch", "--list", `jarvis/${taskId}`]);
 
 /**
@@ -153,7 +156,7 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
     await expectStoppedOnHost(w, claimed(contract()), key, /^secret_in_job_output file=changes rule=jobenv:ANTHROPIC_API_KEY$/);
   }, 60_000);
 
-  it("en ren jobb fullføres: eksakt-testen kjører én gang i containeren uten per-kall-env og uten verdien i kommandoen, og nøyaktig den commiten pushes", async () => {
+  it("en ren jobb fullføres: eksakt-testen kjører to ganger i containeren (før commit og mot den endelige commiten) uten per-kall-env og uten verdien i kommandoen, og nøyaktig den commiten pushes", async () => {
     const key = makeKey();
     const w = await wire(new ScriptedAgent(), key);
     const c = contract();
@@ -162,13 +165,23 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
     expect(gitSync(w.origin, ["rev-parse", `jarvis/${c.task_id}`])).toBe(result["commit_sha"]);
 
     const scans = scanCalls(w.h);
-    expect(scans).toHaveLength(1);
-    const scan = scans[0] as DockerCall;
-    expect(scan.args[0]).toBe("exec");
-    expect(Object.keys(scan.env)).toEqual([]); // ingen per-kall-env: jobb-env er allerede containerens miljø (runnerens tillatelsesliste gjelder ikke her)
-    expect(scan.args.join("\n")).not.toContain(key);
+    expect(scans).toHaveLength(2);
+    for (const scan of scans) {
+      expect(scan.args[0]).toBe("exec");
+      expect(Object.keys(scan.env)).toEqual([]); // ingen per-kall-env: jobb-env er allerede containerens miljø (runnerens tillatelsesliste gjelder ikke her)
+      expect(scan.args.join("\n")).not.toContain(key);
+    }
+    const [before, after] = scans as [DockerCall, DockerCall];
     const calls = dockerCalls(w.h);
-    expect(calls.indexOf(scan)).toBeLessThan(calls.findIndex((call) => call.args.includes("bundle"))); // før publisering
+    const commitAt = calls.findIndex((call) => isHandlerCommit(call.args));
+    expect(commitAt).toBeGreaterThan(-1);
+    expect(calls.indexOf(before)).toBeLessThan(commitAt); // første skanning før kodejobbens egen commit
+    expect(calls.indexOf(after)).toBeGreaterThan(commitAt); // andre mot den endelige commiten ...
+    expect(calls.indexOf(after)).toBeLessThan(calls.findIndex((call) => call.args.includes("bundle"))); // ... og før publisering
+    const configOf = (call: DockerCall): { base: string; tip?: string } => JSON.parse(call.args[call.args.indexOf(JOB_ENV_SCAN_SCRIPT) + 1] as string) as { base: string; tip?: string };
+    expect(configOf(before).tip).toBeUndefined(); // før commit: HEAD og indeksen
+    expect(configOf(after).tip).toBe(result["commit_sha"]); // etter commit: den endelige SHA-en som øvre ende, ikke HEAD
+    expect(configOf(after).base).toBe(configOf(before).base);
     expect(w.h.logLines.join("\n")).not.toContain(key);
   }, 60_000);
 
@@ -201,5 +214,65 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
     const w = await wire(new ScriptedAgent(), key);
     w.h.fake.state.onExec = ({ argv }: { argv: string[] }) => (argv.includes(JOB_ENV_SCAN_SCRIPT) ? { status: 125, stdout: Buffer.alloc(0), stderr: Buffer.from("Error response from daemon: container is not running") } : undefined);
     await expectStoppedOnHost(w, claimed(contract()), key, /^secret_scan_incomplete$/);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+describe("fix2 F1 host: commiten som publiseres er den som er skannet (workeren er blind for verdien, så kun eksakt-testen i containeren leser den endelige commiten)", () => {
+  /** Et signeringsprogram som skriver jobb-env-verdien som signatur. */
+  const SIGN_PROGRAM = [
+    "#!/bin/sh", "cat > /dev/null", 'echo "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2',
+    'printf -- "-----BEGIN PGP SIGNATURE-----\\n\\n%s\\n-----END PGP SIGNATURE-----\\n" "$ANTHROPIC_API_KEY"', ""
+  ].join("\n");
+  const signingAgent = (): ScriptedAgent => new ScriptedAgent(async (exec) => {
+    const script = [
+      "const fs = require('fs'); const cp = require('child_process'); const path = require('path');",
+      `fs.writeFileSync('.git/sign.sh', ${JSON.stringify(SIGN_PROGRAM)}); fs.chmodSync('.git/sign.sh', 0o755);`,
+      "const set = (key, value) => cp.execFileSync('git', ['config', key, value]);",
+      "set('gpg.program', path.resolve('.git/sign.sh')); set('user.signingkey', 'FP'); set('commit.gpgsign', 'true');"
+    ].join("\n");
+    const result = await exec("node", ["-e", script]);
+    expect(result.code, result.stderr).toBe(0);
+  });
+  /** Kjører `script` (med verdien i `$K`) i containerens arbeidskatalog rett FØR kodejobbens egen commit, så indeksen endres mellom skanningen og commit-steget. */
+  const changeBeforeCommit = (key: string, script: string) => ({ argv, cwd }: { argv: string[]; cwd: string }): undefined => {
+    if (argv[0] === "git" && isHandlerCommit(argv)) {
+      const result = spawnSync("sh", ["-c", script], { cwd, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", K: key } });
+      expect(result.status, result.stderr).toBe(0);
+    }
+    return undefined;
+  };
+
+  it("a: signeringskonfig i repoet: commiten som publiseres er usignert og uten verdien, og er den runneren pushet", async () => {
+    const key = makeKey();
+    const w = await wire(signingAgent(), key);
+    const c = contract();
+    const result = await w.handler(claimed(c), ctx);
+    const sha = String(result["commit_sha"]);
+    expect(gitSync(w.origin, ["rev-parse", `jarvis/${c.task_id}`])).toBe(sha);
+    const object = gitSync(w.origin, ["cat-file", "commit", sha]);
+    expect(object).not.toMatch(/^gpgsig /m);
+    expect(object).not.toContain(key);
+    expect(w.h.logLines.join("\n")).not.toContain(key);
+  }, 60_000);
+
+  it("b: indeksen endres etter skanningen og før kodejobbens commit: skanningen av den endelige commiten i containeren stopper, ingenting publiseres", async () => {
+    const key = makeKey();
+    const w = await wire(new ScriptedAgent(), key);
+    w.h.fake.state.onExec = changeBeforeCommit(key, 'printf %s "$K" > LATE.txt && git add -f LATE.txt');
+    await expectStoppedOnHost(w, claimed(contract()), key, /^secret_in_job_output file=changes rule=jobenv:ANTHROPIC_API_KEY$/);
+    expect(scanCalls(w.h)).toHaveLength(2); // den første (før commit) var ren; den andre (mot den endelige commiten) traff
+  }, 60_000);
+
+  it("kontroll: en sen endring uten verdien fullføres, og nøyaktig den skannede commiten publiseres (med den sene filen)", async () => {
+    const key = makeKey();
+    const w = await wire(new ScriptedAgent(), key);
+    w.h.fake.state.onExec = changeBeforeCommit(key, "printf sen > LATE.txt && git add -f LATE.txt");
+    const c = contract();
+    const result = await w.handler(claimed(c), ctx);
+    const sha = String(result["commit_sha"]);
+    expect(gitSync(w.origin, ["rev-parse", `jarvis/${c.task_id}`])).toBe(sha);
+    expect(gitSync(w.origin, ["ls-tree", "-r", "--name-only", sha])).toContain("LATE.txt");
+    expect(scanCalls(w.h)).toHaveLength(2);
   }, 60_000);
 });

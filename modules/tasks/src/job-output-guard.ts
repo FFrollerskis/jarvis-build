@@ -15,7 +15,7 @@ const MAX_SCANNED_CHARS = 32 * 1024 * 1024;
 const MAX_FILE_LABEL = 120;
 
 export interface JobOutputLeak {
-  /** Fil (relativ sti), `description` eller `commit-message`. Allerede redigert og avkortet - trygg i en feilmelding. */
+  /** Fil (relativ sti), `description`, `commit-message` eller `commit-object` (rå commit-objekt). Allerede redigert og avkortet - trygg i en feilmelding. */
   file: string;
   /** `jobenv:<NAVN>` (eksakt verdi fra jobb-env) eller regeltypen fra `scanForSecrets`. */
   rule: string;
