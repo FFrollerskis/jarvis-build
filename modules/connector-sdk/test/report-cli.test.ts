@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { FULL_MANIFESTS, SKELETON_BASELINE } from "../src/index.ts";
+import { FULL_MANIFESTS, SKELETON_BASELINE, SKELETON_BASELINE_FROZEN } from "../src/index.ts";
 import { main } from "../scripts/report.ts";
 
 /**
@@ -40,13 +40,16 @@ describe("report guard (runbook §10 steg 2)", () => {
 
   it("--json gir hele rapporten maskinlesbart", async () => {
     const r = await capture(["guard", "--json"]);
-    const j = JSON.parse(r.out) as { ok: boolean; violations: unknown[]; coverage: { full: string[]; skeleton: number; skeleton_baseline: number; unknown_fields_by_connector: Record<string, number> } };
+    const j = JSON.parse(r.out) as { ok: boolean; violations: unknown[]; coverage: { full: string[]; skeleton: number; skeleton_baseline: number; skeleton_baseline_frozen: number; unknown_fields_by_connector: Record<string, number> } };
     expect(r.code).toBe(j.ok ? 0 : 1);
     expect(j.ok).toBe(j.violations.length === 0);
     expect(j.coverage.full).toEqual(FULL_IDS);
     expect(Object.keys(j.coverage.unknown_fields_by_connector).length).toBe(j.coverage.skeleton);
     // Review N6: baselinen kan legitimt krympe - rapporten skal gjengi den committede, ikke et pinnet tall (`> 40` ble rødt av en god endring).
     expect(j.coverage.skeleton_baseline).toBe(SKELETON_BASELINE.length);
+    // WP-I2a: den frosne øvre grensen er med i rapporten og er aldri mindre enn baselinen.
+    expect(j.coverage.skeleton_baseline_frozen).toBe(SKELETON_BASELINE_FROZEN.length);
+    expect(j.coverage.skeleton_baseline_frozen).toBeGreaterThanOrEqual(j.coverage.skeleton_baseline);
   });
 });
 

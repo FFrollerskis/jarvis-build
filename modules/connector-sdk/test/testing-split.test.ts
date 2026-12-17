@@ -115,29 +115,123 @@ describe("pakkens exports-kart", () => {
 // Review N7: INGEN produksjonskilde importerer `@jarvis/connector-sdk/testing`. Før var det bare prosa; en regex-test over import-grafen (over) dekker pakkens EGEN graf, ikke de andre pakkene.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Alle literale modulspesifikatorer en kildefil refererer, funnet med TypeScript-parseren (ikke regex): `import`, `export ... from`, `import x = require()`, `import()`, `require()`, `require.resolve()`, `createRequire(...)()`, `import.meta.resolve()`, `import("x").T`. */
-export function moduleSpecifiers(fileName: string, text: string): string[] {
+/**
+ * WP-I2a (vakt 3c): former for modulinnlasting som statisk analyse IKKE kan avgjøre. En beregnet spesifikator kan peke hvor som helst (også til test-inngangen), og et alias for `require`, et lagret `createRequire`-resultat,
+ * `eval` og `new Function` skjuler selve innlastingen. Før var slike former ikke-funn (de passerte skanningen stille); nå er de funn som må begrunnes en for en (`REVIEWED_OPAQUE_LOADS`).
+ */
+export type OpaqueForm = "computed_specifier" | "require_alias" | "stored_require_factory" | "dynamic_code";
+
+/** Ett uavgjørbart funn: linje, form og kallteksten (blanke normalisert, klippet). */
+export interface OpaqueLoad {
+  readonly line: number;
+  readonly form: OpaqueForm;
+  readonly code: string;
+}
+
+export interface ModuleScan {
+  /** Literale spesifikatorer: det en statisk analyse kan sjekke. */
+  readonly literal: string[];
+  /** Innlastinger parseren ser men ikke kan avgjøre hva peker på. */
+  readonly opaque: OpaqueLoad[];
+}
+
+/** En identifikator i en deklarasjonsposisjon (`const require = ...`, parameter, felt- eller metodenavn): navnet, ikke en bruk av verdien. */
+const isDeclaredName = (id: ts.Identifier): boolean => {
+  const p = id.parent;
+  return (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassDeclaration(p)
+    || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isEnumMember(p)) && p.name === id;
+};
+
+/** `createRequire(...)` eller `x.createRequire(...)`. */
+const isCreateRequireCall = (n: ts.Node): n is ts.CallExpression =>
+  ts.isCallExpression(n) && ((ts.isIdentifier(n.expression) && n.expression.text === "createRequire") || (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "createRequire"));
+
+/** Alle modulreferanser en kildefil har, funnet med TypeScript-parseren (ikke regex). Literale: `import`, `export ... from`, `import x = require()`, `import()`, `require()`, `require.resolve()`, `createRequire(...)()`, `import.meta.resolve()`, `import("x").T`. Uavgjørbare: se `OpaqueForm`. */
+export function scanModuleReferences(fileName: string, text: string): ModuleScan {
   const kind = /\.(tsx|jsx)$/.test(fileName) ? ts.ScriptKind.TSX : /\.(js|mjs|cjs)$/.test(fileName) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind);
-  const out: string[] = [];
-  const literal = (n: ts.Node | undefined): void => { if (n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n))) out.push(n.text); };
+  const literal: string[] = [];
+  const opaque: OpaqueLoad[] = [];
+  const isLiteral = (n: ts.Node | undefined): n is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral => n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n));
+  const note = (n: ts.Node, form: OpaqueForm): void => {
+    opaque.push({ line: source.getLineAndCharacterOfPosition(n.getStart(source)).line + 1, form, code: n.getText(source).replace(/\s+/g, " ").slice(0, 200) });
+  };
+  /** Første argument til et require-lignende kall: literal = sjekkbar, alt annet (variabel, mal med innsetting, sammenslåing, spread, manglende) = uavgjørbart. */
+  const specifier = (arg: ts.Node | undefined, whole: ts.Node): void => {
+    if (isLiteral(arg)) literal.push(arg.text);
+    else note(whole, "computed_specifier");
+  };
+  /** `require` brukt som VERDI (alias: `const r = require`, `load(require)`, `{ require }`) - ikke som kall, medlemsoppslag eller deklarert navn. */
+  const isRequireValue = (id: ts.Identifier): boolean => {
+    const p = id.parent;
+    if (ts.isCallExpression(p) && p.expression === id) return false;
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === id) return false;
+    if (ts.isPropertyAccessExpression(p) && p.name === id) return false;
+    return !isDeclaredName(id);
+  };
   const visit = (n: ts.Node): void => {
-    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) literal(n.moduleSpecifier);
-    else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) literal(n.moduleReference.expression);
-    else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) literal(n.argument.literal);
-    else if (ts.isCallExpression(n)) {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) {
+      if (isLiteral(n.moduleSpecifier)) literal.push(n.moduleSpecifier.text);
+    } else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) specifier(n.moduleReference.expression, n);
+    else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {
+      if (isLiteral(n.argument.literal)) literal.push(n.argument.literal.text);
+    } else if (ts.isCallExpression(n)) {
       const callee = n.expression;
       const isRequireLike =
         callee.kind === ts.SyntaxKind.ImportKeyword
         || (ts.isIdentifier(callee) && callee.text === "require")
         || (ts.isPropertyAccessExpression(callee) && ((ts.isIdentifier(callee.expression) && callee.expression.text === "require") || ts.isMetaProperty(callee.expression) || callee.name.text === "require"))
-        || (ts.isCallExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "createRequire");
-      if (isRequireLike) literal(n.arguments[0]);
+        || isCreateRequireCall(callee);
+      if (isRequireLike) specifier(n.arguments[0], n);
+      if ((ts.isIdentifier(callee) && (callee.text === "eval" || callee.text === "Function")) || (ts.isPropertyAccessExpression(callee) && callee.name.text === "eval")) note(n, "dynamic_code");
+      if (isCreateRequireCall(n)) {
+        // `createRequire(...)("x")` leses som et require-kall; `const require = createRequire(...)` gir et kall som leses ved navn. Alt annet (lagret under et annet navn, sendt videre) skjuler kallene.
+        const outer = n.parent;
+        const calledAtOnce = ts.isCallExpression(outer) && outer.expression === n;
+        const namedRequire = ts.isVariableDeclaration(outer) && outer.initializer === n && ts.isIdentifier(outer.name) && outer.name.text === "require";
+        if (!calledAtOnce && !namedRequire) note(n, "stored_require_factory");
+      }
+    } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Function") note(n, "dynamic_code");
+    else if (ts.isIdentifier(n)) {
+      if (n.text === "require" && isRequireValue(n)) note(n.parent, "require_alias");
+      else if (n.text === "createRequire" && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isImportSpecifier(n.parent) && n.parent.propertyName === undefined) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !isDeclaredName(n)) note(n.parent, "stored_require_factory");
     }
     ts.forEachChild(n, visit);
   };
   visit(source);
-  return out;
+  return { literal, opaque };
+}
+
+/** Alle literale modulspesifikatorer en kildefil refererer (det en statisk analyse kan sjekke). */
+export function moduleSpecifiers(fileName: string, text: string): string[] {
+  return scanModuleReferences(fileName, text).literal;
+}
+
+/** Alle modulinnlastinger i kildefilen som statisk analyse ikke kan avgjøre (vakt 3c). */
+export function opaqueModuleLoads(fileName: string, text: string): OpaqueLoad[] {
+  return scanModuleReferences(fileName, text).opaque;
+}
+
+/**
+ * Gjennomgåtte, lovlige beregnede innlastinger i produksjonskilder. Skanningen (WP-I2a) av alle produksjonskilder fant nøyaktig to: begge laster en lokal drifts-/oppsettsmodul (`.mjs`) via fil-URL fra en KONSTANT sti
+ * (repo-rot + faste segmenter eller en sti-konstant), aldri fra en pakkespesifikator, og ingen av stiene peker inn i connector-sdk. Nøkkelen er den EKSAKTE kallteksten (ikke filnavnet): en endret tekst er et nytt funn, en kopi
+ * i en annen fil gir to forekomster (feiler), og en foreldet oppføring (koden er borte) feiler også. En ny oppføring er en bevisst, begrunnet endring av denne listen.
+ */
+export const REVIEWED_OPAQUE_LOADS: ReadonlyArray<{ readonly form: OpaqueForm; readonly code: string; readonly reason: string }> = [
+  { form: "computed_specifier", code: "import(pathToFileURL(join(REPO_ROOT, \"ops\", \"acceptance\", \"record-evidence.mjs\")).href)", reason: "lokal evidens-modul (ops/acceptance) via fil-URL fra repo-rot + faste segmenter; ingen pakkespesifikator" },
+  { form: "computed_specifier", code: "import(pathToFileURL(SERVICE_ENV_PATH).href)", reason: "lokal oppsettsmodul (infra/local) via fil-URL fra en sti-konstant; ingen pakkespesifikator" }
+];
+
+/** Revisjon av uavgjørbare funn mot den gjennomgåtte listen: ikke-gjennomgåtte funn, og oppføringer som ikke forekommer NØYAKTIG én gang (foreldet eller kopiert). Tom liste = OK. */
+export function auditOpaqueLoads(found: ReadonlyArray<{ readonly where: string; readonly load: OpaqueLoad }>, reviewed: typeof REVIEWED_OPAQUE_LOADS = REVIEWED_OPAQUE_LOADS): string[] {
+  const matches = (load: OpaqueLoad, r: (typeof REVIEWED_OPAQUE_LOADS)[number]): boolean => r.form === load.form && r.code === load.code;
+  const problems: string[] = [];
+  for (const f of found) if (!reviewed.some((r) => matches(f.load, r))) problems.push(`${f.where}: ${f.load.form}: ${f.load.code}`);
+  for (const r of reviewed) {
+    const n = found.filter((f) => matches(f.load, r)).length;
+    if (n !== 1) problems.push(`gjennomgått oppføring forekommer ${n} ganger (må være nøyaktig 1): ${r.code}`);
+  }
+  return problems;
 }
 
 /** Er spesifikatoren (fra `fromFile`) en vei til SDK-ets test-/harness-kode? Pakkens eneste lovlige produksjonsinngang er `@jarvis/connector-sdk` (hovedinngangen); ALT under den (`/testing` er den eneste som finnes) og alle relative stier inn i `src/testing`, `src/contract/`, `test/` eller `scripts/` er brudd. */
@@ -209,14 +303,82 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
     const fine: Array<[string, string]> = [
       ["hovedinngangen", `import { validateConnectorManifest } from "@jarvis/connector-sdk";`], ["kommentar", `// import "${T}";\n/* import x from "${T}" */`],
       ["vanlig streng", `const s = "${T}"; console.log(\`${T}\`);`], ["annen pakkes /testing", `import { x } from "@jarvis/core/testing";`],
-      ["relativ til hovedbarrelen", `import { x } from "../../../modules/connector-sdk/src/index.ts";`], ["ikke-literal", "const n = 'testing'; await import(`@jarvis/connector-sdk/${n}`);"]
+      ["relativ til hovedbarrelen", `import { x } from "../../../modules/connector-sdk/src/index.ts";`]
     ];
     for (const [label, code] of fine) expect(hits(code), label).toEqual([]);
   });
 
-  it("kjente grenser (ærlig): en beregnet spesifikator (`import(`...${n}`)`) kan ingen statisk analyse se - kun literale spesifikatorer dekkes", () => {
-    const from = join(ROOT, "apps", "api", "src", "x.ts");
-    expect(moduleSpecifiers(from, "await import(`@jarvis/connector-sdk/${n}`);")).toEqual([]);
+  // WP-I2a (vakt 3c): en beregnet spesifikator ble før stille godtatt («kjente grenser»). Nå er den, og aliasene som skjuler innlastingen, et FUNN som må være gjennomgått en for en.
+  it("ingen produksjonskilde har en modulinnlasting statisk analyse ikke kan avgjøre (beregnet spesifikator, require-alias, lagret createRequire, eval/new Function), unntatt de to gjennomgåtte - hver forekommer nøyaktig én gang", () => {
+    const found: Array<{ where: string; load: OpaqueLoad }> = [];
+    for (const f of files) for (const load of opaqueModuleLoads(f, readFileSync(f, "utf8"))) found.push({ where: `${relative(ROOT, f)}:${load.line}`, load });
+    expect(auditOpaqueLoads(found)).toEqual([]);
+    expect(found.length).toBe(REVIEWED_OPAQUE_LOADS.length);
+    expect(REVIEWED_OPAQUE_LOADS.every((r) => r.reason.length > 20)).toBe(true);
+  });
+
+  const asScan = (code: string, file = join(ROOT, "apps", "api", "src", "x.ts")): OpaqueLoad[] => opaqueModuleLoads(file, code);
+
+  it("vakten avviser hver konstruert uavgjørbar form (beregnet mal, variabel, sammenslåing, spread, manglende argument, alias, lagret createRequire, eval, new Function)", () => {
+    const violations: Array<[string, string, OpaqueForm]> = [
+      ["mal med innsetting", "await import(`@jarvis/connector-sdk/${n}`);", "computed_specifier"],
+      ["variabel", "const spec = pick(); await import(spec);", "computed_specifier"],
+      ["sammenslåing", 'const m = require("@jarvis/connector-sdk/" + n);', "computed_specifier"],
+      ["require.resolve beregnet", "require.resolve(name);", "computed_specifier"],
+      ["import.meta.resolve beregnet", "import.meta.resolve(name);", "computed_specifier"],
+      ["module.require beregnet", "module.require(name);", "computed_specifier"],
+      ["createRequire(...)(beregnet)", "createRequire(import.meta.url)(name);", "computed_specifier"],
+      ["spread", "await import(...args);", "computed_specifier"],
+      ["manglende argument", "require();", "computed_specifier"],
+      ["fil-URL-import fra variabel", "await import(pathToFileURL(somePath).href);", "computed_specifier"],
+      ["alias: const r = require", 'const r = require; r("x");', "require_alias"],
+      ["alias: sendt videre", "load(require);", "require_alias"],
+      ["alias: kortform i objekt", "const o = { require };", "require_alias"],
+      ["alias: tilordning", "let r; r = require;", "require_alias"],
+      ["lagret createRequire under annet navn", "const make = createRequire(import.meta.url);", "stored_require_factory"],
+      ["createRequire sendt videre", "register(createRequire(import.meta.url));", "stored_require_factory"],
+      ["createRequire brukt som verdi", "const f = createRequire;", "stored_require_factory"],
+      ["createRequire omdøpt ved import", 'import { createRequire as cr } from "node:module";', "stored_require_factory"],
+      ["eval", 'eval("1 + 1");', "dynamic_code"],
+      ["globalThis.eval", 'globalThis.eval("1 + 1");', "dynamic_code"],
+      ["new Function", 'const f = new Function("return 1");', "dynamic_code"],
+      ["Function uten new", 'const f = Function("return 1");', "dynamic_code"]
+    ];
+    for (const [label, code, form] of violations) {
+      const forms = asScan(code).map((l) => l.form);
+      expect(forms, label).toContain(form);
+    }
+  });
+
+  it("vakten flagger IKKE det som er analyserbart: literale spesifikatorer, `const require = createRequire(...)`, createRequire(...)(literal), og navn som bare ligner (require som felt/parameter/metode, evaluate, Function som type)", () => {
+    const fine: Array<[string, string]> = [
+      ["literal import()", 'await import("node:fs");'], ["literal mal uten innsetting", "await import(`node:fs`);"], ["literal require", 'const m = require("node:fs");'],
+      ["require.resolve literal", 'require.resolve("node:fs");'], ["import.meta.resolve literal", 'import.meta.resolve("node:fs");'], ["createRequire(...)(literal)", 'createRequire(import.meta.url)("node:fs");'],
+      ["const require = createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("node:fs");'],
+      ["member.createRequire kalt med en gang", 'Module.createRequire(import.meta.url)("node:fs");'],
+      ["require som feltnavn", "const o = { require: 1 }; o.require;"], ["require som parameternavn (deklarasjon)", "function f(require: number) { return 1; }"],
+      ["require som metodenavn", "class A { require() { return 1; } }"], ["require.cache (medlemsoppslag)", "const c = require.cache;"],
+      ["evaluate er ikke eval", "evaluate(x); const evalResult = 1;"], ["Function som type", "const f: Function = () => 1; type G = Function;"], ["import type", 'import type { X } from "node:fs";'],
+      ["export uten kilde", "export { a };\nexport const b = 1;"], ["import.meta.url (ikke et kall)", "const u = import.meta.url;"]
+    ];
+    for (const [label, code] of fine) expect(asScan(code), label).toEqual([]);
+  });
+
+  it("revisjonen mot den gjennomgåtte listen: en endret tekst, en annen form og en kopi gir funn, og en foreldet oppføring feiler (selvtest på konstruerte funn)", () => {
+    const [a, b] = REVIEWED_OPAQUE_LOADS as readonly [(typeof REVIEWED_OPAQUE_LOADS)[number], (typeof REVIEWED_OPAQUE_LOADS)[number]];
+    const at = (where: string, form: OpaqueForm, code: string): { where: string; load: OpaqueLoad } => ({ where, load: { line: 1, form, code } });
+    const clean = [at("a.ts:1", a.form, a.code), at("b.ts:1", b.form, b.code)];
+    expect(auditOpaqueLoads(clean)).toEqual([]);
+    expect(auditOpaqueLoads([...clean, at("c.ts:3", "computed_specifier", "import(spec)")]).length, "nytt funn").toBe(1);
+    expect(auditOpaqueLoads([clean[0]!, at("b.ts:1", b.form, `${b.code} `)]).length, "endret tekst: nytt funn + foreldet oppføring").toBe(2);
+    expect(auditOpaqueLoads([...clean, at("kopi.ts:9", a.form, a.code)]).length, "kopi i en annen fil").toBe(1);
+    expect(auditOpaqueLoads([clean[0]!]).length, "foreldet oppføring (koden er borte)").toBe(1);
+    expect(auditOpaqueLoads([clean[0]!, at("b.ts:1", "dynamic_code", b.code)]).length, "samme tekst, annen form").toBe(2);
+  });
+
+  it("kjente grenser (ærlig): det statisk analyse fortsatt ikke ser - en `Function`/`eval` bak et alias, `globalThis[...]`, `process.binding`, barnprosesser - dekkes ikke; vakten er en regresjonssperre, ikke et sandkassebevis", () => {
+    expect(asScan("const F = Function; const f = new F('return 1');")).toEqual([]);
+    expect(asScan("const e = globalThis['ev' + 'al']; e('1');")).toEqual([]);
   });
 });
 

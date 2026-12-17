@@ -1,6 +1,7 @@
 import { CONNECTOR_REGISTRY, type ConnectorDefinition } from "@jarvis/tool-gateway";
 import { buildManifestCatalogue, type Catalogue, type CatalogueInput } from "./catalogue.ts";
 import { SKELETON_BASELINE } from "./manifests/index.ts";
+import { SKELETON_BASELINE_FROZEN } from "./manifests/skeleton-frozen.ts";
 import { DECISION_ID_PATTERN, isUnknown, safeIdentifier, type ConnectorManifest } from "./manifest.ts";
 import { validateConnectorManifest, type ManifestIssue } from "./validate.ts";
 
@@ -9,9 +10,9 @@ import { validateConnectorManifest, type ManifestIssue } from "./validate.ts";
  *
  * ÆRLIG OM HVA DEN GARANTERER (review M5): et skeleton avledes AUTOMATISK for hver registeroppføring (`derive.ts`), så en registeroppføring uten manifest kan ikke oppstå - vakten kan derfor ikke kreve at et manifest
  * «følger med» i den forstand. Det den kan kreve er at en NY BYGD connector ikke slipper stille inn med bare et skeleton: den må ha et FULLT manifest eller en bevisst oppføring i `SKELETON_BASELINE`
- * (`built_connector_unreviewed`). Baselinen er ment å krympe, men det er en KONVENSJON, ikke noe vakten håndhever: `skeleton_baseline_stale` sjekker at hver oppføring fortsatt er en bygd registeroppføring uten fullt
- * manifest (en id som ikke finnes, en backlog-oppføring eller en connector som nå har fullt manifest), men IKKE at listen aldri VOKSER. Å legge en id til er den dokumenterte, synlige utveien (én linje i PR-diffen,
- * med begrunnelse i PR-en), og en ny connector kan også registreres som `backlog` for å slippe unna. En frosset legacy-liste (en committet kopi av de nåværende id-ene som bare kan fjernes fra) er DEFERRED (runbook §11).
+ * (`built_connector_unreviewed`). Baselinen skal bare krympe, og fra WP-I2a HÅNDHEVES det: `skeleton_baseline_grew` feiler når baselinen har en id som ikke står i den frosne kopien (`SKELETON_BASELINE_FROZEN`,
+ * `manifests/skeleton-frozen.ts`; selve kopien er låst av en pinne i `guard.test.ts`). `skeleton_baseline_stale` sjekker at hver oppføring fortsatt er en bygd registeroppføring uten fullt manifest (en id som ikke finnes,
+ * en backlog-oppføring eller en connector som nå har fullt manifest). Å utvide den frosne listen krever en navngitt D-beslutning; en ny connector kan også registreres som `backlog` for å slippe unna (backlog er ikke bygget).
  *
  * Reglene (kap. 10 + CLAUDE.md regel 11/12 + Appendiks B):
  *  - hver bygd registeroppføring har et fullt manifest eller står i den committede skeleton-baselinen; alle manifester (også avledede skeletons) er gyldige med eier, tillitsklasse og risikoklasse per handling;
@@ -19,8 +20,13 @@ import { validateConnectorManifest, type ManifestIssue } from "./validate.ts";
  *  - ingen manifest refererer en hemmelighets VERDI (kun hvelvreferanser);
  *  - en skrivekapabel connector uten idempotensinfo feiler;
  *  - et håndskrevet manifest har ingen drift mot registeret (handlingsmengde og alle avledbare fakta), er ikke foreldreløst og ikke dobbelt.
- * Grense: «finnes» betyr at filen/beslutningen eksisterer - vakten leser ikke innholdet i runbook eller tester (en tom fil teller; se runbook §11, DEFERRED).
- * Vakten svekker aldri en regel stille: en regel som ikke kan evalueres (ugyldig inndata) er et brudd, ikke en hopp-over.
+ * Bevisinnhold (WP-I2a): en teststi som finnes er ikke nok. Hver teststi i et fullt manifest må NEVNE connectoren (`test_evidence_unrelated`), og for kategoriene som påstår handlingsnivå-bevis (`fake_adapter`, `contract`,
+ * `live_smoke`) må minst én sti per kategori nevne minst én av manifestets handlinger (`test_evidence_without_action`). Skillet er separator- og store/små-bokstavs-uavhengig («createIssue», «create_issue» og «create-issue» er samme navn).
+ * ÆRLIG GRENSE: et nevn beviser at filen HANDLER OM connectoren, ikke at den dekker noe - en kommentar som nevner navnet er nok, og et kort/vanlig ord som connector-id (f.eks. `make`) nevnes nesten overalt. Det stopper en feil
+ * eller urelatert sti, ikke en villet omgåelse (den er synlig i diffen). authority/recovery/security er mekanismebevis (hvem får, hva rulles tilbake, SSRF/rate/signatur) som med rette går gjennom domenetjenester uten å nevne
+ * connector-handlinger ved navn; for dem kreves bare connector-nevnet (målt mot de tre fulle manifestene: runbook WPI2_CONNECTOR_SDK_COMPLETION).
+ * Grense: «finnes» betyr at filen/beslutningen/runbooken eksisterer og har synlig innhold; runbooken leses ikke (at den nevner connectoren er DEFERRED, runbook §11).
+ * Vakten svekker aldri en regel stille: en regel som ikke kan evalueres (ugyldig inndata, en bevisfil som ikke kan leses) er et brudd, ikke en hopp-over.
  */
 
 export const GUARD_RULES = [
@@ -28,7 +34,9 @@ export const GUARD_RULES = [
   "runbook_not_declared", "runbook_file_missing", "test_evidence_without_path", "test_file_missing", "secret_value_in_manifest", "write_capable_without_idempotency",
   "manifest_drift", "orphan_manifest", "duplicate_manifest",
   // Review M5/M3: den meningsfulle registerregelen (skeleton-baselinen) og beslutningsreferansen.
-  "built_connector_unreviewed", "skeleton_baseline_stale", "decision_ref_missing"
+  "built_connector_unreviewed", "skeleton_baseline_stale", "decision_ref_missing",
+  // WP-I2a: baselinen kan ikke vokse (frosset kopi), og testbevis må handle om connectoren/handlingene.
+  "skeleton_baseline_grew", "test_evidence_unrelated", "test_evidence_without_action"
 ] as const;
 export type GuardRule = (typeof GUARD_RULES)[number];
 
@@ -46,8 +54,12 @@ export interface GuardInput extends Omit<CatalogueInput, "authored"> {
   fileExists: (repoRelativePath: string) => boolean;
   /** Finnes beslutningen (`D-109`) i beslutningsloggen? (Injisert, som `fileExists`; påkrevd fordi en regel som ikke kan evalueres ikke skal hoppes over.) */
   decisionExists: (decisionId: string) => boolean;
+  /** Teksten i en bevisfil (repo-relativ sti, UTF-8), eller `null` når den ikke kan leses. Påkrevd (som `fileExists`): innholdsreglene kan ikke hoppes over, og `null` er et brudd. */
+  readEvidence: (repoRelativePath: string) => string | null;
   /** Den committede skeleton-baselinen (standard: `SKELETON_BASELINE`). Kun testene overstyrer den. */
   skeleton_baseline?: readonly string[];
+  /** Den frosne øvre grensen for baselinen (standard: `SKELETON_BASELINE_FROZEN`). Kun testene overstyrer den. */
+  skeleton_baseline_frozen?: readonly string[];
 }
 
 export interface GuardReport {
@@ -112,8 +124,20 @@ function issueViolations(id: string | null, issues: readonly ManifestIssue[], ou
   }
 }
 
-/** Runbook- og testbevis-stier i et FULLT manifest må finnes, og beslutningene som loggførte D-64-porten likeså (vakten leser aldri innholdet, bare eksistens). */
-function evidenceViolations(m: ConnectorManifest, fileExists: (p: string) => boolean, decisionExists: (id: string) => boolean, out: GuardViolation[]): void {
+/** Skiller (store/små bokstaver, understrek, bindestrek, punktum, mellomrom) ut av en tekst: «createIssue», «create_issue» og «create-issue» blir alle «createissue». Brukt av innholdsreglene for testbevis. */
+const compactName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Handlingens korte navn: etter første punktum (`github.merge_pr` -> `merge_pr`), uten punktum hele nøkkelen. */
+const shortActionName = (key: string): string => key.slice(key.indexOf(".") + 1);
+
+/**
+ * Kategoriene som påstår HANDLINGSNIVÅ-bevis: kittet og fake-en kjører handlingene, og smoke-testen kaller dem. Minst én sti per kategori må nevne minst én av manifestets handlinger.
+ * authority/recovery/security er mekanismebevis og krever bare connector-nevnet (se vaktens header: ærlig grense).
+ */
+const ACTION_EVIDENCE_CATEGORIES: readonly string[] = ["fake_adapter", "contract", "live_smoke"];
+
+/** Runbook- og testbevis-stier i et FULLT manifest må finnes, og beslutningene som loggførte D-64-porten likeså. Teststier leses i tillegg (WP-I2a): de må nevne connectoren, og handlingsnivå-kategoriene minst én handling. */
+function evidenceViolations(m: ConnectorManifest, fileExists: (p: string) => boolean, readEvidence: (p: string) => string | null, decisionExists: (id: string) => boolean, out: GuardViolation[]): void {
   const id = m.identity.id;
   for (const ref of m.core_boundary.decision_refs ?? []) {
     if (!decisionExists(ref)) out.push({ rule: "decision_ref_missing", connector_id: id, path: "core_boundary.decision_refs", message: `beslutningen ${ref} finnes ikke i beslutningsloggen (DECISIONS_AND_ASSUMPTIONS.md)` });
@@ -121,10 +145,31 @@ function evidenceViolations(m: ConnectorManifest, fileExists: (p: string) => boo
   const rb = m.operations.runbook;
   if (isUnknown(rb)) out.push({ rule: "runbook_not_declared", connector_id: id, path: "operations.runbook", message: "et fullt manifest må oppgi en runbook" });
   else if (!fileExists(rb.path)) out.push({ rule: "runbook_file_missing", connector_id: id, path: "operations.runbook.path", message: `runbooken finnes ikke: ${rb.path}` });
+  const connectorName = compactName(id);
+  const actionNames = m.actions.map((a) => compactName(shortActionName(a.key))).filter((n) => n.length > 0);
   for (const [name, t] of Object.entries(m.tests)) {
     if (isUnknown(t)) continue;
     if (t.status === "present" && t.paths.length === 0) out.push({ rule: "test_evidence_without_path", connector_id: id, path: `tests.${name}`, message: "«present» krever minst én teststi" });
-    t.paths.forEach((p, i) => { if (!fileExists(p)) out.push({ rule: "test_file_missing", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen finnes ikke: ${p}` }); });
+    let readable = 0;
+    let namesAnAction = false;
+    t.paths.forEach((p, i) => {
+      if (!fileExists(p)) {
+        out.push({ rule: "test_file_missing", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen finnes ikke: ${p}` });
+        return;
+      }
+      const text = readEvidence(p);
+      if (text === null) {
+        out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen kunne ikke leses som tekst (for stor, ikke lesbar eller ikke en vanlig fil), så innholdet er ikke kontrollert: ${p}` });
+        return;
+      }
+      readable += 1;
+      const flat = compactName(text);
+      if (!flat.includes(connectorName)) out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen nevner ikke connectoren «${id}» - et bevis som ikke handler om connectoren er ikke bevis: ${p}` });
+      if (actionNames.some((n) => flat.includes(n))) namesAnAction = true;
+    });
+    if (ACTION_EVIDENCE_CATEGORIES.includes(name) && readable > 0 && !namesAnAction) {
+      out.push({ rule: "test_evidence_without_action", connector_id: id, path: `tests.${name}`, message: `ingen av testfilene under «${name}» nevner en eneste av manifestets ${actionNames.length} handlinger - beviset må handle om handlingene, ikke bare connectoren` });
+    }
   }
 }
 
@@ -136,7 +181,8 @@ const isBuilt = (c: ConnectorDefinition): boolean => c.category !== "backlog" &&
 
 /** Revisjonen over en ferdig bygd katalog. Ren; brukes av `runManifestGuard` og direkte av mutasjonstestene. */
 export function auditManifestCatalogue(args: {
-  catalogue: Catalogue; registry: readonly ConnectorDefinition[]; authored: readonly unknown[]; fileExists: (p: string) => boolean; decisionExists: (id: string) => boolean; skeleton_baseline?: readonly string[];
+  catalogue: Catalogue; registry: readonly ConnectorDefinition[]; authored: readonly unknown[]; fileExists: (p: string) => boolean; decisionExists: (id: string) => boolean;
+  readEvidence: (p: string) => string | null; skeleton_baseline?: readonly string[]; skeleton_baseline_frozen?: readonly string[];
 }): GuardViolation[] {
   const out: GuardViolation[] = [];
   const have = new Set(args.catalogue.entries.map((e) => e.connector_id));
@@ -151,6 +197,11 @@ export function auditManifestCatalogue(args: {
   const authoredIds = new Set(args.authored.map((raw) => at(raw, "identity", "id")).filter((id): id is string => typeof id === "string"));
   for (const c of args.registry) {
     if (isBuilt(c) && levelOf.get(c.id) !== "full" && !authoredIds.has(c.id) && !baseline.has(c.id)) out.push({ rule: "built_connector_unreviewed", connector_id: c.id, path: "", message: "bygd connector uten fullt manifest og uten oppføring i SKELETON_BASELINE: lag et fullt manifest (anbefalt; legg det i FULL_MANIFESTS), eller legg id-en bevisst til i SKELETON_BASELINE (src/manifests/index.ts) med begrunnelse i PR-en" });
+  }
+  // WP-I2a: baselinen kan bare krympe - hver id i den må stå i den frosne kopien. Å legge en id til i baselinen alene (for å gjøre `built_connector_unreviewed` grønn) er nå et brudd.
+  const frozen = new Set(args.skeleton_baseline_frozen ?? SKELETON_BASELINE_FROZEN);
+  for (const id of [...baseline].sort()) {
+    if (!frozen.has(id)) out.push({ rule: "skeleton_baseline_grew", connector_id: safeIdentifier(id), path: "", message: "SKELETON_BASELINE har en id som ikke står i den frosne listen (SKELETON_BASELINE_FROZEN): baselinen kan bare krympe. En ny connector må ha et fullt manifest (FULL_MANIFESTS); å utvide den frosne listen krever en navngitt D-beslutning" });
   }
   for (const id of [...baseline].sort()) {
     const c = registryById.get(id);
@@ -167,7 +218,7 @@ export function auditManifestCatalogue(args: {
     issueViolations(id, v.issues, out);
     if (v.manifest !== null) {
       if (v.manifest.completeness !== "full") out.push({ rule: "authored_manifest_not_full", connector_id: id, path: "completeness", message: "et håndskrevet manifest må være «full» (et håndskrevet skeleton ville skjult drift mot det avledede)" });
-      else evidenceViolations(v.manifest, args.fileExists, args.decisionExists, out);
+      else evidenceViolations(v.manifest, args.fileExists, args.readEvidence, args.decisionExists, out);
     }
   }
   // Alle manifestene i katalogen (inkl. avledede skeletons): gyldige, med eier/tillit/risiko, og uten drift.
@@ -188,7 +239,11 @@ export function runManifestGuard(input: GuardInput): GuardReport {
   const registry = input.registry ?? CONNECTOR_REGISTRY;
   const validAuthored = input.authored.map((raw) => validateConnectorManifest(raw).manifest).filter((m): m is ConnectorManifest => m !== null);
   const catalogue = buildManifestCatalogue({ ...input, registry, authored: validAuthored });
-  const violations = auditManifestCatalogue({ catalogue, registry, authored: input.authored, fileExists: input.fileExists, decisionExists: input.decisionExists, ...(input.skeleton_baseline !== undefined ? { skeleton_baseline: input.skeleton_baseline } : {}) });
+  const violations = auditManifestCatalogue({
+    catalogue, registry, authored: input.authored, fileExists: input.fileExists, decisionExists: input.decisionExists, readEvidence: input.readEvidence,
+    ...(input.skeleton_baseline !== undefined ? { skeleton_baseline: input.skeleton_baseline } : {}),
+    ...(input.skeleton_baseline_frozen !== undefined ? { skeleton_baseline_frozen: input.skeleton_baseline_frozen } : {})
+  });
   // Arbeidslisten gjelder KUN connectorer som fortsatt er skeletons: en connector med fullt manifest har ingen ukjent-markører å lukke (review: den ble før telt fra det avledede skeletonet også).
   const unknown_fields_by_connector: Record<string, number> = {};
   for (const e of catalogue.entries) if (e.level === "skeleton") unknown_fields_by_connector[e.connector_id] = validateConnectorManifest(e.manifest).unknown_paths.length;
@@ -215,8 +270,11 @@ export function decisionLogHasRow(log: string, id: string): boolean {
   return DECISION_ID_PATTERN.test(id) && new RegExp(`^\\| ${id} \\|`, "m").test(log);
 }
 
-/** Manifestfiler (basenavn uten `.ts`, uten `index`) som ikke svarer til noe registrert håndskrevet manifest: en glemt registrering i `FULL_MANIFESTS`. */
+/** Filene i `src/manifests/` som IKKE er håndskrevne manifester: barrelen og den frosne baselinen (WP-I2a). Alt annet må svare til et registrert manifest. */
+const NON_MANIFEST_FILES: readonly string[] = ["index.ts", "skeleton-frozen.ts"];
+
+/** Manifestfiler (basenavn uten `.ts`, uten `NON_MANIFEST_FILES`) som ikke svarer til noe registrert håndskrevet manifest: en glemt registrering i `FULL_MANIFESTS`. */
 export function unregisteredManifestFiles(fileNames: readonly string[], authoredIds: readonly string[]): string[] {
   const ids = new Set(authoredIds);
-  return fileNames.filter((f) => f.endsWith(".ts") && f !== "index.ts").map((f) => f.slice(0, -3)).filter((base) => !ids.has(base));
+  return fileNames.filter((f) => f.endsWith(".ts") && !NON_MANIFEST_FILES.includes(f)).map((f) => f.slice(0, -3)).filter((base) => !ids.has(base));
 }

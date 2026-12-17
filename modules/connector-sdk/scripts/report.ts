@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FULL_MANIFESTS, SKELETON_BASELINE, decisionLogHasRow, productionConnectorDefinitions, runManifestGuard, safeIdentifier, validateConnectorManifest, type ConnectorManifest } from "../src/index.ts";
+import { FULL_MANIFESTS, SKELETON_BASELINE, SKELETON_BASELINE_FROZEN, decisionLogHasRow, productionConnectorDefinitions, runManifestGuard, safeIdentifier, validateConnectorManifest, type ConnectorManifest } from "../src/index.ts";
 import { errorLabel, runConnectorContract, type ContractAdapter } from "../src/testing.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -23,7 +23,7 @@ const pascal = (id: string): string => id.split("_").map((p) => p.charAt(0).toUp
  * Bevisstrengheten (en eneste implementasjon, brukt av både denne rapporten og CI-porten i `guard.test.ts`): en repo-relativ sti teller som runbook-/testbevis kun hvis den er en VANLIG FIL (ikke en symlenke, ikke en katalog)
  * med innhold som ikke bare er blanke/usynlige tegn. Vakten selv leser aldri innholdet utover dette; uten det var en tom plassholderfil, en fil med ett linjeskift (`touch`/`echo > fil`), en katalog eller en symlenke (som kan peke
  * hvor som helst, også ut av repoet) nok. `lstat`, ikke `stat`: `stat` følger en symlenke og ga `isFile()` for målet. Stiene er allerede låst av skjemaet (`REPO_PATH`: ingen `..`, ingen absolutt sti), så `root` kan ikke forlates.
- * Innholdskrav utover «noe synlig står der» (en `.md`/`.test.ts`-form, at runbooken nevner connector-id, at teststien inneholder en test) er `DEFERRED` (runbook §11).
+ * Innholdskrav på teststier (nevner connectoren/handlingene) er `evidenceText` + vaktens innholdsregler (WP-I2a); at runbooken nevner connector-id, og at teststien inneholder en faktisk test, er fortsatt `DEFERRED` (runbook §11).
  */
 export const evidenceFileExists = (root: string) => (repoRelativePath: string): boolean => {
   try {
@@ -34,6 +34,21 @@ export const evidenceFileExists = (root: string) => (repoRelativePath: string): 
     return st.size > 1_048_576 || /[^\s\p{C}]/u.test(readFileSync(abs, "utf8"));
   } catch {
     return false;
+  }
+};
+
+/**
+ * Teksten i en bevisfil, for vaktens innholdsregler (`test_evidence_unrelated`/`test_evidence_without_action`). Samme strenghet som `evidenceFileExists` (en vanlig fil, aldri en symlenke eller katalog), UTF-8, høyst 4 MiB;
+ * alt annet gir `null`, som vakten melder som brudd (innholdet er da ikke kontrollert - aldri et stille hopp). En eneste implementasjon, brukt av rapporten og CI-porten.
+ */
+export const evidenceText = (root: string) => (repoRelativePath: string): string | null => {
+  try {
+    const abs = join(root, repoRelativePath);
+    const st = lstatSync(abs);
+    if (!st.isFile() || st.size === 0 || st.size > 4_194_304) return null;
+    return readFileSync(abs, "utf8");
+  } catch {
+    return null;
   }
 };
 const decisionLog = (): string => readFileSync(join(ROOT, "docs", "DECISIONS_AND_ASSUMPTIONS.md"), "utf8");
@@ -47,11 +62,11 @@ function guardReport(json: boolean, io: Io): number {
   const log = decisionLog();
   const report = runManifestGuard({
     definitions: productionConnectorDefinitions(), authored: FULL_MANIFESTS,
-    fileExists: evidenceFileExists(ROOT), decisionExists: (id) => decisionLogHasRow(log, id)
+    fileExists: evidenceFileExists(ROOT), readEvidence: evidenceText(ROOT), decisionExists: (id) => decisionLogHasRow(log, id)
   });
   const work = Object.entries(report.coverage.unknown_fields_by_connector).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   if (json) {
-    io.log(JSON.stringify({ ok: report.ok, violations: report.violations, coverage: { ...report.coverage, skeleton_baseline: SKELETON_BASELINE.length } }, null, 2));
+    io.log(JSON.stringify({ ok: report.ok, violations: report.violations, coverage: { ...report.coverage, skeleton_baseline: SKELETON_BASELINE.length, skeleton_baseline_frozen: SKELETON_BASELINE_FROZEN.length } }, null, 2));
     return report.ok ? 0 : 1;
   }
   const c = report.coverage;
