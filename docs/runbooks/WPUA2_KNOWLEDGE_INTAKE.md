@@ -93,7 +93,7 @@ Aktuelle leverandører (alle `NOT_BUILT` her): e-post (Gmail), Google Drive (fil
 - `knowledge_sync_state` tar kildeinstans-id (kan bære en kontoetikett) og tidspunkter, aldri innhold; markørverdier skannes for hemmeligheter før lagring og vises aldri i logg eller i ferskhetsvisningen.
 - Backup/restore: tilstanden er ikke med (§1); etter restore er første synk full.
 
-## 7. NOT VERIFIED (kjøres av Tobias eller i en senere økt)
+## 7. NOT VERIFIED (kjøres av eieren eller i en senere økt)
 
 Verifisert kun mot testdobler og embedded Postgres. Ikke gjort: ekte NAS-mappe (mtime-oppløsning og «racy»-vindu på NAS-filsystemet); ekte Drive-konto (at `modifiedTime`/størrelse endres ved ENHVER innholdsendring); ekte Office-filer og OCR-motor (UA2c, ikke bygget);
 ekte e-postleverandør (at vedleggs-id er stabil mellom `messages.get`-kall, og at antall sider/størrelse er et pålitelig vedleggsavtrykk); at leverandørens delta-API oppfører seg som kontrakten i §5 forutsetter.

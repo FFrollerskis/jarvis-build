@@ -26,7 +26,7 @@ const T1 = "tenant-ua2a-erase-1";
 const T2 = "tenant-ua2a-erase-2";
 
 const identity = (tenant: string, space: MemorySpace = "personal"): IdentityContext => ({
-  person_id: "person-tobias", tenant_id: tenant, memory_space_id: space, session_id: `sess-${tenant}`, device_id: "dev-ua2a-erase", channel: "api", auth_strength: "active"
+  person_id: "person-ua2a-owner", tenant_id: tenant, memory_space_id: space, session_id: `sess-${tenant}`, device_id: "dev-ua2a-erase", channel: "api", auth_strength: "active"
 });
 
 /** Én tilstandsrad (listingmarkør) per (tenant, rom, instans) - skrevet av administratoren, så testen ikke avhenger av portens implementasjon. */
@@ -57,8 +57,8 @@ beforeAll(async () => {
   await adminPool.query("GRANT jarvis_app TO jarvis_ua2a_erase");
   await adminPool.query(`
     INSERT INTO tenants (tenant_id, name, kind) VALUES ('${T1}','E1','person'), ('${T2}','E2','person');
-    INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','${T1}'), ('person-tobias','${T2}');
+    INSERT INTO people (person_id, display_name) VALUES ('person-ua2a-owner','Owner');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-ua2a-owner','${T1}'), ('person-ua2a-owner','${T2}');
     INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES
       ('ms-e1-personal','${T1}','personal'), ('ms-e1-business','${T1}','business'), ('ms-e1-health','${T1}','health'),
       ('ms-e2-personal','${T2}','personal');
@@ -66,7 +66,7 @@ beforeAll(async () => {
   appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_ua2a_erase", password: "pw2" });
   const policy = new PolicyGateway({
     devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(),
-    authority: { owner_person_id: "person-tobias", owner_tenants: [T1, T2] }
+    authority: { owner_person_id: "person-ua2a-owner", owner_tenants: [T1, T2] }
   });
   service = new ErasureService(appPool, policy, new LocalHashEmbedding());
 }, 240_000);
