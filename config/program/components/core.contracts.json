@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.17.0",
+    "version": "0.18.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
