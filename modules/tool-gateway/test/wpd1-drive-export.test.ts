@@ -50,7 +50,8 @@ describe("GoogleDriveTransport.read_document (fetch mocket)", () => {
     nextBody = () => new Response("# notat");
     const result = await transport.invoke("read_document", { document_id: "t1", mime_type: "text/markdown" }, "rt");
     expect(result.data).toEqual({ content: "# notat", content_type: "text/markdown" });
-    expect(calls).toEqual(["https://www.googleapis.com/drive/v3/files/t1?alt=media"]);
+    // Fiksrunde 3 (M2): `files.get` med `alt=media` sender også `supportsAllDrives=true` (filer i delte stasjoner); `files.export` over (kun `mimeType`) gjør det IKKE.
+    expect(calls).toEqual(["https://www.googleapis.com/drive/v3/files/t1?alt=media&supportsAllDrives=true"]);
   });
 
   it("makro-/skript-/kjørbare typer avvises FØR noe hentes (ingen fetch av innholdet), og alt utenfor allowlisten er ustøttet", async () => {

@@ -10,6 +10,7 @@ import { AccessTokenCache, googleAccessToken, microsoftRefreshExchange, type Too
 
 /** Delegerte Graph-scopes for Teams-sending (`ChatMessage.Send`/`ChannelMessage.Send` finnes KUN som delegerte rettigheter - verifisert via søk). Eksakt scope-streng i refresh-forespørselen er UVERIFISERT. */
 const TEAMS_REFRESH_SCOPE = "https://graph.microsoft.com/ChatMessage.Send https://graph.microsoft.com/ChannelMessage.Send offline_access";
+import { underBrake, type BrakeReader } from "./kill-switch-brake.ts";
 import type { ApiDeps } from "./server.ts";
 
 /**
@@ -28,6 +29,11 @@ export interface CommsRuntimeInput {
   readonly secrets: { get(ref: string): Promise<string | null | undefined> };
   readonly clock?: () => Date;
   readonly warn?: (event: Record<string, unknown>) => void;
+  /**
+   * WP-SECFIX4: den DELTE, durable nødbremsen (samme `KillSwitch` som Policy Gateway). Svar-sveipet lager åpne oppfølginger direkte i forretningstjenesten, UTEN ToolGateway, og leser derfor bryteren selv ved hvert tikk: bremsen på (eller ulesbar,
+   * eller ikke koblet inn) = tikket hoppes over og logger `sweep_skipped_kill_switch`. `main.ts` setter den alltid.
+   */
+  readonly killSwitch?: BrakeReader;
 }
 
 export interface CommsRuntime {
@@ -116,13 +122,15 @@ export function buildCommsRuntime(input: CommsRuntimeInput): CommsRuntime {
     // Ubesvarte meldinger -> åpne oppfølginger (V2-pushen leverer dem; dormant uten JARVIS_COMMS_REPLY_SWEEP=on). Idempotent; feil logges.
     if (replySweep) {
       const reply = async (): Promise<void> => {
-        for (const tenantId of tenants) {
-          try {
-            await replySweep.run(tenantId, config.webhook_memory_space, ownerPersonId);
-          } catch (err) {
-            input.warn?.({ msg: "comms_reply_sweep_failed", error: err instanceof Error ? err.message.slice(0, 80) : "unknown" });
+        await underBrake(input.killSwitch, "comms-reply-sweep", async () => {
+          for (const tenantId of tenants) {
+            try {
+              await replySweep.run(tenantId, config.webhook_memory_space, ownerPersonId);
+            } catch (err) {
+              input.warn?.({ msg: "comms_reply_sweep_failed", error: err instanceof Error ? err.message.slice(0, 80) : "unknown" });
+            }
           }
-        }
+        });
       };
       setInterval(() => void reply(), 30 * 60_000).unref();
     }

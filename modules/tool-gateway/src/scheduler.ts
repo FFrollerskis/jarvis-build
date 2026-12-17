@@ -21,6 +21,21 @@ export const DAILY_SCHEDULER_CLAIM_LEASE_MINUTES = 15;
 export const DAILY_BRIEF_JOB_NAME = "daily-brief";
 
 /**
+ * WP-SECFIX4 (fiksrunde 1, F5): fast markør i `scheduler_state.last_error` for en daglig kjøring som nødbremsen hoppet over. Raden har OGSÅ `completed_at` (dagen er avsluttet: ingen nytt forsøk, ingen automatisk innhenting
+ * når bremsen frigjøres), så den leses aldri som en feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`), men heller ikke som en vanlig fullføring: `scheduler-health.ts` viser den som `skipped`. En jobb som kjørte har `last_error` NULL.
+ */
+export const SKIPPED_KILL_SWITCH_MARKER = "skipped_kill_switch";
+
+/** Utfallet `deliver` gir når nødbremsen hoppet over kjøringen (`skippedUnlessRan` i `apps/api/src/kill-switch-brake.ts` bygger det). Alt annet `deliver` returnerer er en vanlig fullføring. */
+export interface ScheduledSkip {
+  readonly skipped: "kill_switch";
+}
+
+function isScheduledSkip(outcome: unknown): outcome is ScheduledSkip {
+  return typeof outcome === "object" && outcome !== null && (outcome as { skipped?: unknown }).skipped === "kill_switch";
+}
+
+/**
  * WP-K (D-471, JARVIS-054): det en planlagt kjøring bærer inn i jobben. `task_id`/`trace_id` (se `RunCorrelation`) sendes videre til `ToolGateway.execute()` av jobber som kaller verktøy som
  * `person_id: "system"`, slik at revisjonsrader og policy-avgjørelser fra samme kjøring kan knyttes til jobben og forsøket som skrev dem. `deliver()` kan fortsatt deklareres uten parameter.
  */
@@ -90,6 +105,18 @@ export class DailyScheduler {
   }
 
   /**
+   * WP-SECFIX4 (F5): dagens kjøring ble hoppet over av nødbremsen. Avslutter dagen (`completed_at`, `retry_after` tømmes: ingen nytt forsøk) og skriver markøren i `last_error`, slik at raden ikke ser ut som en vanlig fullføring.
+   * En rad som allerede er fullført (en annen instans rakk å kjøre jobben) overskrives aldri med en hoppet-markør.
+   */
+  async markSkipped(): Promise<void> {
+    const { date } = this.localNow();
+    await this.pool.query(
+      "UPDATE scheduler_state SET completed_at = now(), retry_after = NULL, last_error = $3 WHERE job_name = $1 AND run_date = $2 AND completed_at IS NULL",
+      [this.jobName, date, SKIPPED_KILL_SWITCH_MARKER]
+    );
+  }
+
+  /**
    * D-442: forny claimet mens jobben kjorer. Uten dette regnes en legitimt lang kjoering (reembed etter modellbytte, LLM-retensjon, mange bank-sider) som hengt naar claimet er
    * eldre enn lease: neste tick starter da en SAMTIDIG kjoering av samme jobb, og helse-leseren (D-443) viser den som `stalled`/`gave_up` mens den fortsatt jobber.
    */
@@ -119,8 +146,9 @@ export class DailyScheduler {
   /**
    * Kjoer i intervall: leverer maks en gang per dag, reboot-/multi-instans-trygt. `heartbeatMs` (D-442) styrer hvor ofte claimet fornyes mens `deliver()` kjorer.
    * WP-K (JARVIS-054): `deliver` får kjøringens `ScheduledRun` (oppgave-/spor-ID) - en jobb som ikke trenger den kan fortsatt deklareres uten parameter.
+   * WP-SECFIX4 (F5): `deliver` kan returnere `{ skipped: "kill_switch" }` (nødbremsen hoppet over kjøringen): dagen avsluttes da som hoppet over (`markSkipped`), ikke som en vanlig fullføring. Alt annet `deliver` returnerer er en vanlig fullføring.
    */
-  start(deliver: (run: ScheduledRun) => Promise<void>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
+  start(deliver: (run: ScheduledRun) => Promise<void | ScheduledSkip>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
     const timer = setInterval(() => void (async () => {
       const run = await this.claimTodayRun();
       if (run !== null) {
@@ -128,8 +156,9 @@ export class DailyScheduler {
         heartbeat.unref();
         try {
           // WP-MC5b fiks-runde 1 (B-M1): med vault v2 PÅ (observe/enforce) kjører sveipet i `scheduled`-skopet (`job-scope.ts`), og alle verktøykall det gjør arver klassen; med flagget AV er dette en ren gjennomkjøring (identisk med main).
-          await runScheduledJob(this.jobName, () => deliver(run));
-          await this.markCompleted();
+          const outcome = await runScheduledJob(this.jobName, () => deliver(run));
+          if (isScheduledSkip(outcome)) await this.markSkipped();
+          else await this.markCompleted();
         } catch (err) {
           // D-393 (JARVIS-027): planlegg retry foer feilen logges av sikkerhetsnettet under (feil i selve markFailed maa ikke skjule originalfeilen).
           await this.markFailed(err instanceof Error ? err.message : String(err)).catch(() => undefined);

@@ -52,7 +52,7 @@ function rig(mode: ClassCMode): { gw: ToolGateway; run(tool: string, action: str
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     ...(mode === "off" ? {} : { classCPipeline: createClassCPipeline({ mode, adapters: defaultClassCAdapters(), readbackRetryDelayMs: 1 }) })
   });
-  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") })) gw.register(def);
+  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") }, { classCExtensions: true })) gw.register(def);
   return {
     gw,
     run: (tool, action, parameters, key = `fix1-ad-${(counter += 1)}-${Math.random().toString(36).slice(2)}`) => gw.execute({ identity: HARNESS_IDENTITY, tool_id: tool, action, parameters, idempotency_key: key })
@@ -258,23 +258,25 @@ describe("B-L3: idempotent PR-treff avhenger IKKE av ordlyden i 422-meldingen (d
   });
 });
 
-describe("B-L5: PR-tittel og Drive-filnavn står aldri som fritekst i audit eller ledger (avtrykk + lengde)", () => {
+describe("B-L5: PR-tittel og Drive-filnavn står aldri som fritekst i audit eller ledger (PR-tittel: avtrykk + lengde; Drive-filnavn: nøklet avtrykk, F-7)", () => {
   it("create_pr, create_file, rename, move og trash: verken tittel eller navn finnes i noen audit-rad eller ledger-kolonne; avtrykkene er de forventede", async () => {
     const r = rig("enforce");
     const w = await mark();
     const title = "Kundenavn AS kontrakt 2026";
-    const name = "Personlig fil Kari.txt";
+    const name = "Personlig fil Alfa.txt";
     expect((await r.run("github", "create_pr", { ...PR, title })).ok).toBe(true);
     const created = (await r.run("drive", "create_file", { name, content: "x", parent_folder_id: "folder-b" })) as { ok: boolean; external_id: string };
     expect(created.ok).toBe(true);
-    expect((await r.run("drive", "rename", { file_id: created.external_id, new_name: "Nytt navn Ola.txt" })).ok).toBe(true);
+    expect((await r.run("drive", "rename", { file_id: created.external_id, new_name: "Nytt navn Beta.txt" })).ok).toBe(true);
     expect((await r.run("drive", "move", { file_id: created.external_id, new_parent_folder_id: "folder-a" })).ok).toBe(true);
     expect((await r.run("drive", "trash", { file_id: created.external_id })).ok).toBe(true);
     const text = JSON.stringify(await auditSince(w)) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state, postcondition_reason FROM tool_executions")).rows);
-    for (const secretText of [title, name, "Nytt navn Ola.txt", "Kundenavn", "Kari", "Ola"]) expect(text, secretText).not.toContain(secretText);
-    expect(text).toContain(fp(title).sha256_12);
-    expect(text).toContain(fp(name).sha256_12);
-    expect(text).toContain(fp("Nytt navn Ola.txt").sha256_12);
+    for (const secretText of [title, name, "Nytt navn Beta.txt", "Kundenavn", "Alfa", "Beta"]) expect(text, secretText).not.toContain(secretText);
+    expect(text).toContain(fp(title).sha256_12); // PR-tittelen beholder `{sha256_12, length}` (utsatt, DEFERRED: GitHub-adapteren)
+    // F-7: Drive-filnavn er NØKLEDE avtrykk: det usaltede avtrykket en angriper kan regne ut finnes ikke i beviset, men et nøklet avtrykk gjør det
+    expect(text).not.toContain(fp(name).sha256_12);
+    expect(text).not.toContain(fp("Nytt navn Beta.txt").sha256_12);
+    expect(text).toContain("hmac_12");
   });
 
   it("en tittel som ser likt ut men er ulik gir et annet avtrykk: en leverandør som endrer tittelen er mismatch (sammenligning på avtrykk)", async () => {

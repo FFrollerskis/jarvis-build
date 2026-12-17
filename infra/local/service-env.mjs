@@ -581,6 +581,8 @@ export const SERVICE_ENV = {
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",
     // D-403: egen Whisper-server (privat adresse) med lokal fallback.
-    "JARVIS_STT_REMOTE_URL", "JARVIS_STT_REMOTE_MODEL", "JARVIS_STT_REMOTE_TIMEOUT_MS", "JARVIS_WHISPER_LANG"],
+    "JARVIS_STT_REMOTE_URL", "JARVIS_STT_REMOTE_MODEL", "JARVIS_STT_REMOTE_TIMEOUT_MS", "JARVIS_WHISPER_LANG",
+    // WP-SECFIX10 (G1-G3): Origin-tillatt-liste for tale-WebSocket (eksakte opprinnelser, kommaseparert), betrodde proxy-adresser for X-Forwarded-For og ekko-vinduet (ms, 0 = av). Ingen hemmeligheter; alle tomme/standard uten verdi.
+    "JARVIS_VOICE_ALLOWED_ORIGINS", "JARVIS_VOICE_TRUSTED_PROXIES", "JARVIS_VOICE_ECHO_WINDOW_MS"],
   browser: ["JARVIS_BROWSER_GATEWAY_TOKEN_SECRET", "JARVIS_BROWSER_GATEWAY_PORT"]
 };

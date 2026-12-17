@@ -8,8 +8,11 @@ import { INCIDENT_PRODUCER_MEMORY_SPACE } from "./incident-producers.ts";
 
 /**
  * WP-E1 (UA-5, JARVIS-068): datakilden for `executive.get_infra_status`. Leser KUN eksisterende tabeller som app-rollen under RLS (`incidents`, `incident_transitions`, `incident_evidence`,
- * `infra_executions`, `incident_producer_runs`) - ingen ny tabell, ingen ekstern kall. Kun tall, titler, faser og pekere: BEVISTEKST og hendelses-fritekst forlater aldri databasen her (en produsent-
- * tittel er en fast mal, en manuell tittel er eierens egen). Hver del feiler for seg selv (`errors`), aldri hele rapporten.
+ * `infra_executions`, `incident_producer_runs`) - ingen ny tabell, ingen ekstern kall. Kun tall, titler, faser og pekere: BEVISTEKST forlater aldri databasen her. Hver del feiler for seg selv (`errors`), aldri hele rapporten.
+ *
+ * Fiksrunde 2 (F5, korrigert påstand): en produsent-tittel er en MAL, men malen setter inn verdier fra kilden (repo og gren for en feilet utrulling, Sentry-prosjekt og -kode), og produsentenes siste feil (`last_error`) kan gjengi en
+ * leverandørfeilkode. Det er derfor IKKE «ingen hendelsestekst» her: lesingen `executive.get_infra_status` er `untrusted` og feltene står i `EXTERNAL_TEXT_FIELDS` (`incidents.title`, `incident_producer_runs.last_error`).
+ * Ordlyden «Ingen hemmeligheter eller hendelsestekst» i verktøybeskrivelsen er uendret fordi beskrivelsen er pinnet av baseline-fixturen (`description_sha`); en endring krever regenerering etter fixturens egen dokumentasjon.
  */
 const SEVERITY_ORDER = `CASE i.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 const MAX_ITEMS = 21; // 20 + 1 for å kunne melde "avkortet"

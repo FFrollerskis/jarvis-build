@@ -165,7 +165,6 @@ export const CHAT_ACT_TIER: ReadonlyArray<{ readonly tool_id: string; readonly a
   { tool_id: "support", action: "assign_ticket" },
   { tool_id: "support", action: "create_ticket" },
   { tool_id: "support", action: "ingest_message" },
-  { tool_id: "support", action: "reply" },
   { tool_id: "support", action: "set_priority" },
   { tool_id: "support", action: "set_status" },
   { tool_id: "support", action: "update_ticket" },

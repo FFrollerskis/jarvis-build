@@ -69,7 +69,8 @@ describe("L6: main.ts kjører radar-sveipet kun via DailyScheduler og feiler hø
     expect(start).toBeGreaterThan(0);
     expect(statement).toContain("evolutionRadar.run()");
     expect(statement).toContain('assertNoSweepFailures("evolution-radar-sweep", radarSweepFailures(summary, owner.tenant_id))');
-    expect(statement).toMatch(/\.start\(\(\) => evolutionRadar\.run\(\)/);
+    // WP-SECFIX4: kjøringen ligger bak nødbremsen (`underBrake`) og står fortsatt direkte i `.start(...)`-tilbakekallet
+    expect(statement).toMatch(/\.start\(\(\) => underBrake\(killSwitch, "evolution-radar-sweep", \(\) => evolutionRadar\.run\(\)/);
   });
 
   it("ingen ubetinget oppstartssveip: radaren kjøres fra nøyaktig ÉN plass (scheduleren), uten setTimeout og uten den gamle oppstartsloggen", () => {

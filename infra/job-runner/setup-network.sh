@@ -2,7 +2,9 @@
 # WP-C1 (D-32 port 9): oppretter (idempotent) det INTERNE jobbnettverket og verts-brannmurreglene som gjør nettverket deny-by-default.
 #
 #   sudo infra/job-runner/setup-network.sh            # opprett/verifiser (kalles også av jarvis-egress-proxy.service som ExecStartPre)
-#   sudo infra/job-runner/setup-network.sh --check    # KUN verifiser; endrer ingenting; exit 1 hvis noe mangler/avviker
+#   sudo infra/job-runner/setup-network.sh --check    # KUN verifiser; endrer ikke nettverk/brannmur; exit 1 hvis noe mangler/avviker.
+#                                                     # Skriver (når ALT holder) vaktfilen runner.network_guard_file (N2). Fjerner den ved HVER annen avslutning etter oppstart:
+#                                                     # feilet kontroll, exit 2, set -e-avbrudd og SIGTERM/SIGINT/SIGHUP (SECFIX11-fix1 F4).
 #
 # Alt leses fra policy-konfigen (JARVIS_JOB_RUNNER_CONFIG, standard /etc/jarvis/job-runner.json) - én kilde til sannhet:
 #   runner.network                       -> nettverksnavn
@@ -24,15 +26,50 @@ case "${1:-}" in
 esac
 
 CONFIG="${JARVIS_JOB_RUNNER_CONFIG:-/etc/jarvis/job-runner.json}"
+# Standardplasseringen av vaktfilen (SECFIX11 N2): den runneren leser når runner.network_guard_file ikke er satt (samme standard i ops/job-runner/lib/config.mjs).
+DEFAULT_GUARD_FILE="/run/jarvis-network-guard/job-network.ok"
+GUARD_MAGIC="jarvis-job-network-guard v1"   # samme magi som GUARD_MAGIC i ops/job-runner/lib/netguard.mjs; filen er én linje: «<magi> <epoch-sekunder> <nettverk>»
 CHAIN="JARVIS-JOBS-IN"
 BRIDGE_NAME="br-jarvis-jobs"
 FAILED=0
 fail() { echo "FEIL: $*" >&2; FAILED=1; }
 ok() { echo "ok:   $*"; }
 
+# --- vaktfilen og opprydding ved avslutning (SECFIX11-fix1 F4, B-LOW-1) ---
+# Vaktfilen er beviset for at en kjøring fullførte ALT, så etter en kjøring finnes den KUN hvis kjøringen lyktes helt til slutt (GUARD_KEEP=1 settes rett før «exit 0» nederst). Enhver annen avslutning
+# fra og med dette punktet fjerner en eksisterende fil: feilet kontroll (exit 1), en forutsetning som mangler (exit 2), et set -e-avbrudd midt i oppsettet og SIGTERM/SIGINT/SIGHUP (systemd sender
+# SIGTERM ved TimeoutStartSec og ved stopp). Ellers ville runneren fortsatt akseptert jobber på en gammel fil til den eldes ut. Et feil KOMMANDOLINJEARGUMENT er en bruksfeil før noe er startet og rører ikke filen.
+# GUARD_FILE er enten standardstien (konstanten over) eller en sti som har bestått guard_path_valid, aldri en uvalidert verdi. Før stien er lest ut av konfigen (ikke root, node mangler, konfigen kan ikke
+# leses eller er ugyldig) er den ikke kjent, og da ryddes bare standardstien. Scriptet fjerner aldri noe det ikke selv kunne ha skrevet: kun en VANLIG fil (ikke symlenke) som starter med vaktmagien, i en
+# katalog som er eid av den som kjører og ikke skrivbar for andre. Grenser: SIGKILL kan ikke fanges (filen eldes da ut etter network_guard_max_age_s), og et signal til KUN bash-prosessen mens docker henger
+# utsettes til docker avslutter (at systemd sender signalet til hele cgroupen er antatt, NOT VERIFIED).
+GUARD_FILE="$DEFAULT_GUARD_FILE"
+GUARD_DIR="$(dirname -- "$GUARD_FILE")"
+GUARD_KEEP=0
+guard_dir_ok() {
+  [ -d "$GUARD_DIR" ] && [ ! -L "$GUARD_DIR" ] || return 1
+  # «Eid av den som kjører scriptet»: scriptet nekter å kjøre uten root (id -u under), så i drift er dette uid 0.
+  [ "$(stat -c '%u' "$GUARD_DIR")" = "$EUID" ] || return 1
+  local mode; mode="$(stat -c '%a' "$GUARD_DIR")"
+  [ $(( 8#$mode & 8#022 )) -eq 0 ]
+}
+remove_guard() {
+  guard_dir_ok || return 0
+  [ -f "$GUARD_FILE" ] && [ ! -L "$GUARD_FILE" ] || return 0
+  local first=""
+  { IFS= read -r -n 64 first < "$GUARD_FILE"; } 2>/dev/null || true
+  case "$first" in "$GUARD_MAGIC "*) rm -f -- "$GUARD_FILE" 2>/dev/null || true ;; esac
+}
+cleanup() {
+  # Exit-statusen er allerede satt (exit N, set -e-avbrudd eller signal-trap under) og bevares av bash så lenge ingen kommando her feiler: alt i remove_guard er derfor vernet med `|| return 0` / `|| true`.
+  if [ "$GUARD_KEEP" != "1" ]; then remove_guard; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 [ "$(id -u)" = "0" ] || { echo "må kjøres som root (docker + iptables)" >&2; exit 2; }
-command -v docker >/dev/null 2>&1 || { echo "docker finnes ikke" >&2; exit 2; }
-command -v iptables >/dev/null 2>&1 || { echo "iptables finnes ikke: uten INPUT-reglene kan jobb-containere nå tjenester på verten. Se docs/runbooks/JOB_RUNNER.md («Brannmur») for nft-ekvivalent." >&2; exit 2; }
 NODE_BIN="$(command -v node || true)"
 [ -n "$NODE_BIN" ] || { echo "node finnes ikke" >&2; exit 2; }
 [ -r "$CONFIG" ] || { echo "kan ikke lese $CONFIG" >&2; exit 2; }
@@ -44,9 +81,26 @@ PARSED="$("$NODE_BIN" -e '
   if (!r || !p) { console.error("config mangler runner- eller egress_proxy-seksjon"); process.exit(1); }
   const cidr = (p.allowed_client_cidrs || [])[0];
   if (!r.network || !p.listen_host || !cidr) { console.error("config mangler runner.network, egress_proxy.listen_host eller allowed_client_cidrs"); process.exit(1); }
+  // SECFIX11-fix1 F5: vaktfilens sti tolkes som i config.mjs (manglende eller null = standarden; alt annet må være en tekststreng) og skrives på en EGEN linje
+  // uten trimming, så mellomrom/tabulator i stien ikke forsvinner stille. Et linjeskift i stien ville blitt avkortet av `read`: det nektes her.
+  const g = r.network_guard_file === undefined || r.network_guard_file === null ? process.argv[2] : r.network_guard_file;
+  if (typeof g !== "string" || g.includes("\n")) { console.error("runner.network_guard_file må være en tekststreng på én linje"); process.exit(1); }
   console.log([r.network, p.listen_host, p.listen_port || 3128, cidr].join(" "));
-' "$CONFIG")" || { echo "kunne ikke lese policy fra $CONFIG" >&2; exit 2; }
-read -r NETWORK GATEWAY PORT SUBNET <<<"$PARSED"
+  console.log(g);
+' "$CONFIG" "$DEFAULT_GUARD_FILE")" || { echo "kunne ikke lese policy fra $CONFIG" >&2; exit 2; }
+{ read -r NETWORK GATEWAY PORT SUBNET; IFS= read -r GUARD_CANDIDATE || true; } <<<"$PARSED"
+# SECFIX11-fix1 F5 (A-L7): NØYAKTIG samme regel som `networkGuardPathProblem` i ops/job-runner/lib/config.mjs (en tabelltest kjører begge mot samme stier): absolutt, kun
+# tegnene A-Za-z0-9._/-, 1-200 tegn etter første «/», ingen «//», ingen «..», ingen «.»-komponent, ingen avsluttende «/».
+guard_path_valid() {
+  [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || return 1
+  case "$1" in */|*//*|*..*|*/./*|*/.) return 1 ;; esac
+}
+guard_path_valid "$GUARD_CANDIDATE" || { echo "ugyldig network_guard_file: $GUARD_CANDIDATE" >&2; exit 2; }
+# Fra nå er stien kjent og gyldig: avslutningen over rydder DEN (og ikke lenger standardstien). Verktøysjekkene står etter dette punktet, så også «docker/iptables finnes ikke» rydder riktig fil.
+GUARD_FILE="$GUARD_CANDIDATE"
+GUARD_DIR="$(dirname -- "$GUARD_FILE")"
+command -v docker >/dev/null 2>&1 || { echo "docker finnes ikke" >&2; exit 2; }
+command -v iptables >/dev/null 2>&1 || { echo "iptables finnes ikke: uten INPUT-reglene kan jobb-containere nå tjenester på verten. Se docs/runbooks/JOB_RUNNER.md («Brannmur») for nft-ekvivalent." >&2; exit 2; }
 [[ "$NETWORK" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || { echo "ugyldig nettverksnavn: $NETWORK" >&2; exit 2; }
 case "$NETWORK" in host|bridge|none|default) echo "nettverket må være et dedikert jobbnettverk, ikke $NETWORK" >&2; exit 2 ;; esac
 [[ "$GATEWAY" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "ugyldig gateway/listen_host: $GATEWAY" >&2; exit 2; }
@@ -130,5 +184,27 @@ else
   echo "ADVARSEL: ip6tables/ip6tables-restore finnes ikke: IPv6 fra $BRIDGE mot verten er IKKE filtrert. Nettverket har ikke --ipv6 (J07 observerer IPv6 i containeren, forventet 0), men har verten IPv6 bør ip6tables installeres." >&2
 fi
 
-if [ "$FAILED" = "0" ]; then echo "jobbnettverket er klart ($NETWORK, bridge $BRIDGE)"; exit 0; fi
+# --- 4. vaktfilen (SECFIX11 N2): et tidsstemplet bevis for at ALT over holdt akkurat nå. Runneren nekter jobber uten fersk fil (job_network_guard_stale). ---
+# Skrives KUN når alt holdt (FAILED=0), atomisk (tmp i samme katalog + mv), eid av root og ikke skrivbar for andre. Ved feil (og ved enhver annen avslutning som ikke er
+# denne vellykkede skrivingen) FJERNES en eksisterende fil av avslutnings-trap-en øverst, slik at runneren slutter å akseptere jobber med en gang i stedet for å vente til
+# filen eldes ut. Katalogen må være root-eid og ikke skrivbar for andre (ellers kunne tjenestebrukeren byttet filen). `--check` endrer fortsatt ingenting ved nettverk eller
+# brannmur; den eneste skrivingen er vaktfilen. Filen fjernes IKKE i begynnelsen av hver kjøring: det ville gitt et vindu hvert 2. minutt der runneren nektet jobber til tross for en frisk vert.
+if [ "$FAILED" = "0" ]; then
+  if [ ! -e "$GUARD_DIR" ] && [ ! -L "$GUARD_DIR" ]; then mkdir -p -m 0755 -- "$GUARD_DIR" || fail "kunne ikke opprette $GUARD_DIR"; fi
+  if ! guard_dir_ok; then fail "$GUARD_DIR må være en katalog eid av root som ikke er skrivbar for andre (og ingen symlenke): vaktfilen skrives IKKE"; fi
+fi
+if [ "$FAILED" = "0" ]; then
+  GUARD_TMP="$(mktemp -- "$GUARD_DIR/.guard.XXXXXX")" || { fail "mktemp i $GUARD_DIR feilet"; GUARD_TMP=""; }
+  if [ -n "$GUARD_TMP" ]; then
+    if printf '%s %s %s\n' "$GUARD_MAGIC" "$(date +%s)" "$NETWORK" > "$GUARD_TMP" && chmod 0644 -- "$GUARD_TMP" && mv -f -- "$GUARD_TMP" "$GUARD_FILE"; then
+      ok "vaktfil skrevet: $GUARD_FILE"
+    else
+      rm -f -- "$GUARD_TMP" 2>/dev/null || true
+      fail "kunne ikke skrive vaktfilen $GUARD_FILE"
+    fi
+  fi
+fi
+
+# FAILED=0 betyr at ALLE kontroller holdt og at vaktfilen ble skrevet (en feil ved skrivingen setter FAILED=1). Først her, rett før exit 0, er filen et bevis for denne kjøringen: avslutnings-trap-en lar den stå.
+if [ "$FAILED" = "0" ]; then echo "jobbnettverket er klart ($NETWORK, bridge $BRIDGE)"; GUARD_KEEP=1; exit 0; fi
 exit 1

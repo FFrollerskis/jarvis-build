@@ -176,10 +176,12 @@ describe("bilde-sletting: rad -> gravstein -> reaper -> borte (endelig konsisten
   });
 
   it("reaperen rører aldri en annen tenants gravsteiner (RLS) - og hopper over en annen lagrings-backend", async () => {
-    await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key) VALUES ($1, 'home', 'local_fs', 'snapshots/other/tenant-key'), ($2, 'home', 's3_other', 'snapshots/x/other-backend')`, [T2.tenant, T.tenant]);
+    // WP-MC8b fiksrunde 1 (F8): T2 sin gravstein har T2 sin EGEN nøkkelform (en fremmed form ville blitt avvist av reaperen, men det er ikke det denne testen handler om)
+    const t2Key = VisionSnapshotService.storageKeyFor(T2.tenant, "tenant-key");
+    await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key) VALUES ($1, 'home', 'local_fs', $3), ($2, 'home', 's3_other', 'snapshots/x/other-backend')`, [T2.tenant, T.tenant, t2Key]);
     const result = await snapshots.reapTombstones(T.tenant, "home");
     expect(result.failed).toBe(0);
-    expect(await scalar(`SELECT count(*)::int AS n FROM vision_snapshot_tombstones WHERE storage_key IN ('snapshots/other/tenant-key', 'snapshots/x/other-backend')`)).toBe(2);
+    expect(await scalar(`SELECT count(*)::int AS n FROM vision_snapshot_tombstones WHERE storage_key IN ($1, 'snapshots/x/other-backend')`, [t2Key])).toBe(2);
   });
 });
 
@@ -363,13 +365,14 @@ describe("review B-L7: kvoten holder også under samtidighet", () => {
 describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke lar seg slette synes", () => {
   const stuckDir = async (name: string, attempts = 0): Promise<string> => {
     // En KATALOG på nøkkelens sti kan ikke slettes med unlink (EISDIR, også som root): en deterministisk «ulesbar gravstein» uten å late som om vi kan endre filrettigheter.
-    const key = `snapshots/stuck/${name}`;
+    // WP-MC8b fiksrunde 1 (F8): reaperen sletter kun nøkler i tenantens EGET prefiks, så gravsteinene her bruker `storageKeyFor` (som ekte nøkler).
+    const key = VisionSnapshotService.storageKeyFor(T.tenant, `stuck-${name}`);
     await mkdir(join(root, key), { recursive: true });
     await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key, attempts) VALUES ($1, 'home', 'local_fs', $2, $3)`, [T.tenant, key, attempts]);
     return key;
   };
   const bulk = async (prefix: string, count: number): Promise<void> => {
-    const keys = Array.from({ length: count }, (_, i) => `snapshots/bulk/${prefix}-${i}`);
+    const keys = Array.from({ length: count }, (_, i) => VisionSnapshotService.storageKeyFor(T.tenant, `bulk-${prefix}-${i}`));
     await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key) SELECT $1, 'home', 'local_fs', k FROM unnest($2::text[]) AS k`, [T.tenant, keys]);
   };
   const remaining = (like: string): Promise<number> => scalar(`SELECT count(*)::int AS n FROM vision_snapshot_tombstones WHERE storage_key LIKE $1`, [like]);
@@ -378,13 +381,13 @@ describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke 
     // Eksplisitte id-er 90..119 (OVERRIDING SYSTEM VALUE) gjør testen uavhengig av hvor identitetssekvensen står: «100» < «90» som tekst, men 90 < 100 som tall.
     await db.admin.query(
       `INSERT INTO vision_snapshot_tombstones (tombstone_id, tenant_id, memory_space_id, storage_backend, storage_key)
-       OVERRIDING SYSTEM VALUE SELECT 90 + i, $1, 'home', 'local_fs', 'snapshots/bulk/width-' || i FROM generate_series(0, 29) AS i`,
-      [T.tenant]
+       OVERRIDING SYSTEM VALUE SELECT 90 + i, $1, 'home', 'local_fs', $2 || 'bulk-width-' || i FROM generate_series(0, 29) AS i`,
+      [T.tenant, VisionSnapshotService.storageKeyFor(T.tenant, "")]
     );
     const result = await snapshots.reapTombstones(T.tenant, "home", { limit: 7 });
     expect(result.deleted).toBeGreaterThanOrEqual(30);
     expect(result.failed).toBe(0);
-    expect(await remaining("snapshots/bulk/width-%")).toBe(0);
+    expect(await remaining("%/bulk-width-%")).toBe(0);
   });
 
   it("B-L11: 250 gravsteiner med batch-størrelse 100 tømmes i ÉN kjøring (en enkelt batch ville latt 150 ligge til neste kjøring)", async () => {
@@ -392,7 +395,7 @@ describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke 
     const result = await snapshots.reapTombstones(T.tenant, "home", { limit: 100 });
     expect(result.deleted).toBeGreaterThanOrEqual(250);
     expect(result.failed).toBe(0);
-    expect(await remaining("snapshots/bulk/b11-%")).toBe(0);
+    expect(await remaining("%/bulk-b11-%")).toBe(0);
   });
 
   it("B-L11: en gravstein som feiler forsøkes høyst ÉN gang per kall (markøren går forbi den), resten av køen tømmes likevel; maxBatches er en sikkerhetsgrense", async () => {
@@ -403,17 +406,17 @@ describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke 
       const result = await snapshots.reapTombstones(T.tenant, "home", { limit: 2 });
       expect(result.failed).toBe(1); // ikke ett nytt forsøk per batch
       expect(result.deleted).toBeGreaterThanOrEqual(5);
-      expect(await remaining("snapshots/bulk/b11-rest-%")).toBe(0);
+      expect(await remaining("%/bulk-b11-rest-%")).toBe(0);
       const row = (await db.admin.query(`SELECT attempts, last_error FROM vision_snapshot_tombstones WHERE storage_key = $1`, [key])).rows[0] as { attempts: number; last_error: string };
       expect(row).toEqual({ attempts: 1, last_error: "eisdir" }); // kun en kort kode, aldri sti eller tekst
 
       await bulk("b11-cap", 3);
       const bounded = await snapshots.reapTombstones(T.tenant, "home", { limit: 1, maxBatches: 2 });
       expect(bounded.deleted + bounded.failed).toBeLessThanOrEqual(2); // to batcher à ÉN gravstein: aldri mer
-      expect((await remaining("snapshots/bulk/b11-cap-%")) + (await remaining(key))).toBeGreaterThanOrEqual(2);
+      expect((await remaining("%/bulk-b11-cap-%")) + (await remaining(key))).toBeGreaterThanOrEqual(2);
       await rm(join(root, key), { recursive: true }); // rydd: volumet repareres, så tømmes resten
       await snapshots.reapTombstones(T.tenant, "home");
-      expect(await remaining("snapshots/bulk/%")).toBe(0);
+      expect(await remaining("%/bulk-%")).toBe(0);
       expect(await remaining(key)).toBe(0);
     } finally {
       vi.restoreAllMocks();
@@ -436,7 +439,7 @@ describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke 
         const result = await snapshots.reapTombstones(T.tenant, "home", { limit: 1, maxBatches: 40 });
         expect(await attemptsOf(key)).toBe(1); // ikke ett forsøk per batch den står først i
         expect(result.failed).toBe(1);
-        expect(await remaining("snapshots/bulk/d1a-%")).toBe(0); // radene bak den feilende ble også tømt (fremdrift)
+        expect(await remaining("%/bulk-d1a-%")).toBe(0); // radene bak den feilende ble også tømt (fremdrift)
         expect(result.deleted).toBeGreaterThanOrEqual(3);
         await repair(key);
         expect(await remaining(key)).toBe(0);
@@ -454,7 +457,7 @@ describe("review B-L11 + B-L8: reaperen tømmer køen, og en gravstein som ikke 
         const result = await snapshots.reapTombstones(T.tenant, "home", { limit: 2, maxBatches: 40 });
         expect([await attemptsOf(first), await attemptsOf(second)]).toEqual([1, 1]);
         expect(result.failed).toBe(2);
-        expect(await remaining("snapshots/bulk/d1b-after-%")).toBe(0);
+        expect(await remaining("%/bulk-d1b-after-%")).toBe(0);
         // Et nytt kall gir nøyaktig ETT nytt forsøk per gravstein (+1, ikke +2)
         await snapshots.reapTombstones(T.tenant, "home", { limit: 2, maxBatches: 40 });
         expect([await attemptsOf(first), await attemptsOf(second)]).toEqual([2, 2]);

@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { assertLocalEmbedding, hasPgVector, similaritySql, upsertVector, vectorArg, withMemoryTransaction, type EmbeddingProvider } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import { describeEventForEmbedding } from "./labels.ts";
@@ -26,12 +27,21 @@ export interface EmbeddingMatch {
   similarity: number;
 }
 
+/** WP-MC8b: valgfrie avhengigheter. Utelatt `guard` = standardvakten (konsoll + revisjonsrad) på samme pool. */
+export interface VisionEmbeddingServiceOptions {
+  guard?: RetrievalGuard;
+}
+
 export class VisionEmbeddingService {
+  private readonly guard: RetrievalGuard;
+
   constructor(
     private readonly pool: pg.Pool,
-    readonly provider: EmbeddingProvider
+    readonly provider: EmbeddingProvider,
+    options: VisionEmbeddingServiceOptions = {}
   ) {
     assertLocalEmbedding(provider);
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
   }
 
   /** Beskrivelsen som embeddes (delt med pipelinen og backfill, så vektoren alltid er av samme tekst). */
@@ -72,7 +82,7 @@ export class VisionEmbeddingService {
         since = ` AND o.observed_at >= $${params.length}`;
       }
       const { rows } = await client.query(
-        `SELECT o.observation_id, o.object_label, o.room_id, r.name AS room_name, o.observed_at, o.confidence, (o.snapshot_ref IS NOT NULL) AS has_snapshot,
+        `SELECT o.observation_id, o.tenant_id, o.memory_space_id, o.person_id, o.object_label, o.room_id, r.name AS room_name, o.observed_at, o.confidence, (o.snapshot_ref IS NOT NULL) AS has_snapshot,
                 o.source_type, o.source_instance_id, ${sim} AS similarity
            FROM memory_vectors v
            JOIN vision_event_observations o ON o.tenant_id = v.tenant_id AND o.observation_id = v.ref_id
@@ -82,7 +92,9 @@ export class VisionEmbeddingService {
           ORDER BY similarity DESC, o.observed_at DESC LIMIT $7`,
         params
       );
-      return (rows as Array<Record<string, unknown>>).map((row) => ({
+      // WP-MC8b (DA2): vektortreffene (som kun er tenant-skopet i SQL; rom via RLS) valideres mot forespurt tenant/rom/person FØR de blir treff. De interne kolonnene lekker ikke videre.
+      const own = this.guard.admit(rows as Array<Record<string, unknown>>, { entry: "vision:VisionEmbeddingService.searchObjects", tenantId, spaces: [memorySpace], person: personId });
+      return own.map((row) => ({
         observation_id: String(row["observation_id"]),
         object_label: String(row["object_label"]),
         room_id: row["room_id"] === null ? null : String(row["room_id"]),

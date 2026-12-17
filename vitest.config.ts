@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
@@ -41,6 +41,9 @@ export default defineConfig({
       // ren .mjs uten byggesteg, fordi den kjøres direkte av node på hosten.
       "ops/*/test/**/*.test.mjs"
     ],
+    // SYS1a: de tunge systemflytene (ekte api-/worker-prosesser) kjøres kun med `pnpm test:system`
+    // (vitest.system.config.ts); de raske vaktene i modules/system/test/guard/** går i denne suiten.
+    exclude: [...configDefaults.exclude, "modules/system/test/flows/**"],
     // Databasetester kjører mot ekte embedded PostgreSQL - oppstart tar tid,
     // og flere testfiler starter hver sin instans: kjør filene sekvensielt.
     fileParallelism: false,

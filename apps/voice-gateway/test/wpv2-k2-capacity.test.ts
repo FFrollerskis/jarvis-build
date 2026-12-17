@@ -100,12 +100,16 @@ describe("TokenBucket", () => {
   });
 });
 
-describe("peerKey (speiler apps/api http-guard clientKey)", () => {
+describe("peerKey (SECFIX10 G2: X-Forwarded-For kun fra en KONFIGURERT betrodd proxy; se secfix10-origin.test.ts)", () => {
   const req = (remote: string | undefined, xff?: string) => ({ socket: { remoteAddress: remote }, headers: xff ? { "x-forwarded-for": xff } : {} }) as never;
-  it("loopback-peer: siste X-Forwarded-For-element (vår egen proxy); ellers selve adressen", () => {
-    expect(peerKey(req("127.0.0.1", "9.9.9.9, 100.64.0.7"))).toBe("100.64.0.7");
-    expect(peerKey(req("::1", "100.64.0.8"))).toBe("100.64.0.8");
-    expect(peerKey(req("127.0.0.1"))).toBe("127.0.0.1");
+  it("betrodd proxy (konfigurert): siste X-Forwarded-For-element; uten header selve adressen", () => {
+    const trusted = new Set(["127.0.0.1", "::1"]);
+    expect(peerKey(req("127.0.0.1", "9.9.9.9, 100.64.0.7"), trusted)).toBe("100.64.0.7");
+    expect(peerKey(req("::1", "100.64.0.8"), trusted)).toBe("100.64.0.8");
+    expect(peerKey(req("127.0.0.1"), trusted)).toBe("127.0.0.1");
+  });
+  it("loopback uten konfigurert betrodd proxy: X-Forwarded-For ignoreres (G2)", () => {
+    expect(peerKey(req("127.0.0.1", "9.9.9.9, 100.64.0.7"))).toBe("127.0.0.1");
   });
   it("ikke-loopback: X-Forwarded-For er klientstyrt og IGNORERES", () => {
     expect(peerKey(req("100.64.0.9", "1.1.1.1"))).toBe("100.64.0.9");

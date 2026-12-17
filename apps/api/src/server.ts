@@ -38,6 +38,7 @@ import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-rou
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
+import { brakeExpandingAction, brakeRegister, registerBrakeRoute, routeBrake, withBrakeMarker, type EmergencyBrakeDeps } from "./kill-switch-brake.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
 import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
@@ -274,6 +275,12 @@ export interface ApiDeps {
    * og ingen av dem er i den strenge per-IP-grensen. Hvert velformet svar er det samme (202) uansett utfall: aldri et konto-orakel. `main.ts` setter den KUN med `JARVIS_MC_RECOVERY=on`. Succession har ingen rute (kun tjeneste og ops-CLI).
    */
   recovery?: RecoveryApiDeps;
+  /**
+   * WP-SECFIX4: nødbremsen på rutenivå (se `kill-switch-brake.ts` og `config/security/kill-switch-routes.json`). `killSwitch` er den DELTE, durable bryteren (samme instans som Policy Gateway og ToolGateway) og leses per forespørsel;
+   * `pool` brukes kun til revisjonsraden for en avvist forespørsel. Mens bremsen er på (eller ikke kan leses) avvises `effect`-rutene med 503 `effect_blocked` FØR noe skrives eller køes, og `config`-rutene bærer `kill_switch` i svaret.
+   * Uten verdien feiler effekt-rutene lukket (feilkobling); `main.ts` setter den alltid.
+   */
+  emergencyBrake?: EmergencyBrakeDeps;
 }
 
 export interface HealthStatus {
@@ -613,7 +620,7 @@ function grantBodyOrReject<K extends readonly string[]>(res: ServerResponse, raw
 async function resolveFromGrant(
   deps: ApiDeps,
   grantToken: string,
-  res?: ServerResponse
+  res: ServerResponse
 ): Promise<{ ok: true; identity: IdentityContext; grant?: VerifiedSessionGrant } | { ok: false; reason: string; responded?: true }> {
   const verified = await deps.grants.verify(grantToken);
   if (!verified.ok) {
@@ -635,12 +642,17 @@ async function resolveFromGrant(
   }
   // Arkitekt-review (P3): per-enhet rate limit gjelder ALLE grant-beskyttede ruter (ikke bare `authedRequest`-rutene) - et gyldig
   // grant er det som identifiserer enheten, så grensen tas først ETTER vellykket verifisering. Svaret (429) sendes her.
-  if (res) {
-    const limiters = limiterRegistry.get(res);
-    if (limiters && !limiters.device.take(`${resolved.identity.tenant_id}|${resolved.identity.device_id}`)) {
-      json(res, 429, { error: "rate_limited", request_id: requestIdOf(res) });
-      return { ok: false, reason: "rate_limited", responded: true };
-    }
+  const limiters = limiterRegistry.get(res);
+  if (limiters && !limiters.device.take(`${resolved.identity.tenant_id}|${resolved.identity.device_id}`)) {
+    json(res, 429, { error: "rate_limited", request_id: requestIdOf(res) });
+    return { ok: false, reason: "rate_limited", responded: true };
+  }
+  // WP-SECFIX4: nødbremsen på rutenivå - ETTER autentisering og enhetsgrensen (ingen bremsetilstand lekker til uautentiserte), FØR noen rute har skrevet eller køet noe. `res` er påkrevd: uten den kan ruten ikke slås opp.
+  // Markøren på konfig-ruter settes kun for eieren (`deps.ownerGate`, samme port som `owner_required`); avslaget på effekt-ruter er det samme for alle.
+  const braked = await routeBrake(deps.emergencyBrake, res, resolved.identity, deps.ownerGate);
+  if (braked !== undefined) {
+    json(res, braked.status, braked.body);
+    return { ok: false, reason: braked.body.reason, responded: true };
   }
   // WP-MC3 (kun `deps.orgSessions`, dvs. flagg PÅ): epoken og policyversjonen grantet er bundet til følger identiteten (serveren har nettopp verifisert at de fortsatt gjelder) - aldri fra en forespørsel. Uten flagget er svaret NØYAKTIG som før.
   if (deps.orgSessions === undefined) return { ok: true, identity: resolved.identity };
@@ -705,7 +717,7 @@ async function readRawBody(req: IncomingMessage): Promise<Buffer> {
 
 function json(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
   res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
-  res.end(JSON.stringify(body));
+  res.end(JSON.stringify(withBrakeMarker(res, body)));
 }
 
 function requestIdOf(res: ServerResponse): string {
@@ -784,6 +796,7 @@ function limitersFor(limits: ApiRateLimits): RateLimiters {
 }
 
 export function createApiServer(deps?: ApiDeps): Server {
+  if (deps !== undefined) brakeRegister(); // WP-SECFIX4: registeret leses og valideres ved oppstart (en ugyldig eller manglende fil stopper her, aldri midt i en forespørsel)
   const limiters = limitersFor({ ...DEFAULT_RATE_LIMITS, ...(deps?.rateLimits ?? {}) });
   const commsStrict = commsStrictRoutes(deps);
   // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
@@ -799,6 +812,7 @@ export function createApiServer(deps?: ApiDeps): Server {
     limiterRegistry.set(res, limiters);
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
+    registerBrakeRoute(res, req.method, path);
     const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
@@ -1502,6 +1516,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       res,
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      brakeExpanding: async (identity, action) => {
+        const refused = await brakeExpandingAction(deps.emergencyBrake, res, identity, action);
+        if (refused === undefined) return false;
+        json(res, refused.status, refused.body);
+        return true;
+      },
       json: (status, body, headers) => json(res, status, body, headers),
       requestId: () => requestIdOf(res)
     });
@@ -1579,6 +1599,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (action === "preview") {
       return json(res, 200, { ok: true, data: { plan, writes: false, confirm_tenant_id_required: plan.tenant_id } });
     }
+    // WP-SECFIX4 (F1b): `provision` oppretter en ny tenant (utvider tilgang) og nektes som en effekt-rute mens nødbremsen er på: etter eier og steg-opp, FØR bekreftelsen og FØR noe skrives. `preview` virker.
+    const braked = await brakeExpandingAction(deps.emergencyBrake, res, identity, "provision");
+    if (braked !== undefined) return json(res, braked.status, braked.body);
     if (parsedBody["confirm"] !== true || parsedBody["confirm_tenant_id"] !== plan.tenant_id) {
       return json(res, 409, { error: "confirmation_required", data: { plan, writes: false, confirm_tenant_id_required: plan.tenant_id }, request_id: requestIdOf(res) });
     }
@@ -2263,6 +2286,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
 
   if (deps.enableDevRoutes === true && req.method === "POST" && url.pathname === "/worker/tick") {
     // Dev-hjelper: kjør køen én runde (produksjonsworker kjører på intervall i main).
+    const braked = await routeBrake(deps.emergencyBrake, res); // WP-SECFIX4: ingen grant her - bremsen gjelder likevel, FØR køen røres
+    if (braked !== undefined) return json(res, braked.status, braked.body);
     const ran = await deps.worker.drain();
     return json(res, 200, { ran });
   }
