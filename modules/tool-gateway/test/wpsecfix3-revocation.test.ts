@@ -266,3 +266,22 @@ describe("L1 a: en tilbakekalt sekundær ref stopper konnektorens verktøy (null
     } finally { await restore("JARVIS_DROPBOX_REFRESH_TOKEN"); }
   });
 });
+
+describe("D-166 (startsjekken): selvgjenopprettings-handlingene stoppes ikke av en tilbakekalt delt intern ref", () => {
+  const INTERNAL_REF = "JARVIS_BUSINESS_INTERNAL_TOKEN"; // delt av owner_controls, executive og situations
+  const ownerTool = (action: string, transport: ToolTransport): ToolDefinition => ({ ...readTool("owner_controls", INTERNAL_REF, transport), action });
+
+  it("get_control_state og restore_credential går gjennom selv om refen er tilbakekalt (ellers et enveislås); revoke_credential og freeze_connector stoppes", async () => {
+    const g = gateway();
+    const transport = new CountingTransport();
+    for (const action of ["get_control_state", "restore_credential", "revoke_credential", "freeze_connector"]) g.register(ownerTool(action, transport));
+    await revoke(INTERNAL_REF);
+    try {
+      expect((await g.execute({ identity, tool_id: "owner_controls", action: "get_control_state", parameters: {} })).ok).toBe(true);
+      expect((await g.execute({ identity, tool_id: "owner_controls", action: "restore_credential", parameters: {} })).ok).toBe(true);
+      expect(await g.execute({ identity, tool_id: "owner_controls", action: "revoke_credential", parameters: {} })).toEqual({ ok: false, reason: "credential_revoked" });
+      expect(await g.execute({ identity, tool_id: "owner_controls", action: "freeze_connector", parameters: {} })).toEqual({ ok: false, reason: "credential_revoked" });
+    } finally { await restore(INTERNAL_REF); }
+    expect(transport.vendorCalls).toBe(2); // kun de to selvgjenopprettings-handlingene nådde transporten
+  });
+});
