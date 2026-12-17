@@ -100,7 +100,12 @@ export const SituationCandidateInputSchema = z
      * WP-G4b K2 (D-484): regelen (`kilde:type`, det lukkede regelregisteret) kandidaten kommer fra. Settes KUN av inntaksbussen; følger vinneren på samme måte som prioritet og begrunnelse. Brukes av autonomi-bindingen til å skille
      * regel-/kategoribindinger (`autonomy-scope.ts`). Utelatt (alle eldre kallere, sveipene) = situasjonen har ingen regel, og kun en domenebred binding gjelder.
      */
-    rule_key: z.string().regex(/^[a-z_]{3,30}:[a-z_]{3,60}$/).optional()
+    rule_key: z.string().regex(/^[a-z_]{3,30}:[a-z_]{3,60}$/).optional(),
+    /**
+     * WP-SECFIX9 (305): avsender-bøtten et EKSTERNT utløst forslag hører til (`contact:<id>` | `company:<id>` | `<domene>:unmatched`). Settes KUN av broen for løkketyper der avsenderen styrer teksten (støttesaker). Et forslag med
+     * bøtte får avsendertak på enkeltvarsler og kuttet sitat i varselet (`external-trigger-caps.ts`); utelatt (alle andre kilder) = uendret.
+     */
+    origin_key: z.string().min(1).max(200).optional()
   })
   .strict();
 export type SituationCandidateInput = z.infer<typeof SituationCandidateInputSchema>;
@@ -133,6 +138,12 @@ export interface Situation {
   inform_delivered_at: string | null;
   /** WP-G4b K2 (148): regelen som VANT for situasjonen (inntaksbussen); `null` for situasjoner fra de eldre sveipene. Valgfri i typen (rader fra databasen har den alltid; eldre kode og fikstur som bygger en `Situation` uten den er uendret). */
   rule_key?: string | null;
+  /** WP-SECFIX9 (305): avsender-bøtten for et eksternt utløst forslag (se `SituationCandidateInputSchema.origin_key`); `null` = ikke avsenderstyrt. Valgfri i typen (som `rule_key`). */
+  origin_key?: string | null;
+  /** WP-SECFIX9 (305): DB-klokketidspunktet leveransen ble bokført (døgntaket telles mot dette); `inform_delivered_at` er fortsatt ankeret. */
+  inform_sent_at?: string | null;
+  /** WP-SECFIX9 (305): `individual` = eget varsel, `summary` = dekket av ETT samlevarsel (situasjonen står i køen). */
+  inform_mode?: "individual" | "summary" | null;
   opened_at: string;
   resolved_at: string | null;
   created_at: string;
@@ -194,6 +205,14 @@ export interface SituationAutonomyPolicy {
    * den domenebrede (`autonomy-scope.ts`).
    */
   scope_key: string;
+  /** WP-SECFIX9 (305): døgntak for autonome handlinger på denne bindingen (standard 10, 1..500). Eierens verdi; endring krever step-up i verktøydefinisjonen. */
+  max_acts_per_day: number;
+  /** WP-SECFIX9 (305): starten (UTC-midnatt) på døgnvinduet `acts_in_window` telles i; `null` = ingen handling talt ennå. */
+  acts_window_start: string | null;
+  acts_in_window: number;
+  /** WP-SECFIX9 (305): satt når taket stoppet en kandidat i vinduet; `cap_notified_window` = vinduet eieren allerede er varslet om. */
+  cap_reached_at: string | null;
+  cap_notified_window: string | null;
 }
 
 const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
@@ -212,7 +231,9 @@ export const SetSituationAutonomyPolicyInputSchema = z
     expires_at: z.string().min(10).max(40).optional(),
     /** WP-G4b K2: skop bindingen til EN regel i det lukkede regelregisteret (f.eks. `home_assistant:door_open_too_long`) eller EN lukket kategori; utelatt = hele domenet (som før). De to utelukker hverandre. Valideres mot domenet ved binding. */
     rule: z.string().min(3).max(100).optional(),
-    category: z.string().min(1).max(60).optional()
+    category: z.string().min(1).max(60).optional(),
+    /** WP-SECFIX9 (305): døgntak for autonome handlinger på bindingen (1..500). Utelatt = standard (10) ved ny binding, uendret ved en eksisterende. */
+    max_acts_per_day: z.number().int().min(1).max(500).optional()
   })
   .strict();
 export type SetSituationAutonomyPolicyInput = z.infer<typeof SetSituationAutonomyPolicyInputSchema>;
@@ -238,6 +259,14 @@ export interface InformDeliveryResult {
   deferred: number;
   /** D-396: hoppet over fordi domenet (eller alle domener) er satt på pause. */
   paused: number;
+  /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag dekket av ETT samlevarsel denne syklusen (står i køen, aldri tapt). */
+  summarised?: number;
+  /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag over avsendertaket som IKKE ble dekket (samlevarsel-taket per døgn er nådd): holdt til neste døgn, ikke en feil. */
+  held?: number;
+  /** WP-SECFIX9: kun satt når > 0. Eiervarsler om en auto-ACT-binding som nådde døgntaket, levert denne syklusen. */
+  cap_notices?: number;
+  /** WP-SECFIX9: kun satt når > 0. Eiervarsler om en hengende ACT-claim, levert denne syklusen. */
+  stuck_notices?: number;
 }
 
 /** Utfallet av én auto-ACT-syklus (`autoActPending()`). */
@@ -248,4 +277,6 @@ export interface AutoActResult {
   denied: number;
   /** Hoppet over FØR noe kall: domene pauset, allerede claimet av en annen kaller, eller policy deaktivert i mellomtiden. */
   skipped: number;
+  /** WP-SECFIX9: kun satt når > 0. Kandidater stoppet av døgntaket på bindingen (fail-closed; de står som `suggest` i køen, ingen claim, ingen kall). */
+  capped?: number;
 }
