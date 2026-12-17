@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { clipUtf16Safe, scanForSecrets, withTenantTransaction } from "@jarvis/core";
+import { clipUtf16Safe, scanForSecrets, withTenantTransaction, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import type { TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -176,12 +176,19 @@ function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView 
 
 const DELEGATED = `contract->'input'->'data'->>'delegated_from_chat' = 'true'`;
 
+/**
+ * WP-SECFIX5 (P1, F3-3): kilden en jobblevering merkes med i samtalen (`messages.taint_sources`). Jobbens resultat er DATA (kan stamme fra ubetrodd innhold, og modellen skrev det) - en levering lagres derfor ALLTID merket, uansett
+ * utfall (ferdig/feilet/avbrutt) og uansett begrenset-vakten. Neste tur i økten starter da tainted, og minneuttrekket får aldri leveringen som kontekst. Et navn i samme form som en verktøy-id, aldri tekst.
+ */
+export const JOB_DELIVERY_TAINT_SOURCE = "tasks.job_delivery";
+const DELIVERY_TAINT: MessageTaint = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
+
 export interface ChatJobsOptions {
   /**
    * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med når jobben ble startet fra en tur som var LÅST til SECRET_RESTRICTED (`restricted_origin` i kontrakten): leveringen
    * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur. Uten merket i kontrakten (og alltid med begrenset-vakten AV) kalles den med TRE argumenter, som før N1.
    */
-  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted: true }): Promise<unknown>;
+  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }): Promise<unknown>;
   /** Valgfritt varsel (Telegram) - best effort, feil stopper aldri leveringen. */
   notify?(text: string): Promise<void>;
   log?(event: Record<string, unknown>): void;
@@ -252,8 +259,9 @@ export class ChatJobs {
                 contract->'input'->>'provenance' AS provenance,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin
            FROM tasks
-          WHERE delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
-          ORDER BY finished_at NULLS LAST LIMIT 10`
+          WHERE owner_person_id = $1 AND delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
+          ORDER BY finished_at NULLS LAST LIMIT 10`,
+        [base.person_id]
       )
     );
     let delivered = 0;
@@ -267,9 +275,10 @@ export class ChatJobs {
       const sessionId = row.provenance?.startsWith("chat:") ? row.provenance.slice("chat:".length) : undefined;
       try {
         // WP-N1 (F-A2): en jobb startet fra en LÅST tur (`restricted_origin`, satt av `TasksDelegateTransport` fra trusted kode) leveres begrenset. Kun eksakt `true` (JSON-teksten «true») teller; uten merket er kallet NØYAKTIG som før N1.
+        // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
-          if (row.restricted_origin === "true") await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true });
-          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text);
+          if (row.restricted_origin === "true") await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
+          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
         }
         delivered += 1;
         this.options.log?.({ msg: "chat_job_delivered", task_id: row.task_id, status: row.status });

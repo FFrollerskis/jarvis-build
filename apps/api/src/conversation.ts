@@ -27,7 +27,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { createTurnContext, isExecutorConfirmationCard, surfaceForChannel, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
@@ -89,7 +89,7 @@ export interface ConversationDeps {
     ingest?(
       identity: IdentityContext,
       text: string,
-      opts?: { pasted?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }> }
+      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }> }
     ): Promise<unknown>;
   };
   /**
@@ -174,7 +174,16 @@ export interface ConversationDeps {
   jobOrigin?: { isRestricted(identity: IdentityContext, taskId: string): Promise<boolean> };
 }
 
-type HistoryRow = { role: "assistant" | "user"; content: string; /** WP-N1: raden hører til en tur som var låst til SECRET_RESTRICTED (kun satt når vakten er på). */ restricted?: boolean };
+type HistoryRow = {
+  role: "assistant" | "user";
+  content: string;
+  /** WP-N1: raden hører til en tur som var låst til SECRET_RESTRICTED (kun satt når vakten er på). */
+  restricted?: boolean;
+  /** WP-SECFIX5 (P1/P2): raden ble lagret MERKET fordi turen den hører til bygde på ubetrodd innhold (`messages.tainted`). Leses alltid (ingen flagg), og krysser aldri til modellen (`wireMessages`). */
+  tainted?: true;
+  /** WP-SECFIX5: navnene (verktøy-id-er eller `input:<flate>`) på det som merket raden - aldri tekst. */
+  taint_sources?: ReadonlyArray<string>;
+};
 
 /** WP-N1: kun `role` og `content` går til modellen. Et `restricted`-merke er intern tilstand og skal aldri krysse grensen til en leverandør (verken som felt eller som innhold). */
 const wireMessages = (rows: ReadonlyArray<HistoryRow>): Array<{ role: HistoryRow["role"]; content: string }> => rows.map(({ role, content }) => ({ role, content }));
@@ -206,6 +215,11 @@ interface TurnRouting {
   cloudVariant?: CloudVariant;
   /** Q-52 A: ordnøkler fra meldingen som BEVISST ikke påvirker klassifiseringen (kun for måling; aldri tekst). */
   ambiguousTerms: string[];
+  /**
+   * WP-SECFIX5 (P2): navnene på det som merket de MERKEDE radene blant de siste meldingene historikken kan sende til modellen (`messages.tainted`). Udefinert = ingen merket rad. En tom liste betyr «merket, men uten gyldig kilde»
+   * (regnes likevel som tainted, fail-closed). Turen starter tainted når denne finnes (`markHistoryTaint`), så en handling i dette kallet krever ny bekreftelse selv om den ubetrodde lesingen skjedde i en tidligere tur.
+   */
+  historyTaint?: string[];
 }
 
 /** Del 3 (JARVIS-013): innlimt/ekstern tekst (lang, flere e-post-/dokument-headere, store kodeblokker) er ikke eierens egne ord. */
@@ -390,7 +404,10 @@ export class ConversationEngine {
       // Rutemerknadene Jarvis selv la bak svar (D-447, dagstak, Q-51 D) er til eieren og sendes aldri til en modell; uten stripping låste merknadene selv minneuttrekket lokalt (gjennomgang av WP-A, D-451).
       // WP-N1: med vakten på sendes ikke merkede rader (lokale svar fra låste turer) videre som kontekst til minneuttrekket. Uten vakten er listen uendret.
       const recent = withoutCurrent.slice(-4);
-      return (this.deps.restrictedContextGuard === true ? recent.filter((m) => m.restricted !== true) : recent).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, 400) }));
+      // WP-SECFIX5 (P4c, F3-2): et assistentsvar fra en tur som bygde på ubetrodd innhold, og en jobblevering (alltid lagret merket), er DATA - aldri en kilde uttrekket kan hente «fakta om eieren» fra. De sendes aldri som siste turer.
+      // (Kontroll uten flagg: den ubetrodde teksten kan ikke komme til uttrekket via historikken. Eierens egne rader følger fortsatt med.)
+      const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true));
+      return (this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, 400) }));
     } catch {
       return [];
     }
@@ -433,7 +450,8 @@ export class ConversationEngine {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text);
       recentTurns
-        .then((recent_turns) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns }))
+        // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
+        .then((recent_turns) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}) }))
         .catch((err: unknown) => {
           console.error(JSON.stringify({
             msg: "conversation_memory_ingest_failed",
@@ -447,7 +465,7 @@ export class ConversationEngine {
       // WP-N1: svar som bærer finansavledet innhold (AI-kost i øre: kostnads-, verdi- og tjenestemålsrapporten og selvdiagnosen, Q-64 pkt 1 strengeste regel) merkes begrenset (brukermelding og svar) FØR intensjonen kjøres. Bakgrunnsjobber
       // låses inne i `handleFastIntent` FØR jobben startes (F-A6: en kastet merking skal ikke etterlate en kjørende jobb).
       if (marker && FAST_INTENT_RESTRICTED[intent.kind]) await marker.lock([`fast_intent:${intent.kind}`]);
-      const result = await this.handleFastIntent(identity, intent, text, surface, provider, marker);
+      const result = await this.handleFastIntent(identity, intent, text, surface, provider, marker, turn);
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
         kind: "fast_route",
@@ -459,7 +477,7 @@ export class ConversationEngine {
         metadata: { llm_used: false }
       });
       onToken?.(result.reply);
-      await this.saveAssistant(identity, result.reply, marker);
+      await this.saveAssistant(identity, result.reply, marker, turn);
       return result;
     }
 
@@ -528,7 +546,7 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        return this.runCouncil(identity, text, triggerSource, classification, override, surface, onToken, marker);
+        return this.runCouncil(identity, text, triggerSource, classification, override, surface, onToken, marker, turn);
       }
     }
 
@@ -537,6 +555,8 @@ export class ConversationEngine {
       const context = await this.deps.context.build(identity);
       // D-449: ruteavgjørelsen (historikk, minne, verktøyutvalg, sensitivitet) er ÉN delt beregning - hurtigbanen «… i bakgrunnen» bruker den samme.
       const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, touchMemory: true });
+      // WP-SECFIX5 (P2, F3-3): en MERKET rad blant meldingene som kan sendes til modellen gjør turen tainted FØR første modellkall - en handling i denne turen krever da ny bekreftelse selv om det ubetrodde innholdet ble lest i en tidligere tur.
+      if (routing.historyTaint !== undefined) markHistoryTaint(turn.taint, routing.historyTaint);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
       const memoryContext = memoryMeta.text;
       const personality = this.loadPersonality();
@@ -881,30 +901,30 @@ export class ConversationEngine {
       const notes = `${routeNote}${variantNote}${withheldNote}${budgetNote !== "" && [...reserveFailed].every((name) => name === "anthropic") ? "" : reserveNote}${budgetNote}`;
       const replyText = notes ? `${result.text}${notes}` : result.text;
       if (notes) onToken?.(notes);
-      await this.saveAssistant(identity, replyText, marker);
+      await this.saveAssistant(identity, replyText, marker, turn);
       return { reply: replyText, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
     } catch (err) {
       if (err instanceof BudgetExceededError) {
         const reply = `Modellkall stoppet av budsjettvakten: ${err.message}`;
-        await this.saveAssistant(identity, reply, marker);
+        await this.saveAssistant(identity, reply, marker, turn);
         onToken?.(reply);
         return { reply, routed: "blocked" };
       }
       if (err instanceof ClaudeBudgetBlockedError) {
         // WP-B4 (D-476): Claude-kreditten stengte Anthropic og ingen lokal modell kunne svare. Teksten er ferdig norsk, uten beløp og uten ord sensitivitetsklassifiseringen reagerer på (den lagres i samtalen).
-        await this.saveAssistant(identity, err.message, marker);
+        await this.saveAssistant(identity, err.message, marker, turn);
         onToken?.(err.message);
         return { reply: err.message, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,
         // ingen zombie-generation, neste tur er upåvirket.
-        await this.saveAssistant(identity, `${partial} [avbrutt av bruker]`.trim(), marker);
+        await this.saveAssistant(identity, `${partial} [avbrutt av bruker]`.trim(), marker, turn);
         return { reply: partial, routed: "model", cancelled: true };
       }
       if (err instanceof ProviderError && err.kind === "stream_interrupted") {
         // §11: avbruddet er eksplisitt - aldri stille provider-bytte i samme tekst.
-        await this.saveAssistant(identity, `${partial} [stream avbrutt]`.trim(), marker);
+        await this.saveAssistant(identity, `${partial} [stream avbrutt]`.trim(), marker, turn);
         return { reply: partial, routed: "model", interrupted: true };
       }
       throw err;
@@ -926,14 +946,15 @@ export class ConversationEngine {
     classification: DecisionClassification,
     override: RoutingOverrideIntent | null,
     surface: Surface,
-    onToken?: (t: string) => void,
-    marker?: RestrictedTurnMarker
+    onToken: ((t: string) => void) | undefined,
+    marker: RestrictedTurnMarker | undefined,
+    turn: TurnContext
   ): Promise<ChatReply> {
     if (!this.deps.council) {
       const reply = "AI-rådet er ikke konfigurert i denne kjøringen.";
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene) - fail-closed: da merkes både meldingen og denne beskjeden.
       if (marker && classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED") await marker.lock(["council:unconfigured"]);
-      await this.saveAssistant(identity, reply, marker);
+      await this.saveAssistant(identity, reply, marker, turn);
       onToken?.(reply);
       // D-395: ingen modell kjørte - `routed: "model"` var uriktig (samme semantikk som en blokkert tur).
       return { reply, routed: "blocked" };
@@ -996,7 +1017,7 @@ export class ConversationEngine {
     } else if (proposals && result.provenance?.proposal_review?.outcome === "REJECTED") {
       reply += `\n\nRådet foreslo en handling, men ${describeProposalRejectionNo(result.provenance.proposal_review.reason)}. Ingenting er utført.`;
     }
-    await this.saveAssistant(identity, reply, marker);
+    await this.saveAssistant(identity, reply, marker, turn);
     onToken?.(reply);
     return { reply, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
   }
@@ -1005,8 +1026,12 @@ export class ConversationEngine {
    * WP-N1: lagrer et assistentsvar for turen. Er turen låst (kun mulig med vakten på) lagres svaret BEGRENSET fra første stund; ellers er kallet NØYAKTIG det samme som før N1 (tre argumenter, kolonnen settes aldri).
    * Alle assistentlagringer i denne klassen går via denne ene metoden (låst av `wpn1-engine-guard.test.ts`).
    */
-  private async saveAssistant(identity: IdentityContext, content: string, marker: RestrictedTurnMarker | undefined): Promise<void> {
-    if (marker?.locked === true) await this.deps.messages.save(identity, "assistant", content, { restricted: true });
+  private async saveAssistant(identity: IdentityContext, content: string, marker: RestrictedTurnMarker | undefined, turn: TurnContext): Promise<void> {
+    // WP-SECFIX5 (P1): bygde turen på ubetrodd innhold (en lest kilde, en talt melding, eller en merket rad i historikken), lagres svaret MERKET med navnene på kildene (aldri tekst), så neste tur starter tainted (P2).
+    // En ren tur er uendret: kallet er NØYAKTIG det samme som før (tre argumenter, ingen nye kolonner).
+    const taint = taintProvenanceOf(turn);
+    if (marker?.locked === true) await this.deps.messages.save(identity, "assistant", content, { restricted: true, ...(taint ? { taint } : {}) });
+    else if (taint) await this.deps.messages.save(identity, "assistant", content, { taint });
     else await this.deps.messages.save(identity, "assistant", content);
   }
 
@@ -1022,7 +1047,7 @@ export class ConversationEngine {
     surface: Surface;
     provider: string | undefined;
     override: RoutingOverrideIntent | null;
-    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean }>;
+    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string> }>;
     touchMemory: boolean;
   }): Promise<TurnRouting> {
     const { identity, text, surface, provider, override } = input;
@@ -1032,8 +1057,16 @@ export class ConversationEngine {
       const role: HistoryRow["role"] = m.role === "assistant" ? "assistant" : "user";
       const content = role === "assistant" ? stripSystemNotes(m.content) : m.content;
       // WP-N1: merket leses KUN med vakten på (ellers ignoreres også et gammelt merke helt, så flagg AV er identisk med main).
-      return role === "assistant" && content.trim() === "" ? [] : [{ role, content, ...(guardOn && m.restricted === true ? { restricted: true as const } : {}) }];
+      // WP-SECFIX5 (P2): taint-merket leses ALLTID (ingen flagg - kontrollen er alltid på). Kun eksakt `true` teller; kilder er navn, aldri tekst.
+      return role === "assistant" && content.trim() === "" ? [] : [{
+        role, content,
+        ...(guardOn && m.restricted === true ? { restricted: true as const } : {}),
+        ...(m.tainted === true ? { tainted: true as const, taint_sources: Array.isArray(m.taint_sources) ? m.taint_sources : [] } : {})
+      }];
     });
+    // WP-SECFIX5 (P2): ligger det en MERKET rad blant radene som kan sendes til modellen (hele det siste vinduet, før D-384-oppdelingen - en lokal reserve får hele historikken), starter turen tainted.
+    const markedRows = fullHistory.filter((m) => m.tainted === true);
+    const historyTaint = markedRows.length > 0 ? markedRows.flatMap((m) => m.taint_sources ?? []) : undefined;
     const memoryMeta: TurnRouting["memoryMeta"] = this.deps.memory
       ? this.deps.memory.contextWithMeta
         // D-386: tokenbudsjett per flate - tale er latens-sensitiv og svarer kort (max_tokens 320), chat får full blokk.
@@ -1091,7 +1124,7 @@ export class ConversationEngine {
       sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools
         ? this.cloudVariantFor({ surface, text, fullHistory, history, memoryMeta, ownerRowsOf })
         : undefined;
-    return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [] };
+    return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [], ...(historyTaint !== undefined ? { historyTaint } : {}) };
   }
 
   /**
@@ -1195,7 +1228,8 @@ export class ConversationEngine {
     text: string,
     surface: Surface,
     provider: string | undefined,
-    marker?: RestrictedTurnMarker
+    marker?: RestrictedTurnMarker,
+    turn?: TurnContext
   ): Promise<ChatReply> {
     switch (intent.kind) {
       case "system_status":
@@ -1274,6 +1308,8 @@ export class ConversationEngine {
           if (restrictedJob) await marker.lock(["fast_intent:task_status"]);
         }
         const res = result.value.result ? ` Resultat: ${JSON.stringify(result.value.result)}` : "";
+        // WP-SECFIX5 (P1): et gjengitt jobbresultat er DATA fra jobben (kan stamme fra ubetrodd innhold) - svaret lagres merket med kilden, så neste tur starter tainted. En status uten resultat gjengir ingenting fra jobben og lagres umerket.
+        if (result.value.result) turn?.taint.mark("untrusted_output:tasks.get_task_status");
         return { reply: `Jobb ${result.value.task_id}: ${result.value.status}.${res}`, routed: "fast" };
       }
       case "home_light": {

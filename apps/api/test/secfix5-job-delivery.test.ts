@@ -1,0 +1,167 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, JobContract } from "@jarvis/contracts";
+import { MessageStore, createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { PgTaskQueue } from "@jarvis/tasks";
+import { ChatJobs, JOB_DELIVERY_TAINT_SOURCE } from "../src/chat-jobs.ts";
+import { createDeliverySaver } from "../src/restricted-context-guard.ts";
+
+/**
+ * WP-SECFIX5 (P1 + P9) mot ekte Postgres (RLS som jarvis_app).
+ *  P1: en bakgrunnsjobbs LEVERING i samtalen er alltid DATA fra jobben (resultatet kan stamme fra ubetrodd innhold) - den lagres ALLTID merket (`messages.tainted`, kilde `tasks.job_delivery`), uavhengig av jobbens utfall
+ *      og av begrenset-vakten. Neste tur i økten starter da tainted, og minneuttrekket ser den aldri.
+ *  P9: svepet leverer kun eierens EGNE jobber. En delegert jobb som tilhører en annen person leveres aldri i eierens økt, lagres aldri som eierens assistentmelding, utløser ikke eierens varsel, og beholdes umerket til sin egen eier.
+ * Alle data er syntetiske.
+ */
+const TENANT = "tenant-secfix5-jd";
+const OWNER = "person-eier";
+const OTHER = "person-annen";
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let app: pg.Pool;
+let queue: PgTaskQueue;
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-secfix5jd-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  const base = { host: "127.0.0.1", port: leased.port, database: "jarvis_test" };
+  admin = new pg.Pool({ ...base, user: "postgres", password: "pw" });
+  admin.on("error", () => undefined);
+  await runMigrations(admin);
+  await admin.query("CREATE ROLE jarvis_secfix5_jd LOGIN PASSWORD 'pw2'; GRANT jarvis_app TO jarvis_secfix5_jd;");
+  await admin.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}','SECFIX5','person');
+    INSERT INTO people (person_id, display_name) VALUES ('${OWNER}','Eier'), ('${OTHER}','Annen');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}','${TENANT}'), ('${OTHER}','${TENANT}');
+    INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES
+      ('s-own-1','${TENANT}','${OWNER}','closed','web','d'), ('s-own-2','${TENANT}','${OWNER}','closed','web','d'), ('s-own-3','${TENANT}','${OWNER}','closed','web','d'), ('s-own-4','${TENANT}','${OWNER}','closed','web','d'),
+      ('s-other','${TENANT}','${OTHER}','closed','web','d');
+  `);
+  app = createPool({ ...base, user: "jarvis_secfix5_jd", password: "pw2" });
+  queue = new PgTaskQueue(app);
+}, 240_000);
+
+afterAll(async () => {
+  await app?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+const contract = (owner: string, title: string, session: string, extra: Record<string, unknown> = {}): JobContract => ({
+  task_id: `task-${randomUUID()}`, owner_person_id: owner, tenant_id: TENANT, goal: title,
+  acceptance_criteria: ["svar"],
+  input: { data: { prompt: "gjør noe", delegated_from_chat: true, ...extra }, trust_level: "internal", provenance: `chat:${session}` },
+  allowed_tools: [], allowed_memory_spaces: ["personal"], allowed_network_targets: [], agent_profile: "executive",
+  model_budget_ore: 300, retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 6
+});
+const base: IdentityContext = { tenant_id: TENANT, person_id: OWNER, memory_space_id: "personal", device_id: "dev", session_id: "brief", channel: "system" } as never;
+
+async function finish(job: JobContract, outcome: "ok" | "fail" | "cancel", text = "Resultatet er klart."): Promise<void> {
+  await queue.enqueue(TENANT, job);
+  if (outcome === "cancel") {
+    expect(await queue.requestCancel(TENANT, job.task_id)).toBe("cancelled");
+    return;
+  }
+  const claimed = await queue.claimNext("w-1", 30, ["executive"]);
+  expect(claimed?.task_id).toBe(job.task_id);
+  if (outcome === "ok") await queue.complete(TENANT, job.task_id, "w-1", { text });
+  else await queue.fail(TENANT, job.task_id, "w-1", "lokal modell nede");
+}
+const quiet = async (): Promise<void> => {
+  await admin.query("UPDATE tasks SET status = 'cancelled', finished_at = now(), delivered_at = now() WHERE delivered_at IS NULL");
+};
+const rows = async (session: string) =>
+  (await admin.query("SELECT role, content, tainted, taint_sources, spoken, restricted FROM messages WHERE session_id = $1 ORDER BY created_at, message_id", [session])).rows as Array<{ role: string; content: string; tainted: boolean; taint_sources: string[]; spoken: boolean; restricted: boolean }>;
+
+describe("P1: leveringen lagres ALLTID merket (ChatJobs -> createDeliverySaver -> MessageStore)", () => {
+  it("kilden er et navn, ikke tekst: en konstant som består taint-kildeformen", () => {
+    expect(JOB_DELIVERY_TAINT_SOURCE).toBe("tasks.job_delivery");
+    expect(JOB_DELIVERY_TAINT_SOURCE).toMatch(/^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/);
+  });
+
+  it("ChatJobs gir saveMessage en taint-opsjon ved HVER levering - ferdig, feilet og avbrutt jobb", async () => {
+    await quiet();
+    const seen: Array<{ session: string; opts: unknown }> = [];
+    const jobs = new ChatJobs(app, { saveMessage: async (id, _role, _text, opts) => { seen.push({ session: id.session_id, opts }); } });
+    await finish(contract(OWNER, "Ferdig", "s-own-1"), "ok");
+    await finish(contract(OWNER, "Feilet", "s-own-2"), "fail");
+    await finish(contract(OWNER, "Avbrutt", "s-own-3"), "cancel");
+    expect(await jobs.sweepDeliveries(base)).toBe(3);
+    expect(seen.map((s) => s.session).sort()).toEqual(["s-own-1", "s-own-2", "s-own-3"]);
+    for (const s of seen) expect(s.opts, s.session).toEqual({ taint: { sources: [JOB_DELIVERY_TAINT_SOURCE] } });
+  });
+
+  it("med den ekte lagringen: raden ligger tainted=true med kilden tasks.job_delivery, UANSETT om begrenset-vakten er på eller av - og en LÅST jobbstart lagres også begrenset", async () => {
+    await quiet();
+    const store = new MessageStore(app);
+    for (const guard of [false, true]) {
+      const session = guard ? "s-own-2" : "s-own-1";
+      const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(store, guard) });
+      await finish(contract(OWNER, `Levering ${guard ? "med" : "uten"} vakt`, session), "ok", "Kontonummeret er 1234 56 78901");
+      expect(await jobs.sweepDeliveries(base)).toBe(1);
+      const delivered = (await rows(session)).filter((r) => r.content.includes("Levering"));
+      expect(delivered, session).toEqual([expect.objectContaining({ role: "assistant", tainted: true, taint_sources: ["tasks.job_delivery"], spoken: false, restricted: false })]);
+    }
+    // låst start (vakten på): begge merkene
+    const locked = new ChatJobs(app, { saveMessage: createDeliverySaver(store, true) });
+    await finish(contract(OWNER, "Låst levering", "s-own-3", { restricted_origin: true }), "ok");
+    expect(await locked.sweepDeliveries(base)).toBe(1);
+    expect((await rows("s-own-3")).filter((r) => r.content.includes("Låst levering"))).toEqual([expect.objectContaining({ tainted: true, taint_sources: ["tasks.job_delivery"], restricted: true })]);
+  });
+
+  it("revisjonsraden for leveringen bærer kildenavnet men aldri leveringsteksten", async () => {
+    await quiet();
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    await finish(contract(OWNER, "Revisjon", "s-own-4"), "ok", "HEMMELIG-RESULTAT-TEKST");
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    const audit = (await admin.query("SELECT payload::text AS p FROM audit_events WHERE session_id = 's-own-4' AND type = 'message.saved' ORDER BY audit_id DESC LIMIT 1")).rows as Array<{ p: string }>;
+    expect(audit[0]!.p).toContain("tasks.job_delivery");
+    expect(audit[0]!.p).not.toContain("HEMMELIG-RESULTAT-TEKST");
+  });
+});
+
+describe("P9: svepet leverer kun eierens egne jobber", () => {
+  it("en delegert jobb med en ANNEN owner_person_id leveres ikke i eierens sveip: ingen melding i økten, ingen varsling, og leveringsmerket står urørt (jobben beholdes til sin egen eier)", async () => {
+    await quiet();
+    const saved: Array<{ session: string; text: string }> = [];
+    const notified: string[] = [];
+    const jobs = new ChatJobs(app, { saveMessage: async (id, _r, text) => { saved.push({ session: id.session_id, text }); }, notify: async (t) => { notified.push(t); } });
+    const foreign = contract(OTHER, "Annens jobb", "s-other");
+    await finish(foreign, "ok", "Annens resultat");
+    const own = contract(OWNER, "Min jobb", "s-own-1");
+    await finish(own, "ok", "Mitt resultat");
+
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(saved.map((m) => m.session)).toEqual(["s-own-1"]);
+    expect(saved.some((m) => m.text.includes("Annens"))).toBe(false);
+    expect(notified).toHaveLength(1);
+    expect(notified.join("\n")).not.toContain("Annens");
+    const state = (await admin.query("SELECT task_id, delivered_at FROM tasks WHERE task_id = ANY($1) ORDER BY task_id", [[foreign.task_id, own.task_id]])).rows as Array<{ task_id: string; delivered_at: Date | null }>;
+    expect(state.find((r) => r.task_id === foreign.task_id)!.delivered_at).toBeNull();
+    expect(state.find((r) => r.task_id === own.task_id)!.delivered_at).not.toBeNull();
+    // gjentatt sveip: fortsatt ingenting for den fremmede jobben
+    expect(await jobs.sweepDeliveries(base)).toBe(0);
+    expect(saved).toHaveLength(1);
+  });
+
+  it("kontroll: eierens egne jobber leveres fortsatt, og en annen persons sveip (egen identitet) leverer den andres jobb til den andres økt - ikke til eierens", async () => {
+    await quiet();
+    const saved: Array<{ session: string; person: string }> = [];
+    const jobs = new ChatJobs(app, { saveMessage: async (id) => { saved.push({ session: id.session_id, person: id.person_id }); } });
+    await finish(contract(OTHER, "Annens jobb 2", "s-other"), "ok");
+    await finish(contract(OWNER, "Min jobb 2", "s-own-2"), "ok");
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(saved).toEqual([{ session: "s-own-2", person: OWNER }]);
+    // sveipet med den andres identitet (slik en framtidig per-person-levering ville kalle det) tar bare den andres jobb
+    expect(await jobs.sweepDeliveries({ ...base, person_id: OTHER })).toBe(1);
+    expect(saved[1]).toEqual({ session: "s-other", person: OTHER });
+  });
+});

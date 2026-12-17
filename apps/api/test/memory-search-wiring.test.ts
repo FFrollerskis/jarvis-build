@@ -52,7 +52,7 @@ describe("A: apps/api/src/main.ts registrerer memory.search i SAMME additionalTo
     // WP-SECFIX5: skriveveien er flyttet ut av `main.ts` til `memory-ingest.ts` (testbar uten komposisjonsroten); main kobler den inn, modulen eier trust-valget og kallet til `ingestText`.
     expect(mainSource).toContain("ingest: createMemoryIngest(memoryWriter)");
     const ingestSource = readSource("../src/memory-ingest.ts");
-    expect(ingestSource).toContain('trust: opts?.pasted ? "untrusted" : "trusted"');
+    expect(ingestSource).toContain('trust: opts?.pasted || opts?.spoken === true ? "untrusted" : "trusted"');
     expect(ingestSource).toContain("writer.ingestText(");
   });
 

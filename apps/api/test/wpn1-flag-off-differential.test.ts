@@ -23,6 +23,16 @@ const baseline = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/wpn1-
 const byId = new Map(baseline.scenarios.map((s) => [s.id, s]));
 const CHANNELS: ChannelName[] = ["web", "voice"];
 
+/**
+ * Forventningen = main-fixturen, med EN bevisst, avgrenset forskjell (WP-SECFIX5, P1/P10): en TALT tur er tainted fra første stund (tale er ubetrodd inndata), så hvert assistentsvar på tale lagres nå MERKET - `messages.save` får et fjerde
+ * argument (taint-opsjonen), og assistentradens `argc` er 4 i stedet for 3. Alt annet på tale (modellkall, innhold, svar, logger, minne, jobber, råd, rekkefølge) og ALT på web er byte-identisk med main. Fixturen (generert fra en REN main) røres ikke:
+ * forskjellen legges på forventningen her, kun for assistentrader på tale, og `secfix5-provenance-flow.test.ts` beviser at raden faktisk bærer `input:voice`.
+ */
+const expectedFor = (id: string, channel: ChannelName): Observation => {
+  const main = byId.get(id)![channel];
+  return channel === "voice" ? { ...main, saved: main.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : main;
+};
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("fixturen (generert fra en ren origin/main)", () => {
@@ -67,11 +77,10 @@ describe("flagg AV er identisk med main", () => {
       const diffs: string[] = [];
       let compared = 0;
       for (const scenario of SCENARIOS) {
-        const want = byId.get(scenario.id)!;
         for (const channel of CHANNELS) {
           const got = await runScenario(scenario, channel, guard === undefined ? {} : { guard });
           compared += 1;
-          if (JSON.stringify(got) !== JSON.stringify(want[channel])) diffs.push(`${scenario.id}/${channel}: ${firstDifference(got, want[channel])}`);
+          if (JSON.stringify(got) !== JSON.stringify(expectedFor(scenario.id, channel))) diffs.push(`${scenario.id}/${channel}: ${firstDifference(got, expectedFor(scenario.id, channel))}`);
         }
       }
       expect(compared).toBe(SCENARIOS.length * 2);
@@ -86,7 +95,7 @@ describe("kontrolltest: sammenligningen er ikke tom (den oppdager en forskjell n
     for (const scenario of SCENARIOS) {
       for (const channel of CHANNELS) {
         const got = await runScenario(scenario, channel, { guard: true });
-        if (JSON.stringify(got) !== JSON.stringify(byId.get(scenario.id)![channel])) differing.add(`${scenario.id}/${channel}`);
+        if (JSON.stringify(got) !== JSON.stringify(expectedFor(scenario.id, channel))) differing.add(`${scenario.id}/${channel}`);
       }
     }
     expect(differing.size).toBeGreaterThanOrEqual(90);
@@ -104,7 +113,7 @@ describe("kontrolltest: sammenligningen er ikke tom (den oppdager en forskjell n
       for (const channel of CHANNELS) {
         const got = await runScenario(scenario, channel, { guard: true });
         // `rows_after`/`events` er like fordi ingenting merkes; kun én log-forskjell er mulig (ingen) - hele observasjonen skal være lik main.
-        expect(JSON.stringify(got), `${id}/${channel}`).toBe(JSON.stringify(byId.get(id)![channel]));
+        expect(JSON.stringify(got), `${id}/${channel}`).toBe(JSON.stringify(expectedFor(id, channel)));
       }
     }
   });

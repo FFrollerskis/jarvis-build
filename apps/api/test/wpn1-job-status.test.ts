@@ -292,7 +292,7 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
     } finally { restore(); }
   });
 
-  it("kontroll: en ikke-låst jobb gir uendret oppførsel (umerkede rader, tre-argument lagring) og samme svartekst", async () => {
+  it("kontroll: en ikke-låst jobb gir uendret oppførsel (ingen restricted-merke, brukerraden med tre argumenter) og samme svartekst; svaret lagres taint-merket (SECFIX5 P1)", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = chain(true);
@@ -305,7 +305,9 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
       const reply = await e.handle(id, `jobbstatus ${taskId}`);
       expect(reply.reply).toContain("Det er to åpne PR-er.");
       expect((await rows("s-fast-plain")).map((r) => r.restricted)).toEqual([false, false]);
-      expect(saved.map((a) => a.length)).toEqual([3, 3]);
+      // SECFIX5 (P1): brukerraden er uendret (tre argumenter); svaret gjengir et jobbresultat (data fra jobben) og lagres derfor merket - kun taint-opsjonen, ingen restricted-merke.
+      expect(saved.map((a) => a.length)).toEqual([3, 4]);
+      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] } });
     } finally { restore(); }
   });
 
@@ -500,7 +502,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
     } finally { restore(); }
   });
 
-  it("kontroll: en jobb fra en IKKE-låst tur gir et uendret view (ingen `restricted`), ingen lås, umerkede rader og tre-argument lagring", async () => {
+  it("kontroll: en jobb fra en IKKE-låst tur gir et uendret view (ingen `restricted`), ingen lås, ingen restricted-merke (svaret lagres taint-merket, SECFIX5 P1)", async () => {
     const restore = silence();
     try {
       const c = chain(true);
@@ -514,7 +516,9 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
       expect(reply.reply).toContain("Det er to åpne PR-er.");
       expect(Object.keys((outputs[0] as { output: { job: Record<string, unknown> } }).output.job).sort()).toEqual(["created_at", "delivered", "error", "finished_at", "result_text", "status", "task_id", "title"]);
       expect((await rowsOf("s-loc-plain")).map((r) => r.restricted)).toEqual([false, false]);
-      expect(saved.map((a) => a.length)).toEqual([3, 3]);
+      // SECFIX5 (P1): verktøyets jobbresultat er ubetrodd output, så svaret lagres merket (kun taint-opsjonen, ingen restricted-merke); brukerraden er uendret.
+      expect(saved.map((a) => a.length)).toEqual([3, 4]);
+      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] } });
       expect(await marks("s-loc-plain")).toBe(0);
     } finally { restore(); }
   });
