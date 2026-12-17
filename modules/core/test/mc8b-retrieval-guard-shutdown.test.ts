@@ -369,7 +369,7 @@ describe("F3 (b): nedstengingsdrain (falsk prosess)", () => {
     const off1 = registerRetrievalGuardForShutdown(new RetrievalGuard(), proc);
     off1(); // siste vakt borte: deltakeren og lytterne fjernes
     expect(proc.listenerCount("SIGTERM")).toBe(0);
-    const keep = [new RetrievalGuard(), new RetrievalGuard()]; // holdes i live til slutt (registreringen er svak)
+    const keep = [new RetrievalGuard(), new RetrievalGuard()]; // holdes i live til slutt av testen selv (registreringen bruker WeakRef): GC er aldri en del av testen
     const off2 = registerRetrievalGuardForShutdown(keep[0] as RetrievalGuard, proc);
     off1(); // gammel angre-funksjon: skal ikke røre den nye registreringen
     expect(proc.listenerCount("SIGTERM")).toBe(1);

@@ -618,7 +618,12 @@ export class RetrievalGuard {
   }
 }
 
-/** Vaktene som drenes av nedstengingen for én prosess (F3 b). Vaktene holdes svakt: en vakt som ikke lenger brukes holdes aldri i live av nedstengingsregistreringen. */
+/**
+ * Vaktene som drenes av nedstengingen for én prosess (F3 b). Oppføringene er `WeakRef`, men en vakt uten bruk kan IKKE alltid samles opp av søppeltømmeren: den FØRSTE vakten som melder seg holdes i live så lenge deltakeren er registrert
+ * (i praksis så lenge prosessen lever), fordi lukningen til `drain` deler V8-kontekst med oppslagspilen i `registerRetrievalGuardForShutdown`, og den pilen fanger vakten. Senere vakter uten bruk kan samles (målt med en `--expose-gc`-probe, ikke pinnet av noen test).
+ * Opprydningsløkken (`SHUTDOWN_SWEEP`) er derfor delvis uten virkning (oppføringen og lytterne kan ikke fjernes så lenge den første vakten lever) og IKKE testet (GC-avhengig). Praktisk virkning er ingen i dag: vaktene lever prosessen ut.
+ * DEFERRED til hygienepakken (en endring i produksjonskode krever ny uavhengig review): opprett nedstengingsoppføringen på modulnivå og bruk en vanlig løkke i stedet for oppslagspilen.
+ */
 interface ShutdownEntry {
   guards: Set<WeakRef<RetrievalGuard>>;
   unregister: () => void;
@@ -631,7 +636,7 @@ function retireShutdownEntry(proc: object, entry: ShutdownEntry): void {
   entry.unregister();
 }
 
-/** Rydder en vakt som er samlet opp av søppeltømmeren: referansen fjernes, og lytterne forsvinner når den siste er borte. */
+/** Rydder en vakt som er samlet opp av søppeltømmeren: referansen fjernes, og lytterne forsvinner når den siste er borte. Delvis uten virkning og IKKE testet (GC-avhengig): se `ShutdownEntry`. */
 const SHUTDOWN_SWEEP = new FinalizationRegistry<{ proc: object; entry: ShutdownEntry; ref: WeakRef<RetrievalGuard> }>(({ proc, entry, ref }) => {
   entry.guards.delete(ref);
   if (entry.guards.size === 0) retireShutdownEntry(proc, entry);
