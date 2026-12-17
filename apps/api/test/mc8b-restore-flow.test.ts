@@ -455,8 +455,8 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8
     await clean();
   });
 
-  it("F3: eieren trenger ikke selv å være privilegert - medlemskap i en BYPASSRLS-rolle (også uten arv) gir samme funn", async () => {
-    await exec(["CREATE ROLE mc8b_by NOLOGIN BYPASSRLS", "CREATE ROLE mc8b_fo NOLOGIN", "GRANT mc8b_by TO mc8b_fo", "GRANT USAGE ON SCHEMA public TO mc8b_fo", "GRANT SELECT ON memory_items TO mc8b_fo", "CREATE FUNCTION public.mc8b_leak_two() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS $f$ SELECT count(*) FROM public.memory_items $f$", "ALTER FUNCTION public.mc8b_leak_two() OWNER TO mc8b_fo"]);
+  it("F3: eieren trenger ikke selv å være privilegert - medlemskap i en BYPASSRLS-rolle (også uten arv og uten SET: `pg_has_role(.., 'MEMBER')`, fiksrunde 3) gir samme funn", async () => {
+    await exec(["CREATE ROLE mc8b_by NOLOGIN BYPASSRLS", "CREATE ROLE mc8b_fo NOLOGIN", "GRANT mc8b_by TO mc8b_fo WITH INHERIT FALSE, SET FALSE", "GRANT USAGE ON SCHEMA public TO mc8b_fo", "GRANT SELECT ON memory_items TO mc8b_fo", "CREATE FUNCTION public.mc8b_leak_two() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS $f$ SELECT count(*) FROM public.memory_items $f$", "ALTER FUNCTION public.mc8b_leak_two() OWNER TO mc8b_fo"]);
     try {
       const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
       expect(res.ok).toBe(false);
@@ -708,6 +708,41 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8
       expect((res.violations ?? []).map((v) => v.detail).sort()).toEqual(["public.mc8b_bo_fn():mc8b_bo", "public.mc8b_dm_fn():mc8b_dm"]);
     } finally {
       await exec(["DROP FUNCTION public.mc8b_dm_fn()", "DROP FUNCTION public.mc8b_bo_fn()", "DROP FUNCTION public.mc8b_np_fn()", "DROP ROLE mc8b_dm", "DROP ROLE mc8b_bo", "DROP ROLE mc8b_np"]);
+    }
+    await clean();
+  });
+
+  it("fiksrunde 3 (F4): medlemskap i den betrodde rollen teller UANSETT arv og SET (konservativt valg: `pg_has_role(.., 'MEMBER')`, ikke `'USAGE'` eller `'SET'`): uten arv, uten SET, uten begge og over to ledd uten arv gir definer_function; uten medlemskap er samme funksjoner ikke et funn", async () => {
+    const owners = ["mc8b_m_noinh", "mc8b_m_noset", "mc8b_m_none", "mc8b_m_via"];
+    const fn = (owner: string): string => `mc8b_mf_${owner.slice("mc8b_m_".length)}`;
+    const flags = async (role: string): Promise<{ is_member: boolean; has_usage: boolean; can_set: boolean }> =>
+      (await scratchPool.query("SELECT pg_has_role($1::name, 'jarvis_definer'::name, 'MEMBER') AS is_member, pg_has_role($1::name, 'jarvis_definer'::name, 'USAGE') AS has_usage, pg_has_role($1::name, 'jarvis_definer'::name, 'SET') AS can_set", [role])).rows[0] as { is_member: boolean; has_usage: boolean; can_set: boolean };
+    await exec([
+      "CREATE ROLE mc8b_m_mid NOLOGIN NOINHERIT",
+      ...owners.map((o) => `CREATE ROLE ${o} NOLOGIN NOINHERIT`),
+      ...owners.map((o) => `CREATE FUNCTION public.${fn(o)}() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$ SELECT 1 $f$`),
+      ...owners.map((o) => `ALTER FUNCTION public.${fn(o)}() OWNER TO ${o}`)
+    ]);
+    try {
+      await clean(); // KONTROLL (ikke vakuøst): uten medlemskap er eierne verken privilegerte eller betrodde, så de fire funksjonene er ikke et funn
+      await exec([
+        "GRANT jarvis_definer TO mc8b_m_noinh WITH INHERIT FALSE, SET TRUE", // medlem uten arv
+        "GRANT jarvis_definer TO mc8b_m_noset WITH INHERIT TRUE, SET FALSE", // medlem uten SET ROLE
+        "GRANT jarvis_definer TO mc8b_m_none WITH INHERIT FALSE, SET FALSE", // verken arv eller SET
+        "GRANT jarvis_definer TO mc8b_m_mid", // to ledd uten arv: via -> mid -> jarvis_definer (begge NOINHERIT)
+        "GRANT mc8b_m_mid TO mc8b_m_via"
+      ]);
+      // forutsetningen er målt, ikke antatt: medlemskapet finnes (MEMBER), og arv/SET mangler akkurat der navnet sier det (ellers ville en mutant til USAGE/SET ikke kunne skilles fra MEMBER)
+      expect(await flags("mc8b_m_noinh")).toEqual({ is_member: true, has_usage: false, can_set: true });
+      expect(await flags("mc8b_m_noset")).toEqual({ is_member: true, has_usage: true, can_set: false });
+      expect(await flags("mc8b_m_none")).toEqual({ is_member: true, has_usage: false, can_set: false });
+      expect(await flags("mc8b_m_via")).toEqual({ is_member: true, has_usage: false, can_set: true });
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["definer_function"]);
+      expect((res.violations ?? []).map((v) => v.detail).sort()).toEqual(owners.map((o) => `public.${fn(o)}():${o}`).sort());
+    } finally {
+      await exec([...owners.map((o) => `DROP FUNCTION IF EXISTS public.${fn(o)}()`), ...[...owners, "mc8b_m_mid"].map((r) => `DROP ROLE IF EXISTS ${r}`)]);
     }
     await clean();
   });
