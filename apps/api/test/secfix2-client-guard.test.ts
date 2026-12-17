@@ -9,7 +9,7 @@ import { DEVICE_PROOF_DOMAIN, DEVICE_PROOF_PURPOSES } from "@jarvis/contracts";
  * bygget av DEN ENE delte funksjonen (`buildDeviceProofMessage` i `packages/contracts`). En klient som fortsatt signerer den rå challengen ville bli nektet av serveren (ingen kompatibilitetsflagg, L4), men en ny klient skal ikke
  * kunne snike seg inn med den gamle oppførselen uten at en test feiler her.
  *
- * Tre ting: (1) HVILKE filer i repoet som snakker med `/devices/challenge` er en LUKKET liste (tjeneren, nøkkelskriptet for nettsidene og Swift-klienten); en ny klient må legges til HER, bevisst. (2) Hver av dem bruker den delte
+ * Tre ting: (1) HVILKE filer i repoet som snakker med `/devices/challenge` er en LUKKET liste (tjeneren, nøkkelskriptet for nettsidene, Swift-klienten og testharnessens enhetshjelper); en ny klient må legges til HER, bevisst. (2) Hver av dem bruker den delte
  * meldingsbyggeren og sender `purpose`. (3) Ingen klientkode signerer en rå challenge. Hver detektor har en POSITIV KONTROLL (syntetisk kode som SKAL felles), så en vakt som ikke lenger ser noe aldri blir stille grønn.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -54,11 +54,15 @@ function signsRawChallenge(text: string): boolean {
     || /\bsign\([^;]*\bchallenge\b[^;]*\)/.test(text) && !/buildDeviceProofMessage|signDeviceProof|DeviceProof\.message/.test(text);
 }
 
-/** De ENESTE filene (utenom tester) som får kalle `/devices/challenge`: tjeneren selv, det delte nøkkelskriptet for nettsidene og Swift-klienten. */
+/**
+ * De ENESTE filene (utenom tester) som får kalle `/devices/challenge`: tjeneren selv, det delte nøkkelskriptet for nettsidene, Swift-klienten og testharnessens enhetshjelper (`modules/system`, kun test: den bruker den delte signeringsfunksjonen `signDeviceProof`,
+ * og skanningen under (ingen rå signering) gjelder den også).
+ */
 const ALLOWED_CHALLENGE_CALLERS = [
   "apps/api/src/server.ts",
   "apps/mobile/Sources/JarvisKit/JarvisClient.swift",
-  "apps/web/device-key.js"
+  "apps/web/device-key.js",
+  "modules/system/src/owner-device.ts"
 ] as const;
 
 describe("L3: hvilke klienter snakker med /devices/challenge (lukket liste)", () => {
@@ -70,7 +74,7 @@ describe("L3: hvilke klienter snakker med /devices/challenge (lukket liste)", ()
     expect(sources.length).toBeGreaterThan(300);
   });
 
-  it("kun de tre listede filene kaller /devices/challenge i kode (ingen nettside, skript, CLI eller annen app gjør det selv)", () => {
+  it("kun de fire listede filene kaller /devices/challenge i kode (ingen nettside, skript, CLI eller annen app gjør det selv)", () => {
     const callers = sources.filter((s) => CHALLENGE_ROUTE.test(stripComments(s.text))).map((s) => s.path).sort();
     expect(callers).toEqual([...ALLOWED_CHALLENGE_CALLERS]);
   });
