@@ -4,8 +4,8 @@ import { PgOutcomeLedgerReader } from "@jarvis/outcome-ledger";
 import { OutcomeRecorder } from "@jarvis/outcome-ledger/writer";
 import { MEASUREMENT_SOURCE_KIND, PROJECTOR_PERSON, PROJECTOR_SOURCE, projectTenant, readGrowthSources, type ProjectorDeps, type TenantProjectionSummary } from "../src/outcome-ledger-projector.ts";
 import {
-  addDays, addTenant, growthDigest, growthServices, ledgerOwnersOfSubjects, ledgerRowCounts, ledgerSpaces, ledgerText, ledgerTotalRows, ownerProvenance, readLedger, seedExperiment, startEv11Db,
-  type GrowthServices, type H0Db, type LedgerRowCounts, type LedgerView, type Seeded
+  addDays, addTenant, cloneObservationRow, growthDigest, growthServices, ledgerOwnersOfSubjects, ledgerRowCounts, ledgerSpaces, ledgerText, ledgerTotalRows, ownerProvenance, readLedger, seedExperiment, startEv11Db,
+  type GrowthServices, type H0Db, type LedgerRowCounts, type LedgerView, type ObservationCloneOverrides, type Seeded
 } from "./support/wpev11-db.ts";
 
 /**
@@ -473,17 +473,9 @@ describe("D: avvik og kantfall (hvert i sin egen tenant)", () => {
     });
     expect(ownerWrite.ok).toBe(true);
     // lokkeobservasjoner (rå rader utenom skriveporten, nyere enn projektorens egen): hver avviker i NØYAKTIG én dimensjon som en erstatning må ha felles (skriver, målekilde-type, metrikknøkkel, metrikkslag, vindusstart)
-    const decoy = async (n: number, over: { actor?: string; kind?: string; key?: string; metricKind?: string; spread?: number; startShiftDays?: number }): Promise<string> => {
+    const decoy = async (n: number, over: ObservationCloneOverrides): Promise<string> => {
       const id = `oob_${(0xdec0 + n).toString(16).padStart(32, "0")}`;
-      await db.adminPool.query(
-        `INSERT INTO outcome_ledger_observations (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, decision_id, experiment_id, arm_key, metric_key, metric_kind,
-           treatment_n, treatment_value, treatment_spread, control_n, control_value, control_spread, window_start, window_end, measurement_source_kind, measurement_source_id, source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence)
-         SELECT $2::text, tenant_id, memory_space_id, COALESCE($3::text, actor_person_id), source, task_id, session_id, $4::text, content_digest, decision_id, experiment_id, arm_key, COALESCE($5::text, metric_key), COALESCE($6::text, metric_kind),
-           treatment_n, treatment_value, COALESCE($7::float8, treatment_spread), control_n, control_value, COALESCE($7::float8, control_spread), window_start + (COALESCE($8::int, 0) * interval '1 day'), window_end, COALESCE($9::text, measurement_source_kind), $10::text,
-           source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence
-         FROM outcome_ledger_observations WHERE id = $1`,
-        [first.id, id, over.actor ?? null, `decoy-${n}`, over.key ?? null, over.metricKind ?? null, over.spread ?? null, over.startShiftDays ?? null, over.kind ?? null, `decoy-src-${n}`]
-      );
+      await cloneObservationRow(db.adminPool, first.id, id, `decoy-${n}`, `decoy-src-${n}`, over);
       return id;
     };
     const decoys = [

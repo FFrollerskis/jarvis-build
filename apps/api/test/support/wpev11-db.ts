@@ -212,6 +212,32 @@ export async function ledgerRowCounts(admin: pg.Pool, tenant: string): Promise<L
   };
 }
 
+/** Hva en klonet observasjon skal avvike i fra originalen (alt annet er likt). */
+export interface ObservationCloneOverrides {
+  readonly actor?: string;
+  readonly kind?: string;
+  readonly key?: string;
+  readonly metricKind?: string;
+  readonly spread?: number;
+  readonly startShiftDays?: number;
+}
+
+/**
+ * En rå klone av en eksisterende observasjon utenom skriveporten (superbrukeren omgår RLS og skriveveien; databasens vakter gjelder fortsatt), der NØYAKTIG de oppgitte feltene avviker. Brukes til å bevise at projektoren aldri velger en rad som en
+ * erstatning ikke kan peke på (F-A7: samme skriver, målekilde-type, metrikknøkkel, metrikkslag og vindusstart).
+ */
+export async function cloneObservationRow(admin: pg.Pool, sourceId: string, cloneId: string, idempotencyKey: string, measurementSourceId: string, over: ObservationCloneOverrides): Promise<void> {
+  await admin.query(
+    `INSERT INTO outcome_ledger_observations (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, decision_id, experiment_id, arm_key, metric_key, metric_kind,
+       treatment_n, treatment_value, treatment_spread, control_n, control_value, control_spread, window_start, window_end, measurement_source_kind, measurement_source_id, source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence)
+     SELECT $2::text, tenant_id, memory_space_id, COALESCE($3::text, actor_person_id), source, task_id, session_id, $4::text, content_digest, decision_id, experiment_id, arm_key, COALESCE($5::text, metric_key), COALESCE($6::text, metric_kind),
+       treatment_n, treatment_value, COALESCE($7::float8, treatment_spread), control_n, control_value, COALESCE($7::float8, control_spread), window_start + (COALESCE($8::int, 0) * interval '1 day'), window_end, COALESCE($9::text, measurement_source_kind), $10::text,
+       source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence
+     FROM outcome_ledger_observations WHERE id = $1`,
+    [sourceId, cloneId, over.actor ?? null, idempotencyKey, over.key ?? null, over.metricKind ?? null, over.spread ?? null, over.startShiftDays ?? null, over.kind ?? null, measurementSourceId]
+  );
+}
+
 /** Rader i hele lageret uavhengig av tenant (superbruker): «ingenting skrevet noe sted». */
 export async function ledgerTotalRows(admin: pg.Pool): Promise<number> {
   const sql = "SELECT (SELECT count(*) FROM outcome_ledger_experiments) + (SELECT count(*) FROM outcome_ledger_decisions) + (SELECT count(*) FROM outcome_ledger_actions) + (SELECT count(*) FROM outcome_ledger_observations) AS n";
