@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { isIP } from "node:net";
 
 /**
  * WP-V2 (K2, JARVIS-063 voice-delen): kapasitet og rate limit for Voice Gateway.
@@ -194,27 +195,54 @@ export class ClosedPeerBudget {
   }
 }
 
-function isLoopback(address: string | undefined): boolean {
-  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
-}
-
 /**
- * Peer-nøkkel for per-peer-grensen. SPEILER `clientKey()` i apps/api/src/http-guard.ts (bevisst kopi - Voice Gateway er en egen
- * prosess og importerer aldri fra apps/api, CLAUDE.md regel 5): `X-Forwarded-For` stoles KUN når selve TCP-peeren er loopback
- * (lokal reverse proxy/Tailscale Serve), og da brukes SISTE element - det vår egen, betrodde proxy la til. Ellers kunne enhver
- * klient velge sin egen nøkkel og omgå per-peer-grensen.
+ * Peer-nøkkel for per-peer-grensen. WP-SECFIX10 G2 (F9-2): `X-Forwarded-For` stoles KUN når selve TCP-peeren er en KONFIGURERT,
+ * betrodd proxy (`trustedProxies`, fra `JARVIS_VOICE_TRUSTED_PROXIES`), og da brukes SISTE element (det proxyen selv la til) - og
+ * bare hvis det er en gyldig IP-adresse. Før stolte vi på enhver loopback-peer: en lokal prosess kunne da rotere headeren og lage en ny
+ * «peer» per tilkobling (omgikk per-peer-grensen; den globale grensen stod). Uten konfigurert proxy er nøkkelen alltid socket-adressen.
+ * MERK (NOT VERIFIED på NAS): bak Docker-bridge uten en betrodd proxy ser alle klienter ut som bro-adressen, så «per peer» er da felles
+ * for alle (samme forhold som i API-et). Bevisst kopi av API-ets idé, ikke import (regel 5: Voice Gateway er egen prosess).
  */
-export function peerKey(req: Pick<IncomingMessage, "socket" | "headers">): string {
+export function peerKey(req: Pick<IncomingMessage, "socket" | "headers">, trustedProxies: ReadonlySet<string> = NO_TRUSTED_PROXIES): string {
   const peer = req.socket.remoteAddress;
-  if (isLoopback(peer)) {
+  if (peer !== undefined && trustedProxies.has(normalizeIp(peer))) {
     const fwd = req.headers["x-forwarded-for"];
     const parts = (Array.isArray(fwd) ? fwd.join(",") : fwd)?.split(",").map((p) => p.trim()).filter((p) => p.length > 0) ?? [];
     const last = parts[parts.length - 1];
-    if (last) {
-      return last;
+    // Kun en ekte IP-adresse blir en nøkkel: tekst en klient har funnet på skal aldri bli en egen «peer».
+    if (last && isIP(normalizeIp(last)) !== 0) {
+      return normalizeIp(last);
     }
   }
-  return peer ?? "unknown";
+  // Også socket-adressen normaliseres (dual-stack gir `::ffff:a.b.c.d` for IPv4-klienter): samme adresse = samme nøkkel.
+  return peer === undefined ? "unknown" : normalizeIp(peer);
+}
+
+const NO_TRUSTED_PROXIES: ReadonlySet<string> = new Set<string>();
+
+/** Én kanonisk skrivemåte per adresse: små bokstaver, og IPv4-mappet IPv6 (`::ffff:a.b.c.d`) som ren IPv4. */
+export function normalizeIp(address: string): string {
+  const lower = address.trim().toLowerCase();
+  if (lower.startsWith("::ffff:") && isIP(lower.slice("::ffff:".length)) === 4) {
+    return lower.slice("::ffff:".length);
+  }
+  return lower;
+}
+
+/**
+ * WP-SECFIX10 G2: kommaseparert liste av EKSAKTE IP-adresser til proxyer som står foran gatewayen og setter `X-Forwarded-For`
+ * (`JARVIS_VOICE_TRUSTED_PROXIES`). Tom/ugyldig = ingen betrodd proxy (da brukes alltid socket-adressen). Ingen jokere, ingen
+ * nettverk og ingen navn: en proxy er en bestemt adresse eieren har valgt.
+ */
+export function parseTrustedProxies(raw: string | undefined): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const part of (raw ?? "").split(",")) {
+    const entry = normalizeIp(part);
+    if (entry.length > 0 && isIP(entry) !== 0) {
+      out.add(entry);
+    }
+  }
+  return out;
 }
 
 export type ConnectionRefusal = "global_limit" | "peer_limit";

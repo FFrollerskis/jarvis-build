@@ -288,3 +288,8 @@ da2faa50d5c9bff33113ddb466f79e55ff2a6a22:modules/core/test/support/mc13a-fixture
 #  - apps/api/test/wpmc6a-evolution-connection-status.test.ts (commit 2f7f0ff8, linje 117): en konstant kalt «SECRETISH» med en syntetisk markørtekst («hemmelig-melding-…») som beviser at en kildefeil aldri gjengir meldingsteksten i tilkoblingsstatusen.
 # Markøren bygges ved kjøring i senere commit (704176e6; kun den siste tilstanden har ingen bokstav), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
 2f7f0ff8091cb233172a99f87bd883dec639e5fa:apps/api/test/wpmc6a-evolution-connection-status.test.ts:generic-api-key:117
+
+# WP-SECFIX10: en VERIFISERT falsk positiv i en runbook (regelen generic-api-key). Verifisert manuelt: ingen nokkel, token eller passord her.
+#  - docs/runbooks/WPSECFIX10_GATEWAY_HARDENING.md (commit f78a96d1, linje 72): et curl-eksempel med hodet «Sec-WebSocket-Key» og en syntetisk engangsverdi (base64 av en ren testtekst). Hodet er en del av WebSocket-handtrykket og er ikke en hemmelighet.
+# Eksempelet er fjernet i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
+f78a96d10dc8d773cbae351cd8d3bef70e9e91a1:docs/runbooks/WPSECFIX10_GATEWAY_HARDENING.md:generic-api-key:72
