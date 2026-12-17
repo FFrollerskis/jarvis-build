@@ -119,6 +119,8 @@ Hver av de 102 radene er sjekket mot `main` (`cecf0304`: OPS2a, V2, S1, MC8a, AU
 
 Raden endrer ikke status, men grunnlaget har endret seg: JX1-01 (OPS2a: vakthund over alle tenanter og varig heartbeat; worker mangler fortsatt helsesjekk, HA står ikke i compose), JX1-05 og JX1-10 (OPS2a: selvdiagnosens `watchdog`-leser; strøm- og oppstartsrunbook og degradert-matrise mangler fortsatt), JX2-03 (MC1a: PKCE-flyt finnes for IdP-innlogging, ikke for connector-samtykke), JX5-10 og JX5-13 (V2: frister og failover; telefon-failover og overføring mangler), G-05 (MC2: organisasjon = tenant, ingen `org_id`-kolonne; PC-9), JX6-01 (EV0 er ikke signert; kapabilitetsgraf, inventar og tillatelseskart mangler fortsatt), JX3-05/JX3-10 (T1 og S1 endrer ikke tilstandsmaskinen: `snoozed` og påminnelsesledger finnes ikke).
 
+**Tillegg (docs bølge 9, 2026-12-17):** tabellen over er et øyeblikksbilde mot `main` `cecf0304` og er ikke ført om for senere pakker; matrisefilene i `config/continuity/jx-matrix/` er sannheten. WP-JX4a (D-548; PR #81) har siden ført JX4-02 (inventar) fra `NOT_BUILT`, JX4-04 (rapportmal) fra `GATED_BY_PLAN` og JX4-08 (importgate) fra `NOT_BUILT` til `PARTIAL`. JX4-01 (kun lesetilgang til mappen) står uendret `EXTERNAL`. Verktøyene (`ops/crm/`) er kjørt hermetisk på syntetiske mapper og aldri mot den virkelige mappen (`BLOCKED_EXTERNAL`), og ingenting er `VERIFIED`.
+
 ## 9. NOT VERIFIED, DEFERRED og BLOCKED_EXTERNAL
 
 - **`NOT VERIFIED`:** hele NAS-baselinen (J00-J10 er kun testet mot en falsk `docker`, en ekte lokal HTTP-tjener og den ekte backup-eksporten); matrisens påstander om `BUILT_*` er et statusbilde av kode og tester, ikke et kjørebevis.
