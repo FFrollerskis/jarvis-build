@@ -40,6 +40,25 @@ describe("connector-gjeld: ren lesemodell over vedlikeholdsjournal, auth-helse, 
     expect(DEFAULT_DEBT_THRESHOLDS.maintenance_hours_watch * 60).toBe(180);
   });
 
+  it("vedlikeholdstid: terskelen settes på de urundede minuttene og bare visningen rundes (179 min er ikke varsel, 180 er; 479 er ikke høy, 480 er)", () => {
+    const at = (minutes: number, events = 1, kind: "manual_fix" | "incident" = "manual_fix") => computeConnectorDebt(base({ ledger: [{ event_kind: kind, events, minutes }] }));
+    // Integrasjonssenterets vedlikeholdsseksjon varsler først ved 180 min: gjelden sier det samme, selv om tallet vises som «3 timer» fra 177 min
+    for (const m of [177, 178, 179]) {
+      expect(factor(at(m), "maintenance_hours"), `${m} min`).toMatchObject({ value: 3, level: "ok" });
+      expect(at(m).level, `${m} min`).toBe("low");
+    }
+    expect(factor(at(180), "maintenance_hours")).toMatchObject({ value: 3, level: "watch" });
+    expect(at(180).level).toBe("moderate");
+    for (const m of [477, 478, 479]) expect(factor(at(m), "maintenance_hours"), `${m} min`).toMatchObject({ value: 8, level: "watch" });
+    expect(factor(at(480), "maintenance_hours")).toMatchObject({ value: 8, level: "high" });
+    // «se på connectoren» følger det urundede høy-nivået
+    expect(at(479, 2, "incident").review_for_retirement).toBe(false);
+    expect(at(480, 2, "incident").review_for_retirement).toBe(true);
+    // en overstyrt terskel (i timer) gjelder også de urundede minuttene
+    const strict = (minutes: number) => factor(computeConnectorDebt(base({ ledger: [{ event_kind: "manual_fix", events: 1, minutes }] }), { maintenance_hours_watch: 1, maintenance_hours_high: 2 }), "maintenance_hours").level;
+    expect([strict(59), strict(60), strict(119), strict(120)]).toEqual(["ok", "watch", "watch", "high"]);
+  });
+
   it("auth: feil i vinduet teller; en pågående auth-feil er alltid høy", () => {
     expect(factor(computeConnectorDebt(base({ auth: { failures_in_window: 1, current_health: "healthy" } })), "auth_failures").level).toBe("watch");
     expect(factor(computeConnectorDebt(base({ auth: { failures_in_window: 3, current_health: "healthy" } })), "auth_failures").level).toBe("high");

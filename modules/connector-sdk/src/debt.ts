@@ -129,8 +129,10 @@ export function computeConnectorDebt(input: DebtInput, overrides: Partial<DebtTh
   if (ledgerWhy !== null) {
     factors.push(unknown("maintenance_hours", "timer", ledgerWhy), unknown("incident_count", "hendelser", ledgerWhy), unknown("api_changes", "endringer", ledgerWhy));
   } else {
-    const h = hours(sum(DEBT_EVENT_KINDS, "minutes"));
-    factors.push({ id: "maintenance_hours", value: h, unit: "timer", level: bump(h, t.maintenance_hours_watch, t.maintenance_hours_high), detail_no: `${h} timer vedlikehold siste ${window} døgn` });
+    // Terskelen settes på de URUNDEDE minuttene (Integrasjonssenterets vedlikeholdsseksjon varsler først ved 180 min); bare tallet som vises rundes.
+    const minutes = sum(DEBT_EVENT_KINDS, "minutes");
+    const h = hours(minutes);
+    factors.push({ id: "maintenance_hours", value: h, unit: "timer", level: bump(minutes / 60, t.maintenance_hours_watch, t.maintenance_hours_high), detail_no: `${h} timer vedlikehold siste ${window} døgn` });
     const inc = sum(["incident", "outage"], "events");
     factors.push({ id: "incident_count", value: inc, unit: "hendelser", level: bump(inc, t.incidents_watch, t.incidents_high), detail_no: `${inc} hendelse(r) (incident/outage) siste ${window} døgn` });
     const api = sum(["api_change"], "events");
