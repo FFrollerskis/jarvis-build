@@ -46,8 +46,11 @@ const MAX_APPROVAL = 200;
 const ROW_CAP = 200;
 const ENTRY_KEYS = ["decision", "target_component", "reason_code", "risk", "note", "owner_approval"];
 const DECISIONS_WITH_TARGET = new Set(["reuse", "extract", "rewrite"]);
-/** Minst ett synlig tegn: ikke kontroll-, format- eller skilletegn (`\p{C}` og `\p{Z}` dekker også alt `\s` står for). En godkjenning av bare mellomrom eller usynlige tegn er ingen godkjenning. */
-const VISIBLE_TEXT = /[^\p{C}\p{Z}]/u;
+/**
+ * Minst ett synlig tegn: ikke kontroll-, format- eller skilletegn (`\p{C}` og `\p{Z}` dekker også alt `\s` står for), ikke kombinasjonstegn (`\p{M}`), ikke tegn som Unicode selv kaller ignorerbare (`\p{Default_Ignorable_Code_Point}`: hangulfyllere,
+ * variasjonsvelgere, kombinerende grafemforbinder) og ikke de to som tegnes tomme uten å være noen av delene (U+2800 blankt braille-mønster og U+FFFC objekt-erstatningstegn). En godkjenning av bare mellomrom eller usynlige tegn er ingen godkjenning.
+ */
+const VISIBLE_TEXT = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/u;
 
 export class MappingError extends ToolError {
   /** @param {string} message */

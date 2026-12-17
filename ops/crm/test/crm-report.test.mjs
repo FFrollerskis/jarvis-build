@@ -980,7 +980,11 @@ describe("unescapeMd og siste port på den uescapede teksten (fiksrunde 1, F4b)"
 
 describe("mapping.json: en avgjørelse krever eiergodkjenning (fiksrunde 1, F6b)", () => {
   const DECIDED = { reuse: {}, extract: { decision: "extract" }, rewrite: { decision: "rewrite" }, reject: { decision: "reject", target_component: null } };
-  const BLANK = ["", " ", "\n\t ", String.fromCodePoint(0x200b), String.fromCodePoint(0x202e), String.fromCodePoint(0xa0), String.fromCodePoint(0x2028), String.fromCodePoint(0xfeff)];
+  const cp = (...codes) => codes.map((c) => String.fromCodePoint(c));
+  // første rad: kontroll-, format- og skilletegn; andre rad (delta-review, L1): tegn som tegnes tomme selv om de verken er kontroll- eller skilletegn (hangulfyllere, kombinerende grafemforbinder, variasjonsvelgere, khmer-vokal, blankt braille-mønster, objekt-erstatningstegn, et ensomt kombinasjonstegn)
+  const BLANK = ["", " ", "\n\t ", ...cp(0x200b, 0x202e, 0xa0, 0x2028, 0xfeff), ...cp(0x3164, 0xffa0, 0x115f, 0x1160, 0x17b4, 0x034f, 0x2800, 0xfffc, 0xfe0f, 0x180b, 0x0300)];
+  // synlig tekst i en blanding av usynlige tegn og synlige: godtas (kontroll mot en regex som er blitt for streng)
+  const VISIBLE_MIXED = ["ok", " ok ", `${cp(0x3164)[0]}ok${cp(0x2800)[0]}`, `e${cp(0x0301)[0]}`, "å", "OKあ"];
   const apply = (entry) => applyMapping(miniInv, mappingFor(miniInv, { ".": entry }), REGISTRY);
 
   it("reuse, extract, rewrite og reject uten en eiergodkjenning med synlig tekst avvises (exit 2, kun feltsti), også når den bare er blanke eller usynlige tegn", () => {
@@ -995,8 +999,7 @@ describe("mapping.json: en avgjørelse krever eiergodkjenning (fiksrunde 1, F6b)
         expect(err, `${decision} ${JSON.stringify(approval)}`).toBeInstanceOf(MappingError);
         expect(err).toMatchObject({ code: "mapping_invalid", exitCode: 2, message: `mapping.modules nr. 1.owner_approval: påkrevd for ${decision}` });
       }
-      expect(apply(goodEntry({ ...over, owner_approval: "ok" }))[0]).toMatchObject({ decision, owner_approval: "ok" });
-      expect(apply(goodEntry({ ...over, owner_approval: " ok " }))[0].owner_approval).toBe(" ok ");
+      for (const approval of VISIBLE_MIXED) expect(apply(goodEntry({ ...over, owner_approval: approval }))[0], `${decision} ${JSON.stringify(approval)}`).toMatchObject({ decision, owner_approval: approval });
     }
   });
 

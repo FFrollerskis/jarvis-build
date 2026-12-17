@@ -525,10 +525,12 @@ describe("hemmeligheter: kun sti, linje og type; aldri verdi", () => {
   it("filnavn som ligner en hemmelighet: stien redigeres, funnet har linje 0, og sha256 holdes tilbake", async () => {
     const w = ws("secret-name");
     const token = plantedSecrets(9).token;
-    writeTree(w.src, { [`docs/${token}.md`]: "harmless\n" });
+    // filen er over hashterskelen (SHA256_MIN_BYTES): da er det navnefunnet alene som holder hashen tilbake (en liten fil ville blitt tilbakeholdt uansett)
+    writeTree(w.src, { [`docs/${token}.md`]: "harmless\n".repeat(600) });
     const inv = await inventoryOf(w.src);
     expect(inv.files).toHaveLength(1);
     const f = inv.files[0];
+    expect(f.size).toBeGreaterThanOrEqual(4096);
     expect(f.path).toBe("docs/[REDACTED:github_token].md");
     expect(f.flags).toEqual(expect.arrayContaining(["name_redacted", "sha256_withheld"]));
     expect(f.sha256).toBeNull();
@@ -581,11 +583,13 @@ describe("hemmeligheter: kun sti, linje og type; aldri verdi", () => {
     for (const seg of chain) expect(scanner.scanForSecrets(seg).findings, seg).toEqual([]);
     expect(scanner.scanForSecrets(`${joined}/a.txt`).findings.length).toBeGreaterThan(0);
     const w = ws("joined-secret");
-    writeTree(w.src, { [`${joined}/a.txt`]: "harmless\n" });
+    // over hashterskelen, så navnefunnet alene holder hashen tilbake (se testen over)
+    writeTree(w.src, { [`${joined}/a.txt`]: "harmless\n".repeat(600) });
     const inv = await inventoryOf(w.src);
     const text = canonicalJson(inv);
     for (const seg of chain.slice(2)) expect(text).not.toContain(seg);
     expect(inv.files).toHaveLength(1);
+    expect(inv.files[0].size).toBeGreaterThanOrEqual(4096);
     expect(inv.files[0].path).toBe("[REDACTED:webhook_url]/a.txt");
     expect(inv.files[0].flags).toEqual(expect.arrayContaining(["name_redacted", "sha256_withheld"]));
     expect(inv.files[0].sha256).toBeNull();
