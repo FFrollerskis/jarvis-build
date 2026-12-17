@@ -7,7 +7,7 @@
 //
 // Bruk (på NAS, fra repoets rot - kjører i `migrate`-tjenesten som har admin-DB):
 //   ops/nas/vault-refs.sh status --tenant tenant-eksempel
-//   ops/nas/vault-refs.sh register --tenant tenant-eksempel --environment prod --purpose payments --name stripe-key --risk-class D --job-classes interactive,background_job --connector stripe --credential-ref JARVIS_STRIPE_API_KEY --last-rotated 2026-11-01
+//   ops/nas/vault-refs.sh register --tenant tenant-eksempel --environment prod --purpose notifications --name slack-bot --risk-class C --job-classes interactive,background_job --connector slack --credential-ref JARVIS_SLACK_BOT_TOKEN --last-rotated 2026-11-01
 //
 // Direkte (utvikling):
 //   node --experimental-transform-types src/vault-refs-main.ts <kommando> ...
