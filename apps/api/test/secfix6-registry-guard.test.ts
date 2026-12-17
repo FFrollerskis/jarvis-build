@@ -97,7 +97,7 @@ describe("A (R8a): hver klasse D-definisjon har step-up eller en begrunnet unnta
  */
 const OWNER_INFORMATION: readonly string[] = [
   "executive.get_control_surface_status", "executive.get_delegation_board", "executive.get_connector_status", "executive.get_capability_status",
-  "executive.get_self_diagnosis", "executive.get_slo_report", "executive.get_evolution_report", "executive.get_ai_mesh_status",
+  "executive.get_self_diagnosis", "executive.get_slo_report", "executive.get_evolution_report", "executive.get_ai_mesh_status", "executive.get_value_report",
   "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.record_connector_maintenance"
 ];
 
@@ -120,7 +120,7 @@ const NON_OWNER_FAMILIES: Readonly<Record<string, Family>> = {
   consent: { tag: "i", count: 6, note: "samtykkebeslutninger i tenanten" },
   contract: { tag: "iii", count: 23, note: "organisasjonens avtaler i tenanten" },
   conversation_graph: { tag: "i", count: 8, note: "identiteter og forpliktelser i kallerens tenant" },
-  executive: { tag: "i", count: 6, note: "kallerens egen oppmerksomhetskø, tenantens pause-/vurderingstilstand og egen finansbryter" },
+  executive: { tag: "i", count: 5, note: "kallerens egen oppmerksomhetskø, tenantens pause-tilstand og egen finansbryter (verdirapporten er eierens opplysninger, (ii))" },
   finance: { tag: "iii", count: 12, note: "tenantens betalinger og leverandører (avgrenset av tenant_id)" },
   finance_neonomics: { tag: "iii", count: 8, note: "tenantens bankdata (avgrenset av tenant_id)" },
   finance_spend: { tag: "iii", count: 18, note: "tenantens utgifter og avtaler" },
@@ -180,9 +180,9 @@ describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er 
     expect(actual, "antall nåbare handlinger endret: vurder hver nye handling (i)/(ii)/(iii) og oppdater tabellen").toEqual(expected);
   });
 
-  it("de nåbare executive-handlingene er nøyaktig de seks kallerskopede og ingen av eierlesingene", () => {
+  it("de nåbare executive-handlingene er nøyaktig de fem kallerskopede og ingen av eierlesingene (verdirapporten er eier-kun)", () => {
     const actions = ALL.filter((d) => d.tool_id === "executive" && reachableByNonOwner(d)).map((d) => d.action).sort();
-    expect(actions).toEqual(["get_attention_item", "get_attention_queue", "get_finance_kill_switch", "get_pause_state", "get_value_report", "resolve_situation"]);
+    expect(actions).toEqual(["get_attention_item", "get_attention_queue", "get_finance_kill_switch", "get_pause_state", "resolve_situation"]);
   });
 
   it("hver familie har en tag og en begrunnelse", () => {

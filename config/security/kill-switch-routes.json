@@ -370,6 +370,7 @@
     "POST /finance/actions": "eier-sammenligning i ruten mot den konfigurerte eieren (ikke delegert); step-up",
     "POST /confirmations": "bekreftelsesobjektet er bundet til identiteten som ba om det; step-up for handlinger som flytter penger",
     "POST /executive/query": "gatewayen avgjør per verktøy; eierlesingene er owner_only (R1)",
+    "POST /value/query": "verktøyet get_value_report er owner_only (R15): gatewayen nekter alle andre enn eieren med tool_denied/owner_only",
     "POST /control/centers": "gatewayens parameterAuthorizer (eier og signert økt)",
     "POST /control/center": "gatewayens parameterAuthorizer (eier og signert økt)",
     "POST /runrate/maintenance": "verktøyet record_connector_maintenance er owner_only (R15)",

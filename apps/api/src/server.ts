@@ -416,8 +416,8 @@ const RUN_RATE_QUERY_ACTIONS = ["get_cost_overview", "list_connector_maintenance
 const RUN_RATE_MUTATE_ACTIONS = ["record_connector_maintenance"] as const;
 
 /**
- * WP-C4: Value Center (bruk per verdiløkke, kun tall). EGEN lese-rute med EGET hardkodet allowlist (`/executive/query` forblir uendret og lese-kun): kun `get_value_report`, ingen skriving finnes. Samme grant-baserte
- * autoritet som `/runrate/query`; tenanten kommer fra det løste grantet (aldri fra body), og kallet går via `ToolGateway.execute()` (policy + revisjon).
+ * WP-C4: Value Center (bruk per verdiløkke, kun tall). EGEN lese-rute med EGET hardkodet allowlist (`/executive/query` forblir uendret og lese-kun): kun `get_value_report`, ingen skriving finnes. Ruten krever et grant;
+ * tenanten kommer fra det løste grantet (aldri fra body), og kallet går via `ToolGateway.execute()` (policy + revisjon). WP-SECFIX6 (R15): verktøyet er `owner_only`, så gatewayen nekter alle andre enn den autentiserte eieren (`tool_denied`/`owner_only`).
  */
 const VALUE_QUERY_ACTIONS = ["get_value_report"] as const;
 /**
