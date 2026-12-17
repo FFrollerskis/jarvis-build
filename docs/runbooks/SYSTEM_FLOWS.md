@@ -295,6 +295,11 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   (1) At step-up krever en signert enhetsøkt vises ikke av flyten: enhetsbevist autorisasjon utsteder bare signerte grants, så flyten har ingen annen inngang å prøve med (kravet er enhetstestet i `apps/api/test/part3-step-up.test.ts`).
   (2) Kanalbindingen i innrullingstjenesten utøves ikke av flyten (ledningen fra flaggverdien i `main.ts` er pinnet av `apps/api/test/wps1-stepup-gate-wiring.test.ts`).
   (3) Kanalbindingen for org-økter er flaggstyrt (`JARVIS_MC_ORG_SESSIONS`, av i flyten) og enhetstestet i `modules/core/test`, og ledningen er pinnet av `apps/api/test/wpmc3-startup-wiring.test.ts`.
+- **Skyruta for verktøyturer, `cost_events` og trace er ikke dekket.** CH-03, CH-07 og PO-05 setter `JARVIS_TOOL_TURN_MODEL=off`: standardruta for en verktøytur er en skymodell uten fake, så den kjøres ikke, bare den lokale
+  ruta. Ingen av de fem kjerneflytene leser `cost_events` eller trace (CH-02 leser dem for en vanlig modellsamtale, CH-01 trace for hurtigbanen), så kostnadsføringen og sporingen av en verktøytur er ikke vist.
+- **EV-02 viser ikke eierens egne coding-jobber.** En coding-jobb eieren selv starter mot repoet (git-kall og pull request) ligger utenfor det flyten viser; EV-02 viser bare at selvendring ikke har noen kodevei.
+- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie` og `api-key` før en fake ser dem, så en fake kan bare kreve at headeren
+  ER til stede. For Google er «riktig kredensial i Authorization» derfor bare bevist som tilstedeværelse (OAuth-utvekslingen sjekkes i kroppen: klient-id, secret og refresh-token); et feil token i selve bærer-headeren ville ikke blitt oppdaget.
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.

@@ -17,6 +17,8 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete),
  * vedlegg, Drive, Sheets, Maps, og Googles søkespråk (`q` registreres, men postkassen filtreres ikke: hele den skriptede postkassen returneres).
  * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
+ * Grensen for Google: «riktig kredensial i Authorization» er bare bevist som TILSTEDEVÆRELSE (Gmail og Kalender). Et feil token i headeren (for eksempel refresh-tokenet i stedet for access-tokenet) passerer.
+ * Det som sjekkes er OAuth-utvekslingen (klient-id, secret og refresh-token i kroppen), ikke hva de neste kallene bærer.
  */
 export const GOOGLE_OAUTH_HOST = "oauth2.googleapis.com";
 export const GOOGLE_GMAIL_HOST = "gmail.googleapis.com";
