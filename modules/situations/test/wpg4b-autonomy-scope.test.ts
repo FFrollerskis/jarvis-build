@@ -238,7 +238,9 @@ describe("B: motoren mot ekte Postgres (ekte buss, gateway og claim-vakt)", () =
       if (d.action === "set_autonomy_policy" || d.action === "clear_autonomy_policy") gateway.register(d);
     }
     const id = identity(TENANT_A, "home");
-    const call = (action: string, parameters: Record<string, JsonValue>, key: string) => gateway.execute({ identity: id, tool_id: "situations", action, parameters, idempotency_key: key });
+    // WP-SECFIX9 (T4): å sette en binding krever step-up (signert økt); tilbakekallet (bremsen) kjøres bevisst med den vanlige økten.
+    const call = (action: string, parameters: Record<string, JsonValue>, key: string) =>
+      gateway.execute({ identity: action === "set_autonomy_policy" ? { ...id, auth_strength: "signed" } : id, tool_id: "situations", action, parameters, idempotency_key: key });
     const base = { domain: "home", tool_id: "test_actuator", action: "close", parameters: { situation_id: "{{situation_id}}" } };
     const scopes = async (): Promise<string[]> => (await db.engine.listAutonomyPolicies(TENANT_A, "home")).map((p) => p.scope_key).sort();
     expect((await call("set_autonomy_policy", { ...base, rule: DOOR }, "pb10-1")).ok).toBe(true);
