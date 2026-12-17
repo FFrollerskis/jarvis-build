@@ -72,7 +72,7 @@ import {
   withSecretRedaction
 } from "@jarvis/tasks";
 import {
-  KnowledgeEntityIndexer, KnowledgeLlmEntityPass, KnowledgeSourceRegistry, KnowledgeSourcesConfigError, KnowledgeSyncRunner, LlmEntityExtractor, ModelGatewayVisionExtractor, emailIngestHandler, ocrSensitivityForSource,
+  KnowledgeEntityIndexer, KnowledgeLlmEntityPass, KnowledgeSourceRegistry, KnowledgeSourcesConfigError, KnowledgeSyncRunner, LlmEntityExtractor, ModelGatewayVisionExtractor, emailIngestHandler, knowledgeSyncStateFromEnv, ocrSensitivityForSource,
   parseEntityLlmMode, parseFilesystemRoots, parseKnowledgeSources, verifyFilesystemRoot, type ConfiguredKnowledgeSource
 } from "@jarvis/knowledge";
 import { LlmExtractionAdapter, MemoryRetriever, MemoryWriter, createEmbeddingProviderFromEnv } from "@jarvis/memory";
@@ -826,6 +826,10 @@ worker.register(
   )
 );
 
+// WP-UA2a (kunnskapskilder): SYNK-TILSTAND - ETT delt lager for e-posthåndtereren under og kunnskapsløperen lenger ned. `undefined` (standard) = AV: ingen tilstand leses eller skrives, og både håndterer og løper er byte-like før pakken.
+// Fabrikken eier bryteren (kun en eksakt verdi slår den på) og intervallet for tvungen full lesing; workeren leser aldri flagget selv. Se docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md.
+const knowledgeSyncState = knowledgeSyncStateFromEnv(process.env, pool);
+
 // UA-2 P1B-A (D-43 §5): e-post-vedlegg-ingestion som en durable jobb - SAMME
 // worker/kø-infrastruktur som "executive" over, ingen parallell mekanisme.
 // Statisk, env-drevet ÉN-instans-registry (samme "eksplisitt, ingen implisitt
@@ -846,7 +850,8 @@ worker.register(
   "knowledge-ingest-email",
   emailIngestHandler({
     pool, toolGateway, // D-396 (JARVIS-031): samme embedding-leverandør som api (env-styrt) - ikke en hardkodet LocalHashEmbedding i workeren.
-    embeddings: createEmbeddingProviderFromEnv(process.env, { noRedirect }), visionGateway: gateway, registry: knowledgeRegistry
+    embeddings: createEmbeddingProviderFromEnv(process.env, { noRedirect }), visionGateway: gateway, registry: knowledgeRegistry,
+    syncState: knowledgeSyncState
   })
 );
 
@@ -896,7 +901,9 @@ const knowledgeSyncRunner = new KnowledgeSyncRunner({
   },
   // Den DETERMINISTISKE entitetsindekseringen er alltid på for konfigurerte kilder (lokal, ingen modellkall). Det modellassisterte passet er AV som standard (JARVIS_KNOWLEDGE_ENTITY_LLM=off|local|on).
   entityIndexer: new KnowledgeEntityIndexer(),
-  llmPass: knowledgeEntityLlmMode === "off" ? undefined : new KnowledgeLlmEntityPass(pool, new LlmEntityExtractor(gateway, { mode: knowledgeEntityLlmMode }))
+  llmPass: knowledgeEntityLlmMode === "off" ? undefined : new KnowledgeLlmEntityPass(pool, new LlmEntityExtractor(gateway, { mode: knowledgeEntityLlmMode })),
+  // WP-UA2a: samme (valgfrie) lager som e-posthåndtereren; `undefined` = tilstanden er AV.
+  syncState: knowledgeSyncState
 });
 knowledgeSyncRunner.start();
 console.log(JSON.stringify({
