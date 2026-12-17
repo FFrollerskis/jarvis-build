@@ -453,5 +453,14 @@ export function isEntrypoint(metaUrl) {
   }
 }
 
-/** Standard I/O for kommandoene (injiserbar i tester). */
-export const defaultIo = () => ({ out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) });
+/** Standard I/O for kommandoene (injiserbar i tester). En full eller lukket stdout (ENOSPC, EPIPE) gir en lukket melding og exit 1 i stedet for et rått stakkspor fra en uhåndtert feilhendelse på strømmen. */
+export const defaultIo = () => {
+  process.stdout.once("error", (e) => {
+    try {
+      process.stderr.write(`kan ikke skrive til utskriften (${errCode(e)})\n`);
+    } finally {
+      process.exit(1);
+    }
+  });
+  return { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) };
+};

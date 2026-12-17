@@ -680,6 +680,51 @@ describe("duplikate JSON-nøkler avvises i inventory.json og mapping.json (fiksr
   });
 });
 
+describe("utskriften er full (fiksrunde 1, I4)", () => {
+  /** Kjører et verktøy med stdout til /dev/full (Linux): hver skriving gir ENOSPC som en feilhendelse på strømmen. */
+  const withFullStdout = (script, args) => {
+    const fd = realFs.openSync("/dev/full", "w");
+    try {
+      const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", stdio: ["ignore", fd, "pipe"], timeout: 60_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LANG: "C.UTF-8" } });
+      return { status: r.status, stderr: r.stderr ?? "" };
+    } finally {
+      realFs.closeSync(fd);
+    }
+  };
+
+  it("gate, inventar og rapport gir en lukket melding og exit 1 når stdout er full, aldri et rått stakkspor", () => {
+    const w = ws("adv-fullstdout");
+    writeTree(w.src, cleanFiles());
+    expect(runCli(CLI.inventory, ["--source", w.src, "--out", w.out("inv")]).status).toBe(0);
+    const invFile = join(w.out("inv"), "inventory.json");
+    const RUNS = [
+      [CLI.gate, ["--inventory", invFile]],
+      [CLI.inventory, ["--source", w.src, "--out", w.out("inv2")]],
+      [CLI.report, ["--inventory", invFile, "--out", w.out("rep")]]
+    ];
+    for (const [script, args] of RUNS) {
+      const r = withFullStdout(script, args);
+      expect(r.status, script).toBe(1);
+      expect(r.stderr, script).toBe("kan ikke skrive til utskriften (ENOSPC)\n");
+    }
+    // filene ble skrevet hele før utskriften feilet (verktøyene skriver filen først og melder etterpå)
+    expect(JSON.parse(realFs.readFileSync(join(w.out("inv2"), "inventory.json"), "utf8")).tool).toBe("jarvis-crm-inventory");
+    expect(realFs.readFileSync(join(w.out("rep"), "report.md"), "utf8").length).toBeGreaterThan(500);
+  });
+
+  it("en vanlig kjøring (stdout er et rør) er uendret: ingen melding, riktig exit", () => {
+    const w = ws("adv-pipedstdout");
+    writeTree(w.src, cleanFiles());
+    const inv = runCli(CLI.inventory, ["--source", w.src, "--out", w.out("inv")]);
+    expect(inv.status).toBe(0);
+    expect(inv.stderr).toBe("");
+    const gate = runCli(CLI.gate, ["--inventory", join(w.out("inv"), "inventory.json")]);
+    expect(gate.status).toBe(0);
+    expect(gate.stderr).toBe("");
+    expect(gate.stdout).toContain("Importgate-dom: PASS");
+  });
+});
+
 describe("argumenter: ingen verdi ekkoes, og relative stier virker", () => {
   it("hemmelighetslignende argumenter og stier står aldri i stdout eller stderr", () => {
     const w = ws("adv-argv");
