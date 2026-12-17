@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ import { GithubKnowledgeSource } from "../src/github-source.ts";
 import { MeetingTranscriptKnowledgeSource } from "../src/meeting-transcript-source.ts";
 import type { ImageInput, OcrProvider, VisionDescriptionProvider } from "../src/ocr-provider.ts";
 import { ObsidianVaultKnowledgeSource } from "../src/obsidian-source.ts";
-import type { KnowledgeSource } from "../src/source.ts";
+import type { KnowledgeRecord, KnowledgeSource, SkippedRecord } from "../src/source.ts";
 import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
 
 /**
@@ -341,4 +342,66 @@ describe("synk-tilstand AV: synken er byte-lik grunnlinjen for alle seks kildety
     expect(ABSENT.test("INSERT INTO knowledge_sync_state (tenant_id)")).toBe(true);
     expect(ABSENT.test("SELECT knowledge_document_id, content_hash FROM knowledge_documents")).toBe(false);
   });
+});
+
+/**
+ * Poster kilden hopper over (`skipped`). De seks kildene over hopper aldri over noe i scenarioene sine, så differensialen dekket ikke skip-håndteringen i den vanlige veien: med tilstanden AV er en hoppet-over post beskyttet mot tombstone og telt i rapporten
+ * PRESIS som før pakken, uansett årsak. Årsaken (forbigående eller deterministisk) avgjør bare om en markør eller et målepunkt får flyttes, og slike finnes ikke med tilstanden AV.
+ * Samme form som over, mot en liten skriptet kilde (ingen filer, ingen leverandør). Runde 1 oppretter a, b og c; runde 2 hopper over c med en forbigående årsak (RATE_LIMIT); runde 3 hopper over c med en deterministisk årsak (UNSUPPORTED_CONTENT);
+ * runde 4 lar c mangle (ekte sletting). Forventningene og setningsformene er kjørt mot grunnlinjen (a35a6223, før fiksrunde 1) uten kodeendring.
+ */
+const SKIP_TYPE = "ua2a_off_skip";
+const SKIP_INSTANCE = "off-skip";
+const SKIP_ITEMS: ReadonlyArray<readonly [string, string]> = [["a", "alfa notat om kaffe"], ["b", "bravo notat om te"], ["c", "charlie notat om melk"]];
+
+interface SkipRound {
+  /** Postene kilden lister (med innhold) denne runden. */
+  present: readonly string[];
+  /** Postene kilden hopper over denne runden (de listes ikke som poster). */
+  skipped: SkippedRecord[];
+  expected: SyncReport;
+  /** Skal c være tombstonet etter runden? */
+  c_deleted: boolean;
+  /** Formen på setningene (se `shapeOf`), fanget fra grunnlinjen. */
+  golden: string;
+}
+const SKIP_ROUNDS: readonly SkipRound[] = [
+  { present: ["a", "b", "c"], skipped: [], expected: R({ scanned: 3, created: 3 }), c_deleted: false, golden: "BC|SEFIMR|SEFIMR|SEFIMR|TK#1" },
+  { present: ["a", "b"], skipped: [{ external_id: "c", reason: "RATE_LIMIT" }], expected: R({ scanned: 2, unchanged: 2, skipped: 1 }), c_deleted: false, golden: "BC|SENR|SENR|TK#0" },
+  { present: ["a", "b"], skipped: [{ external_id: "c", reason: "UNSUPPORTED_CONTENT" }], expected: R({ scanned: 2, unchanged: 2, skipped: 1 }), c_deleted: false, golden: "BC|SENR|SENR|TK#0" },
+  { present: ["a", "b"], skipped: [], expected: R({ scanned: 2, unchanged: 2, tombstoned: 1 }), c_deleted: true, golden: "BC|SENR|SENR|TK#0" }
+];
+
+describe("synk-tilstand AV: poster kilden hopper over er beskyttet mot tombstone og telles som før", () => {
+  it("opprett, hopp over (forbigående), hopp over (deterministisk), mangler: samme rapport og samme setninger som før, og c tombstones kun når den faktisk mangler", async () => {
+    const embedding = new LocalHashEmbedding();
+    const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+    for (const [index, round] of SKIP_ROUNDS.entries()) {
+      const log: string[] = [];
+      const lists: number[] = [];
+      const source: KnowledgeSource = {
+        source_type: SKIP_TYPE, source_instance_id: SKIP_INSTANCE,
+        list: async (...args) => {
+          lists.push(args.length);
+          const records: KnowledgeRecord[] = SKIP_ITEMS.filter(([id]) => round.present.includes(id)).map(([id, content]) => ({
+            source_type: SKIP_TYPE, source_instance_id: SKIP_INSTANCE, external_id: id, canonical_uri: `test://${SKIP_INSTANCE}/${id}`, title: id, content, content_type: "text/plain", content_hash: sha(content), modified_at: null, metadata: {}
+          }));
+          return { records, skipped: round.skipped };
+        }
+      };
+      const service = new KnowledgeSyncService(recordingPool(appPool, log), embedding);
+      const report = await service.sync(identity, "personal", source);
+      expect(report, `runde ${index + 1}`).toEqual(round.expected);
+      expect(Object.keys(report).sort(), `runde ${index + 1}: ingen nye felt`).toEqual(Object.keys(round.expected).sort());
+      expect(lists, `runde ${index + 1}: list() kalles uten argumenter`).toEqual([0]);
+      expect(log.filter((sql) => ABSENT.test(sql)), `runde ${index + 1}: ingen setning om tilstand, versjon eller lås`).toEqual([]);
+      expect(shapeOf(log), `runde ${index + 1}: setningene er de samme som på grunnlinjen`).toBe(round.golden);
+      const stored = await adminPool.query("SELECT deleted FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'c'", [T, SKIP_TYPE, SKIP_INSTANCE]);
+      expect(stored.rows, `runde ${index + 1}: c er ${round.c_deleted ? "tombstonet" : "i live"}`).toEqual([{ deleted: round.c_deleted }]);
+    }
+    const versions = await adminPool.query("SELECT count(*)::int AS total, count(source_version)::int AS versions FROM knowledge_documents WHERE tenant_id = $1 AND source_instance_id = $2", [T, SKIP_INSTANCE]);
+    expect(versions.rows[0]).toEqual({ total: 3, versions: 0 });
+    const stateRows = await adminPool.query("SELECT count(*)::int AS n FROM knowledge_sync_state WHERE tenant_id = $1", [T]);
+    expect((stateRows.rows[0] as { n: number }).n).toBe(0);
+  }, 120_000);
 });
