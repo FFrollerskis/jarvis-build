@@ -43,6 +43,7 @@ interface Actor {
 
 interface InfraStatus {
   readonly infra_mode: { readonly mode: string; readonly reason?: string };
+  readonly infra_mode_local: { readonly mode: string };
   readonly infra_mode_shared: { readonly mode: string } | null;
   readonly infra_mode_shared_readable: boolean;
   readonly infra_mode_in_sync: boolean;
@@ -78,6 +79,8 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
   let watchGrant = "";
   let bGrant = "";
   let jobSeq = 0;
+  /** Flaggene alle prosessene deler (modell-fakene, den lokale ruten, policy-journalen i databasen). */
+  let commonFlags: Record<string, string> = {};
 
   const ownerActor = (): Actor => ({ tenant: owner, device: web, grant: webGrant });
   const bActor = (): Actor => ({ tenant: tenantB, device: bWeb, grant: bGrant });
@@ -165,11 +168,11 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
     system = await System.create({ label: "po05" });
     system.scanner.addCanary("telegram_token", TELEGRAM_TOKEN);
     system.vendors.model.setDefault({ kind: "reply", text: "Hei (sys-fake)." });
-    const common = { JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`, JARVIS_TOOL_TURN_MODEL: "off", JARVIS_POLICY_AUDIT_SINK: "db" };
+    commonFlags = { JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`, JARVIS_TOOL_TURN_MODEL: "off", JARVIS_POLICY_AUDIT_SINK: "db" };
     api = await system.startApi({
-      flags: { ...common, JARVIS_BACKGROUND_YIELD_MAX_MS: "0", JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID, JARVIS_BRIEF_HOUR: "23" }
+      flags: { ...commonFlags, JARVIS_BACKGROUND_YIELD_MAX_MS: "0", JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID, JARVIS_BRIEF_HOUR: "23" }
     });
-    worker = await system.startWorker({ flags: common });
+    worker = await system.startWorker({ flags: commonFlags });
     owner = system.db.owner;
     tenantB = await system.db.addTenant("b");
     web = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: WEB_ID, kind: "web_browser" });
@@ -255,16 +258,17 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
     const infra = (path: "pause" | "degrade" | "resume"): Promise<HttpResult> => web.post(`/infra/${path}`, { grant_token: webGrant, reason: "sys-po05" });
     let n = 0;
     // Klasse D mot eierens egen database (uten leverandørnett): uten oppsatt database nektes den uansett lenger ned, så «åpen» betyr at forespørselen NÅR det neste laget.
-    const mutate = (): Promise<HttpResult> => {
+    const mutateVia = (device: OwnerDevice, grant: string): Promise<HttpResult> => {
       n += 1;
-      return web.post("/infra/cloud/mutate", {
-        grant_token: webGrant,
+      return device.post("/infra/cloud/mutate", {
+        grant_token: grant,
         provider: "postgres_ops",
         action: "terminate_backend",
         parameters: { pid: 4242, database: "sys_unconfigured", backend_start: "2026-12-17T10:00:00.000Z" },
         idempotency_key: `sys-po05-infra-${n}`
       });
     };
+    const mutate = (): Promise<HttpResult> => mutateVia(web, webGrant);
     const read = (): Promise<HttpResult> => web.post("/infra/cloud/read", { grant_token: webGrant, provider: "postgres_ops", action: "get_connections", parameters: {} });
     const outcomeOf = (res: HttpResult): { outcome: string; reason: string } => {
       expect(res.status).toBe(200);
@@ -279,9 +283,19 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
       return { mode: stored?.mode ?? "NORMAL", reason: stored?.reason };
     };
     const NEXT_LAYER = { outcome: "FAILED", reason: "postgres_database_not_authorized" };
+    const BLOCKED_PAUSED = { outcome: "FAILED", reason: "infra_paused" };
+    const BLOCKED_DEGRADED = { outcome: "FAILED", reason: "infra_degraded_blocks_class_d" };
+
+    // En andre api-prosess mot samme database (egen lokal modus, uten Telegram): en pause satt via den første skal stoppe også den, via den delte tilstanden og uten omstart.
+    const second = await system.startApi({ name: "api2", flags: commonFlags });
+    const web2 = web.via(second.baseUrl);
+    const grant2 = await web2.authorize({ channel: "web" });
+    const secondActor: Actor = { tenant: owner, device: web2, grant: grant2 };
+    const mutate2 = (): Promise<HttpResult> => mutateVia(web2, grant2);
 
     // Åpen: klasse D går forbi infra-porten (og stopper på databaseoppsettet), lesing når legitimasjonssteget.
     expect(outcomeOf(await mutate())).toEqual(NEXT_LAYER);
+    expect(outcomeOf(await mutate2())).toEqual(NEXT_LAYER);
     expect((await read()).body).toMatchObject({ ok: false, reason: "credential_unavailable" });
 
     const paused = await infra("pause");
@@ -289,7 +303,10 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
     expect(paused.body).toMatchObject({ state: { mode: "PAUSED", reason: "sys-po05" } });
     expect(await state()).toEqual({ mode: "PAUSED", reason: "sys-po05" });
     expect(await infraStatus()).toMatchObject({ infra_mode: { mode: "PAUSED", reason: "sys-po05" }, infra_mode_shared: { mode: "PAUSED" }, infra_mode_shared_readable: true, infra_mode_in_sync: true });
-    expect(outcomeOf(await mutate()), "pause stanser infra-mutasjonen").toEqual({ outcome: "FAILED", reason: "infra_paused" });
+    expect(outcomeOf(await mutate()), "pause stanser infra-mutasjonen").toEqual(BLOCKED_PAUSED);
+    // Den andre prosessen har fortsatt NORMAL som egen modus, men leser den delte tilstanden live og stanser også.
+    expect(await infraStatus(secondActor)).toMatchObject({ infra_mode: { mode: "PAUSED" }, infra_mode_local: { mode: "NORMAL" }, infra_mode_shared: { mode: "PAUSED" } });
+    expect(outcomeOf(await mutate2()), "den andre api-prosessen stanses av den delte tilstanden").toEqual(BLOCKED_PAUSED);
     expect((await read()).body, "lesing går som før (samme utfall som åpen)").toMatchObject({ ok: false, reason: "credential_unavailable" });
     const during = await chatTurn();
     expect(during.res.body, "andre verktøy går som før").toMatchObject({ reply: ANSWER });
@@ -298,16 +315,18 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
     const degraded = await infra("degrade");
     expect(degraded.body).toMatchObject({ state: { mode: "DEGRADED", reason: "sys-po05" } });
     expect(await state()).toEqual({ mode: "DEGRADED", reason: "sys-po05" });
-    expect(outcomeOf(await mutate()), "degrade stanser klasse D").toEqual({ outcome: "FAILED", reason: "infra_degraded_blocks_class_d" });
+    expect(outcomeOf(await mutate()), "degrade stanser klasse D").toEqual(BLOCKED_DEGRADED);
+    expect(outcomeOf(await mutate2()), "også i den andre api-prosessen").toEqual(BLOCKED_DEGRADED);
 
     const resumed = await infra("resume");
     expect(resumed.body).toMatchObject({ state: { mode: "NORMAL" } });
     expect(await infraRows(), "resume fjerner den delte tilstanden").toEqual([]);
     expect(await infraStatus()).toMatchObject({ infra_mode: { mode: "NORMAL" }, infra_mode_shared_readable: true, infra_mode_in_sync: true });
     expect(outcomeOf(await mutate()), "resume åpner igjen").toEqual(NEXT_LAYER);
+    expect(outcomeOf(await mutate2()), "og i den andre api-prosessen").toEqual(NEXT_LAYER);
 
-    // Alt står i policy-radene (de to nektelsene er DENY med infra-grunn; resten er ALLOW), og modusbryterne er klasse B.
-    const infraPolicy = await rowsWhen("infra-policy", () => policyOf(owner, (r) => r["tool_id"] === "postgres_ops" || r["tool_id"] === "infra"), 9);
+    // Alt står i policy-radene (nektelsene er DENY med infra-grunn; resten er ALLOW), og modusbryterne er klasse B. Hver mutasjon er gjort via begge api-prosessene.
+    const infraPolicy = await rowsWhen("infra-policy", () => policyOf(owner, (r) => r["tool_id"] === "postgres_ops" || r["tool_id"] === "infra"), 13);
     expect(infraPolicy.map(label).sort()).toEqual(
       [
         "infra.pause ALLOW class_b_reversible_internal api",
@@ -315,14 +334,19 @@ describe(`${flow.id} kill switch og infra-pause: api og worker nektes begge, res
         "infra.resume ALLOW class_b_reversible_internal api",
         "postgres_ops.get_connections ALLOW class_a_read api",
         "postgres_ops.get_connections ALLOW class_a_read api",
-        "postgres_ops.terminate_backend ALLOW class_d_sovereign_authority api",
-        "postgres_ops.terminate_backend ALLOW class_d_sovereign_authority api",
-        "postgres_ops.terminate_backend DENY infra_paused api",
-        "postgres_ops.terminate_backend DENY infra_degraded_blocks_class_d api"
+        ...Array<string>(4).fill("postgres_ops.terminate_backend ALLOW class_d_sovereign_authority api"),
+        ...Array<string>(2).fill("postgres_ops.terminate_backend DENY infra_paused api"),
+        ...Array<string>(2).fill("postgres_ops.terminate_backend DENY infra_degraded_blocks_class_d api")
       ].sort()
     );
-    const denied = await rowsWhen("infra-revisjon", () => auditOf(owner, "tool.denied", (r) => r["tool_id"] === "postgres_ops" && r["action"] === "terminate_backend"), 4);
-    expect(denied.map((r) => String(r["reason"])).sort()).toEqual(["infra_degraded_blocks_class_d", "infra_paused", "postgres_database_not_authorized", "postgres_database_not_authorized"]);
+    const denied = await rowsWhen("infra-revisjon", () => auditOf(owner, "tool.denied", (r) => r["tool_id"] === "postgres_ops" && r["action"] === "terminate_backend"), 8);
+    expect(denied.map((r) => String(r["reason"])).sort()).toEqual([
+      ...Array<string>(2).fill("infra_degraded_blocks_class_d"),
+      ...Array<string>(2).fill("infra_paused"),
+      ...Array<string>(4).fill("postgres_database_not_authorized")
+    ]);
+    // Resten av flyten kjører med ÉN api-prosess og én worker.
+    await second.proc.stop();
   });
 
   flow.step("kill switch (worker): en jobb som allerede kjører og en som ligger i køen nektes ved neste verktøykall når eieren stanser", async () => {
