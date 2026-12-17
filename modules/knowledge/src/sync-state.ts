@@ -179,6 +179,19 @@ function assertStorable(input: Pick<SyncStateCommit, "kind" | "key" | "cursor">)
   return key;
 }
 
+/**
+ * Kan denne markøren lagres? Nøyaktig reglene `commit` håndhever (lengde og hemmelighetsskann), så synk-tjenesten kan avgjøre det FØR skrivetransaksjonen: en ulagringsbar markør fra en kilde skal aldri få en hel synk (og dokumentene i den) til å rulle tilbake.
+ * Ikke lagret = ingen markør = neste synk er en full listing.
+ */
+export function isStorableCursor(cursor: string): boolean {
+  try {
+    assertStorable({ kind: "listing_cursor", key: "", cursor });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Postgres-implementasjonen. Én SELECT-metode (`selectState`) deles av `read` og `freshness`; `commit` og `invalidate` er rene skriveveier (RETURNING gir kun generasjonen). */
 export class PgKnowledgeSyncStateStore implements KnowledgeSyncStateStore {
   constructor(private readonly pool: pg.Pool) {}

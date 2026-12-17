@@ -78,9 +78,21 @@ export type SourceErrorClass =
   | "NOT_FOUND"
   | "UNSUPPORTED_CONTENT"
   | "INVALID_CONFIG"
-  | "SOURCE_UNAVAILABLE";
+  | "SOURCE_UNAVAILABLE"
+  /**
+   * WP-UA2a (pkt 5): kildens delta-markør er utløpt eller ugyldig (kastes av `listIncremental`). Synk-tjenesten ugyldiggjør da markøren og gjør en FULL listing neste runde; den feilende runden tombstoner aldri noe. Ikke «retryable»:
+   * samme kall med samme markør kan aldri lykkes (det er ugyldiggjøringen som gjør at neste runde lykkes).
+   */
+  | "CURSOR_INVALID";
 
 const RETRYABLE_CLASSES: ReadonlySet<SourceErrorClass> = new Set(["RATE_LIMIT", "TRANSIENT_NETWORK", "SOURCE_UNAVAILABLE"]);
+
+/**
+ * Er årsaken forbigående, slik at et nytt forsøk kan lykkes? Brukes også av synk-tjenesten (WP-UA2a pkt 5): en hoppet-over post med slik årsak er IKKE lest, så en delta-markør flyttes aldri forbi den (neste runde prøver igjen).
+ */
+export function isRetryableSourceClass(errorClass: SourceErrorClass): boolean {
+  return RETRYABLE_CLASSES.has(errorClass);
+}
 
 /** Kastes av en `KnowledgeSource.list()`-implementasjon for TOTAL svikt (hele listingen kunne ikke fullføres trygt). */
 export class KnowledgeSourceError extends Error {
@@ -91,7 +103,7 @@ export class KnowledgeSourceError extends Error {
     super(message);
     this.name = "KnowledgeSourceError";
     this.errorClass = errorClass;
-    this.retryable = RETRYABLE_CLASSES.has(errorClass);
+    this.retryable = isRetryableSourceClass(errorClass);
   }
 }
 
@@ -150,6 +162,31 @@ export interface KnowledgeListResult {
 }
 
 /**
+ * WP-UA2a (pkt 5): det synk-tjenesten gir en kilde som kan liste INKREMENTELT (`KnowledgeSource.listIncremental`). `cursor` = den lagrede, ugjennomsiktige delta-markøren fra siste vellykkede synk; `null` = tjenesten ber om en FULL listing
+ * (aldri synket, ugyldiggjort markør, forfalt full avstemming `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS`, eller forrige runde flyttet ikke markøren). `known` har samme betydning som i `KnowledgeListOptions` og gis kun sammen med `cursor: null`.
+ */
+export interface KnowledgeIncrementalState {
+  cursor: string | null;
+  known?: ReadonlyMap<string, string>;
+}
+
+/**
+ * WP-UA2a (pkt 5): svaret fra `listIncremental`. KONTRAKTEN kilden må holde (synk-tjenesten stoler aldri på mer enn dette):
+ *  - `mode: "full"` = kildens HELE nåværende tilstand akkurat som `list()` (`listing` og `tombstone_scope` gjelder som før), og `next_cursor` er en startmarkør kilden tok FØR listingen begynte (endringer under listingen kommer da i neste delta).
+ *  - `mode: "delta"` = KUN endringer siden `state.cursor`: `records` (nye og endrede, med fullt innhold) og `deleted` (eksplisitt rapporterte slettinger, `external_id` innenfor kildens EGEN identitet). Et delta behandles ALLTID som `listing: "partial"`:
+ *    fravær tombstoner aldri noe, kun `deleted` (og poster tjenesten selv må droppe pga. oppbevaring/sensitivitetstak, som i en full runde) fjerner dokumenter.
+ *  - `next_cursor` peker NØYAKTIG forbi det dette svaret inneholder. Når kilden stoppet på sitt sidetak: svar `more: true` og markøren etter siste side som er med, ALDRI siste endring i leverandørens logg. `null`/utelatt = ingen markør (neste runde blir full).
+ *  - En post kilden ikke fikk lest av en forbigående årsak (`RATE_LIMIT`, `TRANSIENT_NETWORK`, `SOURCE_UNAVAILABLE`) legges i `skipped`: tjenesten flytter da ikke markøren (samme delta kommer igjen).
+ *  - En markør leverandøren sier er utløpt/ugyldig: kast `KnowledgeSourceError("CURSOR_INVALID", ...)`; aldri et tomt delta (det ville flyttet markøren forbi endringer som ikke ble sett).
+ */
+export interface KnowledgeIncrementalResult extends KnowledgeListResult {
+  mode: "delta" | "full";
+  deleted?: string[];
+  next_cursor?: string | null;
+  more?: boolean;
+}
+
+/**
  * En kilde vet KUN å liste sine nåværende records - sync/dedupe/tombstone-
  * logikken (§4-§5) eies av `KnowledgeSyncService`, ikke kilden selv. Dette
  * holder kildeadaptere tynne, akkurat som `ToolTransport` i Tool Gateway.
@@ -168,4 +205,9 @@ export interface KnowledgeSource {
   readonly source_type: string;
   readonly source_instance_id: string;
   list(options?: KnowledgeListOptions): Promise<KnowledgeListResult>;
+  /**
+   * WP-UA2a (pkt 5): valgfri inkrementell listing. Brukes av synk-tjenesten KUN når synk-tilstanden er på (ellers kalles alltid `list()`, byte-likt før pakken). Ingen av dagens kilder har den: leverandørenes delta-API-er er ikke verifisert
+   * (se `docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md`), mekanismen er bevist mot en falsk delta-kilde.
+   */
+  listIncremental?(state: KnowledgeIncrementalState): Promise<KnowledgeIncrementalResult>;
 }

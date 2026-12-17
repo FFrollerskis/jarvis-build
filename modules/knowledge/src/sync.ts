@@ -3,10 +3,28 @@ import type pg from "pg";
 import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction, type EmbeddingProvider } from "@jarvis/memory";
 import { isFingerprintErased, scanForSecrets } from "@jarvis/core";
-import { KnowledgeSourceError, type KnowledgeRecord, type KnowledgeSource, type KnowledgeUnchangedRecord, type SourceErrorClass } from "./source.ts";
+import {
+  KnowledgeSourceError,
+  isRetryableSourceClass,
+  type KnowledgeIncrementalResult,
+  type KnowledgeListResult,
+  type KnowledgeRecord,
+  type KnowledgeSource,
+  type KnowledgeUnchangedRecord,
+  type SourceErrorClass
+} from "./source.ts";
 import { classifyKnowledgeSensitivity, type KnowledgeSensitivity, type KnowledgeTrustLevel } from "./sensitivity.ts";
 import { exceedsCeiling, resolveSourcePolicy, type KnowledgeSourcePolicy } from "./source-policy.ts";
-import { DEFAULT_FULL_RESYNC_HOURS, SyncStateConflictError, findState, generationOf, isFullResyncDueFor, type KnowledgeSyncStateOptions, type SyncStateScope } from "./sync-state.ts";
+import {
+  DEFAULT_FULL_RESYNC_HOURS,
+  SyncStateConflictError,
+  findState,
+  generationOf,
+  isFullResyncDueFor,
+  isStorableCursor,
+  type KnowledgeSyncStateOptions,
+  type SyncStateScope
+} from "./sync-state.ts";
 
 /** UA-2 P0 §9: idempotent sync-rapport - en ny kjøring uten kildeendringer skal være nær no-op. */
 export interface SyncReport {
@@ -41,6 +59,12 @@ export interface SyncReport {
   full_read?: boolean;
   /** WP-UA2a: synk-tilstanden stoppet kjøringen FØR noe ble skrevet: `busy` = en annen synk av samme kilde pågår, `conflict` = tilstanden ble flyttet/ugyldiggjort av en annen, `unavailable` = tilstanden kunne ikke leses. Ingenting ble skrevet eller tombstonet. */
   sync_state?: "busy" | "conflict" | "unavailable";
+  /** WP-UA2a (pkt 5): satt kun når kilden ble listet inkrementelt (`listIncremental`, synk-tilstand på): `delta` = kun endringer siden lagret markør (alltid `listing: "partial"`), `full` = hele kildens tilstand. */
+  listing_mode?: "delta" | "full";
+  /** WP-UA2a (pkt 5): kilden stoppet på sidetaket sitt (`more: true`): markøren står etter siste side som ble lagret, og neste runde fortsetter derfra (løperen prøver igjen innen 30 minutter). */
+  delta_more?: true;
+  /** WP-UA2a (pkt 5): kilden ga en markør som IKKE kan lagres (for lang eller hemmelighetslignende): dokumentene er lagret, men ingen markør, så neste runde er en full listing. */
+  cursor_rejected?: true;
 }
 
 /**
@@ -130,6 +154,8 @@ const MAX_PROTECTED_PREFIXES = 1000;
 
 /** WP-UA2a: høyst så mange (ekstern id -> versjon)-par gis til kilden. Et større bibliotek får resten lest i sin helhet (trygt, bare dyrere). */
 const MAX_KNOWN_VERSIONS = 200_000;
+/** WP-UA2a (pkt 5): høyst så mange eksplisitte slettinger i ÉN delta-respons. Flere = deltaet kan ikke brukes: markøren ugyldiggjøres og neste runde er en full listing som tombstoner det som mangler. */
+const MAX_DELTA_DELETIONS = 10_000;
 /** WP-UA2a: samme grense som CHECK-regelen på `knowledge_documents.source_version` (migrasjon 310). */
 const MAX_SOURCE_VERSION_CHARS = 256;
 
@@ -161,6 +187,10 @@ interface PreparedSyncState {
   /** `true` når ingen versjonsgenvei ble gitt: kjøringen leser alt innhold. */
   full_read: boolean;
   previous_full_listing_at: Date | null;
+  /** WP-UA2a (pkt 5): markøren en inkrementell kilde får (`null` = be om en full listing). Satt kun for en kilde med `listIncremental`, når ingen full avstemming er forfalt og markøren finnes og er gyldig. */
+  delta_cursor: string | null;
+  /** Generasjonen av `listing_cursor`-raden da den ble lest (0 = ingen rad). */
+  cursor_generation: number;
 }
 
 /** Hva `upsertOne` får vite om modusen: `versioned` = tilstanden er på (skriv `source_version`), `existing_only` = et «uendret»-svar (aldri opprett, aldri reaktiver, aldri endre innhold). */
@@ -185,6 +215,19 @@ interface StoredForAnswer {
 function mergeAnswerMetadata(stored: Record<string, JsonValue> | null, answer: Record<string, JsonValue>): Record<string, JsonValue> {
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return answer;
   return { ...stored, ...answer };
+}
+
+/**
+ * WP-UA2a (pkt 5): kontrollerer et `listIncremental`-svar FØR noe av det brukes. Returnerer `true` for et delta. Et ugyldig svar kastes (hele runden feiler uten skriving og uten tombstone):
+ *  - ukjent `mode`, eller et delta som svar på en forespørsel UTEN markør (kilden har ingenting å regne et delta fra: å flytte en markør på det ville hoppet over innhold som aldri ble listet);
+ *  - for mange eksplisitte slettinger i ett delta: `CURSOR_INVALID` (markøren ugyldiggjøres, neste runde er en full listing som tombstoner det som faktisk mangler).
+ */
+function validateIncremental(result: KnowledgeIncrementalResult, requestedCursor: string | null): boolean {
+  if (result.mode !== "delta" && result.mode !== "full") throw new Error("incremental_mode_invalid");
+  if (result.mode === "full") return false;
+  if (requestedCursor === null) throw new Error("incremental_delta_without_cursor");
+  if (result.deleted !== undefined && (!Array.isArray(result.deleted) || result.deleted.length > MAX_DELTA_DELETIONS)) throw new KnowledgeSourceError("CURSOR_INVALID", "delta_deletions_unusable");
+  return true;
 }
 
 const EMPTY_REPORT: SyncReport = {
@@ -218,10 +261,12 @@ export class KnowledgeSyncService {
     // WP-UA2a: synk-tilstanden er AV med mindre kalleren oppgir `sync_state`. AV = ingen lesing/skriving av tabellen eller kolonnen, `source.list()` kalles uten argumenter, og alt under er som før pakken.
     const stateOptions = options.sync_state;
     const scope: SyncStateScope = { tenant_id: identity.tenant_id, memory_space_id: memorySpace, source_type: source.source_type, source_instance_id: source.source_instance_id };
+    // WP-UA2a (pkt 5): en kilde med `listIncremental` listes inkrementelt KUN når tilstanden er på; ellers (og for alle dagens kilder) kalles `list()` som før.
+    const incrementalSource = stateOptions !== undefined && source.listIncremental !== undefined;
     let prepared: PreparedSyncState | undefined;
     if (stateOptions !== undefined) {
       try {
-        prepared = await this.prepareState(scope, stateOptions, options.now ?? new Date());
+        prepared = await this.prepareState(scope, stateOptions, options.now ?? new Date(), incrementalSource);
       } catch {
         // Tilstanden kan ikke leses: ingenting kjøres (en synk uten tilstand ville brutt «markøren flytter seg hvis og bare hvis postene er lagret»), og ingenting tombstones.
         return { ...EMPTY_REPORT, failed: 1, sync_state: "unavailable" };
@@ -233,25 +278,58 @@ export class KnowledgeSyncService {
     let listingPartial = false;
     let tombstoneScope: { metadata_key: string; values: string[] } | undefined;
     let protectedPrefixes: string[] = [];
+    let incremental: KnowledgeIncrementalResult | undefined;
+    let deltaRound = false;
+    let explicitDeletions: string[] = [];
+    let retryableSkip = false;
     try {
-      const result = prepared !== undefined && prepared.known.size > 0 ? await source.list({ known: prepared.known }) : await source.list();
+      let result: KnowledgeListResult;
+      if (prepared !== undefined && source.listIncremental !== undefined) {
+        incremental = await source.listIncremental({ cursor: prepared.delta_cursor, ...(prepared.known.size > 0 ? { known: prepared.known } : {}) });
+        deltaRound = validateIncremental(incremental, prepared.delta_cursor);
+        result = incremental;
+      } else {
+        result = prepared !== undefined && prepared.known.size > 0 ? await source.list({ known: prepared.known }) : await source.list();
+      }
       records = result.records;
       unchangedAnswers = result.unchanged ?? [];
-      listingPartial = result.listing === "partial";
-      tombstoneScope = result.tombstone_scope;
+      // Et delta er ALLTID partielt og har ingen `tombstone_scope`: fravær i et delta betyr aldri sletting (kun `deleted` og poster tjenesten selv dropper, se under).
+      listingPartial = result.listing === "partial" || deltaRound;
+      tombstoneScope = deltaRound ? undefined : result.tombstone_scope;
       skippedExternalIds = result.skipped.map((s) => s.external_id);
+      retryableSkip = result.skipped.some((s) => isRetryableSourceClass(s.reason));
       protectedPrefixes = (result.protected_prefixes ?? []).filter((p) => typeof p === "string" && p.length > 0).slice(0, MAX_PROTECTED_PREFIXES);
+      if (deltaRound) explicitDeletions = (incremental?.deleted ?? []).filter((id) => typeof id === "string" && id.length > 0);
     } catch (err) {
       // Hele kilden feilet (f.eks. nettverk/credential) - ingen dokumenter ble
       // sett, derfor INGEN tombstoning (§5: vi skal aldri tombstone pga. en
       // feilet listing - kun pga. et dokument som faktisk mangler i en VELLYKKET listing).
       // §16: klassifisert kun for observability - påvirker ALDRI dette utfallet.
       const error_class = err instanceof KnowledgeSourceError ? err.errorClass : undefined;
+      // WP-UA2a (pkt 5): en utløpt/ugyldig delta-markør ugyldiggjøres, så neste runde er en FULL listing. Ingenting tombstones i denne runden. Lykkes ikke ugyldiggjøringen, prøver neste runde samme markør og får samme svar (aldri en stille delta).
+      if (error_class === "CURSOR_INVALID" && stateOptions !== undefined && prepared !== undefined && prepared.delta_cursor !== null) {
+        try {
+          await stateOptions.store.invalidate(scope, "listing_cursor", "cursor_invalid");
+        } catch {
+          // Se over.
+        }
+      }
       return { ...EMPTY_REPORT, failed: 1, ...(error_class ? { error_class } : {}) };
     }
 
-    const report: SyncReport = { ...EMPTY_REPORT, skipped: skippedExternalIds.length, ...(listingPartial ? { listing: "partial" as const } : {}), ...(prepared?.full_read === true ? { full_read: true } : {}) };
+    // «Full lesing» = ingen versjonsgenvei og hele kildens tilstand: for en inkrementell kilde avgjør kildens EGET svar (`mode`), ikke hva tjenesten ba om.
+    const fullRead = prepared !== undefined && (incremental !== undefined ? incremental.mode === "full" && prepared.known.size === 0 : prepared.full_read);
+    const report: SyncReport = {
+      ...EMPTY_REPORT,
+      skipped: skippedExternalIds.length,
+      ...(listingPartial ? { listing: "partial" as const } : {}),
+      ...(fullRead ? { full_read: true } : {}),
+      ...(incremental !== undefined ? { listing_mode: incremental.mode } : {}),
+      ...(deltaRound && incremental?.more === true ? { delta_more: true as const } : {})
+    };
     const seenExternalIds: string[] = [];
+    // WP-UA2a (pkt 5): poster tjenesten selv dropper (oppbevaringsfrist, sensitivitetstak). I en full runde tombstones de av fraværet; i et delta finnes ikke den mekanismen, så de fjernes eksplisitt (ellers ville utdatert, nå utilatt innhold bli stående til neste full avstemming).
+    const droppedExternalIds: string[] = [];
     const retentionCutoff = retentionCutoffOf(options.retention_days, options.now ?? new Date());
 
     try {
@@ -266,6 +344,8 @@ export class KnowledgeSyncService {
           // Tilstanden leses PÅ NYTT etter låsen: er den flyttet siden listingen ble gjort (en annen synk rakk å committe, eller markøren ble ugyldiggjort), er listingen utdatert - avbryt FØR noen embedding-kall.
           const current = await stateOptions.store.read(scope, client);
           if (generationOf(findState(current, "listing_watermark")) !== prepared.generation) throw new SyncStateConflictError();
+          // Markørraden (WP-UA2a pkt 5) har egen generasjon: er den flyttet eller ugyldiggjort siden listingen ble gjort, er deltaet utdatert.
+          if (incrementalSource && generationOf(findState(current, "listing_cursor")) !== prepared.cursor_generation) throw new SyncStateConflictError();
           if (stateOptions.checkpoint !== undefined) checkpointGeneration = generationOf(findState(current, "ingest_checkpoint", stateOptions.checkpoint.key));
         }
 
@@ -278,6 +358,7 @@ export class KnowledgeSyncService {
           // WP-D1: oppbevaringsfrist - for gammelt innhold indekseres ikke (og regnes ikke som «sett», så et indeksert dokument tombstones og senere fjernes av purge).
           if (retentionCutoff !== undefined && isOlderThan(record.modified_at, retentionCutoff)) {
             report.expired = (report.expired ?? 0) + 1;
+            droppedExternalIds.push(record.external_id);
             return "dropped";
           }
           // WP-D1: sensitivitet = strengeste av kildens gulv og klassifiseringen av tittel + innhold (rommet teller: helse er alltid special). Et dokument over kildens tak indekseres ikke, og
@@ -288,6 +369,7 @@ export class KnowledgeSyncService {
           };
           if (exceedsCeiling(marks.sensitivity, policy.ceiling)) {
             report.excluded = (report.excluded ?? 0) + 1;
+            droppedExternalIds.push(record.external_id);
             return "dropped";
           }
           if (!existingOnly) seenExternalIds.push(record.external_id);
@@ -348,7 +430,21 @@ export class KnowledgeSyncService {
         // element feilet, kun elementer kilden faktisk så mangle. Aldri
         // hard-delete her uansett - historikk/provenance blir stående.
         const protectedExternalIds = [...seenExternalIds, ...skippedExternalIds];
-        if (listingPartial) {
+        if (deltaRound) {
+          // WP-UA2a (pkt 5): et delta tombstoner ALDRI ved fravær. Kun (a) slettinger kilden eksplisitt rapporterte og (b) poster tjenesten selv droppet (oppbevaring/sensitivitetstak: samme utfall som en full runde ville gitt).
+          // Begge skopet til kildens EGEN identitet (tenant, rom, kildetype, kildeinstans; kilden kan ikke peke på noe annet), og en post som er «til stede» i samme svar (sett, uendret eller hoppet over) fjernes aldri.
+          const present = new Set(protectedExternalIds);
+          const gone = [...new Set([...explicitDeletions, ...droppedExternalIds])].filter((id) => !present.has(id));
+          if (gone.length > 0) {
+            const removed = await client.query(
+              `UPDATE knowledge_documents SET deleted = true, deleted_at = now(), updated_at = now()
+               WHERE tenant_id = $1 AND memory_space_id = $5 AND source_type = $2 AND source_instance_id = $3 AND deleted = false
+                 AND external_id = ANY($4::text[])`,
+              [identity.tenant_id, source.source_type, source.source_instance_id, gone, memorySpace]
+            );
+            report.tombstoned = removed.rowCount ?? 0;
+          }
+        } else if (listingPartial) {
           // D-396 (JARVIS-032): partiell listing (vindu/avkortet) - fravær er ikke bevis på sletting. Kilden kan peke ut en trygg delmengde
           // (`tombstone_scope`, f.eks. meldinger som faktisk ble listet); uten scope tombstones ingenting.
           if (!tombstoneScope || tombstoneScope.values.length === 0 || !/^[a-z_][a-z0-9_]*$/.test(tombstoneScope.metadata_key)) {
@@ -381,13 +477,30 @@ export class KnowledgeSyncService {
           const at = (clock.rows[0] as { at: string }).at;
           // «Siste fulle lesing» flyttes kun av en kjøring som faktisk leste alt innhold og der ingen post feilet; ellers beholdes det forrige målepunktet (en feilet post leses igjen neste gang fordi dens lagrede versjon ikke stemmer).
           // `advance_full_listing: false` (en løpsdel som ikke er den siste, se `force_full`) flytter aldri målepunktet: det flyttes først når HELE løpet er ferdig.
-          const fullDone = prepared.full_read && report.failed === 0 && stateOptions.advance_full_listing !== false;
+          // En inkrementell kilde som svarte `full` men `partial` har ikke avstemt noe: da flyttes målepunktet heller ikke.
+          const fullDone = fullRead && report.failed === 0 && stateOptions.advance_full_listing !== false && !(incrementalSource && listingPartial);
           const committed = await stateOptions.store.commit(
             scope,
             { kind: "listing_watermark", expected_generation: prepared.generation, cursor: null, watermark_at: at, full_listing_at: fullDone ? at : prepared.previous_full_listing_at },
             client
           );
           if (!committed.ok) throw new SyncStateConflictError();
+          if (incremental !== undefined) {
+            // WP-UA2a (pkt 5): markøren flytter seg hvis og bare hvis ALT i svaret er lagret: ingen post feilet, ingen forbigående hoppet-over post, ingen avvist «uendret»-svar (de trenger en ny lesing). Ellers står markøren (samme delta kommer igjen, null duplikater: identiteten er innholdshashen).
+            // En full listing gir kun en startmarkør når den var fullstendig (`partial` = vindu/avkortet: ingenting er avstemt). Markøren committes i SAMME transaksjon som dokumentene og tombstonene, med generasjonen som ble lest, så to synker aldri begge flytter den.
+            const cursorMayMove = report.failed === 0 && !retryableSkip && (report.version_mismatch ?? 0) === 0 && (deltaRound || !listingPartial);
+            if (cursorMayMove) {
+              const proposed = typeof incremental.next_cursor === "string" ? incremental.next_cursor : null;
+              const storable = proposed !== null && isStorableCursor(proposed) ? proposed : null;
+              if (proposed !== null && storable === null) report.cursor_rejected = true;
+              const moved = await stateOptions.store.commit(
+                scope,
+                { kind: "listing_cursor", expected_generation: prepared.cursor_generation, cursor: storable, watermark_at: at, full_listing_at: null },
+                client
+              );
+              if (!moved.ok) throw new SyncStateConflictError();
+            }
+          }
           if (stateOptions.checkpoint !== undefined) {
             const checkpoint = await stateOptions.store.commit(
               scope,
@@ -409,15 +522,25 @@ export class KnowledgeSyncService {
   }
 
   /** WP-UA2a: kort lesetransaksjon FØR `source.list()` (kilden kalles utenfor skrivetransaksjonen): tilstandsradene og, når en full lesing ikke er forfalt, kartet over lagrede versjoner. */
-  private async prepareState(scope: SyncStateScope, options: KnowledgeSyncStateOptions, now: Date): Promise<PreparedSyncState> {
+  private async prepareState(scope: SyncStateScope, options: KnowledgeSyncStateOptions, now: Date, incremental: boolean): Promise<PreparedSyncState> {
     return withMemoryTransaction(this.pool, scope.tenant_id, [scope.memory_space_id], async (client) => {
       const snapshot = await options.store.read(scope, client);
       const watermark = findState(snapshot, "listing_watermark");
+      const cursorRow = findState(snapshot, "listing_cursor");
       // `force_full`: kalleren (e-postinntak i deler) har avgjort ÉN gang for hele løpet at alt leses i sin helhet; ellers avgjør tilstanden.
       const due = options.force_full === true || isFullResyncDueFor(snapshot, now, options.full_resync_hours ?? DEFAULT_FULL_RESYNC_HOURS);
       const watermarkAt = watermark?.watermark_exact ?? null;
-      const known: ReadonlyMap<string, string> = due || watermarkAt === null ? new Map<string, string>() : await this.loadKnownVersions(client, scope, watermarkAt);
-      return { generation: generationOf(watermark), known, full_read: known.size === 0, previous_full_listing_at: watermark?.full_listing_at ?? null };
+      // WP-UA2a (pkt 5): en inkrementell kilde får markøren KUN når ingen full avstemming er forfalt (det inkluderer en ugyldiggjort markør) og en lagret markør finnes. `force_full` og forfalt intervall gir alltid `null` = full listing.
+      const deltaCursor = incremental && !due && cursorRow !== undefined ? cursorRow.cursor : null;
+      const known: ReadonlyMap<string, string> = due || watermarkAt === null || deltaCursor !== null ? new Map<string, string>() : await this.loadKnownVersions(client, scope, watermarkAt);
+      return {
+        generation: generationOf(watermark),
+        known,
+        full_read: deltaCursor === null && known.size === 0,
+        previous_full_listing_at: watermark?.full_listing_at ?? null,
+        delta_cursor: deltaCursor,
+        cursor_generation: generationOf(cursorRow)
+      };
     });
   }
 

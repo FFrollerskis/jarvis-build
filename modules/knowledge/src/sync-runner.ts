@@ -203,8 +203,11 @@ export class KnowledgeSyncRunner {
         const now = this.clock().getTime();
         this.lastOutcome.set(key, { status: outcome.status, at: now });
         const intervalMs = source.sync_interval_minutes * MINUTE_MS;
+        // `delta_more` (WP-UA2a pkt 5): en inkrementell kilde stoppet på sidetaket og har flere endringer: fortsett innen samme korte frist som etter en feil i stedet for å vente hele intervallet.
         const retryable =
-          outcome.status === "failed" || outcome.status === "skipped" || (outcome.status === "synced" && (outcome.report.error_class !== undefined || outcome.report.sync_state !== undefined));
+          outcome.status === "failed" ||
+          outcome.status === "skipped" ||
+          (outcome.status === "synced" && (outcome.report.error_class !== undefined || outcome.report.sync_state !== undefined || outcome.report.delta_more === true));
         this.nextDue.set(key, now + (retryable ? Math.min(intervalMs, FAILURE_RETRY_MS) : intervalMs));
         return outcome;
       })
