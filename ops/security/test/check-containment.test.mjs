@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import {
   SYSTEM_PRELOAD_FILE,
   checkCompose,
   checkDockerfile,
+  checkDockerfilePins,
   checkEntrypoints,
   checkEnvExample,
   checkScratchImageMatchesCompose,
@@ -16,6 +17,7 @@ import {
   extractCall,
   harnessSurface,
   joinContinuations,
+  opsDockerfiles,
   publishedPorts,
   parseComposeServices,
   runChecks
@@ -477,5 +479,67 @@ describe("Del 2: isolasjon (JARVIS-009/010/011) - strukturelle invarianter", () 
     expect(checkDockerfile(`FROM node:22${DIGEST}\n`, "x.Dockerfile")).toHaveLength(1);
     expect(checkDockerfile(`FROM node:22${DIGEST}\nUSER root\n`, "x.Dockerfile")).toHaveLength(1);
     expect(checkDockerfile(`FROM node:22${DIGEST}\nUSER node\n`, "x.Dockerfile")).toEqual([]);
+  });
+});
+
+/** WP-OPS2b (B5): Dockerfiler under ops/ (engangs-images) er på pin-flaten; USER-regelen gjelder fortsatt kun infra/local. */
+describe("WP-OPS2b B5: Dockerfiler under ops/ må være pinnet på digest", () => {
+  const AGE_DIGEST = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc";
+
+  function tree(files, fn) {
+    const root = mkdtempSync(join(tmpdir(), "containment-ops-"));
+    try {
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      return fn(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("checkDockerfilePins: kun baseimage-regelen (ingen USER-krav); stage-referanser og scratch godtas", () => {
+    expect(checkDockerfilePins("FROM alpine:3.20\nRUN true\n", "ops/x.Dockerfile")).toEqual(["ops/x.Dockerfile: FROM alpine:3.20 is not pinned to a @sha256 digest"]);
+    expect(checkDockerfilePins(`FROM alpine:3.20${DIGEST}\nRUN true\n`, "ops/x.Dockerfile")).toEqual([]);
+    expect(checkDockerfilePins(`FROM debian:bookworm-slim${DIGEST} AS build\nFROM build AS final\nFROM scratch\n`, "ops/x.Dockerfile")).toEqual([]);
+    expect(checkDockerfilePins(`# FROM alpine:3.20\nFROM alpine:3.20${DIGEST}\n`, "ops/x.Dockerfile")).toEqual([]);
+    expect(checkDockerfilePins("FROM alpine:3.20@sha256:abc\n", "ops/x.Dockerfile")).toHaveLength(1);
+  });
+
+  it("checkDockerfile (infra/local) gir fortsatt både pin- og USER-brudd, i den rekkefølgen", () => {
+    const v = checkDockerfile("FROM node:22\n", "infra/local/x.Dockerfile");
+    expect(v).toHaveLength(2);
+    expect(v[0]).toContain("not pinned");
+    expect(v[1]).toContain("non-root USER");
+  });
+
+  it("opsDockerfiles finner *.Dockerfile rekursivt (også via symlink), sortert; hopper over node_modules og andre filnavn", () => {
+    tree({
+      "ops/backup/a.Dockerfile": `FROM alpine:3.20${DIGEST}\n`,
+      "ops/x/y/z/b.Dockerfile": `FROM alpine:3.20${DIGEST}\n`,
+      "ops/c.dockerfile": "FROM alpine:3.20\n",
+      "ops/d.Dockerfile.txt": "FROM alpine:3.20\n",
+      "ops/node_modules/p/q.Dockerfile": "FROM alpine:3.20\n",
+      "infra/local/e.Dockerfile": "FROM alpine:3.20\n"
+    }, (root) => {
+      symlinkSync(join(root, "ops/backup/a.Dockerfile"), join(root, "ops/link.Dockerfile"));
+      expect(opsDockerfiles(root)).toEqual(["ops/backup/a.Dockerfile", "ops/link.Dockerfile", "ops/x/y/z/b.Dockerfile"]);
+    });
+    expect(tree({ "apps/x.txt": "x\n" }, (root) => opsDockerfiles(root))).toEqual([]);
+  });
+
+  it("runChecks avviser en ny, upinnet Dockerfile under ops/ men krever ikke USER der", () => {
+    const violations = (files) => tree(files, (root) => runChecks(root).filter((v) => v.includes(".Dockerfile")));
+    expect(violations({ "ops/new/thing.Dockerfile": "FROM alpine:3.20\nRUN true\n" })).toEqual(["ops/new/thing.Dockerfile: FROM alpine:3.20 is not pinned to a @sha256 digest"]);
+    expect(violations({ "ops/new/thing.Dockerfile": `FROM alpine:3.20${DIGEST}\nRUN true\n` })).toEqual([]);
+  });
+
+  it("repoet: ops/backup/age.Dockerfile er på flaten og er pinnet på den slåtte opp indeks-digesten", () => {
+    expect(opsDockerfiles(ROOT)).toContain("ops/backup/age.Dockerfile");
+    const text = readFileSync(join(ROOT, "ops/backup/age.Dockerfile"), "utf8");
+    expect(text).toMatch(new RegExp(`^FROM alpine:3\\.20@${AGE_DIGEST}$`, "m"));
+    expect(checkDockerfilePins(text, "ops/backup/age.Dockerfile")).toEqual([]);
+    expect(runChecks(ROOT)).toEqual([]);
   });
 });
