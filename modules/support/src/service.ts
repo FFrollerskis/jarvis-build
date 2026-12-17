@@ -345,7 +345,10 @@ export class SupportService {
           ticket_id: ticket.ticket_id, event_type: input.is_from_customer ? "customer_message" : input.outbound_outcome === "failed_send" ? "internal_note" : "agent_reply",
           summary: input.summary, actor_person_id: null, source_type: input.source_type,
           source_instance_id: input.source_instance_id, source_message_id: input.source_message_id,
-          canonical_uri: input.canonical_uri ?? null, metadata: {}, occurred_at: input.occurred_at ?? null
+          canonical_uri: input.canonical_uri ?? null,
+          // WP-SECFIX1 (L3 b): kun en kunde-melding bærer motpart-adressen (From); svar og interne notater gjør ikke.
+          metadata: input.is_from_customer && input.counterpart_email !== undefined ? { counterpart_email: input.counterpart_email.trim().toLowerCase() } : {},
+          occurred_at: input.occurred_at ?? null
         },
         true
       );

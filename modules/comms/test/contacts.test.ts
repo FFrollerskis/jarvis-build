@@ -178,6 +178,25 @@ describe("B: skriving - create/update (klasse C) og delete (klasse D)", () => {
     });
   });
 
+  it("L5 (fiksrunde 3): create sender ALDRI mer enn ÉTT element i singleton-feltet `names` (People API createContact: 400 når flere; lest 2026-12-16), og ingen andre singleton-felt (biographies, birthdays, genders); uten navn: ingen `names`", async () => {
+    handler = () => jsonRes(person("32"), 200);
+    const variants: Array<Record<string, JsonValue>> = [
+      { given_name: "Ola" }, { family_name: "Nordmann" }, { given_name: "Ola", family_name: "Nordmann" },
+      { given_name: "Ola", family_name: "Nordmann", organization: "Firma AS", emails: ["ola@example.com"], phones: ["+4790000032"] }
+    ];
+    for (const params of variants) {
+      calls = [];
+      expect((await act("contacts_create", params, key("ct-l5"))).ok, JSON.stringify(params)).toBe(true);
+      const body = calls[0]!.body as Record<string, unknown>;
+      expect(body["names"], JSON.stringify(params)).toHaveLength(1);
+      expect(Object.keys((body["names"] as Array<Record<string, unknown>>)[0]!).every((k) => k === "givenName" || k === "familyName"), "kun de to oppgitte delene av ETT navn").toBe(true);
+      for (const singleton of ["biographies", "birthdays", "genders"]) expect(body, singleton).not.toHaveProperty(singleton);
+    }
+    calls = [];
+    expect((await act("contacts_create", { emails: ["ola@example.com"] }, key("ct-l5b"))).ok).toBe(true);
+    expect(calls[0]!.body).not.toHaveProperty("names");
+  });
+
   it("create avviser ugyldige data FØR kall: ikke-E.164 telefon, ugyldig e-post, tom kontakt, ukjente felt, kontrolltegn og hemmeligheter i tekst", async () => {
     const bad: Array<Record<string, JsonValue>> = [
       { phones: ["12345"] }, { emails: ["ikke-en-epost"] }, {}, { given_name: "Ola", note: "skjult notat" }, { given_name: `Ola${String.fromCodePoint(0)}` }, { given_name: ` Ola` },

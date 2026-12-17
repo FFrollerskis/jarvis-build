@@ -70,6 +70,7 @@
 
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 // D-121: DEN delte prioriteringsregelen fra `@jarvis/business` - aldri en
@@ -112,8 +113,28 @@ export interface CrossChannelReadOptions {
   excludeFinanceDerived?: boolean;
 }
 
+/** WP-MC8b: valgfrie avhengigheter. Utelatt `guard` = standardvakten (konsoll + revisjonsrad) på samme pool, så komposisjonsrøttene trenger ingen endring. */
+export interface ConversationGraphServiceOptions {
+  guard?: RetrievalGuard;
+}
+
 export class ConversationGraphService {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly guard: RetrievalGuard;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    options: ConversationGraphServiceOptions = {}
+  ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+  }
+
+  /**
+   * WP-MC8b (DA2): hver rad en lesing returnerer må tilhøre forespurt tenant OG det autoriserte memory space FØR den forlater tjenesten (fail-closed, fjernede rader rapporteres uten innhold).
+   * `entry` er det FULLE registernavnet som en bokstavstreng på kallestedet (retrieval-registeret og vakttesten finner det der).
+   */
+  private admit<T>(rows: readonly T[], entry: string, tenantId: string, memorySpace: MemorySpace): T[] {
+    return this.guard.admit(rows, { entry, tenantId, spaces: [memorySpace] });
+  }
 
   /**
    * Finn den kanoniske identiteten for en kjent kanal-identifikator (§9:
@@ -134,7 +155,9 @@ export class ConversationGraphService {
          WHERE l.tenant_id = $1 AND l.channel = $2 AND l.channel_identifier = $3 AND l.status = 'active'`,
         [tenantId, channel, normalized]
       );
-      return rows.length === 1 ? (rows[0] as ConversationIdentity) : null;
+      // `ci` er kun koblet på `identity_id` (ingen tenant-betingelse på identiteten): en lenke som peker på en annen tenants identitet ville ellers gitt den fremmede raden. Vakten fjerner den FØR retur.
+      const own = this.admit(rows as ConversationIdentity[], "conversation-graph:ConversationGraphService.resolveIdentityByChannel", tenantId, memorySpace);
+      return own.length === 1 ? (own[0] as ConversationIdentity) : null;
     });
   }
 
@@ -153,7 +176,8 @@ export class ConversationGraphService {
          WHERE l.tenant_id = $1 AND l.channel = ANY($2::text[]) AND l.channel_identifier = $3 AND l.status = 'active' AND ci.status = 'active'`,
         [tenantId, [...PHONE_CHANNELS], e164]
       );
-      return rows.length === 1 ? (rows[0] as ConversationIdentity) : null;
+      const own = this.admit(rows as ConversationIdentity[], "conversation-graph:ConversationGraphService.resolveIdentityByPhone", tenantId, memorySpace);
+      return own.length === 1 ? (own[0] as ConversationIdentity) : null;
     });
   }
 
@@ -163,7 +187,8 @@ export class ConversationGraphService {
         `SELECT * FROM conversation_identities WHERE tenant_id = $1 AND identity_id = $2`,
         [tenantId, identityId]
       );
-      return rows.length === 1 ? (rows[0] as ConversationIdentity) : null;
+      const own = this.admit(rows as ConversationIdentity[], "conversation-graph:ConversationGraphService.readIdentity", tenantId, memorySpace);
+      return own.length === 1 ? (own[0] as ConversationIdentity) : null;
     });
   }
 
@@ -187,7 +212,7 @@ export class ConversationGraphService {
     // kjede-logikk INNENFOR sin egen transaksjon - aldri to kopier som kan
     // divergere. Atferden her er UENDRET fra D-119.
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) =>
-      this.resolveEffectiveIdentityIn(client, tenantId, identityId)
+      this.resolveEffectiveIdentityIn(client, tenantId, memorySpace, identityId)
     );
   }
 
@@ -197,7 +222,7 @@ export class ConversationGraphService {
         `SELECT * FROM conversation_channel_links WHERE tenant_id = $1 AND identity_id = $2 ORDER BY created_at ASC`,
         [tenantId, identityId]
       );
-      return rows as ConversationChannelLink[];
+      return this.admit(rows as ConversationChannelLink[], "conversation-graph:ConversationGraphService.listChannelLinks", tenantId, memorySpace);
     });
   }
 
@@ -386,7 +411,7 @@ export class ConversationGraphService {
         `SELECT * FROM conversation_channel_links WHERE tenant_id = $1 AND source_type = $2 AND external_id = $3 ORDER BY created_at ASC`,
         [tenantId, source.source_type, source.external_id]
       );
-      return rows as ConversationChannelLink[];
+      return this.admit(rows as ConversationChannelLink[], "conversation-graph:ConversationGraphService.listLinksBySource", tenantId, memorySpace);
     });
   }
 
@@ -619,15 +644,18 @@ export class ConversationGraphService {
     identityId: string
   ): Promise<CrossChannelCommitment[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const contactId = await this.linkedContactId(client, tenantId, identityId);
+      const contactId = await this.linkedContactId(client, tenantId, memorySpace, identityId);
       if (!contactId) return [];
       const { rows } = await client.query(
-        `SELECT followup_id, title, reason, next_action, due_at, priority, status
+        `SELECT followup_id, tenant_id, memory_space_id, title, reason, next_action, due_at, priority, status
          FROM business_followups WHERE tenant_id = $1 AND contact_id = $2 AND status = 'open'
          ORDER BY due_at ASC`,
         [tenantId, contactId]
       );
-      return rows as CrossChannelCommitment[];
+      // WP-MC8b (DA2): tenant/space valideres FØR retur, og de interne kolonnene fjernes igjen (uendret radform).
+      return this.admit(rows as Array<CrossChannelCommitment & { tenant_id: string; memory_space_id: string }>, "conversation-graph:ConversationGraphService.crossChannelCommitments", tenantId, memorySpace).map(
+        ({ tenant_id: _tenant, memory_space_id: _space, ...commitment }) => commitment
+      );
     });
   }
 
@@ -669,7 +697,7 @@ export class ConversationGraphService {
     options: CrossChannelReadOptions = {}
   ): Promise<CrossChannelCommitmentView> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const effective = await this.resolveEffectiveIdentityIn(client, tenantId, identityId);
+      const effective = await this.resolveEffectiveIdentityIn(client, tenantId, memorySpace, identityId);
       if (!effective) {
         return {
           requested_identity_id: identityId, effective_identity_id: null,
@@ -677,7 +705,7 @@ export class ConversationGraphService {
           linked_business_contact_id: null, channels: [], commitments: []
         };
       }
-      const channels = await this.activeChannelReach(client, tenantId, effective.identity_id);
+      const channels = await this.activeChannelReach(client, tenantId, memorySpace, effective.identity_id);
       const base = {
         requested_identity_id: identityId,
         effective_identity_id: effective.identity_id,
@@ -689,7 +717,7 @@ export class ConversationGraphService {
         return { ...base, resolution: "no_linked_contact" as const, commitments: [] };
       }
       const commitments = await this.commitmentsForContacts(
-        client, tenantId, [effective.linked_business_contact_id], now, options
+        client, tenantId, memorySpace, [effective.linked_business_contact_id], now, options
       );
       return { ...base, resolution: "resolved" as const, commitments: commitments.map((c) => c.entry) };
     });
@@ -735,7 +763,7 @@ export class ConversationGraphService {
     options: CrossChannelReadOptions = {}
   ): Promise<CrossChannelAttentionEntry[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const commitments = await this.commitmentsForContacts(client, tenantId, null, now, options);
+      const commitments = await this.commitmentsForContacts(client, tenantId, memorySpace, null, now, options);
       const contactIds = [...new Set(commitments.map((c) => c.contact_id).filter((id): id is string => id !== null))];
 
       // Kun AKTIVE identiteter: en tombstonet (sammenslaatt) identitet skal
@@ -753,7 +781,7 @@ export class ConversationGraphService {
            ORDER BY created_at ASC, identity_id ASC`,
           [tenantId, contactIds]
         );
-        for (const row of rows as ConversationIdentity[]) {
+        for (const row of this.admit(rows as ConversationIdentity[], "conversation-graph:ConversationGraphService.crossChannelAttention", tenantId, memorySpace)) {
           if (!row.linked_business_contact_id) continue;
           const existing = identitiesByContact.get(row.linked_business_contact_id);
           if (existing) existing.push(row);
@@ -770,7 +798,7 @@ export class ConversationGraphService {
           perIdentity.push({
             identity_id: identity.identity_id,
             display_name: identity.display_name,
-            channels: await this.activeChannelReach(client, tenantId, identity.identity_id)
+            channels: await this.activeChannelReach(client, tenantId, memorySpace, identity.identity_id)
           });
         }
         // Unionen kan IKKE inneholde duplikater: `conversation_channel_links_
@@ -816,15 +844,18 @@ export class ConversationGraphService {
     identityId: string
   ): Promise<IdentityTimelineEntry[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const contactId = await this.linkedContactId(client, tenantId, identityId);
+      const contactId = await this.linkedContactId(client, tenantId, memorySpace, identityId);
       if (!contactId) return [];
       const { rows } = await client.query(
-        `SELECT activity_id, activity_type, summary, canonical_uri, occurred_at
+        `SELECT activity_id, tenant_id, memory_space_id, activity_type, summary, canonical_uri, occurred_at
          FROM business_activities WHERE tenant_id = $1 AND contact_id = $2
          ORDER BY occurred_at DESC`,
         [tenantId, contactId]
       );
-      return rows as IdentityTimelineEntry[];
+      // WP-MC8b (DA2): tenant/space valideres FØR retur, og de interne kolonnene fjernes igjen (uendret radform).
+      return this.admit(rows as Array<IdentityTimelineEntry & { tenant_id: string; memory_space_id: string }>, "conversation-graph:ConversationGraphService.identityTimeline", tenantId, memorySpace).map(
+        ({ tenant_id: _tenant, memory_space_id: _space, ...entry }) => entry
+      );
     });
   }
 
@@ -846,8 +877,8 @@ export class ConversationGraphService {
    * etterfoelgende `splitMerge()` reaktiverer kilden og oppslaget gaar
    * automatisk tilbake til foer-merge-bildet (reversibilitet bevart).
    */
-  private async linkedContactId(client: pg.PoolClient, tenantId: string, identityId: string): Promise<string | null> {
-    const effective = await this.resolveEffectiveIdentityIn(client, tenantId, identityId);
+  private async linkedContactId(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, identityId: string): Promise<string | null> {
+    const effective = await this.resolveEffectiveIdentityIn(client, tenantId, memorySpace, identityId);
     return effective?.linked_business_contact_id ?? null;
   }
 
@@ -860,6 +891,7 @@ export class ConversationGraphService {
   private async resolveEffectiveIdentityIn(
     client: pg.PoolClient,
     tenantId: string,
+    memorySpace: MemorySpace,
     identityId: string
   ): Promise<ConversationIdentity | null> {
     let currentId: string | null = identityId;
@@ -867,11 +899,12 @@ export class ConversationGraphService {
     for (let hop = 0; hop < 50 && currentId !== null; hop++) {
       if (seen.has(currentId)) return null; // defensiv sirkel-vakt, skal aldri inntreffe
       seen.add(currentId);
-      const { rows } = await client.query(
+      const { rows }: { rows: unknown[] } = await client.query(
         `SELECT * FROM conversation_identities WHERE tenant_id = $1 AND identity_id = $2`,
         [tenantId, currentId]
       );
-      const row = rows[0] as ConversationIdentity | undefined;
+      // WP-MC8b (DA2): hvert ledd i kjeden valideres FØR det følges eller returneres (en fremmed rad avslutter kjeden: fail-closed, `null`).
+      const row: ConversationIdentity | undefined = this.admit(rows as ConversationIdentity[], "conversation-graph:ConversationGraphService.resolveEffectiveIdentity", tenantId, memorySpace)[0];
       if (!row) return null;
       if (row.status === "active") return row;
       currentId = row.merged_into_identity_id;
@@ -883,16 +916,20 @@ export class ConversationGraphService {
   private async activeChannelReach(
     client: pg.PoolClient,
     tenantId: string,
+    memorySpace: MemorySpace,
     identityId: string
   ): Promise<ChannelReach[]> {
     const { rows } = await client.query(
-      `SELECT channel, channel_identifier, confidence, match_method
+      `SELECT channel, channel_identifier, confidence, match_method, tenant_id, memory_space_id
        FROM conversation_channel_links
        WHERE tenant_id = $1 AND identity_id = $2 AND status = 'active'
        ORDER BY channel ASC, channel_identifier ASC`,
       [tenantId, identityId]
     );
-    return rows as ChannelReach[];
+    // WP-MC8b (DA2): tenant/space valideres FØR retur, og de interne kolonnene fjernes igjen (uendret radform).
+    return this.admit(rows as Array<ChannelReach & { tenant_id: string; memory_space_id: string }>, "conversation-graph:ConversationGraphService.activeChannelReach", tenantId, memorySpace).map(
+      ({ tenant_id: _tenant, memory_space_id: _space, ...reach }) => reach
+    );
   }
 
   /**
@@ -909,6 +946,7 @@ export class ConversationGraphService {
   private async commitmentsForContacts(
     client: pg.PoolClient,
     tenantId: string,
+    memorySpace: MemorySpace,
     contactIds: string[] | null,
     now: number,
     options: CrossChannelReadOptions = {}
@@ -918,14 +956,14 @@ export class ConversationGraphService {
     const excludeFinance = options.excludeFinanceDerived === true;
 
     const followups = await client.query(
-      `SELECT followup_id, contact_id, title, reason, next_action, due_at, priority
+      `SELECT followup_id, tenant_id, memory_space_id, contact_id, title, reason, next_action, due_at, priority
        FROM business_followups
        WHERE tenant_id = $1 AND status = 'open'
          AND ($2::boolean = false OR contact_id = ANY($3::text[]))`,
       [tenantId, scoped, contactIds ?? []]
     );
     const openLoops = await client.query(
-      `SELECT open_loop_id, contact_id, loop_type, reason, next_action, due_at, priority,
+      `SELECT open_loop_id, tenant_id, memory_space_id, contact_id, loop_type, reason, next_action, due_at, priority,
               detection_method, canonical_uri
        FROM business_open_loops
        WHERE tenant_id = $1 AND status = 'open'
@@ -938,10 +976,11 @@ export class ConversationGraphService {
       value === null ? null : value instanceof Date ? value.toISOString() : value;
 
     const entries: Array<{ contact_id: string | null; entry: CrossChannelCommitmentEntry }> = [];
-    for (const row of followups.rows as Array<{
-      followup_id: string; contact_id: string | null; title: string; reason: string | null;
+    // WP-MC8b (DA2): hver forpliktelse valideres mot forespurt tenant/space FØR den blir en visningsrad (fail-closed, fjernede rader rapporteres uten innhold).
+    for (const row of this.admit(followups.rows as Array<{
+      followup_id: string; tenant_id: string; memory_space_id: string; contact_id: string | null; title: string; reason: string | null;
       next_action: string | null; due_at: Date | string; priority: "low" | "normal" | "high";
-    }>) {
+    }>, "conversation-graph:ConversationGraphService.commitmentsForContacts", tenantId, memorySpace)) {
       const dueAt = toIso(row.due_at);
       entries.push({
         contact_id: row.contact_id,
@@ -953,11 +992,11 @@ export class ConversationGraphService {
         }
       });
     }
-    for (const row of openLoops.rows as Array<{
-      open_loop_id: string; contact_id: string | null; loop_type: string; reason: string;
+    for (const row of this.admit(openLoops.rows as Array<{
+      open_loop_id: string; tenant_id: string; memory_space_id: string; contact_id: string | null; loop_type: string; reason: string;
       next_action: string | null; due_at: Date | string | null; priority: "low" | "normal" | "high";
       detection_method: "deterministic" | "ai_assisted"; canonical_uri: string | null;
-    }>) {
+    }>, "conversation-graph:ConversationGraphService.commitmentsForContacts", tenantId, memorySpace)) {
       const dueAt = toIso(row.due_at);
       entries.push({
         contact_id: row.contact_id,

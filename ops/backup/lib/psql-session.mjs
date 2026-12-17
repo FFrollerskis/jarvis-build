@@ -66,6 +66,25 @@ export function psqlOnce(runner, database, sql, { input } = {}) {
   });
 }
 
+/**
+ * Kjører et helt SQL-SKRIPT (stdin, `psql -f -`) i én økt og returnerer stdout. Avviser ved ikke-null exit (`ON_ERROR_STOP=1`: første feil stopper skriptet).
+ * Brukes av isolasjonsbeviset etter restore (`post-restore-isolation.mjs`): skriptet ligger i EN transaksjon som alltid rulles tilbake.
+ */
+export function psqlScript(runner, database, script) {
+  const cmd = runner.command("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"], { database });
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd.file, cmd.args, { env: cmd.env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { err = (err + d).slice(-4096); });
+    child.on("error", (e) => reject(new Error(`psql could not be started: ${e?.code ?? "spawn_failed"}`)));
+    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`psql script failed (${code}): ${err.trim().slice(0, 300)}`))));
+    child.stdin.on("error", () => undefined); // EPIPE hvis psql avslutter før hele skriptet er lest
+    child.stdin.end(script);
+  });
+}
+
 export const INVENTORY_SQL = `SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname)
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'

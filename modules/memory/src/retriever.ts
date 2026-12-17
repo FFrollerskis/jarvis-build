@@ -1,5 +1,6 @@
 import type pg from "pg";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { RetrievalGuard, type RetrievalScope } from "@jarvis/core";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
 import { estimateTokens, orTsQuery, queryTerms } from "./query-terms.ts";
 import { withMemoryTransaction } from "./spaces.ts";
@@ -83,7 +84,16 @@ const TYPE_LABEL: Readonly<Record<string, string>> = {
 interface Scored extends RetrievedItem {
   rrf: number;
   last_accessed_at: string | null;
+  /** WP-MC8b: raden sin tenant (kun internt, for validering FØR retur; fjernes før svaret forlater retrieveren). */
+  tenant_id: string;
 }
+
+/** WP-MC8b: valgfrie avhengigheter. Utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
+export interface MemoryRetrieverOptions {
+  guard?: RetrievalGuard;
+}
+
+type Row = Record<string, unknown>;
 
 function isoDate(value: string | Date): string {
   const d = new Date(value);
@@ -104,11 +114,15 @@ function isoMinute(value: string | Date): string {
  *   tilbake til holder seg «varme»).
  */
 export class MemoryRetriever {
+  private readonly guard: RetrievalGuard;
+
   constructor(
     private readonly pool: pg.Pool,
-    private readonly embeddings: EmbeddingProvider
+    private readonly embeddings: EmbeddingProvider,
+    options: MemoryRetrieverOptions = {}
   ) {
     assertLocalEmbedding(embeddings);
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
   }
 
   /** Spørringsvektor - en feil i embedding-tjenesten (f.eks. Ollama nede) skal aldri velte søket; da brukes kun fulltekst. */
@@ -127,6 +141,8 @@ export class MemoryRetriever {
     const terms = queryTerms(options.query);
     const tsq = orTsQuery(terms);
     const queryVector = await this.queryVector(options.query);
+    // WP-MC8b (DA2): hver rad fra hvert ledd valideres mot forespurt tenant + autoriserte spaces FØR den rangeres, utvides eller returneres. RLS er primærgrensen; dette er det andre laget (fail-closed).
+    const scope: RetrievalScope = { entry: "memory:MemoryRetriever.search", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const timeref = options.timeref ?? null;
       const pgv = await hasPgVector(client, this.pool);
@@ -137,6 +153,7 @@ export class MemoryRetriever {
         const id = String(row["id"]);
         if (!byId.has(id)) {
           byId.set(id, {
+            tenant_id: String(row["tenant_id"]),
             memory_item_id: id,
             kind,
             subject: String(row["subject"] ?? ""),
@@ -163,6 +180,8 @@ export class MemoryRetriever {
         }
         return id;
       };
+      // Validerer et resultatsett FØR det blir en del av rangeringen: fremmede/uautoriserte rader fjernes og rapporteres, resten går videre uendret.
+      const leg = (rows: unknown[], kind: RetrievedKind): string[] => this.guard.admit(rows as Row[], scope).map((r) => upsert(r, kind));
 
       // ---- Lag 1: faktaminner (memory_items) ----
       if (kinds.has("item")) {
@@ -170,7 +189,7 @@ export class MemoryRetriever {
           const fts = await client.query(
             `SELECT m.memory_item_id AS id, m.subject, m.content, m.type, m.space, m.valid_from, m.valid_to, m.has_conflict,
                     m.observed_at, m.importance, m.keywords, m.last_accessed_at, m.trust_level, m.sensitivity,
-                    s.kind AS source_kind, s.ref AS source_ref,
+                    s.kind AS source_kind, s.ref AS source_ref, m.tenant_id AS tenant_id,
                     ts_rank_cd(m.fts, to_tsquery('norwegian', $1)) + 0.5 * ts_rank(m.keywords_fts, to_tsquery('simple', $1)) AS rank
                FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
               WHERE m.status = 'active'
@@ -179,14 +198,14 @@ export class MemoryRetriever {
               ORDER BY rank DESC LIMIT ${LEG_LIMIT}`,
             [tsq, timeref]
           );
-          legs.push(fts.rows.map((r) => upsert(r as Record<string, unknown>, "item")));
+          legs.push(leg(fts.rows, "item"));
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
           const vec = await client.query(
             `SELECT m.memory_item_id AS id, m.subject, m.content, m.type, m.space, m.valid_from, m.valid_to, m.has_conflict,
                     m.observed_at, m.importance, m.keywords, m.last_accessed_at, m.trust_level, m.sensitivity,
-                    s.kind AS source_kind, s.ref AS source_ref, ${sim} AS sim
+                    s.kind AS source_kind, s.ref AS source_ref, m.tenant_id AS tenant_id, ${sim} AS sim
                FROM memory_vectors v
                JOIN memory_items m ON m.memory_item_id = v.ref_id
                JOIN memory_sources s ON s.source_id = m.source_id
@@ -196,7 +215,7 @@ export class MemoryRetriever {
               ORDER BY sim DESC LIMIT ${LEG_LIMIT}`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity]
           );
-          legs.push(vec.rows.map((r) => upsert(r as Record<string, unknown>, "item")));
+          legs.push(leg(vec.rows, "item"));
         }
       }
 
@@ -206,7 +225,7 @@ export class MemoryRetriever {
           const fts = await client.query(
             `SELECT e.episode_id AS id, '' AS subject, e.content, 'episode' AS type, e.space, e.observed_at AS valid_from,
                     NULL::timestamptz AS valid_to, false AS has_conflict, e.observed_at, e.trust_level, e.sensitivity,
-                    'conversation' AS source_kind, e.session_id AS source_ref,
+                    'conversation' AS source_kind, e.session_id AS source_ref, e.tenant_id AS tenant_id,
                     ts_rank_cd(e.fts, to_tsquery('norwegian', $1)) AS rank
                FROM memory_episodes e
               WHERE e.status = 'active' AND e.fts @@ to_tsquery('norwegian', $1)
@@ -214,14 +233,14 @@ export class MemoryRetriever {
               ORDER BY rank DESC LIMIT ${LEG_LIMIT}`,
             [tsq, timeref]
           );
-          legs.push(fts.rows.map((r) => upsert(r as Record<string, unknown>, "episode")));
+          legs.push(leg(fts.rows, "episode"));
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
           const vec = await client.query(
             `SELECT e.episode_id AS id, '' AS subject, e.content, 'episode' AS type, e.space, e.observed_at AS valid_from,
                     NULL::timestamptz AS valid_to, false AS has_conflict, e.observed_at, e.trust_level, e.sensitivity,
-                    'conversation' AS source_kind, e.session_id AS source_ref, ${sim} AS sim
+                    'conversation' AS source_kind, e.session_id AS source_ref, e.tenant_id AS tenant_id, ${sim} AS sim
                FROM memory_vectors v JOIN memory_episodes e ON e.episode_id = v.ref_id
               WHERE v.ref_kind = 'episode' AND v.model = $2 AND v.dim = $3 AND e.status = 'active'
                 AND ($4::timestamptz IS NULL OR e.observed_at <= $4)
@@ -229,7 +248,7 @@ export class MemoryRetriever {
               ORDER BY sim DESC LIMIT ${LEG_LIMIT}`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity]
           );
-          legs.push(vec.rows.map((r) => upsert(r as Record<string, unknown>, "episode")));
+          legs.push(leg(vec.rows, "episode"));
         }
       }
 
@@ -239,27 +258,27 @@ export class MemoryRetriever {
           const fts = await client.query(
             `SELECT s.summary_id AS id, s.scope || ':' || s.scope_key AS subject, s.content, 'summary' AS type, s.space,
                     s.created_at AS valid_from, NULL::timestamptz AS valid_to, false AS has_conflict, s.created_at AS observed_at,
-                    'internal' AS trust_level, 'summary' AS source_kind, s.scope_key AS source_ref,
+                    'internal' AS trust_level, 'summary' AS source_kind, s.scope_key AS source_ref, s.tenant_id AS tenant_id,
                     ts_rank_cd(s.fts, to_tsquery('norwegian', $1)) AS rank
                FROM summaries s
               WHERE s.fts @@ to_tsquery('norwegian', $1)
               ORDER BY rank DESC LIMIT 10`,
             [tsq]
           );
-          legs.push(fts.rows.map((r) => upsert(r as Record<string, unknown>, "summary")));
+          legs.push(leg(fts.rows, "summary"));
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
           const vec = await client.query(
             `SELECT s.summary_id AS id, s.scope || ':' || s.scope_key AS subject, s.content, 'summary' AS type, s.space,
                     s.created_at AS valid_from, NULL::timestamptz AS valid_to, false AS has_conflict, s.created_at AS observed_at,
-                    'internal' AS trust_level, 'summary' AS source_kind, s.scope_key AS source_ref, ${sim} AS sim
+                    'internal' AS trust_level, 'summary' AS source_kind, s.scope_key AS source_ref, s.tenant_id AS tenant_id, ${sim} AS sim
                FROM memory_vectors v JOIN summaries s ON s.summary_id = v.ref_id
               WHERE v.ref_kind = 'summary' AND v.model = $2 AND v.dim = $3 AND ${sim} >= $4
               ORDER BY sim DESC LIMIT 10`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, this.embeddings.minSimilarity]
           );
-          legs.push(vec.rows.map((r) => upsert(r as Record<string, unknown>, "summary")));
+          legs.push(leg(vec.rows, "summary"));
         }
       }
 
@@ -288,7 +307,7 @@ export class MemoryRetriever {
         const related = await client.query(
           `SELECT DISTINCT m.memory_item_id AS id, m.subject, m.content, m.type, m.space, m.valid_from, m.valid_to,
                   m.has_conflict, m.observed_at, m.importance, m.keywords, m.last_accessed_at, m.trust_level, m.sensitivity,
-                  s.kind AS source_kind, s.ref AS source_ref, x.via
+                  s.kind AS source_kind, s.ref AS source_ref, m.tenant_id AS tenant_id, x.via
              FROM (
                SELECT me2.memory_item_id, 'relation'::text AS via
                  FROM memory_item_entities me1
@@ -311,7 +330,7 @@ export class MemoryRetriever {
             LIMIT 6`,
           [topItemIds]
         );
-        for (const row of related.rows as Array<Record<string, unknown>>) {
+        for (const row of this.guard.admit(related.rows as Row[], scope)) {
           const id = String(row["id"]);
           if (!byId.has(id) && ranked.length < limit + 3) {
             upsert(row, "item");
@@ -327,7 +346,8 @@ export class MemoryRetriever {
       if (options.timeref && tsq && kinds.has("item")) {
         const versions = await client.query(
           `SELECT v.memory_item_id, v.version, v.subject, v.content, v.valid_from, v.valid_to,
-                  m.type, m.space, m.importance, m.observed_at, m.trust_level, m.sensitivity, s.kind AS source_kind, s.ref AS source_ref
+                  m.type, m.space, m.importance, m.observed_at, m.trust_level, m.sensitivity, s.kind AS source_kind, s.ref AS source_ref,
+                  v.tenant_id AS tenant_id, v.space AS version_space, m.tenant_id AS item_tenant_id
              FROM memory_versions v
              JOIN memory_items m ON m.memory_item_id = v.memory_item_id
              JOIN memory_sources s ON s.source_id = m.source_id
@@ -336,8 +356,11 @@ export class MemoryRetriever {
             LIMIT 10`,
           [options.timeref, tsq]
         );
-        for (const row of versions.rows as Array<Record<string, unknown>>) {
+        // Både versjonsraden (innholdet) og item-raden (metadata) må tilhøre forespurt tenant og et autorisert space.
+        const ownVersions = this.guard.admit(this.guard.admit(versions.rows as Row[], { ...scope, entry: "memory:MemoryRetriever.search#versions" }, { spaceOf: (r) => r["version_space"] }), { ...scope, entry: "memory:MemoryRetriever.search#versions_item" }, { tenantOf: (r) => r["item_tenant_id"] });
+        for (const row of ownVersions) {
           ranked.push({
+            tenant_id: String(row["tenant_id"]),
             memory_item_id: String(row["memory_item_id"]),
             kind: "item",
             subject: String(row["subject"]),
@@ -365,12 +388,12 @@ export class MemoryRetriever {
       const conflictIds = ranked.filter((r) => r.kind === "item" && r.has_conflict && r.via !== undefined).map((r) => r.memory_item_id);
       if (conflictIds.length > 0) {
         const versions = await client.query(
-          `SELECT memory_item_id, version, content, valid_from, valid_to FROM memory_versions
+          `SELECT memory_item_id, version, content, valid_from, valid_to, tenant_id, space FROM memory_versions
             WHERE memory_item_id = ANY($1) ORDER BY memory_item_id, version`,
           [conflictIds]
         );
         const grouped = new Map<string, RetrievedVersion[]>();
-        for (const row of versions.rows as Array<RetrievedVersion & { memory_item_id: string }>) {
+        for (const row of this.guard.admit(versions.rows as Array<RetrievedVersion & { memory_item_id: string; tenant_id: string; space: string }>, { ...scope, entry: "memory:MemoryRetriever.search#conflict_versions" })) {
           const list = grouped.get(row.memory_item_id) ?? [];
           list.push({ version: row.version, content: row.content, valid_from: String(row.valid_from), valid_to: String(row.valid_to) });
           grouped.set(row.memory_item_id, list);
@@ -380,6 +403,9 @@ export class MemoryRetriever {
           if (list && list.length > 0) item.versions = list;
         }
       }
+
+      // WP-MC8b: siste kontroll av HELE svaret (også rader som kom inn utenom `leg`, f.eks. tidsversjoner) FØR «sist brukt» skrives og FØR noe returneres.
+      ranked = this.guard.admit(ranked, { ...scope, entry: "memory:MemoryRetriever.search#final" }, { tenantOf: (r) => r.tenant_id });
 
       // ---- Sist brukt: ting eieren vender tilbake til holder seg varme (Generative Agents-mønsteret) ----
       const touched = ranked.filter((r) => r.kind === "item").map((r) => r.memory_item_id);
@@ -391,8 +417,8 @@ export class MemoryRetriever {
       }
 
       return ranked.map((entry) => {
-        const { rrf: _rrf, last_accessed_at: _la, ...item } = entry;
-        void _rrf; void _la;
+        const { rrf: _rrf, last_accessed_at: _la, tenant_id: _tenant, ...item } = entry;
+        void _rrf; void _la; void _tenant;
         return item;
       });
     });
@@ -416,10 +442,12 @@ export class MemoryRetriever {
     const space = identity.memory_space_id;
     const items = await this.search(identity, { spaces: [space], query: userText, limit: 12, ...(options.touch === false ? { touch: false } : {}) });
 
+    // WP-MC8b (DA2): også profil, kommende forpliktelser og sensitivitetsoppslag valideres mot forespurt tenant + space før de brukes i kontekstblokken.
+    const scope: RetrievalScope = { entry: "memory:MemoryRetriever.contextWithMeta", tenantId: identity.tenant_id, spaces: [space], actorPersonId: identity.person_id, sessionId: identity.session_id };
     const { profile, upcoming, sensitivityById } = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
-      const prof = await client.query("SELECT content FROM memory_profiles WHERE tenant_id = $1 AND space = $2", [identity.tenant_id, space]);
+      const prof = await client.query("SELECT tenant_id, space, content FROM memory_profiles WHERE tenant_id = $1 AND space = $2", [identity.tenant_id, space]);
       const up = await client.query(
-        `SELECT memory_item_id, content, valid_from, type, space, sensitivity FROM memory_items
+        `SELECT tenant_id, memory_item_id, content, valid_from, type, space, sensitivity FROM memory_items
           WHERE tenant_id = $1 AND space = $2 AND status = 'active' AND type IN ('commitment', 'decision')
             AND valid_from > now() AND valid_from < now() + interval '14 days'
           ORDER BY valid_from ASC LIMIT 5`,
@@ -427,12 +455,12 @@ export class MemoryRetriever {
       );
       const ids = items.filter((i) => i.kind === "item").map((i) => i.memory_item_id);
       const sens = ids.length === 0
-        ? { rows: [] as Array<{ memory_item_id: string; sensitivity: string }> }
-        : await client.query("SELECT memory_item_id, sensitivity FROM memory_items WHERE memory_item_id = ANY($1)", [ids]);
+        ? { rows: [] as Array<{ tenant_id: string; space: string; memory_item_id: string; sensitivity: string }> }
+        : await client.query("SELECT tenant_id, space, memory_item_id, sensitivity FROM memory_items WHERE memory_item_id = ANY($1)", [ids]);
       return {
-        profile: (prof.rows[0] as { content: string } | undefined)?.content ?? "",
-        upcoming: up.rows as Array<{ memory_item_id: string; content: string; valid_from: Date; type: string; space: string; sensitivity: string }>,
-        sensitivityById: new Map((sens.rows as Array<{ memory_item_id: string; sensitivity: string }>).map((r) => [r.memory_item_id, r.sensitivity]))
+        profile: (this.guard.admit(prof.rows as Array<{ tenant_id: string; space: string; content: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#profile" })[0])?.content ?? "",
+        upcoming: this.guard.admit(up.rows as Array<{ tenant_id: string; memory_item_id: string; content: string; valid_from: Date; type: string; space: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#upcoming" }),
+        sensitivityById: new Map(this.guard.admit(sens.rows as Array<{ tenant_id: string; space: string; memory_item_id: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#sensitivity" }).map((r) => [r.memory_item_id, r.sensitivity]))
       };
     });
 

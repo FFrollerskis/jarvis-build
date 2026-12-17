@@ -682,7 +682,12 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("NF-4 (GN09): ingen kildefil under `<pakke>/src` i apps, modules, packages og ops har en dynamisk `import()` eller `require()` med en IKKE-literal spesifikator (en beregnet sti kan ikke leses av vakten; i dag finnes ingen, så regelen har ingen falske treff)", () => {
+  // `modules/system` er TESTHARNESSEN (SYS-INT), ikke produksjonskode: `check:containment` sørger for at produksjonsflaten (compose, Dockerfiler, appenes kilde) ikke refererer den, og ingen app eller modul importerer den. To av filene
+  // laster en kjøretidsfil fra en FAST repo-sti med dynamisk `import()` (evidensopptakerens mønstre og `service-env.mjs`, som ikke har typedeklarasjon). Unntaket er festet til EKSAKT disse to filene og formen, og listen sammenlignes
+  // som lik (ikke «inneholder»): en ny beregnet import i en annen fil, eller en ekstra i disse to, gir et treff utenfor listen og feiler vakten.
+  const HARNESS_COMPUTED_DYNAMIC_IMPORTS = ["modules/system/src/log-scanner.ts -> dynamic", "modules/system/src/profile.ts -> dynamic"];
+
+  it("NF-4 (GN09): ingen kildefil under `<pakke>/src` i apps, modules, packages og ops har en dynamisk `import()` eller `require()` med en IKKE-literal spesifikator (en beregnet sti kan ikke leses av vakten); eneste unntak er de to festede testharness-filene under `modules/system`", () => {
     const offenders: string[] = [];
     for (const file of allSourceFiles()) {
       let records;
@@ -693,7 +698,7 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
       }
       for (const r of records) if ((r.form === "dynamic" || r.form === "require") && r.spec === "<dynamic>") offenders.push(`${file.slice(ROOT.length + 1)} -> ${r.form}`);
     }
-    expect(offenders).toEqual([]);
+    expect(offenders).toEqual(HARNESS_COMPUTED_DYNAMIC_IMPORTS);
   });
 
   it("NF-4 kontroll: importfinneren ser en beregnet dynamisk import og en beregnet require som `<dynamic>`, og en literal som sin sti", () => {
@@ -704,7 +709,11 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
     expect(form('void import("./lazy.ts");')).toEqual(["dynamic:./lazy.ts"]);
   });
 
-  it("NF-13 (GR11): ingen kildefil under `<pakke>/src` importerer `node:module` eller `module` (`createRequire` gir en `require` som vakten ikke ser; i dag finnes ingen bruk, så regelen har ingen falske treff), og finneren ser begge formene", () => {
+  // Samme testharness-unntak som over: forhåndslasteren (`sys-preload.mjs`) kaller `syncBuiltinESMExports` slik at innebygde moduler den har byttet ut også gjelder ESM-importer. Festet til EKSAKT den ene filen og spesifikatoren
+  // (sammenlignet som lik liste): en ny bruk av `node:module`/`module` andre steder, eller i denne filen med en annen form, gir et treff utenfor listen og feiler vakten.
+  const HARNESS_NODE_MODULE_IMPORTS = ["modules/system/src/preload/sys-preload.mjs -> node:module"];
+
+  it("NF-13 (GR11): ingen kildefil under `<pakke>/src` importerer `node:module` eller `module` (`createRequire` gir en `require` som vakten ikke ser); eneste unntak er forhåndslasteren til testharnessen under `modules/system`, og finneren ser begge formene", () => {
     const NODE_MODULE_SPEC = /^(?:node:)?module$/;
     const offenders: string[] = [];
     for (const file of allSourceFiles()) {
@@ -716,7 +725,7 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
       }
       for (const r of records) if (NODE_MODULE_SPEC.test(r.spec)) offenders.push(`${file.slice(ROOT.length + 1)} -> ${r.spec}`);
     }
-    expect(offenders).toEqual([]);
+    expect(offenders).toEqual(HARNESS_NODE_MODULE_IMPORTS);
     const specs = (code: string): string[] => importRecords(parseSnippet(code)).map((r) => r.spec).filter((s) => NODE_MODULE_SPEC.test(s));
     expect(specs("import { createRequire } from 'node:module'; void createRequire;")).toEqual(["node:module"]);
     expect(specs("import { createRequire } from 'module'; void createRequire;")).toEqual(["module"]);

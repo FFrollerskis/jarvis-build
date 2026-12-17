@@ -197,6 +197,38 @@ describe("B: grenser og nektede stier (verifisert på verten, ikke stolt på fra
     expect(pub.json).toMatchObject({ error: "path_denied", detail: "submodule_changes_not_allowed" });
   });
 
+  it("SECFIX11-fix1 F6 (A-L5): en gitlink som ALLEREDE ligger i basen kan ikke slettes, byttes ut med en vanlig fil eller endres; urørt står den i veien for ingenting", async () => {
+    const h = await harness({ runner: { max_concurrent_jobs: 6 } }); // fire jobber lever samtidig (standarden er 2)
+    const origin = h.origins["owner/repo"].dir;
+    const GITLINK = "0123456789012345678901234567890123456789";
+    // gitlinken legges inn i ORIGIN (basen) før noen jobb lages: alle N3-testene over legger den til i en agent-commit, som `newMode` fanger. Her er det bare `oldMode` som kan slå til.
+    const seed = await makeTempDir("jr-gitlink-base-");
+    gitSync(seed, ["clone", "--quiet", origin, "."]);
+    gitSync(seed, ["update-index", "--add", "--cacheinfo", `160000,${GITLINK},vendor/sub`]);
+    gitSync(seed, ["commit", "--quiet", "-m", "gitlink i basen"]);
+    gitSync(seed, ["push", "--quiet", origin, "HEAD:main"]);
+    expect(gitSync(origin, ["ls-tree", "main", "vendor/sub"])).toContain("160000 commit");
+    const denied = [
+      ["slettet", "git rm -q --cached vendor/sub && git commit -q -m slett"],
+      ["byttet med en vanlig fil", "rmdir vendor/sub && echo x > vendor/sub && git add vendor/sub && git commit -q -m fil"],
+      ["endret til en annen commit", `git update-index --cacheinfo 160000,${"abcdef0123".repeat(4)},vendor/sub && git commit -q -m endre`]
+    ];
+    for (const [what, script] of denied) {
+      const job = await h.createJob();
+      const edit = await sh(h, job.job_id, script);
+      expect(edit.json.code, `${what}: ${edit.json.stderr}`).toBe(0);
+      const pub = await publish(h, job.job_id, `jarvis/gitlink-${denied.findIndex(([name]) => name === what)}`);
+      expect(pub.status, what).toBe(422);
+      expect(pub.json, what).toMatchObject({ error: "path_denied", detail: "submodule_changes_not_allowed" });
+    }
+    // kontroll: gitlinken i basen hindrer ikke vanlige endringer ved siden av den
+    const plain = await h.createJob();
+    expect((await commitAs(h, plain.job_id, "echo hei > ved-siden-av.txt")).json.code).toBe(0);
+    const ok = await publish(h, plain.job_id, "jarvis/gitlink-urort");
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.json).toMatchObject({ commits: 1, files_changed: 1 });
+  });
+
   it("symlenker er vanlige tre-oppføringer (ikke fulgt på verten) - en lenke til /etc/passwd publiseres som lenke, ikke som innhold", async () => {
     const h = await harness();
     const job = await h.createJob();
@@ -655,5 +687,223 @@ describe("F: expected_sha (B-L6) - runneren avviser FØR pushen når den verifis
     expect(res.status).toBe(400);
     expect(res.json.error).toBe("invalid_request");
     expect(refs(origin)).toEqual(before);
+  });
+});
+
+describe("N6 (I-5): `detail` fra containeren er agentstyrt (UBETRODD) tekst og renses for kontrolltegn og linjeskift", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const NUL = String.fromCharCode(0);
+  const BEL = String.fromCharCode(7);
+  const RLO = String.fromCodePoint(0x202e);
+  const LS = String.fromCodePoint(0x2028);
+  const ZW = String.fromCodePoint(0x200b);
+  const C1 = String.fromCodePoint(0x85);
+  const hostile = `fatal: first line\nsecond line\r\n${ESC}[31mred${ESC}[0m${BEL}${NUL}end${RLO}evil${LS}x${ZW}y${C1}z\ttab ` + "A".repeat(400);
+  const CONTROL = new RegExp(`[${String.fromCodePoint(0)}-${String.fromCodePoint(0x1f)}${String.fromCodePoint(0x7f)}-${String.fromCodePoint(0x9f)}${String.fromCodePoint(0x200b)}-${String.fromCodePoint(0x200f)}${String.fromCodePoint(0x2028)}-${String.fromCodePoint(0x202e)}${String.fromCodePoint(0x2060)}-${String.fromCodePoint(0x206f)}${String.fromCodePoint(0xfeff)}]`, "u");
+
+  it("bundle_create_failed: ingen kontrolltegn, linjeskift, bidi-/nullbreddetegn i detail; taket på 160 tegn beholdes; lesbar tekst bevares", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") && argv.includes("create") ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(hostile) } : undefined);
+    const pub = await publish(h, job.job_id, "jarvis/n6-a");
+    expect(pub.status).toBe(422);
+    expect(pub.json.error).toBe("bundle_create_failed");
+    expect(pub.json.detail).not.toMatch(CONTROL);
+    expect(pub.json.detail).not.toContain("\n");
+    expect(pub.json.detail.length).toBeLessThanOrEqual(160);
+    expect(pub.json.detail).toContain("fatal: first line second line");
+    expect(pub.text).not.toContain("\\u001b"); // heller ikke som JSON-escape
+  });
+
+  it("cleanUntrustedText: hver enkelt kontroll-/formateringsgruppe fjernes (endepunkter), vanlige og astrale tegn bevares, og kappingen deler aldri et surrogatpar", async () => {
+    const { cleanUntrustedText } = await import("../lib/errors.mjs");
+    const cp = (/** @type {number} */ n) => String.fromCodePoint(n);
+    const ENDS = [0x00, 0x08, 0x0e, 0x1f, 0x7f, 0x84, 0x86, 0x9f, 0xad, 0x61c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206f, 0xfeff, 0xfff9, 0xfffa, 0xfffb];
+    // SECFIX11-fix2 F4: U+FEFF er `\s` i JavaScript, men usynlig: den fjernes FØR whitespace-trinnet og limer derfor sammen som alle de andre (før F4 ble den ETT mellomrom).
+    for (const n of ENDS) expect(cleanUntrustedText(`a${cp(n)}b`), `U+${n.toString(16)}`).toBe("ab");
+    // whitespace (inkl. tab, linjeskift, linje-/avsnittsskille) blir ETT mellomrom, ikke fjernet
+    expect(cleanUntrustedText("a\t\n\r\n b")).toBe("a b");
+    expect(cleanUntrustedText(`a${cp(0x2028)}${cp(0x2029)}b`)).toBe("a b");
+    // lesbar tekst, inkl. norske bokstaver og et astralt tegn, beholdes
+    const astral = cp(0x1f600);
+    expect(cleanUntrustedText(`blåbær ${astral} ok`)).toBe(`blåbær ${astral} ok`);
+    // kapping på kodepunkt: ett tegn som krysser grensen deles ikke, og resultatet er velformet
+    const cut = cleanUntrustedText(`${"A".repeat(199)}${astral}${"B".repeat(10)}`, 200);
+    expect(cut).toBe(`${"A".repeat(199)}${astral}`);
+    expect(cut.isWellFormed()).toBe(true);
+    expect(cleanUntrustedText(astral.repeat(300), 160).isWellFormed()).toBe(true);
+    expect(Array.from(cleanUntrustedText(astral.repeat(300), 160))).toHaveLength(160);
+  });
+
+  it("RunnerError renser også andre detail-verdier (forsvar i dybden): en feil med agentstyrt tekst når aldri API-svaret med kontrolltegn", async () => {
+    const { RunnerError } = await import("../lib/errors.mjs");
+    const e = new RunnerError("x", 422, hostile);
+    expect(e.detail).not.toMatch(CONTROL);
+    expect(e.detail.length).toBeLessThanOrEqual(200);
+    expect(new RunnerError("x", 422).detail).toBeUndefined();
+    expect(new RunnerError("x", 422, "matches_deny_list:.github/").detail).toBe("matches_deny_list:.github/");
+  });
+
+  it("detail skal ikke kunne lure redigeringen: en hemmelig verdi delt med kontrolltegn finnes ikke igjen i klartekst", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    const secret = "S3cretValueForTest0123";
+    await h.exec(job.job_id, ["true"], { env: { PER_CALL_SECRET: secret } });
+    const split = `${secret.slice(0, 8)}${ESC}${secret.slice(8)}`;
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") && argv.includes("create") ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(`fail ${split} ${secret}`) } : undefined);
+    const pub = await publish(h, job.job_id, "jarvis/n6-b");
+    expect(pub.json.error).toBe("bundle_create_failed");
+    expect(pub.text).not.toContain(secret);
+  });
+
+  // SECFIX11-fix1 F3: ÉN rekkefølge (rens -> rediger -> skjul stier -> kutt -> rens igjen) for alle detail-veier, også de to som bundle_create_failed ikke dekker.
+  const FAKE_SECRET = ["fake", "token", "for", "test", "9z8y7x"].join("-");
+
+  it("F3: bundle_create_failed - kuttet (160) kommer ETTER redigeringen: en hemmelighet som krysser grensen etterlater ingen prefiks, og detail er nøyaktig 160 tegn", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    await h.exec(job.job_id, ["true"], { env: { PER_CALL_SECRET: FAKE_SECRET } });
+    const stderr = `${"A".repeat(155)}${FAKE_SECRET.slice(0, 8)}${ESC}${FAKE_SECRET.slice(8)} ${"Z".repeat(300)}`;
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") && argv.includes("create") ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) } : undefined);
+    const pub = await publish(h, job.job_id, "jarvis/f3-a");
+    expect(pub.json.error).toBe("bundle_create_failed");
+    expect(pub.json.detail).toBe(`${"A".repeat(155)}[REDA`);
+    expect(Array.from(pub.json.detail)).toHaveLength(160);
+    expect(pub.text).not.toContain("fake");
+  });
+
+  /** `git_bin` er en vanlig konfignøkkel: en innpakning svarer på `push` med skallkommandoen `pushCommand` (exit 0) og kjører ellers den ekte git. */
+  async function pushWrapper(/** @type {string} */ pushCommand) {
+    const dir = await makeTempDir("jr-pushwrap-");
+    const wrapper = join(dir, "git");
+    await writeFile(wrapper, `#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase " $* " in\n  *" push "*) ${pushCommand}; exit 0;;\nesac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+    return wrapper;
+  }
+  const publishWithPushOutput = async (/** @type {string} */ pushCommand, /** @type {string} */ branch) => {
+    const h = await harness({ runner: { git_bin: await pushWrapper(pushCommand) } });
+    const job = await h.createJob();
+    await h.exec(job.job_id, ["true"], { env: { PER_CALL_SECRET: FAKE_SECRET } });
+    expect((await commitAs(h, job.job_id, `echo x > f3.txt && git checkout -q -b ${branch}`)).json.code).toBe(0);
+    return { h, pub: await publish(h, job.job_id, branch) };
+  };
+
+  it("F3: push_rejected - detail fra den avviste ref-linjen renses, redigeres (hemmelighet delt av kontrolltegn) og kappes på 120 tegn (rød før fiksen: ingen redigering, klartekst)", async () => {
+    const reason = `${FAKE_SECRET.slice(0, 8)}${ESC}${FAKE_SECRET.slice(8)} ${"x".repeat(300)}`;
+    const { pub } = await publishWithPushOutput(`printf '!\\t%s\\t[remote rejected] (%s)\\n' "$last" "${reason}"`, "jarvis/f3-b");
+    expect(pub.status).toBe(502);
+    expect(pub.json.error).toBe("push_rejected");
+    expect(pub.json.detail).toContain("[REDACTED]");
+    expect(pub.json.detail).not.toMatch(CONTROL);
+    expect(Array.from(pub.json.detail)).toHaveLength(120);
+    expect(pub.text).not.toContain(FAKE_SECRET.slice(0, 8));
+  });
+
+  it("F3: push_rejected skjuler interne stier (jobbkatalogen blir <jobs>) som alle andre detail", async () => {
+    // innpakningen skriver prosessens arbeidskatalog (jobbens `verify.git` under `base_dir`) i ref-linjen
+    const { h, pub } = await publishWithPushOutput(`printf '!\\t%s\\t(%s)\\n' "$last" "$PWD"`, "jarvis/f3-d");
+    expect(pub.json.error).toBe("push_rejected");
+    expect(pub.json.detail).toContain("<jobs>/");
+    expect(pub.text).not.toContain(h.baseDir);
+    expect(Array.from(pub.json.detail)).toHaveLength(120);
+  });
+
+  it("F3: push_rejected uten noen ref-linje i utdataene har ingen detail (feltet utelates, ikke en tom streng)", async () => {
+    const { pub } = await publishWithPushOutput("true", "jarvis/f3-c");
+    expect(pub.status).toBe(502);
+    expect(pub.json).toEqual({ error: "push_rejected" });
+  });
+});
+
+describe("L: nektelisten gjelder HVER commit, ikke bare sluttdiffen (SECFIX11 N3 / L-3)", () => {
+  const WORKFLOW = "mkdir -p .github/workflows && echo x > .github/workflows/x.yml";
+  const jarvisRefs = (origin) => refs(origin).filter((r) => r.includes("jarvis/"));
+
+  it("to commits: legg til .github/workflows/x.yml, så fjern den (+ en vanlig fil) -> path_denied, ingenting pushet (rød før fiksen: 200 og branchen lå på GitHub)", async () => {
+    const h = await harness();
+    const origin = h.origins["owner/repo"].dir;
+    const job = await h.createJob();
+    await commitAs(h, job.job_id, `${WORKFLOW} && echo a > a.txt`);
+    await commitAs(h, job.job_id, "git rm -q -r .github");
+    const pub = await publish(h, job.job_id, "jarvis/l3-a");
+    expect(pub.status).toBe(422);
+    expect(pub.json).toMatchObject({ error: "path_denied", detail: "matches_deny_list:.github/" });
+    expect(jarvisRefs(origin)).toEqual([]);
+  });
+
+  it("legg til og fjern med IDENTISK sluttre (tom sluttdiff) gir path_denied, ikke no_changes", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    await commitAs(h, job.job_id, WORKFLOW);
+    await commitAs(h, job.job_id, "git rm -q -r .github");
+    const pub = await publish(h, job.job_id, "jarvis/l3-b");
+    expect(pub.status).toBe(422);
+    expect(pub.json.error).toBe("path_denied");
+  });
+
+  it("den nektede stien kan ligge i en MELLOMLIGGENDE commit blant flere (første, midterste), også .gitattributes og nestede treff", async () => {
+    for (const [index, script] of ["echo '* -diff' > .gitattributes", "mkdir -p pkg && echo '* -diff' > pkg/.gitattributes", "printf '[lfs]\\n' > .lfsconfig"].entries()) {
+      const h = await harness();
+      const origin = h.origins["owner/repo"].dir;
+      const job = await h.createJob();
+      await commitAs(h, job.job_id, "echo 1 > one.txt");
+      await commitAs(h, job.job_id, script);
+      await commitAs(h, job.job_id, `rm -f .gitattributes pkg/.gitattributes .lfsconfig && echo 3 > three.txt`);
+      await commitAs(h, job.job_id, "echo 4 > four.txt");
+      const pub = await publish(h, job.job_id, `jarvis/l3-c${index}`);
+      expect(pub.status, script).toBe(422);
+      expect(pub.json.error, script).toBe("path_denied");
+      expect(jarvisRefs(origin), script).toEqual([]);
+      await h.close();
+      harnesses = harnesses.filter((x) => x !== h);
+    }
+  });
+
+  it("submodul (gitlink) lagt til i én commit og fjernet i neste nektes også", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    await sh(h, job.job_id, "git update-index --add --cacheinfo 160000,0123456789012345678901234567890123456789,vendor/sub && git commit -q -m sub");
+    await commitAs(h, job.job_id, "git rm -q --cached vendor/sub && echo y > y.txt");
+    const pub = await publish(h, job.job_id, "jarvis/l3-d");
+    expect(pub.status).toBe(422);
+    expect(pub.json).toMatchObject({ error: "path_denied", detail: "submodule_changes_not_allowed" });
+  });
+
+  it("ingen falske positiver: flere vanlige commits (legg til, endre, fjern, gi nytt navn) publiseres, og files_changed er fortsatt sluttdiffen", async () => {
+    const h = await harness();
+    const origin = h.origins["owner/repo"].dir;
+    const job = await h.createJob();
+    await commitAs(h, job.job_id, "echo 1 > a.txt && mkdir -p docs && echo d > docs/gitmodules.txt");
+    await commitAs(h, job.job_id, "echo 2 >> a.txt");
+    await commitAs(h, job.job_id, "git rm -q a.txt && echo b > b.txt");
+    const pub = await publish(h, job.job_id, "jarvis/l3-e");
+    expect(pub.status, pub.text).toBe(200);
+    expect(pub.json).toMatchObject({ commits: 3, files_changed: 2 });
+    expect(jarvisRefs(origin)).toHaveLength(1);
+  });
+
+  it("en mellomliggende commit med flere filer enn max_files avvises (bundle_too_many_files), selv om sluttdiffen er liten", async () => {
+    const h = await harness({ runner: { publish: { max_files: 3 } } });
+    const origin = h.origins["owner/repo"].dir;
+    const job = await h.createJob();
+    await commitAs(h, job.job_id, "for i in 1 2 3 4 5 6; do echo $i > f$i.txt; done");
+    await commitAs(h, job.job_id, "git rm -q f1.txt f2.txt f3.txt f4.txt f5.txt");
+    const pub = await publish(h, job.job_id, "jarvis/l3-f");
+    expect(pub.status).toBe(422);
+    expect(pub.json.error).toBe("bundle_too_many_files");
+    expect(jarvisRefs(origin)).toEqual([]);
+  });
+
+  it("stisjekken går per commit med --no-renames og -z (et navnebytte skjuler ikke den gamle stien), og stier med linjeskift/mellomrom parses riktig", async () => {
+    const h = await harness({ origins: { "owner/repo": { files: { ".github/old.yml": "a\n" } } } });
+    const job = await h.createJob();
+    await commitAs(h, job.job_id, "mkdir -p src && git mv .github/old.yml src/moved.yml");
+    const pub = await publish(h, job.job_id, "jarvis/l3-g");
+    expect(pub.status).toBe(422);
+    expect(pub.json).toMatchObject({ error: "path_denied", detail: "matches_deny_list:.github/" });
+    const h2 = await harness();
+    const job2 = await h2.createJob();
+    await commitAs(h2, job2.job_id, "printf x > 'med mellomrom.txt' && mkdir -p 'kat med mellomrom' && printf y > 'kat med mellomrom/fil.txt'");
+    await commitAs(h2, job2.job_id, "echo z > z.txt");
+    expect((await publish(h2, job2.job_id, "jarvis/l3-h")).status).toBe(200);
   });
 });

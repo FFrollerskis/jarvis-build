@@ -1447,14 +1447,16 @@ describe("P: Funn 1 (arkitekt-review runde 9, PR #85) - varselteksten/-nøkkelen
       TENANT_OWNER, "business", situation.situation_id, { tool_id: "test_actuator", action: "flip", parameters: {} }, g, ownerIdentity
     );
     expect(acted.situation.stage).toBe("act_notify");
-    expect(acted.situation.act_notify_message).toBe(buildNotifyMessage(REASON_A, "test_actuator", "flip"));
-    expect(localTelegram.calls[0]?.parameters.message).toBe(buildNotifyMessage(REASON_A, "test_actuator", "flip"));
+    // F13: infra-domenet bærer ekstern tekst (hendelsestittel), så varselet får den siterte rammen.
+    const FRAMED = buildNotifyMessage(REASON_A, "test_actuator", "flip", true);
+    expect(acted.situation.act_notify_message).toBe(FRAMED);
+    expect(localTelegram.calls[0]?.parameters.message).toBe(FRAMED);
 
     const redetected = await engine.evaluateCandidate(TENANT_OWNER, "business", {
       domain: "infra", detection_key: "infra:actuator:frozen-notify-fresh", priority: "high", confidence: 0.9, reason: "Reason B - etter ACT+NOTIFY"
     });
     expect(redetected.situation.reason).toBe("Reason B - etter ACT+NOTIFY");
-    expect(redetected.situation.act_notify_message).toBe(buildNotifyMessage(REASON_A, "test_actuator", "flip"));
+    expect(redetected.situation.act_notify_message).toBe(FRAMED);
     expect(redetected.situation.stage).toBe("act_notify");
   });
 });

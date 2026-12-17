@@ -54,7 +54,8 @@ function rig(mode: ClassCMode): { gw: ToolGateway; run(tool: string, action: str
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     classCPipeline: createClassCPipeline({ mode, adapters: defaultClassCAdapters() })
   });
-  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") })) gw.register(def);
+  // WP-AUTH2b: utvidelsesverktøyene (`drive.untrash` m.fl.) registreres eksplisitt (rigen sender pipelinen som option, ikke via miljøvariabelen)
+  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") }, { classCExtensions: true })) gw.register(def);
   return {
     gw,
     run: (tool, action, parameters, key = `auth2a-ad-${(counter += 1)}`) => gw.execute({ identity: HARNESS_IDENTITY, tool_id: tool, action, parameters, idempotency_key: key })
@@ -200,7 +201,7 @@ describe("A: github.create_pr mot den ekte GithubTransport", () => {
 });
 
 describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
-  it("rename: navnet endres, papirkurv/foreldre er uendret; filnavn er avtrykk (aldri fritekst) i bevis, og rollback er en MANUELL prosedyre med avtrykket av forrige navn (B-L5)", async () => {
+  it("rename: navnet endres, papirkurv/foreldre er uendret; filnavn er NØKLEDE avtrykk (aldri fritekst, aldri usaltet SHA-256) i bevis, og rollback er en MANUELL prosedyre uten avtrykk av forrige navn (B-L5, F-7)", async () => {
     const r = rig("enforce");
     const w = await mark();
     const key = "auth2a-dr-1";
@@ -208,18 +209,22 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     expect(drive.files.get("file-1")?.name).toBe("nytt-navn.txt");
     expect(await ledger(key)).toMatchObject({ status: "succeeded" });
     const block = await lastClassC(w);
-    const before = fp("rapport.txt");
-    const after = fp("nytt-navn.txt");
+    // F-7: filnavn er NØKLEDE avtrykk (`{hmac_12}`, tilfeldig nøkkel per prosess), ikke usaltet SHA-256: diffen har kun `name.hmac_12`, og rollback-notatet har ingen avtrykk
     expect(block).toMatchObject({
       verdict: "verified", adapter: "drive.rename",
-      diff: [{ path: "name.length", before: before.length, after: after.length }, { path: "name.sha256_12", before: before.sha256_12, after: after.sha256_12 }],
+      diff: [{ path: "name.hmac_12", before: expect.stringMatching(/^[0-9a-f]{12}$/), after: expect.stringMatching(/^[0-9a-f]{12}$/) }],
       rollback: { kind: "manual", registered: [], steps: [], complete: true }
     });
-    expect(block["rollback"]["note"]).toContain(before.sha256_12);
-    // ingen av filnavnene står som fritekst noe sted i beviset (audit eller ledger)
+    expect(block["diff"][0].before).not.toBe(block["diff"][0].after);
+    expect(block["rollback"]["note"]).toContain("Drive-aktiviteten");
+    expect(block["rollback"]["note"]).not.toContain(block["diff"][0].before);
+    // ingen av filnavnene står som fritekst noe sted i beviset (audit eller ledger), og heller ikke som usaltet avtrykk en angriper kan regne ut
     const everything = JSON.stringify(block) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state FROM tool_executions WHERE idempotency_key = $1", [key])).rows);
     expect(everything).not.toContain("rapport.txt");
     expect(everything).not.toContain("nytt-navn.txt");
+    expect(everything).not.toContain("sha256_12");
+    expect(everything).not.toContain(fp("rapport.txt").sha256_12);
+    expect(everything).not.toContain(fp("nytt-navn.txt").sha256_12);
     expect(drive.requests.filter((q) => q.startsWith("GET")).length).toBe(2); // én forhåndslesing og én readback - ikke fire (den gamle preflight_action er erstattet)
   });
 
@@ -279,13 +284,13 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     expect(await r.run("drive", "move", { file_id: "file-1", new_parent_folder_id: "finnes-ikke" })).toEqual({ ok: false, reason: "class_c_target_not_found:destination" });
   });
 
-  it("trash: papirkurv settes; rollback er en manuell prosedyre (ingen registrert gjenopprettingshandling); allerede i papirkurven gir advarsel og rollback none", async () => {
+  it("trash: papirkurv settes; rollback er (AUTH2b) et ferdig kall til `drive.untrash` (registrert); allerede i papirkurven gir advarsel og rollback none", async () => {
     const r = rig("enforce");
     const w = await mark();
     expect((await r.run("drive", "trash", { file_id: "file-1" })).ok).toBe(true);
     expect(drive.files.get("file-1")?.trashed).toBe(true);
     const block = await lastClassC(w);
-    expect(block).toMatchObject({ verdict: "verified", diff: [{ path: "trashed", before: false, after: true }], rollback: { kind: "manual", steps: [] } });
+    expect(block).toMatchObject({ verdict: "verified", diff: [{ path: "trashed", before: false, after: true }], rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "untrash", parameters: { file_id: "file-1" } }] } });
     expect(block["rollback"]["note"]).toMatch(/papirkurven/);
     const w2 = await mark();
     expect((await r.run("drive", "trash", { file_id: "file-1" })).ok).toBe(true);
@@ -328,7 +333,7 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     const block = await lastClassC(w);
     expect(block).toMatchObject({
       verdict: "verified", adapter: "drive.create_file", before: { state: { file: null } },
-      after: { state: { file: { id, name: fp("ny.txt"), trashed: false, parents: ["folder-b"] } } },
+      after: { state: { file: { id, name: { hmac_12: expect.stringMatching(/^[0-9a-f]{12}$/) }, trashed: false, parents: ["folder-b"] } } }, // F-7: filnavn er et nøklet avtrykk
       rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: id } }] }
     });
     const undo = block["rollback"].steps[0] as { tool_id: string; action: string; parameters: Record<string, JsonValue> };
@@ -368,12 +373,14 @@ describe("C: ingen hemmeligheter i bevisene, og alle fire status-/replay-egenska
     expect(drive.requests.length).toBe(seen);
   });
 
-  it("adapterne dekker nøyaktig de åtte første handlingene (tool-gateway eier seks; vekst og forretning legges til av sine moduler)", () => {
-    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual(["drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr"]);
+  it("adapterne dekker nøyaktig de forventede handlingene (tool-gateway eier de seks fra AUTH2a pluss `drive.create_folder`, `drive.untrash`, `github.comment_on_issue` og `vercel.upsert_env` fra AUTH2b; domenemodulene legger til sine egne)", () => {
+    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual([
+      "drive.create_file", "drive.create_folder", "drive.move", "drive.rename", "drive.trash", "drive.untrash", "drive.update_content", "github.comment_on_issue", "github.create_pr", "vercel.upsert_env"
+    ]);
   });
 
   it("alle adaptere peker på en handling som faktisk er klasse C i produksjonsregisteret", () => {
-    const defs = firstWaveTools({ github: new ScriptedTransport("g", {}), drive: new ScriptedTransport("d", {}) });
+    const defs = firstWaveTools({ github: new ScriptedTransport("g", {}), drive: new ScriptedTransport("d", {}), vercel: new ScriptedTransport("v", {}) }, { classCExtensions: true });
     for (const adapter of defaultClassCAdapters()) {
       const def = defs.find((d) => `${d.tool_id}.${d.action}` === adapter.key);
       expect(def?.capability_class, adapter.key).toBe("C");

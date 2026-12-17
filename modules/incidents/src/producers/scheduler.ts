@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describeSchedulerProblem, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { SKIPPED_KILL_SWITCH_MARKER, describeSchedulerProblem, readSchedulerHealth } from "@jarvis/tool-gateway";
 import type { IncidentFact } from "../types.ts";
 import { subjectOf, type IncidentProducer, type ProducerClearing } from "./types.ts";
 
@@ -8,7 +8,8 @@ import { subjectOf, type IncidentProducer, type ProducerClearing } from "./types
  * (`readSchedulerHealth`), så de tre aldri er uenige. Bevisst IKKE hendelser: `retry_pending`/`stalled` (scheduleren prøver selv igjen) og PC-avhengige jobber (D-445: tap der er DEGRADED
  * med forklaring, aldri «tapt arbeid»).
  *
- * Løsning kun når jobbens SISTE rad er fullført (re-målt i `scheduler_state`), aldri fordi problemet «ikke er sett».
+ * Løsning kun når jobbens SISTE rad er fullført (re-målt i `scheduler_state`), aldri fordi problemet «ikke er sett». WP-SECFIX4 (F5): en rad nødbremsen hoppet over har `completed_at`, men jobben KJØRTE ikke
+ * (`SKIPPED_KILL_SWITCH_MARKER`): den løser aldri en åpen hendelse.
  */
 export function schedulerProducer(deps: { pool: Pick<pg.Pool, "query"> }): IncidentProducer {
   return {
@@ -35,11 +36,12 @@ export function schedulerProducer(deps: { pool: Pick<pg.Pool, "query"> }): Incid
         const subject = subjectOf("scheduler", incident.dedupe_key);
         if (subject === null || presentJobs.has(subject)) continue;
         const { rows } = await deps.pool.query(
-          `SELECT to_char(run_date, 'YYYY-MM-DD') AS run_date, completed_at FROM scheduler_state WHERE job_name = $1 ORDER BY run_date DESC LIMIT 1`,
+          `SELECT to_char(run_date, 'YYYY-MM-DD') AS run_date, completed_at, last_error FROM scheduler_state WHERE job_name = $1 ORDER BY run_date DESC LIMIT 1`,
           [subject]
         );
-        const latest = rows[0] as { run_date: string; completed_at: Date | string | null } | undefined;
+        const latest = rows[0] as { run_date: string; completed_at: Date | string | null; last_error: string | null } | undefined;
         if (!latest || latest.completed_at === null) continue; // ingen rad, eller siste kjøring er ikke fullført: ikke bekreftet borte
+        if (latest.last_error === SKIPPED_KILL_SWITCH_MARKER) continue; // hoppet over av nødbremsen: jobben kjørte ikke, så problemet er ikke bekreftet borte
         cleared.push({
           subject,
           check: {

@@ -44,14 +44,14 @@ describe("single-owner.json: strengt skjema og nøyaktig én eier per funksjon (
     const gaps = so.functions.filter((f) => f.owner_component === null).map((f) => f.id);
     expect(gaps).toEqual(["goal_hierarchy"]);
     const owned = so.functions.filter((f) => f.owner_component !== null);
-    expect(owned).toHaveLength(12);
-    expect(new Set(owned.map((f) => f.owner_component)).size).toBe(12);
+    expect(owned).toHaveLength(13);
+    expect(new Set(owned.map((f) => f.owner_component)).size).toBe(13);
   });
   it("positiv kontroll: indeksen er lest fra det virkelige repoet og alle sju jx.*-skjerver er med", () => {
     expect(ids.size).toBeGreaterThanOrEqual(78);
     for (const id of ["jx.commitments", "jx.control-center", "jx.crm-calls", "jx.impact-ledger", "jx.knowledge-gap-workspace", "jx.resilience", "jx.continuity-audit"]) expect(ids.has(id), id).toBe(true);
     expect(jxIds.size).toBeGreaterThanOrEqual(7);
-    expect(ownerIds.size).toBe(12);
+    expect(ownerIds.size).toBe(13);
   });
 });
 
@@ -112,7 +112,7 @@ describe("single-owner.json: selvtest av skjemavakten", () => {
 
 describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren melder ingen multi-owner for dem", () => {
   it("tabeller, tjenester, kodestier, kontraktfiler, autoritative filer og hendelser: ingen overlapp", () => {
-    expect(ownerIds.size).toBe(12);
+    expect(ownerIds.size).toBe(13);
     expect(overlapViolations(shards, ownerIds)).toEqual([]);
   });
   it("skannerens *_multi_owner / file_multi_owner / runtime_table_conflict gir ingen funn for eierne og jx.*", () => {

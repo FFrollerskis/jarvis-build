@@ -13,6 +13,8 @@ export * from "./model.ts";
 export * from "./speech.ts";
 export * from "./voice-authority.ts";
 export * from "./session-grant.ts";
+// WP-SECFIX2 (F1-5): enhetsbeviset er en domeneskilt melding bundet til formål (og for innrullering til nøkkelen). ÉN delt, ren meldingsbygger for tjener og klienter.
+export * from "./device-proof.ts";
 export * from "./device-kind.ts";
 export * from "./stepup-binding.ts";
 export * from "./mobility.ts";
@@ -53,3 +55,5 @@ export * from "./learning-events.ts";
 export * from "./task-family.ts";
 // WP-CI0 (HF6 CI-0, §2/§18, H6-CI41): fase- og portvakten (CI-0..CI-11). DORMANT: `ciPhaseReadiness` svarer alltid activation_decision false.
 export * from "./learning-phases.ts";
+// WP-EV11 (HF2 EV-11, PCF-6-10): utfalls- og evidenslageret (lukkede ordforråd, poster uten fritekst, lese- og skriveporter, tverr-rom deny-all). DORMANT bak JARVIS_EV_OUTCOME_LEDGER. Importerer aldri modulen.
+export * from "./outcome-ledger.ts";

@@ -109,6 +109,10 @@
   .confirm .title { font-weight:700; font-size:12px; color: var(--warn); text-transform:uppercase; letter-spacing:0.1em; margin-bottom:4px; font-family: var(--mono); }
   .confirm .what { font-size:14px; margin-bottom:8px; }
   .confirm .detail { font-size:13px; color: var(--text-dim); margin-bottom:8px; }
+  /* WP-SECFIX1: de bundne detaljene vises som ren tekst, en linje per felt; en lang verdi foldes sammen med lengden og kan åpnes. */
+  .confirm .detail .detail-line { white-space: pre-wrap; overflow-wrap:anywhere; font-family: var(--mono); font-size:12px; margin-bottom:3px; }
+  .confirm .detail .detail-toggle, .confirm button.detail-toggle { background:none; border:0; padding:0 2px; color: var(--accent); text-decoration:underline; cursor:pointer; font-size:12px; font-weight:400; }
+  .confirm .taint-note { font-size:12px; color: var(--warn); margin-bottom:6px; }
   .confirm .what code { font-size:12px; font-family: var(--mono); background: rgba(0,0,0,0.35); border:1px solid var(--border); border-radius:5px; padding:1px 5px; }
   .confirm .actions { display:flex; gap:8px; flex-wrap:wrap; }
   .confirm button { border:0; border-radius:9px; padding:7px 14px; font-weight:700; cursor:pointer; font-size:13px; font-family:inherit; }
@@ -201,6 +205,7 @@
     <button>Innrullér</button>
   </form>
 </div>
+<!--JARVIS_DEVICE_KEY_SCRIPT-->
 <script>
   const log = document.getElementById("log");
   const hero = document.getElementById("hero");
@@ -448,6 +453,38 @@
     const verb = Object.keys(labels).find((k) => (action || "").startsWith(k));
     return (verb ? labels[verb] + " " : "kjøre " + (action || "") + " i ") + (id || "").replace(/_/g, " ");
   }
+  /**
+   * WP-SECFIX1 (L1/L2): de BUNDNE detaljene (mottaker, mål, beløp og alle øvrige felt, bygd av serveren) vises som ren tekst, én linje per felt - ALDRI som HTML. En lang verdi foldes sammen med lengden («N tegn totalt») og eieren kan
+   * åpne hele linjen; alle felt står alltid synlige, så et langt felt skjuler aldri et annet.
+   */
+  const BOUND_DETAIL_FOLD = 200;
+  /** F10: linjer for mottaker, mål, beløp (og masseinnholdets sammendrag) foldes ALDRI: det som sier hvem/hva/hvor mye skal alltid stå i sin helhet. */
+  const BOUND_DETAIL_NOFOLD = /^(Mottaker|Mål|Beløp|Innhold) \(/;
+  function fillBoundDetail(container, detail) {
+    container.textContent = "";
+    String(detail).split("\n").forEach(function (line) {
+      const row = document.createElement("div");
+      row.className = "detail-line";
+      const text = document.createElement("span");
+      row.appendChild(text);
+      if (line.length > BOUND_DETAIL_FOLD && !BOUND_DETAIL_NOFOLD.test(line)) {
+        let folded = true;
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "detail-toggle";
+        const apply = function () {
+          text.textContent = folded ? line.slice(0, BOUND_DETAIL_FOLD) + " … (" + line.length + " tegn totalt) " : line + " ";
+          toggle.textContent = folded ? "Vis hele" : "Skjul";
+        };
+        toggle.addEventListener("click", function () { folded = !folded; apply(); });
+        apply();
+        row.appendChild(toggle);
+      } else {
+        text.textContent = line;
+      }
+      container.appendChild(row);
+    });
+  }
   function addConfirmation(c) {
     const card = document.createElement("div");
     card.className = "confirm";
@@ -455,11 +492,13 @@
     card.innerHTML =
       '<div class="title">Venter på din godkjenning</div>' +
       '<div class="what">Charlie vil <b>' + escapeHtml(toolHuman(c.tool)) + "</b> <code>" + escapeHtml(c.tool || "") + "</code></div>" +
+      (c.taint_note ? '<div class="taint-note"></div>' : "") +
       (c.detail ? '<div class="detail"></div>' : "") +
       '<div class="actions"><button type="button" class="approve">Godkjenn og utfør</button><button type="button" class="reject">Avvis</button></div>' +
       '<div class="result"></div>';
-    // M4: det handlingen faktisk gjør (fra de bundne parameterne) - satt som ren tekst, aldri som HTML.
-    if (c.detail) card.querySelector(".detail").textContent = String(c.detail);
+    // WP-SECFIX1 (F3-4, L10): taint-grunnen (verktøy-id-er, aldri ekstern tekst) og det handlingen faktisk gjør (de bundne parameterne) - satt som ren tekst, aldri som HTML.
+    if (c.taint_note) card.querySelector(".taint-note").textContent = "Advarsel: " + String(c.taint_note) + ".";
+    if (c.detail) fillBoundDetail(card.querySelector(".detail"), c.detail);
     log.appendChild(card);
     scrollDown();
   }
@@ -495,59 +534,23 @@
     }
   }
   log.addEventListener("click", (e) => {
-    const btn = e.target.closest(".confirm button");
+    const btn = e.target.closest(".confirm button.approve, .confirm button.reject");
     if (!btn) return;
     const card = btn.closest(".confirm");
     void decideConfirmation(card, btn.classList.contains("approve") ? "approve" : "reject");
   });
 
-  function base64FromBuffer(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
-  }
-
-  /** SPKI DER → PEM, 64 tegn per linje - speiler EKSAKT DeviceKeys.publicKeyPem() i JarvisClient.swift. */
-  function pemFromSpki(spkiBuffer) {
-    const b64 = base64FromBuffer(spkiBuffer);
-    const lines = b64.match(/.{1,64}/g) || [];
-    return "-----BEGIN PUBLIC KEY-----\n" + lines.join("\n") + "\n-----END PUBLIC KEY-----\n";
-  }
-
   /**
-   * Enhetsnøkkel i localStorage (JWK, Ed25519). JWK for Ed25519 bærer allerede den offentlige komponenten (`x`) sammen
-   * med den private (`d`), så vi kan rekonstruere en offentlig nøkkel fra kun det lagrede private JWK-et.
+   * WP-SECFIX2 (F4-4, F1-5): enhetsnøkkelen er en IKKE-EKSPORTERBAR CryptoKey i IndexedDB (en eldre JWK i localStorage flyttes ved første lasting og slettes først etter bekreftet signering),
+   * og beviset er en signatur over den domeneskilte meldingen for formålet `session`. Begge deler ligger i de delte skriptene serveren setter inn ved stedfortrederen over (`apps/web/device-key.js`); siden har ingen egen kopi.
    */
-  async function loadOrCreateDeviceKey() {
-    const stored = localStorage.getItem("jarvis.devicekey");
-    if (stored) {
-      const jwk = JSON.parse(stored);
-      const privateKey = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, true, ["sign"]);
-      const publicKey = await crypto.subtle.importKey(
-        "jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, ["verify"]
-      );
-      return { privateKey, publicKey };
-    }
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-    localStorage.setItem("jarvis.devicekey", JSON.stringify(jwk));
-    return { privateKey: pair.privateKey, publicKey: pair.publicKey };
+  function loadOrCreateDeviceKey() {
+    return JarvisDeviceKey.loadOrCreate();
   }
 
-  /** Signerer en fersk engangs-nonce med enhetsnøkkelen. Gjenbrukt av begge stiene under. */
-  async function signChallenge(privateKey, deviceId) {
-    const res = await fetch("/devices/challenge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ device_id: deviceId })
-    });
-    if (!res.ok) throw new Error("devices/challenge: " + res.status);
-    const { challenge } = await res.json();
-    const signature = base64FromBuffer(
-      await crypto.subtle.sign({ name: "Ed25519" }, privateKey, new TextEncoder().encode(challenge))
-    );
-    return { challenge, signature };
+  /** Henter en nonce for formålet `session` og signerer den domeneskilte meldingen. Gjenbrukt av begge stiene under. */
+  function signChallenge(privateKey, deviceId) {
+    return JarvisDeviceKey.signChallenge(privateKey, deviceId, "session");
   }
 
   /**
@@ -576,7 +579,7 @@
    * billett fra en lokal eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind web_browser`). Ingen anonym innrullering.
    */
   async function enrollDevice(privateKey, publicKey, ticket) {
-    const pem = pemFromSpki(await crypto.subtle.exportKey("spki", publicKey));
+    const pem = await JarvisDeviceKey.publicKeyPem(publicKey);
     const enrollment = ticket
       ? { kind: "enrollment_ticket", ticket }
       : (() => { throw new Error("enrollment_authority_required"); })();
@@ -591,7 +594,8 @@
       })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error("devices/register: " + (body.reason || res.status));
+    // En enhet kan ikke bytte nøkkel uten eierens billett: gi en handlingsrettet, generell tekst (ingenting nullstilles).
+    if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
 
   /**
@@ -825,7 +829,9 @@
     }
     const active = job.status === "created" || job.status === "running" || job.status === "paused";
     card.dataset.status = job.status;
-    card.innerHTML = '<span class="dot"></span><b>Bakgrunnsjobb</b> ' + escapeHtml(job.title) + ' <span class="st">· ' + (JOB_STATUS_NO[job.status] || job.status) + (active ? " …" : "") + "</span>";
+    // WP-SECFIX2 (W1): kun egne oppføringer i kartet gir en norsk etikett; en ukjent status vises som kodet ren tekst, aldri som rå verdi i HTML.
+    const statusLabel = Object.hasOwn(JOB_STATUS_NO, job.status) ? JOB_STATUS_NO[job.status] : String(job.status);
+    card.innerHTML = '<span class="dot"></span><b>Bakgrunnsjobb</b> ' + escapeHtml(job.title) + ' <span class="st">· ' + escapeHtml(statusLabel) + (active ? " …" : "") + "</span>";
     if (!active && !jobsShown[job.task_id]) {
       markJobShown(job.task_id);
       const text = job.status === "completed" ? (job.result_text || "(jobben ga ingen tekst)")

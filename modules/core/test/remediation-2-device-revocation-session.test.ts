@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { hashApprovalParameters, signApproval, type IdentityContext } from "@jarvis/contracts";
+import { hashApprovalParameters, signApproval, signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import {
   DeviceEnrollmentService,
   DeviceService,
@@ -94,9 +94,9 @@ afterAll(async () => {
 }, 120_000);
 
 async function proveAndAuthorize(deviceId: string, keys: { privateKey: KeyObject }, personId = PERSON) {
-  const challenge = devices.issueChallenge(deviceId);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), keys.privateKey).toString("base64");
-  const proven = await devices.verifyChallenge(TENANT, deviceId, challenge, signature, personId);
+  const challenge = devices.issueChallenge(deviceId, "session");
+  const signature = signDeviceProof(keys.privateKey, { purpose: "session", challenge });
+  const proven = await devices.verifyChallenge(TENANT, deviceId, challenge, signature, { purpose: "session" }, personId);
   if (!proven) return { ok: false as const, reason: "proof_invalid" };
   return authorizeProvenDevice(authorityDeps, {
     person_id: personId, tenant_id: TENANT, device_id: deviceId, memory_space: "personal",

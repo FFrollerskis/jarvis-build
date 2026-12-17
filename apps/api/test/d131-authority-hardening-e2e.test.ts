@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import {
   runMigrations
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import type { IdentityContext } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof, type DeviceProofPurpose, type IdentityContext } from "@jarvis/contracts";
 import { createApiServer } from "../src/server.ts";
 
 /**
@@ -140,6 +140,8 @@ beforeAll(async () => {
     }),
     policy: {} as never,
     worker: {} as never,
+    // WP-SECFIX2 fiksrunde 1: filen kjører mange autentiseringskall på kort tid (to rotasjonstester i stedet for én); den strenge per-IP-grensen på 30 per minutt er ikke det denne filen prøver og er bevist i `remediation-2-*`.
+    rateLimits: { authPerIpPerMinute: 120 },
     // Ekko-stubber: returnerer den OPPLØSTE identiteten, slik at testene kan
     // hevde HVEM et kall faktisk ble attribuert til - selve kjernen i funn 1.
     conversation: { handle: async (identity: IdentityContext) => ({ reply: "ok", routed: "fast", echo: identity }) } as never,
@@ -168,10 +170,11 @@ async function post(path: string, body: unknown): Promise<{ status: number; body
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-async function proofFor(deviceId: string, pair: KeyPair): Promise<{ challenge: string; signature: string }> {
-  const { body } = await post("/devices/challenge", { device_id: deviceId });
+/** WP-SECFIX2 (F1-5): beviset er bundet til formålet (standard `session`) og, for `enroll`, til SHA-256 av nøkkelen som innrulleres (`deviceKeyDigestFromPem`). */
+async function proofFor(deviceId: string, pair: KeyPair, purpose: DeviceProofPurpose = "session", enrolledKeySha256?: string): Promise<{ challenge: string; signature: string }> {
+  const { body } = await post("/devices/challenge", { device_id: deviceId, purpose });
   const challenge = body["challenge"] as string;
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), pair.privateKey).toString("base64") };
+  return { challenge, signature: signDeviceProof(pair.privateKey, { purpose, challenge, ...(enrolledKeySha256 !== undefined ? { enrolled_key_sha256: enrolledKeySha256 } : {}) }) };
 }
 
 interface Grant { grant_token: string; session_id: string; device_id: string; channel: string; memory_space: string }
@@ -454,17 +457,38 @@ describe("D (funn 2): innrullering og nøkkelrotasjon krever eksplisitt eier-/bo
     expect(replay.body["reason"]).toBe("enrollment_ticket_invalid");
   });
 
-  it("nøkkelrotasjon autorisert av enheten SELV lykkes og tilbakekaller utestående grants", async () => {
-    const before = await authorizeOk({ channel: "web", device: "d131-enroll", pair: keys.enroll, person: ENROLLER });
-    expect((await post("/chat", { grant_token: before.grant_token, message: "a" })).status).toBe(200);
+  it("nøkkelrotasjon autorisert av enheten SELV avslås uten eierens billett (WP-SECFIX2 fiksrunde 1): nøkkelen er uendret og utestående grants består", async () => {
+    // Flippet fra «lykkes og tilbakekaller utestående grants»: et enhetsbevis kan kun opprette en NY enhet; å bytte nøkkel på en eksisterende rad, også enhetens egen, krever eierens billett.
+    const grant = await authorizeOk({ channel: "web", device: "d131-enroll", pair: keys.enroll, person: ENROLLER });
+    expect((await post("/chat", { grant_token: grant.grant_token, message: "a" })).status).toBe(200);
+    const snapshot = await deviceSnapshot();
 
     const rotation = await post("/devices/register", {
       tenant_id: TENANT_A, person_id: ENROLLER,
       device: { device_id: "d131-enroll", kind: "web", public_key_pem: pem(keys.rotateNew) },
       enrollment: {
         kind: "device_proof", authorizing_device_id: "d131-enroll",
-        ...(await proofFor("d131-enroll", keys.enroll))
+        ...(await proofFor("d131-enroll", keys.enroll, "enroll", deviceKeyDigestFromPem(pem(keys.rotateNew))))
       }
+    });
+    expect(rotation.status, JSON.stringify(rotation.body)).toBe(403);
+    expect(rotation.body).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect(await deviceSnapshot()).toEqual(snapshot);
+    // Grantet fra før forsøket gjelder fortsatt, den gamle nøkkelen gir fortsatt innlogging, og den nye nøkkelen gir ingen.
+    expect((await post("/chat", { grant_token: grant.grant_token, message: "b" })).status).toBe(200);
+    expect((await authorize({ channel: "web", device: "d131-enroll", pair: keys.enroll, person: ENROLLER })).status).toBe(200);
+    expect((await authorize({ channel: "web", device: "d131-enroll", pair: keys.rotateNew, person: ENROLLER })).status).toBe(403);
+  });
+
+  it("nøkkelrotasjon med eierens billett for raden lykkes og tilbakekaller utestående grants", async () => {
+    const before = await authorizeOk({ channel: "web", device: "d131-enroll", pair: keys.enroll, person: ENROLLER });
+    expect((await post("/chat", { grant_token: before.grant_token, message: "a" })).status).toBe(200);
+
+    const ticket = await createEnrollmentTicket(adminPool, { tenant_id: TENANT_A, person_id: ENROLLER, device_id: "d131-enroll" });
+    const rotation = await post("/devices/register", {
+      tenant_id: TENANT_A, person_id: ENROLLER,
+      device: { device_id: "d131-enroll", kind: "web", public_key_pem: pem(keys.rotateNew) },
+      enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket }
     });
     expect(rotation.status, JSON.stringify(rotation.body)).toBe(200);
     expect(rotation.body["rotated"]).toBe(true);
