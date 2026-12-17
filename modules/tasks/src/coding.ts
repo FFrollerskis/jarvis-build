@@ -5,6 +5,7 @@ import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
 import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
+import { scanJobEnvInSandbox } from "./job-env-scan.ts";
 import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
@@ -451,6 +452,9 @@ export function createCodingHandler(deps: {
       // fix1 (B-M1): commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
       const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
       if (changeLeak) throw jobOutputLeakError(changeLeak);
+      // fix1 (F6): runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
+      const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha });
+      if (envLeak) throw jobOutputLeakError(envLeak);
       must("commit", await run("git", ["commit", "-m", `jarvis: ${task.contract.goal}`]));
       const revParsed = await run("git", ["rev-parse", "HEAD"]);
       let commitSha = revParsed.stdout.trim();

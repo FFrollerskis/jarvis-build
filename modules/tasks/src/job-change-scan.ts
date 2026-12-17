@@ -21,10 +21,10 @@ export type LocalGit = (args: string[]) => ExecResult | Promise<ExecResult>;
 export const OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Diff slik vakten leser den: rå tekst også for binærfiler, uten farger, eksterne diff-programmer, tekstkonvertering og rename-deteksjon, og uten kontekstlinjer (kun tilføyde linjer er nye). */
-const PATCH_ARGS = ["--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0"] as const;
+export const PATCH_ARGS = ["--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0"] as const;
 
 /** Per commit: kodingen i commit-hodet (`%e`, tom for UTF-8), et skilletegn, så identitet og melding. `%x00` avslutter hver commit. Meldingen står aldri i samme utskrift som en diff. */
-const COMMIT_TEXT_FORMAT = "--format=%e%x01%an%n%ae%n%cn%n%ce%n%B%x00";
+export const COMMIT_TEXT_FORMAT = "--format=%e%x01%an%n%ae%n%cn%n%ce%n%B%x00";
 const FIELD_SEPARATOR = "\x01";
 const RECORD_SEPARATOR = "\x00";
 

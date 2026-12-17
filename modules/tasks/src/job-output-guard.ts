@@ -45,7 +45,7 @@ export function jobOutputLeakError(leak: JobOutputLeak): Error {
  *  - for en flerlinjet verdi (f.eks. en nøkkelfil) hver linje for seg: en diff kan ha andre linjeskift enn verdien.
  * Hver del teller kun med minst `MIN_JOB_ENV_SECRET_LENGTH` tegn - også den trimmede og hver linje. Tom liste = verdien er for kort til å skilles fra vanlig tekst.
  */
-function needleParts(value: string): string[] {
+export function needleParts(value: string): string[] {
   const parts = new Set<string>();
   const add = (part: string): void => {
     if (part.length >= MIN_JOB_ENV_SECRET_LENGTH) parts.add(part);
