@@ -14,7 +14,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { PgTaskQueue } from "@jarvis/tasks";
 
 /**
- * WP-SECFIX3 fix1 (F8): EKTE oppstart av `main.ts` (api) og `worker-main.ts` (worker) som egne prosesser, samme kommando som i docker-compose, mot ekte Postgres. Koblingen i komposisjonsrotene hadde før kun kildetekstpinner og en
+ * WP-SECFIX3: EKTE oppstart av `main.ts` (api) og `worker-main.ts` (worker) som egne prosesser, samme kommando som i docker-compose, mot ekte Postgres. Koblingen i komposisjonsrotene hadde før kun kildetekstpinner og en
  * flytest som gjenskaper koblingen med de samme fabrikkene; her feiler testene når koblingen fjernes. Eieren (enrollert enhet, signert grant) frys/tilbakekaller via den EKTE ruten `POST /executive/mutate` (executive -> nøstet
  * owner_controls -> `createOwnerControlsService(..., ownerControlTargetResolvers(...))` slik `main.ts` kobler det).
  *   1. api: målvurderingene (register-id oversettes, alias, ukjent mål og eierverktøyet avvises uten skriving, ukjent ref avvises), og tilbakekall av en SEKUNDÆR ref stopper et ekte verktøykall (`/infra/cloud/read`).

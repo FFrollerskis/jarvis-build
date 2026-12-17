@@ -1,7 +1,7 @@
 import { scanForSecrets } from "@jarvis/core";
 
 /**
- * WP-SECFIX3 (S-M2): vakt mot at en kodejobb publiserer en hemmelighet.
+ * WP-SECFIX3: vakt mot at en kodejobb publiserer en hemmelighet.
  *
  * Kodejobbens sandbox får modellnøkkelen i prosess-env (`jobEnv`), og det som agenten skriver (filer, commit-historikk, beskrivelse) blir en branch, en PR og et jobbresultat. Vakten stopper jobben (`secret_in_job_output`) FØR
  * commit/push og før PR-tekst/resultat lagres når teksten inneholder (i) en EKSAKT verdi fra `jobEnv` (alle verdier over 8 tegn - kortere verdier kan ikke skilles fra vanlig tekst) eller (ii) et `scanForSecrets`-treff.
@@ -39,7 +39,7 @@ export function jobOutputLeakError(leak: JobOutputLeak): Error {
 }
 
 /**
- * Delene av en jobb-env-verdi som sammenlignes med tekst (fix1, F4), lengste først:
+ * Delene av en jobb-env-verdi som sammenlignes med tekst, lengste først:
  *  - hele verdien;
  *  - verdien uten omkringliggende blanke (`trim`) når den er en annen tekst: en nøkkel som er lest fra en fil har ofte et avsluttende linjeskift som agenten ikke skriver videre;
  *  - for en flerlinjet verdi (f.eks. en nøkkelfil) hver linje for seg: en diff kan ha andre linjeskift enn verdien.

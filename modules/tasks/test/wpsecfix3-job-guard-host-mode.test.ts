@@ -13,7 +13,7 @@ import { JOB_ENV_SCAN_SCRIPT, scanJobEnvInSandbox } from "../src/job-env-scan.ts
 import { createHarness, gitSync } from "../../../ops/job-runner/test/support/harness.mjs";
 
 /**
- * WP-SECFIX3 fix1 (F6): kodejobben mot den EKTE vertsside runner-tjenesten (HTTP over Unix-socket, fake docker, ekte git mot lokalt bare-repo), slik `JARVIS_JOB_RUNNER=host` kjører. Runneren redigerer jobbens env-verdier ut av
+ * WP-SECFIX3: kodejobben mot den EKTE vertsside runner-tjenesten (HTTP over Unix-socket, fake docker, ekte git mot lokalt bare-repo), slik `JARVIS_JOB_RUNNER=host` kjører. Runneren redigerer jobbens env-verdier ut av
  * ALL stdout/stderr før workeren ser dem, så vakten hos workeren leser `[REDACTED]` i stedet for teksten som pushes. Eksakt-testen i containeren (`job-env-scan.ts`) leser verdien der den ligger og svarer kun med indekser og faste ord.
  * Nøkler bygges ved kjøring og nevnes aldri i en feiltekst.
  */
@@ -92,7 +92,7 @@ async function expectStoppedOnHost(w: Awaited<ReturnType<typeof wire>>, task: Cl
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F6 host a: premissen - runneren redigerer verdien i all utdata, så vakten hos workeren er blind og eksakt-testen i containeren ikke er det", () => {
+describe("F6 host a: premissen - runneren redigerer verdien i all utdata, så workeren leser redigert tekst og eksakt-testen i containeren gir treff", () => {
   it("en fil med verdien: diffen workeren leser viser [REDACTED]; eksakt-testen i containeren treffer", async () => {
     const key = makeKey();
     const h = (await createHarness()) as Harness;
@@ -144,7 +144,7 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
     await expectStoppedOnHost(w, claimed(contract()), key, /^secret_in_job_output file=changes rule=jobenv:ANTHROPIC_API_KEY$/);
   }, 60_000);
 
-  it("verdien i en commit som ryddes bort i neste commit: historikken pushes, så jobben stopper", async () => {
+  it("verdien i en tidligere commit (fjernet i neste commit): historikken pushes, så jobben stopper", async () => {
     const key = makeKey();
     const w = await wire(new ScriptedAgent(async (exec) => {
       await exec("node", ["-e", `require('fs').writeFileSync('LEAK.txt', process.env.${NAME})`]);
@@ -218,7 +218,7 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("fix2 F1 host: commiten som publiseres er den som er skannet (workeren er blind for verdien, så kun eksakt-testen i containeren leser den endelige commiten)", () => {
+describe("F1 host: commiten som publiseres er den som er skannet (workeren leser redigert tekst, så kun eksakt-testen i containeren leser den endelige commiten)", () => {
   /** Et signeringsprogram som skriver jobb-env-verdien som signatur. */
   const SIGN_PROGRAM = [
     "#!/bin/sh", "cat > /dev/null", 'echo "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2',

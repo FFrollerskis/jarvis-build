@@ -47,7 +47,7 @@ export function knownModelProviders(registry: readonly ConnectorDefinition[] = C
 }
 
 /**
- * WP-SECFIX3 fix1 (F3 c): hvordan en avvisningskode gjengir det eieren skrev. Kodene havner i svar, revisjon og transkript, og et navnefelt kan ha fått limt inn noe annet enn et navn. Derfor gjengis KUN en streng som ser ut som et navn:
+ * WP-SECFIX3: hvordan en avvisningskode gjengir det eieren skrev. Kodene havner i svar, revisjon og transkript, og et navnefelt kan ha fått limt inn noe annet enn et navn. Derfor gjengis KUN en streng som ser ut som et navn:
  *  - `ref` (credential-ref, et miljøvariabelnavn): store bokstaver, tall og `_.:-`;
  *  - `id` (verktøy-, connector- og leverandørnavn): små bokstaver, tall og `_.:-`;
  * 3 til 64 tegn, og så avkortet til `max`. Alt annet (blandet bokstavtype, mellomrom, kontrolltegn, for kort eller for lang) gis som `len=<antall tegn>`: lengden viser eieren at det ikke var et navn, uten at innholdet gjentas.

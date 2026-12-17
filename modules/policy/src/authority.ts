@@ -58,7 +58,7 @@ const FREEZE_KIND = "connector_freeze";
 const REVOKE_KIND = "credential_revocation";
 
 /**
- * WP-SECFIX3 (S-M1): kjente frys-alias. Kodejobbens policy-spor spør som `tool_id: "git"` (push av jobb-branchen), mens eieren fryser konnektoren `github`; uten alias stoppet en frossen `github` verken clone eller push. `git` er et KJENT alias for `github`:
+ * WP-SECFIX3: kjente frys-alias. Kodejobbens policy-spor spør som `tool_id: "git"` (push av jobb-branchen), mens eieren fryser konnektoren `github`; uten alias stoppet en frossen `github` verken clone eller push. `git` er et KJENT alias for `github`:
  * er `github` frosset, regnes `git` som frosset. Kun denne retningen - en frossen `git` fryser ikke `github`-verktøyet.
  */
 export const FREEZE_TARGET_ALIASES: Readonly<Record<string, readonly string[]>> = { git: ["github"] };
@@ -153,7 +153,7 @@ export class OwnerControls {
     return (await readControlState(this.pool, REVOKE_KIND, ref)) !== null;
   }
   /**
-   * WP-SECFIX3 fix1 (F11): er NOEN av `refs` tilbakekalt? Samme svar som å spørre hver ref for seg (`isRevokedDurable`), men som EN lesing uansett antall refs: gruppesjekken til gatewayen og den revokasjonsbevisste leseren (en konnektors hele ref-gruppe, opptil seks)
+   * WP-SECFIX3: er NOEN av `refs` tilbakekalt? Samme svar som å spørre hver ref for seg (`isRevokedDurable`), men som EN lesing uansett antall refs: gruppesjekken til gatewayen og den revokasjonsbevisste leseren (en konnektors hele ref-gruppe, opptil seks)
    * koster da en spørring per sjekk i stedet for én per ref. Uten pool: den rene synkrone lesingen, som for `isRevokedDurable`. En lesefeil forplanter seg (kalleren feiler lukket).
    */
   async isAnyRevokedDurable(refs: readonly string[]): Promise<boolean> {

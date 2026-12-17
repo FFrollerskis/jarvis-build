@@ -4,7 +4,7 @@ import { MIN_JOB_ENV_SECRET_LENGTH, needleParts, type JobOutputLeak } from "./jo
 import type { ExecResult } from "./sandbox.ts";
 
 /**
- * WP-SECFIX3 (fix1, F6): den eksakte jobb-env-verdien testes DER VERDIEN LIGGER, inne i sandboxen.
+ * WP-SECFIX3: den eksakte jobb-env-verdien testes DER VERDIEN LIGGER, inne i sandboxen.
  *
  * Hvorfor: i host-modus (`JARVIS_JOB_RUNNER=host`, den anbefalte produksjonsmodusen) redigerer runneren hver env-verdi ut av ALL stdout/stderr før workeren ser den (`registerSecrets` + `redact` i `ops/job-runner/lib/jobs.mjs`). Vakten
  * (`job-output-guard.ts`) leser nettopp slik utdata fra `git log -p`/`git diff`, så en nøkkel som agenten skrev inn i en fil kom som `[REDACTED]` og den eksakte sammenligningen kunne aldri treffe. Mønsterskanneren kjenner heller ikke et vilkårlig nøkkelformat.
@@ -21,7 +21,7 @@ import type { ExecResult } from "./sandbox.ts";
  * Skriptet har sin EGEN kopi av tolkeren og delene (det kjører i sandboxen og kan ikke importere noe); `wpsecfix3-job-guard-exact-value.test.ts` kjører det mot ekte git og krever samme svar som vakten for hver tilstand.
  *
  * Grense (uendret): mønsterskanneren og diff-tolkeren hos workeren BEHOLDES og dekker nøkler som IKKE er jobb-env-verdier (så godt den kan i host-modus); en nøkkel utenfor jobb-env som runneren redigerer er kun dekket av mønsterskannen.
- * `JARVIS_SANDBOX=docker` (D-32, valgfri) gir sandboxen ingen jobb-env (`create` ignorerer den): navnet finnes ikke der, og en jobb med modellnøkkel stopper lukket (`secret_scan_incomplete`).
+ * Vert og container (de to godkjente runner-modusene) setter jobb-env i sandboxen. Finnes et navn likevel ikke der (en runner som ikke gir jobb-env videre), svarer skriptet `ABSENT` og jobben stopper lukket (`secret_scan_incomplete`), aldri «ren».
  */
 
 /** Tak for ett kall (git leser hele diffen). Kjøres kun når minst én env-verdi er lang nok til å sammenlignes. */

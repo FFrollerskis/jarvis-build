@@ -295,10 +295,10 @@ describe("tilbakekall: hver godtatt ref stopper noe (ingen godtatt no-op)", () =
 });
 
 /**
- * fix1 F10: svarene fra tilbakekall er et LUKKET språk. Hver `enforced_by`-verdi og hver `IKKE:`-merking som noen ref i hele registeret kan få er festet her: en ny verdi, en forsvunnet verdi eller en merking som endrer navn
+ * Svarene fra tilbakekall er et LUKKET språk. Hver `enforced_by`-verdi og hver `IKKE:`-merking som noen ref i hele registeret kan få er festet her: en ny verdi, en forsvunnet verdi eller en merking som endrer navn
  * feiler testen (og må vurderes mot det koden faktisk stopper), i stedet for å glippe stille forbi en leser av svaret.
  */
-describe("fix1 F10: enforced_by-vokabularet og delvis-merkingene er festet over hele registeret", () => {
+describe("enforced_by-vokabularet og delvis-merkingene er festet over hele registeret", () => {
   const VOCABULARY = ["coding_job_git", "coding_job_model_key", "model_gateway", "secret_reader", "tool_gateway"];
   const MARKINGS = [
     "IKKE:fiken_oauth_client_reader", "IKKE:google_oauth_client_reader", "IKKE:langfuse_trace_sink", "IKKE:running_telegram_poller", "IKKE:voice_gateway_stt_tts", "IKKE:worker_webhook_reader"

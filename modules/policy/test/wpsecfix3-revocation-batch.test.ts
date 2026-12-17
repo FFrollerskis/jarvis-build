@@ -3,7 +3,7 @@ import type pg from "pg";
 import { KillSwitch, OwnerControls, existsControlState } from "@jarvis/policy";
 
 /**
- * WP-SECFIX3 fix1 F11: «er noen ref i gruppen tilbakekalt?» er EN lesing, uansett gruppestørrelse. Uten databasen: en pool som tar opp hver spørring. Samme semantikk som per-ref-lesingen
+ * WP-SECFIX3: «er noen ref i gruppen tilbakekalt?» er EN lesing, uansett gruppestørrelse. Uten databasen: en pool som tar opp hver spørring. Samme semantikk som per-ref-lesingen
  * (en rad = tilbakekalt, en feil forplanter seg, uten pool brukes den rene lesingen); mot ekte Postgres og gatewayen: `modules/tool-gateway/test/wpsecfix3-revocation-queries.test.ts`.
  */
 interface Call { sql: string; params: unknown[] }

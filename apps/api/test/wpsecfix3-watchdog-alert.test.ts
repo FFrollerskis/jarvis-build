@@ -12,7 +12,7 @@ import { createWatchdogAlertSink } from "../src/watchdog-alert-sink.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
- * WP-SECFIX3 fix1 (F2): watchdogens nødvarsel skal gå ut også når databasen er nede, men aldri etter en positiv tilbakekalling av Telegram-tilgangen. Den EKTE sinken (`createWatchdogAlertSink`, samme fabrikk som worker bruker), den EKTE
+ * WP-SECFIX3: watchdogens nødvarsel skal gå ut også når databasen er nede, men aldri etter en positiv tilbakekalling av Telegram-tilgangen. Den EKTE sinken (`createWatchdogAlertSink`, samme fabrikk som worker bruker), den EKTE
  * `TelegramTransport` (kun `fetch` byttet ut), de EKTE eierkontrollene mot en ekte embedded Postgres, og en ekte database som ikke svarer (tilkobling avvist).
  */
 const OWNER = "person-owner";

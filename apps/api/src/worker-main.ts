@@ -441,7 +441,7 @@ const githubRateLimitController = githubAuth.rateLimitController(
 // D-181 (BLOCKER B1, D184): hoistet (var tidligere inline i firstWaveTools()
 // under) slik at NØYAKTIG SAMME `TelegramTransport`-instans også kan
 // injiseres i `WatchdogEmergencyAlertSink` - samme mottaker-konfigurasjon
-// (`chatId`), ingen parallell Telegram-klient. (WP-SECFIX3 fix1 F2: sinken har
+// (`chatId`), ingen parallell Telegram-klient. (WP-SECFIX3: sinken har
 // nå en egen instans av samme klasse, bygget i `watchdog-alert-sink.ts`; denne
 // instansen er det ordinære `telegram.notify`-verktøyets.)
 // D-247: `chatId` sendes nå som en resolver mot `toolSecretProvider`
@@ -678,7 +678,7 @@ toolGateway.setClassDNotifier(telegramClassDNotifier({
 // kaller-kontrollert mål. `isSelfRecoveryAction()` er UENDRET - ordinær
 // `telegram.notify` forblir korrekt nektet under en aktiv kill switch for
 // ALLE andre kallere.
-// WP-SECFIX3 fix1 (F2): sinken får likevel en EGEN leser og transport (se
+// WP-SECFIX3: sinken får likevel en EGEN leser og transport (se
 // `watchdog-alert-sink.ts`): samme kilde og samme refs, men leseren åpner ved
 // en FEIL i tilbakekallingslesingen (databasen nede), slik at varselet om
 // databaseutfallet kan sendes. En positiv tilbakekalling stopper fortsatt.

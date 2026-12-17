@@ -3,7 +3,7 @@ import { GIT_LOCAL_HARDENING_ARGS } from "@jarvis/tasks";
 import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, jobContext, makeKey, makeOrigin, setup, writeFileViaNode } from "./support/secfix3-job-harness.ts";
 
 /**
- * WP-SECFIX3 fix1 (F1 + F7): vakten skanner det som faktisk pushes. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner`; ingen nettverk og ingen Postgres (felles oppsett i `support/secfix3-job-harness.ts`).
+ * WP-SECFIX3: vakten skanner det som faktisk pushes. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner`; ingen nettverk og ingen Postgres (felles oppsett i `support/secfix3-job-harness.ts`).
  *
  * Hver tilstand under har samme forventning: jobben stopper (`secret_in_job_output ...` når teksten kan leses, `secret_scan_incomplete` når den ikke kan det), ingenting pushes (kontrollert i bare-repoet),
  * og en ren jobb i samme oppsett fullføres og pusher nøyaktig den commiten som ble skannet. Nøkkelen bygges ved kjøring og nevnes aldri i en feiltekst.
@@ -21,7 +21,7 @@ describe("F1: vakten leser samme tekst som pushes (melding og identitet som ren 
     await expectStopped(harness, origin, claimed(), [key], /^secret_in_job_output file=commit-message rule=jobenv:ANTHROPIC_API_KEY$/);
   }, 60_000);
 
-  it("tekstkonvertering i repoets konfig: en fil en konverter ville gjort tom leses likevel, så nøkkelen i den stoppes", async () => {
+  it("repoets git-konfig endrer ikke hva vakten leser: en fil med tekstkonvertering i konfigen leses som den er, så nøkkelen i den stoppes", async () => {
     const key = makeKey();
     const agent = new ScriptAgent(async (exec) => {
       await exec("git", ["config", "diff.cv.textconv", "true"]);
@@ -56,7 +56,7 @@ describe("F1: vakten leser samme tekst som pushes (melding og identitet som ren 
     await expectStopped(harness, origin, claimed(), [key], /^secret_scan_incomplete$/);
   }, 60_000);
 
-  it("erstatningsobjekter i repoet brukes ikke: den ekte historikken (ikke erstatningen) skannes", async () => {
+  it("historikken leses uten erstatningsobjekter: den ekte historikken (ikke en erstatning) skannes", async () => {
     const key = makeKey();
     const script = [
       'printf %s "$ANTHROPIC_API_KEY" > LEAK.txt',

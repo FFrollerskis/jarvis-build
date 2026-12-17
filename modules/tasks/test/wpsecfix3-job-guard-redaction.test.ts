@@ -6,7 +6,7 @@ import { ClaudeCodeAgent, createJobOutputGuard, type CodingAgentAdapter } from "
 import { ScriptAgent, claimed, jobContext, makeKey, makeOrigin, setup, writeFileViaNode } from "./support/secfix3-job-harness.ts";
 
 /**
- * WP-SECFIX3 fix1 (F4): jobbens eksakte env-verdier redigeres ut av (a) tekst som sammenlignes (også uten omkringliggende blanke) og (b) feilmeldinger som bærer tekst fra sandboxen,
+ * WP-SECFIX3: jobbens eksakte env-verdier redigeres ut av (a) tekst som sammenlignes (også uten omkringliggende blanke) og (b) feilmeldinger som bærer tekst fra sandboxen,
  * FØR meldingen kuttes til lengde og havner i `tasks.last_error`. Nøkler bygges ved kjøring.
  */
 

@@ -17,7 +17,7 @@ import type { TaskHandler } from "./worker.ts";
 /** Kodejobb-eksekutør slik sandboxen faktisk eksponerer den (samme signatur som `Sandbox.exec`). */
 export type CodingAgentExec = (cmd: string, args: string[], timeoutMs?: number) => ExecResult | Promise<ExecResult>;
 
-/** Det handleren gir agenten ved siden av `exec` (fix1, F4). */
+/** Det handleren gir agenten ved siden av `exec`. */
 export interface CodingAgentContext {
   /**
    * Fjerner jobbens hemmelige verdier (eksakte env-verdier) fra en tekst. En feilmelding som bærer tekst fra sandboxen (stderr/stdout) skal gå gjennom denne FØR den kuttes til lengde: ellers kan snittet dele en verdi i to,
@@ -83,7 +83,7 @@ export class ClaudeCodeAgent implements CodingAgentAdapter {
     if (!this.bin) {
       throw new Error("claude_code_not_configured");
     }
-    // fix1 (F4): CLI-ens utskrift kan ekko jobbens hemmelige verdier; feilteksten redigeres FØR den kuttes til 300 tegn.
+    // CLI-ens utskrift kan ekko jobbens hemmelige verdier; feilteksten redigeres FØR den kuttes til 300 tegn.
     const redact = context?.redact ?? ((text: string): string => text);
     const args = [
       "-p", goal,
@@ -322,7 +322,7 @@ export function createCodingHandler(deps: {
       const value = await deps.claudeCodeCredential.secretProvider.get(ref);
       if (value) jobEnv[ref] = value;
     }
-    // WP-SECFIX3 (S-M2): det som agenten skriver blir branch, PR og resultat - vakten kjenner jobb-env-verdiene og stopper en lekkasje FØR commit/push.
+    // WP-SECFIX3: det som agenten skriver blir branch, PR og resultat - vakten kjenner jobb-env-verdiene og stopper en lekkasje FØR commit/push.
     const outputGuard = createJobOutputGuard(jobEnv);
 
     // D-103 (Blokker B): løses FØR sandboxen opprettes - en jobb som ikke kan
@@ -388,7 +388,7 @@ export function createCodingHandler(deps: {
       const localGit = (args: string[]) => sandbox.exec("git", [...GIT_LOCAL_HARDENING_ARGS, ...args]);
       const must = (label: string, result: { code: number; stderr?: string }) => {
         if (result.code !== 0) {
-          // fix1 (F4): stderr kan bære jobbens env-verdier (f.eks. en test som skriver ut miljøet); redigeres FØR den kuttes til 300 tegn, ellers kan snittet dele en verdi.
+          // stderr kan bære jobbens env-verdier (f.eks. en test som skriver ut miljøet); redigeres FØR den kuttes til 300 tegn, ellers kan snittet dele en verdi.
           throw new Error(`${label}_failed: ${outputGuard.redact(result.stderr ?? "")}`.slice(0, 300));
         }
       };
@@ -415,7 +415,7 @@ export function createCodingHandler(deps: {
         must("clone", await sandbox.exec("git", netArgs(["clone", "--", cloneUrl, "."]), undefined, await networkEnv()));
       }
       await ctx.assertNotCancelled();
-      // WP-SECFIX3 (S-M2): utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet (fix1, F7).
+      // WP-SECFIX3: utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet.
       const baseSha = await resolveBaseSha(localGit);
       must("branch", await run("git", ["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
@@ -423,14 +423,14 @@ export function createCodingHandler(deps: {
       try {
         description = await deps.agent.modify(run, task.contract.goal, { redact: outputGuard.redact });
       } catch (err) {
-        // fix1 (F4): en agentfeil bærer ofte tekst fra sandboxen. Er noe av den en jobb-env-verdi, kastes en ny feil med redigert tekst (uten `cause`, som ville båret originalen); ellers kastes originalen urørt (klasse og felt beholdes).
+        // En agentfeil bærer ofte tekst fra sandboxen. Er noe av den en jobb-env-verdi, kastes en ny feil med redigert tekst (uten `cause`, som ville båret originalen); ellers kastes originalen urørt (klasse og felt beholdes).
         const original = err instanceof Error ? err.message : String(err);
         const redacted = outputGuard.redact(original);
         if (redacted === original) throw err;
         throw new Error(redacted);
       }
       const descriptionLeak = outputGuard.checkText("description", description);
-      if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // S-M2: beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
+      if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
       await ctx.saveCheckpoint({ step: "modified", branch });
       await ctx.assertNotCancelled();
 
@@ -448,20 +448,20 @@ export function createCodingHandler(deps: {
         throw new Error(NO_CHANGES_TO_COMMIT_LABEL);
       }
       must("add", await run("git", ["add", "-A"]));
-      // WP-SECFIX3 (S-M2): alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
-      // fix1 (B-M1): commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
+      // WP-SECFIX3: alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
+      // Commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
       const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
       if (changeLeak) throw jobOutputLeakError(changeLeak);
-      // fix1 (F6): runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
+      // Runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
       const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha });
       if (envLeak) throw jobOutputLeakError(envLeak);
-      // fix2: commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
+      // Commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
       must("commit", await run("git", ["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
       const revParsed = await run("git", ["rev-parse", "HEAD"]);
       let commitSha = revParsed.stdout.trim();
-      // fix1 (B-M1): det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
+      // Det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
       if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
-      // fix2: den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (uforanderlig; ikke HEAD) FØR noe pushes, så det som pushes er nøyaktig det som er skannet.
+      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (uforanderlig; ikke HEAD) FØR noe pushes, så det som pushes er nøyaktig det som er skannet.
       const finalChangeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch, commitSha });
       if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
       const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha });
@@ -484,7 +484,7 @@ export function createCodingHandler(deps: {
         if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
         commitSha = published.commitSha;
       } else {
-        // fix1 (B-M1): pusher den skannede commiten på SHA (aldri `branch:branch`: referansen kan ha flyttet seg siden skanningen), og ingen tagger følger med selv om repoets konfig ber om det.
+        // Pusher den skannede commiten på SHA (aldri `branch:branch`: referansen kan ha flyttet seg siden skanningen), og ingen tagger følger med selv om repoets konfig ber om det.
         must("push", await sandbox.exec("git", netArgs(["-c", "push.followTags=false", "push", "origin", `${commitSha}:refs/heads/${branch}`]), undefined, await networkEnv()));
       }
       await deps.artifacts.save(task.tenant_id, task.task_id, "pr-proposal", "pr.json",

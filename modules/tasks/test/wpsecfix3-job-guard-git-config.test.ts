@@ -8,9 +8,9 @@ import { GIT_LOCAL_HARDENING_ARGS, createJobOutputGuard, type ExecResult } from 
 import { resolveBaseSha, scanJobChanges, type LocalGit } from "../src/job-change-scan.ts";
 
 /**
- * WP-SECFIX3 fix1 (F1): hver låste git-nøkkel bevises mot ekte git. Repoets konfig (`.git/config`) skrives av agenten; vakten leser det `git log`/`git diff` viser frem, så de faste `-c`-verdiene i `GIT_LOCAL_HARDENING_ARGS`
- * må gjøre at samme nøkkel stoppes uansett hva konfigen sier. Tabellen under skriver hver nøkkel i `.git/config` og kjører skanningen mot åtte historikker (nøkkel i en tilføyd linje, i et filnavn, i en melding, i en rot-commit som senere ryddes bort,
- * som sti til en submodul-peker, bak et erstatningsobjekt, i en commit med annen tegnkoding, og en ren endring uten nøkkel). Nøkler uten synlig virkning står i tabellen for å vise at de verken skjuler noe eller gir falske treff.
+ * WP-SECFIX3: hver låste git-nøkkel bevises mot ekte git. Repoets konfig (`.git/config`) skrives av agenten; vakten leser det `git log`/`git diff` viser frem, så de faste `-c`-verdiene i `GIT_LOCAL_HARDENING_ARGS`
+ * må gjøre at samme nøkkel stoppes uansett hva konfigen sier. Tabellen under skriver hver nøkkel i `.git/config` og kjører skanningen mot åtte historikker (nøkkel i en tilføyd linje, i et filnavn, i en melding, i en rot-commit som senere er tilbake til grunntreet,
+ * som sti til en submodul-peker, bak et erstatningsobjekt, i en commit med annen tegnkoding, og en ren endring uten nøkkel). Nøkler uten synlig virkning står i tabellen for å vise at de verken endrer hva vakten leser eller gir falske treff.
  */
 
 const makeKey = (): string => `k${randomBytes(16).toString("hex")}æøå`; // ikke-ASCII: et filnavn med nøkkelen skrives ellers som oktal-escapede sekvenser
@@ -75,7 +75,7 @@ beforeAll(() => {
   const rootTree = run(repo, ["mktree"], `100644 blob ${blob}\troot.txt\n`);
   const rootCommit = run(repo, ["commit-tree", rootTree, "-m", "rot"]);
   run(repo, ["branch", "root", run(repo, ["commit-tree", baseTree, "-p", rootCommit, "-m", "ryddet"])]);
-  // En commit med nøkkelen, en som fjerner den, og et erstatningsobjekt som viser den første som en harmløs commit.
+  // En commit med nøkkelen, en som fjerner den, og et erstatningsobjekt for den første commiten (en commit uten nøkkelen).
   branchWith("replace", () => {
     writeFileSync(join(repo, "LEAK.txt"), `${key}\n`); run(repo, ["add", "-A"]); run(repo, ["commit", "-q", "-m", "trinn-1"]);
     const leaky = run(repo, ["rev-parse", "HEAD"]);
@@ -143,11 +143,11 @@ describe("F1: faste git-verdier - nøkkelen stoppes uansett hva repoets konfig s
     ["i18n.logOutputEncoding", "UTF-16LE"],
     ["core.quotePath", "true"],
     ["core.useReplaceRefs", "true"]
-  ])("nøkkel med virkning på utskriften: %s=%s skjuler ingenting", async (key, value) => {
+  ])("nøkkel med virkning på utskriften: %s=%s endrer ikke hva vakten leser", async (key, value) => {
     await withConfig(key, value, expectAllPlacements);
   });
 
-  // Vurdert: ingen synlig virkning på det vakten leser (git 2.43). De skjuler ikke noe og gir ingen falske treff på den rene endringen.
+  // Vurdert: ingen synlig virkning på det vakten leser (git 2.43). De endrer ikke hva vakten leser og gir ingen falske treff på den rene endringen.
   it.each([
     ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.interHunkContext", "20"], ["diff.context", "20"], ["diff.algorithm", "patience"], ["diff.indentHeuristic", "false"],
     ["diff.renames", "copies"], ["diff.suppressBlankEmpty", "true"], ["diff.wordRegex", "[a-z]"], ["color.ui", "always"], ["color.diff", "always"], ["core.abbrev", "4"],
@@ -157,7 +157,7 @@ describe("F1: faste git-verdier - nøkkelen stoppes uansett hva repoets konfig s
     ["log.abbrevCommit", "true"], ["log.date", "iso"], ["log.follow", "true"], ["pretty.x", "format:x"], ["format.notes", "x"], ["core.commentChar", ";"],
     ["diff.autoRefreshIndex", "false"], ["core.fileMode", "false"], ["core.symlinks", "false"], ["core.precomposeUnicode", "true"], ["core.whitespace", "trailing-space"],
     ["diff.wsErrorHighlight", "all"], ["diff.statNameWidth", "10"], ["diff.tool", "x"], ["core.preloadIndex", "false"], ["status.showUntrackedFiles", "no"]
-  ])("nøkkel uten synlig virkning: %s=%s skjuler ingenting og gir ingen falsk positiv", async (key, value) => {
+  ])("nøkkel uten synlig virkning: %s=%s endrer ikke hva vakten leser og gir ingen falsk positiv", async (key, value) => {
     await withConfig(key, value, expectAllPlacements);
   });
 
@@ -190,7 +190,7 @@ describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("fix2 F1: git-nøkler og .git-tilstand som kan gi kodejobbens egen commit innhold (ekte git, deterministiske commit-objekter)", () => {
+describe("kodejobbens egen commit: git-nøkler og .git-tilstand som kan gi commiten innhold (ekte git, deterministiske commit-objekter)", () => {
   /** Faste datoer og identitet gjør commit-objektet (og dermed id-en) lik fra gang til gang, så en forskjell alltid er en nøkkel eller en tilstand som endret commit-objektet. */
   const FIXED_DATES = { GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" };
   type Mode = "plain" | "shared" | "handler";
@@ -314,7 +314,7 @@ describe("F7: utgangspunktet for skanningen (resolveBaseSha)", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("fiksrunde 2, F3 a: HEAD-sjekken i skanningen før commit (scanJobChanges)", () => {
+describe("HEAD-sjekken i skanningen før commit (scanJobChanges)", () => {
   const BRANCH = "jarvis/secfix3-head-check";
   const BASE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
   const reply = (code: number, stdout = ""): ExecResult => ({ code, stdout, stderr: "" });

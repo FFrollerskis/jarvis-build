@@ -12,7 +12,7 @@ import { JOB_ENV_SCAN_SCRIPT, JOB_ENV_SCAN_TIMEOUT_MS, jobEnvScanNames, scanJobE
 import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, jobContext, makeKey, makeOrigin, setup, type Call } from "./support/secfix3-job-harness.ts";
 
 /**
- * WP-SECFIX3 fix1 (F6): jobbens eksakte env-verdi testes DER VERDIEN LIGGER (i sandboxen), og kun navnet kommer tilbake. Bakgrunn: i host-modus redigerer runneren hver env-verdi ut av all utdata før workeren ser den, så
+ * WP-SECFIX3: jobbens eksakte env-verdi testes DER VERDIEN LIGGER (i sandboxen), og kun navnet kommer tilbake. Bakgrunn: i host-modus redigerer runneren hver env-verdi ut av all utdata før workeren ser den, så
  * vakten hos workeren leser `[REDACTED]` i stedet for teksten som pushes. Ekte `git` og ekte `ProcessSandboxRunner`; ingen nettverk og ingen Postgres. Nøkler bygges ved kjøring og nevnes aldri i en feiltekst.
  *
  * Oppbygning: (a) differensialtest mot vakten hos workeren (`scanJobChanges`) for hver tilstand i repoet, (b) verdiregelen (hele, trimmet, per linje, minst 9 tegn), (c) en runner som redigerer utdata slik host-runneren gjør,
@@ -35,7 +35,7 @@ const LABELLED_COMMIT_SCRIPT = [
 
 /**
  * Emulerer vertsrunnerens filter (`SecretRegistry.redact`): hele env-verdier på minst 8 tegn erstattes med `[REDACTED]` i stdout og stderr FØR workeren ser dem, lengste først. Husker hver kommando og hvert ekstra env.
- * `passEnv: false` = sandboxen får ingen jobb-env (slik `JARVIS_SANDBOX=docker` oppfører seg).
+ * `passEnv: false` = sandboxen får ingen jobb-env (en runner som ikke gir env videre).
  */
 class RedactingRunner implements SandboxRunner {
   readonly name = "secfix3-redacting";
@@ -355,7 +355,7 @@ describe("F6 a: eksakt-testen i sandboxen gir samme svar som vakten for hver til
     expectParity(await lab.verdicts(), null);
   }, 60_000);
 
-  it("tomt repo: en rot-commit som ryddes bort i neste commit, med konfig som skjuler rot-commits", async () => {
+  it("tomt repo: den første commiten skannes også etter senere commits, uansett repoets konfig for rot-commits", async () => {
     const key = makeKey();
     const lab = await Lab.create({ [NAME]: key }, { born: false });
     await lab.must("git", ["config", "log.showRoot", "false"]);
@@ -366,7 +366,7 @@ describe("F6 a: eksakt-testen i sandboxen gir samme svar som vakten for hver til
     expectParity(await lab.verdicts(), hit("patch"));
   }, 60_000);
 
-  it("repoets konfig (tekstkonvertering, ekstern diff, sitering av filnavn) endrer ikke hva som leses", async () => {
+  it("repoets git-konfig endrer ikke hva vakten leser (tekstkonvertering, ekstern diff, sitering av filnavn)", async () => {
     const key = makeKey();
     const lab = await Lab.create({ [NAME]: key });
     await lab.must("git", ["config", "diff.cv.textconv", "true"]);
@@ -389,7 +389,7 @@ describe("F6 a: eksakt-testen i sandboxen gir samme svar som vakten for hver til
     expectParity(await lab.verdicts(), hit("patch"));
   }, 60_000);
 
-  it("erstatningsobjekt som viser en commit som harmløs: den ekte historikken leses", async () => {
+  it("historikken leses uten erstatningsobjekter: den ekte commiten skannes", async () => {
     const key = makeKey();
     const lab = await Lab.create({ [NAME]: key });
     await lab.write("LEAK.txt", `${key}\n`);
@@ -502,7 +502,7 @@ describe("F6 b: verdiregelen er den samme som vaktens (hele verdien, uten blanke
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F6 c: en runner som redigerer verdiene ut av utdata gjør vakten hos workeren blind, men ikke eksakt-testen i sandboxen", () => {
+describe("F6 c: en runner som redigerer verdiene ut av utdata: workeren leser redigert tekst, eksakt-testen i sandboxen gir treff", () => {
   it("tilføyd linje: vakten hos workeren leser [REDACTED] og stopper ikke, eksakt-testen i sandboxen stopper", async () => {
     const key = makeKey();
     const lab = await Lab.create({ [NAME]: key }, { runner: new RedactingRunner() });
@@ -516,7 +516,7 @@ describe("F6 c: en runner som redigerer verdiene ut av utdata gjør vakten hos w
     expect(sandboxed).toEqual({ file: "changes", rule: `jobenv:${NAME}` });
   }, 60_000);
 
-  it("commit-melding, filnavn og historikk: samme blindhet hos workeren, samme treff i sandboxen", async () => {
+  it("commit-melding, filnavn og historikk: workeren leser redigert tekst, sandboxen gir treffet", async () => {
     const key = makeKey();
     const runner = new RedactingRunner();
     const message = await Lab.create({ [NAME]: key }, { runner });
@@ -639,7 +639,7 @@ describe("F6 d: kodejobben stopper FØR commit og push når eksakt-testen i sand
     expect(harness.runner.calls.some((call) => call.args[1] === JOB_ENV_SCAN_SCRIPT)).toBe(false);
   }, 60_000);
 
-  it("sandboxen har ikke jobb-env (som JARVIS_SANDBOX=docker): navnet finnes ikke der, og jobben stopper lukket", async () => {
+  it("sandboxen har ikke jobb-env: navnet finnes ikke der, og jobben stopper lukket", async () => {
     const key = makeKey();
     const { harness } = redacting(new ScriptAgent(), key, new RedactingRunner({ passEnv: false }));
     await expectStopped(harness, origin, claimed(), [key], /^secret_scan_incomplete$/);

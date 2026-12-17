@@ -158,7 +158,7 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
 ];
 
 /**
- * Hardening for rent lokale git-kall (ingen nettverk): hooks av og ingen eksterne transporter. WP-SECFIX3 (fix1): i tillegg faste verdier for alt som styrer HVA `git log`/`git diff` viser frem, fordi hemmelighetsvakten
+ * Hardening for rent lokale git-kall (ingen nettverk): hooks av og ingen eksterne transporter. WP-SECFIX3: i tillegg faste verdier for alt som styrer HVA `git log`/`git diff` viser frem, fordi hemmelighetsvakten
  * (`job-change-scan.ts`) leser nettopp den teksten og repoets konfig er skrivbar for agenten (`-c` har høyere presedens enn repoets konfig):
  *  - `--no-replace-objects`: les de ekte objektene (det som pushes), ikke erstatningsobjekter;
  *  - `i18n.logOutputEncoding=UTF-8`: commit-meldinger skrives alltid i samme koding som vakten leser;

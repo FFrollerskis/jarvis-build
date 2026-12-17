@@ -43,7 +43,7 @@ export function connectorRefGroup(ref: string, registry: readonly ConnectorDefin
 
 /**
  * Det minste `OwnerControls` må kunne: den delte, varige tilbakekallingslesingen. Fakes som kun har `isRevokedDurable` fungerer (hver ref leses for seg).
- * fix1 (F11): `isAnyRevokedDurable` er valgfri og leser HELE gruppen i en spørring (`OwnerControls` har den); finnes den, brukes den alene, så kostnaden per sjekk ikke vokser med gruppens størrelse.
+ * `isAnyRevokedDurable` er valgfri og leser HELE gruppen i en spørring (`OwnerControls` har den); finnes den, brukes den alene, så kostnaden per sjekk ikke vokser med gruppens størrelse.
  */
 export interface RevocationReader {
   isRevokedDurable(ref: string): Promise<boolean>;
@@ -62,9 +62,9 @@ export async function anyConnectorRefRevoked(controls: RevocationReader, ref: st
 export type RevocationState = "revoked" | "clear" | "unknown";
 
 /**
- * fix1 (F2): som `anyConnectorRefRevoked`, men en lesefeil KASTES ikke, den gir `unknown`. En positiv tilbakekalling hos ET medlem i gruppen vinner alltid over en feil hos et annet: en rad som sier tilbakekalt stopper uansett hva de andre lesingene gjorde.
+ * Som `anyConnectorRefRevoked`, men en lesefeil KASTES ikke, den gir `unknown`. En positiv tilbakekalling hos ET medlem i gruppen vinner alltid over en feil hos et annet: en rad som sier tilbakekalt stopper uansett hva de andre lesingene gjorde.
  * Leseren som kan åpne ved feil (nødvarselet) trenger skillet «bevist tilbakekalt» mot «ikke bevist ingenting»; alle andre lesere behandler `unknown` som tilbakekalt (fail closed).
- * fix1 (F11): med gruppelesing (`isAnyRevokedDurable`) er det EN spørring: svaret er `revoked` eller `clear`, og en feil gir `unknown` (det finnes ikke et delvis svar å la en positiv tilbakekalling vinne over).
+ * Med gruppelesing (`isAnyRevokedDurable`) er det EN spørring: svaret er `revoked` eller `clear`, og en feil gir `unknown` (det finnes ikke et delvis svar å la en positiv tilbakekalling vinne over).
  */
 export async function connectorRefRevocationState(controls: RevocationReader, ref: string, registry: readonly ConnectorDefinition[] = CONNECTOR_REGISTRY): Promise<RevocationState> {
   const group = connectorRefGroup(ref, registry);

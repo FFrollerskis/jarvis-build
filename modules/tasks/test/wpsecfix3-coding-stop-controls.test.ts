@@ -14,9 +14,9 @@ import {
 
 /**
  * WP-SECFIX3: stoppkontroller som faktisk stopper, for kodejobber.
- *  - S-M1: en frossen `github` stopper kodejobben (policy-sporet bruker `git`; `git` er et kjent alias for `github`) - både ved jobbstart (ingen sandbox, ingen clone) og rett før push.
+ *  - Frys: en frossen `github` stopper kodejobben (policy-sporet bruker `git`; `git` er et kjent alias for `github`) - både ved jobbstart (ingen sandbox, ingen clone) og rett før push.
  *  - L3: en tilbakekalt modellnøkkel / pauset leverandør stopper jobben FØR sandboxen opprettes (nøkkelen legges i sandbox-env).
- *  - S-M2: en hemmelighet i diff/PR-tekst/resultat stopper jobben FØR commit/push (`secret_in_job_output`), uten å nevne verdien.
+ *  - Hemmelighetsvakt: en hemmelighet i diff/PR-tekst/resultat stopper jobben FØR commit/push (`secret_in_job_output`), uten å nevne verdien.
  * Ekte `git` mot et lokalt bare-repo, ekte `ProcessSandboxRunner`, ekte `PolicyGateway` + `OwnerControls`; ingen nettverk og ingen Postgres.
  */
 
@@ -155,7 +155,7 @@ function setup(options: {
 const branchExists = (taskId: string): boolean => git(bareRepo, "branch", "--list", `jarvis/${taskId}`) !== "";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("S-M1: en frossen github stopper kodejobben (clone OG push)", () => {
+describe("frys: en frossen github stopper kodejobben (clone OG push)", () => {
   it("OwnerControls: git er et kjent alias for github (sync og durabel); uten frys er git ikke frosset", async () => {
     const controls = new OwnerControls(new KillSwitch());
     expect(controls.isFrozen("git")).toBe(false);
@@ -269,7 +269,7 @@ describe("L3: tilbakekalt modellnøkkel / pauset leverandør stopper kodejobben 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR commit og push (secret_in_job_output)", () => {
+describe("hemmelighetsvakt: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR commit og push (secret_in_job_output)", () => {
   /** Felles forventninger for en blokkert jobb: riktig feilkode uten verdien, ingen push, ingen jobb-branch, ingen artefakter som kan bære verdien. */
   async function expectBlocked(harness: ReturnType<typeof setup>, task: ClaimedTask, values: string[], expectedFragment: RegExp) {
     const error = await harness.handler(task, jobContext).then(() => null, (err: Error) => err);

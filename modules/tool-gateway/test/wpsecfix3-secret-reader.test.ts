@@ -96,9 +96,9 @@ describe("revocationAwareSecrets", () => {
 });
 
 /**
- * fix1 F2: leseren som kan åpne ved lesefeil (kun nødvarselet). En FEIL i revokasjonslesingen gir verdien; en POSITIV tilbakekalling (en rad som sier tilbakekalt) stopper like fullt. Standardleseren er uendret (fail-closed).
+ * Leseren som kan åpne ved lesefeil (kun nødvarselet). En FEIL i revokasjonslesingen gir verdien; en POSITIV tilbakekalling (en rad som sier tilbakekalt) stopper like fullt. Standardleseren er uendret (fail-closed).
  */
-describe("revocationAwareSecrets: failOpenOnError (fix1 F2)", () => {
+describe("revocationAwareSecrets: failOpenOnError", () => {
   const DB_TEXT = "connection terminated unexpectedly: SELECT control_kind FROM owner_control_state";
   const down = { isRevokedDurable: async (): Promise<boolean> => { throw new Error(DB_TEXT); } };
   /** Gruppen til JARVIS_TELEGRAM_TOKEN er {token, chat-id}; hver ref kan svare, kaste eller si tilbakekalt uavhengig. */

@@ -4,7 +4,7 @@ import { createJobOutputGuard } from "@jarvis/tasks";
 import { ScriptAgent, claimed, expectPushedExactly, expectStopped, jobContext, makeKey, makeOrigin, setup, writeFileViaNode } from "./support/secfix3-job-harness.ts";
 
 /**
- * WP-SECFIX3 fix1 (F9): tester for det som kun var festet av enkeltmutanter eller av parserens egne enhetstester. Ekte `git` + `ProcessSandboxRunner` for kodejobbene; vaktens egne enhetstester for resten.
+ * WP-SECFIX3: tester for det som kun var festet av enkeltmutanter eller av parserens egne enhetstester. Ekte `git` + `ProcessSandboxRunner` for kodejobbene; vaktens egne enhetstester for resten.
  * Alle verdier bygges ved kjøring.
  */
 
@@ -96,7 +96,7 @@ describe("F9: vaktens enkeltregler", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("fiksrunde 2, F3 b: størrelsestaket på tekst som skannes (32 MiB)", () => {
+describe("størrelsestaket på tekst som skannes (32 MiB)", () => {
   const MIB = 1024 * 1024;
   const addedLine = (file: string, line: string): string => `diff --git a/${file} b/${file}\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
 

@@ -32,7 +32,7 @@ export async function readControlState(pool: pg.Pool, kind: string, target: stri
 }
 
 /**
- * WP-SECFIX3 fix1 (F11): finnes det en rad av denne arten for NOEN av `targets`? EN spørring uansett hvor mange mål (`= ANY`), og ingen spørring i det hele tatt for en tom liste (ingenting å finne). Brukes av gruppesjekken for tilbakekalling:
+ * WP-SECFIX3: finnes det en rad av denne arten for NOEN av `targets`? EN spørring uansett hvor mange mål (`= ANY`), og ingen spørring i det hele tatt for en tom liste (ingenting å finne). Brukes av gruppesjekken for tilbakekalling:
  * en konnektors ref-gruppe er opptil seks refs, og én spørring per ref per sjekk ga 14 lesinger for en lesing og 22 for en klasse D-handling. En databasefeil forplanter seg (kalleren feiler lukket, som for `readControlState`).
  */
 export async function existsControlState(pool: pg.Pool, kind: string, targets: readonly string[]): Promise<boolean> {

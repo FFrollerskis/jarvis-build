@@ -18,7 +18,7 @@ export interface RevocationAwareSecretsOptions {
  * den stopper bruken. Samme regel som gatewayen (`anyConnectorRefRevoked`): en ref leser som fraværende når den ELLER en annen påkrevd ref hos samme konnektor er tilbakekalt (en tilbakekalt app-privatnøkkel stopper utstedelsen av
  * installasjonstokenet; en tilbakekalt Dropbox-refresh-token stopper Dropbox-lesingene). En nabo uten delt PÅKREVD ref berøres ikke (en tilbakekalt Google-token stopper ikke e-post).
  * `exemptRefs` er refs som ALDRI stoppes av dette laget (den interne forretnings-tokenen som `restore_credential` selv bruker: ellers kunne en tilbakekalling låse eieren ute fra å gjenopprette, D-166/B1).
- * En feil i selve sjekken regnes som «ikke bevist ikke-tilbakekalt»: `null`, aldri verdien (standard). Unntaket er `failOpenOnError` (fix1 F2): KUN for leseren nødvarselet bruker. Der gir en FEIL i lesingen (databasen nede) verdien, for et nødvarsel som tier akkurat når databasen er nede er verdiløst;
+ * En feil i selve sjekken regnes som «ikke bevist ikke-tilbakekalt»: `null`, aldri verdien (standard). Unntaket er `failOpenOnError`: KUN for leseren nødvarselet bruker. Der gir en FEIL i lesingen (databasen nede) verdien, for et nødvarsel som tier akkurat når databasen er nede er verdiløst;
  * en POSITIV tilbakekalling (en rad som sier tilbakekalt, hos refen eller en annen i gruppen) stopper like fullt. Flagget gis aldri til en leser som leverer verdier til verktøykall eller webhooks.
  */
 export function revocationAwareSecrets(inner: SecretProvider, controls: RevocationReader, options: RevocationAwareSecretsOptions = {}): SecretProvider {

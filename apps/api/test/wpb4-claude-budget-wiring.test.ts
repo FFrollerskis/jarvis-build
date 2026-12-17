@@ -129,7 +129,7 @@ describe("flatene (brief, varsler, kontrollsenter) lages kun når flagget er på
     expect((worker.match(/startClaudeBudgetAlerts\(/g) ?? []).length).toBe(1);
     expect(main).not.toContain("startClaudeBudgetAlerts");
     expect(main).not.toContain("ClaudeBudgetAlerter");
-    // WP-SECFIX3 fix1 (F2): vakthundens sink bygges nå av fabrikken (egen leser som åpner ved databasefeil); fortsatt NØYAKTIG ÉN sink i worker, som budsjettvarslene bruker.
+    // WP-SECFIX3: vakthundens sink bygges nå av fabrikken (egen leser som åpner ved databasefeil); fortsatt NØYAKTIG ÉN sink i worker, som budsjettvarslene bruker.
     expect((worker.match(/createWatchdogAlertSink\(/g) ?? []).length).toBe(1);
     expect((worker.match(/new WatchdogEmergencyAlertSink\(/g) ?? []).length).toBe(0);
   });

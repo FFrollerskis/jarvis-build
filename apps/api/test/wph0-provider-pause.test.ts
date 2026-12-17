@@ -36,7 +36,7 @@ describe("L-5: frys-målet valideres ved SKRIVING (model:Anthropic ga «Utført�
     }
   });
 
-  it("stor bokstav, tomt navn, mellomrom, sti, kolon, for langt navn og en leverandør ingen adapter har avvises med tydelig feilkode - navnet gjengis kun når det ser ut som et navn (små bokstaver, tall og _.:-, avkortet), ellers står bare lengden (fix1 F3 c)", () => {
+  it("stor bokstav, tomt navn, mellomrom, sti, kolon, for langt navn og en leverandør ingen adapter har avvises med tydelig feilkode - navnet gjengis kun når det ser ut som et navn (små bokstaver, tall og _.:-, avkortet), ellers står bare lengden", () => {
     expect(freezeTargetError("model:Anthropic")).toBe("invalid_model_freeze_target:len=9");
     expect(freezeTargetError("model:")).toBe("invalid_model_freeze_target:len=0");
     expect(freezeTargetError("model:a b")).toBe("invalid_model_freeze_target:len=3");

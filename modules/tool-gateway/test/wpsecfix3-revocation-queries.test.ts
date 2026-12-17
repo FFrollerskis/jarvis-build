@@ -22,7 +22,7 @@ import {
 } from "@jarvis/tool-gateway";
 
 /**
- * WP-SECFIX3 fix1 F11: en gruppesjekk («er noen ref i konnektorens gruppe tilbakekalt?») er EN lesing mot `owner_control_state`, uansett hvor stor gruppen er. Før var det en spørring per ref per sjekk (Microsoft-gruppen på 6: 14 spørringer for en lesing og
+ * WP-SECFIX3: en gruppesjekk («er noen ref i konnektorens gruppe tilbakekalt?») er EN lesing mot `owner_control_state`, uansett hvor stor gruppen er. Før var det en spørring per ref per sjekk (Microsoft-gruppen på 6: 14 spørringer for en lesing og
  * 22 for en klasse D-handling, mot 4 og 7 for en gruppe på 1). Her telles spørringene gjennom en pool-wrapper på `OwnerControls` (kun eierkontrollenes egne lesinger telles) mens ekte `PolicyGateway`/`ToolGateway` kjører mot ekte Postgres,
  * og semantikken (en tilbakekalt ref i gruppen stopper, en feil i lesingen stopper også) bevises mot de samme radene.
  */

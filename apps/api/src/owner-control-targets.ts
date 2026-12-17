@@ -58,7 +58,7 @@ export function directReaderRefs(env: NodeJS.ProcessEnv = process.env): Readonly
 /**
  * Refs som er kjent MEN ikke håndheves av noen kodevei i dag. Avvises ærlig med årsak i stedet for å meldes som utført (og i stedet for `unknown_revoke_ref`, som sier at ingen kodevei leser den):
  *  - `voice_reads_env`: stemmegatewayen er en egen prosess som leser nøkkelen fra sitt eget miljø;
- *  - `read_raw_env` (fix1 F3 a): api og/eller worker leser verdien rett fra miljøet, utenom den revokasjonsbevisste leseren (Wallester webhook-basic-auth, Google Ads utviklertoken). `DEFERRED`: leses de bak leseren senere, skal oppføringen fjernes
+ *  - `read_raw_env`: api og/eller worker leser verdien rett fra miljøet, utenom den revokasjonsbevisste leseren (Wallester webhook-basic-auth, Google Ads utviklertoken). `DEFERRED`: leses de bak leseren senere, skal oppføringen fjernes
  *    (en test låser at ingen annen kodevei eier dem, så en stale oppføring ikke skjuler en ekte vei).
  */
 const KNOWN_UNENFORCED: Readonly<Record<string, string>> = {
@@ -72,7 +72,7 @@ const KNOWN_UNENFORCED: Readonly<Record<string, string>> = {
 /**
  * Refs som GODTAS (en kodevei stopper dem), men som i tillegg har en lesevei tilbakekallet ikke når. Svaret får en `IKKE:<hva som ikke stoppes>`-merking SIST i `enforced_by`, så eieren ser hullet i stedet for å tro at alt er stanset:
  *  - `voice_gateway_stt_tts`: stemmegatewayen bruker `OPENAI_API_KEY` for tale (egen prosess);
- *  - `langfuse_trace_sink` (fix1 F3 b): trace-sinken leser nøkkelen fra miljøet ved oppstart og fortsetter å eksportere til neste omstart (verktøykallene stoppes av gatewayen);
+ *  - `langfuse_trace_sink`: trace-sinken leser nøkkelen fra miljøet ved oppstart og fortsetter å eksportere til neste omstart (verktøykallene stoppes av gatewayen);
  *  - `running_telegram_poller`: den innkommende Telegram-polleren leser token og chat-id én gang ved oppstart. En kjørende poller beholder dem til neste omstart (etter omstart med tilbakekalt ref starter den ikke);
  *  - `worker_webhook_reader`: workeren leser webhook-hemmelighetene for Stripe, Vipps og Neonomics rett fra miljøet (api-lesingen er håndhevet; workeren har ingen innkommende webhook-vei i dag).
  */
@@ -87,7 +87,7 @@ const PARTLY_ENFORCED: Readonly<Record<string, string>> = {
 };
 
 /**
- * Refs en bygd connector eier, men som BARE leses utenom den revokasjonsbevisste leseren (fix1 F10): OAuth-klientens id og hemmelighet leses av transporten selv (Google: hvelvet først og miljøet som reserve; Fiken: miljøet). Tilbakekall
+ * Refs en bygd connector eier, men som BARE leses utenom den revokasjonsbevisste leseren: OAuth-klientens id og hemmelighet leses av transporten selv (Google: hvelvet først og miljøet som reserve; Fiken: miljøet). Tilbakekall
  * stopper dem kun gjennom ToolGateway-gruppen (hele connectoren nektes), så svaret oppgir IKKE `secret_reader` (leseren er ikke involvert) og merkes `IKKE:<hva>` sist:
  *  - `google_oauth_client_reader`: klient-id og -hemmelighet for Google-connectorene;
  *  - `fiken_oauth_client_reader`: klient-id og -hemmelighet for Fiken.
@@ -170,7 +170,7 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
     if (toolRefs.has(ref)) enforcedBy.add("tool_gateway");
     for (const toolRef of toolRefs) if (connectorRefGroup(toolRef, registry).includes(ref)) { enforcedBy.add("tool_gateway"); break; }
     if (Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS).includes(ref) || Object.values(COMMS_PROVIDER_CREDENTIAL_REFS).includes(ref)) enforcedBy.add("tool_gateway");
-    // `secret_reader` = refen leses gjennom den revokasjonsbevisste leseren. Det gjør hverken klient-refene i `GROUP_ONLY` eller modellnøklene (adapterne leser dem selv; modellgatewayen og kodejobbens port stopper dem): fix1 F10.
+    // `secret_reader` = refen leses gjennom den revokasjonsbevisste leseren. Det gjør hverken klient-refene i `GROUP_ONLY` eller modellnøklene (adapterne leser dem selv; modellgatewayen og kodejobbens port stopper dem).
     if (groupOnly === undefined) {
       for (const def of registry) {
         if (NOT_BUILT.has(def.category) || def.category === "model_provider") continue;

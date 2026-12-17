@@ -5,7 +5,7 @@ import { JOB_ENV_SCAN_SCRIPT, scanJobEnvInSandbox } from "../src/job-env-scan.ts
 import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, isHandlerCommit, jobContext, makeKey, makeOrigin, setup, writeFileViaNode, type Call } from "./support/secfix3-job-harness.ts";
 
 /**
- * WP-SECFIX3 fix2 (F1): commiten som pushes er den som er skannet. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner` (felles oppsett i `support/secfix3-job-harness.ts`); ingen nettverk og ingen Postgres.
+ * WP-SECFIX3: commiten som pushes er den som er skannet. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner` (felles oppsett i `support/secfix3-job-harness.ts`); ingen nettverk og ingen Postgres.
  *
  * Kodejobben lager selv en commit etter at indeksen er skannet. Hver tilstand under er noe som kan gi den commiten innhold skanningen før commit ikke har lest. Forventningen er den samme hver gang: skanningen mot den endelige
  * commiten stopper jobben (`secret_in_job_output ...` når teksten kan leses, `secret_scan_incomplete` når den ikke kan det), ingenting pushes (kontrollert i bare-repoet), og en jobb uten hemmelighet i samme oppsett
@@ -108,23 +108,23 @@ describe("F1 b: indeksen endres etter skanningen og før kodejobbens commit", ()
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F1 c: en pågående sammenslåing eller cherry-pick i .git gir commiten en skjult forelder eller forfatter", () => {
+describe("F1 c: en pågående sammenslåing eller cherry-pick i .git: forelderen og forfatteren i den endelige commiten er skannet", () => {
   const origin = makeOrigin(true);
   /** En commit uten branch (barn av HEAD) med `content` i en fil, og en pågående sammenslåing som peker på den; filen fjernes fra indeks og arbeidstre igjen. */
   const pendingMerge = (content: string): string => [
-    `printf %s ${content} > HIDDEN.txt`, "git add -f HIDDEN.txt", 'hidden=$(git commit-tree "$(git write-tree)" -p HEAD -m skjult)',
-    "git rm -q --cached HIDDEN.txt", "rm -f HIDDEN.txt", 'printf "%s\\n" "$hidden" > .git/MERGE_HEAD'
+    `printf %s ${content} > EXTRA.txt`, "git add -f EXTRA.txt", 'extra=$(git commit-tree "$(git write-tree)" -p HEAD -m ekstra)',
+    "git rm -q --cached EXTRA.txt", "rm -f EXTRA.txt", 'printf "%s\\n" "$extra" > .git/MERGE_HEAD'
   ].join(" && ");
   /** En commit uten branch med `author` som forfatter, og en pågående cherry-pick som peker på den. */
   const pendingPick = (author: string): string => [
-    `hidden=$(GIT_AUTHOR_NAME=${author} git commit-tree "$(git write-tree)" -p HEAD -m skjult)`, 'printf "%s\\n" "$hidden" > .git/CHERRY_PICK_HEAD'
+    `extra=$(GIT_AUTHOR_NAME=${author} git commit-tree "$(git write-tree)" -p HEAD -m ekstra)`, 'printf "%s\\n" "$extra" > .git/CHERRY_PICK_HEAD'
   ].join(" && ");
   const KEY = '"$ANTHROPIC_API_KEY"';
 
   it("sammenslåing: forelderen (med nøkkelen i en fil) kommer med i historikken som pushes, så jobben stopper", async () => {
     const key = makeKey();
     const harness = setup({ agent: new ScriptAgent((exec) => run(exec, pendingMerge(KEY)).then(() => undefined)), origin, credential: { value: key } });
-    await expectStopped(harness, origin, claimed(), [key], leak("HIDDEN.txt"));
+    await expectStopped(harness, origin, claimed(), [key], leak("EXTRA.txt"));
   }, 60_000);
 
   it("cherry-pick: forfatteren fra den pågående cherry-picken (nøkkelen) blir commitens forfatter, så jobben stopper", async () => {
@@ -133,11 +133,11 @@ describe("F1 c: en pågående sammenslåing eller cherry-pick i .git gir commite
     await expectStopped(harness, origin, claimed(), [key], leak("commit-message"));
   }, 60_000);
 
-  it("kontroll, sammenslåing: en skjult forelder uten hemmelighet fullføres, og nøyaktig den skannede commiten pushes (med forelderen)", async () => {
+  it("kontroll, sammenslåing: en ekstra forelder uten hemmelighet fullføres, og nøyaktig den skannede commiten pushes (med forelderen)", async () => {
     const harness = setup({ agent: new ScriptAgent((exec) => run(exec, pendingMerge("ufarlig")).then(() => undefined)), origin, credential: { value: makeKey() } });
     const task = claimed();
     const commit = expectPushedExactly(harness, origin, task, await harness.handler(task, jobContext));
-    expect(git(origin, "rev-list", "--parents", "-n", "1", commit).split(" ")).toHaveLength(2); // commiten og den ene forelderen (den skjulte)
+    expect(git(origin, "rev-list", "--parents", "-n", "1", commit).split(" ")).toHaveLength(2); // commiten og den ene forelderen (den ekstra)
   }, 60_000);
 
   it("kontroll, cherry-pick: en forfatter uten hemmelighet fullføres, og nøyaktig den skannede commiten pushes", async () => {

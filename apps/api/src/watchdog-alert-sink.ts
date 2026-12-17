@@ -2,7 +2,7 @@ import { TelegramTransport, revocationAwareSecrets, type RevocationReader, type 
 import { WatchdogEmergencyAlertSink } from "@jarvis/watchdog";
 
 /**
- * WP-SECFIX3 fix1 (F2): nødvarselets EGEN leser. Watchdog-sinken (D-181/D-184) finnes for én hendelse: databasen er nede og noen må varsles. Den revokasjonsbevisste leseren som resten av worker bruker leser tilbakekallingen fra
+ * WP-SECFIX3: nødvarselets EGEN leser. Watchdog-sinken (D-181/D-184) finnes for én hendelse: databasen er nede og noen må varsles. Den revokasjonsbevisste leseren som resten av worker bruker leser tilbakekallingen fra
  * `owner_control_state`, og er fail-closed: nede database gir `null`, og sinken kastet `watchdog_alert_credential_unavailable`. Akkurat når `databaseCheck` fant utfallet kunne altså varselet ikke sendes.
  *
  * Denne fabrikken bygger derfor sinken med en EGEN innpakning med `failOpenOnError: true`, og det er det ENESTE stedet i koden som setter flagget (festet av `wpsecfix3-watchdog-alert.test.ts`):

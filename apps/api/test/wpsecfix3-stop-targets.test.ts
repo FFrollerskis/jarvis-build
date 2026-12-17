@@ -87,11 +87,11 @@ describe("L2: frys-mål oversettes til det som håndheves, eller avvises", () =>
 
   it("model:-mål følger modellregisteret (uendret), og store bokstaver/ukjente navn avvises", () => {
     expect(targetsOf("model:anthropic")).toEqual(["model:anthropic"]);
-    expect(freezeCode("model:Anthropic")).toBe("invalid_model_freeze_target:len=9"); // fix1 F3 (c): en blandet bokstavtype er ikke et navn, så den gjengis som lengde
+    expect(freezeCode("model:Anthropic")).toBe("invalid_model_freeze_target:len=9"); // en blandet bokstavtype er ikke et navn, så den gjengis som lengde
     expect(freezeCode("model:finnes_ikke")).toBe("unknown_model_provider:finnes_ikke");
   });
 
-  it("prototype-navn og spesialtegn gir avslag (aldri unntak), og feilkoden viser navnet avkortet og aldri med spesialtegn (fix1 F3 c: ikke navn-formede strenger gis som lengde)", () => {
+  it("prototype-navn og spesialtegn gir avslag (aldri unntak), og feilkoden viser navnet avkortet og aldri med spesialtegn (ikke navn-formede strenger gis som lengde)", () => {
     for (const bad of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) expect(freezeCode(bad), bad).toContain("unknown_freeze_target:");
     const pasted = `gmail ${"x".repeat(200)}<script>`;
     const long = freezeCode(pasted);
@@ -136,7 +136,7 @@ describe("L1 c: tilbakekall godtas bare for en ref en kodevei leser, og svaret s
     const worst = [
       freezeCode("x".repeat(200)), freezeCode("anthropic"), freezeCode("apple_music"), freezeCode("owner_controls"), freezeCode("model:Anthropic"), freezeCode(`model:${"y".repeat(60)}`),
       revokeCode("JARVIS_FINNES_IKKE_TEST".padEnd(120, "X")), revokeCode("JARVIS_DEEPGRAM_API_KEY"), revokeCode("JARVIS_ELEVENLABS_API_KEY"), revokeCode("JARVIS_FINNES_IKKE_TOKEN"),
-      // fix1 F3: de nye kodene (rå lesing, lengde i stedet for innlimt tekst, lengste navn-formede ref og mål-id)
+      // de nye kodene (rå lesing, lengde i stedet for innlimt tekst, lengste navn-formede ref og mål-id)
       revokeCode("JARVIS_WALLESTER_WEBHOOK_BASIC_PASSWORD"), revokeCode("JARVIS_GOOGLE_ADS_DEVELOPER_TOKEN"), revokeCode("A".repeat(64)), revokeCode("J".repeat(200)), freezeCode("a".repeat(64)), freezeCode(`model:${"a".repeat(64)}`)
     ];
     for (const code of worst) {
@@ -311,7 +311,7 @@ describe("kildevakt: komposisjonsrøttene kobler den revokasjonsbevisste leseren
     expect(main).toMatch(/new ToolGateway\(pool, policy, readSecretProvider, ownerControls,/);
   });
 
-  it("worker: ToolGateway og kodejobbens git-tilgang bruker den revokasjonsbevisste leseren og connector-gruppen; vakthundens varsel har sin egen leser (fix1 F2, se wpsecfix3-watchdog-alert.test.ts)", () => {
+  it("worker: ToolGateway og kodejobbens git-tilgang bruker den revokasjonsbevisste leseren og connector-gruppen; vakthundens varsel har sin egen leser (se wpsecfix3-watchdog-alert.test.ts)", () => {
     expect(worker).toContain(`const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, ${exempt});`);
     expect(worker).toMatch(/new ToolGateway\(pool, policy, toolSecretProvider, ownerControls,/);
     expect(worker).toMatch(/isRevoked: \(ref\) => anyConnectorRefRevoked\(ownerControls, ref\)/);
@@ -333,7 +333,7 @@ describe("kildevakt: komposisjonsrøttene kobler den revokasjonsbevisste leseren
 });
 
 /**
- * fix1 F3 (B L1-L3) og OT12: ærlige svar.
+ * Ærlige svar.
  *  (a) refs som leses rått (miljøet direkte, uten tilbakekallingsvakt) avvises med sann årsak (`read_raw_env`) i stedet for «ingen kodevei leser den»;
  *  (b) en ref som er håndhevet, men også har en lesevei tilbakekallet ikke når, svarer med en `IKKE:`-merking som sier hva som fortsatt virker;
  *  (c) avvisningskodene gjengir kun det som ser ut som et NAVN (store bokstaver for en ref, små for et mål-id), alt annet gis som lengde (`len=<n>`).
@@ -356,7 +356,7 @@ function acceptedRefs(): string[] {
   return [...refs].filter((ref) => revoke(ref).ok).sort();
 }
 
-describe("fix1 F3 (a): refs som leses rått avvises ærlig med årsaken read_raw_env", () => {
+describe("(a) refs som leses rått avvises ærlig med årsaken read_raw_env", () => {
   it("hver av dem svarer revoke_ref_not_enforced med årsak read_raw_env (ikke unknown_revoke_ref: refen LESES, den stoppes bare ikke)", () => {
     for (const ref of RAW_ENV_REFS) expect(revokeCode(ref), ref).toBe(`revoke_ref_not_enforced:${ref.slice(0, 28)};read_raw_env`);
   });
@@ -387,7 +387,7 @@ describe("fix1 F3 (a): refs som leses rått avvises ærlig med årsaken read_raw
   });
 });
 
-describe("fix1 F3 (b): en delvis håndhevet ref sier hva som IKKE stoppes", () => {
+describe("(b) en delvis håndhevet ref sier hva som IKKE stoppes", () => {
   const PARTIAL: Readonly<Record<string, readonly string[]>> = {
     LANGFUSE_SECRET_KEY: ["IKKE:langfuse_trace_sink", "tool_gateway"],
     JARVIS_TELEGRAM_TOKEN: ["IKKE:running_telegram_poller", "secret_reader", "tool_gateway"],
@@ -395,7 +395,7 @@ describe("fix1 F3 (b): en delvis håndhevet ref sier hva som IKKE stoppes", () =
     JARVIS_STRIPE_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
     JARVIS_VIPPS_WEBHOOK_SECRET: ["IKKE:worker_webhook_reader", "secret_reader"],
     JARVIS_NEONOMICS_WEBHOOK_API_KEY: ["IKKE:worker_webhook_reader", "secret_reader"],
-    // fix1 F10: OAuth-klientens id og hemmelighet leses av transporten utenom den revokasjonsbevisste leseren (hvelvet først, miljøet som reserve); kun gateway-gruppen stopper dem, så `secret_reader` oppgis ikke
+    // OAuth-klientens id og hemmelighet leses av transporten utenom den revokasjonsbevisste leseren (hvelvet først, miljøet som reserve); kun gateway-gruppen stopper dem, så `secret_reader` oppgis ikke
     JARVIS_GOOGLE_CLIENT_ID: ["IKKE:google_oauth_client_reader", "tool_gateway"],
     JARVIS_GOOGLE_CLIENT_SECRET: ["IKKE:google_oauth_client_reader", "tool_gateway"],
     JARVIS_FIKEN_CLIENT_ID: ["IKKE:fiken_oauth_client_reader", "tool_gateway"],
@@ -422,7 +422,7 @@ describe("fix1 F3 (b): en delvis håndhevet ref sier hva som IKKE stoppes", () =
   });
 });
 
-describe("fix1 F3 (c): avvisningskodene gjengir kun navn-formede strenger, ellers lengden", () => {
+describe("(c) avvisningskodene gjengir kun navn-formede strenger, ellers lengden", () => {
   /** Deterministisk tallgenerator: fuzzen skal kunne gjentas eksakt (samme tegn hver gang). */
   function lcg(seed: number): () => number {
     let s = seed >>> 0;
@@ -538,7 +538,7 @@ describe("fix1 F3 (c): avvisningskodene gjengir kun navn-formede strenger, eller
   });
 });
 
-describe("fix1 F9 OT12: en ref bare en ikke-bygd (backlog) connector kjenner svares aldri som håndhevet", () => {
+describe("en ref bare en ikke-bygd (backlog) connector kjenner svares aldri som håndhevet", () => {
   it("hver slik ref avvises (unknown_revoke_ref), aldri «håndhevet via secret_reader»", () => {
     const built = new Set<string>(acceptedRefs());
     for (const ref of RAW_ENV_REFS) built.add(ref);
@@ -554,12 +554,12 @@ describe("fix1 F9 OT12: en ref bare en ikke-bygd (backlog) connector kjenner sva
 });
 
 /**
- * fix1 F10 (A LOW-8): `enforced_by` skal bare nevne en håndhever som faktisk stopper refen.
+ * `enforced_by` skal bare nevne en håndhever som faktisk stopper refen.
  *  - modellnøklene leses av leverandøradapterne (og kodejobben) selv: ModelGateway-pausen og kodejobbens modellnøkkel-port stopper dem, aldri den revokasjonsbevisste leseren;
  *  - OAuth-klientens id og hemmelighet (Google, Fiken) leses av transporten utenom leseren: kun gateway-gruppen (hele connectoren nektes) stopper dem;
  *  - hver `IKKE:`-merking står mot en lesevei som finnes i kilden (en foreldet merking skjuler ellers at veien er lukket, eller at en ny er åpnet).
  */
-describe("fix1 F10: enforced_by oppgir bare det som faktisk stopper refen", () => {
+describe("enforced_by oppgir bare det som faktisk stopper refen", () => {
   it("modellnøklene: modellgatewayen (pausen) og kodejobbens modellnøkkel-port, aldri secret_reader (adapterne leser nøkkelen selv)", () => {
     expect(revokeOk("ANTHROPIC_API_KEY")).toEqual(["model_gateway", "coding_job_model_key"]);
     expect(revokeOk("GEMINI_API_KEY")).toEqual(["model_gateway"]);

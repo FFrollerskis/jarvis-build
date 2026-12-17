@@ -33,7 +33,7 @@ describe("W1: @jarvis/watchdog er faktisk konsumert av worker-main.ts (WATCHDOG_
     expect(workerMainSource).toMatch(
       /import\s*\{[^}]*Watchdog[^}]*costExplosionCheck[^}]*databaseCheck[^}]*stuckTasksAllTenantsCheck[^}]*\}\s*from\s*"@jarvis\/watchdog"/s
     );
-    // WP-SECFIX3 fix1 (F2): `WatchdogEmergencyAlertSink` bygges nå i `watchdog-alert-sink.ts` (egen leser som åpner ved databasefeil), ikke direkte i worker-main.ts.
+    // WP-SECFIX3: `WatchdogEmergencyAlertSink` bygges nå i `watchdog-alert-sink.ts` (egen leser som åpner ved databasefeil), ikke direkte i worker-main.ts.
     expect(workerMainSource).toContain('import { createWatchdogAlertSink } from "./watchdog-alert-sink.ts";');
     expect(workerMainSource).not.toMatch(/\bWatchdogEmergencyAlertSink\b[^\n]*from "@jarvis\/watchdog"/);
   });
@@ -194,7 +194,7 @@ describe("D-181 (BLOCKER B1, arkitekt-review av PR #96): nødvarselet hopper BEV
     // samme bug-klasse/fiks som D-246) - ikke lenger en bokstavelig tom konstruktør.
     expect(workerMainSource).toContain('const telegramTransport = new TelegramTransport(() => toolSecretProvider.get("JARVIS_TELEGRAM_CHAT_ID"));');
     expect(workerMainSource).toMatch(/telegram:\s*telegramTransport/);
-    // WP-SECFIX3 fix1 (F2): sinken har EGEN leser og transport (se wpsecfix3-watchdog-alert.test.ts), men over SAMME kilde-kjede som verktøyleseren og SAMME refs - fortsatt ingen ny credential-mekanisme.
+    // WP-SECFIX3: sinken har EGEN leser og transport (se wpsecfix3-watchdog-alert.test.ts), men over SAMME kilde-kjede som verktøyleseren og SAMME refs - fortsatt ingen ny credential-mekanisme.
     expect(workerMainSource).toContain("createWatchdogAlertSink({ source: githubAuth.secretProvider(baseToolSecretProvider), controls: ownerControls })");
     expect(workerMainSource).not.toContain("new WatchdogEmergencyAlertSink(");
     const factorySource = readSource("../../../apps/api/src/watchdog-alert-sink.ts");
