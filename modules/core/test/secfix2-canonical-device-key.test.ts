@@ -27,6 +27,9 @@ const FOOTER = "-----END PUBLIC KEY-----";
 const NUL = String.fromCharCode(0);
 const CTRL_SOH = String.fromCharCode(1);
 const DEL = String.fromCharCode(0x7f);
+/** Blanke i ASCII som `\s` (og dermed kropps-mønsteret) ellers ville godtatt og kanoniseringen fjernet (vertikal tabulator og sideskift). */
+const VT = String.fromCharCode(0x0b);
+const FF = String.fromCharCode(0x0c);
 /** Blanke utenfor ASCII som `trim()` og `\s` ellers godtar. */
 const NBSP = String.fromCharCode(0xa0);
 const BOM = String.fromCharCode(0xfeff);
@@ -141,6 +144,10 @@ describe("canonicalDeviceKeyPem: én kanonisk tekst per nøkkel", () => {
     ["en NUL-byte inne i kroppen", pemOf(newKey()).replace("\n-----END", `${NUL}\n-----END`)],
     ["et kontrolltegn (0x01) i kroppen", pemOf(newKey()).replace("\n-----END", `${CTRL_SOH}\n-----END`)],
     ["DEL (0x7f) i kroppen", pemOf(newKey()).replace("\n-----END", `${DEL}\n-----END`)],
+    ["en vertikal tabulator (VT, 0x0b) i kroppen", pemOf(newKey()).replace("\n-----END", `${VT}\n-----END`)],
+    ["et sideskift (FF, 0x0c) i kroppen", pemOf(newKey()).replace("\n-----END", `${FF}\n-----END`)],
+    ["en vertikal tabulator (VT) foran blokken", `${VT}${pemOf(newKey())}`],
+    ["et sideskift (FF) foran blokken", `${FF}${pemOf(newKey())}`],
     ["et ikke-ASCII-tegn i kroppen", pemOf(newKey()).replace("\n-----END", "æ\n-----END")],
     ["en hard blank (NBSP) foran blokken", `${NBSP}${pemOf(newKey())}`],
     ["en byterekkefølgemerke-blank (U+FEFF) foran blokken", `${BOM}${pemOf(newKey())}`],

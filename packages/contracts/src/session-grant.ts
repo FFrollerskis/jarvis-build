@@ -154,7 +154,7 @@ export const DeviceEnrollmentDenialReasonSchema = z.enum([
    */
   "authorizing_device_kind_not_allowed",
   /**
-   * WP-SECFIX2 (F10-1): en signatur fra en enhet kan kun rotere enhetens EGEN nøkkel eller opprette en NY enhet. Å bytte nøkkel på en ANNEN eksisterende enhetsrad (også en nøkkelløs seed-rad) krever eierens engangsbillett
+   * WP-SECFIX2 (F10-1, E1): en signatur fra en enhet kan kun opprette en NY enhet. Å bytte nøkkel på en EKSISTERENDE enhetsrad (en annen enhets, enhetens egen eller en nøkkelløs seed-rad) krever eierens engangsbillett
    * (`enrollment_ticket`) for den raden, i ALLE moduser (ikke bare `enforce`).
    */
   "enrollment_ticket_required"
@@ -185,11 +185,11 @@ const EnrollmentDeviceIdSchema = z.string().refine(isNewDeviceId, { message: "de
 /**
  * Enhetsbeviset som kan AUTORISERE en innrullering: en fersk challenge/respons
  * fra en enhet som ALLEREDE er innrullert på samme person i samme tenant.
- * Dekker både «legg til ny enhet fra en jeg allerede har» og «roter nøkkelen
- * på denne enheten» (en enhet kan autorisere sin egen re-nøkling).
+ * Dekker «legg til ny enhet fra en jeg allerede har». WP-SECFIX2 (E1): beviset
+ * kan IKKE rotere nøkkelen på en eksisterende rad, heller ikke enhetens egen;
+ * det krever eierens billett (`enrollment_ticket_required`).
  * WP-SECFIX2: challengen må være utstedt for formålet `enroll`, og signaturen
- * dekker SHA-256 av den NYE nøkkelen (`buildDeviceProofMessage`). Beviset kan
- * aldri bytte nøkkel på en ANNEN eksisterende rad (`enrollment_ticket_required`).
+ * dekker SHA-256 av den NYE nøkkelen (`buildDeviceProofMessage`).
  */
 export const EnrollmentDeviceProofSchema = z
   .object({

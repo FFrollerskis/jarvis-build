@@ -258,8 +258,9 @@ public actor JarvisClient {
     ///
     /// Nå må kalleren legge fram ett av to bevis:
     ///   - `enrollWithExistingDevice(...)` - proof-of-possession fra en enhet
-    ///     som allerede er innrullert på samme person (også veien for
-    ///     nøkkelrotasjon på denne enheten selv), eller
+    ///     som allerede er innrullert på samme person (kun for å legge til en
+    ///     NY enhet; en eksisterende rad, også enhetens egen, får aldri ny
+    ///     nøkkel via et bevis, det krever en billett), eller
     ///   - `enrollWithTicket(...)` - en engangs-billett fra en lokal
     ///     eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind iphone`, eller `--kind watch` for klokken), som er
     ///     den eneste veien inn for aller FØRSTE enhet.
@@ -271,11 +272,12 @@ public actor JarvisClient {
                          enrollment: ["kind": "enrollment_ticket", "ticket": ticket])
     }
 
-    /// Innrullering/rotasjon autorisert av en ALLEREDE innrullert enhet. Send
-    /// `authorizingDeviceId` = denne enhetens egen id for ren nøkkelrotasjon.
+    /// Innrullering av en NY enhet, autorisert av en ALLEREDE innrullert enhet
+    /// (`authorizingDeviceId`). Nøkkelrotasjon på en eksisterende rad, også
+    /// enhetens egen, går ikke via denne metoden (se under).
     ///
     /// WP-SECFIX2 (F1-5, F10-1): beviset er for formålet `enroll` og bundet til NØKKELEN som innrulleres (SHA-256 av dens SPKI DER i den signerte meldingen), så en signatur kan aldri innrullere en annen nøkkel.
-    /// Serveren godtar `device_proof` kun for (a) en NY enhet eller (b) denne enhetens EGEN nøkkelrotasjon; å bytte nøkkel på en ANNEN eksisterende enhetsrad krever en eier-billett
+    /// Serveren godtar `device_proof` kun for en NY enhet; å bytte nøkkel på en EKSISTERENDE enhetsrad (en annen enhets, enhetens egen eller en nøkkelløs seed-rad) krever en eier-billett
     /// (`enrollWithTicket`, billetten utstedt med `--device <id>`) og nektes ellers (`enrollment_ticket_required`).
     public func enrollWithExistingDevice(
         kind: String,

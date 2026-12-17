@@ -256,12 +256,14 @@ export class DeviceEnrollmentService {
     if (request.enrollment.kind === "device_proof") {
       // WP-SECFIX2 (F1-5): beviset er bundet til formålet `enroll` OG til nøkkelen som innrulleres (SHA-256 av SPKI DER, regnet ut av tjeneren fra forespørselens egen `public_key_pem`, validert Ed25519 over). Signaturen dekker dermed nettopp denne
       // nøkkelen: et bevis kan aldri innrullere en annen nøkkel enn den enheten selv signerte for, og et bevis utstedt for en nettøkt eller en taleøkt gir `authorizing_device_proof_invalid`.
+      // Fiksrunde 2 (delta-review 1, M1): avtrykket regnes av den KANONISKE teksten (`canonicalPem`, allerede validert over), aldri av den rå teksten: noen skrivemåter godtas av den strenge validatoren men avvises av OpenSSL (`createPublicKey`),
+      // og det ga en ikke-autentisert 500. Samme nøkkel gir samme SPKI DER og dermed samme avtrykk uansett skrivemåte.
       const proven = await this.deps.devices.verifyChallenge(
         request.tenant_id,
         request.enrollment.authorizing_device_id,
         request.enrollment.challenge,
         request.enrollment.signature,
-        { purpose: "enroll", enrolled_key_sha256: deviceKeyDigestFromPem(request.device.public_key_pem) },
+        { purpose: "enroll", enrolled_key_sha256: deviceKeyDigestFromPem(canonicalPem) },
         request.person_id
       );
       if (!proven) {
@@ -386,7 +388,8 @@ export class DeviceEnrollmentService {
         const bindingMode: ChannelBindingMode = this.deps.channelBindingMode === "enforce" ? "enforce" : "observe";
 
         // WP-S1 regel R-B (se filhodet, utvidet i fiks-runde 1, A-L2): en enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye enheter, og å vitne for et step-up-mål krever en verifisert kilde.
-        // Re-nøkling av seg selv er alltid tillatt; en NY enhet blir `legacy_unknown` og er ufarlig.
+        // Regelen alene tillater re-nøkling av seg selv; men etter WP-SECFIX2 (E1, rett under) avslås ethvert bevis mot en EKSISTERENDE rad uansett (`enrollment_ticket_required`), så via et bevis kan bare en NY enhet lykkes.
+        // En NY enhet blir `legacy_unknown` og er ufarlig.
         let wouldDeny: Record<string, unknown> | null = null;
         const vouchRule = request.enrollment.kind === "device_proof" && authorizingKind !== null && authorizingSource !== null
           ? enrollmentVouchDenialRule({
