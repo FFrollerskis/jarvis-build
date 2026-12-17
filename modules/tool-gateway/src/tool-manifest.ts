@@ -54,6 +54,8 @@ export interface ToolManifestEntry {
   autonomy_reason: string | null;
   /** Krever definisjonen step-up (enhetssignert eier-økt)? Hører til invarianten: en step-up-handling kan aldri utføres av den autonome identiteten. */
   step_up_required: boolean;
+  /** WP-SECFIX1 (F1-3, L3 c): kaller transporten en klasse D-handling nøstet? Slik en definisjon kan aldri stå på en modellflate (se `assertManifestInvariants`). */
+  nests_class_d: boolean;
 }
 
 export type ToolManifest = ReadonlyMap<string, ToolManifestEntry>;
@@ -386,7 +388,8 @@ export function buildToolManifest(defs: ReadonlyArray<ToolDefinition>): ToolMani
       scope_fields: scopeFieldsOf(def),
       autonomy_bindable: def.autonomy_bindable !== undefined,
       autonomy_reason: autonomyBindabilityOf(def)?.reason ?? null,
-      step_up_required: def.step_up_required === true
+      step_up_required: def.step_up_required === true,
+      nests_class_d: def.nests_class_d === true
     });
   }
   return manifest;
@@ -440,6 +443,8 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
         violations.push(`${entry.key}: pay/control kan aldri stå på en modellflate`);
       }
       if (entry.risk === "D") violations.push(`${entry.key}: klasse D kan aldri stå på en modellflate`);
+      // WP-SECFIX1 (F1-3, L3 c): en klasse B/C-handling hvis transport kaller klasse D nøstet er klasse D i praksis (en suveren eier får ALLOW uten godkjenningsobjekt) og kan aldri stå på en modellflate.
+      if (entry.nests_class_d) violations.push(`${entry.key}: en handling som nøster en klasse D-handling kan aldri stå på en modellflate (også ikke handlingsnivået)`);
       if (entry.cost === "paid") violations.push(`${entry.key}: betalte handlinger kan ikke stå på en modellflate`);
       if (entry.scope_fields.length > 0 && !TIER_KEYS.has(entry.key)) violations.push(`${entry.key}: skjemaet har identitetsfelt (${entry.scope_fields.join(",")}) på en modellflate`);
       if (entry.surfaces.includes("telegram") && entry.effect !== "read") violations.push(`${entry.key}: Telegram er read-only`);

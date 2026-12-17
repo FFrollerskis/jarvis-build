@@ -1,3 +1,4 @@
+import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 
 /**
@@ -90,8 +91,46 @@ function strictRound(input: string): string {
   return neutralizeEntities(stripped).replace(MARK_RUN, "$1").replace(LEADING_MARK, "$1").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * WP-SECFIX1 fiksrunde 1 (F11): på et kort skal redigeringen aldri skjule EFFEKTEN (hvor handlingen går, og hva som står rundt hemmeligheten).
+ *  - En nettadresse der skanneren finner en hemmelighet beholder skjema og vert og får resten byttet mot `/REDACTED` (påloggingsdelen før `@` er borte): `https://<vert>/REDACTED`.
+ *    WP-SECFIX1 fiksrunde 2 (F1): verten som vises er den en klient FAKTISK bruker (`new URL(...)`: småbokstaver, IDN som punycode, port bare når den ikke er standard), aldri en vert utledet av tekstmønster. Er adressen ikke entydig
+ *    (kan tolkes ulikt av ulike klienter, kan ikke parses, eller har ingen vert) vises HELE adressen som `REDACTED`: tvil = ingenting vises.
+ *  - Et PEM-hode for en privat nøkkel UTEN slutt redigerer hodet og de påfølgende rene base64-linjene, ikke resten av feltet (skanneren redigerer ellers alt til slutten av inndata). Et komplett blokk (med slutt) redigeres som helhet av skanneren.
+ */
+const URL_TOKEN = /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]+/gi;
+/** Omvendt skråstrek, mellomrom og kontroll-/formattegn gjør en adresse uentydig. De to siste har `visibleOnly` alt fjernet før denne koden kjører; sjekken står likevel her så funksjonen er trygg uten den forutsetningen. */
+const UNCLEAR_URL_CHARS = /[\\\s\p{C}]/u;
+/**
+ * Verten kortet viser for en adresse som inneholder en hemmelighet, eller `null` når adressen ikke er entydig. Entydig = ingen tegn fra `UNCLEAR_URL_CHARS`, høyst ÉN `@` før første `/` etter skjemaet (påloggingsdelen er aldri med i visningen),
+ * `new URL` aksepterer adressen, og verten er ikke tom.
+ */
+function urlHostForCard(token: string): string | null {
+  if (UNCLEAR_URL_CHARS.test(token)) return null;
+  const authorityStart = token.indexOf("://") + 3;
+  const firstSlash = token.indexOf("/", authorityStart);
+  const authorityArea = firstSlash === -1 ? token.slice(authorityStart) : token.slice(authorityStart, firstSlash);
+  if (authorityArea.split("@").length > 2) return null;
+  try {
+    const url = new URL(token);
+    return url.host === "" ? null : `${url.protocol}//${url.host}/REDACTED`;
+  } catch {
+    return null;
+  }
+}
+function keepUrlHosts(text: string): string {
+  return text.replace(URL_TOKEN, (token) => (scanForSecrets(token).findings.length === 0 ? token : (urlHostForCard(token) ?? "REDACTED")));
+}
+// Linjeskift er allerede blitt til mellomrom når dette kjøres (`visibleOnly`), så nøkkellinjene skilles av blanke.
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s+[A-Za-z0-9+/=]{16,}(?=\s|$))*/g;
+const PEM_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+function neutralizeUnterminatedPem(text: string): string {
+  return text.replace(PEM_BEGIN, (match, offset: number) => (PEM_END.test(text.slice(offset + match.length)) ? match : "REDACTED"));
+}
+const redactForCard = (text: string): string => redact(neutralizeUnterminatedPem(keepUrlHosts(text)));
+
 function parameterRound(input: string): string {
-  return neutralizeEntities(redact(visibleOnly(input, false)).replace(LINK_MARKUP, " ")).replace(/\s+/g, " ").trim();
+  return neutralizeEntities(redactForCard(visibleOnly(input, false)).replace(LINK_MARKUP, " ")).replace(/\s+/g, " ").trim();
 }
 
 function toFixpoint(raw: string, max: number, round: (text: string) => string): string {
@@ -131,14 +170,92 @@ const HIDDEN = /[\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\u0000-\u0008\u000b\u000c\u000e-\
  * lengre tekster)? Slike tegn har ingen plass i en parameter et råd foreslår, og de gjør at det eieren leser ikke er det som utføres. Begrenset dybde/antall noder - for stor eller for dyp struktur regnes som «ja» (fail-closed).
  */
 export function containsHiddenCharacters(value: unknown): boolean {
+  return findCardCharacterProblem(value) !== null;
+}
+
+/**
+ * WP-SECFIX1 fiksrunde 1 (F8): tegn som er usynlige eller nesten usynlige uten å ligge i `Cf`: fyll-tegn (hangul U+3164, U+FFA0, U+115F, U+1160), blank braille (U+2800), combining grapheme joiner (U+034F), khmer-vokaler uten visning
+ * (U+17B4, U+17B5), mongolske velgere (U+180B-U+180F) og variasjonsvelgere (U+FE00-U+FE0F, U+E0100-U+E01EF). U+FE0F tillates separat, og bare rett etter et piktogram.
+ * Fiksrunde 2 (F9): khitansk fyll-tegn (U+16FE4), tifinaghsk konsonantforbinder (U+2D7F) og musikalsk null-notehode (U+1D159) vises ikke i vanlige skrifter og ligger ikke i `Cf`. Listen er eksplisitt og ikke uttømmende:
+ * et nytt tegn uten visning føres inn her med en test.
+ */
+const EXTRA_INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x115f, 0x1160], [0x034f, 0x034f], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xfe00, 0xfe0f], [0xe0100, 0xe01ef],
+  [0x16fe4, 0x16fe4], [0x2d7f, 0x2d7f], [0x1d159, 0x1d159]
+];
+/** Kodepunktene stå som tall i kilden (aldri som selve tegnene): ingen usynlige tegn i filen. */
+const hasExtraInvisible = (text: string): boolean => {
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    if (EXTRA_INVISIBLE_RANGES.some(([lo, hi]) => code >= lo && code <= hi)) return true;
+  }
+  return false;
+};
+const UNASSIGNED = /\p{Cn}/u;
+const MARK_RUN_TOO_LONG = /\p{M}{4,}/u;
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+const ZWJ = 0x200d;
+const VS16 = 0xfe0f;
+const isSkinTone = (code: number): boolean => code >= 0x1f3fb && code <= 0x1f3ff;
+
+export type CardCharacterProblem = "hidden_characters" | "too_complex_for_card";
+
+/**
+ * Er teksten trygg å vise ordrett? ZWJ (U+200D) er lov KUN mellom to piktogrammer (familie-/yrkes-emoji, med VS16 eller hudtone foran) og aldri når `noJoiner` er satt (mottaker-, mål- og beløpsfelt); VS16 er lov bare rett etter et piktogram.
+ * Resten av `Cf` (LRM/RLM, bidi, nullbredde, tag-tegn), kontrolltegn, private-bruk, løse surrogater, linje-/avsnittsskilletegn, `EXTRA_INVISIBLE`, ikke-tilordnede kodepunkter (`Cn`) og mer enn tre kombinerende tegn på rad avvises.
+ * LRM/RLM avvises fortsatt (kjent begrensning: tekst med bare høyre-til-venstre-skrift kan ikke godkjennes via kortet når den trenger dem).
+ */
+function stringIsVisible(text: string, noJoiner: boolean): boolean {
+  const points = Array.from(text, (ch) => ch.codePointAt(0)!);
+  const kept: number[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const code = points[i]!;
+    if (code === ZWJ) {
+      if (noJoiner) return false;
+      let before = i - 1;
+      if (before >= 0 && (points[before] === VS16 || isSkinTone(points[before]!))) before -= 1;
+      const after = points[i + 1];
+      if (before < 0 || after === undefined || !PICTOGRAPH.test(String.fromCodePoint(points[before]!)) || !PICTOGRAPH.test(String.fromCodePoint(after))) return false;
+      continue;
+    }
+    if (code === VS16) {
+      const before = points[i - 1];
+      if (before === undefined || !PICTOGRAPH.test(String.fromCodePoint(before))) return false;
+      continue;
+    }
+    kept.push(code);
+  }
+  // Aldri `String.fromCodePoint(...kept)`: spredning gir `RangeError` når strengen har ca. 125 000 kodepunkter eller mer (fiksrunde 2, F2). Vakten svarer riktig uansett størrelse.
+  const rest = kept.map((code) => String.fromCodePoint(code)).join("");
+  return !(HIDDEN.test(rest) || hasExtraInvisible(rest) || UNASSIGNED.test(rest) || MARK_RUN_TOO_LONG.test(rest));
+}
+
+/**
+ * Inneholder verdien (rekursivt, nøkler OG strenger) tegn som gjør at kortet ikke kan vise det som utføres ordrett (`hidden_characters`), eller er strukturen for dyp (over 12 nivåer) eller for stor (over 2000 noder)
+ * (`too_complex_for_card`, egen kode: det er ikke et tegnproblem)? Toppnivånøkler i `CARD_RECIPIENT/TARGET/AMOUNT_KEYS` tillater aldri ZWJ, heller ikke nøstet. Fail-closed.
+ */
+export function findCardCharacterProblem(value: unknown): CardCharacterProblem | null {
   const state = { nodes: 0 };
-  const walk = (v: unknown, depth: number): boolean => {
+  const walk = (v: unknown, depth: number, noJoiner: boolean): CardCharacterProblem | null => {
     state.nodes += 1;
-    if (state.nodes > 2000 || depth > 12) return true;
-    if (typeof v === "string") return HIDDEN.test(v);
-    if (Array.isArray(v)) return v.some((item) => walk(item, depth + 1));
-    if (typeof v === "object" && v !== null) return Object.keys(v).some((k) => HIDDEN.test(k) || walk((v as Record<string, unknown>)[k], depth + 1));
-    return false;
+    if (state.nodes > 2000 || depth > 12) return "too_complex_for_card";
+    if (typeof v === "string") return stringIsVisible(v, noJoiner) ? null : "hidden_characters";
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const problem = walk(item, depth + 1, noJoiner);
+        if (problem !== null) return problem;
+      }
+      return null;
+    }
+    if (typeof v === "object" && v !== null) {
+      for (const k of Object.keys(v)) {
+        if (!stringIsVisible(k, true)) return "hidden_characters";
+        const strict = noJoiner || (depth === 0 && (CARD_RECIPIENT_KEYS.includes(k) || CARD_TARGET_KEYS.includes(k) || CARD_AMOUNT_KEYS.includes(k)));
+        const problem = walk((v as Record<string, unknown>)[k], depth + 1, strict);
+        if (problem !== null) return problem;
+      }
+    }
+    return null;
   };
-  return walk(value, 0);
+  return walk(value, 0, false);
 }

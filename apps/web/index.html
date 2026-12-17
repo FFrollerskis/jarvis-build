@@ -109,6 +109,10 @@
   .confirm .title { font-weight:700; font-size:12px; color: var(--warn); text-transform:uppercase; letter-spacing:0.1em; margin-bottom:4px; font-family: var(--mono); }
   .confirm .what { font-size:14px; margin-bottom:8px; }
   .confirm .detail { font-size:13px; color: var(--text-dim); margin-bottom:8px; }
+  /* WP-SECFIX1: de bundne detaljene vises som ren tekst, en linje per felt; en lang verdi foldes sammen med lengden og kan åpnes. */
+  .confirm .detail .detail-line { white-space: pre-wrap; overflow-wrap:anywhere; font-family: var(--mono); font-size:12px; margin-bottom:3px; }
+  .confirm .detail .detail-toggle, .confirm button.detail-toggle { background:none; border:0; padding:0 2px; color: var(--accent); text-decoration:underline; cursor:pointer; font-size:12px; font-weight:400; }
+  .confirm .taint-note { font-size:12px; color: var(--warn); margin-bottom:6px; }
   .confirm .what code { font-size:12px; font-family: var(--mono); background: rgba(0,0,0,0.35); border:1px solid var(--border); border-radius:5px; padding:1px 5px; }
   .confirm .actions { display:flex; gap:8px; flex-wrap:wrap; }
   .confirm button { border:0; border-radius:9px; padding:7px 14px; font-weight:700; cursor:pointer; font-size:13px; font-family:inherit; }
@@ -448,6 +452,38 @@
     const verb = Object.keys(labels).find((k) => (action || "").startsWith(k));
     return (verb ? labels[verb] + " " : "kjøre " + (action || "") + " i ") + (id || "").replace(/_/g, " ");
   }
+  /**
+   * WP-SECFIX1 (L1/L2): de BUNDNE detaljene (mottaker, mål, beløp og alle øvrige felt, bygd av serveren) vises som ren tekst, én linje per felt - ALDRI som HTML. En lang verdi foldes sammen med lengden («N tegn totalt») og eieren kan
+   * åpne hele linjen; alle felt står alltid synlige, så et langt felt skjuler aldri et annet.
+   */
+  const BOUND_DETAIL_FOLD = 200;
+  /** F10: linjer for mottaker, mål, beløp (og masseinnholdets sammendrag) foldes ALDRI: det som sier hvem/hva/hvor mye skal alltid stå i sin helhet. */
+  const BOUND_DETAIL_NOFOLD = /^(Mottaker|Mål|Beløp|Innhold) \(/;
+  function fillBoundDetail(container, detail) {
+    container.textContent = "";
+    String(detail).split("\n").forEach(function (line) {
+      const row = document.createElement("div");
+      row.className = "detail-line";
+      const text = document.createElement("span");
+      row.appendChild(text);
+      if (line.length > BOUND_DETAIL_FOLD && !BOUND_DETAIL_NOFOLD.test(line)) {
+        let folded = true;
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "detail-toggle";
+        const apply = function () {
+          text.textContent = folded ? line.slice(0, BOUND_DETAIL_FOLD) + " … (" + line.length + " tegn totalt) " : line + " ";
+          toggle.textContent = folded ? "Vis hele" : "Skjul";
+        };
+        toggle.addEventListener("click", function () { folded = !folded; apply(); });
+        apply();
+        row.appendChild(toggle);
+      } else {
+        text.textContent = line;
+      }
+      container.appendChild(row);
+    });
+  }
   function addConfirmation(c) {
     const card = document.createElement("div");
     card.className = "confirm";
@@ -455,11 +491,13 @@
     card.innerHTML =
       '<div class="title">Venter på din godkjenning</div>' +
       '<div class="what">Charlie vil <b>' + escapeHtml(toolHuman(c.tool)) + "</b> <code>" + escapeHtml(c.tool || "") + "</code></div>" +
+      (c.taint_note ? '<div class="taint-note"></div>' : "") +
       (c.detail ? '<div class="detail"></div>' : "") +
       '<div class="actions"><button type="button" class="approve">Godkjenn og utfør</button><button type="button" class="reject">Avvis</button></div>' +
       '<div class="result"></div>';
-    // M4: det handlingen faktisk gjør (fra de bundne parameterne) - satt som ren tekst, aldri som HTML.
-    if (c.detail) card.querySelector(".detail").textContent = String(c.detail);
+    // WP-SECFIX1 (F3-4, L10): taint-grunnen (verktøy-id-er, aldri ekstern tekst) og det handlingen faktisk gjør (de bundne parameterne) - satt som ren tekst, aldri som HTML.
+    if (c.taint_note) card.querySelector(".taint-note").textContent = "Advarsel: " + String(c.taint_note) + ".";
+    if (c.detail) fillBoundDetail(card.querySelector(".detail"), c.detail);
     log.appendChild(card);
     scrollDown();
   }
@@ -495,7 +533,7 @@
     }
   }
   log.addEventListener("click", (e) => {
-    const btn = e.target.closest(".confirm button");
+    const btn = e.target.closest(".confirm button.approve, .confirm button.reject");
     if (!btn) return;
     const card = btn.closest(".confirm");
     void decideConfirmation(card, btn.classList.contains("approve") ? "approve" : "reject");

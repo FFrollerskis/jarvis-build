@@ -86,6 +86,7 @@
       { "id": "modules/model-gateway/src/model-gateway.ts::ModelGateway.resultTickets", "key": "resultatobjekt" },
       { "id": "modules/situations/src/advisory-lock.ts::<module>.gates", "key": "pool-objekt" },
       { "id": "modules/tool-gateway/src/live-transports.ts::<module>.githubErrorDetails", "key": "feilobjekt" },
+      { "id": "modules/tool-gateway/src/mesh-bridge.ts::<module>.EXECUTOR_CARD_CALLS", "key": "kall-objekt (executorens eget kall; identitet, ikke innhold; WP-SECFIX1 F12)" },
       { "id": "modules/tool-gateway/src/oauth-refresh.ts::<module>.liveCaches", "key": "WeakRef til cache-objektet" },
       { "id": "modules/watchdog/src/backup.ts::<module>.EXACT_POOLS", "key": "pool-proxy-objekt" },
       { "id": "apps/api/src/http-guard.ts::<module>.bodyGuards", "key": "forespørselsobjekt" },

@@ -245,9 +245,13 @@ describe("fuzz (Unicode: bidi, nullbredde, kombinerende tegn, surrogater, markup
   it("containsHiddenCharacters er sann for HVER streng som inneholder minst ett usynlig tegn, og usann når alle er fjernet", () => {
     const next = rng(99);
     for (let i = 0; i < 2000; i++) {
-      const raw = fuzzString(next);
+      // WP-SECFIX1 (F8): ZWJ mellom to piktogrammer og VS16 rett etter et piktogram er nå tillatt (emoji-sekvenser), så de fjernes ikke her; i tillegg fjernes `Cn`, de nesten usynlige tegnene og kombinerende tegn utover tre på rad.
+      const vs16 = String.fromCodePoint(0xfe0f);
+      const zwj = String.fromCodePoint(0x200d);
+      const raw = fuzzString(next).replace(new RegExp(`(?<=\\p{Extended_Pictographic}(?:[\\u{1f3fb}-\\u{1f3ff}]|${vs16})?)${zwj}(?=\\p{Extended_Pictographic})`, "gu"), "").replace(new RegExp(`(?<=\\p{Extended_Pictographic})${vs16}`, "gu"), "");
+      const extraInvisible = new RegExp(`[${[[0x115f, 0x1160], [0x34f, 0x34f], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xfe00, 0xfe0f], [0xe0100, 0xe01ef]].map(([lo, hi]) => `${String.fromCodePoint(lo!)}-${String.fromCodePoint(hi!)}`).join("")}]`, "gu");
       // eslint-disable-next-line no-control-regex -- kontrolltegnene er nettopp det som fjernes
-      const stripped = raw.replace(/[\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "");
+      const stripped = raw.replace(/[\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Cn}]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "").replace(extraInvisible, "").replace(/(\p{M}{3})\p{M}+/gu, "$1");
       expect(containsHiddenCharacters(stripped), JSON.stringify(stripped.slice(0, 80))).toBe(false);
       if (stripped !== raw) expect(containsHiddenCharacters(raw), JSON.stringify(raw.slice(0, 80))).toBe(true);
     }
