@@ -889,15 +889,29 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8
     await clean();
   });
 
-  it("F6 (c) PINNET OG KJENT: en visning som er medlem av en utvidelse er unntatt fra unmanaged_relation (utvidelser lager egne visninger i public); samme visning uten medlemskap flagges (Q10)", async () => {
+  /**
+   * Fixturen under pinner et DOKUMENTERT, utsatt hull; endres sammen med runbooken (§12c, F6 c, `DEFERRED`): `unmanaged_relation` unntar relasjoner som hører til en installert utvidelse. Hjelperen lar en visning som testen selv har laget
+   * stå som medlem av en utvidelse som alltid finnes i klyngen mens `during` kjører, og setter den tilbake etterpå; den finnes kun for å vise dagens oppførsel av beviset, ikke for å beskrive en fremgangsmåte.
+   */
+  async function whileOwnedByAnExtension(relation: string, during: () => Promise<void>): Promise<void> {
+    await exec([`ALTER EXTENSION plpgsql ADD VIEW ${relation}`]);
+    try {
+      await during();
+    } finally {
+      await exec([`ALTER EXTENSION plpgsql DROP VIEW ${relation}`]);
+    }
+  }
+
+  it("F6 (c) PINNET OG KJENT (pinner et DOKUMENTERT, utsatt hull; endres sammen med runbooken): en visning som er medlem av en utvidelse er unntatt fra unmanaged_relation (utvidelser lager egne visninger i public); samme visning uten medlemskap flagges (Q10)", async () => {
     await exec(["CREATE VIEW public.mc8b_ext_view AS SELECT 1 AS x"]);
     try {
       const flagged = await runPostRestoreIsolation(scratchRunner, scratchDb);
       expect(flagged.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "mc8b_ext_view" }));
-      await exec(["ALTER EXTENSION plpgsql ADD VIEW public.mc8b_ext_view"]);
-      await clean(); // dagens oppførsel (DEFERRED): utvidelsesmedlemmer er unntatt, se runbooken
+      await whileOwnedByAnExtension("public.mc8b_ext_view", async () => {
+        await clean(); // dagens oppførsel (DEFERRED): utvidelsesmedlemmer er unntatt, se runbooken
+      });
     } finally {
-      await exec(["ALTER EXTENSION plpgsql DROP VIEW public.mc8b_ext_view", "DROP VIEW public.mc8b_ext_view"]);
+      await exec(["DROP VIEW public.mc8b_ext_view"]);
     }
     await clean();
   });
