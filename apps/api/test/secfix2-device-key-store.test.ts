@@ -43,6 +43,35 @@ interface TabOptions {
   removeNoop?: boolean;
   challenge?: string;
   challengeStatus?: number;
+  /** Erstatter `crypto` i siden (se `cryptoWithFailingVerify`). */
+  cryptoOverride?: unknown;
+}
+
+/** En `crypto` der de første `failures` kallene til `subtle.verify` gir `false` (alt annet er ekte WebCrypto): lar en test tvinge selvtesten av nøkkelparet til å feile uten en ødelagt nøkkel (Node avviser en JWK med feil `d`). */
+function cryptoWithFailingVerify(failures: number): unknown {
+  let remaining = failures;
+  const subtle = new Proxy(webcrypto.subtle, {
+    get(target, prop) {
+      if (prop === "verify") {
+        return async (...args: Parameters<typeof target.verify>): Promise<boolean> => {
+          if (remaining > 0) {
+            remaining -= 1;
+            return false;
+          }
+          return target.verify(...args);
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+  return {
+    subtle,
+    getRandomValues: <T extends ArrayBufferView>(array: T): T => {
+      webcrypto.getRandomValues(array as unknown as Uint8Array);
+      return array;
+    }
+  };
 }
 
 function openTab(options: TabOptions = {}): Tab {
@@ -54,7 +83,7 @@ function openTab(options: TabOptions = {}): Tab {
   const context = vm.createContext({
     document,
     indexedDB: idb,
-    crypto: webcrypto,
+    crypto: options.cryptoOverride ?? webcrypto,
     TextEncoder,
     btoa,
     localStorage: {
@@ -205,6 +234,26 @@ describe("flytting fra localStorage: samme offentlige nøkkel, sletting først e
     expect(banner?.textContent).toBe(loaded.notice);
   });
 
+  it("den eldre nøkkelen må signere og verifisere FØR noe skrives til IndexedDB: består den ikke selvtesten, ligger det ingen post der, ingenting slettes, og den gamle oppførselen brukes med melding", async () => {
+    const legacy = legacyKey();
+    const tab = openTab({ storage: new Map([[LEGACY, legacy.json]]), cryptoOverride: cryptoWithFailingVerify(1) });
+    const loaded = await tab.key.loadOrCreate();
+    expect(loaded).toMatchObject({ legacy: true, migrated: false, publicKeyPem: legacy.pem });
+    expect(loaded.notice).toContain("kunne ikke flyttes");
+    expect(tab.idb.record(), "ingen post skal skrives før selvtesten har bestått").toBeUndefined();
+    expect(tab.storage.get(LEGACY)).toBe(legacy.json);
+    expect(tab.removals).toEqual([]);
+  });
+
+  it("kontroll: uten den tvungne feilen består selvtesten og flyttingen går gjennom (samme oppsett)", async () => {
+    const legacy = legacyKey();
+    const tab = openTab({ storage: new Map([[LEGACY, legacy.json]]), cryptoOverride: cryptoWithFailingVerify(0) });
+    const loaded = await tab.key.loadOrCreate();
+    expect(loaded).toMatchObject({ legacy: false, migrated: true, publicKeyPem: legacy.pem });
+    expect(tab.idb.record()).toMatchObject({ publicKeyPem: legacy.pem });
+    expect(tab.storage.has(LEGACY)).toBe(false);
+  });
+
   it("IndexedDB kan ikke åpnes og en eldre nøkkel finnes: gammel oppførsel med melding, oppføringen urørt", async () => {
     const legacy = legacyKey();
     const idb = new FakeIndexedDb();
@@ -344,6 +393,24 @@ describe("IndexedDB utilgjengelig uten eldre nøkkel: ingen reserve som lagrer e
     const api = vm.runInContext("JarvisDeviceKey", missing) as KeyApi;
     const err = await errorOf(api.loadOrCreate());
     expect(err?.code).toBe("device_key_store_unavailable");
+  });
+});
+
+describe("det eksporterte objektet", () => {
+  it("er frosset (også lagringsnøklene): en annen side-kode kan ikke bytte ut loadOrCreate eller signChallenge", () => {
+    const tab = openTab();
+    expect(Object.isFrozen(tab.key)).toBe(true);
+    expect(Object.isFrozen(tab.key.storageKeys)).toBe(true);
+    const before = { load: tab.key.loadOrCreate, sign: tab.key.signChallenge };
+    for (const name of ["loadOrCreate", "signChallenge"] as const) {
+      try {
+        (tab.key as unknown as Record<string, unknown>)[name] = () => null;
+      } catch {
+        // streng modus kaster; sloppy modus gjør ingenting. Begge er greit så lenge verdien er uendret.
+      }
+    }
+    expect(tab.key.loadOrCreate).toBe(before.load);
+    expect(tab.key.signChallenge).toBe(before.sign);
   });
 });
 

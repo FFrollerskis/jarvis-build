@@ -205,6 +205,16 @@ describe("staticPageHeaders: connect-src bærer kun eksakte kilder", () => {
     expect(csp).not.toMatch(/\*/);
   });
 
+  it("script-src og style-src bærer KUN nonce: verken unsafe-inline eller unsafe-eval, og ingen andre kilder", () => {
+    const csp = staticPageHeaders("N0nce", voiceGatewayConnectSources("192.0.2.11:3010", ["voice.example:4020"]))["content-security-policy"] as string;
+    const directives = csp.split("; ");
+    expect(directives).toContain("script-src 'nonce-N0nce'");
+    expect(directives).toContain("style-src 'nonce-N0nce'");
+    expect(directives).toContain("default-src 'none'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).not.toContain("unsafe-eval");
+  });
+
   it("serverens kilde har ingen jokertegn-literal for gatewayen lenger", () => {
     const source = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
     expect(source).not.toContain("ws://*:3020");

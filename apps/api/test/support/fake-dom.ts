@@ -19,6 +19,8 @@ export class FakeElement {
   readonly history: string[] = [];
   /** CSSOM-stil (`el.style.x = ...`): kun lagring, ingen beregning. */
   readonly style: Record<string, string> = {};
+  /** `data-*`-attributter via `el.dataset.x = ...`: kun lagring. */
+  readonly dataset: Record<string, string> = {};
   private readonly attrs = new Map<string, string>();
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
   private ownText = "";
@@ -86,6 +88,14 @@ export class FakeDocument {
     const meta = /<meta name="jarvis-owner" content="([^"]*)">/.exec(html)?.[1];
     if (meta) this.owner = { content: meta.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
   }
+
+  /** Sidene som lytter på `visibilitychange` m.m. (kun lagring; testene utløser dem ikke). */
+  hidden = false;
+  private readonly docListeners = new Map<string, Array<(event: unknown) => void>>();
+  addEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, [...(this.docListeners.get(type) ?? []), fn]); }
+  removeEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, (this.docListeners.get(type) ?? []).filter((f) => f !== fn)); }
+  /** Ingen selektormotor: sidene som bruker `querySelectorAll` for tellere m.m. får en tom liste. */
+  querySelectorAll(_selector: string): FakeElement[] { return []; }
 
   register(el: FakeElement): void { this.byId.set(el.id, el); }
   unregister(el: FakeElement): void { if (this.byId.get(el.id) === el) this.byId.delete(el.id); }
@@ -224,7 +234,10 @@ export interface PageHarness {
  * Kjører ALLE inline-scriptene i `html` i rekkefølge (WP-SECFIX2: de delte skriptene som `renderStaticPage()` setter inn kommer først, sidens eget script sist) i ÉN vm-kontekst med den falske nettleseren.
  * `route` svarer på alle fetch-kall. `options.storage`/`options.idb` lar en test starte med forhåndsfylt lagring (f.eks. en eldre nøkkel i localStorage).
  */
-export function runPage(html: string, route: FetchRoute, options: { search?: string; confirm?: (text: string) => boolean; storage?: Map<string, string>; idb?: FakeIndexedDb } = {}): PageHarness {
+export function runPage(
+  html: string, route: FetchRoute,
+  options: { search?: string; confirm?: (text: string) => boolean; storage?: Map<string, string>; idb?: FakeIndexedDb; globals?: Record<string, unknown> } = {}
+): PageHarness {
   const document = new FakeDocument(html);
   const fetchCalls: FetchCall[] = [];
   const storage = options.storage ?? new Map<string, string>();
@@ -241,15 +254,30 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
     const status = answer.status ?? 200;
     return { ok: status >= 200 && status < 300, status, json: async () => answer.body, text: async () => JSON.stringify(answer.body) };
   };
+  const session = new Map<string, string>();
+  const windowObject: Record<string, unknown> = {
+    confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    scrollY: 0
+  };
+  // Siden kjører ikke i en ramme: `window.parent === window` (kommandoskallet er den eneste som ville sendt meldinger oppover).
+  windowObject["parent"] = windowObject;
   const context = vm.createContext({
     document, fetch: fakeFetch, crypto: webcrypto, TextEncoder, URLSearchParams, Date, JSON, Promise, Map, Set, Array, Object, String, Number, Error, Math, btoa, indexedDB: idb,
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); }, removeItem: (k: string) => { storage.delete(k); } },
-    location: { search: options.search ?? "", pathname: "/control", hash: "" },
+    sessionStorage: { getItem: (k: string) => session.get(k) ?? null, setItem: (k: string, v: string) => { session.set(k, v); }, removeItem: (k: string) => { session.delete(k); } },
+    location: { search: options.search ?? "", pathname: "/control", hash: "", origin: "http://localhost", protocol: "http:", hostname: "localhost", host: "localhost" },
     history: { replaceState: (_state: unknown, _title: string, url?: string) => { replacedUrls.push(String(url)); } },
     console,
-    window: { confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; } },
+    window: windowObject,
+    navigator: {},
+    requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0),
     setInterval: () => 0,
-    setTimeout
+    clearTimeout,
+    setTimeout,
+    // Test-spesifikke globaler (f.eks. en falsk `WebSocket` og `navigator.mediaDevices` for talesiden) overstyrer standardene over.
+    ...(options.globals ?? {})
   });
   for (const script of scripts) vm.runInContext(script, context);
   const waitFor = async (condition: () => boolean, message: string, timeoutMs = 4000) => {

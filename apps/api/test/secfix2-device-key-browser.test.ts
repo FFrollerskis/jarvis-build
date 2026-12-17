@@ -575,11 +575,11 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
         expect(outcome.fresh.body).toMatchObject({ ok: true, rotated: false });
         expect(await storedKey(world3, outcome.freshId)).not.toBeNull();
 
-        const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, any> }> => {
+        const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
           const r = await fetch(`${world3.baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-          return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, any> };
+          return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
         };
-        const sessionWith = async (id: string, jwk: Record<string, string>): Promise<{ status: number; body: Record<string, any> }> => {
+        const sessionWith = async (id: string, jwk: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }> => {
           const issued = await post("/devices/challenge", { device_id: id, purpose: "session" });
           const message = buildDeviceProofMessage({ purpose: "session", challenge: issued.body["challenge"] as string });
           const signature = nodeSign(null, Buffer.from(message, "utf8"), createPrivateKey({ key: jwk as never, format: "jwk" })).toString("base64");

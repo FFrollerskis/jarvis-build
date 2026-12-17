@@ -170,10 +170,10 @@ export interface DeviceProofBinding {
   readonly enrolled_key_sha256?: string;
 }
 
-/** Øvre grenser for utestående (ikke-forbrukte, ikke-utløpte) nonces. Minnet er aldri ubegrenset. */
-const MAX_OUTSTANDING_CHALLENGES = 5_000;
-const MAX_OUTSTANDING_CHALLENGES_PER_DEVICE = 10;
-const CHALLENGE_TTL_MS = 60_000;
+/** Øvre grenser for utestående (ikke-forbrukte, ikke-utløpte) nonces. Minnet er aldri ubegrenset. Eksportert slik at testene låser oppførselen mot SELVE konstantene (aldri kopierte tall). */
+export const MAX_OUTSTANDING_CHALLENGES = 5_000;
+export const MAX_OUTSTANDING_CHALLENGES_PER_DEVICE = 10;
+export const CHALLENGE_TTL_MS = 60_000;
 
 /** Det en innrulling/seeding oppgir om en enhet. `kind` er den eldre fritekst-etiketten (informativ, ALDRI autoritet); typen er `device_kind`. */
 export interface RegisterDeviceInput {
