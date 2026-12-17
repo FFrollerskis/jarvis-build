@@ -442,6 +442,21 @@ describe("renderReport: innhold", () => {
     expect(mods[1][3]).toContain("flask");
   });
 
+  it("tellingen viser hvor mange filer som har per-fil-hash tilbakeholdt (små filer, datadumper og funn), og teksten om binære filer lover ikke en hash for alle (fiksrunde 1, F2)", async () => {
+    const label = "Filer der per-fil-hash er tilbakeholdt (små filer, datadumper, funn)";
+    const all = await render(miniInv);
+    expect(new Map(tableWith(all.text, "Mål").rows).get(label)).toBe(String(miniInv.files.length));
+    const body = "lorem ipsum dolor sit amet\n".repeat(200);
+    const w = ws("report-f2");
+    writeTree(w.src, { "docs/big.md": body, "docs/small.md": "x\n", "export/contacts.csv": body, "src/big.js": body });
+    const inv = await inventoryOf(w.src);
+    expect(inv.files.filter((f) => f.sha256 !== null).map((f) => f.path)).toEqual(["docs/big.md", "src/big.js"]);
+    const { text } = await render(inv);
+    expect(new Map(tableWith(text, "Mål").rows).get(label)).toBe("2");
+    expect(text).not.toMatch(/størrelse, hash og magiske bytes/);
+    expect(text).toContain("tilbakeholdt");
+  });
+
   it("uten mapping står alle moduler som undecided og det sies; med mapping er avgjørelsene og tellingene riktige", async () => {
     const none = await render(miniInv);
     expect(none.text).toContain("mapping.json ble ikke oppgitt: alle moduler står som undecided");

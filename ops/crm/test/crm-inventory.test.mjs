@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as realFs from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -346,10 +347,11 @@ describe("tak: aldri stille avkorting", () => {
 
   it("grensene er inklusive: en fil på nøyaktig maxFileBytes leses, og lest sum kan nå nøyaktig maxTotalBytes", async () => {
     const w = ws("cap-boundaries");
-    writeTree(w.src, { "exact.txt": "e".repeat(50), "over.txt": "o".repeat(51) });
-    const inv = await inventoryOf(w.src, { maxFileBytes: 50 });
-    expect(byPath(inv, "exact.txt")).toMatchObject({ content: "text", size: 50, flags: [] });
-    expect(byPath(inv, "over.txt")).toMatchObject({ content: "unread", size: 51, flags: ["oversize_not_read"] });
+    // 4096 byte: filene er store nok til å få hash (fiksrunde 1, F2: kun filer på minst 4096 byte har hash), så flagglisten er uendret
+    writeTree(w.src, { "exact.txt": "e".repeat(4096), "over.txt": "o".repeat(4097) });
+    const inv = await inventoryOf(w.src, { maxFileBytes: 4096 });
+    expect(byPath(inv, "exact.txt")).toMatchObject({ content: "text", size: 4096, flags: [] });
+    expect(byPath(inv, "over.txt")).toMatchObject({ content: "unread", size: 4097, flags: ["oversize_not_read"] });
     expect(inv.truncation).toEqual([{ reason: "file_size_cap", count: 1 }]);
     const w2 = ws("cap-total-exact");
     writeTree(w2.src, { "a.txt": "a".repeat(100), "b.txt": "b".repeat(100), "c.txt": "c" });
@@ -363,8 +365,9 @@ describe("tak: aldri stille avkorting", () => {
 
   it("en nøkkel-lignende fil som ikke blir lest (for stor, tak nådd, lesefeil) har sha256 holdt tilbake også som flagg", async () => {
     const w = ws("cap-secret-unread");
-    writeTree(w.src, { ".env": "k".repeat(100), "ok.txt": "x\n" });
-    const tooBig = await inventoryOf(w.src, { maxFileBytes: 50 });
+    // ok.txt er over 4096 byte (hash, ingen flagg: fiksrunde 1, F2) og under taket; .env er over taket
+    writeTree(w.src, { ".env": "k".repeat(6000), "ok.txt": "x\n".repeat(2100) });
+    const tooBig = await inventoryOf(w.src, { maxFileBytes: 5000 });
     expect(byPath(tooBig, ".env")).toMatchObject({ category: "secret_candidate", content: "unread", sha256: null, flags: ["oversize_not_read", "sha256_withheld"] });
     const total = await inventoryOf(w.src, { maxTotalBytes: 50 });
     expect(byPath(total, ".env")).toMatchObject({ category: "secret_candidate", content: "unread", sha256: null, flags: ["sha256_withheld", "total_cap_not_read"] });
@@ -451,11 +454,12 @@ describe("filnavn fra en fiendtlig kilde", () => {
 });
 
 describe("innhold: tom, binær, ikke-UTF-8, UTF-16", () => {
-  it("0 byte: flagget empty, hash av tom streng, kategori etter navn; 0 byte med .png er binary_mismatch", async () => {
+  it("0 byte: flagget empty, ingen hash (filer under 4096 byte har den tilbakeholdt), kategori etter navn; 0 byte med .png er binary_mismatch", async () => {
     const w = ws("empty");
     writeTree(w.src, { "empty.js": "", "empty.png": "" });
     const inv = await inventoryOf(w.src);
-    expect(byPath(inv, "empty.js")).toMatchObject({ size: 0, content: "text", category: "source", flags: ["empty"], sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" });
+    // Før fiksrunde 1 (F2) stod hashen av den tomme strengen her (e3b0c442…); størrelsesregelen tilbakeholder nå også hashen av en tom fil.
+    expect(byPath(inv, "empty.js")).toMatchObject({ size: 0, content: "text", category: "source", flags: ["empty", "sha256_withheld"], sha256: null });
     expect(byPath(inv, "empty.png")).toMatchObject({ content: "binary_mismatch", category: "binary" });
   });
 
@@ -493,7 +497,8 @@ describe("hemmeligheter: kun sti, linje og type; aldri verdi", () => {
   it("et funn i innhold: type og linje, sha256 holdes tilbake, og verdien står ingen steder", async () => {
     const w = ws("secret-content");
     const s = plantedSecrets(7);
-    writeTree(w.src, { "config/settings.txt": `line one\n${s.token}\n`, "keys/id_rsa": `${s.pem}\n`, "app.env.sample": `${s.named}\n`, "clean.txt": "nothing\n" });
+    // clean.txt er over 4096 byte: kun en stor, ufarlig fil har hash (fiksrunde 1, F2)
+    writeTree(w.src, { "config/settings.txt": `line one\n${s.token}\n`, "keys/id_rsa": `${s.pem}\n`, "app.env.sample": `${s.named}\n`, "clean.txt": "nothing\n".repeat(600) });
     const inv = await inventoryOf(w.src);
     expect(inv.secret_findings).toEqual(
       expect.arrayContaining([
@@ -556,7 +561,8 @@ describe("hemmeligheter: kun sti, linje og type; aldri verdi", () => {
 
   it("nøkkel-/credential-lignende filnavn flagges uten å lese verdien, og sha256 holdes tilbake", async () => {
     const w = ws("secret-candidates");
-    writeTree(w.src, { ".env": "A=1\n", "id_rsa": "not really a key\n", "config/credentials.json": "{}\n", "certs/server.pem": "x\n", ".env.example": "A=\n" });
+    // .env.example er over 4096 byte: kun en stor, ufarlig fil har hash (fiksrunde 1, F2)
+    writeTree(w.src, { ".env": "A=1\n", "id_rsa": "not really a key\n", "config/credentials.json": "{}\n", "certs/server.pem": "x\n", ".env.example": "A=\n".repeat(1500) });
     const inv = await inventoryOf(w.src);
     expect(inv.categories.secret_candidate).toBe(4);
     for (const p of [".env", "id_rsa", "config/credentials.json", "certs/server.pem"]) expect(byPath(inv, p)).toMatchObject({ category: "secret_candidate", sha256: null, flags: ["sha256_withheld"] });
@@ -723,6 +729,85 @@ describe("moduler, manifester, rammeverk og lisenser", () => {
     writeTree(w.src, { "package.json": "{}\n", "src/main.js~": "a\n", "scratch~/n.txt": "b\n", "src/ok.js": "c\n", "tilde~mid/x.js": "d\n" });
     const inv = await inventoryOf(w.src);
     expect(inv.modules[0].possibly_retired).toEqual(["scratch~", "src/main.js~"]);
+  });
+});
+
+describe("per-fil sha256: tilbakeholdt for små filer og datadumper (fiksrunde 1, F2)", () => {
+  // En hash av en liten fil med lav entropi (et 8-sifret nummer, en e-postadresse) kan inverteres ved gjennomsøking: den er klartekst-ekvivalent og skal ikke stå i inventaret.
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const filler = (n) => "lorem ipsum dolor sit amet\n".repeat(Math.ceil(n / 27)).slice(0, n);
+
+  it("en liten fil (et 8-sifret nummer, en e-postadresse) har ingen hash i inventory.json, og hashen av innholdet står ikke i utdata", async () => {
+    const w = ws("sha-small");
+    const files = { "tiny.txt": "12345678\n", "tiny-nonl.txt": "12345678", "mail.txt": "owner@example.invalid\n", "deep/er/note.md": "kort\n" };
+    writeTree(w.src, files);
+    const inv = await inventoryOf(w.src);
+    expect(inv.files).toHaveLength(4);
+    for (const f of inv.files) {
+      expect(f.sha256, f.path).toBeNull();
+      expect(f.flags, f.path).toContain("sha256_withheld");
+    }
+    const text = canonicalJson(inv);
+    for (const content of Object.values(files)) expect(text).not.toContain(sha(content));
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("grensen er 4096 byte: 4095 byte har ingen hash, 4096 og 4097 har riktig sha256; tom fil har ingen", async () => {
+    const w = ws("sha-boundary");
+    const files = { "n4095.txt": filler(4095), "n4096.txt": filler(4096), "n4097.txt": filler(4097), "n1.txt": "x", "n0.txt": "" };
+    writeTree(w.src, files);
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "n4095.txt")).toMatchObject({ size: 4095, sha256: null });
+    expect(byPath(inv, "n4095.txt").flags).toEqual(["sha256_withheld"]);
+    for (const p of ["n4096.txt", "n4097.txt"]) {
+      expect(byPath(inv, p).sha256, p).toBe(sha(files[p]));
+      expect(byPath(inv, p).flags, p).toEqual([]);
+    }
+    expect(byPath(inv, "n1.txt")).toMatchObject({ sha256: null, flags: ["sha256_withheld"] });
+    expect(byPath(inv, "n0.txt")).toMatchObject({ size: 0, sha256: null, flags: ["empty", "sha256_withheld"] });
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("en stor, ufarlig fil har hash i hver kategori som ikke er datadump (kilde, konfig, dokument, UI, test, migrasjon, API, lisens, tillatt binær)", async () => {
+    const w = ws("sha-large");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(5000, 1)]);
+    const files = { "src/big.js": filler(5000), "cfg/big.yaml": filler(5000), "docs/big.md": filler(5000), "ui/big.css": filler(5000), "tests/big.test.js": filler(5000), "db/migrations/001_big.sql": filler(5000), "api/big.proto": filler(5000), LICENSE: filler(5000), "assets/big.png": png };
+    writeTree(w.src, files);
+    const inv = await inventoryOf(w.src);
+    expect(Object.keys(inv.categories).filter((c) => inv.categories[c] > 0).sort()).toEqual(["api_definition", "binary", "config", "doc", "licence", "migration", "source", "test", "ui"]);
+    expect(inv.files).toHaveLength(Object.keys(files).length);
+    for (const [p, content] of Object.entries(files)) {
+      expect(byPath(inv, p).sha256, p).toBe(sha(content));
+      expect(byPath(inv, p).flags, p).toEqual([]);
+    }
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("en datadump har aldri hash, heller ikke når den er stor (CSV, TSV, ndjson, jsonl, LDIF, VCF, ICS, SQL-dump, sqlite)", async () => {
+    const w = ws("sha-dump");
+    const sqlite = Buffer.concat([Buffer.from("SQLite format 3\0"), Buffer.alloc(6000, 3)]);
+    const files = { "x/contacts.csv": filler(6000), "x/rows.tsv": filler(6000), "x/events.ndjson": filler(6000), "x/events.jsonl": filler(6000), "x/dir.ldif": filler(6000), "x/people.vcf": filler(6000), "x/cal.ics": filler(6000), "x/all.sql": filler(6000), "x/app.sqlite": sqlite };
+    writeTree(w.src, files);
+    const inv = await inventoryOf(w.src);
+    expect(inv.categories.data_dump).toBe(Object.keys(files).length);
+    for (const f of inv.files) {
+      expect(f.size, f.path).toBeGreaterThanOrEqual(4096);
+      expect(f.category, f.path).toBe("data_dump");
+      expect(f.sha256, f.path).toBeNull();
+      expect(f.flags, f.path).toContain("sha256_withheld");
+    }
+    const text = canonicalJson(inv);
+    for (const content of [filler(6000), sqlite]) expect(text).not.toContain(sha(content));
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("filer med funn eller hemmelighetslignende navn har fortsatt ingen hash, også når de er store (som før)", async () => {
+    const w = ws("sha-secrets-large");
+    writeTree(w.src, { "docs/leak.txt": `${filler(5000)}\n${plantedSecrets(41).token}\n`, ".env": filler(5000), "docs/ok.md": filler(5000) });
+    const inv = await inventoryOf(w.src);
+    expect(byPath(inv, "docs/leak.txt")).toMatchObject({ sha256: null });
+    expect(byPath(inv, ".env")).toMatchObject({ sha256: null, category: "secret_candidate" });
+    expect(byPath(inv, "docs/ok.md").sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 

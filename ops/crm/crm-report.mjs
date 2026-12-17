@@ -177,7 +177,7 @@ export function applyMapping(inventory, raw, componentIds) {
 
 const NOT_ANALYSED_TEXT = Object.freeze({
   git_history: "Git-historikk er ikke skannet (kun filene i arbeidskatalogen).",
-  binary_contents: "Innholdet i binære filer er ikke skannet (kun navn, størrelse, hash og magiske bytes).",
+  binary_contents: "Innholdet i binære filer er ikke skannet (kun navn, størrelse og magiske bytes; hash kun for filer på minst 4096 byte som ikke er datadumper).",
   archives_not_opened: "Arkiver (zip, tar og lignende) er ikke åpnet.",
   runtime_behaviour: "Kjøretidsoppførsel er ikke undersøkt: ingenting fra mappen er kjørt, installert eller importert.",
   semantic_meaning: "Betydningen av kode, tabeller og felt er ikke tolket: kategorier og kandidater er mønstre og navn.",
@@ -237,6 +237,7 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
         ["Spesialfiler (aldri åpnet)", num(t.special_files)],
         ["Ulesbare oppføringer", num(t.unreadable)],
         ["Filer som ikke ble lest", num(t.unscanned)],
+        ["Filer der per-fil-hash er tilbakeholdt (små filer, datadumper, funn)", num(inv.files.filter((f) => f.flags.includes("sha256_withheld")).length)],
         ["Hemmelighetsfunn (kun sti, linje og type)", num(t.findings)]
       ]
     ),

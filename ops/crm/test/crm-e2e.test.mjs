@@ -64,7 +64,7 @@ describe("kjeden med hemmeligheter plantet overalt (alle tre verktøyene som egn
       ".env": `${S[4].named}\n`,
       "lic/package.json": JSON.stringify({ name: "lic", license: S[5].token }),
       "db/schema.sql": `CREATE TABLE ${S[6].token} (id int);\nCREATE TABLE customers (id int);\n`,
-      "reports/NOTES.md": "ingenting her\n"
+      "reports/NOTES.md": "ingenting her\n".repeat(400)
     });
     srcBefore = snapshot(w.src);
     statBefore = statSnapshot(w.src);

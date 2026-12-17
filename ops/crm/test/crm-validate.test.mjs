@@ -31,7 +31,9 @@ describe("validateInventory: strengt mot lukkede lister, tellere og innholdshash
   let base;
   beforeAll(async () => {
     const w = ws("validate-base");
-    writeTree(w.src, { ...miniCrm(), "node_modules/dep/x.js": "x\n", "tok.txt": `${plantedSecrets(21).token}\n`, ".env": "A=1\n", "package-lock.json": "{}\n" });
+    // To store, ufarlige filer (fiksrunde 1, F2): `docs/big.md` har hash, og `export/contacts.csv` (datadump) har ingen, selv om den er over 4096 byte.
+    const filler = "lorem ipsum dolor sit amet\n".repeat(200);
+    writeTree(w.src, { ...miniCrm(), "node_modules/dep/x.js": "x\n", "tok.txt": `${plantedSecrets(21).token}\n`, ".env": "A=1\n", "package-lock.json": "{}\n", "docs/big.md": filler, "export/contacts.csv": filler });
     link("README.md", join(w.src, "alias.md"));
     expect(spawnSync("mkfifo", [join(w.src, "pipe")]).status).toBe(0);
     base = await inventoryOf(w.src, {}, {
@@ -90,6 +92,9 @@ describe("validateInventory: strengt mot lukkede lister, tellere og innholdshash
     ["sha256 ikke hex", (i) => { i.files[0].sha256 = "zz"; }],
     ["sha256 mangler uten grunn", (i) => { const f = i.files.find((x) => x.sha256 !== null); f.sha256 = null; }],
     ["sha256 på tilbakeholdt fil", (i) => { const f = i.files.find((x) => x.flags.includes("sha256_withheld")); f.sha256 = "0".repeat(64); }],
+    // Fiksrunde 1, F2: en liten fil og en datadump skal aldri ha hash, heller ikke når flagget er fjernet (da er det eneste som avviser dem størrelses- og kategorikontrollen).
+    ["sha256 på liten fil (flagget fjernet)", (i) => { const f = i.files.find((x) => x.path === "README.md"); f.sha256 = "0".repeat(64); f.flags = f.flags.filter((x) => x !== "sha256_withheld"); }],
+    ["sha256 på datadump over 4096 byte (flagget fjernet)", (i) => { const f = i.files.find((x) => x.path === "export/contacts.csv"); f.sha256 = "0".repeat(64); f.flags = f.flags.filter((x) => x !== "sha256_withheld"); }],
     ["fil med ekstra nøkkel", (i) => { i.files[0].extra = 1; }],
     ["symlenke ukjent klasse", (i) => { i.symlinks[0].class = "weird"; }],
     ["symlenke ukjent modul", (i) => { i.symlinks[0].module = "no/such"; }],

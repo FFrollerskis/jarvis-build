@@ -5,7 +5,7 @@
 // Ubetrodd inndata: ingen sti, intet filnavn og intet filinnhold styrer noe utover å bli registrert. Symlenker følges aldri (de registreres; en lenke ut av roten er et funn), spesialfiler (FIFO, socket, enhet) åpnes aldri, kataloger for avhengigheter,
 // byggutdata og versjonskontroll vandres ikke inn i (én rad hver), og hvert tak (dybde, antall oppføringer, filstørrelse, lest sum, funn, kandidater) gir en EKSPLISITT `truncated`-markering: aldri stille avkorting.
 // Hemmeligheter: den FELLES skanneren (`modules/core/src/services/secret-scan.ts`) via dynamisk import; kan den ikke lastes, feiler verktøyet lukket. Kun sti, linjenummer og funntype registreres, aldri verdi eller utdrag, og sha256 for en fil med funn (eller et
-// nøkkel-/credential-lignende navn) holdes tilbake. Alt som kommer fra kilden og havner i utdata redigeres av skanneren og får kontroll-/bidi-tegn skrevet som escape; hele utdatateksten skannes en gang til før den skrives.
+// nøkkel-/credential-lignende navn), for en fil under 4096 byte (en hash av en liten fil med lav entropi kan gjettes ut) og for en datadump holdes tilbake. Alt som kommer fra kilden og havner i utdata redigeres av skanneren og får kontroll-/bidi-tegn skrevet som escape; hele utdatateksten skannes en gang til før den skrives.
 // Alt er «kandidater»: verktøyet tolker ikke innholdet (kategorier, språk- og rammeverkstegn og kandidatlister er lukkede lister og mønstre). Samme kilde gir byte-lik `inventory.json` (sortert, ingen tidsstempler, ingen absolutte stier).
 // Exit: 0 = skrevet og komplett, 3 = skrevet, men AVKORTET (se `truncated`), 2 = kan ikke kjøre eller nektet (ingenting skrevet).
 import { Buffer, isUtf8 } from "node:buffer";
@@ -130,6 +130,8 @@ const JSON_DEP_SECTIONS = { "package.json": ["dependencies", "devDependencies", 
 
 /** Kjente lisens-id-er (liten SPDX-liste). Alt annet i et license-felt er «ukjent» (UNLICENSED, uttrykk, fritekst): verktøyet tolker ikke lisenser. */
 const KNOWN_LICENCE_IDS = setOf("MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MPL-2.0 0BSD Unlicense CC0-1.0 GPL-2.0 GPL-3.0 LGPL-2.1 LGPL-3.0 AGPL-3.0 GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later AGPL-3.0-only AGPL-3.0-or-later");
+/** Filer under denne størrelsen (og datadumper, uansett størrelse) får ALDRI per-fil-hash: en sha256 av en liten fil med lav entropi (et nummer, en e-postadresse, et navn) kan gjettes ut og er da klartekst-ekvivalent. */
+const SHA256_MIN_BYTES = 4096;
 const LICENCE_FILE_RE = /^(licen[cs]e|copying|copyright|notice|unlicense|patents)([._-].*)?$/i;
 const RETIRED_RE = /(^|[._-])(old|legacy|deprecated|backup|bak|archive|archived|unused|obsolete|tmp|temp|copy|orig)([._-]|$)/i;
 
@@ -572,7 +574,7 @@ export function buildInventory(opts, deps = {}) {
           extra.licences = m.licences.map((v) => safe(v));
         }
       }
-      if (hasFindings || ep.kinds.length > 0 || category === "secret_candidate") flags.add("sha256_withheld");
+      if (hasFindings || ep.kinds.length > 0 || category === "secret_candidate" || category === "data_dump" || size < SHA256_MIN_BYTES) flags.add("sha256_withheld");
       else sha256 = sha256Hex(rd.buf);
     } else {
       category = classifyEntry({ segs: rawSegs, size, content: "unread" });
@@ -834,6 +836,7 @@ export function validateInventory(inv) {
     if (!flags.every((x) => inSet(FILE_FLAGS, x)) || new Set(flags).size !== flags.length) throw new InventoryError(`${where}.flags: utenfor listen`);
     if (f.sha256 !== null && !isHex64(f.sha256)) throw new InventoryError(`${where}.sha256: ugyldig`);
     if ((f.sha256 === null) !== (f.content === "unread" || flags.includes("sha256_withheld"))) throw new InventoryError(`${where}.sha256: stemmer ikke med innholdsklasse og flagg`);
+    if (f.sha256 !== null && (f.size < SHA256_MIN_BYTES || f.category === "data_dump")) throw new InventoryError(`${where}.sha256: skal holdes tilbake for små filer og datadumper`);
     counts[f.category] += 1;
     bytes += f.size;
     if (f.content === "unread") unread += 1;
