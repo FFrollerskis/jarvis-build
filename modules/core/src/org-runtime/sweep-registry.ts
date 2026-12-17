@@ -1,7 +1,7 @@
 import { SweepFanoutSpecSchema, type SweepFanoutSpec } from "@jarvis/contracts";
 
 /**
- * WP-MC9 del a (A3): SVEIPREGISTERET SOM DATA. Én rad per fan-out-funksjon (`run*ForAllTenants`; 23 funksjoner i 22 filer, funnet på `main` 33a407cd). Raden sier hva sveipet GJØR (katalog, identitet, credentials, modell, mottaker), og avgjørelsen
+ * WP-MC9 del a (A3): SVEIPREGISTERET SOM DATA. Én rad per fan-out-funksjon (`run*ForAllTenants`; 24 funksjoner i 23 filer: 23 funnet på `main` 33a407cd i 22 filer, pluss EV11-sveipet som kom inn etter B1). Raden sier hva sveipet GJØR (katalog, identitet, credentials, modell, mottaker), og avgjørelsen
  * (`decision.ts`) bruker KUN disse feltene: en ny sveipfunksjon får ingen fan-out-regel før den står her (en vakt i `apps/api/test/wpmc9-guards.test.ts` feller et sveip uten rad og en rad uten sveip). Registeret er kilden systemregisteret (SYS-INT/CRIT1) senere skal lese; formatet er derfor enkelt og stabilt.
  *
  * Hver rad er klassifisert ved å LESE sveipkoden og tjenesten den kaller (ikke gjettet fra navnet); i tvil gjelder den STRENGESTE verdien (`owner_global`, `uses_model: true`, `audience: owner`). Hva klassifiseringen betyr for en EKSTERN org (D-41/D-64: egne org-er beholder dagens fan-out):
@@ -10,7 +10,7 @@ import { SweepFanoutSpecSchema, type SweepFanoutSpec } from "@jarvis/contracts";
  *  - `uses_model` betyr MODELLEGRESS (innhold sendes til en modell), ikke «bruker en vektortjeneste». En LOKAL-KUN embedding er ikke modellegress: `memory-reembed-sweep` kaller `assertLocalEmbedding` som første setning, og `vision-maintenance-sweep` fyller vektorer kun
  *    gjennom en lokal-kun leverandør (den lette kjøringen rører ingen embedding). Begge er derfor `uses_model: false` (fiksrunde 1, F3: en bevisst omklassifisering etter lesing av koden, ikke en svekket vakt). Kun `memory-retention-sweep` (LLM-kall for dagssammendrag)
  *    og `situation-sweep` (valgfri modellassistanse) er `uses_model: true`. Forbehold: lokalitet er leverandørens deklarerte egenskap pluss eierens oppsett; endepunktets privathet kontrolleres ved oppstart kun med `JARVIS_LOCAL_MODEL_URL_GUARD=on` (standard av);
- *  - en ekstern org får de rene org-interne vedlikeholdssveipene (ingen modellegress, ingen credentials): tolv av de 23.
+ *  - en ekstern org får de rene org-interne vedlikeholdssveipene (ingen modellegress, ingen credentials): tretten av de 24 (EV11-utfallslagersveipet er det trettende).
  * RETENSJON: `retention: true` betyr at en ekskludering lar dataene stå uten konsolidering/sletting etter policy for den orgen (memory-retention gjør oppsummering FØR invalidering og kan ikke deles uten å endre semantikken: meldt, ikke ombygget). Det er det ENESTE retensjonssveipet en ekstern org mister
  * ved `enforce` (pluss A6: en ekstern tenant i `owner_tenants` mister ALLE sveip).
  *
@@ -18,7 +18,7 @@ import { SweepFanoutSpecSchema, type SweepFanoutSpec } from "@jarvis/contracts";
  * hvert 15. minutt): derfor `scheduler_link: "indirect"`. Re-embed-sparket 30 s etter oppstart og lettvedlikeholdet dekkes uten en linje i `main.ts`, fordi sveipet navngir seg selv i sin egen fil.
  */
 const ROWS = [
-  // ------------------------------------------------------------------------------------------------------------------------------------------------ business-katalogen (14)
+  // ------------------------------------------------------------------------------------------------------------------------------------------------ business-katalogen (14; EV11-tillegget, også business-katalog, står sist)
   {
     job_name: "finance-spend-integrity-sweep", fn: "runFinanceSpendIntegritySweepForAllTenants", catalog: "business", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
     reason: "Rent databasesveip (`SpendService(pool)`): synk av orgens egne utgifts- og kostnadsrader, avstemming og avviksflagg. Ingen leverandørkall, ingen modell, ingen melding."
@@ -99,7 +99,7 @@ const ROWS = [
   },
   {
     job_name: "memory-reembed-sweep", fn: "runMemoryReembedSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
-    reason: "Re-embedding av minner som mangler vektor for gjeldende modell. `assertLocalEmbedding` (`modules/memory/src/embedding.ts`) er FØRSTE setning i sveipet og kaster `memory_embedding_must_be_local` for en sky-leverandør før noen tenant leses: lokal-kun. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett, kontrollert ved oppstart kun med `JARVIS_LOCAL_MODEL_URL_GUARD=on`). Kalles også 30 s etter oppstart (`maxRows: 500`)."
+    reason: "Re-embedding av minner som mangler vektor for gjeldende modell. `assertLocalEmbedding` (`modules/memory/src/embedding.ts`) er FØRSTE setning i sveipet og kaster `memory_embedding_must_be_local` for en sky-leverandør før noen tenant leses: lokal-kun. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett, kontrollert ved oppstart kun når URL-vakten for lokale modeller er slått på: `apps/api/src/local-model-endpoints.ts`). Kalles også 30 s etter oppstart (`maxRows: 500`)."
   },
   {
     job_name: "memory-resensitize-sweep", fn: "runMemoryResensitizeSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
@@ -112,6 +112,11 @@ const ROWS = [
   {
     job_name: "tool-ledger-reconcile", fn: "runLedgerReconcileForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
     reason: "TTL-overganger i verktøy-ledgeren (`reserved` til `unknown_outcome`, `unverified` til `needs_resolution`): kun statusflytting og revisjon i orgens egen tenant, aldri en retry eller et leverandørkall. Listen er injiserbar (`listTenants`)."
+  },
+  // ------------------------------------------------------------------------------------------------------------------------------------------------ tillegg etter funnet (EV11, flettet inn etter B1)
+  {
+    job_name: "evolution-outcome-ledger-sweep", fn: "runOutcomeLedgerSweepForAllTenants", catalog: "business", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: true, scheduler_link: "direct",
+    reason: "Fører avgjorte vekst-eksperimenter inn i utfallslageret (EV-11) og sletter beslutningstrær eldre enn oppbevaringsgrensen: rent databasesveip (`projectTenant` leser vekstregisteret og skriver via lagerets skriveport; `runOutcomeRetention` er DELETE i SQL). Ingen verktøykall, leverandør, credential, modell eller melding; `person_id: system` er kun aktør på radene i orgens egen tenant. Jobben planlegges kun med `JARVIS_EV_OUTCOME_LEDGER=on`. `retention: true`: en ekskludering lar utløpte beslutningstrær stå. Kjører også for en ekstern org."
   }
 ] as const;
 
@@ -153,7 +158,7 @@ export function sweepSpec(name: string): Readonly<SweepFanoutSpec> | undefined {
 }
 
 /**
- * De `new DailyScheduler(`-blokkene i `main.ts` som IKKE kaller en `run*ForAllTenants` (5 av 28): hver har en begrunnelse for hvorfor den ikke er per-org fan-out. Vakten i `apps/api/test/wpmc9-guards.test.ts` krever at hver blokk i `main.ts` er enten en registerrad eller
+ * De `new DailyScheduler(`-blokkene i `main.ts` som IKKE kaller en `run*ForAllTenants` (5 av 29): hver har en begrunnelse for hvorfor den ikke er per-org fan-out. Vakten i `apps/api/test/wpmc9-guards.test.ts` krever at hver blokk i `main.ts` er enten en registerrad eller
  * står her (en NY planlagt jobb må velge), og at ingen står begge steder. `job_name` er det første strengargumentet (`daily-brief` er standardnavnet når argumentet mangler).
  */
 export const NON_FANOUT_SCHEDULER_JOBS: ReadonlyArray<{ readonly job_name: string; readonly reason: string }> = Object.freeze([

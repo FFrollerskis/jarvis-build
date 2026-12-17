@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, sweepTargets } from "@jarvis/core";
 import type { OpenLoopService } from "./open-loop-service.ts";
 import { ProductUsageService } from "./product-usage-service.ts";
 import type { SweepResult } from "./open-loop-types.ts";
@@ -56,7 +56,7 @@ export async function runOpenLoopSweepForAllTenants(
       if (!run.ran) continue;
     } catch (err) {
       // WP-MC9: kroppen over har egne try-blokker, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL (D-442). Alt annet kastes videre som før.
-      console.error(JSON.stringify({ msg: "open_loop_sweep_org_runtime_failed", tenant_id: tenantId, error: orgRuntimeFailure(err).message }));
+      console.error(JSON.stringify({ msg: "open_loop_sweep_org_runtime_failed", tenant_id: tenantId, error: redactForLog(orgRuntimeFailure(err).message, 300) }));
       failures?.record(tenantId, err, "org_runtime");
       results[tenantId] = { detected: 0, updated: 0, auto_resolved: 0 };
     }

@@ -10,7 +10,7 @@ import {
   type RunCorrelation,
   type SweepFailureCollector
 } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { EvolutionSection } from "@jarvis/executive";
 import { PgOutcomeLedgerReader, retentionDaysFromEnv } from "@jarvis/outcome-ledger";
 import { OutcomeRecorder, runOutcomeRetention } from "@jarvis/outcome-ledger/writer";
@@ -26,6 +26,7 @@ import { failureCode, PROJECTOR_SOURCE, projectTenant, type ProjectionRun, type 
  *
  * Hva som kobles (og kun dette): (1) rapportseksjonen EV-11 i Evolusjonsrapporten (kun tellinger, ett kall per lærbare rom, aldri radinnhold), (2) den planlagte jobben `evolution-outcome-ledger-sweep` (kl. 05, Europe/Oslo) som fører avgjorte vekst-eksperimenter inn i lageret (første produsent) og deretter
  * sletter beslutningstrær som er eldre enn oppbevaringsgrensen. Ingen rute, ingen modellverktøy, ingen ny hendelsestype og ingen endring i Policy Gateway. Lageret er EVIDENS: ingenting her aktiverer læring eller endrer en terskel, et budsjett, et autonominivå eller en modellvei.
+ * WP-MC9a: jobben er et ORDINÆRT fan-out-sveip, `runOutcomeLedgerSweepForAllTenants` (rad 24 i sveipregisteret): tenant-listen går gjennom `sweepTargets` og hver tenant kjører i `inOrgRuntime`. Uten en installert MC9-runtime er begge krokene rene gjennomløp: oppførselen er da den samme som før.
  * Se docs/runbooks/WPEV11_OUTCOME_LEDGER.md.
  */
 export const OUTCOME_LEDGER_FLAG = "JARVIS_EV_OUTCOME_LEDGER";
@@ -137,7 +138,7 @@ export function outcomeLedgerSection(reader: OutcomeLedgerReader, retentionDays:
 
 export interface OutcomeLedgerSweepSummary {
   readonly tenants: number;
-  /** Tenanter der minst ett steg (føring eller oppbevaring) feilet. */
+  /** Tenanter der minst ett steg (føring eller oppbevaring) feilet, pluss tenanter der org-runtime ikke kunne avgjøre org-en (`org_facts_unavailable`, kun med MC9 i `enforce`). En policy-ekskludert org er ikke en feil og telles ikke her. */
   readonly failed_tenants: number;
   readonly candidates: number;
   readonly projected: number;
@@ -159,22 +160,125 @@ const emptySummary = (): OutcomeLedgerSweepSummary => ({
 /** Korrelasjonen en kjøring uten planlegger får (tester og manuell kjøring); jobben får alltid sin egen fra `DailyScheduler`. */
 const MANUAL_RUN: RunCorrelation = Object.freeze({ task_id: `sched:${OUTCOME_LEDGER_JOB}:manual`, trace_id: `sched-${OUTCOME_LEDGER_JOB}-manual` });
 
-export interface OutcomeLedgerRuntime {
-  readonly enabled: boolean;
-  /** Oppbevaringsgrensen i dager (kun med flagget PÅ). */
-  readonly retention_days: number | null;
-  /** Seksjonen til `extraSections` i Evolusjonsrapporten; `undefined` med flagget AV (rapporten er da uendret). */
-  readonly section: ((ctx: EvolutionContext) => Promise<EvolutionSection>) | undefined;
-  /** Jobben: fører og rydder alle forretnings-tenanter, hver tenant isolert (en feil stopper aldri de andre og samles i `failures`). En tom no-op med flagget AV. Idempotent: en ny kjøring er trygg. */
+/** Det jobben kjører mot: porter (`pool`, skriveren og leseren) pluss oppbevaringsgrensen og loggen fra oppstarten. Bygges KUN av `startOutcomeLedger` (flagget PÅ) og gis av `main.ts` til `runOutcomeLedgerSweepForAllTenants`. */
+export interface OutcomeLedgerSweepDeps extends ProjectorDeps {
+  readonly retentionDays: number;
+  readonly log: (line: Record<string, unknown>) => void;
+}
+
+/** Flagget AV: fryst, ingen jobb og ingen seksjon (`sweep` finnes ikke, så `main.ts` kan aldri nå en AV-jobb: den planlegges bare bak `enabled`). */
+export interface OutcomeLedgerRuntimeOff {
+  readonly enabled: false;
+  readonly retention_days: null;
+  /** `undefined` med flagget AV (rapporten er da uendret). */
+  readonly section: undefined;
+  /** En tom no-op med flagget AV. */
   runSweep(failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary>;
 }
 
-export const OUTCOME_LEDGER_OFF: OutcomeLedgerRuntime = Object.freeze({
+export interface OutcomeLedgerRuntimeOn {
+  readonly enabled: true;
+  /** Oppbevaringsgrensen i dager. */
+  readonly retention_days: number;
+  /** Seksjonen til `extraSections` i Evolusjonsrapporten. */
+  readonly section: (ctx: EvolutionContext) => Promise<EvolutionSection>;
+  /** Det `main.ts` gir fan-out-funksjonen `runOutcomeLedgerSweepForAllTenants` (WP-MC9a). */
+  readonly sweep: OutcomeLedgerSweepDeps;
+  /** Jobben: fører og rydder alle forretnings-tenanter, hver tenant isolert (en feil stopper aldri de andre og samles i `failures`). Et tynt kall til `runOutcomeLedgerSweepForAllTenants(sweep, ...)`. Idempotent: en ny kjøring er trygg. */
+  runSweep(failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary>;
+}
+
+/** Diskriminert på `enabled`: `if (runtime.enabled)` gir tilgang til `sweep` uten en ikke-null-påstand. */
+export type OutcomeLedgerRuntime = OutcomeLedgerRuntimeOff | OutcomeLedgerRuntimeOn;
+
+export const OUTCOME_LEDGER_OFF: OutcomeLedgerRuntimeOff = Object.freeze({
   enabled: false,
   retention_days: null,
   section: undefined,
   runSweep: async (): Promise<OutcomeLedgerSweepSummary> => emptySummary()
 });
+
+/** Hva kroppen gir tilbake for ÉN tenant som faktisk kjørte: om minst ett steg (føring eller oppbevaring) feilet. Kallestedet teller kun en tenant som kjørte; en policy-ekskludert org har ikke noe utfall. */
+interface TenantRunOutcome {
+  readonly failed: boolean;
+}
+
+/**
+ * Fan-out-funksjonen til den planlagte jobben `evolution-outcome-ledger-sweep` (WP-MC9a, sveipregisterets rad 24; `scheduler_link: direct`): fører avgjorte vekst-eksperimenter inn i lageret og sletter utløpte beslutningstrær, for hver forretnings-tenant.
+ *  - Listen går gjennom `sweepTargets` (MC9-planleggeren kan i `enforce` innsnevre den, aldri utvide den) og HVER tenant kjører i `inOrgRuntime` (samme avgjørelse én gang til per iterasjon, i orgens egen kontekst). Uten en installert runtime er begge krokene rene gjennomløp: samme liste, samme rekkefølge, samme tellere,
+ *    samme logglinjer og samme `failures`-faser (`projection`/`retention`) som før MC9.
+ *  - Én tenants feil stopper aldri de andre: føring og oppbevaring har hver sin `try` (kroppens feil forlater aldri `inOrgRuntime`). En policy-EKSKLUDERT org (`ran: false`) er ikke en feil: hverken føring eller oppbevaring kjører, og den telles ikke som feilet (revisjonsraden `org_runtime.fanout_excluded` bærer fortellingen; oppbevaringen
+ *    kjører da ikke for den orgen). En TYPET runtime-feil (`org_facts_unavailable`: orgens fakta lot seg ikke lese i `enforce`, så kroppen kjørte ikke) bokføres som en FEIL (`org_runtime`), telles i `failed_tenants` og logges med den faste koden alene. ALT annet kastes videre uendret.
+ *  - Kun tall og lukkede koder i loggen: aldri rad-id, nøkkel, tenant-id eller feiltekst.
+ */
+export async function runOutcomeLedgerSweepForAllTenants(deps: OutcomeLedgerSweepDeps, failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary> {
+  const { pool, retentionDays } = deps;
+  const correlation = run ?? MANUAL_RUN;
+  const projectionRun: ProjectionRun = { task_id: correlation.task_id, session_id: correlation.trace_id };
+  const tenants = await sweepTargets("evolution-outcome-ledger-sweep", () => listBusinessTenantIds(pool, SWEEP_TENANT_LIMIT));
+  const skipped: Record<string, number> = {};
+  const sums = { candidates: 0, projected: 0, capped: 0, unrepresentable: 0, failedTenants: 0, morePending: false };
+  const rows = { experiments: 0, decisions: 0, observations: 0, status_advances: 0 };
+  const deleted = { decisions: 0, actions: 0, observations: 0, experiments: 0 };
+  for (const tenantId of tenants) {
+    try {
+      const ran = await inOrgRuntime("evolution-outcome-ledger-sweep", tenantId, async (): Promise<TenantRunOutcome> => {
+        let failed = false;
+        try {
+          const done = await projectTenant(deps, tenantId, projectionRun, { retention_days: retentionDays });
+          sums.candidates += done.candidates;
+          sums.projected += done.projected;
+          if (done.capped) sums.capped += 1;
+          sums.unrepresentable += done.observations_unrepresentable;
+          rows.experiments += done.rows_new.experiments;
+          rows.decisions += done.rows_new.decisions;
+          rows.observations += done.rows_new.observations;
+          rows.status_advances += done.rows_new.status_advances;
+          for (const [reason, count] of Object.entries(done.skipped)) skipped[reason] = (skipped[reason] ?? 0) + count;
+          if (done.failed > 0) {
+            failed = true;
+            failures?.record(tenantId, new Error(`projection_failed:${done.first_failure_code ?? "error"}`), "projection");
+            console.error(JSON.stringify({ msg: "ev11_outcomes_projection_failed", failed: done.failed, code: done.first_failure_code ?? "error" }));
+          }
+        } catch (error) {
+          failed = true;
+          const code = failureCode(error);
+          failures?.record(tenantId, new Error(`projection_failed:${code}`), "projection");
+          console.error(JSON.stringify({ msg: "ev11_outcomes_projection_failed", failed: 1, code }));
+        }
+        try {
+          const swept = await runOutcomeRetention(pool, { tenant_id: tenantId, retention_days: retentionDays });
+          deleted.decisions += swept.decisions_deleted;
+          deleted.actions += swept.actions_deleted;
+          deleted.observations += swept.observations_deleted;
+          deleted.experiments += swept.experiments_deleted;
+          if (swept.more_pending) sums.morePending = true;
+        } catch (error) {
+          failed = true;
+          const code = failureCode(error);
+          failures?.record(tenantId, new Error(`retention_failed:${code}`), "retention");
+          console.error(JSON.stringify({ msg: "ev11_outcomes_retention_failed", code }));
+        }
+        return { failed };
+      });
+      if (!ran.ran) continue;
+      if (ran.value.failed) sums.failedTenants += 1;
+    } catch (error) {
+      // Hit kommer kun en typet runtime-feil fra kroken (kroppen fanger sine egne); `orgRuntimeFailure` kaster alt annet videre uendret.
+      const runtimeError = orgRuntimeFailure(error);
+      failures?.record(tenantId, runtimeError, "org_runtime");
+      sums.failedTenants += 1;
+      console.error(JSON.stringify({ msg: "ev11_outcomes_org_runtime_failed", code: runtimeError.code }));
+    }
+  }
+  const summary: OutcomeLedgerSweepSummary = {
+    tenants: tenants.length, failed_tenants: sums.failedTenants, candidates: sums.candidates, projected: sums.projected, capped_tenants: sums.capped, observations_unrepresentable: sums.unrepresentable,
+    skipped, rows_new: rows, deleted, retention_more_pending: sums.morePending
+  };
+  // Kun tall og lukkede koder (aldri rad-id, nøkkel, tenant-id eller feiltekst).
+  deps.log({ msg: "ev11_outcomes_sweep_completed", ...summary });
+  return summary;
+}
 
 export interface OutcomeLedgerStartupArgs {
   pool: pg.Pool;
@@ -203,67 +307,11 @@ export async function startOutcomeLedger(args: OutcomeLedgerStartupArgs): Promis
   const recorder = args.recorder ?? new OutcomeRecorder(pool, { source: PROJECTOR_SOURCE });
   // Migrasjon 285: en lesing mot lageret (en tenant som ikke finnes gir 0 rader). Mangler tabellene kaster den (42P01) og oppstarten nektes: aldri «alt i orden».
   await reader.counts({ tenant_id: PROBE_TENANT, memory_space_id: "business" });
-  const deps: ProjectorDeps = { pool, recorder, reader };
   const section = outcomeLedgerSection(reader, retentionDays);
-
-  const runSweep = async (failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary> => {
-    const correlation = run ?? MANUAL_RUN;
-    const projectionRun: ProjectionRun = { task_id: correlation.task_id, session_id: correlation.trace_id };
-    const tenants = await listBusinessTenantIds(pool, SWEEP_TENANT_LIMIT);
-    const skipped: Record<string, number> = {};
-    const sums = { candidates: 0, projected: 0, capped: 0, unrepresentable: 0, failedTenants: 0, morePending: false };
-    const rows = { experiments: 0, decisions: 0, observations: 0, status_advances: 0 };
-    const deleted = { decisions: 0, actions: 0, observations: 0, experiments: 0 };
-    for (const tenantId of tenants) {
-      let failed = false;
-      try {
-        const done = await projectTenant(deps, tenantId, projectionRun, { retention_days: retentionDays });
-        sums.candidates += done.candidates;
-        sums.projected += done.projected;
-        if (done.capped) sums.capped += 1;
-        sums.unrepresentable += done.observations_unrepresentable;
-        rows.experiments += done.rows_new.experiments;
-        rows.decisions += done.rows_new.decisions;
-        rows.observations += done.rows_new.observations;
-        rows.status_advances += done.rows_new.status_advances;
-        for (const [reason, count] of Object.entries(done.skipped)) skipped[reason] = (skipped[reason] ?? 0) + count;
-        if (done.failed > 0) {
-          failed = true;
-          failures?.record(tenantId, new Error(`projection_failed:${done.first_failure_code ?? "error"}`), "projection");
-          console.error(JSON.stringify({ msg: "ev11_outcomes_projection_failed", failed: done.failed, code: done.first_failure_code ?? "error" }));
-        }
-      } catch (error) {
-        failed = true;
-        const code = failureCode(error);
-        failures?.record(tenantId, new Error(`projection_failed:${code}`), "projection");
-        console.error(JSON.stringify({ msg: "ev11_outcomes_projection_failed", failed: 1, code }));
-      }
-      try {
-        const swept = await runOutcomeRetention(pool, { tenant_id: tenantId, retention_days: retentionDays });
-        deleted.decisions += swept.decisions_deleted;
-        deleted.actions += swept.actions_deleted;
-        deleted.observations += swept.observations_deleted;
-        deleted.experiments += swept.experiments_deleted;
-        if (swept.more_pending) sums.morePending = true;
-      } catch (error) {
-        failed = true;
-        const code = failureCode(error);
-        failures?.record(tenantId, new Error(`retention_failed:${code}`), "retention");
-        console.error(JSON.stringify({ msg: "ev11_outcomes_retention_failed", code }));
-      }
-      if (failed) sums.failedTenants += 1;
-    }
-    const summary: OutcomeLedgerSweepSummary = {
-      tenants: tenants.length, failed_tenants: sums.failedTenants, candidates: sums.candidates, projected: sums.projected, capped_tenants: sums.capped, observations_unrepresentable: sums.unrepresentable,
-      skipped, rows_new: rows, deleted, retention_more_pending: sums.morePending
-    };
-    // Kun tall og lukkede koder (aldri rad-id, nøkkel, tenant-id eller feiltekst).
-    log({ msg: "ev11_outcomes_sweep_completed", ...summary });
-    return summary;
-  };
+  const sweep: OutcomeLedgerSweepDeps = { pool, recorder, reader, retentionDays, log };
 
   log({ msg: "ev11_outcomes_enabled", process: args.processKind, retention_days: retentionDays });
-  return { enabled: true, retention_days: retentionDays, section, runSweep };
+  return { enabled: true, retention_days: retentionDays, section, sweep, runSweep: (failures, run) => runOutcomeLedgerSweepForAllTenants(sweep, failures, run) };
 }
 
 /** Prosess-inngangen (api): en ugyldig konfigurasjon eller en manglende migrasjon avslutter prosessen (kode 1) med en fast kode - ingen stille delvis oppstart, og aldri verdien eller en feiltekst i loggen. */

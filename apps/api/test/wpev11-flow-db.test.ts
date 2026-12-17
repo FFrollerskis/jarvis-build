@@ -11,14 +11,14 @@ import { OutcomeRecorder } from "@jarvis/outcome-ledger/writer";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DailyScheduler, type ScheduledRun } from "@jarvis/tool-gateway";
 import { buildEvolutionReport, type EvolutionSourceDeps } from "../src/evolution-source.ts";
-import { OUTCOME_LEDGER_FLAG, OUTCOME_LEDGER_JOB, outcomeLedgerOrExit, type OutcomeLedgerRuntime } from "../src/outcome-ledger-wiring.ts";
+import { OUTCOME_LEDGER_FLAG, OUTCOME_LEDGER_JOB, outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants, type OutcomeLedgerRuntime } from "../src/outcome-ledger-wiring.ts";
 import {
   addTenant, growthDigest, growthServices, ledgerRowCounts, ledgerText, ledgerTotalRows, readLedger, seedExperiment, startEv11Db, type GrowthServices, type H0Db, type LedgerRowCounts
 } from "./support/wpev11-db.ts";
 
 /**
  * WP-EV11 punkt 8-9, FLYTEN: flagget PÅ gjennom den EKTE sammensetningen, uten stubber mellom leddene: `outcomeLedgerOrExit` (som `main.ts` kaller), jobben `main.ts` planlegger (den ekte `DailyScheduler.start` med nøyaktig samme lukning som i `main.ts`,
- * `failOnSweepFailures` og `runSweep`), vekst-tjenestene som skriver kilderadene, `buildEvolutionReport` med `extraSections` (slik `main.ts` gir den), den ekte `ErasureService`, eierens eksport og tverr-rom-vakten. Alt mot en EKTE Postgres (RLS).
+ * `failOnSweepFailures` og fan-out-funksjonen `runOutcomeLedgerSweepForAllTenants`, uten en installert MC9-runtime: de to hjelperne er da rene gjennomløp), vekst-tjenestene som skriver kilderadene, `buildEvolutionReport` med `extraSections` (slik `main.ts` gir den), den ekte `ErasureService`, eierens eksport og tverr-rom-vakten. Alt mot en EKTE Postgres (RLS).
  * Bevist: avgjorte vekst-eksperimenter -> rader i lageret -> rapportseksjonen viser tallene -> romsletting -> seksjonen viser 0 og ingenting føres tilbake; tenant B står aldri i A sin rapport; tverr-rom og `health` avvises; flagget AV gir ingen seksjon, ingen jobb og
  * ingen rad; en ukjent flaggverdi nekter oppstart; en leser som kaster for ett rom gir en UNKNOWN-seksjon (aldri en fabrikkert null); én tenants feil stopper ikke de andre og eskalerer med lukkede koder.
  */
@@ -54,8 +54,11 @@ const reportOf = async (tenantId: string, runtime: OutcomeLedgerRuntime | null) 
 };
 
 const scheduledRun = (attempt: number): ScheduledRun => ({ job_name: OUTCOME_LEDGER_JOB, run_date: "2026-12-16", attempt, instance_id: "sched-test", ...scheduledRunCorrelation(OUTCOME_LEDGER_JOB, "2026-12-16", attempt) });
-/** Jobbfunksjonen slik `main.ts` gir den til `DailyScheduler.start` (samme tekst; testen under binder den til `main.ts`). */
-const jobOf = (outcomeLedger: OutcomeLedgerRuntime) => (run: ScheduledRun): Promise<void> => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run));
+/** Jobbfunksjonen slik `main.ts` gir den til `DailyScheduler.start` (samme tekst; testen under binder den til `main.ts`). `main.ts` kaller fan-out-funksjonen kun bak `outcomeLedger.enabled`: en AV-runtime har ingen jobb. */
+const jobOf = (outcomeLedger: OutcomeLedgerRuntime) => (run: ScheduledRun): Promise<void> => {
+  if (!outcomeLedger.enabled) throw new Error("ev11_flow_job_needs_enabled_runtime");
+  return failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run));
+};
 
 async function until<T>(read: () => Promise<T | null>, what: string, ms = 90_000): Promise<T> {
   const end = Date.now() + ms;
@@ -171,9 +174,10 @@ describe("C: flagget PÅ: avgjorte vekst-eksperimenter -> jobben -> rader -> rap
       await seedExperiment(services, A, { tag: "flow-abandoned", control: { impressions: 2000, clicks: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 130 } }], decide: { by: "owner", verdict: "abandoned" } })
     ];
     await seedExperiment(services, B, { tag: "flow-b-win", control: { impressions: 2000, clicks: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 160 } }] });
-    // Samme tekst som i `main.ts` (se bindingstesten under): «(run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run))».
+    // Samme tekst som i `main.ts` (se bindingstesten under): «(run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run))».
     const outcomeLedger = runtime;
-    const timer = new DailyScheduler(db.appPool, "evolution-outcome-ledger-sweep", 0).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run)), 25, 1_000);
+    if (!outcomeLedger.enabled) throw new Error("ev11_flow_expected_enabled_runtime");
+    const timer = new DailyScheduler(db.appPool, "evolution-outcome-ledger-sweep", 0).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run)), 25, 1_000);
     try {
       const state = await until(async () => {
         const row = (await db.adminPool.query<{ run_date: string; attempts: number; completed: boolean; last_error: string | null }>(
@@ -200,7 +204,7 @@ describe("C: flagget PÅ: avgjorte vekst-eksperimenter -> jobben -> rader -> rap
 
   it("planleggeren kjører den ikke på nytt samme dag (kjøringen er fullført), og jobbens lukning står ordrett i `main.ts` bak `if (outcomeLedger.enabled)`", async () => {
     expect(await new DailyScheduler(db.appPool, OUTCOME_LEDGER_JOB, 0).claimTodayRun()).toBeNull();
-    expect(MAIN).toContain('if (outcomeLedger.enabled) {\n    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run)));\n  }');
+    expect(MAIN).toContain('if (outcomeLedger.enabled) {\n    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run)));\n  }');
   });
 
   it("sluttloggen har kun tall og lukkede koder: ingen tenant-id, rad-id, nøkkel eller fritekst", () => {

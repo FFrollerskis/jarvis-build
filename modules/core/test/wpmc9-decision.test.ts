@@ -465,28 +465,29 @@ describe("WP-MC9 avgjørelse: fasit-orakel over HELE kryssproduktet", () => {
   });
 });
 
-describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
+describe("WP-MC9 avgjørelse mot de ekte registerradene (24)", () => {
   const rows = [...SWEEP_REGISTRY.values()];
   // Fiksrunde 1 (F3): `memory-reembed-sweep` og `vision-maintenance-sweep` er omklassifisert til `uses_model: false` (lokal-kun embedding er ikke modellegress), så de er nå org-interne: tolv, ikke ti.
+  // WP-MC9a: EV11-utfallslagersveipet (`evolution-outcome-ledger-sweep`: rent databasesveip, ingen identitet, credential, modell eller eier-mottaker) er det trettende.
   const eligibleWhenExternal = new Set([
     "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep",
-    "vision-retention-sweep", "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
+    "vision-retention-sweep", "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile", "evolution-outcome-ledger-sweep"
   ]);
 
-  it("en ekstern org får akkurat de tolv rene org-interne vedlikeholdssveipene og ingen connector-, eier- eller modellsveip", () => {
+  it("en ekstern org får akkurat de tretten rene org-interne vedlikeholdssveipene og ingen connector-, eier- eller modellsveip", () => {
     const included = rows.filter((row) => decideSweepTarget(row, external(), NOT_READ, enforce).kind === "include").map((row) => row.job_name).sort();
     expect(included).toEqual([...eligibleWhenExternal].sort());
-    expect(included).toHaveLength(12);
+    expect(included).toHaveLength(13);
   });
 
-  it("en eierkontrollert org får alle 23 når MC6a er av eller registeret er tomt (legacy)", () => {
+  it("en eierkontrollert org får alle 24 når MC6a er av eller registeret er tomt (legacy)", () => {
     for (const row of rows) {
       expect(decideSweepTarget(row, owned(), LEGACY, enforce), row.job_name).toEqual(include);
       expect(decideSweepTarget(row, owned(), NOT_READ, off), row.job_name).toEqual(include);
     }
   });
 
-  it("business-tenant uten profil får de samme tolv som en ekstern org, og de 11 andre ekskluderes med org_profile_missing", () => {
+  it("business-tenant uten profil får de samme tretten som en ekstern org, og de 11 andre ekskluderes med org_profile_missing", () => {
     const excluded = rows.filter((row) => !eligibleWhenExternal.has(row.job_name));
     expect(excluded).toHaveLength(11);
     for (const row of rows) {
@@ -495,10 +496,20 @@ describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
     }
   });
 
-  it("det ENESTE retensjonssveipet en ekstern org IKKE får er memory-retention (LLM-konsolidering); de fem øvrige retensjonssveipene kjører, også vision-maintenance (F3)", () => {
+  it("det ENESTE retensjonssveipet en ekstern org IKKE får er memory-retention (LLM-konsolidering); de seks øvrige retensjonssveipene kjører, også vision-maintenance (F3) og EV11-utfallslageret", () => {
     const retentionNotRun = rows.filter((row) => row.retention && decideSweepTarget(row, external(), NOT_READ, enforce).kind === "exclude").map((row) => row.job_name).sort();
     expect(retentionNotRun).toEqual(["memory-retention-sweep"]);
-    expect(rows.filter((row) => row.retention)).toHaveLength(6);
+    expect(rows.filter((row) => row.retention)).toHaveLength(7);
+    const outcomeLedger = rows.find((row) => row.job_name === "evolution-outcome-ledger-sweep");
+    expect(outcomeLedger).toBeDefined();
+    if (outcomeLedger !== undefined) {
+      for (const env of [off, observe, enforce]) {
+        expect(decideSweepTarget(outcomeLedger, external(), NOT_READ, env)).toEqual(include);
+        expect(decideSweepTarget(outcomeLedger, noProfile, NOT_READ, env)).toEqual(include);
+        expect(decideSweepTarget(outcomeLedger, { ...external(), external_in_owner_tenants: true }, NOT_READ, env)).toEqual(exclude("external_tenant_in_owner_tenants"));
+      }
+      expect(connectionFactsNeeded(outcomeLedger, owned(), enforce)).toBe(false);
+    }
   });
 
   it("de to omklassifiserte sveipene (F3) følger NØYAKTIG de samme reglene som de andre org-interne: ekskludert kun av A6, aldri av modell, og aldri V3 (ingen connectorer)", () => {
@@ -523,7 +534,7 @@ describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
     }
   });
 
-  it("de personlige tenantene i alle-katalogen er uberørt for alle 23", () => {
+  it("de personlige tenantene i alle-katalogen er uberørt for alle 24", () => {
     for (const row of rows) expect(decideSweepTarget(row, personal, NOT_READ, enforce), row.job_name).toEqual(include);
   });
 });

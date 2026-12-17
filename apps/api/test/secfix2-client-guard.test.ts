@@ -177,6 +177,17 @@ describe("L3: nøkkelskriptet og Swift-klienten bruker den delte meldingen og se
     expect(text).toContain("der.count == 44, der.prefix(12) == ed25519SpkiPrefix");
   });
 
+  it("testharnessens enhetshjelper (modules/system): formålet sendes i forespørselen, og signaturen er over den bygde meldingen (den delte funksjonen), aldri over den rå challengen", () => {
+    const text = code("modules/system/src/owner-device.ts");
+    const squash = (value: string | undefined): string => (value ?? "").replace(/\s+/g, " ").trim();
+    // det eneste kallet mot /devices/challenge i filen sender enheten og formålet `session` (formålet er påkrevd av serveren)
+    expect([...text.matchAll(/post\(\s*"\/devices\/challenge"\s*,\s*\{([^}]*)\}\s*\)/g)].map((m) => squash(m[1]))).toEqual(['device_id: this.deviceId, purpose: "session"']);
+    // og beviset er signert over meldingen for samme formål; ingen rå signering (verken `sign(` eller `sign` importert fra node:crypto)
+    expect([...text.matchAll(/signDeviceProof\(([^)]*)\)/g)].map((m) => squash(m[1]))).toEqual(['this.key.privateKey, { purpose: "session", challenge }']);
+    expect(text).not.toMatch(/\bsign\(/);
+    expect(text).not.toMatch(/\bsign\b[^;]*from\s+"node:crypto"/);
+  });
+
   it("testvektorfilen finnes, dekker alle tre formål og nevnes av meldingsbyggeren (Swift-porten låses mot den)", () => {
     const vectors = JSON.parse(readFileSync(join(ROOT, "packages", "contracts", "test", "device-proof-vectors.json"), "utf8")) as { domain: string; valid: Array<{ input: { purpose: string } }>; rejected: unknown[] };
     expect(vectors.domain).toBe(DEVICE_PROOF_DOMAIN);

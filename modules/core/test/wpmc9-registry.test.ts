@@ -10,11 +10,11 @@ const rows = [...SWEEP_REGISTRY.values()];
 const names = (pick: (row: (typeof rows)[number]) => boolean): string[] => rows.filter(pick).map((row) => row.job_name).sort();
 
 describe("WP-MC9 registeret: form og innlasting", () => {
-  it("har 23 rader (funn på main 33a407cd: 22 filer, 23 funksjoner), unike jobbnavn og unike funksjoner", () => {
-    expect(rows).toHaveLength(23);
-    expect(SWEEP_NAMES).toHaveLength(23);
-    expect(new Set(rows.map((row) => row.job_name)).size).toBe(23);
-    expect(new Set(rows.map((row) => row.fn)).size).toBe(23);
+  it("har 24 rader (23 funnet på main 33a407cd i 22 filer, pluss EV11-utfallslagersveipet fra B1-flettingen: 23 filer, 24 funksjoner), unike jobbnavn og unike funksjoner", () => {
+    expect(rows).toHaveLength(24);
+    expect(SWEEP_NAMES).toHaveLength(24);
+    expect(new Set(rows.map((row) => row.job_name)).size).toBe(24);
+    expect(new Set(rows.map((row) => row.fn)).size).toBe(24);
   });
 
   it("hver rad består kontraktens skjema på nytt, og nøkkelen er radens jobbnavn", () => {
@@ -24,8 +24,8 @@ describe("WP-MC9 registeret: form og innlasting", () => {
     }
   });
 
-  it("fordelingen er 14 på business-katalogen og 9 på alle-katalogen", () => {
-    expect(rows.filter((row) => row.catalog === "business")).toHaveLength(14);
+  it("fordelingen er 15 på business-katalogen (14 + EV11-utfallslagersveipet) og 9 på alle-katalogen", () => {
+    expect(rows.filter((row) => row.catalog === "business")).toHaveLength(15);
     expect(rows.filter((row) => row.catalog === "all")).toHaveLength(9);
   });
 
@@ -48,6 +48,8 @@ describe("WP-MC9 registeret: form og innlasting", () => {
     expect([...SWEEP_NAMES]).toEqual([...SWEEP_REGISTRY.keys()]);
     expect(SWEEP_NAMES[0]).toBe("finance-spend-integrity-sweep");
     expect(SWEEP_NAMES[22]).toBe("tool-ledger-reconcile");
+    // EV11-tillegget står SIST (indeksene 0-22 er de samme som før flettingen: SYS-INT leser rekkefølgen).
+    expect(SWEEP_NAMES[23]).toBe("evolution-outcome-ledger-sweep");
   });
 
   it("slår opp på navn: ukjente, prototypenavn og ikke-strenger finnes ikke", () => {
@@ -103,10 +105,22 @@ describe("WP-MC9 registeret: klassifiseringen rad for rad (festet)", () => {
     expect(rows.filter((row) => row.credentials === "none").every((row) => row.connector_ids.length === 0)).toBe(true);
   });
 
-  it("retensjonssveip (en ekskludering lar data stå uten konsolidering/sletting): seks", () => {
+  it("retensjonssveip (en ekskludering lar data stå uten konsolidering/sletting): syv (EV11-utfallslageret sletter utløpte beslutningstrær)", () => {
     expect(names((row) => row.retention)).toEqual([
-      "business-open-loop-sweep", "health-retention-sweep", "location-retention-sweep", "memory-retention-sweep", "vision-maintenance-sweep", "vision-retention-sweep"
+      "business-open-loop-sweep", "evolution-outcome-ledger-sweep", "health-retention-sweep", "location-retention-sweep", "memory-retention-sweep", "vision-maintenance-sweep", "vision-retention-sweep"
     ]);
+  });
+
+  it("EV11-utfallslagersveipet (rad 24) er festet felt for felt: rent databasesveip i business-katalogen, org-internt, med retensjon, direkte koblet", () => {
+    expect(sweepSpec("evolution-outcome-ledger-sweep")).toMatchObject({
+      job_name: "evolution-outcome-ledger-sweep", fn: "runOutcomeLedgerSweepForAllTenants", catalog: "business", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: true, scheduler_link: "direct"
+    });
+    expect(sweepSpec("evolution-outcome-ledger-sweep")?.indirect_via).toBeUndefined();
+    // Begrunnelsen sier hva sveipet gjør og hvorfor feltene står som de gjør (flagget, DELETE, ingen verktøykall/modell).
+    const reason = sweepSpec("evolution-outcome-ledger-sweep")?.reason ?? "";
+    for (const needle of ["JARVIS_EV_OUTCOME_LEDGER=on", "DELETE", "Ingen verktøykall", "retention: true"]) expect(reason, needle).toContain(needle);
+    // Raden gir en ekstern org sveipet (ingen eier-, modell- eller credential-regel treffer), og den er ikke i noen av de eier-/credential-/modell-gruppene over.
+    expect(names((row) => row.identity !== "none" || row.credentials !== "none" || row.uses_model || row.audience === "owner")).not.toContain("evolution-outcome-ledger-sweep");
   });
 
   it("alle-katalogen: location, health, vision (to), memory (fire) og tool-ledger", () => {

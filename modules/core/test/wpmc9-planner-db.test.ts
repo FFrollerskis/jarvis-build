@@ -116,12 +116,12 @@ const orgAuditRows = async (tenant: string): Promise<AuditRow[]> =>
   (await admin.query("SELECT type, decision, reason, payload, person_id, actor_kind FROM audit_events WHERE tenant_id = $1 AND type LIKE 'org_runtime.%' ORDER BY audit_id", [tenant])).rows;
 
 /**
- * Sveipene en ekstern org (uten modellegress, identitet, mottaker og credentials) får: de tolv rene org-interne vedlikeholdssveipene. Fiksrunde 1 (F3): `memory-reembed-sweep` og `vision-maintenance-sweep` er omklassifisert til
- * `uses_model: false` (en lokal-kun embedding er ikke modellegress), så de to er med her; `memory-retention-sweep` (LLM-konsolidering) er ikke.
+ * Sveipene en ekstern org (uten modellegress, identitet, mottaker og credentials) får: de tretten rene org-interne vedlikeholdssveipene. Fiksrunde 1 (F3): `memory-reembed-sweep` og `vision-maintenance-sweep` er omklassifisert til
+ * `uses_model: false` (en lokal-kun embedding er ikke modellegress), så de to er med her; `memory-retention-sweep` (LLM-konsolidering) er ikke. WP-MC9a: EV11-utfallslagersveipet er det trettende.
  */
 const INTERNAL_SWEEPS = [
   "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep", "vision-retention-sweep",
-  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
+  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile", "evolution-outcome-ledger-sweep"
 ].sort();
 
 describe("WP-MC9 planlegger mot DB: testen kjører som runtime-rollen", () => {
@@ -187,7 +187,7 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
     }
   });
 
-  it("alle 23 sveip for alle fire arter: personlig tenant er alltid med; eierkontrollert alltid med (MC6a av); ekstern og uten profil kun for de tolv rene org-interne", async () => {
+  it("alle 24 sveip for alle fire arter: personlig tenant er alltid med; eierkontrollert alltid med (MC6a av); ekstern og uten profil kun for de tretten rene org-interne", async () => {
     const { rt } = build();
     const internal: string[] = [];
     for (const [name, row] of SWEEP_REGISTRY) {
@@ -198,7 +198,7 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
       expect(plan.excluded.map((e) => e.tenant_id), name).toEqual(isInternal ? [] : [EXTERNAL, NO_PROFILE]);
     }
     expect(internal.sort()).toEqual(INTERNAL_SWEEPS);
-    expect(INTERNAL_SWEEPS).toHaveLength(12);
+    expect(INTERNAL_SWEEPS).toHaveLength(13);
   });
 
   it("de to omklassifiserte sveipene (F3): en ekstern org og en org uten profil tas med i memory-reembed-sweep og vision-maintenance-sweep mot den ekte radlesingen, og ingen revisjonsrad skrives; memory-retention-sweep ekskluderes fortsatt", async () => {
@@ -235,7 +235,7 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
     expect(await rt.admit("business-scoring-recalc", OWNED)).toEqual({ kind: "unavailable", code: "org_facts_unavailable" });
   });
 
-  it("plan ⊆ den gamle katalogen for ALLE 23 sveip, mot de ekte katalogfunksjonene: samme rekkefølge, aldri utvidet, hver tenant enten med eller ekskludert", async () => {
+  it("plan ⊆ den gamle katalogen for ALLE 24 sveip, mot de ekte katalogfunksjonene: samme rekkefølge, aldri utvidet, hver tenant enten med eller ekskludert", async () => {
     const business200 = await listBusinessTenantIds(app, 200);
     const all200 = await listAllTenantIds(app, 200);
     expect(business200.length).toBeGreaterThan(10);
@@ -285,7 +285,7 @@ describe("WP-MC9 planlegger mot DB: personlig tenant MED en profilrad (F2, fiksr
     expect(rows[0]?.payload).toMatchObject({ sweep: "memory-retention-sweep", retention: true, retention_effect: "not_run" });
   });
 
-  it("alle 23 sveip: en `person`-tenant med `external` rad får akkurat det en ekstern business-tenant får, mens en `person`-tenant UTEN rad er uendret med i alle 23", async () => {
+  it("alle 24 sveip: en `person`-tenant med `external` rad får akkurat det en ekstern business-tenant får, mens en `person`-tenant UTEN rad er uendret med i alle 24", async () => {
     const ext = await personWithRow("external");
     const { rt } = build();
     let included = 0;
@@ -300,7 +300,7 @@ describe("WP-MC9 planlegger mot DB: personlig tenant MED en profilrad (F2, fiksr
     expect(included).toBe(INTERNAL_SWEEPS.length);
   });
 
-  it("en `person`-tenant med en `owner_controlled` rad er uendret med i alle 23, også med MC6a enforce og en tilbakekalt tilkobling (ingen V3), mens en business-tenant i samme situasjon ekskluderes", async () => {
+  it("en `person`-tenant med en `owner_controlled` rad er uendret med i alle 24, også med MC6a enforce og en tilbakekalt tilkobling (ingen V3), mens en business-tenant i samme situasjon ekskluderes", async () => {
     const person = await personWithRow("owner_controlled");
     const dead = await stripeConnection(person, "prod");
     await kit.registry.revoke(person, dead.connection_id, "owner_decision", ACTOR);
@@ -463,11 +463,12 @@ describe("WP-MC9 planlegger mot DB: revisjon i orgens EGEN tenant", () => {
     expect(rows[0]?.payload).toEqual({ mode: "observe", sweep: "wallester-sweep", code: "external_org_shared_credential", environment: "prod", retention: false });
   });
 
-  it("kun det ene retensjonssveipet en ekstern org ikke får (memory-retention, LLM-konsolidering) sier i klartekst at oppbevaringen ikke kjørte; de andre fem retensjonssveipene (også vision-maintenance, F3) kjører og skriver ingenting", async () => {
+  it("kun det ene retensjonssveipet en ekstern org ikke får (memory-retention, LLM-konsolidering) sier i klartekst at oppbevaringen ikke kjørte; de andre seks retensjonssveipene (også vision-maintenance, F3, og EV11-utfallslagersveipet, WP-MC9a) kjører og skriver ingenting", async () => {
     const ext = await business(fresh("rt"), "external");
     const { rt } = build();
     const retention = [...SWEEP_REGISTRY].filter(([, row]) => row.retention).map(([name]) => name);
-    expect(retention).toHaveLength(6);
+    expect(retention).toHaveLength(7);
+    expect(retention).toContain("evolution-outcome-ledger-sweep");
     for (const name of retention) await rt.plan(name, [ext]);
     const rows = await orgAuditRows(ext);
     expect(rows.map((r) => r.payload["sweep"]).sort()).toEqual(["memory-retention-sweep"]);
@@ -547,7 +548,7 @@ describe("WP-MC9 planlegger mot DB: cache som utløper mot en endring i database
 });
 
 describe("WP-MC9 planlegger mot DB: A6, en ekstern org i prosessens owner_tenants (PCF-3-02)", () => {
-  it("funnet ekskluderer orgen fra ALLE 23 sveip (også de rene org-interne), signalet sendes ÉN gang, og den eierkontrollerte i owner_tenants er uberørt", async () => {
+  it("funnet ekskluderer orgen fra ALLE 24 sveip (også de rene org-interne), signalet sendes ÉN gang, og den eierkontrollerte i owner_tenants er uberørt", async () => {
     const owned = await business(fresh("a6-own"), "owner_controlled");
     const ext = await business(fresh("a6-ext"), "external");
     const { rt, signals } = build({ ownerTenants: [owned, ext] });
