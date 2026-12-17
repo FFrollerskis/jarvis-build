@@ -51,28 +51,28 @@ describe("registeret: tabellen er registerets rader, ikke en kopi som kan råtne
   const rowOf = (s: { job_name: string; fn: string; catalog: string; identity: string; credentials: string; connector_ids: readonly string[]; uses_model: boolean; audience: string; retention: boolean; scheduler_link: string }): string =>
     `| \`${s.job_name}\` | \`${s.fn}\` | ${s.catalog} | ${s.identity} | ${s.credentials} | ${s.connector_ids.length === 0 ? "-" : s.connector_ids.map((c) => `\`${c}\``).join(", ")} | ${s.uses_model ? "ja" : "nei"} | ${s.audience} | ${s.retention ? "ja" : "nei"} | ${s.scheduler_link} |`;
 
-  it("HVER av de 23 registerradene har nøyaktig sin tabellrad, og tabellen har ingen flere", () => {
+  it("HVER av de 24 registerradene har nøyaktig sin tabellrad, og tabellen har ingen flere", () => {
     const table = section("## 4. Sveipregisteret", "Katalog: `business`");
     const rows = table.split("\n").filter((l) => /^\| `[a-z-]+` \| `run\w+ForAllTenants` \|/.test(l));
-    expect(rows).toHaveLength(23);
-    expect(SWEEP_REGISTRY.size).toBe(23);
+    expect(rows).toHaveLength(24);
+    expect(SWEEP_REGISTRY.size).toBe(24);
     for (const spec of SWEEP_REGISTRY.values()) expect(rows, spec.job_name).toContain(rowOf(spec));
   });
 
-  it("«22 filer / 23 funksjoner» er tallene i produksjonskoden (AST over filene som nevner ForAllTenants)", () => {
+  it("«23 filer / 24 funksjoner» er tallene i produksjonskoden (AST over filene som nevner ForAllTenants)", () => {
     const found = productionSourceFiles().flatMap((file) => {
       const text = readRepoFile(file);
       return /ForAllTenants\s*\(/.test(text) ? scanFanoutFunctions(file, text) : [];
     });
-    expect(found).toHaveLength(23);
-    expect(new Set(found.map((f) => f.file)).size).toBe(22);
-    expect(DOC).toContain("22 filer / 23 funksjoner");
+    expect(found).toHaveLength(24);
+    expect(new Set(found.map((f) => f.file)).size).toBe(23);
+    expect(DOC).toContain("23 filer / 24 funksjoner");
   });
 
-  it("de fem ikke-fan-out-jobbene står i dokumentet (av 28 blokker)", () => {
+  it("de fem ikke-fan-out-jobbene står i dokumentet (av 29 blokker)", () => {
     expect(NON_FANOUT_SCHEDULER_JOBS).toHaveLength(5);
     const paragraph = section("**Ikke fan-out", "**Inventar");
-    expect(paragraph).toContain("5 av 28");
+    expect(paragraph).toContain("5 av 29");
     for (const job of NON_FANOUT_SCHEDULER_JOBS) expect(paragraph, job.job_name).toContain(`\`${job.job_name}\``);
   });
 });
@@ -83,12 +83,12 @@ describe("avgjørelsestabellen: hva en ekstern org får og ikke får er det avgj
     decideSweepTarget(spec, { tenant_kind: "business", profile, external_in_owner_tenants: false }, CONNECTION_FACTS_NOT_READ, env);
   const external = { ownership_relation: "external", lifecycle_state: "active" } as const;
 
-  it("de tolv som en ekstern org får står i avsnittet, og de 11 øvrige har en tabellrad med koden avgjørelsen gir (uten profil: org_profile_missing)", () => {
+  it("de tretten som en ekstern org får står i avsnittet, og de 11 øvrige har en tabellrad med koden avgjørelsen gir (uten profil: org_profile_missing)", () => {
     const includedSpecs = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "include");
     const excluded = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "exclude");
-    expect(includedSpecs).toHaveLength(12);
+    expect(includedSpecs).toHaveLength(13);
     expect(excluded).toHaveLength(11);
-    const text = section("**En ekstern org (og en org uten profil) får disse tolv sveipene:**", "RT4 lukkes");
+    const text = section("**En ekstern org (og en org uten profil) får disse tretten sveipene:**", "RT4 lukkes");
     // Antallet i teksten er det avgjørelsen gir (ikke et hardkodet tall som kan råtne uten at noen merker det).
     const cut = `De øvrige ${excluded.length} får den IKKE`;
     expect(text, "antallet øvrige sveip i teksten").toContain(cut);
@@ -173,7 +173,7 @@ describe("flagg, tall og filer", () => {
     const where: Record<string, string> = {
       "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
       "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test",
-      "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test"
+      "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test", "wpmc9-outcome-ledger-sweep": "apps/api/test"
     };
     const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThanOrEqual(9);
@@ -226,7 +226,7 @@ describe("fiksrunde 1 (F6): tidsgrenser, modellegress, aktiveringsvilkår, lead-
     const limits = DOC.slice(DOC.indexOf("## 11. Kjente avgrensninger"));
     expect(limits.length).toBeGreaterThan(500);
     for (const needle of [
-      "de 23 registrerte sveipene", "ÉN funksjon som gir enten modusen ELLER problemene", "MÅ feile lukket", "aldri fra et bufret objekt", "`DEFERRED` til del b",
+      "de 24 registrerte sveipene", "ÉN funksjon som gir enten modusen ELLER problemene", "MÅ feile lukket", "aldri fra et bufret objekt", "`DEFERRED` til del b",
       "FEILER når `installOrgRuntime`-linjen fjernes", "alarm på `audit_failed > 0`", "`org_facts_unavailable`", "FØR `enforce` kan slås på", "MC2/c"
     ]) expect(limits, needle).toContain(needle);
   });

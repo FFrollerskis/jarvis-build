@@ -21,19 +21,27 @@ import {
   LocalHashEmbedding, runMemoryProfileSweepForAllTenants, runMemoryReembedSweepForAllTenants, runMemoryResensitizeSweepForAllTenants, runMemoryRetentionSweepForAllTenants, type EmbeddingProvider
 } from "@jarvis/memory";
 import { runLedgerReconcileForAllTenants } from "@jarvis/tool-gateway";
+import { PgOutcomeLedgerReader } from "@jarvis/outcome-ledger";
+import { OutcomeRecorder } from "@jarvis/outcome-ledger/writer";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
+import { decisionsPresent, removeDecisions, seedExpiredDecision } from "../../../modules/outcome-ledger/test/support/raw.ts";
+import { PROJECTOR_SOURCE } from "../src/outcome-ledger-projector.ts";
+import { runOutcomeLedgerSweepForAllTenants, type OutcomeLedgerSweepDeps } from "../src/outcome-ledger-wiring.ts";
 import { buildVisionRuntime } from "../src/vision-runtime.ts";
 import { productionSourceFiles, readRepoFile } from "./support/org-runtime-ast.ts";
 
 /**
- * WP-MC9 del a (A5, A7): ADOPSJONEN i alle 23 fan-out-funksjonene, kjørt for ekte (`run*ForAllTenants` mot embedded Postgres som runtime-rollen, NOSUPERUSER/NOBYPASSRLS) med en ekte `OrgRuntime` (`createOrgRuntime` + `installOrgRuntime`).
+ * WP-MC9 del a (A5, A7): ADOPSJONEN i alle 24 fan-out-funksjonene, kjørt for ekte (`run*ForAllTenants` mot embedded Postgres som runtime-rollen, NOSUPERUSER/NOBYPASSRLS) med en ekte `OrgRuntime` (`createOrgRuntime` + `installOrgRuntime`).
  * Kun de ytre tjenestene (leverandørkall, modell, Telegram) er fakes; hvert fake-kall noterer tenanten og orgens kjøretidskontekst (`currentOrgRuntime()`) i det øyeblikket kroppen kjører, og sveipene som bare bruker poolen
  * observeres på pool-nivå (en pool-proxy som ser `set_config('jarvis.tenant_id', ...)`, altså at en tenant faktisk ble LEST). Runtimen selv bruker den ekte poolen og er aldri observert.
+ * WP-MC9a: den 24. fan-out-funksjonen er EV11-utfallslagersveipet (`runOutcomeLedgerSweepForAllTenants`, `apps/api`). Den er et av de rene DB-sveipene og kjøres uten en eneste fake: ekte `projectTenant` (leser det ekte vekstregisteret; det er tomt her, så føringen av et avgjort eksperiment er ikke
+ * med: den er bevist i `wpev11-projector-db` og `wpev11-flow-db`), ekte `runOutcomeRetention` (ekte DELETE som runtime-rollen), ekte `OutcomeRecorder` og `PgOutcomeLedgerReader`. Det eneste som er seedet er en utløpt beslutning per business-tenant (en egen superbruker-tilkobling i `replica`-modus, per kjøring,
+ * fjernet etterpå): at den er slettet er beviset for at oppbevaringen kjørte for orgen, og at den står igjen er beviset for at en ekskludert org beholder sine utløpte beslutningstrær (`retention: true`).
  *
  * Fire tenanter (fast sett): A = eierkontrollert business, B = ekstern business, N = business uten profil (eierskap ukjent), P = personlig tenant (kun alle-katalogen). Hvert sveip kjøres i åtte scenarioer:
  *  - uten runtime (flagget AV): alle listede tenanter kjører, ingen kontekst, ingen revisjon;
  *  - observe: SAMME resultat som uten runtime (byte for byte), kontekst på hver kropp, `would_exclude` for de som ville blitt ekskludert;
- *  - enforce: kroppen kjører kun for de som tas med; ekskluderte får ingen resultatrad, ingen feil og en `fanout_excluded`-rad i EGEN tenant; de tolv rene org-interne sveipene gir et resultat identisk med uten runtime;
+ *  - enforce: kroppen kjører kun for de som tas med; ekskluderte får ingen resultatrad, ingen feil og en `fanout_excluded`-rad i EGEN tenant; de tretten rene org-interne sveipene gir et resultat identisk med uten runtime;
  *  - enforce/observe der B sine fakta ikke lar seg lese (fail closed: kroppen kjører aldri i enforce, feilen bokføres i sveipets EGEN feilkanal; observe endrer ikke utfallet);
  *  - enforce der B blir ekstern ETTER listingen (utdatert liste: det ANDRE håndhevingspunktet stopper kroppen, uten feil og uten resultatrad);
  *  - A6: B er ekstern og står i prosessens owner_tenants (ekskludert fra ALLE sveip, signalet sendes én gang; A, som også står der og er eierkontrollert, røres ikke).
@@ -51,12 +59,13 @@ const BUSINESS_LIST: readonly string[] = [A, B, N];
 const ALL_LIST: readonly string[] = [A, B, N, P];
 
 /**
- * De tolv rene org-interne vedlikeholdssveipene: en ekstern org (og en org uten profil) får dem (D-41/D-64: ingen regresjon i org-interne sveip). Fiksrunde 1 (F3): `vision-maintenance-sweep` og `memory-reembed-sweep` er med fordi en
+ * De tretten rene org-interne sveipene: en ekstern org (og en org uten profil) får dem (D-41/D-64: ingen regresjon i org-interne sveip). Fiksrunde 1 (F3): `vision-maintenance-sweep` og `memory-reembed-sweep` er med fordi en
  * LOKAL-KUN embedding ikke er modellegress (`assertLocalEmbedding`); de var `uses_model: true` i første utkast. `memory-retention-sweep` (LLM-konsolidering) er fortsatt modellegress og IKKE med.
+ * WP-MC9a: `evolution-outcome-ledger-sweep` (EV11) er det trettende: kun database og lokale tjenester, ingen verktøykall, credential eller modell.
  */
 const INTERNAL: ReadonlySet<string> = new Set([
   "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep", "vision-retention-sweep",
-  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
+  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile", "evolution-outcome-ledger-sweep"
 ]);
 
 /** Hvorfor en ekstern org IKKE får de 11 øvrige sveipene (regelrekkefølge: identitet = eier, mottaker = eier, modell, delt credential). */
@@ -67,7 +76,7 @@ const CODE_FOR_EXTERNAL: Readonly<Record<string, string>> = {
   "memory-retention-sweep": "external_org_model_egress_unsettled"
 };
 
-const RETENTION: ReadonlySet<string> = new Set(["business-open-loop-sweep", "health-retention-sweep", "location-retention-sweep", "vision-retention-sweep", "vision-maintenance-sweep", "memory-retention-sweep"]);
+const RETENTION: ReadonlySet<string> = new Set(["business-open-loop-sweep", "health-retention-sweep", "location-retention-sweep", "vision-retention-sweep", "vision-maintenance-sweep", "memory-retention-sweep", "evolution-outcome-ledger-sweep"]);
 
 const CONNECTORS: Readonly<Record<string, readonly string[]>> = {
   "stripe-payment-sync": ["stripe"], "vipps-payment-sync": ["vipps"], "neonomics-sweep": ["neonomics"], "wallester-sweep": ["wallester"], "finance-reconcile-sweep": ["fiken"], "business-weekly-brief": ["telegram"],
@@ -162,7 +171,54 @@ class ScriptedFacts implements OrgFactsReader {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
-// De 23 sveipene
+// EV11-utfallslagersveipet (WP-MC9a): det eneste som er seedet er en utløpt beslutning per business-tenant
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Oppbevaringsgrensen sveipet kjøres med (gyldig område 30-3650 dager) og alderen på de seedede beslutningene (langt over grensen). */
+const EV11_RETENTION_DAYS = 90;
+const EV11_SEED_AGE_MS = 400 * 24 * 3600 * 1000;
+
+interface ExpiredSeed {
+  readonly id: string;
+  readonly tenant: string;
+}
+
+/** En egen superbruker-tilkobling i `replica`-modus (som retensjonstesten i modulen): triggeren som stempler `recorded_at` fra DB-klokka gjelder da ikke, så en gammel rad kan settes inn og slettes uten å gå gjennom skriveporten. */
+let seeder: pg.PoolClient;
+
+/** Én utløpt beslutning (uten handlinger og observasjoner) i hver business-tenant, per kjøring: oppbevaringen sletter den kun for en org der kroppen faktisk kjørte. Selve SQL-en står i pakken (`modules/outcome-ledger/test/support/raw.ts`: importgraf-vakten tillater ikke tabellnavnet her). */
+async function seedExpiredDecisions(): Promise<ExpiredSeed[]> {
+  const seeds: ExpiredSeed[] = [];
+  for (const tenant of BUSINESS_LIST) seeds.push({ tenant, id: await seedExpiredDecision(seeder, tenant, "business", EV11_SEED_AGE_MS) });
+  return seeds;
+}
+
+async function survivingSeeds(seeds: readonly ExpiredSeed[]): Promise<ReadonlySet<string>> {
+  return new Set(await decisionsPresent(seeder, seeds.map((s) => s.id)));
+}
+
+async function removeSeeds(seeds: readonly ExpiredSeed[]): Promise<void> {
+  await removeDecisions(seeder, seeds.map((s) => s.id));
+}
+
+/**
+ * Kjører den EKTE fan-out-funksjonen mot de seedede beslutningene. `rows` er tenantene der den utløpte beslutningen ble slettet (oppbevaringen kjørte for orgen); en policy-ekskludert org står igjen med sin.
+ * Verktøy- og modellfritt: `deps` er nøyaktig de fire portene `startOutcomeLedger` bygger, bare over pool-proxyen (så hver lesing av en tenant er observert), og loggen er en no-op.
+ */
+async function runOutcomeLedgerSweep(h: Harness): Promise<Outcome> {
+  const seeds = await seedExpiredDecisions();
+  try {
+    const deps: OutcomeLedgerSweepDeps = { pool: h.pool, recorder: new OutcomeRecorder(h.pool, { source: PROJECTOR_SOURCE }), reader: new PgOutcomeLedgerReader(h.pool), retentionDays: EV11_RETENTION_DAYS, log: () => undefined };
+    const out = await runOutcomeLedgerSweepForAllTenants(deps, h.failures);
+    const left = await survivingSeeds(seeds);
+    return { out, failed: h.collected(), rows: seeds.filter((s) => !left.has(s.id)).map((s) => s.tenant).sort(), tenants: out.tenants };
+  } finally {
+    await removeSeeds(seeds);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// De 24 sveipene
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
 const noExtra = { reconciliation: {}, anomalies: {} };
@@ -360,6 +416,10 @@ const CASES: readonly Case[] = [
       const out = await runLedgerReconcileForAllTenants(h.pool, { reservedTtlMinutes: 15, unverifiedTtlHours: 24 }, h.failures);
       return { out, failed: h.collected(), tenants: out.tenants };
     }
+  },
+  {
+    // WP-MC9a: sveipregisterets rad 24 (flettet inn etter B1), uten fakes: se `runOutcomeLedgerSweep` for hva som er ekte og hva som er seedet.
+    name: "evolution-outcome-ledger-sweep", catalog: "business", run: runOutcomeLedgerSweep
   }
 ];
 
@@ -603,7 +663,7 @@ function verify(c: Case, sc: Scenario, run: Run, legacy: Run): void {
     }
   }
 
-  // 7. Byte-identitet: observe endrer aldri utfallet; og i enforce gir de tolv rene org-interne sveipene (uten ekskludering og uten utilgjengelige fakta) nøyaktig samme resultat som uten runtime.
+  // 7. Byte-identitet: observe endrer aldri utfallet; og i enforce gir de tretten rene org-interne sveipene (uten ekskludering og uten utilgjengelige fakta) nøyaktig samme resultat som uten runtime.
   const unchanged = sc.mode === "observe" || (sc.mode === "enforce" && INTERNAL.has(c.name) && unavailable.length === 0 && sc.ownerTenants === undefined);
   if (unchanged) expect(JSON.stringify(run.outcome.out)).toBe(JSON.stringify(legacy.outcome.out));
 }
@@ -619,6 +679,8 @@ beforeAll(async () => {
     await admin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-${tenant}`, tenant, kind === "person" ? "personal" : "business"]);
   }
   await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ('org-fan-a', $1, 'a', 'owner_controlled'), ('org-fan-b', $2, 'b', 'external')", [A, B]);
+  seeder = await admin.connect();
+  await seeder.query("SET session_replication_role = replica");
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -626,6 +688,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   vi.restoreAllMocks();
+  // `true`: tilkoblingen forkastes (aldri tilbake i poolen med `replica`-modus på).
+  seeder?.release(true);
   await db?.stop();
 });
 
@@ -640,14 +704,14 @@ describe("WP-MC9 fan-out: oppsettet er det forventningene antar", () => {
     expect((await app.query("SELECT tenant_id FROM jarvis_list_all_tenant_ids(200)")).rows.map((r: { tenant_id: string }) => r.tenant_id).sort()).toEqual([...ALL_LIST]);
   });
 
-  it("det finnes ett testtilfelle per registerrad og ikke flere (23), med samme katalog som registeret", () => {
+  it("det finnes ett testtilfelle per registerrad og ikke flere (24), med samme katalog som registeret", () => {
     expect(CASES.map((c) => c.name).sort()).toEqual([...SWEEP_NAMES].sort());
-    expect(CASES).toHaveLength(23);
+    expect(CASES).toHaveLength(24);
     for (const c of CASES) expect(c.catalog, c.name).toBe(SWEEP_REGISTRY.get(c.name)?.catalog);
   });
 
-  it("de fastlåste forventningene (tolv interne sveip, 11 med kode, retensjon, connectorer) stemmer med registeret og dekker alle 23 uten overlapp", () => {
-    expect(INTERNAL.size).toBe(12);
+  it("de fastlåste forventningene (tretten interne sveip, 11 med kode, retensjon, connectorer) stemmer med registeret og dekker alle 24 uten overlapp", () => {
+    expect(INTERNAL.size).toBe(13);
     expect(Object.keys(CODE_FOR_EXTERNAL)).toHaveLength(11);
     for (const name of SWEEP_NAMES) expect(INTERNAL.has(name) !== (name in CODE_FOR_EXTERNAL), name).toBe(true);
     expect([...RETENTION].sort()).toEqual(SWEEP_NAMES.filter((n) => SWEEP_REGISTRY.get(n)?.retention === true).sort());
@@ -707,6 +771,46 @@ describe("WP-MC9 fan-out: fiksrunde 1 (F3), en ekstern org får de to omklassifi
     const retention = await execute(caseOf("memory-retention-sweep"), observe);
     expect(hitTenants(retention)).toEqual([A, B, N, P]);
     expect(retention.audit.map((r) => `${r.tenant_id}|${r.type}|${r.reason}`).sort()).toEqual([`${B}|org_runtime.would_exclude|external_org_model_egress_unsettled`, `${N}|org_runtime.would_exclude|org_profile_missing`].sort());
+  });
+});
+
+describe("WP-MC9a fan-out: EV11-utfallslagersveipet (rad 24): oppbevaringen følger org-beslutningen, mot ekte tabeller", () => {
+  const sweep = CASES.find((c) => c.name === "evolution-outcome-ledger-sweep") as Case;
+  const summaryOf = (run: Run): { tenants: number; failed_tenants: number; deleted: { decisions: number } } => run.outcome.out as { tenants: number; failed_tenants: number; deleted: { decisions: number } };
+
+  it("uten runtime og i enforce uten ekskludering: oppbevaringen kjører for alle tre, og hver sin utløpte beslutning er slettet (tre slettede, ingen feil)", async () => {
+    for (const sc of [{ id: "ev11-legacy", mode: "legacy" }, { id: "ev11-enforce", mode: "enforce" }] as const) {
+      const run = await execute(sweep, sc);
+      expect(run.outcome.rows, sc.id).toEqual([A, B, N]);
+      expect(summaryOf(run), sc.id).toMatchObject({ tenants: 3, failed_tenants: 0, deleted: { decisions: 3 } });
+      expect(run.outcome.failed, sc.id).toEqual([]);
+      expect(run.audit, sc.id).toEqual([]);
+    }
+  });
+
+  it("enforce, A6 (B er ekstern og står i owner_tenants): B står utenfor listen og beholder sin utløpte beslutning (`retention: true`), A og N får sin slettet; revisjonsraden i B sin tenant sier at oppbevaringen ikke kjørte; B er ikke en feil", async () => {
+    const run = await execute(sweep, { id: "ev11-a6-enforce", mode: "enforce", ownerTenants: [A, B] });
+    expect(run.outcome.rows).toEqual([A, N]);
+    expect(summaryOf(run)).toMatchObject({ tenants: 2, failed_tenants: 0, deleted: { decisions: 2 } });
+    expect(run.outcome.failed).toEqual([]);
+    expect(run.audit.map((r) => `${r.tenant_id}|${r.type}|${r.reason}`)).toEqual([`${B}|org_runtime.fanout_excluded|external_tenant_in_owner_tenants`]);
+    expect(run.audit[0]?.payload).toMatchObject({ sweep: "evolution-outcome-ledger-sweep", retention: true, retention_effect: "not_run" });
+  });
+
+  it("observe, A6: ville blitt ekskludert, men kjører likevel (oppbevaringen sletter også B sin beslutning), og raden sier `would_not_run`", async () => {
+    const run = await execute(sweep, { id: "ev11-a6-observe", mode: "observe", ownerTenants: [A, B] });
+    expect(run.outcome.rows).toEqual([A, B, N]);
+    expect(summaryOf(run)).toMatchObject({ tenants: 3, failed_tenants: 0, deleted: { decisions: 3 } });
+    expect(run.audit.map((r) => `${r.tenant_id}|${r.type}`)).toEqual([`${B}|org_runtime.would_exclude`]);
+    expect(run.audit[0]?.payload).toMatchObject({ retention: true, retention_effect: "would_not_run" });
+  });
+
+  it("enforce, B sine fakta kan ikke leses: kroppen kjører aldri for B (beslutningen står igjen), B telles som feilet (`failed_tenants` 1) og står i sveipets egen feilkanal; A og N er upåvirket", async () => {
+    const run = await execute(sweep, { id: "ev11-unavailable", mode: "enforce", unavailable: [B] });
+    expect(run.outcome.rows).toEqual([A, N]);
+    expect(summaryOf(run)).toMatchObject({ tenants: 3, failed_tenants: 1, deleted: { decisions: 2 } });
+    expect(run.outcome.failed).toEqual([B]);
+    expect(run.audit).toEqual([]);
   });
 });
 
@@ -806,7 +910,7 @@ describe("WP-MC9 fan-out: en feil som IKKE er en runtime-feil forplanter seg som
     expect(calls).toBe(REPROPAGATING.length);
   });
 
-  it.each(REPROPAGATING)("%s: en vanlig feil fra kroken (admit) går ut av sveipet og bokføres ikke som en runtime-feil", async (name) => {
+  async function expectHookErrorEscapes(name: string): Promise<void> {
     const c = CASES.find((x) => x.name === name) as Case;
     const failures = new SweepFailureCollector();
     const broken = fake<OrgRuntime>({
@@ -827,5 +931,14 @@ describe("WP-MC9 fan-out: en feil som IKKE er en runtime-feil forplanter seg som
       release();
     }
     expect(failures.failures).toEqual([]);
+  }
+
+  it.each(REPROPAGATING)("%s: en vanlig feil fra kroken (admit) går ut av sveipet og bokføres ikke som en runtime-feil", async (name) => {
+    await expectHookErrorEscapes(name);
+  });
+
+  // WP-MC9a: EV11-sveipet har en egen ytre try (kroppen fanger sine egne feil, så hit kommer bare kroken), men fanger kun den TYPEDE runtime-feilen; `orgRuntimeFailure` kaster alt annet videre. Kallestedet står i `apps/api`, ikke i `modules/`, så det er ikke med i tellingen over.
+  it("evolution-outcome-ledger-sweep: en vanlig feil fra kroken (admit) går ut av sveipet og bokføres ikke som en runtime-feil (som for de ti over)", async () => {
+    await expectHookErrorEscapes("evolution-outcome-ledger-sweep");
   });
 });

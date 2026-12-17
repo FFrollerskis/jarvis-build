@@ -766,7 +766,7 @@ describe("WP-MC9 planlegger: prosessloggen bærer kun antall", () => {
 });
 
 describe("WP-MC9 planlegger: contextFor", () => {
-  it("gir en gyldig kontekst for hver av de 23 radene: ett miljø, jobbklasse scheduled, jobb-id = sveipnavn og sveipets connector-ider", () => {
+  it("gir en gyldig kontekst for hver av de 24 radene: ett miljø, jobbklasse scheduled, jobb-id = sveipnavn og sveipets connector-ider", () => {
     const r = rig({ environment: "staging" });
     for (const [name, row] of SWEEP_REGISTRY) {
       const ctx = r.runtime.contextFor(name, "tenant-a");

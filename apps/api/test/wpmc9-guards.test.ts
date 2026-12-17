@@ -226,7 +226,7 @@ describe("WP-MC9 vakt: fan-out-funksjonene går gjennom planleggeren (A5)", () =
   const files = productionSourceFiles();
   const found: FanoutFunction[] = files.flatMap((file) => scanFanoutFunctions(file, readRepoFile(file)));
 
-  it("hver eksporterte run*ForAllTenants har nøyaktig én registerrad, og hver registerrad nøyaktig én funksjon (23 mot 23)", () => {
+  it("hver eksporterte run*ForAllTenants har nøyaktig én registerrad, og hver registerrad nøyaktig én funksjon (24 mot 24)", () => {
     const names = found.map((f) => f.name);
     expect(new Set(names).size, "to filer eksporterer samme fan-out-funksjon").toBe(names.length);
     for (const f of found) expect([...SWEEP_REGISTRY.values()].filter((row) => row.fn === f.name), `${f.name} (${f.file}:${f.line}) har ingen (eller flere) registerrad(er)`).toHaveLength(1);
@@ -243,8 +243,8 @@ describe("WP-MC9 vakt: fan-out-funksjonene går gjennom planleggeren (A5)", () =
     }
   });
 
-  it("registeret har ingen sveipnavn utover de 23 (en ny rad uten adopsjon feller vaktene over)", () => {
-    expect([...SWEEP_REGISTRY.keys()]).toHaveLength(23);
+  it("registeret har ingen sveipnavn utover de 24 (en ny rad uten adopsjon feller vaktene over)", () => {
+    expect([...SWEEP_REGISTRY.keys()]).toHaveLength(24);
   });
 });
 
@@ -278,9 +278,9 @@ describe("WP-MC9 vakt: inventaret av tenant-oppramsinger (A3)", () => {
   const all: TenantEnumeration[] = files.flatMap((file) => scanTenantEnumerations(file, readRepoFile(file)));
   const uncovered = all.filter((e) => !e.covered);
 
-  it("sveipene bruker planleggeren: alle 23 sveipoppramsinger er dekket av sweepTargets, i sveipenes egne filer", () => {
+  it("sveipene bruker planleggeren: alle 24 sveipoppramsinger er dekket av sweepTargets, i sveipenes egne filer", () => {
     const covered = all.filter((e) => e.covered);
-    expect(covered).toHaveLength(23);
+    expect(covered).toHaveLength(24);
     const registryFns = new Set([...SWEEP_REGISTRY.values()].map((row) => row.fn));
     for (const e of covered) expect(registryFns.has(e.container), `${e.file}:${e.line}: oppramsingen i ${e.container} er dekket men ligger ikke i en registrert fan-out-funksjon`).toBe(true);
   });
