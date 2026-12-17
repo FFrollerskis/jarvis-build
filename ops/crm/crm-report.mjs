@@ -200,13 +200,15 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
   requireScanner(scanner);
   const inv = inventory;
   const redact = (s) => scanner.scanForSecrets(String(s)).text;
-  const safeFree = makeSafeText(scanner, 300);
+  const safeFree = makeSafeText(scanner, 2 * MAX_NOTE);
   const path = (p) => escapeMd(redact(p));
   const free = (s) => escapeMd(safeFree(s));
   const code = (s) => escapeMd(String(s));
   const num = (n) => String(n);
   const mod = (id) => (id === "." ? `${path(id)} (kilderoten)` : path(id));
-  const table =(headers, body) => [`| ${headers.join(" | ")} |`, `| ${headers.map(() => "---").join(" | ")} |`, ...body.map((r) => `| ${r.join(" | ")} |`)];
+  /** Innholdshashen er validert som `sha256:` + 64 hex-tegn: den vises i en kodespenn (kopierbar uten omvendte skråstreker), alt annet escapes. */
+  const hash = (h) => (/^sha256:[0-9a-f]{64}$/.test(h) ? `\`${h}\`` : code(h));
+  const table = (headers, body) => [`| ${headers.join(" | ")} |`, `| ${headers.map(() => "---").join(" | ")} |`, ...body.map((r) => `| ${r.join(" | ")} |`)];
   const capped = (list, render) => {
     const shown = list.slice(0, ROW_CAP).map(render);
     return list.length > ROW_CAP ? [...shown, `... og ${list.length - ROW_CAP} til (se inventory.json)`] : shown;
@@ -218,7 +220,7 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
 
   L.push("# CRM-inventar: rapport (JX4a)", "");
   L.push("> Maskinelt utkast. Verktøyet har kun talt og listet kandidater fra inventaret: det tolker ikke innholdet og avgjør ingenting. Avgjørelsene i seksjon 2 er eierens og står som undecided til de er fylt ut i mapping.json. Ingenting er importert, kopiert eller flettet (det hører til JX4b).", "");
-  L.push(`- Inventarhash: ${code(inv.content_hash)}`, `- Skjemaversjon: ${code(inv.schema_version)}`, "");
+  L.push(`- Inventarhash: ${hash(inv.content_hash)}`, `- Skjemaversjon: ${code(inv.schema_version)}`, "");
 
   L.push("## 1. Tellinger", "");
   L.push(
@@ -342,7 +344,7 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
   if (inv.unreadable.length > 0 || inv.special_files.length > 0) {
     L.push(`Ulesbare oppføringer: ${num(inv.unreadable.length)}; spesialfiler (FIFO, socket, enhet): ${num(inv.special_files.length)}.`, "");
   }
-  return `${L.join("\n")}\n`;
+  return `${L.join("\n").trimEnd()}\n`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
