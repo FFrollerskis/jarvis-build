@@ -17,14 +17,21 @@ const SENTINEL = ["ikke", "i", "args", "eller", "utdata"].join("_");
 const COMMANDS = ["status", "list", "show", "verify", "import", "export"];
 const VERSION = `exv1_${"a".repeat(64)}`;
 
-function run(args, { env = {} } = {}) {
+const shellQuote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+/** `script` fra util-linux gir kommandoen en pseudo-terminal (stdin er da en terminal); uten verktøyet kan en terminal ikke etterlignes. */
+const HAS_SCRIPT = spawnSync("script", ["--version"], { encoding: "utf8" }).status === 0;
+
+function run(args, { env = {}, tty = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "expertregistry-test-"));
   const log = join(dir, "docker-args.log");
   const envFile = join(dir, "env");
   writeFileSync(envFile, `JARVIS_DB_PASSWORD=${SENTINEL}\nJARVIS_OWNER_NAME=Eier\n`);
   writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash\nprintf '%s\\0' "$@" > "${log}"\nexit "\${FAKE_DOCKER_EXIT:-0}"\n`);
   chmodSync(join(dir, "docker"), 0o755);
-  const res = spawnSync("bash", [SCRIPT, ...args], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, JARVIS_ENV_FILE: envFile, ...env }, encoding: "utf8", timeout: 30_000 });
+  const childEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, JARVIS_ENV_FILE: envFile, ...env };
+  const res = tty
+    ? spawnSync("script", ["-qec", ["bash", SCRIPT, ...args].map(shellQuote).join(" "), "/dev/null"], { env: childEnv, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] })
+    : spawnSync("bash", [SCRIPT, ...args], { env: childEnv, encoding: "utf8", timeout: 30_000 });
   const dockerArgs = existsSync(log) ? readFileSync(log, "utf8").split("\0").slice(0, -1) : null;
   return { ...res, out: res.stdout + res.stderr, dockerArgs, envFile };
 }
@@ -90,6 +97,17 @@ describe("ops/nas/expert-registry.sh", () => {
       expect(r.status, JSON.stringify(args)).toBe(2);
       expect(r.dockerArgs, JSON.stringify(args)).toBeNull();
     }
+  });
+
+  it.skipIf(!HAS_SCRIPT)("--stdin med en terminal som stdin avvises FØR docker (exit 2, med bruksmelding), mens en omdirigert stdin slipper gjennom", () => {
+    const cli = ["import", "--tenant", "tenant-eksempel", "--stdin"];
+    const onTerminal = run(cli, { tty: true });
+    expect(onTerminal.status, onTerminal.out).toBe(2);
+    expect(onTerminal.out).toContain("--stdin leser utkastet fra stdin");
+    expect(onTerminal.dockerArgs).toBeNull();
+    const redirected = run(cli);
+    expect(redirected.status, redirected.out).toBe(0);
+    expect(redirected.dockerArgs).toEqual(BASE(redirected, cli, ["-T"]));
   });
 
   it("feil fra docker/compose gir samme avslutningskode videre (ingen stille suksess)", () => {

@@ -156,6 +156,19 @@ describe("rettigheter og append-only (alle åtte tabeller)", () => {
     expect(rows.filter((x) => x.app_exec).map((x) => x.proname)).toEqual(["expert_registry_at_text", "expert_registry_codes_ok", "expert_registry_entry_hash", "expert_registry_ids_ok", "expert_registry_lock", "expert_version_transitions_verify"]);
   });
 
+  it("alle tretten funksjoner har fast search_path (pg_catalog, public, pg_temp) og kjører med kallerens rettigheter (ingen SECURITY DEFINER)", async () => {
+    const r = await h.db.adminPool.query<{ proname: string; config: string[] | null; definer: boolean }>(
+      `SELECT p.proname, p.proconfig AS config, p.prosecdef AS definer
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND (starts_with(p.proname, 'expert_registry_') OR p.proname = 'expert_version_transitions_verify')`
+    );
+    expect(r.rows.length).toBe(13);
+    for (const row of r.rows) {
+      expect(row.config, row.proname).toEqual(["search_path=pg_catalog, public, pg_temp"]);
+      expect(row.definer, row.proname).toBe(false);
+    }
+  });
+
   it.each(TABLES)("%s: jarvis_app har SELECT, INSERT og DELETE, aldri UPDATE/TRUNCATE/REFERENCES/TRIGGER", async (table) => {
     const r = await h.db.adminPool.query<{ priv: string; has: boolean }>("SELECT p AS priv, has_table_privilege('jarvis_ex0b', $1, p) AS has FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p", [table]);
     expect(Object.fromEntries(r.rows.map((x) => [x.priv, x.has]))).toEqual({ SELECT: true, INSERT: true, UPDATE: false, DELETE: true, TRUNCATE: false, REFERENCES: false, TRIGGER: false });
@@ -328,6 +341,34 @@ describe("publiseringssperren (`published` krever dossier, godkjenning og bevisf
     expectCode(f, "expert_registry:approval_missing");
   });
 
+  it("godkjenningsoppslaget har sitt eget tenantfilter i tillegg til RLS: en godkjenning i en annen tenant (samme engangs-ID) godtas heller ikke for en rolle som omgår RLS, mens en i riktig tenant godtas", async () => {
+    const ref = await fresh(T_A, "lock-approval-bypass");
+    const foreign = request(ref, "h");
+    const own = request(ref, "i");
+    const dossier = await asApp(h.db, T_A, (c) => insertDossier(c, ref));
+    await insertApproval(h.db.adminPool, T_B, foreign);
+    await insertApproval(h.db.adminPool, T_A, own);
+    const admin = await h.db.connect("admin");
+    const attempt = async (proof: { nonce: string; request_digest: string }): Promise<DbFailure | null> => {
+      await admin.query("BEGIN");
+      try {
+        await insertPublished(admin, ref, { ...proof, device: "device-1", policy_version: 7, dossier_digest: dossier.digest });
+        return null;
+      } catch (e) {
+        const err = e as { code?: string; message: string };
+        return { code: err.code, message: err.message };
+      } finally {
+        await admin.query("ROLLBACK");
+      }
+    };
+    try {
+      expectCode(await attempt(foreign), "expert_registry:approval_missing");
+      expect(await attempt(own), "kontroll: godkjenningen i riktig tenant godtas også for administratoren").toBeNull();
+    } finally {
+      await admin.end();
+    }
+  });
+
   it("med dossier og en gyldig v2-godkjenning går publiseringen gjennom; samme versjon kan ikke publiseres to ganger; samme engangs-ID kan ikke brukes for en annen versjon", async () => {
     const ref = await fresh(T_A, "lock-ok");
     const proof = await publishViaGate(h.db, ref);
@@ -439,6 +480,35 @@ describe("overgangsvakten (lovlige overganger, rom, tilbakekall, hash-kjede)", (
     const b = await fresh(T_B, "tr-indep-b");
     const rows = await h.db.adminPool.query<{ tenant_id: string; expert_id: string; seq: string }>("SELECT tenant_id, expert_id, seq FROM expert_version_transitions WHERE expert_id = ANY($1) ORDER BY expert_id, seq", [[a.expert_id, b.expert_id]]);
     expect(rows.rows.map((r) => `${r.tenant_id}:${r.seq}`).sort()).toEqual([`${T_A}:1`, `${T_B}:1`]);
+  });
+
+  it("vakten tar ekspertlåsen før den leser: mens en annen transaksjon holder den, står en ny overgang i kø og går gjennom når låsen er sluppet", async () => {
+    const ref = await fresh(T_A, "tr-lock");
+    const lock = await holdExpertLock(T_A, ref.expert_id);
+    let queued: Queued | undefined;
+    try {
+      queued = await startQueued(T_A, (cl) => insertFreshness(cl, ref, "verified"));
+    } finally {
+      await lock.release();
+    }
+    expect(queued?.blocked, "overgangen skulle stå i kø på ekspertlåsen").toBe(true);
+    expect((await queued?.outcome) ?? null).toBeNull();
+  });
+
+  it("ekspertlåsen gjelder (tenant, ekspert): en lås på en annen ekspert, eller på samme ekspert-id i en annen tenant, holder ikke en overgang tilbake", async () => {
+    const ref = await fresh(T_A, "tr-lock-scope");
+    const other = await fresh(T_A, "tr-lock-other");
+    for (const [tenant, expert] of [[T_A, other.expert_id], [T_B, ref.expert_id]] as const) {
+      const lock = await holdExpertLock(tenant, expert);
+      let queued: Queued | undefined;
+      try {
+        queued = await startQueued(T_A, (cl) => insertFreshness(cl, ref, "verified"));
+      } finally {
+        await lock.release();
+      }
+      expect(queued?.blocked, `${tenant}/${expert}`).toBe(false);
+      expect((await queued?.outcome) ?? null, `${tenant}/${expert}`).toBeNull();
+    }
   });
 });
 
@@ -582,6 +652,20 @@ describe("versjonsvakten og de utsatte kontrollene ved commit", () => {
     expectCode(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id, canonical: narrower.canonical, previous: first.plan.version_id })), "expert_registry:expert_identity_mismatch");
     const same = compiled(draftPack({ expert_id, scope: companyScope(T_A), jurisdictions: ["GLOBAL", "NO"], variant: "samme", previous_version_id: first.plan.version_id }));
     expect(await probeOf(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id, canonical: same.canonical, previous: first.plan.version_id }))).toBeNull();
+  });
+
+  it("vakten tar ekspertlåsen før den leser: mens en annen transaksjon holder den, står en ny versjon i kø og går gjennom når låsen er sluppet", async () => {
+    const ref = await fresh(T_A, "vg-lock");
+    const next = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "i-kø", previous_version_id: ref.version_id }));
+    const lock = await holdExpertLock(T_A, ref.expert_id);
+    let queued: Queued | undefined;
+    try {
+      queued = await startQueued(T_A, (cl) => insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: next.canonical, previous: ref.version_id }));
+    } finally {
+      await lock.release();
+    }
+    expect(queued?.blocked, "versjonen skulle stå i kø på ekspertlåsen").toBe(true);
+    expect((await queued?.outcome) ?? null).toBeNull();
   });
 
   it("canonical_json har et tak på 2 MiB i databasen (expert_versions_size_ck): nøyaktig taket er lov, én byte mer nektes", async () => {
@@ -823,6 +907,50 @@ describe("hash-kjeden: paritet mellom SQL og TypeScript, og påvisning av tuklin
     await tamper(h.db, "DELETE FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 AND seq = 2", [T_A, tail.expert_id]);
     expect(await dbVerdict(T_A, tail.expert_id)).toBeNull();
     expect(firstBrokenSeq(await chainOf(T_A, tail.expert_id))).toBeNull();
+  });
+
+  it("databasens verify regner versjons-ID-en på nytt fra teksten: en tekst som ikke stemmer med ID-en gir første ødelagte seq (CHECK-en fjernes kun inni en transaksjon som rulles tilbake)", async () => {
+    const ref = await fresh(T_A, "ch-idtext");
+    expect(await dbVerdict(T_A, ref.expert_id)).toBeNull();
+    const admin = await h.db.connect("admin");
+    let verdict: string | null | undefined;
+    try {
+      await admin.query("BEGIN");
+      await admin.query("ALTER TABLE expert_versions DROP CONSTRAINT expert_versions_id_content_ck");
+      await admin.query("SET LOCAL session_replication_role = replica");
+      const changed = await admin.query("UPDATE expert_versions SET canonical_json = canonical_json || ' ' WHERE tenant_id = $1 AND version_id = $2", [T_A, ref.version_id]);
+      expect(changed.rowCount).toBe(1);
+      verdict = (await admin.query<{ broken: string | null }>("SELECT expert_version_transitions_verify($1, $2)::text AS broken", [T_A, ref.expert_id])).rows[0]?.broken;
+    } finally {
+      await admin.query("ROLLBACK");
+      await admin.end();
+    }
+    expect(verdict).toBe("1");
+    // transaksjonen er rullet tilbake: CHECK-en finnes igjen, teksten er uendret og kjeden er hel
+    const constraint = await h.db.adminPool.query("SELECT 1 FROM pg_constraint WHERE conname = 'expert_versions_id_content_ck'");
+    expect(constraint.rowCount).toBe(1);
+    expect(await dbVerdict(T_A, ref.expert_id)).toBeNull();
+  });
+
+  it("databasens verify oppdager hvert ledd for seg: omnummerert seq og endret prev_hash (begge med entry_hash regnet konsistent på nytt), en manglende versjonsrad og et minnerom på versjonsraden som avviker fra overgangens", async () => {
+    // omskriver overgang 2 slik at kun ÉN av seq og prev_hash er feil, og hashen over feltene stemmer med det som nå står i raden
+    const rehash = (seq: string, prev: string): string =>
+      `UPDATE expert_version_transitions t SET seq = ${seq}, prev_hash = ${prev}, entry_hash = expert_registry_entry_hash(${prev}, t.tenant_id, t.expert_id, t.memory_space_id, ${seq}, t.version_id, t.kind, t.freshness_outcome, t.recall_reason, t.recall_id, t.approval_nonce, t.request_digest, t.approver_device_id, t.policy_version::text, t.dossier_digest, t.constitution_version::text, t.constitution_digest, t.target_scope, t.actor_ref, t.source, t.task_id, t.session_id, t.idempotency_key, expert_registry_at_text(t.at)) WHERE t.tenant_id = $1 AND t.expert_id = $2 AND t.seq = 2`;
+    const renumbered = await fresh(T_A, "ch-renumber");
+    await asApp(h.db, T_A, (c) => insertFreshness(c, renumbered, "verified"));
+    expect(await dbVerdict(T_A, renumbered.expert_id), "kontroll: uberørt kjede").toBeNull();
+    expect(await tamper(h.db, rehash("3", "t.prev_hash"), [T_A, renumbered.expert_id])).toBe(1);
+    expect(await dbVerdict(T_A, renumbered.expert_id), "omnummerert seq").toBe("3");
+    const relinked = await fresh(T_A, "ch-relink");
+    await asApp(h.db, T_A, (c) => insertFreshness(c, relinked, "verified"));
+    expect(await tamper(h.db, rehash("2", "pg_catalog.repeat('a', 64)"), [T_A, relinked.expert_id])).toBe(1);
+    expect(await dbVerdict(T_A, relinked.expert_id), "endret prev_hash").toBe("2");
+    const orphaned = await fresh(T_A, "ch-noversion");
+    expect(await tamper(h.db, "DELETE FROM expert_versions WHERE tenant_id = $1 AND version_id = $2", [T_A, orphaned.version_id])).toBe(1);
+    expect(await dbVerdict(T_A, orphaned.expert_id), "manglende versjonsrad").toBe("1");
+    const moved = await fresh(T_A, "ch-space");
+    expect(await tamper(h.db, "UPDATE expert_versions SET memory_space_id = 'personal' WHERE tenant_id = $1 AND version_id = $2", [T_A, moved.version_id])).toBe(1);
+    expect(await dbVerdict(T_A, moved.expert_id), "minnerom på versjonsraden").toBe("1");
   });
 
   it("verify under feil tenant-kontekst eller uten ekspertens rom feiler høylytt (aldri et vakuøst «intakt»)", async () => {

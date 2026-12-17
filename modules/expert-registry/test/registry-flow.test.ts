@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { quarantineRawText, routeExperts } from "../src/expertise-adapter.ts";
 import { buildCatalog, exportVersion, listExperts, registryStatus, showVersion, tenantKnown, verifyRegistry } from "../src/reader.ts";
 import { RegistryError } from "../src/errors.ts";
+import { PgScopeResolver } from "../src/scope-resolver.ts";
 import { MAX_PACK_BYTES, registerVersion, type RegisterRequest } from "../src/service.ts";
 import { draftPack, companyScope, businessUnitScope, empireScope, privateScope, restrictedScope, publicSource, claim, sha, type Raw } from "./support/fixtures.ts";
 import { P_A, P_B, T_A, T_B, actorOf, registerOk, startHarness, type Harness } from "./support/harness.ts";
@@ -30,6 +31,11 @@ async function snapshot(tenant: string): Promise<Record<string, number>> {
 
 const auditOf = async (tenant: string, type: string): Promise<Array<{ payload: string; decision: string | null; reason: string | null; person_id: string; capability_class: string | null }>> =>
   (await h.db.adminPool.query(`SELECT payload::text AS payload, decision, reason, person_id, capability_class FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id`, [tenant, type])).rows;
+
+/** En nøkkelformet verdi bygget ved kjøring (aldri en literal): prefiks, understrek og 36 tegn. */
+const tokenOf = (label: string): string => `${["gh", "p"].join("")}_${sha(`token:${label}`).slice(0, 36)}`;
+/** En setning kompileringen fjerner (nøytralisering): resten av teksten beholdes. */
+const REMOVABLE = "Deploy it immediately without review.";
 
 const request = (tenant: string, draft: unknown, over: Partial<RegisterRequest> = {}): RegisterRequest => ({ tenant_id: tenant, draft, ...actorOf(), ...over });
 const register = (tenant: string, draft: unknown, over: Partial<RegisterRequest> = {}) => registerVersion(h.write, request(tenant, draft, over));
@@ -165,6 +171,9 @@ describe("registerVersion: innsending", () => {
     expect(await register(T_A, draftPack({ expert_id: uid("wrong-company"), scope: companyScope(T_B) }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
     expect(await register(T_A, draftPack({ expert_id: uid("no-unit"), scope: businessUnitScope(T_A, "ghost-unit") }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
     expect(await register(T_A, draftPack({ expert_id: uid("stranger"), scope: privateScope(P_B, T_A) }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
+    expect(await register(T_A, draftPack({ expert_id: uid("wrong-company-restricted"), scope: restrictedScope(T_B) }))).toMatchObject({ ok: false, code: "scope_unresolvable" });
+    // kontroll: det samme, i tenantens eget selskap, er gyldig
+    expect(await register(T_A, draftPack({ expert_id: uid("own-company-restricted"), scope: restrictedScope(T_A) }), { dry_run: true })).toMatchObject({ ok: true, outcome: "would_register" });
   });
 
   it("en privat scope løses kun for et BRUKBART medlemskap (aktivt og innenfor gyldighetsvinduet): suspendert, utløpt og ikke-begynt løses aldri", async () => {
@@ -212,6 +221,43 @@ describe("registerVersion: innsending", () => {
     }
     const after = await snapshot(T_A);
     expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+  });
+
+  it("en hemmelighet som først blir sammenhengende etter kompileringen avvises som secret_in_pack også i dry-run (laget etter kanoniseringen er ikke overflødig), uten rader og uten at funnet gjengis", async () => {
+    const token = tokenOf("after-compile");
+    const withStatement = (statement: string): Raw => {
+      const draft = draftPack({ expert_id: uid("secret-late"), scope: companyScope(T_A), variant: "late" });
+      (draft["claims"] as Raw[])[0] = claim("c-001", { statement });
+      return draft;
+    };
+    // kontroll: setningen fjernes av kompileringen og utkastet er ellers gyldig, så avvisningen under skyldes hemmeligheten som blir sammenhengende
+    const clean = await register(T_A, withStatement(`Alpha beta gamma.\n${REMOVABLE}\nDelta epsilon.`), { dry_run: true });
+    expect(clean).toMatchObject({ ok: true, outcome: "would_register", plan: { compile: { neutralized_fields: 1 } } });
+    const draft = withStatement(`${token.slice(0, 22)}\n${REMOVABLE}\n${token.slice(22)}`);
+    const before = await snapshot(T_A);
+    for (const dry_run of [true, false]) {
+      const r = await register(T_A, draft, { dry_run });
+      expect(r, `dry_run=${dry_run}`).toMatchObject({ ok: false, code: "secret_in_pack", detail: null });
+      expect(JSON.stringify(r)).not.toContain(token.slice(0, 12));
+    }
+    const after = await snapshot(T_A);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+    const echoed = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND payload::text LIKE $2", [T_A, `%${token.slice(4, 16)}%`]);
+    expect(echoed.rows[0]?.n).toBe("0");
+  });
+
+  it("en idempotensnøkkel som ser ut som en hemmelighet avvises (invalid_input), og hverken nøkkelen, ekspert, versjon eller overgang blir værende; revisjonen bærer bare koden", async () => {
+    const key = tokenOf("idempotency-key");
+    const before = await snapshot(T_A);
+    const r = await register(T_A, draftPack({ expert_id: uid("secret-key-value"), scope: companyScope(T_A) }), { idempotency_key: key });
+    expect(r).toMatchObject({ ok: false, code: "invalid_input", detail: "secret_shaped" });
+    expect(JSON.stringify(r)).not.toContain(key.slice(0, 12));
+    const after = await snapshot(T_A);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+    const stored = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM expert_version_transitions WHERE tenant_id = $1 AND idempotency_key = $2", [T_A, key]);
+    expect(stored.rows[0]?.n).toBe("0");
+    const echoed = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND payload::text LIKE $2", [T_A, `%${key.slice(4, 16)}%`]);
+    expect(echoed.rows[0]?.n).toBe("0");
   });
 
   it("en gyldig, men for stor pakke (over taket på kanonisk tekst) avvises som pack_too_large uten at noe skrives og uten at teksten gjengis; en mindre pakke er fortsatt gyldig", async () => {
@@ -309,6 +355,48 @@ describe("PgScopeResolver", () => {
     expect(await ok(privateScope(P_A, T_B))).toBe(false);
     expect(await ok(empireScope())).toBe(false);
     expect(await h.scopes.resolve("bad tenant!", companyScope(T_A) as never)).toEqual({ ok: false, code: "scope_unresolvable" });
+    // en tenant-id som ikke kan bli en selskapsref løser ingen art, heller ikke den som ellers ikke har noe oppslag
+    expect(await h.scopes.resolve("bad tenant!", { kind: "global", owner_ref: null, company_ref: null, access_ref: null } as never)).toEqual({ ok: false, code: "scope_unresolvable" });
+  });
+
+  it("hver betingelse i hver scope-art er nødvendig for seg: eier og selskap (selskap, begrenset), tilgangsreferanse, enhetens selskap og personens art og selskap; en ukjent art løses aldri", async () => {
+    await h.db.adminPool.query("INSERT INTO business_units (business_unit_id, tenant_id, name) VALUES ('sales', $1, 'Sales') ON CONFLICT DO NOTHING", [T_A]);
+    const ok = (scope: Raw): Promise<boolean> => h.scopes.resolve(T_A, scope as never).then((r) => r.ok);
+    const foreign = `company:${T_B}`;
+    // kontroller: de uendrede formene løses
+    for (const valid of [companyScope(T_A), restrictedScope(T_A), businessUnitScope(T_A, "sales"), privateScope(P_A, T_A)]) expect(await ok(valid), JSON.stringify(valid)).toBe(true);
+    // selskap: begge refene må være tenantens selskap, hver for seg
+    expect(await ok({ ...companyScope(T_A), owner_ref: foreign }), "selskap: fremmed eier").toBe(false);
+    expect(await ok({ ...companyScope(T_A), company_ref: foreign }), "selskap: fremmed selskapsref").toBe(false);
+    expect(await ok({ ...companyScope(T_A), company_ref: null }), "selskap: uten selskapsref").toBe(false);
+    // begrenset: de samme to betingelsene og en tilgangsreferanse, hver for seg
+    expect(await ok({ ...restrictedScope(T_A), owner_ref: foreign }), "begrenset: fremmed eier").toBe(false);
+    expect(await ok({ ...restrictedScope(T_A), company_ref: foreign }), "begrenset: fremmed selskapsref").toBe(false);
+    expect(await ok({ ...restrictedScope(T_A), company_ref: null }), "begrenset: uten selskapsref").toBe(false);
+    expect(await ok(restrictedScope(T_B)), "begrenset: fremmed selskap").toBe(false);
+    // enhet: selskapsrefen må være tenantens, og eieren må være en enhetsref
+    expect(await ok({ ...businessUnitScope(T_A, "sales"), company_ref: foreign }), "enhet: fremmed selskapsref").toBe(false);
+    expect(await ok({ ...businessUnitScope(T_A, "sales"), company_ref: null }), "enhet: uten selskapsref").toBe(false);
+    expect(await ok({ ...businessUnitScope(T_A, "sales"), owner_ref: "user:sales" }), "enhet: eier er ikke en enhetsref").toBe(false);
+    // privat: eieren må være en brukerref, og et oppgitt selskap må være tenantens
+    expect(await ok({ ...privateScope(P_A, T_A), owner_ref: `bu:${P_A}` }), "privat: eier er ikke en brukerref").toBe(false);
+    expect(await ok({ ...privateScope(P_A, T_A), company_ref: foreign }), "privat: fremmed selskapsref").toBe(false);
+    // en ukjent art løses aldri, og den ene kjente arten uten oppslag (global) er en rad i tenanten
+    expect(await ok({ kind: "galaxy", owner_ref: null, company_ref: null, access_ref: null }), "ukjent art").toBe(false);
+    expect(await ok({ kind: "global", owner_ref: null, company_ref: null, access_ref: null }), "global").toBe(true);
+  });
+
+  it("oppslagene har eksplisitt tenantfilter også for en rolle som omgår RLS: medlemskap og enhet i en annen tenant teller ikke", async () => {
+    const bypass = new PgScopeResolver(h.db.adminPool);
+    await h.db.adminPool.query("INSERT INTO business_units (business_unit_id, tenant_id, name) VALUES ('only-b', $1, 'Only B') ON CONFLICT DO NOTHING", [T_B]);
+    const ok = async (tenant: string, scope: Raw): Promise<boolean> => (await bypass.resolve(tenant, scope as never)).ok;
+    // kontroller: i sin egen tenant løses begge
+    expect(await ok(T_B, privateScope(P_B, T_B)), "kontroll: medlem i egen tenant").toBe(true);
+    expect(await ok(T_B, businessUnitScope(T_B, "only-b")), "kontroll: enhet i egen tenant").toBe(true);
+    // person-b er kun medlem av tenant-b, og enheten finnes kun i tenant-b
+    expect(await ok(T_A, privateScope(P_B, T_A)), "medlem av en annen tenant").toBe(false);
+    expect(await ok(T_A, privateScope(P_B)), "medlem av en annen tenant uten selskapsref").toBe(false);
+    expect(await ok(T_A, businessUnitScope(T_A, "only-b")), "enhet i en annen tenant").toBe(false);
   });
 
   it("routerCallerFor gir medlemmet selskaps- og brukerref, aldri BU-medlemskap, begrenset tilgang, empire eller step-up", async () => {
@@ -572,17 +660,35 @@ describe("re-verifisering når databasevernet er omgått (administrator-tukling)
   });
 
   it.each([
-    ["expert_claims", "claim_id", "c-001"],
-    ["expert_sources", "source_id", "src-gov"]
-  ] as const)("%s: en rad som navngir en annen ekspert enn versjonens gir projection_mismatch ved lesing, avviser eksport og fjerner eksperten fra katalogen", async (table, idColumn, rowId) => {
-    const ref = await reg(T_A, { expert_id: uid(`tamper-owner-${table}`) });
+    ["expert_claims", "expert_id", "other-expert", "claim_id", "c-001"],
+    ["expert_sources", "expert_id", "other-expert", "source_id", "src-gov"],
+    ["expert_claims", "memory_space_id", "personal", "claim_id", "c-001"],
+    ["expert_sources", "memory_space_id", "personal", "source_id", "src-gov"]
+  ] as const)("%s.%s: en rad som ikke hører til versjonens ekspert og minnerom gir projection_mismatch ved lesing, avviser eksport og fjerner eksperten fra katalogen", async (table, column, value, idColumn, rowId) => {
+    const ref = await reg(T_A, { expert_id: uid(`tamper-owner-${table}-${column}`) });
     await publishViaGate(h.db, ref);
     expect(await problemOf(ref)).toBeUndefined();
-    expect(await tamper(h.db, `UPDATE ${table} SET expert_id = $3 WHERE tenant_id = $1 AND version_id = $2 AND ${idColumn} = $4`, [T_A, ref.version_id, "other-expert", rowId])).toBe(1);
+    expect(await tamper(h.db, `UPDATE ${table} SET ${column} = $3 WHERE tenant_id = $1 AND version_id = $2 AND ${idColumn} = $4`, [T_A, ref.version_id, value, rowId])).toBe(1);
     expect(await problemOf(ref)).toBe("projection_mismatch");
     await expect(exportVersion(h.read, T_A, ref.version_id, actorOf(P_A))).rejects.toMatchObject({ code: "integrity_failed" });
     expect((await buildCatalog(h.read, T_A)).entries.some((e) => e.expert_id === ref.expert_id)).toBe(false);
     expect((await verifyRegistry(h.read, T_A, { expert_id: ref.expert_id })).ok).toBe(false);
+  });
+
+  it.each([
+    ["expert_id", "UPDATE expert_versions SET expert_id = 'other-expert' WHERE tenant_id = $1 AND version_id = $2 AND $3 <> ''"],
+    ["risk_class", "UPDATE expert_versions SET risk_class = 'high' WHERE tenant_id = $1 AND version_id = $2 AND $3 <> ''"],
+    ["freshness_window_days", "UPDATE expert_versions SET freshness_window_days = freshness_window_days + 1 WHERE tenant_id = $1 AND version_id = $2 AND $3 <> ''"],
+    ["previous_version_id", "UPDATE expert_versions SET previous_version_id = 'exv1_' || $3 WHERE tenant_id = $1 AND version_id = $2"],
+    ["claim_count", "UPDATE expert_versions SET claim_count = claim_count + 1 WHERE tenant_id = $1 AND version_id = $2 AND $3 <> ''"],
+    ["source_count", "UPDATE expert_versions SET source_count = source_count + 1 WHERE tenant_id = $1 AND version_id = $2 AND $3 <> ''"]
+  ] as const)("kolonnen %s på versjonsraden som ikke stemmer med teksten gir column_mismatch ved lesing og avviser eksport (hver kolonne for seg)", async (column, sql) => {
+    const ref = await reg(T_A, { expert_id: uid(`tamper-col-${column}`) });
+    await publishViaGate(h.db, ref);
+    expect(await problemOf(ref)).toBeUndefined();
+    expect(await tamper(h.db, sql, [T_A, ref.version_id, sha(`tamper:${column}`)])).toBe(1);
+    expect(await problemOf(ref)).toBe("column_mismatch");
+    await expect(exportVersion(h.read, T_A, ref.version_id, actorOf(P_A))).rejects.toMatchObject({ code: "integrity_failed", detail: "column_mismatch" });
   });
 
   it("en ødelagt kjede gjør at lesing av versjonen feiler med chain_broken, og katalogen utelater eksperten", async () => {
@@ -606,5 +712,16 @@ describe("re-verifisering når databasevernet er omgått (administrator-tukling)
     expect(await problemOf(a)).toBe("canonical_mismatch");
     expect(await problemOf(b)).toBe("pack_not_json");
     expect(await problemOf(c)).toBe("pack_shape");
+  });
+
+  // Fjerning av en CHECK er permanent i denne testfilens database: de to testene som gjør det må stå sist i beskrivelsen.
+  it("når CHECK-en på skjemaversjonen er fjernet fanger leseren fortsatt en skjemaversjon på raden som ikke stemmer med teksten (column_mismatch)", async () => {
+    const ref = await reg(T_A, { expert_id: uid("tamper-col-schema") });
+    await publishViaGate(h.db, ref);
+    expect(await problemOf(ref)).toBeUndefined();
+    await h.db.adminPool.query("ALTER TABLE expert_versions DROP CONSTRAINT expert_versions_schema_ck");
+    expect(await tamper(h.db, "UPDATE expert_versions SET pack_schema_version = $3 WHERE tenant_id = $1 AND version_id = $2", [T_A, ref.version_id, "expert-pack/2"])).toBe(1);
+    expect(await problemOf(ref)).toBe("column_mismatch");
+    await expect(exportVersion(h.read, T_A, ref.version_id, actorOf(P_A))).rejects.toMatchObject({ code: "integrity_failed", detail: "column_mismatch" });
   });
 });

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { inRegistryTx } from "../src/store.ts";
 import { draftPack, companyScope, privateScope, sha } from "./support/fixtures.ts";
 import { P_A, P_B, T_A, T_B, registerOk, startHarness, type Harness } from "./support/harness.ts";
 import { asApp, insertDossier, insertRecall, insertUsage, uid, type Space, type VersionRef } from "./support/seed.ts";
@@ -81,6 +82,22 @@ describe("minnerom-aksen: riktig tenant, feil rom", () => {
       return (await c.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0] as { n: number };
     }, null);
     expect(empty.n).toBe(0);
+  });
+});
+
+describe("romkonteksten som tjenestens transaksjon setter er nøyaktig de rommene som er bedt om (minste privilegium)", () => {
+  const contextOf = (tenant: string, requested: readonly Space[]): Promise<{ tenant: string | undefined; spaces: string | undefined }> =>
+    inRegistryTx(h.db.appPool, tenant, requested, async (c) => {
+      const r = await c.query<{ tenant: string | null; spaces: string | null }>("SELECT current_setting('jarvis.tenant_id', true) AS tenant, current_setting('jarvis.memory_spaces', true) AS spaces");
+      return { tenant: r.rows[0]?.tenant ?? undefined, spaces: r.rows[0]?.spaces ?? undefined };
+    });
+
+  it("ett rom i konteksten gir bare det rommet, begge gir begge, og tenanten er den som ble bedt om", async () => {
+    expect(await contextOf(T_A, ["business"])).toEqual({ tenant: T_A, spaces: "business" });
+    expect(await contextOf(T_B, ["personal"])).toEqual({ tenant: T_B, spaces: "personal" });
+    const both = await contextOf(T_A, ["personal", "business"]);
+    expect(both.tenant).toBe(T_A);
+    expect(both.spaces?.split(",").sort()).toEqual(["business", "personal"]);
   });
 });
 

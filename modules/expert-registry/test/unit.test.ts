@@ -8,7 +8,7 @@ import { EXPERTISE_FLAG_NAME, parseExpertiseFlag } from "../src/flag.ts";
 import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type ExpertIdentity } from "../src/projections.ts";
 import { freshnessSnapshotOf, onlyTenant } from "../src/reader.ts";
 import { companyRefOf } from "../src/scope-resolver.ts";
-import { insertVersion } from "../src/store.ts";
+import { insertExpert, insertTransition, insertVersion } from "../src/store.ts";
 import { actorMetaOf, actorRefOf, assertIdempotencyKey, assertTenantId, safeToken } from "../src/validate.ts";
 import { compiled } from "./support/compile.ts";
 import { companyScope, draftPack, privateScope, sha } from "./support/fixtures.ts";
@@ -402,5 +402,50 @@ describe("sink-vakten i store.insertVersion (siste skanse etter service.ts)", ()
     await insertVersion(r.client, "tenant-a", input(canonical));
     expect(r.calls).toHaveLength(1);
     expect(r.calls[0]).toContain("INSERT INTO expert_versions");
+  });
+});
+
+describe("hemmelighetsvakten på alt en kaller bestemmer (aktør, kilde, oppgave, nøkkel) i hver skrivefunksjon som tar metadata", () => {
+  // nøkkelformet verdi bygget ved kjøring (aldri en literal): prefiks, understrek og 36 tegn
+  const keyShaped = `${["gh", "p"].join("")}_${sha("unit:key-shape").slice(0, 36)}`;
+  const meta = { actor_ref: "user:person-a", source: "cli", task_id: null, session_id: null };
+  const { pack, version_id } = compiled(draftPack({ expert_id: "pricing", scope: companyScope("tenant-a") }));
+  const recorder = (): { calls: string[]; client: pg.PoolClient } => {
+    const calls: string[] = [];
+    const client = { query: async (text: string) => { calls.push(text); return { rows: [{}], rowCount: 1 }; } };
+    return { calls, client: client as unknown as pg.PoolClient };
+  };
+  const transition = (over: { key?: string; source?: string } = {}) => ({
+    expert_id: "pricing", version_id, space: "business" as const, kind: "freshness_checked" as const, idempotency_key: over.key ?? "freshness:one", meta: { ...meta, source: over.source ?? meta.source }
+  });
+  const rejection = (error: unknown): { code?: string; detail?: string | null; text: string } => ({ ...(error instanceof RegistryError ? { code: error.code, detail: error.detail } : {}), text: String((error as Error)?.message ?? "") });
+
+  it("insertTransition avviser en nøkkelformet idempotensnøkkel og en nøkkelformet kilde FØR noen spørring, uten å gjengi verdien", async () => {
+    for (const bad of [transition({ key: keyShaped }), transition({ source: keyShaped })]) {
+      const r = recorder();
+      const error = await insertTransition(r.client, "tenant-a", bad).then(() => null, (e: unknown) => e);
+      expect(rejection(error)).toMatchObject({ code: "invalid_input", detail: "secret_shaped" });
+      expect(rejection(error).text).not.toContain(keyShaped.slice(0, 12));
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  it("insertExpert avviser en nøkkelformet kilde FØR noen spørring", async () => {
+    const r = recorder();
+    const error = await insertExpert(r.client, "tenant-a", packFacts(pack), "business", { ...meta, source: keyShaped }).then(() => null, (e: unknown) => e);
+    expect(rejection(error)).toMatchObject({ code: "invalid_input", detail: "secret_shaped" });
+    expect(rejection(error).text).not.toContain(keyShaped.slice(0, 12));
+    expect(r.calls).toEqual([]);
+  });
+
+  it("kontroll: samme kall med vanlige verdier gir nøyaktig én spørring hver, så avvisningene over skyldes det nøkkelformede", async () => {
+    const t = recorder();
+    await insertTransition(t.client, "tenant-a", transition());
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0]).toContain("INSERT INTO expert_version_transitions");
+    const e = recorder();
+    await insertExpert(e.client, "tenant-a", packFacts(pack), "business", meta);
+    expect(e.calls).toHaveLength(1);
+    expect(e.calls[0]).toContain("INSERT INTO experts");
   });
 });
