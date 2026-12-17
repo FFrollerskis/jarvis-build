@@ -966,4 +966,56 @@ describe("crm-report main()", () => {
     expect(r.err).toContain("komponentregisteret");
     expect(realFs.existsSync(s.w.out())).toBe(false);
   });
+
+  it("et ugyldig eller endret inventar og --out i kilden: exit 2 og ingenting skrevet, i begge moduser (rapporten validerer FØR den planlegger utdata; fiksrunde 1, F1)", async () => {
+    const s = stage("cli-f1-invalid", miniCrm());
+    const { inv } = await s.prepare();
+    const swapped = deepCopy(inv);
+    swapped.source_id = "0".repeat(64);
+    const removed = deepCopy(inv);
+    delete removed.source_id;
+    const before = snapshot(s.w.src);
+    for (const [name, broken] of Object.entries({ "tomt-objekt": {}, "endret-source_id": swapped, "fjernet-source_id": removed })) {
+      const file = join(s.w.base, `broken-${name}.json`);
+      realFs.writeFileSync(file, canonicalJson(broken));
+      for (const extra of [[], ["--init-mapping"]]) {
+        for (const out of [s.w.src, join(s.w.src, "rapport")]) {
+          const r = await run(["--inventory", file, "--out", out, ...extra]);
+          expect(r.code, `${name} ${extra.join(" ")} ${out}`).toBe(2);
+          expect(r.out).toBe("");
+          expect(snapshot(s.w.src)).toBe(before);
+        }
+      }
+    }
+  });
+
+  it("--source: kilden oppgitt på kommandolinjen kontrolleres også for et gyldig inventar fra en ANNEN mappe, og må være en mappe utenfor repoet (fiksrunde 1, F1)", async () => {
+    const a = stage("cli-src-a", miniCrm());
+    const b = stage("cli-src-b", miniCrm());
+    await a.prepare();
+    const { invFile: fileB } = await b.prepare();
+    const beforeA = snapshot(a.w.src);
+    const beforeB = snapshot(b.w.src);
+    for (const extra of [[], ["--init-mapping"]]) {
+      const intoA = await run(["--inventory", fileB, "--source", a.w.src, "--out", join(a.w.src, "rapport"), ...extra]);
+      expect(intoA.code).toBe(2);
+      expect(intoA.err).toContain("kildemappen");
+      const intoB = await run(["--inventory", fileB, "--source", a.w.src, "--out", join(b.w.src, "rapport"), ...extra]);
+      expect(intoB.code).toBe(2);
+      expect(intoB.err).toContain("kildemappen");
+    }
+    expect(snapshot(a.w.src)).toBe(beforeA);
+    expect(snapshot(b.w.src)).toBe(beforeB);
+    const fine = await run(["--inventory", fileB, "--source", a.w.src, "--out", b.w.out("fine")]);
+    expect(fine.code).toBe(0);
+    expect(realFs.existsSync(join(b.w.out("fine"), REPORT_FILE))).toBe(true);
+    const notDir = join(b.w.base, "not-a-dir.txt");
+    realFs.writeFileSync(notDir, "x");
+    for (const [source, message] of [[join(b.w.base, "missing"), "kildemappen kan ikke leses"], [notDir, "kilden er ikke en mappe"], [REPO_ROOT, "inne i repoet"]]) {
+      const r = await run(["--inventory", fileB, "--source", source, "--out", b.w.out("never")]);
+      expect(r.code, source).toBe(2);
+      expect(r.err, source).toContain(message);
+      expect(realFs.existsSync(b.w.out("never"))).toBe(false);
+    }
+  });
 });

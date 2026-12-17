@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // WP-JX4a (HF5 JX-4 del a, JX4-08): IMPORTGATE for CRM-inventaret. Ren funksjon over et inventar (`inventory.json` fra crm-inventory.mjs) og en valgfri liste over stier som er TENKT importert: gir PASS, WARN eller FAIL med LUKKEDE årsakskoder.
-//   node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+//   node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
 // Gaten LESER bare inventaret (ubetrodd inndata, validert strengt først: et ugyldig eller endret inventar gir FAIL `inventory_invalid`) og importerer, kopierer eller endrer ingenting. Den er en teknisk kontroll, ikke en godkjenning: også PASS betyr kun «ingen kjent sperre i inventaret».
 // FAIL: secret_finding, build_output, dependency_cache, unknown_binary, symlink_out_of_root, unreadable_file, inventory_truncated, empty_inventory, inventory_invalid, intended_path_unmatched. WARN (krever eierens beslutning): unknown_licence, vcs_history_unscanned.
 // Aldri en stille tom PASS: et tomt omfang er FAIL, og et avkortet inventar er FAIL uansett omfang (innholdet utenfor takene er ukjent).
@@ -19,6 +19,7 @@ import {
   loadSharedScanner,
   parseFlags,
   planOutput,
+  planSource,
   readJsonFile,
   requireScanner,
   writeNewFile
@@ -201,15 +202,16 @@ export function renderVerdictText(verdict, redact = (s) => s) {
   return `${lines.join("\n")}\n`;
 }
 
-export const USAGE = `bruk: node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+export const USAGE = `bruk: node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
   --inventory         inventory.json fra crm-inventory.mjs
-  --out               valgfri utdatamappe for gate.json (utenfor kilden, repoet og git-arbeidstrær; en eksisterende gate.json overskrives aldri)
+  --out               valgfri utdatamappe for gate.json (utenfor kilden, repoet og git-arbeidstrær; en eksisterende gate.json overskrives aldri). Er inventaret ugyldig eller endret, finnes ingen pålitelig kilde-id: --out nektes da uten --source
+  --source            valgfri kildemappen inventaret er laget fra (utenfor repoet): --out kontrolleres også mot den, selv om inventaret er ugyldig eller kommer fra en annen mappe
   --intended          en sti (slik inventaret viser den) som er tenkt importert; kan gjentas; utelatt = hele inventaret
   --licence-decided   modul-id eieren har tatt stilling til lisensen for; kan gjentas
   --history-accepted  eieren aksepterer at versjonshistorikk i kilden ikke er skannet
 Exit: 0 PASS, 1 FAIL, 3 WARN (eierbeslutning mangler), 2 kan ikke kjøre.
 `;
-const SPEC = { values: { "--inventory": "once", "--out": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--history-accepted", "--help"] };
+const SPEC = { values: { "--inventory": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--history-accepted", "--help"] };
 
 /** Kommandoen. `deps` er kun for tester (skanner, repo-rot). Aldri et unntak ut: hver feil blir en lukket melding og exit 2. */
 export async function main(argv, io = defaultIo(), deps = {}) {
@@ -225,9 +227,15 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     normaliseOptions(options);
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const raw = readJsonFile(invPath, MAX_INVENTORY_BYTES, "inventaret");
-    const rawSourceId = raw !== null && typeof raw === "object" && !Array.isArray(raw) && typeof raw.source_id === "string" && /^[0-9a-f]{64}$/.test(raw.source_id) ? raw.source_id : undefined;
-    const outDir = flags.has("--out") ? planOutput(flags.get("--out"), { sourceId: rawSourceId, repoRoot: deps.repoRoot }) : null;
     const verdict = evaluateGate(raw, options);
+    const sourceReal = flags.has("--source") ? planSource(flags.get("--source"), deps.repoRoot) : undefined;
+    let outDir = null;
+    if (flags.has("--out")) {
+      // Kilde-id kun fra et VALIDERT og forseglet inventar (dommen har da en innholdshash): et ugyldig eller endret inventar har ingen pålitelig kilde-id, og da skrives ingenting uten at kilden er oppgitt med --source.
+      const sourceId = verdict.inventory_content_hash === null ? undefined : raw.source_id;
+      if (sourceId === undefined && sourceReal === undefined) throw new ToolError("usage", "--out kan ikke kontrolleres mot kilden: inventaret er ugyldig eller endret (ingen pålitelig source_id). Rett inventaret, eller oppgi kildemappen med --source");
+      outDir = planOutput(flags.get("--out"), { sourceReal, sourceId, repoRoot: deps.repoRoot });
+    }
     const redact = (s) => scanner.scanForSecrets(String(s)).text;
     const safeVerdict = { ...verdict, reasons: verdict.reasons.map((r) => ({ ...r, examples: r.examples.map(redact) })), scope: { ...verdict.scope, intended: verdict.scope.intended === null ? null : verdict.scope.intended.map(redact) } };
     const text = renderVerdictText(safeVerdict);

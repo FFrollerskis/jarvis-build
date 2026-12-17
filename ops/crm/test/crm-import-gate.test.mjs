@@ -569,3 +569,108 @@ describe("crm-import-gate main()", () => {
     expect(r.err).not.toContain("private");
   });
 });
+
+describe("--out mot kilden: gaten skriver aldri i kilden, heller ikke når beviset for kilden mangler (fiksrunde 1, F1)", () => {
+  /** En liten, ren kilde med et gyldig inventar, og fem inventarer gaten ikke kan stole på (ingen pålitelig source_id). */
+  const stageSource = async (label) => {
+    const w = ws(label);
+    writeTree(w.src, cleanFiles());
+    return { w, inv: await inventoryOf(w.src) };
+  };
+  const brokenInventories = (inv) => {
+    const swapped = deepCopy(inv);
+    swapped.source_id = "0".repeat(64);
+    const removed = deepCopy(inv);
+    delete removed.source_id;
+    return { "tomt-objekt": {}, liste: [], null: null, "endret-source_id": swapped, "fjernet-source_id": removed };
+  };
+
+  it("et ugyldig eller endret inventar og --out i kilden: exit 2 og INGEN fil (kilden er bit-for-bit uendret)", async () => {
+    const { w, inv } = await stageSource("f1-invalid");
+    const before = snapshot(w.src);
+    for (const [name, broken] of Object.entries(brokenInventories(inv))) {
+      const file = writeInventoryFile(w, broken, `broken-${name}.json`);
+      for (const out of [w.src, join(w.src, "gate-out"), join(w.src, "a", "b", "c")]) {
+        const r = await run(["--inventory", file, "--out", out]);
+        expect(r.code, `${name} -> ${out}`).toBe(2);
+        expect(r.err, name).toContain("--out kan ikke kontrolleres mot kilden");
+        expect(r.out, name).toBe("");
+        expect(snapshot(w.src), `${name} -> ${out}`).toBe(before);
+      }
+    }
+  });
+
+  it("uten pålitelig kilde-id nektes --out også utenfor kilden (ingenting skrives), mens dommen uten --out vises som før", async () => {
+    const { w, inv } = await stageSource("f1-outside");
+    for (const [name, broken] of Object.entries(brokenInventories(inv))) {
+      const file = writeInventoryFile(w, broken, `broken-${name}.json`);
+      const out = w.out(`elsewhere-${name}`);
+      const r = await run(["--inventory", file, "--out", out]);
+      expect(r.code, name).toBe(2);
+      expect(realFs.existsSync(out), name).toBe(false);
+      const noOut = await run(["--inventory", file]);
+      expect(noOut.code, name).toBe(1);
+      expect(noOut.out, name).toContain("FAIL inventory_invalid");
+    }
+  });
+
+  it("et gyldig inventar og --out utenfor kilden virker som før (gate.json skrives, modus 0600)", async () => {
+    const { w, inv } = await stageSource("f1-valid");
+    const file = writeInventoryFile(w, inv);
+    const out = w.out("fine");
+    const r = await run(["--inventory", file, "--out", out]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(realFs.readFileSync(join(out, "gate.json"), "utf8"))).toMatchObject({ verdict: "PASS", inventory_content_hash: inv.content_hash });
+    expect(realFs.statSync(join(out, "gate.json")).mode & 0o077).toBe(0);
+  });
+
+  it("--source: kilden oppgitt på kommandolinjen kontrolleres også for et ugyldig inventar", async () => {
+    const a = await stageSource("f1-src-a");
+    const bad = writeInventoryFile(a.w, {}, "bad.json");
+    const before = snapshot(a.w.src);
+    const inside = await run(["--inventory", bad, "--source", a.w.src, "--out", join(a.w.src, "gate-out")]);
+    expect(inside.code).toBe(2);
+    expect(inside.err).toContain("kildemappen");
+    expect(snapshot(a.w.src)).toBe(before);
+    const outside = await run(["--inventory", bad, "--source", a.w.src, "--out", a.w.out("bad-out")]);
+    expect(outside.code).toBe(1);
+    expect(JSON.parse(realFs.readFileSync(join(a.w.out("bad-out"), "gate.json"), "utf8"))).toMatchObject({ verdict: "FAIL", inventory_content_hash: null });
+    expect(snapshot(a.w.src)).toBe(before);
+  });
+
+  it("--source: et gyldig inventar fra en ANNEN mappe kan ikke brukes til å skrive i den oppgitte kilden, og inventarets egen kilde kontrolleres fortsatt", async () => {
+    const a = await stageSource("f1-foreign-a");
+    const b = await stageSource("f1-foreign-b");
+    const fileB = writeInventoryFile(b.w, b.inv);
+    const beforeA = snapshot(a.w.src);
+    const beforeB = snapshot(b.w.src);
+    const intoA = await run(["--inventory", fileB, "--source", a.w.src, "--out", join(a.w.src, "gate-out")]);
+    expect(intoA.code).toBe(2);
+    expect(intoA.err).toContain("kildemappen");
+    const intoB = await run(["--inventory", fileB, "--source", a.w.src, "--out", join(b.w.src, "gate-out")]);
+    expect(intoB.code).toBe(2);
+    expect(intoB.err).toContain("kildemappen");
+    expect(snapshot(a.w.src)).toBe(beforeA);
+    expect(snapshot(b.w.src)).toBe(beforeB);
+    const fine = await run(["--inventory", fileB, "--source", a.w.src, "--out", b.w.out("fine")]);
+    expect(fine.code).toBe(0);
+    expect(realFs.existsSync(join(b.w.out("fine"), "gate.json"))).toBe(true);
+  });
+
+  it("--source må være en eksisterende mappe utenfor repoet: ellers exit 2, også uten --out, og ingenting skrives", async () => {
+    const { w, inv } = await stageSource("f1-src-bad");
+    const file = writeInventoryFile(w, inv);
+    const notDir = join(w.base, "not-a-dir.txt");
+    realFs.writeFileSync(notDir, "x");
+    const cases = [[join(w.base, "missing"), "kildemappen kan ikke leses"], [notDir, "kilden er ikke en mappe"], [REPO_ROOT, "inne i repoet"], [join(REPO_ROOT, "ops"), "inne i repoet"]];
+    for (const [source, message] of cases) {
+      for (const extra of [["--out", w.out("never")], []]) {
+        const r = await run(["--inventory", file, "--source", source, ...extra]);
+        expect(r.code, `${source} ${extra.length}`).toBe(2);
+        expect(r.err, source).toContain(message);
+        expect(r.out).toBe("");
+      }
+    }
+    expect(realFs.existsSync(w.out("never"))).toBe(false);
+  });
+});

@@ -237,6 +237,36 @@ describe("en ren kilde gir PASS hele veien", () => {
   });
 });
 
+describe("et ugyldig inventar gir aldri en skriving i kilden (fiksrunde 1, F1: reviewerens repro som egne prosesser)", () => {
+  it("gate og rapport med et skadet inventar og --out = kilden: exit 2, kilden uendret; med --source nektes også et gyldig inventar fra en annen mappe", () => {
+    const w = ws("e2e-f1");
+    writeTree(w.src, cleanFiles());
+    const other = ws("e2e-f1-other");
+    writeTree(other.src, cleanFiles());
+    const before = statSnapshot(w.src);
+    const bad = join(w.base, "skadd-inventar.json");
+    realFs.writeFileSync(bad, "{}\n");
+    const gate = runCli(CLI.gate, ["--inventory", bad, "--out", w.src]);
+    expect(gate.status, gate.stdout + gate.stderr).toBe(2);
+    expect(gate.stderr).toContain("--out kan ikke kontrolleres mot kilden");
+    expect(gate.stdout).toBe("");
+    for (const extra of [[], ["--init-mapping"]]) {
+      const rep = runCli(CLI.report, ["--inventory", bad, "--out", w.src, ...extra]);
+      expect(rep.status, rep.stderr).toBe(2);
+    }
+    const foreign = runCli(CLI.inventory, ["--source", other.src, "--out", other.out("inv")]);
+    expect(foreign.status, foreign.stderr).toBe(0);
+    const foreignInv = join(other.out("inv"), "inventory.json");
+    for (const [script, extra] of [[CLI.gate, []], [CLI.report, []], [CLI.report, ["--init-mapping"]]]) {
+      const r = runCli(script, ["--inventory", foreignInv, "--source", w.src, "--out", join(w.src, "ut"), ...extra]);
+      expect(r.status, `${script} ${r.stderr}`).toBe(2);
+      expect(r.stderr).toContain("kildemappen");
+    }
+    expect(statSnapshot(w.src)).toBe(before);
+    expect(realFs.existsSync(join(w.src, "gate.json"))).toBe(false);
+  });
+});
+
 describe("lukket feil: uten den delte skanneren kjører ingen av verktøyene", () => {
   it("node uten typestripping kan ikke laste skanneren: alle tre gir exit 2 med en klar melding, og ingenting skrives", () => {
     const w = ws("e2e-noscanner");

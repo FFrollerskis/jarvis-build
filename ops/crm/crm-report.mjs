@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // WP-JX4a (HF5 JX-4 del a, JX4-04): RAPPORTMAL for CRM-inventaret. Lager en norsk Markdown-rapport fra `inventory.json` og en HÅNDUTFYLT `mapping.json`. Verktøyet forhåndsutfyller ALT som `undecided` og AVGJØR INGENTING: avgjørelsene (reuse, extract, rewrite, reject) og eiergodkjenningen er eierens.
-//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> --init-mapping          (skriver et tomt mapping.json: alle moduler undecided)
-//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]   (skriver report.md)
+//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] --init-mapping          (skriver et tomt mapping.json: alle moduler undecided)
+//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]   (skriver report.md)
 // Ubetrodd inndata: inventaret valideres strengt, mapping.json er LUKKET (kun kjente felt, avgjørelser, årsakskoder og risikonivåer; målkomponent må finnes i config/program/components) og all tekst fra dem kommer ut escapet (Markdown og HTML) og skannet av den FELLES hemmelighetsskanneren.
 // Rapporten viser: tellinger, moduler med avgjørelse, tabell-/API-kandidater (Business Graph-feltene står TOMME: kartlegging mot Business Graph er JX4b), lisenser, hemmelighetsfunn (antall og stier, aldri verdier), importgatens dom og hva som IKKE er analysert.
 // Verktøyet importerer, kopierer og flytter ingenting. Utdata skrives aldri over en eksisterende fil og aldri inne i kilden, repoet eller et git-arbeidstre. Exit: 0 = skrevet, 2 = nektet eller kan ikke kjøre (ingenting skrevet).
@@ -25,6 +25,7 @@ import {
   makeSafeText,
   parseFlags,
   planOutput,
+  planSource,
   readJsonFile,
   requireScanner,
   writeNewFile
@@ -350,16 +351,17 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Kommandolinje
 
-export const USAGE = `bruk: node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> --init-mapping
-       node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+export const USAGE = `bruk: node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] --init-mapping
+       node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
   --inventory         inventory.json fra crm-inventory.mjs
   --out               utdatamappen (utenfor kilden, repoet og git-arbeidstrær; en eksisterende fil overskrives aldri)
+  --source            valgfri kildemappen inventaret er laget fra (utenfor repoet): --out kontrolleres også mot den, selv om inventaret kommer fra en annen mappe
   --init-mapping      skriv et tomt mapping.json (alle moduler undecided) i stedet for en rapport
   --mapping           den håndutfylte mapping.json; utelatt = alle moduler undecided
   --intended, --licence-decided, --history-accepted   som for importgaten (dommen i rapporten regnes med de samme valgene)
 Exit: 0 skrevet, 2 nektet eller kan ikke kjøre.
 `;
-const SPEC = { values: { "--inventory": "once", "--mapping": "once", "--out": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--init-mapping", "--history-accepted", "--help"] };
+const SPEC = { values: { "--inventory": "once", "--mapping": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--init-mapping", "--history-accepted", "--help"] };
 
 /** Kommandoen. `deps` er kun for tester (skanner, repo-rot, komponent-id-er). Aldri et unntak ut: hver feil blir en lukket melding og exit 2. */
 export async function main(argv, io = defaultIo(), deps = {}) {
@@ -378,7 +380,8 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     normaliseOptions(gateOptions);
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const inventory = validateInventory(readJsonFile(invPath, MAX_INVENTORY_BYTES, "inventaret"));
-    const outDir = planOutput(out, { sourceId: inventory.source_id, repoRoot: deps.repoRoot });
+    const sourceReal = flags.has("--source") ? planSource(flags.get("--source"), deps.repoRoot) : undefined;
+    const outDir = planOutput(out, { sourceReal, sourceId: inventory.source_id, repoRoot: deps.repoRoot });
     if (init) {
       const text = canonicalJson(initialMapping(inventory));
       assertNoSecrets(scanner, text, MAPPING_FILE);
