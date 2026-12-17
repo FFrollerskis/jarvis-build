@@ -48,8 +48,8 @@ function build(tenant: string, expertId: string, opts: { variant?: string; kinds
     tenant_id: tenant, version_id: c.version_id, expert_id: expertId, memory_space_id: "business", previous_version_id: f.previous_version_id, canonical_json: c.canonical, pack_schema_version: f.pack_schema_version, risk_class: f.risk_class,
     freshness_window_days: f.freshness_window_days, claim_count: f.claim_count, source_count: f.source_count, compile_report_digest: sha("report"), actor_ref: "user:person-a"
   };
-  const claims = projectClaims(c.pack).map((p): ForVersion<ClaimDbRow> => ({ tenant_id: tenant, version_id: c.version_id, memory_space_id: "business", ...p, evidence_refs: [...p.evidence_refs], derived_from: [...p.derived_from] }));
-  const sources = projectSources(c.pack).map((p): ForVersion<SourceDbRow> => ({ tenant_id: tenant, version_id: c.version_id, memory_space_id: "business", ...p }));
+  const claims = projectClaims(c.pack).map((p): ForVersion<ClaimDbRow> => ({ tenant_id: tenant, version_id: c.version_id, expert_id: expertId, memory_space_id: "business", ...p, evidence_refs: [...p.evidence_refs], derived_from: [...p.derived_from] }));
+  const sources = projectSources(c.pack).map((p): ForVersion<SourceDbRow> => ({ tenant_id: tenant, version_id: c.version_id, expert_id: expertId, memory_space_id: "business", ...p }));
   const transitions: TransitionDbRow[] = [];
   let prev = GENESIS_HASH;
   (opts.kinds ?? ["registered"]).forEach((kind, i) => {
@@ -308,6 +308,8 @@ describe("verifyRegistry oppdager endringer i TypeScript-leddet alene (uavhengig
     ["en claim-projeksjon mangler", (d) => ({ ...d, claims: d.claims.slice(1) }), (id) => `${label(id)}:projection_mismatch`],
     ["en kilde-projeksjon er endret (eksportrett)", (d) => ({ ...d, sources: d.sources.map((s, i) => (i === 0 ? { ...s, rights_export: "denied" } : s)) }), (id) => `${label(id)}:projection_mismatch`],
     ["en fremmed claim-rad ligger blant versjonens claims", (d) => ({ ...d, claims: [...d.claims, { ...d.claims[0]!, tenant_id: B, claim_id: "c-foreign" }] }), (id) => `${label(id)}:projection_mismatch`],
+    ["en claim-rad navngir en annen ekspert enn versjonens", (d) => ({ ...d, claims: d.claims.map((c, i) => (i === 0 ? { ...c, expert_id: "other-expert" } : c)) }), (id) => `${label(id)}:projection_mismatch`],
+    ["en kilde-rad navngir en annen ekspert enn versjonens", (d) => ({ ...d, sources: d.sources.map((s, i) => (i === 0 ? { ...s, expert_id: "other-expert" } : s)) }), (id) => `${label(id)}:projection_mismatch`],
     ["registreringsovergangen mangler", (d) => ({ ...d, transitions: [] }), (id) => `${label(id)}:not_registered`]
   ];
 

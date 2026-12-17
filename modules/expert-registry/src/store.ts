@@ -183,13 +183,14 @@ export interface ClaimDbRow {
   readonly evidence_scope: string;
   readonly evidence_refs: string[];
   readonly derived_from: string[];
+  readonly expert_id: string;
   readonly memory_space_id: string;
   readonly tenant_id: string;
 }
 
 export async function claimRows(client: pg.PoolClient, tenantId: string, versionId: string): Promise<ClaimDbRow[]> {
   const r = await client.query<ClaimDbRow>(
-    "SELECT tenant_id, claim_id, claim_kind, statement_sha256, as_of, evidence_scope, evidence_refs, derived_from, memory_space_id FROM expert_claims WHERE tenant_id = $1 AND version_id = $2 ORDER BY claim_id COLLATE \"C\"",
+    "SELECT tenant_id, claim_id, claim_kind, statement_sha256, as_of, evidence_scope, evidence_refs, derived_from, expert_id, memory_space_id FROM expert_claims WHERE tenant_id = $1 AND version_id = $2 ORDER BY claim_id COLLATE \"C\"",
     [tenantId, versionId]
   );
   return r.rows;
@@ -206,13 +207,14 @@ export interface SourceDbRow {
   readonly rights_redistribution: string;
   readonly license_expires_at: string | null;
   readonly review_due_at: string | null;
+  readonly expert_id: string;
   readonly memory_space_id: string;
   readonly tenant_id: string;
 }
 
 export async function sourceRows(client: pg.PoolClient, tenantId: string, versionId: string): Promise<SourceDbRow[]> {
   const r = await client.query<SourceDbRow>(
-    `SELECT tenant_id, source_id, source_kind, primacy, evidence_class, checksum_sha256, quarantine_ref, rights_export, rights_redistribution, license_expires_at, review_due_at, memory_space_id
+    `SELECT tenant_id, source_id, source_kind, primacy, evidence_class, checksum_sha256, quarantine_ref, rights_export, rights_redistribution, license_expires_at, review_due_at, expert_id, memory_space_id
        FROM expert_sources WHERE tenant_id = $1 AND version_id = $2 ORDER BY source_id COLLATE "C"`,
     [tenantId, versionId]
   );

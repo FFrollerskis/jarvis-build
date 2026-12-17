@@ -95,26 +95,27 @@ const bad = (problem: IntegrityProblem): Verified => ({ ok: false, problem });
 
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
-function claimsMatch(expected: readonly ClaimProjection[], rows: readonly ClaimDbRow[], tenantId: string, space: string): boolean {
+// Projeksjonsradene sammenlignes på det teksten avgjør: tenant, ekspert, minnerom og innholdskolonnene. Proveniens-kolonnene på radene (aktør, kilde, oppgave, sesjon og opprettelsestid) kontrolleres IKKE her: den autoritative kopien ligger i den hash-bundne `registered`-overgangen.
+function claimsMatch(expected: readonly ClaimProjection[], rows: readonly ClaimDbRow[], tenantId: string, expertId: string, space: string): boolean {
   return (
     expected.length === rows.length &&
     expected.every((e, i) => {
       const r = rows[i];
       return (
-        r !== undefined && r.tenant_id === tenantId && r.memory_space_id === space && r.claim_id === e.claim_id && r.claim_kind === e.claim_kind && r.statement_sha256 === e.statement_sha256 && r.as_of === e.as_of &&
+        r !== undefined && r.tenant_id === tenantId && r.expert_id === expertId && r.memory_space_id === space && r.claim_id === e.claim_id && r.claim_kind === e.claim_kind && r.statement_sha256 === e.statement_sha256 && r.as_of === e.as_of &&
         r.evidence_scope === e.evidence_scope && sameList(r.evidence_refs, e.evidence_refs) && sameList(r.derived_from, e.derived_from)
       );
     })
   );
 }
 
-function sourcesMatch(expected: readonly SourceProjection[], rows: readonly SourceDbRow[], tenantId: string, space: string): boolean {
+function sourcesMatch(expected: readonly SourceProjection[], rows: readonly SourceDbRow[], tenantId: string, expertId: string, space: string): boolean {
   return (
     expected.length === rows.length &&
     expected.every((e, i) => {
       const r = rows[i];
       return (
-        r !== undefined && r.tenant_id === tenantId && r.memory_space_id === space && r.source_id === e.source_id && r.source_kind === e.source_kind && r.primacy === e.primacy && r.evidence_class === e.evidence_class &&
+        r !== undefined && r.tenant_id === tenantId && r.expert_id === expertId && r.memory_space_id === space && r.source_id === e.source_id && r.source_kind === e.source_kind && r.primacy === e.primacy && r.evidence_class === e.evidence_class &&
         r.checksum_sha256 === e.checksum_sha256 && r.quarantine_ref === e.quarantine_ref && r.rights_export === e.rights_export && r.rights_redistribution === e.rights_redistribution &&
         r.license_expires_at === e.license_expires_at && r.review_due_at === e.review_due_at
       );
@@ -165,7 +166,7 @@ async function verifyContent(client: pg.PoolClient, tenantId: string, row: Versi
   const keptClaims = onlyTenant(tenantId, claims, tally);
   const keptSources = onlyTenant(tenantId, sources, tally);
   if (keptClaims.length !== claims.length || keptSources.length !== sources.length) return bad("projection_mismatch");
-  if (!claimsMatch(projectClaims(pack), keptClaims, tenantId, space) || !sourcesMatch(projectSources(pack), keptSources, tenantId, space)) return bad("projection_mismatch");
+  if (!claimsMatch(projectClaims(pack), keptClaims, tenantId, facts.expert_id, space) || !sourcesMatch(projectSources(pack), keptSources, tenantId, facts.expert_id, space)) return bad("projection_mismatch");
   return { ok: true, pack };
 }
 

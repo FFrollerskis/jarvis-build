@@ -571,6 +571,20 @@ describe("re-verifisering når databasevernet er omgått (administrator-tukling)
     expect(dropped.at(-1)?.payload).not.toContain("list price");
   });
 
+  it.each([
+    ["expert_claims", "claim_id", "c-001"],
+    ["expert_sources", "source_id", "src-gov"]
+  ] as const)("%s: en rad som navngir en annen ekspert enn versjonens gir projection_mismatch ved lesing, avviser eksport og fjerner eksperten fra katalogen", async (table, idColumn, rowId) => {
+    const ref = await reg(T_A, { expert_id: uid(`tamper-owner-${table}`) });
+    await publishViaGate(h.db, ref);
+    expect(await problemOf(ref)).toBeUndefined();
+    expect(await tamper(h.db, `UPDATE ${table} SET expert_id = $3 WHERE tenant_id = $1 AND version_id = $2 AND ${idColumn} = $4`, [T_A, ref.version_id, "other-expert", rowId])).toBe(1);
+    expect(await problemOf(ref)).toBe("projection_mismatch");
+    await expect(exportVersion(h.read, T_A, ref.version_id, actorOf(P_A))).rejects.toMatchObject({ code: "integrity_failed" });
+    expect((await buildCatalog(h.read, T_A)).entries.some((e) => e.expert_id === ref.expert_id)).toBe(false);
+    expect((await verifyRegistry(h.read, T_A, { expert_id: ref.expert_id })).ok).toBe(false);
+  });
+
   it("en ødelagt kjede gjør at lesing av versjonen feiler med chain_broken, og katalogen utelater eksperten", async () => {
     const ref = await reg(T_A, { expert_id: uid("tamper-chain") });
     await publishViaGate(h.db, ref);

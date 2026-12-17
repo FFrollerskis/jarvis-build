@@ -46,6 +46,7 @@ Publisering er D-banen (signert v2-godkjenning) og kommer i del b; tilbakekall e
 - `version_id` regnes på nytt av databasen (innholdshash over pakkens kanoniske JSON) og er unik per tenant, ikke på tvers av tenanter. En pakke med scope `global` er en rad i tenanten som registrerte den og er kun synlig der; scope `empire` avvises lukket i koden (`scope_unresolvable`). Scope `restricted` lagres ugjennomsiktig og gir aldri tilgangsreferanser.
 - Publiseringssperren (en `published`-rad krever et akseptert eval-dossier og en v2-godkjenning i `approvals`) er en KONSISTENSSPERRE, ikke signaturverifisering: signatur og konstitusjon kontrolleres av godkjenningsporten og konstitusjonsporten i koden (del b).
 - Lesestien validerer HVER rad på nytt før den returneres: en rad fra feil tenant fjernes, telles og gir en revisjonsrad; pakketeksten parses på nytt og `versionIdOf(canonical_json)` må stemme.
+- Projeksjonsradene (claims og kilder) sammenlignes med pakketeksten på tenant, ekspert, minnerom og innholdskolonnene; en rad som navngir en annen ekspert enn versjonen gir `projection_mismatch` (`integrity_failed`). Proveniens-kolonnene på radene (aktør, kilde, oppgave, sesjon og opprettelsestid) kontrolleres IKKE av leseren: den autoritative kopien ligger i den hash-bundne `registered`-overgangen.
 
 ## 5. Sikkerhetsflater (for uavhengig review)
 
