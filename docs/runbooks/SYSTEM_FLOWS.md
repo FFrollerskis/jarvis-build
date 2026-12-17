@@ -333,7 +333,7 @@ preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt ni fil
 `config/program/components/sys.flows.json`) og fem repoomfattende kildevakter og fikstur som fester harnessens eksakte unntak og derfor må navngi den:
 `wpmc13a-structure-guard` (tre eksakte treff: to beregnede dynamiske `import()` og én `node:module`-import i harnessen, sammenlignet som lik liste slik at et
 nytt treff feiler), `d396-fake-export-guard` (den ene falske verdenen `FakeWorld`), `wpmc4a-fix1-surfaces` (rollen `HARNESS` for `owner-device.ts`, som ikke kaller
-noen nøkkelprimitiv), `secret-sink-baseline.json` (skrivestedene i `system-db.ts`: én syntetisk tenant i en kastbar Postgres) og `d423-runtime-deps-guard` (de to
+noen nøkkelprimitiv), `secret-sink-baseline.json` (skrivestedene i `system-db.ts`: én syntetisk tenant i en kastbar Postgres, og i `scheduler.ts`: en ferdig rad per daglig jobb i `scheduler_state`, begge klassifisert `safe`) og `d423-runtime-deps-guard` (de to
 festede test-only-importene `embedded-postgres` og `vitest`, og at harnesspakken er privat og uten avhengige). Ikke fanget: referanser bygget av biter
 (`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
 (`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi. Delta-review 2 fant i tillegg (utsatt til SYS1b): symlenker leses ikke
