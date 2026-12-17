@@ -14,7 +14,7 @@ import { withTenantTransaction } from "../db/pool.ts";
  * `retrieval_isolation_violation` i den forespurte tenantens revisjonsstrøm).
  *
  * Egenskaper (alle bevist av `mc8b-retrieval-guard.test.ts` og mutantene):
- *  - ren og synkron: ingen I/O i valideringen; rapporteringen er separat og best-effort (en feilende sink gir aldri en lekkasje, og kaster aldri inn i et legitimt kall);
+ *  - ren og synkron: ingen I/O i valideringen; rapporteringen er separat og best-effort (en feilende sink gir aldri en lekkasje og kaster ikke inn i et legitimt kall; FORBEHOLD: et `console.error` som selv kaster, se punkt 5 i docstringen til `RetrievalGuard`);
  *  - fail-closed ved alt uklart: tom/ikke-streng forespurt tenant, rad uten tenant, rad uten space når space kreves, tom liste av autoriserte spaces;
  *  - STRENG likhet (ingen trimming, ingen case-folding, ingen Unicode-normalisering): to tenant-id-er som kun skiller seg i store/små bokstaver er to tenanter;
  *  - rapporten inneholder aldri radinnhold, aldri en fremmed tenant-id i klartekst (kun et kort fingeravtrykk), aldri spørringstekst;
@@ -151,7 +151,7 @@ export const RETRIEVAL_REPORT_DEFAULTS = {
   maxFullReportsPerWindow: 5,
   /** Vindu (ms) for rate-grensen. */
   windowMs: 60_000,
-  /** Tak på utestående rapporter (ikke ferdige). Overløp telles og blokkerer aldri en lesing. */
+  /** Tak på utestående rapporter (ikke ferdige). Overløp telles og blokkerer ikke en lesing (forbehold: et `console.error` som selv kaster, se punkt 5 i docstringen til `RetrievalGuard`). */
   maxPending: 64,
   /** Tak på antall enkeltovertredelser som holdes for ett kall (resten er telt i `violations`-telleren, ikke i rapporten). */
   maxViolationsPerCall: 1_000,
@@ -245,7 +245,7 @@ export interface RetrievalGuardOptions {
   maxFullReportsPerWindow?: number;
   /** Vindu (ms) for rate-grensen. */
   windowMs?: number;
-  /** Tak på utestående rapporter; overløp telles (`overflowed`) og blokkerer aldri en lesing. */
+  /** Tak på utestående rapporter; overløp telles (`overflowed`) og blokkerer ikke en lesing (forbehold: et `console.error` som selv kaster, se punkt 5 i docstringen til `RetrievalGuard`). */
   maxPending?: number;
   /** Klokke (ms) for vinduene; tester setter den. Standard `Date.now`. */
   now?: () => number;
@@ -310,10 +310,14 @@ interface OverflowWindow {
  *     når vinduet utløper (eller ved `drain()`), uten enkeltrader.
  *  3. TAK (hard grense på minne og opprydding, F4): høyst `maxPending` utestående rapporter, `maxBuckets` samlede kall (nye nøkler over taket samles i én delt overløpsbøtte per (organisasjon, inngang) uten sesjon/oppgave;
  *     2 x taket er den absolutte grensen) og `maxWindows` rate-vinduer (et nytt vindu over taket hoppes over). Overløp telles (`overflowed`) og logges som koder: ÉN første linje per (vindu, kode) og ÉN oppsummering med antallet
- *     når vinduet utløper (F5). Ingenting av dette endrer svaret eller blokkerer en lesing.
+ *     når vinduet utløper (F5). Ingenting av dette endrer svaret eller blokkerer en lesing (forbehold: punkt 5).
  *  4. INGEN RAPPORT GÅR TAPT VED AVSLUTNING (F3): (a) den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu skrives synkront i `admit` (kun id-er og koder; revisjonsraden forblir samlet og asynkron),
  *     og (b) en vakt fra `forPool` melder seg (LAZY ved det første bruddet, ÉN gang per prosess) på den felles nedstengingsdrainen (`registerSignalDrain`), så ventende revisjonsrader og oppsummeringer skrives ved SIGTERM/SIGINT.
  *     `process.exit` uten signal gir ingen drain: da er den synkrone linjen sporet (revisjonsraden er best-effort).
+ *  5. FORBEHOLD (kjent, DEFERRED til hygienepakken): rapporteringen kaster ikke selv, men en konsoll som selv kaster er bare vaktet tre steder: den synkrone første linjen (`writeFirstLine`), nedstengingsregistreringen og selve sinkkallet i `dispatch`.
+ *     De andre `console.error`-kallene (overløpslinjene i `noteOverflow`/`endOverflowWindow`, og feillogglinjen for en sink som feiler, i `dispatch`) er uvaktet. Et `console.error` som kaster (en overstyrt eller feilende konsoll;
+ *     en vanlig Node-konsoll svelger strømfeil) kan derfor kaste ut av `admit` (når taket på samlinger eller rate-vinduer nås, og når overløpsvinduet skifter), avvise `drain()` og komme ut av timerstien som et ubehandlet unntak
+ *     (feillogglinjen: en ubehandlet avvisning). Fiksen (try/catch rundt de to overløpskallene, helst som én felles `logLine()` også for feillogglinjen) er ikke gjort: en endring i produksjonskode krever ny uavhengig review.
  * `drain()` sender alt som holdes tilbake og venter på alle utestående rapporter (tester og nedstenging). Feiler sinken, logges kun en kode, og de fjernede radene er uansett borte.
  */
 export class RetrievalGuard {
@@ -412,7 +416,7 @@ export class RetrievalGuard {
     for (const key of [...this.buckets.keys()]) this.releaseBucket(key);
   }
 
-  /** Sender alt som holdes tilbake (samlede kall og oppsummeringer) og venter på alle utestående rapporter (kaster aldri). */
+  /** Sender alt som holdes tilbake (samlede kall og oppsummeringer) og venter på alle utestående rapporter (avviser ikke selv; forbehold: et `console.error` som selv kaster, se punkt 5 i docstringen til `RetrievalGuard`). */
   async drain(): Promise<void> {
     this.flushCalls();
     for (const [key, w] of [...this.windows]) {
