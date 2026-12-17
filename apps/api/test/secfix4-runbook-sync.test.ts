@@ -242,3 +242,74 @@ describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og 
     expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun én markørtekst").toEqual(['"skipped_kill_switch"']);
   });
 });
+
+/**
+ * DEFERRED-VAKT (fiksrunde 2, F3): HVER oppføring i registerets `deferred` har en gyldig status, en begrunnelse og en rad i runbook §7 som nevner oppføringen og bærer samme status. Nøkkelordet er teksten i `item` før første kolon
+ * («nøkkelord: beskrivelse»). De to oppføringene som manglet (volum fra avvisninger, selvmodifikasjonens beskyttede stier) har i tillegg faste fraser i registeret OG i §7, og påstandene deres er sanne i koden. Ren filanalyse.
+ */
+describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
+  const STATUSES = ["DEFERRED", "PARTIAL", "NOT VERIFIED"];
+  const DEFERRED = (JSON.parse(read("config/security/kill-switch-routes.json")) as RegisterText).deferred;
+  const keywordOf = (item: string): string => item.split(":")[0]!.trim();
+  const s7 = (): string => section("## 7. Kjente hull og tvil");
+  const entry = (keyword: string) => DEFERRED.find((d) => keywordOf(d.item) === keyword);
+
+  it("registeret har minst tre deferred-oppføringer, og hver har gyldig status, en ikke-tom why og et nøkkelord (teksten før første kolon i item); nøkkelordene er unike", () => {
+    expect(DEFERRED.length, "antall deferred-oppføringer").toBeGreaterThanOrEqual(3);
+    for (const d of DEFERRED) {
+      const label = d.item.slice(0, 50);
+      expect(STATUSES, `${label}: status`).toContain(d.status);
+      expect(typeof d.why === "string" && d.why.trim().length > 20, `${label}: why`).toBe(true);
+      expect(d.item.includes(":"), `${label}: «nøkkelord: beskrivelse»`).toBe(true);
+      expect(keywordOf(d.item).length, `${label}: nøkkelord`).toBeGreaterThanOrEqual(8);
+    }
+    expect(new Set(DEFERRED.map((d) => keywordOf(d.item))).size, "nøkkelordene er unike").toBe(DEFERRED.length);
+  });
+
+  it("hver deferred-oppføring har en rad i §7 som nevner nøkkelordet og bærer oppføringens status", () => {
+    const rows = s7().split("\n").filter((line) => line.startsWith("|"));
+    for (const d of DEFERRED) {
+      const key = keywordOf(d.item);
+      const matching = rows.filter((row) => row.includes(key));
+      expect(matching.length, `§7 har en rad som nevner «${key}»`).toBeGreaterThan(0);
+      expect(matching.some((row) => row.includes(d.status)), `§7-raden for «${key}» bærer statusen ${d.status}`).toBe(true);
+    }
+  });
+
+  it("volum fra avvisninger og selvmodifikasjonens beskyttede stier: DEFERRED med faste fraser i registeret OG i §7", () => {
+    const PINS = [
+      { keyword: "volum fra avvisninger", phrases: ["SECFIX4b", "ikke av bremsen"] },
+      { keyword: "selvmodifikasjonens beskyttede stier", phrases: ["egen liten pakke", "FØR konstitusjonen signeres"] }
+    ];
+    for (const { keyword, phrases } of PINS) {
+      const found = entry(keyword);
+      expect(found, `registeret har «${keyword}»`).toBeDefined();
+      expect(found?.status, `${keyword}: status i registeret`).toBe("DEFERRED");
+      const row = tableRow(s7(), keyword);
+      expect(row, `§7 har en rad for «${keyword}»`).not.toBe("");
+      expect(row, `${keyword}: status i §7`).toContain("**DEFERRED**");
+      for (const phrase of phrases) {
+        expect(`${found?.item ?? ""} ${found?.why ?? ""}`, `${keyword}: «${phrase}» i registeret`).toContain(phrase);
+        expect(row, `${keyword}: «${phrase}» i §7`).toContain(phrase);
+      }
+    }
+  });
+
+  it("påstanden om volum er sann i koden: avslaget gir en logglinje og en revisjonsrad (audit_events) i denne modulen", () => {
+    const module = read("apps/api/src/kill-switch-brake.ts");
+    expect(module).toContain("effect_route_refused_kill_switch");
+    expect(module).toMatch(/writeAudit\(client, identity, \{ type: "tool\.denied", decision: "DENY"/);
+    expect(read("modules/core/src/services/audit-writer.ts")).toContain("INSERT INTO audit_events");
+    expect(`${entry("volum fra avvisninger")?.item ?? ""}`).toContain("audit_events");
+  });
+
+  it("påstanden om beskyttede stier er sann nå: verken config/security/ eller kill-switch-brake.ts står i protected_paths i konstitusjonsutkastet (dekkes de, skal oppføringen og §7-raden fjernes)", () => {
+    const constitution = JSON.parse(read("config/evolution/constitution.v1.json")) as { issued_by: string; protected_paths: Array<{ kind: string; value: string }> };
+    const covered = (path: string): boolean => constitution.protected_paths.some(({ kind, value }) =>
+      kind === "prefix" ? path.startsWith(value) : kind === "exact" ? path === value : kind === "suffix" ? path.endsWith(value) : kind === "basename" ? path.split("/").pop() === value : false);
+    expect(covered("config/security/kill-switch-routes.json"), "registeret er dekket").toBe(false);
+    expect(covered("config/security/"), "katalogen er dekket").toBe(false);
+    expect(covered("apps/api/src/kill-switch-brake.ts"), "bremsemodulen er dekket").toBe(false);
+    expect(constitution.issued_by, "konstitusjonen er et usignert utkast").toMatch(/^UNSIGNED-DRAFT/);
+  });
+});
