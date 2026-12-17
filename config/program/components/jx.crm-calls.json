@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.1.1",
     "schema_version": null,
     "files": [
       "ops/crm/crm-common.d.mts",
@@ -22,8 +22,8 @@
       "ops/crm/crm-inventory.d.mts",
       "ops/crm/crm-report.d.mts"
     ],
-    "fingerprint": "sha256:8eb58e03d4b2c93874ba672eff735167f2234479f14e0638b11fd1dda4178049",
-    "changed_at": "2026-12-17T02:05:01.961Z"
+    "fingerprint": "sha256:827431a69939f534b738a71ea2e4d86e2ecf713ad43854c317f3cf76d8cc362f",
+    "changed_at": "2026-12-17T05:54:55.299Z"
   },
   "code_paths": [
     "ops/crm/crm-common.d.mts",
