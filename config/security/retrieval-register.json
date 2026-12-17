@@ -921,8 +921,14 @@
     {
       "file": "modules/erasure/src/plan.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
-      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
-      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson"]
+      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson"]
+    },
+    {
+      "file": "apps/api/src/outcome-ledger-projector.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Innlesing til den nattlige føringen av avgjorte vekst-eksperimenter inn i utfallslageret: kun strukturelle kolonner (id-er, status, utfall, plan, varianter, antall observasjoner), aldri hypotese, navn, begrunnelse eller annen fritekst; resultatet går til projektoren, ikke til en modell eller en kaller.",
+      "symbols": ["readGrowthSources"]
     }
   ]
 }
