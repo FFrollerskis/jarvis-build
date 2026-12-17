@@ -225,6 +225,18 @@ export async function registryStatus(deps: RegistryReadDeps, tenantId: string): 
   return readTx(deps, tenantId, async (client) => ({ migration_applied: true, counts: await registryCounts(client, tenantId) }));
 }
 
+/**
+ * Finnes tenanten? RLS gjør kun tenantens EGEN rad synlig i dens egen kontekst, så svaret gjelder alltid akkurat den tenanten som spørres om. Eier-CLI-en bruker det til en tydelig melding i stedet for en fremmednøkkelfeil ved en skrivefeil i tenant-id-en
+ * (hver registertabell har `tenant_id REFERENCES tenants`). Ingen rute eller modellverktøy kaller dette: det er ingen tenant-orakel for en kaller som ikke allerede er eieren.
+ */
+export async function tenantKnown(deps: RegistryReadDeps, tenantId: string): Promise<boolean> {
+  assertTenantId(tenantId);
+  return inRegistryTx(deps.pool, tenantId, BOTH_SPACES, async (client) => {
+    const r = await client.query("SELECT 1 FROM tenants WHERE tenant_id = $1", [tenantId]);
+    return (r.rowCount ?? 0) > 0;
+  });
+}
+
 export interface VersionSummary {
   readonly version_id: string;
   readonly previous_version_id: string | null;
@@ -514,6 +526,8 @@ export async function buildCatalog(deps: RegistryReadDeps, tenantId: string): Pr
 export interface ExportOptions {
   readonly audience_scope?: PackScope;
   readonly audience_refs?: AudienceRefsInput;
+  /** Kun planlegging: samme re-verifisering og filter, men INGEN revisjonsrad (ingenting skrives). Uten dette er eksporten en revisjonsført utlevering. */
+  readonly dry_run?: boolean;
 }
 
 export interface ExportResult {
@@ -544,27 +558,29 @@ export async function exportVersion(deps: RegistryReadDeps, tenantId: string, ve
     });
     const byKind: Record<string, number> = {};
     for (const item of filtered.excluded) byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
-    await writeAudit(
-      client,
-      { tenant_id: tenantId, person_id: actor.person_id },
-      {
-        type: "expertise.version_exported",
-        decision: "allow",
-        tool_id: "expertise",
-        action: "export_version",
-        capability_class: "B",
-        payload: {
-          expert_id: l.row.expert_id,
-          version_id: l.row.version_id,
-          audience_scope: options.audience_scope ?? l.pack.expert.scope.kind,
-          included_claims: filtered.pack?.claims.length ?? 0,
-          included_sources: filtered.pack?.sources.length ?? 0,
-          excluded_count: filtered.excluded.length,
-          excluded_by_kind: byKind
-        },
-        ...(actor.task_id === undefined || actor.task_id === null ? {} : { task_id: actor.task_id })
-      }
-    );
+    if (options.dry_run !== true) {
+      await writeAudit(
+        client,
+        { tenant_id: tenantId, person_id: actor.person_id },
+        {
+          type: "expertise.version_exported",
+          decision: "allow",
+          tool_id: "expertise",
+          action: "export_version",
+          capability_class: "B",
+          payload: {
+            expert_id: l.row.expert_id,
+            version_id: l.row.version_id,
+            audience_scope: options.audience_scope ?? l.pack.expert.scope.kind,
+            included_claims: filtered.pack?.claims.length ?? 0,
+            included_sources: filtered.pack?.sources.length ?? 0,
+            excluded_count: filtered.excluded.length,
+            excluded_by_kind: byKind
+          },
+          ...(actor.task_id === undefined || actor.task_id === null ? {} : { task_id: actor.task_id })
+        }
+      );
+    }
     return { expert_id: l.row.expert_id, version_id: l.row.version_id, state: l.state, pack: filtered.pack, excluded: filtered.excluded };
   });
 }

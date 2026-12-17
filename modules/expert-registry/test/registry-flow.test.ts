@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { quarantineRawText, routeExperts } from "../src/expertise-adapter.ts";
-import { buildCatalog, exportVersion, listExperts, registryStatus, showVersion, verifyRegistry } from "../src/reader.ts";
+import { buildCatalog, exportVersion, listExperts, registryStatus, showVersion, tenantKnown, verifyRegistry } from "../src/reader.ts";
 import { RegistryError } from "../src/errors.ts";
 import { registerVersion, type RegisterRequest } from "../src/service.ts";
 import { draftPack, companyScope, businessUnitScope, empireScope, privateScope, restrictedScope, publicSource, claim, sha, type Raw } from "./support/fixtures.ts";
@@ -363,6 +363,39 @@ describe("rettighetsfiltrert eksport", () => {
     const recall = await asApp(h.db, T_A, (c) => insertRecall(c, ref));
     await asApp(h.db, T_A, (c) => insertRecalled(c, ref, recall));
     await expect(exportVersion(h.read, T_A, ref.version_id, actorOf(P_A))).rejects.toMatchObject({ code: "version_recalled" });
+  });
+
+  it("dry_run gjør hele kontrollen (re-verifisering, rettighetsfilter, nektelser) og gir samme resultat som en ekte eksport, men skriver INGEN revisjonsrad", async () => {
+    const ref = await reg(T_A, { expert_id: uid("export-dry"), licensed: true });
+    const before = await snapshot(T_A);
+    const dry = await exportVersion(h.read, T_A, ref.version_id, actorOf(P_A), { dry_run: true });
+    expect(dry.pack).not.toBeNull();
+    expect(dry.excluded.length).toBeGreaterThan(0);
+    expect(await snapshot(T_A)).toEqual(before);
+    // den ekte eksporten gir samme innhold og skriver nøyaktig én revisjonsrad
+    const real = await exportVersion(h.read, T_A, ref.version_id, actorOf(P_A));
+    expect(real.pack).toEqual(dry.pack);
+    expect(real.excluded).toEqual(dry.excluded);
+    expect((await snapshot(T_A))["audit_events"]).toBe((before["audit_events"] ?? 0) + 1);
+    // nektelsene gjelder også dry-run: fremmed tenant, ukjent og tilbakekalt versjon, ugyldig aktør
+    await expect(exportVersion(h.read, T_B, ref.version_id, actorOf(P_B), { dry_run: true })).rejects.toMatchObject({ code: "version_unknown" });
+    await expect(exportVersion(h.read, T_A, `exv1_${"4".repeat(64)}`, actorOf(P_A), { dry_run: true })).rejects.toMatchObject({ code: "version_unknown" });
+    await expect(exportVersion(h.read, T_A, ref.version_id, { person_id: "bad person!", source: "test" }, { dry_run: true })).rejects.toMatchObject({ code: "invalid_input" });
+    const recalled = await reg(T_A, { expert_id: uid("export-dry-recalled") });
+    const recall = await asApp(h.db, T_A, (c) => insertRecall(c, recalled));
+    await asApp(h.db, T_A, (c) => insertRecalled(c, recalled, recall));
+    const afterRecall = await snapshot(T_A);
+    await expect(exportVersion(h.read, T_A, recalled.version_id, actorOf(P_A), { dry_run: true })).rejects.toMatchObject({ code: "version_recalled" });
+    expect(await snapshot(T_A)).toEqual(afterRecall);
+  });
+});
+
+describe("tenantKnown: finnes tenanten (kun eier-CLI-en bruker det)", () => {
+  it("true for en kjent tenant, false for en ukjent (uten å se andre tenanters rader), og en ugyldig id gir invalid_input uten database", async () => {
+    expect(await tenantKnown(h.read, T_A)).toBe(true);
+    expect(await tenantKnown(h.read, T_B)).toBe(true);
+    expect(await tenantKnown(h.read, "tenant-finnes-ikke")).toBe(false);
+    await expect(tenantKnown(h.read, "Bad Tenant!")).rejects.toMatchObject({ code: "invalid_input" });
   });
 });
 
