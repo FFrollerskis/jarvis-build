@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.17.0",
+    "version": "0.18.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -53,7 +53,7 @@
       "packages/contracts/src/voice-authority.ts"
     ],
     "fingerprint": "sha256:0082ff7a858d07919ed42087ddc7a3138573da04088bc1eba8ccbd061498e114",
-    "changed_at": "2026-12-16T22:30:31.061Z"
+    "changed_at": "2026-12-17T04:32:03.000Z"
   },
   "code_paths": [
     "packages/contracts"
