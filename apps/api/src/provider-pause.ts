@@ -116,6 +116,14 @@ export function createProviderPauseSource(controls: ProviderPauseControls, refsB
 }
 
 /**
+ * WP-SECFIX3 (L3): «er modellnøkkelen til en kodejobb stanset?» - de SAMME to eierbryterne som stanser ModelGateway-rutingen: nøkkelens credential-ref tilbakekalt (`revoke_credential`), eller leverandøren pauset (`model:<leverandør>` frosset,
+ * eller en av leverandørens refs tilbakekalt). Kodejobbens sandbox får nøkkelen i prosess-env, utenom ModelGateway, så uten denne ble verken pause eller tilbakekall sett av kodejobber. Leser live (delt tilstand), ingen cache.
+ */
+export function createModelKeyBlockedCheck(controls: Pick<OwnerControls, "isRevokedDurable">, pause: ProviderPauseSource, provider = "anthropic"): (ref: string) => Promise<boolean> {
+  return async (ref) => (await controls.isRevokedDurable(ref)) || (await pause.pausedProviders()).has(provider);
+}
+
+/**
  * Pausekilden for en prosess: en skrivebeskyttet `OwnerControls` over app-poolen (`*Durable()`-listene går rett mot `owner_control_state` og krever ingen autoritet; denne instansen muterer aldri).
  * Brukes likt i api og worker - workeren konstruerer sine egne eierkontroller etter gatewayen, så kilden er selvstendig i stedet for å avhenge av rekkefølgen.
  */

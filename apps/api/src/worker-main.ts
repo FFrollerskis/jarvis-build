@@ -13,6 +13,7 @@ import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
+import { createModelKeyBlockedCheck } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
@@ -798,7 +799,8 @@ worker.register(
         tenant_id: task.tenant_id,
         session_id: `${workerIdentity.session_id}-coding`
       }),
-      claudeCodeCredential: { secretProvider: new EnvSecretProvider() },
+      // WP-SECFIX3 (L3): modellnøkkelen som går inn i sandbox-env stoppes av eierens tilbakekall (`revoke_credential`) og modellpause (`model:anthropic`) - samme brytere som ModelGateway-rutingen, lest live; jobben feiler lukket FØR sandboxen opprettes.
+      claudeCodeCredential: { secretProvider: new EnvSecretProvider(), isRevoked: createModelKeyBlockedCheck(ownerControls, createProviderPauseSourceFromPool(pool)) },
       // D-103 (Blokker B): SAMME EnvSecretProvider-arkitektur, HELT ATSKILT
       // secret-referanse (default "JARVIS_GITHUB_TOKEN") fra claudeCodeCredential
       // over ("ANTHROPIC_API_KEY") - git clone/push får nå eksplisitt,

@@ -4,6 +4,7 @@ import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
+import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
 } from "./git-policy.ts";
@@ -179,7 +180,16 @@ export function createCodingHandler(deps: {
    * pakkeavhengighet til `@jarvis/tool-gateway`). Uten dette feltet er
    * sandbox-oppførselen 100% uendret (tom jobEnv, som før D-96).
    */
-  claudeCodeCredential?: { secretProvider: { get(ref: string): Promise<string | null> }; ref?: string };
+  claudeCodeCredential?: {
+    secretProvider: { get(ref: string): Promise<string | null> };
+    ref?: string;
+    /**
+     * WP-SECFIX3 (L3): «er modellnøkkelen tilbakekalt, eller leverandøren pauset?» - samme mønster som `gitAuth.isRevoked`. `true` stopper jobben FØR nøkkelen leses og FØR sandboxen opprettes (`claude_code_credential_revoked`); en sjekk som
+     * selv feiler stopper også (`claude_code_credential_revocation_check_failed`). Sjekkes på nytt rett før agenten kjører, så en tilbakekalling under clone stopper agenten. Uten feltet er oppførselen uendret (lokale tester, eval).
+     * Merk: en nøkkel som allerede ligger i en kjørende sandbox kan ikke trekkes tilbake herfra - kun neste jobb og agentstart stoppes (flytting av nøkkelen ut av containeren er SECFIX7).
+     */
+    isRevoked?: (ref: string) => Promise<boolean>;
+  };
   /**
    * D-103 (Blokker B, valgfritt): eksplisitt git-transport-credential for
    * `git clone`/`git push` mot en ekte `https://github.com/...`-remote - HELT
@@ -279,12 +289,28 @@ export function createCodingHandler(deps: {
     };
     await authorizePush();
 
+    // WP-SECFIX3 (L3): modellnøkkelen legges i sandbox-env; en tilbakekalt nøkkel/pauset leverandør stopper jobben FØR den leses og før sandboxen finnes. Fail-closed: en sjekk som feiler regnes som «ikke bevist ikke-tilbakekalt».
+    const assertModelKeyNotRevoked = async (): Promise<void> => {
+      const credential = deps.claudeCodeCredential;
+      if (!credential?.isRevoked) return;
+      let revoked: boolean;
+      try {
+        revoked = await credential.isRevoked(credential.ref ?? "ANTHROPIC_API_KEY");
+      } catch {
+        throw new Error("claude_code_credential_revocation_check_failed");
+      }
+      if (revoked) throw new Error("claude_code_credential_revoked");
+    };
+    await assertModelKeyNotRevoked();
+
     const jobEnv: Record<string, string> = {};
     if (deps.claudeCodeCredential) {
       const ref = deps.claudeCodeCredential.ref ?? "ANTHROPIC_API_KEY";
       const value = await deps.claudeCodeCredential.secretProvider.get(ref);
       if (value) jobEnv[ref] = value;
     }
+    // WP-SECFIX3 (S-M2): det som agenten skriver blir branch, PR og resultat - vakten kjenner jobb-env-verdiene og stopper en lekkasje FØR commit/push.
+    const outputGuard = createJobOutputGuard(jobEnv);
 
     // D-103 (Blokker B): løses FØR sandboxen opprettes - en jobb som ikke kan
     // autentisere git-transport skal ALDRI komme så langt som å klone noe.
@@ -375,14 +401,19 @@ export function createCodingHandler(deps: {
         must("clone", await sandbox.exec("git", netArgs(["clone", "--", cloneUrl, "."]), undefined, await networkEnv()));
       }
       await ctx.assertNotCancelled();
+      // WP-SECFIX3 (S-M2): utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push).
+      const baseSha = (await localGit(["rev-parse", "HEAD"])).stdout.trim();
       must("branch", await run("git", ["checkout", "-b", branch]));
+      await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
       const description = await deps.agent.modify(run, task.contract.goal);
+      const descriptionLeak = outputGuard.checkText("description", description);
+      if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // S-M2: beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
       await ctx.saveCheckpoint({ step: "modified", branch });
       await ctx.assertNotCancelled();
 
       const testResult = await sandbox.exec(testCmd[0] as string, testCmd.slice(1));
       await deps.artifacts.save(task.tenant_id, task.task_id, "test-log", "tests.txt",
-        `exit=${testResult.code}\n${testResult.stdout}\n${testResult.stderr}`);
+        outputGuard.redact(`exit=${testResult.code}\n${testResult.stdout}\n${testResult.stderr}`));
       must("tests", testResult);
 
       // D-101: sjekk FØR noen `git add`/`commit` forsøkes - en agent som
@@ -394,6 +425,17 @@ export function createCodingHandler(deps: {
         throw new Error(NO_CHANGES_TO_COMMIT_LABEL);
       }
       must("add", await run("git", ["add", "-A"]));
+      // WP-SECFIX3 (S-M2): alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
+      const readGit = async (args: string[]): Promise<string> => {
+        const out = await localGit(args);
+        if (out.code !== 0 || (out.stderr ?? "").includes("[output_truncated]")) throw new Error("secret_scan_incomplete");
+        return out.stdout;
+      };
+      const patchArgs = ["--text", "--no-color", "--no-ext-diff", "--no-renames", "-U0"];
+      // `--format` uten `Author:`/`Date:`-etiketter (de ser ut som «navn: verdi» for skanneren) og med et NUL-merke først på hver commit, så en melding aldri kan forveksles med hunk-innhold.
+      const changeLeak = outputGuard.checkPatch(await readGit(["log", "-p", "-m", "--format=%x00%an%n%ae%n%cn%n%ce%n%B", ...patchArgs, `${baseSha}..HEAD`]))
+        ?? outputGuard.checkPatch(await readGit(["diff", "--cached", ...patchArgs, baseSha]));
+      if (changeLeak) throw jobOutputLeakError(changeLeak);
       must("commit", await run("git", ["commit", "-m", `jarvis: ${task.contract.goal}`]));
       let commitSha = (await run("git", ["rev-parse", "HEAD"])).stdout.trim();
       const diff = await localGit(["show", "--stat", "HEAD"]);
