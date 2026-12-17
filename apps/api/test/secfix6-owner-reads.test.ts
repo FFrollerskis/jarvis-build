@@ -11,7 +11,7 @@ import { PgApprovalStore, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
-import { MeshToolExecutor, ToolGateway, allMeshTools, explainToolFailure, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
+import { MeshToolExecutor, ToolGateway, allMeshTools, explainToolFailure, jobIdentityFor, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { productionDefinitions } from "./support/production-registry.ts";
 import { SF6_OWNER_PERSON, SF6_OWNER_TENANT, startRig, type Rig } from "./support/secfix6-harness.ts";
 
@@ -22,6 +22,7 @@ import { SF6_OWNER_PERSON, SF6_OWNER_TENANT, startRig, type Rig } from "./suppor
  *  B. Kallerens EGEN attention-kø virker fortsatt for et medlem (de nøstede lesingene går som kalleren).
  *  C. Ruten `/executive/query` svarer 403 `tool_denied` med årsaken `owner_only` for medlemmet og 200 for eieren.
  *  D. Chat-flaten (den ekte `MeshToolExecutor`) gir ÉN fast, ærlig avvisning som ikke inviterer til nytt forsøk.
+ *  E. Bakgrunnsjobber: workeren kjører verktøykall som den som sendte jobben inn (`jobIdentityFor`), så en jobb fra et medlem får `owner_only` for kapabilitetsstatus og en jobb fra eieren får svar.
  */
 let stop: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
@@ -215,5 +216,19 @@ describe("D: chat-flaten gir én fast, ærlig avvisning", () => {
       expect(denied.output, tool_name).toMatchObject({ retry: "never", message: explainToolFailure("owner_only").message });
       expect((await call(owner, tool_name)).success, tool_name).toBe(true);
     }
+  });
+});
+
+describe("E: bakgrunnsjobber kjører som den som sendte dem inn", () => {
+  const jobAs = (person: string): IdentityContext =>
+    jobIdentityFor(base, { owner_person_id: person, tenant_id: SF6_OWNER_TENANT, task_id: `task-sf6-${randomUUID()}`, allowed_memory_spaces: ["project"] });
+
+  it("`executive.get_capability_status` (bakgrunnsflatens ene lesing) nektes for en jobb fra et medlem og slipper gjennom for en jobb fra eieren", async () => {
+    const { gateway, transportCalls } = rig();
+    expect(await run(gateway, jobAs(MEMBER), "executive", "get_capability_status", {})).toEqual({ ok: false, reason: "owner_only" });
+    expect(transportCalls("executive", "get_capability_status")).toHaveLength(0);
+    const own = await run(gateway, jobAs(SF6_OWNER_PERSON), "executive", "get_capability_status", {});
+    expect(own.ok).toBe(true);
+    expect(transportCalls("executive", "get_capability_status")).toHaveLength(1);
   });
 });
