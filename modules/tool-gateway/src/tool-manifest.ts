@@ -458,6 +458,9 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
       if (AUTONOMY_FORBIDDEN_NAMESPACES.has(entry.tool_id)) violations.push(`${entry.key}: fysiske navnerom kan aldri erklæres bindbare til autonom ACT`);
       if (entry.effect === "pay" || entry.effect === "control" || entry.effect === "delete") violations.push(`${entry.key}: effekt «${entry.effect}» kan aldri erklæres bindbar til autonom ACT`);
       if (entry.step_up_required) violations.push(`${entry.key}: en handling med step-up kan ikke utføres av den autonome identiteten og kan ikke erklæres bindbar`);
+      // WP-SECFIX9 (T3): risikoklassen styrer HVORDAN en handling utføres (godkjenning, preflight, readback), og en autonom ACT har ikke et menneske i løkka. Klasse C (utgående/ekstern effekt) og D (kritisk) kan derfor
+      // aldri erklæres bindbare, uavhengig av effekt og navnerom; kun A og B. Effekt «send» på klasse B (eierens egen varslingskanal, `MIN_RISK_EXCEPTIONS`) er uendret tillatt.
+      if (entry.risk !== "A" && entry.risk !== "B") violations.push(`${entry.key}: autonomy_bindable er kun tillatt for risikoklasse A eller B (er ${entry.risk}); klasse C/D styres av godkjenning og kan aldri utføres autonomt`);
     }
   }
   if (!options.ignoreUnregisteredGrants) {
