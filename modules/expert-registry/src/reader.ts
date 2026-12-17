@@ -127,7 +127,10 @@ function sourcesMatch(expected: readonly SourceProjection[], rows: readonly Sour
  * årsak (aldri tekst fra pakken). Rader fra feil tenant i projeksjonene telles som avvik og gir `projection_mismatch`.
  */
 async function verifyContent(client: pg.PoolClient, tenantId: string, row: VersionRow, expert: ExpertRow | undefined, tally: Tally): Promise<Verified> {
-  if (row.tenant_id !== tenantId) return bad("tenant_mismatch");
+  if (row.tenant_id !== tenantId) {
+    tally.foreign += 1;
+    return bad("tenant_mismatch");
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(row.canonical_json);
