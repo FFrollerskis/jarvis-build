@@ -326,9 +326,19 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
     expect(callIdx).toBeGreaterThan(-1);
     const block = mainSource.slice(mainSource.lastIndexOf("setInterval(", callIdx), mainSource.indexOf(").unref();", callIdx) + ").unref();".length);
     expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
-    expect(block).toMatch(/\.catch\(\(err\)\s*=>\s*console\.error\(/);
+    // WP-SECFIX4 (fiksrunde 1, F8): tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), som gir en feil fra drain videre til en `onError`; main.ts gir den en `onError` som logger via console.error, og feilen svelges aldri.
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(\)\s*=>\s*worker\.drain\(\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).toContain(".unref();");
+  });
+
+  it("executiveDrainTick gir en feil fra drain videre til onError (som main.ts logger), ikke .catch(() => undefined)", () => {
+    const tickSource = readSource("../src/kill-switch-brake.ts");
+    const start = tickSource.indexOf("export function executiveDrainTick(");
+    expect(start).toBeGreaterThan(-1);
+    const body = tickSource.slice(start, tickSource.indexOf("\n}\n", start) + 3);
+    expect(body).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
+    expect(body).toMatch(/\.catch\(onError\)/);
   });
 
   it("worker-main.ts sin tilsvarende løkke er UENDRET (samme logging-mønster, ALDRI unref - egen dedikert prosess)", () => {
