@@ -9,10 +9,11 @@
       "status": "EXTERNAL",
       "owner_component": "jx.crm-calls",
       "owner_gap": null,
-      "evidence": [],
-      "absence_terms": [
-        "crm_inventory"
+      "evidence": [
+        "ops/crm/crm-inventory.mjs",
+        "ops/crm/test/crm-e2e.test.mjs"
       ],
+      "absence_terms": [],
       "wp": "WP-JX4a",
       "gates": [],
       "flags": [],
@@ -25,16 +26,20 @@
       "id": "JX4-02",
       "label_no": "Inventar over objekter, arbeidsflyter, API, migrasjoner, lisenser og hemmeligheter",
       "plan_ref": "JX-4, D-JX-05",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.crm-calls",
       "owner_gap": null,
       "evidence": [
-        "modules/core/src/services/secret-scan.ts"
+        "ops/crm/crm-inventory.mjs",
+        "ops/crm/crm-inventory.d.mts",
+        "ops/crm/test/crm-inventory.test.mjs",
+        "ops/crm/test/crm-classify.test.mjs",
+        "ops/crm/test/crm-validate.test.mjs",
+        "ops/crm/test/crm-e2e.test.mjs",
+        "modules/core/src/services/secret-scan.ts",
+        "docs/runbooks/WPJX4A_CRM_INVENTORY.md"
       ],
-      "absence_terms": [
-        "crm_inventory",
-        "crm_extraction"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX4a",
       "gates": [],
       "flags": [],
@@ -67,13 +72,17 @@
       "id": "JX4-04",
       "label_no": "Reuse, uttrekk, omskriving eller avvisning per modul; første leveranse er en rapport",
       "plan_ref": "JX-4, D-JX-05",
-      "status": "GATED_BY_PLAN",
+      "status": "PARTIAL",
       "owner_component": "jx.crm-calls",
       "owner_gap": null,
-      "evidence": [],
-      "absence_terms": [
-        "extraction_report"
+      "evidence": [
+        "ops/crm/crm-report.mjs",
+        "ops/crm/crm-report.d.mts",
+        "ops/crm/test/crm-report.test.mjs",
+        "ops/crm/test/crm-e2e.test.mjs",
+        "docs/runbooks/WPJX4A_CRM_INVENTORY.md"
       ],
+      "absence_terms": [],
       "wp": "WP-JX4a",
       "gates": [],
       "flags": [],
@@ -146,15 +155,18 @@
       "id": "JX4-08",
       "label_no": "Importgate: ingen hemmelighet, byggutdata, avhengighetscache eller ukjent binærfil",
       "plan_ref": "JX-4, D-JX-05",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.crm-calls",
       "owner_gap": null,
       "evidence": [
-        "modules/core/src/services/secret-scan.ts"
+        "ops/crm/crm-import-gate.mjs",
+        "ops/crm/crm-import-gate.d.mts",
+        "ops/crm/test/crm-import-gate.test.mjs",
+        "ops/crm/test/crm-e2e.test.mjs",
+        "modules/core/src/services/secret-scan.ts",
+        "docs/runbooks/WPJX4A_CRM_INVENTORY.md"
       ],
-      "absence_terms": [
-        "crm_import_gate"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX4a",
       "gates": [],
       "flags": [],

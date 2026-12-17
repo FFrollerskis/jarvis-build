@@ -2,25 +2,39 @@
   "schema_version": "1.0.0",
   "component_id": "jx.crm-calls",
   "title": "CRM-uttrekk og telefoni",
-  "summary": "Planlagt CRM-utfall og samtalefullføring på tvers av kontakt, samtale og oppgave.",
-  "kind": "planned",
+  "summary": "Verktøy for inventar, importgate og rapportmal over CRM-mappen (kjøres for hånd, uten kjøretidskode); CRM-utfall og samtalefullføring er fortsatt planlagt.",
+  "kind": "tool",
   "canonical_owner": {
     "plan": "HF5",
     "subsystem": "JX-4 og JX-5",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
+    "version": "0.1.0",
     "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "files": [
+      "ops/crm/crm-common.d.mts",
+      "ops/crm/crm-import-gate.d.mts",
+      "ops/crm/crm-inventory.d.mts",
+      "ops/crm/crm-report.d.mts"
+    ],
+    "fingerprint": "sha256:8eb58e03d4b2c93874ba672eff735167f2234479f14e0638b11fd1dda4178049",
+    "changed_at": "2026-12-17T02:05:01.961Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "ops/crm/crm-common.d.mts",
+    "ops/crm/crm-common.mjs",
+    "ops/crm/crm-import-gate.d.mts",
+    "ops/crm/crm-import-gate.mjs",
+    "ops/crm/crm-inventory.d.mts",
+    "ops/crm/crm-inventory.mjs",
+    "ops/crm/crm-report.d.mts",
+    "ops/crm/crm-report.mjs"
+  ],
   "state_store": {
     "tables": [],
     "planned_tables": [],
@@ -67,14 +81,9 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPJX4A_CRM_INVENTORY.md"
   },
   "pending_work": [
-    {
-      "wp": "WP-JX4a",
-      "note": "Planlagt: verktøy for inventar og kartlegging av CRM-mappen; selve uttrekksrapporten kommer først når mappen er levert. Ingen migrasjon.",
-      "reserved_migrations": []
-    },
     {
       "wp": "WP-JX4b",
       "note": "Planlagt: sammenslåings- og importramme med reversibel splitt og sammenslåing. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
@@ -97,6 +106,7 @@
     }
   ],
   "notes": [
+    "WP-JX4a: verktøyene under ops/crm er bygget og kjøres for hånd; ingen kjøretidskode, rute, flagg, migrasjon eller DB. CRM-mappen er ikke levert, så inventar og rapport over den er BLOCKED_EXTERNAL og alt er NOT VERIFIED til eieren har kjørt dem (se runbook).",
     "PC-5: opptak og transkripsjon av tredjepart forblir AV til §5-porten i personvernvurderingen (UA7-DPIA) er passert; transkript bygges som dormant referanse, ikke som aktivert funksjon."
   ]
 }
