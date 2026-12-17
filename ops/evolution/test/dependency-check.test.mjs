@@ -335,11 +335,13 @@ describe("M3 e: kjøring via symlink og exit-kontrakten", () => {
     expect(bad.stderr).toContain("package.json");
   });
 
-  it("--help gir bruksteksten med exit-kontrakten og sier at skriptet ikke er koblet til CI", () => {
+  it("--help gir bruksteksten med exit-kontrakten og sier NØYAKTIG hva som er koblet: port i gates.json, i Actions først når eieren slår Actions på (WP-OPS2b)", () => {
     const r = cli(SCRIPT, process.cwd(), "--help");
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("0 = ingen funn, 1 = funn");
     expect(r.stdout).toContain("2 = bruksfeil");
-    expect(r.stdout).toContain("ikke koblet til CI");
+    expect(r.stdout).toContain("Port i config/ci/gates.json");
+    expect(r.stdout).toContain("kjører i GitHub Actions først når eieren slår Actions på");
+    expect(r.stdout).not.toContain("ikke koblet til CI");
   });
 });

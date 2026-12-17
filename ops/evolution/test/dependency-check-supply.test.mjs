@@ -1,0 +1,247 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { INTEGRITY, WORKSPACE, baseFiles, commitAll, gitRepo, lockText, pkg, res, write } from "./supply-fixtures.mjs";
+
+/**
+ * WP-OPS2b (B4): hver funnklasse for lockfil, workspace-fil, .npmrc og pnpmfile kjørt gjennom selve kommandolinjen mot et midlertidig git-repo (basis = grenen `base`).
+ * Alt er syntetisk; ingen registeroppslag. Hemmelighetslignende verdier settes sammen under kjøring og skal aldri finnes i noen utdata.
+ */
+const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
+const SCRIPT = join(ROOT, "ops/evolution/dependency-check.ts");
+const KEY = ["_auth", "Token"].join("");
+const SECRET = ["synthetic", "value", "not", "a", "secret"].join("-");
+const HOST = ["private", "mirror", "invalid"].join(".");
+
+function cli(dir, ...args) {
+  const r = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", SCRIPT, "--cwd", dir, "--base", "base", ...args], { encoding: "utf8" });
+  return { code: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}\n${r.stderr}` };
+}
+const jsonOf = (r) => JSON.parse(r.out.trim().split("\n").at(-1));
+const codesOf = (r) => jsonOf(r).findings.map((f) => f.code);
+
+/** Lager repoet fra `base`, bruker `change` på arbeidstreet og kjører porten med `--json` (default: arbeidstre mot `base`). */
+function scenario(change, { base = baseFiles(), committed = false } = {}) {
+  const dir = gitRepo(base);
+  change(dir);
+  if (!committed) return cli(dir, "--json");
+  commitAll(dir);
+  return cli(dir, "--head", "HEAD", "--json");
+}
+const lockAs = (packages) => (dir) => write(dir, { "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), ...packages }) });
+const withDep = (name, version, spec) => (dir) => {
+  write(dir, { "package.json": pkg({ zod: "^3.25.0", [name]: spec }) });
+  lockAs({ [`${name}@${version}`]: res({ integrity: INTEGRITY(4) }) })(dir);
+};
+
+describe("dependency-check: ingen endring og vanlige endringer", () => {
+  it("ingen endring: exit 0, uendret kjernesetning og Analysert-linjen", () => {
+    const r = scenario(() => {});
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("Ingen avhengighetsendringer.");
+    expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer) og .pnpmfile.cjs/.mjs.");
+    expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
+  });
+
+  it("vanlig avhengighetsendring med lockfil (kun registerpakker): exit 0, mengden navn@versjon rapporteres", () => {
+    const r = scenario(withDep("left-pad", "1.3.0", "^1.3.0"));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("pnpm-lock.yaml: +1 pakke(r), -0 pakke(r)");
+    expect(r.out).toContain("lagt til: left-pad@1.3.0");
+    expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E2", packages_added: ["left-pad@1.3.0"], packages_removed: [], findings: [] });
+  });
+
+  it("samme endring som commit (--head HEAD) gir samme resultat som arbeidstreet", () => {
+    const a = scenario(withDep("left-pad", "1.3.0", "^1.3.0"));
+    const b = scenario(withDep("left-pad", "1.3.0", "^1.3.0"), { committed: true });
+    expect([b.code, jsonOf(b).packages_added]).toEqual([a.code, jsonOf(a).packages_added]);
+    expect(scenario(lockAs({ "x@1.0.0": res({ integrity: INTEGRITY(2) }) }), { committed: true }).code).toBe(1);
+  });
+});
+
+describe("dependency-check: lockfil", () => {
+  it("lockfile_only_change: lockfil endret uten package.json-endring gir exit 1 og navngir pakkene", () => {
+    const r = scenario(lockAs({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }));
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual(["lockfile_only_change"]);
+    expect(r.out).toContain("OPPMERKSOMHET lockfile_only_change (pnpm-lock.yaml)");
+    expect(r.out).toContain("KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc eller pnpmfile): pnpm-lock.yaml");
+    expect(jsonOf(r).packages_added).toEqual(["left-pad@1.3.0"]);
+  });
+
+  it.each([
+    ["tarball på en annen vert", res({ integrity: INTEGRITY(7), tarball: `https://${HOST}/p/-/p-1.0.0.tgz` }), "tarball_outside_default_registry"],
+    ["git", res({ type: "git", repo: `https://${HOST}/p.git`, commit: "0123456789abcdef0123456789abcdef01234567" }), "git"],
+    ["katalog", res({ directory: "../p", type: "directory" }), "directory"],
+    ["uten integritet", res({ tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }), "no_integrity"]
+  ])("ny pakke utenfor standardregisteret (%s): exit 1, og verten skrives aldri", (_name, resolution, reason) => {
+    const r = scenario((dir) => {
+      write(dir, { "package.json": pkg({ zod: "^3.25.0", p: "^1.0.0" }) });
+      lockAs({ "p@1.0.0": resolution })(dir);
+    });
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual(["lockfile_non_registry_resolution:p@1.0.0"]);
+    expect(r.out).toContain(`(${reason})`);
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it("tarball mot standardregisteret med integritet er en vanlig registerpakke: exit 0", () => {
+    const r = scenario((dir) => {
+      write(dir, { "package.json": pkg({ zod: "^3.25.0", p: "^1.0.0" }) });
+      lockAs({ "p@1.0.0": res({ integrity: INTEGRITY(7), tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }) })(dir);
+    });
+    expect(r.code).toBe(0);
+    expect(jsonOf(r).findings).toEqual([]);
+  });
+
+  it("fjernet og endret integritet for samme navn@versjon gir exit 1 (selv med package.json-endring ellers)", () => {
+    const base = baseFiles({ "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "p@1.0.0": res({ integrity: INTEGRITY(7) }) }) });
+    const removed = scenario((dir) => write(dir, { "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "p@1.0.0": res({ tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }) }) }), { base });
+    expect(removed.code).toBe(1);
+    expect(codesOf(removed)).toContain("lockfile_integrity_removed:p@1.0.0");
+    const changed = scenario((dir) => write(dir, { "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "p@1.0.0": res({ integrity: INTEGRITY(9) }) }) }), { base });
+    expect(changed.code).toBe(1);
+    expect(codesOf(changed)).toContain("lockfile_integrity_changed:p@1.0.0");
+  });
+
+  it("pakke fjernet fra lockfilen sammen med package.json: exit 0 med -1 pakke", () => {
+    const base = baseFiles({ "package.json": pkg({ zod: "^3.25.0", p: "^1.0.0" }), "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "p@1.0.0": res({ integrity: INTEGRITY(7) }) }) });
+    const r = scenario((dir) => {
+      write(dir, { "package.json": pkg({ zod: "^3.25.0" }) });
+      lockAs({})(dir);
+    }, { base });
+    expect(r.code).toBe(0);
+    expect(jsonOf(r).packages_removed).toEqual(["p@1.0.0"]);
+  });
+
+  it("lockfil slettet i arbeidstreet gir exit 1 (lockfile_removed)", () => {
+    const r = scenario((dir) => rmSync(join(dir, "pnpm-lock.yaml")));
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toContain("lockfile_removed");
+  });
+
+  it("en lockfil som ikke kan tolkes sikkert gir exit 2, aldri 0", () => {
+    for (const text of ["lockfileVersion: '10.0'\n", "ikke en lockfil\n", "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0: {}\n"]) {
+      const r = scenario((dir) => write(dir, { "pnpm-lock.yaml": text }));
+      expect(r.code, text).toBe(2);
+      expect(r.err).toContain("dependency-check: kunne ikke kjøre");
+    }
+  });
+});
+
+describe("dependency-check: pnpm-workspace.yaml", () => {
+  const base = baseFiles({ "pnpm-workspace.yaml": `${WORKSPACE}catalog:\n  zod: ^3.25.0\noverrides:\n  lodash: 4.17.21\nonlyBuiltDependencies:\n  - esbuild\n` });
+  const edit = (from, to) => (dir) => write(dir, { "pnpm-workspace.yaml": base["pnpm-workspace.yaml"].replace(from, to) });
+  it.each([
+    ["pakkeglob lagt til", edit('"modules/*"', '"modules/*"\n  - "extra/*"'), "workspace_section_changed:packages"],
+    ["catalog endret", edit("^3.25.0", "^3.26.0"), "workspace_section_changed:catalog"],
+    ["override omdirigert", edit("4.17.21", "npm:other@1.0.0"), "workspace_section_changed:overrides"],
+    ["byggetillatelse lagt til", edit("  - esbuild", "  - esbuild\n  - other-postinstall"), "workspace_section_changed:onlyBuiltDependencies"],
+    ["ny toppnivåseksjon", edit("overrides:", "patchedDependencies:\n  zod@3.25.76: patches/zod.patch\noverrides:"), "workspace_section_changed:patchedDependencies"]
+  ])("%s: exit 1", (_name, change, code) => {
+    const r = scenario(change, { base });
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual([code]);
+    expect(r.out).toContain(`OPPMERKSOMHET ${code} (pnpm-workspace.yaml)`);
+  });
+  it("kun kommentar-/blank-endring: exit 0 og ingen funn", () => {
+    const r = scenario((dir) => write(dir, { "pnpm-workspace.yaml": `# kommentar\n\n${base["pnpm-workspace.yaml"]}\n` }), { base });
+    expect(r.code).toBe(0);
+    expect(jsonOf(r)).toMatchObject({ findings: [], supply_changed: false, change_class: "E0" });
+  });
+  it("workspace-fil fjernet eller ny: exit 1", () => {
+    const removed = scenario((dir) => rmSync(join(dir, "pnpm-workspace.yaml")));
+    expect(removed.code).toBe(1);
+    expect(codesOf(removed)).toEqual(["workspace_file_removed"]);
+    const without = baseFiles();
+    delete without["pnpm-workspace.yaml"];
+    const added = scenario((dir) => write(dir, { "pnpm-workspace.yaml": WORKSPACE }), { base: without });
+    expect(added.code).toBe(1);
+    expect(codesOf(added)).toEqual(["workspace_file_added"]);
+  });
+  it("en workspace-fil med flere YAML-dokumenter kan ikke tolkes: exit 2", () => {
+    const r = scenario((dir) => write(dir, { "pnpm-workspace.yaml": `${WORKSPACE}---\nextra: true\n` }));
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("flere YAML-dokumenter");
+  });
+});
+
+describe(".npmrc og pnpmfile", () => {
+  it("ny .npmrc i roten og nøstet (også med ikke-ASCII-sti): exit 1 med funn per sti", () => {
+    for (const path of [".npmrc", "apps/web/.npmrc", "modules/ü æ/.npmrc"]) {
+      const r = scenario((dir) => write(dir, { [path]: "save-exact=true\n" }));
+      expect(r.code, path).toBe(1);
+      expect(codesOf(r), path).toEqual([`npmrc_added:${path}`]);
+    }
+  });
+  it("endret .npmrc: exit 1; kun kommentar-/blank-endring: exit 0", () => {
+    const base = baseFiles({ ".npmrc": "save-exact=true\n" });
+    const changed = scenario((dir) => write(dir, { ".npmrc": `registry=https://${HOST}/\n` }), { base });
+    expect(changed.code).toBe(1);
+    expect(codesOf(changed)).toEqual(["npmrc_changed:.npmrc"]);
+    expect(changed.all).not.toContain(HOST);
+    expect(scenario((dir) => write(dir, { ".npmrc": "# kommentar\n\nsave-exact = true\n" }), { base }).code).toBe(0);
+  });
+  it.each([
+    ["legitimasjonsnøkkel med vert", `//${HOST}/:${KEY}=${SECRET}\n`],
+    ["bar legitimasjonsnøkkel", `_password=${SECRET}\n`],
+    ["miljøvariabel-referanse som verdi", `//${HOST}/:${KEY}=\${NPM_VAR}\n`],
+    ["URL med innebygd legitimasjon", `registry=https://user:${SECRET}@${HOST}/\n`]
+  ])("%s i .npmrc: AVVIST (exit 1), verdi og vert skrives aldri", (_name, content) => {
+    const r = scenario((dir) => write(dir, { ".npmrc": content }));
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toContain("npmrc_credential:.npmrc:1");
+    expect(r.out).toContain("AVVIST (legitimasjon i .npmrc): .npmrc");
+    expect(jsonOf(r).ok).toBe(false);
+    for (const leak of [SECRET, HOST, "NPM_VAR"]) expect(r.all, leak).not.toContain(leak);
+  });
+  it("en .npmrc med legitimasjon som ikke er endret, er fortsatt AVVIST", () => {
+    const r = scenario(() => {}, { base: baseFiles({ ".npmrc": `${KEY}=${SECRET}\n` }) });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("AVVIST (legitimasjon i .npmrc)");
+    expect(r.all).not.toContain(SECRET);
+  });
+  it("fjernet .npmrc er kun informasjon (exit 0)", () => {
+    const r = scenario((dir) => rmSync(join(dir, ".npmrc")), { base: baseFiles({ ".npmrc": "save-exact=true\n" }) });
+    expect(r.code).toBe(0);
+    expect(codesOf(r)).toEqual(["npmrc_removed:.npmrc"]);
+  });
+  it("en .npmrc under node_modules/ ignoreres", () => {
+    expect(scenario((dir) => write(dir, { "node_modules/x/.npmrc": `${KEY}=${SECRET}\n` })).code).toBe(0);
+  });
+  it("ny .pnpmfile.cjs (kode som kan skrive om avhengigheter): exit 1", () => {
+    const r = scenario((dir) => write(dir, { ".pnpmfile.cjs": "module.exports = { hooks: {} };\n" }));
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual(["pnpmfile_added:.pnpmfile.cjs"]);
+  });
+});
+
+describe("dependency-check: kobling, utdata og ingen nettverk", () => {
+  const source = (path) => readFileSync(join(ROOT, path), "utf8");
+  it("toppkommentaren og --help sier nøyaktig hva som er koblet (port i gates.json; Actions først når eieren slår det på), og ikke det gamle", () => {
+    const top = source("ops/evolution/dependency-check.ts").split("\n").slice(0, 32).join("\n");
+    expect(top).toContain("port i `config/ci/gates.json`");
+    expect(top).toContain("kjører i GitHub Actions først når eieren slår Actions på");
+    expect(top).toContain("INGEN registeroppslag");
+    expect(top).not.toMatch(/ikke koblet til ci/i);
+    const help = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", SCRIPT, "--help"], { encoding: "utf8" });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("Port i config/ci/gates.json");
+    expect(help.stdout).toContain("kjører i GitHub Actions først når eieren slår Actions på");
+    expect(help.stdout).not.toMatch(/ikke koblet til ci/i);
+  });
+  it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
+    const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
+    for (const path of ["ops/evolution/supply-files.ts", "ops/evolution/dependency-check.ts"]) {
+      for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);
+    }
+    expect(source("ops/evolution/supply-files.ts")).not.toMatch(/^import /m);
+  });
+  it("--json har de nye feltene med riktig form", () => {
+    const j = jsonOf(scenario(lockAs({ "x@1.0.0": res({ integrity: INTEGRITY(2) }) })));
+    expect(Object.keys(j).sort()).toEqual(["change_class", "changed", "exit_code", "findings", "ok", "owner_review", "packages_added", "packages_removed", "rejected", "supply_analyzed", "supply_changed"]);
+    expect(j.findings[0]).toEqual({ code: "lockfile_only_change", path: "pnpm-lock.yaml", severity: "owner_review", detail: expect.any(String) });
+  });
+});
