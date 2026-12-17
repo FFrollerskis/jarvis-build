@@ -205,7 +205,7 @@ describe("etter alle forsøkene: ingen fremmed rad er endret (administratoren le
 
 describe("CHECK-regler: formen på tilstanden er lukket", () => {
   const base = { tenant: A, space: "personal", type: "google_drive", instance: "drive:check", kind: "listing_cursor" };
-  const insert = async (over: Partial<{ kind: string; key: string; cursor: string | null; generation: number; invalidatedAt: string | null; reason: string | null; instance: string; type: string }>): Promise<string> => {
+  const insert = async (over: Partial<{ tenant: string; space: string; kind: string; key: string; cursor: string | null; generation: number; invalidatedAt: string | null; reason: string | null; instance: string; type: string }>): Promise<string> => {
     const o = { ...base, key: "", cursor: null as string | null, generation: 1, invalidatedAt: null as string | null, reason: null as string | null, ...over };
     try {
       await adminPool.query(

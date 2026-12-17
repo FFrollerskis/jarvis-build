@@ -609,8 +609,14 @@
     {
       "file": "modules/knowledge/src/sync.ts",
       "reason_code": "WRITE_PATH",
-      "justification": "Synk-skrivestien (hent, upsert, embed) leser eksisterende dokumentrader for aa avgjoere endring; returnerer en tellerrapport.",
-      "symbols": ["KnowledgeSyncService.sync", "KnowledgeSyncService.upsertOne", "KnowledgeSyncService.embedAndStore"]
+      "justification": "Synk-skrivestien (hent, upsert, embed) leser eksisterende dokumentrader for aa avgjoere endring; returnerer en tellerrapport. WP-UA2a: loadKnownVersions leser kun (ekstern id, versjonsmarkoer) for levende dokumenter i egen kildeinstans og eget rom; loadStoredForAnswer verifiserer et uendret-svar mot det lagrede dokumentet. Begge brukes internt i synken og gir aldri innhold til en kaller.",
+      "symbols": ["KnowledgeSyncService.sync", "KnowledgeSyncService.upsertOne", "KnowledgeSyncService.embedAndStore", "KnowledgeSyncService.loadKnownVersions", "KnowledgeSyncService.loadStoredForAnswer"]
+    },
+    {
+      "file": "modules/knowledge/src/sync-state.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-UA2a: leser synk-tilstanden for en kildeinstans (markoer, tidspunkter, generasjon, ugyldig-kode). Aldri dokumentinnhold; ferskhetsmodellen (freshness) utelater markoerverdien.",
+      "symbols": ["PgKnowledgeSyncStateStore.selectState"]
     },
     {
       "file": "modules/vision/src/cameras.ts",

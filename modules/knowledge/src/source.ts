@@ -28,6 +28,34 @@ export interface KnowledgeRecord {
   modified_at: string | null;
   /** Trusted provenance-ekstra - aldri secrets, aldri modellgenerert. */
   metadata: Record<string, JsonValue>;
+  /**
+   * WP-UA2a (pkt 4): kildens egen, kortlevde endringsmarkør for DENNE posten (f.eks. Drive `modified_at|størrelse`, filsystem `størrelse|mtime`). Lagres på dokumentet KUN når synk-tilstanden er på, og lar neste synk hoppe over innholdslesingen
+   * når kilden ser at markøren er uendret (se `KnowledgeUnchangedRecord`). Aldri innhold, aldri en hemmelighet, høyst 256 tegn. `modified_at` brukes ALDRI som markør (det er kildens eget tidsstempel og har egen betydning for oppbevaringsfristen).
+   */
+  source_version?: string;
+}
+
+/**
+ * WP-UA2a (pkt 4): kildens svar «denne posten er uendret» UTEN innhold. Svaret har bevisst ingen identitet (kildetype/instans/rom): tjenesten bruker alltid kildens egen identitet, så et svar aldri kan peke på et annet dokument.
+ * Tjenesten godtar svaret kun når dokumentet finnes (ikke tombstonet) under samme identitet og det lagrede `source_version` er byte-likt; ellers regnes posten som hoppet over (`skipped`), aldri som «til stede» og aldri som tombstone-grunn.
+ * Tittel, URI, tidsstempel og metadata følger med (de er billige og endres uten at innholdet gjør det), og sensitivitet/oppbevaring vurderes mot det LAGREDE innholdet akkurat som for en vanlig post.
+ */
+export interface KnowledgeUnchangedRecord {
+  external_id: string;
+  canonical_uri: string;
+  title: string;
+  content_type: string;
+  modified_at: string | null;
+  metadata: Record<string, JsonValue>;
+  source_version: string;
+}
+
+/**
+ * WP-UA2a (pkt 4): hva tjenesten forteller kilden før listingen. `known` = ekstern id -> lagret `source_version` for levende dokumenter i DENNE kildeinstansen og DETTE rommet. Utelatt (eller tomt) = kilden skal lese alt innhold.
+ * Tjenesten utelater `known` når den fulle innholdslesingen er forfalt (`JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS`) og når tilstanden er av.
+ */
+export interface KnowledgeListOptions {
+  known?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -115,6 +143,10 @@ export interface KnowledgeListResult {
    * tombstones aldri - samme prinsipp som `skipped`, men for underelementer kilden ikke kjenner id-ene til. Utelatt = ingen prefikser (uendret kontrakt).
    */
   protected_prefixes?: string[];
+  /**
+   * WP-UA2a (pkt 4): poster kilden har besvart «uendret» uten å lese innholdet (kun når `list()` fikk `known`). Se `KnowledgeUnchangedRecord`. Utelatt = ingen (uendret kontrakt).
+   */
+  unchanged?: KnowledgeUnchangedRecord[];
 }
 
 /**
@@ -135,5 +167,5 @@ export interface KnowledgeListResult {
 export interface KnowledgeSource {
   readonly source_type: string;
   readonly source_instance_id: string;
-  list(): Promise<KnowledgeListResult>;
+  list(options?: KnowledgeListOptions): Promise<KnowledgeListResult>;
 }
