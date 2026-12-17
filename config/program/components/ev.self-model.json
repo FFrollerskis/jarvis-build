@@ -17,7 +17,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.2.1",
     "schema_version": null,
     "files": [
       "apps/api/src/self-model-readers.ts",
