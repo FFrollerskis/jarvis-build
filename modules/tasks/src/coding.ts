@@ -16,11 +16,20 @@ import type { TaskHandler } from "./worker.ts";
 /** Kodejobb-eksekutør slik sandboxen faktisk eksponerer den (samme signatur som `Sandbox.exec`). */
 export type CodingAgentExec = (cmd: string, args: string[], timeoutMs?: number) => ExecResult | Promise<ExecResult>;
 
+/** Det handleren gir agenten ved siden av `exec` (fix1, F4). */
+export interface CodingAgentContext {
+  /**
+   * Fjerner jobbens hemmelige verdier (eksakte env-verdier) fra en tekst. En feilmelding som bærer tekst fra sandboxen (stderr/stdout) skal gå gjennom denne FØR den kuttes til lengde: ellers kan snittet dele en verdi i to,
+   * og resten gjenkjennes ikke lenger som verdien.
+   */
+  redact(text: string): string;
+}
+
 /** Kodeagent bak adapter: skriptet i test; Claude Code headless når binær/nøkkel finnes. */
 export interface CodingAgentAdapter {
   readonly name: string;
-  /** Gjør endringen i workdir; returnerer beskrivelse av hva som ble gjort. */
-  modify(workdirExec: CodingAgentExec, goal: string): Promise<string>;
+  /** Gjør endringen i workdir; returnerer beskrivelse av hva som ble gjort. `context` er valgfri: en agent som ikke bruker den er uendret. */
+  modify(workdirExec: CodingAgentExec, goal: string, context?: CodingAgentContext): Promise<string>;
 }
 
 export class ScriptedCodingAgent implements CodingAgentAdapter {
@@ -69,10 +78,12 @@ export class ClaudeCodeAgent implements CodingAgentAdapter {
     private readonly timeoutMs = 300_000
   ) {}
 
-  async modify(exec: CodingAgentExec, goal: string): Promise<string> {
+  async modify(exec: CodingAgentExec, goal: string, context?: CodingAgentContext): Promise<string> {
     if (!this.bin) {
       throw new Error("claude_code_not_configured");
     }
+    // fix1 (F4): CLI-ens utskrift kan ekko jobbens hemmelige verdier; feilteksten redigeres FØR den kuttes til 300 tegn.
+    const redact = context?.redact ?? ((text: string): string => text);
     const args = [
       "-p", goal,
       "--bare",
@@ -82,11 +93,11 @@ export class ClaudeCodeAgent implements CodingAgentAdapter {
     ];
     const result = await exec(this.bin, args, this.timeoutMs);
     if (result.code !== 0) {
-      throw new Error(`claude_code_cli_failed:${(result.stderr || result.stdout || "").slice(0, 300)}`);
+      throw new Error(`claude_code_cli_failed:${redact(result.stderr || result.stdout || "").slice(0, 300)}`);
     }
     const description = parseClaudeCodeCliResult(result.stdout);
     if (!description) {
-      throw new Error(`claude_code_cli_invalid_output:${result.stdout.slice(0, 300)}`);
+      throw new Error(`claude_code_cli_invalid_output:${redact(result.stdout).slice(0, 300)}`);
     }
     return description;
   }
@@ -376,7 +387,8 @@ export function createCodingHandler(deps: {
       const localGit = (args: string[]) => sandbox.exec("git", [...GIT_LOCAL_HARDENING_ARGS, ...args]);
       const must = (label: string, result: { code: number; stderr?: string }) => {
         if (result.code !== 0) {
-          throw new Error(`${label}_failed: ${result.stderr ?? ""}`.slice(0, 300));
+          // fix1 (F4): stderr kan bære jobbens env-verdier (f.eks. en test som skriver ut miljøet); redigeres FØR den kuttes til 300 tegn, ellers kan snittet dele en verdi.
+          throw new Error(`${label}_failed: ${outputGuard.redact(result.stderr ?? "")}`.slice(0, 300));
         }
       };
       // D-103 HOST-FIX v1+v2: `-c credential.helper=` (kun når gitAuth er
@@ -406,7 +418,16 @@ export function createCodingHandler(deps: {
       const baseSha = await resolveBaseSha(localGit);
       must("branch", await run("git", ["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
-      const description = await deps.agent.modify(run, task.contract.goal);
+      let description: string;
+      try {
+        description = await deps.agent.modify(run, task.contract.goal, { redact: outputGuard.redact });
+      } catch (err) {
+        // fix1 (F4): en agentfeil bærer ofte tekst fra sandboxen. Er noe av den en jobb-env-verdi, kastes en ny feil med redigert tekst (uten `cause`, som ville båret originalen); ellers kastes originalen urørt (klasse og felt beholdes).
+        const original = err instanceof Error ? err.message : String(err);
+        const redacted = outputGuard.redact(original);
+        if (redacted === original) throw err;
+        throw new Error(redacted);
+      }
       const descriptionLeak = outputGuard.checkText("description", description);
       if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // S-M2: beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
       await ctx.saveCheckpoint({ step: "modified", branch });

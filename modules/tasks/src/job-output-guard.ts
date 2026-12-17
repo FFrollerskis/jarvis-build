@@ -38,31 +38,45 @@ export function jobOutputLeakError(leak: JobOutputLeak): Error {
   return new Error(`secret_in_job_output file=${leak.file} rule=${leak.rule}`);
 }
 
+/**
+ * Delene av en jobb-env-verdi som sammenlignes med tekst (fix1, F4), lengste først:
+ *  - hele verdien;
+ *  - verdien uten omkringliggende blanke (`trim`) når den er en annen tekst: en nøkkel som er lest fra en fil har ofte et avsluttende linjeskift som agenten ikke skriver videre;
+ *  - for en flerlinjet verdi (f.eks. en nøkkelfil) hver linje for seg: en diff kan ha andre linjeskift enn verdien.
+ * Hver del teller kun med minst `MIN_JOB_ENV_SECRET_LENGTH` tegn - også den trimmede og hver linje. Tom liste = verdien er for kort til å skilles fra vanlig tekst.
+ */
+function needleParts(value: string): string[] {
+  const parts = new Set<string>();
+  const add = (part: string): void => {
+    if (part.length >= MIN_JOB_ENV_SECRET_LENGTH) parts.add(part);
+  };
+  add(value);
+  add(value.trim());
+  if (value.includes("\n")) for (const line of value.split(/\r?\n/)) add(line.trim());
+  return [...parts];
+}
+
 export function createJobOutputGuard(jobEnv: Readonly<Record<string, string>>): JobOutputGuard {
   const needles = Object.entries(jobEnv)
-    .filter(([, value]) => value.length >= MIN_JOB_ENV_SECRET_LENGTH)
-    .map(([name, value]) => ({
-      name,
-      value,
-      // En flerlinjet verdi (f.eks. en nøkkelfil) sammenlignes også linje for linje: en diff kan ha andre linjeskift enn verdien.
-      lines: value.includes("\n") ? value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length >= MIN_JOB_ENV_SECRET_LENGTH) : [value]
-    }));
+    .map(([name, value]) => ({ name, parts: needleParts(value) }))
+    .filter((needle) => needle.parts.length > 0);
 
   const redact = (text: string): string => {
     let out = text;
     for (const needle of needles) {
-      for (const part of [needle.value, ...needle.lines]) out = out.split(part).join("[REDACTED]");
+      for (const part of needle.parts) out = out.split(part).join("[REDACTED]");
     }
     return out;
   };
   const fileLabel = (file: string): string => {
+    // Forsvar i dybden: git siterer kontrolltegn i filnavn også med `core.quotePath=false`, så et rått linjeskift når normalt aldri hit gjennom diffen; etiketten blir likevel aldri flerlinjet i en feiltekst. Testet direkte via `checkText`.
     // eslint-disable-next-line no-control-regex
     const printable = file.replace(/[\u0000-\u001f\u007f]/g, "?");
     return scanForSecrets(redact(printable)).text.slice(0, MAX_FILE_LABEL);
   };
   const ruleFor = (text: string): string | null => {
     for (const needle of needles) {
-      if (needle.lines.some((part) => text.includes(part))) return `jobenv:${needle.name}`;
+      if (needle.parts.some((part) => text.includes(part))) return `jobenv:${needle.name}`;
     }
     if (text.length > MAX_SCANNED_CHARS) return "too_large_to_scan";
     const first = scanForSecrets(text).findings[0];
