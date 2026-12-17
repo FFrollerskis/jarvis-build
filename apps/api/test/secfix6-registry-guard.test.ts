@@ -1,0 +1,241 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
+import { EXECUTIVE_OWNER_ONLY_READS } from "@jarvis/executive";
+import type { ToolDefinition } from "@jarvis/tool-gateway";
+import { productionDefinitions } from "./support/production-registry.ts";
+
+/**
+ * WP-SECFIX6 (R8a og R15): to registervakter over de REELLE produksjonsdefinisjonene (`productionDefinitions()`: `firstWaveTools(...)` + alle fabrikkene `main.ts` spreder inn, alle flagg på).
+ *
+ *  A (R8a). Hver klasse D-definisjon har `step_up_required: true`, ELLER står på den navngitte unntakslisten under med en begrunnelse. En ny klasse D-definisjon uten begge feiler her.
+ *  B (R15). Hvert verktøy en samtalepart som IKKE er eieren kan nå (klasse A/B uten ekstern credential, ikke `owner_only`) er klassifisert: (i) kallerens egne data, (iii) bevisst delt i tenanten, eller
+ *      (ii) eierens opplysninger, og da er det `owner_only` (eller har en `parameterAuthorizer`). Et nytt verktøy som ikke er klassifisert feiler her.
+ */
+const ALL = productionDefinitions();
+const key = (d: ToolDefinition): string => `${d.tool_id}.${d.action}`;
+const classD = ALL.filter((d) => d.capability_class === "D");
+
+const KILL_SWITCH =
+  "Sikkerhetsbryter unntatt klasse D-kjeden (CLASS_D_EXEMPT_ACTIONS): må kunne utløses fra enhver kanal og styrke. Rutene som utfører den håndhever eier og step-up (`stepUpDenial`), og kun aktivering er unntatt der.";
+const EXTERNAL_EFFECT =
+  "Ekstern virkning bak klasse D-kjeden (signert godkjenning bundet til forespørselen, preflight og readback) og en eier-bundet leverandør-credential (alle andre får `credential_not_bound_to_identity`). Ingen egen automatisk rute: utføres via eierens bekreftelse (`/confirmations`, step-up). Step-up på selve definisjonen er en egen beslutning som ikke er tatt her.";
+const LEGACY_HOME =
+  "Gammel Home Assistant-definisjon som fjernes ved registrering når den strenge hjem-familien (step-up som standard) er på (`legacyCriticalActionsToDrop`). Klasse D-kjeden og eier-bundet credential gjelder for resten.";
+const COMMS_OWNER_ONLY =
+  "Eier-kun (`owner_only`) bak klasse D-kjeden: `/comms/action` krever eier og step-up for alle handlinger utenom unntaksmengden, og modellflaten har ingen skrivehandlinger.";
+
+/** Klasse D-definisjoner UTEN `step_up_required`, med begrunnelse. Hver oppføring må peke på en eksisterende definisjon som mangler flagget (ingen døde unntak). */
+const STEP_UP_EXEMPT_CLASS_D: Readonly<Record<string, string>> = {
+  "finance.enable_kill_switch": KILL_SWITCH,
+  "finance.disable_kill_switch": KILL_SWITCH,
+  "executive.activate_kill_switch": KILL_SWITCH,
+  "executive.deactivate_kill_switch": KILL_SWITCH,
+  "executive.enable_finance_kill_switch": KILL_SWITCH,
+  "executive.disable_finance_kill_switch": KILL_SWITCH,
+  "owner_controls.activate_kill_switch": KILL_SWITCH,
+  "owner_controls.deactivate_kill_switch": KILL_SWITCH,
+  "email.send": EXTERNAL_EFFECT,
+  "microsoft_outlook.send_mail": EXTERNAL_EFFECT,
+  "drive.delete_permanent": EXTERNAL_EFFECT,
+  "drive.create_permission": EXTERNAL_EFFECT,
+  "drive.update_permission": EXTERNAL_EFFECT,
+  "drive.delete_permission": EXTERNAL_EFFECT,
+  "github.merge_pr": EXTERNAL_EFFECT,
+  "github.delete_branch": EXTERNAL_EFFECT,
+  "mcp_zapier.call_tool": EXTERNAL_EFFECT,
+  "home-assistant.lock_set": LEGACY_HOME,
+  "home-assistant.alarm_set": LEGACY_HOME,
+  "comms.send": COMMS_OWNER_ONLY,
+  "comms.delete_message": COMMS_OWNER_ONLY,
+  "comms.start_call": COMMS_OWNER_ONLY,
+  "comms.meeting_delete": COMMS_OWNER_ONLY,
+  "comms.contacts_delete": COMMS_OWNER_ONLY
+};
+
+/** R2: mutasjonene mot en kontrollert kjøretid må kreve en enhetssignert eier-økt i selve definisjonen (ikke bare på rutene). */
+const RUNTIME_MUTATIONS = [
+  "docker.redeploy_container", "docker.stop_container", "docker.start_container", "gce.start_instance", "gce.stop_instance", "gce.reset_instance"
+] as const;
+
+describe("A (R8a): hver klasse D-definisjon har step-up eller en begrunnet unntaksoppføring", () => {
+  it("ingen klasse D-definisjon mangler både `step_up_required` og en unntaksoppføring", () => {
+    const ungated = classD.filter((d) => d.step_up_required !== true && STEP_UP_EXEMPT_CLASS_D[key(d)] === undefined).map(key);
+    expect(ungated, "ny klasse D-definisjon: sett `step_up_required: true`, eller legg den på unntakslisten med begrunnelse").toEqual([]);
+  });
+
+  it("ingen død oppføring: hvert unntak er en eksisterende klasse D-definisjon som faktisk mangler `step_up_required`", () => {
+    const byKey = new Map(classD.map((d) => [key(d), d]));
+    const dead = Object.keys(STEP_UP_EXEMPT_CLASS_D).filter((k) => byKey.get(k) === undefined || byKey.get(k)?.step_up_required === true);
+    expect(dead, "fjern oppføringen når definisjonen får `step_up_required` eller forsvinner").toEqual([]);
+  });
+
+  it("hver begrunnelse er en ekte setning", () => {
+    for (const [k, why] of Object.entries(STEP_UP_EXEMPT_CLASS_D)) {
+      expect(why.trim().length, k).toBeGreaterThan(80);
+    }
+  });
+
+  it("de seks docker- og gce-mutasjonene har `step_up_required` (R2) og står ikke på unntakslisten", () => {
+    for (const k of RUNTIME_MUTATIONS) {
+      const def = classD.find((d) => key(d) === k);
+      expect(def, k).toBeDefined();
+      expect(def?.step_up_required, k).toBe(true);
+      expect(STEP_UP_EXEMPT_CLASS_D[k], k).toBeUndefined();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// R15
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * (ii) EIERENS opplysninger som ikke er avgrenset til kallerens identitet (prosess-global tilstand) eller en eier-handling: ALLE er `owner_only`. Gatewayen nekter alle andre enn den autentiserte eieren
+ * (`owner_only`, også via dashbord-, chat- og jobbinngangene).
+ */
+const OWNER_INFORMATION: readonly string[] = [
+  "executive.get_control_surface_status", "executive.get_delegation_board", "executive.get_connector_status", "executive.get_capability_status",
+  "executive.get_self_diagnosis", "executive.get_slo_report", "executive.get_evolution_report", "executive.get_ai_mesh_status",
+  "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.record_connector_maintenance"
+];
+
+/** Klasse A/B-verktøy som er eier-kun via en `parameterAuthorizer` (eier og signert økt) i stedet for flagget; definisjonene MÅ bære den. */
+const AUTHORIZER_GATED: readonly string[] = [
+  "executive.get_control_center", "executive.get_finance_center", "executive.get_memory_center", "executive.get_agent_center", "executive.get_operations_center", "executive.get_value_center",
+  "executive.get_privacy_center", "executive.get_security_center", "executive.get_evolution_center", "executive.get_infra_status", "executive.cancel_task", "executive.run_golden_suite"
+];
+
+type Tag = "i" | "iii";
+interface Family { readonly tag: Tag; readonly count: number; readonly note: string }
+
+/**
+ * Verktøyfamilier en ikke-eier med gyldig økt når. `count` er antall klasse A/B-handlinger som er nåbare (festes, så en ny handling i en eksisterende familie må vurderes: er den (i), (iii) eller (ii)?).
+ * Tag (i) = kallerens egne data (avgrenset til identitetens tenant og rom); (iii) = bevisst delt innen tenanten (organisasjonens felles data; tenanten er tillitsgrensen). Ingen av dem gjengir
+ * prosess-global eller eier-spesifikk tilstand.
+ */
+const NON_OWNER_FAMILIES: Readonly<Record<string, Family>> = {
+  business: { tag: "iii", count: 33, note: "organisasjonens felles forretningsdata i tenanten" },
+  consent: { tag: "i", count: 6, note: "samtykkebeslutninger i tenanten" },
+  contract: { tag: "iii", count: 23, note: "organisasjonens avtaler i tenanten" },
+  conversation_graph: { tag: "i", count: 8, note: "identiteter og forpliktelser i kallerens tenant" },
+  executive: { tag: "i", count: 6, note: "kallerens egen oppmerksomhetskø, tenantens pause-/vurderingstilstand og egen finansbryter" },
+  finance: { tag: "iii", count: 12, note: "tenantens betalinger og leverandører (avgrenset av tenant_id)" },
+  finance_neonomics: { tag: "iii", count: 8, note: "tenantens bankdata (avgrenset av tenant_id)" },
+  finance_spend: { tag: "iii", count: 18, note: "tenantens utgifter og avtaler" },
+  finance_stripe: { tag: "iii", count: 5, note: "tenantens refusjoner" },
+  finance_vipps: { tag: "iii", count: 8, note: "tenantens innkrevinger og refusjoner" },
+  finance_wallester: { tag: "iii", count: 8, note: "tenantens kort" },
+  governance: { tag: "iii", count: 14, note: "organisasjonens beslutninger, risikoer og mål" },
+  growth: { tag: "iii", count: 26, note: "organisasjonens kampanjer og eksperimenter" },
+  knowledge: { tag: "i", count: 6, note: "kunnskap avgrenset til identitetens rom" },
+  memory: { tag: "i", count: 5, note: "minne avgrenset til identitetens rom" },
+  operations: { tag: "iii", count: 20, note: "organisasjonens drift (leverandører, runbooks, oppgaver)" },
+  product: { tag: "iii", count: 9, note: "organisasjonens produktsaker" },
+  run_rate: { tag: "iii", count: 2, note: "tenantens kostnadsoversikt og vedlikeholdslogg (avgrenset av tenant)" },
+  situations: { tag: "i", count: 12, note: "kallerens egen situasjonskø og regler (tenant og rom)" },
+  support: { tag: "iii", count: 11, note: "organisasjonens kundesaker" },
+  tasks: { tag: "i", count: 2, note: "kallerens egne bakgrunnsoppgaver" }
+};
+
+const reachableByNonOwner = (d: ToolDefinition): boolean =>
+  (d.capability_class === "A" || d.capability_class === "B") &&
+  (d.credential_ref === "" || d.credential_ref === BUSINESS_INTERNAL_CREDENTIAL_REF) &&
+  d.owner_only !== true && d.parameterAuthorizer === undefined;
+
+describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er eier-kun", () => {
+  it("(ii) eierens opplysninger og eier-handlinger er klasse A/B med `owner_only`", () => {
+    for (const k of OWNER_INFORMATION) {
+      const def = ALL.find((d) => key(d) === k);
+      expect(def, k).toBeDefined();
+      expect(["A", "B"], k).toContain(def?.capability_class);
+      expect(def?.owner_only, k).toBe(true);
+    }
+  });
+
+  it("mengden `EXECUTIVE_OWNER_ONLY_READS` er nøyaktig executive-handlingene som er `owner_only`", () => {
+    const flagged = ALL.filter((d) => d.tool_id === "executive" && d.owner_only === true).map((d) => d.action).sort();
+    expect(flagged).toEqual([...EXECUTIVE_OWNER_ONLY_READS].sort());
+    expect(OWNER_INFORMATION.filter((k) => k.startsWith("executive.")).map((k) => k.slice("executive.".length)).sort()).toEqual(flagged);
+  });
+
+  it("verktøyene som er eier-kun via `parameterAuthorizer` bærer den", () => {
+    for (const k of AUTHORIZER_GATED) {
+      const def = ALL.find((d) => key(d) === k);
+      expect(def, k).toBeDefined();
+      expect(typeof def?.parameterAuthorizer, k).toBe("function");
+      expect(def?.owner_only, `${k} er ikke samtidig flagget`).not.toBe(true);
+    }
+  });
+
+  it("hver nåbar klasse A/B-handling ligger i en klassifisert familie, og antallet per familie er festet", () => {
+    const reachable = ALL.filter(reachableByNonOwner);
+    const counts = new Map<string, number>();
+    for (const d of reachable) counts.set(d.tool_id, (counts.get(d.tool_id) ?? 0) + 1);
+    const unclassified = [...counts.keys()].filter((id) => NON_OWNER_FAMILIES[id] === undefined).sort();
+    expect(unclassified, "nytt verktøy en ikke-eier når: klassifiser som (i) egne data, (iii) delt, eller (ii) eierens opplysninger (`owner_only`)").toEqual([]);
+    const actual = Object.fromEntries([...counts.entries()].sort());
+    const expected = Object.fromEntries(Object.entries(NON_OWNER_FAMILIES).map(([id, f]) => [id, f.count]).sort());
+    expect(actual, "antall nåbare handlinger endret: vurder hver nye handling (i)/(ii)/(iii) og oppdater tabellen").toEqual(expected);
+  });
+
+  it("de nåbare executive-handlingene er nøyaktig de seks kallerskopede og ingen av eierlesingene", () => {
+    const actions = ALL.filter((d) => d.tool_id === "executive" && reachableByNonOwner(d)).map((d) => d.action).sort();
+    expect(actions).toEqual(["get_attention_item", "get_attention_queue", "get_finance_kill_switch", "get_pause_state", "get_value_report", "resolve_situation"]);
+  });
+
+  it("hver familie har en tag og en begrunnelse", () => {
+    for (const [id, f] of Object.entries(NON_OWNER_FAMILIES)) {
+      expect(["i", "iii"], id).toContain(f.tag);
+      expect(f.note.length, id).toBeGreaterThan(10);
+    }
+  });
+});
+
+/**
+ * C (R1, kobling). `owner_only` virker KUN når gatewayen har en `credentialBinding` (uten den er flagget uten virkning). Derfor pinner denne vakten at produksjonssammensetningen i `main.ts`
+ * (1) lager nøyaktig én `ToolGateway` og gir den en `credentialBinding` med eierens person, eierens tenanter og den interne business-refen, og (2) registrerer executive-, owner-controls- og
+ * run-rate-definisjonene (som bærer `owner_only`) i den ene register-løkken. Kommentarer strippes slik at vakten gjelder koden. Kjøretidsbeviset (ekte gateway + DB) står i `secfix6-owner-reads`.
+ */
+describe("C. kobling av eier-kun-flagget til produksjonsgatewayen (R1)", () => {
+  const MAIN = readFileSync(resolve(import.meta.dirname, "../src/main.ts"), "utf8");
+  const CODE = MAIN.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
+  /** Kroppen til første balanserte `{ ... }` (eller `[ ... ]` med `brackets`) etter `marker`. */
+  const blockAfter = (source: string, marker: string, brackets: "{}" | "[]" = "{}"): string => {
+    const start = source.indexOf(marker);
+    if (start < 0) throw new Error(`fant ikke «${marker}» i main.ts`);
+    const open = source.indexOf(brackets[0]!, start);
+    let depth = 0;
+    for (let i = open; i < source.length; i += 1) {
+      if (source[i] === brackets[0]) depth += 1;
+      else if (source[i] === brackets[1] && --depth === 0) return source.slice(open, i + 1);
+    }
+    throw new Error(`ubalansert blokk etter «${marker}»`);
+  };
+
+  it("nøyaktig én produksjonsgateway, og den får en credentialBinding med eierens person, eierens tenanter og den interne business-refen", () => {
+    expect(CODE.match(/new ToolGateway\(/g) ?? []).toHaveLength(1);
+    const options = blockAfter(CODE, "new ToolGateway(");
+    expect(options).toMatch(/credentialBinding:\s*\{\s*owner_person_id:\s*owner\.owner_person_id,\s*owner_tenants:\s*ownerTenants,\s*internalRefs:\s*new Set\(\[BUSINESS_INTERNAL_CREDENTIAL_REF\]\)\s*\}/);
+  });
+
+  it("executive-, owner-controls- og run-rate-definisjonene registreres i additionalTools og den ene register-løkken", () => {
+    const loop = CODE.indexOf("for (const tool of personal.filterTools(firstWaveTools(");
+    expect(loop).toBeGreaterThan(0);
+    const additional = blockAfter(CODE.slice(loop), "additionalTools:", "[]");
+    expect(additional).toMatch(/\.\.\.executiveToolDefinitions\(new ExecutiveTransport\(/);
+    expect(additional).toMatch(/\.\.\.ownerControlsToolDefinitions\(new OwnerControlsTransport\(/);
+    expect(additional).toMatch(/\.\.\.runRateToolDefinitions\(new RunRateTransport\(/);
+    expect(CODE.match(/toolGateway\.register\(tool\)/g) ?? []).toHaveLength(1);
+    expect(CODE).toMatch(/\}\)\)\) toolGateway\.register\(tool\);/);
+  });
+
+  it("eierlesingene bærer flagget i selve definisjonene produksjonen registrerer", () => {
+    const flagged = ALL.filter((d) => d.owner_only === true).map(key);
+    for (const required of [
+      "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.record_connector_maintenance",
+      ...[...EXECUTIVE_OWNER_ONLY_READS].map((a) => `executive.${a}`)
+    ]) expect(flagged, required).toContain(required);
+  });
+});

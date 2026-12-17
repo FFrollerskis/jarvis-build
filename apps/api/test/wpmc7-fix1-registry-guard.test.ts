@@ -2,22 +2,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { commsToolDefinitions } from "@jarvis/comms";
 import {
   DIRECT_ROUTE_BRAKES, PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, SAFETY_SWITCH_ACTIONS, SAFETY_TIGHTENING_ACTIONS, isSafetySwitchAction, isSafetyTighteningAction
 } from "@jarvis/contracts";
-import { ALL_CONTROL_CENTER_IDS, ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
-import { GROWTH_WRITE_PROVIDERS, growthExperimentToolDefinitions, growthWriteConfigFromEnv, growthWriteToolDefinitions } from "@jarvis/growth";
-import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
-import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
-import { SituationSignalsTransport, SituationsTransport, situationSignalsToolDefinitions, situationsToolDefinitions } from "@jarvis/situations";
-import {
-  KnowledgeSearchTransport, MemorySearchTransport, allMeshTools, carCriticalConfigFromEnv, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
-  homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type ToolDefinition, type ToolGateway
-} from "@jarvis/tool-gateway";
-import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
-import { RunRateTransport, runRateToolDefinitions } from "../src/run-rate.ts";
+import { allMeshTools, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
 import { STEP_UP_EXEMPT_ACTIONS, actionRequiresStepUp } from "../src/step-up.ts";
+import { COVERED_FACTORIES, productionDefinitions } from "./support/production-registry.ts";
 import { classifyNestedCalls, ifBlockWhere, scanNestedCalls, type NestedCall } from "./support/nested-call-ast.ts";
 
 /**
@@ -49,39 +39,7 @@ const JUSTIFIED_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
   "comms.contacts_update#organization": "som contacts_create: kontaktkortets firmanavn (fritekst), ikke en tenant-referanse"
 });
 
-const fakeGw = { list: () => [], health: new Map(), hasSecret: async () => true } as unknown as ToolGateway;
-
-/** Alle fabrikkene `main.ts` spreder inn i `additionalTools`, og hvordan denne testen bygger dem (offline). */
-const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>> = {
-  homeAssistantTools: () => homeAssistantTools({ invoke: async () => ({}) } as never),
-  situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true }),
-  executiveToolDefinitions: () => executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), {
-    goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]
-  }),
-  ownerControlsToolDefinitions: () => ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }),
-  governanceToolDefinitions: () => governanceToolDefinitions(new GovernanceTransport({} as never)),
-  memoryToolDefinitions: () => memoryToolDefinitions(new MemorySearchTransport({} as never, {} as never)),
-  knowledgeToolDefinitions: () => knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never), { claimWrites: true }),
-  tasksDelegateToolDefinitions: () => tasksDelegateToolDefinitions(new TasksDelegateTransport({} as never, {} as never)),
-  runRateToolDefinitions: () => runRateToolDefinitions(new RunRateTransport({} as never)),
-  cloudControlToolDefinitions: () => cloudControlToolDefinitions({ cloudflare: {} as never, langfuse: {} as never, infisical: {} as never, postgres_ops: {} as never }, {}),
-  growthWriteToolDefinitions: () => growthWriteToolDefinitions(
-    growthWriteConfigFromEnv({ JARVIS_GROWTH_WRITE_PLATFORMS: GROWTH_WRITE_PROVIDERS.join(",") }),
-    Object.fromEntries(GROWTH_WRITE_PROVIDERS.map((provider) => [provider, {} as never]))
-  ),
-  growthExperimentToolDefinitions: () => growthExperimentToolDefinitions({} as never),
-  "situationSignals.tools": () => situationSignalsToolDefinitions(new SituationSignalsTransport({} as never), { feedback: true }),
-  "commsRuntime.tools": () => commsToolDefinitions({ transport: {} as never, store: {} as never, vendorReads: true, calls: true, contacts: true, meetings: true }),
-  "personal.tools": () => [
-    ...homeCriticalToolDefinitions({} as never, homeCriticalConfigFromEnv({})),
-    ...carCriticalToolDefinitions({} as never, carCriticalConfigFromEnv({}))
-  ]
-};
-
-function productionDefinitions(): ToolDefinition[] {
-  const additional = Object.values(COVERED_FACTORIES).flatMap((build) => build());
-  return firstWaveTools({}, { additionalTools: additional });
-}
+// WP-SECFIX6 (R8/R15): fabrikklisten og `productionDefinitions()` bor nå i `./support/production-registry.ts` (flyttet ordrett) slik at alle registervaktene deler ÉN liste; kilde-vakten nederst i denne testen binder listen til `main.ts`.
 
 /** Alle navn i et JSON-skjema (parameternavn under `properties`, `required`-oppføringer) med dybde (0 = toppnivå). Går gjennom `items`/`anyOf`/`oneOf`/`allOf`/`additionalProperties`/`not` og alle andre objektverdier. */
 function schemaNames(node: unknown, depth: number, out: Array<{ name: string; depth: number }>): void {

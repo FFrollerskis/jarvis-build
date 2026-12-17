@@ -41,7 +41,9 @@ export function fakeAuthDeps(subjects: Record<string, FakeSubject> = SF6_SUBJECT
     identity: {
       resolveIdentity: async (i: Record<string, string>) => {
         const s = subjects[(i["session_id"] ?? "").slice(2)];
-        return { ok: true, identity: { ...i, memory_space_id: i["memory_space"], ...(s?.delegation_id !== undefined ? { delegation_id: s.delegation_id } : {}) } };
+        // Samme form som `IdentityService.buildContext`: `memory_space` blir `memory_space_id` (ingen ekstra nøkler, så en ekte gateway/policy godtar identiteten).
+        const { memory_space, ...rest } = i;
+        return { ok: true, identity: { ...rest, memory_space_id: memory_space, ...(s?.delegation_id !== undefined ? { delegation_id: s.delegation_id } : {}) } };
       }
     },
     owner: { tenant_id: SF6_OWNER_TENANT, person_id: SF6_OWNER_PERSON },
