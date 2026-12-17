@@ -378,7 +378,7 @@ describe("katalogen til ruteren: nyeste publiserte versjon, ingen reserve, fersk
     expect(entry?.scope).toMatchObject({ kind: "company", company_ref: `company:${T_A}` });
   });
 
-  it("ferskhet utledes av `freshness_checked`: verified setter tidspunktet, failed og source_changed slår på sine flagg, en senere verified nullstiller", async () => {
+  it("ferskhet utledes av `freshness_checked`: verified setter tidspunktet, en feilet kontroll nullstiller det og slår på monitor_failed, source_changed slår på sitt flagg, en senere verified gir nytt tidspunkt og nullstiller begge flaggene", async () => {
     const ref = await reg(T_A, { expert_id: uid("fresh") });
     await publishViaGate(h.db, ref);
     const fresh = async () => (await buildCatalog(h.read, T_A)).entries.find((e) => e.expert_id === ref.expert_id)?.freshness;
@@ -386,11 +386,52 @@ describe("katalogen til ruteren: nyeste publiserte versjon, ingen reserve, fersk
     const verified = await fresh();
     expect(verified?.last_verified_at).toMatch(/^\d{4}-/);
     await asApp(h.db, T_A, (c) => insertFreshness(c, ref, "failed"));
-    expect(await fresh()).toMatchObject({ monitor_failed: true, source_changed_since_verified: false, last_verified_at: verified?.last_verified_at });
+    // fiksrunde 1: en feilet kontroll gjør en tidligere verifisering ugyldig (ingen dato står igjen); dette er den ene bevisste omskrivingen av en eksisterende forventning i denne filen
+    expect(await fresh()).toMatchObject({ monitor_failed: true, source_changed_since_verified: false, last_verified_at: null });
     await asApp(h.db, T_A, (c) => insertFreshness(c, ref, "source_changed"));
-    expect(await fresh()).toMatchObject({ monitor_failed: true, source_changed_since_verified: true });
+    expect(await fresh()).toMatchObject({ monitor_failed: true, source_changed_since_verified: true, last_verified_at: null });
     await asApp(h.db, T_A, (c) => insertFreshness(c, ref, "verified"));
-    expect(await fresh()).toMatchObject({ monitor_failed: false, source_changed_since_verified: false });
+    const again = await fresh();
+    expect(again).toMatchObject({ monitor_failed: false, source_changed_since_verified: false });
+    expect(again?.last_verified_at).toMatch(/^\d{4}-/);
+    expect(again?.last_verified_at).not.toBe(verified?.last_verified_at);
+  });
+
+  it("ferskhet i katalogen: feilet kontroll uten tidligere verified gir ingen dato, source_changed beholder datoen, og tilbakekalling står på uansett ferskhetshistorikk", async () => {
+    const entryOf = async (ref: VersionRef) => (await buildCatalog(h.read, T_A)).entries.find((e) => e.expert_id === ref.expert_id)?.freshness;
+    const checked = async (ref: VersionRef, ...outcomes: Array<"verified" | "failed" | "source_changed">): Promise<void> => {
+      for (const outcome of outcomes) await asApp(h.db, T_A, (c) => insertFreshness(c, ref, outcome));
+    };
+    const recallOf = async (ref: VersionRef): Promise<void> => {
+      const recall = await asApp(h.db, T_A, (c) => insertRecall(c, ref));
+      await asApp(h.db, T_A, (c) => insertRecalled(c, ref, recall));
+    };
+    // a) en feilet kontroll uten noen tidligere verified
+    const onlyFailed = await reg(T_A, { expert_id: uid("fresh-failed") });
+    await publishViaGate(h.db, onlyFailed);
+    await checked(onlyFailed, "failed");
+    expect(await entryOf(onlyFailed)).toMatchObject({ recalled: false, last_verified_at: null, monitor_failed: true, source_changed_since_verified: false });
+    // b) source_changed etter verified: datoen beholdes, kun kildeflagget er på
+    const changed = await reg(T_A, { expert_id: uid("fresh-changed") });
+    await publishViaGate(h.db, changed);
+    await checked(changed, "verified");
+    const date = (await entryOf(changed))?.last_verified_at;
+    expect(date).toMatch(/^\d{4}-/);
+    await checked(changed, "source_changed");
+    expect(await entryOf(changed)).toMatchObject({ recalled: false, last_verified_at: date, monitor_failed: false, source_changed_since_verified: true });
+    // c) tilbakekalling etter verified -> failed: recalled er på, datoen er fortsatt nullstilt og feilen står
+    const afterFailure = await reg(T_A, { expert_id: uid("fresh-recalled-after-failure") });
+    await publishViaGate(h.db, afterFailure);
+    await checked(afterFailure, "verified", "failed");
+    await recallOf(afterFailure);
+    expect(await entryOf(afterFailure)).toMatchObject({ recalled: true, last_verified_at: null, monitor_failed: true });
+    // d) tilbakekalling rett etter verified: recalled er på og datoen står
+    const afterVerified = await reg(T_A, { expert_id: uid("fresh-recalled-after-verified") });
+    await publishViaGate(h.db, afterVerified);
+    await checked(afterVerified, "verified");
+    const keptDate = (await entryOf(afterVerified))?.last_verified_at;
+    await recallOf(afterVerified);
+    expect(await entryOf(afterVerified)).toMatchObject({ recalled: true, last_verified_at: keptDate, monitor_failed: false });
   });
 
   it("kun den NYESTE publiserte versjonen er i katalogen; er den tilbakekalt står den der med recalled: true og en eldre versjon brukes aldri som reserve", async () => {

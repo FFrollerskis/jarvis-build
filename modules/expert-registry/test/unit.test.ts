@@ -151,12 +151,51 @@ describe("freshnessSnapshotOf (publisering setter aldri last_verified_at)", () =
     expect(freshnessSnapshotOf([t("registered", null, "r"), t("published", null, "p")], 90).last_verified_at).toBeNull();
     const verified = freshnessSnapshotOf([t("freshness_checked", "verified", "v1")], 30);
     expect(verified).toMatchObject({ last_verified_at: "v1", monitor_failed: false });
-    expect(freshnessSnapshotOf([t("freshness_checked", "verified", "v1"), t("freshness_checked", "failed", "f1")], 30)).toMatchObject({ last_verified_at: "v1", monitor_failed: true });
+    // en feilet kontroll gjør en tidligere verifisering ugyldig: ingen dato står igjen som kan leses som «nylig verifisert» (fiksrunde 1: dette er den ENESTE bevisste omskrivingen av en eksisterende forventning her)
+    expect(freshnessSnapshotOf([t("freshness_checked", "verified", "v1"), t("freshness_checked", "failed", "f1")], 30)).toMatchObject({ last_verified_at: null, monitor_failed: true });
     expect(freshnessSnapshotOf([t("freshness_checked", "verified", "v1"), t("freshness_checked", "source_changed", "s1")], 30)).toMatchObject({ source_changed_since_verified: true, last_verified_at: "v1" });
     expect(freshnessSnapshotOf([t("freshness_checked", "failed", "f"), t("freshness_checked", "source_changed", "s"), t("freshness_checked", "verified", "v2")], 30)).toEqual({
       recalled: false, last_verified_at: "v2", window_days: 30, monitor_failed: false, source_changed_since_verified: false
     });
     expect(freshnessSnapshotOf([t("freshness_checked", "verified", "v1"), t("recalled", null, "x")], 30)).toMatchObject({ recalled: true, last_verified_at: "v1" });
+  });
+
+  /** Fullt uttrykt forventning (alle fem felt) for en rekkefølge av kontroller; vinduet er 30 dager i hele blokken. */
+  const snap = (recalled: boolean, last: string | null, failed: boolean, changed: boolean) => ({ recalled, last_verified_at: last, window_days: 30, monitor_failed: failed, source_changed_since_verified: changed });
+  const fc = (outcome: "verified" | "failed" | "source_changed", at: string) => t("freshness_checked", outcome, at);
+
+  it("tabell over rekkefølger: en feilet kontroll nullstiller datoen, en ny verified gir ny dato og nullstiller begge flaggene, source_changed beholder datoen", () => {
+    // verified -> failed -> verified: ny dato, flagget av
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("failed", "f1"), fc("verified", "v2")], 30)).toEqual(snap(false, "v2", false, false));
+    // verified -> failed: ingen dato
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("failed", "f1")], 30)).toEqual(snap(false, null, true, false));
+    // failed uten noen tidligere verified: ingen dato, flagget på
+    expect(freshnessSnapshotOf([fc("failed", "f1")], 30)).toEqual(snap(false, null, true, false));
+    // verified -> source_changed: datoen beholdes, kun kildeflagget på
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("source_changed", "s1")], 30)).toEqual(snap(false, "v1", false, true));
+    // verified -> source_changed -> failed og verified -> failed -> source_changed: begge flagg på, ingen dato (rekkefølgen mellom de to spiller ingen rolle)
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("source_changed", "s1"), fc("failed", "f1")], 30)).toEqual(snap(false, null, true, true));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("failed", "f1"), fc("source_changed", "s1")], 30)).toEqual(snap(false, null, true, true));
+    // verified -> source_changed -> verified: ny dato, kildeflagget av
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("source_changed", "s1"), fc("verified", "v2")], 30)).toEqual(snap(false, "v2", false, false));
+    // failed -> verified -> failed: den siste feilen nullstiller datoen fra den mellomliggende verified
+    expect(freshnessSnapshotOf([fc("failed", "f1"), fc("verified", "v1"), fc("failed", "f2")], 30)).toEqual(snap(false, null, true, false));
+    // flere feil på rad og flere verified på rad: siste verified gjelder, og én verified er nok til å slå feilen av
+    expect(freshnessSnapshotOf([fc("failed", "f1"), fc("failed", "f2"), fc("verified", "v1")], 30)).toEqual(snap(false, "v1", false, false));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("verified", "v2")], 30)).toEqual(snap(false, "v2", false, false));
+    // registrering og publisering rører verken datoen eller flaggene
+    expect(freshnessSnapshotOf([t("registered", null, "r"), fc("verified", "v1"), t("published", null, "p")], 30)).toEqual(snap(false, "v1", false, false));
+    expect(freshnessSnapshotOf([t("registered", null, "r"), fc("failed", "f1"), t("published", null, "p")], 30)).toEqual(snap(false, null, true, false));
+  });
+
+  it("tilbakekalling er endelig og uavhengig av rekkefølgen: recalled står på uansett hvor i historikken den ligger, og de øvrige feltene utledes som uten den", () => {
+    expect(freshnessSnapshotOf([t("recalled", null, "x")], 30)).toEqual(snap(true, null, false, false));
+    expect(freshnessSnapshotOf([t("recalled", null, "x"), fc("verified", "v1")], 30)).toEqual(snap(true, "v1", false, false));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), t("recalled", null, "x")], 30)).toEqual(snap(true, "v1", false, false));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("failed", "f1"), t("recalled", null, "x")], 30)).toEqual(snap(true, null, true, false));
+    expect(freshnessSnapshotOf([fc("failed", "f1"), t("recalled", null, "x"), fc("verified", "v1")], 30)).toEqual(snap(true, "v1", false, false));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), t("recalled", null, "x"), fc("failed", "f1")], 30)).toEqual(snap(true, null, true, false));
+    expect(freshnessSnapshotOf([fc("verified", "v1"), fc("source_changed", "s1"), t("recalled", null, "x")], 30)).toEqual(snap(true, "v1", false, true));
   });
 });
 

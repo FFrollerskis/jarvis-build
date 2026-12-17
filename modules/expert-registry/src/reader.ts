@@ -409,8 +409,9 @@ export async function verifyRegistry(deps: RegistryReadDeps, tenantId: string, o
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /**
- * Ferskhetsgrunnlaget til EN versjon, utledet av dens egne overganger (stigende `seq`). Publisering setter ALDRI `last_verified_at` (LB8): kun en `verified`-kontroll gjør det. `failed` slår `monitor_failed` på og en senere `verified` av igjen;
- * `source_changed` gjelder til neste `verified`. `recalled` er endelig.
+ * Ferskhetsgrunnlaget til EN versjon, utledet av dens egne overganger (stigende `seq`). Publisering setter ALDRI `last_verified_at` (LB8): kun en `verified`-kontroll gjør det.
+ * En feilet kontroll (`failed`) gjør enhver tidligere verifisering ugyldig: den slår `monitor_failed` på OG nullstiller `last_verified_at`, slik at en gammel dato aldri kan leses som «nylig verifisert» mens kontrollen står i feil. En senere `verified` setter ny dato
+ * og slår både `monitor_failed` og `source_changed_since_verified` av. `source_changed` slår kun kildeflagget på (datoen står) og gjelder til neste `verified`. `recalled` er endelig og uavhengig av rekkefølgen.
  */
 export function freshnessSnapshotOf(transitions: ReadonlyArray<{ readonly kind: TransitionKind; readonly freshness_outcome: FreshnessOutcome | null; readonly at_text: string }>, windowDays: number): FreshnessSnapshot {
   let recalled = false;
@@ -424,8 +425,10 @@ export function freshnessSnapshotOf(transitions: ReadonlyArray<{ readonly kind: 
         lastVerified = t.at_text;
         monitorFailed = false;
         sourceChanged = false;
-      } else if (t.freshness_outcome === "failed") monitorFailed = true;
-      else if (t.freshness_outcome === "source_changed") sourceChanged = true;
+      } else if (t.freshness_outcome === "failed") {
+        monitorFailed = true;
+        lastVerified = null;
+      } else if (t.freshness_outcome === "source_changed") sourceChanged = true;
     }
   }
   return { recalled, last_verified_at: lastVerified, window_days: windowDays, monitor_failed: monitorFailed, source_changed_since_verified: sourceChanged };
