@@ -20,8 +20,8 @@
       "modules/outcome-ledger/src/index.ts",
       "packages/contracts/src/outcome-ledger.ts"
     ],
-    "fingerprint": "sha256:fce00f83f96c8578da4abed8aa07c5bc33c6caa6a2b55911486dce342f77e0af",
-    "changed_at": "2026-12-16T20:31:02.443Z"
+    "fingerprint": "sha256:de20ae0c0bc597f577110ee6d14fe032b4799e55577bbf46ffc3d4b19c82a550",
+    "changed_at": "2026-12-17T04:33:52.154Z"
   },
   "code_paths": [
     "apps/api/src/outcome-ledger-projector.ts",
