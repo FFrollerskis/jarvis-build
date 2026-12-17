@@ -280,7 +280,7 @@ describe("strengt: ukjente felt, fritekst og ikke-endelige tall avvises", () => 
     expect(OutcomeTrackRecordSchema.safeParse({ ...record, truncated: false, extra: 1 }).success).toBe(false);
   });
 
-  it("minste utvalg per arm: gulvet er 30 (D-497, ett utvalg under det bærer ingen normaltilnærming) og taket er 1 000 000 000", () => {
+  it("minste utvalg per arm: gulvet er 30 (lead-beslutning under D-497, D-nummer tildeles i docs-bølgen; ett utvalg under det bærer ingen normaltilnærming) og taket er 1 000 000 000", () => {
     expect(OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR).toBe(30);
     expect(OUTCOME_MIN_EVENTS_PER_ARM).toBe(5);
     for (const [n, ok] of [[0, false], [1, false], [2, false], [3, false], [29, false], [29.5, false], [30, true], [31, true], [1_000_000_000, true], [1_000_000_001, false]] as const) {

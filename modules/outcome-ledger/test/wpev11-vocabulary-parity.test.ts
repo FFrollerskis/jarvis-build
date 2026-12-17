@@ -197,7 +197,7 @@ describe("tallgrenser: SQL og kontraktens skjema godtar og avviser det samme ved
     for (const [bp, ok] of [[0, false], [1, true], [9999, true], [10_000, false]] as const) expect(OutcomeExperimentInputSchema.safeParse(experimentInput({ control_share_bp: bp })).success, String(bp)).toBe(ok);
   });
 
-  it("minste utvalg per arm: gulvet (30, D-497) til 1 000 000 000", () => {
+  it("minste utvalg per arm: gulvet (30, lead-beslutning under D-497, D-nummer tildeles i docs-bølgen) til 1 000 000 000", () => {
     expect(OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR).toBe(30);
     expect(checkExpression("outcome_ledger_experiments_min_sample_ck")).toBe(`min_sample_per_arm BETWEEN ${OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR} AND 1000000000`);
     for (const [n, ok] of [[0, false], [1, false], [29, false], [30, true], [31, true], [1_000_000_000, true], [1_000_000_001, false]] as const) expect(OutcomeExperimentInputSchema.safeParse(experimentInput({ min_sample_per_arm: n })).success, String(n)).toBe(ok);

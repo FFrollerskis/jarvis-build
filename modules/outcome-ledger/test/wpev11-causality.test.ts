@@ -180,7 +180,7 @@ describe("grensetester", () => {
   });
 });
 
-describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, D-497)", () => {
+describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, lead-beslutning under D-497, D-nummer tildeles i docs-bølgen)", () => {
   const FLOOR = OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR;
   const declaredMinimums = [1, 2, 3, 29, FLOOR] as const;
 
@@ -739,7 +739,7 @@ describe("validateDesign og assignArm", () => {
     expect(validateDesign({ ...design, control_share_bp: 0 }).problems).toContain("share_out_of_range");
     expect(validateDesign({ ...design, control_share_bp: 10_000 }).problems).toContain("share_out_of_range");
     expect(validateDesign({ ...design, min_sample_per_arm: 0 }).problems).toContain("min_sample_invalid");
-    // gulvet (D-497): 29 er under, 30 er nøyaktig nok; et ikke-heltall og NaN er aldri gyldige
+    // gulvet (lead-beslutning under D-497, D-nummer tildeles i docs-bølgen): 29 er under, 30 er nøyaktig nok; et ikke-heltall og NaN er aldri gyldige
     expect(validateDesign({ ...design, min_sample_per_arm: OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR - 1 }).problems).toContain("min_sample_invalid");
     expect(validateDesign({ ...design, min_sample_per_arm: OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR }).problems).not.toContain("min_sample_invalid");
     expect(validateDesign({ ...design, min_sample_per_arm: 30.5 }).problems).toContain("min_sample_invalid");
