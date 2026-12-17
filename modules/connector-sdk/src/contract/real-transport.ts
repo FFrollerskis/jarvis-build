@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { ToolGateway, isUnknownOutcomeReason, type ToolDefinition, type ToolExecuteRequest } from "@jarvis/tool-gateway";
+import { CloudflareTransport, GithubTransport, ToolGateway, isUnknownOutcomeReason, type ToolDefinition, type ToolExecuteRequest } from "@jarvis/tool-gateway";
 import type { ConnectorManifest } from "../manifest.ts";
 import { productionConnectorDefinitions } from "../production-definitions.ts";
 import { VirtualClock } from "./clock.ts";
@@ -125,13 +125,22 @@ export type BridgeCompensation = (call: BridgeCompensationInput) => { action: st
 
 export type TransportClass = abstract new (...args: never[]) => object;
 
+/**
+ * De ekte produksjonstransportene broen kan merke `real_transport` for (identitet, ikke `instanceof` mot en klasse kalleren selv oppgir): en kaller velger blant dem i `transportClasses`, men kan ikke utvide listen. En ny connector
+ * som skal få `real_transport`-bevis føres inn her, i produksjonskoden, ikke i en test. Merket (`provenance.ts`) betyr «den ekte transporten bak den ekte gatewayen», og skal ikke kunne gis til en stubb.
+ */
+const PRODUCTION_TRANSPORT_CLASSES: readonly TransportClass[] = [GithubTransport, CloudflareTransport];
+
+/** Nøyaktig en instans av `cls`: prototypen er `cls.prototype` (ikke en subklasse som kan overstyre atferd, og ikke et objekt som bare har en `constructor`-egenskap). */
+const isExactInstance = (value: unknown, cls: { readonly prototype: object }): boolean => typeof value === "object" && value !== null && Object.getPrototypeOf(value) === cls.prototype;
+
 export interface RealTransportBridgeConfig {
   manifest: ConnectorManifest;
-  /** MÅ være en ekte `ToolGateway` (instanceof) med `definitions` registrert. */
+  /** MÅ være en ekte `ToolGateway` (nøyaktig klassen, ikke en subklasse) med `definitions` registrert. */
   gateway: ToolGateway;
   /** Produksjonsdefinisjonene for connectoren (kun `timeout_ms`/`rate_limit_per_minute`/`transport` kan avvike fra produksjonsfabrikken). */
   definitions: readonly ToolDefinition[];
-  /** De ekte transportklassene en definisjon lovlig kan ha (`instanceof`). */
+  /** De ekte transportklassene en definisjon lovlig kan ha: en delmengde av `PRODUCTION_TRANSPORT_CLASSES`, og transporten må være nøyaktig en instans av en av dem. */
   transportClasses: readonly TransportClass[];
   world: ProviderWorld;
   sql: SqlPort;
@@ -425,16 +434,17 @@ function leaveProcessHook(): void {
 /** Bygg en `real_transport`-adapter (merket av denne modulen) av en ekte gateway, de ekte transportene og en falsk leverandørserver. Kaster `RealTransportRefusedError` for alt som ikke er en produksjonstransport bak en ekte gateway. */
 export async function createRealTransportBridge(config: RealTransportBridgeConfig): Promise<RealTransportBridge> {
   const { manifest, gateway, world, sql, controls, observations } = config;
-  if (!(gateway instanceof ToolGateway)) throw new RealTransportRefusedError("gateway_not_real");
+  if (!isExactInstance(gateway, ToolGateway)) throw new RealTransportRefusedError("gateway_not_real");
   if (config.credentialCanary.length < 8) throw new RealTransportRefusedError("canary_too_short");
   if (config.transportClasses.length === 0) throw new RealTransportRefusedError("no_transport_classes");
+  if (!config.transportClasses.every((c) => PRODUCTION_TRANSPORT_CLASSES.includes(c))) throw new RealTransportRefusedError("transport_class_not_allowed");
   if (world.hosts.length === 0) throw new RealTransportRefusedError("world_without_hosts");
   const shapeOptions = config.classCExtensions !== undefined ? { classCExtensions: config.classCExtensions } : {};
   const shape = productionShapeProblems(config.definitions, shapeOptions);
   if (shape.length > 0) throw new RealTransportRefusedError(`definition_not_production:${shape[0]!.split(":")[0]}`);
   for (const d of config.definitions) {
     if (gateway.get(d.tool_id, d.action) !== d) throw new RealTransportRefusedError(`definition_not_registered:${keyOf(d)}`);
-    if (!config.transportClasses.some((c) => d.transport instanceof c)) throw new RealTransportRefusedError(`transport_not_production:${keyOf(d)}`);
+    if (!config.transportClasses.some((c) => isExactInstance(d.transport, c))) throw new RealTransportRefusedError(`transport_not_production:${keyOf(d)}`);
   }
   const actionKeys = manifest.actions.map((a) => a.key);
   for (const key of actionKeys) {

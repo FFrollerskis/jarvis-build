@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
-import { ToolGateway, type ToolDefinition } from "@jarvis/tool-gateway";
+import { GithubTransport, ToolGateway, type ToolDefinition, type ToolResult } from "@jarvis/tool-gateway";
 import { GITHUB_MANIFEST } from "../../src/manifests/github.ts";
 import { adapterKindOf } from "../../src/contract/provenance.ts";
 import {
-  RealTransportRefusedError, classifyGatewayFailure, createFakeConnector, createGithubWorld, createObservations, createRealTransportBridge, productionShapeProblems, scaleDefinitions,
+  RealTransportRefusedError, classifyGatewayFailure, createFakeConnector, createGithubWorld, createObservations, createRealTransportBridge, productionShapeProblems, runConnectorContract, scaleDefinitions,
   type GithubWorld, type OwnerControlsPort, type ProviderWorld, type RealTransportBridgeConfig, type WorldRequest
 } from "../../src/testing.ts";
 import { githubRecipe } from "./github-recipe.ts";
@@ -50,6 +50,7 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
 
   it("en gateway som ikke er en ekte ToolGateway", async () => {
     expect(await refusal({ ...baseConfig(), gateway: { execute: async () => ({ ok: true }) } as unknown as ToolGateway })).toBe("gateway_not_real");
+    expect(await refusal({ ...baseConfig(), gateway: null as never })).toBe("gateway_not_real");
   });
 
   it("en for kort kanarifugl, ingen transportklasser og en verden uten verter", async () => {
@@ -81,6 +82,40 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
     expect(await refusal({ ...config, definitions, gateway: stubGateway(definitions) })).toBe("transport_not_production:github.read_issues");
   });
 
+  it("en åpen eller utvidet klasseliste gjør ikke et objekt som bare ligner til en produksjonstransport (listen over tillatte klasser er fast)", async () => {
+    const config = baseConfig();
+    const lookalike = { invoke: async () => ({ data: {} }) };
+    const definitions = config.definitions.map((d) => ({ ...d, transport: lookalike }) as ToolDefinition);
+    const gateway = stubGateway(definitions);
+    for (const transportClasses of [[Object], [GithubTransport, Object]]) {
+      expect(await refusal({ ...config, definitions, gateway, transportClasses })).toBe("transport_class_not_allowed");
+    }
+    expect(await refusal({ ...config, definitions, gateway })).toMatch(/^transport_not_production:/);
+  });
+
+  it("en subklasse av den tillatte transportklassen, eller et objekt som utgir seg for den, er ikke produksjonstransporten", async () => {
+    const config = baseConfig();
+    class WrappedTransport extends GithubTransport {}
+    const impostors: object[] = [new WrappedTransport(), { constructor: GithubTransport, invoke: async () => ({ data: {} }) }];
+    for (const transport of impostors) {
+      const definitions = config.definitions.map((d) => (d.action === "read_issues" ? ({ ...d, transport } as ToolDefinition) : d));
+      expect(await refusal({ ...config, definitions, gateway: stubGateway(definitions) })).toBe("transport_not_production:github.read_issues");
+    }
+  });
+
+  it("en ToolGateway-subklasse (som kan overstyre execute) og en gateway som utgir seg for ToolGateway er ikke en ekte gateway", async () => {
+    const config = baseConfig();
+    class CannedGateway extends ToolGateway {
+      override async execute(): Promise<ToolResult> { return { ok: true, data: { canned: true } } as unknown as ToolResult; }
+    }
+    const subclass = new CannedGateway({} as never, {} as never, { name: "stub", get: async () => null });
+    for (const d of config.definitions) subclass.register(d);
+    expect(await refusal({ ...config, gateway: subclass })).toBe("gateway_not_real");
+    Object.defineProperty(subclass, "constructor", { value: ToolGateway });
+    expect(subclass.constructor).toBe(ToolGateway);
+    expect(await refusal({ ...config, gateway: subclass })).toBe("gateway_not_real");
+  });
+
   it("definisjoner som ikke er registrert i gatewayen (identitet), og handlinger uten definisjon eller eksempelparametre", async () => {
     const config = baseConfig();
     expect(await refusal({ ...config, gateway: stubGateway([]) })).toMatch(/^definition_not_registered:/);
@@ -100,6 +135,21 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
     expect(adapterKindOf(bridge.adapter)).toBe("real_transport");
     expect(adapterKindOf({ ...bridge.adapter })).toBe("fake_from_manifest");
     expect(adapterKindOf(Object.create(bridge.adapter) as object)).toBe("fake_from_manifest");
+  });
+
+  it("kopier, proxyer og prototype-avledede objekter av en merket adapter er aldri merket, og en fake som påstår `real_transport` får ingen bevis", async () => {
+    const adapter = (await createRealTransportBridge(baseConfig())).adapter;
+    expect(adapterKindOf(adapter)).toBe("real_transport");
+    const prototype = Object.getPrototypeOf(adapter) as object;
+    const copies: object[] = [
+      { ...adapter }, Object.assign({}, adapter), Object.create(adapter) as object, new Proxy(adapter, {}), Object.setPrototypeOf({ ...adapter }, prototype) as object,
+      Object.create(prototype, Object.getOwnPropertyDescriptors(adapter)) as object, Object.fromEntries(Object.entries(adapter).filter(([, value]) => typeof value !== "function"))
+    ];
+    for (const [index, copy] of copies.entries()) expect(adapterKindOf(copy), `kopi ${index}`).toBe("fake_from_manifest");
+    const fake = createFakeConnector({ manifest: GITHUB_MANIFEST });
+    const report = await runConnectorContract(GITHUB_MANIFEST, { ...fake, adapter_kind: "real_transport" } as never);
+    expect(report.adapter_kind).toBe("fake_from_manifest");
+    expect(report.acceptance.items.filter((item) => item.status === "proven").map((item) => item.id)).toEqual([]);
   });
 
   it("kittets nullstilling av feil (`injectFault(null)`) gjenskaper forbrukte eksempelmål; å SETTE en feil gjør det ikke", async () => {
