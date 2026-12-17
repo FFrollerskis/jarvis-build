@@ -266,17 +266,17 @@ Kursoren er `(recorded_at, id)`: hver tabell leses i SQL (databasens kollasjon f
 
 Kommandoer (DB-tester kjøres som en vanlig bruker, ikke root; maks to arbeidere; ingen hele-suite): `npx vitest run modules/outcome-ledger packages/contracts/test/outcome-ledger.test.ts modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts apps/api/test/wpev11-boot.test.ts apps/api/test/wpev11-env.test.ts apps/api/test/wpev11-flow-db.test.ts apps/api/test/wpev11-growth-crosscheck.test.ts apps/api/test/wpev11-projector-db.test.ts apps/api/test/wpev11-projector.test.ts apps/api/test/wpev11-sweep.test.ts apps/api/test/wpev11-wiring.test.ts apps/api/test/wpev11-runbook.test.ts`.
 
-Antall tester per fil etter fix-runde 1 (et øyeblikksbilde, ikke en vakt; summen 601 i 21 filer ble kjørt grønn som vanlig bruker):
+Antall tester per fil etter fix-runde 2 (et øyeblikksbilde, ikke en vakt; summen 607 i 21 filer ble kjørt grønn som vanlig bruker):
 
 | Fil | Tester | Slag |
 | --- | --- | --- |
 | `modules/outcome-ledger/test/wpev11-db-schema.test.ts` | 32 | DB, negative: RLS A/B, rom, CHECK, FK, triggere, rettigheter |
-| `modules/outcome-ledger/test/wpev11-recorder-db.test.ts` | 43 | DB: idempotens, løp, hemmeligheter, kilder |
-| `modules/outcome-ledger/test/wpev11-reader-db.test.ts` | 19 | DB |
+| `modules/outcome-ledger/test/wpev11-recorder-db.test.ts` | 45 | DB: idempotens, løp, hemmeligheter, kilder |
+| `modules/outcome-ledger/test/wpev11-reader-db.test.ts` | 20 | DB |
 | `modules/outcome-ledger/test/wpev11-retention-db.test.ts` | 35 | DB |
 | `modules/outcome-ledger/test/wpev11-export-db.test.ts` | 11 | DB |
 | `modules/outcome-ledger/test/wpev11-privacy-db.test.ts` | 14 | DB, negative: tverr-rom og ikke-lærbare rom |
-| `modules/outcome-ledger/test/wpev11-causality.test.ts` | 52 | enhet |
+| `modules/outcome-ledger/test/wpev11-causality.test.ts` | 55 | enhet |
 | `modules/outcome-ledger/test/wpev11-experience.test.ts` | 42 | enhet |
 | `modules/outcome-ledger/test/wpev11-vocabulary-parity.test.ts` | 47 | enhet |
 | `modules/outcome-ledger/test/wpev11-importgraph.test.ts` | 52 | statiske vakter (negative) |
@@ -298,6 +298,7 @@ K3: flagget PÅ (ekte klokke) gir seksjonen «Utfallslager» fra den ekte inngan
 `PARTIAL`: flagget PÅ uten migrasjon 285 er dekket på enhetsnivå (`wpev11-wiring.test.ts`), ikke i en ekte prosess.
 
 Mutasjonstesting: de første 77 egne mutantene (RLS og rom-policy, CHECK-ene, påstandsvakten, tverr-rom-nekt, idempotens, hemmelighetsskann, flagg-tolkning, oppbevaring, sletting, projektorens idempotens og koblingen) og over 160 til i fix-runde 1 (gulv, vekstens dom per arm, metrikkbinding, vinduskrav, kildebinding, erstatning, oppbevaring, sletting, boot-koblingen, avkorting, tverr-rom-vakten og eksporten) ble kjørt hver for seg mot testene (aldri sammen med en commit); de som overlevde første kjøring ble drept med nye tester eller var ekvivalente (koden ble da forenklet eller det ble dokumentert), og resultatene står i leveringsrapportene, ikke i repoet.
+Fix-runde 2 (kun tester og dokumentasjon, ingen produksjonskode): tre mutanter som overlevde delta-reviewen (taket på observasjoner i leseren, avvik i bare ett av eksperiment og arm i skriveren, og verdi utenfor 0 til n i andelsestimatoren) er drept med nye tester.
 
 `NOT VERIFIED` (ingenting er kjørt mot NAS eller virkelige utfall): ytelse og volum; at estimatoren er den eieren vil ha (Wald, ikke t-test; ingen korreksjon for sekvensiell testing eller flere sammenligninger); type-I-raten ved avhengige data, titting og SRM (ikke simulert, §4); at en kildes `registered_at` er til å stole på; at `recorded_at` (DB-tid ved innsetting) holder som markør uten commit-rekkefølge;
 at jobben kl. 05 passer lasten på NAS; at vekstregisteret i drift har avgjorte utfall med nok maskinkilder til at en påstand blir mer enn `observed_after`; at retensjonens samtidighetskant (§6) er akseptabel i drift; ekte utfall fra UA-3/4/7; og DPIA-vurdering av utfallsdata.
