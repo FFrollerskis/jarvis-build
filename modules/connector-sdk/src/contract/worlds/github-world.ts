@@ -4,7 +4,7 @@ import type { ProviderWorld, WorldFaultKind, WorldRequest, WorldResponse } from 
 /**
  * WP-I2a: den FALSE GitHub-leverandøren for `real_transport`-broen. Den modellerer BARE det `GithubTransport` (`modules/tool-gateway/src/live-transports.ts`) allerede forutsetter: hver rute og hvert svarfelt under er sitert til
  * transportens fil:linje i `docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md` §3. Ingen leverandørfakta er gjettet: der transporten kun sjekker `response.ok` (rerun/cancel/dispatch) har leverandøren ingen tilstand
- * (en akseptert forespørsel telles som effekt, men endrer ikke `snapshot()` - rollback-sjekken er da TRIVIELT sann for disse tre, og rapporten sier det). Statuskoder utover det transporten leser er nøytrale (200/201/204).
+ * (en akseptert forespørsel telles som effekt, men endrer ikke `snapshot()` - rollback-sjekken er da TRIVIELT sann for disse tre, og rapporten sier det). Statuskoder utover det transporten leser er nøytrale (200/201/202/204: transporten sjekker kun `response.ok`).
  *
  * Fabrikken er lukkings-basert (ingen modulnivå-tilstand): hver verden eier sin egen tilstand. Verten er en bar vertsstreng (aldri en URL-literal), URL-er i svarene bygges ved kjøring.
  */
