@@ -1,14 +1,16 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hasControlOrInvalidUnicode, isSelfServiceRecoveryKind, isStoredId, isValidTenantIdInput, type IdentityContext } from "@jarvis/contracts";
 import type { RecoveryContactService, RecoveryService, VerifiedSessionGrant } from "@jarvis/core";
+import { stepUpDenial } from "./step-up.ts";
 
 /**
  * WP-MC4b K9 (HF3 MC-4 del b, §4): HTTP-rutene for recovery. DORMANT: uten `deps.recovery` (satt av main.ts KUN med `JARVIS_MC_RECOVERY=on`) finnes ingen av dem (404, identisk med main), og ingen av dem er i den strenge per-IP-grensen (med flagget PÅ er alle det).
  *
  *  - `POST /recovery/request`: uten `Authorization` er kroppen `{ tenant_id, person_id, kind }` (uautentisert; en tapt enhet har ingen sesjon). En uautentisert start NEDGRADERER ALDRI noe: den varsler subjektets kontakt med en bekreftelses- og en avbryt-kode (fiks-runde 1, A-HIGH-1/B-H1).
  *    Med `Authorization: Bearer <grant_token>` er kroppen KUN `{ kind }` og identiteten kommer fra det verifiserte grantet (en autentisert start nedgraderer ved start). `kind` er `lost_device`, `new_passkey` eller `account_recovery` (aldri `succession`: den finnes kun som tjeneste og ops-CLI).
- *    MINSTEKRAV (fiks-runde 2, A-M2): sesjonen må være sterkere enn `passive` (>= `active`) OG enheten grantet tilhører må være `trusted`; ellers `403 { error: "step_up_required" }` (samme svar for begge årsakene, ingen kontoinformasjon: kalleren har et gyldig grant for sin EGEN konto). Et passivt lesegrant på en tapt eller stjålet (`limited`) enhet
- *    kan dermed ikke nedgradere ALLE subjektets enheter; en person som kun har svake sesjoner bruker den uautentiserte, kontaktbekreftede veien over.
+ *    MINSTEKRAV (fiks-runde 2, A-M2; skjerpet av WP-SECFIX6, R11): step-up som for eierens øvrige sensitive handlinger (`stepUpDenial`): sesjonen må være bevist med enhetens signatur (`signed`) fra en kanal der personen selv sitter foran en innrullert enhet (`OWNER_STEP_UP_CHANNELS`), OG enheten grantet
+ *    tilhører må være `trusted`; ellers `403 { error: "step_up_required" }` (samme svar for alle årsakene, ingen kontoinformasjon: kalleren har et gyldig grant for sin EGEN konto). Et passivt eller `active` bærer-grant, også på en tapt eller stjålet (`limited`) enhet, kan dermed ikke nedgradere ALLE subjektets enheter;
+ *    en person som ikke har en signert enhetsøkt bruker den uautentiserte, kontaktbekreftede veien over.
  *  - `POST /recovery/confirm`: kroppen er `{ tenant_id, recovery_id, token }` (bekreftelseskoden fra varselet til kontaktinnehaveren). Først da skjer `recovery_started` (nedgradering av subjektets enheter).
  *  - `POST /recovery/cancel`: kroppen er `{ tenant_id, recovery_id, token }` (avbryt-koden fra varselet). Det finnes INGEN autentisert avbruddsvei (en `limited` enhets passive grant skal ikke kunne avbryte): koden (uavhengig kanal), operatøren (CLI) og eieren er de ene veiene.
  *  - `POST /recovery/contact/cancel`: kroppen er `{ tenant_id, contact_id, token }` (avbryt-koden den GAMLE kontakten fikk da en kontakt ble byttet): fjerner det ventende byttet.
@@ -157,7 +159,7 @@ export async function handleRecoveryRoute(req: IncomingMessage, url: URL, deps: 
     });
   } else {
     const subject = identity;
-    // Minstekravet til en autentisert start (fiks-runde 2, A-M2): sesjonen over `passive` OG en `trusted` enhet. Avvist = 403 `step_up_required` (kalleren er subjektet selv: ingen kontoinformasjon, og en stille 202 ville latt en person i en nødsituasjon tro at recoveryen er startet).
+    // Minstekravet til en autentisert start (fiks-runde 2, A-M2; WP-SECFIX6, R11): step-up (enhetssignert økt fra en eier-kanal) OG en `trusted` enhet. Avvist = 403 `step_up_required` (kalleren er subjektet selv: ingen kontoinformasjon, og en stille 202 ville latt en person i en nødsituasjon tro at recoveryen er startet).
     const gate = await authenticatedStartGate(deps, h, subject);
     if (gate === "denied") return stepUpRequired(h);
     await settle(deps, h, started, async () => {
@@ -221,10 +223,13 @@ function startNotification(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, tenan
   runInBackground(deps, h, "recovery_notification_failed", () => deps.service.advance(tenantId, recoveryId));
 }
 
-/** `allowed`: sesjonen er over `passive` og enheten er `trusted`. `denied`: svakere sesjon eller en enhet som ikke er `trusted` (aldri skilt utad). `error`: oppslaget feilet (en INTERN feil: svares som alle andre med det faste 202-svaret). Kun faste koder i loggen. */
+/**
+ * `allowed`: step-up er oppfylt (enhetssignert økt fra en eier-kanal) og enheten er `trusted`. `denied`: svakere sesjon, en kanal som ikke er en eier-kanal eller en enhet som ikke er `trusted` (aldri skilt utad). `error`: oppslaget feilet (en INTERN feil: svares som alle andre med det faste 202-svaret).
+ * Kun faste koder i loggen. WP-SECFIX6 (R11): en start nedgraderer ALLE subjektets enheter og krever derfor samme step-up (`stepUpDenial`, samme regel som gatewayen og kontrollflaten) som andre handlinger med samme virkning: et `active` bærer-grant er ikke nok.
+ */
 async function authenticatedStartGate(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, subject: IdentityContext): Promise<"allowed" | "denied" | "error"> {
-  if (subject.auth_strength !== "active" && subject.auth_strength !== "signed") {
-    h.log({ msg: "recovery_authenticated_start_denied", code: "auth_strength_insufficient" });
+  if (stepUpDenial(subject, "recovery_start") !== undefined) {
+    h.log({ msg: "recovery_authenticated_start_denied", code: "step_up_required" });
     return "denied";
   }
   try {
