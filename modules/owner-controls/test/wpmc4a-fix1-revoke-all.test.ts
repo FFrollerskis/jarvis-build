@@ -1,10 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import { DeviceEnrollmentService, DeviceService, SessionGrantService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControls } from "@jarvis/policy";
@@ -136,11 +137,13 @@ describe("A: samtidighet (B-M1): en device_proof-innrulling som committer mens n
     for (let i = 0; i < 12; i += 1) {
       const { t, devs } = await tenantWith([[OWNER, "owner"]]);
       const a = devs[OWNER] as Dev;
-      const challenge = devices.issueChallenge(a.id);
-      const signature = sign(null, Buffer.from(challenge, "utf8"), a.key.privateKey).toString("base64");
+      // WP-SECFIX2 (F1-5): innrullingsbeviset er bundet til formålet `enroll` og til nøkkelen som innrulleres.
+      const newPem = pemOf(generateKeyPairSync("ed25519"));
+      const challenge = devices.issueChallenge(a.id, "enroll");
+      const signature = signDeviceProof(a.key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(newPem) });
       const newId = `d-${t}-rt`;
       const [enrolled] = await Promise.all([
-        enrollment.enroll({ tenant_id: t, person_id: OWNER, device: { device_id: newId, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: a.id, challenge, signature } }),
+        enrollment.enroll({ tenant_id: t, person_id: OWNER, device: { device_id: newId, public_key_pem: newPem }, enrollment: { kind: "device_proof", authorizing_device_id: a.id, challenge, signature } }),
         service.revokeAllDevices({ tenant_id: t, scope: "person", person_id: OWNER, reason: "kappløp", actor_person_id: OWNER })
       ]);
       outcomes.add(enrolled.ok ? "enrolled_then_revoked" : "enrollment_failed");

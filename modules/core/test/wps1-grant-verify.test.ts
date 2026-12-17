@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEVICE_KINDS, type Channel, type DeviceKind } from "@jarvis/contracts";
+import { DEVICE_KINDS, signDeviceProof, type Channel, type DeviceKind } from "@jarvis/contracts";
 import { ChannelSessionAuthority, DeviceService, IdentityService, SessionGrantService, SessionService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
@@ -45,11 +45,11 @@ async function addDevice(kind: DeviceKind): Promise<string> {
 
 /** Mint et grant i OBSERVE (som main: enhver kanal gir grant) og returnér tokenet. */
 async function mint(deviceId: string, channel: Channel): Promise<string> {
-  const challenge = devices.issueChallenge(deviceId);
+  const challenge = devices.issueChallenge(deviceId, "session");
   const k = keys.get(deviceId) as ReturnType<typeof generateKeyPairSync>;
   const result = await observeAuthority.authorize(channel, {
     person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal",
-    device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") }
+    device_proof: { challenge, signature: signDeviceProof(k.privateKey, { purpose: "session", challenge }) }
   });
   if (!result.ok) throw new Error(`mint_failed:${result.reason}`);
   return result.grant.grant_token;

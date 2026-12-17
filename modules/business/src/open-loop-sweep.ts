@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { OpenLoopService } from "./open-loop-service.ts";
 import { ProductUsageService } from "./product-usage-service.ts";
 import type { SweepResult } from "./open-loop-types.ts";
@@ -24,28 +24,40 @@ export async function runOpenLoopSweepForAllTenants(
   openLoops: OpenLoopService,
   failures?: SweepFailureCollector
 ): Promise<Record<string, SweepResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad;
+  // sveipet er et RETENSJONSSVEIP (produktbruk slettes etter 400 dager): for en ekskludert org kjører ikke slettingen (revisjonsraden sier det i klartekst).
+  const tenantIds = await sweepTargets("business-open-loop-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, SweepResult> = {};
   const usage = new ProductUsageService(pool);
   for (const tenantId of tenantIds) {
-    // Retensjon av rå produktbruk-hendelser (400 dager) er et EGET steg (PR #326, F6): tidligere kjørte den kun inne i churn-detektoren, så en kastende tidligere detektor i samme sveip hoppet over slettingen.
-    // Best effort: en feil her stopper hverken sveipet eller de andre tenantene, men meldes (D-227/D-442).
     try {
-      await usage.purgeExpired(tenantId, "business");
+      const run = await inOrgRuntime("business-open-loop-sweep", tenantId, async () => {
+        // Retensjon av rå produktbruk-hendelser (400 dager) er et EGET steg (PR #326, F6): tidligere kjørte den kun inne i churn-detektoren, så en kastende tidligere detektor i samme sveip hoppet over slettingen.
+        // Best effort: en feil her stopper hverken sveipet eller de andre tenantene, men meldes (D-227/D-442).
+        try {
+          await usage.purgeExpired(tenantId, "business");
+        } catch (err) {
+          console.error(JSON.stringify({ msg: "product_usage_purge_failed", tenant_id: tenantId, error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) }));
+          failures?.record(tenantId, err);
+        }
+        try {
+          results[tenantId] = await openLoops.runSweep(tenantId, "business");
+        } catch (err) {
+          // Én tenant sin sweep-feil skal aldri velte hele sveipet for andre tenants -
+          // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
+          console.error(JSON.stringify({
+            msg: "open_loop_sweep_tenant_failed", tenant_id: tenantId,
+            error: err instanceof Error ? err.message : String(err)
+          }));
+          failures?.record(tenantId, err);
+          results[tenantId] = { detected: 0, updated: 0, auto_resolved: 0 };
+        }
+      });
+      if (!run.ran) continue;
     } catch (err) {
-      console.error(JSON.stringify({ msg: "product_usage_purge_failed", tenant_id: tenantId, error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) }));
-      failures?.record(tenantId, err);
-    }
-    try {
-      results[tenantId] = await openLoops.runSweep(tenantId, "business");
-    } catch (err) {
-      // Én tenant sin sweep-feil skal aldri velte hele sveipet for andre tenants -
-      // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
-      console.error(JSON.stringify({
-        msg: "open_loop_sweep_tenant_failed", tenant_id: tenantId,
-        error: err instanceof Error ? err.message : String(err)
-      }));
-      failures?.record(tenantId, err);
+      // WP-MC9: kroppen over har egne try-blokker, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL (D-442). Alt annet kastes videre som før.
+      console.error(JSON.stringify({ msg: "open_loop_sweep_org_runtime_failed", tenant_id: tenantId, error: orgRuntimeFailure(err).message }));
+      failures?.record(tenantId, err, "org_runtime");
       results[tenantId] = { detected: 0, updated: 0, auto_resolved: 0 };
     }
   }

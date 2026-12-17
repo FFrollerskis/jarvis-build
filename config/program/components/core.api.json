@@ -96,6 +96,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "ev.outcome-ledger",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ev.self-modification",
       "min": "0.1.0",
       "max": "0.x"

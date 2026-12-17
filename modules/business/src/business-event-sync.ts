@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import type { BusinessService } from "./service.ts";
 import type { OpenLoopService } from "./open-loop-service.ts";
@@ -66,6 +66,8 @@ interface GmailMessage {
   cc?: string;
   subject?: string;
   at?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (Gmail-etiketten SENT, satt av transporten). Fraværende/annen verdi = innkommende. */
+  sent?: string;
 }
 
 interface CalendarEvent {
@@ -84,9 +86,57 @@ interface CalendarEvent {
  */
 export function extractEmailAddress(header: string | undefined | null): string | null {
   if (!header) return null;
-  const angleMatch = header.match(/<([^<>]+)>/);
-  const candidate = (angleMatch?.[1] ?? header).trim();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) ? candidate.toLowerCase() : null;
+  // WP-SECFIX1 fiksrunde 1 (F4): STRENG og fail-closed. Kontrolltegn (linjeskift, NUL, bidi, nullbredde) gir null.
+  // Fiksrunde 2 (F4): en brettet header (RFC 5322-avfolding: linjeskift + mellomrom/tab) avfoldes til ETT mellomrom FØR kontrolltegn-sjekken. Et linjeskift uten mellomrom/tab etter, en frittstående CR og en tab uten linjeskift foran er ikke et brett og gir fortsatt null.
+  const unfolded = header.replace(/\r?\n[ \t]+/g, " ");
+  if (/\p{C}/u.test(unfolded)) return null;
+  const trimmed = unfolded.trim();
+  // Anførte visningsnavn fjernes FØR noe annet: en adresse inne i et anført visningsnavn er visningsnavn, ikke avsenderen (`"<konto>" <angriper>`). Uavsluttet anførsel gir null.
+  const withoutQuoted = trimmed.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  if (withoutQuoted.includes('"')) return null;
+  // Flere adresser (komma/semikolon utenfor anførsel) er ikke en enkelt avsender.
+  if (/[,;]/.test(withoutQuoted)) return null;
+  let candidate: string;
+  if (/[<>]/.test(withoutQuoted)) {
+    // Nøyaktig én vinkelparentes-gruppe, forankret i slutten; teksten foran er et uanført visningsnavn som ikke kan inneholde en adresse.
+    const m = withoutQuoted.match(/^([^<>]*)<([^<>]+)>\s*$/);
+    if (m === null || (m[1] ?? "").includes("@")) return null;
+    candidate = (m[2] ?? "").trim();
+  } else {
+    // Bart adressefelt: hele headeren (uten anførte deler) er adressen; en anført rest uten vinkelparentes er ikke en tolkbar adresse.
+    if (withoutQuoted.trim() !== trimmed) return null;
+    candidate = trimmed;
+  }
+  return EMAIL_ADDRESS_SHAPE.test(candidate) ? candidate.toLowerCase() : null;
+}
+
+/** Ren adresseform: nøyaktig én `@`, ingen mellomrom/anførselstegn/parenteser/vinkler/kolon/backslash, og et punktum i domenedelen (ikke først eller sist). */
+const EMAIL_ADDRESS_SHAPE = /^[^\s@<>",;:()[\]\\]+@[^\s@<>",;:()[\]\\.]+(?:\.[^\s@<>",;:()[\]\\.]+)+$/;
+
+/**
+ * Deler et adressefelt (To/Cc) i enkeltadresser: kun komma UTENFOR anførsel og vinkelparenteser deler. Tomme deler droppes. En anført visningsnavn-komma (`"Etternavn, Fornavn" <a@b>`) deler ikke.
+ */
+export function splitAddressList(header: string | undefined | null): string[] {
+  if (!header) return [];
+  const parts: string[] = [];
+  let current = "";
+  let inQuote = false;
+  let inAngle = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i] as string;
+    if (inQuote) {
+      current += ch;
+      if (ch === "\\" && i + 1 < header.length) { current += header[i + 1] as string; i++; } else if (ch === '"') inQuote = false;
+      continue;
+    }
+    if (ch === '"') { inQuote = true; current += ch; continue; }
+    if (ch === "<") inAngle = true;
+    else if (ch === ">") inAngle = false;
+    if (ch === "," && !inAngle) { parts.push(current); current = ""; continue; }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 }
 
 /**
@@ -102,12 +152,61 @@ export function extractCounterpartEmails(
   const addresses = new Set<string>();
   for (const header of [message.from, message.to, message.cc]) {
     if (!header) continue;
-    for (const part of header.split(",")) {
+    for (const part of splitAddressList(header)) {
       const email = extractEmailAddress(part);
       if (email && email !== account) addresses.add(email);
     }
   }
   return [...addresses];
+}
+
+/**
+ * WP-SECFIX1 (F3-1, L9): hvem kan gi et KONTAKT-TREFF for en e-post som havner på kundens tidslinje (`business_activities.summary` = emnet, lagret uten rensing)?
+ * - UT: KUN når leverandøren selv merker meldingen som sendt fra kontoen (`sent === "true"`, avledet av Gmail-etiketten SENT i transporten): mottakerne (To/Cc) som før - eieren har selv valgt dem.
+ *   «Utgående» avgjøres ALDRI av at From er lik kontoens adresse: From er en uautentisert header som enhver avsender kan sette.
+ * - INN (alt annet, også From = kontoens adresse UTEN SENT-signalet): KUN avsenderen (From), og From = kontoen uten signalet gir INGEN treff (fail-closed: behandles som en innkommende melding fra en ukjent avsender).
+ *   To/Cc kan settes av enhver avsender, så en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje.
+ * - From som mangler eller ikke lar seg tolke (flere adresser, kontrolltegn, ukjent form) gir INGEN kandidater.
+ * RESTRISIKO (dokumentert i runbooken): From er fortsatt IKKE autentisert for innkommende e-post (ingen SPF/DKIM/DMARC brukes); en forfalsket From = en kjent kontakt gir treff. Lesingen av tidslinjen er `untrusted`.
+ * ETIKETTEN SENT (fiksrunde 2, F8): bekreftet mot dokumentasjonen, lest 2026-12-16 (kilder og ordrette sitater i runbooken `WPSECFIX1_INFORMED_CONFIRMATION.md`, avsnitt 5): Gmail setter den automatisk på meldinger sendt med drafts.send eller messages.send
+ * (også på meldinger lagt inn med messages.insert med brukerens adresse i From, og sendt fra weben), og en klient kan ikke sette eller fjerne den. UTLEDET, ikke sitert: at `labelIds` er med i `format=full`-svaret, og at en innkommende e-post ikke får etiketten.
+ * `NOT VERIFIED` mot en ekte konto (aldri `VERIFIED`): selv-sendt, alias, «send som» og import. Mangler etiketten på noe kontoen selv sendte, er feilmodusen tapt funksjon (utgående e-post føres ikke på tidslinjen);
+ * står den på noe kontoen IKKE sendte, gjelder UT-regelen (mottakerne matcher) for akkurat den meldingen.
+ */
+export function extractMatchCandidateEmails(
+  message: { from?: string; to?: string; cc?: string; sent?: string },
+  accountEmail: string
+): string[] {
+  const account = accountEmail.trim().toLowerCase();
+  const sender = extractEmailAddress(message.from);
+  if (sender === null) return [];
+  if (message.sent === "true") return extractCounterpartEmails({ ...(message.to !== undefined ? { to: message.to } : {}), ...(message.cc !== undefined ? { cc: message.cc } : {}) }, accountEmail).filter((email) => email !== sender);
+  if (sender === account) return [];
+  return [sender];
+}
+
+/**
+ * WP-SECFIX1 fiksrunde 1 (F6): hvem kan gi et KONTAKT-TREFF for et kalendermøte (`business_activities.summary` = møtetittelen, lagret uten rensing)?
+ * Kalenderinvitasjoner kan sendes av hvem som helst, og deltakerlisten settes av arrangøren. Samme prinsipp som for e-post:
+ * - Arrangøren er en annen enn kontoen: KUN arrangøren gir treff (en fremmed arrangør kan ikke legge en kjent kontakt til som deltaker og dermed få tittelen sin på kundens tidslinje).
+ * - Arrangøren er kontoen selv: deltakerne gir treff (eieren har selv invitert dem).
+ * - Arrangør som mangler eller ikke lar seg tolke som EN adresse gir INGEN kandidater (fail-closed).
+ * RESTRISIKO (dokumentert i runbooken): arrangørfeltet er leverandørdata og er ikke verifisert her.
+ */
+export function extractCalendarCandidateEmails(
+  event: { organizer?: string; attendees?: string[] },
+  accountEmail: string
+): string[] {
+  const account = accountEmail.trim().toLowerCase();
+  const organizer = extractEmailAddress(event.organizer);
+  if (organizer === null) return [];
+  if (organizer !== account) return [organizer];
+  const attendees: string[] = [];
+  for (const raw of event.attendees ?? []) {
+    const address = extractEmailAddress(raw);
+    if (address !== null && address !== account && !attendees.includes(address)) attendees.push(address);
+  }
+  return attendees;
 }
 
 /**
@@ -152,7 +251,8 @@ export class BusinessEventSyncService {
     for (const message of messages) {
       stats.scanned++;
       if (!message.id) continue;
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 (L9): kun avsenderen gir treff for innkommende e-post (se `extractMatchCandidateEmails`); utgående e-post (From = konto-eieren) matcher mottakerne som før.
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
@@ -192,10 +292,7 @@ export class BusinessEventSyncService {
     for (const event of events) {
       stats.scanned++;
       if (!event.id) continue;
-      const counterparts = [
-        ...(event.attendees ?? []),
-        ...(event.organizer ? [event.organizer] : [])
-      ].filter((email) => email.trim().toLowerCase() !== this.accountEmail.trim().toLowerCase());
+      const counterparts = extractCalendarCandidateEmails(event, this.accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
@@ -302,7 +399,8 @@ export async function runBusinessEventSyncForAllTenants(
   /** WP-K (JARVIS-054): kjøringens oppgave-/spor-ID (`ScheduledRun` fra `DailyScheduler.start`) - ender i revisjonsradene og policy-journalen til hvert `person_id: "system"`-kall. */
   correlation?: Partial<RunCorrelation>
 ): Promise<Record<string, BusinessEventSyncResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("business-events-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, BusinessEventSyncResult> = {};
   for (const tenantId of tenantIds) {
     const identity: IdentityContext = {
@@ -311,12 +409,14 @@ export async function runBusinessEventSyncForAllTenants(
       channel: "api", auth_strength: "active"
     };
     try {
-      const synced = await syncService.syncTenant(tenantId, "business", identity, correlation);
-      results[tenantId] = synced;
-      // `syncTenant()` fanger provider-feil per provider og returnerer dem som `error` på stats-objektet (Gmail og Calendar skjuler ikke hverandre).
-      // Det er fortsatt arbeid som ikke ble gjort - registrer det, ellers ser en nede Gmail-synk ut som en fullført dag (D-442).
-      if (synced.gmail.error !== undefined) failures?.record(tenantId, synced.gmail.error, "gmail");
-      if (synced.calendar.error !== undefined) failures?.record(tenantId, synced.calendar.error, "calendar");
+      await inOrgRuntime("business-events-sync", tenantId, async () => {
+        const synced = await syncService.syncTenant(tenantId, "business", identity, correlation);
+        results[tenantId] = synced;
+        // `syncTenant()` fanger provider-feil per provider og returnerer dem som `error` på stats-objektet (Gmail og Calendar skjuler ikke hverandre).
+        // Det er fortsatt arbeid som ikke ble gjort - registrer det, ellers ser en nede Gmail-synk ut som en fullført dag (D-442).
+        if (synced.gmail.error !== undefined) failures?.record(tenantId, synced.gmail.error, "gmail");
+        if (synced.calendar.error !== undefined) failures?.record(tenantId, synced.calendar.error, "calendar");
+      });
     } catch (err) {
       // Én tenant sin synk-feil skal aldri velte hele sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).

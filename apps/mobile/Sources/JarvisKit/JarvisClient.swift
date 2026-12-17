@@ -64,6 +64,72 @@ public enum DeviceKeys {
     }
 }
 
+// MARK: - Enhetsbevis (WP-SECFIX2, F1-5)
+// Enhetsbeviset er en signatur over en DOMENESKILT melding, ALDRI den rå challengen. Meldingen er linjer atskilt med ett linjeskift (ingen avsluttende linjeskift):
+//   jarvis.device-proof.v1
+//   <formål: session | voice_session | enroll>
+//   <challenge: synlig ASCII uten blanke, 1-256 tegn>
+//   <kun enroll: SHA-256 (64 små heks-tegn) av den NYE nøkkelens SPKI DER>
+// Håndport av `packages/contracts/src/device-proof-message.js` med SAMME regler. Testvektorene i `packages/contracts/test/device-proof-vectors.json` er fasiten; en statisk vakt i repoet
+// (`apps/api/test/secfix2-client-guard.test.ts`) sjekker at denne filen bruker domenet, formålene og linjerekkefølgen, og aldri signerer den rå challengen.
+// UVERIFISERT: ingen Swift-toolchain i byggemiljøet - kjør vektorene på en Mac før utrulling (APPLE_PHASE8_CHECKLIST).
+
+public enum DeviceProofPurpose: String, Sendable {
+    case session = "session"
+    case voiceSession = "voice_session"
+    case enroll = "enroll"
+}
+
+public enum DeviceProof {
+    public static let domain = "jarvis.device-proof.v1"
+
+    /// SPKI DER-prefikset for en Ed25519-nøkkel (12 byte). DER = prefiks + 32 byte rå offentlig nøkkel (44 byte), samme form som `DeviceKeys.publicKeyPem`.
+    static let ed25519SpkiPrefix = Data([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00])
+
+    static func failure(_ code: String) -> NSError {
+        NSError(domain: "Jarvis", code: -5, userInfo: [NSLocalizedDescriptionKey: code])
+    }
+
+    /// Serverens engangsnonce: synlig ASCII (0x21-0x7e) uten blanke og linjeskift, 1 til 256 tegn.
+    public static func isValidChallenge(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        return !bytes.isEmpty && bytes.count <= 256 && bytes.allSatisfy { $0 >= 0x21 && $0 <= 0x7e }
+    }
+
+    /// SHA-256 som 64 små heksadesimale tegn.
+    public static func isValidKeyDigest(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        return bytes.count == 64 && bytes.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// SHA-256 (små heks-tegn) av den offentlige nøkkelen i SPKI DER-form, regnet ut fra en PEM: SAMME verdi som serverens `deviceKeyDigestFromPem`.
+    public static func keyDigest(fromPem pem: String) throws -> String {
+        let body = pem.split(whereSeparator: { $0.isNewline }).filter { !$0.hasPrefix("-----") }.joined()
+        guard let der = Data(base64Encoded: body), der.count == 44, der.prefix(12) == ed25519SpkiPrefix else {
+            throw failure("device_proof_public_key_invalid")
+        }
+        return SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// `enroll` krever nøkkelavtrykket (beviset gjelder nettopp den nøkkelen); de andre formålene avviser det. Kalles også FØR nettverkskallet, så en feil kombinasjon aldri brenner en utfordring.
+    public static func checkKeyDigest(purpose: DeviceProofPurpose, enrolledKeyDigest: String?) throws {
+        if purpose == .enroll {
+            guard let digest = enrolledKeyDigest, isValidKeyDigest(digest) else { throw failure("device_proof_key_digest_invalid") }
+        } else if enrolledKeyDigest != nil {
+            throw failure("device_proof_key_digest_not_allowed")
+        }
+    }
+
+    /// Den domeneskilte meldingen som signeres med enhetsnøkkelen.
+    public static func message(purpose: DeviceProofPurpose, challenge: String, enrolledKeyDigest: String? = nil) throws -> String {
+        guard isValidChallenge(challenge) else { throw failure("device_proof_challenge_invalid") }
+        try checkKeyDigest(purpose: purpose, enrolledKeyDigest: enrolledKeyDigest)
+        var lines = [domain, purpose.rawValue, challenge]
+        if let digest = enrolledKeyDigest { lines.append(digest) }
+        return lines.joined(separator: "\n")
+    }
+}
+
 enum KeychainStore {
     static func read(tag: String) -> Data? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -192,8 +258,9 @@ public actor JarvisClient {
     ///
     /// Nå må kalleren legge fram ett av to bevis:
     ///   - `enrollWithExistingDevice(...)` - proof-of-possession fra en enhet
-    ///     som allerede er innrullert på samme person (også veien for
-    ///     nøkkelrotasjon på denne enheten selv), eller
+    ///     som allerede er innrullert på samme person (kun for å legge til en
+    ///     NY enhet; en eksisterende rad, også enhetens egen, får aldri ny
+    ///     nøkkel via et bevis, det krever en billett), eller
     ///   - `enrollWithTicket(...)` - en engangs-billett fra en lokal
     ///     eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind iphone`, eller `--kind watch` for klokken), som er
     ///     den eneste veien inn for aller FØRSTE enhet.
@@ -205,15 +272,21 @@ public actor JarvisClient {
                          enrollment: ["kind": "enrollment_ticket", "ticket": ticket])
     }
 
-    /// Innrullering/rotasjon autorisert av en ALLEREDE innrullert enhet. Send
-    /// `authorizingDeviceId` = denne enhetens egen id for ren nøkkelrotasjon.
+    /// Innrullering av en NY enhet, autorisert av en ALLEREDE innrullert enhet
+    /// (`authorizingDeviceId`). Nøkkelrotasjon på en eksisterende rad, også
+    /// enhetens egen, går ikke via denne metoden (se under).
+    ///
+    /// WP-SECFIX2 (F1-5, F10-1): beviset er for formålet `enroll` og bundet til NØKKELEN som innrulleres (SHA-256 av dens SPKI DER i den signerte meldingen), så en signatur kan aldri innrullere en annen nøkkel.
+    /// Serveren godtar `device_proof` kun for en NY enhet; å bytte nøkkel på en EKSISTERENDE enhetsrad (en annen enhets, enhetens egen eller en nøkkelløs seed-rad) krever en eier-billett
+    /// (`enrollWithTicket`, billetten utstedt med `--device <id>`) og nektes ellers (`enrollment_ticket_required`).
     public func enrollWithExistingDevice(
         kind: String,
         publicKeyPem: String,
         authorizingDeviceId: String,
         authorizingKey: Curve25519.Signing.PrivateKey
     ) async throws {
-        let (challenge, signature) = try await signChallenge(key: authorizingKey, deviceId: authorizingDeviceId)
+        let enrolledKeyDigest = try DeviceProof.keyDigest(fromPem: publicKeyPem)
+        let (challenge, signature) = try await signChallenge(key: authorizingKey, deviceId: authorizingDeviceId, purpose: .enroll, enrolledKeyDigest: enrolledKeyDigest)
         try await enroll(kind: kind, publicKeyPem: publicKeyPem, enrollment: [
             "kind": "device_proof", "authorizing_device_id": authorizingDeviceId,
             "challenge": challenge, "signature": signature
@@ -235,39 +308,37 @@ public actor JarvisClient {
     }
 
     /// Lavnivå-primitiv: løser kun challenge-/signatur-runden mot
-    /// `/devices/challenge`, uten å utstede noen sesjon. Gjenbrukt av
-    /// `authorizeSession()` under - ingen duplisert signeringslogikk.
+    /// `/devices/challenge` FOR ETT FORMÅL, uten å utstede noen sesjon. Serveren
+    /// binder noncen til formålet (`purpose` er påkrevd), og signaturen er over den
+    /// domeneskilte meldingen (`DeviceProof.message`), ALDRI den rå challengen
+    /// (WP-SECFIX2, F1-5). Gjenbrukt av `authorizeSession()` og
+    /// `enrollWithExistingDevice()` - ingen duplisert signeringslogikk.
     private func signChallenge(
         key: Curve25519.Signing.PrivateKey,
-        deviceId: String? = nil
+        deviceId: String? = nil,
+        purpose: DeviceProofPurpose,
+        enrolledKeyDigest: String? = nil
     ) async throws -> (challenge: String, signature: String) {
         struct Challenge: Codable { let challenge: String }
-        let challenge: Challenge = try await post("devices/challenge", body: ["device_id": deviceId ?? identity.device_id])
-        let signature = try key.signature(for: Data(challenge.challenge.utf8)).base64EncodedString()
+        // Kombinasjonen formål/nøkkelavtrykk valideres FØR nettverkskallet: en feil kombinasjon skal ikke brenne en utfordring.
+        try DeviceProof.checkKeyDigest(purpose: purpose, enrolledKeyDigest: enrolledKeyDigest)
+        let challenge: Challenge = try await post("devices/challenge", body: ["device_id": deviceId ?? identity.device_id, "purpose": purpose.rawValue])
+        let message = try DeviceProof.message(purpose: purpose, challenge: challenge.challenge, enrolledKeyDigest: enrolledKeyDigest)
+        let signature = try key.signature(for: Data(message.utf8)).base64EncodedString()
         return (challenge.challenge, signature)
     }
 
-    public func proveDevice(key: Curve25519.Signing.PrivateKey) async throws -> Bool {
-        let (challenge, signature) = try await signChallenge(key: key)
-        struct Verified: Codable { let verified: Bool }
-        let result: Verified = try await post("devices/challenge/verify", body: [
-            "tenant_id": identity.tenant_id, "device_id": identity.device_id,
-            "challenge": challenge, "signature": signature
-        ])
-        return result.verified
-    }
-
     /// D-131 funn 1: den ENESTE veien til et gyldig `grant_token` for `chat()`.
-    /// Beviser enhetsbesittelse (samme challenge-/signatur-runde som
-    /// `proveDevice()`, via `signChallenge()`) og binder resultatet til
-    /// `/session/authorize` - IKKE bare `/devices/challenge/verify`, som kun
-    /// rapporterer `auth_strength` og aldri utsteder noen autoritet.
+    /// Beviser enhetsbesittelse (challenge-/signatur-runden for formålet
+    /// `session`, via `signChallenge()`) og binder resultatet til
+    /// `/session/authorize`. (Den gamle `proveDevice()` mot den fjernede
+    /// `/devices/challenge/verify`-ruten er slettet: ingen kaller, og ruten finnes ikke.)
     ///
     /// Returnerer grantets `session_id` (SAMTALEKONTINUITET, til korrelasjon/
     /// visning) - selve beviset holdes internt og sendes aldri av kalleren.
     @discardableResult
     public func authorizeSession(key: Curve25519.Signing.PrivateKey) async throws -> String {
-        let (challenge, signature) = try await signChallenge(key: key)
+        let (challenge, signature) = try await signChallenge(key: key, purpose: .session)
         struct Grant: Codable { let grant_token: String; let expires_at_ms: Double; let session_id: String }
         struct SessionAuthorizeResponse: Codable { let ok: Bool; let grant: Grant? }
         let result: SessionAuthorizeResponse = try await post("session/authorize", body: [

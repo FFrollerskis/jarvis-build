@@ -106,6 +106,8 @@ export * from "./mesh-bridge.ts";
 export * from "./model-tool-surface.ts";
 export * from "./chat-read-tier.ts";
 export * from "./chat-act-tier.ts";
+export * from "./external-text-fields.ts";
+export * from "./reviewed-internal-reads.ts";
 export * from "./chat-delegate-tier.ts";
 export * from "./council-proposal-gate.ts";
 export * from "./tool-catalog.ts";

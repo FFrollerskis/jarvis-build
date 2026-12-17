@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import { z } from "zod";
@@ -121,8 +122,20 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   return parsed.data;
 }
 
+/** WP-MC8b: valgfrie avhengigheter. Utelatt `guard` = standardvakten (konsoll + revisjonsrad) på samme pool. */
+export interface VisionCameraServiceOptions {
+  guard?: RetrievalGuard;
+}
+
 export class VisionCameraService {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly guard: RetrievalGuard;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    options: VisionCameraServiceOptions = {}
+  ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+  }
 
   async registerCamera(tenantId: string, memorySpace: MemorySpace, input: RegisterCameraInput, provenance: VisionChangeProvenance = {}): Promise<VisionCamera> {
     const value = parse(RegisterCameraInputSchema, input);
@@ -157,7 +170,8 @@ export class VisionCameraService {
   async getCamera(tenantId: string, memorySpace: MemorySpace, personId: string, cameraId: string): Promise<VisionCamera | null> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT * FROM vision_cameras WHERE tenant_id = $1 AND person_id = $2 AND camera_id = $3`, [tenantId, personId, cameraId]);
-      return (rows[0] as VisionCamera | undefined) ?? null;
+      // WP-MC8b (DA2): raden valideres mot forespurt tenant/rom/person FØR retur (fail-closed).
+      return this.guard.admit(rows as VisionCamera[], { entry: "vision:VisionCameraService.getCamera", tenantId, spaces: [memorySpace], person: personId })[0] ?? null;
     });
   }
 
@@ -172,7 +186,7 @@ export class VisionCameraService {
         conditions.push(`source_type = $${params.length}`);
       }
       const { rows } = await client.query(`SELECT * FROM vision_cameras WHERE ${conditions.join(" AND ")} ORDER BY label ASC, camera_id ASC`, params);
-      return rows as VisionCamera[];
+      return this.guard.admit(rows as VisionCamera[], { entry: "vision:VisionCameraService.listCameras", tenantId, spaces: [memorySpace], person: personId });
     });
   }
 
@@ -183,7 +197,8 @@ export class VisionCameraService {
   async listEnabledForPolling(tenantId: string, memorySpace: MemorySpace, sourceType: "home_assistant" | "iphone"): Promise<VisionCamera[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT * FROM vision_cameras WHERE tenant_id = $1 AND source_type = $2 AND enabled = true ORDER BY person_id ASC, camera_id ASC`, [tenantId, sourceType]);
-      return rows as VisionCamera[];
+      // På tvers av personer (kun polleren): tenant og rom valideres, personkravet gjelder ikke her.
+      return this.guard.admit(rows as VisionCamera[], { entry: "vision:VisionCameraService.listEnabledForPolling", tenantId, spaces: [memorySpace] });
     });
   }
 

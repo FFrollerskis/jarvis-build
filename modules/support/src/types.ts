@@ -115,6 +115,11 @@ export interface IngestMessageInput {
    * Feltet settes KUN av betrodd intern kode - aldri fra verktøyets `parameters` (`transport.ts` `ingest_message` leser det ikke; skjemaet i `integrations.ts` er strengt).
    */
   ticket_id?: string;
+  /**
+   * WP-SECFIX1 (F1-3, L3 b): avsenderadressen (From) til en INNKOMMENDE kundemelding, lagret i hendelsens `metadata.counterpart_email` (ingen migrasjon). `SupportEmailService.reply` tillater kun en mottaker som står på saken: kontaktens e-post eller en
+   * slik registrert avsender. Settes KUN av betrodd intern kode (`email-ingress.ts`) fra e-posthodet - aldri fra verktøyets `parameters` (`transport.ts` `ingest_message` leser det ikke; skjemaet i `integrations.ts` er strengt).
+   */
+  counterpart_email?: string;
 }
 
 export interface IngestMessageResult {

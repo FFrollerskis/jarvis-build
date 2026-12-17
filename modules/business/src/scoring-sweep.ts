@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ScoringService } from "./scoring-service.ts";
 
 /**
@@ -22,11 +22,14 @@ export async function runScoringSweepForAllTenants(
   scoring: ScoringService,
   failures?: SweepFailureCollector
 ): Promise<Record<string, { leads: number; opportunities: number }>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("business-scoring-recalc", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, { leads: number; opportunities: number }> = {};
   for (const tenantId of tenantIds) {
     try {
-      results[tenantId] = await scoring.recalculateTenant(tenantId, "business");
+      await inOrgRuntime("business-scoring-recalc", tenantId, async () => {
+        results[tenantId] = await scoring.recalculateTenant(tenantId, "business");
+      });
     } catch (err) {
       // Én tenant sin rekalkulering skal aldri velte hele sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).

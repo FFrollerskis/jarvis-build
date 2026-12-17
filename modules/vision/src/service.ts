@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import { writeVisionAudit, type VisionChangeProvenance } from "./audit.ts";
@@ -254,8 +255,20 @@ export interface VisionRetentionChange {
   current: VisionRetentionView;
 }
 
+/** WP-MC8b: valgfrie avhengigheter. Utelatt `guard` = standardvakten (konsoll + revisjonsrad) på samme pool, så komposisjonsrøttene trenger ingen endring. */
+export interface VisionServiceOptions {
+  guard?: RetrievalGuard;
+}
+
 export class VisionService {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly guard: RetrievalGuard;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    options: VisionServiceOptions = {}
+  ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+  }
 
   // ---------------------------------------------------------------------
   // Retention policy (eier-konfigurert, se filhode)
@@ -267,7 +280,7 @@ export class VisionService {
         `SELECT * FROM vision_retention_policies WHERE tenant_id = $1 AND memory_space_id = $2`,
         [tenantId, memorySpace]
       );
-      return (rows[0] as VisionRetentionPolicy | undefined) ?? null;
+      return this.guard.admit(rows as VisionRetentionPolicy[], { entry: "vision:VisionService.getRetentionPolicy", tenantId, spaces: [memorySpace] })[0] ?? null;
     });
   }
 
@@ -407,7 +420,8 @@ export class VisionService {
         `SELECT * FROM vision_rooms WHERE tenant_id = $1 AND person_id = $2 ORDER BY name ASC`,
         [tenantId, personId]
       );
-      return rows as VisionRoom[];
+      // WP-MC8b (DA2): raden må tilhøre forespurt tenant, det autoriserte rommet OG personen FØR den returneres (fail-closed, fjernede rader rapporteres uten innhold).
+      return this.guard.admit(rows as VisionRoom[], { entry: "vision:VisionService.listRooms", tenantId, spaces: [memorySpace], person: personId });
     });
   }
 
@@ -574,7 +588,7 @@ export class VisionService {
          WHERE tenant_id = $1 AND memory_space_id = $2 AND person_id = $3 AND source_type = $4 AND source_instance_id = $5 AND source_event_id = $6`,
         [tenantId, memorySpace, personId, key.source_type, key.source_instance_id, key.source_event_id]
       );
-      return (rows[0] as VisionEventObservation | undefined) ?? null;
+      return this.guard.admit(rows as VisionEventObservation[], { entry: "vision:VisionService.findBySourceEvent", tenantId, spaces: [memorySpace], person: personId })[0] ?? null;
     });
   }
 
@@ -662,7 +676,7 @@ export class VisionService {
         `SELECT * FROM vision_event_observations WHERE ${conditions.join(" AND ")} ORDER BY observed_at DESC${limitClause}`,
         params
       );
-      return rows as VisionEventObservation[];
+      return this.guard.admit(rows as VisionEventObservation[], { entry: "vision:VisionService.getRecentEvents", tenantId, spaces: [memorySpace], person: personId });
     });
   }
 
@@ -682,7 +696,7 @@ export class VisionService {
          ORDER BY observed_at DESC LIMIT 1`,
         [tenantId, personId, objectLabel]
       );
-      return (rows[0] as VisionEventObservation | undefined) ?? null;
+      return this.guard.admit(rows as VisionEventObservation[], { entry: "vision:VisionService.getLastSeen", tenantId, spaces: [memorySpace], person: personId })[0] ?? null;
     });
   }
 

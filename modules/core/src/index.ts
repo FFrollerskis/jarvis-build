@@ -3,6 +3,7 @@ export * from "./db/migrator.ts";
 export * from "./db/pg-date.ts";
 export * from "./services/audit-writer.ts";
 export * from "./services/confirmation-store.ts";
+export * from "./services/bound-call-detail.ts";
 export * from "./services/secret-scan.ts";
 export * from "./services/secret-scan-structured.ts";
 export * from "./services/display-text.ts";
@@ -46,6 +47,8 @@ export * from "./platform-secrets/index.ts";
 export * from "./vault-v2/index.ts";
 // WP-MC6a (HF3 MC-6 del a): connections-register per organisasjon (register, tilgangsport for Tool Gateway, invalidering, sveip, provider-verifisering). DORMANT bak JARVIS_MC_CONNECTIONS.
 export * from "./connections/index.ts";
+// WP-MC9 (HF3 MC-9 del a): agent-runtime per organisasjon og miljø (OrgRuntimeContext, avgjørelsestabell, sveipregister, planlegger, `sweepTargets`/`inOrgRuntime`). BUILT_UNWIRED bak JARVIS_MC_PER_ORG_FANOUT (wiring i del b).
+export * from "./org-runtime/index.ts";
 export * from "./services/erasure-ledger.ts";
 export * from "./services/operational-retention.ts";
 // WP-H3 (HF1-rest, migrasjon 300): ÉN felles worker-register + måletabell for permanent-ukjente (DORMANT bak JARVIS_WORKER_REGISTRY=on).
@@ -69,3 +72,5 @@ export type { VerifiedLogin, VerifiedLoginData, VerifiedLoginFailure } from "./s
 export * from "./services/event-outbox.ts";
 // WP-MC13a (HF3 MC-13 del a): Security Event Plane (regelmotor, lager, recorder, rate-limit-policy og uavhengig varslingskanal; DORMANT bak JARVIS_MC_SECEVENTS).
 export * from "./security-events/index.ts";
+// WP-MC8b (HF3 MC-8 del b): isolasjonsbevis for retrieval (validering før retur), objektnøkkel-policy + tilgangskrav (DORMANT, ingen leverandør) og tenant-nøklede cachenøkler.
+export * from "./isolation/index.ts";

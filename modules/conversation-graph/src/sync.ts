@@ -4,7 +4,7 @@
  * INGEN nye credentials/scopes (D-108 uendret). Gjenbruker BEVISST samme
  * TRUSTED vei og samme deterministiske motpart-e-post-utledning som
  * `@jarvis/business` sin host-bevist `BusinessEventSyncService` (D-57/60)
- * - `extractCounterpartEmails`/`BusinessService.findContactsByEmail` -
+ * - `extractMatchCandidateEmails`/`BusinessService.findContactsByEmail` -
  * IKKE en ny/parallell utlednings-logikk. Bygget som en EGEN, tynn
  * synk-tjeneste her (ikke en endring INNI `BusinessEventSyncService`) for
  * å unngå en sirkulaer pakkeavhengighet (`@jarvis/business` avhenger
@@ -23,8 +23,8 @@
 
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
-import { extractCounterpartEmails, type BusinessService } from "@jarvis/business";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { extractMatchCandidateEmails, type BusinessService } from "@jarvis/business";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { ConversationGraphService } from "./service.ts";
 
@@ -39,6 +39,8 @@ interface GmailMessage {
   from?: string;
   to?: string;
   cc?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (SENT-etiketten, satt av transporten); ellers innkommende. */
+  sent?: string;
 }
 
 export class ConversationGraphSyncService {
@@ -74,7 +76,9 @@ export class ConversationGraphSyncService {
     for (const message of messages) {
       stats.scanned++;
       if (!message.id) continue;
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 fiksrunde 1 (F5): innkommende e-post gir kun avsenderen (From) som kandidat; To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender kan ikke lenke en kjent
+      // kontakts adresse til en identitet via To/Cc.
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       for (const email of counterparts) {
         const contacts = await this.business.findContactsByEmail(tenantId, memorySpace, email);
         const linkedContactId = contacts.length === 1 ? contacts[0]!.contact_id : undefined;
@@ -139,7 +143,8 @@ export async function runConversationGraphSyncForAllTenants(
   /** WP-K (JARVIS-054): kjøringens oppgave-/spor-ID (`ScheduledRun`) - ender i revisjonsradene og policy-journalen til `person_id: "system"`-kallet. */
   correlation?: Partial<RunCorrelation>
 ): Promise<Record<string, ConversationGraphSyncStats>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("conversation-graph-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, ConversationGraphSyncStats> = {};
   for (const tenantId of tenantIds) {
     const identity: IdentityContext = {
@@ -148,7 +153,9 @@ export async function runConversationGraphSyncForAllTenants(
       channel: "api", auth_strength: "active"
     };
     try {
-      results[tenantId] = await syncService.syncGmailIdentities(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      await inOrgRuntime("conversation-graph-sync", tenantId, async () => {
+        results[tenantId] = await syncService.syncGmailIdentities(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(JSON.stringify({ msg: "conversation_graph_sync_tenant_failed", tenant_id: tenantId, error: message.slice(0, 200) }));

@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { VOICE_GRANT_TTL_MS, VoiceSessionGrantSchema } from "@jarvis/contracts";
+import { VOICE_GRANT_TTL_MS, VoiceSessionGrantSchema, signDeviceProof } from "@jarvis/contracts";
 import {
   DeviceService,
   IdentityService,
@@ -52,9 +52,9 @@ const pem = (keys: { publicKey: KeyObject }): string =>
   keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 
 /** Et gyldig enhetsbevis for `deviceId`, signert med `key`. */
-function proof(deviceId: string, key: Parameters<typeof sign>[2]): { challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(deviceId);
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), key).toString("base64") };
+function proof(deviceId: string, key: KeyObject): { challenge: string; signature: string } {
+  const challenge = devices.issueChallenge(deviceId, "voice_session");
+  return { challenge, signature: signDeviceProof(key, { purpose: "voice_session", challenge }) };
 }
 
 beforeAll(async () => {

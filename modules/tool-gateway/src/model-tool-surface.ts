@@ -53,6 +53,12 @@ export const FORBIDDEN_MODEL_TOOL_IDS: ReadonlyArray<string> = [
   "postgres_ops",
   "finance",
   "mcp_zapier",
+  // WP-SECFIX10 G5 (F9-4), BROWSER_MODEL_SURFACE_BLOCKED_UNTIL_URL_EXFIL_DECISION: `browser` kan IKKE åpnes for modellen før «URL som
+  // datautvei» er avgjort i en NAVNGITT beslutning (D-id). Åpent: verktøyet er klasse A med FRI URL (`integrations.ts`, navigate/
+  // extract_text/screenshot), altså en bekreftelsesfri GET til en vilkårlig offentlig vert - og en URL kan bære data (sti/søk) ut etter at
+  // ubetrodd innhold er lest. Avgjørelsen må dekke (1) hvilken risikoklasse en URL-henting med modellvalgt URL har, og (2) egress-policy
+  // (tillatt-liste over verter eller bekreftelse/taint-krav) FØR noen oppføring legges i en modellflate. Den samme blokkeringen gjelder
+  // `OWNER_ONLY_NAMESPACES` i tool-manifest.ts. Vakt: `test/secfix10-browser-model-guard.test.ts`. Ingen kode åpner dette i dag.
   "browser",
   "incidents",
   "governance",

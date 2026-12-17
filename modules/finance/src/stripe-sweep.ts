@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds, redactForLog } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import type { FinanceService } from "./service.ts";
 import type { StripeProviderAnomalyDetectionResult } from "./types.ts";
 
@@ -22,15 +22,18 @@ export interface StripePaymentSyncResult {
  * kjører samme morgen.
  */
 export async function runStripePaymentSyncForAllTenants(pool: pg.Pool, financeService: FinanceService, failures?: SweepFailureCollector): Promise<Record<string, StripePaymentSyncResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("stripe-payment-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, StripePaymentSyncResult> = {};
   for (const tenantId of tenantIds) {
     try {
-      const sync = await financeService.syncPendingStripePayments(tenantId, "business");
-      // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid ({synced:0, failed:n}) skal ikke bokføres som en fullført dag.
-      if (sync.failed > 0) failures?.record(tenantId, `${sync.failed} betaling(er) kunne ikke synkes`, "payments");
-      const anomalies = await financeService.runProviderAnomalyDetection(tenantId, "business");
-      results[tenantId] = { sync, anomalies };
+      await inOrgRuntime("stripe-payment-sync", tenantId, async () => {
+        const sync = await financeService.syncPendingStripePayments(tenantId, "business");
+        // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid ({synced:0, failed:n}) skal ikke bokføres som en fullført dag.
+        if (sync.failed > 0) failures?.record(tenantId, `${sync.failed} betaling(er) kunne ikke synkes`, "payments");
+        const anomalies = await financeService.runProviderAnomalyDetection(tenantId, "business");
+        results[tenantId] = { sync, anomalies };
+      });
     } catch (err) {
       // Én tenant sin sveip-feil skal aldri velte hele sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).

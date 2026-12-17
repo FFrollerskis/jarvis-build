@@ -106,6 +106,8 @@ export const NON_EGRESS_HOSTS: readonly string[] = [
   "homeassistant.local",
   "example.com",
   "evil.example",
+  // eksempelopprinnelse i dokumentasjonskommentarer for opprinnelsespolicyen i Voice Gateway (`apps/voice-gateway/src/origin-policy.ts`, `server.ts`): ingen utgående kall
+  "jarvis.example.test",
   "allowed.test",
   "quarantine.invalid",
   "x.no",

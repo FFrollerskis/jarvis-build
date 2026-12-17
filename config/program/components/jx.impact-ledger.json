@@ -33,6 +33,11 @@
   "events_in": [],
   "dependencies": [
     {
+      "component_id": "ev.outcome-ledger",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ua.executive",
       "min": "0.1.0",
       "max": "0.x"

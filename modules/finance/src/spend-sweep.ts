@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds, redactForLog } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import type { SpendService } from "./spend-service.ts";
 import type { SpendAnomalyDetectionResult, SpendSyncResult } from "./spend-types.ts";
 
@@ -26,11 +26,14 @@ export async function runFinanceSpendIntegritySweepForAllTenants(
   spendService: SpendService,
   failures?: SweepFailureCollector
 ): Promise<Record<string, FinanceSpendIntegritySweepResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("finance-spend-integrity-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, FinanceSpendIntegritySweepResult> = {};
   for (const tenantId of tenantIds) {
     try {
-      results[tenantId] = await spendService.runFullSweep(tenantId, "business");
+      await inOrgRuntime("finance-spend-integrity-sweep", tenantId, async () => {
+        results[tenantId] = await spendService.runFullSweep(tenantId, "business");
+      });
     } catch (err) {
       // Én tenant sin sveip-feil skal aldri velte hele sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).

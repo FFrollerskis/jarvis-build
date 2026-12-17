@@ -175,6 +175,7 @@ export const MAINTENANCE_JOBS: readonly string[] = Object.freeze([
   "business-scoring-recalc",
   "connector-health-sweep",
   "conversation-graph-sync",
+  "evolution-outcome-ledger-sweep",
   "evolution-radar-sweep",
   ...FINANCE_JOBS,
   "growth-action-recommendation-sweep",

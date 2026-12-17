@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { SnapshotMediaType } from "./image.ts";
@@ -73,6 +74,20 @@ export const DEFAULT_MAX_STORED_SNAPSHOT_BYTES = 2 * 1024 * 1024 * 1024;
 /** Alle bildenøkler ligger under denne undermappen av lagringsroten (`snapshots/<tenant-hash>/<snapshot_id>`, se `storageKeyFor`). Temp-sveipet går KUN her (review delta2 B LOW-E3). */
 export const SNAPSHOT_KEY_PREFIX = "snapshots";
 
+/**
+ * WP-MC8b (DA3): tilhører lagringsnøkkelen DENNE tenanten? Nøkler bygges alltid av Jarvis som `snapshots/<sha256(tenant)[:16]>/<snapshot_id>` (`storageKeyFor`). `StorageAdapter` har én felles rot og kjenner ikke
+ * tenanter, og `storage_key` i raden (og CHECK-en i 134) beviser kun at nøkkelen har en TRYGG FORM - ikke at den peker på tenantens EGET objekt. En rad hvis nøkkel peker inn i en annen tenants prefiks (en manipulert
+ * rad, en feil gjenoppretting) ville ellers latt lesingen servere en annen tenants bildebytes (sha256/lengde i den samme raden er ikke en uavhengig kontroll). Prefikset sammenlignes SEGMENT for segment (fast
+ * lengde + skilletegn), aldri med en løs `startsWith` på tenant-id-en, og resten må være ÉTT segment.
+ */
+export function snapshotKeyBelongsToTenant(key: unknown, tenantId: unknown): boolean {
+  if (typeof key !== "string" || typeof tenantId !== "string" || tenantId.length === 0) return false;
+  const prefix = `${SNAPSHOT_KEY_PREFIX}/${createHash("sha256").update(tenantId).digest("hex").slice(0, 16)}/`;
+  if (!key.startsWith(prefix)) return false;
+  const rest = key.slice(prefix.length);
+  return rest.length > 0 && !rest.includes("/");
+}
+
 /** Kort, stabil feilkode for gravsteiner (aldri meldingstekst - den kan inneholde stier). */
 export function storageErrorCode(err: unknown): string {
   const code = (err as { code?: unknown } | null)?.code;
@@ -84,13 +99,15 @@ export function storageErrorCode(err: unknown): string {
 
 export class VisionSnapshotService {
   private readonly maxStoredBytes: number;
+  private readonly guard: RetrievalGuard;
 
   constructor(
     private readonly pool: pg.Pool,
     private readonly storage: StorageAdapter,
     private readonly vision: VisionService,
-    options: { maxStoredBytes?: number } = {}
+    options: { maxStoredBytes?: number; guard?: RetrievalGuard } = {}
   ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
     this.maxStoredBytes = options.maxStoredBytes ?? DEFAULT_MAX_STORED_SNAPSHOT_BYTES;
     if (!Number.isFinite(this.maxStoredBytes) || this.maxStoredBytes <= 0) throw new Error("vision_snapshot_quota_invalid");
   }
@@ -169,7 +186,8 @@ export class VisionSnapshotService {
   async getMetadata(tenantId: string, memorySpace: MemorySpace, personId: string, snapshotId: string): Promise<VisionSnapshotRow | null> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT * FROM vision_snapshots WHERE tenant_id = $1 AND person_id = $2 AND snapshot_id = $3`, [tenantId, personId, snapshotId]);
-      return (rows[0] as VisionSnapshotRow | undefined) ?? null;
+      // WP-MC8b (DA2): metadataraden valideres mot forespurt tenant/rom/person FØR den returneres (rommet håndheves ellers bare av RLS).
+      return this.guard.admit(rows as VisionSnapshotRow[], { entry: "vision:VisionSnapshotService.getMetadata", tenantId, spaces: [memorySpace], person: personId })[0] ?? null;
     });
   }
 
@@ -177,6 +195,11 @@ export class VisionSnapshotService {
   async read(tenantId: string, memorySpace: MemorySpace, personId: string, snapshotId: string): Promise<{ bytes: Uint8Array; media_type: SnapshotMediaType; sha256: string } | null> {
     const row = await this.getMetadata(tenantId, memorySpace, personId, snapshotId);
     if (!row || row.state !== "stored" || row.storage_backend !== this.storage.backend) return null;
+    // WP-MC8b (DA3): lagringsnøkkelen i raden må ligge i tenantens EGET prefiks - ellers leses aldri objektet (stille `null`, kode i loggen, aldri nøkkelen eller bytes).
+    if (!snapshotKeyBelongsToTenant(row.storage_key, tenantId)) {
+      console.error(JSON.stringify({ msg: "vision_snapshot_foreign_storage_key" }));
+      return null;
+    }
     let bytes: Uint8Array | null;
     try {
       bytes = await this.storage.get(row.storage_key, row.byte_length + 1);
@@ -253,6 +276,9 @@ export class VisionSnapshotService {
       if (batch.length === 0) break;
       for (const tombstone of batch) {
         try {
+          // WP-MC8b fiksrunde 1 (F8, reviewer B-M5): `StorageAdapter` har én felles rot og kjenner ikke tenanter. En gravstein (rad) hvis nøkkel peker inn i en ANNEN tenants prefiks (manipulert rad,
+          // feil gjenoppretting) ville slettet den andres bytes. Eierskapet sjekkes FØR `delete`; ved avvik hoppes det over og gravsteinen merkes som feilet (egen kode, resten av batchen fortsetter).
+          if (!snapshotKeyBelongsToTenant(tombstone.storage_key, tenantId)) throw Object.assign(new Error("foreign_storage_key"), { code: "FOREIGN_STORAGE_KEY" });
           await this.storage.delete(tombstone.storage_key);
           await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
             await client.query(`DELETE FROM vision_snapshot_tombstones WHERE tenant_id = $1 AND tombstone_id = $2`, [tenantId, tombstone.tombstone_ref]);
@@ -261,7 +287,8 @@ export class VisionSnapshotService {
         } catch (err) {
           failed += 1;
           const code = storageErrorCode(err);
-          console.error(JSON.stringify({ msg: "vision_tombstone_delete_failed", code }));
+          // kun kode og gravstein-id (aldri nøkkelen eller tenant-id-en): en fremmed nøkkel kan altså spores til raden uten å lekke hva den pekte på
+          console.error(JSON.stringify({ msg: "vision_tombstone_delete_failed", code, tombstone_id: tombstone.tombstone_ref }));
           await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
             await client.query(
               `UPDATE vision_snapshot_tombstones SET attempts = attempts + 1, last_attempt_at = now(), last_error = $3 WHERE tenant_id = $1 AND tombstone_id = $2`,

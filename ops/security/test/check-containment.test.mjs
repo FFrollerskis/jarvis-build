@@ -327,7 +327,10 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
       "modules/core/test/d396-fake-export-guard.test.ts",
       "modules/core/test/wpmc4a-fix1-surfaces.test.ts",
       "modules/core/test/fixtures/secret-sink-baseline.json",
-      "packages/contracts/test/d423-runtime-deps-guard.test.ts"
+      "packages/contracts/test/d423-runtime-deps-guard.test.ts",
+      "modules/core/test/support/mc8b-cache-scan.ts",
+      "modules/core/test/mc8b-cache-register.test.ts",
+      "apps/api/test/secfix2-client-guard.test.ts"
     ]);
     const named = Object.fromEntries(HARNESS_CONFIG_FILES.map((rel) => [rel, `exclude: ["modules/system/test/flows/**"]\n`]));
     expect(violationsFor(named)).toEqual([]);

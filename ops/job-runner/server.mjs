@@ -11,6 +11,7 @@ import { ConfigError } from "./lib/errors.mjs";
 import { readSecretFile } from "./lib/fsutil.mjs";
 import { HostGit } from "./lib/git.mjs";
 import { JobManager } from "./lib/jobs.mjs";
+import { createNetworkGuard } from "./lib/netguard.mjs";
 import { createLogger, SecretRegistry } from "./lib/log.mjs";
 
 /**
@@ -90,7 +91,7 @@ async function prepareSocketPath(path) {
  *   credentials?: import("./lib/credentials.mjs").GitCredentialSource,
  *   testOverrides?: {
  *     remote?: { protocol: "https" | "http", host: string, urlFor?: (slug: string) => string },
- *     allowFile?: boolean, skipUidCheck?: boolean, allowAnyOwner?: boolean,
+ *     allowFile?: boolean, skipUidCheck?: boolean, allowAnyOwner?: boolean, guardOwnerUid?: number, guardNow?: () => number,
  *     now?: () => number, randomId?: () => string, authFailureDelayMs?: number, tokenTimeoutMs?: number, diffEntryBytes?: number
  *   }
  * }} options
@@ -127,8 +128,13 @@ export async function createRunnerService(options) {
     memoryLimit: { prlimitBin: config.prlimitBin, bytes: config.gitMemoryLimitMb * 1024 * 1024 },
     ...(t.diffEntryBytes !== undefined ? { diffEntryBytes: t.diffEntryBytes } : {})
   });
+  // N2: vaktfilen eies av root (`ownerUid` 0); testrigg kan bare bytte eier-uid/klokke her, aldri skru kravet av.
+  const networkGuard = createNetworkGuard({
+    file: config.networkGuardFile, maxAgeMs: config.networkGuardMaxAgeS * 1000, network: config.policy.network,
+    ...(t.guardOwnerUid !== undefined ? { ownerUid: t.guardOwnerUid } : {}), ...(t.guardNow ? { now: t.guardNow } : {})
+  });
   const manager = new JobManager({
-    config, docker, git, credentials, logger,
+    config, docker, git, credentials, logger, networkGuard,
     ...(t.now ? { now: t.now } : {}), ...(t.randomId ? { randomId: t.randomId } : {}), ...(t.tokenTimeoutMs ? { tokenTimeoutMs: t.tokenTimeoutMs } : {})
   });
 
@@ -161,10 +167,15 @@ export async function createRunnerService(options) {
         }
       }
       const dockerVersion = await docker.version();
+      // N4 (I-1): satt = håndheves (fail-closed, som git). Ikke satt = oppstart OK, men en tydelig advarsel i loggen: da er en gammel/sårbar daemon ikke utelukket.
+      if (config.minDockerVersion !== undefined) docker.assertMinVersion(dockerVersion, config.minDockerVersion);
+      else logger.warn("docker_min_version_not_enforced", { docker: dockerVersion.slice(0, 40), hint: "set_runner.min_docker_version" });
       const gitVersion = await git.assertVersion();
       await git.assertMemoryLimit(); // A-F3: prlimit må virke FØR vi tar imot jobber (ellers ville hver publish feilet)
       await manager.prepare();
       await docker.assertNetworkInternal(config.policy.network);
+      // N2: ikke fatalt ved oppstart (timeren kan være litt etter ved boot), men synlig: hver jobb nektes til vaktfilen er fersk.
+      await networkGuard.assertFresh().catch((error) => logger.warn("job_network_guard_stale_at_start", { reason: error instanceof Error && "detail" in error ? String(error.detail) : "unknown" }));
       await loadToken();
 
       // A-F6: socket-sjekken (`another_instance_is_listening`) FØR avstemmingen. Avstemmingen fjerner ALLE containere merket jarvis.role=job og alle jobbkataloger: kjørt av en NEKTET andre instans

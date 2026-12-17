@@ -59,6 +59,18 @@ describe("B: alle modellløkker går via executorFor -> MeshToolExecutor", () =>
     expect(code(read("apps/api/src/main.ts"))).toMatch(/executorFor: \(task, allowed\) => new MeshToolExecutor\(/);
     expect(code(read("apps/api/src/worker-main.ts"))).toMatch(/executorFor: \(task, allowed\) => new MeshToolExecutor\(/);
   });
+
+  it("SECFIX1 (delta-review 2, L-3): bekreftelseslageret (`confirmations`) er koblet i ALLE byggestedene av MeshToolExecutor og i API-serverens deps; fjernes koblingen i komposisjonsroten, blir dette rødt", () => {
+    const main = code(read("apps/api/src/main.ts"));
+    const worker = code(read("apps/api/src/worker-main.ts"));
+    // Tempered dot: ingen annen `new MeshToolExecutor(` mellom byggestedet og `confirmations:`, så pinnen er lokal til hvert sted.
+    const between = String.raw`(?:(?!new MeshToolExecutor\()[\s\S]){0,500}?`;
+    expect(main, "main.ts chat (executorFor: (identity, turn))").toMatch(new RegExp(String.raw`executorFor: \(identity, turn\) => new MeshToolExecutor\(${between}confirmations: confirmationStore\b`));
+    expect(main, "main.ts jobb (executorFor: (task, allowed))").toMatch(new RegExp(String.raw`executorFor: \(task, allowed\) => new MeshToolExecutor\(${between}confirmations: confirmationStore\b`));
+    expect(worker, "worker-main.ts jobb (executorFor: (task, allowed))").toMatch(new RegExp(String.raw`executorFor: \(task, allowed\) => new MeshToolExecutor\(${between}confirmations: new ConfirmationStore\(`));
+    expect(main, "main.ts API-serverens deps (server.ts leser deps.confirmations)").toMatch(/\n\s*confirmations: confirmationStore,\s*\n\s*chatJobs,/);
+    expect(main, "main.ts rådsporten").toMatch(/new CouncilProposalGate\(\{[^}]*\bconfirmations: confirmationStore\b[^}]*\}\)/);
+  });
 });
 
 describe("C: wrapperne erstatter aldri den indre executoren", () => {
