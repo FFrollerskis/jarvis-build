@@ -409,6 +409,46 @@ describe("romskoping i koden, bevist uten RLS (superuser-pool): mutantene SY18 o
   }, 60_000);
 });
 
+describe("kartet over lagrede versjoner (`known`) utelater slettede dokumenter: et tombstonet dokument som dukker opp igjen leses i sin helhet", () => {
+  interface Item { id: string; content: string; version: string }
+  /** En kilde som en ekte kilde med versjonsgenvei: svarer «uendret» KUN når `known` har byte-lik versjon, ellers leser den innholdet. */
+  const honoringKnown = (instance: string, items: () => Item[]): ScriptedSource => {
+    const source = new ScriptedSource(instance);
+    source.onList = (options) => {
+      const records: KnowledgeRecord[] = [];
+      const unchanged: KnowledgeUnchangedRecord[] = [];
+      for (const item of items()) {
+        if (options?.known?.get(item.id) === item.version) unchanged.push(answer(item.id, item.version));
+        else records.push(rec(instance, item.id, item.content, item.version));
+      }
+      return { records, skipped: [], ...(unchanged.length > 0 ? { unchanged } : {}) };
+    };
+    return source;
+  };
+
+  it("a slettes i kilden (tombstone) og er tilbake med SAMME versjonsmarkør: `known` har ikke a, så a leses fullt og reaktiveres i samme runde (ikke et avvist «uendret»-svar)", async () => {
+    const instance = uniq("known-tomb");
+    const alpha: Item = { id: "a", content: "alfa innhold", version: "V1" };
+    const beta: Item = { id: "b", content: "beta innhold", version: "VB1" };
+    let items: Item[] = [alpha, beta];
+    const source = honoringKnown(instance, () => items);
+    expect(await run(source)).toMatchObject({ created: 2, failed: 0 });
+
+    items = [beta];
+    expect(await run(source)).toMatchObject({ tombstoned: 1, unchanged_by_version: 1 });
+    expect(await live(instance)).toEqual(["b"]);
+
+    items = [alpha, beta];
+    const back = await run(source);
+    expect([...(source.listOptions[source.listOptions.length - 1]?.known?.keys() ?? [])], "kartet over lagrede versjoner har kun levende dokumenter").toEqual(["b"]);
+    expect(back).toMatchObject({ reactivated: 1, unchanged_by_version: 1, failed: 0, skipped: 0, tombstoned: 0 });
+    expect(back.version_mismatch).toBeUndefined();
+    expect(await live(instance)).toEqual(["a", "b"]);
+    const stored = await adminPool.query("SELECT content, deleted FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'a'", [T, TYPE, instance]);
+    expect(stored.rows).toEqual([{ content: "alfa innhold", deleted: false }]);
+  }, 60_000);
+});
+
 describe("et «uendret»-svar mot en skriver UTENFOR synken (erasure, en gammel worker uten lås): det andre laget avviser svaret (mutantene SY33, SY34)", () => {
   /** Skrivesetningens lesning av raden (andre lag): kjører etter at første lag (`loadStoredForAnswer`) allerede har godtatt svaret. */
   const secondLayerRead = (text: string): boolean => text.startsWith("select knowledge_document_id, content_hash, deleted, entities_indexed_key from knowledge_documents");
