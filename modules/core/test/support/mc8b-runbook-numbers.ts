@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadIsolationClasses } from "../../../../ops/backup/lib/post-restore-isolation.mjs";
+import { RETRIEVAL_REPORT_DEFAULTS } from "../../src/isolation/retrieval-guard.ts";
 import { loadCacheRegister } from "./mc8b-cache-register.ts";
 import { LOG_BASELINE_PATH, RUNBOOK_PATH, loadMatrix } from "./mc8b-isolation-matrix.ts";
 import { loadRegister } from "./mc8b-retrieval-register.ts";
@@ -12,26 +13,40 @@ import { ROOT } from "./mc8b-retrieval-scan.ts";
  * kilden, eller når det er merket «målt» og uttrykkelig «ikke pinnet». Her er hver tallsetning en mal (`{nøkkel}` = et tall som skal være MÅLT fra repoet), og kontrollen feiler når:
  *  - en mal ikke står i runbooken (en tallsetning kan ikke forsvinne stille; fjerning er en synlig endring av malene her),
  *  - et tall i en mal står annerledes enn det målte (alle forekomster sjekkes, ikke bare den første),
- *  - de to merkingene som gjør de ikke-pinnede målingene ærlige («Om tallene i denne runbooken» og «målt ... ikke pinnet») er borte.
- * Målt: retrieval-registeret (innganger, WIRED/PARTIAL, hvitelistesymboler), loggbaselinen (rå kall og filer), matrisen (flater per status), cache-registeret (HELPER, INSTANCE_BOUND, DEFERRED) og
- * MC8a-manifestet (baseline-unntak minus `tenant_index_missing`, som er ytelse). Gulvet for antall lagringer leses fra den pinnede konstanten i cache-testen (den ER pinnet der).
+ *  - merkingene som gjør de ikke-pinnede målingene ærlige («Om tallene i denne runbooken», «målt ... ikke pinnet» og faktoren i «det doble taket») er borte.
+ * Målt: retrieval-registeret (innganger, WIRED/PARTIAL, hvitelistesymboler), loggbaselinen (rå kall og filer), matrisen (flater per status), cache-registeret (HELPER, INSTANCE_BOUND, DEFERRED),
+ * MC8a-manifestet (baseline-unntak minus `tenant_index_missing`, som er ytelse) og vaktens konstanter (`RETRIEVAL_REPORT_DEFAULTS`: stilleperiode, rate-grense, tak, nedstengingsfrist; fiksrunde 3, F3).
+ * Gulvet for antall lagringer leses fra den pinnede konstanten i cache-testen (den ER pinnet der).
+ * En endret KODEverdi feller kontrollen like mye som en endret runbooktekst: begge sammenlignes med den målte verdien, så teksten og koden kan ikke drive fra hverandre uten at noen ser det.
+ * ENHETER: `{nøkkel}` er et heltall slik runbooken skriver det. `{nøkkel:s}` er SEKUNDER slik runbooken skriver dem (heltall eller desimalkomma, `2,5`), målt mot en verdi i millisekunder (`shutdownDeadlineMs` = 2500).
  * Begrensning: kontrollen ser kun malene under; et nytt tall i en ny setning må få en mal her for å være låst (ellers er det merket «målt» eller fjernet, se hvordan §10 gjør det).
+ * Tall skrevet med ord («det doble taket») leses ikke; faktoren står i en egen merking (`MARKERS`) og er låst av atferdstesten i `mc8b-retrieval-guard-bounds.test.ts`.
  */
 export type FactKey =
   | "total" | "wired" | "rPartial" | "allow"
   | "raw" | "files"
   | "surfaces" | "proven" | "mPartial" | "notBuilt"
   | "helper" | "instanceBound" | "deferred" | "storesFloor"
-  | "known";
+  | "known"
+  // vaktens konstanter: samme navn som feltene i `RETRIEVAL_REPORT_DEFAULTS` (ms der navnet sier det), målt direkte fra konstanten
+  | "coalesceMs" | "maxCoalesceMs" | "maxFullReportsPerWindow" | "windowMs" | "maxPending"
+  | "maxViolationsPerCall" | "maxBuckets" | "maxWindows" | "evictIntervalMs" | "shutdownDeadlineMs";
 export type RunbookFacts = Readonly<Record<FactKey, number>>;
+
+/** Enheten en mal leser: `n` = tallet slik det står; `s` = sekunder (heltall eller desimalkomma) som sammenlignes med en verdi i millisekunder. */
+export type Unit = "n" | "s";
+export interface TemplateGroup {
+  key: FactKey;
+  unit: Unit;
+}
 
 export interface NumberRule {
   id: string;
-  /** Norsk setningsbit slik den står i runbooken; `{nøkkel}` er et tall som skal stemme med det målte. */
+  /** Norsk setningsbit slik den står i runbooken; `{nøkkel}` er et tall som skal stemme med det målte, `{nøkkel:s}` et antall sekunder (se `Unit`). */
   template: string;
 }
 
-/** Hver tallsetning i runbooken (§1, §2, §4, §5, §6, §9, §10, §12). */
+/** Hver tallsetning i runbooken (§1, §2, §4, §5, §6, §9, §10, §12, §12b, §12c). */
 export const NUMBER_RULES: readonly NumberRule[] = [
   { id: "DA2-tabell", template: "`WIRED` for {wired} av {total} innganger; {rPartial} er `PARTIAL`" },
   { id: "DA2-register", template: "{total} innganger (WIRED {wired}, PARTIAL {rPartial})" },
@@ -50,51 +65,87 @@ export const NUMBER_RULES: readonly NumberRule[] = [
   { id: "cache-lagringer", template: "minst {storesFloor} lagringer" },
   { id: "MC8a-unntak-rapport", template: "(i dag {known}; tallet følger MC8a-manifestet" },
   { id: "MC8a-unntak-forventet", template: "isolation.known_exceptions: {known}" },
-  { id: "MC8a-unntak-produksjon", template: "de {known} baseline-unntakene" }
+  { id: "MC8a-unntak-produksjon", template: "de {known} baseline-unntakene" },
+  // Vaktens konstanter (fiksrunde 3, F3): en endret kodeverdi ELLER en endret runbooktekst feller. Hver setning har sin egen mal, slik at ingen av dem kan forsvinne eller drive stille.
+  { id: "guard-stille-og-ventetid", template: "(standard {coalesceMs} ms; øvre ventetid {maxCoalesceMs:s} s)" },
+  { id: "guard-fulle-per-vindu", template: "**{maxFullReportsPerWindow} fulle rapporter per {windowMs:s} s-vindu**" },
+  { id: "guard-ventende-struping", template: "Utestående rapporter har tak på {maxPending};" },
+  { id: "guard-nedstengingsfrist", template: "alle registrerte vakter innen {shutdownDeadlineMs:s} s" },
+  { id: "guard-ventende-tak", template: "Høyst {maxPending} utestående rapporter" },
+  { id: "guard-samlinger", template: "høyst {maxBuckets} samtidige samlede kall" },
+  { id: "guard-vinduer", template: "høyst {maxWindows} samtidige rate-vinduer" },
+  { id: "guard-opprydding", template: "`evictIntervalMs` = {evictIntervalMs:s} s" },
+  { id: "guard-per-kall", template: "holder høyst {maxViolationsPerCall} enkeltovertredelser" },
+  { id: "guard-plasser", template: "én av de {maxFullReportsPerWindow} plassene i vinduet" }
 ];
 
-/** Tekstbiter som gjør de IKKE-pinnede målingene ærlige: uten dem står tallene i §10 som om en test låste dem. */
+/** Tekstbiter som gjør de IKKE-pinnede målingene ærlige: uten dem står tallene i §10 og §12c som om en test låste dem. */
 export const MARKERS: ReadonlyArray<{ id: string; text: string }> = [
   { id: "tallregel", text: "**Om tallene i denne runbooken (fiksrunde 2, F8):**" },
-  { id: "malt-ikke-pinnet", text: "antall symboler med en lesing, målt i fiksrunde 2 og ikke pinnet av noen test" }
+  { id: "malt-ikke-pinnet", text: "antall symboler med en lesing, målt i fiksrunde 2 og ikke pinnet av noen test" },
+  { id: "doble-taket", text: "Faktoren to i «det doble taket» er en kodekonstant i `collect`" }
 ];
 
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Malen som regulært uttrykk (hvert `{nøkkel}` er en tallgruppe) og nøklene i rekkefølge. */
-export function compileTemplate(template: string): { re: RegExp; keys: FactKey[] } {
-  const keys: FactKey[] = [];
+/** Malen som regulært uttrykk (hvert `{nøkkel}` / `{nøkkel:s}` er en tallgruppe), nøklene i rekkefølge og enheten per gruppe. */
+export function compileTemplate(template: string): { re: RegExp; keys: FactKey[]; groups: TemplateGroup[] } {
+  const groups: TemplateGroup[] = [];
   const source = template
-    .split(/(\{[A-Za-z]+\})/)
+    .split(/(\{[A-Za-z]+(?::s)?\})/)
     .map((part) => {
-      const key = /^\{([A-Za-z]+)\}$/.exec(part)?.[1];
-      if (key === undefined) return escapeRe(part);
-      keys.push(key as FactKey);
-      return "(\\d+)";
+      const found = /^\{([A-Za-z]+)(?::(s))?\}$/.exec(part);
+      if (found === null) return escapeRe(part);
+      const unit: Unit = found[2] === "s" ? "s" : "n";
+      groups.push({ key: found[1] as FactKey, unit });
+      return unit === "s" ? "(\\d+(?:,\\d+)?)" : "(\\d+)";
     })
     .join("");
-  return { re: new RegExp(source, "g"), keys };
+  return { re: new RegExp(source, "g"), keys: groups.map((group) => group.key), groups };
 }
 
-/** Malen med tall i stedet for nøklene (brukt av selvtestene til å lage riktig og feil tekst). */
+/** Tallet slik runbooken skriver det, i målets enhet: `n` er heltallet selv, `s` er sekunder (heltall eller desimalkomma) omregnet til millisekunder. */
+export function parseRunbookNumber(raw: string, unit: Unit): number {
+  return unit === "s" ? Math.round(Number(raw.replace(",", ".")) * 1000) : Number(raw);
+}
+
+/** Motsatt vei (selvtestene skriver riktig og feil tekst med den): `2500` i enheten `s` blir `2,5`, `60000` blir `60`. */
+export function renderRunbookNumber(value: number, unit: Unit): string {
+  return unit === "s" ? String(value / 1000).replace(".", ",") : String(value);
+}
+
+/** Tallene i ett treff, i malens rekkefølge og målets enhet. */
+export function readHit(groups: readonly TemplateGroup[], hit: RegExpMatchArray): number[] {
+  return groups.map((group, index) => {
+    const raw = hit[index + 1];
+    if (raw === undefined) throw new Error(`malen har ingen tallgruppe ${index + 1} i treffet «${hit[0]}»`);
+    return parseRunbookNumber(raw, group.unit);
+  });
+}
+
+/** Malen med tall i stedet for nøklene (brukt av selvtestene til å lage riktig og feil tekst); `{nøkkel:s}` skrives i sekunder. */
 export function fillTemplate(template: string, values: Readonly<Partial<Record<FactKey, number>>>): string {
-  return template.replace(/\{([A-Za-z]+)\}/g, (_all, key: string) => String(values[key as FactKey]));
+  return template.replace(/\{([A-Za-z]+)(?::(s))?\}/g, (_all, key: string, unit: string | undefined) => {
+    const value = values[key as FactKey];
+    return value === undefined ? "undefined" : renderRunbookNumber(value, unit === "s" ? "s" : "n");
+  });
 }
 
 /** Alle brudd mellom runbook-teksten og de målte tallene (tom liste = grønt). */
 export function checkRunbookNumbers(runbook: string, facts: RunbookFacts, rules: readonly NumberRule[] = NUMBER_RULES, markers: ReadonlyArray<{ id: string; text: string }> = MARKERS): string[] {
   const problems: string[] = [];
   for (const rule of rules) {
-    const { re, keys } = compileTemplate(rule.template);
+    const { re, groups } = compileTemplate(rule.template);
     const hits = [...runbook.matchAll(re)];
     if (hits.length === 0) {
       problems.push(`${rule.id}: formuleringen «${rule.template}» står ikke i runbooken (en tallsetning kan ikke forsvinne stille; fjern malen i mc8b-runbook-numbers.ts i samme endring)`);
       continue;
     }
     for (const hit of hits) {
-      keys.forEach((key, index) => {
-        const found = Number(hit[index + 1]);
-        if (found !== facts[key]) problems.push(`${rule.id}: runbooken sier ${key}=${found}, målt ${facts[key]} («${hit[0]}»)`);
+      const values = readHit(groups, hit);
+      groups.forEach((group, index) => {
+        const found = values[index];
+        if (found !== facts[group.key]) problems.push(`${rule.id}: runbooken sier ${group.key}=${found}, målt ${facts[group.key]} («${hit[0]}»)`);
       });
     }
   }
@@ -131,7 +182,18 @@ export function measureRunbookFacts(): RunbookFacts {
     deferred: count(cache.org_dependent, (e) => e.status === "DEFERRED"),
     storesFloor: Number(floor),
     // samme utledning som flyt 2: baseline-unntakene minus `tenant_index_missing` (ytelse, bevisst ikke sjekket etter restore)
-    known: count([...loadIsolationClasses().exceptions], (k) => !k.startsWith("tenant_index_missing|"))
+    known: count([...loadIsolationClasses().exceptions], (k) => !k.startsWith("tenant_index_missing|")),
+    // vaktens konstanter leses direkte fra `RETRIEVAL_REPORT_DEFAULTS` (ikke kopiert hit): endrer noen en verdi i koden, feller runbook-kontrollen til teksten er rettet
+    coalesceMs: RETRIEVAL_REPORT_DEFAULTS.coalesceMs,
+    maxCoalesceMs: RETRIEVAL_REPORT_DEFAULTS.maxCoalesceMs,
+    maxFullReportsPerWindow: RETRIEVAL_REPORT_DEFAULTS.maxFullReportsPerWindow,
+    windowMs: RETRIEVAL_REPORT_DEFAULTS.windowMs,
+    maxPending: RETRIEVAL_REPORT_DEFAULTS.maxPending,
+    maxViolationsPerCall: RETRIEVAL_REPORT_DEFAULTS.maxViolationsPerCall,
+    maxBuckets: RETRIEVAL_REPORT_DEFAULTS.maxBuckets,
+    maxWindows: RETRIEVAL_REPORT_DEFAULTS.maxWindows,
+    evictIntervalMs: RETRIEVAL_REPORT_DEFAULTS.evictIntervalMs,
+    shutdownDeadlineMs: RETRIEVAL_REPORT_DEFAULTS.shutdownDeadlineMs
   };
 }
 
