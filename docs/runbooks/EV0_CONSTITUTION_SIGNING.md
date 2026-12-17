@@ -9,6 +9,8 @@ Manifestet ble herdet FØR første signering (versjon 2: kategori-tak for kostna
 Fix-runde 3 la til seks håndhevingsfiler, fix-runde 4 («E3-fullføring») vurderte ALLE pakkene som kom med `main` etter det (S1, MC8a, AUTH2a, T1, MC1a, MC2, MCE0, MC5a m.fl.) og la til de neste, og fix-runde 5 la til de siste fem etter den uavhengige reviewen (identitets-tillitsrøttene for enhetsnøkler og dead man's switch for sikkerhetsalarmen): **sondelisten er nå ENDELIG for versjon 1** (se §1b for det som bevisst ikke er med, og §1c for konsekvensene).
 Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1, 2, 3, 4 og 5) og du har gått gjennom punkt 1b, 1c og 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
 
+**Ny avhengighet (oppdatert 2026-12-17, docs bølge 9): IKKE signer før listen over beskyttede stier er utvidet.** `config/security/` (registeret over rutebremsen) og `apps/api/src/kill-switch-brake.ts` (WP-SECFIX4, D-545) og utfallslagerets filer `modules/outcome-ledger/**` og `apps/api/src/outcome-ledger-wiring.ts` (WP-EV11, D-547) står ikke i `protected_paths` i `config/evolution/constitution.v1.json` (selvmodifikasjonens E3-liste; endringsklasse E3, ikke eierpunkt E3 i eierhandlingene). Utvidelsen er en egen liten pakke som ikke er bestilt; bestillingen er eierens valg (Q-119 pkt 6 (b); `docs/OWNER_ACTIONS_HF1_HF2.md`, N40 og §16.3). Konstitusjonen er fortsatt et usignert utkast, og sonde- og regeltallene i dette dokumentet beskriver manifestet slik det står nå.
+
 ## 1. Lag nøkkelpar (én gang)
 ```
 node ops/security/sign-constitution.mjs keygen ~/jarvis-constitution.key ~/jarvis-constitution.pub.pem
