@@ -89,7 +89,8 @@ describe("dormant og kildevakter", () => {
     expect(main).toContain('readSecretProvider.get("JARVIS_PRODUCT_USAGE_WEBHOOK_SECRET")');
     expect(main).toContain('tenantResolver: () => process.env["JARVIS_PRODUCT_USAGE_TENANT_ID"] ?? null');
     const server = readFileSync(fileURLToPath(new URL("../src/server.ts", import.meta.url)), "utf8");
-    expect(server).toMatch(/"\/webhooks\/product-usage"\s*\n\]\)/); // med i AUTH_ROUTES (streng per-IP-grense)
+    const authRoutes = /const AUTH_ROUTES: ReadonlySet<string> = new Set\(\[[\s\S]*?\n\]\);/.exec(server)?.[0] ?? "";
+    expect(authRoutes).toContain('"/webhooks/product-usage"'); // med i AUTH_ROUTES (streng per-IP-grense)
     for (const f of ["../../../modules/tool-gateway/src/chat-act-tier.ts", "../../../modules/tool-gateway/src/chat-read-tier.ts"]) {
       expect(readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf8")).not.toMatch(/ingest_product_usage|product_usage_webhook|ingestWebhook/);
     }

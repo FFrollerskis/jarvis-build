@@ -593,8 +593,9 @@ describe("D: oppkoblingen (`buildCommsRuntime`) og kildevakter", () => {
 
   it("server.ts: AUTH_ROUTES er uendret (flagg AV = identisk med main), webhook-stiene finnes kun i `COMMS_WEBHOOK_ROUTES`, og eier-ruten kaller gatewayen etter eier- og step-up-portene", () => {
     const server = read("../src/server.ts");
-    expect(server).toMatch(/"\/webhooks\/product-usage"\s*\n\]\)/);
     const authRoutes = /const AUTH_ROUTES: ReadonlySet<string> = new Set\(\[[\s\S]*?\n\]\);/.exec(server)?.[0] ?? "";
+    // de eksisterende rutene er uendret; de fire finans-webhookene kom til i WP-SECFIX6 (R6), uavhengig av kommunikasjonsflagget
+    expect(authRoutes).toMatch(/"\/webhooks\/product-usage",[\s\S]*"\/webhooks\/wallester"\s*\n\]\)/);
     expect(authRoutes).not.toContain("/webhooks/comms");
     expect(server.match(/"\/webhooks\/comms\/[a-z]+"/g)).toHaveLength(4);
     const action = server.slice(server.indexOf('url.pathname === "/comms/action"'));
