@@ -8,20 +8,25 @@ import ts from "typescript";
  * feller en NY slik innsetting i stedet for å stole på at neste leser ser den.
  *
  * Hva skanneren gjør (rene funksjoner, ingen I/O; `scanScript` tar kildeteksten, så omgåelsene kan prøves mot den ekte koden i minnet):
- *  1. Finner hvert innsettingspunkt: `X.innerHTML = / +=`, `X.outerHTML = / +=`, `X.srcdoc =`, objektegenskaper med de navnene, `insertAdjacentHTML(pos, v)`, `document.write/writeln(...)`, `createContextualFragment(v)`, `setHTMLUnsafe(v)`
- *     og `setAttribute("srcdoc", v)`.
+ *  1. Finner hvert innsettingspunkt: `X.innerHTML = / += / ||= / &&= / ??=`, `X.outerHTML = …`, `X.srcdoc = …`, objektegenskaper med de navnene (også med strengnøkkel og beregnet nøkkel som lar seg avgjøre statisk), `insertAdjacentHTML(pos, v)`,
+ *     `document.write/writeln(...)`, `createContextualFragment(v)`, `setHTMLUnsafe(v)`, `setAttribute("srcdoc", v)`, `parseFromString(v, …)` (DOMParser: noder derfra adopteres/importeres senere, så parsingen er innsettingspunktet),
+ *     `execCommand("insertHTML", false, v)`, og skriving via en nøkkel som lar seg avgjøre statisk (`el["innerHTML"] = v`, `const KEY = "innerHTML"; el[KEY] = v`, `el["inner" + "HTML"] = v`) samt destrukturerende tilordning til en slik egenskap.
  *  2. Går gjennom verdiuttrykket og samler «atomene» som IKKE er bevist trygge. Trygt er: bokstavelige strenger/tall/booleans, `escapeHtml(...)`, tallkonverteringer (`Number(...)`, `Math.*`, `parseInt/parseFloat`, `.length`, `.toFixed`),
  *     sammenligninger/boolsk logikk (verdien settes ikke inn), betingelsen i `a ? b : c` (kun grenene settes inn), lokale variabler hvis HVER tilordning er trygg (`const priority = escapeHtml(...)`, `html += ...`), funksjoner i samme fil hvis
- *     HVER `return` er trygg, `arr.map(cb).join("")` hvis `cb` kun returnerer trygge verdier, elementene i en bokstavelig liste, og oppslag i en bokstavelig tabell (verdiene er konstanter uansett nøkkel).
- *     Alt annet (en parameter, `item.reason`, `kr.progress_percent`, et kall til en ukjent funksjon, `tabell[x] || x`) er et atom som MÅ stå på den navngitte listen over rene konstanter/tall i vakten, ellers feiler den.
+ *     HVER `return` er trygg, `arr.map(cb).join("")` hvis `cb` kun returnerer trygge verdier, elementene i en bokstavelig liste (INKLUDERT det som legges til senere: `push`/`unshift`/`splice`/`fill`, `liste[i] = v`, `liste = liste.concat(v)`),
+ *     og oppslag i en bokstavelig tabell (verdiene er konstanter uansett nøkkel).
+ *     Alt annet (en parameter, `item.reason`, `kr.progress_percent`, et kall til en ukjent funksjon, `tabell[x] || x`, en destrukturerende tilordning eller en løkke-tilordning til en variabel som settes inn) er et atom som MÅ stå på den
+ *     navngitte listen over rene konstanter/tall i vakten, ellers feiler den.
  *  3. Samler oppslag i bokstavelige tabeller med en ikke-bokstavelig nøkkel (`TABELL[server.id]`): de må være vokta av `Object.hasOwn` i samme funksjon (en nøkkel som `constructor` gir ellers en funksjon, ikke en verdi).
  *  4. Samler forbudte former (`eval`, `new Function`, `setTimeout("...")`).
  *
- * KJENTE GRENSER (dokumentert, ikke skjult): skriving via en beregnet egenskapsnøkkel (`el[navn] = v` der navnet først er kjent ved kjøring) og via `Reflect.set`/`Object.assign` med en dynamisk nøkkel ses ikke; `.replace(re, fn)`-baserte HTML-bygg er kun
+ * KJENTE GRENSER (dokumentert, ikke skjult; vakten er en snubletråd, ikke et bevis): skriving via en egenskapsnøkkel som først er kjent ved kjøring (`el[navn] = v` der navnet kommer fra data, eller en `let` som bygges opp), via
+ * `Reflect.set`/`Object.defineProperty`/`Object.assign` med en dynamisk nøkkel, indirekte `eval` (`(0, eval)(v)`, `window["ev" + "al"](v)`), dynamisk opprettede script-elementer og `javascript:`-lenker ses ikke; `.replace(re, fn)`-baserte HTML-bygg er kun
  * dekket for de funksjonene som står på listen over betrodde renderere (`renderRich`), og vakten sjekker at de HTML-escaper hele inndataen FØRST. Skanneren erstatter ikke CSP (`script-src 'nonce-…'`), men fjerner grunnen til å stole på den alene.
  */
 
-export type SinkKind = "innerHTML" | "outerHTML" | "srcdoc" | "insertAdjacentHTML" | "document.write" | "createContextualFragment" | "setHTMLUnsafe";
+export type SinkKind =
+  | "innerHTML" | "outerHTML" | "srcdoc" | "insertAdjacentHTML" | "document.write" | "createContextualFragment" | "setHTMLUnsafe" | "parseFromString" | "execCommand";
 
 export interface Atom {
   /** Kildeteksten til operanden (whitespace slått sammen). */
@@ -68,6 +73,10 @@ const NUMERIC_CALLS: ReadonlySet<string> = new Set(["Number", "parseInt", "parse
 const STRING_PRESERVING: ReadonlySet<string> = new Set(["toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "slice", "substring", "substr", "padStart", "padEnd", "repeat", "normalize", "toLocaleUpperCase", "toLocaleLowerCase"]);
 const ARRAY_PRESERVING: ReadonlySet<string> = new Set(["filter", "slice", "sort", "reverse", "concat", "flat"]);
 const DATE_FORMATTERS: ReadonlySet<string> = new Set(["toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toISOString", "toDateString", "toTimeString", "toUTCString"]);
+/** Tilordningsoperatorer som setter verdien på høyresiden inn i målet: `=`, `+=` og de logiske `||=`, `&&=` og `??=`. */
+const VALUE_ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken
+]);
 
 function normalise(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -80,6 +89,8 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
   const forbidden: { what: string; line: number }[] = [];
   const sinkLookupNodes = new Set<ts.Node>();
   const memo = new Map<ts.Node, Atom[] | "pending">();
+  /** Egen hukommelse for lister (en liste leses som liste, ikke som en verdi), så et selvrefererende `rader = rader.concat(x)` ikke går i ring. */
+  const arrayMemo = new Map<ts.Node, Atom[] | "pending">();
 
   const lineOf = (n: ts.Node): number => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const textOf = (n: ts.Node): string => normalise(n.getText(sf));
@@ -167,12 +178,52 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
     return null;
   };
 
-  /** Tilordninger `x = E` / `x += E` til en lokal variabel i hele dens skop. */
+  /** Tilordninger `x = E` / `x += E` / `x ||= E` / `x &&= E` / `x ??= E` til en lokal variabel i hele dens skop. */
   const assignmentsTo = (b: Extract<Binding, { kind: "var" }>, name: string): ts.Expression[] => {
     const out: ts.Expression[] = [];
     const visit = (n: ts.Node): void => {
-      if (ts.isBinaryExpression(n) && ts.isIdentifier(n.left) && n.left.text === name &&
-        (n.operatorToken.kind === ts.SyntaxKind.EqualsToken || n.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken)) out.push(n.right);
+      if (ts.isBinaryExpression(n) && ts.isIdentifier(n.left) && n.left.text === name && VALUE_ASSIGNMENTS.has(n.operatorToken.kind)) out.push(n.right);
+      ts.forEachChild(n, visit);
+    };
+    visit(b.scope);
+    return out;
+  };
+
+  /** Navnene (identifikatorene) en destrukturerende tilordning, `({ a: x, b } = v)` eller `[x, ...y] = v`, skriver til. Egenskapstilganger (`el.x`) er ikke variabler og tas ikke med. */
+  const patternTargetNames = (pattern: ts.Expression, out: Set<string>): void => {
+    const p = skip(pattern);
+    if (ts.isIdentifier(p)) { out.add(p.text); return; }
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) { patternTargetNames(p.left, out); return; } // standardverdi: `{ a: x = 1 }`
+    if (ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) { patternTargetNames(p.expression, out); return; }
+    if (ts.isArrayLiteralExpression(p)) { for (const el of p.elements) patternTargetNames(el, out); return; }
+    if (ts.isObjectLiteralExpression(p)) {
+      for (const prop of p.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) out.add(prop.name.text);
+        else if (ts.isPropertyAssignment(prop)) patternTargetNames(prop.initializer, out);
+        else if (ts.isSpreadAssignment(prop)) patternTargetNames(prop.expression, out);
+      }
+    }
+  };
+
+  /**
+   * Skrivinger til en variabel som ikke er en vanlig tilordning og derfor ikke kan leses som «verdien er E»: en destrukturerende tilordning (`({ v: x } = data)`, `[x] = rows`) og en løkke-tilordning (`for (x of rows)`, `for (x in obj)`).
+   * Hver av dem er et atom (ikke bevist trygt), siden verdien kommer fra høyresiden/listen slik den er ved kjøring.
+   */
+  const opaqueWritesTo = (b: Extract<Binding, { kind: "var" }>, name: string): Atom[] => {
+    const out: Atom[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const l = skip(n.left);
+        if (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l)) {
+          const names = new Set<string>();
+          patternTargetNames(l, names);
+          if (names.has(name)) out.push(atom(n, "destrukturerende tilordning til en variabel som settes inn"));
+        }
+      } else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+        const names = new Set<string>();
+        patternTargetNames(n.initializer, names);
+        if (names.has(name)) out.push(atom(n.expression, "løkke-tilordning til en variabel som settes inn"));
+      }
       ts.forEachChild(n, visit);
     };
     visit(b.scope);
@@ -245,6 +296,60 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
     return null;
   };
 
+  /**
+   * De mulige strengverdiene til et uttrykk når de lar seg avgjøre statisk: bokstaver, en `const` med en slik verdi, `+` av slike, en mal uten ukjente innsatte verdier og `a ? "x" : "y"`. `null` når verdien først er kjent ved kjøring
+   * (da ser skanneren ikke hvilken egenskap som skrives; se «Kjente grenser»).
+   */
+  const staticStrings = (e: ts.Expression, depth = 0): string[] | null => {
+    if (depth > 8) return null;
+    const n = skip(e);
+    if (ts.isStringLiteralLike(n) || ts.isNumericLiteral(n)) return [n.text];
+    if (ts.isTemplateExpression(n)) {
+      let acc: string[] = [n.head.text];
+      for (const span of n.templateSpans) {
+        const values = staticStrings(span.expression, depth + 1);
+        if (values === null) return null;
+        acc = acc.flatMap((prefix) => values.map((v) => `${prefix}${v}${span.literal.text}`));
+        if (acc.length > 64) return null;
+      }
+      return acc;
+    }
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = staticStrings(n.left, depth + 1);
+      const right = staticStrings(n.right, depth + 1);
+      if (left === null || right === null || left.length * right.length > 64) return null;
+      return left.flatMap((l) => right.map((r) => `${l}${r}`));
+    }
+    if (ts.isConditionalExpression(n)) {
+      const whenTrue = staticStrings(n.whenTrue, depth + 1);
+      const whenFalse = staticStrings(n.whenFalse, depth + 1);
+      return whenTrue !== null && whenFalse !== null ? [...whenTrue, ...whenFalse] : null;
+    }
+    if (ts.isIdentifier(n)) {
+      const b = resolve(n);
+      if (b?.kind === "var" && b.isConst && b.decl.initializer && !mutated.has(n.text)) return staticStrings(b.decl.initializer, depth + 1);
+    }
+    return null;
+  };
+
+  /** Innsettings-egenskapene (`innerHTML`, `outerHTML`, `srcdoc`) et uttrykk som nøkkel kan peke på, når nøkkelen lar seg avgjøre statisk. */
+  const sinkNamesOfKey = (key: ts.Expression): SinkKind[] => (staticStrings(key) ?? []).filter((s): s is SinkKind => SINK_PROPS.has(s));
+
+  /** Innsettings-egenskapen et skrivemål (`el.innerHTML`, `el["innerHTML"]`, `el[KEY]`) peker på; tom når målet ikke er en slik egenskap. */
+  const sinkNamesOfTarget = (target: ts.Expression): SinkKind[] => {
+    const t = skip(target);
+    if (ts.isPropertyAccessExpression(t)) return SINK_PROPS.has(t.name.text) ? [t.name.text as SinkKind] : [];
+    if (ts.isElementAccessExpression(t)) return sinkNamesOfKey(t.argumentExpression);
+    return [];
+  };
+
+  /** Egenskapsnavnene en objektliteral-egenskap kan ha: identifikator, streng, tall eller en beregnet nøkkel som lar seg avgjøre statisk. */
+  const propertyNameStrings = (name: ts.PropertyName): string[] => {
+    if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) return [name.text];
+    if (ts.isComputedPropertyName(name)) return staticStrings(name.expression) ?? [];
+    return [];
+  };
+
   /* ------------------------------ atomer ------------------------------ */
   const enclosingFunction = (n: ts.Node): ts.Node => {
     let cur: ts.Node | undefined = n.parent;
@@ -284,15 +389,17 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
     return out;
   };
 
-  const memoised = (key: ts.Node, compute: () => Atom[]): Atom[] => {
-    const hit = memo.get(key);
+  const memoisedIn = (store: Map<ts.Node, Atom[] | "pending">, key: ts.Node, compute: () => Atom[]): Atom[] => {
+    const hit = store.get(key);
     if (hit === "pending") return [];
     if (hit) return hit;
-    memo.set(key, "pending");
+    store.set(key, "pending");
     const value = compute();
-    memo.set(key, value);
+    store.set(key, value);
     return value;
   };
+
+  const memoised = (key: ts.Node, compute: () => Atom[]): Atom[] => memoisedIn(memo, key, compute);
 
   const flat = (list: readonly ts.Expression[]): Atom[] => list.flatMap((e) => atomsOf(e));
 
@@ -314,21 +421,62 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
     return [atom(c, "tilbakekall som ikke kan leses")];
   };
 
+  /** Atomene til verdiene som legges inn i en liste (`push(a, b)`, `concat(x)`, `splice(i, n, a)`, `[a, ...b]`): en spredning (`...b`) legger inn elementene i `b`. */
+  const elementAtoms = (args: readonly ts.Expression[]): Atom[] => args.flatMap((arg) => (ts.isSpreadElement(arg) ? arrayAtoms(arg.expression) : atomsOf(arg)));
+
+  const isNamed = (e: ts.Expression, name: string): boolean => {
+    const s = skip(e);
+    return ts.isIdentifier(s) && s.text === name;
+  };
+
+  /**
+   * Verdiene som legges inn i en lokal liste ETTER at den er opprettet: `liste.push(v)`, `liste.unshift(v)`, `liste.fill(v)`, `liste.splice(i, n, v)` og `liste[i] = v` (også `liste[liste.length] = v`). De blir med i atomene til listen, slik at en rå verdi som
+   * legges inn med `push` ikke slipper forbi bare fordi den bokstavelige startlisten er tom. Navnebasert innenfor variabelens skop (en skygget variabel med samme navn gir høyst et ekstra funn, aldri et glippet).
+   */
+  const arrayMutationAtoms = (b: Extract<Binding, { kind: "var" }>, name: string): Atom[] => {
+    const out: Atom[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n)) {
+        const callee = skip(n.expression);
+        if (ts.isPropertyAccessExpression(callee) && isNamed(callee.expression, name)) {
+          const m = callee.name.text;
+          if (m === "push" || m === "unshift") out.push(...elementAtoms(n.arguments));
+          else if (m === "fill") out.push(...elementAtoms(n.arguments.slice(0, 1)));
+          else if (m === "splice") out.push(...elementAtoms(n.arguments.slice(2)));
+        }
+      } else if (ts.isBinaryExpression(n) && VALUE_ASSIGNMENTS.has(n.operatorToken.kind)) {
+        const l = skip(n.left);
+        if (ts.isElementAccessExpression(l) && isNamed(l.expression, name)) out.push(...atomsOf(n.right));
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(b.scope);
+    return out;
+  };
+
   /** Atomene til en liste (array) som settes inn via `.join(...)` eller `+`. */
   const arrayAtoms = (arr: ts.Expression): Atom[] => {
     const a = skip(arr);
-    if (ts.isArrayLiteralExpression(a)) return a.elements.flatMap((el) => (ts.isSpreadElement(el) ? arrayAtoms(el.expression) : atomsOf(el)));
+    if (ts.isArrayLiteralExpression(a)) return elementAtoms(a.elements);
     if (ts.isCallExpression(a)) {
       const callee = skip(a.expression);
       if (ts.isPropertyAccessExpression(callee)) {
         const m = callee.name.text;
         if (m === "map" && a.arguments[0]) return callbackAtoms(a.arguments[0]);
-        if (ARRAY_PRESERVING.has(m)) return arrayAtoms(callee.expression);
+        if (ARRAY_PRESERVING.has(m)) return [...arrayAtoms(callee.expression), ...(m === "concat" ? elementAtoms(a.arguments) : [])];
       }
     }
     if (ts.isIdentifier(a)) {
       const b = resolve(a);
-      if (b?.kind === "var" && b.decl.initializer) return arrayAtoms(b.decl.initializer);
+      if (b?.kind === "var" && b.decl.initializer) {
+        const init = b.decl.initializer;
+        return memoisedIn(arrayMemo, b.decl, () => [
+          ...arrayAtoms(init),
+          ...assignmentsTo(b, a.text).flatMap((rhs) => arrayAtoms(rhs)),
+          ...arrayMutationAtoms(b, a.text),
+          ...opaqueWritesTo(b, a.text)
+        ]);
+      }
     }
     return [atom(a, "liste som ikke kan leses")];
   };
@@ -373,6 +521,8 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
           const out: Atom[] = [];
           if (b.decl.initializer) out.push(...atomsOf(b.decl.initializer));
           out.push(...flat(assignmentsTo(b, id.text)));
+          out.push(...arrayMutationAtoms(b, id.text));
+          out.push(...opaqueWritesTo(b, id.text));
           return out;
         });
       }
@@ -419,6 +569,7 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
       const recv = skip(callee.expression);
       if (ts.isIdentifier(recv) && (recv.text === "Math" || recv.text === "Number") && !resolve(recv)) return [];
       if (m === "toFixed") return [];
+      if (m === "concat") return [...arrayAtoms(recv), ...elementAtoms(c.arguments)];
       if (m === "join") {
         const sep = c.arguments[0] ? skip(c.arguments[0]) : undefined;
         if (sep && !ts.isStringLiteralLike(sep)) return [atom(sep, "join-skilletegn er ikke en bokstavelig streng")];
@@ -442,8 +593,12 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
     if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n) || ts.isTypeOfExpression(n) || ts.isVoidExpression(n) || ts.isDeleteExpression(n)) return [];
     if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.kind;
-      if (op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) return [...atomsOf(n.left), ...atomsOf(n.right)];
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return atomsOf(n.right); // venstresiden er falsy når den slipper gjennom: false/0/""/null/undefined bærer ikke markup
+      if (
+        op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken ||
+        op === ts.SyntaxKind.PlusEqualsToken || op === ts.SyntaxKind.BarBarEqualsToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken
+      ) return [...atomsOf(n.left), ...atomsOf(n.right)];
+      // venstresiden er falsy når den slipper gjennom: false/0/""/null/undefined bærer ikke markup
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.AmpersandAmpersandEqualsToken) return atomsOf(n.right);
       if (op === ts.SyntaxKind.CommaToken || op === ts.SyntaxKind.EqualsToken) return atomsOf(n.right);
       return []; // sammenligninger, aritmetikk og bitoperasjoner gir tall/boolsk
     }
@@ -458,17 +613,68 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
   }
 
   /* ------------------------------ innsettingspunkter ------------------------------ */
-  const addSink = (kind: SinkKind, node: ts.Node, values: readonly ts.Expression[]): void => {
-    sinks.push({ kind, line: lineOf(node), scope: scopeOf(node), expr: values.map(textOf).join(", "), atoms: values.flatMap((v) => atomsOf(v)) });
+  const addSink = (kind: SinkKind, node: ts.Node, values: readonly ts.Expression[], valueAtoms: (e: ts.Expression) => Atom[] = atomsOf): void => {
+    sinks.push({ kind, line: lineOf(node), scope: scopeOf(node), expr: values.map(textOf).join(", "), atoms: values.flatMap((v) => valueAtoms(v)) });
+  };
+
+  /**
+   * Verdiene en destrukturerende tilordning henter ut: for en bokstavelig kilde (`{ v: x }`, eller en `const` med en slik verdi) er det innholdet i kilden, ellers atomene til kilden slik den står (en parameter eller en global er ikke bevist trygg).
+   * (`atomsOf` på et objekt gir ingen atomer, siden `String(objekt)` ikke har styrbart innhold; ved destrukturering er det derimot egenskapene som kommer ut.)
+   */
+  const destructuredAtoms = (src: ts.Expression, depth = 0): Atom[] => {
+    const s = skip(src);
+    if (ts.isObjectLiteralExpression(s)) {
+      return s.properties.flatMap((p) => {
+        if (ts.isPropertyAssignment(p)) return atomsOf(p.initializer);
+        if (ts.isShorthandPropertyAssignment(p)) return atomsOf(p.name);
+        if (ts.isSpreadAssignment(p)) return depth < 4 ? destructuredAtoms(p.expression, depth + 1) : [atom(p, "spredning som ikke kan leses")];
+        return [];
+      });
+    }
+    if (ts.isIdentifier(s) && depth < 4) {
+      const b = resolve(s);
+      if (b?.kind === "var" && b.isConst && b.decl.initializer && ts.isObjectLiteralExpression(skip(b.decl.initializer)) && !mutated.has(s.text)) return destructuredAtoms(b.decl.initializer, depth + 1);
+    }
+    return atomsOf(s);
+  };
+
+  /** Innsettings-egenskapene en destrukturerende mål-mønster skriver til (`({ v: el.innerHTML } = data)`, `[el.innerHTML] = rader`, `for (el.innerHTML of rader)`). Variabler og andre egenskaper er ikke innsettingspunkter. */
+  const patternSinkKinds = (pattern: ts.Expression, out: SinkKind[] = []): SinkKind[] => {
+    const p = skip(pattern);
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) return patternSinkKinds(p.left, out); // standardverdi: `{ v: el.innerHTML = "" }`
+    if (ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) return patternSinkKinds(p.expression, out);
+    if (ts.isArrayLiteralExpression(p)) { for (const el of p.elements) patternSinkKinds(el, out); return out; }
+    if (ts.isObjectLiteralExpression(p)) {
+      for (const prop of p.properties) {
+        if (ts.isPropertyAssignment(prop)) patternSinkKinds(prop.initializer, out);
+        else if (ts.isSpreadAssignment(prop)) patternSinkKinds(prop.expression, out);
+      }
+      return out;
+    }
+    out.push(...sinkNamesOfTarget(p));
+    return out;
+  };
+
+  /** `execCommand("insertHTML", false, v)` setter inn HTML; andre kommandoer (`copy`, `insertText`) gjør det ikke. En kommando som ikke lar seg avgjøre statisk regnes som innsetting (konservativt). */
+  const insertsHtmlCommand = (command: ts.Expression | undefined): boolean => {
+    const names = command ? staticStrings(command) : null;
+    return names === null || names.some((c) => c.toLowerCase() === "inserthtml");
   };
 
   const visit = (n: ts.Node): void => {
-    if (ts.isBinaryExpression(n) && (n.operatorToken.kind === ts.SyntaxKind.EqualsToken || n.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken)) {
+    if (ts.isBinaryExpression(n) && VALUE_ASSIGNMENTS.has(n.operatorToken.kind)) {
       const l = skip(n.left);
-      const prop = ts.isPropertyAccessExpression(l) ? l.name.text : ts.isElementAccessExpression(l) && ts.isStringLiteralLike(skip(l.argumentExpression)) ? (skip(l.argumentExpression) as ts.StringLiteralLike).text : null;
-      if (prop && SINK_PROPS.has(prop)) addSink(prop as SinkKind, n, [n.right]);
-    } else if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && ts.isIdentifier(n.name) && SINK_PROPS.has(n.name.text)) {
-      addSink(n.name.text as SinkKind, n, [ts.isPropertyAssignment(n) ? n.initializer : n.name]);
+      if (n.operatorToken.kind === ts.SyntaxKind.EqualsToken && (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l))) {
+        for (const kind of patternSinkKinds(l)) addSink(kind, n, [n.right], destructuredAtoms);
+      } else {
+        for (const kind of sinkNamesOfTarget(l)) addSink(kind, n, [n.right]);
+      }
+    } else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+      for (const kind of patternSinkKinds(n.initializer)) addSink(kind, n, [n.expression], destructuredAtoms);
+    } else if (ts.isPropertyAssignment(n)) {
+      for (const name of propertyNameStrings(n.name)) if (SINK_PROPS.has(name)) addSink(name as SinkKind, n, [n.initializer]);
+    } else if (ts.isShorthandPropertyAssignment(n) && SINK_PROPS.has(n.name.text)) {
+      addSink(n.name.text as SinkKind, n, [n.name]);
     } else if (ts.isCallExpression(n)) {
       const callee = skip(n.expression);
       if (ts.isPropertyAccessExpression(callee)) {
@@ -478,8 +684,10 @@ export function scanScript(file: string, text: string, options: ScanOptions = {}
         if (m === "insertAdjacentHTML") addSink("insertAdjacentHTML", n, arg(1));
         else if (m === "createContextualFragment") addSink("createContextualFragment", n, arg(0));
         else if (m === "setHTMLUnsafe") addSink("setHTMLUnsafe", n, arg(0));
+        else if (m === "parseFromString") addSink("parseFromString", n, arg(0));
+        else if (m === "execCommand" && insertsHtmlCommand(n.arguments[0])) addSink("execCommand", n, arg(2));
         else if ((m === "write" || m === "writeln") && ts.isIdentifier(recv) && recv.text === "document") addSink("document.write", n, [...n.arguments]);
-        else if (m === "setAttribute" && n.arguments[0] && ts.isStringLiteralLike(skip(n.arguments[0])) && (skip(n.arguments[0]) as ts.StringLiteralLike).text.toLowerCase() === "srcdoc") addSink("srcdoc", n, arg(1));
+        else if (m === "setAttribute" && n.arguments[0] && (staticStrings(n.arguments[0]) ?? []).some((name) => name.toLowerCase() === "srcdoc")) addSink("srcdoc", n, arg(1));
       } else if (ts.isIdentifier(callee)) {
         if (callee.text === "eval" || callee.text === "Function") forbidden.push({ what: `${callee.text}(...)`, line: lineOf(n) });
         if ((callee.text === "setTimeout" || callee.text === "setInterval") && n.arguments[0]) {

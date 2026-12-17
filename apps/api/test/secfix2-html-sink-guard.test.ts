@@ -324,7 +324,70 @@ describe("W1: positive kontroller: vakten FELLER hver omgåelse (og slipper tryg
     ["rå verdi i et ternært uttrykk (grenene settes inn)", "el.innerHTML = ok ? data.a : 'x';", ["data.a"]],
     ["rå verdi etter ||", "el.innerHTML = (data.a || data.b);", ["data.a", "data.b"]],
     ["en betrodd renderer som IKKE er på listen", "el.innerHTML = renderOther(x.text);", ["renderOther(x.text)"]],
-    ["destrukturert verdi", "const { a } = data; el.innerHTML = a;", ["a"]]
+    ["destrukturert verdi", "const { a } = data; el.innerHTML = a;", ["a"]],
+    // Fiksrunde 1 (F6): innlegging i en liste ETTER at den er opprettet.
+    ["push i en tom liste, så join", "const parts = []; for (const i of data.items) parts.push('<li>' + i.name + '</li>'); el.innerHTML = parts.join('');", ["i.name"]],
+    ["push i en hjelpefunksjon (forEach), så join", "function render(items) { const parts = []; items.forEach((i) => parts.push('<li>' + i.name + '</li>')); return parts.join(''); } el.innerHTML = render(data.items);", ["i.name"]],
+    ["unshift i en liste", "const parts = ['<ul>']; parts.unshift(data.x); el.innerHTML = parts.join('');", ["data.x"]],
+    ["push av en spredning", "const parts = []; parts.push(...rows); el.innerHTML = parts.join('');", ["rows"]],
+    ["splice som setter inn", "const parts = ['a']; parts.splice(1, 0, data.x); el.innerHTML = parts.join('');", ["data.x"]],
+    ["fill med en rå verdi", "const parts = ['a', 'b']; parts.fill(data.x); el.innerHTML = parts.join('');", ["data.x"]],
+    ["indekstilordning liste[liste.length] = v", "const parts = []; parts[parts.length] = data.x; el.innerHTML = parts.join('');", ["data.x"]],
+    ["indekstilordning liste[0] = v", "const parts = ['a']; parts[0] = '<i>' + data.x + '</i>'; el.innerHTML = parts.join('');", ["data.x"]],
+    ["liste = liste.concat(rå)", "let parts = []; parts = parts.concat(['<li>' + data.x + '</li>']); el.innerHTML = parts.join('');", ["data.x"]],
+    ["liste.concat(rå) direkte i innsettingen", "const parts = ['a']; el.innerHTML = parts.concat([data.x]).join('');", ["data.x"]],
+    ["liste = [...liste, rå]", "let parts = []; parts = [...parts, data.x]; el.innerHTML = parts.join('');", ["data.x"]],
+    // Logiske tilordninger.
+    ["variabel ||= rå verdi", "let h = ''; h ||= data.x; el.innerHTML = h;", ["data.x"]],
+    ["variabel ??= rå verdi", "let h = ''; h ??= data.x; el.innerHTML = h;", ["data.x"]],
+    ["variabel &&= rå verdi", "let h = 'a'; h &&= data.x; el.innerHTML = h;", ["data.x"]],
+    ["innerHTML ||= rå verdi", "el.innerHTML ||= data.x;", ["data.x"]],
+    ["innerHTML ??= rå verdi", "el.innerHTML ??= data.x;", ["data.x"]],
+    ["innerHTML &&= rå verdi", "el.innerHTML &&= data.x;", ["data.x"]],
+    ["verdien av `s += rå` brukt som uttrykk", "let s = ''; el.innerHTML = (s += data.x);", ["data.x", "data.x"]],
+    // Destrukturerende tilordning og løkke-tilordning.
+    ["destrukturerende tilordning til variabelen som settes inn", "let h = ''; ({ h } = data); el.innerHTML = h;", ["{ h } = data"]],
+    ["destrukturerende tilordning med nytt navn", "let h = ''; ({ v: h } = data); el.innerHTML = h;", ["{ v: h } = data"]],
+    ["listedestrukturering til variabelen som settes inn", "let h = ''; [h] = data.list; el.innerHTML = h;", ["[h] = data.list"]],
+    ["løkke-tilordning for (h of data.items)", "let h = ''; for (h of data.items) { } el.innerHTML = h;", ["data.items"]],
+    ["løkke-tilordning for (h in data)", "let h = ''; for (h in data) { } el.innerHTML = h;", ["data"]],
+    ["destrukturering rett inn i innerHTML", "({ v: el.innerHTML } = data);", ["data"]],
+    ["listedestrukturering rett inn i innerHTML", "[el.innerHTML] = rows;", ["rows"]],
+    ["destrukturering fra en bokstavelig kilde med rå verdi", "({ v: el.innerHTML } = { v: x.text });", ["x.text"]],
+    ["destrukturering fra en const-kilde med rå verdi", "const src = { v: x.text }; ({ v: el.innerHTML } = src);", ["x.text"]],
+    ["løkke-tilordning rett inn i innerHTML", "for (el.innerHTML of data.items) { }", ["data.items"]],
+    // DOMParser og execCommand.
+    ["DOMParser.parseFromString", "const doc = new DOMParser().parseFromString(data.x, 'text/html'); el.append(...doc.body.childNodes);", ["data.x"]],
+    ["execCommand('insertHTML')", "document.execCommand('insertHTML', false, data.x);", ["data.x"]],
+    ["execCommand med blandet store/små bokstaver", "document.execCommand('InsertHTML', false, data.x);", ["data.x"]],
+    ["execCommand med en kommando som ikke lar seg avgjøre (konservativt)", "function f(cmd) { document.execCommand(cmd, false, data.x); }", ["data.x"]],
+    // Skriving via en nøkkel som lar seg avgjøre statisk.
+    ["const-nøkkel el[KEY]", "const KEY = 'innerHTML'; el[KEY] = data.x;", ["data.x"]],
+    ["sammensatt nøkkel el['inner' + 'HTML']", "el['inner' + 'HTML'] = data.x;", ["data.x"]],
+    ["const-sammensatt nøkkel", "const k = 'inner' + 'HTML'; el[k] = data.x;", ["data.x"]],
+    ["malnøkkel", "const part = 'HTML'; el[`inner${part}`] = data.x;", ["data.x"]],
+    ["betinget nøkkel (en av grenene er innerHTML)", "el[ok ? 'innerHTML' : 'title'] = data.x;", ["data.x"]],
+    ["const-nøkkel til outerHTML med +=", "const KEY = 'outerHTML'; el[KEY] += data.x;", ["data.x"]],
+    ["objektegenskap med strengnøkkel", "Object.assign(el, { 'innerHTML': data.x });", ["data.x"]],
+    ["objektegenskap med beregnet const-nøkkel", "const KEY = 'innerHTML'; Object.assign(el, { [KEY]: data.x });", ["data.x"]],
+    ["objektegenskap med sammensatt beregnet nøkkel", "Object.assign(el, { ['inner' + 'HTML']: data.x });", ["data.x"]],
+    ["setAttribute med srcdoc som const", "const A = 'srcdoc'; frame.setAttribute(A, x.text);", ["x.text"]],
+    ["setAttribute med srcdoc i andre bokstaver", "frame.setAttribute('SrcDoc', x.text);", ["x.text"]],
+    ["objektegenskap som stenografi { innerHTML }", "const innerHTML = data.x; Object.assign(el, { innerHTML });", ["data.x"]],
+    // Samme former som over, men der verdien først leses som tekst (listen blir tekst uten join; verdien av en logisk tilordning brukes som uttrykk) og der målet er en LISTE.
+    ["liste.concat(rå) uten join (listen blir tekst)", "const parts = ['a']; el.innerHTML = parts.concat([data.x]);", ["data.x"]],
+    ["liste.concat(rå verdi) uten join", "const parts = ['a']; el.innerHTML = parts.concat(data.x);", ["data.x"]],
+    ["verdien av `s ||= rå` brukt som uttrykk", "let s = ''; el.innerHTML = (s ||= data.x);", ["data.x", "data.x"]],
+    ["verdien av `s ??= rå` brukt som uttrykk", "let s = ''; el.innerHTML = (s ??= data.x);", ["data.x", "data.x"]],
+    ["verdien av `s &&= rå` brukt som uttrykk", "let s = 'a'; el.innerHTML = (s &&= data.x);", ["data.x"]],
+    ["destrukturerende tilordning til en LISTE som settes inn via join", "let parts = []; ({ parts } = data); el.innerHTML = parts.join('');", ["{ parts } = data"]],
+    ["destrukturerende tilordning med standardverdi", "let h = ''; ({ v: h = 'z' } = data); el.innerHTML = h;", ["{ v: h = 'z' } = data"]],
+    ["listedestrukturering med spredning", "let h = ''; [...h] = data.list; el.innerHTML = h;", ["[...h] = data.list"]],
+    ["objektdestrukturering med rest", "let h = ''; ({ ...h } = data); el.innerHTML = h;", ["{ ...h } = data"]],
+    ["destrukturering med standardverdi inn i innerHTML", "({ v: el.innerHTML = '' } = data);", ["data"]],
+    ["listedestrukturering med spredning inn i innerHTML", "[...el.innerHTML] = rows;", ["rows"]],
+    ["objektdestrukturering med rest inn i innerHTML", "({ ...el.innerHTML } = data);", ["data"]],
+    ["betinget nøkkel der innerHTML står i den ANDRE grenen", "el[ok ? 'title' : 'innerHTML'] = data.x;", ["data.x"]]
   ])("%s", (_name, src, expected) => {
     expect(flagged(src as string)).toEqual(expected);
   });
@@ -350,9 +413,81 @@ describe("W1: positive kontroller: vakten FELLER hver omgåelse (og slipper tryg
     ["fast formatert tid", "el.innerHTML = '<i>' + new Date().toLocaleTimeString('nb-NO') + '</i>';"],
     ["betrodd renderer", "el.innerHTML = renderRich(x.text);"],
     ["textContent er ikke et innsettingspunkt", "el.textContent = x.name;"],
-    ["et tall i tilordningen", "el.innerHTML = '<i>' + (a + 1) * 2 + '</i>';"]
+    ["et tall i tilordningen", "el.innerHTML = '<i>' + (a + 1) * 2 + '</i>';"],
+    // Fiksrunde 1 (F6): de nye formene med TRYGGE verdier (kontroller mot falske positive).
+    ["push/unshift av bokstavelige verdier", "const parts = []; parts.push('<li>a</li>'); parts.unshift('<ul>'); el.innerHTML = parts.join('');"],
+    ["push av escapeHtml-kodede verdier i en løkke", "const parts = []; for (const r of rows) parts.push('<li>' + escapeHtml(r.name) + '</li>'); el.innerHTML = parts.join('');"],
+    ["push av resultatet fra en trygg hjelpefunksjon", "function row(r) { return '<li>' + escapeHtml(r.name) + '</li>'; } const parts = []; for (const r of rows) parts.push(row(r)); el.innerHTML = parts.join('');"],
+    ["liste = liste.concat(trygg)", "let parts = ['a']; parts = parts.concat(['<b>' + escapeHtml(x.t) + '</b>']); el.innerHTML = parts.join('');"],
+    ["indekstilordning av en bokstavelig verdi", "const parts = []; parts[0] = '<b>a</b>'; el.innerHTML = parts.join('');"],
+    ["splice som kun fjerner", "const parts = ['a', 'b']; parts.splice(0, 1); el.innerHTML = parts.join('');"],
+    ["fill med en bokstavelig verdi", "const parts = ['a', 'b']; parts.fill('<hr>'); el.innerHTML = parts.join('');"],
+    ["variabel ||= bokstavelig", "let h = ''; h ||= '<i>x</i>'; el.innerHTML = h;"],
+    ["variabel ??= escapeHtml", "let h = ''; h ??= escapeHtml(x.t); el.innerHTML = h;"],
+    ["innerHTML ||= bokstavelig", "el.innerHTML ||= '<i>x</i>';"],
+    ["innerHTML ??= escapeHtml", "el.innerHTML ??= escapeHtml(x.t);"],
+    ["en destrukturert variabel som IKKE settes inn", "let u = ''; ({ u } = data); el.innerHTML = '<b>x</b>'; el.title = u;"],
+    ["en løkke-tilordning til en variabel som IKKE settes inn", "let k = ''; for (k in data) { } el.innerHTML = '<b>x</b>'; el.title = k;"],
+    ["DOMParser med en bokstavelig streng", "const doc = new DOMParser().parseFromString('<p>a</p>', 'text/html');"],
+    ["execCommand('copy')", "document.execCommand('copy');"],
+    ["execCommand('insertText') setter inn ren tekst", "document.execCommand('insertText', false, data.x);"],
+    ["en const-nøkkel som ikke er et innsettingspunkt (textContent)", "const TEXT = 'textContent'; el[TEXT] = data.x;"],
+    ["en sammensatt nøkkel som ikke er et innsettingspunkt", "el['text' + 'Content'] = data.x;"],
+    ["en const-nøkkel til innerHTML med en bokstavelig verdi", "const KEY = 'innerHTML'; el[KEY] = '<b>x</b>';"],
+    ["en beregnet objektnøkkel som ikke er et innsettingspunkt", "const KEY = 'title'; Object.assign(el, { [KEY]: data.x });"],
+    ["løkke-tilordning av bokstavelige verdier rett inn i innerHTML", "for (el.innerHTML of ['<b>a</b>', '<i>b</i>']) { }"],
+    ["setAttribute med en annen const-nøkkel", "const A = 'title'; frame.setAttribute(A, x.text);"],
+    ["splice som fjerner et variabelt antall (kun innsatte verdier regnes)", "const parts = ['a', 'b']; parts.splice(0, data.n); el.innerHTML = parts.join('');"],
+    ["push i en ANNEN liste enn den som settes inn", "const other = []; other.push(data.x); const parts = ['a']; el.innerHTML = parts.join('');"],
+    ["indekstilordning i en ANNEN liste enn den som settes inn", "const other = []; other[0] = data.x; const parts = ['a']; el.innerHTML = parts.join('');"],
+    ["løkke-tilordning til en ANNEN variabel enn den som settes inn", "let h = '<i>x</i>'; let k = ''; for (k in data) { } el.innerHTML = h; el.title = k;"],
+    ["destrukturerende tilordning til en ANNEN variabel enn den som settes inn", "let h = '<i>x</i>'; let u = ''; ({ u } = data); el.innerHTML = h; el.title = u;"],
+    ["objektegenskap som stenografi med en trygg verdi", "const innerHTML = '<b>x</b>'; Object.assign(el, { innerHTML });"],
+    ["verdien av `s ||= bokstavelig` brukt som uttrykk", "let s = ''; el.innerHTML = (s ||= '<i>x</i>');"],
+    ["liste.concat(trygg) uten join", "const parts = ['a']; el.innerHTML = parts.concat([escapeHtml(x.t)]);"],
+    ["setAttribute med srcdoc og en bokstavelig verdi", "frame.setAttribute('srcdoc', '<p>a</p>');"]
   ])("%s slippes gjennom", (_name, src) => {
     expect(flagged(src as string)).toEqual([]);
+  });
+
+  it("hver av de nye formene gir riktig innsettingstype (kind), og ikke-innsettinger gir ingen", () => {
+    const kinds = (src: string): string[] => scanScript("sample.js", src, { trustedRenderers: ["renderRich"] }).sinks.map((s) => s.kind);
+    expect(kinds("el['innerHTML'] = x;")).toEqual(["innerHTML"]);
+    expect(kinds("const K = 'outerHTML'; el[K] = x;")).toEqual(["outerHTML"]);
+    expect(kinds("el['src' + 'doc'] = x;")).toEqual(["srcdoc"]);
+    expect(kinds("el.innerHTML ||= x; el.innerHTML ??= x; el.innerHTML &&= x;")).toEqual(["innerHTML", "innerHTML", "innerHTML"]);
+    expect(kinds("new DOMParser().parseFromString(x, 'text/html');")).toEqual(["parseFromString"]);
+    expect(kinds("document.execCommand('insertHTML', false, x);")).toEqual(["execCommand"]);
+    expect(kinds("document.execCommand(cmd, false, x);")).toEqual(["execCommand"]);
+    expect(kinds("document.execCommand('copy'); document.execCommand('insertText', false, x);")).toEqual([]);
+    expect(kinds("({ v: el.srcdoc } = d);")).toEqual(["srcdoc"]);
+    expect(kinds("[el.innerHTML, el.outerHTML] = rows;")).toEqual(["innerHTML", "outerHTML"]);
+    expect(kinds("for (el.innerHTML of rows) { }")).toEqual(["innerHTML"]);
+    expect(kinds("Object.assign(el, { ['inner' + 'HTML']: x });")).toEqual(["innerHTML"]);
+    expect(kinds("const innerHTML = x; Object.assign(el, { innerHTML });")).toEqual(["innerHTML"]);
+    expect(kinds("frame.setAttribute('SRCDOC', x);")).toEqual(["srcdoc"]);
+    expect(kinds("el[name] = x; el.title = y; el['text' + 'Content'] = z;")).toEqual([]);
+  });
+
+  it("KJENTE GRENSER (dokumentert i skannerens hode, vakten er en snubletråd og ikke et bevis): former uten statisk svar ses ikke, og hodet sier det", () => {
+    // Skriving via en nøkkel som først er kjent ved kjøring, `Reflect.set`, indirekte eval, et dynamisk script-element og en `javascript:`-lenke. Ses IKKE av skanneren; CSP (script-src med nonce) stopper de som kjører skript.
+    const notSeen = [
+      "function f(name, v) { el[name] = v; }",
+      "let key = 'inner'; key += 'HTML'; el[key] = data.x;",
+      "Reflect.set(el, 'innerHTML', data.x);",
+      "Object.defineProperty(el, 'innerHTML', { value: data.x });",
+      "(0, eval)(data.x);",
+      "window['ev' + 'al'](data.x);",
+      "const s = document.createElement('script'); s.textContent = data.x; document.head.appendChild(s);",
+      "const a = document.createElement('a'); a.href = data.url; document.body.appendChild(a);"
+    ];
+    for (const src of notSeen) {
+      const scan = scanScript("sample.js", src);
+      expect(scan.sinks.flatMap((s) => s.atoms), src).toEqual([]);
+      expect(scan.forbidden, src).toEqual([]);
+    }
+    const header = readFileSync(fileURLToPath(new URL("./support/html-sink-ast.ts", import.meta.url)), "utf8");
+    for (const word of ["KJENTE GRENSER", "Reflect.set", "indirekte `eval`", "script-elementer", "javascript:", "snubletråd"]) expect(header, word).toContain(word);
   });
 
   it("forbudte former felles: eval, new Function og setTimeout med streng", () => {
