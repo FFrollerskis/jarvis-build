@@ -11,6 +11,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding, withMemoryTransaction } from "@jarvis/memory";
 import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
 import {
+  FULL_RESYNC_CLOCK_SKEW_MS,
   PgKnowledgeSyncStateStore,
   SyncStateRejectedError,
   findState,
@@ -343,7 +344,10 @@ describe("miljøbryterne og forfallsreglene", () => {
     expect(isFullResyncDue(now, hoursAgo(500), false, 168)).toBe(true);
     expect(isFullResyncDue(now, null, false, 168)).toBe(true);
     expect(isFullResyncDue(now, hoursAgo(1), true, 168)).toBe(true);
-    expect(isFullResyncDue(now, new Date(now.getTime() + 60_000), false, 168)).toBe(true);
+    // Klokkeavvik: en databaseklokke noen sekunder foran regnes som «nå» (ikke forfalt), men et tydelig fremtidig tidspunkt (over 5 minutter) stoles ikke på.
+    expect(isFullResyncDue(now, new Date(now.getTime() + 60_000), false, 168)).toBe(false);
+    expect(isFullResyncDue(now, new Date(now.getTime() + FULL_RESYNC_CLOCK_SKEW_MS), false, 168)).toBe(false);
+    expect(isFullResyncDue(now, new Date(now.getTime() + FULL_RESYNC_CLOCK_SKEW_MS + 1), false, 168)).toBe(true);
     expect(isFullResyncDue(now, hoursAgo(2), false, 1)).toBe(true);
   });
 });

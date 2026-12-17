@@ -288,14 +288,17 @@ export class PgKnowledgeSyncStateStore implements KnowledgeSyncStateStore {
   }
 }
 
+/** Så mye en databaseklokke kan gå foran arbeiderens klokke uten at et målepunkt regnes som «i fremtiden» (`full_listing_at` settes av databasen, `now` kommer fra arbeideren). */
+export const FULL_RESYNC_CLOCK_SKEW_MS = 5 * 60_000;
+
 /**
- * Er en FULL innholdslesing forfalt? Ja når tilstanden er ugyldig, når det aldri har vært en full lesing, når den er eldre enn `hours` - og når tidspunktet ligger i fremtiden (klokken har gått bakover: da er alderen ukjent, og ukjent alder stoles ikke på).
- * Leverandørens endringsmarkør er IKKE verifisert å endre seg ved HVER innholdsendring; den tvungne fulle lesingen er det som begrenser skaden hvis den ikke gjør det.
+ * Er en FULL innholdslesing forfalt? Ja når tilstanden er ugyldig, når det aldri har vært en full lesing, når den er eldre enn `hours` - og når tidspunktet ligger tydelig i fremtiden (mer enn `FULL_RESYNC_CLOCK_SKEW_MS`: klokken har gått bakover, alderen er
+ * ukjent, og ukjent alder stoles ikke på). Leverandørens endringsmarkør er IKKE verifisert å endre seg ved HVER innholdsendring; den tvungne fulle lesingen er det som begrenser skaden hvis den ikke gjør det.
  */
 export function isFullResyncDue(now: Date, fullListingAt: Date | null, invalid: boolean, hours: number): boolean {
   if (invalid || fullListingAt === null) return true;
   const ageMs = now.getTime() - fullListingAt.getTime();
-  return !(ageMs >= 0 && ageMs < hours * 3_600_000);
+  return !(ageMs >= -FULL_RESYNC_CLOCK_SKEW_MS && ageMs < hours * 3_600_000);
 }
 
 /** Det tjenesten (og e-posthåndtereren) får: porten + intervallet. Utelatt = tilstanden er AV og synken er byte-lik før denne pakken. */
