@@ -48,7 +48,7 @@ export function actorMetaOf(actor: ActorInput): ActorMeta {
  *  - `MAX_DRAFT_ARRAY` er den høyeste listegrensen i pakkeskjemaet (claims); en test leser skjemaet og feiler om en grense ligger over.
  *  - `MAX_DRAFT_DEPTH` er hemmelighetsskannerens dybdegrense (en test leser den), og `MAX_DRAFT_NODES` er skannerens nodegrense. Skanneren teller kun beholdere og tall i lister, ikke strengblader; her telles ALLE verdier, så taket binder også kompileringen,
  *    som koster i størrelsesorden ti mikrosekunder per strengnode (målt).
- * En pakke som skjemaet og taket på kanonisk tekst tillater, avvises ikke av disse: den største målte (5000 minimale claims) har ca. 90 000 verdier.
+ * En realistisk pakke avvises ikke av disse: den største målte (5000 minimale claims) har ca. 90 000 verdier. En kunstig tett eller duplikatrik pakke (tall koster bare to byte hver i kanonisk tekst) kan likevel overstige `MAX_DRAFT_NODES` og avvises som `pack_too_large` med detalj `nodes`: grensen er bevisst (lead-beslutning), ikke en garanti om at alt som var gyldig før den kom fortsatt godtas.
  */
 export const MAX_PACK_CLAIMS = 5000;
 export const MAX_PACK_SOURCES = 2000;
