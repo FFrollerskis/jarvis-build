@@ -241,9 +241,11 @@ export const SYSTEM_PRELOAD_FILE = "modules/system/src/preload/sys-preload.mjs";
 export const HARNESS_AWARE_FILES = [SYSTEM_PRELOAD_FILE, "ops/security/check-containment.mjs", "ops/security/test/check-containment.test.mjs"];
 /**
  * Root/program configuration that MAY name the harness package by path (lint override, vitest include/exclude of its tests, the program-index
- * component for the harness) without wiring it into anything. Exact paths; these files are still checked for a NODE_OPTIONS preload.
+ * component for the harness) without wiring it into anything, and the one repo-wide source guard that pins the harness's three exact exemptions
+ * (`modules/core/test/wpmc13a-structure-guard.test.ts`, compared as an equal list so any new entry fails). Exact paths; these files are still
+ * checked for a NODE_OPTIONS preload.
  */
-export const HARNESS_CONFIG_FILES = ["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json"];
+export const HARNESS_CONFIG_FILES = ["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json", "modules/core/test/wpmc13a-structure-guard.test.ts"];
 /** The harness is named by its preload, its package, its directory, or a relative sibling path from another package (`../../system/src/...`). */
 const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])|(?<![\w.-])(?:\.\.\/)+system\/(?:src|test)\//;
 /**

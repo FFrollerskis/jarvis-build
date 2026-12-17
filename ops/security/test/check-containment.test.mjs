@@ -318,7 +318,7 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
   });
 
   it("konfigurasjonsfilene som får nevne harnessen er en eksakt liste, og de får likevel ikke laste en preload", () => {
-    expect(HARNESS_CONFIG_FILES).toEqual(["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json"]);
+    expect(HARNESS_CONFIG_FILES).toEqual(["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json", "modules/core/test/wpmc13a-structure-guard.test.ts"]);
     const named = Object.fromEntries(HARNESS_CONFIG_FILES.map((rel) => [rel, `exclude: ["modules/system/test/flows/**"]\n`]));
     expect(violationsFor(named)).toEqual([]);
     const preload = violationsFor({ "vitest.config.ts": "NODE_OPTIONS=--import ./x.mjs\n" });
