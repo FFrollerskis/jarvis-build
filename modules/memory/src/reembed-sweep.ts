@@ -38,8 +38,8 @@ export async function runMemoryReembedSweepForAllTenants(
   const summary: ReembedSweepSummary = { embeddedByTenant: {}, failed: [], truncated: false };
   let remaining = maxRows;
 
-  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Vektorfyllingen går gjennom en embedding-leverandør (lokal), så sveipet er `uses_model` i registeret: en ekstern org
-  // tas ikke med i `enforce` (en policy-ekskludert org er IKKE en feil). Grensen `remaining` sjekkes FØR hver tenant, utenfor kroken.
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Vektorfyllingen går kun gjennom en LOKAL embedding-leverandør (`assertLocalEmbedding` over, første setning), og det er ikke modellegress: sveipet er
+  // `uses_model: false` i registeret (fiksrunde 1, F3), så en ekstern org tas med i `enforce`. En org som policy ekskluderer (A6) er IKKE en feil. Grensen `remaining` sjekkes FØR hver tenant, utenfor kroken.
   const tenantIds = await sweepTargets("memory-reembed-sweep", () => listAllTenantIds(pool, 200));
   for (const tenantId of tenantIds) {
     if (remaining <= 0) { summary.truncated = true; break; }

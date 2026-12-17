@@ -467,14 +467,16 @@ describe("WP-MC9 avgjørelse: fasit-orakel over HELE kryssproduktet", () => {
 
 describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
   const rows = [...SWEEP_REGISTRY.values()];
+  // Fiksrunde 1 (F3): `memory-reembed-sweep` og `vision-maintenance-sweep` er omklassifisert til `uses_model: false` (lokal-kun embedding er ikke modellegress), så de er nå org-interne: tolv, ikke ti.
   const eligibleWhenExternal = new Set([
     "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep",
-    "vision-retention-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "tool-ledger-reconcile"
+    "vision-retention-sweep", "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
   ]);
 
-  it("en ekstern org får akkurat de ti rene org-interne vedlikeholdssveipene og ingen connector-, eier- eller modellsveip", () => {
+  it("en ekstern org får akkurat de tolv rene org-interne vedlikeholdssveipene og ingen connector-, eier- eller modellsveip", () => {
     const included = rows.filter((row) => decideSweepTarget(row, external(), NOT_READ, enforce).kind === "include").map((row) => row.job_name).sort();
     expect(included).toEqual([...eligibleWhenExternal].sort());
+    expect(included).toHaveLength(12);
   });
 
   it("en eierkontrollert org får alle 23 når MC6a er av eller registeret er tomt (legacy)", () => {
@@ -484,18 +486,41 @@ describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
     }
   });
 
-  it("business-tenant uten profil får de samme ti som en ekstern org, og de 13 andre ekskluderes med org_profile_missing", () => {
+  it("business-tenant uten profil får de samme tolv som en ekstern org, og de 11 andre ekskluderes med org_profile_missing", () => {
     const excluded = rows.filter((row) => !eligibleWhenExternal.has(row.job_name));
-    expect(excluded).toHaveLength(13);
+    expect(excluded).toHaveLength(11);
     for (const row of rows) {
       const got = decideSweepTarget(row, noProfile, NOT_READ, enforce);
       expect(got, row.job_name).toEqual(eligibleWhenExternal.has(row.job_name) ? include : exclude("org_profile_missing"));
     }
   });
 
-  it("retensjonssveipene en ekstern org IKKE får er nøyaktig de som bruker modell (memory-retention, vision-maintenance) - de øvrige retensjonssveipene kjører", () => {
+  it("det ENESTE retensjonssveipet en ekstern org IKKE får er memory-retention (LLM-konsolidering); de fem øvrige retensjonssveipene kjører, også vision-maintenance (F3)", () => {
     const retentionNotRun = rows.filter((row) => row.retention && decideSweepTarget(row, external(), NOT_READ, enforce).kind === "exclude").map((row) => row.job_name).sort();
-    expect(retentionNotRun).toEqual(["memory-retention-sweep", "vision-maintenance-sweep"]);
+    expect(retentionNotRun).toEqual(["memory-retention-sweep"]);
+    expect(rows.filter((row) => row.retention)).toHaveLength(6);
+  });
+
+  it("de to omklassifiserte sveipene (F3) følger NØYAKTIG de samme reglene som de andre org-interne: ekskludert kun av A6, aldri av modell, og aldri V3 (ingen connectorer)", () => {
+    for (const name of ["memory-reembed-sweep", "vision-maintenance-sweep"]) {
+      const row = rows.find((r) => r.job_name === name);
+      expect(row, name).toBeDefined();
+      if (row === undefined) continue;
+      for (const env of [off, observe, enforce]) {
+        expect(decideSweepTarget(row, external(), NOT_READ, env), name).toEqual(include);
+        expect(decideSweepTarget(row, noProfile, NOT_READ, env), name).toEqual(include);
+        expect(decideSweepTarget(row, { ...external(), external_in_owner_tenants: true }, NOT_READ, env), name).toEqual(exclude("external_tenant_in_owner_tenants"));
+      }
+      expect(connectionFactsNeeded(row, owned(), enforce), name).toBe(false);
+      expect(decideSweepTarget(row, owned(), DENY, enforce), name).toEqual(include);
+    }
+    // Motvekten: memory-retention er fortsatt modellegress (LLM-kall) og kommer ikke inn.
+    const retention = rows.find((r) => r.job_name === "memory-retention-sweep");
+    expect(retention).toBeDefined();
+    if (retention !== undefined) {
+      expect(decideSweepTarget(retention, external(), NOT_READ, enforce)).toEqual(exclude("external_org_model_egress_unsettled"));
+      expect(decideSweepTarget(retention, noProfile, NOT_READ, enforce)).toEqual(exclude("org_profile_missing"));
+    }
   });
 
   it("de personlige tenantene i alle-katalogen er uberørt for alle 23", () => {

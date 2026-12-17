@@ -16,10 +16,13 @@ import { runActionRecommendationSweepForAllTenants } from "@jarvis/growth";
 import { runSupportInboxSyncForAllTenants } from "@jarvis/support";
 import { runLocationRetentionSweepForAllTenants } from "@jarvis/location";
 import { runHealthRetentionSweepForAllTenants } from "@jarvis/health";
-import { runVisionMaintenanceSweepForAllTenants, runVisionRetentionSweepForAllTenants } from "@jarvis/vision";
-import { runMemoryProfileSweepForAllTenants, runMemoryReembedSweepForAllTenants, runMemoryResensitizeSweepForAllTenants, runMemoryRetentionSweepForAllTenants } from "@jarvis/memory";
+import { VisionService, runVisionMaintenanceSweepForAllTenants, runVisionRetentionSweepForAllTenants, type VisionMaintenanceSummary } from "@jarvis/vision";
+import {
+  LocalHashEmbedding, runMemoryProfileSweepForAllTenants, runMemoryReembedSweepForAllTenants, runMemoryResensitizeSweepForAllTenants, runMemoryRetentionSweepForAllTenants, type EmbeddingProvider
+} from "@jarvis/memory";
 import { runLedgerReconcileForAllTenants } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
+import { buildVisionRuntime } from "../src/vision-runtime.ts";
 import { productionSourceFiles, readRepoFile } from "./support/org-runtime-ast.ts";
 
 /**
@@ -30,7 +33,7 @@ import { productionSourceFiles, readRepoFile } from "./support/org-runtime-ast.t
  * Fire tenanter (fast sett): A = eierkontrollert business, B = ekstern business, N = business uten profil (eierskap ukjent), P = personlig tenant (kun alle-katalogen). Hvert sveip kjøres i åtte scenarioer:
  *  - uten runtime (flagget AV): alle listede tenanter kjører, ingen kontekst, ingen revisjon;
  *  - observe: SAMME resultat som uten runtime (byte for byte), kontekst på hver kropp, `would_exclude` for de som ville blitt ekskludert;
- *  - enforce: kroppen kjører kun for de som tas med; ekskluderte får ingen resultatrad, ingen feil og en `fanout_excluded`-rad i EGEN tenant; de ti rene org-interne sveipene gir et resultat identisk med uten runtime;
+ *  - enforce: kroppen kjører kun for de som tas med; ekskluderte får ingen resultatrad, ingen feil og en `fanout_excluded`-rad i EGEN tenant; de tolv rene org-interne sveipene gir et resultat identisk med uten runtime;
  *  - enforce/observe der B sine fakta ikke lar seg lese (fail closed: kroppen kjører aldri i enforce, feilen bokføres i sveipets EGEN feilkanal; observe endrer ikke utfallet);
  *  - enforce der B blir ekstern ETTER listingen (utdatert liste: det ANDRE håndhevingspunktet stopper kroppen, uten feil og uten resultatrad);
  *  - A6: B er ekstern og står i prosessens owner_tenants (ekskludert fra ALLE sveip, signalet sendes én gang; A, som også står der og er eierkontrollert, røres ikke).
@@ -47,18 +50,21 @@ const P = "t-fan-p";
 const BUSINESS_LIST: readonly string[] = [A, B, N];
 const ALL_LIST: readonly string[] = [A, B, N, P];
 
-/** De ti rene org-interne vedlikeholdssveipene: en ekstern org (og en org uten profil) får dem fortsatt (D-41/D-64: ingen regresjon i org-interne sveip). */
+/**
+ * De tolv rene org-interne vedlikeholdssveipene: en ekstern org (og en org uten profil) får dem (D-41/D-64: ingen regresjon i org-interne sveip). Fiksrunde 1 (F3): `vision-maintenance-sweep` og `memory-reembed-sweep` er med fordi en
+ * LOKAL-KUN embedding ikke er modellegress (`assertLocalEmbedding`); de var `uses_model: true` i første utkast. `memory-retention-sweep` (LLM-konsolidering) er fortsatt modellegress og IKKE med.
+ */
 const INTERNAL: ReadonlySet<string> = new Set([
   "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep", "vision-retention-sweep",
-  "memory-resensitize-sweep", "memory-profile-sweep", "tool-ledger-reconcile"
+  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
 ]);
 
-/** Hvorfor en ekstern org IKKE får de 13 øvrige sveipene (regelrekkefølge: identitet = eier, mottaker = eier, modell, delt credential). */
+/** Hvorfor en ekstern org IKKE får de 11 øvrige sveipene (regelrekkefølge: identitet = eier, mottaker = eier, modell, delt credential). */
 const CODE_FOR_EXTERNAL: Readonly<Record<string, string>> = {
   "finance-reconcile-sweep": "external_org_owner_identity", "business-weekly-brief": "external_org_owner_identity", "situation-sweep": "external_org_owner_identity",
   "stripe-payment-sync": "external_org_shared_credential", "vipps-payment-sync": "external_org_shared_credential", "neonomics-sweep": "external_org_shared_credential", "wallester-sweep": "external_org_shared_credential",
   "business-events-sync": "external_org_shared_credential", "conversation-graph-sync": "external_org_shared_credential", "support-inbox-sync": "external_org_shared_credential",
-  "vision-maintenance-sweep": "external_org_model_egress_unsettled", "memory-retention-sweep": "external_org_model_egress_unsettled", "memory-reembed-sweep": "external_org_model_egress_unsettled"
+  "memory-retention-sweep": "external_org_model_egress_unsettled"
 };
 
 const RETENTION: ReadonlySet<string> = new Set(["business-open-loop-sweep", "health-retention-sweep", "location-retention-sweep", "vision-retention-sweep", "vision-maintenance-sweep", "memory-retention-sweep"]);
@@ -357,6 +363,65 @@ const CASES: readonly Case[] = [
   }
 ];
 
+/**
+ * Fiksrunde 1 (F3): den LETTE vision-kjøringen går gjennom en annen vei enn den fulle (`apps/api/src/vision-runtime.ts`, `lightMaintenance()`, hvert 15. minutt fra en `setInterval`), men er SAMME fan-out-funksjon (`vision-maintenance-sweep`).
+ * Her kjøres den EKTE kjøretiden (`buildVisionRuntime` med `limitedPool` og `runWithDbLimits`) mot den ekte funksjonen, med pool-proxyen som ser hvilke tenanter som LESES; sveipet er kun pakket for å fange sammendraget og valgene det ble
+ * kalt med. En embedding-leverandør som teller kall viser at den lette kjøringen ikke rører embedding for NOEN org. Står utenfor `CASES` (ett tilfelle per registerrad), men kjøres gjennom de SAMME åtte scenarioene og den SAMME `verify`.
+ */
+const VISION_LIGHT: Case = {
+  name: "vision-maintenance-sweep", catalog: "all", run: async (h) => {
+    let embedCalls = 0;
+    const local = new LocalHashEmbedding();
+    const counting: EmbeddingProvider = {
+      model: local.model, dim: local.dim, locality: "local", minSimilarity: local.minSimilarity,
+      embed: async (text: string) => {
+        embedCalls += 1;
+        return local.embed(text);
+      },
+      embedBatch: async (texts: string[]) => {
+        embedCalls += texts.length;
+        return local.embedBatch(texts);
+      }
+    };
+    const seen: Array<{ light?: boolean } | undefined> = [];
+    const captured: { summary?: VisionMaintenanceSummary } = {};
+    const runtime = buildVisionRuntime({
+      pool: h.pool,
+      env: { JARVIS_VISION_ENABLED: "on" } as NodeJS.ProcessEnv,
+      vision: new VisionService(h.pool),
+      gateway: fake({ complete: async () => { throw new Error("gateway_skal_ikke_brukes"); } }),
+      memoryEmbedding: counting,
+      devices: { approverFor: async () => undefined },
+      ownerTenantId: A,
+      secrets: { get: async () => null },
+      ownerControls: { killSwitch: { isActiveDurable: async () => false }, controls: { isFrozenDurable: async () => false, isRevokedDurable: async () => false } },
+      maintenance: {
+        sweep: async (pool, deps, options) => {
+          seen.push(options);
+          captured.summary = await runVisionMaintenanceSweepForAllTenants(pool, deps, options);
+          return captured.summary;
+        }
+      }
+    });
+    if (runtime === null) throw new Error("runtime_null");
+    let thrown: string | undefined;
+    try {
+      await runtime.lightMaintenance();
+    } catch (err) {
+      thrown = (err as Error).message;
+    } finally {
+      runtime.stop();
+    }
+    const summary = captured.summary;
+    if (summary === undefined) throw new Error("sweep_summary_missing");
+    expect(seen).toEqual([{ light: true }]);
+    expect(embedCalls).toBe(0);
+    // `lightMaintenance()` kaster nøyaktig når sveipet bokførte feil (review B-L8): en runtime-feil (`org_facts_unavailable`) er en feil i sammendraget og dermed synlig for timeren i main.ts, aldri en stille hopp-over.
+    expect(thrown).toBe(summary.failed.length > 0 ? `vision_maintenance_failed:${summary.failed.length}` : undefined);
+    return { out: summary, failed: uniqueSorted(summary.failed.map((f) => f.tenant_id)) };
+  }
+};
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Scenarioer, forventninger og kjøring
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -456,13 +521,13 @@ async function execute(c: Case, sc: Scenario): Promise<Run> {
   return { outcome, hits, audit: await auditSince(before), signals, facts };
 }
 
-/** Uten runtime er svaret FASTE sveipets gamle: kjøres kun én gang per sveip (de andre scenarioene sammenlignes mot det). */
-const legacyRuns = new Map<string, Promise<Run>>();
+/** Uten runtime er svaret FASTE sveipets gamle: kjøres kun én gang per tilfelle (de andre scenarioene sammenlignes mot det). Nøkkelen er tilfellet selv, ikke navnet: den lette vision-kjøringen har samme sveipnavn som den fulle. */
+const legacyRuns = new Map<Case, Promise<Run>>();
 const legacyOf = (c: Case): Promise<Run> => {
-  let run = legacyRuns.get(c.name);
+  let run = legacyRuns.get(c);
   if (run === undefined) {
     run = execute(c, { id: "legacy", mode: "legacy" });
-    legacyRuns.set(c.name, run);
+    legacyRuns.set(c, run);
   }
   return run;
 };
@@ -538,7 +603,7 @@ function verify(c: Case, sc: Scenario, run: Run, legacy: Run): void {
     }
   }
 
-  // 7. Byte-identitet: observe endrer aldri utfallet; og i enforce gir de ti rene org-interne sveipene (uten ekskludering og uten utilgjengelige fakta) nøyaktig samme resultat som uten runtime.
+  // 7. Byte-identitet: observe endrer aldri utfallet; og i enforce gir de tolv rene org-interne sveipene (uten ekskludering og uten utilgjengelige fakta) nøyaktig samme resultat som uten runtime.
   const unchanged = sc.mode === "observe" || (sc.mode === "enforce" && INTERNAL.has(c.name) && unavailable.length === 0 && sc.ownerTenants === undefined);
   if (unchanged) expect(JSON.stringify(run.outcome.out)).toBe(JSON.stringify(legacy.outcome.out));
 }
@@ -581,9 +646,9 @@ describe("WP-MC9 fan-out: oppsettet er det forventningene antar", () => {
     for (const c of CASES) expect(c.catalog, c.name).toBe(SWEEP_REGISTRY.get(c.name)?.catalog);
   });
 
-  it("de fastlåste forventningene (ti interne sveip, 13 med kode, retensjon, connectorer) stemmer med registeret og dekker alle 23 uten overlapp", () => {
-    expect(INTERNAL.size).toBe(10);
-    expect(Object.keys(CODE_FOR_EXTERNAL)).toHaveLength(13);
+  it("de fastlåste forventningene (tolv interne sveip, 11 med kode, retensjon, connectorer) stemmer med registeret og dekker alle 23 uten overlapp", () => {
+    expect(INTERNAL.size).toBe(12);
+    expect(Object.keys(CODE_FOR_EXTERNAL)).toHaveLength(11);
     for (const name of SWEEP_NAMES) expect(INTERNAL.has(name) !== (name in CODE_FOR_EXTERNAL), name).toBe(true);
     expect([...RETENTION].sort()).toEqual(SWEEP_NAMES.filter((n) => SWEEP_REGISTRY.get(n)?.retention === true).sort());
     for (const name of SWEEP_NAMES) expect([...(SWEEP_REGISTRY.get(name)?.connector_ids ?? [])], name).toEqual([...(CONNECTORS[name] ?? [])]);
@@ -600,6 +665,50 @@ for (const c of CASES) {
     }
   });
 }
+
+describe("WP-MC9 fan-out: vision-maintenance-sweep, LETT kjøring via kjøretiden (F3, hvert 15. minutt)", () => {
+  for (const sc of SCENARIOS) {
+    it(sc.id, async () => {
+      const run = await execute(VISION_LIGHT, sc);
+      verify(VISION_LIGHT, sc, run, await legacyOf(VISION_LIGHT));
+    });
+  }
+});
+
+describe("WP-MC9 fan-out: fiksrunde 1 (F3), en ekstern org får de to omklassifiserte sveipene (lokal-kun embedding er ikke modellegress) men fortsatt ikke memory-retention (LLM)", () => {
+  const enforce: Scenario = { id: "f3-enforce", mode: "enforce" };
+  const caseOf = (name: string): Case => CASES.find((c) => c.name === name) as Case;
+  const hitTenants = (run: Run): string[] => uniqueSorted(run.hits.map((h) => h.tenant));
+
+  it("enforce: kroppen kjører for A, B (ekstern), N (uten profil) og P i memory-reembed-sweep, vision-maintenance-sweep (full) og vision-maintenance-sweep (lett via kjøretiden), uten én revisjonsrad", async () => {
+    for (const c of [caseOf("memory-reembed-sweep"), caseOf("vision-maintenance-sweep"), VISION_LIGHT]) {
+      const run = await execute(c, enforce);
+      expect(hitTenants(run), c.name).toEqual([A, B, N, P]);
+      expect(run.audit, c.name).toEqual([]);
+      expect(run.outcome.failed, c.name).toEqual([]);
+      for (const hit of run.hits) expect(hit.ctx, `${c.name}: kontekst for ${hit.tenant}`).toMatchObject({ tenant_id: hit.tenant, job_id: c.name });
+    }
+  });
+
+  it("enforce: memory-retention-sweep (LLM-konsolidering) kjører kun for A og P; B ekskluderes med modellkoden og N uten profil, og begge revideres i egen tenant med retensjonsteksten", async () => {
+    const run = await execute(caseOf("memory-retention-sweep"), enforce);
+    expect(hitTenants(run)).toEqual([A, P]);
+    expect(run.audit.map((r) => `${r.tenant_id}|${r.reason}`).sort()).toEqual([`${B}|external_org_model_egress_unsettled`, `${N}|org_profile_missing`].sort());
+    for (const row of run.audit) expect(row.payload).toMatchObject({ retention: true, retention_effect: "not_run", sweep: "memory-retention-sweep" });
+  });
+
+  it("observe: ingenting endres for de to omklassifiserte sveipene (ingen would_exclude-rad, hele listen kjører); memory-retention skriver would_exclude for B og N", async () => {
+    const observe: Scenario = { id: "f3-observe", mode: "observe" };
+    for (const c of [caseOf("memory-reembed-sweep"), caseOf("vision-maintenance-sweep"), VISION_LIGHT]) {
+      const run = await execute(c, observe);
+      expect(hitTenants(run), c.name).toEqual([A, B, N, P]);
+      expect(run.audit, c.name).toEqual([]);
+    }
+    const retention = await execute(caseOf("memory-retention-sweep"), observe);
+    expect(hitTenants(retention)).toEqual([A, B, N, P]);
+    expect(retention.audit.map((r) => `${r.tenant_id}|${r.type}|${r.reason}`).sort()).toEqual([`${B}|org_runtime.would_exclude|external_org_model_egress_unsettled`, `${N}|org_runtime.would_exclude|org_profile_missing`].sort());
+  });
+});
 
 describe("WP-MC9 fan-out: RT5 (ukebriefen leser aldri en ekskludert orgs data)", () => {
   const brief = fake<Parameters<typeof runBusinessWeeklyBriefForAllTenants>[1]>({ execute: async () => ({ ok: true }) });

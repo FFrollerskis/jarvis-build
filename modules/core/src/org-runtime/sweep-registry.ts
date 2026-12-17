@@ -6,9 +6,13 @@ import { SweepFanoutSpecSchema, type SweepFanoutSpec } from "@jarvis/contracts";
  *
  * Hver rad er klassifisert ved å LESE sveipkoden og tjenesten den kaller (ikke gjettet fra navnet); i tvil gjelder den STRENGESTE verdien (`owner_global`, `uses_model: true`, `audience: owner`). Hva klassifiseringen betyr for en EKSTERN org (D-41/D-64: egne org-er beholder dagens fan-out):
  *  - ingen sveip er `per_org` i dag (alle leverandør-credentials er ETT globalt eier-tilkoblet par), så en ekstern org får INGEN connector-sveip etter MC9 (RT4 lukkes som «ingen ekstern org sveipes med eierens credentials», ikke som «ekstern org får egne sveip»);
- *  - en ekstern org får heller ingen sveip som kjører med eierens identitet, sender til eieren eller gjør modellkall (til MC6b er landet);
- *  - en ekstern org får de rene org-interne vedlikeholdssveipene (ingen modell, ingen credentials).
- * RETENSJON: `retention: true` betyr at en ekskludering lar dataene stå uten konsolidering/sletting etter policy for den orgen (memory-retention gjør oppsummering FØR invalidering og kan ikke deles uten å endre semantikken: meldt, ikke ombygget).
+ *  - en ekstern org får heller ingen sveip som kjører med eierens identitet, sender til eieren eller sender innhold til en MODELL (LLM) før MC6b er landet;
+ *  - `uses_model` betyr MODELLEGRESS (innhold sendes til en modell), ikke «bruker en vektortjeneste». En LOKAL-KUN embedding er ikke modellegress: `memory-reembed-sweep` kaller `assertLocalEmbedding` som første setning, og `vision-maintenance-sweep` fyller vektorer kun
+ *    gjennom en lokal-kun leverandør (den lette kjøringen rører ingen embedding). Begge er derfor `uses_model: false` (fiksrunde 1, F3: en bevisst omklassifisering etter lesing av koden, ikke en svekket vakt). Kun `memory-retention-sweep` (LLM-kall for dagssammendrag)
+ *    og `situation-sweep` (valgfri modellassistanse) er `uses_model: true`. Forbehold: lokalitet er leverandørens deklarerte egenskap pluss eierens oppsett; endepunktets privathet kontrolleres ved oppstart kun med `JARVIS_LOCAL_MODEL_URL_GUARD=on` (standard av);
+ *  - en ekstern org får de rene org-interne vedlikeholdssveipene (ingen modellegress, ingen credentials): tolv av de 23.
+ * RETENSJON: `retention: true` betyr at en ekskludering lar dataene stå uten konsolidering/sletting etter policy for den orgen (memory-retention gjør oppsummering FØR invalidering og kan ikke deles uten å endre semantikken: meldt, ikke ombygget). Det er det ENESTE retensjonssveipet en ekstern org mister
+ * ved `enforce` (pluss A6: en ekstern tenant i `owner_tenants` mister ALLE sveip).
  *
  * Alle jobbnavn er det første strengargumentet i `new DailyScheduler(` i `apps/api/src/main.ts`. `vision-maintenance-sweep` er den ENE indirekte koblingen (blokken kaller `visionRuntime.fullMaintenance()`, som kaller funksjonen; den kalles også fra en `setInterval`
  * hvert 15. minutt): derfor `scheduler_link: "indirect"`. Re-embed-sparket 30 s etter oppstart og lettvedlikeholdet dekkes uten en linje i `main.ts`, fordi sveipet navngir seg selv i sin egen fil.
@@ -85,17 +89,17 @@ const ROWS = [
     reason: "Oppbevaring av kamerahendelser per (tenant, space): rene databasesletter (`VisionService(pool)`). Kjører for en ekstern org også."
   },
   {
-    job_name: "vision-maintenance-sweep", fn: "runVisionMaintenanceSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: true, audience: "org_internal", retention: true, scheduler_link: "indirect",
+    job_name: "vision-maintenance-sweep", fn: "runVisionMaintenanceSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: true, scheduler_link: "indirect",
     indirect_via: "apps/api/src/vision-runtime.ts (fullMaintenance og lightMaintenance, den siste også fra en setInterval hvert 15. minutt)",
-    reason: "Vedlikehold av bilder, inventar, opptaksforespørsler og gravsteiner. Den FULLE kjøringen fyller manglende vektorer via embedding-leverandøren (lokal-kun, `assertLocalEmbedding`), derfor `uses_model: true` (strengeste verdi, som memory-reembed); ordrens antakelse «org-internt» er endret etter lesing."
+    reason: "Vedlikehold av bilder, inventar, opptaksforespørsler og gravsteiner. Den FULLE kjøringen fyller manglende vektorer via embedding-leverandøren, som er lokal-kun (`assertLocalEmbedding` i `modules/memory/src/embedding.ts` kaster for en sky-leverandør; `apps/api/src/vision-runtime.ts` slår ellers av vektorene med `vision_embeddings_disabled`); den LETTE kjøringen rører ingen embedding. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett)."
   },
   {
     job_name: "memory-retention-sweep", fn: "runMemoryRetentionSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: true, audience: "org_internal", retention: true, scheduler_link: "direct",
-    reason: "Konsolidering av gamle episodiske minner til dagssammendrag: LLM-kall (`summaries.generateDaily`) FØR originalene invalideres. Kan ikke deles uten å endre semantikken; en ekstern org får derfor ikke konsolideringen før modellegress er avklart (MC6b)."
+    reason: "Konsolidering av gamle episodiske minner til dagssammendrag: LLM-kall (`summaries.generateDaily`) FØR originalene invalideres. Kan ikke deles uten å endre semantikken; en ekstern org får derfor ikke konsolideringen før modellegress er avklart (MC6b) eller en modellfri konsolideringsvariant finnes. Det ENESTE org-interne sveipet som er modellegress."
   },
   {
-    job_name: "memory-reembed-sweep", fn: "runMemoryReembedSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: true, audience: "org_internal", retention: false, scheduler_link: "direct",
-    reason: "Re-embedding av minner som mangler vektor for gjeldende modell: embedding-leverandør (lokal-kun, `assertLocalEmbedding`). Klassifisert som modellbruk (strengeste verdi). Kalles også 30 s etter oppstart (`maxRows: 500`)."
+    job_name: "memory-reembed-sweep", fn: "runMemoryReembedSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",
+    reason: "Re-embedding av minner som mangler vektor for gjeldende modell. `assertLocalEmbedding` (`modules/memory/src/embedding.ts`) er FØRSTE setning i sveipet og kaster `memory_embedding_must_be_local` for en sky-leverandør før noen tenant leses: lokal-kun. Lokal-kun embedding er ikke modellegress: `uses_model: false` (fiksrunde 1, F3; endepunktet er eierens oppsett, kontrollert ved oppstart kun med `JARVIS_LOCAL_MODEL_URL_GUARD=on`). Kalles også 30 s etter oppstart (`maxRows: 500`)."
   },
   {
     job_name: "memory-resensitize-sweep", fn: "runMemoryResensitizeSweepForAllTenants", catalog: "all", identity: "none", credentials: "none", connector_ids: [], uses_model: false, audience: "org_internal", retention: false, scheduler_link: "direct",

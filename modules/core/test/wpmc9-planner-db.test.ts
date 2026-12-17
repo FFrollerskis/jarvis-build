@@ -115,10 +115,13 @@ interface AuditRow { type: string; decision: string | null; reason: string | nul
 const orgAuditRows = async (tenant: string): Promise<AuditRow[]> =>
   (await admin.query("SELECT type, decision, reason, payload, person_id, actor_kind FROM audit_events WHERE tenant_id = $1 AND type LIKE 'org_runtime.%' ORDER BY audit_id", [tenant])).rows;
 
-/** Sveipene en ekstern org (uten modell, identitet, mottaker og credentials) får: de rene org-interne vedlikeholdssveipene. */
+/**
+ * Sveipene en ekstern org (uten modellegress, identitet, mottaker og credentials) får: de tolv rene org-interne vedlikeholdssveipene. Fiksrunde 1 (F3): `memory-reembed-sweep` og `vision-maintenance-sweep` er omklassifisert til
+ * `uses_model: false` (en lokal-kun embedding er ikke modellegress), så de to er med her; `memory-retention-sweep` (LLM-konsolidering) er ikke.
+ */
 const INTERNAL_SWEEPS = [
   "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep", "vision-retention-sweep",
-  "memory-resensitize-sweep", "memory-profile-sweep", "tool-ledger-reconcile"
+  "vision-maintenance-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "memory-reembed-sweep", "tool-ledger-reconcile"
 ].sort();
 
 describe("WP-MC9 planlegger mot DB: testen kjører som runtime-rollen", () => {
@@ -184,7 +187,7 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
     }
   });
 
-  it("alle 23 sveip for alle fire arter: personlig tenant er alltid med; eierkontrollert alltid med (MC6a av); ekstern og uten profil kun for de ti rene org-interne", async () => {
+  it("alle 23 sveip for alle fire arter: personlig tenant er alltid med; eierkontrollert alltid med (MC6a av); ekstern og uten profil kun for de tolv rene org-interne", async () => {
     const { rt } = build();
     const internal: string[] = [];
     for (const [name, row] of SWEEP_REGISTRY) {
@@ -195,6 +198,23 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
       expect(plan.excluded.map((e) => e.tenant_id), name).toEqual(isInternal ? [] : [EXTERNAL, NO_PROFILE]);
     }
     expect(internal.sort()).toEqual(INTERNAL_SWEEPS);
+    expect(INTERNAL_SWEEPS).toHaveLength(12);
+  });
+
+  it("de to omklassifiserte sveipene (F3): en ekstern org og en org uten profil tas med i memory-reembed-sweep og vision-maintenance-sweep mot den ekte radlesingen, og ingen revisjonsrad skrives; memory-retention-sweep ekskluderes fortsatt", async () => {
+    const ext = await business(fresh("f3-ext"), "external");
+    const noProfile = await business(fresh("f3-nop"), null);
+    const { rt } = build();
+    for (const name of ["memory-reembed-sweep", "vision-maintenance-sweep"]) {
+      const plan = await rt.plan(name, [OWNED, ext, noProfile, PERSONAL]);
+      expect(plan.targets, name).toEqual([OWNED, ext, noProfile, PERSONAL]);
+      expect(plan.excluded, name).toEqual([]);
+    }
+    expect(await orgAuditRows(ext)).toEqual([]);
+    expect(await orgAuditRows(noProfile)).toEqual([]);
+    const retention = await rt.plan("memory-retention-sweep", [OWNED, ext, noProfile, PERSONAL]);
+    expect(retention.targets).toEqual([OWNED, PERSONAL]);
+    expect(retention.excluded).toEqual([{ tenant_id: ext, code: "external_org_model_egress_unsettled" }, { tenant_id: noProfile, code: "org_profile_missing" }]);
   });
 
   it("ukjent tenant (ingen rad) er unavailable og blir stående i listen, aldri ekskludert og aldri stille tatt med som personlig", async () => {
@@ -443,14 +463,14 @@ describe("WP-MC9 planlegger mot DB: revisjon i orgens EGEN tenant", () => {
     expect(rows[0]?.payload).toEqual({ mode: "observe", sweep: "wallester-sweep", code: "external_org_shared_credential", environment: "prod", retention: false });
   });
 
-  it("kun de to retensjonssveipene en ekstern org ikke får (memory-retention og vision-maintenance) sier i klartekst at oppbevaringen ikke kjørte; de andre fire retensjonssveipene kjører og skriver ingenting", async () => {
+  it("kun det ene retensjonssveipet en ekstern org ikke får (memory-retention, LLM-konsolidering) sier i klartekst at oppbevaringen ikke kjørte; de andre fem retensjonssveipene (også vision-maintenance, F3) kjører og skriver ingenting", async () => {
     const ext = await business(fresh("rt"), "external");
     const { rt } = build();
     const retention = [...SWEEP_REGISTRY].filter(([, row]) => row.retention).map(([name]) => name);
     expect(retention).toHaveLength(6);
     for (const name of retention) await rt.plan(name, [ext]);
     const rows = await orgAuditRows(ext);
-    expect(rows.map((r) => r.payload["sweep"]).sort()).toEqual(["memory-retention-sweep", "vision-maintenance-sweep"]);
+    expect(rows.map((r) => r.payload["sweep"]).sort()).toEqual(["memory-retention-sweep"]);
     for (const row of rows) {
       expect(row.payload).toMatchObject({ retention: true, retention_effect: "not_run", code: "external_org_model_egress_unsettled" });
       expect(String(row.payload["note"])).toMatch(/ikke/);

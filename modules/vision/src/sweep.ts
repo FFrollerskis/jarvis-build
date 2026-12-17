@@ -132,8 +132,9 @@ export async function runVisionMaintenanceSweepForAllTenants(pool: pg.Pool, deps
     spaces: 0, snapshots_purged: 0, pending_reaped: 0, tombstones_deleted: 0, tombstones_failed: 0, tombstones_stuck: 0, temp_files_purged: 0, temp_files_truncated: false,
     inventory_purged: 0, captures_expired: 0, captures_deleted: 0, vectors_backfilled: 0, failed: []
   };
-  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONS- og vedlikeholdssveip (utløp, gravsteiner, vektorfylling): en policy-ekskludert org (IKKE en feil) får ikke dette
-  // vedlikeholdet i dette sveipet. Skriverestene etter løkka (`purgeStaleTempFiles`) er IKKE org-scopet (lagringen er ikke tenant-delt) og berøres ikke.
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONS- og vedlikeholdssveip (utløp, gravsteiner, vektorfylling) og er `uses_model: false` i registeret (fiksrunde 1, F3): vektorfyllingen i den FULLE
+  // kjøringen går kun gjennom en lokal-kun embedding-leverandør (`VisionEmbeddingService` kaller `assertLocalEmbedding`), og den LETTE kjøringen rører ingen embedding. En ekstern org tas derfor med i `enforce`; en org som policy ekskluderer (A6, IKKE en feil)
+  // får ikke dette vedlikeholdet i dette sveipet. Skriverestene etter løkka (`purgeStaleTempFiles`) er IKKE org-scopet (lagringen er ikke tenant-delt) og berøres ikke.
   const tenantIds = await sweepTargets("vision-maintenance-sweep", () => listAllTenantIds(pool, 200));
   for (const tenantId of tenantIds) {
     try {

@@ -73,8 +73,18 @@ describe("WP-MC9 registeret: klassifiseringen rad for rad (festet)", () => {
     expect(names((row) => row.audience === "owner")).toEqual(["business-weekly-brief", "finance-reconcile-sweep", "situation-sweep"]);
   });
 
-  it("modellbruk (strengeste verdi): situasjon, vision-maintenance, memory-retention og memory-reembed", () => {
-    expect(names((row) => row.uses_model)).toEqual(["memory-reembed-sweep", "memory-retention-sweep", "situation-sweep", "vision-maintenance-sweep"]);
+  it("modellbruk (= modellegress, fiksrunde 1 F3): kun situasjon (valgfri modellassistanse) og memory-retention (LLM-kall); en LOKAL-KUN embedding (memory-reembed, vision-maintenance) er ikke modellegress", () => {
+    expect(names((row) => row.uses_model)).toEqual(["memory-retention-sweep", "situation-sweep"]);
+    for (const name of ["memory-reembed-sweep", "vision-maintenance-sweep"]) {
+      expect(sweepSpec(name)?.uses_model, name).toBe(false);
+      expect(sweepSpec(name)?.reason, name).toContain("assertLocalEmbedding");
+    }
+    expect(sweepSpec("memory-retention-sweep")?.reason).toContain("generateDaily");
+  });
+
+  it("omklassifiseringen (F3) rører kun modellfeltet: begge sveipene beholder retensjon, katalog, identitet, mottaker og credentials", () => {
+    expect(sweepSpec("vision-maintenance-sweep")).toMatchObject({ catalog: "all", identity: "none", credentials: "none", connector_ids: [], audience: "org_internal", retention: true, scheduler_link: "indirect" });
+    expect(sweepSpec("memory-reembed-sweep")).toMatchObject({ catalog: "all", identity: "none", credentials: "none", connector_ids: [], audience: "org_internal", retention: false, scheduler_link: "direct" });
   });
 
   it("delt eier-credential (owner_global): ti sveip, og INGEN er per_org (RT4: ingen ekstern org sveipes med eierens credentials)", () => {

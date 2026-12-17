@@ -83,12 +83,12 @@ describe("avgjørelsestabellen: hva en ekstern org får og ikke får er det avgj
     decideSweepTarget(spec, { tenant_kind: "business", profile, external_in_owner_tenants: false }, CONNECTION_FACTS_NOT_READ, env);
   const external = { ownership_relation: "external", lifecycle_state: "active" } as const;
 
-  it("de ti som en ekstern org får står i avsnittet, og de 13 øvrige har en tabellrad med koden avgjørelsen gir (uten profil: org_profile_missing)", () => {
+  it("de tolv som en ekstern org får står i avsnittet, og de 11 øvrige har en tabellrad med koden avgjørelsen gir (uten profil: org_profile_missing)", () => {
     const includedSpecs = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "include");
     const excluded = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "exclude");
-    expect(includedSpecs).toHaveLength(10);
-    expect(excluded).toHaveLength(13);
-    const text = section("**En ekstern org (og en org uten profil) får disse ti sveipene:**", "RT4 lukkes");
+    expect(includedSpecs).toHaveLength(12);
+    expect(excluded).toHaveLength(11);
+    const text = section("**En ekstern org (og en org uten profil) får disse tolv sveipene:**", "RT4 lukkes");
     // Antallet i teksten er det avgjørelsen gir (ikke et hardkodet tall som kan råtne uten at noen merker det).
     const cut = `De øvrige ${excluded.length} får den IKKE`;
     expect(text, "antallet øvrige sveip i teksten").toContain(cut);
@@ -172,7 +172,7 @@ describe("flagg, tall og filer", () => {
   it("hver testfil dokumentet navngir (`wpmc9-...`) finnes i riktig pakke", () => {
     const where: Record<string, string> = {
       "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
-      "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test"
+      "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test"
     };
     const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThanOrEqual(9);
