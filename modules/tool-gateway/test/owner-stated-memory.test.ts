@@ -47,7 +47,7 @@ describe("MeshToolExecutor: owner_stated settes kun av trusted lag", () => {
   const run = async (userMessage: string | undefined, args: Record<string, unknown>) => {
     const seen: Array<Record<string, unknown>> = [];
     const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
-    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, userMessage === undefined ? undefined : { user_message: userMessage });
+    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, userMessage === undefined ? undefined : { user_message: userMessage, message_origin: "owner_typed" as const });
     await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: args, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
     return seen[0]!;
   };

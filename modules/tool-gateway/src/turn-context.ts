@@ -1,3 +1,4 @@
+import { sanitizeTaintSources } from "@jarvis/core";
 import type { MeshToolMapping } from "./mesh-bridge.ts";
 import {
   SURFACE_LIMITS,
@@ -26,9 +27,22 @@ export class TurnTaint {
   }
 }
 
+/**
+ * WP-SECFIX5 (P3, P10): hvem SKREV teksten turen kjører på.
+ *   - `owner_typed`: eieren skrev meldingen selv (web, Telegram) - eneste opprinnelse der `user_message` bærer eierens ord og kan brukes som «eierens uttrykte ønske».
+ *   - `spoken`: talt tekst (STT-transkripsjon). En bevist ENHET er ikke en bevist TALER (mikrofonen står åpen; andre stemmer og opplesning kommer med): ikke eier-skrevet.
+ *   - `job_prompt`: en bakgrunnsjobbs prompt - skrevet av MODELLEN i en annen tur (og kan ha vært tainted), aldri eierens ord.
+ */
+export type MessageOrigin = "owner_typed" | "spoken" | "job_prompt";
+
 export interface TurnContext {
-  /** Eierens RÅ melding (redigert for hemmeligheter) - trusted: kommer fra grant-autentisert kanal, aldri fra modell/verktøy. */
+  /**
+   * Eierens RÅ melding (redigert for hemmeligheter) - trusted: kommer fra grant-autentisert kanal, aldri fra modell/verktøy. WP-SECFIX5 (P3): fylt KUN når `message_origin === "owner_typed"` (eieren skrev den selv);
+   * for talte turer og bakgrunnsjobber er den tom, så alt som bygger på «eierens melding» (`owner_stated`) ser at teksten IKKE er eierens ord.
+   */
   user_message: string;
+  /** WP-SECFIX5 (P3/P10): hvem skrev teksten turen kjører på. Utelatt (eldre/feilkoblede turer) regnes ikke som eierens ord (fail-closed i `owner_stated`). */
+  message_origin: MessageOrigin;
   surface: Surface;
   taint: TurnTaint;
   limits: SurfaceLimits;
@@ -44,10 +58,54 @@ export interface TurnContext {
 /** Kanaler der selve inputen er upålitelig fra første stund (tale-transkripsjon: STT-feil, omgivelser, andres stemmer). */
 const UNTRUSTED_INPUT_SURFACES: ReadonlySet<Surface> = new Set(["voice"]);
 
+/** Hvem skrev teksten på en flate: tale er talt, bakgrunnsjobber kjører på modellskrevet prompt, alt annet (web, Telegram) skrev eieren selv. */
+export function messageOriginFor(surface: Surface): MessageOrigin {
+  return surface === "voice" ? "spoken" : surface === "background" ? "job_prompt" : "owner_typed";
+}
+
 export function createTurnContext(surface: Surface, userMessage: string): TurnContext {
   const taint = new TurnTaint();
   if (UNTRUSTED_INPUT_SURFACES.has(surface)) taint.mark(`untrusted_input:${surface}`);
-  return { user_message: userMessage, surface, taint, limits: SURFACE_LIMITS[surface], calls: { total: 0 } };
+  const message_origin = messageOriginFor(surface);
+  // WP-SECFIX5 (P3): bare eierens EGNE ord går i `user_message`; talt tekst og jobbprompter er det ikke.
+  return { user_message: message_origin === "owner_typed" ? userMessage : "", message_origin, surface, taint, limits: SURFACE_LIMITS[surface], calls: { total: 0 } };
+}
+
+/** Taint-grunnen som merker at turen starter tainted fordi historikken som sendes til modellen inneholder en merket rad (`messages.tainted`). Kildene er verktøy-id-er eller `input:<flate>`, aldri rå tekst. */
+export const HISTORY_TAINT_PREFIX = "history_taint:";
+
+/**
+ * WP-SECFIX5 (P2): neste tur starter tainted når historikken som sendes til modellen inneholder en merket rad. `sources` er kildene fra de merkede radene (`taint_sources`); ugyldige former droppes (aldri rå tekst inn i en grunn),
+ * og en merket rad uten gyldig kilde gir `history_taint:unknown` (turen blir tainted uansett: fail-closed). Taint kan bare gå EN vei innen en tur.
+ */
+export function markHistoryTaint(taint: TurnTaint, sources: ReadonlyArray<string>): void {
+  const valid = sanitizeTaintSources(sources);
+  if (valid.length === 0) taint.mark(`${HISTORY_TAINT_PREFIX}unknown`);
+  for (const source of valid) taint.mark(`${HISTORY_TAINT_PREFIX}${source}`);
+}
+
+/**
+ * WP-SECFIX5 (P1): proveniensen svaret fra denne turen skal lagres med. `undefined` = turen er ren (raden lagres umerket, NØYAKTIG som før). Ellers tainted, med kildene fra direkte ubetrodd output (`untrusted_output:<id>`),
+ * historikken (`history_taint:<id>`, så taint følger samtalen) og upålitelig input (`untrusted_input:voice` -> `input:voice`). En ukjent grunn gir fortsatt en tainted tur, bare uten kilde.
+ */
+export function taintProvenanceOf(turn: Pick<TurnContext, "taint">): { sources: string[] } | undefined {
+  if (turn.taint.tainted !== true) return undefined;
+  const raw: string[] = [];
+  for (const reason of turn.taint.reasons) {
+    if (reason.startsWith("untrusted_output:")) raw.push(reason.slice("untrusted_output:".length));
+    else if (reason.startsWith(HISTORY_TAINT_PREFIX)) raw.push(reason.slice(HISTORY_TAINT_PREFIX.length));
+    else if (reason.startsWith("untrusted_input:")) raw.push(`input:${reason.slice("untrusted_input:".length)}`);
+  }
+  return { sources: sanitizeTaintSources(raw) };
+}
+
+/**
+ * WP-SECFIX5 (P6): en LEVENDE visning av turen uten eierens ord (`JARVIS_MEMORY_AUTO_APPROVE=false`: da skal executoren aldri kunne regne noe som «eierens uttrykte ønske»). Visningen DELER alt med originalen via prototypen
+ * (taint, tellere, grenser og - viktigst - en `restricted`-lås som settes ETTER at executoren er laget): den gamle kopien `{ ...turn, user_message: "" }` tok et øyeblikksbilde, så en lås satt senere i turen (jobbresultat fra en låst tur,
+ * `RestrictedTurnMarker.lock`) nådde aldri executoren. `user_message` er skrivebeskyttet tom.
+ */
+export function viewWithoutOwnerMessage(turn: TurnContext): TurnContext {
+  return Object.create(turn, { user_message: { value: "", enumerable: true, writable: false, configurable: false } }) as TurnContext;
 }
 
 /**

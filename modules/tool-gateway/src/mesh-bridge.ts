@@ -417,16 +417,25 @@ export function isExecutorConfirmationCard(call: object): boolean { return EXECU
 // Taint-grunnen (F3-4): beskrivelsen står i kommentaren over F12-blokken. Formen til en verktøy-id (bindestrek tillatt i tjenestenavnet, F7) må være lik kopien i dashbordet.
 const TOOL_ID_SHAPE = /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/;
 export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note: string; untrusted_sources: string[] } | null {
-  const sources = new Set<string>();
+  const direct = new Set<string>();
+  const earlier = new Set<string>();
   for (const reason of reasons) {
     if (reason.startsWith("untrusted_output:")) {
       const tool = reason.replace(/^untrusted_output:/, "");
-      if (TOOL_ID_SHAPE.test(tool)) sources.add(tool);
-    } else if (reason === "untrusted_input:voice") sources.add("taletranskripsjon");
+      if (TOOL_ID_SHAPE.test(tool)) direct.add(tool);
+    } else if (reason === "untrusted_input:voice") direct.add("taletranskripsjon");
+    else if (reason.startsWith("history_taint:")) {
+      // WP-SECFIX5 (P2): taint som følger samtalen (en merket rad i historikken). Samme kilde-former som over; «ukjent» og alt annet utelates.
+      const source = reason.slice("history_taint:".length);
+      if (TOOL_ID_SHAPE.test(source)) earlier.add(source);
+      else if (source === "input:voice") earlier.add("taletranskripsjon");
+    }
   }
+  const sources = new Set([...direct, ...earlier]);
   if (sources.size === 0) return null;
   const sorted = [...sources].sort();
-  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}`, untrusted_sources: sorted };
+  const suffix = [...earlier].every((s) => direct.has(s)) ? "" : [...direct].length === 0 ? " (tidligere i samtalen)" : " (delvis tidligere i samtalen)";
+  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}`, untrusted_sources: sorted };
 }
 const taintNoteFor = describeTaintNote;
 
@@ -513,7 +522,10 @@ export class MeshToolExecutor {
       // eierens egen melding uttrykkelig ba om det og dekker innholdet. Ellers (og alltid for modellens egne forslag): karantene.
       const { owner_stated: _ignored, ...rest } = parameters;
       void _ignored;
-      parameters = ownerStatesMemory(this.turn?.user_message, String(rest["subject"] ?? ""), String(rest["content"] ?? ""))
+      // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
+      // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
+      const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
+      parameters = ownerStatesMemory(ownerWords, String(rest["subject"] ?? ""), String(rest["content"] ?? ""))
         ? { ...rest, owner_stated: true }
         : rest;
     }
