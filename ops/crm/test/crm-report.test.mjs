@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CATEGORIES, DECISIONS, REASON_CODES, REPO_ROOT, RISKS, ToolError, canonicalJson } from "../crm-common.mjs";
 import { evaluateGate } from "../crm-import-gate.mjs";
-import { MAPPING_FILE, MAPPING_SCHEMA_VERSION, MappingError, REPORT_FILE, USAGE, applyMapping, emptyEntry, escapeMd, initialMapping, loadComponentIds, main, renderReport } from "../crm-report.mjs";
-import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, reseal, snapshot, tableWith, tablesOf, writeTree } from "./helpers.mjs";
+import { MAPPING_FILE, MAPPING_SCHEMA_VERSION, MappingError, REPORT_FILE, USAGE, applyMapping, emptyEntry, escapeMd, initialMapping, loadComponentIds, main, renderReport, unescapeMd } from "../crm-report.mjs";
+import { captureIo, deepCopy, getScanner, githubToken, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, pseudo, readAllText, reseal, snapshot, tableWith, tablesOf, writeTree } from "./helpers.mjs";
 
 /**
  * WP-JX4a (JX4-04): rapportmalen. Verktøyet forhåndsutfyller alt som `undecided`; mapping.json er lukket; all tekst fra inventaret og mappingen kommer ut escapet og skannet; Business Graph-feltene står TOMME (JX4b).
@@ -741,6 +741,214 @@ describe("renderReport: fiendtlig tekst", () => {
     expect(text).not.toContain(t.token);
     expect(text).not.toContain(t.aws);
     expect(text).toContain("REDACTED");
+  });
+});
+
+// ---- fiksrunde 1, F4: rapportens redigeringslag (skanneren FØR escaping) er testet, og siste port ser også den uescapede teksten
+const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+// Verdier med tegnsetting (understrek, bindestrek, punktum, skråstrek): ETTER escapeMd kjenner skanneren dem ikke igjen (`ghp\_...`), så kun redigeringen FØR escaping beskytter rapporten. Bygget sammensatt ved kjøring.
+const slackToken = (seed) => `${"xo"}${"xb-"}${pseudo(24, seed, "0123456789")}-${pseudo(24, seed + 1)}`;
+const jwtToken = (seed) => `${"ey"}${"J"}${pseudo(20, seed)}.${"ey"}${"J"}${pseudo(24, seed + 1)}.${pseudo(30, seed + 2)}`;
+const webhookUrl = (seed) => `${"https://hooks"}.${"slack"}.${"com"}/services/T${pseudo(8, seed, UPPER)}/B${pseudo(8, seed + 1, UPPER)}/${pseudo(24, seed + 2)}`;
+/** De alfanumeriske delene av en verdi (minst 12 tegn): escaping setter kun inn omvendt skråstrek rundt tegnsetting, så en lekkasje viser seg alltid som en av disse delene i den escapede teksten. */
+const alnumParts = (value) => value.split(/[^A-Za-z0-9]+/).filter((s) => s.length >= 12);
+
+/** Et GYLDIG (omforseglet), håndredigert inventar med en hemmelighetslignende verdi i hvert felt der rapporten viser tekst fra inventaret. */
+function hostileInventory() {
+  const t = {
+    moduleId: slackToken(111),
+    candidate: githubToken(112),
+    unread: jwtToken(113),
+    manifest: jwtToken(114),
+    licenceValue: slackToken(115),
+    licenceFile: githubToken(116),
+    api: githubToken(117),
+    tableName: webhookUrl(118),
+    tablePath: jwtToken(119),
+    retired: githubToken(120),
+    pruned: slackToken(121),
+    finding: githubToken(122)
+  };
+  const inv = deepCopy(renameModule(miniInv, "reports", t.moduleId));
+  const root = inv.modules.find((m) => m.id === ".");
+  const readme = inv.files.find((f) => f.path === "README.md");
+  readme.path = `docs/${t.candidate}.md`;
+  readme.category = "secret_candidate";
+  inv.secret_findings.push({ path: `names/${t.finding}`, line: 0, kind: "github_token" });
+  const guide = inv.files.find((f) => f.path === "docs/guide.md");
+  guide.path = `docs/${t.unread}.md`;
+  guide.content = "unread";
+  guide.sha256 = null;
+  guide.flags = ["read_error"];
+  root.licence_fields = [{ manifest: `pkg/${t.manifest}/package.json`, value: t.licenceValue }];
+  root.licence_status = "declared_unknown";
+  root.licence_files = [`${t.licenceFile}/LICENSE`];
+  root.api_definition_files = [`api/${t.api}.yaml`];
+  root.table_candidates = [{ name: t.tableName, path: `db/${t.tablePath}.sql`, line: 3 }];
+  root.possibly_retired = [`old/${t.retired}`];
+  inv.pruned_dirs.push({ path: `vendor/${t.pruned}`, kind: "dependency_cache", module: "." });
+  // tellerne følger listene, slik at inventaret er gyldig (kun innholdshashen forsegles på nytt)
+  inv.categories = Object.fromEntries(CATEGORIES.map((c) => [c, inv.files.filter((f) => f.category === c).length]));
+  inv.totals.findings = inv.secret_findings.length;
+  inv.totals.unscanned = inv.files.filter((f) => f.content === "unread").length;
+  inv.totals.pruned_dirs = inv.pruned_dirs.length;
+  return { inv: reseal(inv), tokens: t };
+}
+const noLeak = (text, tokens, where) => {
+  for (const [field, value] of Object.entries(tokens)) {
+    expect(alnumParts(value).length, `${field}: testverdien må ha deler å lete etter`).toBeGreaterThan(0);
+    for (const part of alnumParts(value)) expect(text.includes(part), `${where}: ${field} lekker`).toBe(false);
+  }
+};
+
+describe("renderReport: redigeringslaget FØR escaping (fiksrunde 1, F4a)", () => {
+  it("forutsetning: skanneren kjenner verdiene rå, men ikke etter escapeMd (derfor kan ikke siste port på escapet tekst erstatte redigeringen)", async () => {
+    const scanner = await getScanner();
+    for (const make of [slackToken, jwtToken, webhookUrl, githubToken]) {
+      const value = make(7);
+      expect(scanner.scanForSecrets(value).findings.length, value).toBeGreaterThan(0);
+      expect(scanner.scanForSecrets(escapeMd(value)).findings.length, value).toBe(0);
+    }
+  });
+
+  it("et forseglet, håndredigert inventar med en hemmelighetslignende verdi i hver sti, modul-id, tabellnavn og lisensverdi: rapporten viser REDACTED og ingen del av verdiene", async () => {
+    const { inv, tokens } = hostileInventory();
+    const { text } = await render(inv);
+    noLeak(text, tokens, "report.md");
+    expect((text.match(/REDACTED/g) ?? []).length).toBeGreaterThanOrEqual(Object.keys(tokens).length);
+    // ...og på hvert sted der en slik verdi står er den byttet ut med en REDACTED-markør
+    const tables = tablesOf(text);
+    expect(tables.find((x) => x.header[0] === "Modul" && x.header[1] === "Filer").rows[1][0]).toContain("REDACTED");
+    const licences = tables.find((x) => x.header[0] === "Modul" && x.header[1] === "Status").rows[0];
+    expect((licences[2].match(/REDACTED/g) ?? []).length, "lisensfelt: sti og verdi").toBe(2);
+    expect(licences[3]).toContain("REDACTED");
+    const cand = tables.find((x) => x.header[0] === "Tabellkandidat").rows[0];
+    expect(cand[0]).toContain("REDACTED");
+    expect(cand[1]).toContain("REDACTED");
+    expect(tables.find((x) => x.header[0] === "API-definisjonsfil").rows[0][0]).toContain("REDACTED");
+    const finding = tables.find((x) => x.header[0] === "Sti" && x.header[1] === "Linje").rows[0];
+    expect(finding[0]).toContain("REDACTED");
+    expect(tables.find((x) => x.header[0] === "Sti" && x.header[1] === "Type").rows[0][0]).toContain("REDACTED");
+    const lines = text.split("\n");
+    const startOf = (prefix) => lines.findIndex((l) => l.startsWith(prefix));
+    for (const prefix of ["Mulig utgåtte deler", "Nøkkel-/credential-lignende filnavn", "Filer som ikke ble lest"]) {
+      const at = startOf(prefix);
+      expect(at, prefix).toBeGreaterThanOrEqual(0);
+      expect(lines[at + 2], prefix).toContain("REDACTED");
+    }
+  });
+
+  it("notat og eiergodkjenning med hemmelighetslignende verdier med tegnsetting er redigert bort i rapporten", async () => {
+    const note = `se ${slackToken(131)} og ${jwtToken(132)}`;
+    const approval = `ok ${githubToken(133)}`;
+    const raw = mappingFor(miniInv, { ".": goodEntry({ note, owner_approval: approval }) });
+    const { text } = await render(miniInv, raw);
+    noLeak(text, { note, approval }, "report.md");
+    expect(tableWith(text, "Modul").rows[0][8]).toContain("REDACTED");
+    expect(tableWith(text, "Modul").rows[0][9]).toContain("REDACTED");
+  });
+
+  it("hele kommandoen: samme inventar gir exit 0 og en rapport uten noen del av verdiene (stdout, stderr og report.md)", async () => {
+    const { inv, tokens } = hostileInventory();
+    const w = ws("cli-f4a");
+    const file = join(w.base, "hostile-f4a.json");
+    realFs.writeFileSync(file, canonicalJson(inv));
+    const r = await run(["--inventory", file, "--out", w.out("rep")]);
+    expect(r.code).toBe(0);
+    noLeak(r.out + r.err, tokens, "stdout/stderr");
+    const files = readAllText(w.out("rep"));
+    expect(files.map((f) => f.path.endsWith(REPORT_FILE))).toEqual([true]);
+    noLeak(files[0].text, tokens, REPORT_FILE);
+    expect(files[0].text).toContain("REDACTED");
+  });
+});
+
+describe("unescapeMd og siste port på den uescapede teksten (fiksrunde 1, F4b)", () => {
+  const BIDI = [0x202e, 0x2028, 0x200b].map((c) => String.fromCodePoint(c)).join("");
+  const ALPHABET = `abcXYZ019 &;<>"'${BS}/|[]()*_~#!-.:,${"\n"}${"\r"}${"\t"}${BIDI}æøå`;
+
+  it("er den omvendte av escapeMd (linjeskift flatet til mellomrom): faste tilfeller og 400 tilfeldige strenger med tegnsetting, entitetslignende tekst, omvendte skråstreker og bidi-tegn", () => {
+    const fixed = ["", "abc", "&amp;", "&lt;b&gt;", "&quot;&#39;", "&unknown;", "&", "&&", `${BS}`, `${BS}${BS}`, `a${BS}`, `${BS}&amp;`, `${BS}n${BS}.`, "[x](javascript:alert(1))", "a\nb\r\nc", `x${BIDI}y`, "ghp_abc-def.ghi/jkl"];
+    for (const s of fixed) expect(unescapeMd(escapeMd(s)), JSON.stringify(s)).toBe(flatten(s));
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const s = pseudo(1 + (seed % 48), seed, ALPHABET);
+      expect(unescapeMd(escapeMd(s)), JSON.stringify(s)).toBe(flatten(s));
+    }
+  });
+
+  it("er ETT gjennomløp: en entitet som selv ser ut som en entitet avkodes kun én gang, og en omvendt skråstrek foran noe annet enn ASCII-tegnsetting står som den er", () => {
+    expect(unescapeMd("&amp;lt;")).toBe("&lt;");
+    expect(unescapeMd("&amp;amp;")).toBe("&amp;");
+    expect(unescapeMd(`${BS}&amp;`)).toBe("&amp;");
+    expect(unescapeMd(`${BS}${BS}n`)).toBe(`${BS}n`);
+    expect(unescapeMd(`a${BS}b`)).toBe(`a${BS}b`);
+    expect(unescapeMd(`a${BS}`)).toBe(`a${BS}`);
+    expect(unescapeMd(`${BS}æ${BS} `)).toBe(`${BS}æ${BS} `);
+    expect(unescapeMd("&lt;b&gt; &quot;x&quot; &#39;y&#39; &amp;")).toBe(`<b> "x" 'y' &`);
+    expect(unescapeMd("&nbsp; &#x41; &lt &amp")).toBe("&nbsp; &#x41; &lt &amp");
+    expect(unescapeMd(42)).toBe("42");
+  });
+
+  it("en verdi med tegnsetting er bare synlig for skanneren i den uescapede teksten: en rapport med den stanses av siste port (exit 2), ingenting skrives, og meldingen har kun typen", async () => {
+    const real = await getScanner();
+    const marker = "zz.hostile_marker-77";
+    const flagging = { scanForSecrets: (t) => (t.includes(marker) ? { text: t, findings: [{ kind: "named_secret", count: 1 }] } : real.scanForSecrets(t)), scanSecretSpans: real.scanSecretSpans };
+    const s = stage("cli-f4b-flag", miniCrm());
+    const { inv } = await s.prepare();
+    const file = join(s.w.base, "marker-inventory.json");
+    realFs.writeFileSync(file, canonicalJson(renameModule(inv, "reports", marker)));
+    const r = await run(["--inventory", file, "--out", s.w.out("rep")], { scanner: flagging });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe("rapporten (uescapet) inneholder noe som ligner en hemmelighet (named_secret): ingenting er skrevet\n");
+    expect(r.out).toBe("");
+    expect(r.err).not.toContain(marker);
+    expect(realFs.existsSync(s.w.out("rep"))).toBe(false);
+    // samme inventar uten funn i noen visning: rapporten skrives, og markøren står der escapet
+    const ok = await run(["--inventory", file, "--out", s.w.out("ok")]);
+    expect(ok.code).toBe(0);
+    const report = realFs.readFileSync(join(s.w.out("ok"), REPORT_FILE), "utf8");
+    expect(report).not.toContain(marker);
+    expect(report).toContain(escapeMd(marker));
+  });
+
+  it("en sammensetning som først ser ut som `navn: verdi` etter at escapeMd er lest tilbake (lisensfeltets sti og verdi) stanser rapporten: verdien står aldri i utdata", async () => {
+    const scanner = await getScanner();
+    const blob = pseudo(30, 141);
+    const inv = deepCopy(miniInv);
+    const root = inv.modules.find((m) => m.id === ".");
+    root.licence_fields = [{ manifest: "config/api_key", value: blob }];
+    root.licence_status = "declared_unknown";
+    const sealed = reseal(inv);
+    // forutsetning: hver del for seg og den escapede teksten er ren, den uescapede er det ikke
+    expect(scanner.scanForSecrets("config/api_key").findings).toEqual([]);
+    expect(scanner.scanForSecrets(blob).findings).toEqual([]);
+    const { text } = await render(sealed);
+    expect(text).toContain(blob);
+    expect(scanner.scanForSecrets(text).findings).toEqual([]);
+    expect(scanner.scanForSecrets(unescapeMd(text)).findings.map((f) => f.kind)).toEqual(["named_secret"]);
+    // hele kommandoen
+    const w = ws("cli-f4b-compose");
+    const file = join(w.base, "compose-inventory.json");
+    realFs.writeFileSync(file, canonicalJson(sealed));
+    const r = await run(["--inventory", file, "--out", w.out("rep")]);
+    expect(r.code).toBe(2);
+    expect(r.err).toBe("rapporten (uescapet) inneholder noe som ligner en hemmelighet (named_secret): ingenting er skrevet\n");
+    expect(r.out + r.err).not.toContain(blob);
+    expect(realFs.existsSync(w.out("rep"))).toBe(false);
+  });
+
+  it("ingen falske positiver i vanlig bruk: den uescapede teksten av vanlige rapporter (uten og med avgjørelser, med redigerte hemmeligheter i alle felt) har ingen funn", async () => {
+    const scanner = await getScanner();
+    const t = plantedSecrets(143);
+    const decided = mappingFor(miniInv, { ".": goodEntry({ owner_approval: "godkjent av eieren", note: "bruker en tabell kalt user_password og en sti som auth/token/keys" }), reports: goodEntry({ decision: "reject", target_component: null, reason_code: "licence_unclear", risk: null, owner_approval: "avvist", note: `ser ${t.token} og ${t.aws}` }) });
+    const hostile = hostileInventory().inv;
+    for (const [label, inv, raw] of [["uten mapping", miniInv, null], ["med avgjørelser", miniInv, decided], ["håndredigert inventar", hostile, null]]) {
+      const { text } = await render(inv, raw);
+      expect(scanner.scanForSecrets(text).findings, `${label}: escapet`).toEqual([]);
+      expect(scanner.scanForSecrets(unescapeMd(text)).findings, `${label}: uescapet`).toEqual([]);
+    }
+    const { text } = await render(miniInv, decided);
+    expect(unescapeMd(text)).toContain("[REDACTED:");
   });
 });
 

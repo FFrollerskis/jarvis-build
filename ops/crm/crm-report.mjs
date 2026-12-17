@@ -59,6 +59,8 @@ export class MappingError extends ToolError {
 const BACKSLASH = String.fromCharCode(92);
 const ENTITIES = new Map([["&", "&amp;"], ["<", "&lt;"], [">", "&gt;"], ['"', "&quot;"], ["'", "&#39;"]]);
 const isAsciiAlnum = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+/** ASCII-tegnsetting (0x21-0x7e som ikke er bokstav eller siffer): kan escapes med omvendt skråstrek i CommonMark. */
+const isAsciiPunct = (c) => c >= 0x21 && c <= 0x7e && !isAsciiAlnum(c);
 const LINE_BREAK = /^[\r\n\p{Zl}\p{Zp}]$/u;
 
 /**
@@ -73,10 +75,37 @@ export function escapeMd(text) {
       out += entity;
       continue;
     }
-    const c = ch.codePointAt(0);
-    if (c >= 0x21 && c <= 0x7e && !isAsciiAlnum(c)) out += BACKSLASH + ch;
+    if (isAsciiPunct(ch.codePointAt(0))) out += BACKSLASH + ch;
     else if (LINE_BREAK.test(ch)) out += " ";
     else out += ch;
+  }
+  return out;
+}
+
+const ENTITY_CHARS = new Map([...ENTITIES].map(([ch, entity]) => [entity, ch]));
+const ENTITY_NAMES = [...ENTITY_CHARS.keys()];
+
+/**
+ * Det en Markdown-leser ser av tekst fra `escapeMd`: hver entitet og hver omvendt skråstrek foran ASCII-tegnsetting blir tegnet selv, i ÉN gjennomgang (`&amp;lt;` blir `&lt;`, ikke `<`; en omvendt skråstrek foran noe annet står som den er). Linjeskift kommer ikke tilbake (de er flatet til mellomrom).
+ * Kun for siste port: skanneren er blind for en hemmelighet som escapingen har brutt opp (`ghp\_...`) og for en sammensetning som først ser ut som `navn: verdi` når tegnene er satt tilbake, så den må også se teksten slik en leser ser den.
+ */
+export function unescapeMd(text) {
+  const s = String(text);
+  let out = "";
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    // (en omvendt skråstrek helt til slutt har ingen etterfølger: `charCodeAt` gir NaN, som ikke er tegnsetting)
+    if (ch === BACKSLASH && isAsciiPunct(s.charCodeAt(i + 1))) {
+      i += 1;
+      out += s[i];
+    } else if (ch === "&") {
+      const entity = ENTITY_NAMES.find((e) => s.startsWith(e, i));
+      if (entity === undefined) out += ch;
+      else {
+        out += ENTITY_CHARS.get(entity);
+        i += entity.length - 1;
+      }
+    } else out += ch;
   }
   return out;
 }
@@ -398,6 +427,8 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     const verdict = evaluateGate(inventory, gateOptions);
     const text = renderReport({ inventory, rows, verdict, scanner, mappingGiven });
     assertNoSecrets(scanner, text, "rapporten");
+    // escapingen kan skjule en hemmelighet for skanneren (`ghp\_...`): teksten skannes også slik en leser ser den
+    assertNoSecrets(scanner, unescapeMd(text), "rapporten (uescapet)");
     ensureOutputDir(outDir);
     writeNewFile(outDir, REPORT_FILE, text);
     io.out(`Rapport skrevet: ${REPORT_FILE}\n`);

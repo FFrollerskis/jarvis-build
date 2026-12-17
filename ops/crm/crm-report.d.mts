@@ -29,6 +29,7 @@ export declare class MappingError extends ToolError {
   constructor(message: string);
 }
 export declare function escapeMd(text: unknown): string;
+export declare function unescapeMd(text: unknown): string;
 export declare function loadComponentIds(repoRoot?: string): Set<string>;
 export declare function emptyEntry(): MappingEntry;
 export declare function initialMapping(inventory: unknown): Mapping;
