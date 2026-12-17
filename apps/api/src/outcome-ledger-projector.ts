@@ -30,7 +30,7 @@ import { withMemoryTransaction } from "@jarvis/memory";
  *  - registreringstiden er den SENESTE av planens `updated_at` og variantenes `created_at` (ikke planens opprettelse: `setPlan` er en upsert som kan flytte vindu og metrikk etter at tall finnes, så `created_at` ville latt en omskrevet plan
  *    stå som forhåndsregistrert). Et design som endres etter at det ble ført i lageret gir `design_changed` (ingenting føres på nytt: lageret beholder det opprinnelig registrerte designet);
  *  - `source_trust` er `deterministic` KUN når utfallet er avgjort av en regel (ikke eieren) OG alle observasjonsrader i vinduet er maskinkilder (`provider_sync`, `derived_from_campaign`); ellers `owner_confirmed` (påstanden blir da aldri mer enn `observed_after`);
- *  - utfallstilstanden er PER ARM og vekstens dom er en øvre grense (F-A2): `SUCCESS` KUN for varianten utfallet pekte ut som vinner; `UNKNOWN` for alle andre armer (også alle armer ved `no_winner`) og når regelen eller eieren sa ikke avgjort; `ABORTED` (forlatt). Lageret setter aldri `FAILURE`;
+ *  - utfallstilstanden er PER ARM og vekstens dom er en øvre grense (F-A2): `SUCCESS` KUN for varianten utfallet pekte ut som vinner; `UNKNOWN` for alle andre armer (også alle armer ved `no_winner`) og når regelen eller eieren sa ikke avgjort; `ABORTED` (forlatt). Lageret setter aldri `FAILED` (og heller ikke `PARTIAL`);
  *  - lagerets eksperiment føres alltid som `running` og flyttes deretter FREMOVER til `closed` (konkludert) eller `aborted` (forlatt) etter kildens egen status, så `registerExperiment` er idempotent selv når statusen senere endres;
  *  - bare utfall yngre enn oppbevaringsgrensen leses (ellers ville produsenten ført gamle rader tilbake etter at oppbevaringen slettet dem) og høyst `MAX_EXPERIMENTS_PER_TENANT_RUN` eksperimenter per tenant per kjøring (de nyeste først).
  *
@@ -163,7 +163,7 @@ function trustOf(source: GrowthSource): "deterministic" | "owner_confirmed" {
 /**
  * Utfallstilstanden er PER ARM (F-A2): vekstens dom er en øvre grense for hva lageret kan påstå. Vakten påstår `improved` fra tallene alene (Wald-intervall og samlet-varians-z på 95 %), mens vekst avgjør strengere (flerhetskorreksjon, praktisk terskel og planens eget nivå). En arm er derfor
  * bare målt (`SUCCESS`) når kilden selv pekte ut akkurat DENNE varianten som vinner. Alt annet er `UNKNOWN` (ikke avgjort til denne armens fordel): `no_winner` for alle armer, `inconclusive`, alle andre armer i en `winner`, og et verdikt lageret ikke kjenner (feiler lukket).
- * `abandoned` er `ABORTED` uansett evaluering. En eier kan avgjøre `winner` mot en evaluering som selv sa `inconclusive`: da er ingen arm målt. Lageret setter aldri `FAILURE` på egen hånd.
+ * `abandoned` er `ABORTED` uansett evaluering. En eier kan avgjøre `winner` mot en evaluering som selv sa `inconclusive`: da er ingen arm målt. Lageret setter aldri `FAILED` på egen hånd.
  */
 function outcomeStateOf(source: GrowthSource, evaluationVerdict: string, variantId: string): OutcomeState {
   const outcome = source.outcome;

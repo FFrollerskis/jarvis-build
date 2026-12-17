@@ -200,7 +200,7 @@ describe("utfallstilstanden er PER ARM, og vekstens dom er en øvre grense for h
     expect(states(threeArms({ verdict: "winner", evalVerdict: "inconclusive", decidedBy: "owner", winner: "grw-xv-b" }))).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
   });
 
-  it("et verdikt lageret ikke kjenner gir ingen SUCCESS (feiler lukket), og ingen kombinasjon gir noen gang FAILURE: lageret setter aldri FAILURE på egen hånd", () => {
+  it("et verdikt lageret ikke kjenner gir ingen SUCCESS (feiler lukket), og ingen kombinasjon gir noen gang FAILED eller PARTIAL: lageret setter aldri FAILED på egen hånd (tilstanden heter FAILED i kontrakten)", () => {
     const seen = new Set<string>();
     for (const verdict of ["winner", "no_winner", "inconclusive", "abandoned", "ukjent", "", "WINNER"]) {
       for (const evalVerdict of ["winner", "no_winner", "inconclusive"]) {
