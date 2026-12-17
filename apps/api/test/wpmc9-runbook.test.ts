@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MC_PER_ORG_FANOUT_ENV, ORG_RUNTIME_AUDIT_TYPES, ORG_RUNTIME_ERROR_CODES, ORG_RUNTIME_SIGNAL_KINDS, PER_ORG_FANOUT_MODES, SWEEP_EXCLUSION_CODES, perOrgFanoutConfigProblems } from "@jarvis/contracts";
 import {
-  CONNECTION_FACTS_NOT_READ, NON_FANOUT_SCHEDULER_JOBS, ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES, ORG_RUNTIME_DEFAULT_CACHE_TTL_MS, ORG_RUNTIME_MAX_CACHE_TTL_MS, SWEEP_REGISTRY, decideSweepTarget
+  CONNECTION_FACTS_NOT_READ, NON_FANOUT_SCHEDULER_JOBS, ORG_FACTS_TIMEOUT_BOUNDS, ORG_FACTS_TIMEOUT_MS, ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES, ORG_RUNTIME_DEFAULT_CACHE_TTL_MS, ORG_RUNTIME_MAX_CACHE_TTL_MS, SWEEP_REGISTRY, decideSweepTarget
 } from "@jarvis/core";
 import { REPO_ROOT, productionSourceFiles, readRepoFile, scanFanoutFunctions } from "./support/org-runtime-ast.ts";
 
@@ -172,7 +172,8 @@ describe("flagg, tall og filer", () => {
   it("hver testfil dokumentet navngir (`wpmc9-...`) finnes i riktig pakke", () => {
     const where: Record<string, string> = {
       "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
-      "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test"
+      "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test",
+      "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test"
     };
     const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThanOrEqual(9);
@@ -191,5 +192,42 @@ describe("flagg, tall og filer", () => {
   it("dokumentet har alle seksjonene byggeordren krever (koblet/ikke koblet, registeret og nytt sveip, tabellen, flagg og aktivering, rollback, retensjon, NOT VERIFIED/DEFERRED/PARTIAL)", () => {
     for (const heading of ["## 2. Hva som er koblet, og hva som IKKE er det", "## 4. Sveipregisteret (A3) og hvordan et NYTT sveip legges inn", "## 5. Avgjørelsestabellen", "## 6. Flagg, moduser og aktiveringsrekkefølge", "## 8. Retensjon", "## 9. NOT VERIFIED, DEFERRED, PARTIAL"]) expect(DOC, heading).toContain(heading);
     for (const needle of ["**Slik legger du inn et nytt sveip:**", "kjør bakfyllingen før `enforce`", "`observe` først", "Rollback:", "Aldri for en ekstern org før eierens punkter"]) expect(DOC, needle).toContain(needle);
+  });
+});
+
+describe("fiksrunde 1 (F6): tidsgrenser, modellegress, aktiveringsvilkår, lead-beslutninger og krav til del b og c", () => {
+  const externalProfile = { ownership_relation: "external", lifecycle_state: "active" } as const;
+  const externalOrgDecision = (spec: Parameters<typeof decideSweepTarget>[0]): ReturnType<typeof decideSweepTarget> =>
+    decideSweepTarget(spec, { tenant_kind: "business", profile: externalProfile, external_in_owner_tenants: false }, CONNECTION_FACTS_NOT_READ, { connections_mode: "off" });
+
+  it("avsnitt 3: tidsgrensene på faktalesingene er kodens (standard og grenser), og tidsavbruddet er omtalt", () => {
+    expect(DOC).toContain(`\`ORG_FACTS_TIMEOUT_MS\` (standard ${ORG_FACTS_TIMEOUT_MS / 1000} s; injiserbar som heltall ${ORG_FACTS_TIMEOUT_BOUNDS.min}..${ORG_FACTS_TIMEOUT_BOUNDS.max} ms`);
+    for (const needle of ["`org_facts_timeout`", "`OrgFactsTimeoutError`", "`OrgFactsConfigError`", "`modules/core/src/org-runtime/timebox.ts`"]) expect(DOC, needle).toContain(needle);
+  });
+
+  it("avsnitt 4: `uses_model` betyr modellegress, og akkurat memory-retention-sweep og situation-sweep er `uses_model: true` i registeret", () => {
+    expect([...SWEEP_REGISTRY.values()].filter((s) => s.uses_model).map((s) => s.job_name).sort()).toEqual(["memory-retention-sweep", "situation-sweep"]);
+    expect(DOC).toMatch(/Kun `memory-retention-sweep` \([^)]*\) og `situation-sweep` \([^)]*\) er `uses_model: true`/);
+    expect(DOC).toContain("**Hva `uses_model` betyr (fiksrunde 1, F3):** MODELLEGRESS");
+  });
+
+  it("avsnitt 6 og 8: den ENESTE retensjonsraden en ekstern org mister er memory-retention-sweep, og aktiveringsvilkåret (MC6b eller en modellfri konsolidering) står i dokumentet", () => {
+    expect([...SWEEP_REGISTRY.values()].filter((s) => s.retention && externalOrgDecision(s).kind === "exclude").map((s) => s.job_name)).toEqual(["memory-retention-sweep"]);
+    const activation = DOC.split("\n").find((l) => l.startsWith("- **Aktiveringsrekkefølge")) ?? "";
+    expect(activation).toContain("ingen ekstern org aktiveres før MC6b");
+    expect(activation).toContain("modellfri konsolideringsvariant av `memory-retention-sweep`");
+    expect(section("## 8. Retensjon", "## 9. NOT VERIFIED")).toContain("KUN `memory-retention-sweep`");
+  });
+
+  it("avsnitt 10 og 11: lead-beslutningene Q1-Q7 (én rad hver, under D-497) og kravene til del b og c står i dokumentet", () => {
+    const decisions = section("## 10. Lead-beslutninger etter reviewene", "## 11. Kjente avgrensninger");
+    expect(decisions).toContain("lead-beslutning under D-497");
+    expect(decisions.split("\n").filter((l) => /^\| Q\d \|/.test(l)).map((l) => l.split("|")[1]!.trim())).toEqual(["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7"]);
+    const limits = DOC.slice(DOC.indexOf("## 11. Kjente avgrensninger"));
+    expect(limits.length).toBeGreaterThan(500);
+    for (const needle of [
+      "de 23 registrerte sveipene", "ÉN funksjon som gir enten modusen ELLER problemene", "MÅ feile lukket", "aldri fra et bufret objekt", "`DEFERRED` til del b",
+      "FEILER når `installOrgRuntime`-linjen fjernes", "alarm på `audit_failed > 0`", "`org_facts_unavailable`", "FØR `enforce` kan slås på", "MC2/c"
+    ]) expect(limits, needle).toContain(needle);
   });
 });
