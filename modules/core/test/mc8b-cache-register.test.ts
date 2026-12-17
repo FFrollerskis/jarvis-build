@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALLOWED_GLOBAL_CODES, CACHE_REGISTER_PATH, ORG_STATUSES, TENANT_WORDS, checkCacheRegister, loadCacheRegister, type CacheRegister } from "./support/mc8b-cache-register.ts";
-import { productionSourceRoots, scanCacheStores, scanCacheStoresInSource, type CacheStore } from "./support/mc8b-cache-scan.ts";
+import { TEST_ONLY_PACKAGES, productionSourceRoots, scanCacheStores, scanCacheStoresInSource, type CacheStore } from "./support/mc8b-cache-scan.ts";
 import { ROOT, sourceFilesUnder } from "./support/mc8b-retrieval-scan.ts";
 
 /**
@@ -79,6 +79,29 @@ describe("cache-registeret er konsistent med kilden", () => {
       "modules/tool-gateway/src/oauth-refresh.ts::AccessTokenCache.entries",
       "modules/tool-gateway/src/github-app-auth.ts::GitHubAppAuth.#cache"
     ]) expect(ids.has(id), id).toBe(true);
+  });
+
+  it("test-harness-pakken (SYS1a) er unntatt fra skanningen, og unntaket er pinnet: eksakt liste, `private`, ingen annen pakke avhenger av den", () => {
+    expect([...TEST_ONLY_PACKAGES], "eksakt liste (en ny pakke her er en bevisst endring av denne filen)").toEqual(["modules/system"]);
+    const roots = productionSourceRoots();
+    const manifests: { dir: string; json: Record<string, unknown> }[] = [{ dir: ".", json: JSON.parse(source("package.json")) as Record<string, unknown> }];
+    for (const base of ["apps", "modules", "packages", "ops"]) {
+      if (!existsSync(join(ROOT, base))) continue;
+      for (const name of readdirSync(join(ROOT, base)).sort()) {
+        const manifest = `${base}/${name}/package.json`;
+        if (existsSync(join(ROOT, manifest))) manifests.push({ dir: `${base}/${name}`, json: JSON.parse(source(manifest)) as Record<string, unknown> });
+      }
+    }
+    for (const pkg of TEST_ONLY_PACKAGES) {
+      expect(roots, `${pkg}/src skal ikke skannes`).not.toContain(`${pkg}/src`);
+      const own = JSON.parse(source(`${pkg}/package.json`)) as { name: string; private?: boolean };
+      expect(own.private, `${pkg} må være private`).toBe(true);
+      for (const other of manifests.filter((m) => m.dir !== pkg)) {
+        const declared = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((field) => Object.keys((other.json[field] ?? {}) as Record<string, string>));
+        expect(declared, `${other.dir} avhenger av ${own.name}`).not.toContain(own.name);
+      }
+    }
+    expect(roots.length, "alle andre pakker med src er fortsatt med").toBeGreaterThanOrEqual(PINNED.requiredRoots.length);
   });
 
   it("ratchet: DEFERRED og INSTANCE_BOUND kan bare gå ned, HELPER bare opp; hver rad har kjent status og kode", () => {
