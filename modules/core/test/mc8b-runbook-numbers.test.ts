@@ -82,6 +82,10 @@ describe("runbooken: hvert tall den nevner er målt fra registre, baseline, matr
       expect(() => firstHit(rule.template), rule.id).not.toThrow();
     }
   });
+
+  it("merkingene som gjør de ikke-pinnede tallene ærlige er pinnet med id: å fjerne en merking fra MARKERS er en synlig endring av denne testen (fiksrunde 3, F3)", () => {
+    expect(MARKERS.map((m) => m.id)).toEqual(["tallregel", "malt-ikke-pinnet", "doble-taket"]);
+  });
 });
 
 describe("selvtest: hver mal feller faktisk (ikke bare at dagens runbook er grønn)", () => {
