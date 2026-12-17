@@ -29,5 +29,29 @@ export default tseslint.config(
         clearInterval: "readonly"
       }
     }
+  },
+  {
+    // SYS1a: preloaden (`modules/system/src/preload/sys-preload.mjs`) er ren Node-ESM som node laster med `--import`
+    // i de spawnede test-prosessene (kun testmiljø), uten byggesteg.
+    files: ["modules/system/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: "module",
+      globals: {
+        process: "readonly",
+        console: "readonly",
+        Buffer: "readonly",
+        URL: "readonly",
+        Headers: "readonly",
+        performance: "readonly",
+        Request: "readonly",
+        Response: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly"
+      }
+    }
   }
 );

@@ -9,6 +9,8 @@
  */
 import type { JsonValue } from "@jarvis/contracts";
 import type { ClassCAdapter, ClassCReads } from "@jarvis/tool-gateway";
+import { businessOpenLoopClassCAdapters } from "./class-c-adapter-open-loops.ts";
+import { businessPipelineClassCAdapters } from "./class-c-adapter-pipeline.ts";
 import { LEAD_STATUSES, LEAD_TERMINAL } from "./pipeline-service.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -28,6 +30,9 @@ function readParams(p: Record<string, JsonValue>): Record<string, JsonValue> {
 
 const stateOf = (lead: Obj): Obj => ({ status: typeof lead["status"] === "string" ? lead["status"] : null, closed: typeof lead["closed_at"] === "string" });
 
+/** Kun id-en (F-7: ingen tittelavtrykk; lesehandlingens `title_sha256_12` er et usaltet SHA-256 av fritekst og kopieres aldri inn i bevis, siden revisjonsraden ikke kan slettes). */
+const contextOf = (lead: Obj): Obj => ({ lead_id: typeof lead["lead_id"] === "string" ? lead["lead_id"] : null });
+
 export const businessUpdateLeadStatusAdapter: ClassCAdapter = {
   key: "business.update_lead_status",
 
@@ -43,7 +48,7 @@ export const businessUpdateLeadStatusAdapter: ClassCAdapter = {
     },
     snapshot(_p, reads) {
       const lead = leadOf(reads) ?? {};
-      return { state: stateOf(lead), context: { lead_id: typeof lead["lead_id"] === "string" ? lead["lead_id"] : null, title_sha256_12: typeof lead["title_sha256_12"] === "string" ? lead["title_sha256_12"] : null } };
+      return { state: stateOf(lead), context: contextOf(lead) };
     }
   },
 
@@ -52,7 +57,7 @@ export const businessUpdateLeadStatusAdapter: ClassCAdapter = {
     snapshot(_p, _m, reads) {
       const lead = leadOf(reads);
       if (lead === null) throw new Error("class_c_business_lead_unreadable");
-      return { state: stateOf(lead), context: { lead_id: typeof lead["lead_id"] === "string" ? lead["lead_id"] : null, title_sha256_12: typeof lead["title_sha256_12"] === "string" ? lead["title_sha256_12"] : null } };
+      return { state: stateOf(lead), context: contextOf(lead) };
     }
   },
 
@@ -73,4 +78,5 @@ export const businessUpdateLeadStatusAdapter: ClassCAdapter = {
   }
 };
 
-export const businessClassCAdapters = (): ClassCAdapter[] => [businessUpdateLeadStatusAdapter];
+/** WP-AUTH2b: adapterne for resten av pipelinen (lukk, slett, stadium) og open loops ligger i egne filer; denne fabrikken er fortsatt det ENE settet apps/api kobler inn. */
+export const businessClassCAdapters = (): ClassCAdapter[] => [businessUpdateLeadStatusAdapter, ...businessPipelineClassCAdapters(), ...businessOpenLoopClassCAdapters()];

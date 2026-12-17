@@ -1,5 +1,6 @@
 import "./normalize-env.ts";
 import { envPort } from "@jarvis/contracts";
+import { DEFAULT_ECHO_WINDOW_MS } from "./echo-guard.ts";
 import { VoiceHealth } from "./health.ts";
 import { UtteranceJournal } from "./journal.ts";
 import { DEFAULT_VOICE_LIMITS, ProcessSlots } from "./limits.ts";
@@ -60,7 +61,9 @@ const vad = (): EnergyVad => new EnergyVad(vadThreshold, vadHangoverMs, { adapti
 const sessionOptions = {
   preRollMs: numericEnvOrDefault("JARVIS_VOICE_PREROLL_MS", 300),
   fillerMs: numericEnvOrDefault("JARVIS_VOICE_FILLER_MS", 1500),
-  speakToolActivity: (process.env["JARVIS_VOICE_SPEAK_TOOL_ACTIVITY"] ?? "true") !== "false"
+  speakToolActivity: (process.env["JARVIS_VOICE_SPEAK_TOOL_ACTIVITY"] ?? "true") !== "false",
+  // WP-SECFIX10 G3: ekko-vern (ms). PÅ som standard (10 s); `0` slår av. Tom streng er IKKE usatt (se `numericEnvOrDefault`).
+  echoWindowMs: numericEnvOrDefault("JARVIS_VOICE_ECHO_WINDOW_MS", DEFAULT_ECHO_WINDOW_MS)
 };
 
 // Leverandørvalg skjer i stop/go-porten (D-10/D-29); inntil da brukes første
@@ -124,7 +127,10 @@ const tts = withLocalTtsReserve(selected.tts, localPiperTts, { health });
 
 // WP-V2 (K5, v2.1 §14): ÉN utterance-journal for hele prosessen - delt av alle sesjoner (før: laget per sesjonsstart).
 const journal = new UtteranceJournal();
-const server = createVoiceGateway({ core: new HttpCoreClient(coreUrl), stt, tts, health, vad, session: sessionOptions, journal });
+// WP-SECFIX10 G1/G2: tillatte opprinnelser for tale-WebSocket (utover sidens egen IP/localhost) og betrodde proxy-adresser. Begge tomme som standard.
+const allowedOrigins = (process.env["JARVIS_VOICE_ALLOWED_ORIGINS"] ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+const trustedProxies = (process.env["JARVIS_VOICE_TRUSTED_PROXIES"] ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+const server = createVoiceGateway({ core: new HttpCoreClient(coreUrl), stt, tts, health, vad, session: sessionOptions, journal, allowedOrigins, trustedProxies });
 // WP-V2 (K1): en feil ved oppstart (typisk EADDRINUSE) skal STOPPE prosessen synlig - `createVoiceGateway` har en `error`-lytter som
 // bare logger, så uten denne ville en mislykket `listen()` gitt en prosess som lever uten å lytte.
 server.on("error", (err: NodeJS.ErrnoException) => {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import { decayedConfidence } from "./labels.ts";
@@ -55,17 +56,21 @@ export interface InventoryOptions {
   halfLifeHours?: number;
   presentThreshold?: number;
   now?: () => Date;
+  /** WP-MC8b: utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
+  guard?: RetrievalGuard;
 }
 
 export class VisionInventoryService {
   readonly halfLifeHours: number;
   readonly presentThreshold: number;
   private readonly now: () => Date;
+  private readonly guard: RetrievalGuard;
 
   constructor(
     private readonly pool: pg.Pool,
     options: InventoryOptions = {}
   ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
     this.halfLifeHours = options.halfLifeHours ?? DEFAULT_INVENTORY_HALF_LIFE_HOURS;
     this.presentThreshold = options.presentThreshold ?? DEFAULT_INVENTORY_PRESENT_THRESHOLD;
     this.now = options.now ?? (() => new Date());
@@ -130,7 +135,9 @@ export class VisionInventoryService {
           ORDER BY i.last_seen_at DESC, i.object_label ASC`,
         params
       );
-      const items = (rows as Array<Record<string, unknown>>).map((row) => this.toItem(row, nowMs));
+      // WP-MC8b (DA2): hver rad valideres mot forespurt tenant/rom/person FØR den blir et inventarelement (fail-closed).
+      const own = this.guard.admit(rows as Array<Record<string, unknown>>, { entry: "vision:VisionInventoryService.list", tenantId, spaces: [memorySpace], person: personId });
+      const items = own.map((row) => this.toItem(row, nowMs));
       return (filter.presentOnly ? items.filter((item) => item.present) : items).sort((a, b) => b.effective_confidence - a.effective_confidence || a.object_label.localeCompare(b.object_label));
     });
   }

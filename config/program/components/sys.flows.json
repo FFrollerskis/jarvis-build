@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "sys.flows",
+  "title": "Systemflyter (ekte prosesser mot FakeWorld)",
+  "summary": "Delt testharness som booter de ekte api- og worker-inngangene som OS-prosesser mot embedded Postgres, med en lokal FakeWorld for alle ytre grenser, et register over 76 systemflyter og bevisflytene XX-01, CH-01 og CH-02. Kun testmiljø.",
+  "kind": "tool",
+  "canonical_owner": {
+    "plan": "HF6",
+    "subsystem": "Systemflyter",
+    "d_refs": []
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.4",
+    "schema_version": null,
+    "files": [
+      "modules/system/src/index.ts"
+    ],
+    "fingerprint": "sha256:329adfdca089570260b26382c7c212d25d8dbd2ec6280259ee1807784e4e96f2",
+    "changed_at": "2026-12-16T06:17:04.289Z"
+  },
+  "code_paths": [
+    "config/system",
+    "infra/local/profiles",
+    "modules/system"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": [
+      "config/system/flows.json"
+    ]
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PUBLIC_OR_LOW_SENSITIVITY",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "diagnostics"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/SYSTEM_FLOWS.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-SYS1b",
+      "note": "Flere leverandør-fakes, voice og browser, profiler med flagg PÅ og full klokkeakselerasjon er planlagt; 71 av 76 flyter er ikke bygget ennå.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Kun testmiljø: preloaden og harnessen refereres aldri fra compose, Dockerfiler eller produksjonsinnganger (vokter: pnpm check:containment). Hermetisk grønn er ikke VERIFIED."
+  ]
+}
