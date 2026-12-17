@@ -739,7 +739,8 @@ export async function runConnectorContract(manifest: ConnectorManifest, adapter:
     else if (def.needsExecutableWrites === true && kit.executableWrites.length === 0) outcome = skip(NO_EXECUTABLE_WRITES);
     else {
       // Review N4: REDIGER FØRST, kutt så. Kuttes teksten før redigeringen, kan et token som krysser kuttet bli igjen som et prefiks (9-19 tegn) som ingen skannermønster kjenner igjen.
-      try { outcome = await def.run(kit); } catch (e) { outcome = { status: "fail", detail: `sjekken kastet: ${clean(messageOf(e)).slice(0, 120)}` }; }
+      // WP-I2a: valgfritt sandbox-oppsett per sjekk (`beginCheck`). Kastes det, er det et oppsett som ikke kan stoles på: sjekken feiler i stedet for å kjøre mot en ukjent tilstand.
+      try { adapter.beginCheck?.(def.id); outcome = await def.run(kit); } catch (e) { outcome = { status: "fail", detail: `sjekken kastet: ${clean(messageOf(e)).slice(0, 120)}` }; }
     }
     kit.reset();
     checks.push({

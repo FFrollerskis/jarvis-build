@@ -1,6 +1,6 @@
 import {
   cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
-  type ToolDefinition
+  type CloudControlTransports, type ToolDefinition, type ToolTransport
 } from "@jarvis/tool-gateway";
 
 /**
@@ -15,7 +15,23 @@ import {
  * connector-bundet verktøyfamilie som ikke er med her, fordi begge sider får denne listen. Delvis dekning som finnes: `derive.test.ts` feller en NY BYGD registeroppføring som ikke får en eneste handling herfra
  * («bygde connectorer har handlinger»). IKKE dekket: en ny verktøyfamilie bundet til en EKSISTERENDE connectors credential. Lukkes først når main.ts og SDK-et deler ÉN liste (en delt fabrikkfunksjon i
  * @jarvis/tool-gateway som begge kaller) - en endring i kjøretidskoden som WP-I bevisst ikke gjør. Se runbook §11.
+ *
+ * WP-I2a: valgfrie `options` lar `real_transport`-broen bygge SAMME definisjoner MED de ekte transportene (og, for den strengeste modusen, klasse C-utvidelsene). Uten argument er resultatet uendret (ingen transporter, flaggstyrte
+ * utvidelser av), så alle eksisterende kallere (drift-testen, manifest-avledningen) får nøyaktig det de fikk før.
  */
-export function productionConnectorDefinitions(): ToolDefinition[] {
-  return [...firstWaveTools({}), ...homeAssistantTools(), ...cloudControlToolDefinitions({}, {})];
+export interface ProductionDefinitionOptions {
+  /** Ekte transporter per verktøy-id i `firstWaveTools` (kun testbroen setter dem). */
+  transports?: Partial<Record<string, ToolTransport>>;
+  /** Ekte transporter for skymålene (`cloudflare` m.fl.). */
+  cloudTransports?: CloudControlTransports;
+  /** Soner Cloudflare-mutasjoner er tillatt for (eier-konfigurert produksjonsmål-autorisasjon). */
+  cloudflareMutationZones?: ReadonlySet<string>;
+  /** Registrer klasse C-utvidelsene (lesehandlinger for readback). Utelatt = følger `JARVIS_CLASS_C_PIPELINE` som i produksjon. */
+  classCExtensions?: boolean;
+}
+
+export function productionConnectorDefinitions(options: ProductionDefinitionOptions = {}): ToolDefinition[] {
+  const firstWaveConfig: { classCExtensions?: boolean } = options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {};
+  const cloudConfig: { cloudflareMutationZones?: ReadonlySet<string> } = options.cloudflareMutationZones !== undefined ? { cloudflareMutationZones: options.cloudflareMutationZones } : {};
+  return [...firstWaveTools(options.transports ?? {}, firstWaveConfig), ...homeAssistantTools(), ...cloudControlToolDefinitions(options.cloudTransports ?? {}, cloudConfig)];
 }

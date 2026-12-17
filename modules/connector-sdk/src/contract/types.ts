@@ -114,6 +114,11 @@ export interface ContractControls {
   setCredentialRevoked(revoked: boolean): void;
   /** Tekst skrevet av en tredjepart som leverandøren returnerer (og siterer i feilmeldinger). `null` fjerner den. */
   seedProviderText(text: string | null): void;
+  /**
+   * Valgfri (WP-I2a): kittet kaller den FØR hver sjekk, med sjekkens id. En ekte transport bak en falsk leverandørserver bruker den til å gi hver sjekk et ferskt leverandør-sandbox-oppsett (som en akseptansekjøring gjør mellom testtilfeller),
+   * slik at en sjekk aldri arver ressurser en tidligere sjekk opprettet eller forbrukte. Den rører aldri adapterens egne kontroller (ledger, revisjon, pause, tilbakekall) og kalles uavhengig av tidligere resultater; en fake trenger den ikke.
+   */
+  beginCheck?(checkId: string): void;
   /** Utfører den deklarerte kompensasjonen for et tidligere utført kall (identifisert ved idempotensnøkkelen). */
   compensate(actionKey: string, idempotencyKey: string): Promise<{ restored: boolean; reason?: string }>;
   /** Leverandør-side tilstand (for å sammenligne før handling og etter kompensasjon). */
