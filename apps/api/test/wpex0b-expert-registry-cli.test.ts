@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +10,7 @@ import {
   ExpertRegistryUsageError, MAX_DRAFT_BYTES, MAX_QUARANTINE_SOURCES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
   type ExpertRegistryContext, type ExpertRegistryIo
 } from "../src/expert-registry-cli.ts";
-import { FileLimitError, openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
+import { FileLimitError, NotUtf8Error, openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
 import { terminalSafe } from "../src/device-trust-cli.ts";
 
 /**
@@ -37,7 +39,7 @@ interface Harness {
   touches: () => number;
 }
 
-function harness(over: { env?: Record<string, string | undefined>; stdin?: string | (() => never); files?: Record<string, string> } = {}): Harness {
+function harness(over: { env?: Record<string, string | undefined>; stdin?: string | (() => never); files?: Record<string, string>; readError?: (path: string) => unknown } = {}): Harness {
   const poison = poisonPool();
   const out: string[] = [];
   const err: string[] = [];
@@ -51,6 +53,8 @@ function harness(over: { env?: Record<string, string | undefined>; stdin?: strin
     io: { out: (l) => out.push(l), err: (l) => err.push(l), raw: (t) => raw.push(t) },
     readFile: (path) => {
       calls.readFile.push(path);
+      const failure = over.readError?.(path);
+      if (failure !== undefined) throw failure;
       const text = over.files?.[path];
       if (text === undefined) throw new Error("ENOENT");
       return text;
@@ -260,6 +264,34 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
     expect(h.touches()).toBe(0);
   });
 
+  it("import: bytene er ikke gyldig UTF-8 (fil, stdin og karantenekilde) gir en lukket avvisning med exit 2 uten databasetilgang, og aldri en lesing med erstatningstegn", async () => {
+    let h = harness({ readError: (path) => (path === "/d.json" ? new NotUtf8Error("not_utf8") : undefined) });
+    expect(await run(["import", "--tenant", T, "--file", "/d.json"], h)).toBe(2);
+    expect(h.err[0]).toBe("avvist: invalid_input:pack_not_utf8");
+    expect(h.err[1]).toContain("UTF-8");
+    expect(h.err.join("\n")).not.toContain("kunne ikke lese");
+    expect(h.touches()).toBe(0);
+
+    h = harness({ stdin: () => { throw new NotUtf8Error("not_utf8"); } });
+    expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
+    expect(h.err[0]).toBe("avvist: invalid_input:pack_not_utf8");
+    expect(h.err.join("\n")).not.toContain("kunne ikke lese");
+    expect(h.touches()).toBe(0);
+
+    h = harness({ files: { "/d.json": "{}" }, readError: (path) => (path === "/q/kilde.txt" ? new NotUtf8Error("not_utf8") : undefined) });
+    expect(await run(["import", "--tenant", T, "--file", "/d.json", "--quarantine", "src-a=/q/kilde.txt"], h)).toBe(2);
+    expect(h.err[0]).toBe("avvist: invalid_input:quarantine_not_utf8");
+    expect(h.err[1]).toContain("src-a");
+    expect(h.err.join("\n")).not.toContain("kunne ikke lese");
+    expect(h.touches()).toBe(0);
+
+    // en annen lesefeil (her: filen finnes ikke) er fortsatt den generelle meldingen, ikke en UTF-8-avvisning
+    h = harness({ files: {} });
+    expect(await run(["import", "--tenant", T, "--file", "/mangler.json"], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese utkastet");
+    expect(h.err.join("\n")).not.toContain("pack_not_utf8");
+  });
+
   it("en BOM først i utkastet tåles (men ugyldig JSON etter den gjør det ikke)", async () => {
     const h = harness({ stdin: String.fromCharCode(0xfeff) + "ikke json" });
     expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
@@ -410,6 +442,132 @@ describe("D: filgrensene (vanlig fil, størrelsestak, eksklusiv opprettelse)", (
     }
     await expect(readStreamCapped(endless(), 25)).rejects.toBeInstanceOf(FileLimitError);
     expect(consumed).toBe(3);
+  });
+
+  type Outcome = { kind: "none" | "limit" | "utf8" | "other"; message: string };
+  const outcomeOf = (error: unknown): Outcome => ({ kind: error instanceof FileLimitError ? "limit" : error instanceof NotUtf8Error ? "utf8" : "other", message: (error as Error).message });
+  const fileOutcome = (fn: () => unknown): Outcome => {
+    try {
+      fn();
+    } catch (error) {
+      return outcomeOf(error);
+    }
+    return { kind: "none", message: "" };
+  };
+  const streamOutcome = async (chunks: Buffer[], max: number): Promise<Outcome> => {
+    try {
+      await readStreamCapped(Readable.from(chunks), max);
+    } catch (error) {
+      return outcomeOf(error);
+    }
+    return { kind: "none", message: "" };
+  };
+  /** En leser som teller hvor mange byte som faktisk ble lest (for å bevise at lesingen er avgrenset, ikke bare kontrollert etterpå). */
+  const countingReader = (): { read: (fd: number, buffer: Uint8Array, offset: number, length: number) => number; reads: number[] } => {
+    const reads: number[] = [];
+    return {
+      reads,
+      read: (fd, buffer, offset, length) => {
+        const n = readSync(fd, buffer, offset, length, null);
+        reads.push(n);
+        return n;
+      }
+    };
+  };
+  const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
+
+  // `Buffer` med bytene fra UTF-8-standarden som aldri er gyldige: hver for seg, og hver må gi en lukket feil i stedet for et erstatningstegn
+  const NOT_UTF8: ReadonlyArray<readonly [string, number[]]> = [
+    ["en fortsettelsesbyte som ikke er en fortsettelse", [0x61, 0xc3, 0x28]],
+    ["en frittstående fortsettelsesbyte", [0x80]],
+    ["en flerbytesekvens som er avkuttet på slutten", [0x61, 0xe2, 0x82]],
+    ["en overlang koding", [0xc0, 0xaf]],
+    ["en kodet surrogat", [0xed, 0xa0, 0x80]],
+    ["byte som aldri forekommer i UTF-8", [0xff, 0xfe]]
+  ];
+
+  it("gyldig UTF-8 (æøå, emoji, sammensatte tegn og en BOM) leses uendret fra fil og strøm, og BOM-en beholdes for CLI-en å fjerne", async () => {
+    const text = `{"t":"æøå ${String.fromCodePoint(0x1f600)} e${String.fromCharCode(0x301)} ${String.fromCharCode(0xe9)}"}`;
+    const bom = String.fromCharCode(0xfeff);
+    const file = join(dir, "gyldig-utf8.json");
+    writeFileSync(file, text);
+    expect(readRegularFile(file, 1000)).toBe(text);
+    writeFileSync(file, bom + text);
+    expect(readRegularFile(file, 1000)).toBe(bom + text);
+    expect(await readStreamCapped(Readable.from([Buffer.from(text, "utf8")]), 1000)).toBe(text);
+    expect(await readStreamCapped(Readable.from([Buffer.from(bom + text, "utf8")]), 1000)).toBe(bom + text);
+    // et erstatningstegn som faktisk står i teksten (gyldig UTF-8) er innholdet og beholdes; det er kun ugyldige bytefølger som avvises
+    const replacement = String.fromCharCode(0xfffd);
+    writeFileSync(file, `a${replacement}b`);
+    expect(readRegularFile(file, 1000)).toBe(`a${replacement}b`);
+    expect(await readStreamCapped(Readable.from([Buffer.from(`a${replacement}b`, "utf8")]), 1000)).toBe(`a${replacement}b`);
+  });
+
+  it.each(NOT_UTF8)("%s: filen og strømmen avvises med den lukkede UTF-8-feilen (aldri en stille erstatning med U+FFFD)", async (_label, bytes) => {
+    const file = join(dir, "ikke-utf8.bin");
+    writeFileSync(file, Buffer.from(bytes));
+    expect(fileOutcome(() => readRegularFile(file, 1000))).toEqual({ kind: "utf8", message: "not_utf8" });
+    expect(await streamOutcome([Buffer.from(bytes)], 1000)).toEqual({ kind: "utf8", message: "not_utf8" });
+    // også når den ugyldige sekvensen er delt mellom to deler av strømmen
+    const middle = Math.max(1, bytes.length - 1);
+    expect(await streamOutcome([Buffer.from(bytes.slice(0, middle)), Buffer.from(bytes.slice(middle))], 1000)).toEqual({ kind: "utf8", message: "not_utf8" });
+  });
+
+  it("taket gjelder byte (ikke tegn): nøyaktig taket er lov, én byte over gir pack_too_large, og taket 0 tillater kun en tom fil", async () => {
+    const exact = join(dir, "eksakt.json");
+    writeFileSync(exact, "x".repeat(100));
+    expect(readRegularFile(exact, 100)).toHaveLength(100);
+    writeFileSync(exact, "x".repeat(101));
+    expect(fileOutcome(() => readRegularFile(exact, 100))).toEqual({ kind: "limit", message: "pack_too_large" });
+    const multi = join(dir, "flerbyte.json");
+    writeFileSync(multi, "æ".repeat(50));
+    expect(readRegularFile(multi, 100)).toHaveLength(50);
+    writeFileSync(multi, "æ".repeat(51));
+    expect(fileOutcome(() => readRegularFile(multi, 100))).toEqual({ kind: "limit", message: "pack_too_large" });
+    const empty = join(dir, "tom.json");
+    writeFileSync(empty, "");
+    expect(readRegularFile(empty, 0)).toBe("");
+    writeFileSync(empty, "x");
+    expect(fileOutcome(() => readRegularFile(empty, 0))).toEqual({ kind: "limit", message: "pack_too_large" });
+    // strømmen: samme tak, samme lukkede kode
+    expect(await readStreamCapped(Readable.from([Buffer.from("x".repeat(100))]), 100)).toHaveLength(100);
+    expect(await streamOutcome([Buffer.from("x".repeat(101))], 100)).toEqual({ kind: "limit", message: "pack_too_large" });
+  });
+
+  it("lesingen er avgrenset: aldri mer enn taket + 1 byte leses, uansett hvor stor filen er", () => {
+    const big = join(dir, "stor-for-lesing.bin");
+    writeFileSync(big, Buffer.alloc(1_000_000, 0x61));
+    const small = countingReader();
+    expect(fileOutcome(() => readRegularFile(big, 10, small.read))).toEqual({ kind: "limit", message: "pack_too_large" });
+    expect(sum(small.reads)).toBe(11);
+    // et tak midt i en stor lesedel: lesingen stopper på taket + 1, ikke etter hele delen
+    const medium = countingReader();
+    expect(fileOutcome(() => readRegularFile(big, 70_000, medium.read))).toEqual({ kind: "limit", message: "pack_too_large" });
+    expect(sum(medium.reads)).toBe(70_001);
+    // en fil under taket leses til slutt (siste lesing gir 0 byte)
+    const whole = countingReader();
+    expect(readRegularFile(big, 1_000_000, whole.read)).toHaveLength(1_000_000);
+    expect(sum(whole.reads)).toBe(1_000_000);
+    expect(whole.reads.at(-1)).toBe(0);
+  });
+
+  it("en katalog, en enhet (/dev/zero) og en FIFO er ikke vanlige filer: lukket kode uten at noe leses, og uten å henge", () => {
+    const none = countingReader();
+    expect(fileOutcome(() => readRegularFile(dir, 100, none.read))).toEqual({ kind: "limit", message: "not_a_regular_file" });
+    if (existsSync("/dev/zero")) expect(fileOutcome(() => readRegularFile("/dev/zero", 100, none.read))).toEqual({ kind: "limit", message: "not_a_regular_file" });
+    const fifo = join(dir, "ror.fifo");
+    execFileSync("mkfifo", [fifo]);
+    expect(fileOutcome(() => readRegularFile(fifo, 100, none.read))).toEqual({ kind: "limit", message: "not_a_regular_file" });
+    expect(none.reads).toEqual([]);
+  });
+
+  // procfs-filer oppgir størrelse 0 men gir data: en kontroll av `fstat.size` alene ville sluppet dem gjennom
+  const PROC_FILE = "/proc/self/status";
+  const procUsable = process.platform === "linux" && existsSync(PROC_FILE) && statSync(PROC_FILE).size === 0;
+  it.skipIf(!procUsable)("en vanlig fil som oppgir størrelse 0 men gir data (procfs) bryter taket likevel: avgrenset lesing, ikke tillit til fstat", () => {
+    expect(statSync(PROC_FILE).size).toBe(0);
+    expect(fileOutcome(() => readRegularFile(PROC_FILE, 10))).toEqual({ kind: "limit", message: "pack_too_large" });
+    expect(readRegularFile(PROC_FILE, 1_000_000)).toContain("Name:");
   });
 
   it("openNewFile: oppretter en NY fil med modus 0600, skriver aldri over en eksisterende fil (heller ikke via en symbolsk lenke), og abort fjerner den", () => {

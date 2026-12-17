@@ -298,6 +298,7 @@ const HINTS: Readonly<Record<string, string>> = {
   expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: import og export er avslått (også som dry-run). Ingenting er lest eller skrevet i databasen.`,
   secret_in_pack: "utkastet ser ut til å inneholde en hemmelighet (funnet gjengis aldri, ikke engang type eller sti): fjern den og prøv igjen",
   compile_rejected: "kompileringen avviste utkastet (årsakene står under; ingen tekst fra utkastet gjengis)",
+  invalid_input: "inndata er ugyldig og ble avvist før databasen ble rørt (detaljen etter kolonet navngir feltet eller årsaken; pack_not_utf8: utkastet er ikke gyldig UTF-8 tekst, lagre det som UTF-8 og prøv igjen)",
   pack_too_large: `pakken er for stor (høyst ${MAX_PACK_BYTES} byte kanonisk tekst), eller utkastet bryter en strukturgrense (detaljen etter kolonet navngir den: claims, sources, array, nodes eller depth)`,
   scope_unresolvable: "scope kan ikke bevises for tenanten (empire og deling på tvers av organisasjoner avvises lukket; referansene må finnes i tenanten)",
   expert_identity_mismatch: "ekspertens identitet er endret mot den registrerte (domene, jurisdiksjoner, scope, risikoklasse eller minneområde): en ny versjon må beholde den",
@@ -335,6 +336,16 @@ export function describeUnexpectedError(error: unknown): string {
 }
 
 const closed = (code: string, detail: string | null): string => `${code}${detail === null ? "" : `:${detail}`}`;
+
+/** Filgrensesnittet melder at bytene ikke er gyldig UTF-8 med den lukkede koden `pack_not_utf8` (CLI-logikken kjenner den på koden, ikke på klassen: den importerer ikke filgrensesnittet). */
+const isNotUtf8 = (error: unknown): boolean => typeof error === "object" && error !== null && (error as { code?: unknown }).code === "pack_not_utf8";
+
+/** Ugyldig input avgjort før databasen: lukket `avvist: invalid_input:<detalj>` (aldri teksten) og exit 2, som andre bruksfeil. */
+function rejectInput(io: ExpertRegistryIo, detail: string, hint: string = HINTS.invalid_input as string): number {
+  io.err(`avvist: ${closed("invalid_input", detail)}`);
+  io.err(`  ${hint}`);
+  return 2;
+}
 
 function reportFailure(io: ExpertRegistryIo, error: unknown): number {
   if (isRegistryError(error)) {
@@ -489,7 +500,8 @@ async function importCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   let text: string;
   try {
     text = args.stdin ? await ctx.readStdin(MAX_DRAFT_BYTES) : ctx.readFile(args.file as string, MAX_DRAFT_BYTES);
-  } catch {
+  } catch (error) {
+    if (isNotUtf8(error)) return rejectInput(io, "pack_not_utf8");
     io.err(`kunne ikke lese utkastet (finnes filen, er den en vanlig fil, og er den høyst ${MAX_DRAFT_BYTES} byte?)`);
     return 2;
   }
@@ -506,7 +518,8 @@ async function importCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
     let raw: string;
     try {
       raw = ctx.readFile(entry.path, MAX_QUARANTINE_BYTES);
-    } catch {
+    } catch (error) {
+      if (isNotUtf8(error)) return rejectInput(io, "quarantine_not_utf8", `karantenekilden ${entry.source_id} er ikke gyldig UTF-8 tekst: lagre den som UTF-8 og prøv igjen`);
       io.err(`kunne ikke lese karantenekilden ${entry.source_id} (finnes filen, er den en vanlig fil, og er den høyst ${MAX_QUARANTINE_BYTES} byte?)`);
       return 2;
     }

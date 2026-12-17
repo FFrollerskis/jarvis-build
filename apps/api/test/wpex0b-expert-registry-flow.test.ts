@@ -15,6 +15,7 @@ import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { runExpertRegistryCli, type ExpertRegistryContext } from "../src/expert-registry-cli.ts";
 import { openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
+import { compiled } from "../../../modules/expert-registry/test/support/compile.ts";
 import { seedTenants } from "../../../modules/expert-registry/test/support/db.ts";
 import { GLOBAL_SCOPE, claim, companyScope, draftPack, empireScope, licensedSource, privateScope, sha, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 import { P_A, T_A, T_B, fixedClock, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
@@ -84,7 +85,7 @@ interface Run {
 }
 
 /** Kjører den ekte CLI-logikken som eieren, med runtime-poolen og de ekte filfunksjonene. Flagget er PÅ med mindre noe annet oppgis. */
-async function cli(argv: readonly string[], over: { env?: Record<string, string | undefined>; pool?: pg.Pool; stdin?: string } = {}): Promise<Run> {
+async function cli(argv: readonly string[], over: { env?: Record<string, string | undefined>; pool?: pg.Pool; stdin?: string | Buffer } = {}): Promise<Run> {
   const out: string[] = [];
   const err: string[] = [];
   const raw: string[] = [];
@@ -216,6 +217,40 @@ describe("ex.registry.import_verify: status, import (dry-run og bekreftet), list
     expect(confirmed.code, confirmed.text).toBe(0);
     expect(versionOf(confirmed)).toBe(versionOf(dry));
     expect((await cli(["list", "--tenant", T_A])).text).toContain("flow-stdin");
+  });
+
+  it("tekst utenfor ASCII (æøå, emoji, sammensatte tegn) gir samme versjons-ID fra fil og stdin som biblioteket regner ut selv: innlesingen endrer ingen byte", async () => {
+    const mark = `æøå ${String.fromCodePoint(0x1f600)} e${String.fromCharCode(0x301)}`;
+    const draft = draftPack({ expert_id: "flow-utf8", scope: companyScope(T_A), variant: mark, title: `Prising ${mark}` });
+    const expected = compiled(draft).version_id;
+    const viaFile = await cli(["import", "--tenant", T_A, "--file", writeDraft("utf8.json", draft)]);
+    expect(viaFile.code, viaFile.text).toBe(0);
+    expect(versionOf(viaFile)).toBe(expected);
+    const viaStdin = await cli(["import", "--tenant", T_A, "--stdin"], { stdin: JSON.stringify(draft) });
+    expect(viaStdin.code, viaStdin.text).toBe(0);
+    expect(versionOf(viaStdin)).toBe(expected);
+    const viaBytes = await cli(["import", "--tenant", T_A, "--stdin"], { stdin: Buffer.from(JSON.stringify(draft), "utf8") });
+    expect(viaBytes.code, viaBytes.text).toBe(0);
+    expect(versionOf(viaBytes)).toBe(expected);
+  });
+
+  it("et utkast som ikke er gyldig UTF-8 (fil og stdin) avvises lukket med exit 2 før databasen: ingen rader, ingen revisjon, og aldri en lesing med erstatningstegn", async () => {
+    const draft = draftPack({ expert_id: "flow-bad-utf8", scope: companyScope(T_A), variant: "bad" });
+    const bytes = Buffer.from(JSON.stringify(draft), "utf8");
+    const at = bytes.indexOf("Set a price");
+    expect(at).toBeGreaterThan(0);
+    bytes[at] = 0xff;
+    const file = join(work, "bad-utf8.json");
+    writeFileSync(file, bytes);
+    const before = await snapshot(T_A);
+    const viaFile = await cli(["import", "--tenant", T_A, "--file", file, "--confirm", T_A]);
+    expect(viaFile.code, viaFile.text).toBe(2);
+    expect(viaFile.errText).toContain("avvist: invalid_input:pack_not_utf8");
+    const viaStdin = await cli(["import", "--tenant", T_A, "--stdin", "--confirm", T_A], { stdin: bytes });
+    expect(viaStdin.code, viaStdin.text).toBe(2);
+    expect(viaStdin.errText).toContain("avvist: invalid_input:pack_not_utf8");
+    expect(await snapshot(T_A)).toEqual(before);
+    for (const run of [viaFile, viaStdin]) noPackText(run);
   });
 
   it("list, show og verify: tilstanden utledes av den hash-kjedede overgangsloggen, og ingen av dem skriver pakketekst (eller en eneste rad)", async () => {
