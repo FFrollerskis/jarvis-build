@@ -109,7 +109,7 @@ import {
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets
 } from "@jarvis/tool-gateway";
 import {
   BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
@@ -183,6 +183,7 @@ import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, 
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
+import { ownerControlTargetResolvers } from "./owner-control-targets.ts";
 import { createPersonalWiring } from "./personal-wiring.ts";
 import { createApiServer, makeReadiness, type ApiDeps } from "./server.ts";
 
@@ -521,7 +522,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // JARVIS_GITHUB_APP_ID/_INSTALLATION_ID i miljøet returnerer `secretProvider()` `baseSecretProvider` UENDRET (PAT som før). Med dem
   // leverer dekoratøren installasjonstokenet under SAMME ref (`JARVIS_GITHUB_TOKEN`); privatnøkkelen leses fra vaulten ved hver signering.
   const githubAuth = createGitHubAuth({ secrets: baseSecretProvider, env: process.env });
-  const readSecretProvider = githubAuth.secretProvider(baseSecretProvider);
+  // WP-SECFIX3 (L1 b): alle direkte lesinger (webhook-hemmeligheter, varslingsnøkkel, OIDC, transportenes sekundære refs) ser eierens tilbakekall live: en tilbakekalt ref leser som fraværende (fail-closed). Den interne forretnings-tokenen er unntatt (selvgjenoppretting, D-166).
+  const readSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
   // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent under).
   const toolGateway = new ToolGateway(pool, policy, readSecretProvider, ownerControls, infisicalSecretProvider, {
     // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før).
@@ -1352,7 +1354,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         grants: grantService,
         devices: new DeviceService(pool),
         authority: ownerControlAuthority
-      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
+      }, ownerControlTargetResolvers({ tools: () => toolGateway.list(), env: process.env })), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
       // UA-11 Executive Mode "K2" (D-64): decision log/scenarios/risk register/
       // goals-OKRs - RENE journalposter over DEN SAMME `pool`-instansen som
       // resten av denne filen (`withMemoryTransaction`, se `GovernanceService`

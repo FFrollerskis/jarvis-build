@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { JobContract } from "@jarvis/contracts";
+import { scanForSecrets } from "@jarvis/core";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
   ProcessSandboxRunner, createCodingHandler,
@@ -273,8 +274,10 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
   async function expectBlocked(harness: ReturnType<typeof setup>, task: ClaimedTask, values: string[], expectedFragment: RegExp) {
     const error = await harness.handler(task, jobContext).then(() => null, (err: Error) => err);
     expect(error, "jobben skulle feile").not.toBeNull();
-    expect(error?.message).toMatch(/^secret_in_job_output:/);
+    expect(error?.message).toMatch(/^secret_in_job_output file=/);
     expect(error?.message).toMatch(expectedFragment);
+    // Arbeideren lagrer feilteksten via scanForSecrets (tasks.last_error): fil og regel må overleve den lagrede redigeringen uendret.
+    expect(scanForSecrets(error?.message ?? "").text).toBe(error?.message);
     for (const value of values) expect(error?.message).not.toContain(value);
     expect(harness.runner.push()).toBeUndefined();
     expect(harness.runner.publishes).toHaveLength(0);
@@ -287,7 +290,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     const key = makeKey();
     const agent = new ScriptAgent(async (exec) => { await writeFileViaNode(exec, "LEAK.txt", "process.env.ANTHROPIC_API_KEY"); });
     const harness = setup({ agent, credential: { value: key } });
-    await expectBlocked(harness, claimed(), [key], /LEAK\.txt:jobenv:ANTHROPIC_API_KEY/);
+    await expectBlocked(harness, claimed(), [key], /file=LEAK\.txt rule=jobenv:ANTHROPIC_API_KEY/);
     expect(harness.runner.calls.some((c) => c.command === "git" && c.args.includes("commit"))).toBe(false);
   }, 60_000);
 
@@ -302,7 +305,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
   it("nøkkelen i en ENDRING av en eksisterende fil (ikke bare nye filer) stoppes", async () => {
     const key = makeKey();
     const agent = new ScriptAgent(async (exec) => { await exec("node", ["-e", "require('fs').appendFileSync('README.md', '\\n' + process.env.ANTHROPIC_API_KEY + '\\n')"]); });
-    await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /README\.md:jobenv:ANTHROPIC_API_KEY/);
+    await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /file=README\.md rule=jobenv:ANTHROPIC_API_KEY/);
   }, 60_000);
 
   it("nøkkelen i en binærfil leses som tekst og stoppes", async () => {
@@ -317,7 +320,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     const pr = { calls: 0 };
     const agent = new ScriptAgent(async () => `Rettet feilen med nøkkel ${key} som i skjermbildet`);
     const harness = setup({ agent, credential: { value: key }, prGateway: pr });
-    await expectBlocked(harness, claimed(), [key], /description:jobenv:ANTHROPIC_API_KEY/);
+    await expectBlocked(harness, claimed(), [key], /file=description rule=jobenv:ANTHROPIC_API_KEY/);
     expect(pr.calls).toBe(0);
   }, 60_000);
 
@@ -326,7 +329,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     const pem = ["-----BEGIN", "PRIVATE KEY-----"].join(" ") + `\n${body}\n` + ["-----END", "PRIVATE KEY-----"].join(" ");
     const encoded = Buffer.from(pem).toString("base64");
     const agent = new ScriptAgent(async (exec) => { await exec("node", ["-e", `require('fs').writeFileSync('deploy.pem', Buffer.from('${encoded}', 'base64'))`]); });
-    await expectBlocked(setup({ agent }), claimed(), [body], /deploy\.pem:private_key/i);
+    await expectBlocked(setup({ agent }), claimed(), [body], /file=deploy\.pem rule=private_key/i);
   }, 60_000);
 
   it("agenten committer hemmeligheten selv og fjerner den i en senere commit: historikken skannes, jobben stoppes", async () => {
@@ -338,7 +341,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
       await exec("git", ["rm", "-q", "LEAK.txt"]);
       await exec("git", ["commit", "-m", "ryddet"]);
     });
-    await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /LEAK\.txt:jobenv:ANTHROPIC_API_KEY/);
+    await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /file=LEAK\.txt rule=jobenv:ANTHROPIC_API_KEY/);
   }, 60_000);
 
   it("filnavnet kan selv bære verdien: feilteksten redigerer den", async () => {
@@ -353,7 +356,7 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     const leak = (value: string) => new ScriptAgent(async (exec) => { await exec("node", ["-e", `require('fs').writeFileSync('NOTE.txt', ${JSON.stringify(`verdi: ${value}`)})`]); });
     const short = await setup({ agent: leak(eight), credential: { value: eight } }).handler(claimed(), jobContext);
     expect(short["tests"]).toBe("passed");
-    await expectBlocked(setup({ agent: leak(nine), credential: { value: nine } }), claimed(), [nine], /NOTE\.txt:jobenv:ANTHROPIC_API_KEY/);
+    await expectBlocked(setup({ agent: leak(nine), credential: { value: nine } }), claimed(), [nine], /file=NOTE\.txt rule=jobenv:ANTHROPIC_API_KEY/);
   }, 90_000);
 
   it("ren endring: ingen falsk positiv - jobben fullføres, pusher og lagrer patch + pr-forslag", async () => {

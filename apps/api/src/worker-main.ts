@@ -29,7 +29,7 @@ import {
   ToolGateway, assertManifestInvariants, assertRequestDigestModeValid, buildToolManifest, createTurnContext, driveTransportsIfConfigured, firstWaveTools, jobIdentityFor, telegramClassDNotifier, parseDockerMutationTargets, parseGceMutationTargets,
   INFRA_GATED_TOOL_IDS,
   configuredGithubRepo, githubReposUnlocked,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets, anyConnectorRefRevoked
 } from "@jarvis/tool-gateway";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ScoringService, parseSupportSlaHours } from "@jarvis/business";
 import { SupportService, SupportTransport } from "@jarvis/support";
@@ -276,7 +276,8 @@ const baseToolSecretProvider = new FallbackSecretProvider(
 // returnerer `secretProvider()` kjeden UENDRET (PAT som før); med dem leveres et kortlevd, repo-scopet installasjonstoken under SAMME ref, og
 // privatnøkkelen leses fra vaulten (workeren beholder Infisical-maskinidentiteten) - aldri fra container-env.
 const githubAuth = createGitHubAuth({ secrets: baseToolSecretProvider, env: process.env });
-const toolSecretProvider = githubAuth.secretProvider(baseToolSecretProvider);
+// WP-SECFIX3 (L1 b): samme revokasjonsbevisste leser som i api - en tilbakekalt ref leser som fraværende også her (fail-closed); den interne forretnings-tokenen er unntatt (selvgjenoppretting).
+const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
 // Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity); varsleren bindes rett under.
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
   // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
@@ -815,7 +816,7 @@ worker.register(
       gitAuth: {
         secretProvider: new EnvSecretProvider(),
         credentialSource: githubAuth.gitCredentialSource(new EnvSecretProvider()),
-        isRevoked: (ref) => ownerControls.isRevokedDurable(ref)
+        isRevoked: (ref) => anyConnectorRefRevoked(ownerControls, ref) // WP-SECFIX3 (L1 a): også app-privatnøkkelen (valgfri ref hos github) stopper kodejobben, ikke bare git-refen
       },
       // Remediering del 2 (JARVIS-064): credentialen gjelder KUN github.com + disse eksakte repoene
       // (JARVIS_GIT_ALLOWED_REPOS, ellers JARVIS_GITHUB_REPO). Tom allowlist = hver kodejobb feiler lukket.

@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import { DEFAULT_PROFILES, LOCAL_VISION_PROFILE, type ProviderPauseSource } from "@jarvis/model-gateway";
-import { OwnerControlsService, type OwnerControlsDeviceRevocationDeps } from "@jarvis/owner-controls";
+import { OwnerControlsService, type OwnerControlsDeviceRevocationDeps, type OwnerControlsServiceOptions } from "@jarvis/owner-controls";
 import { KillSwitch, OwnerControls } from "@jarvis/policy";
 import { CONNECTOR_REGISTRY, type ConnectorDefinition } from "@jarvis/tool-gateway";
 import { visionFlagsFromEnv } from "./vision-flags.ts";
@@ -65,8 +65,12 @@ export function freezeTargetError(target: string, known: ReadonlySet<string> = k
  * Gjennomgang av PR #316 (L-5, wiring-vakt): ENESTE måte produksjonskoden lager en `OwnerControlsService` på. Den kobler alltid `freezeTargetValidator` (`model:<leverandør>` valideres mot modellregisteret ved frysing), slik at
  * en ny konstruksjon i `main.ts` ikke stille kan hoppe over validatoren (en test leser kildefilene og avviser enhver `new OwnerControlsService(` utenfor denne filen - samme mønster som `createControlCenterRegistry`, M-2).
  */
-export function createOwnerControlsService(killSwitch: KillSwitch, ownerControls: OwnerControls, deviceRevocation?: OwnerControlsDeviceRevocationDeps): OwnerControlsService {
-  return new OwnerControlsService(killSwitch, ownerControls, deviceRevocation, { freezeTargetValidator: (target) => freezeTargetError(target) });
+export function createOwnerControlsService(
+  killSwitch: KillSwitch, ownerControls: OwnerControls, deviceRevocation?: OwnerControlsDeviceRevocationDeps,
+  targets?: Pick<OwnerControlsServiceOptions, "freezeTargetResolver" | "revokeTargetResolver">
+): OwnerControlsService {
+  // WP-SECFIX3 (L1 c / L2): med målvurderingene (`targets`, bygd i owner-control-targets.ts fra de registrerte verktøyene) oversettes og valideres alle frys-mål, og en tilbakekalling avvises når ingen kodevei leser refen. Uten dem (interne bruk som ikke skriver kontroller): som før.
+  return new OwnerControlsService(killSwitch, ownerControls, deviceRevocation, { freezeTargetValidator: (target) => freezeTargetError(target), ...(targets ?? {}) });
 }
 
 /**

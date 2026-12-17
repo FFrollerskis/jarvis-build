@@ -189,7 +189,8 @@ describe("KILDEVAKT: hver ModelGateway i api-koden kjenner eierens pause", () =>
     expect(main).toContain("const selfModelControls = createOwnerControlsService(killSwitch, ownerControls);");
     // fabrikken selv kobler validatoren til den samme funksjonen testene låser
     const factory = readFileSync(resolve(SRC, "provider-pause.ts"), "utf8");
-    expect(factory).toMatch(/new OwnerControlsService\(killSwitch, ownerControls, deviceRevocation, \{ freezeTargetValidator: \(target\) => freezeTargetError\(target\) \}\)/);
+    // WP-SECFIX3: fabrikken kobler FORTSATT alltid validatoren; de valgfrie målvurderingene (`targets`, L1 c / L2) legges til ved siden av (låst av wpsecfix3-stop-targets.test.ts)
+    expect(factory).toMatch(/new OwnerControlsService\(killSwitch, ownerControls, deviceRevocation, \{ freezeTargetValidator: \(target\) => freezeTargetError\(target\)(, \.\.\.\(targets \?\? \{\}\))? \}\)/);
   });
 
   it("begge prosessene importerer kilden fra provider-pause.ts", () => {

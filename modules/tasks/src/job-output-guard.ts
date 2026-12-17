@@ -30,8 +30,12 @@ export interface JobOutputGuard {
   redact(text: string): string;
 }
 
+/**
+ * Feilteksten navngir fil og regel, aldri verdien. Formatet er `<kode> file=<fil> rule=<regel>` (mellomrom, IKKE kolon etter koden): arbeideren lagrer feilteksten via `scanForSecrets` (`tasks.last_error`), og `secret_in_job_output:<verdi>`
+ * ville blitt lest som `NAVN: verdi` (navnet inneholder «secret») og fått fil og regel redigert bort. En test låser at teksten overlever den lagrede redigeringen uendret.
+ */
 export function jobOutputLeakError(leak: JobOutputLeak): Error {
-  return new Error(`secret_in_job_output:${leak.file}:${leak.rule}`);
+  return new Error(`secret_in_job_output file=${leak.file} rule=${leak.rule}`);
 }
 
 export function createJobOutputGuard(jobEnv: Readonly<Record<string, string>>): JobOutputGuard {

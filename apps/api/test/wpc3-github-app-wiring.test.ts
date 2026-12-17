@@ -30,8 +30,9 @@ const NEW_ENV = ["JARVIS_GITHUB_API_BASE", "JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK
 
 describe("A: komposisjonsrotene (main.ts / worker-main.ts) kobler GitHub-autentiseringen riktig", () => {
   it("A1: begge bygger createGitHubAuth over den EKSISTERENDE secret-kjeden og eksponerer den dekorerte kjeden under de eksisterende navnene (readSecretProvider / toolSecretProvider)", () => {
-    expect(mainSource).toMatch(/const githubAuth = createGitHubAuth\(\{ secrets: baseSecretProvider, env: process\.env \}\);\s*\n\s*const readSecretProvider = githubAuth\.secretProvider\(baseSecretProvider\);/);
-    expect(workerSource).toMatch(/const githubAuth = createGitHubAuth\(\{ secrets: baseToolSecretProvider, env: process\.env \}\);\s*\nconst toolSecretProvider = githubAuth\.secretProvider\(baseToolSecretProvider\);/);
+    // WP-SECFIX3 (L1 b): den dekorerte kjeden pakkes nå i den revokasjonsbevisste leseren (samme navn, samme posisjon rett før ToolGateway) - GitHub-dekoratøren ligger fortsatt rett over den eksisterende kjeden.
+    expect(mainSource).toMatch(/const githubAuth = createGitHubAuth\(\{ secrets: baseSecretProvider, env: process\.env \}\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*const readSecretProvider = revocationAwareSecrets\(githubAuth\.secretProvider\(baseSecretProvider\), ownerControls, \{ exemptRefs: \[BUSINESS_INTERNAL_CREDENTIAL_REF\] \}\);/);
+    expect(workerSource).toMatch(/const githubAuth = createGitHubAuth\(\{ secrets: baseToolSecretProvider, env: process\.env \}\);\s*\n(?:\/\/[^\n]*\n)*const toolSecretProvider = revocationAwareSecrets\(githubAuth\.secretProvider\(baseToolSecretProvider\), ownerControls, \{ exemptRefs: \[BUSINESS_INTERNAL_CREDENTIAL_REF\] \}\);/);
     // Kjeden under er uendret: Infisical primær, env, BusinessInternal.
     expect(mainSource).toMatch(/const baseSecretProvider = new FallbackSecretProvider\(\s*infisicalSecretProvider,\s*new FallbackSecretProvider\(new EnvSecretProvider\(\), new BusinessInternalSecretProvider\(\)\)\s*\);/);
     expect(workerSource).toMatch(/const baseToolSecretProvider = new FallbackSecretProvider\(\s*infisicalSecretProvider,\s*new FallbackSecretProvider\(new EnvSecretProvider\(\), new BusinessInternalSecretProvider\(\)\)\s*\);/);
@@ -58,7 +59,7 @@ describe("A: komposisjonsrotene (main.ts / worker-main.ts) kobler GitHub-autenti
     expect(callIdx).toBeGreaterThan(-1);
     const block = workerSource.slice(callIdx, workerSource.indexOf("\n);", callIdx) + 3);
     // Review F2/F3: git-credentialen er den REPO-SCOPEDE kilden (ikke standard-scope-tokenet via secretProvider), og per-credential-tilbakekalling sjekkes før hver utstedelse.
-    expect(block).toMatch(/gitAuth: \{\s*secretProvider: new EnvSecretProvider\(\),\s*credentialSource: githubAuth\.gitCredentialSource\(new EnvSecretProvider\(\)\),\s*isRevoked: \(ref\) => ownerControls\.isRevokedDurable\(ref\)\s*\}/);
+    expect(block).toMatch(/gitAuth: \{\s*secretProvider: new EnvSecretProvider\(\),\s*credentialSource: githubAuth\.gitCredentialSource\(new EnvSecretProvider\(\)\),\s*isRevoked: \(ref\) => anyConnectorRefRevoked\(ownerControls, ref\)[^\n]*\s*\}/); // WP-SECFIX3 (L1 a): samme delte, varige tilbakekalling, nå over hele konnektorens refs
     expect(block).not.toContain("githubAuth.secretProvider(");
     // Review F12: de statiske nøklene ligger i listen, og installasjonstokens er en EGEN dynamisk kilde (`() => githubAuth.knownTokens()`) som skjermes for seg - ikke spredt inn i en funksjon som tar hele listen med seg når den kaster.
     expect(block).toContain('[process.env["ANTHROPIC_API_KEY"], process.env["JARVIS_GITHUB_TOKEN"], () => githubAuth.knownTokens()]');

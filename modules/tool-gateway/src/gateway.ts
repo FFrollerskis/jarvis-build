@@ -19,6 +19,7 @@ import {
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
+import { anyConnectorRefRevoked } from "./credential-groups.ts";
 
 /**
  * Gjennomgang av PR #316 (M-1): helsen til en credential-kilde etter siste oppslag. `unavailable` = kilden svarte ikke / feilet (nettverk, 5xx, auth), `unconfigured` = kilden er ikke i bruk (mangler URL/klient),
@@ -1168,7 +1169,8 @@ export class ToolGateway {
         if (await this.controls.isFrozenDurable(connectorId)) return deny("connector_frozen");
       }
     }
-    if (!isCredentialRevocationSelfRecovery && (await this.controls?.isRevokedDurable(credentialRef))) {
+    // WP-SECFIX3 (L1 a): hele konnektorens refs (refresh-token, app-nøkkel, ...), ikke bare verktøyets egen primærref.
+    if (!isCredentialRevocationSelfRecovery && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, credentialRef))) {
       return deny("credential_revoked");
     }
     // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (et kall som nektes HER, i
@@ -1847,7 +1849,7 @@ export class ToolGateway {
         if (await controls.isFrozenDurable(connectorId)) return "connector_frozen";
       }
     }
-    if (!selfRecovery && (await controls.isRevokedDurable(credentialRef))) return "credential_revoked";
+    if (!selfRecovery && (await anyConnectorRefRevoked(controls, credentialRef))) return "credential_revoked";
     return null;
   }
 
