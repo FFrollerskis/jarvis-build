@@ -48,9 +48,11 @@ export const MAX_NORMALIZE_CHARS = 100_000;
 
 /**
  * Kyrilliske og greske små bokstaver som i vanlige skrifttyper er (nesten) umulige å skille fra en latinsk bokstav, og den
- * latinske bokstaven de foldes til (BEGGE sider, etter NFKC, små bokstaver og fjerning av aksenter). Store bokstaver treffes via
- * små bokstaver; nøklene er derfor også de små formene av store bokstaver som ser ut som en latinsk stor bokstav. HJELPEMIDDEL,
- * IKKE BEVIS: tabellen er liten og lukket med vilje (ingen norsk bokstav er med); resten av homoglyfklassen er `PARTIAL`.
+ * latinske bokstaven de foldes til (BEGGE sider, etter NFKC, små bokstaver og fjerning av aksenter). Store former treffes bare
+ * når den små formen står i tabellen; det gjelder IKKE alle (noen greske store former og den kyrilliske palochka foldes til en
+ * annen liten bokstav eller faller utenfor tabellen). HJELPEMIDDEL, IKKE BEVIS: tabellen er laget for hånd, er IKKE verifisert
+ * mot Unicodes forvekslingsliste (ikke tilgjengelig offline), og er liten og lukket med vilje (ingen norsk bokstav er med);
+ * resten av homoglyfklassen er `PARTIAL`.
  * Kodepunktene er skrevet som tall slik at ingen forvekslingsbare tegn står i kildefilen.
  */
 const CONFUSABLE_CODEPOINTS: ReadonlyArray<readonly [number, string]> = [
