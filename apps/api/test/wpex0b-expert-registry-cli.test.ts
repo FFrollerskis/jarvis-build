@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ExpertRegistryUsageError, MAX_DRAFT_BYTES, MAX_QUARANTINE_SOURCES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
+  ExpertRegistryUsageError, MAX_DRAFT_BYTES, MAX_QUARANTINE_BYTES, MAX_QUARANTINE_SOURCES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
   type ExpertRegistryContext, type ExpertRegistryIo
 } from "../src/expert-registry-cli.ts";
 import { FileLimitError, NotUtf8Error, openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
@@ -36,6 +36,8 @@ interface Harness {
   err: string[];
   raw: string[];
   calls: { readFile: string[]; readStdin: number; openNewFile: string[] };
+  /** Taket (maxBytes) CLI-en ga hver lesing, i rekkefølge: harnessen håndhever det ikke selv, men en test kan fastslå verdien ved kallestedet. */
+  caps: { readFile: number[]; readStdin: number[] };
   touches: () => number;
 }
 
@@ -45,22 +47,25 @@ function harness(over: { env?: Record<string, string | undefined>; stdin?: strin
   const err: string[] = [];
   const raw: string[] = [];
   const calls = { readFile: [] as string[], readStdin: 0, openNewFile: [] as string[] };
+  const caps = { readFile: [] as number[], readStdin: [] as number[] };
   const ctx: ExpertRegistryContext = {
     owner: { owner_person_id: "person-owner" },
     pool: poison.pool,
     env: over.env ?? { JARVIS_EXPERTISE: "true" },
     clock: { now: () => new Date("2026-11-26T12:00:00.000Z") },
     io: { out: (l) => out.push(l), err: (l) => err.push(l), raw: (t) => raw.push(t) },
-    readFile: (path) => {
+    readFile: (path, maxBytes) => {
       calls.readFile.push(path);
+      caps.readFile.push(maxBytes);
       const failure = over.readError?.(path);
       if (failure !== undefined) throw failure;
       const text = over.files?.[path];
       if (text === undefined) throw new Error("ENOENT");
       return text;
     },
-    readStdin: async () => {
+    readStdin: async (maxBytes) => {
       calls.readStdin += 1;
+      caps.readStdin.push(maxBytes);
       if (typeof over.stdin === "function") over.stdin();
       if (over.stdin === undefined) throw new Error("no_stdin");
       return over.stdin as string;
@@ -70,7 +75,7 @@ function harness(over: { env?: Record<string, string | undefined>; stdin?: strin
       return { write: () => undefined, abort: () => undefined };
     }
   };
-  return { ctx, out, err, raw, calls, touches: poison.touches };
+  return { ctx, out, err, raw, calls, caps, touches: poison.touches };
 }
 
 const run = async (argv: string[], h: Harness): Promise<number> => runExpertRegistryCli(argv, h.ctx);
@@ -261,6 +266,24 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
     h = harness({ files: { "/d.json": "{}" } });
     expect(await run(["import", "--tenant", T, "--file", "/d.json", "--quarantine", "src-a=/q/mangler.txt"], h)).toBe(2);
     expect(h.err.join("\n")).toContain("kunne ikke lese karantenekilden src-a");
+    expect(h.touches()).toBe(0);
+  });
+
+  it("import: taket CLI-en gir lesingen er EKSAKT 4 194 304 byte, for utkastet (fil og stdin) og for hver karantenekilde: taket er festet ved kallestedet, ikke bare i lesefunksjonene", async () => {
+    // tallene står som bokstaver: feilmeldingen interpolerer samme konstant, så en test mot konstanten alene ville fulgt en endret verdi
+    expect(MAX_DRAFT_BYTES).toBe(4_194_304);
+    expect(MAX_QUARANTINE_BYTES).toBe(4_194_304);
+    let h = harness({ stdin: "ikke json" });
+    expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
+    expect(h.caps).toEqual({ readFile: [], readStdin: [4_194_304] });
+    h = harness({ files: { "/d.json": "ikke json" } });
+    expect(await run(["import", "--tenant", T, "--file", "/d.json"], h)).toBe(2);
+    expect(h.caps).toEqual({ readFile: [4_194_304], readStdin: [] });
+    // utkastet først, så hver karantenekilde i rekkefølge; den siste mangler og stopper løpet før databasen
+    h = harness({ files: { "/d.json": "{}", "/q/a.txt": "tekst a" } });
+    expect(await run(["import", "--tenant", T, "--file", "/d.json", "--quarantine", "src-a=/q/a.txt", "--quarantine", "src-b=/q/mangler.txt"], h)).toBe(2);
+    expect(h.calls.readFile).toEqual(["/d.json", "/q/a.txt", "/q/mangler.txt"]);
+    expect(h.caps.readFile).toEqual([4_194_304, 4_194_304, 4_194_304]);
     expect(h.touches()).toBe(0);
   });
 
@@ -568,6 +591,57 @@ describe("D: filgrensene (vanlig fil, størrelsestak, eksklusiv opprettelse)", (
     expect(statSync(PROC_FILE).size).toBe(0);
     expect(fileOutcome(() => readRegularFile(PROC_FILE, 10))).toEqual({ kind: "limit", message: "pack_too_large" });
     expect(readRegularFile(PROC_FILE, 1_000_000)).toContain("Name:");
+  });
+
+  it("CLI-en kobler de ekte lesefunksjonene til taket ved kallestedet: et utkast på nøyaktig MAX_DRAFT_BYTES leses (og stoppes først av JSON-parseren), ett byte mer avvises før noe tolkes (fil og stdin), og det samme gjelder en karantenekilde over taket", async () => {
+    const padded = (bytes: number): string => `${" ".repeat(bytes - 9)}ikke json`;
+    const real = (h: Harness, stdin = ""): Harness => {
+      h.ctx.readFile = readRegularFile;
+      h.ctx.readStdin = (maxBytes) => readStreamCapped(Readable.from([stdin]), maxBytes);
+      return h;
+    };
+    const atCap = join(dir, "utkast-ved-taket.json");
+    writeFileSync(atCap, padded(MAX_DRAFT_BYTES));
+    const overCap = join(dir, "utkast-over-taket.json");
+    writeFileSync(overCap, padded(MAX_DRAFT_BYTES + 1));
+    let h = real(harness());
+    expect(await run(["import", "--tenant", T, "--file", atCap], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("ikke gyldig JSON");
+    expect(h.err.join("\n")).not.toContain("kunne ikke lese");
+    h = real(harness());
+    expect(await run(["import", "--tenant", T, "--file", overCap], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese utkastet");
+    expect(h.err.join("\n")).not.toContain("ikke gyldig JSON");
+    expect(h.touches()).toBe(0);
+    h = real(harness(), padded(MAX_DRAFT_BYTES));
+    expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("ikke gyldig JSON");
+    expect(h.err.join("\n")).not.toContain("kunne ikke lese");
+    h = real(harness(), padded(MAX_DRAFT_BYTES + 1));
+    expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese utkastet");
+    expect(h.err.join("\n")).not.toContain("ikke gyldig JSON");
+    expect(h.touches()).toBe(0);
+    // en karantenekilde ett byte over taket avvises før noe tolkes og før databasen
+    const small = join(dir, "d.json");
+    writeFileSync(small, "{}");
+    const quarantineOver = join(dir, "karantene-over-taket.txt");
+    writeFileSync(quarantineOver, "a".repeat(MAX_QUARANTINE_BYTES + 1));
+    h = real(harness());
+    expect(await run(["import", "--tenant", T, "--file", small, "--quarantine", `src-a=${quarantineOver}`], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese karantenekilden src-a");
+    expect(h.touches()).toBe(0);
+    // en ekte lesefeil (filen finnes ikke; feilen har en `code`) er en lesefeil, aldri en «ikke UTF-8»-avvisning
+    h = real(harness());
+    expect(await run(["import", "--tenant", T, "--file", join(dir, "finnes-ikke.json")], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese utkastet");
+    expect(h.err.join("\n")).not.toContain("pack_not_utf8");
+    expect(h.touches()).toBe(0);
+    h = real(harness());
+    expect(await run(["import", "--tenant", T, "--file", small, "--quarantine", `src-a=${join(dir, "finnes-ikke.txt")}`], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese karantenekilden src-a");
+    expect(h.err.join("\n")).not.toContain("quarantine_not_utf8");
+    expect(h.touches()).toBe(0);
   });
 
   it("openNewFile: oppretter en NY fil med modus 0600, skriver aldri over en eksisterende fil (heller ikke via en symbolsk lenke), og abort fjerner den", () => {

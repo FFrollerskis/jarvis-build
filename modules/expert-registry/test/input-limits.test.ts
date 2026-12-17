@@ -168,6 +168,15 @@ describe("draftLimitExceeded (ren, iterativ, avbrytes ved første brudd)", () =>
     expect(draftLimitExceeded({ blob: new Uint8Array(1_000_000), buf: Buffer.alloc(1_000_000), view: new Float64Array(10_000), when: new Date(0), plain: new ArrayBuffer(8), m: new Map([[1, 2]]), s: new Set([1]) })).toBeNull();
   });
 
+  it("kun egne opplistbare strengnøkler telles (som en JSON-uthenting ville sett dem): en Symbol-nøkkel og en ikke-opplistbar egenskap endrer ikke tellingen ved taket", () => {
+    const atLimit = withNodes(MAX_DRAFT_NODES, () => "x", "object");
+    const last = atLimit[atLimit.length - 1] as Record<string | symbol, unknown>;
+    last[Symbol("skjult")] = "x";
+    Object.defineProperty(last, "ikke-opplistbar", { value: "x", enumerable: false });
+    expect(countNodes(atLimit)).toBe(MAX_DRAFT_NODES);
+    expect(draftLimitExceeded(atLimit)).toBeNull();
+  });
+
   it("raske avvisninger: 600 000 noder, en liste på 1 000 000 elementer og dybde 100 000 avvises på under ett sekund hver", () => {
     const cases: Array<[string, unknown, string]> = [
       ["600 000 noder", withNodes(600_000), "nodes"],
