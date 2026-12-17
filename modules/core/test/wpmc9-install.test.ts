@@ -108,11 +108,23 @@ describe("WP-MC9 install: installasjon og frigjøring", () => {
     release();
     expect(isOrgRuntimeInstalled()).toBe(false);
   });
+
+  it("en gammel frigjøring av SAMME runtime-objekt kan heller ikke avinstallere en senere installasjon av akkurat det objektet", () => {
+    const same = fakeRuntime("enforce").runtime;
+    const releaseOld = installOrgRuntime(same);
+    releaseOld();
+    expect(isOrgRuntimeInstalled()).toBe(false);
+    release = installOrgRuntime(same);
+    releaseOld();
+    expect(isOrgRuntimeInstalled()).toBe(true);
+    release();
+    expect(isOrgRuntimeInstalled()).toBe(false);
+  });
 });
 
 describe("WP-MC9 install: sweepTargets", () => {
   it("enforce: svaret er planens mål, i planens rekkefølge, og planen får sveipnavnet og den gamle listen", async () => {
-    const { runtime, spy } = fakeRuntime("enforce", { plan: async (sweep, legacy) => ({ sweep, mode: "enforce", targets: ["tenant-c", "tenant-a"], excluded: [{ tenant_id: "tenant-b", code: "external_org_shared_credential" }], unavailable: [] }) });
+    const { runtime, spy } = fakeRuntime("enforce", { plan: async (sweep) => ({ sweep, mode: "enforce", targets: ["tenant-c", "tenant-a"], excluded: [{ tenant_id: "tenant-b", code: "external_org_shared_credential" }], unavailable: [] }) });
     release = installOrgRuntime(runtime);
     const got = await sweepTargets("vipps-payment-sync", async () => ["tenant-a", "tenant-b", "tenant-c"]);
     expect(got).toEqual(["tenant-c", "tenant-a"]);

@@ -89,8 +89,11 @@ describe("avgjørelsestabellen: hva en ekstern org får og ikke får er det avgj
     expect(includedSpecs).toHaveLength(10);
     expect(excluded).toHaveLength(13);
     const text = section("**En ekstern org (og en org uten profil) får disse ti sveipene:**", "RT4 lukkes");
+    // Antallet i teksten er det avgjørelsen gir (ikke et hardkodet tall som kan råtne uten at noen merker det).
+    const cut = `De øvrige ${excluded.length} får den IKKE`;
+    expect(text, "antallet øvrige sveip i teksten").toContain(cut);
     for (const spec of includedSpecs) {
-      expect(text.split("De øvrige 13")[0], spec.job_name).toContain(`\`${spec.job_name}\``);
+      expect(text.split(cut)[0], spec.job_name).toContain(`\`${spec.job_name}\``);
       expect(decide(null, spec).kind, spec.job_name).toBe("include");
     }
     for (const spec of excluded) {
@@ -102,6 +105,18 @@ describe("avgjørelsestabellen: hva en ekstern org får og ikke får er det avgj
 
   it("alle lukkede koder (ekskludering, feil, revisjonstype, signal) er omtalt i backticks", () => {
     for (const code of [...SWEEP_EXCLUSION_CODES, ...ORG_RUNTIME_ERROR_CODES, ...ORG_RUNTIME_AUDIT_TYPES, ...ORG_RUNTIME_SIGNAL_KINDS]) expect(DOC, code).toContain(`\`${code}\``);
+  });
+
+  it("avsnitt 7: HVER punktliste har hele sitt lukkede kodesett (ikke bare omtalt et sted i dokumentet)", () => {
+    const bullet = (head: string): string => DOC.split("\n").find((l) => l.startsWith(`- **${head}`)) ?? "";
+    const sets: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["Revisjon", ORG_RUNTIME_AUDIT_TYPES], ["Signal:", ORG_RUNTIME_SIGNAL_KINDS], ["Ekskluderingskoder:", SWEEP_EXCLUSION_CODES], ["Feilkoder:", ORG_RUNTIME_ERROR_CODES]
+    ];
+    for (const [head, codes] of sets) {
+      const line = bullet(head);
+      expect(line, `punktlisten ${head}`).not.toBe("");
+      for (const code of codes) expect(line, `${head} ${code}`).toContain(`\`${code}\``);
+    }
   });
 
   it("avgjørelsestabellen har rad 0-9 i prøverekkefølge, og de eksterne kodene står i rekkefølgen avgjørelsen prøver dem", () => {

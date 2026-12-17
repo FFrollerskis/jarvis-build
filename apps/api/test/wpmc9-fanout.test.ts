@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { SweepFailureCollector, type IdentityContext, type OrgRuntimeContext } from "@jarvis/contracts";
 import {
   PgOrgFactsReader, SWEEP_NAMES, SWEEP_REGISTRY, createOrgRuntime, currentOrgRuntime, installOrgRuntime, isOrgRuntimeInstalled,
-  type ConnectionFactsQuery, type OrgBaseFacts, type OrgFactsReader, type OrgRuntimeSignal, type SweepConnectionFacts, type SweepName
+  type ConnectionFactsQuery, type OrgBaseFacts, type OrgFactsReader, type OrgRuntime, type OrgRuntimeSignal, type SweepConnectionFacts, type SweepName
 } from "@jarvis/core";
 import {
   runFinanceReconciliationForAllTenants, runFinanceSpendIntegritySweepForAllTenants, runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants,
@@ -20,6 +20,7 @@ import { runVisionMaintenanceSweepForAllTenants, runVisionRetentionSweepForAllTe
 import { runMemoryProfileSweepForAllTenants, runMemoryReembedSweepForAllTenants, runMemoryResensitizeSweepForAllTenants, runMemoryRetentionSweepForAllTenants } from "@jarvis/memory";
 import { runLedgerReconcileForAllTenants } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
+import { productionSourceFiles, readRepoFile } from "./support/org-runtime-ast.ts";
 
 /**
  * WP-MC9 del a (A5, A7): ADOPSJONEN i alle 23 fan-out-funksjonene, kjørt for ekte (`run*ForAllTenants` mot embedded Postgres som runtime-rollen, NOSUPERUSER/NOBYPASSRLS) med en ekte `OrgRuntime` (`createOrgRuntime` + `installOrgRuntime`).
@@ -677,5 +678,45 @@ describe("WP-MC9 fan-out: sammensetning (én runtime for hele prosessen)", () =>
     expect(seen).toHaveLength(6);
     for (const s of seen) expect(s.ctxTenant).toBe(s.tenant);
     expect(seen.map((s) => s.job)).toEqual(["business-scoring-recalc", "business-scoring-recalc", "business-scoring-recalc", "growth-action-recommendation-sweep", "growth-action-recommendation-sweep", "growth-action-recommendation-sweep"]);
+  });
+});
+
+describe("WP-MC9 fan-out: en feil som IKKE er en runtime-feil forplanter seg som før MC9 (orgRuntimeFailure kaster videre)", () => {
+  // De ti sveipene uten egen ytre try rundt kroppen. Gikk en feil ut av dem før MC9, går den ut nå også: kroken gjør aldri en gammel feil om til en bokført org-feil eller en stille hopp-over.
+  const REPROPAGATING = [
+    "business-open-loop-sweep", "neonomics-sweep", "wallester-sweep", "location-retention-sweep", "memory-profile-sweep", "memory-reembed-sweep", "memory-resensitize-sweep", "memory-retention-sweep",
+    "vision-retention-sweep", "vision-maintenance-sweep"
+  ] as const;
+
+  it("listen er nøyaktig sveipene som kaller orgRuntimeFailure (ett kallested per sveip; et nytt kallested må føres opp her)", () => {
+    let calls = 0;
+    for (const file of productionSourceFiles()) {
+      if (!file.startsWith("modules/") || file.startsWith("modules/core/")) continue;
+      calls += (readRepoFile(file).match(/\borgRuntimeFailure\(/g) ?? []).length;
+    }
+    expect(calls).toBe(REPROPAGATING.length);
+  });
+
+  it.each(REPROPAGATING)("%s: en vanlig feil fra kroken (admit) går ut av sveipet og bokføres ikke som en runtime-feil", async (name) => {
+    const c = CASES.find((x) => x.name === name) as Case;
+    const failures = new SweepFailureCollector();
+    const broken = fake<OrgRuntime>({
+      mode: "enforce",
+      environment: "prod",
+      plan: async (sweep: string, legacy: readonly string[]) => ({ sweep, mode: "enforce", targets: [...legacy], excluded: [], unavailable: [] }),
+      admit: async () => {
+        throw new Error("hook_boom");
+      },
+      contextFor: () => {
+        throw new Error("contextFor skal ikke nås");
+      }
+    });
+    const release = installOrgRuntime(broken);
+    try {
+      await expect(c.run({ pool: app, failures, hit: () => undefined, collected: () => [] })).rejects.toThrow("hook_boom");
+    } finally {
+      release();
+    }
+    expect(failures.failures).toEqual([]);
   });
 });

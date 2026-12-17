@@ -144,6 +144,22 @@ describe("SweepFanoutSpec: radformen i sveipregisteret (A3)", () => {
     expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, reason: "" }).success).toBe(false);
     expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, reason: "x".repeat(601) }).success).toBe(false);
   });
+
+  it("grensene, begge sider: jobbnavn 3 til 64 tegn, høyst 16 connectorer per rad og per kapabilitet, høyst 32 hemmelighetsreferanser", () => {
+    const name = (n: number): string => `a${"b".repeat(n - 1)}`;
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, job_name: name(2) }).success).toBe(false);
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, job_name: name(3) }).success).toBe(true);
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, job_name: name(64) }).success).toBe(true);
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, job_name: name(65) }).success).toBe(false);
+    const connectors = (n: number): string[] => Array.from({ length: n }, (_, i) => `conn${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`);
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, connector_ids: connectors(16) }).success).toBe(true);
+    expect(SweepFanoutSpecSchema.safeParse({ ...validSpec, connector_ids: connectors(17) }).success).toBe(false);
+    expect(OrgRuntimeContextSchema.safeParse({ ...validContext, capability: { connector_ids: connectors(16) } }).success).toBe(true);
+    expect(OrgRuntimeContextSchema.safeParse({ ...validContext, capability: { connector_ids: connectors(17) } }).success).toBe(false);
+    const refs = (n: number): string[] => Array.from({ length: n }, (_, i) => `sref_${code26(i)}`);
+    expect(OrgRuntimeContextSchema.safeParse({ ...validContext, capability: { connector_ids: [], secret_ref_ids: refs(32) } }).success).toBe(true);
+    expect(OrgRuntimeContextSchema.safeParse({ ...validContext, capability: { connector_ids: [], secret_ref_ids: refs(33) } }).success).toBe(false);
+  });
 });
 
 describe("lukkede kodesett (A1)", () => {

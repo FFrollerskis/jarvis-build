@@ -6,6 +6,7 @@ import {
   OrgRuntimeConfigError, SWEEP_REGISTRY, createOrgRuntime,
   type ConnectionFactsQuery, type OrgBaseFacts, type OrgFactsReader, type OrgRuntime, type OrgRuntimeAuditEntry, type OrgRuntimeAuditSink, type OrgRuntimeDeps, type OrgRuntimeSignal, type SweepConnectionFacts
 } from "../src/index.ts";
+import { TtlCache } from "../src/org-runtime/facts.ts";
 
 /**
  * WP-MC9 del a (A2, A6, A7): PLANLEGGEREN mot falske faktakilder (ingen database): plan/admit i begge moduser, utilgjengelige fakta, cache (TTL, tak, ikke-bufring av feil), A6-revalideringen av owner_tenants, tilkoblingsfakta, dedupe av revisjon og
@@ -349,6 +350,63 @@ describe("WP-MC9 planlegger: cache (utløper ved lesing)", () => {
   });
 });
 
+describe("WP-MC9 TtlCache (direkte): TTL, negativ alder, tak og FIFO etter siste skriving", () => {
+  const make = (ttl: number, max: number): { cache: TtlCache<number>; clock: { ms: number } } => {
+    const clock = { ms: 1_000 };
+    return { cache: new TtlCache<number>(ttl, max, () => clock.ms), clock };
+  };
+
+  it("en oppføring lever til alderen når TTL (utløpt ved alder >= TTL) og fjernes ved oppslaget", () => {
+    const { cache, clock } = make(100, 8);
+    cache.set("a", 1);
+    clock.ms += 99;
+    expect(cache.get("a")).toBe(1);
+    expect(cache.size).toBe(1);
+    clock.ms += 1;
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.size).toBe(0);
+  });
+
+  it("negativ alder (klokken gikk bakover) er utløpt", () => {
+    const { cache, clock } = make(100, 8);
+    cache.set("a", 1);
+    clock.ms -= 1;
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.size).toBe(0);
+  });
+
+  it("TTL 0 lagrer ingenting", () => {
+    const { cache } = make(0, 8);
+    cache.set("a", 1);
+    expect(cache.size).toBe(0);
+    expect(cache.get("a")).toBeUndefined();
+  });
+
+  it("taket er nøyaktig maxEntries: den eldste innsettingen kastes først", () => {
+    const { cache } = make(1_000, 2);
+    cache.set("a", 1);
+    cache.set("b", 2);
+    expect(cache.size).toBe(2);
+    expect(cache.get("a")).toBe(1);
+    cache.set("c", 3);
+    expect(cache.size).toBe(2);
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.get("b")).toBe(2);
+    expect(cache.get("c")).toBe(3);
+  });
+
+  it("en ny skriving av samme nøkkel gir nytt innhold og flytter nøkkelen bakerst (FIFO etter siste skriving)", () => {
+    const { cache } = make(1_000, 2);
+    cache.set("a", 1);
+    cache.set("b", 2);
+    cache.set("a", 3);
+    cache.set("c", 4);
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("a")).toBe(3);
+    expect(cache.get("c")).toBe(4);
+  });
+});
+
 describe("WP-MC9 planlegger: A6, en ekstern org i prosessens owner_tenants (PCF-3-02)", () => {
   it("ekskluderes fra ALLE sveip (også rene org-interne), og signalet external_tenant_in_owner_tenants sendes med antallet", async () => {
     const r = rig({ ownerTenants: ["tenant-a", "tenant-b"] });
@@ -375,6 +433,22 @@ describe("WP-MC9 planlegger: A6, en ekstern org i prosessens owner_tenants (PCF-
     await r.runtime.plan("stripe-payment-sync", ["tenant-b"]);
     expect(r.signals).toHaveLength(2);
     expect(r.facts.calls.external).toHaveLength(2);
+  });
+
+  it("signalet bærer ANTALLET ekstern-orger funnet (to funn gir count 2, ikke 1)", async () => {
+    const r = rig({ ownerTenants: ["tenant-a", "tenant-b", "tenant-e"] });
+    seed(r);
+    r.facts.orgs.set("tenant-e", BUSINESS_EXTERNAL);
+    r.facts.external = ["tenant-b", "tenant-e"];
+    await r.runtime.plan("stripe-payment-sync", ["tenant-a", "tenant-b", "tenant-e"]);
+    expect(r.signals).toEqual([{ kind: "external_tenant_in_owner_tenants", count: 2 }]);
+  });
+
+  it("dupliserte owner_tenants slås sammen før de leses (rekkefølgen beholdes, hver tenant står én gang i spørringen)", async () => {
+    const r = rig({ ownerTenants: ["tenant-a", "tenant-b", "tenant-a", "tenant-b", "tenant-e"] });
+    seed(r);
+    await r.runtime.plan("stripe-payment-sync", ["tenant-a"]);
+    expect(r.facts.calls.external).toEqual([["tenant-a", "tenant-b", "tenant-e"]]);
   });
 
   it("revalideringen fanger en org som BLE ekstern etter oppstart: funnet vises etter at cachen har utløpt", async () => {
@@ -609,6 +683,22 @@ describe("WP-MC9 planlegger: revisjon i orgens egen tenant (best effort, dedupe)
     expect(r.audit.entries).toHaveLength(4_101);
     await r.runtime.plan("stripe-payment-sync", [ids[4_099] as string]);
     expect(r.audit.entries).toHaveLength(4_101);
+  });
+
+  it("taket er NØYAKTIG 4096 nøkler: med 4096 står den eldste fortsatt, den 4097. kaster den eldste (og bare den)", async () => {
+    const r = rig();
+    const ids = Array.from({ length: 4_097 }, (_, i) => `tenant-${i}`);
+    for (const id of ids) r.facts.orgs.set(id, BUSINESS_EXTERNAL);
+    await r.runtime.plan("stripe-payment-sync", ids.slice(0, 4_096));
+    expect(r.audit.entries).toHaveLength(4_096);
+    await r.runtime.plan("stripe-payment-sync", [ids[0] as string]);
+    expect(r.audit.entries).toHaveLength(4_096);
+    await r.runtime.plan("stripe-payment-sync", [ids[4_096] as string]);
+    expect(r.audit.entries).toHaveLength(4_097);
+    await r.runtime.plan("stripe-payment-sync", [ids[1] as string]);
+    expect(r.audit.entries).toHaveLength(4_097);
+    await r.runtime.plan("stripe-payment-sync", [ids[0] as string]);
+    expect(r.audit.entries).toHaveLength(4_098);
   });
 });
 
