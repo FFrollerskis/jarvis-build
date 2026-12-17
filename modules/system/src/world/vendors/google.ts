@@ -1,0 +1,195 @@
+import { randomBytes } from "node:crypto";
+import type { FakeWorld } from "../fake-world.ts";
+import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
+
+/**
+ * Google, KUN lesevei: OAuth-token-utveksling (refresh token -> access token), Gmail-lesing og Calendar-lesing. Formen er tatt fra transportene i
+ * modules/tool-gateway/src/live-transports.ts (`googleTokenExchange`, `gmailListIds`, `GmailTransport.readInbox/listMessages`, `calendarListPaged`,
+ * `GoogleCalendarTransport.readEvents/listEvents`), ikke gjettet. Fakens jobb er å bevise VÅR side av kontrakten (hva transporten sender og leser),
+ * aldri å påstå hva Google faktisk gjør: det er ikke VERIFIED av en hermetisk kjøring.
+ *
+ * Modellert (det koden vår sender/leser):
+ * - `POST oauth2.googleapis.com/token` (skjema: client_id, client_secret, grant_type=refresh_token, refresh_token) -> `{ access_token, expires_in }`.
+ * - `GET gmail.googleapis.com/gmail/v1/users/me/messages?maxResults&q[&pageToken]` -> `{ messages: [{ id }], nextPageToken? }`, og
+ *   `GET .../messages/{id}?format=metadata|full` -> `{ id, threadId, labelIds, internalDate, payload: { headers, ... } }`.
+ * - `GET www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents&orderBy&timeMin&timeMax&maxResults[&pageToken]` -> `{ items, nextPageToken? }`.
+ *
+ * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete),
+ * vedlegg, Drive, Sheets, Maps, og Googles søkespråk (`q` registreres, men postkassen filtreres ikke: hele den skriptede postkassen returneres).
+ * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
+ */
+export const GOOGLE_OAUTH_HOST = "oauth2.googleapis.com";
+export const GOOGLE_GMAIL_HOST = "gmail.googleapis.com";
+export const GOOGLE_API_HOST = "www.googleapis.com";
+
+const GMAIL_MESSAGES_PATH = "/gmail/v1/users/me/messages";
+const GMAIL_MESSAGE_PATH = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/;
+const CALENDAR_EVENTS_PATH = "/calendar/v3/calendars/primary/events";
+/** Gmail `internalDate` er millisekunder siden epoch (som streng på wire); en fast verdi gjør svarene deterministiske. */
+const DEFAULT_INTERNAL_DATE = 1_767_225_600_000;
+
+export interface FakeGoogleMessage {
+  readonly id: string;
+  readonly from: string;
+  readonly subject: string;
+  readonly to?: string;
+  readonly date?: string;
+  readonly internalDate?: number;
+  readonly labelIds?: readonly string[];
+  /** Innholdet i text/plain-delen; sendes bare for `format=full`. */
+  readonly bodyText?: string;
+}
+
+export interface FakeGoogleEvent {
+  readonly id: string;
+  readonly summary?: string;
+  readonly description?: string;
+  readonly location?: string;
+  readonly attendees?: readonly { readonly email: string }[];
+  readonly start: { readonly dateTime?: string; readonly date?: string };
+  readonly end: { readonly dateTime?: string; readonly date?: string };
+  readonly organizer?: { readonly email: string };
+  readonly htmlLink?: string;
+}
+
+/**
+ * Hva token-endepunktet godtar. Uten en forventning godtas enhver ikke-tom trippel; med en avvises alt annet som `invalid_grant`/`invalid_client`.
+ * `refreshToken` kan være flere verdier (en connector per refresh token: e-post og kalender har hver sin referanse).
+ */
+export interface GoogleOAuthExpectation {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly refreshToken: string | readonly string[];
+}
+
+const json = (status: number, body: unknown): WorldResponse => ({ status, body: JSON.stringify(body) });
+const apiError = (status: number, message: string): WorldResponse => json(status, { error: { code: status, message } });
+
+export class GoogleFake {
+  #mailbox: FakeGoogleMessage[] = [];
+  #calendar: FakeGoogleEvent[] = [];
+  #expected: GoogleOAuthExpectation | undefined;
+  /**
+   * Access tokens token-endepunktet har utstedt (kun i minnet). En flyt melder dem som kanarier før sluttkontrollen: et access token som havner i en
+   * prosesslogg er en lekkasje, og harnessen kjenner verdien bare her.
+   */
+  readonly issuedAccessTokens: string[] = [];
+
+  /** Antall access tokens token-endepunktet har utstedt (en vellykket utveksling = ett). */
+  get accessTokensIssued(): number {
+    return this.issuedAccessTokens.length;
+  }
+
+  /** Erstatter postkassen (nyeste først, som Gmail lister). */
+  setMailbox(...messages: readonly FakeGoogleMessage[]): this {
+    this.#mailbox = [...messages];
+    return this;
+  }
+
+  setCalendar(...events: readonly FakeGoogleEvent[]): this {
+    this.#calendar = [...events];
+    return this;
+  }
+
+  /** Krever at token-forespørselen bærer nøyaktig disse verdiene (verdiene lagres kun i minnet, aldri i noen logg). */
+  expectOAuth(expected: GoogleOAuthExpectation): this {
+    this.#expected = expected;
+    return this;
+  }
+
+  reset(): void {
+    this.#mailbox = [];
+    this.#calendar = [];
+    this.#expected = undefined;
+    this.issuedAccessTokens.length = 0;
+  }
+
+  exchange(request: WorldRequest): WorldResponse {
+    const form = new URLSearchParams(request.bodyText);
+    const clientId = form.get("client_id") ?? "";
+    const clientSecret = form.get("client_secret") ?? "";
+    const refreshToken = form.get("refresh_token") ?? "";
+    if (form.get("grant_type") !== "refresh_token") return json(400, { error: "unsupported_grant_type", error_description: "sys_fake_google_only_refresh_token" });
+    if (clientId === "" || clientSecret === "" || refreshToken === "") return json(400, { error: "invalid_request", error_description: "sys_fake_google_missing_field" });
+    const expected = this.#expected;
+    if (expected !== undefined) {
+      if (clientId !== expected.clientId || clientSecret !== expected.clientSecret) return json(401, { error: "invalid_client", error_description: "sys_fake_google_client_mismatch" });
+      const accepted = typeof expected.refreshToken === "string" ? [expected.refreshToken] : expected.refreshToken;
+      if (!accepted.includes(refreshToken)) return json(400, { error: "invalid_grant", error_description: "sys_fake_google_refresh_token_mismatch" });
+    }
+    // Komponert i kjøretid, aldri en leverandørformet verdi: hver utveksling gir en ny, tilfeldig streng.
+    const accessToken = `sysat-${randomBytes(12).toString("base64url")}`;
+    this.issuedAccessTokens.push(accessToken);
+    return json(200, { access_token: accessToken, expires_in: 3600 });
+  }
+
+  /** Alle lese-endepunktene krever en autorisasjonsheader (verdien er maskert; kun tilstedeværelsen kan sjekkes). */
+  static unauthorized(request: WorldRequest): WorldResponse | undefined {
+    return request.headers["authorization"] === undefined ? apiError(401, "sys_fake_google_missing_authorization") : undefined;
+  }
+
+  gmailList(request: WorldRequest): WorldResponse {
+    const params = new URLSearchParams(request.query);
+    const max = Math.max(1, Number(params.get("maxResults") ?? "100") || 100);
+    const token = params.get("pageToken");
+    const offset = token === null ? 0 : Number(/^sysp-(\d+)$/.exec(token)?.[1] ?? Number.NaN);
+    if (!Number.isFinite(offset)) return apiError(400, "sys_fake_google_bad_page_token");
+    const page = this.#mailbox.slice(offset, offset + max);
+    const next = offset + max < this.#mailbox.length ? `sysp-${offset + max}` : undefined;
+    return json(200, { messages: page.map((m) => ({ id: m.id })), ...(next !== undefined ? { nextPageToken: next } : {}) });
+  }
+
+  gmailGet(request: WorldRequest, id: string): WorldResponse {
+    const index = this.#mailbox.findIndex((m) => m.id === id);
+    const message = this.#mailbox[index];
+    if (message === undefined) return apiError(404, "Requested entity was not found.");
+    const params = new URLSearchParams(request.query);
+    const format = params.get("format") ?? "full";
+    const wanted = new Set(params.getAll("metadataHeaders").map((h) => h.toLowerCase()));
+    const rows: [string, string | undefined][] = [["From", message.from], ["To", message.to], ["Subject", message.subject], ["Date", message.date]];
+    const headers = rows.flatMap(([name, value]) => (value !== undefined && (format !== "metadata" || wanted.has(name.toLowerCase())) ? [{ name, value }] : []));
+    const body = message.bodyText === undefined ? {} : { mimeType: "text/plain", body: { size: message.bodyText.length, data: Buffer.from(message.bodyText, "utf8").toString("base64url") } };
+    return json(200, {
+      id: message.id,
+      threadId: message.id,
+      labelIds: message.labelIds ?? [],
+      internalDate: String(message.internalDate ?? DEFAULT_INTERNAL_DATE - index * 60_000),
+      payload: { headers, ...(format === "full" ? body : {}) }
+    });
+  }
+
+  calendarList(request: WorldRequest): WorldResponse {
+    const params = new URLSearchParams(request.query);
+    const max = Math.max(1, Number(params.get("maxResults") ?? "250") || 250);
+    const token = params.get("pageToken");
+    const offset = token === null ? 0 : Number(/^sysp-(\d+)$/.exec(token)?.[1] ?? Number.NaN);
+    if (!Number.isFinite(offset)) return apiError(400, "sys_fake_google_bad_page_token");
+    const page = this.#calendar.slice(offset, offset + max);
+    const next = offset + max < this.#calendar.length ? `sysp-${offset + max}` : undefined;
+    return json(200, { items: page, ...(next !== undefined ? { nextPageToken: next } : {}) });
+  }
+}
+
+/** `register(world)` for Google: returnerer styringsflaten (`setMailbox`, `setCalendar`, `expectOAuth`). */
+export function registerGoogle(world: FakeWorld): GoogleFake {
+  const fake = new GoogleFake();
+  const vendor: Vendor = {
+    id: "google",
+    hosts: [GOOGLE_OAUTH_HOST, GOOGLE_GMAIL_HOST, GOOGLE_API_HOST],
+    pathPrefixes: [],
+    handle(request) {
+      if (request.originalHost === GOOGLE_OAUTH_HOST) return request.method === "POST" && request.path === "/token" ? fake.exchange(request) : undefined;
+      // Alt annet enn lesing (send, insert, patch, delete) er ikke modellert: uhåndtert, 404 og uventet utgående trafikk.
+      if (request.method !== "GET") return undefined;
+      if (request.originalHost === GOOGLE_GMAIL_HOST) {
+        if (request.path === GMAIL_MESSAGES_PATH) return GoogleFake.unauthorized(request) ?? fake.gmailList(request);
+        const id = GMAIL_MESSAGE_PATH.exec(request.path)?.[1];
+        return id === undefined ? undefined : (GoogleFake.unauthorized(request) ?? fake.gmailGet(request, decodeURIComponent(id)));
+      }
+      if (request.originalHost === GOOGLE_API_HOST && request.path === CALENDAR_EVENTS_PATH) return GoogleFake.unauthorized(request) ?? fake.calendarList(request);
+      return undefined;
+    }
+  };
+  world.addVendor(vendor);
+  return fake;
+}

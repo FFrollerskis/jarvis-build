@@ -6,6 +6,7 @@
  * `vendor` her (vakt: hosts.guard.test.ts krever at tabellen og de registrerte leverandørene stemmer og at hver produksjonsvert er klassifisert).
  *
  * SYS1a fakes: `model` (OpenAI-kompatibel `/v1/chat/completions`: OpenAI, Kimi, Hermes + lokale URL-er rett mot FakeWorld) og `telegram` (Bot API).
+ * SYS2a fakes: `google` (token-utveksling, Gmail- og Calendar-lesing).
  * Resten er planlagt for SYS1b og senere (se docs/runbooks/SYSTEM_FLOWS.md, «Begrensninger»).
  */
 export interface KnownHost {
@@ -14,6 +15,7 @@ export interface KnownHost {
 }
 
 const model = (source: string): KnownHost => ({ vendor: "model", source });
+const google = (source: string): KnownHost => ({ vendor: "google", source });
 const todo = (source: string): KnownHost => ({ vendor: null, source });
 
 export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
@@ -32,10 +34,10 @@ export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
   "graph.facebook.com": todo("WhatsApp/Meta Graph"),
   "graph.microsoft.com": todo("Microsoft Graph"),
   "login.microsoftonline.com": todo("Microsoft OAuth"),
-  // Google (OAuth + tjenester)
-  "www.googleapis.com": todo("Google API (Calendar/Drive/m.fl.)"),
-  "oauth2.googleapis.com": todo("Google OAuth token"),
-  "gmail.googleapis.com": todo("Gmail"),
+  // Google (OAuth + tjenester). Fake (SYS2a): token-utveksling, Gmail- og Calendar-lesing; Drive m.fl. på www.googleapis.com er uhåndtert og feiler flyten.
+  "www.googleapis.com": google("Calendar events.list (lesing); Drive og resten er ikke modellert"),
+  "oauth2.googleapis.com": google("Google OAuth token (refresh_token)"),
+  "gmail.googleapis.com": google("Gmail messages.list/get (lesing)"),
   "sheets.googleapis.com": todo("Sheets"),
   "maps.googleapis.com": todo("Maps"),
   "people.googleapis.com": todo("People/Contacts"),
