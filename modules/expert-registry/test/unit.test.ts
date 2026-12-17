@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import { GENESIS_HASH, TRANSITION_CHAIN_DOMAIN, firstBrokenSeq, stateOf, transitionEntryHash, type ChainRow, type StoredChainRow, type TransitionKind } from "../src/chain.ts";
 import { REGISTRY_ERROR_CODES, RegistryError, isDriverError, mapDatabaseError, reasonFromDatabaseError } from "../src/errors.ts";
@@ -6,6 +7,7 @@ import { EXPERTISE_FLAG_NAME, parseExpertiseFlag } from "../src/flag.ts";
 import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type ExpertIdentity } from "../src/projections.ts";
 import { freshnessSnapshotOf, onlyTenant } from "../src/reader.ts";
 import { companyRefOf } from "../src/scope-resolver.ts";
+import { insertVersion } from "../src/store.ts";
 import { actorMetaOf, actorRefOf, assertIdempotencyKey, assertTenantId, safeToken } from "../src/validate.ts";
 import { compiled } from "./support/compile.ts";
 import { companyScope, draftPack, privateScope, sha } from "./support/fixtures.ts";
@@ -302,5 +304,43 @@ describe("inputformater", () => {
     expect(companyRefOf("tenant-a")).toBe("company:tenant-a");
     expect(companyRefOf("bad tenant")).toBeNull();
     expect(companyRefOf("")).toBeNull();
+  });
+});
+
+describe("sink-vakten i store.insertVersion (siste skanse etter service.ts)", () => {
+  const { pack, canonical, version_id } = compiled(draftPack({ expert_id: "pricing", scope: companyScope("tenant-a") }));
+  const meta = { actor_ref: "user:person-a", source: "cli", task_id: null, session_id: null };
+  const input = (canonical_json: string) => ({ facts: packFacts(pack), version_id, canonical_json, space: "business" as const, compile_report_digest: sha("report"), meta });
+  const recorder = (): { calls: string[]; client: pg.PoolClient } => {
+    const calls: string[] = [];
+    const client = { query: async (text: string) => { calls.push(text); return { rows: [], rowCount: 0 }; } };
+    return { calls, client: client as unknown as pg.PoolClient };
+  };
+
+  it("en kanonisk tekst med en hemmelighet avvises FØR noen spørring, med en lukket kode, og funnet gjengis aldri", async () => {
+    const marker = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+    const r = recorder();
+    const error = await insertVersion(r.client, "tenant-a", input(`${canonical} ${marker}`)).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(RegistryError);
+    expect((error as RegistryError).code).toBe("secret_in_pack");
+    expect((error as RegistryError).message).not.toContain("PRIVATE");
+    expect(r.calls).toEqual([]);
+  });
+
+  it("en hemmelighet i metadataen (kilde) avvises også FØR noen spørring, med invalid_input", async () => {
+    const marker = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+    const r = recorder();
+    const error = await insertVersion(r.client, "tenant-a", { ...input(canonical), meta: { ...meta, source: marker } }).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(RegistryError);
+    expect((error as RegistryError).code).toBe("invalid_input");
+    expect((error as RegistryError).message).not.toContain("PRIVATE");
+    expect(r.calls).toEqual([]);
+  });
+
+  it("kontroll: den rene teksten gir nøyaktig én spørring (innsettingen i expert_versions), så avvisningen over skyldes hemmeligheten", async () => {
+    const r = recorder();
+    await insertVersion(r.client, "tenant-a", input(canonical));
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toContain("INSERT INTO expert_versions");
   });
 });

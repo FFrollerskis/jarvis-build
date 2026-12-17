@@ -49,7 +49,7 @@ Publisering er D-banen (signert v2-godkjenning) og kommer i del b; tilbakekall e
 
 ## 5. Sikkerhetsflater (for uavhengig review)
 
-- **Vakter som er endret (ingen er svekket):** `PLANNED_EXPERT_TABLES` i `modules/expertise/test/guard-lib.ts` fikk `expert_version_transitions`; `ALLOWED_IMPORTERS` og `ALLOWED_DECLARERS` i `modules/expertise/test/guards-repo.test.ts` er nøyaktig adapterfilen og pakken; A-E3 er lukket for SQL-delene (se `WPEX0AC_EXPERTISE_CORE.md` §8); `POOL_OWNERS` i `modules/core/test/wpg2c-pool-connect-timeout.test.ts` har `apps/api/src/expert-registry-main.ts` (tjeneste `migrate`).
+- **Vakter som er endret (ingen er svekket):** `PLANNED_EXPERT_TABLES` i `modules/expertise/test/guard-lib.ts` fikk `expert_version_transitions`; `ALLOWED_IMPORTERS` og `ALLOWED_DECLARERS` i `modules/expertise/test/guards-repo.test.ts` er nøyaktig adapterfilen og pakken; A-E3 er lukket for SQL-delene (se `WPEX0AC_EXPERTISE_CORE.md` §8); `POOL_OWNERS` i `modules/core/test/wpg2c-pool-connect-timeout.test.ts` har `apps/api/src/expert-registry-main.ts` (tjeneste `migrate`). To flere klassifiseringer (kun tillegg, ingen svekket): `modules/core/test/fixtures/secret-sink-baseline.json` fører de fem nye skrivingene i `store.ts` (fire `safe`, formatsjekkede id-er/enum/avtrykk; én `verified`: `expert_versions.canonical_json`, den eneste fritekstkolonnen, som i tillegg til de to lagene i `service.ts` skannes av `store.insertVersion` rett før innsettingen), og `modules/owner-controls/test/wpmc4a-revoke-all-structure.test.ts` har `expert_version_transitions` som «ikke en autoritet» (kun en kopi av godkjennerens enhets-ID).
 - Importgrafen (`importgraph.test.ts`): kun adapteren importerer `@jarvis/expertise`; `pg` kun som type; ingen omgivelsesautoritet (`process`, `globalThis`, `fetch`, `eval`, `Function`) i pakkens kildekode; SQL-skriving kun i `store.ts`; tool-gateway, policy, core, contracts, expertise og erasure importerer aldri pakken.
 - Ubetrodd innhold: pakketeksten er data, aldri instruks; karantenerte råkilder kan ikke leses ut igjen (`quarantineRawText`); utskrift er terminalsikker; en eksportfil opprettes eksklusivt (modus 0600) FØR revisjonsraden skrives.
 
@@ -72,6 +72,7 @@ Ingenting av dette er kjørt på NAS. Hermetisk testet (embedded Postgres og ekt
 # som OS-bruker postgres (embedded Postgres nekter root); maks to arbeidere
 pnpm exec vitest run --maxWorkers=2 modules/expert-registry/test apps/api/test/wpex0b-expert-registry-cli.test.ts apps/api/test/wpex0b-expert-registry-flow.test.ts ops/nas/test/wpex0b-expert-registry.test.mjs
 pnpm exec vitest run --maxWorkers=2 modules/expertise/test modules/erasure/test
+pnpm exec vitest run --maxWorkers=2 modules/core/test/wpsec2-sink-guard.test.ts modules/owner-controls/test/wpmc4a-revoke-all-structure.test.ts
 pnpm check:schema-classes && pnpm check:containment && pnpm typecheck && pnpm lint
 ```
 
@@ -87,6 +88,7 @@ Mutasjonskontroll: 108 mutanter (migrasjonen, tjenesten, leseren, resolveren, ha
 - `PARTIAL`: karantenefiler for råkilder krever en sti inne i containeren; på NAS finnes ingen volummontering, så `--stdin`/`--stdout` brukes og den ordrette kontrollen kjøres bare når `--quarantine` er oppgitt.
 - En eksport kan ikke trekke tilbake revisjonsraden hvis filskrivingen etterpå feiler (revisjonen melder heller en utlevering for mye enn for lite). Taket på kanonisk pakketekst er 2 097 152 byte (`pack_too_large`, testet); CLI-en leser et utkast på høyst det dobbelte.
 - Fra biblioteket forblir `DEFERRED` til del b/EX1: uautentiserte dossierfelt (B-L6), `previous_accepted` uten digest-kjede (B-L5), freshness-forutsetningene (I-B4), suite-digest uten oppgaveinnhold (I-B7) og lukket modellregister (F-B6). A-E2 og `Reflect.get(fn, "constructor")` er fortsatt `DEFERRED`.
+- En enhetstilbakekalling (revoke-all) rører ikke publiserte pakker: `published` er et historisk faktum i kjeden, ikke en enhetsbundet autoritet. Å trekke en pakke tilbake etter en kompromittert enhet krever en egen `recalled`-overgang; recall-kontrollene hører til EX8 (`DEFERRED`).
 - `NOT VERIFIED`: NAS-drift, ekte signeringsenhet, signert konstitusjon, ytelse under last.
 
 ## 10. Rollback og av-bryter
