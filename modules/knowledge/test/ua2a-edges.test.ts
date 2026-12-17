@@ -12,7 +12,7 @@ import { LocalHashEmbedding } from "@jarvis/memory";
 import type {
   KnowledgeIncrementalResult, KnowledgeIncrementalState, KnowledgeListOptions, KnowledgeListResult, KnowledgeRecord, KnowledgeSource, KnowledgeUnchangedRecord
 } from "../src/source.ts";
-import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
+import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } from "../src/sync.ts";
 import { PgKnowledgeSyncStateStore, isFullResyncDueFor, type KnowledgeSyncStateOptions, type SyncStateRecord, type SyncStateScope, type SyncStateSnapshot } from "../src/sync-state.ts";
 
 /**
@@ -447,5 +447,41 @@ describe("et «uendret»-svar mot en skriver UTENFOR synken (erasure, en gammel 
     expect(report).toMatchObject({ unchanged_by_version: 1, failed: 0 });
     expect(report.version_mismatch).toBeUndefined();
     expect(await stored(instance)).toMatchObject({ deleted: false, content: "opprinnelig innhold", version: 1 });
+  }, 60_000);
+});
+
+describe("entitetsindekseringen og et «uendret»-svar: nær no-op ved samme nøkkel, men bygges fra det LAGREDE innholdet når nøkkelen er ny eller mangler", () => {
+  /** En indekserer som bare husker hva den fikk (ingen modellkall, ingen skriving). */
+  class RecordingIndexer implements KnowledgeEntityIndexPort {
+    readonly calls: Array<{ title: string; content: string }> = [];
+    constructor(readonly version: string) {}
+    async index(_client: pg.PoolClient, input: Parameters<KnowledgeEntityIndexPort["index"]>[1]): Promise<void> {
+      this.calls.push({ title: input.title, content: input.content });
+    }
+  }
+  const answering = (instance: string, id: string, version: string): ScriptedSource => {
+    const source = new ScriptedSource(instance);
+    source.onList = () => ({ records: [], skipped: [], unchanged: [answer(id, version)] });
+    return source;
+  };
+  const using = (indexer: KnowledgeEntityIndexPort) => ({ sync_state: on(), entity_indexer: indexer });
+
+  it("grafen slått på etterpå indekserer fra lagret innhold; samme versjon hopper over; ny versjon bygger på nytt (svaret bærer aldri innhold)", async () => {
+    const instance = uniq("ent-unchanged");
+    expect(await service.sync(identity, "personal", withList(instance, [rec(instance, "a", "alfa innhold", "src-1")]), { sync_state: on() })).toMatchObject({ created: 1, failed: 0 });
+
+    const v1 = new RecordingIndexer("v1");
+    const late = await service.sync(identity, "personal", answering(instance, "a", "src-1"), using(v1));
+    expect(late).toMatchObject({ unchanged_by_version: 1, failed: 0 });
+    expect(v1.calls).toEqual([{ title: "a", content: "alfa innhold" }]);
+
+    const same = await service.sync(identity, "personal", answering(instance, "a", "src-1"), using(v1));
+    expect(same).toMatchObject({ unchanged_by_version: 1, failed: 0 });
+    expect(same.entity_index_failed).toBeUndefined();
+    expect(v1.calls).toHaveLength(1);
+
+    const v2 = new RecordingIndexer("v2");
+    expect(await service.sync(identity, "personal", answering(instance, "a", "src-1"), using(v2))).toMatchObject({ unchanged_by_version: 1, failed: 0 });
+    expect(v2.calls).toEqual([{ title: "a", content: "alfa innhold" }]);
   }, 60_000);
 });
