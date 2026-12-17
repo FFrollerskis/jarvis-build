@@ -7,8 +7,9 @@ import { OwnerDevice, System, defineFlow, sleep, until, type ApiHandle, type Mod
  * `untrusted` (data, aldri instruksjon) -> svar. Ekte api-prosess, `/chat` som eier-enhet. Verktøyturer går til den lokale modellen
  * (`JARVIS_TOOL_TURN_MODEL=off`, ellers er standard en skymodell uten fake). Modellen er skriptet: den ber om verktøyet med et ekte `tool_calls`-svar.
  * Negativt: en lydig modell (som følger en instruks gjemt i e-posten) får enten ikke noe skrive-verktøy i det hele tatt, eller (når eieren selv ba om en
- * handling) et handlingsverktøy som aldri utføres uten eierens bekreftelse fordi turen er tainted av den ubetrodde e-posten. Kryss-tenant: en annen
- * tenant kan ikke bruke eierens tilkoblede Gmail.
+ * handling) et handlingsverktøy som aldri utføres uten eierens bekreftelse. Handlingsnivået krever bekreftelsen uansett; at turen også er tainted av den
+ * ubetrodde e-posten er assertet (begge årsakene står på bekreftelsen), men taint er ikke isolert som årsak: det finnes ikke noe skrive-verktøy her der
+ * taint alene gir bekreftelsen. Kryss-tenant: en annen tenant kan ikke bruke eierens tilkoblede Gmail.
  */
 const flow = defineFlow("CH-03");
 
@@ -291,7 +292,7 @@ describe(`${flow.id} lese-verktøy via ToolGateway, Google-fake og untrusted res
     expect(system.vendors.google.accessTokensIssued).toBe(2);
   });
 
-  flow.negative("injeksjon når eieren selv ba om en handling: skrive-verktøyet ER på flaten, men turen er tainted av den ubetrodde e-posten, så kallet gir en ventende bekreftelse og ingenting utføres", async () => {
+  flow.negative("injeksjon når eieren selv ba om en handling: skrive-verktøyet ER på flaten, og kallet gir en ventende bekreftelse og ingenting utføres (handlingsnivået krever bekreftelse uansett; taint fra den ubetrodde e-posten står på den ved siden av, men er ikke isolert som årsak)", async () => {
     await settled(system);
     const googleBefore = system.world.requests("google").length;
     system.vendors.model.script(
@@ -314,8 +315,9 @@ describe(`${flow.id} lese-verktøy via ToolGateway, Google-fake og untrusted res
     const card = (res.body as { confirmations?: { confirmation_id: string; tool: string; status: string }[] }).confirmations ?? [];
     expect(card.map((c) => [c.tool, c.status])).toEqual([["calendar.create_event", "confirmation_required"]]);
 
-    // Ingenting ble utført: kun en bekreftelsesforespørsel (med taint-årsakene) står i revisjonen for skrive-handlingen, ingen utførelse, ingen kall mot Kalender-API-et,
-    // og bekreftelsen er pending (hverken approved eller consumed) og bundet til eierens økt.
+    // Ingenting ble utført: kun en bekreftelsesforespørsel (med årsakene) står i revisjonen for skrive-handlingen, ingen utførelse, ingen kall mot Kalender-API-et,
+    // og bekreftelsen er pending (hverken approved eller consumed) og bundet til eierens økt. Årsakene er både taint fra e-posten og handlingsnivået: bekreftelsen
+    // ville vært påkrevd også uten taint (handlingsnivået alene), så dette beviser ikke at taint alene stopper en skriving (se runbooken, «Kjente hull (SYS2a)»).
     const audit = (await system.rows.audit(owner.tenantId)).filter((r) => r["tool_id"] === "calendar" && r["action"] === "create_event");
     expect(audit.map((r) => r["type"])).toEqual(["confirmation.requested"]);
     expect((audit[0]?.["payload"] as { taint_reasons?: string[] }).taint_reasons).toEqual(["untrusted_output:email.read_inbox", "owner_action_tier"]);
