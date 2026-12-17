@@ -16,9 +16,10 @@ import { seedOwner } from "../src/seed.ts";
 /**
  * WP-SECFIX2 (F1-5, F10-1, F10-4): FLYTTEST av det formålsbundne enhetsbeviset gjennom EKTE `main.ts` (egen prosess, ekte Postgres, ekte HTTP) i begge kanalbindingsmodusene (`observe` er standard, `enforce` er målet).
  * Bevist her, kun gjennom de ekte rutene:
- *   B  positiv vei for ALLE tre formål: `session` (`/session/authorize`), `voice_session` (`/voice/session/authorize`), `enroll` (`/devices/register`: ny enhet med riktig nøkkelbinding og egen re-nøkling).
+ *   B  positiv vei for ALLE tre formål: `session` (`/session/authorize`), `voice_session` (`/voice/session/authorize`), `enroll` (`/devices/register`: ny enhet med riktig nøkkelbinding); enhetens EGEN rad kan ikke re-nøkles med et bevis alene (B4).
  *   C  kryss-formål (alle seks skeve par), den rå challenge-signaturen (gammel klient), feil nøkkelbinding og replay avslås; challengen er brent etter et formålsavslag.
- *   D  E1: en signatur fra en enhet re-nøkler ikke en ANNEN eksisterende rad (heller ikke den nøkkelløse seed-raden) i noen modus; eierens billett for nettopp raden virker; revisjonssporet sier hvilken enhet som gikk god, hvilken rad og gammelt/nytt fingeravtrykk.
+ *   D  E1: en signatur fra en enhet re-nøkler ikke en eksisterende rad (hverken en annen enhets, enhetens egen eller den nøkkelløse seed-raden) i noen modus; eierens billett for nettopp raden virker; revisjonssporet sier hvilken enhet som gikk god, hvilken rad og gammelt/nytt fingeravtrykk.
+ *   R  (fiksrunde 1) eierens billett re-nøkler en eksisterende rad gjennom ekte `main.ts`: ny nøkkel virker, gammel avvises, utestående grants revokeres; uten billett: 403 og eierens nøkkel gjelder fortsatt.
  * (Valideringen av `/devices/challenge` ligger i `secfix2-device-proof-route.test.ts`; tre-ganger-tre-matrisen på tjenestenivå i `modules/core/test/secfix2-device-proof-matrix.test.ts`.)
  * Alt er sammensatt ved kjøring; ingen verdier som ligner hemmeligheter.
  */
@@ -331,25 +332,82 @@ describe.each(MODES)("WP-SECFIX2 flyttest gjennom ekte main.ts (JARVIS_STEPUP_CH
       }
     });
 
-    it("B4 (til slutt): nettleseren roterer sin EGEN nøkkel (rotated=true); den nye nøkkelen gir en økt, den gamle ikke, og et brukt innrulleringsbevis kan ikke spilles av igjen", async () => {
-      const oldKeys = w.web.keys;
-      const next = newKeys();
+    it("B4 (til slutt): nettleseren kan IKKE rotere sin EGEN nøkkel med et bevis alene (403 enrollment_ticket_required, i begge moduser); eierens nøkkel gjelder fortsatt, den fremmede nøkkelen gir ingen økt, og det brukte beviset kan ikke spilles av igjen", async () => {
+      const ownerKeys = w.web.keys;
+      const before = await storedKey(w, w.web.id);
+      const attacker = newKeys();
       const challenge = await challengeFor(w, w.web.id, "enroll");
-      const signature = signDeviceProof(oldKeys.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pemOf(next.publicKey)) });
-      const ok = await register(w, { target: w.web.id, pem: pemOf(next.publicKey), authorizing: w.web.id, challenge, signature });
-      expect(ok.status).toBe(200);
-      expect(ok.body).toMatchObject({ ok: true, registered: w.web.id, rotated: true });
-      const replay = await register(w, { target: w.web.id, pem: pemOf(next.publicKey), authorizing: w.web.id, challenge, signature });
+      const signature = signDeviceProof(ownerKeys.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pemOf(attacker.publicKey)) });
+      const denied = await register(w, { target: w.web.id, pem: pemOf(attacker.publicKey), authorizing: w.web.id, challenge, signature });
+      expect(denied.status).toBe(403);
+      expect(denied.body).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+      const replay = await register(w, { target: w.web.id, pem: pemOf(attacker.publicKey), authorizing: w.web.id, challenge, signature });
       expect(replay.status).toBe(403);
-      const audit = await auditRows(w, "device.enrolled", w.web.id);
-      expect(audit[audit.length - 1]?.payload).toMatchObject({ authorizing_device_id: w.web.id });
+      expect(replay.body["reason"]).toBe("authorizing_device_proof_invalid");
+      expect(await storedKey(w, w.web.id)).toBe(before);
+      expect(await auditRows(w, "device.enrolled", w.web.id)).toHaveLength(0);
+      // Avslaget på regelen bærer vitnet og raden; den avspilte signaturen gir en egen, nøytral avslagsrad uten nyttelast.
+      const deniedAudit = (await auditRows(w, "device.enrollment_denied", w.web.id)).filter((row) => row.reason === "enrollment_ticket_required");
+      expect(deniedAudit).toHaveLength(1);
+      expect(deniedAudit[0]?.payload).toMatchObject({ rule: "device_proof_existing_row", authorizing_device_id: w.web.id, target_had_key: true });
 
-      const viaNew = await challengeFor(w, w.web.id, "session");
-      const accepted = await authorizeSession(w, w.web.id, viaNew, signDeviceProof(next.privateKey, { purpose: "session", challenge: viaNew }));
+      const viaOwner = await challengeFor(w, w.web.id, "session");
+      const accepted = await authorizeSession(w, w.web.id, viaOwner, signDeviceProof(ownerKeys.privateKey, { purpose: "session", challenge: viaOwner }));
       expect(accepted.status).toBe(200);
-      const viaOld = await challengeFor(w, w.web.id, "session");
-      const refused = await authorizeSession(w, w.web.id, viaOld, signDeviceProof(oldKeys.privateKey, { purpose: "session", challenge: viaOld }));
+      const viaAttacker = await challengeFor(w, w.web.id, "session");
+      const refused = await authorizeSession(w, w.web.id, viaAttacker, signDeviceProof(attacker.privateKey, { purpose: "session", challenge: viaAttacker }));
       expect(refused.status).toBe(403);
+    });
+  });
+
+  describe("eierens billett re-nøkler en eksisterende rad; uten billett gjelder eierens nøkkel (ca. 11 kall)", () => {
+    let w: World;
+    beforeAll(async () => {
+      w = await bootWorld(mode, "rekey");
+    }, 400_000);
+    afterAll(async () => shutdown(w), 120_000);
+
+    const openGrants = async (): Promise<number> =>
+      Number(((await w.admin.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL", [w.tenant, w.web.id])).rows[0] as { n: number }).n);
+
+    it("R1: uten billett avslås re-nøkling av en eksisterende rad (403, nøkkel og grants uendret, eierens nøkkel gjelder fortsatt); med eierens billett re-nøkles raden: ny nøkkel virker, gammel nøkkel avvises og utestående grants er revokert", async () => {
+      const ownerKeys = w.web.keys;
+      const ownerPem = pemOf(ownerKeys.publicKey);
+      // et utestående grant fra eierens nøkkel, så revokeringen kan observeres
+      const c0 = await challengeFor(w, w.web.id, "session");
+      expect((await authorizeSession(w, w.web.id, c0, signDeviceProof(ownerKeys.privateKey, { purpose: "session", challenge: c0 }))).status).toBe(200);
+      expect(await openGrants()).toBe(1);
+
+      // uten billett: et bevis fra enheten selv (formål `enroll`, bundet til den fremmede nøkkelen) re-nøkler ikke raden
+      const stranger = newKeys();
+      const denied = await enrollViaProof(w, { authorizing: w.web.id, signer: ownerKeys.privateKey, target: w.web.id, pem: pemOf(stranger.publicKey) });
+      expect(denied.status).toBe(403);
+      expect(denied.body).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+      expect(await storedKey(w, w.web.id)).toBe(ownerPem);
+      expect(await openGrants(), "avslaget rører ingen grants").toBe(1);
+      const c1 = await challengeFor(w, w.web.id, "session");
+      expect((await authorizeSession(w, w.web.id, c1, signDeviceProof(ownerKeys.privateKey, { purpose: "session", challenge: c1 }))).status, "eierens nøkkel gjelder fortsatt").toBe(200);
+      expect(await openGrants()).toBe(2);
+
+      // med eierens billett for raden (utstedt på verten): raden re-nøkles, og alle utestående grants for enheten revokeres
+      const ticket = await createEnrollmentTicket(w.admin, { tenant_id: w.tenant, person_id: w.person, device_id: w.web.id, device_kind: "web_browser" });
+      const next = newKeys();
+      const ok = await registerWithTicket(w, w.web.id, pemOf(next.publicKey), ticket.ticket);
+      expect(ok.status).toBe(200);
+      expect(ok.body).toEqual({ ok: true, registered: w.web.id, rotated: true, revoked_grants: 2 });
+      expect(await storedKey(w, w.web.id)).toBe(pemOf(next.publicKey));
+      expect(await openGrants(), "alle utestående grants er revokert").toBe(0);
+      const audit = await auditRows(w, "device.enrolled", w.web.id);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]?.payload).toMatchObject({ enrollment_method: "enrollment_ticket", authorizing_device_id: null, rotated: true, revoked_grants: 2 });
+
+      // den nye nøkkelen gir en økt, den gamle (eierens forrige nøkkel) gjør det ikke
+      const viaNew = await challengeFor(w, w.web.id, "session");
+      expect((await authorizeSession(w, w.web.id, viaNew, signDeviceProof(next.privateKey, { purpose: "session", challenge: viaNew }))).status).toBe(200);
+      const viaOld = await challengeFor(w, w.web.id, "session");
+      const refused = await authorizeSession(w, w.web.id, viaOld, signDeviceProof(ownerKeys.privateKey, { purpose: "session", challenge: viaOld }));
+      expect(refused.status).toBe(403);
+      expect(refused.body["reason"]).toBe("device_proof_invalid");
     });
   });
 

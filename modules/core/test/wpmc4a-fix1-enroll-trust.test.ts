@@ -96,7 +96,7 @@ describe("A: enforce (RB-1 invertert)", () => {
     expect(await keyOf(w.org.device)).toBe(before);
   });
 
-  it("kontroll: en TRUSTED, verifisert iphone kan fortsatt opprette nye enheter og rotere sin EGEN nøkkel (ingen tillitsrevisjon); å re-nøkle mac-en krever derimot eierens billett (WP-SECFIX2, F10-1)", async () => {
+  it("kontroll: en TRUSTED, verifisert iphone kan fortsatt opprette nye enheter (ingen tillitsrevisjon); å re-nøkle mac-en ELLER sin egen rad krever derimot eierens billett (WP-SECFIX2)", async () => {
     const w = await world();
     const { svc, enrollment } = services("enforce");
     const macBefore = await keyOf(w.mac);
@@ -104,9 +104,10 @@ describe("A: enforce (RB-1 invertert)", () => {
     expect(await keyOf(w.mac)).toBe(macBefore);
     const fresh = `d-fix1et-ok-${fx.next()}`;
     expect(await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, fresh, pemOf(generateKeyPairSync("ed25519"))))).toMatchObject({ ok: true, rotated: false });
-    const ownNew = generateKeyPairSync("ed25519");
-    expect(await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, pemOf(ownNew)))).toMatchObject({ ok: true, rotated: true });
-    expect(await keyOf(w.org.device)).toBe(pemOf(ownNew));
+    // Flippet (F1, fiksrunde 1): en enhet kan ikke lenger bytte sin EGEN nøkkel med et bevis alene; nøkkelen er uendret.
+    const ownBefore = await keyOf(w.org.device);
+    expect(await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, pemOf(generateKeyPairSync("ed25519"))))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect(await keyOf(w.org.device)).toBe(ownBefore);
     expect(await auditRows(w.org.tenant, "device.trust_denied")).toHaveLength(0);
     expect(await auditRows(w.org.tenant, "device.trust_would_deny")).toHaveLength(0);
   });
@@ -145,17 +146,18 @@ describe("B: observe og flagget AV (differensial)", () => {
     await h.forceState(w.org.device, "limited", "owner", "owner_downgraded", `person:${w.cast.person}`);
     const { svc, enrollment } = services(mode);
     const newKey = pemOf(generateKeyPairSync("ed25519"));
-    // WP-SECFIX2: å vitne for en ANNEN eksisterende rad krever nå billett i alle moduser, så differensialen vitner for enhetens EGEN nøkkel (selv-rotasjon: samme tillitsvurdering, samme skriving)
-    const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, newKey));
+    // WP-SECFIX2: et bevis kan bare opprette en NY enhetsrad (å vitne for en eksisterende rad, også den egne, krever eierens billett i alle moduser), så differensialen vitner for en NY enhet (samme tillitsvurdering, samme skriving)
+    const target = `d-fix1et-diff-${fx.next()}`;
+    const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, target, newKey));
     const types = (await admin.query("SELECT type, decision, reason, device_id FROM audit_events WHERE tenant_id = $1 ORDER BY audit_id", [w.org.tenant])).rows as Array<{ type: string; decision: string | null; reason: string | null; device_id: string | null }>;
-    return { w, out, key: await keyOf(w.org.device), newKey, types };
+    return { w, out, target, key: await keyOf(target), newKey, types };
   }
 
   it("observe: samme svar, samme nøkkelendring og samme revisjon som flagget AV, pluss nøyaktig én `device.trust_would_deny` (flate `enroll`, decision ALLOW) på den autoriserende enheten", async () => {
     const off = await run("off");
     const observe = await run("observe");
-    expect(off.out).toMatchObject({ ok: true, rotated: true });
-    expect(observe.out).toMatchObject({ ok: true, rotated: true, revoked_grants: (off.out as { revoked_grants: number }).revoked_grants });
+    expect(off.out).toMatchObject({ ok: true, rotated: false });
+    expect(observe.out).toMatchObject({ ok: true, rotated: false, revoked_grants: (off.out as { revoked_grants: number }).revoked_grants });
     expect(observe.key).toBe(observe.newKey);
     expect(off.key).toBe(off.newKey);
     // samme revisjon i samme rekkefølge (typer, avgjørelser og årsaker), bortsett fra observasjonsraden
@@ -178,9 +180,10 @@ describe("B: observe og flagget AV (differensial)", () => {
     try {
       const failuresBefore = trustObservationFailureCount();
       const newKey = pemOf(generateKeyPairSync("ed25519"));
-      const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, newKey));
-      expect(out).toMatchObject({ ok: true, rotated: true });
-      expect(await keyOf(w.org.device)).toBe(newKey);
+      const target = `d-fix1et-obsfail-${fx.next()}`;
+      const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, target, newKey));
+      expect(out).toMatchObject({ ok: true, rotated: false });
+      expect(await keyOf(target)).toBe(newKey);
       expect(await auditRows(w.org.tenant, "device.enrolled")).toHaveLength(1);
       expect(await auditRows(w.org.tenant, "device.trust_would_deny")).toHaveLength(0);
       expect(trustObservationFailureCount()).toBe(failuresBefore + 1);
@@ -193,11 +196,11 @@ describe("B: observe og flagget AV (differensial)", () => {
     const w = await world();
     await h.forceState(w.org.device, "limited", "owner", "owner_downgraded", `person:${w.cast.person}`);
     const { svc, enrollment } = services("off");
-    const request = vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, pemOf(generateKeyPairSync("ed25519")));
+    const request = vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, `d-fix1et-off-${fx.next()}`, pemOf(generateKeyPairSync("ed25519")));
     const spy = vi.spyOn(pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown }, "query");
     let sql: string[];
     try {
-      expect(await enrollment.enroll(request)).toMatchObject({ ok: true, rotated: true });
+      expect(await enrollment.enroll(request)).toMatchObject({ ok: true, rotated: false });
       sql = spy.mock.calls.map((c) => norm(typeof c[0] === "string" ? c[0] : typeof c[0] === "object" && c[0] !== null && typeof (c[0] as { text?: unknown }).text === "string" ? (c[0] as { text: string }).text : "")).filter((s) => s.length > 0);
     } finally {
       spy.mockRestore();
@@ -216,7 +219,7 @@ describe("C: trust-flatene som autoriserer på en enhet er kartlagt (B-H1: «sø
     const w = await world();
     const { svc } = services("off");
     const enrollment = new DeviceEnrollmentService({ pool: app, devices: svc.devices, grants: svc.grants, deviceTrust: undefined });
-    const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, w.org.device, pemOf(generateKeyPairSync("ed25519"))));
+    const out = await enrollment.enroll(vouchRequest(w, svc.devices, w.org.device, w.cast.privateKey, `d-fix1et-opt-${fx.next()}`, pemOf(generateKeyPairSync("ed25519"))));
     expect(out).toMatchObject({ ok: true });
   });
 });

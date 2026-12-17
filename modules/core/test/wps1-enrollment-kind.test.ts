@@ -24,8 +24,8 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  * WP-S1 K3/K5: ENHETSTYPEN SETTES KUN AV SERVEREN ved innrulling. Billetten bærer typen; klienten kan ikke velge eller endre den; `device_proof` endrer aldri typen. Regel R-B (utvidet i fiks-runde 1, A-L2): en
  * enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye enheter (ikke en eksisterende enhet, heller ikke en nøkkelløs seed-rad), og å vitne for et step-up-mål krever en verifisert kilde (ellers kunne en
  * kompromittert Watch overta eierens iPhone eller få en `signed`-økt på `system`/`voice`, og kanalbindingen var omgått). Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519-bevis.
- * WP-SECFIX2 (F10-1, regel E1): R-B håndheves kun i `enforce`, så i `observe` (standard) kunne en kompromittert enhet overta en annen rad. Nå kan en `device_proof` kun rotere enhetens EGEN nøkkel eller opprette en NY enhet; å bytte nøkkel på en
- * annen eksisterende rad (også en nøkkelløs seed-rad) krever eierens billett, i ALLE moduser (`enrollment_ticket_required`). R-B gir fortsatt begrunnelsen i `enforce`, og `observe` skriver «ville nektet».
+ * WP-SECFIX2 (F10-1, regel E1): R-B håndheves kun i `enforce`, så i `observe` (standard) kunne en kompromittert enhet overta en annen rad. Nå kan en `device_proof` kun opprette en NY enhet; å bytte nøkkel på en
+ * EKSISTERENDE rad (en annen enhets, enhetens egen, eller en nøkkelløs seed-rad) krever eierens billett, i ALLE moduser (`enrollment_ticket_required`; fiksrunde 1 fjernet unntaket for enhetens egen rad). R-B gir fortsatt begrunnelsen i `enforce`, og `observe` skriver «ville nektet».
  */
 const TENANT = "tenant-s1e";
 const PERSON = "person-s1e";
@@ -251,12 +251,16 @@ describe("WP-S1 K3 B: å endre typen på en EKSISTERENDE enhet skjer kun via en 
 });
 
 describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan ikke overta høytillits-enheter", () => {
-  it("rotasjon av egen nøkkel beholder typen og kilden; ny enhet via device_proof blir legacy_unknown selv om klienten påstår iphone", async () => {
+  it("egen nøkkelrotasjon med bare et bevis avslås (eierens billett kreves); rotasjon med billett uten type beholder typen og kilden; ny enhet via device_proof blir legacy_unknown selv om klienten påstår iphone", async () => {
     const own = fresh("dev-c-own");
-    await addDevice(own, "iphone");
+    const ownKey = await addDevice(own, "iphone");
     const newKey = generateKeyPairSync("ed25519");
-    expect(await enforce.enroll(request(own, newKey, proofFrom(own), "watch"))).toEqual({ ok: true, device_id: own, rotated: true, revoked_grants: 0 });
+    expect(await enforce.enroll(request(own, newKey, proofFrom(own), "watch"))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
     expect(await row(own)).toMatchObject({ device_kind: "iphone", device_kind_source: "trusted_provisioning", kind: "label-iphone" });
+    expect((await row(own))?.public_key_pem?.trim()).toBe(pem(ownKey).trim());
+    expect(await enforce.enroll(request(own, newKey, await ticketFor(undefined, own), "watch"))).toEqual({ ok: true, device_id: own, rotated: true, revoked_grants: 0 });
+    // billettveien setter den eldre etiketten til serverens type (kun `device_proof` lot etiketten stå), men typen og kilden er de samme
+    expect(await row(own)).toMatchObject({ device_kind: "iphone", device_kind_source: "trusted_provisioning", kind: "iphone" });
     keys.set(own, newKey);
 
     const created = fresh("dev-c-new");
@@ -351,12 +355,12 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
     expect(await audits(phone2, "device.enrollment_would_deny")).toHaveLength(0); // R-B ville ikke nektet (kilden er verifisert): kun den nye regelen
   });
 
-  it("det som fortsatt er tillatt for en uverifisert/lavtillits-enhet: å re-nøkle seg selv og å opprette en ny enhet (blir legacy_unknown); å re-nøkle en annen eksisterende enhet krever eierens billett, også for en step-up-type med uverifisert kilde mot en enhet UTEN step-up-kanal (R-B ville latt den passere)", async () => {
+  it("det som fortsatt er tillatt for en uverifisert/lavtillits-enhet: å opprette en ny enhet (blir legacy_unknown); å re-nøkle en eksisterende enhet krever eierens billett, også seg selv, og også for en step-up-type med uverifisert kilde mot en enhet UTEN step-up-kanal (R-B ville latt den passere)", async () => {
     const watch = fresh("dev-c8b-watch");
-    await addDevice(watch, "watch");
+    const originalWatchKey = await addDevice(watch, "watch");
     const watchKey = generateKeyPairSync("ed25519");
-    expect(await enforce.enroll(request(watch, watchKey, proofFrom(watch)))).toEqual({ ok: true, device_id: watch, rotated: true, revoked_grants: 0 });
-    keys.set(watch, watchKey);
+    expect(await enforce.enroll(request(watch, watchKey, proofFrom(watch)))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect((await row(watch))?.public_key_pem?.trim()).toBe(pem(originalWatchKey).trim());
     const created = fresh("dev-c8b-new");
     expect(await enforce.enroll(request(created, generateKeyPairSync("ed25519"), proofFrom(watch)))).toEqual({ ok: true, device_id: created, rotated: false, revoked_grants: 0 });
     expect(await row(created)).toMatchObject({ device_kind: "legacy_unknown", device_kind_source: "unclassified" });
@@ -409,7 +413,7 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
           if (expected === "allowed") {
             expect(result, label).toEqual({ ok: false, reason: "enrollment_ticket_required" });
             expect(await audits(t, "device.enrollment_would_deny"), label).toHaveLength(0);
-            expect((await audits(t, "device.enrollment_denied"))[0]?.payload, label).toMatchObject({ rule: "device_proof_other_existing_row", mode: "enforce" });
+            expect((await audits(t, "device.enrollment_denied"))[0]?.payload, label).toMatchObject({ rule: "device_proof_existing_row", mode: "enforce" });
           } else {
             expect(result, label).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
             expect((await audits(t, "device.enrollment_denied"))[0]?.payload, label).toMatchObject({ mode: "enforce", rule: expected, authorizing_device_kind_source: source });
@@ -421,10 +425,11 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
           expect(await row(t), label).toMatchObject({ device_kind: target }); // typen er uansett uendret
           combos += 1;
         }
-        // selv-rotasjon er alltid tillatt, for alle typer og kilder
+        // WP-SECFIX2 fiksrunde 1: selv-rotasjon med bare et bevis avslås for ALLE typer og kilder (eierens billett kreves; R-B har ingen innvending mot den, E1 avslår); nøkkelen er uendret
         const selfKey = generateKeyPairSync("ed25519");
-        expect((await enforce.enroll(request(a, selfKey, proofFrom(a)))).ok, `${authorizing}/${source} re-nøkler seg selv`).toBe(true);
-        keys.set(a, selfKey);
+        const aBefore = (await row(a))?.public_key_pem?.trim();
+        expect(await enforce.enroll(request(a, selfKey, proofFrom(a))), `${authorizing}/${source} re-nøkler seg selv`).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+        expect((await row(a))?.public_key_pem?.trim(), `${authorizing}/${source} egen nøkkel uendret`).toBe(aBefore);
       }
     }
     expect(combos).toBe(19 * DEVICE_KINDS.length);
@@ -709,14 +714,18 @@ describe("WP-S1 K3 G: device.enrolled-revisjonen sier hva serveren bestemte (typ
     expect(await enrolled(id)).toMatchObject({ enrollment_method: "device_proof", device_kind: "legacy_unknown", device_kind_source: "unclassified", previous_device_kind: null, kind_changed: false, source_changed: false });
   });
 
-  it("device_proof (re-nøkling av seg selv) av en enhet med kilden legacy_label: typen OG kilden beholdes og revisjonen sier det", async () => {
+  it("device_proof (re-nøkling av seg selv) av en enhet med kilden legacy_label avslås (eierens billett kreves) og raden er uendret; billett uten type beholder typen OG kilden og revisjonen sier det", async () => {
     const id = fresh("dev-g-legacy-label");
     const k = generateKeyPairSync("ed25519");
     keys.set(id, k);
     await adminPool.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'web', $4, 'web_browser', 'legacy_label')", [id, TENANT, PERSON, pem(k)]);
-    expect((await enforce.enroll(request(id, generateKeyPairSync("ed25519"), proofFrom(id)))).ok).toBe(true);
+    expect(await enforce.enroll(request(id, generateKeyPairSync("ed25519"), proofFrom(id)))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
     expect(await row(id)).toMatchObject({ device_kind: "web_browser", device_kind_source: "legacy_label" });
-    expect(await enrolled(id)).toMatchObject({ enrollment_method: "device_proof", rotated: true, device_kind: "web_browser", device_kind_source: "legacy_label", previous_device_kind: "web_browser", kind_changed: false, source_changed: false });
+    expect((await row(id))?.public_key_pem?.trim()).toBe(pem(k).trim());
+    expect(await audits(id, "device.enrolled")).toHaveLength(0);
+    expect((await enforce.enroll(request(id, generateKeyPairSync("ed25519"), await ticketFor(undefined, id)))).ok).toBe(true);
+    expect(await row(id)).toMatchObject({ device_kind: "web_browser", device_kind_source: "legacy_label" });
+    expect(await enrolled(id)).toMatchObject({ enrollment_method: "enrollment_ticket", authorizing_device_id: null, rotated: true, device_kind: "web_browser", device_kind_source: "legacy_label", previous_device_kind: "web_browser", kind_changed: false, source_changed: false });
   });
 
   it("billett UTEN type for en eksisterende enhet: typen og kilden beholdes (trusted_provisioning), revisjonen sier ingen endring", async () => {

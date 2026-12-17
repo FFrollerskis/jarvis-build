@@ -16,7 +16,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  * WP-SECFIX2, RØDE PROBER (skrevet FØR fiksen, kjørt mot ufikset kode): hvert funn fra revisjonen som en test som krever den SIKRE oppførselen.
  * Mot koden på `main` (rå signatur over challenge-strengen, ingen formålsbinding, én signatur kan re-nøkle en annen rad) er probene røde; etter fiksen er de grønne.
  *   F1-5  et bevis er ikke bundet til formål eller innhold (web-økt, tale-økt og innrullering godtar samme signatur; et bevis kan innrullere en FREMMED nøkkel)
- *   F10-1 én signatur fra en hvilken som helst eier-enhet kan re-nøkle en ANNEN eksisterende rad (også en nøkkelløs seed-rad) i `observe`
+ *   F10-1 én signatur fra en hvilken som helst eier-enhet kan re-nøkle en ANNEN eksisterende rad (også en nøkkelløs seed-rad) i `observe`; fiksrunde 1: heller ikke enhetens EGEN rad (en eksisterende rad krever alltid eierens billett)
  *   F10-4 revisjonen sier ikke hvilken enhet som gikk god, eller gammelt og nytt nøkkel-fingeravtrykk
  * Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519.
  */
@@ -159,7 +159,7 @@ describe("F1-5 (RØD PROBE): beviset er bundet til INNHOLD (nøkkelen som innrul
   });
 });
 
-describe("F10-1 (RØD PROBE, standardmodus `observe`): én signatur kan ikke re-nøkle en ANNEN enhetsrad", () => {
+describe("F10-1 (RØD PROBE, standardmodus `observe`): én signatur kan ikke re-nøkle en eksisterende enhetsrad (verken en annen enhets eller enhetens egen)", () => {
   it("en lavtillits-enhet (Watch) kan ikke re-nøkle eierens iPhone (rad B beholder nøkkelen)", async () => {
     const watch = fresh("dev-p7-watch");
     const phone = fresh("dev-p7-phone");
@@ -195,11 +195,23 @@ describe("F10-1 (RØD PROBE, standardmodus `observe`): én signatur kan ikke re-
     expect((await row(seed))?.public_key_pem).toBeNull();
   });
 
-  it("KONTROLL: en enhet kan fortsatt rotere sin EGEN nøkkel (og beholder type og kilde)", async () => {
+  it("en enhet kan IKKE bytte sin EGEN nøkkel med et bevis alene: en eksisterende rad krever eierens billett, og raden står uendret (nøkkel, type og kilde)", async () => {
     const a = fresh("dev-p10");
     await addDevice(a, "iphone");
+    const before = await row(a);
     const newKey = generateKeyPairSync("ed25519");
     const result = await observe.enroll(enrollRequest(a, newKey, deviceProofEnrollment(a, newKey)));
+    expect(result).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect(await row(a)).toEqual(before);
+    expect(await audits(a, "device.enrolled")).toHaveLength(0);
+  });
+
+  it("KONTROLL: eierens billett for raden bytter enhetens nøkkel (og beholder type og kilde når billetten ikke bærer type)", async () => {
+    const a = fresh("dev-p10-ticket");
+    await addDevice(a, "iphone");
+    const newKey = generateKeyPairSync("ed25519");
+    const t = await createEnrollmentTicket(adminPool, { tenant_id: TENANT, person_id: PERSON, device_id: a });
+    const result = await observe.enroll(enrollRequest(a, newKey, { kind: "enrollment_ticket", ticket: t.ticket }));
     expect(result).toMatchObject({ ok: true, device_id: a, rotated: true });
     expect(await row(a)).toMatchObject({ public_key_pem: pem(newKey), device_kind: "iphone", device_kind_source: "trusted_provisioning" });
   });
@@ -226,19 +238,36 @@ describe("F10-1 (RØD PROBE, standardmodus `observe`): én signatur kan ikke re-
 });
 
 describe("F10-4 (RØD PROBE): revisjonssporet sier hvem som gikk god, hvilken rad som ble endret, og gammelt/nytt nøkkelavtrykk", () => {
-  it("`device.enrolled` ved egen rotasjon bærer authorizing_device_id og gammelt og nytt nøkkelavtrykk (aldri nøkkelmaterialet)", async () => {
+  it("`device.enrolled` ved re-nøkling med eierens billett bærer authorizing_device_id = null (ingen enhet vitnet) og gammelt og nytt nøkkelavtrykk (aldri nøkkelmaterialet)", async () => {
     const a = fresh("dev-p13");
     await addDevice(a, "iphone");
     const oldPem = (await row(a))?.public_key_pem as string;
     const newKey = generateKeyPairSync("ed25519");
-    const result = await observe.enroll(enrollRequest(a, newKey, deviceProofEnrollment(a, newKey)));
+    const t = await createEnrollmentTicket(adminPool, { tenant_id: TENANT, person_id: PERSON, device_id: a, device_kind: "iphone" });
+    const result = await observe.enroll(enrollRequest(a, newKey, { kind: "enrollment_ticket", ticket: t.ticket }));
     expect(result.ok).toBe(true);
     const payload = (await audits(a, "device.enrolled")).at(-1)?.payload ?? {};
     const fingerprint = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
-    expect(payload["authorizing_device_id"]).toBe(a);
+    expect(payload["authorizing_device_id"]).toBeNull();
     expect(payload["previous_key_fingerprint"]).toBe(fingerprint(oldPem));
     expect(payload["new_key_fingerprint"]).toBe(fingerprint(pem(newKey)));
     expect(JSON.stringify(payload)).not.toContain("BEGIN PUBLIC KEY");
+  });
+
+  it("avslaget av et forsøk på egen nøkkelrotasjon med bevis bærer enheten som vitnet, gammelt og forsøkt nøkkelavtrykk (aldri nøkkelmaterialet), og ingen `device.enrolled` skrives", async () => {
+    const a = fresh("dev-p13-denied");
+    await addDevice(a, "iphone");
+    const oldPem = (await row(a))?.public_key_pem as string;
+    const newKey = generateKeyPairSync("ed25519");
+    expect(await observe.enroll(enrollRequest(a, newKey, deviceProofEnrollment(a, newKey)))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect(await audits(a, "device.enrolled")).toHaveLength(0);
+    const denied = (await audits(a, "device.enrollment_denied")).at(-1);
+    expect(denied).toMatchObject({ decision: "DENY", reason: "enrollment_ticket_required" });
+    const fingerprint = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
+    expect(denied?.payload).toMatchObject({
+      authorizing_device_id: a, previous_key_fingerprint: fingerprint(oldPem), attempted_key_fingerprint: fingerprint(pem(newKey))
+    });
+    expect(JSON.stringify(denied?.payload)).not.toContain("BEGIN PUBLIC KEY");
   });
 
   it("`device.enrolled` for en NY enhet via bevis peker på enheten som gikk god (og har ingen tidligere nøkkel)", async () => {

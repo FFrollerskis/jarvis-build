@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createPrivateKey, randomBytes, sign as nodeSign } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildDeviceProofMessage } from "@jarvis/contracts";
 import { createEnrollmentTicket, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
@@ -33,16 +34,20 @@ const GATEWAY_HOST = "voice.sf2b.example:3020";
 
 // ---- minimale typer for det vi bruker av Playwright (pakken er ikke en avhengighet av apps/api, og DOM-typer finnes ikke her) ----
 interface PwResponse { url(): string; status(): number }
+interface PwRequest { url(): string; method(): string; postData(): string | null; frame(): { url(): string } }
+interface PwFrame { url(): string; evaluate<R>(script: string): Promise<R> }
 interface PwLocator { isVisible(): Promise<boolean>; getAttribute(name: string): Promise<string | null>; textContent(): Promise<string | null>; count(): Promise<number> }
 interface PwPage {
   goto(url: string, options?: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; timeout?: number }): Promise<unknown>;
   reload(options?: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; timeout?: number }): Promise<unknown>;
   evaluate<R>(script: string): Promise<R>;
+  frames(): PwFrame[];
   waitForResponse(predicate: (response: PwResponse) => boolean, options?: { timeout?: number }): Promise<PwResponse>;
   waitForFunction(script: string, arg?: unknown, options?: { timeout?: number }): Promise<unknown>;
   locator(selector: string): PwLocator;
   on(event: "console", handler: (message: { text(): string }) => void): void;
   on(event: "response", handler: (response: PwResponse) => void): void;
+  on(event: "request", handler: (request: PwRequest) => void): void;
   on(event: "pageerror", handler: (error: Error) => void): void;
 }
 interface PwContext { newPage(): Promise<PwPage>; addInitScript(script: { content: string }): Promise<void>; close(): Promise<void> }
@@ -251,6 +256,27 @@ function trace(page: PwPage): string[] {
   return lines;
 }
 
+/** Poller til betingelsen er sann (eller tidsavbrudd): for hendelser nettleseren utløser selv. */
+async function until(condition: () => boolean, what: string, timeoutMs = 60_000): Promise<void> {
+  const t0 = Date.now();
+  while (!condition()) {
+    if (Date.now() - t0 > timeoutMs) throw new Error(`tidsavbrudd: ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** Utfordringene sidene ber om (rammens sti og formålet i forespørselen), samlet fra nettleserens forespørsler fra første øyeblikk. */
+function collectChallenges(page: PwPage): Array<{ frame: string; purpose: string | null }> {
+  const seen: Array<{ frame: string; purpose: string | null }> = [];
+  page.on("request", (rq) => {
+    if (rq.method() !== "POST" || !rq.url().endsWith("/devices/challenge")) return;
+    let purpose: string | null = null;
+    try { purpose = (JSON.parse(rq.postData() ?? "{}") as { purpose?: string }).purpose ?? null; } catch { purpose = "<unparseable>"; }
+    seen.push({ frame: new URL(rq.frame().url()).pathname, purpose });
+  });
+  return seen;
+}
+
 async function authorizedOk(page: PwPage): Promise<PwResponse> {
   try {
     return await page.waitForResponse((r) => r.url().endsWith("/session/authorize") && r.status() === 200, { timeout: 60_000 });
@@ -263,6 +289,8 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
   let browser: PwBrowser;
   let world1: World;
   let world2: World;
+  let world3: World;
+  let world4: World;
 
   beforeAll(async () => {
     if (!hasChromium) throw new Error(`JARVIS_REQUIRE_BROWSER_TESTS=1, men ingen Chromium på ${CHROMIUM} (sett JARVIS_TEST_CHROMIUM_PATH)`);
@@ -279,14 +307,19 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
     await bootstrap.end();
     world1 = await bootWorld("one");
     world2 = await bootWorld("two");
+    world3 = await bootWorld("three");
+    world4 = await bootWorld("four");
     // `--no-proxy-server`: ingen sandkasse-proxy mellom nettleseren og 127.0.0.1; DNS gir umiddelbar feil for alt unntatt loopback (CSP-sjekken under skal aldri vente på nettverket).
-    browser = await playwright().chromium.launch({ headless: true, chromiumSandbox: false, executablePath: CHROMIUM, args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] });
+    // `--use-fake-ui-for-media-stream` og `--use-fake-device-for-media-stream`: taleflaten kan startes uten ekte mikrofon (nettleserens falske lydenhet), så beviset for formålet `voice_session` kan observeres.
+    browser = await playwright().chromium.launch({ headless: true, chromiumSandbox: false, executablePath: CHROMIUM, args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
   }, 600_000);
 
   afterAll(async () => {
     await browser?.close().catch(() => undefined);
     await shutdown(world1);
     await shutdown(world2);
+    await shutdown(world3);
+    await shutdown(world4);
     for (const c of children) await killAndWait(c);
     await stopPg?.();
   }, 180_000);
@@ -490,6 +523,146 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
         expect(state.keys).not.toContain("jarvis.devicekey");
         // Ingen utfordring ble hentet og ingen nøkkel finnes: siden kom aldri så langt som til et bevis.
         expect(await page.evaluate<number>(`performance.getEntriesByType("resource").filter((r) => r.name.includes("/devices/")).length`)).toBe(0);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+  });
+
+  describe("en enhet kan ikke bytte nøkkel uten eierens billett (verden 3)", () => {
+    it("et `enroll`-bevis fra sidens egen nøkkel for en annen nøkkel på enhetens EGEN rad avslås (403 enrollment_ticket_required): raden og eierens nøkkel er urørt og den andre nøkkelen gir ingen økt; samme bevisform oppretter derimot en NY rad", async () => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        trace(page);
+        const ticket = await createEnrollmentTicket(world3.admin, { tenant_id: world3.tenant, person_id: world3.person, device_kind: "web_browser" });
+        const authorized = authorizedOk(page);
+        await page.goto(`${world3.baseUrl}/control?enroll=${ticket.ticket}`, { waitUntil: "load" });
+        await authorized;
+        const deviceId = (await page.evaluate<{ deviceId: string }>(STORAGE_STATE)).deviceId;
+        const before = await storedKey(world3, deviceId);
+        expect(before).not.toBeNull();
+
+        const outcome = await page.evaluate<{ own: { status: number; body: Record<string, unknown> }; fresh: { status: number; body: Record<string, unknown> }; freshId: string; ownJwk: Record<string, string>; freshJwk: Record<string, string> }>(`(async () => {
+          const owner = JSON.parse(document.querySelector('meta[name="jarvis-owner"]').content);
+          const id = localStorage.getItem("jarvis.deviceid");
+          const key = await JarvisDeviceKey.loadOrCreate();
+          const hex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+          const otherKey = async () => {
+            const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+            const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+            return { pair, pem: await JarvisDeviceKey.publicKeyPem(pair.publicKey), digest: hex(await crypto.subtle.digest("SHA-256", spki)) };
+          };
+          const vouch = async (targetId, other) => {
+            const proof = await JarvisDeviceKey.signChallenge(key.privateKey, id, "enroll", other.digest);
+            const body = { tenant_id: owner.tenant_id, person_id: owner.person_id, device: { device_id: targetId, public_key_pem: other.pem }, enrollment: { kind: "device_proof", authorizing_device_id: id, challenge: proof.challenge, signature: proof.signature } };
+            const res = await fetch("/devices/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+            return { status: res.status, body: await res.json() };
+          };
+          const a = await otherKey();
+          const b = await otherKey();
+          const freshId = "web-sf2b-new-" + Math.random().toString(36).slice(2, 8);
+          const own = await vouch(id, a);
+          const fresh = await vouch(freshId, b);
+          return { own, fresh, freshId, ownJwk: await crypto.subtle.exportKey("jwk", a.pair.privateKey), freshJwk: await crypto.subtle.exportKey("jwk", b.pair.privateKey) };
+        })()`);
+
+        expect(outcome.own.status).toBe(403);
+        expect(outcome.own.body).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+        expect(await storedKey(world3, deviceId)).toBe(before);
+        // Samme bevisform for en NY enhetsrad er gyldig (kontroll: avslaget over skyldes regelen, ikke et ødelagt bevis).
+        expect(outcome.fresh.status).toBe(200);
+        expect(outcome.fresh.body).toMatchObject({ ok: true, rotated: false });
+        expect(await storedKey(world3, outcome.freshId)).not.toBeNull();
+
+        const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, any> }> => {
+          const r = await fetch(`${world3.baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+          return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, any> };
+        };
+        const sessionWith = async (id: string, jwk: Record<string, string>): Promise<{ status: number; body: Record<string, any> }> => {
+          const issued = await post("/devices/challenge", { device_id: id, purpose: "session" });
+          const message = buildDeviceProofMessage({ purpose: "session", challenge: issued.body["challenge"] as string });
+          const signature = nodeSign(null, Buffer.from(message, "utf8"), createPrivateKey({ key: jwk as never, format: "jwk" })).toString("base64");
+          return post("/session/authorize", { channel: "web", person_id: world3.person, tenant_id: world3.tenant, device_id: id, memory_space: "personal", device_proof: { challenge: issued.body["challenge"], signature } });
+        };
+        // Den andre nøkkelen gir ingen økt for enhetens rad; eierens egen nøkkel (i IndexedDB) gir fortsatt innlogging.
+        const other = await sessionWith(deviceId, outcome.ownJwk);
+        expect(other.status).toBe(403);
+        expect(other.body["reason"]).toBe("device_proof_invalid");
+        const ownSession = await page.evaluate<number>(`(async () => {
+          const owner = JSON.parse(document.querySelector('meta[name="jarvis-owner"]').content);
+          const id = localStorage.getItem("jarvis.deviceid");
+          const key = await JarvisDeviceKey.loadOrCreate();
+          const proof = await JarvisDeviceKey.signChallenge(key.privateKey, id, "session");
+          const res = await fetch("/session/authorize", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel: "web", person_id: owner.person_id, tenant_id: owner.tenant_id, device_id: id, memory_space: "personal", device_proof: proof }) });
+          return res.status;
+        })()`);
+        expect(ownSession).toBe(200);
+
+        // Revisjonen: kun den opprinnelige billett-innrullingen står som innrullet for raden; avslaget er skrevet og bærer bare fingeravtrykk (aldri nøkkeltekst).
+        const enrolled = await world3.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'device.enrolled' AND device_id = $2", [world3.tenant, deviceId]);
+        expect(enrolled.rows[0].n).toBe(1);
+        const denied = await world3.admin.query("SELECT reason, payload FROM audit_events WHERE tenant_id = $1 AND type = 'device.enrollment_denied' AND device_id = $2", [world3.tenant, deviceId]);
+        expect(denied.rows).toHaveLength(1);
+        expect(denied.rows[0].reason).toBe("enrollment_ticket_required");
+        expect(denied.rows[0].payload).toMatchObject({ authorizing_device_id: deviceId });
+        expect(JSON.stringify(denied.rows[0].payload)).not.toContain("BEGIN PUBLIC KEY");
+      } finally {
+        await context.close();
+      }
+    }, 180_000);
+  });
+
+  describe("hver side ber om beviset for SITT formål, og bare sidene som bærer nøkkelen har skriptet (verden 4)", () => {
+    const HAS_SCRIPT = `typeof JarvisDeviceKey === "object" && typeof JarvisDeviceProof === "object"`;
+
+    it("kommandoskallet (/): chat og oversikt ber om `session`, de tre rammene har nøkkelskriptet, og skallet selv har det IKKE", async () => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        const challenges = collectChallenges(page);
+        await page.goto(`${world4.baseUrl}/`, { waitUntil: "load" });
+        await until(() => challenges.some((c) => c.frame === "/chat") && challenges.some((c) => c.frame === "/dashboard"), `utfordringer fra chat og oversikt: ${JSON.stringify(challenges)}`);
+        for (const c of challenges) expect(c, JSON.stringify(challenges)).toMatchObject({ purpose: c.frame === "/voice" ? "voice_session" : "session" });
+        expect(new Set(challenges.map((c) => c.frame))).toEqual(new Set(["/chat", "/dashboard"]));
+        expect(await page.evaluate<string>(`typeof JarvisDeviceKey`)).toBe("undefined");
+        const frames = page.frames().filter((f) => f.url() !== "about:blank" && new URL(f.url()).pathname !== "/");
+        expect(frames.map((f) => new URL(f.url()).pathname).sort()).toEqual(["/chat", "/dashboard", "/voice"]);
+        for (const f of frames) expect(await f.evaluate<boolean>(HAS_SCRIPT), new URL(f.url()).pathname).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }, 180_000);
+
+    it("kontrollsenteret (/control): ber om `session` og har nøkkelskriptet", async () => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        const challenges = collectChallenges(page);
+        await page.goto(`${world4.baseUrl}/control`, { waitUntil: "load" });
+        await until(() => challenges.length > 0, "utfordring fra kontrollsenteret");
+        expect(challenges).toEqual([{ frame: "/control", purpose: "session" }]);
+        expect(await page.evaluate<boolean>(HAS_SCRIPT)).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    it("taleflaten (/voice): «Start samtale» (nettleserens falske lydenhet) ber om `voice_session`, og siden har nøkkelskriptet", async () => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        const lines = trace(page);
+        const challenges = collectChallenges(page);
+        await page.goto(`${world4.baseUrl}/voice`, { waitUntil: "load" });
+        expect(await page.evaluate<boolean>(HAS_SCRIPT)).toBe(true);
+        await page.evaluate(`document.getElementById("big-btn").click()`);
+        try {
+          await until(() => challenges.length > 0, "utfordring fra taleflaten", 30_000);
+        } catch (err) {
+          throw new Error(`${(err as Error).message}\nSpor:\n${lines.join("\n")}`);
+        }
+        expect(challenges).toEqual([{ frame: "/voice", purpose: "voice_session" }]);
       } finally {
         await context.close();
       }

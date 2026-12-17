@@ -13,6 +13,7 @@ import {
   SessionGrantService,
   SessionService,
   authorizeProvenDevice,
+  createEnrollmentTicket,
   createPool,
   runMigrations,
   type DeviceAuthorityDeps
@@ -302,12 +303,12 @@ describe("D-131b B: innrullering av en NY enhet - autoriserende enhets nøkkel r
 });
 
 describe("D-131b C: en enhet ruller sin EGEN nøkkel - konkurrerende rotasjon fullført i vinduet", () => {
-  it("C1: selv-rotasjon med gyldig, FERSKT bevis lykkes og dreper gamle grants (positiv kontroll)", async () => {
+  it("C1: selv-rotasjon med gyldig, FERSKT bevis ALENE avslås (`enrollment_ticket_required`): nøkkelen er uendret og det utestående grantet består (WP-SECFIX2 fiksrunde 1: kun eierens billett re-nøkler en eksisterende rad)", async () => {
     const keyA = generateKeyPairSync("ed25519");
     const keyB = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-c1-self", kind: "mobile", public_key_pem: pem(keyA) });
 
-    // Skaff et utestående grant på DEN GAMLE nøkkelen, slik at vi kan bevise at rotasjonen dreper det.
+    // Skaff et utestående grant på DEN GAMLE nøkkelen, slik at vi kan bevise at avslaget ikke dreper det.
     const preChallenge = devices.issueChallenge("dev-c1-self", "session");
     const preSignature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge: preChallenge });
     const preProven = await devices.verifyChallenge(TENANT, "dev-c1-self", preChallenge, preSignature, { purpose: "session" }, PERSON);
@@ -316,6 +317,8 @@ describe("D-131b C: en enhet ruller sin EGEN nøkkel - konkurrerende rotasjon fu
       channel: "mobile", auth_strength: "signed", proven_key_fingerprint: preProven as string
     });
     expect(preOutcome.ok).toBe(true);
+    const openGrants = async (): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL", [TENANT, "dev-c1-self"])).rows[0].n as number;
+    expect(await openGrants()).toBe(1);
 
     const rotChallenge = devices.issueChallenge("dev-c1-self", "enroll");
     const rotSignature = signDeviceProof(keyA.privateKey, { purpose: "enroll", challenge: rotChallenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(keyB)) });
@@ -325,7 +328,35 @@ describe("D-131b C: en enhet ruller sin EGEN nøkkel - konkurrerende rotasjon fu
       device: { device_id: "dev-c1-self", kind: "mobile", public_key_pem: pem(keyB) },
       enrollment: { kind: "device_proof", authorizing_device_id: "dev-c1-self", challenge: rotChallenge, signature: rotSignature }
     });
-    expect(result).toEqual({ ok: true, device_id: "dev-c1-self", rotated: true, revoked_grants: 1 });
+    expect(result).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect((await currentPem("dev-c1-self"))?.trim()).toBe(pem(keyA).trim());
+    expect(await openGrants()).toBe(1);
+  });
+
+  it("C1b: rotasjon med EIERENS billett for raden lykkes og dreper gamle grants (positiv kontroll for tilbakekallingen; den gamle nøkkelen og grantet er borte)", async () => {
+    const keyA = generateKeyPairSync("ed25519");
+    const keyB = generateKeyPairSync("ed25519");
+    await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-c1b-self", kind: "mobile", public_key_pem: pem(keyA) });
+    const preChallenge = devices.issueChallenge("dev-c1b-self", "session");
+    const preSignature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge: preChallenge });
+    const preProven = await devices.verifyChallenge(TENANT, "dev-c1b-self", preChallenge, preSignature, { purpose: "session" }, PERSON);
+    const preOutcome = await authorizeProvenDevice(authorityDeps, {
+      person_id: PERSON, tenant_id: TENANT, device_id: "dev-c1b-self", memory_space: "personal",
+      channel: "mobile", auth_strength: "signed", proven_key_fingerprint: preProven as string
+    });
+    expect(preOutcome.ok).toBe(true);
+
+    const ticket = await createEnrollmentTicket(adminPool, { tenant_id: TENANT, person_id: PERSON, device_id: "dev-c1b-self" });
+    const result = await enrollment.enroll({
+      tenant_id: TENANT,
+      person_id: PERSON,
+      device: { device_id: "dev-c1b-self", kind: "mobile", public_key_pem: pem(keyB) },
+      enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket }
+    });
+    expect(result).toEqual({ ok: true, device_id: "dev-c1b-self", rotated: true, revoked_grants: 1 });
+    expect((await currentPem("dev-c1b-self"))?.trim()).toBe(pem(keyB).trim());
+    const open = await adminPool.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL", [TENANT, "dev-c1b-self"]);
+    expect(open.rows[0].n).toBe(0);
   });
 
   it("C2: bevis mot nøkkel A, presentert etter en KONKURRERENDE rotasjon (A->B) allerede fullførte => avvist, rotasjonsforsøket (A->C) skriver ALDRI nøkkel C", async () => {

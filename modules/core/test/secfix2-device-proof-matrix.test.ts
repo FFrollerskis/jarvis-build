@@ -19,7 +19,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  *   A  3x3-matrisen: kun beviset utstedt og signert for forbrukerens eget formål gir en økt/innrullering; alle seks andre kombinasjoner gir avslag OG brenner challengen (aldri gjenbrukbar mot riktig forbruker etterpå)
  *   B  det gamle formatet (signatur over den rå challenge-strengen) og en challenge uten lagret formål er ugyldige for alle tre; engangsbruk; feil enhet/person/tenant
  *   C  `issueChallenge` utsteder aldri uten et gyldig formål; `verifyChallenge` krever formål og (for `enroll`) nøkkelavtrykk
- *   D  E1: en annen eksisterende rad kan ikke re-nøkles med en signatur i NOEN modus; avslaget revideres med hvem, hvilken rad og avtrykk; billetten er veien; revisjonen av vellykket innrulling bærer avtrykkene
+ *   D  E1: en eksisterende rad (en annen enhets, og fra fiksrunde 1 også enhetens EGEN) kan ikke re-nøkles med en signatur i NOEN modus; avslaget revideres med hvem, hvilken rad og avtrykk; billetten er veien; revisjonen av vellykket innrulling bærer avtrykkene
  *   E  tellingen før `enforce` (`countUnreviewedStepUpDevices`) tar også med rader som en annen enhets signatur har re-nøklet
  */
 const TENANT = "tenant-sf2m";
@@ -286,7 +286,7 @@ describe("C: issueChallenge og verifyChallenge på tjenestenivå", () => {
   });
 });
 
-describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en signatur, i noen modus", () => {
+describe("D: F10-1 (E1) - en eksisterende rad (også enhetens egen) kan ikke re-nøkles med en signatur, i noen modus", () => {
   const services = [["observe", (): DeviceEnrollmentService => observe], ["enforce", (): DeviceEnrollmentService => enforce], ["standard (uten modus)", (): DeviceEnrollmentService => plain]] as const;
 
   for (const [label, svcOf] of services) {
@@ -311,7 +311,7 @@ describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en s
       const [denied] = await audits(web, "device.enrollment_denied");
       expect(denied).toMatchObject({ decision: "DENY", reason: "enrollment_ticket_required" });
       expect(denied?.payload).toMatchObject({
-        rule: "device_proof_other_existing_row", authorizing_device_id: phone, authorizing_device_kind: "iphone", target_device_kind: "web_browser", target_had_key: true,
+        rule: "device_proof_existing_row", authorizing_device_id: phone, authorizing_device_kind: "iphone", target_device_kind: "web_browser", target_had_key: true,
         previous_key_fingerprint: fingerprint(webPemAsStored), attempted_key_fingerprint: fingerprint(pem(attacker))
       });
       const [deniedSeed] = await audits(seed, "device.enrollment_denied");
@@ -320,7 +320,7 @@ describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en s
     });
   }
 
-  it("signaturen er brukt opp etter avslaget (replay mot samme rad eller en NY enhet feiler), og en NY enhet og egen rotasjon virker fortsatt i alle moduser", async () => {
+  it("signaturen er brukt opp etter avslaget (replay mot samme rad eller en NY enhet feiler), en NY enhet virker fortsatt i alle moduser, og enhetens EGEN rad krever billett i alle moduser (nøkkelen står uendret)", async () => {
     const phone = fresh("dev-e1-ok-phone");
     const web = fresh("dev-e1-ok-web");
     await addDevice(phone, "iphone", { source: "enrollment_ticket" });
@@ -331,17 +331,19 @@ describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en s
     const replay = await observe.enroll(enrollRequest(fresh("dev-e1-replay-new"), attacker, { kind: "device_proof", authorizing_device_id: phone, ...proof }));
     expect(replay).toEqual({ ok: false, reason: "authorizing_device_proof_invalid" });
 
+    const webBefore = await keyOf(web);
     for (const [label, svc] of [["observe", observe], ["enforce", enforce], ["standard", plain]] as const) {
       const brandNew = fresh(`dev-e1-new-${label}`);
       const newKey = generateKeyPairSync("ed25519");
       expect(await svc.enroll(enrollRequest(brandNew, newKey, { kind: "device_proof", authorizing_device_id: phone, ...proofFor(phone, "enroll", "enroll", newKey) })), `${label}: ny enhet`).toEqual({ ok: true, device_id: brandNew, rotated: false, revoked_grants: 0 });
       expect(await keyOf(brandNew)).toBe(pem(newKey).trim());
+      // en eksisterende rad krever eierens billett, også enhetens EGEN rad (ingen unntak, uansett modus)
       const own = generateKeyPairSync("ed25519");
       const result = await svc.enroll(enrollRequest(web, own, { kind: "device_proof", authorizing_device_id: web, ...proofFor(web, "enroll", "enroll", own) }));
-      expect(result, `${label}: egen rotasjon`).toEqual({ ok: true, device_id: web, rotated: true, revoked_grants: 0 });
-      keys.set(web, own);
-      expect(await keyOf(web)).toBe(pem(own).trim());
+      expect(result, `${label}: egen rotasjon`).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+      expect(await keyOf(web), `${label}: nøkkelen er uendret`).toBe(webBefore);
     }
+    expect(await audits(web, "device.enrolled")).toHaveLength(0);
   });
 
   it("en enhet som tilhører en ANNEN person eller tenant kan ikke overtas (`device_owned_by_other_principal`), og en TILBAKEKALT rad gir `device_revoked` (ikke billettkravet)", async () => {
@@ -383,13 +385,19 @@ describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en s
     expect(await observe.enroll(enrollRequest(web, generateKeyPairSync("ed25519"), { kind: "enrollment_ticket", ticket: wrong.ticket }))).toEqual({ ok: false, reason: "enrollment_ticket_invalid" });
   });
 
-  it("revisjonen av en vellykket egen rotasjon har authorizing_device_id lik raden selv, og avtrykkene er SHA-256 av PEM-teksten (ikke redigert bort av revisjonsskriveren)", async () => {
+  it("revisjonen av et avslått forsøk på egen rotasjon har authorizing_device_id lik raden selv, og avtrykkene er SHA-256 av PEM-teksten (ikke redigert bort av revisjonsskriveren); ingen `device.enrolled` skrives og nøkkelen er uendret", async () => {
     const a = fresh("dev-e1-self");
     const before = pem(await addDevice(a, "iphone"));
     const next = generateKeyPairSync("ed25519");
-    expect((await observe.enroll(enrollRequest(a, next, { kind: "device_proof", authorizing_device_id: a, ...proofFor(a, "enroll", "enroll", next) }))).ok).toBe(true);
-    const [row] = (await audits(a, "device.enrolled")).slice(-1);
-    expect(row?.payload).toMatchObject({ authorizing_device_id: a, previous_key_fingerprint: fingerprint(before), new_key_fingerprint: fingerprint(pem(next)), rotated: true });
+    expect(await observe.enroll(enrollRequest(a, next, { kind: "device_proof", authorizing_device_id: a, ...proofFor(a, "enroll", "enroll", next) }))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect(await audits(a, "device.enrolled")).toHaveLength(0);
+    expect(await keyOf(a)).toBe(before.trim());
+    const [row] = (await audits(a, "device.enrollment_denied")).slice(-1);
+    expect(row).toMatchObject({ decision: "DENY", reason: "enrollment_ticket_required" });
+    expect(row?.payload).toMatchObject({
+      rule: "device_proof_existing_row", authorizing_device_id: a, target_had_key: true,
+      previous_key_fingerprint: fingerprint(before), attempted_key_fingerprint: fingerprint(pem(next))
+    });
     expect(String(row?.payload["previous_key_fingerprint"])).toMatch(/^[0-9a-f]{64}$/);
   });
 });

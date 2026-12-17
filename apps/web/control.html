@@ -232,7 +232,8 @@
       })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error("devices/register: " + (body.reason || res.status));
+    // En enhet kan ikke bytte nøkkel uten eierens billett: gi en handlingsrettet, generell tekst. Ingenting nullstilles (nøkkelen, enhets-id og grantet står urørt), og siden stopper ikke.
+    if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
   async function ensureGrant() {
     if (grant && grant.expires_at_ms - 30000 > Date.now()) return grant;
