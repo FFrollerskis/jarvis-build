@@ -87,6 +87,12 @@ const policyRow = async (domain = "pipeline", tenantId: string = TENANT_A) =>
 const capMessages = (gw: Gw): string[] => gw.telegram.messages.filter((m) => m.includes("taket på"));
 /** Simulerer at et nytt UTC-døgn har begynt (vinduets egne tidsstempler flyttes ett døgn tilbake). */
 async function nextUtcDay(): Promise<void> {
+  const window = (await sql(`SELECT acts_window_start AS w FROM situation_autonomy_policies WHERE tenant_id = $1 AND acts_window_start IS NOT NULL LIMIT 1`, [TENANT_A]))[0];
+  if (window !== undefined) {
+    // taksvarslets nøkkel er bundet til vinduet: «i går» sitt varsel ligger under i går sin nøkkel
+    const current = new Date(window["w"] as Date);
+    await sql(`UPDATE tool_executions SET idempotency_key = replace(idempotency_key, $2, $3) WHERE tenant_id = $1 AND idempotency_key LIKE $4`, [TENANT_A, current.toISOString(), new Date(current.getTime() - 86_400_000).toISOString(), `${AUTO_ACT_CAP_KEY_PREFIX}%`]);
+  }
   await sql(`UPDATE situation_autonomy_policies SET acts_window_start = acts_window_start - interval '1 day', cap_notified_window = cap_notified_window - interval '1 day', cap_reached_at = cap_reached_at - interval '1 day' WHERE tenant_id = $1`, [TENANT_A]);
 }
 
@@ -231,6 +237,17 @@ describe("T1: avsendertaket (motorsnivå)", () => {
     expect(gw.telegram.messages).toHaveLength(MAX_EXTERNAL_NOTICES_PER_DAY + 1);
   });
 
+  it("samlevarselet bruker ikke opp kvoten til andre avsendere: 11 saker fra én avsender (3 enkeltvis, 8 samlet) tar ikke bort en ny avsenders enkeltvarsel", async () => {
+    const gw = db.newGateway();
+    for (let i = 0; i < 11; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
+    expect(await deliver(gw)).toMatchObject({ delivered: MAX_SENDER_NOTICES_PER_DAY, summarised: 8 });
+    await seedCandidate(50, { domain: "support", origin_key: "contact:ny" });
+    const r = await deliver(gw);
+    expect(r).toMatchObject({ delivered: 1 });
+    expect(r.summarised).toBeUndefined();
+    expect(gw.telegram.messages.filter((m) => m.startsWith("Jarvis foreslår handling [support, high]: "))).toHaveLength(MAX_SENDER_NOTICES_PER_DAY + 1);
+  }, 120_000);
+
   it("alt som IKKE er avsenderstyrt er uendret: ingen bøtte, ingen samling, den gamle grensen per sveip gjelder fortsatt", async () => {
     const gw = db.newGateway();
     for (let i = 0; i < MAX_INFORM_DELIVERIES_PER_SWEEP + 5; i += 1) await seedPlain(i);
@@ -372,6 +389,23 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(row.acts_in_window).toBe(5);
     expect(row.cap_reached_at).toBeNull();
     expect(capMessages(gw)).toHaveLength(1);
+  }, 120_000);
+
+  it("ETT taksvarsel per døgn: nås taket igjen neste døgn kommer ett nytt varsel, aldri to i samme døgn", async () => {
+    const gw = db.newGateway();
+    await seedCandidates(6);
+    await bindClose({ max_acts_per_day: 2 });
+    await autoAct(gw);
+    expect(closes(gw)).toHaveLength(2);
+    expect(capMessages(gw)).toHaveLength(1);
+    await nextUtcDay();
+    const r = await autoAct(gw);
+    expect(r).toMatchObject({ attempted: 2, succeeded: 2, capped: 2 });
+    expect(closes(gw)).toHaveLength(4);
+    expect(capMessages(gw)).toHaveLength(2);
+    expect(await autoAct(gw)).toEqual({ attempted: 0, succeeded: 0, denied: 0, skipped: 0 });
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toHaveLength(2);
   }, 120_000);
 
   it("taket er eierens verdi på bindingen: 3 gir 3 handlinger; en ny binding uten verdien beholder 3, og tellerne nullstilles ikke av en ny binding", async () => {

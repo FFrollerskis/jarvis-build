@@ -278,6 +278,16 @@ describe("G: konstantene er låst mot migrasjonen og mot hverandre", () => {
     expect(migration).toMatch(new RegExp(`CHECK \\(max_acts_per_day BETWEEN 1 AND ${MAX_ACTS_PER_DAY_LIMIT}\\)`));
   });
 
+  it("PIN: takene har akkurat disse verdiene (en endring av et sikkerhetstak krever en bevisst endring her)", () => {
+    expect({
+      MAX_SENDER_NOTICES_PER_DAY, MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS,
+      DEFAULT_MAX_ACTS_PER_DAY, MAX_ACTS_PER_DAY_LIMIT, MAX_AUTO_ACT_PER_SWEEP, AUTO_ACT_SCAN_LIMIT, STUCK_ACT_NOTICE_AFTER_MINUTES
+    }).toEqual({
+      MAX_SENDER_NOTICES_PER_DAY: 3, MAX_EXTERNAL_NOTICES_PER_DAY: 10, MAX_HELD_SUMMARIES_PER_DAY: 3, EXTERNAL_EXCERPT_MAX_CHARS: 80,
+      DEFAULT_MAX_ACTS_PER_DAY: 10, MAX_ACTS_PER_DAY_LIMIT: 500, MAX_AUTO_ACT_PER_SWEEP: 25, AUTO_ACT_SCAN_LIMIT: 200, STUCK_ACT_NOTICE_AFTER_MINUTES: 30
+    });
+  });
+
   it("takene henger riktig sammen (avsender <= samlet; standard <= grense; sveip >= standard; skann >= sveip)", () => {
     expect(MAX_SENDER_NOTICES_PER_DAY).toBeGreaterThanOrEqual(1);
     expect(MAX_SENDER_NOTICES_PER_DAY).toBeLessThanOrEqual(MAX_EXTERNAL_NOTICES_PER_DAY);
