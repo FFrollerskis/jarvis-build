@@ -41,14 +41,19 @@ export function connectorRefGroup(ref: string, registry: readonly ConnectorDefin
   return groups.get(ref) ?? [ref];
 }
 
-/** Det minste `OwnerControls` må kunne: den delte, varige tilbakekallingslesingen. Fakes som kun har denne metoden fungerer. */
+/**
+ * Det minste `OwnerControls` må kunne: den delte, varige tilbakekallingslesingen. Fakes som kun har `isRevokedDurable` fungerer (hver ref leses for seg).
+ * fix1 (F11): `isAnyRevokedDurable` er valgfri og leser HELE gruppen i en spørring (`OwnerControls` har den); finnes den, brukes den alene, så kostnaden per sjekk ikke vokser med gruppens størrelse.
+ */
 export interface RevocationReader {
   isRevokedDurable(ref: string): Promise<boolean>;
+  isAnyRevokedDurable?(refs: readonly string[]): Promise<boolean>;
 }
 
-/** Sann når `ref` ELLER en annen ref i konnektorens gruppe er tilbakekalt. Leser live (delt tilstand), alle refs parallelt; en lesefeil forplanter seg (kalleren feiler lukket, som før). */
+/** Sann når `ref` ELLER en annen ref i konnektorens gruppe er tilbakekalt. Leser live (delt tilstand): hele gruppen i EN lesing når leseren kan det, ellers alle refs parallelt; en lesefeil forplanter seg (kalleren feiler lukket, som før). */
 export async function anyConnectorRefRevoked(controls: RevocationReader, ref: string, registry: readonly ConnectorDefinition[] = CONNECTOR_REGISTRY): Promise<boolean> {
   const group = connectorRefGroup(ref, registry);
+  if (typeof controls.isAnyRevokedDurable === "function") return controls.isAnyRevokedDurable(group);
   if (group.length === 1) return controls.isRevokedDurable(ref);
   return (await Promise.all(group.map((member) => controls.isRevokedDurable(member)))).some(Boolean);
 }
@@ -59,9 +64,18 @@ export type RevocationState = "revoked" | "clear" | "unknown";
 /**
  * fix1 (F2): som `anyConnectorRefRevoked`, men en lesefeil KASTES ikke, den gir `unknown`. En positiv tilbakekalling hos ET medlem i gruppen vinner alltid over en feil hos et annet: en rad som sier tilbakekalt stopper uansett hva de andre lesingene gjorde.
  * Leseren som kan åpne ved feil (nødvarselet) trenger skillet «bevist tilbakekalt» mot «ikke bevist ingenting»; alle andre lesere behandler `unknown` som tilbakekalt (fail closed).
+ * fix1 (F11): med gruppelesing (`isAnyRevokedDurable`) er det EN spørring: svaret er `revoked` eller `clear`, og en feil gir `unknown` (det finnes ikke et delvis svar å la en positiv tilbakekalling vinne over).
  */
 export async function connectorRefRevocationState(controls: RevocationReader, ref: string, registry: readonly ConnectorDefinition[] = CONNECTOR_REGISTRY): Promise<RevocationState> {
-  const settled = await Promise.allSettled(connectorRefGroup(ref, registry).map(async (member) => controls.isRevokedDurable(member)));
+  const group = connectorRefGroup(ref, registry);
+  if (typeof controls.isAnyRevokedDurable === "function") {
+    try {
+      return (await controls.isAnyRevokedDurable(group)) ? "revoked" : "clear";
+    } catch {
+      return "unknown";
+    }
+  }
+  const settled = await Promise.allSettled(group.map(async (member) => controls.isRevokedDurable(member)));
   if (settled.some((result) => result.status === "fulfilled" && Boolean(result.value))) return "revoked";
   return settled.some((result) => result.status === "rejected") ? "unknown" : "clear";
 }

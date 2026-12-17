@@ -4,6 +4,7 @@ import type { KillSwitch } from "./kill-switch.ts";
 import {
   assertOwnerControlAuthorized,
   deleteControlState,
+  existsControlState,
   listControlState,
   readControlState,
   writeControlState,
@@ -150,6 +151,14 @@ export class OwnerControls {
   async isRevokedDurable(ref: string): Promise<boolean> {
     if (!this.pool) return this.isRevoked(ref);
     return (await readControlState(this.pool, REVOKE_KIND, ref)) !== null;
+  }
+  /**
+   * WP-SECFIX3 fix1 (F11): er NOEN av `refs` tilbakekalt? Samme svar som å spørre hver ref for seg (`isRevokedDurable`), men som EN lesing uansett antall refs: gruppesjekken til gatewayen og den revokasjonsbevisste leseren (en konnektors hele ref-gruppe, opptil seks)
+   * koster da en spørring per sjekk i stedet for én per ref. Uten pool: den rene synkrone lesingen, som for `isRevokedDurable`. En lesefeil forplanter seg (kalleren feiler lukket).
+   */
+  async isAnyRevokedDurable(refs: readonly string[]): Promise<boolean> {
+    if (!this.pool) return refs.some((ref) => this.isRevoked(ref));
+    return existsControlState(this.pool, REVOKE_KIND, refs);
   }
   async revokeCredentialDurable(ref: string, reason: string, actorPersonId?: string): Promise<void> {
     assertOwnerControlAuthorized(this.pool, this.authority, actorPersonId);
