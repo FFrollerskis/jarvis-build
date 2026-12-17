@@ -309,12 +309,14 @@ describe("api og worker er ikke koblet", () => {
 // ---------------------------------------------------------------------------------------------------- skjulte veier inn
 
 /**
- * Filene utenfor pakken som får ha PAKKENAVNET som strengliteral uten å være importører: kildevakter som leser CLI-ens og inngangens tekst, og bibliotekets egen importørvakt. Ingen av dem laster pakken. Hver har en begrunnelse; en ny fil her er en bevisst,
- * synlig endring.
+ * Filene utenfor pakken som får ha PAKKENAVNET som strengliteral uten å være importører: kildevakter som leser CLI-ens og inngangens tekst, bibliotekets egen importørvakt og containment-vakten (som lister denne testen som en sti, fordi testen selv nevner testharnessen). Ingen av dem
+ * laster pakken. Hver har en begrunnelse; en ny fil her er en bevisst, synlig endring.
  */
 const PACKAGE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-cli.test.ts": "kildevakt: leser CLI-ens og inngangens tekst og asserterer at kun CLI-en importerer skrive-flaten (importlinjen som tekst); laster aldri pakken selv",
-  "modules/expertise/test/guards-repo.test.ts": "bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret"
+  "modules/expertise/test/guards-repo.test.ts": "bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret",
+  "ops/security/check-containment.mjs": "containment-vakten: den eksakte listen over filer som får nevne testharnessen har denne testen som en sti (tekst); laster aldri pakken",
+  "ops/security/test/check-containment.test.mjs": "containment-vaktens test låser den eksakte listen over filer som får nevne testharnessen; denne testen står der som en sti (tekst); laster aldri pakken"
 };
 /**
  * Filene utenfor pakken som får ha de åtte TABELLNAVNENE som strengliteral. Ingen av dem er en skrivesti inn i registeret: slettingsplanen når radene kun via erasure-GUC-en og egne SQL-setninger (aldri via pakken), vaktene i `modules/expertise/test` lister
