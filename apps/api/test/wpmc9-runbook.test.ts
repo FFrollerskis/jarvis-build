@@ -1,0 +1,180 @@
+import { existsSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MC_PER_ORG_FANOUT_ENV, ORG_RUNTIME_AUDIT_TYPES, ORG_RUNTIME_ERROR_CODES, ORG_RUNTIME_SIGNAL_KINDS, PER_ORG_FANOUT_MODES, SWEEP_EXCLUSION_CODES, perOrgFanoutConfigProblems } from "@jarvis/contracts";
+import {
+  CONNECTION_FACTS_NOT_READ, NON_FANOUT_SCHEDULER_JOBS, ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES, ORG_RUNTIME_DEFAULT_CACHE_TTL_MS, ORG_RUNTIME_MAX_CACHE_TTL_MS, SWEEP_REGISTRY, decideSweepTarget
+} from "@jarvis/core";
+import { REPO_ROOT, productionSourceFiles, readRepoFile, scanFanoutFunctions } from "./support/org-runtime-ast.ts";
+
+/**
+ * WP-MC9 del a (A7): dokumentvakt for `docs/runbooks/WPMC9_ORG_RUNTIME.md`. Runbooken er et KONTRAKTSDOKUMENT: registertabellen, avgjørelsestabellen, kodene, flagget og tallene i den er last mot koden (aldri hardkodet her), og hver filsti den nevner finnes.
+ * En endring av registeret, en kode eller et tall feller testen til dokumentet er oppdatert. Påstanden «BUILT_UNWIRED» er knyttet til om wiring-modulen finnes: når del b lander, feller testen dokumentet til tilstanden er byttet (ikke en stille løgn).
+ */
+const DOC = readRepoFile("docs/runbooks/WPMC9_ORG_RUNTIME.md");
+const WIRING = "apps/api/src/org-runtime-wiring.ts";
+const wired = existsSync(`${REPO_ROOT}${WIRING}`);
+
+const section = (from: string, to: string): string => {
+  const start = DOC.indexOf(from);
+  const end = DOC.indexOf(to, start + from.length);
+  expect(start, `overskrift ${from}`).toBeGreaterThanOrEqual(0);
+  expect(end, `overskrift ${to}`).toBeGreaterThan(start);
+  return DOC.slice(start, end);
+};
+
+/** Én nivå klammeutvidelse: `a/{b,c}.ts` blir `a/b.ts` og `a/c.ts`. */
+function expand(path: string): string[] {
+  const m = path.match(/^(.*)\{([^}]+)\}(.*)$/);
+  return m === null ? [path] : m[2]!.split(",").map((part) => `${m[1]}${part}${m[3]}`);
+}
+
+describe("tilstand og ærlighet", () => {
+  it("tilstanden i dokumentet stemmer med om wiring-modulen finnes (BUILT_UNWIRED kun uten den)", () => {
+    expect(DOC.includes("**Tilstand: BUILT_UNWIRED")).toBe(!wired);
+    for (const needle of ["IKKE KJØRT MOT NAS-en", "INGENTING ER `VERIFIED`", "CORE_DEPENDENCY_DECISION_REQUIRED=false", "DORMANT", "NOT VERIFIED", "DEFERRED", "PARTIAL"]) expect(DOC, needle).toContain(needle);
+  });
+
+  it("ingen linje påstår `VERIFIED` uten å si NOT VERIFIED (kun «INGENTING ER `VERIFIED`» og statusordlisten er lov)", () => {
+    for (const line of DOC.split("\n")) {
+      if (!line.includes("VERIFIED")) continue;
+      expect(/NOT VERIFIED|INGENTING ER `VERIFIED`|Statusord:/.test(line), line.slice(0, 120)).toBe(true);
+    }
+  });
+
+  it("dokumentet inneholder ingen e-postadresse eller IP-adresse (offentlig repo)", () => {
+    expect(DOC).not.toMatch(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    expect(DOC).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
+  });
+});
+
+describe("registeret: tabellen er registerets rader, ikke en kopi som kan råtne", () => {
+  const rowOf = (s: { job_name: string; fn: string; catalog: string; identity: string; credentials: string; connector_ids: readonly string[]; uses_model: boolean; audience: string; retention: boolean; scheduler_link: string }): string =>
+    `| \`${s.job_name}\` | \`${s.fn}\` | ${s.catalog} | ${s.identity} | ${s.credentials} | ${s.connector_ids.length === 0 ? "-" : s.connector_ids.map((c) => `\`${c}\``).join(", ")} | ${s.uses_model ? "ja" : "nei"} | ${s.audience} | ${s.retention ? "ja" : "nei"} | ${s.scheduler_link} |`;
+
+  it("HVER av de 23 registerradene har nøyaktig sin tabellrad, og tabellen har ingen flere", () => {
+    const table = section("## 4. Sveipregisteret", "Katalog: `business`");
+    const rows = table.split("\n").filter((l) => /^\| `[a-z-]+` \| `run\w+ForAllTenants` \|/.test(l));
+    expect(rows).toHaveLength(23);
+    expect(SWEEP_REGISTRY.size).toBe(23);
+    for (const spec of SWEEP_REGISTRY.values()) expect(rows, spec.job_name).toContain(rowOf(spec));
+  });
+
+  it("«22 filer / 23 funksjoner» er tallene i produksjonskoden (AST over filene som nevner ForAllTenants)", () => {
+    const found = productionSourceFiles().flatMap((file) => {
+      const text = readRepoFile(file);
+      return /ForAllTenants\s*\(/.test(text) ? scanFanoutFunctions(file, text) : [];
+    });
+    expect(found).toHaveLength(23);
+    expect(new Set(found.map((f) => f.file)).size).toBe(22);
+    expect(DOC).toContain("22 filer / 23 funksjoner");
+  });
+
+  it("de fem ikke-fan-out-jobbene står i dokumentet (av 28 blokker)", () => {
+    expect(NON_FANOUT_SCHEDULER_JOBS).toHaveLength(5);
+    const paragraph = section("**Ikke fan-out", "**Inventar");
+    expect(paragraph).toContain("5 av 28");
+    for (const job of NON_FANOUT_SCHEDULER_JOBS) expect(paragraph, job.job_name).toContain(`\`${job.job_name}\``);
+  });
+});
+
+describe("avgjørelsestabellen: hva en ekstern org får og ikke får er det avgjørelsesfunksjonen faktisk gir", () => {
+  const env = { connections_mode: "off" } as const;
+  const decide = (profile: { ownership_relation: "external"; lifecycle_state: "active" } | null, spec: Parameters<typeof decideSweepTarget>[0]): ReturnType<typeof decideSweepTarget> =>
+    decideSweepTarget(spec, { tenant_kind: "business", profile, external_in_owner_tenants: false }, CONNECTION_FACTS_NOT_READ, env);
+  const external = { ownership_relation: "external", lifecycle_state: "active" } as const;
+
+  it("de ti som en ekstern org får står i avsnittet, og de 13 øvrige har en tabellrad med koden avgjørelsen gir (uten profil: org_profile_missing)", () => {
+    const includedSpecs = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "include");
+    const excluded = [...SWEEP_REGISTRY.values()].filter((s) => decide(external, s).kind === "exclude");
+    expect(includedSpecs).toHaveLength(10);
+    expect(excluded).toHaveLength(13);
+    const text = section("**En ekstern org (og en org uten profil) får disse ti sveipene:**", "RT4 lukkes");
+    for (const spec of includedSpecs) {
+      expect(text.split("De øvrige 13")[0], spec.job_name).toContain(`\`${spec.job_name}\``);
+      expect(decide(null, spec).kind, spec.job_name).toBe("include");
+    }
+    for (const spec of excluded) {
+      const d = decide(external, spec);
+      expect(text, spec.job_name).toContain(`| \`${spec.job_name}\` | \`${d.kind === "exclude" ? d.code : ""}\` |`);
+      expect(decide(null, spec)).toEqual({ kind: "exclude", code: "org_profile_missing" });
+    }
+  });
+
+  it("alle lukkede koder (ekskludering, feil, revisjonstype, signal) er omtalt i backticks", () => {
+    for (const code of [...SWEEP_EXCLUSION_CODES, ...ORG_RUNTIME_ERROR_CODES, ...ORG_RUNTIME_AUDIT_TYPES, ...ORG_RUNTIME_SIGNAL_KINDS]) expect(DOC, code).toContain(`\`${code}\``);
+  });
+
+  it("avgjørelsestabellen har rad 0-9 i prøverekkefølge, og de eksterne kodene står i rekkefølgen avgjørelsen prøver dem", () => {
+    const table = section("## 5. Avgjørelsestabellen", "Kun NØYAKTIG");
+    const rows = table.split("\n").filter((l) => /^\| \d \|/.test(l));
+    expect(rows.map((r) => r.split("|")[1]!.trim())).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    const order = ["external_tenant_in_owner_tenants", "external_org_owner_identity", "external_org_owner_audience", "external_org_model_egress_unsettled", "external_org_shared_credential", "external_org_no_own_connection"];
+    const positions = order.map((code) => table.indexOf(`\`${code}\``));
+    expect(positions.every((p) => p >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  });
+});
+
+describe("flagg, tall og filer", () => {
+  it("flagget, modusene og de tre oppstartsproblemene er kodens", () => {
+    expect(DOC).toContain(`\`${MC_PER_ORG_FANOUT_ENV}\``);
+    for (const mode of PER_ORG_FANOUT_MODES) expect(DOC, mode).toContain(`\`${mode}\``);
+    const problems = new Set([
+      ...perOrgFanoutConfigProblems({ [MC_PER_ORG_FANOUT_ENV]: "nonsense" }),
+      ...perOrgFanoutConfigProblems({ [MC_PER_ORG_FANOUT_ENV]: "observe" }),
+      ...perOrgFanoutConfigProblems({ [MC_PER_ORG_FANOUT_ENV]: "enforce", JARVIS_ENV: "nonsense" })
+    ]);
+    expect([...problems].sort()).toEqual(["per_org_fanout_environment_invalid", "per_org_fanout_environment_missing", "per_org_fanout_mode_invalid"]);
+    for (const problem of problems) expect(DOC, problem).toContain(`\`${problem}\``);
+  });
+
+  it("«står ennå IKKE i service-env, compose og .env.example» gjelder bare så lenge flagget faktisk ikke står der", () => {
+    const places = ["infra/local/service-env.mjs", ".env.example"].map((p) => readRepoFile(p).includes(MC_PER_ORG_FANOUT_ENV));
+    expect(DOC.includes("Variabelen står ennå IKKE i")).toBe(!places.some(Boolean));
+  });
+
+  it("cache-tallene og tak på dedupe er kodens", () => {
+    expect(DOC).toContain(`standard ${ORG_RUNTIME_DEFAULT_CACHE_TTL_MS / 1000} s, høyst ${ORG_RUNTIME_MAX_CACHE_TTL_MS / 1000} s, ${ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES} oppføringer`);
+    const dedupe = readRepoFile("modules/core/src/org-runtime/planner.ts").match(/AUDIT_DEDUPE_MAX_KEYS = ([\d_]+)/);
+    expect(dedupe).not.toBeNull();
+    expect(DOC).toContain(`FIFO-tak ${Number(dedupe![1]!.replace(/_/g, ""))}`);
+  });
+
+  it("hver filsti dokumentet nevner finnes; wiring-modulen finnes kun hvis tilstanden ikke lenger er BUILT_UNWIRED", () => {
+    const paths = new Set([...DOC.matchAll(/`((?:apps|modules|packages|docs|infra|config)\/[A-Za-z0-9_./{},-]+)`/g)].map((m) => m[1]!));
+    expect(paths.size).toBeGreaterThan(10);
+    for (const raw of paths) {
+      for (const path of expand(raw)) {
+        if (path === WIRING) {
+          expect(existsSync(`${REPO_ROOT}${path}`), path).toBe(wired);
+          continue;
+        }
+        expect(existsSync(`${REPO_ROOT}${path}`), path).toBe(true);
+      }
+    }
+  });
+
+  it("hver testfil dokumentet navngir (`wpmc9-...`) finnes i riktig pakke", () => {
+    const where: Record<string, string> = {
+      "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
+      "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test"
+    };
+    const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
+    expect(named.size).toBeGreaterThanOrEqual(9);
+    for (const name of named) {
+      expect(where[name], `ukjent testnavn ${name}`).toBeDefined();
+      expect(existsSync(`${REPO_ROOT}${where[name]}/${name}.test.ts`), name).toBe(true);
+    }
+  });
+
+  it("migrasjonen dokumentet viser til (MC2-bakfyllingen) finnes", () => {
+    expect(DOC).toContain("161_org_profile_backfill.sql");
+    expect(existsSync(`${REPO_ROOT}modules/core/src/db/migrations/161_org_profile_backfill.sql`)).toBe(true);
+    expect(readFileSync(`${REPO_ROOT}modules/core/src/db/migrations/161_org_profile_backfill.sql`, "utf8").length).toBeGreaterThan(100);
+  });
+
+  it("dokumentet har alle seksjonene byggeordren krever (koblet/ikke koblet, registeret og nytt sveip, tabellen, flagg og aktivering, rollback, retensjon, NOT VERIFIED/DEFERRED/PARTIAL)", () => {
+    for (const heading of ["## 2. Hva som er koblet, og hva som IKKE er det", "## 4. Sveipregisteret (A3) og hvordan et NYTT sveip legges inn", "## 5. Avgjørelsestabellen", "## 6. Flagg, moduser og aktiveringsrekkefølge", "## 8. Retensjon", "## 9. NOT VERIFIED, DEFERRED, PARTIAL"]) expect(DOC, heading).toContain(heading);
+    for (const needle of ["**Slik legger du inn et nytt sveip:**", "kjør bakfyllingen før `enforce`", "`observe` først", "Rollback:", "Aldri for en ekstern org før eierens punkter"]) expect(DOC, needle).toContain(needle);
+  });
+});
