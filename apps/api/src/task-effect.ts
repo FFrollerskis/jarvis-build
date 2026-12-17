@@ -5,7 +5,7 @@ import { jobContractAllows, type ToolDefinition } from "@jarvis/tool-gateway";
  * WP-SECFIX6 (R4): hvilken EKSTERN effekt kan en innsendt jobbkontrakt ha? `/tasks/submit` bruker svaret til å velge porten FØR kontrakten køes:
  *  - `null`: ren analyse eller lesing (grant er nok, som før),
  *  - `coding_agent`: en kodejobb (agent_profile `coding`) kloner, endrer og kan åpne en PR,
- *  - `tools_write`: verktøyjobb (`tools: true`) som kan bruke minst ett verktøy utenfor klasse A,
+ *  - `tools_write`: verktøyjobb (`tools` er en sann verdi, som i kjøretiden: ikke bare boolsken `true`) som kan bruke minst ett verktøy utenfor klasse A,
  *  - `tools_unverified`: verktøyjobb der allowlisten ikke lar seg bevise som ren lesing (ukjent verktøy eller ingen verktøyregister).
  * Alt som ikke er `null` krever den suverene eieren og step-up (signert enhetsøkt). Funksjonen er ren (ingen I/O) og feiler lukket: tvil gir en effekt, aldri `null`.
  * En kontrakt som ikke parser gir `null`: `TaskService.submit` avviser den som før, uten at noe køes.
@@ -23,8 +23,9 @@ export function taskContractExternalEffect(contractInput: unknown, registry: Too
   const contract = parsed.data;
   if (contract.agent_profile === "coding") return "coding_agent";
   const data = contract.input.data as Record<string, unknown>;
-  if (data["tools"] !== true) return null;
-  // `TaskService.submit` avviser `tools: true` uten allowlist (job_tools_require_allowlist): ingenting køes, så ingen effekt å gate.
+  // `tools` leses som sannhetsverdi, nøyaktig som kjøretiden (`executive.ts`: `if (input.tools && opts.tools)`) og `TaskService.submit`: en sann verdi slår verktøyløkka på, så den MÅ gi porten (ikke bare boolsken `true`).
+  if (!data["tools"]) return null;
+  // `TaskService.submit` avviser en verktøyjobb uten allowlist (job_tools_require_allowlist): ingenting køes, så ingen effekt å gate.
   if (contract.allowed_tools.length === 0) return null;
   if (registry === undefined) return "tools_unverified";
   let definitions: readonly Pick<ToolDefinition, "tool_id" | "action" | "capability_class">[];

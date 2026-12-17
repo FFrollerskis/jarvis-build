@@ -169,7 +169,8 @@ export class TaskService {
       return { ok: false, reason: "executive_command_disabled" };
     }
     // Del 3 (JARVIS-005/012): `tools:true` krever en EKSPLISITT, ikke-tom `allowed_tools` og en ikke-ubetrodd kontrakt.
-    if (submittedData["tools"] === true) {
+    // WP-SECFIX6 (R4): `tools` leses som sannhetsverdi, likt kjøretiden (`apps/api/src/executive.ts`) og porten på `/tasks/submit` (`task-effect.ts`): enhver sann verdi er en verktøyjobb.
+    if (submittedData["tools"]) {
       const toolsReason =
         contract.allowed_tools.length === 0 ? "job_tools_require_allowlist"
         : contract.input.trust_level === "untrusted" ? "job_tools_untrusted_contract"

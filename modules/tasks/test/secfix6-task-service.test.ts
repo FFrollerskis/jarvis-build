@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { IdentityContext, JobContract } from "@jarvis/contracts";
+import type { IdentityContext, JobContract, JsonValue } from "@jarvis/contracts";
 import { TaskService } from "@jarvis/tasks";
 
 /**
@@ -106,5 +106,58 @@ describe("R10: get leser kun egne jobber, og eieren leser alle i egen tenant", (
     policy.authorize.mockResolvedValueOnce({ decision: "DENY" as never, reason: "action_not_permitted" });
     expect(await service.get(identity(MEMBER), "task-own")).toEqual({ ok: false, reason: "action_not_permitted" });
     expect(queue.get).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * R4 (verktøyjobb): kjøretiden (`apps/api/src/executive.ts`) slår verktøyløkka på for enhver SANN `tools`-verdi. `TaskService.submit` leser `tools` likt (sannhetsverdi), så enhver sann verdi er en verktøyjobb som MÅ ha en
+ * eksplisitt allowlist og en ikke-ubetrodd kontrakt; usanne verdier og utelatt `tools` er ikke en verktøyjobb. Samme verdisett gjennom alle tre lag står i `apps/api/test/secfix6-tools-predicate.test.ts`.
+ */
+describe("R4: `tools` leses som sannhetsverdi (likt kjøretiden), ikke bare som boolsken true", () => {
+  const TRUTHY: readonly unknown[] = [true, 1, "true", "yes", {}, [1]];
+  const NOT_ENABLED: readonly unknown[] = [false, 0, "", null];
+  const toolsContract = (person: string, value: unknown, over: Partial<JobContract> = {}): JobContract => {
+    const base = contractFor(person);
+    return { ...base, input: { ...base.input, data: { prompt: "p", tools: value as JsonValue } }, ...over };
+  };
+
+  it("enhver sann `tools`-verdi uten allowlist avvises med job_tools_require_allowlist, før policyen og uten at noe køes", async () => {
+    for (const value of TRUTHY) {
+      const { service, queue, policy } = rig();
+      expect(await service.submit(identity(OWNER), toolsContract(OWNER, value)), `tools=${JSON.stringify(value)}`).toEqual({ ok: false, reason: "job_tools_require_allowlist" });
+      expect(policy.authorize, `tools=${JSON.stringify(value)}`).not.toHaveBeenCalled();
+      expect(queue.enqueue, `tools=${JSON.stringify(value)}`).not.toHaveBeenCalled();
+    }
+  });
+
+  it("enhver sann `tools`-verdi på en ubetrodd kontrakt (selv med allowlist) avvises med job_tools_untrusted_contract, og ingenting køes", async () => {
+    for (const value of TRUTHY) {
+      const { service, queue } = rig();
+      const untrusted = toolsContract(OWNER, value, { allowed_tools: ["calendar.read_events"] });
+      untrusted.input = { ...untrusted.input, trust_level: "untrusted" };
+      expect(await service.submit(identity(OWNER), untrusted), `tools=${JSON.stringify(value)}`).toEqual({ ok: false, reason: "job_tools_untrusted_contract" });
+      expect(queue.enqueue, `tools=${JSON.stringify(value)}`).not.toHaveBeenCalled();
+    }
+  });
+
+  it("en usann `tools`-verdi (false, 0, tom tekst, null) og utelatt `tools` er ikke en verktøyjobb: samme kontrakt uten allowlist køes", async () => {
+    for (const value of NOT_ENABLED) {
+      const { service, queue } = rig();
+      expect((await service.submit(identity(OWNER), toolsContract(OWNER, value))).ok, `tools=${JSON.stringify(value)}`).toBe(true);
+      expect(queue.enqueue, `tools=${JSON.stringify(value)}`).toHaveBeenCalledTimes(1);
+    }
+    const { service, queue } = rig();
+    const omitted = contractFor(OWNER);
+    omitted.input = { ...omitted.input, data: { prompt: "p" } };
+    expect((await service.submit(identity(OWNER), omitted)).ok).toBe(true);
+    expect(queue.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("kontroll: en sann `tools`-verdi med allowlist på en ikke-ubetrodd kontrakt køes (avvisningen gjelder kun manglende allowlist og ubetrodd innhold)", async () => {
+    for (const value of TRUTHY) {
+      const { service, queue } = rig();
+      expect((await service.submit(identity(OWNER), toolsContract(OWNER, value, { allowed_tools: ["calendar.read_events"] }))).ok, `tools=${JSON.stringify(value)}`).toBe(true);
+      expect(queue.enqueue, `tools=${JSON.stringify(value)}`).toHaveBeenCalledTimes(1);
+    }
   });
 });

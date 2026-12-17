@@ -130,6 +130,50 @@ describe("R4: /tasks/submit krever eier og step-up for kontrakter som kan gi eks
     expect(readOnly.status).toBe(200);
     expect(submit).toHaveBeenCalledTimes(2);
   });
+
+  // Kjøretiden (`executive.ts`) slår verktøyløkka PÅ for enhver sann `tools`-verdi, ikke bare boolsken `true`. Porten leser derfor `tools` som sannhetsverdi, likt kjøretiden: en sann, ikke-boolsk verdi gir NØYAKTIG samme port som
+  // `true`, og en usann verdi (eller utelatt `tools`) gir ingen port. «Ingenting køes» betyr at spionen `submit` ikke er kalt (ingen rad i `tasks`).
+  const TRUTHY_NON_BOOLEAN: readonly unknown[] = [1, "true", "yes", {}, [1]];
+  const NOT_ENABLED: readonly unknown[] = [false, 0, "", null];
+  const toolsValued = (owner: string, allowed: string[], value: unknown): Record<string, unknown> =>
+    contract(owner, { input: { data: { tools: value, prompt: "p" }, trust_level: "internal", provenance: "test" }, allowed_tools: allowed });
+  const verdict = (r: { status: number; body: Record<string, unknown> }): { status: number; error: unknown } => ({ status: r.status, error: r.body["error"] });
+
+  it("en sann, ikke-boolsk `tools`-verdi med et skrivende eller uverifiserbart verktøy gir samme port som `true`: medlem owner_required, eier med svak økt step_up_required, ingenting køes", async () => {
+    for (const allowed of [["github.create_pr"], ["ukjent_verktoy"]]) {
+      const control = {
+        member: verdict(await rig.post("/tasks/submit", { grant_token: "member-signed", contract: toolsValued("person-sf6-member", allowed, true) })),
+        weakOwner: verdict(await rig.post("/tasks/submit", { grant_token: "owner-active", contract: toolsValued(SF6_OWNER_PERSON, allowed, true) }))
+      };
+      expect(control, allowed.join()).toEqual({ member: { status: 403, error: "owner_required" }, weakOwner: { status: 403, error: "step_up_required" } });
+      for (const value of TRUTHY_NON_BOOLEAN) {
+        const label = `${allowed.join()} / tools=${JSON.stringify(value)}`;
+        const member = verdict(await rig.post("/tasks/submit", { grant_token: "member-signed", contract: toolsValued("person-sf6-member", allowed, value) }));
+        const weakOwner = verdict(await rig.post("/tasks/submit", { grant_token: "owner-active", contract: toolsValued(SF6_OWNER_PERSON, allowed, value) }));
+        expect(member, label).toEqual(control.member);
+        expect(weakOwner, label).toEqual(control.weakOwner);
+      }
+    }
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("porten er en port, ikke en sperre: en signert eier-økt får samme kontrakt køet for hver sann `tools`-verdi", async () => {
+    for (const value of [true, ...TRUTHY_NON_BOOLEAN]) {
+      const r = await rig.post("/tasks/submit", { grant_token: "owner-signed", contract: toolsValued(SF6_OWNER_PERSON, ["github.create_pr"], value) });
+      expect(r.status, JSON.stringify(value)).toBe(200);
+    }
+    expect(submit).toHaveBeenCalledTimes(1 + TRUTHY_NON_BOOLEAN.length);
+  });
+
+  it("en usann `tools`-verdi (false, 0, tom tekst, null) og utelatt `tools` er ikke en verktøyjobb: ingen eier- eller step-up-port, grant er nok", async () => {
+    for (const value of NOT_ENABLED) {
+      const r = await rig.post("/tasks/submit", { grant_token: "member-active", contract: toolsValued("person-sf6-member", ["github.create_pr"], value) });
+      expect(r.status, `tools=${JSON.stringify(value)}`).toBe(200);
+    }
+    const omitted = await rig.post("/tasks/submit", { grant_token: "member-active", contract: contract("person-sf6-member", { input: { data: { prompt: "p" }, trust_level: "internal", provenance: "test" }, allowed_tools: ["github.create_pr"] }) });
+    expect(omitted.status).toBe(200);
+    expect(submit).toHaveBeenCalledTimes(NOT_ENABLED.length + 1);
+  });
 });
 
 describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", () => {
