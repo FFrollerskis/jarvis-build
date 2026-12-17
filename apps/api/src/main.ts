@@ -49,6 +49,7 @@ import {
   ConfirmationStore,
   installPolicyAuditDrain,
   policyAuditSinkConfigFromEnv,
+  redactForLog,
   runMigrationsAsAdmin,
   runOperationalRetentionSweep,
   runPolicyDecisionRetentionSweep,
@@ -2220,7 +2221,7 @@ porter: se docs/RUNTIME_GATES.md`;
       void underBrake(killSwitch, "memory-reembed-boot-kick", () => runMemoryReembedSweepForAllTenants(pool, memoryEmbedding, { maxRows: 500 }).catch((err: unknown) => {
         console.error(JSON.stringify({ msg: "memory_reembed_boot_kick_failed", error: (err as Error).message.slice(0, 200) }));
       })).catch((err: unknown) => {
-        console.error(JSON.stringify({ msg: "memory_reembed_boot_kick_brake_failed", error: (err as Error).message.slice(0, 200) }));
+        console.error(JSON.stringify({ msg: "memory_reembed_boot_kick_brake_failed", error: redactForLog(err, 200) }));
       });
     }, 30_000).unref();
   }

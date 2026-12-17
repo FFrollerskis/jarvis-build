@@ -3,7 +3,7 @@ import type { ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
 
 /**
  * WP-SECFIX4: nødbremsen (kill switch) på RUTENIVÅ og for PLANLAGTE KJØRINGER i api-prosessen.
@@ -204,7 +204,7 @@ async function auditRefusal(brake: EmergencyBrakeDeps | undefined, identity: Ide
       writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
     );
   } catch (err) {
-    console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? err.message.slice(0, 80) : "unknown" }));
+    console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? redactForLog(err, 80) : "unknown" }));
   }
 }
 
