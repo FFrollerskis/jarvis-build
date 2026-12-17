@@ -187,15 +187,16 @@ export interface FilesystemSourceOptions {
 export const DEFAULT_RACY_WINDOW_MS = 5_000;
 
 /**
- * WP-UA2a (pkt 4): filens endringsmarkør = størrelse og mtime i millisekunder fra vandringens `stat` (ingen ekstra I/O). Markøren er tatt FØR innholdet leses, så en fil som endres mellom vandring og lesing får en markør som er eldre enn innholdet (aldri nyere): neste synk ser en annen
+ * WP-UA2a (pkt 4): filens endringsmarkør = størrelse og mtime (ISO-tekst med millisekunder) fra vandringens `stat` (ingen ekstra I/O). Markøren er tatt FØR innholdet leses, så en fil som endres mellom vandring og lesing får en markør som er eldre enn innholdet (aldri nyere): neste synk ser en annen
  * mtime og leser på nytt. Ingen markør når mtime ikke kan brukes eller er for ny (se `racy_window_ms`; en mtime i fremtiden, f.eks. skjev klokke på en NAS, regnes som ny). En endring som holder både størrelse og mtime uendret (verktøy som setter mtime tilbake) er usynlig for markøren og
  * fanges av den tvungne fulle lesingen (`JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS`).
+ * mtime er ISO-tekst, ikke et tall: et 13-sifret millisekundtall er et kortnummer-kandidat for hemmelighetsskanneren (Luhn) og ca. hver tiende fil ville fått en markør som aldri lagres.
  */
 export function fsSourceVersion(file: { size: number; mtime: Date }, nowMs: number, racyWindowMs: number): string | undefined {
   const mtimeMs = file.mtime.getTime();
   if (!Number.isFinite(mtimeMs) || !Number.isFinite(file.size)) return undefined;
   if (nowMs - mtimeMs < racyWindowMs) return undefined; // for ny (og en mtime i fremtiden: differansen er negativ, også med vindu 0)
-  return `fs-v1:${file.size}:${mtimeMs}`;
+  return `fs-v1:${file.size}:${file.mtime.toISOString()}`;
 }
 
 /**

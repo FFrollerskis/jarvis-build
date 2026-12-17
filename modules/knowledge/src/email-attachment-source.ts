@@ -14,9 +14,11 @@ import { PdfExtractor } from "./pdf-extraction.ts";
 import {
   KnowledgeSourceError,
   classifyToolFailure,
+  type KnowledgeListOptions,
   type KnowledgeListResult,
   type KnowledgeRecord,
   type KnowledgeSource,
+  type KnowledgeUnchangedRecord,
   type SkippedRecord
 } from "./source.ts";
 
@@ -36,6 +38,40 @@ interface GmailMessageSummary {
   body_text: string;
   attachments: GmailAttachmentSummary[];
   account: string;
+}
+
+/** Detaljen på en side/et bilde som verken OCR eller vision fant innhold i (en deterministisk «tom» side, ikke en feil). */
+const NO_CONTENT_DETAIL = "vision_no_content_found";
+
+/**
+ * WP-UA2a (pkt 4): markør for ET HELT VEDLEGG = vedleggs-id + størrelse + antall dokumenter utvinningen ga (1 for tekst/bilde, antall sider med innhold for en PDF). Lagres likt på ALLE vedleggets dokumenter. E-post er uforanderlig, så
+ * (melding, vedlegg-id, størrelse) bestemmer innholdet; antallet gjør «hele sidesettet finnes» kontrollerbart. Versjonsprefikset (`att-v1`) bumpes når utvinningen endres slik at lagret innhold bør leses på nytt.
+ */
+export function attachmentSourceVersion(attachment: { attachment_id: string; size_bytes: number }, documentCount: number): string {
+  return `att-v1:${JSON.stringify([attachment.attachment_id, attachment.size_bytes, documentCount])}`;
+}
+
+/** `att:<melding>:<vedlegg>` eller `att:<melding>:<vedlegg>:page:<n>` -> vedleggets basis-id og evt. sidetall. Alt annet (f.eks. `msg:<id>`) er ikke et vedleggsdokument. */
+function splitAttachmentKey(key: string): { base: string; page: number | null } | undefined {
+  const match = /^(att:[^:]+:[^:]+)(?::page:([1-9][0-9]{0,5}))?$/.exec(key);
+  if (match === null || match[1] === undefined) return undefined;
+  return { base: match[1], page: match[2] === undefined ? null : Number(match[2]) };
+}
+
+/** Én gang per `list()`: lagrede vedleggsdokumenter gruppert på vedlegg. */
+function indexKnownAttachments(known: ReadonlyMap<string, string> | undefined): Map<string, Array<{ external_id: string; page: number | null; version: string }>> {
+  const index = new Map<string, Array<{ external_id: string; page: number | null; version: string }>>();
+  if (known === undefined) return index;
+  for (const [externalId, version] of known) {
+    if (!externalId.startsWith("att:")) continue;
+    const parts = splitAttachmentKey(externalId);
+    if (parts === undefined) continue;
+    const group = index.get(parts.base);
+    const entry = { external_id: externalId, page: parts.page, version };
+    if (group === undefined) index.set(parts.base, [entry]);
+    else group.push(entry);
+  }
+  return index;
 }
 
 /** §7: en attachment-utvinning som henger (nettverk/modell) skal ALDRI blokkere resten av synkroniseringen på ubestemt tid. */
@@ -97,10 +133,18 @@ export class EmailAttachmentKnowledgeSource implements KnowledgeSource {
     this.source_instance_id = sourceInstanceId ?? "email:inbox";
   }
 
-  async list(): Promise<KnowledgeListResult> {
+  /**
+   * WP-UA2a (pkt 4): `options.known` (ekstern id -> lagret markør, gitt av synk-tjenesten KUN når synk-tilstanden er på) lar et vedlegg besvares «uendret» UTEN nedlasting og utvinning (OCR/vision/PDF) når HELE settet av vedleggets dokumenter finnes med riktig markør:
+   * antall lagrede dokumenter er nøyaktig antallet utvinningen ga, og alle bærer markøren `att-v1:[vedlegg-id, størrelse, antall]`. Mangler én side (tombstonet, slettet, aldri lagret), eller bærer en side en annen markør, utvinnes hele vedlegget på nytt.
+   * Et vedlegg får markør kun når utvinningen var REN: hver side ble enten et dokument eller var deterministisk tom (`vision_no_content_found`); en side som feilet (render/OCR/tidsavbrudd) gir ingen markør, så vedlegget prøves igjen neste runde.
+   * Meldingsteksten (`msg:<id>`) følger med selve listingen og leses alltid. Vedlegg som ikke ga noen dokumenter har ingenting å bære markøren og utvinnes på nytt hver gang (`PARTIAL`).
+   */
+  async list(options: KnowledgeListOptions = {}): Promise<KnowledgeListResult> {
     const { messages } = await this.fetchMessages();
     const records: KnowledgeRecord[] = [];
     const skipped: SkippedRecord[] = [];
+    const unchanged: KnowledgeUnchangedRecord[] = [];
+    const knownAttachments = indexKnownAttachments(options.known);
 
     for (const message of messages) {
       if (message.body_text.trim().length > 0) {
@@ -117,14 +161,51 @@ export class EmailAttachmentKnowledgeSource implements KnowledgeSource {
         );
       }
       for (const attachment of message.attachments) {
+        const answers = this.answerUnchanged(message, attachment, knownAttachments.get(`att:${message.id}:${attachment.attachment_id}`));
+        if (answers !== undefined) {
+          unchanged.push(...answers);
+          continue;
+        }
         const outcome = await this.processAttachment(message, attachment);
-        records.push(...outcome.records);
+        // Markør kun på en REN utvinning (se `list`): minst ett dokument, og alt som ble hoppet over er deterministisk tomt.
+        const clean = outcome.records.length > 0 && outcome.skipped.every((s) => s.reason === "UNSUPPORTED_CONTENT" && s.detail === NO_CONTENT_DETAIL);
+        const version = clean ? attachmentSourceVersion(attachment, outcome.records.length) : undefined;
+        records.push(...(version === undefined ? outcome.records : outcome.records.map((record) => ({ ...record, source_version: version }))));
         skipped.push(...outcome.skipped);
       }
     }
     // D-396 (JARVIS-032): e-postlistingen er ALLTID et vindu (`query` = f.eks. siste 14 dager, `max` = tak) - eldre meldinger er ikke «slettet» selv om de
     // ikke er med. Derfor `partial`: sync tombstoner aldri e-postdokumenter ut fra fravær i vinduet - KUN vedlegg/sider som mangler i en melding som FAKTISK ble listet (`tombstone_scope`).
-    return { records, skipped, listing: "partial", tombstone_scope: { metadata_key: "message_id", values: messages.map((m) => m.id) } };
+    return {
+      records, skipped, listing: "partial", tombstone_scope: { metadata_key: "message_id", values: messages.map((m) => m.id) },
+      ...(unchanged.length > 0 ? { unchanged } : {})
+    };
+  }
+
+  /**
+   * WP-UA2a (pkt 4): «uendret»-svar for HELE vedlegget, eller `undefined` (utvinn som vanlig). Krever en støttet filtype, at alle lagrede dokumenter har formen filtypen gir (ett dokument for tekst/bilde, sidedokumenter for PDF), og at de alle bærer markøren for NØYAKTIG
+   * antallet lagrede dokumenter. Tittel/URI/innholdstype/metadata utledes av listingen og filtypen; `extraction_method` utledes av innholdet og beholdes fra det lagrede dokumentet (synk-tjenesten legger svarets metadata over lagret).
+   */
+  private answerUnchanged(
+    message: GmailMessageSummary, attachment: GmailAttachmentSummary, stored: Array<{ external_id: string; page: number | null; version: string }> | undefined
+  ): KnowledgeUnchangedRecord[] | undefined {
+    if (stored === undefined || stored.length === 0) return undefined;
+    const kind = classifyFileKind(attachment.mime_type);
+    if (kind !== "text" && kind !== "pdf" && kind !== "image") return undefined;
+    const expected = attachmentSourceVersion(attachment, stored.length);
+    if (!stored.every((entry) => entry.version === expected)) return undefined;
+    if (stored.some((entry) => (kind === "pdf") !== (entry.page !== null))) return undefined;
+    const safeFilename = sanitizeAttachmentFilename(attachment.filename);
+    const common: Record<string, JsonValue> = { message_id: message.id, thread_id: message.thread, from: message.from, filename: safeFilename, mime_type: attachment.mime_type };
+    return stored.map((entry) => ({
+      external_id: entry.external_id,
+      canonical_uri: this.canonicalUri(message.id),
+      title: entry.page === null ? safeFilename : `${safeFilename} (side ${entry.page})`,
+      content_type: kind === "text" ? attachment.mime_type : "text/plain",
+      modified_at: message.at,
+      metadata: entry.page === null ? { ...common, kind: "email_attachment" } : { ...common, kind: "email_attachment_page", page: entry.page },
+      source_version: expected
+    }));
   }
 
   private canonicalUri(messageId: string): string {
@@ -223,7 +304,7 @@ export class EmailAttachmentKnowledgeSource implements KnowledgeSource {
       const image: ImageInput = { media_type: attachment.mime_type, data: body.content_base64 };
       const { text, method } = await this.extractFromImage(image);
       if (text.trim().length === 0) {
-        return { records: [], skipped: [{ external_id: baseExternalId, reason: "UNSUPPORTED_CONTENT", detail: "vision_no_content_found" }] };
+        return { records: [], skipped: [{ external_id: baseExternalId, reason: "UNSUPPORTED_CONTENT", detail: NO_CONTENT_DETAIL }] };
       }
       return {
         records: [this.buildTextRecord(message, baseExternalId, this.canonicalUri(message.id), safeFilename, text, "text/plain", {
@@ -278,7 +359,7 @@ export class EmailAttachmentKnowledgeSource implements KnowledgeSource {
           const image = await extractor.renderPageToImage(page);
           const { text, method } = await this.extractFromImage(image);
           if (text.trim().length === 0) {
-            skipped.push({ external_id: pageExternalId, reason: "UNSUPPORTED_CONTENT", detail: "vision_no_content_found" });
+            skipped.push({ external_id: pageExternalId, reason: "UNSUPPORTED_CONTENT", detail: NO_CONTENT_DETAIL });
             continue;
           }
           records.push(this.buildTextRecord(message, pageExternalId, this.canonicalUri(message.id), `${safeFilename} (side ${page})`, text, "text/plain", {

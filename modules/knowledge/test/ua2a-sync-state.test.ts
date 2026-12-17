@@ -468,10 +468,26 @@ describe("tjenesten med synk-tilstand PÅ: versjonsgenveien", () => {
     const state = stateOn();
     const first = await svc.sync(identity, "personal", src, { sync_state: state });
     expect(first.failed).toBe(0);
+    expect(first.version_rejected).toBe(2); // synlig i rapporten: en kilde som aldri får snarveien er ikke stille treg
     expect((await docs(instance)).map((d) => d.source_version)).toEqual([null, null]);
     const second = await svc.sync(identity, "personal", src, { sync_state: state });
     expect(second.unchanged_by_version).toBeUndefined();
+    expect(second.version_rejected).toBe(2);
     expect(counters.content_reads).toBe(4);
+    // En kilde som gir gyldige markører, eller ingen, har ikke feltet.
+    const fine = await svc.sync(identity, "personal", versionedSource(uniq("svc-goodversion"), () => [{ id: "g", content: "grei versjon", version: "v1" }, { id: "n", content: "ingen versjon", version: null }], newCounters()), { sync_state: state });
+    expect(fine.version_rejected).toBeUndefined();
+  });
+
+  it("en markør som er et kortnummer-kandidat (13+ siffer som består Luhn) lagres ikke, mens samme tall som ISO-tekst lagres", async () => {
+    const instance = uniq("svc-cardlike");
+    const svc = new KnowledgeSyncService(appPool, new CountingEmbedding());
+    const state = stateOn();
+    // 1797501511000 består Luhn-kontrollen (kortnummer-kandidat), 1797501512000 gjør det ikke.
+    const src = versionedSource(instance, () => [{ id: "luhn", content: "kortlignende markør", version: "fs-v1:5:1797501511000" }, { id: "plain", content: "vanlig markør", version: "fs-v1:5:1797501512000" }], newCounters());
+    const report = await svc.sync(identity, "personal", src, { sync_state: state });
+    expect(report.version_rejected).toBe(1);
+    expect((await docs(instance)).map((d) => [d.external_id, d.source_version])).toEqual([["luhn", null], ["plain", "fs-v1:5:1797501512000"]]);
   });
 
   it("tvungen full lesing: eldre enn full_resync_hours gir ingen `known` og full lesing; innenfor gir versjonsgenvei; målepunktet flyttes kun av en full lesing", async () => {

@@ -35,6 +35,8 @@ export interface SyncReport {
   unchanged_by_version?: number;
   /** WP-UA2a (pkt 4): «uendret»-svar tjenesten AVVISTE (dokumentet mangler, er tombstonet eller har en annen lagret versjon). Telt i `skipped`, beskyttet mot tombstone, aldri «til stede». Utelatt når 0. */
   version_mismatch?: number;
+  /** WP-UA2a (pkt 4): poster der kilden ga en versjonsmarkør som IKKE ble lagret (for lang eller hemmelighetslignende, se `storableVersion`): de leses i sin helhet neste gang. Satt kun når synk-tilstanden er på og tallet er over 0. */
+  version_rejected?: number;
   /** WP-UA2a: satt (`true`) når kjøringen leste ALT innhold uten versjonsgenvei (full lesing forfalt, tilstand ugyldig eller ingen kjente versjoner). Satt kun når synk-tilstanden er på. */
   full_read?: boolean;
   /** WP-UA2a: synk-tilstanden stoppet kjøringen FØR noe ble skrevet: `busy` = en annen synk av samme kilde pågår, `conflict` = tilstanden ble flyttet/ugyldiggjort av en annen, `unavailable` = tilstanden kunne ikke leses. Ingenting ble skrevet eller tombstonet. */
@@ -467,6 +469,8 @@ export class KnowledgeSyncService {
     if (mode.existing_only && (row === undefined || row.deleted || row.content_hash !== record.content_hash)) return "rejected";
     // Versjonsmarkøren skrives kun når tilstanden er på (ellers nevnes kolonnen aldri). `null` = ingen gyldig markør: posten leses i sin helhet neste gang.
     const versionParam = mode.versioned ? [storableVersion(record.source_version)] : [];
+    // En markør kilden ga men som ikke kan lagres (for lang/hemmelighetslignende) telles, så en kilde som aldri får snarveien kan oppdages i stedet for å være stille treg.
+    if (mode.versioned && record.source_version !== undefined && versionParam[0] === null) report.version_rejected = (report.version_rejected ?? 0) + 1;
 
     if (!row) {
       // Q-20 §5: dette external_id-et finnes ikke i knowledge_documents - enten

@@ -10,7 +10,9 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { GoogleDriveKnowledgeSource, driveSourceVersion } from "../src/drive-source.ts";
+import { EmailAttachmentKnowledgeSource, attachmentSourceVersion } from "../src/email-attachment-source.ts";
 import { DEFAULT_RACY_WINDOW_MS, FilesystemKnowledgeSource, fsSourceVersion } from "../src/filesystem-source.ts";
+import type { ImageInput, OcrProvider, VisionDescriptionProvider } from "../src/ocr-provider.ts";
 import { ObsidianVaultKnowledgeSource } from "../src/obsidian-source.ts";
 import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
 import { PgKnowledgeSyncStateStore, type KnowledgeSyncStateOptions } from "../src/sync-state.ts";
@@ -400,6 +402,9 @@ describe("Drive: versjonsgenvei (pkt 4)", () => {
 /** Sekunder siden epoch (nov. 2023): langt utenfor «racy»-vinduet, og gir et forutsigbart mtime i millisekunder. */
 const OLD = 1_700_000_000;
 const OLD_MS = OLD * 1000;
+/** mtime i markøren er ISO-tekst (et 13-sifret tall ville vært et kortnummer-kandidat for hemmelighetsskanneren). */
+const isoOf = (ms: number): string => new Date(ms).toISOString();
+const OLD_ISO = isoOf(OLD_MS);
 
 async function put(root: string, rel: string, text: string, mtimeSeconds: number = OLD): Promise<string> {
   const path = join(root, rel);
@@ -427,13 +432,15 @@ function spied(source: KnowledgeSource): { source: KnowledgeSource; lists: Array
 describe("fsSourceVersion: markøren og «racy»-regelen", () => {
   const fixed = new Date(OLD_MS);
   it("størrelse + mtime i millisekunder med versjonsprefiks; for ny, fremtidig eller ugyldig mtime gir ingen markør", () => {
-    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS + 60_000, 5_000)).toBe(`fs-v1:5:${OLD_MS}`);
-    expect(fsSourceVersion({ size: 0, mtime: fixed }, OLD_MS + 60_000, 5_000)).toBe(`fs-v1:0:${OLD_MS}`);
+    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS + 60_000, 5_000)).toBe("fs-v1:5:2023-11-14T22:13:20.000Z");
+    expect(fsSourceVersion({ size: 0, mtime: fixed }, OLD_MS + 60_000, 5_000)).toBe("fs-v1:0:2023-11-14T22:13:20.000Z");
     // Akkurat på vindusgrensen er filen gammel nok; ett millisekund inni vinduet er den ikke.
-    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS + 5_000, 5_000)).toBe(`fs-v1:5:${OLD_MS}`);
+    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS + 5_000, 5_000)).toBe(`fs-v1:5:${OLD_ISO}`);
     expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS + 4_999, 5_000)).toBeUndefined();
     // Vindu 0: kun en mtime i fremtiden nektes markør.
-    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS, 0)).toBe(`fs-v1:5:${OLD_MS}`);
+    expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS, 0)).toBe(`fs-v1:5:${OLD_ISO}`);
+    // Millisekunder er med i markøren, og ingen markør inneholder en lang tallrekke (kortnummer-kandidat for hemmelighetsskanneren).
+    expect(fsSourceVersion({ size: 5, mtime: new Date(OLD_MS + 7) }, OLD_MS + 60_000, 5_000)).toBe("fs-v1:5:2023-11-14T22:13:20.007Z");
     expect(fsSourceVersion({ size: 5, mtime: fixed }, OLD_MS - 1, 0)).toBeUndefined();
     expect(fsSourceVersion({ size: 5, mtime: new Date(Number.NaN) }, OLD_MS + 60_000, 5_000)).toBeUndefined();
     expect(fsSourceVersion({ size: Number.NaN, mtime: fixed }, OLD_MS + 60_000, 5_000)).toBeUndefined();
@@ -455,9 +462,9 @@ describe("Filsystem: versjonsgenvei (pkt 4)", () => {
     expect(first).toMatchObject({ scanned: 3, created: 3, tombstoned: 0, failed: 0, full_read: true });
     expect(probe.lists).toEqual([{ records: 3, unchanged: 0, known: undefined }]);
     expect((await docs("filesystem", instance)).map((d) => [d.external_id, d.source_version])).toEqual([
-      ["a.md", `fs-v1:5:${OLD_MS}`],
-      ["c.json", `fs-v1:7:${OLD_MS}`],
-      ["sub/b.txt", `fs-v1:5:${OLD_MS}`]
+      ["a.md", `fs-v1:5:${OLD_ISO}`],
+      ["c.json", `fs-v1:7:${OLD_ISO}`],
+      ["sub/b.txt", `fs-v1:5:${OLD_ISO}`]
     ]);
     const embedsAfterFirst = embedding.calls;
 
@@ -473,7 +480,7 @@ describe("Filsystem: versjonsgenvei (pkt 4)", () => {
     expect(third).toMatchObject({ scanned: 3, updated: 1, unchanged: 2, unchanged_by_version: 2, created: 0, tombstoned: 0 });
     expect(probe.lists[2]).toEqual({ records: 1, unchanged: 2, known: 3 });
     const afterThird = await docs("filesystem", instance);
-    expect(afterThird.find((d) => d.external_id === "sub/b.txt")).toMatchObject({ content: "bravo er endret", source_version: `fs-v1:15:${(OLD + 100) * 1000}` });
+    expect(afterThird.find((d) => d.external_id === "sub/b.txt")).toMatchObject({ content: "bravo er endret", source_version: `fs-v1:15:${isoOf((OLD + 100) * 1000)}` });
     expect(afterThird.find((d) => d.external_id === "a.md")).toMatchObject({ content: "alpha", version: 1 });
 
     // En fil slettes: borte fra vandringen = tombstone som før, uten å lese de andre.
@@ -517,7 +524,7 @@ describe("Filsystem: versjonsgenvei (pkt 4)", () => {
     const second = await run(probe.source, embedding);
     expect(second).toMatchObject({ updated: 1, unchanged: 1, unchanged_by_version: 1 });
     expect(probe.lists[1]).toEqual({ records: 1, unchanged: 1, known: 2 });
-    expect((await docs("filesystem", instance)).find((d) => d.external_id === "s.txt")).toMatchObject({ content: "xyz", source_version: `fs-v1:3:${(OLD + 5) * 1000}` });
+    expect((await docs("filesystem", instance)).find((d) => d.external_id === "s.txt")).toMatchObject({ content: "xyz", source_version: `fs-v1:3:${isoOf((OLD + 5) * 1000)}` });
   }, 60_000);
 
   it("«racy»: en fil endret for et øyeblikk siden får ingen markør og leses hver gang til den har vært uendret en stund; vindu 0 gir markør", async () => {
@@ -536,7 +543,7 @@ describe("Filsystem: versjonsgenvei (pkt 4)", () => {
 
     const strict = spied(new FilesystemKnowledgeSource(root, uniq("fs-racy-0"), { racy_window_ms: 0 }));
     await run(strict.source, embedding);
-    expect((await docs("filesystem", strict.source.source_instance_id))[0]?.source_version).toBe(`fs-v1:5:${justNow * 1000}`);
+    expect((await docs("filesystem", strict.source.source_instance_id))[0]?.source_version).toBe(`fs-v1:5:${isoOf(justNow * 1000)}`);
   }, 60_000);
 
   it("kilden gir «uendret»-svar uten identitet og med egen tittel/URI/metadata, kun for filer hvis markør er byte-lik; vandringens sikkerhetsregler gjelder som før", async () => {
@@ -544,12 +551,12 @@ describe("Filsystem: versjonsgenvei (pkt 4)", () => {
     await put(root, "dok/a.md", "alpha");
     await put(root, "dok/b.md", "bravo!");
     const source = new FilesystemKnowledgeSource(root, "fs-shape");
-    const answers = await source.list({ known: new Map([["dok/a.md", `fs-v1:5:${OLD_MS}`], ["dok/b.md", `fs-v1:6:${OLD_MS + 1}`], ["finnes-ikke.md", "x"]]) });
+    const answers = await source.list({ known: new Map([["dok/a.md", `fs-v1:5:${OLD_ISO}`], ["dok/b.md", `fs-v1:6:${isoOf(OLD_MS + 1)}`], ["finnes-ikke.md", "x"]]) });
     expect(answers.records.map((r) => r.external_id)).toEqual(["dok/b.md"]); // b har en annen mtime enn den lagrede
     expect(answers.unchanged).toEqual([
-      { external_id: "dok/a.md", canonical_uri: join(await realpath(root), "dok", "a.md"), title: "dok/a.md", content_type: "text/markdown", modified_at: new Date(OLD_MS).toISOString(), metadata: { extension: ".md", size_bytes: 5 }, source_version: `fs-v1:5:${OLD_MS}` }
+      { external_id: "dok/a.md", canonical_uri: join(await realpath(root), "dok", "a.md"), title: "dok/a.md", content_type: "text/markdown", modified_at: new Date(OLD_MS).toISOString(), metadata: { extension: ".md", size_bytes: 5 }, source_version: `fs-v1:5:${OLD_ISO}` }
     ]);
-    expect(answers.records[0]?.source_version).toBe(`fs-v1:6:${OLD_MS}`);
+    expect(answers.records[0]?.source_version).toBe(`fs-v1:6:${OLD_ISO}`);
     // En liste uten `known` leser alt og har ingen svar.
     const plain = await source.list();
     expect(plain.unchanged).toBeUndefined();
@@ -571,7 +578,7 @@ describe("Obsidian: versjonsgenvei og vault-regler (pkt 4)", () => {
     expect(first).toMatchObject({ created: 2, full_read: true });
     const stored = await docs("obsidian", instance);
     expect(stored.find((d) => d.external_id === "Note.md")?.metadata).toMatchObject({ extension: ".md", frontmatter: { tags: ["a", "b"], status: "draft" }, wiki_links: ["Annet notat", "Tredje"] });
-    expect(stored.map((d) => [d.external_id, d.source_version])).toEqual([["Note.md", `fs-v1:${Buffer.byteLength(NOTE)}:${OLD_MS}`], ["mappe/Annet.md", `fs-v1:11:${OLD_MS}`]]);
+    expect(stored.map((d) => [d.external_id, d.source_version])).toEqual([["Note.md", `fs-v1:${Buffer.byteLength(NOTE)}:${OLD_ISO}`], ["mappe/Annet.md", `fs-v1:11:${OLD_ISO}`]]);
 
     const second = await run(probe.source, embedding);
     expect(second).toMatchObject({ unchanged: 2, unchanged_by_version: 2, updated: 0 });
@@ -591,8 +598,349 @@ describe("Obsidian: versjonsgenvei og vault-regler (pkt 4)", () => {
     await put(vault, "Note.md", "tekst");
     await put(vault, ".obsidian/workspace.md", "intern konfig");
     const source = new ObsidianVaultKnowledgeSource(vault, "obsidian-hidden");
-    const result = await source.list({ known: new Map([["Note.md", `fs-v1:5:${OLD_MS}`], [".obsidian/workspace.md", `fs-v1:13:${OLD_MS}`]]) });
+    const result = await source.list({ known: new Map([["Note.md", `fs-v1:5:${OLD_ISO}`], [".obsidian/workspace.md", `fs-v1:13:${OLD_ISO}`]]) });
     expect(result.records).toEqual([]);
     expect(result.unchanged?.map((a) => a.external_id)).toEqual(["Note.md"]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
+/* E-postvedlegg                                                                                                                                                              */
+/* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
+interface FakeAttachment {
+  attachment_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  /** Base64 som `read_attachment` leverer. */
+  base64: string;
+}
+interface FakeMessage {
+  id: string;
+  body_text: string;
+  attachments: FakeAttachment[];
+  at?: string;
+}
+interface EmailCounts {
+  list_messages: number;
+  read_attachment: number;
+  reads: string[];
+}
+
+/** En e-postfake: `list_messages` fra en foranderlig liste, `read_attachment` fra vedleggstabellen (telles). `failRead` får en lesing til å feile. */
+function emailFixture(messages: FakeMessage[], failRead: (messageId: string, attachmentId: string) => string | undefined = () => undefined): { gateway: ToolGateway; counts: EmailCounts } {
+  const counts: EmailCounts = { list_messages: 0, read_attachment: 0, reads: [] };
+  const gateway = {
+    execute: async (request: { tool_id: string; action: string; parameters: Record<string, JsonValue> }) => {
+      if (request.tool_id !== "email") return { ok: false as const, reason: "unexpected_tool" };
+      if (request.action === "list_messages") {
+        counts.list_messages += 1;
+        return {
+          ok: true as const,
+          data: {
+            messages: messages.map((m) => ({
+              id: m.id, thread: `thr-${m.id}`, from: "avsender@example.org", subject: `Emne ${m.id}`, at: m.at ?? "2026-12-01T10:00:00Z", body_text: m.body_text, account: "test",
+              attachments: m.attachments.map((a) => ({ attachment_id: a.attachment_id, filename: a.filename, mime_type: a.mime_type, size_bytes: a.size_bytes }))
+            }))
+          } as JsonValue
+        };
+      }
+      if (request.action === "read_attachment") {
+        const messageId = String(request.parameters["message_id"]);
+        const attachmentId = String(request.parameters["attachment_id"]);
+        counts.read_attachment += 1;
+        counts.reads.push(`${messageId}:${attachmentId}`);
+        const failure = failRead(messageId, attachmentId);
+        if (failure !== undefined) return { ok: false as const, reason: failure };
+        const found = messages.find((m) => m.id === messageId)?.attachments.find((a) => a.attachment_id === attachmentId);
+        if (found === undefined) return { ok: false as const, reason: "tool_failed:gmail_not_found" };
+        return { ok: true as const, data: { content_base64: found.base64, size_bytes: found.size_bytes } as JsonValue };
+      }
+      return { ok: false as const, reason: "unexpected_action" };
+    }
+  } as unknown as ToolGateway;
+  return { gateway, counts };
+}
+
+class FakeOcr implements OcrProvider, VisionDescriptionProvider {
+  transcribeCalls = 0;
+  describeCalls = 0;
+  constructor(
+    private readonly transcribe: (image: ImageInput) => string = () => "",
+    private readonly describe: (image: ImageInput) => string = () => ""
+  ) {}
+  async transcribeText(image: ImageInput): Promise<string> {
+    this.transcribeCalls += 1;
+    return this.transcribe(image);
+  }
+  async describeImage(image: ImageInput): Promise<string> {
+    this.describeCalls += 1;
+    return this.describe(image);
+  }
+}
+
+/** En minimal, gyldig PDF: en streng per side = innhold med native tekst (minst 40 tegn for å regnes som native), `null` = tom side (skannet). */
+function pdfBase64(pages: Array<string | null>): string {
+  const fontNumber = 3 + pages.length * 2;
+  const objects: string[] = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+    `2 0 obj\n<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>\nendobj`
+  ];
+  pages.forEach((text, i) => {
+    const pageNumber = 3 + i * 2;
+    const stream = text === null ? "" : `BT /F1 14 Tf 10 50 Td (${text}) Tj ET`;
+    objects.push(`${pageNumber} 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 ${fontNumber} 0 R >> >> /MediaBox [0 0 300 100] /Contents ${pageNumber + 1} 0 R >>\nendobj`);
+    objects.push(`${pageNumber + 1} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj`);
+  });
+  objects.push(`${fontNumber} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj`);
+  return Buffer.from(`%PDF-1.4\n${objects.join("\n")}\nxref\n0 ${fontNumber + 1}\n0000000000 65535 f\ntrailer\n<< /Size ${fontNumber + 1} /Root 1 0 R >>\nstartxref\n0\n%%EOF`).toString("base64");
+}
+const PAGE_ONE = "Side en har nok native tekst til aa passere terskelen";
+const PAGE_TWO = "Side to har ogsaa nok native tekst til aa passere terskelen";
+const b64 = (text: string): string => Buffer.from(text).toString("base64");
+
+const emailSource = (gateway: ToolGateway, ocr: FakeOcr, instance: string): EmailAttachmentKnowledgeSource => new EmailAttachmentKnowledgeSource(gateway, identity, ocr, instance);
+
+describe("attachmentSourceVersion: markøren for et helt vedlegg", () => {
+  it("versjonert JSON-tuppel av vedleggs-id, størrelse og antall dokumenter; id-en kan ikke gli over i andre felt", () => {
+    expect(attachmentSourceVersion({ attachment_id: "a1", size_bytes: 20 }, 1)).toBe('att-v1:["a1",20,1]');
+    expect(attachmentSourceVersion({ attachment_id: "a1", size_bytes: 20 }, 3)).toBe('att-v1:["a1",20,3]');
+    expect(attachmentSourceVersion({ attachment_id: 'a1",20,"', size_bytes: 20 }, 1)).not.toBe(attachmentSourceVersion({ attachment_id: "a1", size_bytes: 20 }, 1));
+  });
+});
+
+describe("E-postvedlegg: versjonsgenvei (pkt 4)", () => {
+  it("andre synk: 0 nedlastinger og 0 OCR-kall (talt) for vedlegg som allerede er lagret; meldingsteksten leses alltid; en slettet melding-vedlegg tombstones", async () => {
+    const instance = uniq("email-flow");
+    const messages: FakeMessage[] = [
+      {
+        id: "m1", body_text: "Hei, se vedlagt.",
+        attachments: [
+          { attachment_id: "t1", filename: "notat.txt", mime_type: "text/plain", size_bytes: 19, base64: b64("innholdet i notatet") },
+          { attachment_id: "i1", filename: "skjerm.png", mime_type: "image/png", size_bytes: 500, base64: b64("fake-bilde") },
+          { attachment_id: "p1", filename: "faktura.pdf", mime_type: "application/pdf", size_bytes: 900, base64: pdfBase64([PAGE_ONE]) }
+        ]
+      }
+    ];
+    const { gateway, counts } = emailFixture(messages);
+    const ocr = new FakeOcr(() => "Fakturanummer 123");
+    const embedding = new CountingEmbedding();
+
+    const first = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(first).toMatchObject({ scanned: 4, created: 4, tombstoned: 0, failed: 0, full_read: true });
+    expect(counts.read_attachment).toBe(3);
+    expect(ocr.transcribeCalls).toBe(1);
+    const stored = await docs("email_attachment", instance);
+    expect(stored.map((d) => [d.external_id, d.source_version])).toEqual([
+      ["att:m1:i1", 'att-v1:["i1",500,1]'],
+      ["att:m1:p1:page:1", 'att-v1:["p1",900,1]'],
+      ["att:m1:t1", 'att-v1:["t1",19,1]'],
+      ["msg:m1", null]
+    ]);
+    const embedsAfterFirst = embedding.calls;
+
+    const second = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(second).toMatchObject({ scanned: 4, created: 0, updated: 0, unchanged: 4, unchanged_by_version: 3, tombstoned: 0, failed: 0 });
+    expect(counts.read_attachment).toBe(3); // ingen ny nedlasting
+    expect(ocr.transcribeCalls).toBe(1); // ingen ny OCR
+    expect(embedding.calls).toBe(embedsAfterFirst);
+    expect(counts.list_messages).toBe(2);
+    // Det som er utledet av innholdet (extraction_method) beholdes fra det lagrede dokumentet.
+    const afterSecond = await docs("email_attachment", instance);
+    expect(afterSecond.find((d) => d.external_id === "att:m1:i1")?.metadata).toMatchObject({ kind: "email_attachment", extraction_method: "ocr", filename: "skjerm.png", message_id: "m1" });
+    expect(afterSecond.find((d) => d.external_id === "att:m1:p1:page:1")?.metadata).toMatchObject({ kind: "email_attachment_page", extraction_method: "native", page: 1 });
+    expect(afterSecond.find((d) => d.external_id === "att:m1:t1")?.metadata).toMatchObject({ extraction_method: "native" });
+    expect(afterSecond.find((d) => d.external_id === "att:m1:p1:page:1")).toMatchObject({ title: "faktura.pdf (side 1)" });
+
+    // Meldingsteksten endres: kun den leses på nytt (den ligger i listingen), vedleggene er fortsatt «uendret».
+    const message = messages[0];
+    if (message === undefined) throw new Error("test setup");
+    message.body_text = "Hei, se vedlagt (rettet).";
+    const third = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(third).toMatchObject({ updated: 1, unchanged: 3, unchanged_by_version: 3 });
+    expect(counts.read_attachment).toBe(3);
+
+    // Ett vedlegg fjernes fra meldingen: tombstone (meldingen er listet), de andre vedleggene uberørt og fortsatt uten nedlasting.
+    message.attachments.splice(0, 1);
+    const fourth = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(fourth).toMatchObject({ tombstoned: 1, unchanged_by_version: 2 });
+    expect(counts.read_attachment).toBe(3);
+    expect((await docs("email_attachment", instance)).filter((d) => d.deleted).map((d) => d.external_id)).toEqual(["att:m1:t1"]);
+  }, 90_000);
+
+  it("HELE sidesettet må finnes: mangler én side (tombstonet) utvinnes hele vedlegget på nytt og siden gjenopprettes; en slettet rad gjenskapes", async () => {
+    const instance = uniq("email-whole-set");
+    const messages: FakeMessage[] = [
+      { id: "m2", body_text: "", attachments: [{ attachment_id: "pp", filename: "to-sider.pdf", mime_type: "application/pdf", size_bytes: 1200, base64: pdfBase64([PAGE_ONE, PAGE_TWO]) }] }
+    ];
+    const { gateway, counts } = emailFixture(messages);
+    const ocr = new FakeOcr();
+    const embedding = new CountingEmbedding();
+    const first = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(first).toMatchObject({ created: 2 });
+    expect((await docs("email_attachment", instance)).map((d) => [d.external_id, d.source_version])).toEqual([
+      ["att:m2:pp:page:1", 'att-v1:["pp",1200,2]'],
+      ["att:m2:pp:page:2", 'att-v1:["pp",1200,2]']
+    ]);
+    const second = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(second).toMatchObject({ unchanged: 2, unchanged_by_version: 2 });
+    expect(counts.read_attachment).toBe(1);
+
+    // Side 2 tombstones utenfra (f.eks. en tidligere synk, eller en manuell tombstone): `known` har kun side 1, og mengden stemmer ikke med markørens antall.
+    await adminPool.query("UPDATE knowledge_documents SET deleted = true, deleted_at = now() WHERE source_type = 'email_attachment' AND source_instance_id = $1 AND external_id = 'att:m2:pp:page:2'", [instance]);
+    const third = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(2); // hele vedlegget utvunnet på nytt
+    expect(third).toMatchObject({ reactivated: 1, unchanged: 1 });
+    expect(third.unchanged_by_version).toBeUndefined();
+    expect((await docs("email_attachment", instance)).every((d) => !d.deleted)).toBe(true);
+
+    // Raden for side 1 er borte (erasure-lignende hard sletting): igjen er settet ufullstendig.
+    await adminPool.query(
+      "DELETE FROM knowledge_embeddings WHERE knowledge_document_id IN (SELECT knowledge_document_id FROM knowledge_documents WHERE source_type = 'email_attachment' AND source_instance_id = $1 AND external_id = 'att:m2:pp:page:1')",
+      [instance]
+    );
+    await adminPool.query("DELETE FROM knowledge_documents WHERE source_type = 'email_attachment' AND source_instance_id = $1 AND external_id = 'att:m2:pp:page:1'", [instance]);
+    const fourth = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(3);
+    expect(fourth).toMatchObject({ created: 1, unchanged: 1 });
+    const fifth = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(3);
+    expect(fifth).toMatchObject({ unchanged: 2, unchanged_by_version: 2 });
+  }, 90_000);
+
+  it("en deterministisk tom side (OCR og vision finner ingenting) regnes som ren utvinning: siden OCR-es ikke på nytt, resten er «uendret»", async () => {
+    const instance = uniq("email-blank");
+    const messages: FakeMessage[] = [
+      { id: "m3", body_text: "", attachments: [{ attachment_id: "bp", filename: "halvtom.pdf", mime_type: "application/pdf", size_bytes: 1000, base64: pdfBase64([PAGE_ONE, null]) }] }
+    ];
+    const { gateway, counts } = emailFixture(messages);
+    const ocr = new FakeOcr(() => "", () => "");
+    const embedding = new CountingEmbedding();
+    const first = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(first).toMatchObject({ created: 1, skipped: 1, failed: 0 });
+    expect(ocr.transcribeCalls).toBe(1);
+    expect((await docs("email_attachment", instance)).map((d) => [d.external_id, d.source_version])).toEqual([["att:m3:bp:page:1", 'att-v1:["bp",1000,1]']]);
+    const second = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(second).toMatchObject({ unchanged: 1, unchanged_by_version: 1, skipped: 0 });
+    expect(counts.read_attachment).toBe(1);
+    expect(ocr.transcribeCalls).toBe(1); // den tomme siden ble ikke OCR-et igjen
+  }, 90_000);
+
+  it("en side som FEILET (OCR-feil) gir ingen markør: vedlegget utvinnes på nytt neste runde, og ender med full markør når feilen er borte", async () => {
+    const instance = uniq("email-failed-page");
+    const messages: FakeMessage[] = [
+      { id: "m4", body_text: "", attachments: [{ attachment_id: "fp", filename: "skannet.pdf", mime_type: "application/pdf", size_bytes: 1100, base64: pdfBase64([PAGE_ONE, null]) }] }
+    ];
+    const { gateway, counts } = emailFixture(messages);
+    let broken = true;
+    const ocr = new FakeOcr(() => {
+      if (broken) throw new Error("ocr_midlertidig_feil");
+      return "Transkribert side to";
+    });
+    const embedding = new CountingEmbedding();
+    const first = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(first).toMatchObject({ created: 1, skipped: 1 });
+    expect((await docs("email_attachment", instance))[0]?.source_version).toBeNull(); // siden som feilet gjør utvinningen uren: ingen markør
+    const second = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(2);
+    expect(second.unchanged_by_version).toBeUndefined();
+
+    broken = false;
+    const third = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(3);
+    expect(third).toMatchObject({ created: 1, unchanged: 1 });
+    expect((await docs("email_attachment", instance)).map((d) => [d.external_id, d.source_version])).toEqual([
+      ["att:m4:fp:page:1", 'att-v1:["fp",1100,2]'],
+      ["att:m4:fp:page:2", 'att-v1:["fp",1100,2]']
+    ]);
+    const fourth = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.read_attachment).toBe(3);
+    expect(fourth).toMatchObject({ unchanged: 2, unchanged_by_version: 2 });
+  }, 90_000);
+
+  it("endret størrelse (ny markør) gir ny utvinning; en lesefeil på et ikke-lagret vedlegg skipper kun det vedlegget", async () => {
+    const instance = uniq("email-size");
+    const messages: FakeMessage[] = [
+      {
+        id: "m5", body_text: "",
+        attachments: [
+          { attachment_id: "s1", filename: "a.txt", mime_type: "text/plain", size_bytes: 3, base64: b64("abc") },
+          { attachment_id: "s2", filename: "b.txt", mime_type: "text/plain", size_bytes: 3, base64: b64("def") }
+        ]
+      }
+    ];
+    let failing = false;
+    const { gateway, counts } = emailFixture(messages, (_m, attachmentId) => (failing && attachmentId === "s2" ? "rate_limited" : undefined));
+    const ocr = new FakeOcr();
+    const embedding = new CountingEmbedding();
+    await run(emailSource(gateway, ocr, instance), embedding);
+    const first = messages[0]?.attachments[0];
+    if (first === undefined) throw new Error("test setup");
+    first.size_bytes = 4;
+    first.base64 = b64("abcd");
+    failing = true;
+    counts.reads.length = 0;
+    const second = await run(emailSource(gateway, ocr, instance), embedding);
+    expect(counts.reads).toEqual(["m5:s1"]); // s1 har ny markør og leses; s2 er uendret og leses ikke
+    expect(second).toMatchObject({ updated: 1, unchanged: 1, unchanged_by_version: 1 });
+    expect((await docs("email_attachment", instance)).find((d) => d.external_id === "att:m5:s1")).toMatchObject({ content: "abcd", source_version: 'att-v1:["s1",4,1]' });
+  }, 90_000);
+
+  it("kilden gir riktige «uendret»-svar: tittel/URI/innholdstype/metadata fra listingen, markøren fra lagringen; en uforenlig lagret form gir full utvinning", async () => {
+    const messages: FakeMessage[] = [
+      {
+        id: "m6", body_text: "", at: "2026-12-02T08:00:00Z",
+        attachments: [
+          { attachment_id: "x1", filename: "../../etc/rapport.txt", mime_type: "text/csv", size_bytes: 7, base64: b64("a,b\n1,2") },
+          { attachment_id: "x2", filename: "skann.pdf", mime_type: "application/pdf", size_bytes: 50, base64: pdfBase64([PAGE_ONE, PAGE_TWO]) }
+        ]
+      }
+    ];
+    const { gateway, counts } = emailFixture(messages);
+    const source = emailSource(gateway, new FakeOcr(), "email-shape");
+    const known = new Map([
+      ["att:m6:x1", 'att-v1:["x1",7,1]'],
+      ["att:m6:x2:page:1", 'att-v1:["x2",50,2]'],
+      ["att:m6:x2:page:2", 'att-v1:["x2",50,2]'],
+      ["msg:m6", "ignorert-fordi-det-ikke-er-et-vedlegg"]
+    ]);
+    const result = await source.list({ known });
+    expect(counts.read_attachment).toBe(0);
+    expect(result.records).toEqual([]);
+    const sanitized = result.unchanged?.find((a) => a.external_id === "att:m6:x1");
+    expect(sanitized).toMatchObject({
+      canonical_uri: "https://mail.google.com/mail/u/0/#all/m6", content_type: "text/csv", modified_at: "2026-12-02T08:00:00Z", source_version: 'att-v1:["x1",7,1]',
+      metadata: { kind: "email_attachment", message_id: "m6", thread_id: "thr-m6", from: "avsender@example.org", mime_type: "text/csv" }
+    });
+    expect(sanitized?.title).not.toContain("/");
+    const page2 = result.unchanged?.find((a) => a.external_id === "att:m6:x2:page:2");
+    expect(page2).toMatchObject({ title: "skann.pdf (side 2)", content_type: "text/plain", metadata: { kind: "email_attachment_page", page: 2, mime_type: "application/pdf" }, source_version: 'att-v1:["x2",50,2]' });
+    expect(result.unchanged).toHaveLength(3);
+
+    // Uforenlige lagrede former: antall stemmer ikke, en annen markør, et sidetall på et tekstvedlegg, ingen sidetall på en PDF -> alt utvinnes på nytt.
+    for (const bad of [
+      new Map([["att:m6:x2:page:1", 'att-v1:["x2",50,2]']]), // kun side 1 av 2
+      new Map([["att:m6:x2:page:1", 'att-v1:["x2",50,2]'], ["att:m6:x2:page:2", 'att-v1:["x2",51,2]']]), // en annen størrelse
+      new Map([["att:m6:x1:page:1", 'att-v1:["x1",7,1]']]), // sidedokument for et tekstvedlegg
+      new Map([["att:m6:x2", 'att-v1:["x2",50,1]']]), // ett dokument uten sidetall for en PDF
+      new Map([["att:m6:x1", 'att-v1:["x1",8,1]']]) // annen størrelse enn listingen sier
+    ]) {
+      const attempt = await source.list({ known: bad });
+      const touched = bad.keys().next().value as string;
+      expect(attempt.unchanged?.some((a) => a.external_id === touched) ?? false).toBe(false);
+    }
+    expect(counts.read_attachment).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("uten `known` leses alt og vedleggene får markør; `known` uten vedleggsnøkler (f.eks. kun msg:) gir ingen svar", async () => {
+    const messages: FakeMessage[] = [{ id: "m7", body_text: "tekst", attachments: [{ attachment_id: "y1", filename: "a.txt", mime_type: "text/plain", size_bytes: 1, base64: b64("a") }] }];
+    const { gateway, counts } = emailFixture(messages);
+    const source = emailSource(gateway, new FakeOcr(), "email-nokey");
+    const plain = await source.list();
+    expect(plain.unchanged).toBeUndefined();
+    expect(plain.records.map((r) => [r.external_id, r.source_version])).toEqual([["msg:m7", undefined], ["att:m7:y1", 'att-v1:["y1",1,1]']]);
+    const onlyMessages = await source.list({ known: new Map([["msg:m7", "x"]]) });
+    expect(onlyMessages.unchanged).toBeUndefined();
+    expect(counts.read_attachment).toBe(2);
   });
 });
