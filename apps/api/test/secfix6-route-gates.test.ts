@@ -202,7 +202,7 @@ describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", 
   });
 
   it("en docker-mutasjon via kjørerutinen avvises for andre enn eieren og for en eier-økt uten enhetssignatur, før journalen røres", async () => {
-    const body = (token: string): Record<string, unknown> => ({ grant_token: token, target: "svc", action: "stop_container", idempotency_key: "execution-key-0001" });
+    const body = (token: string): Record<string, unknown> => ({ grant_token: token, target: "svc", action: "stop_container", idempotency_key: "idem-0001" });
     const other = await rig.post("/infra/execution/mutate", body("member-signed"));
     expect(other.status).toBe(403);
     expect(other.body["error"]).toBe("owner_required");
