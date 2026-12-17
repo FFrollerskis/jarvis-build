@@ -92,9 +92,9 @@ export function taintProvenanceOf(turn: Pick<TurnContext, "taint">): { sources: 
   if (turn.taint.tainted !== true) return undefined;
   const raw: string[] = [];
   for (const reason of turn.taint.reasons) {
-    if (reason.startsWith("untrusted_output:")) raw.push(reason.slice("untrusted_output:".length));
-    else if (reason.startsWith(HISTORY_TAINT_PREFIX)) raw.push(reason.slice(HISTORY_TAINT_PREFIX.length));
-    else if (reason.startsWith("untrusted_input:")) raw.push(`input:${reason.slice("untrusted_input:".length)}`);
+    if (reason.startsWith("untrusted_output:")) raw.push(reason.replace(/^untrusted_output:/, ""));
+    else if (reason.startsWith(HISTORY_TAINT_PREFIX)) raw.push(reason.replace(/^history_taint:/, ""));
+    else if (reason.startsWith("untrusted_input:")) raw.push(`input:${reason.replace(/^untrusted_input:/, "")}`);
   }
   return { sources: sanitizeTaintSources(raw) };
 }

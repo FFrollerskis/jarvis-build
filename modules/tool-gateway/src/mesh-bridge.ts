@@ -426,7 +426,7 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
     } else if (reason === "untrusted_input:voice") direct.add("taletranskripsjon");
     else if (reason.startsWith("history_taint:")) {
       // WP-SECFIX5 (P2): taint som følger samtalen (en merket rad i historikken). Samme kilde-former som over; «ukjent» og alt annet utelates.
-      const source = reason.slice("history_taint:".length);
+      const source = reason.replace(/^history_taint:/, "");
       if (TOOL_ID_SHAPE.test(source)) earlier.add(source);
       else if (source === "input:voice") earlier.add("taletranskripsjon");
     }

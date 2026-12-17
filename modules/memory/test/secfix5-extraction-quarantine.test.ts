@@ -23,7 +23,6 @@ import {
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
-let writer: MemoryWriter;
 let retriever: MemoryRetriever;
 
 const ID: IdentityContext = { person_id: "p-1", tenant_id: "t-q", memory_space_id: "personal", session_id: "s-q", device_id: "d-1", channel: "web", auth_strength: "active" };
@@ -57,8 +56,6 @@ beforeAll(async () => {
   `);
   app = createPool({ ...base, user: "jarvis_secfix5q", password: "pw2" });
   const embeddings = new LocalHashEmbedding();
-  const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() });
-  writer = new MemoryWriter(app, embeddings, new LlmExtractionAdapter(new ScriptedCompleter([])), policy);
   retriever = new MemoryRetriever(app, embeddings);
 }, 240_000);
 
