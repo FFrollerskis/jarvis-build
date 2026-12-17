@@ -5,15 +5,19 @@ import {
   CI_OUTCOME_STATES,
   OUTCOME_CAUSAL_METHODS,
   OUTCOME_CLAIMS,
+  OUTCOME_CLAIM_REASONS,
   OUTCOME_DATA_QUALITIES,
   OUTCOME_EXPERIMENT_STATUSES,
   OUTCOME_METRIC_KINDS,
+  OUTCOME_MIN_EVENTS_PER_ARM,
+  OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_SOURCE_TRUST,
   OUTCOME_Z_95,
   type OutcomeArmSummary,
+  type OutcomeClaimReason,
   type OutcomeDirection
 } from "@jarvis/contracts";
-import { assignArm, classifyClaim, deriveCausalConfidence, estimateEffect, validateDesign, type ClaimExperimentFacts, type ClaimInput, type ClaimObservationFacts, type DesignInput } from "../src/causality.ts";
+import { assignArm, classifyClaim, deriveCausalConfidence, estimateEffect, pooledProportionZ, validateDesign, type ClaimExperimentFacts, type ClaimInput, type ClaimObservationFacts, type DesignInput } from "../src/causality.ts";
 
 /**
  * WP-EV11 punkt 4 (PCF-6-10): påstandsvakten. UTTØMMENDE oppramsing over vokabularene (ingen kombinasjon uten ab_test/holdout gir `improved`; `improved` krever ALLE vilkår), grensetester (n = min-1, intervall som berører 0, registrert etter
@@ -87,8 +91,8 @@ describe("grensetester", () => {
   });
 
   it("intervall som berører 0 nøyaktig er IKKE utelukket; en hårsbredd over er det", () => {
-    // mean, n = 2 i begge armer, sd = 1 og kontrollsnitt 0: se = sqrt(1/2 + 1/2) = 1 nøyaktig, og diff = z gir en nedre grense som er nøyaktig 0 (ingen avrundingsstøy).
-    const at = (diff: number): ClaimInput => input({ metric_kind: "mean", treatment: { n: 2, value: diff, spread: 1 }, control: { n: 2, value: 0, spread: 1 } }, { min_sample_per_arm: 2 });
+    // mean, n = 32 i begge armer (over utvalgsgulvet), sd = 4 og kontrollsnitt 0: se = sqrt(16/32 + 16/32) = 1 nøyaktig, og diff = z gir en nedre grense som er nøyaktig 0 (ingen avrundingsstøy).
+    const at = (diff: number): ClaimInput => input({ metric_kind: "mean", treatment: { n: 32, value: diff, spread: 4 }, control: { n: 32, value: 0, spread: 4 } }, { min_sample_per_arm: 32 });
     const touching = classifyClaim(at(OUTCOME_Z_95));
     expect(touching.effect?.ci_low).toBe(0);
     expect(touching.claim).toBe("no_detectable_change");
@@ -156,6 +160,200 @@ describe("grensetester", () => {
     const a = classifyClaim(input({ confounders: ["seasonality"] }));
     expect(a.claim).toBe("improved");
     expect(a.causal_confidence).toBe("medium");
+  });
+});
+
+describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, D-497)", () => {
+  const FLOOR = OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR;
+  const declaredMinimums = [1, 2, 3, 29, FLOOR] as const;
+
+  it("gulvet er 30 per arm og minst 5 treff og 5 bom per arm (kontraktens konstanter er den ENE kilden)", () => {
+    expect(FLOOR).toBe(30);
+    expect(OUTCOME_MIN_EVENTS_PER_ARM).toBe(5);
+  });
+
+  it("tabell andel: n 1, 2, 3 og 29 gir aldri en påstand om effekt, uansett hvilket minimum designet oppgir (alle treff mot ingen treff)", () => {
+    const wrong: string[] = [];
+    for (const n of [1, 2, 3, 29]) {
+      for (const declared of declaredMinimums) {
+        const a = classifyClaim(input({ treatment: { n, value: n }, control: { n, value: 0 } }, { min_sample_per_arm: declared }));
+        if (a.claim !== "insufficient_evidence" || a.reason !== "sample_too_small" || a.effect !== null || a.controlled || a.causal_confidence !== "low") wrong.push(`n=${n} oppgitt=${declared}: ${a.claim}/${a.reason}/${a.causal_confidence}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("tabell snitt: n 1, 2, 3 og 29 (også med standardavvik 0) gir aldri en påstand om effekt", () => {
+    const wrong: string[] = [];
+    for (const n of [1, 2, 3, 29]) {
+      for (const declared of declaredMinimums) {
+        for (const spread of [0, 1]) {
+          const a = classifyClaim(input({ metric_kind: "mean", treatment: { n, value: 10, spread }, control: { n, value: 5, spread } }, { min_sample_per_arm: declared }));
+          if (a.claim !== "insufficient_evidence" || a.reason !== "sample_too_small" || a.effect !== null) wrong.push(`n=${n} oppgitt=${declared} sd=${spread}: ${a.claim}/${a.reason}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("gulvet er inklusivt: n = 30 gir en påstand (andel og snitt), n = 29 med samme forhold gir den ikke", () => {
+    const proportion = (n: number): ClaimInput => input({ treatment: { n, value: Math.round(n * 0.83) }, control: { n, value: Math.round(n * 0.33) } }, { min_sample_per_arm: 1 });
+    expect(classifyClaim(proportion(FLOOR)).claim).toBe("improved");
+    expect(classifyClaim(proportion(FLOOR - 1)).reason).toBe("sample_too_small");
+    const mean = (n: number): ClaimInput => input({ metric_kind: "mean", treatment: { n, value: 23, spread: 4 }, control: { n, value: 20, spread: 4 } }, { min_sample_per_arm: 1 });
+    expect(classifyClaim(mean(FLOOR)).claim).toBe("improved");
+    expect(classifyClaim(mean(FLOOR - 1)).reason).toBe("sample_too_small");
+  });
+
+  it("et oppgitt minimum OVER gulvet gjelder fortsatt (det strengeste av de to), og bare i den armen som er under", () => {
+    for (const arm of ["treatment", "control"] as const) {
+      const under = classifyClaim(input({ [arm]: { n: 499, value: arm === "treatment" ? 300 : 100 } }, { min_sample_per_arm: 500 }));
+      expect(under.reason, arm).toBe("sample_too_small");
+    }
+    expect(classifyClaim(input({ treatment: { n: 500, value: 300 }, control: { n: 500, value: 100 } }, { min_sample_per_arm: 500 })).claim).toBe("improved");
+  });
+
+  it("andel: minst 5 treff og 5 bom i BEGGE armer (4 gir sample_too_small, 5 gjør det ikke)", () => {
+    const cases: ReadonlyArray<readonly [string, OutcomeArmSummary, OutcomeArmSummary, boolean]> = [
+      ["behandling 4 treff", { n: 1000, value: 4 }, { n: 1000, value: 100 }, true],
+      ["behandling 5 treff", { n: 1000, value: 5 }, { n: 1000, value: 100 }, false],
+      ["behandling 4 bom", { n: 1000, value: 996 }, { n: 1000, value: 900 }, true],
+      ["behandling 5 bom", { n: 1000, value: 995 }, { n: 1000, value: 900 }, false],
+      ["kontroll 4 treff", { n: 1000, value: 100 }, { n: 1000, value: 4 }, true],
+      ["kontroll 5 treff", { n: 1000, value: 100 }, { n: 1000, value: 5 }, false],
+      ["kontroll 4 bom", { n: 1000, value: 900 }, { n: 1000, value: 996 }, true],
+      ["kontroll 5 bom", { n: 1000, value: 900 }, { n: 1000, value: 995 }, false],
+      ["ingen treff i noen arm", { n: 1000, value: 0 }, { n: 1000, value: 0 }, true],
+      ["alle treff i begge armer", { n: 1000, value: 1000 }, { n: 1000, value: 1000 }, true]
+    ];
+    for (const [label, treatment, control, small] of cases) {
+      const a = classifyClaim(input({ treatment, control }));
+      expect(a.reason === "sample_too_small", `${label}: ${a.claim}/${a.reason}`).toBe(small);
+      if (small) expect(a.claim, label).toBe("insufficient_evidence");
+    }
+  });
+
+  it("snitt: en standardfeil som er 0 (begge standardavvik 0) bærer ikke en påstand; ett standardavvik over 0 er nok; manglende standardavvik er fortsatt no_numbers", () => {
+    const mean = (ts: number | undefined, cs: number | undefined): ClaimInput =>
+      input({ metric_kind: "mean", treatment: { n: 100, value: 22, ...(ts === undefined ? {} : { spread: ts }) }, control: { n: 100, value: 20, ...(cs === undefined ? {} : { spread: cs }) } });
+    const bothZero = classifyClaim(mean(0, 0));
+    expect(bothZero.claim).toBe("insufficient_evidence");
+    expect(bothZero.reason).toBe("sample_too_small");
+    expect(classifyClaim(mean(0, 5)).reason).toBe("controlled_effect");
+    expect(classifyClaim(mean(5, 0)).reason).toBe("controlled_effect");
+    expect(classifyClaim(mean(undefined, 5)).reason).toBe("no_numbers");
+    expect(classifyClaim(mean(5, undefined)).reason).toBe("no_numbers");
+  });
+
+  it("estimatorene må være enige: Wald alene (13/30 mot 6/30) og samlet varians alene (5/30 mot 5/100) gir estimators_disagree, aldri improved", () => {
+    const at = (treatment: OutcomeArmSummary, control: OutcomeArmSummary): ClaimInput => input({ treatment, control }, { min_sample_per_arm: FLOOR });
+    const waldOnly = classifyClaim(at({ n: 30, value: 13 }, { n: 30, value: 6 }));
+    // Wald z = 2,007 utelukker 0, men z med felles andel = 1,943 gjør det ikke
+    expect(waldOnly.effect !== null && waldOnly.effect.ci_low > 0).toBe(true);
+    expect(Math.abs(pooledProportionZ({ n: 30, value: 13 }, { n: 30, value: 6 }) as number)).toBeLessThan(OUTCOME_Z_95);
+    expect(waldOnly.claim).toBe("insufficient_evidence");
+    expect(waldOnly.reason).toBe("estimators_disagree");
+    expect(waldOnly.controlled).toBe(true);
+    const waldOnlyWorse = classifyClaim(at({ n: 30, value: 6 }, { n: 30, value: 13 }));
+    expect(waldOnlyWorse.effect !== null && waldOnlyWorse.effect.ci_high < 0).toBe(true);
+    expect(waldOnlyWorse.claim).toBe("insufficient_evidence");
+    expect(waldOnlyWorse.reason).toBe("estimators_disagree");
+    // omvendt: samlet varians utelukker 0 (z = 2,103), men Wald gjør det ikke (z = 1,633)
+    const pooledOnly = classifyClaim(at({ n: 30, value: 5 }, { n: 100, value: 5 }));
+    expect(pooledOnly.effect !== null && pooledOnly.effect.ci_low <= 0).toBe(true);
+    expect(Math.abs(pooledProportionZ({ n: 30, value: 5 }, { n: 100, value: 5 }) as number)).toBeGreaterThan(OUTCOME_Z_95);
+    expect(pooledOnly.claim).toBe("insufficient_evidence");
+    expect(pooledOnly.reason).toBe("estimators_disagree");
+    // og enighet gir påstanden som før
+    expect(classifyClaim(at({ n: 30, value: 25 }, { n: 30, value: 10 })).reason).toBe("controlled_effect");
+    expect(classifyClaim(at({ n: 30, value: 12 }, { n: 30, value: 10 })).reason).toBe("interval_includes_zero");
+  });
+
+  it("samlet-varians-z er vekstmodulens to-andels-z (felles andel); 0 når standardfeilen er 0; null når tallene ikke kan brukes", () => {
+    const p1 = 75 / 500;
+    const p2 = 40 / 400;
+    const pooled = (75 + 40) / (500 + 400);
+    expect(pooledProportionZ({ n: 500, value: 75 }, { n: 400, value: 40 })).toBeCloseTo((p1 - p2) / Math.sqrt(pooled * (1 - pooled) * (1 / 500 + 1 / 400)), 13);
+    expect(pooledProportionZ({ n: 500, value: 0 }, { n: 400, value: 0 })).toBe(0);
+    expect(pooledProportionZ({ n: 0, value: 0 }, { n: 400, value: 4 })).toBeNull();
+    expect(pooledProportionZ({ n: 10, value: 11 }, { n: 10, value: 1 })).toBeNull();
+    expect(pooledProportionZ({ n: 10, value: -1 }, { n: 10, value: 1 })).toBeNull();
+  });
+
+  it("snitt (Welch) er uendret: en påstand følger intervallet alene, og estimators_disagree gis aldri for snitt", () => {
+    const reasons = new Set<OutcomeClaimReason>();
+    for (const diff of [-3, -2, -1, 0, 1, 2, 3]) {
+      reasons.add(classifyClaim(input({ metric_kind: "mean", treatment: { n: 40, value: 20 + diff, spread: 5 }, control: { n: 40, value: 20, spread: 5 } }, { min_sample_per_arm: 40 })).reason);
+    }
+    expect(reasons.has("estimators_disagree")).toBe(false);
+    expect(reasons.has("controlled_effect")).toBe(true);
+    expect(reasons.has("interval_includes_zero")).toBe(true);
+  });
+
+  it("rutenett over andeler: improved/worsened krever gulv, 5/5 hendelser, Wald OG samlet z; uenighet er alltid estimators_disagree; enighet om 0 er alltid interval_includes_zero", () => {
+    const violations: string[] = [];
+    let calls = 0;
+    const seen = { improved: 0, worsened: 0, disagree: 0, flat: 0, small: 0 };
+    const inputs = [30, 37, 64].flatMap((n1) => [30, 37, 64, 100].map((n2) => [n1, n2] as const));
+    for (const [n1, n2] of inputs) {
+      for (let x1 = 0; x1 <= n1; x1 += 1) {
+        for (let x2 = 0; x2 <= n2; x2 += 1) {
+          const treatment = { n: n1, value: x1 };
+          const control = { n: n2, value: x2 };
+          const a = classifyClaim(input({ treatment, control }, { min_sample_per_arm: FLOOR }));
+          calls += 1;
+          const eventsOk = x1 >= 5 && n1 - x1 >= 5 && x2 >= 5 && n2 - x2 >= 5;
+          const label = `${x1}/${n1} mot ${x2}/${n2}: ${a.claim}/${a.reason}`;
+          if (!eventsOk) {
+            seen.small += 1;
+            if (a.reason !== "sample_too_small") violations.push(`hendelser: ${label}`);
+            continue;
+          }
+          const wald = estimateEffect({ kind: "proportion", treatment, control });
+          const z = pooledProportionZ(treatment, control) as number;
+          const waldExcludes = wald.ok && (wald.effect.ci_low > 0 || wald.effect.ci_high < 0);
+          const pooledExcludes = Math.abs(z) > OUTCOME_Z_95;
+          if (a.claim === "improved" || a.claim === "worsened") {
+            if (!(waldExcludes && pooledExcludes)) violations.push(`påstand uten begge estimatorer: ${label}`);
+            if ((a.claim === "improved") !== x1 / n1 > x2 / n2) violations.push(`retning: ${label}`);
+            seen[a.claim] += 1;
+          } else if (waldExcludes !== pooledExcludes) {
+            seen.disagree += 1;
+            if (a.reason !== "estimators_disagree" || a.claim !== "insufficient_evidence") violations.push(`uenighet: ${label}`);
+          } else {
+            seen.flat += 1;
+            if (a.reason !== "interval_includes_zero" || a.claim !== "no_detectable_change") violations.push(`ingen effekt: ${label}`);
+          }
+        }
+      }
+    }
+    expect(violations.slice(0, 8)).toEqual([]);
+    expect(calls).toBeGreaterThan(20_000);
+    for (const [name, count] of Object.entries(seen)) expect(count, name).toBeGreaterThan(0);
+  });
+
+  it("hver lukket påstandsårsak kan utledes av vakten, og vakten gir aldri en årsak utenfor ordforrådet", () => {
+    const base = (o: Partial<ClaimObservationFacts> = {}, e: Partial<ClaimExperimentFacts> | null = {}, superseded = false): ClaimInput => input(o, e, superseded);
+    const table: ReadonlyArray<readonly [OutcomeClaimReason, ClaimInput]> = [
+      ["controlled_effect", base()],
+      ["method_not_controlled", base({ method: "none" }, null)],
+      ["not_preregistered", base({}, { registered_at: "2026-03-05T00:00:00.000Z" })],
+      ["sample_too_small", base({ treatment: { n: 29, value: 20 } })],
+      ["control_missing", base({ control: undefined })],
+      ["data_quality", base({ data_quality: "degraded" })],
+      ["source_not_deterministic", base({ source_trust: "owner_confirmed" })],
+      ["metric_unsupported", base({ metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } })],
+      ["superseded", base({}, {}, true)],
+      ["experiment_aborted", base({}, { status: "aborted" })],
+      ["experiment_not_closed", base({}, { status: "running" })],
+      ["outcome_unusable", base({ outcome_state: "UNKNOWN" })],
+      ["interval_includes_zero", base({ treatment: { n: 1000, value: 100 } })],
+      ["no_numbers", base({ treatment: { n: 0, value: 0 } })],
+      ["estimators_disagree", base({ treatment: { n: 30, value: 13 }, control: { n: 30, value: 6 } }, { min_sample_per_arm: FLOOR })]
+    ];
+    for (const [expected, i] of table) expect(classifyClaim(i).reason, expected).toBe(expected);
+    // tabellen dekker NØYAKTIG ordforrådet: en ny årsak uten en rad her (eller en rad uten årsak i kontrakten) feiler
+    expect([...new Set(table.map(([reason]) => reason))].sort()).toEqual([...OUTCOME_CLAIM_REASONS].sort());
   });
 });
 
@@ -304,6 +502,11 @@ describe("validateDesign og assignArm", () => {
     expect(validateDesign({ ...design, control_share_bp: 0 }).problems).toContain("share_out_of_range");
     expect(validateDesign({ ...design, control_share_bp: 10_000 }).problems).toContain("share_out_of_range");
     expect(validateDesign({ ...design, min_sample_per_arm: 0 }).problems).toContain("min_sample_invalid");
+    // gulvet (D-497): 29 er under, 30 er nøyaktig nok; et ikke-heltall og NaN er aldri gyldige
+    expect(validateDesign({ ...design, min_sample_per_arm: OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR - 1 }).problems).toContain("min_sample_invalid");
+    expect(validateDesign({ ...design, min_sample_per_arm: OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR }).problems).not.toContain("min_sample_invalid");
+    expect(validateDesign({ ...design, min_sample_per_arm: 30.5 }).problems).toContain("min_sample_invalid");
+    expect(validateDesign({ ...design, min_sample_per_arm: Number.NaN }).problems).toContain("min_sample_invalid");
     expect(validateDesign({ ...design, registered_at: "ikke-en-tid" }).problems).toContain("time_invalid");
     expect(validateDesign({ ...design, method: "holdout", control_share_bp: 5001 }).problems).toContain("holdout_share_too_large");
     expect(validateDesign({ ...design, method: "holdout", control_share_bp: 5000 }).ok).toBe(true);

@@ -198,11 +198,17 @@ describe("registreringstiden og risikoklassen", () => {
     for (const kind of ["creative", "audience", "landing", "targeting", "other"]) expect(risk(kind), kind).toBe("B");
   });
 
-  it("forventet vindu klemmes til 1-366 dager, utvalgskravet er minst 1", () => {
+  it("forventet vindu klemmes til 1-366 dager", () => {
     expect(projectionOf(buildProjection(source({ windowDays: 400 }))).arms[0]?.decision.expected_window_days).toBe(366);
     expect(projectionOf(buildProjection(source({ windowDays: 0 }))).arms[0]?.decision.expected_window_days).toBe(1);
-    expect(projectionOf(buildProjection(source({ minImpressions: "0" }))).experiment.min_sample_per_arm).toBe(1);
+  });
+
+  it("utvalgskravet fra planen føres uendret fra gulvet (30) og opp; under gulvet hoppes eksperimentet over (aldri hevet til gulvet, aldri senket)", () => {
+    expect(projectionOf(buildProjection(source({ minImpressions: "30" }))).experiment.min_sample_per_arm).toBe(30);
+    expect(projectionOf(buildProjection(source({ minImpressions: "31" }))).experiment.min_sample_per_arm).toBe(31);
     expect(projectionOf(buildProjection(source({ minImpressions: "250000" }))).experiment.min_sample_per_arm).toBe(250_000);
+    expect(projectionOf(buildProjection(source({ minImpressions: "1000000000" }))).experiment.min_sample_per_arm).toBe(1_000_000_000);
+    for (const minImpressions of ["0", "1", "2", "29", "-5", "29.5"]) expect(reason(buildProjection(source({ minImpressions }))), minImpressions).toBe("min_sample_out_of_range");
   });
 });
 

@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OUTCOME_REJECT_REASONS, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
+import { validateDesign } from "../src/causality.ts";
 import * as store from "../src/store.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
 import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
@@ -10,6 +11,12 @@ import { experimentRow, mustInsert, newId } from "./support/raw.ts";
  * WP-EV11 punkt 3 (skriveporten) mot ekte Postgres: positiv kontroll, idempotens (gjentakelse, konflikt, løp), avvisning av hemmeligheter, tillatte kilder, ikke-lærbare rom, forelder-/designsjekk, utledet kausal tillit,
  * revisjon i samme transaksjon og at avslag aldri skriver noe.
  */
+
+// Designvakten pakkes inn (delegerer til den ekte funksjonen, så alle andre tester kjører uendret) slik at én test kan bevise at skrivestien KALLER den og at en avvisning stopper skrivingen.
+vi.mock("../src/causality.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/causality.ts")>();
+  return { ...actual, validateDesign: vi.fn(actual.validateDesign) };
+});
 
 let db: LedgerDb;
 let recorder: OutcomeRecorder;
@@ -131,7 +138,7 @@ describe("idempotens", () => {
     const obsKey = k("obs");
     must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey })));
     must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey })));
-    expect(reason(await recorder.registerExperiment(c, experimentInput({ idempotency_key: experiment.idempotency_key, registered_at: TIMES.registered, status: "closed", min_sample_per_arm: 7 })))).toBe("idempotency_conflict");
+    expect(reason(await recorder.registerExperiment(c, experimentInput({ idempotency_key: experiment.idempotency_key, registered_at: TIMES.registered, status: "closed", min_sample_per_arm: 37 })))).toBe("idempotency_conflict");
     expect(reason(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: decision.idempotency_key, expected_window_days: 9 })))).toBe("idempotency_conflict");
     expect(reason(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey, status: "failed" })))).toBe("idempotency_conflict");
     expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey, treatment: { n: 1000, value: 121 } })))).toBe("idempotency_conflict");
@@ -407,6 +414,39 @@ describe("forelder- og designsjekk", () => {
   it("en beslutning kan ikke være datert mer enn fem minutter frem i tid", async () => {
     expect(reason(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec"), decided_at: "2999-01-01T00:00:00.000Z" })))).toBe("design_invalid");
     must(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec") })));
+  });
+
+  it("utvalgsgulvet (30 per arm) gjelder på skrivestien: 1, 2, 3 og 29 gir invalid_input og ingen rad; 30 og et høyere krav registreres (F-A1)", async () => {
+    const before = await total();
+    for (const bad of [1, 2, 3, 29]) expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), min_sample_per_arm: bad }))), String(bad)).toBe("invalid_input");
+    expect(await total()).toBe(before);
+    for (const ok of [30, 31, 5000]) expect(must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), min_sample_per_arm: ok }))).record.min_sample_per_arm, String(ok)).toBe(ok);
+  });
+
+  it("designvakten (validateDesign) er en ekte port på skrivestien: kalt én gang per NY registrering med eksperimentets id og designet, aldri for en gjentakelse; en avvisning gir design_invalid og ingen rad (F-A1)", async () => {
+    const c = ctx();
+    const guard = vi.mocked(validateDesign);
+    guard.mockClear();
+    const input = experimentInput({ idempotency_key: k("exp") });
+    const first = must(await recorder.registerExperiment(c, input)).record;
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(guard.mock.calls[0]?.[0]).toMatchObject({
+      experiment_id: first.id,
+      method: input.method,
+      control_arm_key: input.control_arm_key,
+      treatment_arm_keys: input.treatment_arm_keys,
+      control_share_bp: input.control_share_bp,
+      min_sample_per_arm: input.min_sample_per_arm,
+      window_start: input.window_start,
+      window_end: input.window_end
+    });
+    expect(typeof guard.mock.calls[0]?.[0]?.registered_at).toBe("string");
+    expect(must(await recorder.registerExperiment(c, input)).replayed).toBe(true);
+    expect(guard).toHaveBeenCalledTimes(1);
+    const before = await total();
+    guard.mockReturnValueOnce({ ok: false, problems: ["no_treatment_arm"], preregistered: false });
+    expect(reason(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp") })))).toBe("design_invalid");
+    expect(await total()).toBe(before);
   });
 });
 

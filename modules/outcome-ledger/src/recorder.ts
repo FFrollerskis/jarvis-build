@@ -26,7 +26,7 @@ import {
   type OutcomeWriteResult
 } from "@jarvis/contracts";
 import { scanStructuredForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
-import { deriveCausalConfidence, type ClaimExperimentFacts } from "./causality.ts";
+import { deriveCausalConfidence, validateDesign, type ClaimExperimentFacts } from "./causality.ts";
 import { isDriverError, mapDatabaseError, OutcomeLedgerError } from "./errors.ts";
 import { canonicalJson, normalizeIso, sha256Hex } from "./json.ts";
 import * as store from "./store.ts";
@@ -65,8 +65,23 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
       const digest = sha256Hex(canonicalJson({ kind: "experiment", ...i, window_start: normalizeIso(i.window_start), window_end: normalizeIso(i.window_end), registered_at: i.registered_at === undefined ? null : normalizeIso(i.registered_at) }));
       const existing = await store.findExperimentByKey(client, scope, i.idempotency_key);
       if (existing !== null) return replayOrConflict(existing, digest, "register_experiment", "experiment");
+      // Designvakten (utvalgsgulvet, armer, vindu, kontrollandel) er en ekte port på skrivestien, ikke bare en funksjon: uten kallet kunne et design under gulvet eller et holdout med flertallet i kontroll registreres.
+      // Tiden er kun til tidsformsjekken i vakten (selve registreringstidspunktet settes av DB-klokka eller kildens eget); en gjentakelse over er allerede lagret og valideres ikke på nytt.
+      const experimentId = idOf("oex", scope, i.idempotency_key);
+      const design = validateDesign({
+        experiment_id: experimentId,
+        method: i.method,
+        control_arm_key: i.control_arm_key,
+        treatment_arm_keys: i.treatment_arm_keys,
+        control_share_bp: i.control_share_bp,
+        min_sample_per_arm: i.min_sample_per_arm,
+        window_start: i.window_start,
+        window_end: i.window_end,
+        registered_at: i.registered_at ?? new Date().toISOString()
+      });
+      if (!design.ok) throw new OutcomeLedgerError("design_invalid");
       const record = await store.insertExperiment(client, {
-        ...tagged(idOf("oex", scope, i.idempotency_key), scope, c, i.idempotency_key, digest),
+        ...tagged(experimentId, scope, c, i.idempotency_key, digest),
         domain: i.domain, method: i.method, control_arm_key: i.control_arm_key, treatment_arm_keys: i.treatment_arm_keys, control_share_bp: i.control_share_bp, min_sample_per_arm: i.min_sample_per_arm,
         primary_metric_key: i.primary_metric_key, primary_metric_kind: i.primary_metric_kind, expected_direction: i.expected_direction, window_start: normalizeIso(i.window_start), window_end: normalizeIso(i.window_end),
         registered_at: i.registered_at === undefined ? null : normalizeIso(i.registered_at), status: i.status

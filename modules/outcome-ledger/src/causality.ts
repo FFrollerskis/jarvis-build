@@ -1,6 +1,8 @@
 import {
   OUTCOME_CONFIDENCE_LEVEL,
   OUTCOME_CONTROLLED_METHODS,
+  OUTCOME_MIN_EVENTS_PER_ARM,
+  OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_Z_95,
   type OutcomeArmSummary,
   type OutcomeAssessment,
@@ -21,12 +23,14 @@ import { sha256Hex } from "./json.ts";
 /**
  * WP-EV11 punkt 4 (PCF-6-10): KAUSALITETS- OG PÅSTANDSVAKTEN. Rene funksjoner: ingen klokke, ingen tilfeldighet, ingen I/O (kun en deterministisk hash fra `node:crypto`). Samme input gir ALLTID samme tekst.
  *
- * `improved` gis KUN når ALT gjelder: metode ab_test eller holdout; eksperimentet ble registrert FØR første målevindu startet; kontroll-/holdout-arm finnes og n >= `min_sample_per_arm` i BEGGE armer; intervallet utelukker 0 i forventet retning;
- * datakvalitet ok; kilde `deterministic`; observasjonen er ikke erstattet av en nyere; og eksperimentet er LUKKET (fast horisont: et midlertidig blikk på et løpende eksperiment er ikke en påstand). `control_period` og `none` gir aldri mer enn `observed_after`.
+ * `improved` gis KUN når ALT gjelder: metode ab_test eller holdout; eksperimentet ble registrert FØR første målevindu startet; kontroll-/holdout-arm finnes og n >= det strengeste av `min_sample_per_arm` og gulvet (30) i BEGGE armer, med minst 5 treff og 5 bom per arm
+ * for andeler og en standardfeil over 0 for snitt; intervallet utelukker 0 i forventet retning (for andeler OGSÅ z-testen med felles andel: uenighet er `estimators_disagree`); datakvalitet ok; kilde `deterministic`; observasjonen er ikke erstattet av
+ * en nyere; og eksperimentet er LUKKET (fast horisont: et midlertidig blikk på et løpende eksperiment er ikke en påstand). `control_period` og `none` gir aldri mer enn `observed_after`.
  * En observasjon som ikke oppfyller kravene faller NED (aldri opp): til `observed_after` (tallene finnes, men effekten er ikke kontrollert isolert) eller `insufficient_evidence` (tallene bærer ikke en påstand).
  *
  * ÆRLIG GRENSE (NOT VERIFIED, eierens gjennomgang): estimatoren er en fast 95 %-Wald-test for differansen (samme formel som vekst-modulens `twoProportionTest`); den korrigerer ikke for flere sammenligninger og er ikke en t-test for små utvalg. Det er
- * `min_sample_per_arm` og kravet om et lukket, forhåndsregistrert eksperiment som holder påstanden konservativ.
+ * gulvet, kravet om hendelser per arm, estimatorenes enighet og kravet om et lukket, forhåndsregistrert eksperiment som holder påstanden konservativ, ikke en eksakt test: selv ved 30 per arm kan en påstand komme der Fishers eksakte test ikke
+ * ville gitt den (omfanget står i runbooken), og lagerets egen flerhetskorreksjon er `DEFERRED` (eierpunkt E7).
  */
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -71,7 +75,7 @@ export function validateDesign(design: DesignInput): DesignReport {
   if (design.treatment_arm_keys.includes(design.control_arm_key)) problems.push("control_is_treatment");
   if (!Number.isInteger(design.control_share_bp) || design.control_share_bp < 1 || design.control_share_bp > 9999) problems.push("share_out_of_range");
   else if (design.method === "holdout" && design.control_share_bp > HOLDOUT_MAX_CONTROL_SHARE_BP) problems.push("holdout_share_too_large");
-  if (!Number.isInteger(design.min_sample_per_arm) || design.min_sample_per_arm < 1) problems.push("min_sample_invalid");
+  if (!Number.isInteger(design.min_sample_per_arm) || design.min_sample_per_arm < OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR) problems.push("min_sample_invalid");
   const preregistered = !problems.includes("time_invalid") && registered < start;
   return { ok: problems.length === 0, problems, preregistered };
 }
@@ -115,8 +119,30 @@ export function estimateEffect(input: { readonly kind: OutcomeMetricKind; readon
   }
   // mean: utvalgsstandardavvik krever n >= 2 og et oppgitt standardavvik i begge armer.
   if (treatment.n < 2 || control.n < 2 || treatment.spread === undefined || control.spread === undefined) return { ok: false, reason: "no_numbers" };
-  const se = Math.sqrt((treatment.spread * treatment.spread) / treatment.n + (control.spread * control.spread) / control.n);
+  const se = welchSe(treatment, control);
   return { ok: true, effect: interval(treatment.value - control.value, se) };
+}
+
+/** Standardfeilen for differansen av to snitt (Welch): sqrt(sd1^2/n1 + sd2^2/n2). Kalleren har sjekket at begge standardavvik er oppgitt. */
+function welchSe(treatment: OutcomeArmSummary, control: OutcomeArmSummary): number {
+  const t = treatment.spread as number;
+  const c = control.spread as number;
+  return Math.sqrt((t * t) / treatment.n + (c * c) / control.n);
+}
+
+/**
+ * z-verdien for differansen av to andeler med FELLES (samlet) andel i standardfeilen: nøyaktig vekst-modulens `twoProportionTest` (pooled = (x1 + x2) / (n1 + n2), se = sqrt(pooled (1 - pooled) (1/n1 + 1/n2)), z = (p1 - p2) / se, 0 når se er 0).
+ * Wald-intervallet over bruker HVER arms egen andel; de to er ulike estimatorer og er ikke enige i grensetilfeller (Wald alene eller samlet varians alene kan utelukke 0). Vakten krever at begge utelukker 0 (`estimators_disagree` ellers).
+ * `null` når tallene ikke kan brukes (tomt utvalg, treff under 0 eller over n).
+ */
+export function pooledProportionZ(treatment: OutcomeArmSummary, control: OutcomeArmSummary): number | null {
+  if (!(treatment.n > 0) || !(control.n > 0)) return null;
+  if (treatment.value < 0 || control.value < 0 || treatment.value > treatment.n || control.value > control.n) return null;
+  const p1 = treatment.value / treatment.n;
+  const p2 = control.value / control.n;
+  const pooled = (treatment.value + control.value) / (treatment.n + control.n);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / treatment.n + 1 / control.n));
+  return se === 0 ? 0 : (p1 - p2) / se;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -165,10 +191,27 @@ interface Gates {
 
 const isControlled = (method: OutcomeCausalMethod): boolean => (OUTCOME_CONTROLLED_METHODS as readonly string[]).includes(method);
 
+/** Minst `OUTCOME_MIN_EVENTS_PER_ARM` treff OG like mange bom i armen (andeler): uten det bærer ikke en normaltilnærming en påstand. En ikke-endelig verdi teller aldri som nok. */
+const hasEnoughEvents = (arm: OutcomeArmSummary): boolean => arm.value >= OUTCOME_MIN_EVENTS_PER_ARM && arm.n - arm.value >= OUTCOME_MIN_EVENTS_PER_ARM;
+
+/**
+ * Utvalgsporten: n i BEGGE armer er minst det STRENGESTE av designets oppgitte minimum og gulvet (belte: en rad satt inn utenom skriveporten med et lavere minimum blir aldri en påstand under gulvet), og
+ * andeler har minst 5 treff og 5 bom i begge armer, og snitt har en standardfeil over 0 (begge standardavvik 0 gir en intervallbredde på 0, som ville gjort enhver differanse til «signifikant»). Et manglende standardavvik
+ * er IKKE dette: det er `no_numbers` i estimatoren, og en ikke-endelig standardfeil avvises der også.
+ */
+function sampleGate(o: ClaimObservationFacts, declaredMin: number): boolean {
+  const control = o.control;
+  if (control === undefined) return false;
+  const min = Math.max(declaredMin, OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR);
+  if (!(o.treatment.n >= min && control.n >= min)) return false;
+  if (o.metric_kind === "proportion") return hasEnoughEvents(o.treatment) && hasEnoughEvents(control);
+  if (o.metric_kind === "mean" && o.treatment.spread !== undefined && control.spread !== undefined) return welchSe(o.treatment, control) !== 0;
+  return true;
+}
+
 function gatesOf(input: ClaimInput): Gates {
   const { observation: o, experiment: e } = input;
   const designPresent = e !== null && e.method === o.method;
-  const min = designPresent ? e.min_sample_per_arm : Number.POSITIVE_INFINITY;
   const controlPresent = o.control !== undefined;
   const registered = designPresent ? Date.parse(e.registered_at) : Number.NaN;
   const firstWindow = designPresent ? Math.min(Date.parse(e.window_start), Date.parse(o.window_start)) : Number.NaN;
@@ -178,7 +221,7 @@ function gatesOf(input: ClaimInput): Gates {
     qualityOk: o.data_quality === "ok",
     metricSupported: o.metric_kind !== "ratio_of_sums",
     controlPresent,
-    sampleOk: controlPresent && o.treatment.n >= min && (o.control as OutcomeArmSummary).n >= min,
+    sampleOk: designPresent && sampleGate(o, e.min_sample_per_arm),
     trustOk: o.source_trust === "deterministic",
     preregistered: Number.isFinite(registered) && Number.isFinite(firstWindow) && registered < firstWindow,
     closed: designPresent && e.status === "closed"
@@ -207,7 +250,8 @@ function assessment(claim: OutcomeClaim, reason: OutcomeClaimReason, confidence:
 
 /**
  * PÅSTANDEN (utledet, aldri lagret). Rekkefølgen er en stige som bare faller NED: erstattet/ubrukelig utfall, uten tall, uten kontrollert design (`observed_after`), og for kontrollerte design:
- * avbrutt, datakvalitet, ikke-støttet metrikk, manglende kontroll, for lite utvalg, ikke-deterministisk kilde, ikke forhåndsregistrert, ikke lukket, og først DERETTER selve intervallet.
+ * avbrutt, datakvalitet, ikke-støttet metrikk, manglende kontroll, for lite utvalg (gulv, hendelser, standardfeil), ikke-deterministisk kilde, ikke forhåndsregistrert, ikke lukket, og først DERETTER selve intervallet
+ * (for andeler med estimatorenes enighet som siste port: `estimators_disagree`).
  */
 export function classifyClaim(input: ClaimInput): OutcomeAssessment {
   const o = input.observation;
@@ -238,6 +282,13 @@ export function classifyClaim(input: ClaimInput): OutcomeAssessment {
   const { effect } = estimate;
   const direction = (input.experiment as ClaimExperimentFacts).expected_direction;
   const excludesZero = effect.ci_low > 0 || effect.ci_high < 0;
+  if (o.metric_kind === "proportion") {
+    // To estimatorer for samme sammenligning: en påstand (i begge retninger) krever at BEGGE utelukker 0, og at begge er enige om at 0 ikke er utelukket for «ingen påviselig endring».
+    // Uenighet er et grensetilfelle som ikke bærer en retningspåstand: tallene er der, men påstanden er det ikke.
+    const z = pooledProportionZ(o.treatment, o.control as OutcomeArmSummary);
+    const pooledExcludesZero = z !== null && Math.abs(z) > OUTCOME_Z_95;
+    if (excludesZero !== pooledExcludesZero) return assessment("insufficient_evidence", "estimators_disagree", confidence, controlledEvidence, effect);
+  }
   if (!excludesZero) return assessment("no_detectable_change", "interval_includes_zero", confidence, controlledEvidence, effect);
   const gotBetter = direction === "increase" ? effect.ci_low > 0 : effect.ci_high < 0;
   return assessment(gotBetter ? "improved" : "worsened", "controlled_effect", confidence, controlledEvidence, effect);

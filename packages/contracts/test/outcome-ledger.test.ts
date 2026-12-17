@@ -23,6 +23,8 @@ import {
   OUTCOME_LEDGER_CONTRACT_VERSION,
   OUTCOME_LEDGER_TABLES,
   OUTCOME_METRIC_KINDS,
+  OUTCOME_MIN_EVENTS_PER_ARM,
+  OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_NON_LEARNABLE_SPACES,
   OUTCOME_REJECT_REASONS,
   OUTCOME_RETENTION_DEFAULT_DAYS,
@@ -241,6 +243,14 @@ describe("strengt: ukjente felt, fritekst og ikke-endelige tall avvises", () => 
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, treatment: { n: 1.5, value: 1 } }).success).toBe(false);
     expect(OutcomeObservationInputSchema.safeParse({ ...observationInput, treatment: { n: -1, value: 0 } }).success).toBe(false);
     expect(OutcomeTrackRecordSchema.safeParse({ key: { domain: "ads", decision_kind: "kk", strategy_key: "ss" }, observations: Number.NaN, claims: { improved: 0, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 }, controlled_improved: 0, negative_observed: 0, trust_signal: "hold" }).success).toBe(false);
+  });
+
+  it("minste utvalg per arm: gulvet er 30 (D-497, ett utvalg under det bærer ingen normaltilnærming) og taket er 1 000 000 000", () => {
+    expect(OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR).toBe(30);
+    expect(OUTCOME_MIN_EVENTS_PER_ARM).toBe(5);
+    for (const [n, ok] of [[0, false], [1, false], [2, false], [3, false], [29, false], [29.5, false], [30, true], [31, true], [1_000_000_000, true], [1_000_000_001, false]] as const) {
+      expect(OutcomeExperimentInputSchema.safeParse({ ...experimentInput, min_sample_per_arm: n }).success, String(n)).toBe(ok);
+    }
   });
 
   it("lagrede poster er strenge og krever hele merkingen (person, tenant, rom, kilde, task, økt)", () => {

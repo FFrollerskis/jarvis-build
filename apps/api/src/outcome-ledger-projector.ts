@@ -3,6 +3,7 @@ import type pg from "pg";
 import { z } from "zod";
 import {
   OUTCOME_ID_FORMAT,
+  OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR,
   OUTCOME_REJECT_REASONS,
   OUTCOME_SLUG_FORMAT,
   type OutcomeArmSummary,
@@ -45,7 +46,7 @@ export const SUBJECT_KIND = "experiment_variant";
 export const PROJECTOR_SPACE = "business" as const;
 /** Høyst så mange eksperimenter per tenant per kjøring (de nyeste utfallene først). Taket er synlig i oppsummeringen (`capped`), aldri en stille avkorting. */
 export const MAX_EXPERIMENTS_PER_TENANT_RUN = 200;
-/** Lagerets øvre grense for `min_sample_per_arm` (kontrakten); en plan med et høyere krav kan ikke føres uten å svekke kravet, så den hoppes over. */
+/** Lagerets øvre grense for `min_sample_per_arm` (kontrakten); en plan med et høyere krav kan ikke føres uten å svekke kravet, så den hoppes over (det samme gjelder et krav under gulvet, `OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR`). */
 const MAX_MIN_SAMPLE = 1_000_000_000;
 /** Lagerets øvre grense for behandlingsarmer per eksperiment (kontrakten). */
 const MAX_TREATMENT_ARMS = 8;
@@ -180,8 +181,9 @@ export function buildProjection(source: GrowthSource): BuildResult {
   if (treatments.length > MAX_TREATMENT_ARMS) return skip("too_many_arms");
   const known = new Map(source.variants.map((v) => [v.variant_id, v]));
   for (const v of evaluation.variants) if (!known.has(v.variant_id)) return skip("variant_missing");
-  const minSample = Math.max(1, Number(plan.min_impressions));
-  if (!Number.isSafeInteger(minSample) || minSample > MAX_MIN_SAMPLE) return skip("min_sample_out_of_range");
+  // Planens eget krav føres uendret eller ikke i det hele tatt: et krav under lagerets gulv (30 per arm) heves ALDRI stille til gulvet (lageret ville da hevde et strengere design enn det kilden registrerte), og et krav over taket kan ikke føres.
+  const minSample = Number(plan.min_impressions);
+  if (!Number.isSafeInteger(minSample) || minSample < OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR || minSample > MAX_MIN_SAMPLE) return skip("min_sample_out_of_range");
   const keys = [control.variant_key, ...treatments.map((t) => t.variant_key)];
   const ids = [source.experiment_id, source.outcome.id, ...evaluation.variants.map((v) => v.variant_id)];
   const composed = [`grw-exp:${source.experiment_id}`, ...treatments.flatMap((t) => [`grw-dec:${source.experiment_id}:${t.variant_key}`, `grw-obs:${source.outcome.id}:${t.variant_key}`])];

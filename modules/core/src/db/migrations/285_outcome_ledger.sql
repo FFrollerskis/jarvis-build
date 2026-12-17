@@ -79,7 +79,7 @@ CREATE TABLE outcome_ledger_experiments (
     AND NOT (control_arm_key = ANY (treatment_arm_keys))
   ),
   CONSTRAINT outcome_ledger_experiments_share_ck CHECK (control_share_bp BETWEEN 1 AND 9999),
-  CONSTRAINT outcome_ledger_experiments_min_sample_ck CHECK (min_sample_per_arm BETWEEN 1 AND 1000000000),
+  CONSTRAINT outcome_ledger_experiments_min_sample_ck CHECK (min_sample_per_arm BETWEEN 30 AND 1000000000),
   CONSTRAINT outcome_ledger_experiments_metric_ck CHECK (primary_metric_key ~ '^[a-z][a-z0-9_.-]{1,63}$'),
   CONSTRAINT outcome_ledger_experiments_metric_kind_ck CHECK (primary_metric_kind IN ('proportion', 'mean', 'ratio_of_sums')),
   CONSTRAINT outcome_ledger_experiments_direction_ck CHECK (expected_direction IN ('increase', 'decrease')),

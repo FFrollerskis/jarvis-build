@@ -128,7 +128,8 @@ export const OUTCOME_CLAIM_REASONS = Object.freeze([
   "experiment_not_closed",
   "outcome_unusable",
   "interval_includes_zero",
-  "no_numbers"
+  "no_numbers",
+  "estimators_disagree"
 ] as const);
 export type OutcomeClaimReason = (typeof OUTCOME_CLAIM_REASONS)[number];
 export const OutcomeClaimReasonSchema = z.enum(OUTCOME_CLAIM_REASONS);
@@ -162,6 +163,15 @@ export const OUTCOME_RETENTION_MAX_DAYS = 3650;
 /** Fast konfidensnivå (95 %). Z-verdien er `normalQuantile(0.975)` i vekst-modulen; likheten er pinnet av en kryss-test i `apps/api/test`. */
 export const OUTCOME_CONFIDENCE_LEVEL = 0.95;
 export const OUTCOME_Z_95 = 1.959963984540054;
+
+/**
+ * GULVET for utvalget per arm (D-497, tatt av lead etter review): under 30 enheter per arm bærer verken Wald-intervallet eller z-testen en påstand (normaltilnærmingen). `min_sample_per_arm` kan ikke oppgis lavere (zod, CHECK i migrasjon 285),
+ * og vakten bruker det STRENGESTE av det oppgitte minimumet og gulvet (belte: også en rad satt inn utenom skriveporten blir aldri en påstand under gulvet). ÆRLIG GRENSE: selv ved 30 per arm er Wald-intervallet for andeler anti-konservativt;
+ * gulvet fjerner det grove (n = 1-3), ikke alt (omfanget står i runbooken).
+ */
+export const OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR = 30;
+/** For andeler: minst så mange treff OG bom per arm før vakten gir en påstand (n·p >= 5 og n·(1-p) >= 5, den vanlige regelen for normaltilnærming av en andel). */
+export const OUTCOME_MIN_EVENTS_PER_ARM = 5;
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Formater (låst: ingen fritekst i noe som lagres eller sendes)
@@ -232,7 +242,8 @@ const ExperimentFields = {
   treatment_arm_keys: z.array(SlugSchema).min(1).max(8),
   /** Andelen enheter som blir i kontroll-/holdout-armen, i basispoeng (1-9999). Resten deles likt på behandlingsarmene. */
   control_share_bp: z.number().int().min(1).max(9999),
-  min_sample_per_arm: z.number().int().min(1).max(1_000_000_000),
+  /** Minst `OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR` (30) per arm; se konstanten. */
+  min_sample_per_arm: z.number().int().min(OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR).max(1_000_000_000),
   primary_metric_key: SlugSchema,
   primary_metric_kind: OutcomeMetricKindSchema,
   expected_direction: OutcomeDirectionSchema,

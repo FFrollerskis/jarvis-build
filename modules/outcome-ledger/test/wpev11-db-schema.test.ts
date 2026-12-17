@@ -167,12 +167,12 @@ describe("immutabilitet og statusen fremover", () => {
     const id = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ idempotency_key: "imm-exp-cols" }));
     await sandbox(app, async () => {
       for (const column of ["min_sample_per_arm", "domain", "registered_at", "window_start", "idempotency_key", "tenant_id"]) {
-        const value = column === "min_sample_per_arm" ? 5 : column === "registered_at" || column === "window_start" ? "2026-01-01T00:00:00Z" : column === "tenant_id" ? TENANT_B : "x";
+        const value = column === "min_sample_per_arm" ? 50 : column === "registered_at" || column === "window_start" ? "2026-01-01T00:00:00Z" : column === "tenant_id" ? TENANT_B : "x";
         expectFailure(await tryQuery(app, `UPDATE outcome_ledger_experiments SET ${column} = $2 WHERE id = $1`, [id, value]), "42501");
       }
     }, { tenant: TENANT_A, spaces: "business" });
     await sandbox(admin, async () => {
-      expectFailure(await tryQuery(admin, "UPDATE outcome_ledger_experiments SET min_sample_per_arm = 5 WHERE id = $1", [id]), "OL001", "bare statusendring");
+      expectFailure(await tryQuery(admin, "UPDATE outcome_ledger_experiments SET min_sample_per_arm = 50 WHERE id = $1", [id]), "OL001", "bare statusendring");
       expectFailure(await tryQuery(admin, "UPDATE outcome_ledger_experiments SET recorded_at = '2000-01-01' WHERE id = $1", [id]), "OL001");
     });
   });
@@ -250,6 +250,8 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       ["andel 0", { control_share_bp: 0 }, "outcome_ledger_experiments_share_ck"],
       ["andel 10000", { control_share_bp: 10000 }, "outcome_ledger_experiments_share_ck"],
       ["minste utvalg 0", { min_sample_per_arm: 0 }, "outcome_ledger_experiments_min_sample_ck"],
+      ["minste utvalg 1", { min_sample_per_arm: 1 }, "outcome_ledger_experiments_min_sample_ck"],
+      ["minste utvalg 29 (rett under gulvet)", { min_sample_per_arm: 29 }, "outcome_ledger_experiments_min_sample_ck"],
       ["minste utvalg over tak", { min_sample_per_arm: 1_000_000_001 }, "outcome_ledger_experiments_min_sample_ck"],
       ["metrikknøkkel", { primary_metric_key: "CTR" }, "outcome_ledger_experiments_metric_ck"],
       ["metrikkslag", { primary_metric_kind: "median" }, "outcome_ledger_experiments_metric_kind_ck"],
@@ -261,6 +263,9 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
     ];
     await sandbox(admin, async () => {
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow())).toBeNull();
+      // grensene som SKAL slippe inn: gulvet (30) og taket
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 30 })), "gulvet er inklusivt").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 1_000_000_000 })), "taket er inklusivt").toBeNull();
       for (const [label, over, constraint] of cases) {
         const failure = await tryInsert(admin, "outcome_ledger_experiments", experimentRow(over));
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
