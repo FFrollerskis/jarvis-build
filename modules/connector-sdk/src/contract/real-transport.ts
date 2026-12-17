@@ -376,6 +376,47 @@ function formatArg(arg: unknown): string {
 }
 
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
+type ConsoleMethod = (typeof CONSOLE_METHODS)[number];
+type ConsoleFn = (...args: unknown[]) => void;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Prosessnivå: global fetch og console finnes ÉN gang per prosess, så avlyttingen og originalene holdes her og ikke per bro
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Én teller for alle flighter og ÉN original av hver (fetch og console), tatt når den første flighten starter og gjenopprettet først når den siste er ferdig, uansett start- og sluttrekkefølge og uansett om en flight feiler.
+ * Bare én bro (`owner`) kan ha flighter oppe av gangen: en annen bro nektes (`real_transport_bridge_concurrent_flight`) FØR noe globalt røres. To broer ville ellers delt samme `globalThis.fetch` og enten sett hverandres verden eller
+ * gjenopprettet den ekte fetch midt i den andres flyt.
+ */
+interface ProcessHook {
+  readonly owner: symbol;
+  flights: number;
+  readonly originalFetch: typeof fetch;
+  readonly originalConsole: ReadonlyArray<readonly [ConsoleMethod, ConsoleFn]>;
+}
+let processHook: ProcessHook | undefined;
+
+function enterProcessHook(owner: symbol, interceptor: typeof fetch, capture: ConsoleFn): void {
+  if (processHook !== undefined && processHook.owner !== owner) throw new Error("real_transport_bridge_concurrent_flight");
+  if (processHook === undefined) {
+    const sink = console as unknown as Record<ConsoleMethod, ConsoleFn>;
+    processHook = { owner, flights: 0, originalFetch: globalThis.fetch, originalConsole: CONSOLE_METHODS.map((m) => [m, sink[m]] as const) };
+    globalThis.fetch = interceptor;
+    for (const m of CONSOLE_METHODS) sink[m] = capture;
+  }
+  processHook.flights += 1;
+}
+
+function leaveProcessHook(): void {
+  const hook = processHook;
+  if (hook === undefined) return;
+  hook.flights -= 1;
+  if (hook.flights > 0) return;
+  processHook = undefined;
+  globalThis.fetch = hook.originalFetch;
+  const sink = console as unknown as Record<ConsoleMethod, ConsoleFn>;
+  for (const [m, original] of hook.originalConsole) sink[m] = original;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Broen
@@ -435,6 +476,13 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
     if (isAborted(signal)) throw abortError();
     const method = (init?.method ?? (typeof input === "object" && input !== null && "method" in input ? String((input as { method: unknown }).method) : "GET")).toUpperCase();
     const mySeq = (seq += 1);
+    // Bare et kall som hører til en AKTIV flight i denne broen tjenes: et kall utenfra (eller fra en flight som allerede er ferdig) er et brudd og når aldri verdenen, så det ikke kan endre dens tilstand eller telle som en leverandørforespørsel.
+    const flight = flightScope.getStore();
+    if (flight === undefined || !flights.includes(flight)) {
+      violationList.push(`outside_flight ${method} ${url.hostname}`);
+      requestRecords.push({ seq: mySeq, host: url.hostname, method, path: url.pathname, status: null, credential_in_header: false });
+      throw new Error("real_transport_bridge_fetch_outside_flight");
+    }
     if (!world.hosts.includes(url.hostname)) {
       violationList.push(`${method} ${url.hostname}`);
       requestRecords.push({ seq: mySeq, host: url.hostname, method, path: url.pathname, status: null, credential_in_header: false });
@@ -443,7 +491,7 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
     providerCallCount += 1;
     // Feilinjeksjonen treffer forespørselen kittet prøver. En lese-handling har bare lese-forespørsler og feiler på alle. En skrive-handling prøves på SKRIVINGEN: gatewayens preflight-/readback-lesinger (GET) svarer normalt, ellers ville en 5xx eller et
     // tidsavbrudd på en lesing stanse kallet FØR mutasjonen og skjule akkurat det kittet måler (et utfall som er ukjent etter at mutasjonen ble sendt). Et leverandør-AVBRUDD (alle forespørsler feiler) er et annet scenario og er ikke det sjekkene beskriver.
-    const activeFault: Fault | null = fault !== null && (method !== "GET" && method !== "HEAD" || flightScope.getStore()?.readOnly === true) ? fault : null;
+    const activeFault: Fault | null = fault !== null && (method !== "GET" && method !== "HEAD" || flight.readOnly) ? fault : null;
     const headers: Record<string, string> = {};
     let credentialInHeader = false;
     new Headers(init?.headers).forEach((value, name) => {
@@ -474,22 +522,12 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
   };
   let seedText: string | null = null;
 
-  let depth = 0;
-  let savedFetch: typeof fetch | undefined;
-  const withVendorFetch = async <T>(run: () => Promise<T>): Promise<T> => {
-    if (depth === 0) { savedFetch = globalThis.fetch; globalThis.fetch = interceptedFetch as typeof fetch; }
-    depth += 1;
-    try { return await run(); } finally {
-      depth -= 1;
-      if (depth === 0 && savedFetch !== undefined) { globalThis.fetch = savedFetch; savedFetch = undefined; }
-    }
-  };
-
-  const withConsoleCapture = async <T>(run: () => Promise<T>): Promise<T> => {
-    const sink = console as unknown as Record<string, (...args: unknown[]) => void>;
-    const originals = CONSOLE_METHODS.map((m) => [m, sink[m]!] as const);
-    for (const [m] of originals) sink[m] = (...args: unknown[]): void => { observations.logs.push(args.map(formatArg).join(" ").slice(0, 2000)); };
-    try { return await run(); } finally { for (const [m, fn] of originals) sink[m] = fn; }
+  const owner = Symbol(manifest.identity.id);
+  const capture: ConsoleFn = (...args: unknown[]): void => { observations.logs.push(args.map(formatArg).join(" ").slice(0, 2000)); };
+  /** Avlytter global fetch og console mens `run` pågår (prosessnivå, se `ProcessHook`); nektes hvis en annen bro har en flight oppe. */
+  const withProcessHook = async <T>(run: () => Promise<T>): Promise<T> => {
+    enterProcessHook(owner, interceptedFetch as typeof fetch, capture);
+    try { return await run(); } finally { leaveProcessHook(); }
   };
 
   const collectAudit = async (): Promise<void> => {
@@ -563,7 +601,7 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
     const onAbort = (): void => { flight.kitAborted = true; };
     request.signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const result = await flightScope.run(flight, () => withVendorFetch(() => withConsoleCapture(() => execute(request, provision))));
+      const result = await flightScope.run(flight, () => withProcessHook(() => execute(request, provision)));
       await collectAudit();
       return result;
     } finally {
