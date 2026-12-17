@@ -1,0 +1,22 @@
+{
+  "name": "@jarvis/outcome-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (beslutning, handling, observasjon) med kausalitets- og påstandsvakt, erfaringshistorikk (rådgivende), personvernarv, eksport og oppbevaring. DORMANT bak JARVIS_EV_OUTCOME_LEDGER.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./writer": "./src/writer.ts"
+  },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

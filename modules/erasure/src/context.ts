@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { serializeMemorySpaces } from "@jarvis/contracts";
+import { OUTCOME_LEARNABLE_SPACES, serializeMemorySpaces } from "@jarvis/contracts";
 
 /**
  * RLS-kontekst-helpers for erasure (docs/DATA_ERASURE.md §3). Speiler
@@ -41,6 +41,15 @@ export function partitionSpaces(spaces: readonly string[]): { rest: string[]; he
   const health = spaces.filter((s) => s === "health");
   const rest = spaces.filter((s) => s !== "health");
   return { rest, health };
+}
+
+/**
+ * WP-EV11 (F-A10): de LÆRBARE rommene tenanten IKKE har en `memory_spaces`-rad for. Utfallslageret har ingen fremmednøkkel til `memory_spaces`, og skriveren sjekker bare at rommet er lærbart (`OUTCOME_LEARNABLE_SPACES`), så lageret kan ha rader i et rom
+ * som `tenantSpaces` ikke lister. RLS-konteksten tenant- og person-scope bygger av `tenantSpaces` gir da 0 rader der (ikke en feil), og radene overlevde slettingen. Slettingen tar derfor disse rommene i et eget pass, kun for lagerets fire tabeller og med ÉTT
+ * rom per RLS-kontekst (aldri blandet). Et rom er aldri både kjent og med i dette passet, så ingen rad telles to ganger. `health` og `guest` er aldri lærbare og er aldri med.
+ */
+export function ledgerOnlySpaces(knownSpaces: readonly string[]): string[] {
+  return OUTCOME_LEARNABLE_SPACES.filter((space) => !knownSpaces.includes(space));
 }
 
 export async function tenantSpaces(client: pg.PoolClient, tenantId: string): Promise<string[]> {

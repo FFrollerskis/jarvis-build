@@ -30,6 +30,7 @@
     "@jarvis/memory": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
     "@jarvis/operations": "workspace:*",
+    "@jarvis/outcome-ledger": "workspace:*",
     "@jarvis/owner-controls": "workspace:*",
     "@jarvis/policy": "workspace:*",
     "@jarvis/product": "workspace:*",

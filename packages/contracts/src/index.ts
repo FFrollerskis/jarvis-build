@@ -55,3 +55,5 @@ export * from "./learning-events.ts";
 export * from "./task-family.ts";
 // WP-CI0 (HF6 CI-0, §2/§18, H6-CI41): fase- og portvakten (CI-0..CI-11). DORMANT: `ciPhaseReadiness` svarer alltid activation_decision false.
 export * from "./learning-phases.ts";
+// WP-EV11 (HF2 EV-11, PCF-6-10): utfalls- og evidenslageret (lukkede ordforråd, poster uten fritekst, lese- og skriveporter, tverr-rom deny-all). DORMANT bak JARVIS_EV_OUTCOME_LEDGER. Importerer aldri modulen.
+export * from "./outcome-ledger.ts";
