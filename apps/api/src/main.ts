@@ -176,6 +176,7 @@ import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { buildOidcWiring } from "./oidc-wiring.ts";
+import { createOwnerUiWiring } from "./owner-ui/wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
@@ -1700,6 +1701,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider });
   if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
   if (oidcWiring.state === "invalid_config") process.exit(1);
+  // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`), api-only og DORMANT. Uten `JARVIS_OWNER_UI=on` bygges ingenting (identisk med main). Begge flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`): wiringen leser `stepUpGate.env` (aldri `process.env`), så de har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.
+  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null });
+  if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1797,7 +1801,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-G1 (D-463, UA-7): webhook-rutene finnes KUN med JARVIS_COMMS_WEBHOOKS og eier-rutene /comms/* KUN med JARVIS_COMMS_OUTBOUND=on (uten flaggene er `comms` ikke satt = 404, identisk med main).
     ...(commsApiDeps ? { comms: commsApiDeps } : {}),
     // WP-MC1a: OIDC-rutene finnes KUN med JARVIS_OIDC=on og gyldig konfigurasjon (ellers 404, identisk med main).
-    ...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {})
+    ...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {}),
+    // WP-UI1 (UI1a): `GET /owner` og `POST /owner/surfaces` finnes KUN med JARVIS_OWNER_UI=on (og enforce); ellers 404, identisk med main.
+    ...(ownerUi.api !== null ? { ownerUi: ownerUi.api } : {})
   };
   // D-416: lever ferdige bakgrunnsjobber tilbake til samtalen (nøyaktig én gang). Feil logges, stopper aldri prosessen.
   setInterval(
