@@ -31,13 +31,20 @@ const CACHE_CLASS = /(Cache|LRU)$/;
 const WRITE_METHODS = new Set(["set", "add"]);
 const MUTATING_METHODS = new Set(["set", "add", "delete", "clear"]);
 
-/** Alle produksjonsmapper som skannes: `src` under hver pakke i `modules`, `apps` og `packages`. */
+/**
+ * Test-harness-pakker er IKKE produksjonskode og skannes ikke: `modules/system` (SYS1a) holder prosessminne i testprosessene, er `private`, ingen annen pakke avhenger av den og den ligger ikke i noe image.
+ * EKSAKT liste, pinnet av `mc8b-cache-register.test.ts` (en ny pakke her er en synlig, bevisst endring; testen krever også `private` og at ingen annen workspace-pakke avhenger av den).
+ */
+export const TEST_ONLY_PACKAGES: readonly string[] = ["modules/system"];
+
+/** Alle produksjonsmapper som skannes: `src` under hver pakke i `modules`, `apps` og `packages`, unntatt de pinnede test-harness-pakkene (`TEST_ONLY_PACKAGES`). */
 export function productionSourceRoots(): string[] {
   const roots: string[] = [];
   for (const base of ["modules", "apps", "packages"]) {
     const dir = join(ROOT, base);
     if (!existsSync(dir)) continue;
     for (const name of readdirSync(dir).sort()) {
+      if (TEST_ONLY_PACKAGES.includes(`${base}/${name}`)) continue;
       const src = join(dir, name, "src");
       if (existsSync(src) && statSync(src).isDirectory()) roots.push(relative(ROOT, src).split(sep).join("/"));
     }
