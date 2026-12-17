@@ -90,6 +90,7 @@
       { "id": "modules/watchdog/src/backup.ts::<module>.EXACT_POOLS", "key": "pool-proxy-objekt" },
       { "id": "apps/api/src/http-guard.ts::<module>.bodyGuards", "key": "forespørselsobjekt" },
       { "id": "apps/api/src/server.ts::<module>.limiterRegistry", "key": "respons-objekt" },
+      { "id": "apps/browser-gateway/src/browser-engine.ts::PlaywrightBrowserEngine.recycleTargets", "key": "nettleser-objekt (Playwright Browser som skal resirkuleres; ingen data; WP-SECFIX10)" },
       { "id": "apps/voice-gateway/src/limits.ts::ConnectionTracker.tickets", "key": "billett-objekt" },
       { "id": "apps/voice-gateway/src/limits.ts::ProcessSlots.waiters", "key": "venter-objekt" }
     ] },
