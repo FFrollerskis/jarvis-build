@@ -245,9 +245,10 @@ export const HARNESS_AWARE_FILES = [SYSTEM_PRELOAD_FILE, "ops/security/check-con
  * exemptions (each is a test or a test fixture and must name the harness path to classify it): the structure guard
  * (`wpmc13a-structure-guard`: three exact hits, compared as an equal list so any new entry fails), the fake-export baseline (`d396`: the one
  * `FakeWorld`), the key-material surfaces (`wpmc4a-fix1-surfaces`: role `HARNESS` for `owner-device.ts`, which calls no key primitive), the
- * secret-sink baseline (`secret-sink-baseline.json`: the write sites of `system-db.ts`) and the runtime-dependency guard (`d423`: the two
- * pinned test-only imports, and that the harness package is private with no dependents). Exact paths; these files are still checked for a
- * NODE_OPTIONS preload.
+ * secret-sink baseline (`secret-sink-baseline.json`: the write sites of `system-db.ts`), the runtime-dependency guard (`d423`: the two
+ * pinned test-only imports, and that the harness package is private with no dependents) and the MC8b cache-register scanner with its test
+ * (`mc8b-cache-scan.ts`: the pinned, exact list `TEST_ONLY_PACKAGES` of test-only packages whose sources the scan does not count as production
+ * code; `mc8b-cache-register.test.ts`: the test that locks that list). Exact paths; these files are still checked for a NODE_OPTIONS preload.
  */
 export const HARNESS_CONFIG_FILES = [
   "eslint.config.mjs",
@@ -258,7 +259,9 @@ export const HARNESS_CONFIG_FILES = [
   "modules/core/test/d396-fake-export-guard.test.ts",
   "modules/core/test/wpmc4a-fix1-surfaces.test.ts",
   "modules/core/test/fixtures/secret-sink-baseline.json",
-  "packages/contracts/test/d423-runtime-deps-guard.test.ts"
+  "packages/contracts/test/d423-runtime-deps-guard.test.ts",
+  "modules/core/test/support/mc8b-cache-scan.ts",
+  "modules/core/test/mc8b-cache-register.test.ts"
 ];
 /** The harness is named by its preload, its package, its directory, or a relative sibling path from another package (`../../system/src/...`). */
 const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])|(?<![\w.-])(?:\.\.\/)+system\/(?:src|test)\//;
