@@ -40,11 +40,32 @@ describe("D-423: alt `src/` importerer er en runtime-avhengighet (ikke bare devD
     return readdirSync(base).map((n) => join(base, n)).filter((d) => existsSync(join(d, "package.json")) && existsSync(join(d, "src")));
   });
 
+  /**
+   * Testharnessen `modules/system` (WP-SYS1a) importerer `embedded-postgres` og `vitest` fra `src/` og har dem BEVISST som devDependencies: pakken er test-only og
+   * kjøres aldri i et produksjonsbilde. `pnpm install --prod` hopper over devDependencies (api-bildet kopierer `modules/`, men ingen produksjonskode importerer harnessen:
+   * `pnpm check:containment`), og å flytte `embedded-postgres` til `dependencies` ville lagt en stor native Postgres-binær i produksjonsbildet. Unntaket er EKSAKT
+   * disse pakkene (en ny, uerklært import i harnessen feller fortsatt testen), og testen under krever at pakken er privat og at ingen annen arbeidspakke avhenger av den.
+   */
+  const TEST_ONLY_DEV_IMPORTS: Readonly<Record<string, readonly string[]>> = { "modules/system": ["embedded-postgres", "vitest"] };
+
   it("fant arbeidsområder å sjekke", () => {
     expect(roots.length).toBeGreaterThan(20);
   });
 
-  it.each(roots.map((r) => [r.slice(ROOT.length + 1), r] as const))("%s", (_name, dir) => {
+  it("test-only-pakkene (kun harnessen) er private, og ingen annen arbeidspakke avhenger av dem (de kan aldri havne i en kjørende tjeneste)", () => {
+    expect(Object.keys(TEST_ONLY_DEV_IMPORTS)).toEqual(["modules/system"]);
+    for (const rel of Object.keys(TEST_ONLY_DEV_IMPORTS)) {
+      const pkg = JSON.parse(readFileSync(join(ROOT, rel, "package.json"), "utf8")) as { name: string; private?: boolean };
+      expect(pkg.private, `${rel} må være privat`).toBe(true);
+      for (const other of roots) {
+        if (other === join(ROOT, rel)) continue;
+        const text = readFileSync(join(other, "package.json"), "utf8");
+        expect(text.includes(`"${pkg.name}"`), `${other.slice(ROOT.length + 1)} avhenger av test-only-pakken ${pkg.name}`).toBe(false);
+      }
+    }
+  });
+
+  it.each(roots.map((r) => [r.slice(ROOT.length + 1), r] as const))("%s", (name, dir) => {
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, Record<string, string> | string | undefined>;
     const runtime = new Set([...Object.keys((pkg["dependencies"] as Record<string, string>) ?? {}), ...Object.keys((pkg["optionalDependencies"] as Record<string, string>) ?? {}), ...Object.keys((pkg["peerDependencies"] as Record<string, string>) ?? {})]);
     const self = pkg["name"] as string | undefined;
@@ -56,6 +77,6 @@ describe("D-423: alt `src/` importerer er en runtime-avhengighet (ikke bare devD
         missing.add(name);
       }
     }
-    expect([...missing].sort(), `${dir.slice(ROOT.length + 1)}: importert i src/ men ikke i dependencies`).toEqual([]);
+    expect([...missing].sort(), `${dir.slice(ROOT.length + 1)}: importert i src/ men ikke i dependencies`).toEqual([...(TEST_ONLY_DEV_IMPORTS[name] ?? [])]);
   });
 });

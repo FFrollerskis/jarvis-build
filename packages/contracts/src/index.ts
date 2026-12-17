@@ -13,6 +13,8 @@ export * from "./model.ts";
 export * from "./speech.ts";
 export * from "./voice-authority.ts";
 export * from "./session-grant.ts";
+// WP-SECFIX2 (F1-5): enhetsbeviset er en domeneskilt melding bundet til formål (og for innrullering til nøkkelen). ÉN delt, ren meldingsbygger for tjener og klienter.
+export * from "./device-proof.ts";
 export * from "./device-kind.ts";
 export * from "./stepup-binding.ts";
 export * from "./mobility.ts";

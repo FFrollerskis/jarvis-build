@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { join } from "node:path";
 import { validateConfig } from "../../lib/config.mjs";
@@ -30,6 +30,19 @@ export function syntheticInstallationToken(length = 900, seed = 0) {
   const payloadLength = Math.floor((length - head.length - 1) / 2);
   const signatureLength = length - head.length - payloadLength - 1;
   return `${head}${filler(payloadLength, 11)}.${filler(signatureLength, 29)}`;
+}
+
+/**
+ * Skriver vaktfilen (N2) som `setup-network.sh --check` ville gjort. `epochS` overstyrer tidsstempelet, `network` navnet, `raw` hele innholdet,
+ * `mode` tillatelsene (standard 0644: lesbar for alle, skrivbar bare av eier).
+ * @param {string} file
+ * @param {{ epochS?: number, network?: string, raw?: string, mode?: number }} [o]
+ */
+export async function writeGuardFile(file, o = {}) {
+  const content = o.raw ?? `jarvis-job-network-guard v1 ${o.epochS ?? Math.floor(Date.now() / 1000)} ${o.network ?? "jarvis-jobs"}\n`;
+  await rm(file, { force: true });
+  await writeFile(file, content, { mode: o.mode ?? 0o644 });
+  await chmod(file, o.mode ?? 0o644);
 }
 
 /** Ren git med tom config; kaster ved feil. */
@@ -111,7 +124,8 @@ export function apiRequest(socketPath, req = {}) {
  *   tokenTimeoutMs?: number,
  *   testOverrides?: Record<string, unknown>,
  *   beforeStart?: (ctx: { root: string, baseDir: string, fake: ReturnType<typeof createFakeDocker> }) => Promise<void> | void,
- *   autoStart?: boolean
+ *   autoStart?: boolean,
+ *   writeGuard?: boolean
  * }} [options]
  */
 export async function createHarness(options = {}) {
@@ -138,10 +152,17 @@ export async function createHarness(options = {}) {
       origins[slug] = await createBareOrigin(join(root, "remotes", `${slug.replace("/", "__")}.git`), options.origins?.[slug] ?? {});
     }
   }
+  // SECFIX11 N2: vaktfilen for jobbnettverket. I produksjon skrives den av root (`setup-network.sh --check`); her eier testprosessen den
+  // (`guardOwnerUid` = egen uid, KUN via testOverrides). `writeGuard: false` lar en test starte uten fil.
+  const guardDir = join(root, "guard");
+  const guardFile = join(guardDir, "job-network.ok");
+  await mkdir(guardDir, { mode: 0o755 });
+  await chmod(guardDir, 0o755);
+  if (options.writeGuard !== false) await writeGuardFile(guardFile, { network: "jarvis-jobs" });
   const validated = validateConfig({
     version: 1,
     runner: {
-      socket_path: socketPath, token_file: tokenFile, base_dir: baseDir, image: IMAGE_ID, network: "jarvis-jobs",
+      socket_path: socketPath, token_file: tokenFile, base_dir: baseDir, image: IMAGE_ID, network: "jarvis-jobs", network_guard_file: guardFile,
       egress_proxy_url: "http://172.30.77.1:3128", allowed_repos: slugs, git_credentials: gitCredentials,
       sweep_interval_s: 600,
       // Testene bruker noen ekstra, ufarlige navn; standarden i produksjon er KUN ANTHROPIC_API_KEY (testet eksplisitt i config.test.mjs og adversarial.test.mjs).
@@ -164,7 +185,7 @@ export async function createHarness(options = {}) {
     ...(options.credentials ? { credentials: options.credentials } : {}),
     testOverrides: {
       remote,
-      allowFile: options.remote === undefined, skipUidCheck: true, allowAnyOwner: true, authFailureDelayMs: 0,
+      allowFile: options.remote === undefined, skipUidCheck: true, allowAnyOwner: true, authFailureDelayMs: 0, guardOwnerUid: process.getuid?.() ?? 0,
       ...(options.now ? { now: options.now } : {}),
       ...(options.tokenTimeoutMs ? { tokenTimeoutMs: options.tokenTimeoutMs } : {}),
       ...(options.testOverrides ?? {})
@@ -181,6 +202,7 @@ export async function createHarness(options = {}) {
   const exec = (/** @type {string} */ id, /** @type {string[]} */ argv, /** @type {Record<string, unknown>} */ extra = {}) =>
     api({ method: "POST", path: `/v1/jobs/${id}/exec`, body: { argv, ...extra } });
   return {
+    guardFile, guardDir, writeGuard: (/** @type {Parameters<typeof writeGuardFile>[1]} */ o = {}) => writeGuardFile(guardFile, o),
     root, baseDir, socketPath, tokenFile, config: validated.runner, fake, service, origins, logLines, registry, api, createJob, exec,
     token: RUNNER_TOKEN, gitToken: GIT_TOKEN,
     /** Stopper tjenesten og rydder ALT testen laget (A-F9): jobbkataloger (også uryddelige trær), remote-repoer og fake-docker-hjemmet. */

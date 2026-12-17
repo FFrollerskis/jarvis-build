@@ -15,9 +15,9 @@
 //   - Billetten er engangs, kortlevd, bundet til tenant/person (og valgfritt én
 //     device_id), og lagres KUN som SHA-256. Hemmeligheten vises ÉN gang, her.
 //
-// Etter at FØRSTE enhet er innrullert trengs ikke CLI-en igjen: nye enheter og
-// nøkkelrotasjon autoriseres med proof-of-possession fra en enhet som allerede
-// er innrullert (`enrollment.kind = "device_proof"`).
+// Etter at FØRSTE enhet er innrullert trengs ikke CLI-en for å legge til NYE enheter: de autoriseres med proof-of-possession fra en enhet som allerede er innrullert
+// (`enrollment.kind = "device_proof"`). Et bevis kan derimot aldri endre en EKSISTERENDE enhetsrad (heller ikke enhetens egen): nøkkelrotasjon, tapt nøkkel og endret
+// enhetstype krever alltid en NY billett fra denne CLI-en (WP-SECFIX2, regel E1).
 //
 // Bruk:
 //   node --experimental-transform-types src/enroll-ticket-main.ts --kind <type> \

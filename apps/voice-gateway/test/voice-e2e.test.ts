@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import {
   runMigrations
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { signDeviceProof } from "@jarvis/contracts";
 import { MemoryTraceSink, ModelGateway } from "@jarvis/model-gateway";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ScriptedAdapter } from "@jarvis/provider-adapters";
@@ -63,10 +64,12 @@ const identity = {
   memory_space: "personal"
 };
 
-/** Et gyldig enhetsbevis for `identity.device_id`, signert med `deviceKeys`. */
-function deviceProof(): { challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(identity.device_id);
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), deviceKeys.privateKey).toString("base64") };
+/**
+ * Et gyldig enhetsbevis for `identity.device_id`, signert med `deviceKeys`. WP-SECFIX2 (F1-5): beviset er bundet til formålet; standard er `voice_session` (start-meldingen til talegatewayen), `session` kun for tekstkanalens `/session/authorize`.
+ */
+function deviceProof(purpose: "session" | "voice_session" = "voice_session"): { challenge: string; signature: string } {
+  const challenge = devices.issueChallenge(identity.device_id, purpose);
+  return { challenge, signature: signDeviceProof(deviceKeys.privateKey, { purpose, challenge }) };
 }
 
 /**
@@ -78,7 +81,7 @@ async function authorizeChannelSession(channel: string): Promise<{ grantToken: s
   const res = await fetch(`${coreUrl}/session/authorize`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ channel, ...identity, device_proof: deviceProof() })
+    body: JSON.stringify({ channel, ...identity, device_proof: deviceProof("session") })
   });
   const body = (await res.json()) as {
     ok: boolean; session_id?: string; grant?: { grant_token: string }; reason?: string;

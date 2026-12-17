@@ -464,6 +464,8 @@ const WORKER_EXCLUDES = new Set(["JARVIS_BRIEF_HOUR", "JARVIS_BROWSER_GATEWAY_TO
 /** Hva hver tjeneste får videresendt fra operatørens `.env` (interpolasjon `${NAVN:-}` i compose). */
 export const SERVICE_ENV = {
   api: [...CORE_ENV, ...MODEL_ENV, ...CONNECTOR_ENV, ...WEBHOOK_ENV, ...MEDIA_HOME_ENV, ...MESSAGING_AUTOMATION_ENV, ...COMMS_ENV, "LANGFUSE_BASE_URL", "JARVIS_API_PORT", "JARVIS_OPERATIONAL_RETENTION_SWEEP_HOUR", "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
+    // WP-SECFIX2 (F4-4 d): EKSTRA verter der Voice Gateway står når den ikke er på samme vert som siden (CSP `connect-src` på de statiske sidene; sidens egen vert er alltid med). Tom = ingen. Ingen hemmeligheter; kun eksakte verter, aldri jokertegn.
+    "JARVIS_VOICE_GATEWAY_HOSTS",
     // D-433: nød-/utviklingsbryter - API-et tømmer `executive`-køen selv (standard: worker-containeren eier køen).
     "JARVIS_API_DRAINS_EXECUTIVE",
     // EV-1 (D-412): bygg-sha og versjon som selvdiagnosen viser (uten dem vises bygget som UKJENT).
@@ -582,6 +584,8 @@ export const SERVICE_ENV = {
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",
     // D-403: egen Whisper-server (privat adresse) med lokal fallback.
-    "JARVIS_STT_REMOTE_URL", "JARVIS_STT_REMOTE_MODEL", "JARVIS_STT_REMOTE_TIMEOUT_MS", "JARVIS_WHISPER_LANG"],
+    "JARVIS_STT_REMOTE_URL", "JARVIS_STT_REMOTE_MODEL", "JARVIS_STT_REMOTE_TIMEOUT_MS", "JARVIS_WHISPER_LANG",
+    // WP-SECFIX10 (G1-G3): Origin-tillatt-liste for tale-WebSocket (eksakte opprinnelser, kommaseparert), betrodde proxy-adresser for X-Forwarded-For og ekko-vinduet (ms, 0 = av). Ingen hemmeligheter; alle tomme/standard uten verdi.
+    "JARVIS_VOICE_ALLOWED_ORIGINS", "JARVIS_VOICE_TRUSTED_PROXIES", "JARVIS_VOICE_ECHO_WINDOW_MS"],
   browser: ["JARVIS_BROWSER_GATEWAY_TOKEN_SECRET", "JARVIS_BROWSER_GATEWAY_PORT"]
 };

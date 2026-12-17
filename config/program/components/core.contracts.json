@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.17.0",
+    "version": "0.18.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -25,6 +25,8 @@
       "packages/contracts/src/company-lock.ts",
       "packages/contracts/src/connections.ts",
       "packages/contracts/src/device-kind.ts",
+      "packages/contracts/src/device-proof-message.js",
+      "packages/contracts/src/device-proof.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
@@ -50,8 +52,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:473336f15e2c82c2cb9bcc6cd51ca6f20ae13f6e42bd504bde3b10b8de851a9c",
-    "changed_at": "2026-12-16T20:31:02.443Z"
+    "fingerprint": "sha256:5e314ee4f2f3a3e30e3cea9c55631281cec8159d67f43d0ce0e273cfb5d0b279",
+    "changed_at": "2026-12-17T08:48:06.057Z"
   },
   "code_paths": [
     "packages/contracts"

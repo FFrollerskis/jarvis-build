@@ -42,6 +42,8 @@ function makeDeps(extra: Partial<ApiDeps>): ApiDeps {
     },
     identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"] } }) },
     owner: { tenant_id: OWNER_TENANT, person_id: OWNER_PERSON },
+    // WP-SECFIX4: `provision` kalles gjennom nødbremsen (fail closed uten kobling); bryteren er AV her, så ruten oppfører seg som før.
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     ...extra
   } as unknown as ApiDeps;
 }

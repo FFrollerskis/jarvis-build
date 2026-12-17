@@ -1,4 +1,5 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { signDeviceProof } from "@jarvis/contracts";
 
 /**
  * Remediering del 2 (JARVIS-001): test-hjelper som henter et ekte, server-utstedt
@@ -31,12 +32,13 @@ export async function mintGrant(baseUrl: string, subject: GrantSubject, key: Tes
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  const issued = await post("/devices/challenge", { device_id: subject.device_id });
+  // WP-SECFIX2 (F1-5): beviset er bundet til formålet (`session` for `/session/authorize`) via det delte, domeneseparerte formatet.
+  const issued = await post("/devices/challenge", { device_id: subject.device_id, purpose: "session" });
   const challenge = issued.body["challenge"] as string | undefined;
   if (typeof challenge !== "string") {
     throw new Error(`mintGrant_challenge_failed:${issued.status}:${JSON.stringify(issued.body)}`);
   }
-  const signature = sign(null, Buffer.from(challenge, "utf8"), key.privateKey).toString("base64");
+  const signature = signDeviceProof(key.privateKey, { purpose: "session", challenge });
   const authorized = await post("/session/authorize", {
     channel: subject.channel ?? "api", person_id: subject.person_id, tenant_id: subject.tenant_id,
     device_id: subject.device_id, memory_space: subject.memory_space, device_proof: { challenge, signature }

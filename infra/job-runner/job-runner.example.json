@@ -36,7 +36,8 @@
       "timeout_ms": 180000
     },
     "git_identity": { "name": "jarvis-worker", "email": "worker@jarvis.local" },
-    "sweep_interval_s": 15
+    "sweep_interval_s": 15,
+    "min_docker_version": "0.0.0"
   },
   "egress_proxy": {
     "listen_host": "172.30.77.1",

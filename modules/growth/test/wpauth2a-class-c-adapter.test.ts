@@ -69,7 +69,7 @@ const newCampaign = async (status: "draft" | "active" | "paused" | "ended" = "dr
 
 describe("growth.set_campaign_status: klasse C-adapter mot den ekte tjenesten", () => {
   it("adapteren dekker nøyaktig denne handlingen, og alle statuser den godtar kommer fra den ekte tilstandsmaskinen", () => {
-    expect(growthClassCAdapters().map((a) => a.key)).toEqual(["growth.set_campaign_status"]);
+    expect(growthClassCAdapters().map((a) => a.key)).toEqual(["growth.set_campaign_status", "growth.set_experiment_status", "growth.conclude_experiment"]);
     expect(Object.keys(CAMPAIGN_TRANSITIONS).sort()).toEqual(["active", "draft", "ended", "paused"]);
     for (const status of Object.keys(CAMPAIGN_TRANSITIONS)) expect(growthSetCampaignStatusAdapter.validate({ tenant_id: "t", campaign_id: "c", status })).toBeNull();
     for (const status of ["ACTIVE", "", "running", undefined as never]) expect(growthSetCampaignStatusAdapter.validate({ tenant_id: "t", campaign_id: "c", status })).toBe("status_unknown");

@@ -26,6 +26,8 @@ export interface ToolFailureContext {
   /** Q-50 B: repoet modellen ba om og repoet samtalen/jobben er låst til (kun for `GITHUB_REPO_LOCKED`). */
   repo_requested?: string;
   repo_allowed?: string;
+  /** WP-SECFIX1 (F9): kallet har et stort innholdsfelt som ellers kunne vises som sammendragslinje, men turen har ubetrodd innhold, så kortet må vise alt og feltet er for stort. Kun for `CONFIRMATION_TOO_LARGE_FOR_CARD`. */
+  bulk_blocked_by_taint?: boolean;
   /**
    * WP-K (delta-review L-1): kallet var en ren lesing (klasse A). En lesing har ingen bivirkning som «kan ha blitt utført», så ukjent utfall (tidsavbrudd) gir for den fortsatt det vanlige «prøv igjen senere»-rådet i stedet for «ikke
    * kjør på nytt». Utelatt = konservativt: ukjent utfall behandles som en handling som KAN ha gått gjennom.
@@ -137,6 +139,28 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
       return {
         message: "Grensen for verktøykall i denne meldingen er nådd. Svar med det du har, og si at du fortsetter i neste melding om Tobias vil.",
         retry: "never"
+      };
+    // WP-SECFIX1 (F1-1, L2): eieren skal se HELE det som godkjennes. Et parametersett som ikke kan vises i sin helhet (for stort, eller med usynlige tegn) gir derfor ingen bekreftelse - aldri en kuttet visning.
+    case "CONFIRMATION_TOO_LARGE_FOR_CARD":
+      if (ctx.bulk_blocked_by_taint === true) {
+        return {
+          message: `${svc}${act} har for mye innhold til at eieren kan se alt på godkjenningskortet. Vanligvis vises store filer og regneark som lengde, kontrollsum og begynnelse, men det gjøres ikke når samtalen har brukt ubetrodd innhold (e-post, nettsider, filer fra utsiden), fordi eieren da må se alt som sendes. Ingen forespørsel er sendt. Si det kort til eieren; handlingen kan gjøres i en ny samtale uten ubetrodd innhold, eller med kortere innhold.`,
+          retry: "never", fix_location: "owner_message"
+        };
+      }
+      return {
+        message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 4000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
+        retry: "with_corrected_parameters"
+      };
+    case "CONFIRMATION_TOO_COMPLEX_FOR_CARD":
+      return {
+        message: `${svc}${act} har en for dypt eller for omfattende struktur til at eieren kan se hele handlingen på godkjenningskortet (over 12 nivåer eller 2000 verdier), så ingen forespørsel er sendt. Prøv én gang til med en flatere og enklere struktur.`,
+        retry: "with_corrected_parameters"
+      };
+    case "CONFIRMATION_HIDDEN_CHARACTERS":
+      return {
+        message: `${svc}${act} inneholder usynlige eller styrende tegn, og da kan ikke eieren se nøyaktig hva som godkjennes, så ingen forespørsel er sendt. Prøv én gang til med ren tekst uten slike tegn.`,
+        retry: "with_corrected_parameters"
       };
     case "TOOL_NOT_IN_MANIFEST":
       return { message: `${svc}${act} mangler i verktøymanifestet (intern konfigurasjonsfeil). Si det til Tobias; ikke prøv igjen.`, retry: "never" };

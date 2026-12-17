@@ -211,4 +211,23 @@ describe.skipIf(!HAS_DOCKER)("ekte Docker-CLI -> falsk Engine API: containerkonf
     expect(r.json.error).toBe("job_network_not_internal");
     expect(engine.find("POST", /^\/containers\/create$/)).toHaveLength(0);
   }, 60_000);
+
+  it("N2a: den EKTE Docker-CLI-ens mal gir `true bridge false` bare når enable_icc står til false; `true` eller manglende valg nektes (job_network_not_internal)", async () => {
+    for (const icc of ["true", undefined]) {
+      const engine = await startFakeEngine({ icc });
+      cleanups.push(() => engine.stop());
+      const docker = await realDocker(engine);
+      await expect(createHarness({ dockerExec: docker.exec }), String(icc)).rejects.toMatchObject({ code: "job_network_not_internal" });
+    }
+    const engine = await startFakeEngine({ icc: "false" });
+    cleanups.push(() => engine.stop());
+    const docker = await realDocker(engine);
+    const h = await createHarness({ dockerExec: docker.exec });
+    cleanups.push(() => h.close());
+    engine.state.icc = "true"; // omkonfigurert mens tjenesten kjører
+    const r = await h.api({ method: "POST", path: "/v1/jobs", body: { repo: "owner/repo" } });
+    expect(r.status).toBe(503);
+    expect(r.json.error).toBe("job_network_not_internal");
+    expect(engine.find("POST", /^\/containers\/create$/)).toHaveLength(0);
+  }, 60_000);
 });

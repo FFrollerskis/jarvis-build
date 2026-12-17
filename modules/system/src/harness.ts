@@ -1,0 +1,220 @@
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assertCleanState } from "./clean.ts";
+import { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
+import { ManagedProcess, ProcessManager, onHardExit } from "./process-manager.ts";
+import { buildServiceEnv, loadProfile, type Profile } from "./profile.ts";
+import { Rows } from "./rows.ts";
+import { SystemDb } from "./system-db.ts";
+import { freePort } from "./util.ts";
+import { FakeWorld } from "./world/fake-world.ts";
+import { registerAllVendors, type WorldVendors } from "./world/vendors/index.ts";
+
+export interface SystemOptions {
+  /** Kort navn som havner i tmp-mappen (kun for lesbarhet). */
+  readonly label: string;
+  /** Profil under infra/local/profiles (standard: baseline). */
+  readonly profile?: string;
+}
+
+export interface StartOptions {
+  /** Flyt-flagg: kun navn som står i `SERVICE_ENV[service]` (valideres), overstyrer profilen. */
+  readonly flags?: Readonly<Record<string, string>>;
+  readonly name?: string;
+}
+
+export interface ApiHandle {
+  readonly proc: ManagedProcess;
+  readonly port: number;
+  readonly baseUrl: string;
+  readonly traceFile: string;
+}
+
+/**
+ * Stderr-linjer en ren kjøring av profilen alltid har (alt annet på stderr er en feil, se `LogScanner.failures`). Tom standard: en profil uten
+ * oppføring tillater ingenting.
+ */
+const PROFILE_STDERR_ALLOW: Readonly<Record<string, readonly StderrAllow[]>> = {
+  baseline: [
+    {
+      msg: "ev0_constitution_boot",
+      match: { status: "not_verified", code: "constitution_unsigned" },
+      reason: "baseline kjører JARVIS_ENV=dev uten signert konstitusjon; oppstarten melder dette som advarsel (stderr), og det er forventet"
+    }
+  ]
+};
+
+/**
+ * Et helt testsystem: ekte embedded Postgres (ekte migrering), FakeWorld for alle ytre grenser og de ekte api-/worker-prosessene
+ * (`apps/api/src/main.ts`, `worker-main.ts`) startet med nøyaktig env fra `SERVICE_ENV[service]` + profil. Én instans per testfil.
+ */
+export class System {
+  readonly tmp: string;
+  readonly profile: Profile;
+  readonly world: FakeWorld;
+  readonly vendors: WorldVendors;
+  readonly procs: ProcessManager;
+  readonly db: SystemDb;
+  readonly rows: Rows;
+  /** Kjente test-hemmeligheter (kanarier) og hemmelighetsmønstre: den som lager en hemmelighet (databasen, OwnerDevice) melder den hit selv. */
+  readonly scanner: LogScanner;
+  readonly timings: Record<string, number> = {};
+  readonly #stderrAllow: StderrAllow[];
+  readonly #allowedExits = new Set<string>();
+  readonly #unhook: () => void;
+  #stopped = false;
+
+  private constructor(tmp: string, profile: Profile, world: FakeWorld, vendors: WorldVendors, procs: ProcessManager, db: SystemDb, scanner: LogScanner, unhook: () => void) {
+    this.tmp = tmp;
+    this.profile = profile;
+    this.world = world;
+    this.vendors = vendors;
+    this.procs = procs;
+    this.db = db;
+    this.rows = new Rows(db);
+    this.scanner = scanner;
+    this.#unhook = unhook;
+    this.#stderrAllow = [...(PROFILE_STDERR_ALLOW[profile.name] ?? [])];
+  }
+
+  /** Reglene som akkurat nå tillater en stderr-linje (profilens faste + de flyten selv har lagt til). */
+  stderrAllowRules(): readonly StderrAllow[] {
+    return [...this.#stderrAllow];
+  }
+
+  /**
+   * En flyt som med vilje utløser en feillinje på stderr (for eksempel et databaseutfall) tillater den her, med årsak. Reglene gjelder fra nå og
+   * ut kjøringen; en flyt bør først vise at linjen faktisk ble sett (`startupFailures()`), så tillatelsen aldri skjuler en tom detektor.
+   */
+  allowStderr(rule: StderrAllow): void {
+    if (rule.msg.trim() === "") throw new Error("stderr_allow_needs_msg");
+    if (rule.reason.trim().length < 12) throw new Error(`stderr_allow_needs_reason:${rule.msg}`);
+    this.#stderrAllow.push(rule);
+  }
+
+  static async create(options: SystemOptions): Promise<System> {
+    const started = Date.now();
+    const tmp = await mkdtemp(join(tmpdir(), `jarvis-sys-${options.label.replace(/[^a-z0-9-]/gi, "")}-`));
+    await mkdir(join(tmp, "home"), { recursive: true });
+    const profile = loadProfile(options.profile ?? "baseline");
+    const world = await FakeWorld.start();
+    const vendors = registerAllVendors(world);
+    const procs = new ProcessManager(world, join(tmp, "logs"));
+    const scanner = new LogScanner();
+    // Nødopprydding av tmp hvis testløperen avsluttes uten `stop()` (se `onHardExit`): samme regel som `stop()` (SYS_KEEP_TMP=1 beholder mappen).
+    const unhook = onHardExit(() => {
+      if (process.env["SYS_KEEP_TMP"] !== "1") rmSync(tmp, { recursive: true, force: true });
+    });
+    let db: SystemDb;
+    try {
+      db = await SystemDb.start({ world, procs, profile, tmp, secrets: scanner });
+    } catch (error) {
+      await procs.stopAll().catch(() => undefined);
+      await world.stop().catch(() => undefined);
+      await rm(tmp, { recursive: true, force: true });
+      unhook();
+      throw error;
+    }
+    const system = new System(tmp, profile, world, vendors, procs, db, scanner, unhook);
+    system.timings["db_ready_ms"] = Date.now() - started;
+    return system;
+  }
+
+  #ownerEnv(): Record<string, string> {
+    return { JARVIS_TENANT_ID: this.db.owner.tenantId, JARVIS_OWNER_PERSON_ID: this.db.owner.personId, JARVIS_OWNER_NAME: this.db.owner.name };
+  }
+
+  /** Ekte `main.ts`: `/live`, `/health` og `/ready` svarer 200 og loggfrasen «jarvis-api listening» er sett før start regnes som ferdig. */
+  async startApi(options: StartOptions = {}): Promise<ApiHandle> {
+    const started = Date.now();
+    const name = options.name ?? "api";
+    const traceFile = join(this.tmp, `${name}.traces.jsonl`);
+    const envFor = (port: number): Record<string, string> =>
+      buildServiceEnv({
+        service: "api",
+        profile: this.profile,
+        infra: this.db.infraEnv(),
+        serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: traceFile, ...(options.flags ?? {}) }
+      });
+    const readinessFor = (port: number) => ({ phrase: "jarvis-api listening", http: { port, paths: ["/live", "/health", "/ready"] } });
+    // Et nytt startforsøk (etter EADDRINUSE eller tidsfrist) får en NY port: å prøve den som allerede var tatt feiler like sikkert hver gang.
+    let port = await freePort();
+    const cwd = join(this.tmp, `cwd-${name}`);
+    await mkdir(cwd, { recursive: true });
+    const proc = await this.procs.spawn({
+      name, service: "api", entry: "main.ts", env: envFor(port), cwd, readiness: readinessFor(port),
+      perAttempt: async (attempt) => {
+        if (attempt > 0) port = await freePort();
+        return { env: envFor(port), readiness: readinessFor(port) };
+      }
+    });
+    this.timings[`${name}_boot_ms`] = Date.now() - started;
+    return { proc, port, baseUrl: `http://127.0.0.1:${port}`, traceFile };
+  }
+
+  /** Ekte `worker-main.ts`: logger «jarvis-worker started». */
+  async startWorker(options: StartOptions = {}): Promise<ManagedProcess> {
+    const started = Date.now();
+    const name = options.name ?? "worker";
+    const env = buildServiceEnv({
+      service: "worker",
+      profile: this.profile,
+      infra: this.db.infraEnv(),
+      serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_TRACE_FILE: join(this.tmp, `${name}.traces.jsonl`), ...(options.flags ?? {}) }
+    });
+    const cwd = join(this.tmp, `cwd-${name}`);
+    await mkdir(cwd, { recursive: true });
+    const proc = await this.procs.spawn({ name, service: "worker", entry: "worker-main.ts", env, cwd, readiness: { phrase: "jarvis-worker started" } });
+    this.timings[`${name}_boot_ms`] = Date.now() - started;
+    return proc;
+  }
+
+  /** Funn i prosessloggene (hemmelighetsmønstre + kjente test-hemmeligheter). */
+  async scanLogs(): Promise<LogFinding[]> {
+    for (const p of this.procs.list()) await p.flush();
+    return this.scanner.scanFiles(this.procs.list().map((p) => p.logFile));
+  }
+
+  /**
+   * Feillinjer i alle prosesslogger, alle generasjoner (stdout og stderr): feilmønstre i begge kanaler, og ALT på stderr som ikke er tillatt
+   * (se `StderrAllow`). Tom liste = ren kjøring.
+   */
+  async startupFailures(): Promise<string[]> {
+    for (const p of this.procs.list()) await p.flush();
+    return this.procs.list().flatMap((p) => [
+      ...this.scanner.failures({ all: p.allOutput(), stderr: p.allStderr() }, this.#stderrAllow).map((line) => `${p.spec.name}: ${line}`),
+      // En prosess som døde uten at harnessen stoppet den (OOM, krasj uten logglinje, drap utenfra) etterlater ingen feillinje: dødsfallet selv er funnet.
+      ...(this.#allowedExits.has(p.spec.name) ? [] : p.unexpectedExits().map((exit) => `${p.spec.name}: process_exited_unexpectedly code=${exit.code} signal=${exit.signal}`))
+    ]);
+  }
+
+  /**
+   * En flyt som MED VILJE dreper en prosess (for eksempel en worker som SIGKILLes for å vise at systemet tåler det) tillater dødsfallet her, med
+   * årsak. Gjelder navngitt prosess (alle generasjoner) fra nå og ut kjøringen; ukjent navn kaster, så en skrivefeil aldri blir en stille tillatelse.
+   */
+  allowProcessExit(name: string, reason: string): void {
+    this.procs.get(name);
+    if (reason.trim().length < 12) throw new Error(`process_exit_allow_needs_reason:${name}`);
+    this.#allowedExits.add(name);
+  }
+
+  /** Flytens sluttkontroll (L4): ingen uventet utgående trafikk, ingen hemmeligheter i prosessloggene. Kaster med detaljer. */
+  async assertClean(): Promise<void> {
+    await assertCleanState({ world: this.world, collect: () => this.procs.collectEgress(), scan: () => this.scanLogs() });
+  }
+
+  /** Stopper alt (prosessgrupper, FakeWorld, Postgres) og rydder tmp. Samler feil i stedet for å la en stoppe de andre. */
+  async stop(): Promise<void> {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    const errors: string[] = [];
+    await this.procs.stopAll().catch((e: Error) => errors.push(e.message));
+    await this.world.stop().catch((e: Error) => errors.push(e.message));
+    await this.db.stop().catch((e: Error) => errors.push(e.message));
+    if (process.env["SYS_KEEP_TMP"] !== "1") await rm(this.tmp, { recursive: true, force: true }).catch((e: Error) => errors.push(e.message));
+    if (errors.length === 0) this.#unhook();
+    if (errors.length > 0) throw new Error(`system_stop_feilet:\n${errors.join("\n")}`);
+  }
+}

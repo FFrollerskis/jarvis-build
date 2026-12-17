@@ -17,6 +17,10 @@ export class FakeElement {
   content = "";
   /** Alle verdier `textContent` har fått (nyeste sist) - lar tester se mellomtilstander som overskrives raskt (f.eks. statuslinjen). */
   readonly history: string[] = [];
+  /** CSSOM-stil (`el.style.x = ...`): kun lagring, ingen beregning. */
+  readonly style: Record<string, string> = {};
+  /** `data-*`-attributter via `el.dataset.x = ...`: kun lagring. */
+  readonly dataset: Record<string, string> = {};
   private readonly attrs = new Map<string, string>();
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
   private ownText = "";
@@ -64,6 +68,8 @@ export class FakeElement {
 export class FakeDocument {
   activeElement: FakeElement | null = null;
   visibilityState = "visible";
+  /** `<body>`: der delte skript (f.eks. banneret i `device-key.js`) legger synlige elementer. */
+  readonly body: FakeElement = new FakeElement("body", this);
   private readonly byId = new Map<string, FakeElement>();
   private owner: { content: string } | null = null;
 
@@ -83,11 +89,128 @@ export class FakeDocument {
     if (meta) this.owner = { content: meta.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
   }
 
+  /** Sidene som lytter på `visibilitychange` m.m. (kun lagring; testene utløser dem ikke). */
+  hidden = false;
+  private readonly docListeners = new Map<string, Array<(event: unknown) => void>>();
+  addEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, [...(this.docListeners.get(type) ?? []), fn]); }
+  removeEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, (this.docListeners.get(type) ?? []).filter((f) => f !== fn)); }
+  /** Ingen selektormotor: sidene som bruker `querySelectorAll` for tellere m.m. får en tom liste. */
+  querySelectorAll(_selector: string): FakeElement[] { return []; }
+
   register(el: FakeElement): void { this.byId.set(el.id, el); }
   unregister(el: FakeElement): void { if (this.byId.get(el.id) === el) this.byId.delete(el.id); }
   getElementById(id: string): FakeElement | null { return this.byId.get(id) ?? null; }
   createElement(tag: string): FakeElement { return new FakeElement(tag, this); }
   querySelector(selector: string): { content: string } | null { return selector.includes("jarvis-owner") ? this.owner : null; }
+}
+
+type IdbEvent = { preventDefault(): void; stopPropagation(): void; target: unknown };
+type IdbHandler = ((event: IdbEvent) => void) | null;
+
+/** En forespørsel (`get`/`add`/`open`) i den falske IndexedDB: resultatet står klart med en gang, hendelsene leveres senere (som i en ekte nettleser). */
+class FakeIdbRequest {
+  result: unknown = undefined;
+  error: { name: string } | null = null;
+  onsuccess: IdbHandler = null;
+  onerror: IdbHandler = null;
+  onupgradeneeded: IdbHandler = null;
+  onblocked: IdbHandler = null;
+}
+
+class FakeIdbTransaction {
+  error: { name: string } | null = null;
+  oncomplete: IdbHandler = null;
+  onerror: IdbHandler = null;
+  onabort: IdbHandler = null;
+  aborted = false;
+  private readonly queue: Array<() => void> = [];
+
+  constructor(private readonly idb: FakeIndexedDb) {
+    setTimeout(() => this.drain(), 0);
+  }
+
+  objectStore(name: string): { get(key: string): FakeIdbRequest; add(value: unknown): FakeIdbRequest; put(value: unknown): FakeIdbRequest } {
+    const store = this.idb.rows.get(name);
+    if (store === undefined) throw new Error(`NotFoundError: ${name}`);
+    const keyOf = (value: unknown): string => String((value as Record<string, unknown>)[this.idb.keyPaths.get(name) ?? "id"]);
+    const request = (work: (req: FakeIdbRequest) => void): FakeIdbRequest => {
+      const req = new FakeIdbRequest();
+      work(req);
+      this.queue.push(() => {
+        if (req.error !== null) {
+          let prevented = false;
+          req.onerror?.({ preventDefault: () => { prevented = true; }, stopPropagation: () => undefined, target: req });
+          if (!prevented) {
+            this.aborted = true;
+            this.error = req.error;
+          }
+        } else {
+          req.onsuccess?.({ preventDefault: () => undefined, stopPropagation: () => undefined, target: req });
+        }
+      });
+      return req;
+    };
+    return {
+      get: (key) => request((req) => { req.result = store.get(key); }),
+      add: (value) => request((req) => {
+        if (this.idb.failAdd !== null) { req.error = { name: this.idb.failAdd }; return; }
+        const key = keyOf(value);
+        if (store.has(key)) req.error = { name: "ConstraintError" };
+        else store.set(key, this.idb.rewriteAdd === null ? value : this.idb.rewriteAdd(value as Record<string, unknown>));
+      }),
+      put: (value) => request(() => { store.set(keyOf(value), value); })
+    };
+  }
+
+  private drain(): void {
+    while (this.queue.length > 0 && !this.aborted) (this.queue.shift() as () => void)();
+    const event: IdbEvent = { preventDefault: () => undefined, stopPropagation: () => undefined, target: this };
+    if (this.aborted) this.onabort?.(event);
+    else this.oncomplete?.(event);
+  }
+}
+
+/**
+ * Minimal, hermetisk IndexedDB for sidene (WP-SECFIX2): kun det `apps/web/device-key.js` bruker (open/onupgradeneeded/createObjectStore/transaction/get/add/put). Verdier lagres som objekter (ingen strukturert kloning),
+ * så en `CryptoKey` beholder sin identitet og `extractable`-flagg. En ekte nettleser bevises i Playwright-testen; dette er logikkbeviset i vm-konteksten. Testkroker: `failOpen`, `failAdd`, `rewriteAdd`.
+ */
+export class FakeIndexedDb {
+  readonly rows = new Map<string, Map<string, unknown>>();
+  readonly keyPaths = new Map<string, string>();
+  failOpen = false;
+  /** Navnet på feilen `add` skal gi (f.eks. `QuotaExceededError`); `null` = normal oppførsel. */
+  failAdd: string | null = null;
+  /** En lagring som leverer noe ANNET enn det som ble lagt inn: omskriver posten `add` lagrer (f.eks. en privatnøkkel som ikke passer, eller en annen offentlig nøkkel); `null` = lagres uendret. */
+  rewriteAdd: ((value: Record<string, unknown>) => Record<string, unknown>) | null = null;
+  opened = 0;
+
+  open(_name: string, _version?: number): FakeIdbRequest {
+    const req = new FakeIdbRequest();
+    this.opened += 1;
+    const created = this.rows.size === 0;
+    const db = {
+      objectStoreNames: { contains: (name: string): boolean => this.rows.has(name) },
+      createObjectStore: (name: string, options: { keyPath: string }): void => { this.rows.set(name, new Map()); this.keyPaths.set(name, options.keyPath); },
+      transaction: (_store: string, _mode: string): FakeIdbTransaction => new FakeIdbTransaction(this),
+      close: (): void => undefined
+    };
+    req.result = db;
+    setTimeout(() => {
+      if (this.failOpen) {
+        req.error = { name: "SecurityError" };
+        req.onerror?.({ preventDefault: () => undefined, stopPropagation: () => undefined, target: req });
+        return;
+      }
+      if (created) req.onupgradeneeded?.({ preventDefault: () => undefined, stopPropagation: () => undefined, target: req });
+      req.onsuccess?.({ preventDefault: () => undefined, stopPropagation: () => undefined, target: req });
+    }, 0);
+    return req;
+  }
+
+  /** Den lagrede enhetsnøkkelposten (eller `undefined`): hjelper for testene. */
+  record(store = "keys", key = "device"): Record<string, unknown> | undefined {
+    return this.rows.get(store)?.get(key) as Record<string, unknown> | undefined;
+  }
 }
 
 export interface FetchCall { path: string; body: Record<string, unknown> }
@@ -97,20 +220,32 @@ export interface PageHarness {
   document: FakeDocument;
   fetchCalls: FetchCall[];
   storage: Map<string, string>;
+  /** WP-SECFIX2: den falske IndexedDB der enhetsnøkkelen ligger (ikke i `storage`). */
+  idb: FakeIndexedDb;
   confirmations: string[];
+  /** Adressene siden har satt med `history.replaceState` (url-argumentet), i rekkefølge. */
+  replacedUrls: string[];
   /** Venter til betingelsen er sann (poller på event-løkken). */
   waitFor(condition: () => boolean, message: string, timeoutMs?: number): Promise<void>;
   byId(id: string): FakeElement;
 }
 
-/** Kjører scriptet i `html` (det ene inline-scriptet) i en vm-kontekst med den falske nettleseren. `route` svarer på alle fetch-kall. */
-export function runPage(html: string, route: FetchRoute, options: { search?: string; confirm?: (text: string) => boolean } = {}): PageHarness {
+/**
+ * Kjører ALLE inline-scriptene i `html` i rekkefølge (WP-SECFIX2: de delte skriptene som `renderStaticPage()` setter inn kommer først, sidens eget script sist) i ÉN vm-kontekst med den falske nettleseren.
+ * `route` svarer på alle fetch-kall. `options.storage`/`options.idb` lar en test starte med forhåndsfylt lagring (f.eks. en eldre nøkkel i localStorage).
+ */
+export function runPage(
+  html: string, route: FetchRoute,
+  options: { search?: string; confirm?: (text: string) => boolean; storage?: Map<string, string>; idb?: FakeIndexedDb; globals?: Record<string, unknown> } = {}
+): PageHarness {
   const document = new FakeDocument(html);
   const fetchCalls: FetchCall[] = [];
-  const storage = new Map<string, string>();
+  const storage = options.storage ?? new Map<string, string>();
+  const idb = options.idb ?? new FakeIndexedDb();
   const confirmations: string[] = [];
-  const script = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
-  if (script === undefined) throw new Error("fant ikke script i siden");
+  const replacedUrls: string[] = [];
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] as string);
+  if (scripts.length === 0) throw new Error("fant ikke script i siden");
   const fakeFetch = async (path: string, init?: { body?: string }) => {
     const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const call = { path, body };
@@ -119,17 +254,32 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
     const status = answer.status ?? 200;
     return { ok: status >= 200 && status < 300, status, json: async () => answer.body, text: async () => JSON.stringify(answer.body) };
   };
+  const session = new Map<string, string>();
+  const windowObject: Record<string, unknown> = {
+    confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    scrollY: 0
+  };
+  // Siden kjører ikke i en ramme: `window.parent === window` (kommandoskallet er den eneste som ville sendt meldinger oppover).
+  windowObject["parent"] = windowObject;
   const context = vm.createContext({
-    document, fetch: fakeFetch, crypto: webcrypto, TextEncoder, URLSearchParams, Date, JSON, Promise, Map, Set, Array, Object, String, Number, Error, Math, btoa,
+    document, fetch: fakeFetch, crypto: webcrypto, TextEncoder, URLSearchParams, Date, JSON, Promise, Map, Set, Array, Object, String, Number, Error, Math, btoa, indexedDB: idb,
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); }, removeItem: (k: string) => { storage.delete(k); } },
-    location: { search: options.search ?? "", pathname: "/control", hash: "" },
-    history: { replaceState: () => undefined },
+    sessionStorage: { getItem: (k: string) => session.get(k) ?? null, setItem: (k: string, v: string) => { session.set(k, v); }, removeItem: (k: string) => { session.delete(k); } },
+    location: { search: options.search ?? "", pathname: "/control", hash: "", origin: "http://localhost", protocol: "http:", hostname: "localhost", host: "localhost" },
+    history: { replaceState: (_state: unknown, _title: string, url?: string) => { replacedUrls.push(String(url)); } },
     console,
-    window: { confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; } },
+    window: windowObject,
+    navigator: {},
+    requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0),
     setInterval: () => 0,
-    setTimeout
+    clearTimeout,
+    setTimeout,
+    // Test-spesifikke globaler (f.eks. en falsk `WebSocket` og `navigator.mediaDevices` for talesiden) overstyrer standardene over.
+    ...(options.globals ?? {})
   });
-  vm.runInContext(script, context);
+  for (const script of scripts) vm.runInContext(script, context);
   const waitFor = async (condition: () => boolean, message: string, timeoutMs = 4000) => {
     const start = Date.now();
     while (!condition()) {
@@ -142,5 +292,5 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
     if (!el) throw new Error(`mangler element ${id}`);
     return el;
   };
-  return { document, fetchCalls, storage, confirmations, waitFor, byId };
+  return { document, fetchCalls, storage, idb, confirmations, replacedUrls, waitFor, byId };
 }

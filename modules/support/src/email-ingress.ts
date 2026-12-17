@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation } from "@jarvis/contracts";
 import type { ToolGateway } from "@jarvis/tool-gateway";
-import { extractCounterpartEmails, extractEmailAddress, type BusinessService } from "@jarvis/business";
+import { extractEmailAddress, extractMatchCandidateEmails, splitAddressList, type BusinessService } from "@jarvis/business";
 import type { SupportService } from "./service.ts";
 import type { EntityResolutionState, SupportTicket, SupportTicketEvent } from "./types.ts";
 
@@ -32,6 +32,8 @@ interface GmailMessage {
   cc?: string;
   subject?: string;
   at?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (SENT-etiketten, satt av transporten); ellers innkommende. */
+  sent?: string;
 }
 
 /**
@@ -56,6 +58,11 @@ export function replySendIdempotencyKey(ticketId: string, replyKey: string): str
 export function replyEventSourceMessageId(ticketId: string, replyKey: string): string {
   return `reply:${ticketId}:${replyKey}`;
 }
+
+/** WP-SECFIX1 (L3 b): feilkoden når `to` ikke står på saken. Ingen e-post er sendt og ingen hendelse er registrert. */
+export const REPLY_RECIPIENT_NOT_ON_TICKET = "support_reply_recipient_not_on_ticket";
+/** Kun en ren adresse (ingen visningsnavn, ingen liste): det som sendes er nøyaktig det som sammenlignes. */
+const BARE_ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
 function sanitizeError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
@@ -101,11 +108,30 @@ export class SupportEmailService {
     return { state: "matched", contact_id: firstMatch.contact_id, company_id: firstMatch.company_id };
   }
 
+  /**
+   * WP-SECFIX1 (L3 b): står adressen allerede på saken? Tillatt er kun (1) e-posten til kontakten saken er koblet til og (2) avsenderen (From) av en innkommende melding i saken, registrert ved innlesing (`metadata.counterpart_email`).
+   * To/Cc i en innkommende e-post teller IKKE (en ekstern avsender kan legge til hvem som helst der). Fail-closed: ugyldig form, ingen kontakt, ingen registrert avsender eller en feil under oppslaget gir `false`.
+   */
+  private async recipientIsOnTicket(tenantId: string, memorySpace: MemorySpace, ticket: SupportTicket, recipient: string): Promise<boolean> {
+    if (!BARE_ADDRESS.test(recipient)) return false;
+    const wanted = recipient.toLowerCase();
+    try {
+      if (ticket.contact_id !== null) {
+        const contact = await this.business.getContact(tenantId, memorySpace, ticket.contact_id);
+        if (contact?.email && contact.email.trim().toLowerCase() === wanted) return true;
+      }
+      const events = await this.support.listEvents(tenantId, memorySpace, ticket.ticket_id);
+      return events.some((e) => e.event_type === "customer_message" && typeof e.metadata?.["counterpart_email"] === "string" && (e.metadata["counterpart_email"] as string).toLowerCase() === wanted);
+    } catch {
+      return false;
+    }
+  }
+
   private isSupportMessage(message: GmailMessage): boolean {
     if (this.supportInboxEmails.length === 0) return false;
     const addresses = [message.to, message.cc]
       .filter((h): h is string => Boolean(h))
-      .flatMap((h) => h.split(","))
+      .flatMap((h) => splitAddressList(h))
       .map(extractEmailAddress)
       .filter((a): a is string => a !== null);
     return addresses.some((a) => this.supportInboxEmails.includes(a));
@@ -140,18 +166,22 @@ export class SupportEmailService {
         stats.ignored_not_support++;
         continue;
       }
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 fiksrunde 1 (F5): SAMME regel som kontakt-treffene på tidslinjen: innkommende gir kun avsenderen (From) som kandidat, To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender
+      // med en kjent kunde i Cc setter dermed ikke `ticket.contact_id` (da ville kundens e-post regnes som «på saken» for svar).
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       const resolution = await this.resolveEntity(tenantId, memorySpace, counterparts);
       if (resolution.state === "ambiguous") stats.ambiguous++;
       if (resolution.state === "unmatched") stats.unmatched++;
       const fromAddress = extractEmailAddress(message.from);
-      const isFromCustomer = fromAddress !== null && fromAddress !== this.accountEmail.trim().toLowerCase();
+      const isFromCustomer = message.sent !== "true" && fromAddress !== null && fromAddress !== this.accountEmail.trim().toLowerCase();
       await this.support.ingestMessage(tenantId, memorySpace, {
         channel: "email", source_type: "gmail", source_instance_id: this.accountEmail,
         source_thread_id: message.thread, source_message_id: message.id,
         canonical_uri: `https://mail.google.com/mail/u/0/#all/${message.id}`,
         subject: message.subject || "(uten emne)", summary: `E-post: ${message.subject || "(uten emne)"}`,
         is_from_customer: isFromCustomer,
+        // WP-SECFIX1 (L3 b): avsenderen (From) til en innkommende melding er en motpart på saken - kun den, aldri To/Cc.
+        ...(isFromCustomer && fromAddress !== null ? { counterpart_email: fromAddress } : {}),
         ...(resolution.company_id !== null ? { company_id: resolution.company_id } : {}),
         ...(resolution.contact_id !== null ? { contact_id: resolution.contact_id } : {}),
         entity_resolution: resolution.state,
@@ -185,6 +215,10 @@ export class SupportEmailService {
   ): Promise<{ sent: boolean; error?: string; ticket: SupportTicket | null; event: SupportTicketEvent }> {
     const ticket = await this.support.getTicket(tenantId, memorySpace, ticketId);
     if (!ticket) throw new Error("support_ticket_not_found");
+    // WP-SECFIX1 (F1-3, L3 b): mottakeren må ALLEREDE stå på saken (kontaktens e-post, eller en avsender fra kildetråden registrert ved innlesing). Gjelder ALLE kallere, og avviser FØR noe sendes eller registreres: det nøstede `email.send`
+    // (klasse D) kan aldri nås med en adresse en modell eller en ekstern avsender har funnet på.
+    const recipient = input.to.trim();
+    if (!(await this.recipientIsOnTicket(tenantId, memorySpace, ticket, recipient))) throw new Error(REPLY_RECIPIENT_NOT_ON_TICKET);
     // D-396 (JARVIS-046): idempotent svar - er et VELLYKKET `reply:<ticket_id>:<idempotency_key>` allerede registrert, sendes INTET på nytt (gateway kalles
     // ikke). Mislykkede forsøk lagres under en unik nøkkel (`reply-failed:...`) slik at samme idempotency_key kan prøves på nytt etter en feil.
     // Delta-review L-4: nøkkelen er scopet på TICKET - samme kallernøkkel på en annen ticket er et annet logisk svar og skal sendes (ikke stille droppes).
@@ -203,7 +237,7 @@ export class SupportEmailService {
       // `support.reply`-kallet - IKKE en ny/parallell godkjenningsmekanisme).
       const result = await this.gateway.execute({
         identity, tool_id: "email", action: "send",
-        parameters: { to: input.to, subject: input.subject, body: input.body },
+        parameters: { to: recipient, subject: input.subject, body: input.body },
         // Re-review LOW 6: klasse D under `classDPipeline.enforce: true` (produksjon) NEKTER uten nøkkel (`class_d_idempotency_key_required`). Deterministisk avledet av ticket + kallerens nøkkel (se `replySendIdempotencyKey`);
         // gir i tillegg ledger-idempotens på selve utsendelsen (en retry etter krasj mellom sending og registrering sender ikke på nytt; et ukjent utfall blokkerer replay).
         idempotency_key: replySendIdempotencyKey(ticket.ticket_id, input.idempotency_key),

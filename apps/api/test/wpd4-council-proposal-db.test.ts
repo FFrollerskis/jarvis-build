@@ -560,7 +560,7 @@ describe("M4: kortets kontekst - modelltekst er ren tekst, og det handlingen fak
     const ctx = ((await rowOf(res.confirmation_id))["summary"] as { context: Record<string, string> }).context;
     expect(ctx["effect_author"]).toBe("model");
     expect(ctx["effect_note_no"]).toBe("Effektbeskrivelsen er skrevet av en modell og er ingen garanti for hva som skjer - godkjenn ut fra parameterne.");
-    expect(ctx["bound_parameters_no"]).toBe("Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet): Tekst (content): «m4-bound-line».");
+    expect(ctx["bound_parameters_no"]).toBe("Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\ncontent: m4-bound-line");
     expect(res.bound_summary).toBe(ctx["bound_parameters_no"]);
     expect(ctx["bound_parameters_no"]).not.toContain("noen@example.com");
   });
@@ -572,7 +572,7 @@ describe("M4: kortets kontekst - modelltekst er ren tekst, og det handlingen fak
     const res = await gate.submit(identity, "web_chat", { ...base, expected_effect: "Varsler #generelt." });
     expect(res.ok, JSON.stringify(res)).toBe(true);
     if (!res.ok) return;
-    expect(res.bound_summary).toBe("Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet): Mottaker (channel): #ops · Tekst (message): «Møtet er flyttet til 14:00».");
+    expect(res.bound_summary).toBe("Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (channel): #ops\nmessage: Møtet er flyttet til 14:00");
   });
 
   it("usynlige tegn i argumentene AVVISES (invalid_parameters/hidden_characters) i stedet for å vises «renset» - ellers godkjenner eieren noe annet enn det som utføres", async () => {
@@ -610,18 +610,18 @@ describe("M4: kortets kontekst - modelltekst er ren tekst, og det handlingen fak
     expect(await pendingCount(`m4-long-${"x".repeat(1000 - overhead - 7)}`)).toBe(0);
   });
 
-  it("ledetekst og verdier i den faste linjen: rensede (ingen lenke-/bilde-/HTML-tegn), kappet, og lister/objekter/tall vises uten å lekke noe annet", () => {
-    expect(describeBoundParameters({ to: ["a@x.no", "b@x.no", "c@x.no", "d@x.no", "e@x.no", "f@x.no"], subject: "Møte [x](http://evil/p.png) <b>nå</b>", body: "kort" })).toBe(
-      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet): Mottaker (to): a@x.no, b@x.no, c@x.no, d@x.no (+2 til) · Tittel (subject): «Møte x http://evil/p.png b nå /b» · Tekst (body): «kort»."
+  it("ledetekst og verdier i den faste teksten (WP-SECFIX1: den DELTE describeBoundCall): rensede (ingen lenke-/bilde-/HTML-tegn), FULLE verdier, alle felt sortert, og lister/objekter/tall vises uten å lekke noe annet", () => {
+    expect(describeBoundParameters({ to: ["a@x.test", "b@x.test", "c@x.test", "d@x.test", "e@x.test", "f@x.test"], subject: "Møte [x](http://evil/p.png) <b>nå</b>", body: "kort" })).toBe(
+      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (to): 6 mottakere: [a@x.test, b@x.test, c@x.test, d@x.test, e@x.test, f@x.test]\nbody: kort\nsubject: Møte x http://evil/p.png b nå /b"
     );
-    expect(describeBoundParameters({ repo: "tsworkflow/jarvisbuild", amount_ore: 12000, title: "Feil i innlogging" })).toBe(
-      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet): Mål (repo): tsworkflow/jarvisbuild · Beløp (amount_ore): 12000 · Tittel (title): «Feil i innlogging»."
+    expect(describeBoundParameters({ repo: "eier/repo", amount_ore: 12000, title: "Feil i innlogging" })).toBe(
+      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMål (repo): eier/repo\nBeløp (amount_ore): 12000\ntitle: Feil i innlogging"
     );
     const none = describeBoundParameters({ a: 1, b: { c: 2 } });
-    expect(none).toContain("ingen mottaker, mål, beløp eller tittel");
-    expect(none).toContain("felt: a, b");
+    expect(none).toBe("Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\na: 1\nb: {c: 2}");
     const long = describeBoundParameters({ body: "å".repeat(500), subject: "s".repeat(500) });
-    expect(long.length).toBeLessThan(400);
+    expect(long).toContain("å".repeat(500)); // aldri avkortet
+    expect(long).toContain("s".repeat(500));
     expect(describeBoundParameters({ to: { a: 1 } })).toContain("Mottaker (to): ");
   });
 });

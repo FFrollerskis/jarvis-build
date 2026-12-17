@@ -209,12 +209,13 @@ describe("F: tvetydig - motparter som matcher FLERE distinkte selskaper hoppes o
   it("aldri gjett hvilket selskap som er riktig - ingen aktivitet, ambiguous-telling øker", async () => {
     const companyOne = await service.createCompany(TENANT_A, "business", { name: "Selskap Én" });
     const companyTwo = await service.createCompany(TENANT_A, "business", { name: "Selskap To" });
-    await service.createContact(TENANT_A, "business", { name: "Person Én", email: "person1@ambiguous.no", company_id: companyOne.company_id });
-    await service.createContact(TENANT_A, "business", { name: "Person To", email: "person2@ambiguous.no", company_id: companyTwo.company_id });
+    await service.createContact(TENANT_A, "business", { name: "Person Én", email: "person1@ambiguous.test", company_id: companyOne.company_id });
+    await service.createContact(TENANT_A, "business", { name: "Person To", email: "person2@ambiguous.test", company_id: companyTwo.company_id });
     const fixedEmail = new FakeTransport(() => ({
       data: {
         messages: [{
-          id: "msg-ambiguous-1", from: "person1@ambiguous.no", to: `${ACCOUNT}, person2@ambiguous.no`,
+          // WP-SECFIX1 (L9): kun avsenderen gir treff for INNKOMMENDE e-post, så tvetydigheten må komme fra en UTGÅENDE e-post (leverandørens SENT-signal, fiksrunde 1 F4) til to selskaper - mottakerne matcher som før.
+          id: "msg-ambiguous-1", from: ACCOUNT, to: "person1@ambiguous.test, person2@ambiguous.test", sent: "true",
           subject: "Fellesmøte", at: "2026-08-17T13:00:00Z"
         }]
       }
@@ -234,12 +235,12 @@ describe("F: tvetydig - motparter som matcher FLERE distinkte selskaper hoppes o
 describe("G: Calendar-lenking - deltaker-e-post matcher kontakt, html_link brukes som canonical_uri", () => {
   it("et møte med en kjent deltaker registreres som 'meeting'-aktivitet med Calendar sin egen lenke", async () => {
     const company = await service.createCompany(TENANT_A, "business", { name: "Møte AS" });
-    await service.createContact(TENANT_A, "business", { name: "Per", email: "per@mote.no", company_id: company.company_id });
+    await service.createContact(TENANT_A, "business", { name: "Per", email: "per@mote.test", company_id: company.company_id });
     const fixedCalendar = new FakeTransport(() => ({
       data: {
         events: [{
           id: "evt-1", title: "Kundemøte", start: "2026-08-18T09:00:00Z",
-          html_link: "https://calendar.google.com/event?eid=abc", attendees: ["per@mote.no", ACCOUNT]
+          html_link: "https://calendar.google.com/event?eid=abc", organizer: ACCOUNT, attendees: ["per@mote.test", ACCOUNT]
         }]
       }
     }));
@@ -370,10 +371,10 @@ describe("N: ingen AI Mesh-bruk i entitetsgjenkjenning (deterministisk-først, �
 describe("O: HOST FIX #1 (D-58, run_id 7c5a5289) - Gmail-feil blokkerer ALDRI Calendar (og omvendt), uavhengig feilhaandtering", () => {
   it("Gmail feiler (simulert credential/nettverksfeil) - Calendar synker likevel normalt via SAMME syncTenant()-kall, feilen rapporteres KUN paa gmail-feltet", async () => {
     const company = await service.createCompany(TENANT_A, "business", { name: "Isolasjon Gmail-feil AS" });
-    await service.createContact(TENANT_A, "business", { name: "Isolasjon Kontakt", email: "isolasjon-gmail-feil@syntetisk.no", company_id: company.company_id });
+    await service.createContact(TENANT_A, "business", { name: "Isolasjon Kontakt", email: "isolasjon-gmail-feil@syntetisk.test", company_id: company.company_id });
     const failingEmail = new FakeTransport(undefined, "credential_unavailable");
     const workingCalendar = new FakeTransport(() => ({
-      data: { events: [{ id: "evt-isolasjon-1", title: "Isolasjonsmøte", start: new Date().toISOString(), html_link: "https://calendar.google.com/event?eid=isolasjon", attendees: ["isolasjon-gmail-feil@syntetisk.no", ACCOUNT] }] }
+      data: { events: [{ id: "evt-isolasjon-1", title: "Isolasjonsmøte", start: new Date().toISOString(), html_link: "https://calendar.google.com/event?eid=isolasjon", organizer: ACCOUNT, attendees: ["isolasjon-gmail-feil@syntetisk.test", ACCOUNT] }] }
     }));
     const localGateway = new ToolGateway(appPool, new PolicyGateway({
       devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(),
