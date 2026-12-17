@@ -1,14 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
-  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, until,
+  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, sleep, unsettledSchedulerRows, until,
   type ApiHandle, type ChatResult, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed
 } from "../../../src/index.ts";
 
 /**
  * CH-07: «list PR-er i bakgrunnen». Eierens melding i chatten går hurtigbanen (ingen modell) og api-prosessen oppretter en bakgrunnsjobb via Tool Gateway og policy; den ENE
  * worker-prosessen plukker jobben (agentprofil executive), kjører modellens verktøytur mot GitHub-fakene (kun lesing, kun eierens repo), og resultatet lagres, hentes via
- * /chat/jobs og leveres tilbake som en melding i samtalen og et Telegram-varsel. En worker som dør midt i jobben (SIGKILL) gir verken tapt eller duplisert resultat etter restart().
+ * /chat/jobs og leveres tilbake som en melding i samtalen og et Telegram-varsel. En worker som dør midt i jobben (SIGKILL) gir verken tapt eller duplisert resultat etter restart(): jobben holdes av leasen
+ * (60 s, assertet mot databaseklokken) til den er utløpt, og api-prosessen eier ikke køen (en ny jobb mens workeren er død ligger urørt til den nye workeren tar den, FØR den gamle jobben).
  * Modellen er skriptet; GitHub- og Telegram-fakene eier alt utenfor prosessene. Fake-tokenene er komponert i kjøretid og ikke leverandørformet.
  *
  * Flyten varer lenger enn et minutt (leasen til en død worker utløper først etter 60 s), og api-ets daglige jobber (`DailyScheduler`) tar igjen dagens kjøringer ved første tikk,
@@ -30,10 +31,20 @@ const TELEGRAM_CHAT_ID = String(41_000_000 + (randomBytes(2).readUInt16BE(0) % 9
 const ASK_OPEN = "list åpne PR-er på GitHub i bakgrunnen";
 const ASK_OTHER = "list åpne PR-er i et annet repo i bakgrunnen";
 const ASK_KILL = "list åpne PR-er på GitHub igjen i bakgrunnen";
+const ASK_IDLE = "list åpne PR-er mens workeren er nede i bakgrunnen";
 const ASK_B = "list åpne PR-er for tenant b i bakgrunnen";
 const RESULT_OPEN = `Åpne PR-er i ${SLUG}: #41 Rett feil i kø-sveipet (fix/kosveip), #42 Utkast: ny eksport (feature/eksport, utkast). (sys-fake)`;
 const RESULT_KILL = `Åpne PR-er etter gjenopptakelsen: #41 og #42. (sys-fake)`;
+const RESULT_IDLE = "Ingen verktøy trengtes for denne jobben (sys-fake).";
 const RESULT_B = "Svar til tenant b (sys-fake).";
+/**
+ * Verktøyene en bakgrunnsjobb (agentprofil executive) tilbys i modellkallet, sortert og NØYAKTIG: bare lesing (e-post, kalender, GitHub-lesing, minnesøk og kapabilitetsstatus). Listen er skjæringen av bakgrunnsflatens
+ * tildeling (`SURFACE_TOOL_GRANTS.background`) og kontraktens `allowed_tools`: ingen skrive-, opprett-, merge-, slett-, kommentar- eller dispatch-handling og ikke minneforslag. En endring av flaten må endre denne listen bevisst.
+ */
+const BACKGROUND_TOOLS: readonly string[] = [
+  "check_my_capabilities", "github__get_branch", "github__get_commit", "github__get_pull_request", "github__list_branches", "github__list_pull_requests", "github__list_workflow_jobs", "github__list_workflow_runs",
+  "github__read_repo_meta", "read_calendar_today", "read_github_issues", "read_recent_email", "search_my_memory"
+];
 
 interface Actor {
   readonly tenant: TenantSeed;
@@ -88,8 +99,12 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
   let openJob = "";
   let otherJob = "";
   let killJob = "";
+  let idleJob = "";
   let bJob = "";
   let deadWorkerId = "";
+  /** Første claim av killJob og tidspunktet leasen til den døde workeren utløper (databaseklokken, ms): fast så snart workeren er død, ingen heartbeat forlenger den lenger. */
+  let firstClaimAt = 0;
+  let leaseEndsAt = 0;
   let workerFlags: Record<string, string> = {};
 
   const ownerActor = (): Actor => ({ tenant: owner, device: web, grant: webGrant });
@@ -222,8 +237,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     // Modellen ble kalt to ganger (verktøykall, så svar) og begge kallene kom fra worker-jobben: chat-turen i api brukte ingen modell.
     const calls = modelCalls(0);
     expect(calls).toHaveLength(2);
-    const offered = calls[0]?.tools ?? [];
-    expect(offered).toContain(TOOL);
+    expect([...(calls[0]?.tools ?? [])].sort(), "verktøyene bakgrunnsjobben tilbys").toEqual(BACKGROUND_TOOLS);
     // GitHub fikk nøyaktig ett kall: listen over åpne PR-er i eierens repo, med klientheaderne transporten sender.
     expect(githubCalls()).toEqual([
       { seq: expect.any(Number), repo: SLUG, route: "pulls", query: "state=open&per_page=50", accept: "application/vnd.github+json", apiVersion: "2022-11-28", userAgent: "jarvis", authorizationPresent: true }
@@ -271,11 +285,8 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     const row = await finished(otherJob);
     const calls = modelCalls(modelBefore);
     expect(calls).toHaveLength(2);
-    // Alt jobben tilbys som angår GitHub er lesing: ingen opprett-, merge-, slett-, kommentar- eller dispatch-handling finnes på flaten.
-    const offered = calls[0]?.tools ?? [];
-    const githubRelated = offered.filter((name) => /github/i.test(name));
-    expect(githubRelated).toContain(TOOL);
-    expect(githubRelated.filter((name) => !/^(github__(get|list|read)_[a-z_]+|read_github_issues)$/.test(name)), "ingen skrive-/kontrollhandlinger er tilbudt").toEqual([]);
+    // Jobben tilbys NØYAKTIG de samme verktøyene som den første: bare lesing fra bakgrunnsflaten (ingen opprett-, merge-, slett-, kommentar- eller dispatch-handling og ikke minneforslag).
+    expect([...(calls[0]?.tools ?? [])].sort(), "verktøyene bakgrunnsjobben tilbys").toEqual(BACKGROUND_TOOLS);
     // Modellen ber likevel om et annet repo: Tool Gateway-laget låser det til eierens repo FØR noe utføres, og modellen får en forklaring (data, ikke instruks).
     const envelope = envelopeOf(toolMessages(calls[1]).at(-1));
     expect(envelope).toMatchObject({ success: false, error_category: "GITHUB_REPO_LOCKED", source: "github.list_pull_requests", provenance: { tool_name: TOOL } });
@@ -286,9 +297,12 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect((row["result"] as { text: string }).text).toBe("Jeg fikk ikke utført dette, så jeg har ingen data å svare med - og jeg gjetter ikke:\n- github.list_pull_requests: feilet (GITHUB_REPO_LOCKED)");
   });
 
-  flow.negative("worker dør midt i en jobb (SIGKILL midt i GitHub-kallet): jobben står igjen som kjørende, ingenting leveres og ingenting utføres av api", async () => {
+  flow.negative("worker dør midt i en jobb (SIGKILL midt i GitHub-kallet): jobben står igjen som kjørende, ingenting leveres og ingenting utføres av api, heller ikke en ny jobb", async () => {
+    // Modellens svar i den rekkefølgen de brukes: det første forsøket på killJob (avbrutt av SIGKILL), så den andre jobben (svarer uten verktøy; den nye workeren tar den først, for killJob holdes av leasen),
+    // så det andre forsøket på killJob (verktøykall og svar).
     system.vendors.model.script(
       { kind: "tool_calls", calls: [{ name: TOOL }] },
+      { kind: "reply", text: RESULT_IDLE },
       { kind: "tool_calls", calls: [{ name: TOOL }] },
       { kind: "reply", text: RESULT_KILL }
     );
@@ -312,18 +326,50 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect(api.proc.alive()).toBe(true);
     expect(await deliveriesOf(owner, ASK_KILL)).toEqual([]);
     expect(telegramFor(ASK_KILL)).toEqual([]);
-    expect(await task(killJob)).toMatchObject({ status: "running", worker_id: deadWorkerId, attempts: 1, result: null });
+    const dead = await task(killJob);
+    expect(dead).toMatchObject({ status: "running", worker_id: deadWorkerId, attempts: 1, result: null });
+    // Leasen til den døde workeren er nå fast (ingen heartbeat lenger): ingen kan overta jobben før den er utløpt.
+    firstClaimAt = ms(dead["claimed_at"]);
+    leaseEndsAt = ms(dead["lease_expires_at"]);
+    // Api-prosessen eier ikke executive-køen: en NY jobb mens workeren er død blir liggende urørt i køen (en api som også tømte køen ville tatt den i løpet av sekunder).
+    const idle = await delegate(ownerActor(), ASK_IDLE);
+    idleJob = idle.taskId;
+    const watchedUntil = Date.now() + 10_000;
+    while (Date.now() < watchedUntil) {
+      expect(await task(idleJob), "ingen tar den andre jobben mens workeren er død").toMatchObject({ status: "created", worker_id: null, attempts: 0, result: null });
+      await sleep(500);
+    }
+    expect(api.proc.alive()).toBe(true);
+    expect(await deliveriesOf(owner, ASK_IDLE)).toEqual([]);
+    expect(telegramFor(ASK_IDLE)).toEqual([]);
   });
 
-  flow.negative("etter restart() overtar den nye workeren jobben når leasen er utløpt: ett resultat, én levering, ingen duplikater", async () => {
+  flow.negative("etter restart() overtar den nye workeren jobben først når leasen er utløpt: ett resultat, én levering, ingen duplikater", async () => {
     await worker.restart();
     expect(worker.alive()).toBe(true);
+    // Den nye workeren er oppe og tar køen: den andre jobben (som lå urørt mens workeren var død) først.
+    const idleRow = await finished(idleJob, owner, 60_000);
+    expect(idleRow).toMatchObject({ status: "completed", attempts: 1, last_error: null });
+    expect(String(idleRow["worker_id"])).toMatch(/^worker-/);
+    expect(idleRow["worker_id"]).not.toBe(deadWorkerId);
+    expect(idleRow["result"]).toMatchObject({ text: RESULT_IDLE, tool_rounds: 0, provider: "gemma_local" });
+    // Jobben til den døde workeren holdes av leasen mens den lever: den nye workeren ser den (den tar køen akkurat nå) og lar den være. Vi leser den i opptil 20 s, men stopper 10 s før leasen utløper
+    // (en treg maskin skal ikke gi en falsk feil); den strenge og hastighetsuavhengige kontrollen er claim-tiden etter fullføringen under.
+    const heldUntil = Math.min(Date.now() + 20_000, leaseEndsAt - 10_000);
+    while (Date.now() < heldUntil) {
+      expect(await task(killJob), "jobben holdes av den døde workeren til leasen er utløpt").toMatchObject({ status: "running", attempts: 1, worker_id: deadWorkerId, result: null });
+      await sleep(1_000);
+    }
     // Leasen (60 s) må utløpe før noen kan overta jobben; da startes den på nytt fra begynnelsen (andre forsøk) og fullføres av den nye worker-prosessen.
     const row = await finished(killJob, owner, 150_000);
     expect(row).toMatchObject({ status: "completed", attempts: 2, last_error: null });
     expect(String(row["worker_id"])).toMatch(/^worker-/);
     expect(row["worker_id"]).not.toBe(deadWorkerId);
     expect(row["result"]).toMatchObject({ text: RESULT_KILL, tool_rounds: 1, provider: "gemma_local" });
+    // Ventetiden er bevist: andre claim er STRENGT etter at leasen utløp (databaseklokken), og forløpet fra første claim til ferdig tok minst 55 s. Leasen er 60 s; grensen har 5 s margin (claim og lease er stemplet
+    // av samme `now()`, så uten heartbeat er forskjellen 60 s pluss kjøretiden til andre forsøk), og er langt over det en overtakelse uten ventetid gir (noen få sekunder etter restart()).
+    expect(ms(row["claimed_at"]), "andre claim kom etter at leasen til den døde workeren utløp").toBeGreaterThan(leaseEndsAt);
+    expect(ms(row["finished_at"]) - firstClaimAt, "fra første claim til ferdig tok det minst en lease").toBeGreaterThanOrEqual(55_000);
     // GitHub så to identiske lesekall (det som ble avbrutt og det som fullførte); lesing har ingen bivirkninger, så ingenting er duplisert utad.
     const calls = githubCalls().filter((r) => r.route === "pulls");
     expect(calls.slice(-2).map((r) => [r.repo, r.query])).toEqual([[SLUG, "state=open&per_page=50"], [SLUG, "state=open&per_page=50"]]);
@@ -339,8 +385,13 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect(await rowsWhen("leveringsmelding etter restart", () => deliveriesOf(owner, ASK_KILL), 1)).toHaveLength(1);
     await until("Telegram-varselet etter restart", () => (telegramFor(ASK_KILL).length > 0 ? true : undefined), 30_000, 250);
     expect(telegramFor(ASK_KILL)).toHaveLength(1);
+    // Den andre jobben (som lå urørt mens workeren var død) er levert én gang, den også.
+    expect(await delivered(ownerActor(), idleJob)).toMatchObject({ task_id: idleJob, status: "completed", result_text: RESULT_IDLE, delivered: true });
+    expect(await rowsWhen("leveringsmelding for den andre jobben", () => deliveriesOf(owner, ASK_IDLE), 1)).toHaveLength(1);
+    await until("Telegram-varselet for den andre jobben", () => (telegramFor(ASK_IDLE).length > 0 ? true : undefined), 30_000, 250);
+    expect(telegramFor(ASK_IDLE)).toHaveLength(1);
     const completed = (await system.rows.of("tasks", owner.tenantId)).filter((t) => t["status"] === "completed");
-    expect(completed.map((t) => String(t["task_id"])).sort()).toEqual([openJob, otherJob, killJob].sort());
+    expect(completed.map((t) => String(t["task_id"])).sort()).toEqual([openJob, otherJob, killJob, idleJob].sort());
   });
 
   flow.tenantProbe("tenant b: egne jobber i egen tenant, eierens GitHub-credential er ikke b sin, og b ser aldri eierens jobber, resultater eller varsler", async () => {
@@ -369,7 +420,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     // b ser bare sine egne jobber; eieren ser aldri b sine.
     expect((await jobsOf(bActor())).map((j) => j.task_id)).toEqual([bJob]);
     const ownerJobs = (await jobsOf(ownerActor())).map((j) => j.task_id);
-    expect(ownerJobs).toEqual(expect.arrayContaining([openJob, otherJob, killJob]));
+    expect(ownerJobs).toEqual(expect.arrayContaining([openJob, otherJob, killJob, idleJob]));
     expect(ownerJobs).not.toContain(bJob);
     // b kan ikke be om status på eierens jobb: svaret inneholder ikke eierens resultat.
     const probe = await bWeb.chat(`jobbstatus ${openJob}`);
@@ -401,7 +452,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
       }
     }
     // Hver levert jobb er levert nøyaktig én gang (også etter flere sveip siden første levering).
-    for (const title of [ASK_OPEN, ASK_KILL]) {
+    for (const title of [ASK_OPEN, ASK_KILL, ASK_IDLE]) {
       expect(await deliveriesOf(owner, title), `leveringsmeldinger for «${title}»`).toHaveLength(1);
       expect(telegramFor(title), `Telegram-varsler for «${title}»`).toHaveLength(1);
     }

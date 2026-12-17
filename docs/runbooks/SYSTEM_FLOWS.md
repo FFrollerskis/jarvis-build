@@ -269,6 +269,12 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   ferdige i dag, navnene leses fra api-kildene) og avslutter med `unsettledSchedulerRows`; en ny flyt som starter api-et MÅ gjøre det samme, uansett hvor rask den er (PO-05 var tidligere avhengig av å bli ferdig før
   det første tikket og feilet når den ble 24-35 s tregere enn normalt; med settle består den også med 35 s kunstig forsinkelse). Det dekker ikke hva jobbene gjør når de faktisk kjører.
 - **Lange flyter.** En worker som dør midt i en jobb gjenopptas først når leasen (60 s) er utløpt, så CH-07 tar ca. to minutter og EV-02 venter bevisst til api-et har vært oppe i 80 s. Kjør dem én om gangen.
+  CH-07 viser ventetiden (andre claim kommer strengt etter at leasen utløp, målt mot databaseklokken, og det går minst 55 s fra første claim til ferdig) og at api-et ikke eier køen (en ny jobb ligger urørt i 10 s
+  mens workeren er død, og den nye workeren tar den før den gamle jobben). Det siste er et vindu (§7, «Kjente hull (tid)»), ikke et bevis for at api-et aldri tar en jobb.
+- **CH-07: verktøylisten er låst, lagene bak den er det ikke.** Flyten låser den nøyaktige listen modellen får i en bakgrunnsjobb (13 verktøy, bare lesing) og viser at en forespørsel mot et annet repo stoppes før
+  noe forlater systemet. Lagene bak listen (flatefilteret i `filterMeshToolsForJob`, og jobbkontrakten i Tool Gateway som workeren slår på ved å gi executoren `jobContract`) er forsvar i dybden en flyt ikke kan se:
+  workerens verktøysett er allerede bygget fra bakgrunnsflatens tildeling, og modellen kan bare be om verktøy den ble tilbudt. De er enhetstestet i `modules/tool-gateway/test`; at worker-prosessen faktisk gir
+  executoren jobbkontrakten er ikke bevist av noen kjørende flyt eller kildevakt.
 - **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
 - **Kodeskanneren er en tekstskanning** (`frozen.ts`): den finner import, konstruksjon, verktøyregistrering og handlernøkler, men ikke en kodevei bygget av biter eller via `eval`. EV-02 starter heller ikke
