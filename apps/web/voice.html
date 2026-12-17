@@ -222,6 +222,7 @@
     <button>Innrullér</button>
   </form>
 </div>
+<!--JARVIS_DEVICE_KEY_SCRIPT-->
 <script>
   const wsUrlInput = document.getElementById("ws-url");
   const bigBtn = document.getElementById("big-btn");
@@ -284,9 +285,8 @@
 
   // Samme dev-identitet/enhetsautentisering som apps/web/dashboard.html - se
   // D-131-kommentarene der for hvorfor feltene under kun er PÅSTANDER som
-  // følger med et ekte enhetsbevis. Samme localStorage-nøkler for enhetsnøkkel
-  // OG device_id (jarvis.devicekey/jarvis.deviceid) - dashbord og tale er
-  // SAMME fysiske enhet/nettleser, og deler derfor SAMME enhetsidentitet.
+  // følger med et ekte enhetsbevis. Samme enhets-id i localStorage (`jarvis.deviceid`) og samme enhetsnøkkel (IndexedDB,
+  // delt skript; WP-SECFIX2) - dashbord og tale er SAMME fysiske enhet/nettleser, og deler derfor SAMME enhetsidentitet.
   //
   // D-252: device_id var FØR en literal ("dev-web") DELT av ENHVER nettleser
   // - se samme D-252-kommentar i apps/web/index.html for hele funnet/fiksen.
@@ -405,44 +405,19 @@
     return btoa(binary);
   }
 
-  function pemFromSpki(spkiBuffer) {
-    const b64 = base64FromBuffer(spkiBuffer);
-    const lines = b64.match(/.{1,64}/g) || [];
-    return "-----BEGIN PUBLIC KEY-----\n" + lines.join("\n") + "\n-----END PUBLIC KEY-----\n";
+  // WP-SECFIX2 (F4-4, F1-5): enhetsnøkkelen er en IKKE-EKSPORTERBAR CryptoKey i IndexedDB (en eldre JWK i localStorage flyttes ved første lasting og slettes først etter bekreftet signering), og talebeviset er en signatur
+  // over den domeneskilte meldingen for formålet `voice_session` (utstedt for dette formålet; et innloggings- eller innrulleringsbevis kan ikke brukes mot talegatewayen, og omvendt). Begge deler ligger i de delte skriptene
+  // serveren setter inn ved stedfortrederen over (`apps/web/device-key.js`); siden har ingen egen kopi.
+  function loadOrCreateDeviceKey() {
+    return JarvisDeviceKey.loadOrCreate();
   }
 
-  async function loadOrCreateDeviceKey() {
-    const stored = localStorage.getItem("jarvis.devicekey");
-    if (stored) {
-      const jwk = JSON.parse(stored);
-      const privateKey = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, true, ["sign"]);
-      const publicKey = await crypto.subtle.importKey(
-        "jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, ["verify"]
-      );
-      return { privateKey, publicKey };
-    }
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-    localStorage.setItem("jarvis.devicekey", JSON.stringify(jwk));
-    return { privateKey: pair.privateKey, publicKey: pair.publicKey };
-  }
-
-  async function signChallenge(privateKey, deviceId) {
-    const res = await fetch("/devices/challenge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ device_id: deviceId })
-    });
-    if (!res.ok) throw new Error("devices/challenge: " + res.status);
-    const { challenge } = await res.json();
-    const signature = base64FromBuffer(
-      await crypto.subtle.sign({ name: "Ed25519" }, privateKey, new TextEncoder().encode(challenge))
-    );
-    return { challenge, signature };
+  function signChallenge(privateKey, deviceId) {
+    return JarvisDeviceKey.signChallenge(privateKey, deviceId, "voice_session");
   }
 
   async function enrollDevice(privateKey, publicKey, ticket) {
-    const pem = pemFromSpki(await crypto.subtle.exportKey("spki", publicKey));
+    const pem = await JarvisDeviceKey.publicKeyPem(publicKey);
     const res = await fetch("/devices/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -454,7 +429,8 @@
       })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error("devices/register: " + (body.reason || res.status));
+    // En enhet kan ikke bytte nøkkel uten eierens billett: gi en handlingsrettet, generell tekst (ingenting nullstilles).
+    if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
 
   /**

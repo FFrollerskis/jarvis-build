@@ -36,6 +36,12 @@
           "reason": "Eksisterende minnetabell for forpliktelser (core.memory) som ble bygd før JX; forholdet avklares av eieren før JX bygges (Q til eier). comms_meeting_commitments og finance_recurring_commitments matcher ikke mønsteret (ikke prefiks) og trenger ikke unntak."
         }
       ]
+    },
+    {
+      "id": "single-outcome-ledger",
+      "pattern": "(^|_)(outcome_(ledger|evidence)|decision_outcomes?)($|_)",
+      "allowed_owner_patterns": ["^ev\\.outcome-ledger$"],
+      "reason": "Utfallsdata (eksperiment, beslutning, handling, observasjon) har ett lager: EV-11. HF6, HF5 og HF4 leser det via leseporten og kan ikke bære en konkurrerende utfallstabell. Gjelder tabellnavn; kolonnenavn sjekkes ikke. marketing_experiment_outcomes (vekstregisterets kilde) matcher ikke mønsteret."
     }
   ],
   "reserved_prefixes": [

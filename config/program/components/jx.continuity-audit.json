@@ -19,8 +19,8 @@
     "files": [
       "config/continuity/single-owner.json"
     ],
-    "fingerprint": "sha256:068ec28dcdb83444e0c4aade00cf6383ebb4397149e278af6efde3a846b1a9ef",
-    "changed_at": "2026-12-03T11:13:46.878Z"
+    "fingerprint": "sha256:608f7e23b3b5d51edad65eee77bbc1d1249b84a87e3fca3cd4786edc036f0665",
+    "changed_at": "2026-12-16T20:31:02.443Z"
   },
   "code_paths": [
     "config/continuity",

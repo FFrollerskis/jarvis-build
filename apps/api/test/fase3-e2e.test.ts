@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signApproval, type ApprovalPayload, type IdentityContext, type JsonValue, type SignedApproval } from "@jarvis/contracts";
+import { signApproval, signDeviceProof, type ApprovalPayload, type IdentityContext, type JsonValue, type SignedApproval } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority,
   ContextBuilder,
@@ -113,10 +113,10 @@ async function authorize(identity: Record<string, string>): Promise<string> {
   const challengeRes = await fetch(`${baseUrl}/devices/challenge`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ device_id: identity["device_id"] })
+    body: JSON.stringify({ device_id: identity["device_id"], purpose: "session" })
   });
   const { challenge } = (await challengeRes.json()) as { challenge: string };
-  const signature = sign(null, Buffer.from(challenge, "utf8"), keyFor(identity["device_id"] as string).privateKey).toString("base64");
+  const signature = signDeviceProof(keyFor(identity["device_id"] as string).privateKey, { purpose: "session", challenge });
   const res = await fetch(`${baseUrl}/session/authorize`, {
     method: "POST",
     headers: { "content-type": "application/json" },
