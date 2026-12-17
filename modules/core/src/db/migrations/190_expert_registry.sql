@@ -11,6 +11,7 @@
 -- INTEGRITET I DATABASEN SELV (siste skanse; kodevakten i modulen er primær):
 --   * `expert_versions`: ID-en regnes på nytt i en CHECK; en trigger binder kolonnene (ekspert, risiko, forrige versjon, antall claims og kilder) og ekspertens domene/scope/anskaffelsesmodus til innholdet, og en utsatt kontroll krever en `registered`-overgang og
 --     komplette projeksjoner ved commit. En ny versjon kan ikke endre ekspertens scope, domene eller jurisdiksjoner (ny identitet kreves).
+--   * `expert_claims` og `expert_sources`: en BEFORE INSERT-vakt nekter en ny rad for en versjon som allerede har en `registered`-overgang (`already_registered`): en registrert versjon har frosne projeksjoner. Tjenestelaget setter dem inn FØR overgangen i samme transaksjon.
 --   * `expert_version_transitions`: KJEDEN er per (tenant, ekspert). En BEFORE INSERT-trigger tar en rådgivende lås, setter `seq`, `prev_hash`, tid og `entry_hash` SELV (kalleren kan ikke oppgi dem) og håndhever lovlige overganger: `registered` én gang,
 --     `published` kun etter `registered` og én gang, `recalled` er endelig, `freshness_checked` aldri etter `recalled`. PUBLISERINGSSPERREN: en `published`-rad krever (a) et akseptert eval-dossier for versjonen med samme digest, (b) en forbrukt v2-godkjenning i
 --     `approvals` (samme tenant, kontraktsversjon 2, verktøy `expertise`, handling `publish_version`, samme `request_digest`, godkjenner-enhet og policyversjon, engangs-ID unik) og (c) en konstitusjons-digest og -versjon. En `recalled`-rad krever et tilbakekallsinnslag for samme versjon og årsak.
@@ -539,6 +540,24 @@ $$;
 CREATE CONSTRAINT TRIGGER expert_registry_version_needs_registration AFTER INSERT ON expert_versions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION expert_registry_version_needs_registration();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- Projeksjonsvakten: en registrert versjon har frosne projeksjoner
+-- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-- Telle- og fullstendighetskontrollen over kjører kun når versjonsraden settes inn, så uten denne vakten kunne en senere transaksjon legge ekstra claims eller kilder til en versjon som allerede er registrert, og projeksjonene ville vært større enn teksten og tellerne.
+-- Tjenestelaget setter inn claims og kilder FØR `registered`-overgangen i samme transaksjon, så en lovlig registrering rammes aldri. Vakten tar ekspertlåsen som de andre vaktene (re-entrant i samme transaksjon).
+CREATE FUNCTION expert_registry_projection_before_insert() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  PERFORM public.expert_registry_lock(NEW.tenant_id, NEW.expert_id);
+  IF EXISTS (SELECT 1 FROM public.expert_version_transitions t WHERE t.tenant_id = NEW.tenant_id AND t.expert_id = NEW.expert_id AND t.version_id = NEW.version_id AND t.kind = 'registered') THEN
+    RAISE EXCEPTION 'expert_registry:already_registered' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER expert_claims_guard BEFORE INSERT ON expert_claims FOR EACH ROW EXECUTE FUNCTION expert_registry_projection_before_insert();
+CREATE TRIGGER expert_sources_guard BEFORE INSERT ON expert_sources FOR EACH ROW EXECUTE FUNCTION expert_registry_projection_before_insert();
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 -- Overgangsvakten: lås, lovlige overganger, publiseringssperre og hash-kjede
 -- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -756,6 +775,7 @@ REVOKE ALL ON FUNCTION expert_registry_no_delete() FROM PUBLIC;
 REVOKE ALL ON FUNCTION expert_registry_versions_before_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION expert_registry_expert_needs_version() FROM PUBLIC;
 REVOKE ALL ON FUNCTION expert_registry_version_needs_registration() FROM PUBLIC;
+REVOKE ALL ON FUNCTION expert_registry_projection_before_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION expert_registry_transitions_before_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION expert_version_transitions_verify(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION expert_registry_ids_ok(text[], integer) TO jarvis_app;

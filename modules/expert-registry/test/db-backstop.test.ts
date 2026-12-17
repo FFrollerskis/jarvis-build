@@ -74,7 +74,88 @@ const probeOf = async (tenant: string, fn: (c: import("pg").PoolClient) => Promi
   }
 };
 
+/** Holder ekspertlåsen (samme nøkkel som triggerne bruker) i en åpen transaksjon på en egen forbindelse, til `release` kalles. */
+async function holdExpertLock(tenant: string, expert: string): Promise<{ readonly release: () => Promise<void> }> {
+  const client = await h.db.appPool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT expert_registry_lock($1, $2)", [tenant, expert]);
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    client.release();
+    throw e;
+  }
+  return {
+    release: async () => {
+      try {
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+    }
+  };
+}
+
+interface Queued {
+  /** Sann når forbindelsen sto i kø på en rådgivende lås før setningen var avgjort. */
+  readonly blocked: boolean;
+  /** Utfallet av setningen (null = den lyktes) når den er avgjort; transaksjonen rulles alltid tilbake. */
+  readonly outcome: Promise<DbFailure | null>;
+}
+
+/** Starter `fn` på en egen forbindelse (app-rollen, begge rom) og venter til forbindelsen står i kø på en rådgivende lås, eller til setningen er ferdig uten å ha ventet. */
+async function startQueued(tenant: string, fn: (c: import("pg").PoolClient) => Promise<unknown>): Promise<Queued> {
+  const client = await h.db.appPool.connect();
+  await client.query("BEGIN");
+  await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+  await client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", ["personal,business"]);
+  const pid = (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid;
+  const state = { settled: false };
+  const outcome = fn(client)
+    .then(
+      (): DbFailure | null => null,
+      (e: unknown): DbFailure | null => {
+        const err = e as { code?: string; message: string };
+        return { code: err.code, message: err.message };
+      }
+    )
+    .then(async (result) => {
+      state.settled = true;
+      try {
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+      return result;
+    });
+  let blocked = false;
+  for (let i = 0; i < 400 && !state.settled && !blocked; i += 1) {
+    const waiting = await h.db.adminPool.query("SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted", [pid]);
+    blocked = (waiting.rowCount ?? 0) > 0;
+    if (!blocked) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return { blocked, outcome };
+}
+
 describe("rettigheter og append-only (alle åtte tabeller)", () => {
+  it("ingen av registerets funksjoner kan kalles av PUBLIC: kun de seks hjelperne har EXECUTE (for app-rollen), triggerfunksjonene ingen", async () => {
+    const r = await h.db.adminPool.query<{ proname: string; public_exec: boolean; app_exec: boolean }>(
+      `SELECT p.proname,
+              EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_exec,
+              has_function_privilege('jarvis_ex0b', p.oid, 'EXECUTE') AS app_exec
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND (starts_with(p.proname, 'expert_registry_') OR p.proname = 'expert_version_transitions_verify')`
+    );
+    const rows = [...r.rows].sort((a, b) => (a.proname < b.proname ? -1 : 1));
+    expect(rows.map((x) => x.proname)).toEqual([
+      "expert_registry_at_text", "expert_registry_codes_ok", "expert_registry_entry_hash", "expert_registry_expert_needs_version", "expert_registry_forbid_mutation", "expert_registry_ids_ok", "expert_registry_lock",
+      "expert_registry_no_delete", "expert_registry_projection_before_insert", "expert_registry_transitions_before_insert", "expert_registry_version_needs_registration", "expert_registry_versions_before_insert",
+      "expert_version_transitions_verify"
+    ]);
+    expect(rows.filter((x) => x.public_exec).map((x) => x.proname)).toEqual([]);
+    expect(rows.filter((x) => x.app_exec).map((x) => x.proname)).toEqual(["expert_registry_at_text", "expert_registry_codes_ok", "expert_registry_entry_hash", "expert_registry_ids_ok", "expert_registry_lock", "expert_version_transitions_verify"]);
+  });
+
   it.each(TABLES)("%s: jarvis_app har SELECT, INSERT og DELETE, aldri UPDATE/TRUNCATE/REFERENCES/TRIGGER", async (table) => {
     const r = await h.db.adminPool.query<{ priv: string; has: boolean }>("SELECT p AS priv, has_table_privilege('jarvis_ex0b', $1, p) AS has FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p", [table]);
     expect(Object.fromEntries(r.rows.map((x) => [x.priv, x.has]))).toEqual({ SELECT: true, INSERT: true, UPDATE: false, DELETE: true, TRUNCATE: false, REFERENCES: false, TRIGGER: false });
@@ -598,6 +679,82 @@ describe("versjonsvakten og de utsatte kontrollene ved commit", () => {
   it("de utsatte kontrollene gjelder også en gyldig tjenestevei: en ekte registrering committer (positiv kontroll)", async () => {
     const ref = await fresh(T_A, "vg-positive");
     expect((await h.db.adminPool.query("SELECT 1 FROM expert_claims WHERE tenant_id = $1 AND version_id = $2", [T_A, ref.version_id])).rowCount).toBe(3);
+  });
+});
+
+describe("en registrert versjon har frosne projeksjoner: claims og kilder kan ikke legges til etter `registered`-overgangen", () => {
+  const meta = actorMetaOf({ person_id: P_A, source: "test" });
+  const sample = compiled(draftPack({ expert_id: uid("frz-sample"), scope: companyScope(T_A), variant: "frz" }));
+  const extraClaim = { ...projectClaims(sample.pack)[0]!, claim_id: "zz-extra-claim" };
+  const extraSource = { ...projectSources(sample.pack)[0]!, source_id: "zz-extra-source" };
+  const addTo = (table: "expert_claims" | "expert_sources", c: import("pg").PoolClient, ref: VersionRef, versionId: string = ref.version_id): Promise<void> =>
+    table === "expert_claims"
+      ? insertClaims(c, ref.tenant, { version_id: versionId, expert_id: ref.expert_id, space: ref.space, claims: [extraClaim], meta })
+      : insertSources(c, ref.tenant, { version_id: versionId, expert_id: ref.expert_id, space: ref.space, sources: [extraSource], meta });
+  const rowCount = async (table: string, ref: VersionRef): Promise<string> => (await h.db.adminPool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table} WHERE tenant_id = $1 AND version_id = $2`, [ref.tenant, ref.version_id])).rows[0]?.n ?? "";
+
+  it.each(["expert_claims", "expert_sources"] as const)("%s: en ekstra rad på en registrert versjon nektes (already_registered), som app-rollen og som administrator med triggerne på", async (table) => {
+    const ref = await fresh(T_A, `frz-${table}`);
+    const before = await rowCount(table, ref);
+    expect(before).toBe(table === "expert_claims" ? "3" : "2");
+    const f = await failureOf(T_A, (c) => addTo(table, c, ref));
+    expect(f).toEqual({ code: "23514", message: "expert_registry:already_registered" });
+    const admin = await h.db.adminPool.connect();
+    try {
+      await admin.query("BEGIN");
+      await expect(addTo(table, admin, ref)).rejects.toThrow(/^expert_registry:already_registered$/);
+    } finally {
+      await admin.query("ROLLBACK");
+      admin.release();
+    }
+    expect(await rowCount(table, ref)).toBe(before);
+  });
+
+  it("vakten skiller tenantene: samme innhold og versjons-ID registrert i en annen tenant stopper ikke en registrering her, heller ikke for en rolle som omgår RLS", async () => {
+    const draft = draftPack({ expert_id: uid("frz-xt"), variant: "tenantuavhengig" });
+    const inB = await registerOk(h, T_B, draft);
+    const inA = await registerOk({ ...h, write: { ...h.write, pool: h.db.adminPool } }, T_A, draft);
+    expect(inA.plan.version_id).toBe(inB.plan.version_id);
+    expect(await rowCount("expert_claims", { tenant: T_A, expert_id: inA.plan.expert_id, version_id: inA.plan.version_id, space: "business" })).toBe("3");
+  });
+
+  it.each(["expert_claims", "expert_sources"] as const)("%s: en rad som navngir en annen ekspert enn versjonens eier nektes av den sammensatte fremmednøkkelen: vakten er nøklet på (tenant, ekspert, versjon)", async (table) => {
+    const owner = await fresh(T_A, `frz-owner-${table}`);
+    const other = await fresh(T_A, `frz-other-${table}`);
+    const f = await failureOf(T_A, (c) => addTo(table, c, { ...owner, expert_id: other.expert_id }));
+    expect(f?.code).toBe("23503");
+    expect(f?.message).toContain(table === "expert_claims" ? "expert_claims_version_fk" : "expert_sources_version_fk");
+  });
+
+  it("registreringsrekkefølgen er uendret: claims og kilder før `registered` i samme transaksjon tas imot, og hver ekstra rad etter overgangen nektes", async () => {
+    const ref = await fresh(T_A, "frz-order");
+    const next = compiled(draftPack({ expert_id: ref.expert_id, scope: companyScope(T_A), variant: "ny", previous_version_id: ref.version_id }));
+    const claims = projectClaims(next.pack);
+    const sources = projectSources(next.pack);
+    const attempt = (after: (cl: import("pg").PoolClient, versionId: string) => Promise<unknown>): Promise<DbFailure | null> =>
+      probeOf(T_A, async (cl) => {
+        const versionId = await insertRawVersion(cl, T_A, { expert_id: ref.expert_id, canonical: next.canonical, previous: ref.version_id });
+        await insertClaims(cl, T_A, { version_id: versionId, expert_id: ref.expert_id, space: "business", claims, meta });
+        await insertSources(cl, T_A, { version_id: versionId, expert_id: ref.expert_id, space: "business", sources, meta });
+        await insertTransition(cl, T_A, { expert_id: ref.expert_id, version_id: versionId, space: "business", kind: "registered", idempotency_key: `reg-${versionId}`, meta });
+        await after(cl, versionId);
+      });
+    expect(await attempt(async () => undefined)).toBeNull();
+    expectCode(await attempt((cl, versionId) => addTo("expert_claims", cl, ref, versionId)), "expert_registry:already_registered");
+    expectCode(await attempt((cl, versionId) => addTo("expert_sources", cl, ref, versionId)), "expert_registry:already_registered");
+  });
+
+  it.each(["expert_claims", "expert_sources"] as const)("%s: vakten tar ekspertlåsen som versjons- og overgangsvaktene: mens en annen transaksjon holder den, står raden i kø, og når låsen er sluppet nektes den", async (table) => {
+    const ref = await fresh(T_A, `frz-lock-${table}`);
+    const lock = await holdExpertLock(T_A, ref.expert_id);
+    let queued: Queued | undefined;
+    try {
+      queued = await startQueued(T_A, (cl) => addTo(table, cl, ref));
+    } finally {
+      await lock.release();
+    }
+    expect(queued?.blocked, "raden skulle stå i kø på ekspertlåsen").toBe(true);
+    expectCode(await queued?.outcome ?? null, "expert_registry:already_registered");
   });
 });
 
