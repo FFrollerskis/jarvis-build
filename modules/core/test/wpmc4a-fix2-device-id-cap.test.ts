@@ -1,9 +1,9 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
-import { DEFAULT_DEVICE_TRUST_POLICY, DEVICE_ID_MAX_LENGTH, parseDeviceTrustPolicy, type IdentityContext } from "@jarvis/contracts";
+import { DEFAULT_DEVICE_TRUST_POLICY, DEVICE_ID_MAX_LENGTH, deviceKeyDigestFromPem, parseDeviceTrustPolicy, signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import { DeviceEnrollmentService, DevicePostureService, DeviceService, DeviceTrustService, InvalidDeviceIdError, SessionGrantService, createEnrollmentTicket, fingerprintPem, withTenantTransaction } from "@jarvis/core";
 import { startMc3Db, mc3Fixtures, pemOf, type Cast, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
@@ -124,10 +124,12 @@ describe("A: en id på maks lengde (512 tegn, inkompressibel) kan innrulles og t
     expect(await enrollTicket(cast, org, first, key)).toMatchObject({ ok: true });
     const deviceService = new DeviceService(app);
     const service = new DeviceEnrollmentService({ pool: app, devices: deviceService, grants: new SessionGrantService(app), channelBindingMode: "observe" });
-    const challenge = deviceService.issueChallenge(first);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), key.privateKey).toString("base64");
+    // WP-SECFIX2 (F1-5): beviset er bundet til formålet `enroll` og til nøkkelen som innrulleres.
+    const secondPem = pemOf(generateKeyPairSync("ed25519"));
+    const challenge = deviceService.issueChallenge(first, "enroll");
+    const signature = signDeviceProof(key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(secondPem) });
     const result = await service.enroll({
-      tenant_id: org.tenant, person_id: cast.person, device: { device_id: second, public_key_pem: pemOf(generateKeyPairSync("ed25519")) },
+      tenant_id: org.tenant, person_id: cast.person, device: { device_id: second, public_key_pem: secondPem },
       enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature }
     });
     expect(result).toMatchObject({ ok: true, device_id: second });
@@ -193,8 +195,9 @@ describe("B: over taket avvises innrullingen som malformed_request FØR noe skri
     expect(await enrollTicket(cast, org, first, key)).toMatchObject({ ok: true });
     const deviceService = new DeviceService(app);
     const service = new DeviceEnrollmentService({ pool: app, devices: deviceService, grants: new SessionGrantService(app), channelBindingMode: "observe" });
-    const challenge = deviceService.issueChallenge(first);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), key.privateKey).toString("base64");
+    const shortPem = pemOf(generateKeyPairSync("ed25519"));
+    const challenge = deviceService.issueChallenge(first, "enroll");
+    const signature = signDeviceProof(key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(shortPem) });
     const auditsBefore = await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [org.tenant]);
     for (const length of [513, 2669, 2676, 5000]) {
       const tooLong = incompressible(length, `bd-${length}`);
@@ -204,7 +207,7 @@ describe("B: over taket avvises innrullingen som malformed_request FØR noe skri
     expect(await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [org.tenant])).toBe(auditsBefore);
     expect(await fx.count("SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1 AND device_id = 'ny-kort'", [org.tenant])).toBe(0);
     // utfordringen er ikke brukt opp: den samme (utfordring, signatur) virker for en gyldig forespørsel
-    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "ny-kort", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } })).toMatchObject({ ok: true, device_id: "ny-kort" });
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "ny-kort", public_key_pem: shortPem }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } })).toMatchObject({ ok: true, device_id: "ny-kort" });
   });
 });
 
@@ -285,15 +288,16 @@ describe("F (N2-I3, fiks-runde 3): en ENSLIG surrogat avvises i ALLE opprettelse
     expect(await enrollTicket(cast, org, first, key)).toMatchObject({ ok: true });
     const deviceService = new DeviceService(app);
     const service = new DeviceEnrollmentService({ pool: app, devices: deviceService, grants: new SessionGrantService(app), channelBindingMode: "observe" });
-    const challenge = deviceService.issueChallenge(first);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), key.privateKey).toString("base64");
+    const shortPem = pemOf(generateKeyPairSync("ed25519"));
+    const challenge = deviceService.issueChallenge(first, "enroll");
+    const signature = signDeviceProof(key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(shortPem) });
     const before = await counts(org);
     for (const bad of LONE) {
       expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: bad, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } }), `ny ${JSON.stringify(bad)}`).toEqual({ ok: false, reason: "malformed_request" });
       expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "f-ny-kort", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: bad, challenge, signature } }), `autoriserende ${JSON.stringify(bad)}`).toEqual({ ok: false, reason: "malformed_request" });
     }
     expect(await counts(org)).toEqual(before);
-    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "f-ny-kort", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } })).toMatchObject({ ok: true, device_id: "f-ny-kort" });
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "f-ny-kort", public_key_pem: shortPem }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } })).toMatchObject({ ok: true, device_id: "f-ny-kort" });
   });
 
   it("registerDeviceOn, registerDeviceTrusted og createEnrollmentTicket (--device) kaster InvalidDeviceIdError uten enhet, uten revisjon og uten billett", async () => {

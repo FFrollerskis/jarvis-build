@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import { signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import { ChannelSessionAuthority, createPool, DeviceService, IdentityService, PgApprovalStore, runMigrations, SessionGrantService, SessionService } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
@@ -37,9 +37,10 @@ let authority: ChannelSessionAuthority;
 const pem = (keys: { publicKey: KeyObject }): string =>
   keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 
-function proof(deviceId: string, key: Parameters<typeof sign>[2]): { challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(deviceId);
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), key).toString("base64") };
+function proof(deviceId: string, key: KeyObject): { challenge: string; signature: string } {
+  // WP-SECFIX2 (F1-5): beviset er bundet til formålet (`session` for kanalautoriteten) via det delte, domeneseparerte formatet.
+  const challenge = devices.issueChallenge(deviceId, "session");
+  return { challenge, signature: signDeviceProof(key, { purpose: "session", challenge }) };
 }
 
 const seedIdentity: IdentityContext = {

@@ -1,5 +1,6 @@
 import { stepUpDenial } from "./step-up.ts";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,10 @@ import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceAction
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
 import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+// WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
+import { deviceProofBrowserSource, isDeviceProofPurpose } from "@jarvis/contracts";
+// WP-SECFIX2 (F4-4 d): hvilke verter nettleseren kan nå Voice Gateway på (CSP `connect-src`), uten jokertegn.
+import { voiceGatewayConnectSources } from "./voice-gateway-hosts.ts";
 import {
   FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
 } from "./http-guard.ts";
@@ -227,6 +232,11 @@ export interface ApiDeps {
    * en verifisert grant). Uten verdien svarer de brukervendte sidene 503 `owner_not_configured`.
    */
   owner?: { tenant_id: string; person_id: string };
+  /**
+   * WP-SECFIX2 (F4-4 d): EKSAKTE verter (`vert` eller `vert:port`, standardport 3020) der Voice Gateway står når den ikke er på samme vert som siden (`JARVIS_VOICE_GATEWAY_HOSTS`, validert i `voice-gateway-hosts.ts`).
+   * De legges til i `connect-src` ved siden av sidens egen vert; aldri jokertegn. Tom/utelatt = kun sidens egen vert.
+   */
+  voiceGatewayHosts?: readonly string[];
   /**
    * Gjennomgang av PR #324 (M3): EIER-PORTEN for incident-livssyklusen (`/incidents/transition`), reparasjon (`/incidents/repair`), driftsoversikten (`/infra/overview`) og skymutasjonene (`/infra/cloud/mutate`).
    * I drift: `ownerPredicate(ownerAuthority)` (apps/api/src/control-center/register.ts) - DET SAMME predikatet som kontrollsentrene og Policy Gateway bruker (`resolveAuthorityMode(...) === "SOVEREIGN"`: eier-person,
@@ -1004,17 +1014,41 @@ function escapeAttribute(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/**
+ * WP-SECFIX2 (F4-4, F1-5): sidene som bruker enhetsnøkkelen har denne stedfortrederen der de to delte skriptene skal stå: den delte meldingsbyggeren (`deviceProofBrowserSource()` i kontraktene, SAMME kildetekst som tjeneren bruker)
+ * og nøkkellageret `apps/web/device-key.js` (ikke-eksporterbar nøkkel i IndexedDB, flytting fra localStorage). CSP tillater kun nonce-skript, så de settes inn i siden, ikke lastes som egne filer.
+ */
+const DEVICE_KEY_PLACEHOLDER = "<!--JARVIS_DEVICE_KEY_SCRIPT-->";
+const WEB_DEVICE_KEY_SCRIPT = fileURLToPath(new URL("../../web/device-key.js", import.meta.url));
+let deviceKeyScriptBlocks: string | undefined;
+
+function deviceKeyScripts(): string {
+  if (deviceKeyScriptBlocks === undefined) {
+    const sources = [deviceProofBrowserSource(), readFileSync(WEB_DEVICE_KEY_SCRIPT, "utf8")];
+    // Et skript som inneholder en avsluttende script-tagg eller en HTML-kommentar ville kunne bryte ut av elementet: fail closed i stedet for å servere en side med et ødelagt eller manipulert skript.
+    if (sources.some((source) => /<\/script|<!--/i.test(source))) throw new Error("device_key_script_unsafe_for_inline");
+    deviceKeyScriptBlocks = sources.map((source) => `<script>\n${source}\n</script>`).join("\n");
+  }
+  return deviceKeyScriptBlocks;
+}
+
 export function renderStaticPage(html: string, nonce: string, owner?: { tenant_id: string; person_id: string }): string {
   const meta = owner
     ? `<meta name="jarvis-owner" content="${escapeAttribute(JSON.stringify({ tenant_id: owner.tenant_id, person_id: owner.person_id }))}">`
     : "";
   return html
     .replace(OWNER_META_PLACEHOLDER, meta)
+    // Funksjon i stedet for tekst: skriptet kan inneholde `$`-sekvenser som ellers ville blitt tolket av `replace`.
+    .replace(DEVICE_KEY_PLACEHOLDER, () => deviceKeyScripts())
     .replace(/<script>/g, `<script nonce="${nonce}">`)
     .replace(/<style>/g, `<style nonce="${nonce}">`);
 }
 
-export function staticPageHeaders(nonce: string): Record<string, string> {
+/**
+ * `gatewayConnectSources`: kildene (`ws://vert:port`, `wss://vert:port`) nettleseren får koble til Voice Gateway på (F4-4 d). Utelatt = ingen: kun `'self'`. Aldri jokertegn: sidens egen vert (fra `Host`-headeren) og
+ * eierens konfigurerte verter bygges av `voiceGatewayConnectSources()`.
+ */
+export function staticPageHeaders(nonce: string, gatewayConnectSources: readonly string[] = []): Record<string, string> {
   return {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-cache",
@@ -1026,8 +1060,9 @@ export function staticPageHeaders(nonce: string): Record<string, string> {
       // (`el.style.x = ...`, som CSP tillater); `<style>`-elementer krever nonce, og verken script-src eller style-src har unsafe-inline.
       "img-src 'self' data: blob:",
       "media-src 'self' blob:",
-      // Tale-gatewayen er en egen prosess på samme vert (port 3020) - ws(s) mot samme vert, aldri vilkårlige mål.
-      "connect-src 'self' ws://*:3020 wss://*:3020",
+      // Tale-gatewayen er en egen prosess (port 3020). WP-SECFIX2 (F4-4 d): kun sidens EGEN vert og eierens konfigurerte verter (`JARVIS_VOICE_GATEWAY_HOSTS`), aldri jokertegn. En side som bærer enhetsnøkkelen og talebeviset
+      // kan dermed ikke sende dem til en vilkårlig lagret adresse.
+      ["connect-src 'self'", ...gatewayConnectSources].join(" "),
       "frame-src 'self'",
       "frame-ancestors 'self'",
       "base-uri 'none'",
@@ -1047,8 +1082,12 @@ async function sendStaticPage(res: ServerResponse, file: string, deps: ApiDeps |
   }
   const html = await readFile(file, "utf8");
   const nonce = randomBytes(16).toString("base64");
-  res.writeHead(200, staticPageHeaders(nonce));
-  res.end(renderStaticPage(html, nonce, deps?.owner));
+  // WP-SECFIX2 (fiksrunde 1): selve siden bygges FØR statuslinjen sendes. Kaster byggingen (f.eks. vokteren for de innsatte skriptene), har ingenting gått ut ennå, og den globale feilbehandleren svarer 500 med en nøytral
+  // kropp i stedet for en 200 med tom kropp.
+  const body = renderStaticPage(html, nonce, deps?.owner);
+  // WP-SECFIX2 (F4-4 d): sidens egen vert fra `Host`-headeren (strengt validert) + eierens konfigurerte verter; aldri jokertegn.
+  res.writeHead(200, staticPageHeaders(nonce, voiceGatewayConnectSources(res.req.headers.host, deps?.voiceGatewayHosts)));
+  res.end(body);
 }
 
 async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps): Promise<void> {
@@ -1886,25 +1925,34 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
 
   if (deps.devices && req.method === "POST" && url.pathname === "/devices/challenge") {
     // Engangs-nonce for enhetsbeviset (utstedes KUN her; forbrukes av
-    // `/session/authorize`, `/voice/session/authorize` og `/devices/register`).
+    // `/session/authorize` (formål `session`), `/voice/session/authorize`
+    // (`voice_session`) og `/devices/register` (`enroll`)).
     // JARVIS-063: kroppen valideres, og `DeviceService` begrenser antall
     // utestående nonces (globalt og per enhet) - ruten kan ikke fylle minnet.
+    //
+    // WP-SECFIX2 (F1-5): kroppen er `{ device_id, purpose }` og `purpose` er
+    // OBLIGATORISK (lukket sett: session, voice_session, enroll; ellers 400).
+    // Formålet lagres sammen med nonce-en, og hver forbruker godtar kun sitt
+    // eget formål. Det klienten signerer er en domeneskilt melding
+    // (`buildDeviceProofMessage` i kontraktene), aldri den rå nonce-en.
     //
     // JARVIS-051 (remediering del 2): den gamle `/devices/challenge/verify`-
     // ruten er FJERNET. Den returnerte `auth_strength: "signed"` uten
     // sesjon/grant og var en ALTERNATIV identitetsvei ved siden av
     // `/session/authorize` (som er den eneste veien til et grant).
     const body = await readBody(req);
-    const deviceId = typeof body === "object" && body !== null && !Array.isArray(body)
-      ? (body as Record<string, unknown>)["device_id"] : undefined;
-    if (typeof body !== "object" || body === null || Array.isArray(body)
-      || Object.keys(body).some((key) => key !== "device_id")
-      || typeof deviceId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(deviceId)) {
+    const challengeBody = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+    const deviceId = challengeBody?.["device_id"];
+    const purpose = challengeBody?.["purpose"];
+    if (challengeBody === undefined
+      || Object.keys(challengeBody).some((key) => key !== "device_id" && key !== "purpose")
+      || typeof deviceId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(deviceId)
+      || !isDeviceProofPurpose(purpose)) {
       // JARVIS-063: enhets-id har et lukket tegnsett (ingen stier/mellomrom/kontrolltegn) og maks 128 tegn.
       return json(res, 400, { error: "malformed_request", request_id: requestIdOf(res) });
     }
     try {
-      return json(res, 200, { challenge: deps.devices.issueChallenge(deviceId) });
+      return json(res, 200, { challenge: deps.devices.issueChallenge(deviceId, purpose) });
     } catch (err) {
       if (err instanceof ChallengeLimitError) {
         return json(res, 429, { error: "rate_limited", request_id: requestIdOf(res) });

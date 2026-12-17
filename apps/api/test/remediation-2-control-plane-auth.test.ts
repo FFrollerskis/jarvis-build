@@ -1,11 +1,12 @@
 import type { AddressInfo } from "node:net";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { signDeviceProof } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, ContextBuilder, DeviceService, IdentityService, MessageStore, SessionGrantService, SessionService,
   createPool, runMigrations, withTenantTransaction
@@ -231,11 +232,11 @@ describe("C: revokert/ukjent enhet og feil bevis (JARVIS-050)", () => {
 
   it("ukjent enhet, feil nøkkel og gjenbrukt/forfalsket challenge gir ingen grant", async () => {
     // ukjent enhet
-    const unknown = await post("/devices/challenge", { device_id: "cp-dev-ukjent" });
+    const unknown = await post("/devices/challenge", { device_id: "cp-dev-ukjent", purpose: "session" });
     const challenge = unknown.body["challenge"] as string | undefined;
     if (typeof challenge === "string") {
       const other = generateKeyPairSync("ed25519");
-      const signature = sign(null, Buffer.from(challenge, "utf8"), other.privateKey).toString("base64");
+      const signature = signDeviceProof(other.privateKey, { purpose: "session", challenge });
       const r = await post("/session/authorize", { channel: "api", person_id: "person-cp-a", tenant_id: TENANT_A, device_id: "cp-dev-ukjent", memory_space: "business", device_proof: { challenge, signature } });
       expect(r.status).toBe(403);
       expect(r.body["grant"]).toBeUndefined();
@@ -243,15 +244,15 @@ describe("C: revokert/ukjent enhet og feil bevis (JARVIS-050)", () => {
       expect([400, 403, 404]).toContain(unknown.status);
     }
     // kjent enhet, FEIL privatnøkkel
-    const issued = await post("/devices/challenge", { device_id: "cp-dev-a" });
+    const issued = await post("/devices/challenge", { device_id: "cp-dev-a", purpose: "session" });
     const ch = issued.body["challenge"] as string;
     const wrong = generateKeyPairSync("ed25519");
-    const badSig = sign(null, Buffer.from(ch, "utf8"), wrong.privateKey).toString("base64");
+    const badSig = signDeviceProof(wrong.privateKey, { purpose: "session", challenge: ch });
     const bad = await post("/session/authorize", { channel: "api", person_id: "person-cp-a", tenant_id: TENANT_A, device_id: "cp-dev-a", memory_space: "business", device_proof: { challenge: ch, signature: badSig } });
     expect(bad.status).toBe(403);
     expect(bad.body["grant"]).toBeUndefined();
     // gjenbruk av en allerede brukt challenge (engangs)
-    const good = sign(null, Buffer.from(ch, "utf8"), keys["cp-dev-a"]!.privateKey).toString("base64");
+    const good = signDeviceProof(keys["cp-dev-a"]!.privateKey, { purpose: "session", challenge: ch });
     const replay = await post("/session/authorize", { channel: "api", person_id: "person-cp-a", tenant_id: TENANT_A, device_id: "cp-dev-a", memory_space: "business", device_proof: { challenge: ch, signature: good } });
     // (den feilende forsøket kan ha forbrukt challengen - uansett utfall: ikke en SECOND grant for samme challenge)
     const replay2 = await post("/session/authorize", { channel: "api", person_id: "person-cp-a", tenant_id: TENANT_A, device_id: "cp-dev-a", memory_space: "business", device_proof: { challenge: ch, signature: good } });
@@ -260,9 +261,9 @@ describe("C: revokert/ukjent enhet og feil bevis (JARVIS-050)", () => {
   });
 
   it("feil person/tenant for enheten (spoofing av medlemskap) gir 403", async () => {
-    const issued = await post("/devices/challenge", { device_id: "cp-dev-a" });
+    const issued = await post("/devices/challenge", { device_id: "cp-dev-a", purpose: "session" });
     const ch = issued.body["challenge"] as string;
-    const signature = sign(null, Buffer.from(ch, "utf8"), keys["cp-dev-a"]!.privateKey).toString("base64");
+    const signature = signDeviceProof(keys["cp-dev-a"]!.privateKey, { purpose: "session", challenge: ch });
     const r = await post("/session/authorize", { channel: "api", person_id: "person-cp-b", tenant_id: TENANT_B, device_id: "cp-dev-a", memory_space: "business", device_proof: { challenge: ch, signature } });
     expect(r.status).toBe(403);
     expect(r.body["grant"]).toBeUndefined();
@@ -272,9 +273,9 @@ describe("C: revokert/ukjent enhet og feil bevis (JARVIS-050)", () => {
 describe("D: samtidig autorisasjon (JARVIS-055) - én aktiv sesjon per (tenant, person)", () => {
   it("20 parallelle /session/authorize for samme person gir nøyaktig én aktiv sesjon og samme session_id", async () => {
     const attempts = await Promise.all(Array.from({ length: 20 }, async () => {
-      const issued = await post("/devices/challenge", { device_id: "cp-dev-race" });
+      const issued = await post("/devices/challenge", { device_id: "cp-dev-race", purpose: "session" });
       const ch = issued.body["challenge"] as string;
-      const signature = sign(null, Buffer.from(ch, "utf8"), keys["cp-dev-race"]!.privateKey).toString("base64");
+      const signature = signDeviceProof(keys["cp-dev-race"]!.privateKey, { purpose: "session", challenge: ch });
       return post("/session/authorize", { channel: "api", person_id: "person-cp-a", tenant_id: TENANT_A, device_id: "cp-dev-race", memory_space: "business", device_proof: { challenge: ch, signature } });
     }));
     const ok = attempts.filter((a) => a.status === 200);
@@ -345,7 +346,8 @@ describe("E: kropp, feil og legacy-flater (JARVIS-063/064)", () => {
     }
   });
   it("/devices/challenge validerer device_id (ugyldig/ikke-streng/for lang -> 400), og ukjent rute gir generisk 404", async () => {
-    for (const body of [{}, { device_id: 5 }, { device_id: "x".repeat(500) }, { device_id: "../etc" }]) {
+    // WP-SECFIX2 (F1-5): `purpose` er påkrevd; her er den gyldig, slik at 400 skyldes `device_id` (formålsvalideringen har egne tester i `secfix2-device-proof-flow.test.ts`).
+    for (const body of [{}, { device_id: 5 }, { device_id: "x".repeat(500) }, { device_id: "../etc" }].map((b) => ({ ...b, purpose: "session" }))) {
       const r = await post("/devices/challenge", body);
       expect([400], JSON.stringify(body)).toContain(r.status);
     }

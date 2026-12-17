@@ -10,6 +10,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
@@ -19,6 +20,7 @@ import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { outcomeLedgerOrExit } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -206,6 +208,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess, migrasjon 300) - KUN med JARVIS_WORKER_REGISTRY=on (eksakt). AV: `null`, ingen tabell leses eller skrives, ingen timer, ingen observatør og ingen ny loggline (identisk med main).
   // PÅ med en ugyldig verdi (intervall, disk-sti, bygg-id) stopper oppstarten (fail closed; kun problemkodene i meldingen).
   const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
+  // WP-SECFIX2 (F4-4 d): hvilke EKSTRA verter nettleseren kan nå Voice Gateway på (CSP `connect-src`; sidens egen vert er alltid med). Tom/manglende = ingen. Ugyldig verdi (jokertegn, skjema, sti, ugyldig port, IPv6-literal) stopper oppstarten (fail closed; kun koden og eventuelt årsaken i loggen, aldri verdien).
+  const voiceGatewayHosts = parseVoiceGatewayHosts(process.env["JARVIS_VOICE_GATEWAY_HOSTS"]);
+  if (!voiceGatewayHosts.ok) {
+    console.error(JSON.stringify({
+      msg: "voice_gateway_hosts_invalid_refusing_to_start", code: voiceGatewayHosts.code, ...(voiceGatewayHosts.reason !== undefined ? { reason: voiceGatewayHosts.reason } : {})
+    }));
+    process.exit(1);
+  }
   // WP-E1 (UA-5, JARVIS-068): incident-produsentene (AV som standard) - parses tidlig, fordi driftsstatus-verktøyet (`executive.get_infra_status`) og produsent-løkka begge leser den.
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
@@ -248,6 +258,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC6a (HF3 MC-6 del a): tilkoblingsregisteret (org-scopet frys/revoke i Tool Gateway, cache-invalidering via hendelseskøen, EV-17-kilden) - KUN med JARVIS_MC_CONNECTIONS=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
   const connections = await connectionsOrExit(pool, "api", process.env);
+  // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
+  // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
+  const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -314,7 +327,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-MC6a (K7): EV-17 får tilkoblingsstatus (verifisering utløpt/mislykket, degradert, tilbakekalt uten erstatning) fra SAMME register (kun med JARVIS_MC_CONNECTIONS=observe/enforce; AV = uendret seksjon).
     ...(connections.connectionStatus !== undefined ? { connectionStatus: connections.connectionStatus } : {}),
     // WP-MC5b (K6): EV-17 får MÅLT alder for refs som er registrert i per-org-registeret (kun med JARVIS_MC_VAULT_V2=observe/enforce; AV = uendret seksjon).
-    ...(vaultV2.credentialAges !== undefined ? { credentialAges: vaultV2.credentialAges } : {})
+    ...(vaultV2.credentialAges !== undefined ? { credentialAges: vaultV2.credentialAges } : {}),
+    // WP-EV11: seksjonen EV-11 (utfallslageret; kun tellinger per rom, aldri radinnhold) - kun med JARVIS_EV_OUTCOME_LEDGER=on; AV = ingen ekstra seksjon (rapporten er uendret).
+    ...(outcomeLedger.section ? { extraSections: [outcomeLedger.section] } : {})
   };
   const evolutionReports = createEvolutionReportProvider(evolutionSourceDeps);
   const evolutionReadiness = createEvolutionReadinessProvider(evolutionSourceDeps);
@@ -1691,6 +1706,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // Del 2 (JARVIS-065): den validerte eier-identiteten fyller visningsfeltene i /chat, /dashboard og /voice
     // (aldri autoritet - den kommer fra et verifisert grant). Uten denne svarer sidene 503 `owner_not_configured`.
     owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id },
+    // WP-SECFIX2 (F4-4 d): eksakte, konfigurerte verter for Voice Gateway i sidenes CSP (ved siden av sidens egen vert).
+    voiceGatewayHosts: voiceGatewayHosts.hosts,
     // WP-E1 review (M3): eier-porten for incident-livssyklus, reparasjon, driftsoversikt og skymutasjoner = DET SAMME predikatet som kontrollsentrene (`ownerPredicate`), bygget fra DEN SAMME `ownerAuthority`
     // som Policy Gateway. Ingen egen sammenligning her - uten verdien nektes alle (`owner_required`).
     ownerGate: ownerPredicate(ownerAuthority),
@@ -2184,6 +2201,11 @@ porter: se docs/RUNTIME_GATES.md`;
   // Feiler ALLE kilder (nett/DNS nede) kaster sveipet via assertNoSweepFailures (D-442): nytt forsøk med backoff, og synlig oppgitt til slutt. En delvis svikt er et funn i EV-3, ikke en feilet kjøring (et nytt forsøk ville hentet de friske kildene på nytt).
   if (evolutionRadar.configured > 0) {
     new DailyScheduler(pool, "evolution-radar-sweep", envHour("JARVIS_RADAR_SWEEP_HOUR", 6)).start(() => underBrake(killSwitch, "evolution-radar-sweep", () => evolutionRadar.run().then((summary) => { console.log(JSON.stringify({ msg: "evolution_radar_sweep_done", configured: summary.configured, ok: summary.ok, quarantined: summary.quarantined, failed: summary.failed, security_events: summary.security_events })); return summary; }).then((summary) => assertNoSweepFailures("evolution-radar-sweep", radarSweepFailures(summary, owner.tenant_id)))).then(skippedUnlessRan));
+  }
+  // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret - fører avgjorte vekst-eksperimenter (første produsent; kun lesing av vekst-tabellene) og sletter beslutningstrær eldre enn oppbevaringsgrensen. Idempotent (nøklene er utledet av kilde-id: en ny kjøring gir 0 nye rader), så et nytt forsøk (D-442) er trygt.
+  // KUN registrert med JARVIS_EV_OUTCOME_LEDGER=on (AV = ingen jobb og ingen rad i scheduler_state). Fast klokkeslett (kl. 05, Europe/Oslo): ingen ny variabel.
+  if (outcomeLedger.enabled) {
+    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run)));
   }
   // D-386: nattlig rekompilering av den alltid-tilstede eierprofilen per space (deterministisk, ingen LLM).
   new DailyScheduler(

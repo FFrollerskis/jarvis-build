@@ -166,12 +166,13 @@
   </form>
 </dialog>
 
+<!--JARVIS_DEVICE_KEY_SCRIPT-->
 <script>
 (() => {
   "use strict";
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
-  // Enhetsautentisering: SAMME flyt og localStorage-nøkler som dashboard.html (jarvis.deviceid / jarvis.devicekey). Se der for D-131/D-252/D-342/D-347-bakgrunnen.
+  // Enhetsautentisering: SAMME flyt som dashboard.html (enhets-id i localStorage `jarvis.deviceid`, nøkkelen i IndexedDB via de delte skriptene). Se dashboard.html for D-131/D-252/D-342/D-347-bakgrunnen.
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
   const statusEl = document.getElementById("status");
   const enrollPanel = document.getElementById("enroll");
@@ -203,35 +204,10 @@
   let grant = null;
   let deviceKey = null;
 
-  function base64FromBuffer(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
-  }
-  function pemFromSpki(spkiBuffer) {
-    const lines = base64FromBuffer(spkiBuffer).match(/.{1,64}/g) || [];
-    return "-----BEGIN PUBLIC KEY-----\n" + lines.join("\n") + "\n-----END PUBLIC KEY-----\n";
-  }
-  async function loadOrCreateDeviceKey() {
-    const stored = localStorage.getItem("jarvis.devicekey");
-    if (stored) {
-      const jwk = JSON.parse(stored);
-      const privateKey = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, true, ["sign"]);
-      const publicKey = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, ["verify"]);
-      return { privateKey, publicKey };
-    }
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-    localStorage.setItem("jarvis.devicekey", JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)));
-    return { privateKey: pair.privateKey, publicKey: pair.publicKey };
-  }
-  async function signChallenge(privateKey, deviceId) {
-    const res = await fetch("/devices/challenge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: deviceId }) });
-    if (!res.ok) throw new Error("devices/challenge: " + res.status);
-    const { challenge } = await res.json();
-    const signature = base64FromBuffer(await crypto.subtle.sign({ name: "Ed25519" }, privateKey, new TextEncoder().encode(challenge)));
-    return { challenge, signature };
-  }
+  // WP-SECFIX2 (F4-4, F1-5): enhetsnøkkelen er en IKKE-EKSPORTERBAR CryptoKey i IndexedDB (en eldre JWK i localStorage flyttes ved første lasting og slettes først etter bekreftet signering), og beviset er en signatur
+  // over den domeneskilte meldingen for formålet `session`. Begge deler ligger i de delte skriptene serveren setter inn ved stedfortrederen over (`apps/web/device-key.js`); siden har ingen egen kopi.
+  function loadOrCreateDeviceKey() { return JarvisDeviceKey.loadOrCreate(); }
+  function signChallenge(privateKey, deviceId) { return JarvisDeviceKey.signChallenge(privateKey, deviceId, "session"); }
   async function authorize(privateKey) {
     const { challenge, signature } = await signChallenge(privateKey, identity.device_id);
     const res = await fetch("/session/authorize", {
@@ -247,7 +223,7 @@
     throw new Error("session/authorize: " + (body.reason || res.status));
   }
   async function enrollDevice(privateKey, publicKey, ticket) {
-    const pem = pemFromSpki(await crypto.subtle.exportKey("spki", publicKey));
+    const pem = await JarvisDeviceKey.publicKeyPem(publicKey);
     const res = await fetch("/devices/register", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -256,7 +232,8 @@
       })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error("devices/register: " + (body.reason || res.status));
+    // En enhet kan ikke bytte nøkkel uten eierens billett: gi en handlingsrettet, generell tekst. Ingenting nullstilles (nøkkelen, enhets-id og grantet står urørt), og siden stopper ikke.
+    if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
   async function ensureGrant() {
     if (grant && grant.expires_at_ms - 30000 > Date.now()) return grant;
@@ -287,13 +264,7 @@
     enrollTicket.value = "";
     void submitEnrollment(ticket);
   });
-  (function tryAutoEnrollFromUrl() {
-    const ticket = new URLSearchParams(location.search).get("enroll");
-    if (!ticket) return;
-    history.replaceState(null, "", location.pathname + location.hash); // billetten (engangs) skal aldri bli stående i adresselinjen/historikken
-    say("Innrullerer enheten automatisk …");
-    void submitEnrollment(ticket);
-  })();
+  // (Den automatiske innrulleringen fra adressen, `tryAutoEnrollFromUrl`, står under `say()`: den kaller `say()` med en gang, og `say()` bruker `SECRET_LIKE` som må være initialisert først.)
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
   // Sikker visning: ALL tekst settes med textContent. I tillegg skjules kjente token-former (siste forsvarslinje - rapportene inneholder aldri hemmeligheter, og serveren redigerer dem også).
@@ -321,6 +292,16 @@
     return node;
   }
   function say(text) { statusEl.textContent = safeText(text); }
+
+  // WP-SECFIX2: flyttet hit fra oppsettet over (funn i ekte Chromium): kallet `say()` under kjører FØR `const SECRET_LIKE` var initialisert, og en side åpnet med `?enroll=<billett>` kastet «Cannot access 'SECRET_LIKE' before initialization»
+  // og ble stående uten innrullering. Funksjonsdeklarasjonene (`submitEnrollment` m.fl.) er hoistet, og alt annet de bruker leses først etter at de har ventet på nettverket.
+  (function tryAutoEnrollFromUrl() {
+    const ticket = new URLSearchParams(location.search).get("enroll");
+    if (!ticket) return;
+    history.replaceState(null, "", location.pathname + location.hash); // billetten (engangs) skal aldri bli stående i adresselinjen/historikken
+    say("Innrullerer enheten automatisk …");
+    void submitEnrollment(ticket);
+  })();
 
   const STATUS = {
     OK: { sym: "✓", text: "i orden", cls: "ok" },
