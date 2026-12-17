@@ -62,7 +62,7 @@ export interface SyncStateRecord {
    * Kan sendes tilbake til databasen som en `timestamptz`-parameter uten tap.
    */
   watermark_exact: string | null;
-  /** Siste fulle innholdslesing der ingenting feilet (`null` = aldri). */
+  /** Siste fulle innholdslesing der ingenting feilet og ingen post ble forbigående hoppet over (`null` = aldri). */
   full_listing_at: Date | null;
   /** Antall vellykkede commits (0 finnes ikke som rad: «ingen tilstand»). Brukes til optimistisk låsing. */
   generation: number;
@@ -333,7 +333,7 @@ export interface KnowledgeSyncStateOptions {
   checkpoint?: { key: string; cursor: string | null };
   /** Avgjort av KALLEREN én gang for et løp i flere deler: `true` = denne synken leser alt innhold uten versjonsgenvei, som en forfalt full lesing. Utelatt = tjenesten avgjør selv fra tilstanden (én enkelt synk). */
   force_full?: boolean;
-  /** `false` = denne synken flytter aldri «siste fulle lesing», selv om den leste alt. Brukes av en løpsdel som ikke er den siste: kun siste del av et løp som var tvunget full, flytter målepunktet. Utelatt = flyttes når synken leste alt og ingenting feilet (som før). */
+  /** `false` = denne synken flytter aldri «siste fulle lesing», selv om den leste alt. Brukes av en løpsdel som ikke er den siste: kun siste del av et løp som var tvunget full, flytter målepunktet. Utelatt = flyttes når synken leste alt: ingen post feilet og ingen post ble forbigående hoppet over (RATE_LIMIT, TRANSIENT_NETWORK, SOURCE_UNAVAILABLE), slik som for markøren. */
   advance_full_listing?: boolean;
 }
 
