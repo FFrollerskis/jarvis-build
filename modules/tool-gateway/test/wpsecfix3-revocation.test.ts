@@ -11,9 +11,11 @@ import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
   CONNECTOR_REGISTRY,
   ToolGateway,
+  anyConnectorRefRevoked,
   connectorRefGroup,
   type ClassDNotification,
   type ClassDNotifier,
+  type ConnectorDefinition,
   type ToolDefinition,
   type ToolTransport
 } from "@jarvis/tool-gateway";
@@ -140,6 +142,38 @@ describe("connectorRefGroup: hele konnektorens refs, men ikke mer", () => {
   });
   it("hver ref i registeret gir en gruppe som inneholder refen selv", () => {
     for (const def of CONNECTOR_REGISTRY) for (const ref of [...def.credential_refs, ...(def.optional_credential_refs ?? [])]) expect(connectorRefGroup(ref), `${def.id}/${ref}`).toContain(ref);
+  });
+});
+
+describe("connectorRefGroup/anyConnectorRefRevoked over et syntetisk register: delte valgfrie refs og backlog", () => {
+  const def = (id: string, category: string, required: string[], optional: string[] = []): ConnectorDefinition =>
+    ({ id, category, credential_refs: required, optional_credential_refs: optional }) as unknown as ConnectorDefinition;
+  const registry: ConnectorDefinition[] = [
+    def("alfa", "productivity", ["JARVIS_ALFA_TOKEN"], ["JARVIS_DELT_VALGFRI"]),
+    def("beta", "productivity", ["JARVIS_BETA_TOKEN"], ["JARVIS_DELT_VALGFRI"]),
+    def("gamma_backlog", "backlog", ["JARVIS_ALFA_TOKEN"], ["JARVIS_KUN_BACKLOG"])
+  ];
+  const revokedSet = (...refs: string[]) => ({ isRevokedDurable: async (ref: string) => refs.includes(ref) });
+
+  it("en påkrevd ref gir konnektorens påkrevde og valgfrie refs, men aldri en backlog-oppførings (ikke bygd)", () => {
+    expect([...connectorRefGroup("JARVIS_ALFA_TOKEN", registry)].sort()).toEqual(["JARVIS_ALFA_TOKEN", "JARVIS_DELT_VALGFRI"]);
+  });
+
+  it("en delt VALGFRI ref trekker ikke inn noen konnektor: gruppen er kun refen selv", () => {
+    expect(connectorRefGroup("JARVIS_DELT_VALGFRI", registry)).toEqual(["JARVIS_DELT_VALGFRI"]);
+  });
+
+  it("tilbakekalt påkrevd ref hos alfa stopper alfa, men verken beta eller den delte valgfrie refen", async () => {
+    const controls = revokedSet("JARVIS_ALFA_TOKEN");
+    expect(await anyConnectorRefRevoked(controls, "JARVIS_ALFA_TOKEN", registry)).toBe(true);
+    expect(await anyConnectorRefRevoked(controls, "JARVIS_BETA_TOKEN", registry)).toBe(false);
+    expect(await anyConnectorRefRevoked(controls, "JARVIS_DELT_VALGFRI", registry)).toBe(false);
+  });
+
+  it("tilbakekalt delt valgfri ref stopper begge konnektorene som bruker den", async () => {
+    const controls = revokedSet("JARVIS_DELT_VALGFRI");
+    expect(await anyConnectorRefRevoked(controls, "JARVIS_ALFA_TOKEN", registry)).toBe(true);
+    expect(await anyConnectorRefRevoked(controls, "JARVIS_BETA_TOKEN", registry)).toBe(true);
   });
 });
 

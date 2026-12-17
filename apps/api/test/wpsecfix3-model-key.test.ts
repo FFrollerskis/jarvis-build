@@ -40,6 +40,13 @@ describe("createModelKeyBlockedCheck (kodejobbens modellnøkkel)", () => {
     expect(await check("ANTHROPIC_API_KEY")).toBe(false);
   });
 
+  it("en annen KONFIGURERT ref (ikke leverandørens registrerte nøkkel) som er tilbakekalt stopper også, uten at leverandøren er pauset", async () => {
+    const controls = controlsWith({ revoked: ["JARVIS_EGEN_MODELLNOKKEL"] });
+    const check = createModelKeyBlockedCheck(controls, createProviderPauseSource(controls));
+    expect(await check("JARVIS_EGEN_MODELLNOKKEL")).toBe(true);
+    expect(await check("ANTHROPIC_API_KEY")).toBe(false);
+  });
+
   it("lest live: en frys satt ETTER at sjekken ble laget gjelder umiddelbart, og gjenopptak åpner igjen", async () => {
     const controls = controlsWith({});
     const check = createModelKeyBlockedCheck(controls, createProviderPauseSource(controls));

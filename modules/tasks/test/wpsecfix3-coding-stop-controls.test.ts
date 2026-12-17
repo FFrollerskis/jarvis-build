@@ -350,6 +350,19 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /jobenv:ANTHROPIC_API_KEY/);
   }, 60_000);
 
+  it("filnavnet bærer verdien og innholdet er harmløst: navnet alene stopper jobben, og feilen nevner ikke verdien", async () => {
+    const key = makeKey();
+    const agent = new ScriptAgent(async (exec) => { await exec("node", ["-e", `require('fs').writeFileSync('${key}.txt', 'harmlos tekst')`]); });
+    await expectBlocked(setup({ agent, credential: { value: key } }), claimed(), [key], /rule=jobenv:ANTHROPIC_API_KEY/);
+  }, 60_000);
+
+  it("en flerlinjet jobb-env-verdi (f.eks. en nøkkelfil): én enkelt linje fra den i en fil stopper jobben, selv om hele verdien ikke finnes der", async () => {
+    const first = makeKey();
+    const second = makeKey();
+    const agent = new ScriptAgent(async (exec) => { await exec("node", ["-e", `require('fs').writeFileSync('NOTE.txt', ${JSON.stringify(second)})`]); });
+    await expectBlocked(setup({ agent, credential: { value: `${first}\n${second}` } }), claimed(), [first, second], /file=NOTE\.txt rule=jobenv:ANTHROPIC_API_KEY/);
+  }, 60_000);
+
   it("grense: en verdi på 8 tegn sammenlignes ikke (for kort til å skilles fra vanlig tekst), en på 9 tegn gjør det", async () => {
     const eight = "abcd1234";
     const nine = "abcd12345";
@@ -368,4 +381,28 @@ describe("S-M2: hemmelighet i diff / PR-tekst / resultat stopper jobben FØR com
     expect(branchExists(task.task_id)).toBe(true);
     expect(harness.saved.map((a) => a.kind)).toEqual(expect.arrayContaining(["test-log", "patch", "pr-proposal"]));
   }, 60_000);
+
+  it("testloggen (artefakt) redigeres for jobb-env-verdier: en test som skriver nøkkelen til stdout lekker den ikke inn i artefaktet", async () => {
+    const key = makeKey();
+    const agent = new ScriptAgent(async (exec) => { await writeFileViaNode(exec, "check.js", "'console.log(process.env.ANTHROPIC_API_KEY)'"); });
+    const harness = setup({ agent, credential: { value: key } });
+    const task = claimed();
+    (task.contract.input as { data: Record<string, unknown> }).data["test_command"] = ["node", "check.js"];
+    const result = await harness.handler(task, jobContext);
+    expect(result["tests"]).toBe("passed");
+    const log = harness.saved.find((a) => a.kind === "test-log");
+    expect(log?.content).toContain("[REDACTED]");
+    expect(log?.content).not.toContain(key);
+  }, 60_000);
+
+  it("en endring som ikke kan skannes helt (git-utskriften over 16 MiB kuttes): jobben stopper lukket med secret_scan_incomplete, ingenting pushes", async () => {
+    const agent = new ScriptAgent(async (exec) => { await writeFileViaNode(exec, "big.txt", "'a'.repeat(17 * 1024 * 1024)"); });
+    const harness = setup({ agent });
+    const task = claimed();
+    await expect(harness.handler(task, jobContext)).rejects.toThrow("secret_scan_incomplete");
+    expect(harness.runner.push()).toBeUndefined();
+    expect(harness.runner.publishes).toHaveLength(0);
+    expect(branchExists(task.task_id)).toBe(false);
+    expect(harness.saved.some((a) => a.kind === "pr-proposal" || a.kind === "patch")).toBe(false);
+  }, 90_000);
 });

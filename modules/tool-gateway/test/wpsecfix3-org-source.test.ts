@@ -105,6 +105,7 @@ function respond(url: string): Response {
   const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   if (url === "https://api.dropboxapi.com/oauth2/token") return json({ access_token: GLOBAL_ACCESS, expires_in: 14_400 });
   if (url === "https://api.dropboxapi.com/2/files/list_folder") return json({ entries: [] });
+  if (url === "https://api.dropboxapi.com/2/files/create_folder_v2") return json({ metadata: { name: "ny" } });
   if (url === "https://content.dropboxapi.com/2/files/upload") return json({ id: "id:1", path_display: "/a.txt", size: 3 });
   if (url === "https://content.dropboxapi.com/2/files/download") return new Response("hei", { status: 200, headers: { "Dropbox-API-Result": JSON.stringify({ name: "a.txt", size: 3 }) } });
   if (url.startsWith("https://login.microsoftonline.com/")) return json({ access_token: GLOBAL_ACCESS, expires_in: 3600, refresh_token: ROTATED });
@@ -132,7 +133,7 @@ afterEach(() => {
 const exchanges = (host: string): Seen[] => seen.filter((s) => s.url.startsWith(host) && s.method === "POST" && /grant_type=refresh_token/.test(s.body));
 const bearers = (): Array<string | undefined> => seen.filter((s) => !/\/oauth2?\/|\/api\/token|login\.microsoftonline/.test(s.url)).map((s) => s.auth);
 
-const dropboxDefs = (transport: DropboxTransport): ToolDefinition[] => ["list_folder", "upload_file", "download_file"].map((action) => def({ tool_id: "dropbox", action, credential_ref: "JARVIS_DROPBOX_TOKEN", transport }));
+const dropboxDefs = (transport: DropboxTransport): ToolDefinition[] => ["list_folder", "create_folder", "upload_file", "download_file"].map((action) => def({ tool_id: "dropbox", action, credential_ref: "JARVIS_DROPBOX_TOKEN", transport }));
 const newDropbox = (): DropboxTransport => new DropboxTransport({ refreshToken: async () => GLOBAL_REFRESH, appKey: async () => "app-key-test", appSecret: async () => "app-secret-test" });
 const DROPBOX_PROVIDER = { JARVIS_DROPBOX_TOKEN: LEGACY_STATIC };
 
@@ -183,7 +184,14 @@ describe("B: Dropbox bruker org-verdien som den er", () => {
     expect(bearers()).toEqual([`Bearer ${ORG_VALUE}`]);
   });
 
-  it("upload_file og download_file: samme (alle tre bruksstedene)", async () => {
+  it("create_folder: samme (det fjerde bruksstedet)", async () => {
+    const gw = gatewayWith({ orgSecrets: new SpyResolver("enforce", ORG) }, DROPBOX_PROVIDER, dropboxDefs(newDropbox()));
+    expect((await run(gw, "dropbox", "create_folder", { path: "/ny" })).ok).toBe(true);
+    expect(exchanges("https://api.dropboxapi.com")).toEqual([]);
+    expect(bearers()).toEqual([`Bearer ${ORG_VALUE}`]);
+  });
+
+  it("upload_file og download_file: samme (alle bruksstedene for innhold)", async () => {
     const gw = gatewayWith({ orgSecrets: new SpyResolver("enforce", ORG) }, DROPBOX_PROVIDER, dropboxDefs(newDropbox()));
     expect((await run(gw, "dropbox", "upload_file", { path: "/a.txt", content: "hei" })).ok).toBe(true);
     expect((await run(gw, "dropbox", "download_file", { path: "/a.txt" })).ok).toBe(true);
@@ -212,7 +220,9 @@ describe("B: OneDrive og Outlook bruker org-verdien som den er", () => {
     new MicrosoftGraphAuth({ refreshToken: async () => GLOBAL_REFRESH, clientId: async () => "client-id-test", clientSecret: async () => "client-secret-test", tenant: async () => "tenant-test", persist });
   const msDefs = (auth: MicrosoftGraphAuth): ToolDefinition[] => [
     def({ tool_id: "onedrive", action: "list_folder", credential_ref: "JARVIS_ONEDRIVE_TOKEN", transport: new OneDriveTransport(auth) }),
-    def({ tool_id: "microsoft_outlook", action: "list_messages", credential_ref: "JARVIS_OUTLOOK_TOKEN", transport: new MicrosoftOutlookTransport(auth) })
+    def({ tool_id: "onedrive", action: "create_folder", credential_ref: "JARVIS_ONEDRIVE_TOKEN", transport: new OneDriveTransport(auth) }),
+    def({ tool_id: "microsoft_outlook", action: "list_messages", credential_ref: "JARVIS_OUTLOOK_TOKEN", transport: new MicrosoftOutlookTransport(auth) }),
+    def({ tool_id: "microsoft_outlook", action: "send_mail", credential_ref: "JARVIS_OUTLOOK_TOKEN", transport: new MicrosoftOutlookTransport(auth) })
   ];
   const MS_PROVIDER = { JARVIS_ONEDRIVE_TOKEN: LEGACY_STATIC, JARVIS_OUTLOOK_TOKEN: LEGACY_STATIC };
 
@@ -221,6 +231,16 @@ describe("B: OneDrive og Outlook bruker org-verdien som den er", () => {
     const gw = gatewayWith({ orgSecrets: new SpyResolver("enforce", ORG) }, MS_PROVIDER, msDefs(msAuth(persist)));
     expect((await run(gw, "onedrive", "list_folder", {})).ok).toBe(true);
     expect((await run(gw, "microsoft_outlook", "list_messages", {})).ok).toBe(true);
+    expect(seen.filter((s) => s.url.startsWith("https://login.microsoftonline.com/"))).toEqual([]);
+    expect(persist).not.toHaveBeenCalled();
+    expect(bearers()).toEqual([`Bearer ${ORG_VALUE}`, `Bearer ${ORG_VALUE}`]);
+  });
+
+  it("create_folder (OneDrive) og send_mail (Outlook): også de bruker org-verdien uten utveksling og uten tilbakeskriving", async () => {
+    const persist = vi.fn(async () => undefined);
+    const gw = gatewayWith({ orgSecrets: new SpyResolver("enforce", ORG) }, MS_PROVIDER, msDefs(msAuth(persist)));
+    expect((await run(gw, "onedrive", "create_folder", { name: "ny" })).ok).toBe(true);
+    expect((await run(gw, "microsoft_outlook", "send_mail", { to: "post@example.org", subject: "hei", body: "test" })).ok).toBe(true);
     expect(seen.filter((s) => s.url.startsWith("https://login.microsoftonline.com/"))).toEqual([]);
     expect(persist).not.toHaveBeenCalled();
     expect(bearers()).toEqual([`Bearer ${ORG_VALUE}`, `Bearer ${ORG_VALUE}`]);
