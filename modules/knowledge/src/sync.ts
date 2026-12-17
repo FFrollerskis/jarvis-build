@@ -158,6 +158,19 @@ const MAX_KNOWN_VERSIONS = 200_000;
 const MAX_DELTA_DELETIONS = 10_000;
 /** WP-UA2a: samme grense som CHECK-regelen på `knowledge_documents.source_version` (migrasjon 310). */
 const MAX_SOURCE_VERSION_CHARS = 256;
+/** WP-UA2a: samme grenser som CHECK-regelen `knowledge_sync_state_source_ck` (migrasjon 310) på kildetype og kildeinstans. `String.length` teller UTF-16-enheter og er aldri mindre enn SQL `length()` (tegn): det som består her, består også CHECK-regelen. */
+const MAX_STATE_SOURCE_TYPE_CHARS = 128;
+const MAX_STATE_SOURCE_INSTANCE_CHARS = 1024;
+/** Instans-id-en inngår i den unike indeksen, og en indeksrad kan i Postgres ikke være større enn ca. 2,7 kB (prøvd: 900 CJK-tegn à 3 byte feilet, 800 gikk). 2048 byte = 2 byte per tegn ved 1024 tegn, så for europeiske skrifttyper er tegngrensen den som gjelder. */
+const MAX_STATE_SOURCE_INSTANCE_BYTES = 2048;
+
+/** WP-UA2a: kan tilstandstabellen bære denne kildeidentiteten? Ikke-tom og innenfor grensene; ellers ville første skriving feilet med en rå databasefeil (etter at hele listingen er gjort). */
+function stateIdentityFits(scope: SyncStateScope): boolean {
+  const fits = (value: string, max: number): boolean => value.length >= 1 && value.length <= max;
+  return fits(scope.source_type, MAX_STATE_SOURCE_TYPE_CHARS)
+    && fits(scope.source_instance_id, MAX_STATE_SOURCE_INSTANCE_CHARS)
+    && Buffer.byteLength(scope.source_instance_id, "utf8") <= MAX_STATE_SOURCE_INSTANCE_BYTES;
+}
 
 /** WP-UA2a: en versjonsmarkør lagres kun når den er en kort, ikke-tom streng uten hemmelighetslignende innhold. Ellers lagres ingen, og posten leses i sin helhet neste gang (trygt). */
 function storableVersion(value: string | undefined): string | null {
@@ -268,7 +281,7 @@ export class KnowledgeSyncService {
       try {
         prepared = await this.prepareState(scope, stateOptions, options.now ?? new Date(), incrementalSource);
       } catch {
-        // Tilstanden kan ikke leses: ingenting kjøres (en synk uten tilstand ville brutt «markøren flytter seg hvis og bare hvis postene er lagret»), og ingenting tombstones.
+        // Tilstanden kan ikke leses (eller kilden har en identitet tabellen ikke kan bære): ingenting kjøres (en synk uten tilstand ville brutt «markøren flytter seg hvis og bare hvis postene er lagret»), og ingenting tombstones.
         return { ...EMPTY_REPORT, failed: 1, sync_state: "unavailable" };
       }
     }
@@ -525,6 +538,8 @@ export class KnowledgeSyncService {
 
   /** WP-UA2a: kort lesetransaksjon FØR `source.list()` (kilden kalles utenfor skrivetransaksjonen): tilstandsradene og, når en full lesing ikke er forfalt, kartet over lagrede versjoner. */
   private async prepareState(scope: SyncStateScope, options: KnowledgeSyncStateOptions, now: Date, incremental: boolean): Promise<PreparedSyncState> {
+    // En kildeidentitet utenfor tabellens grenser kaster HER (før noe leses, listes eller skrives): `sync` gir da `sync_state: "unavailable"`, aldri en rå databasefeil.
+    if (!stateIdentityFits(scope)) throw new Error("sync_state_identity_out_of_limits");
     return withMemoryTransaction(this.pool, scope.tenant_id, [scope.memory_space_id], async (client) => {
       const snapshot = await options.store.read(scope, client);
       const watermark = findState(snapshot, "listing_watermark");

@@ -245,9 +245,18 @@ describe("CHECK-regler: formen på tilstanden er lukket", () => {
     expect(await insert({ invalidatedAt: "2026-01-01T00:00:00Z", reason: "a".repeat(49) })).toBe("23514");
   });
 
-  it("kildetype og kildeinstans har begrenset lengde og kan ikke være tomme", async () => {
+  it("kildetype og kildeinstans har begrenset lengde og kan ikke være tomme: type opptil 128 og instans opptil 1024 tegn", async () => {
+    // Instansene må begynne med `drive:check` for at oppryddingen i hjelperen skal finne dem.
+    const instanceOf = (length: number): string => "drive:check".padEnd(length, "i");
     expect(await insert({ type: "" })).toBe("23514");
-    expect(await insert({ instance: "i".repeat(257) })).toBe("23514");
+    expect(await insert({ instance: "" })).toBe("23514");
+    expect(await insert({ type: "t".repeat(129) })).toBe("23514");
+    expect(await insert({ type: "t".repeat(128) })).toBe("ok");
+    expect(await insert({ instance: instanceOf(1025) })).toBe("23514");
+    expect(await insert({ instance: instanceOf(1024) })).toBe("ok");
+    expect(await insert({ instance: instanceOf(257) })).toBe("ok");
+    // Den bredeste kombinasjonen av grensene (type, instans og nøkkel) får også plass i den unike indeksen.
+    expect(await insert({ type: "t".repeat(128), instance: instanceOf(1024), key: "k".repeat(128) })).toBe("ok");
   });
 
   it("identiteten er unik: samme (tenant, rom, kilde, instans, type, nøkkel) kan ikke lagres to ganger", async () => {

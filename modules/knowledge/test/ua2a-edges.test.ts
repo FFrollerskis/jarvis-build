@@ -508,6 +508,93 @@ describe("«siste fulle lesing» flyttes kun av en kjøring der alle poster fakt
   }, 60_000);
 });
 
+describe("kildeidentitet som tilstandstabellen kan bære: instans opptil 1024 tegn og type opptil 128; utenfor gir `unavailable` uten kast", () => {
+  const padded = (prefix: string, length: number): string => prefix.padEnd(length, "x");
+  /** Deterministisk «tilfeldig» tekst av tegn som tar 3 byte i UTF-8 (CJK). Den lar seg ikke komprimere, så størrelsen på indeksraden i databasen er ekte. */
+  const cjk = (length: number): string => {
+    let text = "";
+    let seed = 12345;
+    for (let i = 0; i < length; i += 1) {
+      seed = (seed * 48271) % 2147483647;
+      text += String.fromCharCode(0x4e00 + (seed % 20000));
+    }
+    return text;
+  };
+  /** En kilde med fri kildetype og kildeinstans (grensene i tilstandstabellen); `listed` teller kall til `list()`. Postene bærer kildens egen identitet. */
+  const withIdentity = (type: string, instance: string): KnowledgeSource & { listed: number } => {
+    const source = {
+      source_type: type, source_instance_id: instance, listed: 0,
+      async list(): Promise<KnowledgeListResult> {
+        source.listed += 1;
+        return { records: [{ ...rec(instance, "a", "A innhold", "V1"), source_type: type }], skipped: [] };
+      }
+    };
+    return source;
+  };
+  const stored = async (type: string, instance: string): Promise<{ docs: number; state: number }> => {
+    const count = async (table: string): Promise<number> =>
+      ((await adminPool.query(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3`, [T, type, instance])).rows[0] as { n: number }).n;
+    return { docs: await count("knowledge_documents"), state: await count("knowledge_sync_state") };
+  };
+
+  it("en instans over den gamle grensen på 256 (257, 300 og 1024 tegn) synkes med tilstanden PÅ: dokumentet lagres, målepunktet skrives og neste runde hopper over uendret innhold", async () => {
+    for (const length of [257, 300, 1024]) {
+      const instance = padded(uniq(`lang${length}-`), length);
+      expect(instance.length).toBe(length);
+      const source = versionAware(instance, () => [{ id: "a", content: "A innhold", version: "V1" }]);
+      const first = await service.sync(identity, "personal", source, { sync_state: on() });
+      expect(first.sync_state, `${length}: første runde`).toBeUndefined();
+      expect(first, `${length}: første runde`).toMatchObject({ created: 1, failed: 0, full_read: true });
+      expect(await stored(TYPE, instance), `${length}: lagret`).toEqual({ docs: 1, state: 1 });
+      const second = await service.sync(identity, "personal", source, { sync_state: on() });
+      expect(second.sync_state, `${length}: andre runde`).toBeUndefined();
+      expect(second, `${length}: andre runde`).toMatchObject({ unchanged_by_version: 1, created: 0, failed: 0 });
+    }
+  }, 60_000);
+
+  it("grensen er 1024 for instans og 128 for type: nøyaktig på grensen virker; én over (og tom) gir `unavailable` uten kast, uten at kilden listes og uten dokumenter eller tilstand", async () => {
+    const atLimit: Array<[string, string, string]> = [
+      ["instans 1024", TYPE, padded(uniq("grense-"), 1024)],
+      ["type 128", "t".repeat(128), uniq("typegrense")],
+      // Grensen er også i byte (UTF-8): 2 byte per tegn gir nøyaktig 2048 byte ved 1024 tegn; 3 byte per tegn gir 2046 byte ved 682 tegn.
+      ["instans 1024 tegn à 2 byte (2048 byte)", TYPE, "\u00e9".repeat(1024)],
+      ["instans 682 CJK-tegn (2046 byte)", TYPE, cjk(682)]
+    ];
+    for (const [name, type, instance] of atLimit) {
+      const source = withIdentity(type, instance);
+      const report = await service.sync(identity, "personal", source, { sync_state: on() });
+      expect(report.sync_state, name).toBeUndefined();
+      expect(report, name).toMatchObject({ created: 1, failed: 0 });
+      expect(await stored(type, instance), name).toEqual({ docs: 1, state: 1 });
+    }
+    const outside: Array<[string, string, string]> = [
+      ["instans 1025", TYPE, padded(uniq("over-"), 1025)],
+      ["type 129", "t".repeat(129), uniq("typeover")],
+      ["tom instans", TYPE, ""],
+      ["tom type", "", uniq("tomtype")],
+      // Over byte-grensen selv om tegn-antallet er innenfor 1024: 683 CJK-tegn = 2049 byte; 900 CJK-tegn = 2700 byte gir (uten sperren) en rå databasefeil fordi en indeksrad ikke kan være så stor.
+      ["instans 683 CJK-tegn (2049 byte)", TYPE, cjk(683)],
+      ["instans 900 CJK-tegn (2700 byte)", TYPE, cjk(900)]
+    ];
+    for (const [name, type, instance] of outside) {
+      const source = withIdentity(type, instance);
+      const report = await service.sync(identity, "personal", source, { sync_state: on() });
+      expect(report, name).toMatchObject({ failed: 1, created: 0, updated: 0, sync_state: "unavailable" });
+      expect(source.listed, `${name}: kilden listes aldri`).toBe(0);
+      expect(await stored(type, instance), `${name}: ingen dokumenter og ingen tilstand`).toEqual({ docs: 0, state: 0 });
+    }
+  }, 60_000);
+
+  it("tilstanden AV: ingen validering og ingen tilstand (som før pakken): en instans på 1025 tegn og en type på 129 tegn synkes som før", async () => {
+    const type = "t".repeat(129);
+    const instance = padded(uniq("av-"), 1025);
+    const source = withIdentity(type, instance);
+    expect(await service.sync(identity, "personal", source)).toMatchObject({ created: 1, failed: 0 });
+    expect(source.listed).toBe(1);
+    expect(await stored(type, instance)).toEqual({ docs: 1, state: 0 });
+  });
+});
+
 describe("et «uendret»-svar mot en skriver UTENFOR synken (erasure, en gammel worker uten lås): det andre laget avviser svaret (mutantene SY33, SY34)", () => {
   /** Skrivesetningens lesning av raden (andre lag): kjører etter at første lag (`loadStoredForAnswer`) allerede har godtatt svaret. */
   const secondLayerRead = (text: string): boolean => text.startsWith("select knowledge_document_id, content_hash, deleted, entities_indexed_key from knowledge_documents");

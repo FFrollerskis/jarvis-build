@@ -43,7 +43,8 @@ CREATE TABLE knowledge_sync_state (
   CONSTRAINT knowledge_sync_state_identity_key UNIQUE (tenant_id, memory_space_id, source_type, source_instance_id, state_kind, state_key),
   CONSTRAINT knowledge_sync_state_space_ck CHECK (memory_space_id IN ('personal', 'business', 'project', 'health', 'home', 'guest', 'shared')),
   CONSTRAINT knowledge_sync_state_kind_ck CHECK (state_kind IN ('listing_cursor', 'listing_watermark', 'ingest_checkpoint')),
-  CONSTRAINT knowledge_sync_state_source_ck CHECK (length(source_type) BETWEEN 1 AND 128 AND length(source_instance_id) BETWEEN 1 AND 256),
+  -- En kildeinstans-id kan bære en filsti eller en konto-etikett: opptil 1024 tegn (kildetype opptil 128). Synk-tjenesten (`prepareState`) sjekker de samme grensene FØR noe skrives: en lengre id gir `sync_state: "unavailable"`, aldri en rå databasefeil.
+  CONSTRAINT knowledge_sync_state_source_ck CHECK (length(source_type) BETWEEN 1 AND 128 AND length(source_instance_id) BETWEEN 1 AND 1024),
   CONSTRAINT knowledge_sync_state_key_ck CHECK (length(state_key) <= 128),
   CONSTRAINT knowledge_sync_state_cursor_ck CHECK (cursor_value IS NULL OR length(cursor_value) <= 2048),
   -- Målepunktet (`listing_watermark`) bærer aldri en ugjennomsiktig markør: lesemodellen for ferskhet (`freshness`) er innholdsfri ved konstruksjon.
@@ -72,7 +73,7 @@ CREATE POLICY knowledge_sync_state_space ON knowledge_sync_state AS RESTRICTIVE
   USING (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')))
   WITH CHECK (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')));
 
--- DELETE trengs av erasure (kildeinstans/rom/tenant) og av invalideringen. Aldri TRUNCATE/REFERENCES/TRIGGER.
+-- DELETE trengs av erasure (kildeinstans/rom/tenant). Invalideringen er `INSERT ... ON CONFLICT DO UPDATE` og trenger ikke DELETE; en manuell nullstilling av én kilde gjøres av administratoren (se runbooken). Aldri TRUNCATE/REFERENCES/TRIGGER.
 GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_sync_state TO jarvis_app;
 
 -- Kildens versjonsmarkør for innholdet som ligger lagret (NULL = ikke kjent: neste synk leser innholdet fullt). Ingen etterfylling (expand-only): eksisterende dokumenter får en versjon første gang de leses fullt med flagget PÅ.
