@@ -5,6 +5,7 @@ import {
   OUTCOME_NON_LEARNABLE_SPACES,
   isOutcomeLearnableSpace,
   type CrossSpaceLearningPolicyPort,
+  type OutcomeCrossSpacePurpose,
   type OutcomeCrossSpaceRequest,
   type OutcomeLearnableSpace
 } from "@jarvis/contracts";
@@ -32,7 +33,15 @@ export interface CrossSpaceActor {
 }
 
 const REDACTED = "redacted";
-const auditSafe = (value: string): string => (scanStructuredForSecrets({ v: value }).findings.length > 0 ? REDACTED : value);
+const looksSecret = (value: string): boolean => scanStructuredForSecrets({ v: value }).findings.length > 0;
+const auditSafe = (value: string): string => (looksSecret(value) ? REDACTED : value);
+
+/**
+ * Formålene revisjonen kjenner (typen `OutcomeCrossSpacePurpose`). Forespørselen kommer fra kalleren og er bare typet, ikke validert ved kjøring: alt som ikke er et av disse lagres som `unknown` (L3), aldri ordrett, og
+ * den lagrede verdien er alltid en av konstantene her (aldri kallerens streng).
+ */
+const KNOWN_PURPOSES = ["read", "aggregate", "learn"] as const satisfies readonly OutcomeCrossSpacePurpose[];
+const purposeOf = (value: unknown): (typeof KNOWN_PURPOSES)[number] | "unknown" => KNOWN_PURPOSES.find((known) => known === value) ?? "unknown";
 
 export interface CrossSpaceGuardDeps {
   readonly pool: pg.Pool;
@@ -56,8 +65,11 @@ export class CrossSpaceGuard {
     if (!isOutcomeLearnableSpace(request.source_space) || !isOutcomeLearnableSpace(request.target_space)) return { ok: false, reason: "space_not_learnable" };
     if (request.source_space === request.target_space) return { ok: true };
     // Svaret leses, men ignoreres som tillatelse: det finnes ingen vei til `ok: true` for ulike rom, og en policy som kaster endrer heller ikke svaret (avslag er det eneste utfallet).
+    // Typen sier synkront svar, men en kaller kan gi en `async` policy: et AVVIST løfte uten behandler er et ubehandlet avvik (Node avslutter prosessen), og å vente på løftet lar en policy som aldri svarer henge vakten (L3).
+    // Derfor festes en tom behandler uten å vente; også en fiendtlig `then` som kaster havner i den.
     try {
-      void this.policy.evaluate(request);
+      const answer: unknown = this.policy.evaluate(request);
+      void Promise.resolve(answer).then(undefined, () => undefined);
     } catch {
       /* ignorert med vilje */
     }
@@ -66,6 +78,9 @@ export class CrossSpaceGuard {
   }
 
   private async auditDenied(request: OutcomeCrossSpaceRequest, actor: CrossSpaceActor): Promise<void> {
+    // tenant_id kommer fra kallerens forespørsel: en token-formet verdi revideres ikke i det hele tatt (som i skriveporten), så den heller aldri havner som tenant i `audit_events` (L3)
+    if (looksSecret(request.tenant_id)) return;
+    const purpose = purposeOf(request.purpose);
     try {
       await withTenantTransaction(this.pool, request.tenant_id, (client) =>
         writeAudit(
@@ -76,8 +91,8 @@ export class CrossSpaceGuard {
             decision: "denied",
             reason: "cross_space_denied",
             tool_id: "outcome_ledger",
-            action: `read:${request.purpose}`,
-            payload: { source_space: request.source_space, target_space: request.target_space, purpose: request.purpose }
+            action: `read:${purpose}`,
+            payload: { source_space: request.source_space, target_space: request.target_space, purpose }
           }
         )
       );

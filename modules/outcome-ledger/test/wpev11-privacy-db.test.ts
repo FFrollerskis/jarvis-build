@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { DENY_ALL_CROSS_SPACE, MemorySpaceSchema, OUTCOME_LEARNABLE_SPACES, OUTCOME_RETENTION_DEFAULT_DAYS, type CrossSpaceLearningPolicyPort, type OutcomeCrossSpaceRequest } from "@jarvis/contracts";
 import { CrossSpaceGuard, LEARNABLE_SPACES, NON_LEARNABLE_SPACES, OUTCOME_RETENTION_ENV, assertLearnableSpace, retentionDaysFromEnv } from "../src/index.ts";
-import { seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
+import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
 import { PERSON_A, TENANT_A } from "./support/fixtures.ts";
 
 /**
@@ -10,6 +10,8 @@ import { PERSON_A, TENANT_A } from "./support/fixtures.ts";
  */
 
 let db: LedgerDb;
+/** Et token-formet testverdi, satt sammen ved kjøring (aldri en bokstavelig i kildefilen). */
+const tokenLike = (): string => ["gh", "p", "_"].join("") + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx".slice(0, 36);
 const ALL_SPACES = MemorySpaceSchema.options;
 const request = (source: string, target: string, purpose: OutcomeCrossSpaceRequest["purpose"] = "read"): OutcomeCrossSpaceRequest => ({ tenant_id: TENANT_A, source_space: source as never, target_space: target as never, purpose });
 
@@ -113,6 +115,62 @@ describe("tverr-rom er deny-all", () => {
     }
     expect(errors.join("\n")).toContain("outcome_ledger_cross_space_audit_failed");
     expect(errors.join("\n")).not.toContain("hemmelig-verdi-123");
+  });
+
+  it("en policy som svarer med et AVVIST løfte gir aldri et ubehandlet avvik (L3), og en som aldri svarer eller en fiendtlig `then` får aldri henge eller endre avslaget", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const rejecting = { evaluate: () => Promise.reject(new Error("policy avvist")) } as unknown as CrossSpaceLearningPolicyPort;
+      const never = { evaluate: () => new Promise(() => undefined) } as unknown as CrossSpaceLearningPolicyPort;
+      const hostileThenable = { evaluate: () => ({ then: () => { throw new Error("then kaster"); } }) } as unknown as CrossSpaceLearningPolicyPort;
+      for (const [label, policy] of [["avvist løfte", rejecting], ["aldri avgjort løfte", never], ["fiendtlig then", hostileThenable]] as const) {
+        expect(await new CrossSpaceGuard({ pool: db.appPool, policy }).check(request("business", "project"), { person_id: PERSON_A }), label).toEqual({ ok: false, reason: "cross_space_denied" });
+      }
+      // gi løftene tid til å bli behandlet (et ubehandlet avvik meldes først etter en runde i hendelsessløyfen)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("formålet (`purpose`) revideres bare som en lukket verdi (L3): ukjent, tom eller token-formet lagres aldri ordrett, verken i handlingen eller i nyttelasten", async () => {
+    const guard = new CrossSpaceGuard({ pool: db.appPool });
+    const token = tokenLike();
+    const before = (await deniedAudits()).length;
+    const hostile = [token, "read:extra", "", "Read", "x".repeat(300), 7, null];
+    for (const purpose of hostile) {
+      expect(await guard.check({ ...request("business", "project"), purpose } as never, { person_id: PERSON_A }), String(purpose).slice(0, 12)).toEqual({ ok: false, reason: "cross_space_denied" });
+    }
+    const added = (await deniedAudits()).slice(before);
+    expect(added).toHaveLength(hostile.length);
+    for (const row of added) {
+      expect(row.action).toBe("read:unknown");
+      expect(row.payload).toEqual({ source_space: "business", target_space: "project", purpose: "unknown" });
+    }
+    expect(JSON.stringify(added)).not.toContain(token);
+    // de tre kjente formålene lagres uendret
+    for (const purpose of ["read", "aggregate", "learn"] as const) {
+      await guard.check(request("business", "project", purpose), { person_id: PERSON_A });
+      const last = (await deniedAudits()).slice(-1)[0];
+      expect(last?.action).toBe(`read:${purpose}`);
+      expect(last?.payload).toMatchObject({ purpose });
+    }
+  });
+
+  it("en token-formet tenant_id revideres ikke i det hele tatt (L3), mens en vanlig tenant gjør det: avslaget består og ingen revisjonsrad bærer verdien", async () => {
+    const guard = new CrossSpaceGuard({ pool: db.appPool });
+    const token = tokenLike();
+    const before = await adminCount(db.adminPool, "audit_events", "tenant_id = $1", [token]);
+    expect(await guard.check({ ...request("business", "project"), tenant_id: token }, { person_id: PERSON_A })).toEqual({ ok: false, reason: "cross_space_denied" });
+    expect(before).toBe(0);
+    expect(await adminCount(db.adminPool, "audit_events", "tenant_id = $1", [token])).toBe(0);
+    // kontroll: samme avslag under en vanlig tenant revideres, så testen ikke består bare fordi revisjonen er av
+    const denied = (await deniedAudits()).length;
+    expect(await guard.check(request("business", "project"), { person_id: PERSON_A })).toEqual({ ok: false, reason: "cross_space_denied" });
+    expect((await deniedAudits()).length).toBe(denied + 1);
   });
 });
 

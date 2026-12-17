@@ -2,6 +2,7 @@ import type pg from "pg";
 import {
   OUTCOME_EXPORT_KIND,
   OUTCOME_EXPORT_MAX_ROWS,
+  OUTCOME_ID_FORMAT,
   OUTCOME_LEDGER_CONTRACT_VERSION,
   OutcomeLedgerExportSchema,
   OutcomeReadScopeSchema,
@@ -38,6 +39,18 @@ function assertNoSecrets(records: readonly unknown[]): void {
   }
 }
 
+/**
+ * Aktøren (person og økt) kommer fra kallerens eget objekt og skrives til revisjonen, så den valideres (ID-formatet, 1-128 tegn) og skannes for hemmeligheter FØR noe leses eller revideres (L3): ugyldig form gir `invalid_input`, token-form `secret_detected`, og
+ * ingenting revideres da. Dette er en inndatakontroll, ikke en tilgangskontroll: eksporten har ingen egen autorisasjon (BUILT_UNWIRED, se runbooken), så den som kaller må selv være den autoriserte eieren.
+ */
+function assertActor(actor: unknown): void {
+  if (typeof actor !== "object" || actor === null) throw new OutcomeLedgerError("invalid_input");
+  const { person_id, session_id } = actor as { person_id?: unknown; session_id?: unknown };
+  const isId = (value: unknown): boolean => typeof value === "string" && OUTCOME_ID_FORMAT.test(value);
+  if (!isId(person_id) || (session_id !== undefined && !isId(session_id))) throw new OutcomeLedgerError("invalid_input");
+  if (scanStructuredForSecrets({ person_id, session_id }).findings.length > 0) throw new OutcomeLedgerError("secret_detected");
+}
+
 export async function exportOutcomeLedger(pool: pg.Pool, rawScope: OutcomeReadScope, actor: ExportActor, options: ExportOptions = {}): Promise<OutcomeLedgerExport> {
   const parsed = OutcomeReadScopeSchema.safeParse(rawScope);
   if (!parsed.success) {
@@ -47,6 +60,7 @@ export async function exportOutcomeLedger(pool: pg.Pool, rawScope: OutcomeReadSc
   const scope = parsed.data;
   const max = options.max_rows ?? OUTCOME_EXPORT_MAX_ROWS;
   if (!Number.isInteger(max) || max < 1 || max > OUTCOME_EXPORT_MAX_ROWS) throw new OutcomeLedgerError("invalid_input");
+  assertActor(actor);
   return store.inScope(pool, scope, async (client) => {
     const cap = max + 1;
     const [ex, de, ac, ob] = await Promise.all([store.allRows(client, scope, "experiments", cap), store.allRows(client, scope, "decisions", cap), store.allRows(client, scope, "actions", cap), store.allRows(client, scope, "observations", cap)]);

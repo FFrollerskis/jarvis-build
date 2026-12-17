@@ -294,6 +294,22 @@ describe("hemmeligheter avvises, aldri redigeres", () => {
     expect(last).toMatchObject({ decision: "denied", reason: "secret_detected", person_id: "redacted", task_id: "redacted" });
     expect(JSON.stringify(rows)).not.toContain(token);
   });
+
+  // L4 (RB-REC06, testhull: koden var riktig): tenant_id selv kan være token-formet. Da revideres avslaget ikke i det hele tatt (ingen rad får verdien som tenant), mens det samme avslaget under en vanlig tenant revideres.
+  it("avslag under en token-formet tenant_id revideres ikke i det hele tatt (L4): ingen revisjonsrad får verdien som tenant, og avslaget består", async () => {
+    const token = tokenLike();
+    expect(await adminCount(db.adminPool, "audit_events", "tenant_id = $1", [token])).toBe(0);
+    const before = await total();
+    expect(reason(await recorder.registerExperiment(ctx({ tenant_id: token }), experimentInput({ idempotency_key: k("exp") })))).toBe("secret_detected");
+    expect(reason(await recorder.registerExperiment(ctx({ tenant_id: token, memory_space_id: "health" }), experimentInput({ idempotency_key: k("exp") })))).toBe("space_not_learnable");
+    expect(reason(await ownerRecorder.registerExperiment(ctx({ tenant_id: token }), experimentInput({ idempotency_key: k("exp") })))).toBe("source_not_allowed");
+    expect(await adminCount(db.adminPool, "audit_events", "tenant_id = $1", [token])).toBe(0);
+    expect(await total()).toBe(before);
+    // kontroll: det samme avslaget under en vanlig tenant revideres, så testen ikke består bare fordi revisjonen er av
+    const denied = (await auditRows("outcome_ledger.write_denied")).length;
+    expect(reason(await recorder.registerExperiment(ctx({ memory_space_id: "health" }), experimentInput({ idempotency_key: k("exp") })))).toBe("space_not_learnable");
+    expect((await auditRows("outcome_ledger.write_denied")).length).toBe(denied + 1);
+  });
 });
 
 describe("kilder, rom og form", () => {

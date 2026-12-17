@@ -4,6 +4,7 @@ import { exportOutcomeLedger } from "../src/index.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
 import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
 import { PERSON_A, PERSON_B, TENANT_A, TENANT_B, TIMES, actionInput, ctx, decisionInput, experimentInput, observationInput } from "./support/fixtures.ts";
+import { actionRow, decisionRow, experimentRow, mustInsert, observationRow } from "./support/raw.ts";
 
 /**
  * WP-EV11 punkt 6 (b): eierens innsyn. Eksporten gir ALLE lagrede rader for ETT (tenant, rom), uten påstander, uten andres rader, med revisjon (kun tellinger), fail-closed mot hemmeligheter og med `truncated: true` ved taket.
@@ -18,6 +19,9 @@ const must = <T>(result: OutcomeWriteResult<T>): T => {
   return result.record;
 };
 const scope = (tenant: string, space: OutcomeReadScope["memory_space_id"]): OutcomeReadScope => ({ tenant_id: tenant, memory_space_id: space });
+/** Token-formede testverdier, satt sammen ved kjøring (aldri en bokstavelig i kildefilen). */
+const jwtLike = (): string => ["eyJ", "hbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiJ4In0", ".", "c2lnbmF0dXJl"].join("");
+const pushTokenLike = (): string => ["gh", "p", "_"].join("") + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx".slice(0, 36);
 
 async function seedChain(tenant: string, person: string, space: OutcomeReadScope["memory_space_id"]): Promise<{ ids: string[] }> {
   const c = ctx({ tenant_id: tenant, person_id: person, memory_space_id: space });
@@ -128,5 +132,60 @@ describe("eksport for eieren", () => {
     const before = await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'");
     await expect(exportOutcomeLedger(db.appPool, scope(TENANT_A, "home"), { person_id: PERSON_A })).rejects.toMatchObject({ reason: "secret_detected" });
     expect(await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'")).toBe(before);
+  });
+
+  // L4 (testhull, koden var riktig): skanningen må dekke ALLE fire radtyper. Hvert tilfelle har én forgiftet rad i sitt eget rom hos tenant B, så de andre testene ikke påvirkes.
+  it.each([
+    ["beslutning", "personal", "subject_id"],
+    ["handling", "project", "action_ref_id"],
+    ["observasjon", "home", "measurement_source_id"]
+  ] as const)("fail-closed gjelder alle fire radtyper (L4): en token-formet %s-rad (rom %s, felt %s, satt inn utenom modulen) avviser hele eksporten med secret_detected, uten revisjon og uten verdien i feilen", async (_kind, space, field) => {
+    const token = jwtLike();
+    const owner = { tenant_id: TENANT_B, memory_space_id: space, actor_person_id: PERSON_B };
+    const admin = await db.connect("admin");
+    try {
+      const experiment = await mustInsert(admin, "outcome_ledger_experiments", experimentRow({ ...owner, idempotency_key: k("tok-exp"), registered_at: TIMES.registered }));
+      const decision = await mustInsert(admin, "outcome_ledger_decisions", decisionRow({ ...owner, idempotency_key: k("tok-dec"), experiment_id: experiment, arm: "variant_b", ...(field === "subject_id" ? { subject_id: token } : {}) }));
+      if (field === "action_ref_id") await mustInsert(admin, "outcome_ledger_actions", actionRow(decision, { ...owner, idempotency_key: k("tok-act"), action_ref_id: token }));
+      if (field === "measurement_source_id") await mustInsert(admin, "outcome_ledger_observations", observationRow(decision, experiment, "variant_b", { ...owner, idempotency_key: k("tok-obs"), measurement_source_id: token }));
+    } finally {
+      await admin.end();
+    }
+    const before = await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'");
+    const failure = await exportOutcomeLedger(db.appPool, scope(TENANT_B, space), { person_id: PERSON_B }).then(() => null, (error: unknown) => error);
+    expect(failure).toMatchObject({ reason: "secret_detected" });
+    expect(`${String((failure as Error | null)?.message)} ${JSON.stringify(failure)}`).not.toContain(token);
+    expect(await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'")).toBe(before);
+  });
+
+  // L3 (Q02b): eksporten reviderer aktørens person og økt; de leses fra kallerens eget objekt og må derfor valideres og skannes FØR noe leses eller revideres.
+  it("aktøren (person og økt) valideres og skannes før noe leses eller revideres (L3): en token-formet eller ugyldig ID avvises, og en gyldig ID i grensene revideres ordrett", async () => {
+    const before = await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'");
+    const cases = [
+      ["token som person", { person_id: jwtLike() }, "secret_detected"],
+      ["token som person (annen form)", { person_id: pushTokenLike() }, "secret_detected"],
+      ["token som økt", { person_id: PERSON_B, session_id: pushTokenLike() }, "secret_detected"],
+      ["mellomrom i person", { person_id: "to ord" }, "invalid_input"],
+      ["tom person", { person_id: "" }, "invalid_input"],
+      ["for lang økt", { person_id: PERSON_B, session_id: "x".repeat(129) }, "invalid_input"],
+      ["økt med linjeskift", { person_id: PERSON_B, session_id: "a\nb" }, "invalid_input"],
+      ["person mangler", {}, "invalid_input"],
+      ["person er ikke tekst", { person_id: 42 }, "invalid_input"],
+      ["økt er ikke tekst", { person_id: PERSON_B, session_id: 7 }, "invalid_input"],
+      ["økt er null (utelatt er eneste lovlige tomme verdi)", { person_id: PERSON_B, session_id: null }, "invalid_input"],
+      ["aktøren mangler", undefined, "invalid_input"],
+      ["aktøren er null", null, "invalid_input"]
+    ] as const;
+    for (const [label, actor, expected] of cases) {
+      await expect(exportOutcomeLedger(db.appPool, scope(TENANT_B, "shared"), actor as never), label).rejects.toMatchObject({ reason: expected });
+    }
+    expect(await adminCount(db.adminPool, "audit_events", "type = 'outcome_ledger.exported'")).toBe(before);
+    // grensene er inkluderende (128 tegn; økten kan utelates), og revisjonen bærer de gyldige verdiene ordrett
+    const person = "p".repeat(128);
+    const session = "s".repeat(128);
+    expect((await exportOutcomeLedger(db.appPool, scope(TENANT_B, "shared"), { person_id: person, session_id: session })).truncated).toBe(false);
+    expect((await exportOutcomeLedger(db.appPool, scope(TENANT_B, "shared"), { person_id: PERSON_B })).truncated).toBe(false);
+    const rows = await db.adminPool.query("SELECT person_id, session_id FROM audit_events WHERE tenant_id = $1 AND type = 'outcome_ledger.exported' ORDER BY audit_id DESC LIMIT 2", [TENANT_B]);
+    expect(rows.rows).toEqual([{ person_id: PERSON_B, session_id: null }, { person_id: person, session_id: session }]);
   });
 });
