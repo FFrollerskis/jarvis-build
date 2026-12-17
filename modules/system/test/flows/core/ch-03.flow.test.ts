@@ -77,7 +77,7 @@ async function settled(system: System): Promise<number> {
 }
 
 const toolMessages = (call: ModelCall | undefined): ModelMessage[] => (call?.messages ?? []).filter((m) => m.role === "tool");
-const wireLine = (r: { method: string; originalHost: string; path: string }): string => `${r.method} ${r.originalHost}${r.path}`;
+const wireLine = (r: { method: string; originalHost: string | null; path: string }): string => `${r.method} ${r.originalHost ?? "(ukjent vert)"}${r.path}`;
 
 describe(`${flow.id} lese-verktøy via ToolGateway, Google-fake og untrusted resultat`, () => {
   let system: System;
