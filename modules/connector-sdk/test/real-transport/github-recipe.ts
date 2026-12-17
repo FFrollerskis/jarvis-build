@@ -1,8 +1,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { GithubTransport } from "@jarvis/tool-gateway";
-import { productionConnectorDefinitions } from "../../src/index.ts";
 import { GITHUB_MANIFEST } from "../../src/manifests/github.ts";
-import { createGithubWorld, type BridgeCompensation, type GithubWorld } from "../../src/testing.ts";
+import { createGithubWorld, productionConnectorDefinitionsWith, type BridgeCompensation, type GithubWorld } from "../../src/testing.ts";
 import type { BridgeRecipe, GatewayMode } from "./support.ts";
 
 /**
@@ -76,7 +75,7 @@ export function githubRecipe(world: GithubWorld = createGithubWorld()): BridgeRe
     manifest: GITHUB_MANIFEST,
     world,
     transportClasses: [GithubTransport],
-    definitions: (mode: GatewayMode) => productionConnectorDefinitions({ transports: { github: new GithubTransport() }, classCExtensions: mode === "strictest" }).filter((d) => d.tool_id === "github"),
+    definitions: (mode: GatewayMode) => productionConnectorDefinitionsWith({ transports: { github: new GithubTransport() }, classCExtensions: mode === "strictest" }).filter((d) => d.tool_id === "github"),
     credentialRef: "JARVIS_GITHUB_TOKEN",
     sampleParameters,
     compensations

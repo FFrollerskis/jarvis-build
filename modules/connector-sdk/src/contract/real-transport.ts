@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { CloudflareTransport, GithubTransport, ToolGateway, isUnknownOutcomeReason, type ToolDefinition, type ToolExecuteRequest } from "@jarvis/tool-gateway";
 import type { ConnectorManifest } from "../manifest.ts";
-import { productionConnectorDefinitions } from "../production-definitions.ts";
+import { productionConnectorDefinitionsWith } from "./production-definitions-with.ts";
 import { VirtualClock } from "./clock.ts";
 import { brandRealTransportAdapter } from "./provenance.ts";
 import type { AdapterError, AdapterEvidence, AdapterHealth, AdapterIdentity, AdapterRequest, AdapterResult, ContractAdapter, ErrorCategory, Fault, HealthState } from "./types.ts";
@@ -178,7 +178,7 @@ export interface RealTransportBridgeConfig {
   observations: Observations;
   /** Lengste ekte ventetid (ms) `clock.advance` venter på ekte I/O før kittet får se kallet som uavsluttet. */
   maxQuiesceMs?: number;
-  /** Samme verdi som `productionConnectorDefinitions({ classCExtensions })` ble bygget med (utelatt = følger flagget som i produksjon). */
+  /** Samme verdi som `productionConnectorDefinitionsWith({ classCExtensions })` ble bygget med (utelatt = følger flagget som i produksjon). */
   classCExtensions?: boolean;
   /** Fritekst til rapporten (hvilken flaggmodus gatewayen kjører i). */
   modeLabel: string;
@@ -245,7 +245,7 @@ const keyOf = (d: Pick<ToolDefinition, "tool_id" | "action">): string => `${d.to
 
 /** Hva som skiller en gitt definisjon fra produksjonsfabrikkens (alt unntatt `timeout_ms`, `rate_limit_per_minute` og `transport`). Tom liste = samme form. */
 export function productionShapeProblems(definitions: readonly ToolDefinition[], options: { classCExtensions?: boolean } = {}): string[] {
-  const production = productionConnectorDefinitions(options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {});
+  const production = productionConnectorDefinitionsWith(options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {});
   const problems: string[] = [];
   for (const d of definitions) {
     const p = production.find((x) => x.tool_id === d.tool_id && x.action === d.action);
@@ -264,7 +264,7 @@ export function scaleDefinitions(definitions: readonly ToolDefinition[], scale: 
 }
 
 function deviationsOf(definitions: readonly ToolDefinition[], options: { classCExtensions?: boolean }): string[] {
-  const production = productionConnectorDefinitions(options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {});
+  const production = productionConnectorDefinitionsWith(options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {});
   const timeouts = new Set<string>();
   const rates = new Set<string>();
   for (const d of definitions) {

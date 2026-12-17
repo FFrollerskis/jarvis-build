@@ -1,7 +1,4 @@
-import {
-  cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
-  type CloudControlTransports, type ToolDefinition, type ToolTransport
-} from "@jarvis/tool-gateway";
+import { cloudControlToolDefinitions, firstWaveTools, homeAssistantTools, type ToolDefinition } from "@jarvis/tool-gateway";
 
 /**
  * WP-I (D-472): de registrerte CONNECTOR-verktøydefinisjonene slik produksjonen registrerer dem (`apps/api/src/main.ts`, den ENE `toolGateway.register(tool)`-løkken), men uten transporter:
@@ -16,22 +13,9 @@ import {
  * («bygde connectorer har handlinger»). IKKE dekket: en ny verktøyfamilie bundet til en EKSISTERENDE connectors credential. Lukkes først når main.ts og SDK-et deler ÉN liste (en delt fabrikkfunksjon i
  * @jarvis/tool-gateway som begge kaller) - en endring i kjøretidskoden som WP-I bevisst ikke gjør. Se runbook §11.
  *
- * WP-I2a: valgfrie `options` lar `real_transport`-broen bygge SAMME definisjoner MED de ekte transportene (og, for den strengeste modusen, klasse C-utvidelsene). Uten argument er resultatet uendret (ingen transporter, flaggstyrte
- * utvidelser av), så alle eksisterende kallere (drift-testen, manifest-avledningen) får nøyaktig det de fikk før.
+ * WP-I2a: funksjonen har INGEN argumenter, så en produksjonskaller kan ikke legge en transport (eller et flagg) inn i definisjonene. Varianten som bygger de samme definisjonene med ekte transporter (for `real_transport`-broen) finnes
+ * kun på `./testing` (`productionConnectorDefinitionsWith`), og en test holder de to listene like.
  */
-export interface ProductionDefinitionOptions {
-  /** Ekte transporter per verktøy-id i `firstWaveTools` (kun testbroen setter dem). */
-  transports?: Partial<Record<string, ToolTransport>>;
-  /** Ekte transporter for skymålene (`cloudflare` m.fl.). */
-  cloudTransports?: CloudControlTransports;
-  /** Soner Cloudflare-mutasjoner er tillatt for (eier-konfigurert produksjonsmål-autorisasjon). */
-  cloudflareMutationZones?: ReadonlySet<string>;
-  /** Registrer klasse C-utvidelsene (lesehandlinger for readback). Utelatt = følger `JARVIS_CLASS_C_PIPELINE` som i produksjon. */
-  classCExtensions?: boolean;
-}
-
-export function productionConnectorDefinitions(options: ProductionDefinitionOptions = {}): ToolDefinition[] {
-  const firstWaveConfig: { classCExtensions?: boolean } = options.classCExtensions !== undefined ? { classCExtensions: options.classCExtensions } : {};
-  const cloudConfig: { cloudflareMutationZones?: ReadonlySet<string> } = options.cloudflareMutationZones !== undefined ? { cloudflareMutationZones: options.cloudflareMutationZones } : {};
-  return [...firstWaveTools(options.transports ?? {}, firstWaveConfig), ...homeAssistantTools(), ...cloudControlToolDefinitions(options.cloudTransports ?? {}, cloudConfig)];
+export function productionConnectorDefinitions(): ToolDefinition[] {
+  return [...firstWaveTools({}, {}), ...homeAssistantTools(), ...cloudControlToolDefinitions({}, {})];
 }

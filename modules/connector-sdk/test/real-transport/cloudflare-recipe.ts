@@ -1,8 +1,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { CloudflareTransport } from "@jarvis/tool-gateway";
-import { productionConnectorDefinitions } from "../../src/index.ts";
 import { CLOUDFLARE_MANIFEST } from "../../src/manifests/cloudflare.ts";
-import { createCloudflareWorld, type BridgeCompensation, type BridgeCompensationInput, type CloudflareWorld } from "../../src/testing.ts";
+import { createCloudflareWorld, productionConnectorDefinitionsWith, type BridgeCompensation, type BridgeCompensationInput, type CloudflareWorld } from "../../src/testing.ts";
 import type { BridgeRecipe, GatewayMode } from "./support.ts";
 
 /**
@@ -94,7 +93,7 @@ export function cloudflareRecipe(world: CloudflareWorld = createCloudflareWorld(
     manifest: CLOUDFLARE_MANIFEST,
     world,
     transportClasses: [CloudflareTransport],
-    definitions: (mode: GatewayMode) => productionConnectorDefinitions({
+    definitions: (mode: GatewayMode) => productionConnectorDefinitionsWith({
       cloudTransports: { cloudflare: new CloudflareTransport({ accountId: async () => f.account_id }) },
       cloudflareMutationZones: new Set([zone_id]),
       classCExtensions: mode === "strictest"
