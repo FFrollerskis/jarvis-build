@@ -75,6 +75,10 @@ pnpm exec vitest run --maxWorkers=2 modules/expertise/test modules/erasure/test
 pnpm check:schema-classes && pnpm check:containment && pnpm typecheck && pnpm lint
 ```
 
+Siste kjøring (2026-12-17, hermetisk, ikke i drift): `modules/expert-registry/test` 7 filer og 322 tester, `apps/api/test/wpex0b-*` 2 filer og 110 tester, `ops/nas/test/wpex0b-expert-registry.test.mjs` 10 tester, og `modules/expertise/test` + `modules/erasure/test` + `ops/nas/test` 77 filer og 1554 tester: alle grønne.
+
+Mutasjonskontroll: 108 mutanter (migrasjonen, tjenesten, leseren, resolveren, hash-kjeden, flagget, CLI-en og importgrafvaktene), hver anvendt alene med byte-lik gjenoppretting (verktøyet og mutantlisten ligger utenfor repoet). Første kjøring drepte 90; de 18 overlevende var 17 testhull (lukket med nye tester, så drept) og 1 ekvivalent mutant: `a.contract_version = 2` mot `>= 1` i publiseringssperren er like for alle mulige rader, fordi `approvals` bare tillater `contract_version` NULL eller 2 (`166_approvals_v2.sql:25`) og v1-rader har alle v2-kolonnene NULL; leddet er forsvar i dybden og beholdes.
+
 ## 9. Kjente begrensninger (`DEFERRED`/`PARTIAL`/`NOT VERIFIED`)
 
 - Databasevernet er en konsistenssperre og en siste skanse, ikke en kryptografisk garanti: en skriver med fri SQL kan sette erasure-GUC-en og slette, og en administrator som deaktiverer triggerne kan skrive om en kjede. Et kuttet hale er en gyldig, kortere kjede uten eksternt sjekkpunkt (ikke oppdagbart; testet og dokumentert).
