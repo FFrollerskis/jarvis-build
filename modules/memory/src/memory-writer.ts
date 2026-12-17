@@ -75,6 +75,9 @@ export const DEFAULT_IMPORTANCE: Readonly<Record<MemoryType, number>> = {
 /** D-386 (§6.8): en betrodd kandidat under denne konfidensen blir KARANTENE (eieren godkjenner i dashbordet), aldri aktivt minne. */
 export const CONFIDENCE_MIN_ACTIVE = 0.5;
 
+/** WP-SECFIX5 (P4b): kilde-ref-suffikset for kandidater som ikke kunne spores til eierens ord (karantene-forslag). */
+export const QUARANTINE_REF_SUFFIX = ":quarantine";
+
 const TRIVIAL_WORD = /^(hei+|hallo|heisann|hey|yo|takk|tusen|skal|du|ha|ok+|okei|okay|ja|nei|jepp|nope|greit|flott|bra|supert|perfekt|fint|hade|det|god|natt|morgen|morn|stopp|avbryt|hm+|æh+|eh+|mm+|ja+|nei+|jo)$/iu;
 
 /**
@@ -140,7 +143,14 @@ export class MemoryWriter {
     });
     const outcomes: ApplyOutcome[] = [];
     for (const candidate of candidates) {
-      const meta = { observedAt, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) };
+      // WP-SECFIX5 (F3-2, P4b): en kandidat uttrekket ikke kunne spore til eierens egne ord (`quarantine_reason`) lagres ALDRI som betrodd, aktivt minne: den går
+      // via en egen UBETRODD kilde (egen `ref`, så kilderaden ikke arver tilliten til den betrodde samtalekilden) og havner dermed i karantene som forslag eieren
+      // kan godkjenne. Uten bevis-lenke til eierens episode (den dekker ikke kandidaten).
+      const flagged = candidate.quarantine_reason !== undefined && source.trust !== "untrusted";
+      const applySource: SourceRef = flagged ? { ...source, ref: `${source.ref}${QUARANTINE_REF_SUFFIX}`, trust: "untrusted" } : source;
+      const meta = flagged
+        ? { observedAt, reason: candidate.quarantine_reason as string }
+        : { observedAt, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) };
       try {
         if (candidate.op === "INVALIDATE") {
           if (source.trust !== "untrusted") {
@@ -149,14 +159,14 @@ export class MemoryWriter {
           }
           continue;
         }
-        outcomes.push(await this.apply(identity, source, candidate, meta));
+        outcomes.push(await this.apply(identity, applySource, candidate, meta));
       } catch (err) {
         let failure: unknown = err;
         if ((err as { code?: string }).code === "23505") {
           // Subjekt-race: en annen melding lærte samme (type, subject) mellom oppslaget og INSERT - raden finnes nå, så en ny
           // runde går deterministisk i oppdateringsgrenen i stedet for å miste kandidaten.
           try {
-            outcomes.push(await this.apply(identity, source, candidate, meta));
+            outcomes.push(await this.apply(identity, applySource, candidate, meta));
             continue;
           } catch (retryErr) {
             failure = retryErr;
@@ -280,7 +290,7 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     candidate: MemoryCandidate,
-    meta: { observedAt?: string; evidenceEpisodeId?: string } = {}
+    meta: { observedAt?: string; evidenceEpisodeId?: string; reason?: string } = {}
   ): Promise<ApplyOutcome> {
     const space = candidate.space;
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
@@ -340,7 +350,7 @@ export class MemoryWriter {
         }
         await writeAudit(client, identity, {
           type: "memory.add",
-          payload: { memory_item_id: id, status, subject: candidate.subject, ...(lowConfidence ? { reason: "low_confidence" } : {}) }
+          payload: { memory_item_id: id, status, subject: candidate.subject, ...(lowConfidence ? { reason: "low_confidence" } : meta.reason ? { reason: meta.reason } : {}) }
         });
         return { op: "ADD", memory_item_id: id, status } as const;
       }

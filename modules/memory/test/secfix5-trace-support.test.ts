@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { tracesToOwnerText } from "../src/extraction.ts";
+
+/**
+ * WP-SECFIX5 (F3-2, P4a): sporbarhetssperren i samtaleuttrekket (D-428) skal stille SAMME krav som `memory.propose` (D-369):
+ * både ANTALL og ANDEL av kandidatens betydningsbærende ord må stå i eierens egne ord. Før dette holdt det at ETT ord ble delt,
+ * så en kandidat som delte bare «leverandør» med eierens ytring (men bar et kontonummer ingen hadde sagt) ble betrodd, aktivt minne.
+ * Alle eksempler er syntetiske.
+ */
+describe("P4a: tracesToOwnerText krever antall OG andel støttede ord (som memory.propose)", () => {
+  it("F3-2-eksempelet: ett delt ord er ikke nok - en kandidat med et kontonummer eieren aldri sa gir false", () => {
+    expect(
+      tracesToOwnerText({ content: "Leverandør A sitt kontonummer er 1234 56 78901" }, "betal fakturaen fra Leverandør A i morgen")
+    ).toBe(false);
+  });
+
+  it("en kandidat som eieren faktisk sa (alle konkrete ord står i ytringen) består fortsatt", () => {
+    expect(tracesToOwnerText({ content: "Tobias bor i Trondheim." }, "Jeg bor i Trondheim.")).toBe(true);
+    expect(tracesToOwnerText({ content: "Brukeren har prosjektet closearena.com" }, "jeg driver closearena.com")).toBe(true);
+  });
+
+  it("en kandidat uten noe til felles med ytringen består ikke (som før)", () => {
+    expect(tracesToOwnerText({ content: "Brukeren elsker pizza" }, "jeg skal på kino")).toBe(false);
+  });
+});

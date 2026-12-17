@@ -3,6 +3,7 @@ export * from "./embedding.ts";
 export * from "./vectors.ts";
 export * from "./query-terms.ts";
 export * from "./extraction.ts";
+export * from "./owner-support.ts";
 export * from "./memory-writer.ts";
 export * from "./retriever.ts";
 export * from "./summaries.ts";

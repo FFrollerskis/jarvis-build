@@ -174,6 +174,7 @@ import { createPushSendGuard, startFollowUpPush } from "./follow-up-push.ts";
 import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
+import { createMemoryIngest } from "./memory-ingest.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { buildOidcWiring } from "./oidc-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
@@ -1633,15 +1634,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // sesjonen (rule 4: "kilde og task_id/session_id"). Feil her
       // SVELGES av kalleren (`conversation.ts` sin `.catch()`) - en
       // minnefeil skal ALDRI ødelegge selve samtalesvaret.
-      ingest: (identity, text, opts) =>
-        memoryWriter.ingestText(
-          identity,
-          // Del 3 (JARVIS-013): innlimt/lang tekst er ikke eierens egne ord -> untrusted (karantene), ikke aktivt betrodd minne.
-          { kind: "conversation", ref: identity.session_id, trust: opts?.pasted ? "untrusted" : "trusted" },
-          text,
-          // D-386: foregående turer som DATA til uttrekket (pronomen/svar på spørsmål) + kanal på episoden.
-          { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), channel: identity.channel }
-        )
+      // WP-SECFIX5: valget av tillit (innlimt/talt tekst er ikke eierens skrevne ord) bor i `memory-ingest.ts` så det kan testes mot den ekte skriveveien.
+      ingest: createMemoryIngest(memoryWriter)
     },
     council: aiCouncil,
     ...(councilProposalGate
