@@ -30,7 +30,7 @@ import { withMemoryTransaction } from "@jarvis/memory";
  *  - registreringstiden er den SENESTE av planens `updated_at` og variantenes `created_at` (ikke planens opprettelse: `setPlan` er en upsert som kan flytte vindu og metrikk etter at tall finnes, så `created_at` ville latt en omskrevet plan
  *    stå som forhåndsregistrert). Et design som endres etter at det ble ført i lageret gir `design_changed` (ingenting føres på nytt: lageret beholder det opprinnelig registrerte designet);
  *  - `source_trust` er `deterministic` KUN når utfallet er avgjort av en regel (ikke eieren) OG alle observasjonsrader i vinduet er maskinkilder (`provider_sync`, `derived_from_campaign`); ellers `owner_confirmed` (påstanden blir da aldri mer enn `observed_after`);
- *  - utfallstilstanden beskriver MÅLINGEN, ikke kildens dom: `ABORTED` (forlatt), `UNKNOWN` (regelen eller eieren sa ikke avgjort), ellers `SUCCESS`;
+ *  - utfallstilstanden er PER ARM og vekstens dom er en øvre grense (F-A2): `SUCCESS` KUN for varianten utfallet pekte ut som vinner; `UNKNOWN` for alle andre armer (også alle armer ved `no_winner`) og når regelen eller eieren sa ikke avgjort; `ABORTED` (forlatt). Lageret setter aldri `FAILURE`;
  *  - lagerets eksperiment føres alltid som `running` og flyttes deretter FREMOVER til `closed` (konkludert) eller `aborted` (forlatt) etter kildens egen status, så `registerExperiment` er idempotent selv når statusen senere endres;
  *  - bare utfall yngre enn oppbevaringsgrensen leses (ellers ville produsenten ført gamle rader tilbake etter at oppbevaringen slettet dem) og høyst `MAX_EXPERIMENTS_PER_TENANT_RUN` eksperimenter per tenant per kjøring (de nyeste først).
  *
@@ -71,6 +71,8 @@ export interface GrowthSource {
   readonly outcome: {
     readonly id: string;
     readonly verdict: string;
+    /** Variant-id til vinneren utfallet pekte ut (`marketing_experiment_outcomes.winner_variant_id`; satt bare ved verdikt `winner`, og kan være kontrollen når eieren valgte den). Leses fra utfallets EGEN kolonne, aldri fra evalueringen i evidensen (eieren kan overstyre avgjørelsen). */
+    readonly winner_variant_id: string | null;
     readonly decided_by: string;
     readonly primary_metric: string;
     /** `marketing_experiment_outcomes.evidence` (jsonb), uparset. */
@@ -158,10 +160,16 @@ function trustOf(source: GrowthSource): "deterministic" | "owner_confirmed" {
   return source.outcome.decided_by === "rule" && source.observations.rows > 0 && source.observations.machine_sourced ? "deterministic" : "owner_confirmed";
 }
 
-function outcomeStateOf(source: GrowthSource, evaluationVerdict: string): OutcomeState {
-  if (source.outcome.verdict === "abandoned") return "ABORTED";
-  if (source.outcome.verdict === "inconclusive" || evaluationVerdict === "inconclusive") return "UNKNOWN";
-  return "SUCCESS";
+/**
+ * Utfallstilstanden er PER ARM (F-A2): vekstens dom er en øvre grense for hva lageret kan påstå. Vakten påstår `improved` fra tallene alene (Wald-intervall og samlet-varians-z på 95 %), mens vekst avgjør strengere (flerhetskorreksjon, praktisk terskel og planens eget nivå). En arm er derfor
+ * bare målt (`SUCCESS`) når kilden selv pekte ut akkurat DENNE varianten som vinner. Alt annet er `UNKNOWN` (ikke avgjort til denne armens fordel): `no_winner` for alle armer, `inconclusive`, alle andre armer i en `winner`, og et verdikt lageret ikke kjenner (feiler lukket).
+ * `abandoned` er `ABORTED` uansett evaluering. En eier kan avgjøre `winner` mot en evaluering som selv sa `inconclusive`: da er ingen arm målt. Lageret setter aldri `FAILURE` på egen hånd.
+ */
+function outcomeStateOf(source: GrowthSource, evaluationVerdict: string, variantId: string): OutcomeState {
+  const outcome = source.outcome;
+  if (outcome.verdict === "abandoned") return "ABORTED";
+  if (evaluationVerdict === "inconclusive") return "UNKNOWN";
+  return outcome.verdict === "winner" && outcome.winner_variant_id === variantId ? "SUCCESS" : "UNKNOWN";
 }
 
 const riskClassOf = (variantKind: string): "B" | "C" => (variantKind === "budget" || variantKind === "bid" ? "C" : "B");
@@ -204,7 +212,6 @@ export function buildProjection(source: GrowthSource): BuildResult {
   const observedEnd = source.outcome.created_at < `${plan.window_end_exclusive}T00:00:00.000000Z` ? source.outcome.created_at : windowEnd;
   if (!(Date.parse(observedEnd) > Date.parse(windowStart))) return skip("window_unusable");
   const registeredAt = [plan.updated_at, ...source.variants.map((v) => v.created_at)].reduce((latest, at) => (at > latest ? at : latest));
-  const state = outcomeStateOf(source, evaluation.verdict);
   const trust = trustOf(source);
   const quality = evaluation.data_quality.length === 0 ? "ok" : "degraded";
   const targetStatus = source.experiment_status === "concluded" ? "closed" : source.experiment_status === "abandoned" ? "aborted" : "running";
@@ -262,7 +269,7 @@ export function buildProjection(source: GrowthSource): BuildResult {
             measurement_source_id: source.outcome.id,
             source_trust: trust,
             verifier_kind: source.outcome.decided_by === "owner" ? "owner" : "rule",
-            outcome_state: state,
+            outcome_state: outcomeStateOf(source, evaluation.verdict, t.variant_id),
             data_quality: quality,
             confounders: [],
             method: "ab_test"
@@ -290,6 +297,7 @@ interface CandidateRow {
   experiment_status: string;
   outcome_id: string;
   verdict: string;
+  winner_variant_id: string | null;
   decided_by: string;
   primary_metric: string;
   evidence: unknown;
@@ -302,7 +310,7 @@ export async function readGrowthSources(pool: pg.Pool, tenantId: string, options
   return withMemoryTransaction(pool, tenantId, [PROJECTOR_SPACE], async (client) => {
     const candidates = (
       await client.query<CandidateRow>(
-        `SELECT e.experiment_id, e.status AS experiment_status, o.outcome_id, o.verdict, o.decided_by, o.primary_metric, o.evidence, ${TS("o.created_at")} AS outcome_created_at
+        `SELECT e.experiment_id, e.status AS experiment_status, o.outcome_id, o.verdict, o.winner_variant_id, o.decided_by, o.primary_metric, o.evidence, ${TS("o.created_at")} AS outcome_created_at
            FROM marketing_experiments e
            JOIN LATERAL (
              SELECT x.* FROM marketing_experiment_outcomes x
@@ -347,7 +355,7 @@ export async function readGrowthSources(pool: pg.Pool, tenantId: string, options
       out.push({
         experiment_id: c.experiment_id,
         experiment_status: c.experiment_status,
-        outcome: { id: c.outcome_id, verdict: c.verdict, decided_by: c.decided_by, primary_metric: c.primary_metric, evidence: c.evidence, created_at: c.outcome_created_at },
+        outcome: { id: c.outcome_id, verdict: c.verdict, winner_variant_id: c.winner_variant_id, decided_by: c.decided_by, primary_metric: c.primary_metric, evidence: c.evidence, created_at: c.outcome_created_at },
         plan,
         variants,
         observations

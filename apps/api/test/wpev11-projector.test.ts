@@ -36,6 +36,8 @@ interface Over {
   outcomeCreatedAt?: string;
   windowStart?: string;
   windowEndExclusive?: string;
+  /** Vinnervariantens id i utfallet (`winner_variant_id`). Standard: behandlingsvarianten `grw-xv-b` ved verdikt `winner`, ellers ingen (som vekstregisterets egen regel: en vinner finnes bare ved `winner`). */
+  winner?: string | null;
 }
 function source(o: Over = {}): GrowthSource {
   const metric = o.metric ?? "ctr";
@@ -47,7 +49,7 @@ function source(o: Over = {}): GrowthSource {
     experiment_id: "grw-ex-1",
     experiment_status: o.status ?? "concluded",
     outcome: {
-      id: "grw-xr-1", verdict: o.verdict ?? "winner", decided_by: o.decidedBy ?? "rule", primary_metric: metric, created_at: o.outcomeCreatedAt ?? "2026-12-29T00:00:00.000000Z",
+      id: "grw-xr-1", verdict: o.verdict ?? "winner", winner_variant_id: o.winner !== undefined ? o.winner : (o.verdict ?? "winner") === "winner" ? "grw-xv-b" : null, decided_by: o.decidedBy ?? "rule", primary_metric: metric, created_at: o.outcomeCreatedAt ?? "2026-12-29T00:00:00.000000Z",
       evidence: { evaluation: { metric, verdict: o.evalVerdict ?? o.verdict ?? "winner", data_quality: o.quality ?? [], variants }, owner_override: false }
     },
     plan: {
@@ -132,9 +134,9 @@ describe("kildetillit: deterministisk KUN når en regel avgjorde OG alle rader i
 
 describe("utfallstilstanden beskriver MÅLINGEN, ikke kildens dom", () => {
   const state = (o: Over): string | undefined => projectionOf(buildProjection(source(o))).arms[0]?.observation?.outcome_state;
-  it("winner og no_winner er målt (SUCCESS); inconclusive er UNKNOWN; abandoned er ABORTED; et uavgjort utfall der evalueringen selv sa inconclusive er UNKNOWN", () => {
+  it("winner er SUCCESS for vinnerarmen; no_winner er UNKNOWN (F-A2: vekstens dom er en øvre grense); inconclusive er UNKNOWN; abandoned er ABORTED; et uavgjort utfall der evalueringen selv sa inconclusive er UNKNOWN", () => {
     expect(state({ verdict: "winner" })).toBe("SUCCESS");
-    expect(state({ verdict: "no_winner" })).toBe("SUCCESS");
+    expect(state({ verdict: "no_winner" })).toBe("UNKNOWN");
     expect(state({ verdict: "inconclusive", status: "running" })).toBe("UNKNOWN");
     expect(state({ verdict: "abandoned", evalVerdict: "no_winner", status: "abandoned" })).toBe("ABORTED");
     expect(state({ verdict: "winner", evalVerdict: "inconclusive", decidedBy: "owner" })).toBe("UNKNOWN");
@@ -153,6 +155,83 @@ describe("utfallstilstanden beskriver MÅLINGEN, ikke kildens dom", () => {
     expect(quality([])).toBe("ok");
     expect(quality(["low_sample"])).toBe("degraded");
     expect(quality(["a", "b"])).toBe("degraded");
+  });
+});
+
+describe("utfallstilstanden er PER ARM, og vekstens dom er en øvre grense for hva lageret kan påstå (F-A2)", () => {
+  /** Kontroll og tre behandlingsarmer (a, b, c); alle med samme tall, så ingenting i tallene skiller dem: bare kildens dom gjør det. */
+  const threeArms = (o: Over = {}): GrowthSource => {
+    const base = source(o);
+    const evaluation = (base.outcome.evidence as { evaluation: { variants: unknown[] } }).evaluation;
+    for (const key of ["a", "c"]) evaluation.variants.push({ variant_id: `grw-xv-${key}`, variant_key: key, is_control: false, totals: totals({ clicks: 160, conversions: 20, spend_ore: 100_000, revenue_ore: 400_000 }) });
+    return { ...base, variants: [...base.variants, ...["a", "c"].map((key, i) => ({ variant_id: `grw-xv-${key}`, variant_key: key, variant_kind: "creative", is_control: false, created_at: `2026-12-16T08:00:0${3 + i}.000000Z` }))] };
+  };
+  const states = (s: GrowthSource): Record<string, string | undefined> => Object.fromEntries(projectionOf(buildProjection(s)).arms.map((a) => [a.variant_key, a.observation?.outcome_state]));
+
+  it("`no_winner` gir UNKNOWN for ALLE armer, også en arm med tall som ser ut som en forbedring (vekstens dom bruker flerhetskorreksjon, praktisk terskel og plannivå, som vakten ikke har)", () => {
+    expect(states(threeArms({ verdict: "no_winner" }))).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
+    expect(states(source({ verdict: "no_winner" }))).toEqual({ b: "UNKNOWN" });
+    // også når eieren har avgjort og kildens evaluering sa `winner`: eierens dom er `no_winner`
+    expect(states(threeArms({ verdict: "no_winner", evalVerdict: "winner", decidedBy: "owner" }))).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
+  });
+
+  it("`winner` gir SUCCESS KUN for armen utfallet pekte ut (`winner_variant_id`); alle andre armer er UNKNOWN, uansett tall", () => {
+    expect(states(threeArms({ verdict: "winner", winner: "grw-xv-a" }))).toEqual({ a: "SUCCESS", b: "UNKNOWN", c: "UNKNOWN" });
+    expect(states(threeArms({ verdict: "winner", winner: "grw-xv-b" }))).toEqual({ a: "UNKNOWN", b: "SUCCESS", c: "UNKNOWN" });
+    expect(states(threeArms({ verdict: "winner", winner: "grw-xv-c" }))).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "SUCCESS" });
+    expect(states(source({ verdict: "winner" }))).toEqual({ b: "SUCCESS" });
+  });
+
+  it("en vinner som ikke peker på en behandlingsarm gir ingen SUCCESS: ingen vinner-id, kontrollen (eieren kan velge den), en id som ikke finnes eller en id med annen skrivemåte", () => {
+    for (const winner of [null, "grw-xv-control", "grw-xv-finnes-ikke", "GRW-XV-B", " grw-xv-b", "grw-xv-b ", ""]) {
+      expect(states(threeArms({ verdict: "winner", winner })), String(winner)).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
+    }
+  });
+
+  it("`inconclusive` er UNKNOWN for alle armer og `abandoned` er ABORTED for alle (også om raden bærer en vinner-id: rekkefølgen er forlatt, så ikke avgjort, så vinner)", () => {
+    for (const winner of [null, "grw-xv-a", "grw-xv-b"]) {
+      expect(states(threeArms({ verdict: "inconclusive", winner, status: "running" })), `inconclusive ${winner}`).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
+      // forlatt er forlatt uansett hva evalueringen sa (også en evaluering som selv var `inconclusive`)
+      for (const evalVerdict of ["winner", "no_winner", "inconclusive"]) {
+        expect(states(threeArms({ verdict: "abandoned", evalVerdict, winner, status: "abandoned" })), `abandoned ${evalVerdict} ${winner}`).toEqual({ a: "ABORTED", b: "ABORTED", c: "ABORTED" });
+      }
+    }
+    // en uavgjort evaluering (eieren avgjorde `winner` mot en evaluering som sa `inconclusive`) gir ingen SUCCESS heller
+    expect(states(threeArms({ verdict: "winner", evalVerdict: "inconclusive", decidedBy: "owner", winner: "grw-xv-b" }))).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "UNKNOWN" });
+  });
+
+  it("et verdikt lageret ikke kjenner gir ingen SUCCESS (feiler lukket), og ingen kombinasjon gir noen gang FAILURE: lageret setter aldri FAILURE på egen hånd", () => {
+    const seen = new Set<string>();
+    for (const verdict of ["winner", "no_winner", "inconclusive", "abandoned", "ukjent", "", "WINNER"]) {
+      for (const evalVerdict of ["winner", "no_winner", "inconclusive"]) {
+        for (const winner of [null, "grw-xv-a", "grw-xv-b", "grw-xv-control"]) {
+          for (const decidedBy of ["rule", "owner"]) {
+            const result = states(threeArms({ verdict, evalVerdict, winner, decidedBy }));
+            for (const state of Object.values(result)) seen.add(state ?? "");
+            if (!["winner", "abandoned", "inconclusive", "no_winner"].includes(verdict) || verdict === "no_winner") expect(Object.values(result), `${verdict}/${evalVerdict}/${winner}`).not.toContain("SUCCESS");
+          }
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(["ABORTED", "SUCCESS", "UNKNOWN"]);
+  });
+
+  it("vinneren leses fra utfallets EGEN kolonne (`winner_variant_id`), ikke fra evalueringen i evidensen: eieren kan overstyre avgjørelsen, og da er evalueringen ikke det som ble besluttet", () => {
+    const s = threeArms({ verdict: "winner", winner: "grw-xv-c" });
+    const evaluation = (s.outcome.evidence as { evaluation: Record<string, unknown> }).evaluation;
+    evaluation["winner_variant_id"] = "grw-xv-a";
+    expect(states(s)).toEqual({ a: "UNKNOWN", b: "UNKNOWN", c: "SUCCESS" });
+    const reads = SOURCE.slice(SOURCE.indexOf("export async function readGrowthSources"), SOURCE.indexOf("// Føring (skriveporten)"));
+    expect(reads).toMatch(/o\.winner_variant_id/);
+    expect(reads).toMatch(/winner_variant_id: c\.winner_variant_id/);
+  });
+
+  it("vinnerarmen får bare SUCCESS (en måling), aldri en påstand eller kausal tillit fra produsenten: resten av raden er lik for alle armer", () => {
+    const p = projectionOf(buildProjection(threeArms({ verdict: "winner", winner: "grw-xv-a" })));
+    const rest = p.arms.map((a) => ({ ...a.observation, idempotency_key: "", arm_key: "", outcome_state: "" }));
+    expect(rest[0]).toEqual(rest[1]);
+    expect(rest[1]).toEqual(rest[2]);
+    expect(JSON.stringify(p)).not.toContain("causal_confidence");
   });
 });
 

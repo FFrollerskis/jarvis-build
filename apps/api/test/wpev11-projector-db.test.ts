@@ -131,26 +131,22 @@ describe("B: de fire avgjørelsene gir de forventede radene og påstandene", () 
     expect(observation.assessment.effect?.ci_low).toBeGreaterThan(0);
   });
 
-  it("ingen vinner: lukket eksperiment, intervallet inkluderer 0, og vakten sier `no_detectable_change` (aldri `improved`)", async () => {
+  it("ingen vinner: lukket eksperiment, målingen er UNKNOWN (vekstens dom er en øvre grense, F-A2), og vakten sier `insufficient_evidence` med årsaken `outcome_unusable` (aldri `improved`, og heller ikke `no_detectable_change`: vekst sa at ingen vant, ikke at ingenting ble funnet)", async () => {
     const view = await readLedger(reader, tenant);
     expect(experimentOf(view, nowin).status).toBe("closed");
     const observation = observationOf(view, nowin, "b");
-    expect(observation.record).toMatchObject({ treatment: { n: 2000, value: 104 }, control: { n: 2000, value: 100 }, outcome_state: "SUCCESS", source_trust: "deterministic" });
-    expect(observation.assessment).toMatchObject({ claim: "no_detectable_change", reason: "interval_includes_zero", controlled: true });
-    expect(observation.assessment.effect?.ci_low).toBeLessThan(0);
-    expect(observation.assessment.effect?.ci_high).toBeGreaterThan(0);
+    expect(observation.record).toMatchObject({ treatment: { n: 2000, value: 104 }, control: { n: 2000, value: 100 }, outcome_state: "UNKNOWN", source_trust: "deterministic" });
+    expect(observation.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "outcome_unusable", controlled: false, effect: null });
   });
 
-  it("kryss-sjekk mot vekst: intervallet vakten utleder i lageret er vekstens EGET intervall (`diff_ci` i den lagrede evalueringen, rundet av vekst til 8 desimaler), for vinneren og for uten-påvist-endring", async () => {
+  it("kryss-sjekk mot vekst: intervallet vakten utleder i lageret for vinneren er vekstens EGET intervall (`diff_ci` i den lagrede evalueringen, rundet av vekst til 8 desimaler)", async () => {
     const view = await readLedger(reader, tenant);
-    for (const seeded of [win, nowin]) {
-      const stored = (await db.adminPool.query<{ evidence: { evaluation: { variants: Array<{ variant_key: string; vs_control: { diff_ci: [number, number] | null } | null }> } } }>("SELECT evidence FROM marketing_experiment_outcomes WHERE tenant_id = $1 AND outcome_id = $2", [tenant, need(seeded.outcome_id, "outcome")])).rows[0];
-      const growthCi = need(need(stored?.evidence.evaluation.variants.find((v) => v.variant_key === "b"), "growth_variant").vs_control?.diff_ci, "diff_ci");
-      const effect = need(observationOf(view, seeded, "b").assessment.effect, "effect");
-      expect(Math.abs(effect.ci_low - growthCi[0])).toBeLessThan(5e-8);
-      expect(Math.abs(effect.ci_high - growthCi[1])).toBeLessThan(5e-8);
-      expect(effect.level).toBe(0.95);
-    }
+    const stored = (await db.adminPool.query<{ evidence: { evaluation: { variants: Array<{ variant_key: string; vs_control: { diff_ci: [number, number] | null } | null }> } } }>("SELECT evidence FROM marketing_experiment_outcomes WHERE tenant_id = $1 AND outcome_id = $2", [tenant, need(win.outcome_id, "outcome")])).rows[0];
+    const growthCi = need(need(stored?.evidence.evaluation.variants.find((v) => v.variant_key === "b"), "growth_variant").vs_control?.diff_ci, "diff_ci");
+    const effect = need(observationOf(view, win, "b").assessment.effect, "effect");
+    expect(Math.abs(effect.ci_low - growthCi[0])).toBeLessThan(5e-8);
+    expect(Math.abs(effect.ci_high - growthCi[1])).toBeLessThan(5e-8);
+    expect(effect.level).toBe(0.95);
   });
 
   it("ikke avgjort: eksperimentet står på `running`, tilstanden er UNKNOWN og påstanden er `insufficient_evidence` (aldri en påstand fra for lite utvalg)", async () => {
@@ -170,11 +166,11 @@ describe("B: de fire avgjørelsene gir de forventede radene og påstandene", () 
     expect(observation.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "outcome_unusable" });
   });
 
-  it("tellingene (rapportens kilde) og de rå radene stemmer: 1 lukket vinner, 1 uten påvist endring og 2 uten evidens", async () => {
+  it("tellingene (rapportens kilde) og de rå radene stemmer: 1 lukket vinner og 3 uten evidens (ingen vinner, ikke avgjort, forlatt)", async () => {
     const counts = await reader.counts({ tenant_id: tenant, memory_space_id: "business" });
     expect(counts).toMatchObject({
       experiments_by_status: { registered: 0, running: 1, closed: 2, aborted: 1 }, decisions: 4, actions: 0, observations: 4, truncated: false,
-      claims_by_domain_method: [{ domain: "ads", method: "ab_test", claims: { improved: 1, worsened: 0, no_detectable_change: 1, observed_after: 0, insufficient_evidence: 2 } }]
+      claims_by_domain_method: [{ domain: "ads", method: "ab_test", claims: { improved: 1, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 3 } }]
     });
     expect(counts.last_registered_at).not.toBeNull();
     expect(await ledgerRowCounts(db.adminPool, tenant)).toEqual({ experiments: 4, decisions: 4, actions: 0, observations: 4 });
@@ -233,7 +229,7 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
     s.pre = await seedExperiment(services, tenant, { tag: "pre", ...strong, start_in_days: -1, registered_days_before_window: null });
     s.cvr = await seedExperiment(services, tenant, { tag: "cvr", metric: "cvr", control: { impressions: 2000, clicks: 1000, conversions: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 1000, conversions: 150 } }] });
     s.cpa = await seedExperiment(services, tenant, {
-      tag: "cpa", metric: "cpa", control: { impressions: 2000, clicks: 100, conversions: 20, spend_ore: 100_000 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 100, conversions: 30, spend_ore: 100_000 } }]
+      tag: "cpa", metric: "cpa", control: { impressions: 2000, clicks: 100, conversions: 20, spend_ore: 100_000 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 100, conversions: 60, spend_ore: 100_000 } }]
     });
     s.bud = await seedExperiment(services, tenant, { tag: "bud", control: CONTROL, treatments: [{ key: "b", arm: STRONG, kind: "budget" }] });
     s.multi = await seedExperiment(services, tenant, { tag: "multi", control: CONTROL, treatments: [{ key: "b", arm: STRONG }, { key: "c", arm: { impressions: 2000, clicks: 103 } }] });
@@ -286,8 +282,9 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
     expect(claimOf(view, s.cvr)).toBe("improved/controlled_effect");
   });
 
-  it("kost per konvertering er et forholdstall av summer: vakten støtter det ikke (`insufficient_evidence`), uansett hva kilden sa", () => {
-    expect(observationOf(view, s.cpa, "b").record).toMatchObject({ metric_kind: "ratio_of_sums", method: "ab_test" });
+  it("kost per konvertering er et forholdstall av summer: vakten støtter det ikke (`insufficient_evidence`), uansett hva kilden sa (vinneren er målt, SUCCESS: det er metrikken som stopper påstanden, ikke dommen)", () => {
+    expect(s.cpa.verdict).toBe("winner");
+    expect(observationOf(view, s.cpa, "b").record).toMatchObject({ metric_kind: "ratio_of_sums", method: "ab_test", outcome_state: "SUCCESS" });
     expect(claimOf(view, s.cpa)).toBe("insufficient_evidence/metric_unsupported");
   });
 
@@ -296,19 +293,21 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
     expect(decisionOf(view, s.drv, "b")).toMatchObject({ risk_class: "B", strategy_key: "creative" });
   });
 
-  it("to behandlingsarmer: ett eksperiment, to beslutninger og to observasjoner med hver sin påstand; lik nominell kontrollandel", () => {
+  it("to behandlingsarmer: ett eksperiment, to beslutninger og to observasjoner; kun vinnerarmen er målt (SUCCESS, `improved`), den andre er UNKNOWN (F-A2) og gir `insufficient_evidence`; lik nominell kontrollandel", () => {
     expect(s.multi.verdict).toBe("winner");
     const experiment = experimentOf(view, s.multi);
     expect(experiment.treatment_arm_keys).toEqual(["arm_b", "arm_c"]);
     expect(experiment.control_share_bp).toBe(3333);
+    expect(observationOf(view, s.multi, "b").record.outcome_state).toBe("SUCCESS");
+    expect(observationOf(view, s.multi, "c").record.outcome_state).toBe("UNKNOWN");
     expect(claimOf(view, s.multi, "b")).toBe("improved/controlled_effect");
-    expect(claimOf(view, s.multi, "c")).toBe("no_detectable_change/interval_includes_zero");
+    expect(claimOf(view, s.multi, "c")).toBe("insufficient_evidence/outcome_unusable");
     expect(view.decisions.filter((d) => d.experiment_id === experiment.id)).toHaveLength(2);
   });
 
-  it("tellingene summerer påstandene: 4 forbedret, 4 observert etter, 1 uten påvist endring, 1 uten evidens (alle i `ads/ab_test`)", async () => {
+  it("tellingene summerer påstandene: 4 forbedret, 4 observert etter, 2 uten evidens (kostnad per konvertering og den ikke-vinnende armen; alle i `ads/ab_test`)", async () => {
     const counts = await reader.counts({ tenant_id: tenant, memory_space_id: "business" });
-    expect(counts.claims_by_domain_method).toEqual([{ domain: "ads", method: "ab_test", claims: { improved: 4, worsened: 0, no_detectable_change: 1, observed_after: 4, insufficient_evidence: 1 } }]);
+    expect(counts.claims_by_domain_method).toEqual([{ domain: "ads", method: "ab_test", claims: { improved: 4, worsened: 0, no_detectable_change: 0, observed_after: 4, insufficient_evidence: 2 } }]);
     expect(counts.experiments_by_status).toEqual({ registered: 0, running: 0, closed: 9, aborted: 0 });
   });
 
@@ -316,9 +315,78 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
     const record = await reader.trackRecord({ tenant_id: tenant, memory_space_id: "business" }, { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" });
     expect(record).toEqual({
       key: { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" }, observations: 9, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate",
-      claims: { improved: 3, worsened: 0, no_detectable_change: 1, observed_after: 4, insufficient_evidence: 1 }
+      claims: { improved: 3, worsened: 0, no_detectable_change: 0, observed_after: 4, insufficient_evidence: 2 }
     });
     expect(Object.values(record).filter((v) => typeof v === "boolean")).toEqual([]);
+  });
+});
+
+describe("C2: vekstens dom er en øvre grense (F-A2): `no_winner` blir aldri `improved`, og bare vinnerarmen er målt", () => {
+  let tenant = "";
+  const s: Record<"bonf2" | "bonf4" | "mineff" | "conf99" | "runnerup" | "controlwon", Seeded> = {} as never;
+  let view!: LedgerView;
+  let summary!: TenantProjectionSummary;
+
+  beforeAll(async () => {
+    tenant = await freshTenant("upper");
+    const control = { impressions: 1000, clicks: 100 } as const;
+    // Vekstens EGET verdikt (tjenestene regner det): Bonferroni-justert nivå 0,025 (to behandlinger) og 0,0125 (fire), praktisk terskel 10 % mot et løft på 3 %, og plannivå 0,99. Tallene er valgt slik at vakten ALENE ville sagt `improved` (kryss-testen viser det).
+    s.bonf2 = await seedExperiment(services, tenant, { tag: "bonf2", control, treatments: [{ key: "b", arm: { impressions: 1000, clicks: 131 } }, { key: "c", arm: { impressions: 1000, clicks: 131 } }] });
+    s.bonf4 = await seedExperiment(services, tenant, { tag: "bonf4", control, treatments: ["b", "c", "d", "e"].map((key) => ({ key, arm: { impressions: 1000, clicks: 134 } })) });
+    s.mineff = await seedExperiment(services, tenant, { tag: "mineff", control: { impressions: 200_000, clicks: 20_000 }, treatments: [{ key: "b", arm: { impressions: 200_000, clicks: 20_600 } }], min_effect_pct: 10 });
+    s.conf99 = await seedExperiment(services, tenant, { tag: "conf99", control, treatments: [{ key: "b", arm: { impressions: 1000, clicks: 131 } }], confidence_level: 0.99 });
+    // En ekte vinner (b) og en toer (c) som også er signifikant bedre enn kontrollen.
+    s.runnerup = await seedExperiment(services, tenant, { tag: "runnerup", control, treatments: [{ key: "b", arm: { impressions: 1000, clicks: 160 } }, { key: "c", arm: { impressions: 1000, clicks: 150 } }] });
+    // Eieren overstyrer og velger kontrollen som vinner (vekstregisteret tillater det): ingen behandlingsarm er vinneren.
+    s.controlwon = await seedExperiment(services, tenant, { tag: "controlwon", control, treatments: [{ key: "b", arm: { impressions: 1000, clicks: 160 } }], decide: { by: "owner", verdict: "winner", winner: "control" } });
+    summary = await project(tenant);
+    view = await readLedger(reader, tenant);
+  }, 240_000);
+
+  const NOT_USABLE = "insufficient_evidence/outcome_unusable";
+
+  it("kildedataene gir de tiltenkte verdiktene i vekst-registeret (testdataene driver ikke): `no_winner` for de fire designene, `winner` for resten", () => {
+    expect([s.bonf2.verdict, s.bonf4.verdict, s.mineff.verdict, s.conf99.verdict]).toEqual(["no_winner", "no_winner", "no_winner", "no_winner"]);
+    expect([s.runnerup.verdict, s.controlwon.verdict]).toEqual(["winner", "winner"]);
+    expect(summary).toMatchObject({ candidates: 6, projected: 6, skipped: {}, failed: 0, rows_new: { experiments: 6, decisions: 11, observations: 11 } });
+  });
+
+  it("ingen arm i et `no_winner`-design er målt: tilstanden er UNKNOWN og påstanden er `insufficient_evidence/outcome_unusable` (Bonferroni med 2 og 4 behandlinger, praktisk terskel og plannivå)", () => {
+    for (const [name, arms] of [["bonf2", ["b", "c"]], ["bonf4", ["b", "c", "d", "e"]], ["mineff", ["b"]], ["conf99", ["b"]]] as const) {
+      for (const key of arms) {
+        const seeded = s[name];
+        expect(observationOf(view, seeded, key).record.outcome_state, `${name}/${key}`).toBe("UNKNOWN");
+        expect(claimOf(view, seeded, key), `${name}/${key}`).toBe(NOT_USABLE);
+        expect(observationOf(view, seeded, key).assessment.controlled, `${name}/${key}`).toBe(false);
+      }
+    }
+  });
+
+  it("en ekte `winner`: KUN vinnerarmen er målt (SUCCESS) og får `improved`; toeren, som også er signifikant, er UNKNOWN", () => {
+    expect(observationOf(view, s.runnerup, "b").record.outcome_state).toBe("SUCCESS");
+    expect(claimOf(view, s.runnerup, "b")).toBe("improved/controlled_effect");
+    expect(observationOf(view, s.runnerup, "c").record.outcome_state).toBe("UNKNOWN");
+    expect(claimOf(view, s.runnerup, "c")).toBe(NOT_USABLE);
+  });
+
+  it("eieren valgte kontrollen som vinner: ingen behandlingsarm er målt, så ingen påstand om en forbedring selv om tallene så slik ut", () => {
+    expect(observationOf(view, s.controlwon, "b").record).toMatchObject({ outcome_state: "UNKNOWN", source_trust: "owner_confirmed", verifier_kind: "owner" });
+    expect(claimOf(view, s.controlwon, "b")).toBe(NOT_USABLE);
+  });
+
+  it("tellingene: nøyaktig én `improved` i hele tenanten (vinneren); de ti andre armene er `insufficient_evidence`; ingen `no_detectable_change` og ingen `worsened` fra denne produsenten", async () => {
+    const counts = await reader.counts({ tenant_id: tenant, memory_space_id: "business" });
+    expect(counts.claims_by_domain_method).toEqual([{ domain: "ads", method: "ab_test", claims: { improved: 1, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 10 } }]);
+    const record = await reader.trackRecord({ tenant_id: tenant, memory_space_id: "business" }, { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" });
+    expect(record).toMatchObject({ observations: 11, controlled_improved: 1, negative_observed: 0, trust_signal: "hold" });
+  });
+
+  it("lesingen henter utfallets vinner-id fra utfallets egen kolonne: variant-id for vinneren, ellers ingen", async () => {
+    const sources = await readGrowthSources(db.appPool, tenant, { retention_days: 365 });
+    const winnerOf = (seeded: Seeded): string | null | undefined => sources.find((x) => x.experiment_id === seeded.experiment_id)?.outcome.winner_variant_id;
+    expect(winnerOf(s.runnerup)).toBe(s.runnerup.variants["b"]);
+    expect(winnerOf(s.controlwon)).toBe(s.controlwon.variants["control"]);
+    for (const seeded of [s.bonf2, s.bonf4, s.mineff, s.conf99]) expect(winnerOf(seeded)).toBeNull();
   });
 });
 

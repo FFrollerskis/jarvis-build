@@ -68,6 +68,9 @@ export interface SeedOptions {
   /** Kilden til ALLE observasjonsradene (standard `provider_sync` = maskinkilde). */
   readonly source_type?: SeedSourceType;
   readonly min_impressions?: number;
+  /** Planens konfidensnivå (vekstregisteret godtar 0,8 til 0,999; standard 0,95) og praktiske terskel `min_effect_pct` (standard 5): bestemmer vekstens EGET verdikt, som lageret aldri skal motsi (F-A2). */
+  readonly confidence_level?: number;
+  readonly min_effect_pct?: number;
   /** Dager fra i dag til vinduet starter (standard -10: hele vinduet ligger i fortiden; et vindu som ikke har startet gir ingen observasjon, projektoren hopper det over som `window_unusable`). */
   readonly start_in_days?: number;
   /** Døgn FØR vinduet starter at plan og varianter står registrert (standard 2 = forhåndsregistrert). `null` lar registreringen stå på tidspunktet den faktisk skjedde, altså etter at vinduet startet (ikke forhåndsregistrert). */
@@ -110,7 +113,14 @@ export async function seedExperiment(services: GrowthServices, tenant: string, o
   const id = experiment.experiment_id;
   await growth.setExperimentStatus(tenant, space, id, "running");
   const start = dayFromToday(options.start_in_days ?? -10);
-  await registry.setPlan(tenant, space, id, { primary_metric: options.metric ?? "ctr", window_start: start, window_end: addDays(start, 6), min_impressions_per_variant: options.min_impressions ?? 1000 }, prov);
+  await registry.setPlan(
+    tenant, space, id,
+    {
+      primary_metric: options.metric ?? "ctr", window_start: start, window_end: addDays(start, 6), min_impressions_per_variant: options.min_impressions ?? 1000,
+      ...(options.confidence_level === undefined ? {} : { confidence_level: options.confidence_level }), ...(options.min_effect_pct === undefined ? {} : { min_effect_pct: options.min_effect_pct })
+    },
+    prov
+  );
   const variants: Record<string, string> = {};
   variants["control"] = (await registry.addVariant(tenant, space, id, { variant_key: "control", label: `Kontroll ${marker}`, variant_kind: "creative", is_control: true, status: "live" }, prov)).variant_id;
   for (const t of options.treatments) {

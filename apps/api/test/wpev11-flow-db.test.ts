@@ -216,11 +216,11 @@ describe("C: flagget PÅ: avgjorte vekst-eksperimenter -> jobben -> rader -> rap
     expect(errorLines).toEqual([]);
   });
 
-  it("rapporten for A viser tallene (rom `business`: 4 eksperimenter, 4 beslutninger, 4 observasjoner; 1 forbedret, 1 uten påvist endring, 2 uten evidens) og de ligger i de FØRSTE linjene av den gjengitte rapporten", async () => {
+  it("rapporten for A viser tallene (rom `business`: 4 eksperimenter, 4 beslutninger, 4 observasjoner; 1 forbedret, 3 uten evidens: ingen vinner, ikke avgjort og forlatt, F-A2) og de ligger i de FØRSTE linjene av den gjengitte rapporten", async () => {
     const { report, section } = await reportOf(A, runtime);
     expect(section).toMatchObject({ ev: "EV-11", mode: "observe", status: "OK" });
     expect(section?.findings[0]).toMatch(/^Rom business: 4 eksperimenter \(registrert 0, pågår 1, avsluttet 2, avbrutt 1\), 4 beslutninger, 0 handlinger, 4 observasjoner; siste registrering \d{4}-\d{2}-\d{2}T[\d:.]+Z\.$/);
-    expect(section?.findings[1]).toBe("Rom business, ads/ab_test: forbedret 1, forverret 0, ingen påvist endring 1, observert etter 0, utilstrekkelig evidens 2.");
+    expect(section?.findings[1]).toBe("Rom business, ads/ab_test: forbedret 1, forverret 0, ingen påvist endring 0, observert etter 0, utilstrekkelig evidens 3.");
     expect(section?.findings[2]).toBe("Rom uten rader: personal, project, home, shared.");
     const lineOf = (needle: string) => report.summary_no.split("\n").findIndex((l) => l.includes(needle));
     const headerAt = lineOf("EV-11 Utfallslager");
