@@ -6,7 +6,7 @@ import { ScriptedAdapter } from "@jarvis/provider-adapters";
 import { TaskService, type ClaimedTask, type JobContext } from "@jarvis/tasks";
 import type { MeshToolMapping } from "@jarvis/tool-gateway";
 import { ExecutiveToolsDeniedError, executiveHandler } from "../src/executive.ts";
-import { taskContractExternalEffect } from "../src/task-effect.ts";
+import { taskContractExternalEffect, type ToolRegistryView } from "../src/task-effect.ts";
 
 /**
  * WP-SECFIX6 (R4): «verktøyjobb» er ÉTT predikat i tre lag, og det er sannhetsverdien til `input.data.tools`:
@@ -113,5 +113,35 @@ describe("R4: «verktøyjobb» er det samme predikatet i porten, i TaskService.s
       expect(taskContractExternalEffect(contractWith(value, ["memory.search"]), REGISTRY), `ren lesing / tools=${label(value)}`).toBeNull();
     }
     for (const value of DISABLED) expect(taskContractExternalEffect(contractWith(value, ["ukjent_verktoy"]), REGISTRY), `tools=${label(value)}`).toBeNull();
+  });
+});
+
+describe("R4: porten feiler lukket når verktøyregisteret ikke kan leses som en liste", () => {
+  // Et register porten ikke får lest som en liste kan ikke bevise at en allowlist er ren lesing. Da er svaret det samme som for et ukjent verktøy (`tools_unverified`), aldri `null` og aldri en uhåndtert feil.
+  const BROKEN_REGISTRIES: ReadonlyArray<{ name: string; registry: ToolRegistryView }> = [
+    { name: "list() kaster", registry: { list: () => { throw new Error("register utilgjengelig"); } } },
+    { name: "undefined", registry: { list: () => undefined } },
+    { name: "null", registry: { list: () => null } },
+    { name: "tomt objekt", registry: { list: () => ({}) } },
+    { name: "tekst", registry: { list: () => "memory.search" } },
+    { name: "tall", registry: { list: () => 42 } },
+    { name: "objekt med en egen filter()", registry: { list: () => ({ filter: () => [] }) } }
+  ].map(({ name, registry }) => ({ name, registry: registry as unknown as ToolRegistryView }));
+
+  it("et verktøyregister som kaster, eller ikke gir en liste, gir tools_unverified selv for en allowlist som ellers er ren lesing", () => {
+    expect(taskContractExternalEffect(contractWith(true, ["memory.search"]), REGISTRY), "kontroll: et friskt register beviser ren lesing").toBeNull();
+    for (const { name, registry } of BROKEN_REGISTRIES) {
+      expect(taskContractExternalEffect(contractWith(true, ["memory.search"]), registry), name).toBe("tools_unverified");
+      expect(taskContractExternalEffect(contractWith(1, ["memory.search", "github.create_pr"]), registry), `${name} / tools=1`).toBe("tools_unverified");
+    }
+  });
+
+  it("registeret leses bare når kontrakten er en verktøyjobb med en allowlist: usann `tools` og tom allowlist gir null uten at registeret røres", () => {
+    for (const { name, registry } of BROKEN_REGISTRIES) {
+      const list = vi.spyOn(registry, "list");
+      expect(taskContractExternalEffect(contractWith(false, ["memory.search"]), registry), `${name} / tools=false`).toBeNull();
+      expect(taskContractExternalEffect(contractWith(true, []), registry), `${name} / tom allowlist`).toBeNull();
+      expect(list, name).not.toHaveBeenCalled();
+    }
   });
 });

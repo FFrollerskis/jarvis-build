@@ -28,12 +28,15 @@ export function taskContractExternalEffect(contractInput: unknown, registry: Too
   // `TaskService.submit` avviser en verktøyjobb uten allowlist (job_tools_require_allowlist): ingenting køes, så ingen effekt å gate.
   if (contract.allowed_tools.length === 0) return null;
   if (registry === undefined) return "tools_unverified";
-  let definitions: readonly Pick<ToolDefinition, "tool_id" | "action" | "capability_class">[];
+  let listed: unknown;
   try {
-    definitions = registry.list();
+    listed = registry.list();
   } catch {
     return "tools_unverified";
   }
+  // En registerlesing som ikke gir en liste kan ikke bevise at allowlisten er ren lesing: feiler lukket, likt som når lesingen kaster.
+  if (!Array.isArray(listed)) return "tools_unverified";
+  const definitions = listed as readonly Pick<ToolDefinition, "tool_id" | "action" | "capability_class">[];
   let unverified = false;
   for (const entry of contract.allowed_tools) {
     const covered = definitions.filter((definition) => jobContractAllows([entry], definition.tool_id, definition.action));

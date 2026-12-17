@@ -174,6 +174,33 @@ describe("R4: /tasks/submit krever eier og step-up for kontrakter som kan gi eks
     expect(omitted.status).toBe(200);
     expect(submit).toHaveBeenCalledTimes(NOT_ENABLED.length + 1);
   });
+
+  // Et verktøyregister som kaster, eller ikke gir en liste, kan ikke bevise at allowlisten er ren lesing: porten behandler det som skrivende (som et ukjent verktøy), også for en allowlist som ellers er ren lesing.
+  // Kontrollen først: med et friskt register får samme kontrakt grant-kravet alene (200).
+  it("et verktøyregister som kaster, eller ikke gir en liste, gir samme port som et ukjent verktøy: medlem owner_required, eier med svak økt step_up_required, ingenting køes", async () => {
+    let listing: () => unknown = () => defs;
+    const brokenRig = await track({ tasks: { submit }, executive: { gateway: { list: () => listing(), get: () => undefined } } });
+    const readOnly = (owner: string): Record<string, unknown> => tools(owner, ["memory.search"]);
+    expect((await brokenRig.post("/tasks/submit", { grant_token: "member-active", contract: readOnly("person-sf6-member") })).status, "kontroll: friskt register").toBe(200);
+    expect(submit).toHaveBeenCalledTimes(1);
+    submit.mockClear();
+    const broken: Array<[string, () => unknown]> = [
+      ["list() kaster", () => { throw new Error("register utilgjengelig"); }],
+      ["undefined", () => undefined],
+      ["null", () => null],
+      ["tomt objekt", () => ({})],
+      ["tekst", () => "memory.search"],
+      ["objekt med en egen filter()", () => ({ filter: () => [] })]
+    ];
+    for (const [name, list] of broken) {
+      listing = list;
+      const member = await brokenRig.post("/tasks/submit", { grant_token: "member-signed", contract: readOnly("person-sf6-member") });
+      expect({ status: member.status, error: member.body["error"] }, name).toEqual({ status: 403, error: "owner_required" });
+      const weakOwner = await brokenRig.post("/tasks/submit", { grant_token: "owner-active", contract: readOnly(SF6_OWNER_PERSON) });
+      expect({ status: weakOwner.status, error: weakOwner.body["error"] }, name).toEqual({ status: 403, error: "step_up_required" });
+    }
+    expect(submit).not.toHaveBeenCalled();
+  });
 });
 
 describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", () => {
