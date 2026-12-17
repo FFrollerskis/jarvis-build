@@ -66,8 +66,8 @@ describe("R6a: samme svar utad for ugyldig legitimasjon og manglende oppsett", (
       for (const m of ["bad", "unconfigured_credentials", "unconfigured_tenant"] as const) {
         mode = m;
         const res = await post(srv.url, path);
-        const { request_id: _requestId, ...rest } = (await res.json()) as Record<string, unknown>;
-        seen.push({ status: res.status, body: rest });
+        const parsed = (await res.json()) as Record<string, unknown>;
+        seen.push({ status: res.status, body: Object.fromEntries(Object.entries(parsed).filter(([name]) => name !== "request_id")) });
       }
       expect(seen[1]).toEqual(seen[0]);
       expect(seen[2]).toEqual(seen[0]);
