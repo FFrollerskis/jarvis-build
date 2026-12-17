@@ -29,15 +29,15 @@ describe("ZZ-77 syntetisk", () => {
   });
 
   flow.step("a", async () => {
-    expect(1).toBe(1);
+    expect(system).toBeDefined();
   });
 
   flow.negative("b", async () => {
-    expect(1).toBe(1);
+    expect(system).toBeDefined();
   });
 
   flow.tenantProbe("c", async () => {
-    expect(1).toBe(1);
+    expect(system).toBeDefined();
   });
 
   flow.step("slutt", async () => {
@@ -64,8 +64,8 @@ describe("riktig bygget flytfil", () => {
   it("selvkontrollen (defineSelfCheck) kjennes igjen som egen type", () => {
     // Selvkontrollen har sluttkontrollen i det første steget (den rene kontrollen), se «sluttkontrollens plass» under.
     const final = "expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();";
-    const selfcheck = swap(final, "expect(2).toBe(2);")(swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD));
-    const facts = analyzeFlowFile(swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', `flow.step("a", async () => {\n    ${final}\n  });`)(selfcheck));
+    const selfcheck = swap(final, "expect(system).toBeDefined();")(swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD));
+    const facts = analyzeFlowFile(swap('flow.step("a", async () => {\n    expect(system).toBeDefined();\n  });', `flow.step("a", async () => {\n    ${final}\n  });`)(selfcheck));
     expect(facts.violations).toEqual([]);
     expect(facts.kind).toBe("selfcheck");
   });
@@ -84,9 +84,9 @@ describe("sluttkontrollens plass: det siste steget (selvkontrollen: det første)
   });
 
   it("et steg registrert etter det som har sluttkontrollen gjør at kontrollen ikke lenger står sist", () => {
-    const text = swap("  flow.step(\"slutt\"", '  flow.step("etter", async () => {\n    expect(3).toBe(3);\n  });\n\n  flow.step("slutt"')(GOOD);
+    const text = swap("  flow.step(\"slutt\"", '  flow.step("etter", async () => {\n    expect(system).toBeDefined();\n  });\n\n  flow.step("slutt"')(GOOD);
     expect(analyzeFlowFile(text).violations, "«etter» står før «slutt» i kildeorden: fortsatt grønn").toEqual([]);
-    const after = GOOD.replace(/\n\}\);\n$/, '\n\n  flow.step("etter", async () => {\n    expect(3).toBe(3);\n  });\n});\n');
+    const after = GOOD.replace(/\n\}\);\n$/, '\n\n  flow.step("etter", async () => {\n    expect(system).toBeDefined();\n  });\n});\n');
     expect(after).not.toBe(GOOD);
     expect(analyzeFlowFile(after).violations).toEqual(expect.arrayContaining(["missing_assert_clean_statement", "missing_startup_failures_statement"]));
   });
@@ -95,16 +95,16 @@ describe("sluttkontrollens plass: det siste steget (selvkontrollen: det første)
     const selfcheck = swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD);
     // GOOD har sluttkontrollen i siste steg: for selvkontrollen er det feil sted.
     expect(analyzeFlowFile(selfcheck).violations).toEqual(expect.arrayContaining(["missing_assert_clean_statement"]));
-    const firstStep = swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', `flow.step("a", async () => {\n    ${FINAL}\n  });`)(swap(FINAL, "expect(2).toBe(2);")(selfcheck));
+    const firstStep = swap('flow.step("a", async () => {\n    expect(system).toBeDefined();\n  });', `flow.step("a", async () => {\n    ${FINAL}\n  });`)(swap(FINAL, "expect(system).toBeDefined();")(selfcheck));
     expect(analyzeFlowFile(firstStep).violations).toEqual([]);
   });
 });
 
 describe("hver regel feller en bevisst brutt fil", () => {
   const cases: Array<[string, (text: string) => string, RegExp]> = [
-    ["R03: en bar flow.negative(navn) uten funksjon (hul forpliktelse)", swap('flow.negative("b", async () => {\n    expect(1).toBe(1);\n  });', 'flow.negative("b");'), /flow_call_needs_function:negative/],
-    ["R03: void flow.tenantProbe(...) som uttrykk i stedet for en setning", swap('flow.tenantProbe("c", async () => {\n    expect(1).toBe(1);\n  });', 'void flow.tenantProbe("c", async () => {\n    expect(1).toBe(1);\n  });'), /flow_call_not_statement:tenantProbe/],
-    ["R03: et tomt steg", swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', 'flow.step("a", async () => {});'), /flow_callback_empty:step/],
+    ["R03: en bar flow.negative(navn) uten funksjon (hul forpliktelse)", swap('flow.negative("b", async () => {\n    expect(system).toBeDefined();\n  });', 'flow.negative("b");'), /flow_call_needs_function:negative/],
+    ["R03: void flow.tenantProbe(...) som uttrykk i stedet for en setning", swap('flow.tenantProbe("c", async () => {\n    expect(system).toBeDefined();\n  });', 'void flow.tenantProbe("c", async () => {\n    expect(system).toBeDefined();\n  });'), /flow_call_not_statement:tenantProbe/],
+    ["R03: et tomt steg", swap('flow.step("a", async () => {\n    expect(system).toBeDefined();\n  });', 'flow.step("a", async () => {});'), /flow_callback_empty:step/],
     ["en flytfil som bruker it(...) i stedet for flow.*", swap('flow.step("a", async () => {', 'it("a", async () => {'), /stray_test_call/],
     ["en flytfil som bruker test(...)", swap('flow.step("a", async () => {', 'test("a", async () => {'), /stray_test_call/],
     ["it.skip", swap('flow.step("a", async () => {', 'it.skip("a", async () => {'), /stray_test_call|banned_member:skip/],
@@ -114,15 +114,15 @@ describe("hver regel feller en bevisst brutt fil", () => {
     [
       "FIRST_ONLY: begge setningene står kun i første steg, flere steg kommer etter",
       (text) =>
-        swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', 'flow.step("a", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();\n  });')(
-          swap("flow.step(\"slutt\", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", 'flow.step("slutt", async () => {\n    expect(2).toBe(2);')(text)
+        swap('flow.step("a", async () => {\n    expect(system).toBeDefined();\n  });', 'flow.step("a", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();\n  });')(
+          swap("flow.step(\"slutt\", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", 'flow.step("slutt", async () => {\n    expect(system).toBeDefined();')(text)
         ),
       /missing_assert_clean_statement/
     ],
     [
       "FIRST_ONLY: bare startupFailures står i det siste steget, assertClean kun tidligere",
       (text) =>
-        swap('flow.negative("b", async () => {\n    expect(1).toBe(1);\n  });', 'flow.negative("b", async () => {\n    await system.assertClean();\n  });')(
+        swap('flow.negative("b", async () => {\n    expect(system).toBeDefined();\n  });', 'flow.negative("b", async () => {\n    await system.assertClean();\n  });')(
           swap("flow.step(\"slutt\", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", 'flow.step("slutt", async () => {\n    expect(await system.startupFailures()).toEqual([]);')(text)
         ),
       /missing_assert_clean_statement/
@@ -138,10 +138,10 @@ describe("hver regel feller en bevisst brutt fil", () => {
     ["startupFailures uten await", swap("expect(await system.startupFailures()).toEqual([]);", "expect(system.startupFailures()).toEqual([]);"), /missing_startup_failures_statement/],
     ["afterAll stopper ikke systemet", swap("await system?.stop();", "await Promise.resolve();"), /after_all_missing_system_stop/],
     ["afterAll kaller ikke assertObligations", swap("flow.assertObligations();", "void 0;"), /after_all_missing_assert_obligations/],
-    ["en flyttest utenfor describe-kroppen", swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', 'if (Date.now() < 0) {\n    flow.step("a", async () => {\n      expect(1).toBe(1);\n    });\n  }'), /flow_call_not_in_describe_body:step/],
+    ["en flyttest utenfor describe-kroppen", swap('flow.step("a", async () => {\n    expect(system).toBeDefined();\n  });', 'if (Date.now() < 0) {\n    flow.step("a", async () => {\n      expect(system).toBeDefined();\n    });\n  }'), /flow_call_not_in_describe_body:step/],
     ["flyten starter ikke det ekte systemet", swap("system = await System.create({ label: \"zz\" });", "system = undefined as unknown as System;"), /missing_system_create/],
     ["flyten starter ikke api", swap("await system.startApi();", "await Promise.resolve();"), /missing_start_api/],
-    ["process.env i en flytfil", swap('flow.step("a", async () => {\n    expect(1).toBe(1);', 'flow.step("a", async () => {\n    expect(process.env["X"]).toBeUndefined();'), /process_env/],
+    ["process.env i en flytfil", swap('flow.step("a", async () => {\n    expect(system).toBeDefined();', 'flow.step("a", async () => {\n    expect(process.env["X"]).toBeUndefined();'), /process_env/],
     ["to defineFlow", swap("const flow = defineFlow(\"ZZ-77\");", 'const flow = defineFlow("ZZ-77");\nconst other = defineFlow("ZZ-78");\nvoid other;'), /define_calls:2/],
     ["defineFlow med beregnet id", swap('defineFlow("ZZ-77")', "defineFlow(`ZZ-${String(77)}`)"), /define_flow_id_not_literal/],
     ["navnet er ikke en tekst", swap('flow.step("a", async', "flow.step(42 as unknown as string, async"), /flow_call_name_not_string:step/],
