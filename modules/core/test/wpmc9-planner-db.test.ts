@@ -239,6 +239,72 @@ describe("WP-MC9 planlegger mot DB: eierskap og livssyklus i beslutningen", () =
   });
 });
 
+describe("WP-MC9 planlegger mot DB: personlig tenant MED en profilrad (F2, fiksrunde 1: inkonsistente data feiler lukket)", () => {
+  /** En `person`-tenant med en `organizations`-rad: ingen app-vei lager den, men databasen hindrer den ikke (replika-rolle som i resten av filen). */
+  const personWithRow = async (relation: "owner_controlled" | "external"): Promise<string> => {
+    const tenant = await personTenant(fresh(`pr-${relation}`));
+    await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ($1, $2, $2, $3)", [`org-${tenant}`, tenant, relation]);
+    return tenant;
+  };
+  const isInternal = (row: SweepFanoutSpec): boolean => row.identity !== "owner" && row.audience !== "owner" && !row.uses_model && row.credentials === "none";
+
+  it("profilen leses også for en personlig tenant (ingen ny lesing): art `other` med profilen, og uten rad som før", async () => {
+    const ext = await personWithRow("external");
+    expect(await new PgOrgFactsReader(app).readOrg(ext)).toEqual({ tenant_kind: "other", profile: { ownership_relation: "external", lifecycle_state: "active" } });
+    expect(await new PgOrgFactsReader(app).readOrg(PERSONAL)).toEqual({ tenant_kind: "other", profile: null });
+  });
+
+  it("en `person`-tenant med en `external` organizations-rad ekskluderes fra memory-retention-sweep (modell) men beholder location-retention-sweep (org-internt), og revisjonen står i dens egen tenant", async () => {
+    const ext = await personWithRow("external");
+    const { rt } = build();
+    expect(await rt.admit("memory-retention-sweep", ext)).toEqual({ kind: "exclude", code: "external_org_model_egress_unsettled" });
+    expect(await rt.admit("location-retention-sweep", ext)).toEqual({ kind: "include" });
+    const rows = await orgAuditRows(ext);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "org_runtime.fanout_excluded", decision: "DENY", reason: "external_org_model_egress_unsettled", person_id: "system" });
+    expect(rows[0]?.payload).toMatchObject({ sweep: "memory-retention-sweep", retention: true, retention_effect: "not_run" });
+  });
+
+  it("alle 23 sveip: en `person`-tenant med `external` rad får akkurat det en ekstern business-tenant får, mens en `person`-tenant UTEN rad er uendret med i alle 23", async () => {
+    const ext = await personWithRow("external");
+    const { rt } = build();
+    let included = 0;
+    for (const [name, row] of SWEEP_REGISTRY) {
+      const plan = await rt.plan(name, [ext, PERSONAL]);
+      expect(plan.targets, name).toEqual(isInternal(row) ? [ext, PERSONAL] : [PERSONAL]);
+      expect(plan.excluded.map((e) => e.tenant_id), name).toEqual(isInternal(row) ? [] : [ext]);
+      expect(await rt.admit(name, ext), name).toEqual(await rt.admit(name, EXTERNAL));
+      expect(plan.unavailable, name).toEqual([]);
+      if (isInternal(row)) included += 1;
+    }
+    expect(included).toBe(INTERNAL_SWEEPS.length);
+  });
+
+  it("en `person`-tenant med en `owner_controlled` rad er uendret med i alle 23, også med MC6a enforce og en tilbakekalt tilkobling (ingen V3), mens en business-tenant i samme situasjon ekskluderes", async () => {
+    const person = await personWithRow("owner_controlled");
+    const dead = await stripeConnection(person, "prod");
+    await kit.registry.revoke(person, dead.connection_id, "owner_decision", ACTOR);
+    const { rt } = build({ connectionsMode: "enforce" });
+    for (const [name] of SWEEP_REGISTRY) expect(await rt.admit(name, person), name).toEqual({ kind: "include" });
+    expect(await rt.admit("stripe-payment-sync", CONN_DEAD)).toEqual({ kind: "exclude", code: "connection_not_usable" });
+  });
+
+  it("per_org (syntetisk rad): en `person`-tenant med `external` rad og en brukbar EGEN rad tas med, uten rad ekskluderes den: tilkoblingsfaktaene leses også for den", async () => {
+    const withOwn = await personWithRow("external");
+    await stripeConnection(withOwn, "prod");
+    const without = await personWithRow("external");
+    const { rt } = build({ registry: registryWithPerOrg() });
+    expect(await rt.admit("test-per-org-sweep", withOwn)).toEqual({ kind: "include" });
+    expect(await rt.admit("test-per-org-sweep", without)).toEqual({ kind: "exclude", code: "external_org_no_own_connection" });
+  });
+
+  it("en personlig tenant med en `external` rad i owner_tenants ekskluderes fra ALLE sveip (A6 uendret)", async () => {
+    const ext = await personWithRow("external");
+    const { rt } = build({ ownerTenants: [ext] });
+    for (const [name] of SWEEP_REGISTRY) expect(await rt.admit(name, ext), name).toEqual({ kind: "exclude", code: "external_tenant_in_owner_tenants" });
+  });
+});
+
 describe("WP-MC9 planlegger mot DB: tilkoblinger og miljø (V3 og per_org)", () => {
   const conns = [CONN_OK, CONN_NONE, CONN_STAGE, CONN_DEAD];
 

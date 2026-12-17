@@ -79,7 +79,7 @@ Prøverekkefølge (første treff gjelder). `external` og «uten profil» deler r
 |---|---|---|
 | 0 | fakta kan ikke leses | `unavailable` (feil; kroppen kjører aldri i `enforce`) |
 | 1 | en ekstern org står i prosessens owner_tenants (A6) | ekskluder `external_tenant_in_owner_tenants` fra ALLE sveip |
-| 2 | tenanten er ikke en business-tenant (personlig tenant) | ta med, uendret |
+| 2 | personlig tenant (ikke business) uten org-profil, eller med NØYAKTIG `owner_controlled` | ta med, uendret (aldri V3). En personlig tenant med enhver ANNEN profilrad (`external` eller en ukjent relasjon: inkonsistente data, ingen kjent vei lager den) følger de eksterne reglene i rad 4-9, med de spesifikke kodene |
 | 3 | `owner_controlled` | ta med som i dag (D-41); unntak V3: sveip med `connector_ids` og `JARVIS_MC_CONNECTIONS` på (`observe`/`enforce`) følger MC6a (klasse A, `system`): ikke lest = `unavailable`, avslag = `connection_not_usable`, `legacy`/`allow` = ta med |
 | 4 | `external` eller ingen profil, `identity = owner` | `external_org_owner_identity` |
 | 5 | `audience = owner` | `external_org_owner_audience` |
