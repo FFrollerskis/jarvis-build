@@ -307,11 +307,12 @@ describe("kildevakt: komposisjonsrøttene kobler den revokasjonsbevisste leseren
     expect(main).toMatch(/new ToolGateway\(pool, policy, readSecretProvider, ownerControls,/);
   });
 
-  it("worker: ToolGateway, vakthundens varsel og kodejobbens git-tilgang bruker den revokasjonsbevisste leseren og connector-gruppen", () => {
+  it("worker: ToolGateway og kodejobbens git-tilgang bruker den revokasjonsbevisste leseren og connector-gruppen; vakthundens varsel har sin egen leser (fix1 F2, se wpsecfix3-watchdog-alert.test.ts)", () => {
     expect(worker).toContain(`const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, ${exempt});`);
     expect(worker).toMatch(/new ToolGateway\(pool, policy, toolSecretProvider, ownerControls,/);
     expect(worker).toMatch(/isRevoked: \(ref\) => anyConnectorRefRevoked\(ownerControls, ref\)/);
-    expect(worker).toContain("new WatchdogEmergencyAlertSink(telegramTransport, toolSecretProvider)");
+    expect(worker).toContain("createWatchdogAlertSink({ source: githubAuth.secretProvider(baseToolSecretProvider), controls: ownerControls })");
+    expect(worker).not.toContain("new WatchdogEmergencyAlertSink(");
   });
 
   it("api: eierverktøyet bygges med målvurderingene over det SAMME, lazy verktøyregisteret (ingen kopi som kan drive)", () => {

@@ -52,3 +52,16 @@ export async function anyConnectorRefRevoked(controls: RevocationReader, ref: st
   if (group.length === 1) return controls.isRevokedDurable(ref);
   return (await Promise.all(group.map((member) => controls.isRevokedDurable(member)))).some(Boolean);
 }
+
+/** Svaret på «er `ref` (eller noen i gruppen) tilbakekalt?» uten å kaste: `unknown` betyr at lesingen feilet og ingenting er bevist. */
+export type RevocationState = "revoked" | "clear" | "unknown";
+
+/**
+ * fix1 (F2): som `anyConnectorRefRevoked`, men en lesefeil KASTES ikke, den gir `unknown`. En positiv tilbakekalling hos ET medlem i gruppen vinner alltid over en feil hos et annet: en rad som sier tilbakekalt stopper uansett hva de andre lesingene gjorde.
+ * Leseren som kan åpne ved feil (nødvarselet) trenger skillet «bevist tilbakekalt» mot «ikke bevist ingenting»; alle andre lesere behandler `unknown` som tilbakekalt (fail closed).
+ */
+export async function connectorRefRevocationState(controls: RevocationReader, ref: string, registry: readonly ConnectorDefinition[] = CONNECTOR_REGISTRY): Promise<RevocationState> {
+  const settled = await Promise.allSettled(connectorRefGroup(ref, registry).map(async (member) => controls.isRevokedDurable(member)));
+  if (settled.some((result) => result.status === "fulfilled" && Boolean(result.value))) return "revoked";
+  return settled.some((result) => result.status === "rejected") ? "unknown" : "clear";
+}

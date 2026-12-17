@@ -94,3 +94,106 @@ describe("revocationAwareSecrets", () => {
     expect(await secretPresenceOf(reader, "JARVIS_TEST_X")).toBe("unknown");
   });
 });
+
+/**
+ * fix1 F2: leseren som kan åpne ved lesefeil (kun nødvarselet). En FEIL i revokasjonslesingen gir verdien; en POSITIV tilbakekalling (en rad som sier tilbakekalt) stopper like fullt. Standardleseren er uendret (fail-closed).
+ */
+describe("revocationAwareSecrets: failOpenOnError (fix1 F2)", () => {
+  const DB_TEXT = "connection terminated unexpectedly: SELECT control_kind FROM owner_control_state";
+  const down = { isRevokedDurable: async (): Promise<boolean> => { throw new Error(DB_TEXT); } };
+  /** Gruppen til JARVIS_TELEGRAM_TOKEN er {token, chat-id}; hver ref kan svare, kaste eller si tilbakekalt uavhengig. */
+  const perRef = (answers: Record<string, boolean | "kaster">) => ({
+    isRevokedDurable: async (ref: string): Promise<boolean> => {
+      const answer = answers[ref];
+      if (answer === "kaster") throw new Error(DB_TEXT);
+      return answer === true;
+    }
+  });
+
+  it("standardleseren: en lesefeil gir null og kilden spørres aldri (uendret), også med flagget uttrykkelig av", async () => {
+    for (const options of [{}, { failOpenOnError: false }]) {
+      const source = inner({ JARVIS_TEST_REF_A: "verdi-a" });
+      const reader = revocationAwareSecrets(source, down, options);
+      expect(await reader.get("JARVIS_TEST_REF_A")).toBeNull();
+      expect(source.reads).toEqual([]);
+    }
+  });
+
+  it("failOpenOnError: en lesefeil gir verdien", async () => {
+    const source = inner({ JARVIS_TEST_REF_A: "verdi-a" });
+    const reader = revocationAwareSecrets(source, down, { failOpenOnError: true });
+    expect(await reader.get("JARVIS_TEST_REF_A")).toBe("verdi-a");
+    expect(source.reads).toEqual(["JARVIS_TEST_REF_A"]);
+  });
+
+  it("failOpenOnError: en POSITIV tilbakekalling stopper fortsatt (null, kilden spørres aldri)", async () => {
+    const source = inner({ JARVIS_TEST_REF_A: "verdi-a" });
+    const reader = revocationAwareSecrets(source, controlsOf(new Set(["JARVIS_TEST_REF_A"])), { failOpenOnError: true });
+    expect(await reader.get("JARVIS_TEST_REF_A")).toBeNull();
+    expect(source.reads).toEqual([]);
+  });
+
+  it("failOpenOnError: åpen ref gir verdien og observatøren kalles ikke", async () => {
+    const events: unknown[] = [];
+    const reader = revocationAwareSecrets(inner({ JARVIS_TEST_REF_A: "verdi-a" }), controlsOf(new Set()), { failOpenOnError: true, onCheckError: (event) => events.push(event) });
+    expect(await reader.get("JARVIS_TEST_REF_A")).toBe("verdi-a");
+    expect(events).toEqual([]);
+  });
+
+  it("gruppen: en tilbakekalt ref hos EN i gruppen vinner over en lesefeil hos en annen (begge rekkefølger); kun feil gir verdien", async () => {
+    const values = { JARVIS_TELEGRAM_TOKEN: "tok", JARVIS_TELEGRAM_CHAT_ID: "chat" };
+    const cases: Array<[Record<string, boolean | "kaster">, string | null]> = [
+      [{ JARVIS_TELEGRAM_TOKEN: "kaster", JARVIS_TELEGRAM_CHAT_ID: true }, null],
+      [{ JARVIS_TELEGRAM_TOKEN: true, JARVIS_TELEGRAM_CHAT_ID: "kaster" }, null],
+      [{ JARVIS_TELEGRAM_TOKEN: "kaster", JARVIS_TELEGRAM_CHAT_ID: "kaster" }, "tok"],
+      [{ JARVIS_TELEGRAM_TOKEN: "kaster", JARVIS_TELEGRAM_CHAT_ID: false }, "tok"],
+      [{ JARVIS_TELEGRAM_TOKEN: false, JARVIS_TELEGRAM_CHAT_ID: true }, null]
+    ];
+    for (const [answers, expected] of cases) {
+      const reader = revocationAwareSecrets(inner(values), perRef(answers), { failOpenOnError: true });
+      expect(await reader.get("JARVIS_TELEGRAM_TOKEN"), JSON.stringify(answers)).toBe(expected);
+    }
+  });
+
+  it("standardleseren i gruppen: enhver feil eller tilbakekalling gir null (uendret)", async () => {
+    const values = { JARVIS_TELEGRAM_TOKEN: "tok", JARVIS_TELEGRAM_CHAT_ID: "chat" };
+    for (const answers of [{ JARVIS_TELEGRAM_TOKEN: "kaster", JARVIS_TELEGRAM_CHAT_ID: false }, { JARVIS_TELEGRAM_TOKEN: false, JARVIS_TELEGRAM_CHAT_ID: "kaster" }, { JARVIS_TELEGRAM_TOKEN: true, JARVIS_TELEGRAM_CHAT_ID: false }] as Array<Record<string, boolean | "kaster">>) {
+      const reader = revocationAwareSecrets(inner(values), perRef(answers));
+      expect(await reader.get("JARVIS_TELEGRAM_TOKEN"), JSON.stringify(answers)).toBeNull();
+    }
+  });
+
+  it("observatøren får bare ref og failedOpen - aldri feilteksten - og kalles i begge moduser", async () => {
+    for (const [failOpenOnError, expectedValue] of [[true, "verdi-a"], [false, null]] as const) {
+      const events: unknown[] = [];
+      const reader = revocationAwareSecrets(inner({ JARVIS_TEST_REF_A: "verdi-a" }), down, { failOpenOnError, onCheckError: (event) => events.push(event) });
+      expect(await reader.get("JARVIS_TEST_REF_A")).toBe(expectedValue);
+      expect(events).toEqual([{ ref: "JARVIS_TEST_REF_A", failedOpen: failOpenOnError }]);
+      expect(JSON.stringify(events)).not.toContain("terminated");
+      expect(JSON.stringify(events)).not.toContain("owner_control_state");
+    }
+  });
+
+  it("en observatør som kaster endrer aldri utfallet (verken åpen eller lukket)", async () => {
+    const boom = (): never => { throw new Error("logg nede"); };
+    const open = revocationAwareSecrets(inner({ JARVIS_TEST_REF_A: "verdi-a" }), down, { failOpenOnError: true, onCheckError: boom });
+    expect(await open.get("JARVIS_TEST_REF_A")).toBe("verdi-a");
+    const closed = revocationAwareSecrets(inner({ JARVIS_TEST_REF_A: "verdi-a" }), down, { onCheckError: boom });
+    expect(await closed.get("JARVIS_TEST_REF_A")).toBeNull();
+  });
+
+  it("unntatt ref: ingen sjekk og ingen observatør, også med flagget på", async () => {
+    const events: unknown[] = [];
+    const reader = revocationAwareSecrets(inner({ JARVIS_TEST_INTERN: "intern" }), down, { exemptRefs: ["JARVIS_TEST_INTERN"], failOpenOnError: true, onCheckError: (event) => events.push(event) });
+    expect(await reader.get("JARVIS_TEST_INTERN")).toBe("intern");
+    expect(events).toEqual([]);
+  });
+
+  it("flagget gjelder bare leseren det er satt på (to innpakninger rundt samme kilde oppfører seg ulikt)", async () => {
+    const source = inner({ JARVIS_TEST_REF_A: "verdi-a" });
+    const open = revocationAwareSecrets(source, down, { failOpenOnError: true });
+    const closed = revocationAwareSecrets(source, down);
+    expect(await open.get("JARVIS_TEST_REF_A")).toBe("verdi-a");
+    expect(await closed.get("JARVIS_TEST_REF_A")).toBeNull();
+  });
+});

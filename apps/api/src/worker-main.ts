@@ -79,9 +79,10 @@ import {
 import { LlmExtractionAdapter, MemoryRetriever, MemoryWriter, createEmbeddingProviderFromEnv } from "@jarvis/memory";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import {
-  WatchdogEmergencyAlertSink, Watchdog, costExplosionCheck, costWarningCheck, databaseCheck, stuckTasksAllTenantsCheck,
+  Watchdog, costExplosionCheck, costWarningCheck, databaseCheck, stuckTasksAllTenantsCheck,
   parseWatchdogIntervalMs, parseCostHardLimitOre
 } from "@jarvis/watchdog";
+import { createWatchdogAlertSink } from "./watchdog-alert-sink.ts";
 
 // Q-21 (2026-08-15): fail-closed - en manglende/feilkonfigurert JARVIS_DB_USER, eller
 // en superuser/BYPASSRLS-tilkobling, skal ALDRI la workeren starte videre stille.
@@ -440,7 +441,9 @@ const githubRateLimitController = githubAuth.rateLimitController(
 // D-181 (BLOCKER B1, D184): hoistet (var tidligere inline i firstWaveTools()
 // under) slik at NØYAKTIG SAMME `TelegramTransport`-instans også kan
 // injiseres i `WatchdogEmergencyAlertSink` - samme mottaker-konfigurasjon
-// (`chatId`), ingen parallell Telegram-klient.
+// (`chatId`), ingen parallell Telegram-klient. (WP-SECFIX3 fix1 F2: sinken har
+// nå en egen instans av samme klasse, bygget i `watchdog-alert-sink.ts`; denne
+// instansen er det ordinære `telegram.notify`-verktøyets.)
 // D-247: `chatId` sendes nå som en resolver mot `toolSecretProvider`
 // (Infisical-primær, SAMME instans/kjede som `JARVIS_TELEGRAM_TOKEN` selv
 // allerede leses via) - slås opp PÅ NYTT ved hvert `notify`-kall, i stedet
@@ -675,7 +678,11 @@ toolGateway.setClassDNotifier(telegramClassDNotifier({
 // kaller-kontrollert mål. `isSelfRecoveryAction()` er UENDRET - ordinær
 // `telegram.notify` forblir korrekt nektet under en aktiv kill switch for
 // ALLE andre kallere.
-const watchdogAlertSink = new WatchdogEmergencyAlertSink(telegramTransport, toolSecretProvider);
+// WP-SECFIX3 fix1 (F2): sinken får likevel en EGEN leser og transport (se
+// `watchdog-alert-sink.ts`): samme kilde og samme refs, men leseren åpner ved
+// en FEIL i tilbakekallingslesingen (databasen nede), slik at varselet om
+// databaseutfallet kan sendes. En positiv tilbakekalling stopper fortsatt.
+const watchdogAlertSink = createWatchdogAlertSink({ source: githubAuth.secretProvider(baseToolSecretProvider), controls: ownerControls });
 const watchdog = new Watchdog(watchdogAlertSink, killSwitch);
 watchdog.register(databaseCheck(pool));
 // WP-OPS2a K2 (JARVIS-041): workeren claimer på tvers av tenants, så fastlåste jobber telles i ALLE tenants (ikke bare eierens); meldingen er uendret så lenge det finnes én tenant. Eierens tenant vurderes alltid først (fiks 1, A-L5).
