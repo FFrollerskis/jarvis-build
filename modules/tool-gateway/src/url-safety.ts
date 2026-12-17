@@ -36,6 +36,9 @@ export function encodePathSegment(value: unknown, label = "id"): string {
   return encodeURIComponent(value);
 }
 
+/** GitHub-id-er (kommentar-id) er positive heltall: kun siffer, 1-20 tegn. Delt av verktøyskjemaet, klasse C-adapteren og transporten (F6: dybdeforsvar mot en id som kan endre stien, `..`, `/`, `%2f`). */
+export const GITHUB_NUMERIC_ID_PATTERN = /^[0-9]{1,20}$/;
+
 /** `owner/repo` (GitHub): to segmenter med lukket tegnsett, ingen `.`/`..`. */
 export function assertGithubRepoSlug(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(value)) throw new UnsafeVendorUrlError("repo_invalid");

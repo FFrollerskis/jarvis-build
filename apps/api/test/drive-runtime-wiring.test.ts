@@ -282,7 +282,8 @@ describe("M: BO-05 daglig morgenlevering bruker DailyBrief.deliverViaTelegram() 
 
 describe("D: alle 14 implementerte Drive-handlinger forblir registrert i firstWaveTools() (uendret siden D-41/D-42) - denne fiksen la KUN til registreringsveien inn i runtime, ikke definisjonene selv", () => {
   it("firstWaveTools({ drive: <transport> }) inneholder alle A/C/D-klasse Drive-handlingene", () => {
-    const definitions = firstWaveTools({});
+    // WP-AUTH2b (A-L4): pinnet til registeret med klasse C-flagget AV (`JARVIS_CLASS_C_PIPELINE` utelatt). Med `observe`/`enforce` kommer en 15. handling (`drive.untrash`, se wpauth2b-class-c-extension-registry.test.ts).
+    const definitions = firstWaveTools({}, { classCExtensions: false });
     const driveActions = definitions.filter((d) => d.tool_id === "drive").map((d) => d.action);
     const expectedA = ["list_files", "read_document", "get_metadata", "read_permissions"];
     const expectedC = ["create_file", "create_folder", "update_content", "rename", "move", "trash"];
@@ -294,7 +295,7 @@ describe("D: alle 14 implementerte Drive-handlinger forblir registrert i firstWa
   });
 
   it("E: risikoklassene er uendret - A for lesing, C for reversible skriveoperasjoner, D for destruktive/tilgangsstyring", () => {
-    const definitions = firstWaveTools({});
+    const definitions = firstWaveTools({}, { classCExtensions: false });
     const byAction = new Map(definitions.filter((d) => d.tool_id === "drive").map((d) => [d.action, d.capability_class]));
     expect(byAction.get("list_files")).toBe("A");
     expect(byAction.get("read_document")).toBe("A");
@@ -326,9 +327,19 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
     expect(callIdx).toBeGreaterThan(-1);
     const block = mainSource.slice(mainSource.lastIndexOf("setInterval(", callIdx), mainSource.indexOf(").unref();", callIdx) + ").unref();".length);
     expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
-    expect(block).toMatch(/\.catch\(\(err\)\s*=>\s*console\.error\(/);
+    // WP-SECFIX4 (fiksrunde 1, F8): tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), som gir en feil fra drain videre til en `onError`; main.ts gir den en `onError` som logger via console.error, og feilen svelges aldri.
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(\)\s*=>\s*worker\.drain\(\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).toContain(".unref();");
+  });
+
+  it("executiveDrainTick gir en feil fra drain videre til onError (som main.ts logger), ikke .catch(() => undefined)", () => {
+    const tickSource = readSource("../src/kill-switch-brake.ts");
+    const start = tickSource.indexOf("export function executiveDrainTick(");
+    expect(start).toBeGreaterThan(-1);
+    const body = tickSource.slice(start, tickSource.indexOf("\n}\n", start) + 3);
+    expect(body).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
+    expect(body).toMatch(/\.catch\(onError\)/);
   });
 
   it("worker-main.ts sin tilsvarende løkke er UENDRET (samme logging-mønster, ALDRI unref - egen dedikert prosess)", () => {

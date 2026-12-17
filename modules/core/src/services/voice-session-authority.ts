@@ -11,7 +11,8 @@ import type { DeviceService } from "./device-service.ts";
  * rekkefølgen Q-32 selv pekte ut, og alt den «vet» er hva de svarer:
  *
  *   1. `DeviceService.verifyChallenge()` - ekte proof-of-possession
- *      (Ed25519-signatur over en engangs-nonce mot den REGISTRERTE
+ *      (Ed25519-signatur over den domeneskilte meldingen for formålet
+ *      `voice_session` med en engangs-nonce, mot den REGISTRERTE
  *      `devices.public_key_pem`). Primitiven fantes allerede (fase 8), men var
  *      kun brukt til klasse-D-godkjenninger. D-68 sin lærdom ordrett: en
  *      eksisterende, legitim primitiv brukt UTENFOR sin tillitsgrense er
@@ -110,11 +111,13 @@ export class VoiceSessionAuthority {
     // 1. Proof-of-possession, bundet til person OG tenant. Dekker samtidig
     //    tilbakekalt enhet (ingen registrert nøkkel), utløpt/gjenbrukt
     //    challenge og feil signatur - alle tilstandene primitiven eksponerer.
+    //    WP-SECFIX2 (F1-5): beviset er bundet til formålet `voice_session`. Voice Gateway ser hvert bevis klienten sender og har lavere tillit enn Core; et bevis utstedt for en nettøkt eller innrullering kan derfor aldri gi en taleøkt (og omvendt).
     const proven = await this.deps.devices.verifyChallenge(
       evidence.tenant_id,
       evidence.device_id,
       evidence.device_proof.challenge,
       evidence.device_proof.signature,
+      { purpose: "voice_session" },
       evidence.person_id
     );
     if (!proven) {

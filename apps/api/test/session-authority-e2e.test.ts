@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { signDeviceProof } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority,
   ContextBuilder,
@@ -147,7 +148,7 @@ afterAll(async () => {
 
 async function challengeFor(deviceId: string): Promise<string> {
   const res = await fetch(`${baseUrl}/devices/challenge`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: deviceId })
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: deviceId, purpose: "session" })
   });
   const { challenge } = (await res.json()) as { challenge: string };
   return challenge;
@@ -168,7 +169,7 @@ async function sessionRowCount(tenantId: string): Promise<number> {
 describe("A/B: kanalbytte-kontinuitet - mobile→web og mobile→watch gjenbruker SAMME server-eide session_id", () => {
   it("mobile→web→watch: alle tre autorisasjoner deler session_id, men får HVER SITT grant", async () => {
     const mobileChallenge = await challengeFor("dev-sa-mobile");
-    const mobileSig = sign(null, Buffer.from(mobileChallenge, "utf8"), mobileKeys.privateKey).toString("base64");
+    const mobileSig = signDeviceProof(mobileKeys.privateKey, { purpose: "session", challenge: mobileChallenge });
     const onMobile = await authorizeRaw({
       channel: "mobile", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-mobile",
       memory_space: "personal", device_proof: { challenge: mobileChallenge, signature: mobileSig }
@@ -181,7 +182,7 @@ describe("A/B: kanalbytte-kontinuitet - mobile→web og mobile→watch gjenbruke
     expect(grantMobile["channel"]).toBe("mobile");
 
     const webChallenge = await challengeFor("dev-sa-web");
-    const webSig = sign(null, Buffer.from(webChallenge, "utf8"), webKeys.privateKey).toString("base64");
+    const webSig = signDeviceProof(webKeys.privateKey, { purpose: "session", challenge: webChallenge });
     const onWeb = await authorizeRaw({
       channel: "web", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-web",
       memory_space: "personal", device_proof: { challenge: webChallenge, signature: webSig }
@@ -190,7 +191,7 @@ describe("A/B: kanalbytte-kontinuitet - mobile→web og mobile→watch gjenbruke
     expect(onWeb.body["session_id"]).toBe(sessionIdMobile);
 
     const watchChallenge = await challengeFor("dev-sa-watch");
-    const watchSig = sign(null, Buffer.from(watchChallenge, "utf8"), watchKeys.privateKey).toString("base64");
+    const watchSig = signDeviceProof(watchKeys.privateKey, { purpose: "session", challenge: watchChallenge });
     const onWatch = await authorizeRaw({
       channel: "watch", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-watch",
       memory_space: "personal", device_proof: { challenge: watchChallenge, signature: watchSig }
@@ -238,7 +239,7 @@ describe("D: kryss-person-bevis - enhetens EGEN gyldige nøkkel, men en ANNEN pe
     // Enheten er registrert til PERSON_IMPOSTER - signaturen er ekte, men
     // PÅSTANDEN under er PERSON_OWNER. `DeviceService.verifyChallenge()`
     // binder beviset til BÅDE enhet OG påstått person (D-123) - må avvises.
-    const signature = sign(null, Buffer.from(challenge, "utf8"), imposterKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(imposterKeys.privateKey, { purpose: "session", challenge });
     const result = await authorizeRaw({
       channel: "mobile", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-imposter-owned",
       memory_space: "personal", device_proof: { challenge, signature }
@@ -256,7 +257,7 @@ describe("E: kryss-tenant-bevis - ekte enhet/nøkkel, men PÅSTÅTT feil tenant 
   it("dev-sa-mobile sin ekte nøkkel, PÅSTÅTT tenant_id=TENANT_B (enheten tilhører TENANT_A) → avvist", async () => {
     const beforeB = await sessionRowCount(TENANT_B);
     const challenge = await challengeFor("dev-sa-mobile");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), mobileKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(mobileKeys.privateKey, { purpose: "session", challenge });
     const result = await authorizeRaw({
       channel: "mobile", person_id: PERSON_OWNER, tenant_id: TENANT_B, device_id: "dev-sa-mobile",
       memory_space: "personal", device_proof: { challenge, signature }
@@ -270,7 +271,7 @@ describe("E: kryss-tenant-bevis - ekte enhet/nøkkel, men PÅSTÅTT feil tenant 
 describe("F: replayed challenge - engangsbruk håndheves, andre forsøk avvist uten sideeffekt", () => {
   it("samme challenge+signatur brukt to ganger: første OK, andre avvist", async () => {
     const challenge = await challengeFor("dev-sa-watch");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), watchKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(watchKeys.privateKey, { purpose: "session", challenge });
     const first = await authorizeRaw({
       channel: "watch", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-watch",
       memory_space: "personal", device_proof: { challenge, signature }
@@ -291,7 +292,7 @@ describe("F: replayed challenge - engangsbruk håndheves, andre forsøk avvist u
 describe("G: forsøk på å smugle auth_strength/session_id inn i bevismaterialet - fail-closed avvist", () => {
   it("et 'auth_strength'-felt i evidence-objektet gir malformed_evidence (streng nøkkel-hviteliste)", async () => {
     const challenge = await challengeFor("dev-sa-mobile");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), mobileKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(mobileKeys.privateKey, { purpose: "session", challenge });
     const result = await authorizeRaw({
       channel: "mobile", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-mobile",
       memory_space: "personal", device_proof: { challenge, signature },
@@ -303,7 +304,7 @@ describe("G: forsøk på å smugle auth_strength/session_id inn i bevismateriale
 
   it("et 'session_id'-felt i evidence-objektet gir malformed_evidence", async () => {
     const challenge = await challengeFor("dev-sa-mobile");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), mobileKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(mobileKeys.privateKey, { purpose: "session", challenge });
     const result = await authorizeRaw({
       channel: "mobile", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-mobile",
       memory_space: "personal", device_proof: { challenge, signature },
@@ -327,7 +328,7 @@ describe("G: forsøk på å smugle auth_strength/session_id inn i bevismateriale
     // D-131 funn 1 i sin reneste form: en gyldig, aktiv sesjons-ID er
     // SAMTALEKONTINUITET. Den skal ikke engang være en gyldig kropp lenger.
     const challenge = await challengeFor("dev-sa-web");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), webKeys.privateKey).toString("base64");
+    const signature = signDeviceProof(webKeys.privateKey, { purpose: "session", challenge });
     const authorized = await authorizeRaw({
       channel: "web", person_id: PERSON_OWNER, tenant_id: TENANT_A, device_id: "dev-sa-web",
       memory_space: "personal", device_proof: { challenge, signature }

@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
@@ -28,7 +28,10 @@ export default defineConfig({
       "@jarvis/capability-registry": fileURLToPath(new URL("./modules/capability-registry/src/index.ts", import.meta.url)),
       // WP-EX0b: samme regel som over (`./writer` foer det brede aliaset).
       "@jarvis/expert-registry/writer": fileURLToPath(new URL("./modules/expert-registry/src/writer.ts", import.meta.url)),
-      "@jarvis/expert-registry": fileURLToPath(new URL("./modules/expert-registry/src/index.ts", import.meta.url))
+      "@jarvis/expert-registry": fileURLToPath(new URL("./modules/expert-registry/src/index.ts", import.meta.url)),
+      // WP-EV11: samme regel som over: skrive-flaten `./writer` er en egen inngang og MAA staa foer det brede aliaset.
+      "@jarvis/outcome-ledger/writer": fileURLToPath(new URL("./modules/outcome-ledger/src/writer.ts", import.meta.url)),
+      "@jarvis/outcome-ledger": fileURLToPath(new URL("./modules/outcome-ledger/src/index.ts", import.meta.url))
     }
   },
   test: {
@@ -44,6 +47,9 @@ export default defineConfig({
       // ren .mjs uten byggesteg, fordi den kjøres direkte av node på hosten.
       "ops/*/test/**/*.test.mjs"
     ],
+    // SYS1a: de tunge systemflytene (ekte api-/worker-prosesser) kjøres kun med `pnpm test:system`
+    // (vitest.system.config.ts); de raske vaktene i modules/system/test/guard/** går i denne suiten.
+    exclude: [...configDefaults.exclude, "modules/system/test/flows/**"],
     // Databasetester kjører mot ekte embedded PostgreSQL - oppstart tar tid,
     // og flere testfiler starter hver sin instans: kjør filene sekvensielt.
     fileParallelism: false,

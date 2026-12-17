@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import { signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority,
   DeviceService,
@@ -52,9 +52,9 @@ const pem = (keys: { publicKey: KeyObject }): string =>
   keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 
 /** Et gyldig enhetsbevis for `deviceId`, signert med `key`. */
-function proof(deviceId: string, key: Parameters<typeof sign>[2]): { challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(deviceId);
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), key).toString("base64") };
+function proof(deviceId: string, key: KeyObject): { challenge: string; signature: string } {
+  const challenge = devices.issueChallenge(deviceId, "session");
+  return { challenge, signature: signDeviceProof(key, { purpose: "session", challenge }) };
 }
 
 /** Registrering av tjenesteidentiteten som skriver enheter/audit i seed-fasen. */
@@ -124,7 +124,7 @@ beforeAll(async () => {
   // `kind = 'desktop-agent'` dekker local-agent-kontrakten (masterplan del 2).
   await devices.registerDeviceTrusted(seedIdentity,{ device_id: "phone-tobias", kind: "mobile", public_key_pem: pem(phoneKeys) });
   await devices.registerDeviceTrusted(seedIdentity,{ device_id: "watch-tobias", kind: "watch", public_key_pem: pem(watchKeys) });
-  await devices.registerDeviceTrusted(seedIdentity,{ device_id: "mac-tobias", kind: "desktop-agent", public_key_pem: pem(macKeys) });
+  await devices.registerDeviceTrusted(seedIdentity,{ device_id: "mac-owner", kind: "desktop-agent", public_key_pem: pem(macKeys) });
 }, 240_000);
 
 afterAll(async () => {
@@ -175,13 +175,13 @@ describe("ChannelSessionAuthority: samme betrodde autoritet som D-123, generalis
     // enhet, og autoriseres via `ChannelSessionAuthority` med
     // `channel = "desktop"`. Ingen egen server-side primitiv kreves utover
     // dette - se D-64-vurderingen i sluttrapporten.
-    const challenge = devices.issueChallenge("mac-tobias");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), macKeys.privateKey).toString("base64");
+    const challenge = devices.issueChallenge("mac-owner", "session");
+    const signature = signDeviceProof(macKeys.privateKey, { purpose: "session", challenge });
 
     const result = await authority.authorize("desktop", {
       person_id: "person-tobias",
       tenant_id: "tenant-a",
-      device_id: "mac-tobias",
+      device_id: "mac-owner",
       memory_space: "personal",
       device_proof: { challenge, signature }
     });
@@ -189,12 +189,12 @@ describe("ChannelSessionAuthority: samme betrodde autoritet som D-123, generalis
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.identity.channel).toBe("desktop");
-    expect(result.identity.device_id).toBe("mac-tobias");
+    expect(result.identity.device_id).toBe("mac-owner");
     expect(result.identity.auth_strength).toBe("signed");
     expect(result.session.session_id).toMatch(/^sess-/);
 
     // Enheten som faktisk ble bevist er registrert som 'desktop-agent'.
-    const row = await adminPool.query("SELECT kind FROM devices WHERE device_id = 'mac-tobias'");
+    const row = await adminPool.query("SELECT kind FROM devices WHERE device_id = 'mac-owner'");
     expect((row.rows[0] as { kind: string }).kind).toBe("desktop-agent");
   });
 

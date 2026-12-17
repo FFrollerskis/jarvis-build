@@ -26,7 +26,6 @@
     "planned_tables": [
       "ci_experiences",
       "ci_missed_opportunities",
-      "ci_outcome_evidence",
       "ci_session_deltas"
     ],
     "runtime_tables": [],
@@ -98,6 +97,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "ev.outcome-ledger",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "jx.commitments",
       "min": "0.1.0",
       "max": "0.x"
@@ -151,6 +155,7 @@
     }
   ],
   "notes": [
-    "Helse, økonomi og gjesterom er utelatt fra læring som standard."
+    "Helse, økonomi og gjesterom er utelatt fra læring som standard.",
+    "Utfallsevidens (tidligere planlagt som ci_outcome_evidence) eies av ev.outcome-ledger (EV-11); erfaringsregisteret leser den via leseporten OutcomeLedgerReader og eier ingen egen utfallstabell."
   ]
 }

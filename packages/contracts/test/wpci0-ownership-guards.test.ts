@@ -579,7 +579,9 @@ describe("K7c: ingen ci.*-tabell har kolonner for credential, secret, policy, au
       for (const c of t.columns) expect(columnProblem(c), `${t.name}.${c}`).toBeNull();
     }
     const planned_ = ciShards.flatMap((c) => c.state_store.planned_tables);
-    expect(planned_.length).toBeGreaterThanOrEqual(14);
+    // WP-EV11 (PCF-2-04): `ci_outcome_evidence` er ikke lenger planlagt her (utfallsevidens eies av `ev.outcome-ledger`, og CI-1 leser den via leseporten), så gulvet gikk bevisst fra 14 til 13.
+    expect(planned_.length).toBeGreaterThanOrEqual(13);
+    expect(planned_).not.toContain("ci_outcome_evidence");
     for (const t of planned_) expect(ciTableNameProblem(t), t).toBeNull();
   });
 });

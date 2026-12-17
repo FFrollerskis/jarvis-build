@@ -67,7 +67,11 @@ const rec = (v: unknown): Record<string, unknown> | null => (typeof v === "objec
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 ? sanitizeInboundText(v.slice(0, max)) : null);
 
-/** Normaliserer en People-`Person` til minimerte felt (aldri adresser, notater, bilder, fødselsdag). Ugyldig/ukjent form = `null`. */
+/**
+ * Normaliserer en People-`Person` til minimerte felt (aldri adresser, notater, bilder, fødselsdag). Ugyldig/ukjent form = `null`.
+ * Navn: kun FØRSTE navns `displayName` (Googles beregnede visning) tas med. Det er en begrensning i Jarvis' `viewOf`, IKKE i Googles `Name` (som også har `givenName`, `familyName` og `unstructuredName`; lest 2026-12-16 på
+ * https://developers.google.com/people/api/rest/v1/people): valgfri visning av `given_name`/`family_name` er `DEFERRED` (L4, fiksrunde 3, uendret oppførsel). Følgen er at en ren navneendring ikke kan observeres (se `class-c-adapter.ts`).
+ */
 export function viewOf(person: unknown): ContactView | null {
   const p = rec(person);
   const name = typeof p?.["resourceName"] === "string" && RESOURCE_NAME.test(p["resourceName"]) ? p["resourceName"] : null;
@@ -82,6 +86,10 @@ export function viewOf(person: unknown): ContactView | null {
   };
 }
 
+/**
+ * `createContact` svarer 400 når et singleton-felt (biographies, birthdays, genders, names) har mer enn én verdi (https://developers.google.com/people/api/rest/v1/people/createContact, lest 2026-12-16; `updateContact` har samme regel).
+ * Derfor sendes ALDRI mer enn ÉTT `names`-element ved opprettelse (L5, fiksrunde 3; festet av en test), og ingen av de andre singleton-feltene.
+ */
 function personBody(input: { given_name?: string | undefined; family_name?: string | undefined; organization?: string | undefined; emails?: string[] | undefined; phones?: string[] | undefined }): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   if (input.given_name !== undefined || input.family_name !== undefined) body["names"] = [{ ...(input.given_name !== undefined ? { givenName: input.given_name } : {}), ...(input.family_name !== undefined ? { familyName: input.family_name } : {}) }];
@@ -91,12 +99,21 @@ function personBody(input: { given_name?: string | undefined; family_name?: stri
   return body;
 }
 
-/** Output-only felter i `Name` (Googles egen beregnede visning): sendes aldri tilbake sammen med en endret `givenName`/`familyName` (UVERIFISERT mot dokumentasjonen: «output only»-felt ignoreres i forespørselen, men vi sender dem ikke). */
-const NAME_OUTPUT_ONLY = ["displayName", "displayNameLastFirst", "unstructuredName"] as const;
+/**
+ * Output-only felter i `Name` (Googles egen beregnede visning etter innloggedes språk; People API `Name`, lest 2026-12-16 på https://developers.google.com/people/api/rest/v1/people): sendes aldri tilbake sammen med en endret
+ * `givenName`/`familyName` (UVERIFISERT mot en ekte konto: et «output only»-felt ignoreres i forespørselen, men vi sender det ikke).
+ */
+const NAME_OUTPUT_ONLY = ["displayName", "displayNameLastFirst"] as const;
+/**
+ * `unstructuredName` er IKKE output-only (Google: «The free form name value.»; samme side og lesedato som over): det er fritekstformen av navnet, og den kan settes. Den sendes likevel ikke tilbake når for-/etternavn endres, fordi den
+ * ellers ville stå igjen med det GAMLE navnet ved siden av det nye `givenName`/`familyName` (en selvmotsigelse i samme `Name`); hva Google gjør med et slikt par er `NOT VERIFIED`. (L4, fiksrunde 3: kun kommentaren er rettet, oppførselen er uendret.)
+ */
+const NAME_FREE_FORM = ["unstructuredName"] as const;
 
 /**
  * B-M1: lese-endre-skriv på den FERSKE kontakten (ikke på den lossy visningen). Kun de oppgitte feltene berøres, og innen et felt beholdes alt eieren ikke ba om å endre:
  *  - `given_name`/`family_name`: kun disse delene av KONTAKTENS FØRSTE navn byttes (mellomnavn, titler, fonetiske felt og ekstra navn beholdes). Før erstattet `names` hele listen med `[{givenName}]`, så et enkelt fornavn-bytte slettet etternavnet.
+ *    UENDRET i fiksrunde 3 (L5): `names` sendes som `[første, ...resten]`. NOT VERIFIED mot en ekte konto: update mot en kontakt med flere navn (`updateContact` har samme singleton-regel som `createContact`: 400 ved mer enn ett navn i kontaktkilden, og ikke-kontaktdata ignoreres).
  *  - `organization`: kun `name` på første organisasjon byttes (tittel, avdeling m.fl. og ekstra organisasjoner beholdes).
  *  - `emails`/`phones` (ønsket liste av gyldige verdier): elementer som visningen KAN vise og som er i den nye listen beholdes uendret (type, metadata); synlige elementer som ikke er i listen fjernes; nye legges til sist. Elementer visningen ALDRI viste
  *    (nasjonalt nummer uten +, e-post utenfor formatet) beholdes uendret - de var aldri synlige for eieren og kan ikke fjernes ved et uhell.
@@ -106,7 +123,7 @@ function mergedBody(fresh: Record<string, unknown>, input: { given_name?: string
   if (input.given_name !== undefined || input.family_name !== undefined) {
     const names = arr(fresh["names"]);
     const first = { ...(rec(names[0]) ?? {}) };
-    for (const key of NAME_OUTPUT_ONLY) delete first[key];
+    for (const key of [...NAME_OUTPUT_ONLY, ...NAME_FREE_FORM]) delete first[key];
     if (input.given_name !== undefined) first["givenName"] = input.given_name;
     if (input.family_name !== undefined) first["familyName"] = input.family_name;
     body["names"] = [first, ...names.slice(1)];

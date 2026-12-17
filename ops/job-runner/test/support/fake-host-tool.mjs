@@ -3,6 +3,7 @@
  * WP-C1 (test): falske vertsverktøy (docker nettverk, iptables, iptables-restore, ip6tables, ip6tables-restore) for å teste setup-network.sh UTEN root, UTEN Docker og
  * UTEN å røre vertens brannmur. Kalles via små sh-skall-skript (`<verktøy>`) som peker hit; tilstanden ligger i $FAKE_STATE (JSON-filer; IPv6 i egne filer).
  * `FAKE_FAIL=<verktøy>` får det verktøyet til å feile (exit 1) for å teste feilhåndtering.
+ * `FAKE_HANG=<verktøy>` får det verktøyet til å bli hengende til det drepes (en docker som ikke svarer; SECFIX11-fix1 F4).
  *
  *   fake-host-tool.mjs <docker|iptables|iptables-restore|ip6tables|ip6tables-restore> <argumenter...>
  *
@@ -25,6 +26,11 @@ appendFileSync(file("calls.log"), `${rawTool} ${args.join(" ")}\n`);
 if ((process.env["FAKE_FAIL"] ?? "").split(",").includes(rawTool)) {
   console.error(`fake ${rawTool}: feiler (FAKE_FAIL)`);
   process.exit(1);
+}
+if ((process.env["FAKE_HANG"] ?? "").split(",").includes(rawTool)) {
+  // Kallet er allerede logget (over). Intervallet holder prosessen i live; løftet løses aldri, så resten av modulen kjøres aldri.
+  setInterval(() => undefined, 1 << 30);
+  await new Promise(() => undefined);
 }
 
 /** Normaliserer en regel slik iptables-save skriver den (kun de formene setup-network.sh bruker). */

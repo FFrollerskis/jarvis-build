@@ -1,5 +1,6 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import type pg from "pg";
+import { signDeviceProof } from "@jarvis/contracts";
 import { fingerprintPem, type DeviceService } from "@jarvis/core";
 import type { Cast, Mc3Db, Org } from "./wpmc3-fix1-db.ts";
 import { pemOf } from "./wpmc3-fix1-db.ts";
@@ -19,12 +20,16 @@ export async function newSigningCast(db: Mc3Db, prefix: string): Promise<Signing
   return { person, pem, fingerprint: fingerprintPem(pem), orgs: [], privateKey: k.privateKey };
 }
 
-/** Enhetsbeviset (utfordring + signatur) en klient sender til `ChannelSessionAuthority`/`VoiceSessionAuthority`: samme form som i S1-testene. */
-export function deviceProofFor(devices: DeviceService, cast: SigningCast, tenant: string, deviceId: string, memorySpace: "business" | "personal" = "business") {
-  const challenge = devices.issueChallenge(deviceId);
+/**
+ * Enhetsbeviset (utfordring + signatur) en klient sender til `ChannelSessionAuthority`/`VoiceSessionAuthority`: samme form som i S1-testene. WP-SECFIX2 (F1-5): beviset er bundet til formålet; `session` (standard) for kanalautoriteten, `voice_session` for taleautoriteten.
+ */
+export function deviceProofFor(
+  devices: DeviceService, cast: SigningCast, tenant: string, deviceId: string, memorySpace: "business" | "personal" = "business", purpose: "session" | "voice_session" = "session"
+) {
+  const challenge = devices.issueChallenge(deviceId, purpose);
   return {
     person_id: cast.person, tenant_id: tenant, device_id: deviceId, memory_space: memorySpace,
-    device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), cast.privateKey).toString("base64") }
+    device_proof: { challenge, signature: signDeviceProof(cast.privateKey, { purpose, challenge }) }
   };
 }
 

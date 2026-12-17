@@ -19,8 +19,8 @@
     "files": [
       "modules/business/src/index.ts"
     ],
-    "fingerprint": "sha256:4ca555e88f25b2d431ff56e5b141039c706288495c5c0debee7c1b7d85c83a3c",
-    "changed_at": "2026-12-16T06:19:59.128Z"
+    "fingerprint": "sha256:662e7f1dcf687140df87255d0dadc77bf4205f929efcecc8139cea737839f72f",
+    "changed_at": "2026-12-16T17:21:20.476Z"
   },
   "code_paths": [
     "modules/business"

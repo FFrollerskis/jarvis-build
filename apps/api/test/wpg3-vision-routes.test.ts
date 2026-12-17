@@ -49,6 +49,8 @@ function makeDeps(withFeature: boolean, extra: { uploadLimiter?: RateLimiter; ve
     identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"] } }) },
     owner: { tenant_id: T.tenant, person_id: T.owner },
     ownerGate: OWNER_ID,
+    // WP-SECFIX4: opptaksrutene er effekt-ruter og feiler lukket uten nødbrems-kobling; denne testen dekker rutene med bremsen AV (bremsen PÅ dekkes av secfix4-*-testene).
+    emergencyBrake: { killSwitch: { isActiveDurable: async () => false } },
     ...(withFeature
       ? {
           vision: {

@@ -129,9 +129,11 @@ export function xmlEscape(text: string): string {
 
 // ------------------------------------------------------------------------------------------------ Slack
 /**
- * Slack Web API (verifisert mot Slacks metodereferanser via søk 2026-11): `chat.postMessage`/`chat.update`/`chat.delete` -> `chat:write`; `reactions.add` -> `reactions:write` (channel, name, timestamp påkrevd);
- * `conversations.history`/`replies` -> `channels:history`/`groups:history`/`im:history`/`mpim:history`. Slack svarer ofte HTTP 200 med `{ok:false,error}` - `ok` sjekkes ALLTID. Lenke-/mediaforhåndsvisning er slått av
- * (Slack henter ellers URL-er i teksten selv).
+ * Slack Web API (verifisert mot Slacks metodereferanser via søk 2026-11; dokumentasjonskontrollen 2026-12-16 leste referansesidene direkte): `chat.postMessage`/`chat.update`/`chat.delete` -> `chat:write`; `reactions.add` -> `reactions:write` (channel, name, timestamp påkrevd);
+ * `conversations.history`/`replies` -> `channels:history`/`groups:history`/`im:history`/`mpim:history`. Slack svarer ofte HTTP 200 med `{ok:false,error}` - `ok` sjekkes ALLTID. Lenkeforhåndsvisning er slått av for nye meldinger
+ * (Slack henter ellers URL-er i teksten selv): `unfurl_links`/`unfurl_media` finnes KUN på `chat.postMessage`. `chat.update` har `parse` (standard `client`, og en uoppgitt verdi OVERSKRIVER meldingens opprinnelige), så en redigering
+ * sender `parse: "none"` (konservativ: ingen automatisk parsing; kanaler, brukere og lenker lenkes ikke på nytt). Det er IKKE «sendingens standard»: sendingen sender ikke `parse`, og `chat.postMessage` lenker URL-er som standard
+ * og fjerner lenkingen med `none` (https://docs.slack.dev/reference/methods/chat.postMessage/, lest 2026-12-16), så en redigering kan miste auto-lenker originalen hadde. Effekten mot en ekte Slack er `NOT VERIFIED`.
  */
 export class SlackAdapter implements ChannelAdapter {
   readonly provider = "slack" as const;
@@ -165,7 +167,7 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   async edit(request: AdapterTarget & { target_message_id: string; text: string }, token: string): Promise<AdapterResult> {
-    const json = await this.api("chat.update", token, { channel: request.recipient, ts: request.target_message_id, text: request.text, unfurl_links: false, unfurl_media: false }, true);
+    const json = await this.api("chat.update", token, { channel: request.recipient, ts: request.target_message_id, text: request.text, parse: "none" }, true);
     return { provider_message_id: typeof json["ts"] === "string" ? (json["ts"] as string) : request.target_message_id };
   }
 
@@ -190,10 +192,33 @@ export class SlackAdapter implements ChannelAdapter {
     }
   }
 
+  /**
+   * Finnes meldingen? DELT av klasse C `edit_message` (før- og etter-lesing) og klasse D `delete_message` (preflight og etterbetingelsen «borte»). Fiksrunde 3 (M3): `conversations.history` med `latest`+`inclusive`+`limit:1` gir toppnivåmeldinger;
+   * om et SVAR I EN TRÅD finnes i history er `NOT VERIFIED` (referansen sier ikke direkte at history utelater trådsvar, og det er ikke testet mot en ekte Slack). Treffer history ikke, faller lesingen derfor tilbake til
+   * `conversations.replies` med `ts` = målet (referansen: `ts` er forelderen ELLER en melding i tråden; forelderen kommer først; svaret kan ha `has_more`). Alt som ikke BEVISER at meldingen finnes er `false` (en blokkering av en
+   * redigering, aldri en falsk «finnes»): avslag, uleselig svar, nettverksfeil og en melding som ikke står på første side (`limit` 200; sidene følges ikke, `PARTIAL`). Merk for klasse D: `false` er også etterbetingelsen «borte», og en feil i
+   * fallbacken gir det samme som før fiksen (trådsvar ga alltid `false`), aldri noe verre. Lesingen trenger historikk-scopes (`channels:history`/`groups:history`/`im:history`/`mpim:history`) utover `chat:write`.
+   */
   async messageExists(request: AdapterTarget & { target_message_id: string }, token: string): Promise<boolean> {
     const json = await this.api("conversations.history", token, { channel: request.recipient, latest: request.target_message_id, inclusive: true, limit: 1 }, false);
     const first = (json["messages"] as Array<{ ts?: unknown }> | undefined)?.[0];
-    return first?.ts === request.target_message_id;
+    if (first?.ts === request.target_message_id) return true;
+    return this.threadMessageExists(request, token);
+  }
+
+  /**
+   * `conversations.replies` tar KUN `application/x-www-form-urlencoded` (ikke JSON, så ikke `api()`): `GET` med spørrestrengen `channel`, `ts` og `limit`. Kun ÉN side leses. Enhver feil gir `false` (ingen unntak).
+   */
+  private async threadMessageExists(request: AdapterTarget & { target_message_id: string }, token: string): Promise<boolean> {
+    try {
+      const query = new URLSearchParams({ channel: request.recipient, ts: request.target_message_id, limit: "200" });
+      const res = await providerCall("slack", `https://slack.com/api/conversations.replies?${query.toString()}`, { method: "GET", headers: { authorization: `Bearer ${token}` } }, false);
+      if (res.json === null || res.json["ok"] !== true) return false;
+      const messages = res.json["messages"];
+      return Array.isArray(messages) && messages.some((m) => typeof m === "object" && m !== null && (m as { ts?: unknown }).ts === request.target_message_id);
+    } catch {
+      return false;
+    }
   }
 }
 

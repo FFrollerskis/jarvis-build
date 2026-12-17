@@ -119,15 +119,33 @@ describe("A: Ingestion-Zone-disiplin - kun strukturerte adresser krysser inn, al
   });
 
   it("2: kontoeierens egen adresse ekskluderes ALDRI fra utelukkelse, uansett hvilket felt en injeksjon prøver å plassere den i", async () => {
+    // SECFIX1 fiksrunde 1 (F5): «utgående» er leverandørens SENT-signal (`sent: "true"`), ikke at From er lik kontoens adresse; uten signalet er meldingen innkommende fra en ukjent avsender og gir ingen kobling.
     const sync = syncServiceWithEmailReply(() => ({
       data: {
-        messages: [{ id: "msg-self-1", from: `"Falsk avsender" <${ACCOUNT}>`, to: "kunde@acme.no" }]
+        messages: [{ id: "msg-self-1", from: `"Falsk avsender" <${ACCOUNT}>`, to: "kunde@acme.test", sent: "true" }]
       }
     }));
     const stats = await sync.syncGmailIdentities(TENANT_A, "business", identityFor(TENANT_A));
     expect(stats.linked).toBe(1);
     const selfIdentity = await graph.resolveIdentityByChannel(TENANT_A, "business", "email", ACCOUNT);
     expect(selfIdentity).toBeNull();
+    // uten SENT-signalet: From = konto gir INGEN kobling (heller ikke til mottakeren i To)
+    const spoofed = syncServiceWithEmailReply(() => ({
+      data: { messages: [{ id: "msg-self-2", from: ACCOUNT, to: "kunde-spoof@acme.test" }] }
+    }));
+    const spoofStats = await spoofed.syncGmailIdentities(TENANT_A, "business", identityFor(TENANT_A));
+    expect(spoofStats.linked).toBe(0);
+    expect(await graph.resolveIdentityByChannel(TENANT_A, "business", "email", "kunde-spoof@acme.test")).toBeNull();
+  });
+
+  it("2b (fiksrunde 1, F5): en ukjent avsender kan ikke lenke en kjent kontakts adresse via To/Cc", async () => {
+    const sync = syncServiceWithEmailReply(() => ({
+      data: { messages: [{ id: "msg-cc-link-1", from: "angriper2@evil.example", to: ACCOUNT, cc: "kjent-cc@acme.test" }] }
+    }));
+    const stats = await sync.syncGmailIdentities(TENANT_A, "business", identityFor(TENANT_A));
+    expect(stats.linked).toBe(1);
+    expect(await graph.resolveIdentityByChannel(TENANT_A, "business", "email", "angriper2@evil.example")).not.toBeNull();
+    expect(await graph.resolveIdentityByChannel(TENANT_A, "business", "email", "kjent-cc@acme.test")).toBeNull();
   });
 
   it("3: en syntaktisk ugyldig 'adresse' i From-feltet gir INGEN kobling (fail-closed, aldri en gjettet/sanert identitet)", async () => {

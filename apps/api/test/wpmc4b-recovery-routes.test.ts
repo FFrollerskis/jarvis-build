@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { recoveryContactSecretKey } from "@jarvis/contracts";
+import { recoveryContactSecretKey, signDeviceProof } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, DeviceTrustService, IdentityService, MessageStore, SessionGrantService, SessionService, VoiceSessionAuthority, createPool, fingerprintPem, runMigrations, withTenantTransaction
 } from "@jarvis/core";
@@ -175,10 +175,10 @@ const cancel = (h: Harness, body: unknown, headers: Record<string, string> = {})
 const contactCancel = (h: Harness, body: unknown, headers: Record<string, string> = {}): Promise<Reply> => call(h, "POST", "/recovery/contact/cancel", { body, headers: { ...freshIp(), ...headers } });
 const ALL_PATHS = ["/recovery/request", "/recovery/confirm", "/recovery/cancel", "/recovery/contact/cancel"] as const;
 async function authorize(h: Harness): Promise<string> {
-  const issued = await call(h, "POST", "/devices/challenge", { body: { device_id: D_AUTH } });
+  const issued = await call(h, "POST", "/devices/challenge", { body: { device_id: D_AUTH, purpose: "session" } });
   const challenge = issued.body["challenge"];
   if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}`);
-  const evidence = { person_id: P_AUTH, tenant_id: T, device_id: D_AUTH, memory_space: "business", device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), keyPair.privateKey).toString("base64") } };
+  const evidence = { person_id: P_AUTH, tenant_id: T, device_id: D_AUTH, memory_space: "business", device_proof: { challenge, signature: signDeviceProof(keyPair.privateKey, { purpose: "session", challenge }) } };
   const reply = await call(h, "POST", "/session/authorize", { body: { channel: "web", ...evidence } });
   return (reply.body["grant"] as { grant_token: string }).grant_token;
 }

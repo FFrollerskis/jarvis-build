@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import {
   DeviceEnrollmentService,
   DeviceService,
@@ -13,6 +13,7 @@ import {
   SessionGrantService,
   SessionService,
   authorizeProvenDevice,
+  createEnrollmentTicket,
   createPool,
   runMigrations,
   type DeviceAuthorityDeps
@@ -148,9 +149,9 @@ describe("D-131b A: proof-til-grant - en rotasjon FULLFØRT i vinduet mellom bev
     const keyA = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-a1", kind: "mobile", public_key_pem: pem(keyA) });
 
-    const challenge = devices.issueChallenge("dev-a1");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyA.privateKey).toString("base64");
-    const proven = await devices.verifyChallenge(TENANT, "dev-a1", challenge, signature, PERSON);
+    const challenge = devices.issueChallenge("dev-a1", "session");
+    const signature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge });
+    const proven = await devices.verifyChallenge(TENANT, "dev-a1", challenge, signature, { purpose: "session" }, PERSON);
     expect(proven).not.toBeNull();
 
     const outcome = await authorizeProvenDevice(authorityDeps, {
@@ -170,9 +171,9 @@ describe("D-131b A: proof-til-grant - en rotasjon FULLFØRT i vinduet mellom bev
     const keyNew = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-a2", kind: "mobile", public_key_pem: pem(keyOld) });
 
-    const challenge = devices.issueChallenge("dev-a2");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyOld.privateKey).toString("base64");
-    const provenOld = await devices.verifyChallenge(TENANT, "dev-a2", challenge, signature, PERSON);
+    const challenge = devices.issueChallenge("dev-a2", "session");
+    const signature = signDeviceProof(keyOld.privateKey, { purpose: "session", challenge });
+    const provenOld = await devices.verifyChallenge(TENANT, "dev-a2", challenge, signature, { purpose: "session" }, PERSON);
     expect(provenOld).not.toBeNull();
 
     // Rotasjonen FULLFØRER i vinduet mellom proof-of-possession og autorisasjon.
@@ -202,9 +203,9 @@ describe("D-131b A: proof-til-grant - en rotasjon FULLFØRT i vinduet mellom bev
     const keyOld = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-a3", kind: "mobile", public_key_pem: pem(keyOld) });
 
-    const challenge = devices.issueChallenge("dev-a3");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyOld.privateKey).toString("base64");
-    const provenOld = await devices.verifyChallenge(TENANT, "dev-a3", challenge, signature, PERSON);
+    const challenge = devices.issueChallenge("dev-a3", "session");
+    const signature = signDeviceProof(keyOld.privateKey, { purpose: "session", challenge });
+    const provenOld = await devices.verifyChallenge(TENANT, "dev-a3", challenge, signature, { purpose: "session" }, PERSON);
     expect(provenOld).not.toBeNull();
 
     await revokeKeyDirectly("dev-a3");
@@ -233,9 +234,9 @@ describe("D-131b A: proof-til-grant - en rotasjon FULLFØRT i vinduet mellom bev
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-a4", kind: "mobile", public_key_pem: pem(keyOld) });
     await rotateKeyDirectly("dev-a4", pem(keyNew));
 
-    const challenge = devices.issueChallenge("dev-a4");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyNew.privateKey).toString("base64");
-    const provenNew = await devices.verifyChallenge(TENANT, "dev-a4", challenge, signature, PERSON);
+    const challenge = devices.issueChallenge("dev-a4", "session");
+    const signature = signDeviceProof(keyNew.privateKey, { purpose: "session", challenge });
+    const provenNew = await devices.verifyChallenge(TENANT, "dev-a4", challenge, signature, { purpose: "session" }, PERSON);
     expect(provenNew).not.toBeNull();
 
     const outcome = await authorizeProvenDevice(authorityDeps, {
@@ -250,9 +251,9 @@ describe("D-131b A: proof-til-grant - en rotasjon FULLFØRT i vinduet mellom bev
     expect(outcome.ok).toBe(true);
 
     // Et bevis mot den GAMLE nøkkelen for SAMME enhet er fortsatt avvist etterpå.
-    const oldChallenge = devices.issueChallenge("dev-a4");
-    const oldSignature = sign(null, Buffer.from(oldChallenge, "utf8"), keyOld.privateKey).toString("base64");
-    const provenViaOldKey = await devices.verifyChallenge(TENANT, "dev-a4", oldChallenge, oldSignature, PERSON);
+    const oldChallenge = devices.issueChallenge("dev-a4", "session");
+    const oldSignature = signDeviceProof(keyOld.privateKey, { purpose: "session", challenge: oldChallenge });
+    const provenViaOldKey = await devices.verifyChallenge(TENANT, "dev-a4", oldChallenge, oldSignature, { purpose: "session" }, PERSON);
     expect(provenViaOldKey).toBeNull(); // signaturen verifiserer ikke mot den REGISTRERTE (nye) nøkkelen i det hele tatt
   });
 });
@@ -263,8 +264,8 @@ describe("D-131b B: innrullering av en NY enhet - autoriserende enhets nøkkel r
     const newDeviceKey = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-b1-vouch", kind: "mobile", public_key_pem: pem(vouchKey) });
 
-    const challenge = devices.issueChallenge("dev-b1-vouch");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), vouchKey.privateKey).toString("base64");
+    const challenge = devices.issueChallenge("dev-b1-vouch", "enroll");
+    const signature = signDeviceProof(vouchKey.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(newDeviceKey)) });
 
     const result = await enrollment.enroll({
       tenant_id: TENANT,
@@ -281,8 +282,8 @@ describe("D-131b B: innrullering av en NY enhet - autoriserende enhets nøkkel r
     const newDeviceKey = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-b2-vouch", kind: "mobile", public_key_pem: pem(vouchKeyOld) });
 
-    const challenge = devices.issueChallenge("dev-b2-vouch");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), vouchKeyOld.privateKey).toString("base64");
+    const challenge = devices.issueChallenge("dev-b2-vouch", "enroll");
+    const signature = signDeviceProof(vouchKeyOld.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(newDeviceKey)) });
 
     // Den autoriserende enhetens nøkkel roteres i vinduet FØR innrulleringstransaksjonen kjører.
     await rotateKeyDirectly("dev-b2-vouch", pem(vouchKeyNew));
@@ -302,30 +303,60 @@ describe("D-131b B: innrullering av en NY enhet - autoriserende enhets nøkkel r
 });
 
 describe("D-131b C: en enhet ruller sin EGEN nøkkel - konkurrerende rotasjon fullført i vinduet", () => {
-  it("C1: selv-rotasjon med gyldig, FERSKT bevis lykkes og dreper gamle grants (positiv kontroll)", async () => {
+  it("C1: selv-rotasjon med gyldig, FERSKT bevis ALENE avslås (`enrollment_ticket_required`): nøkkelen er uendret og det utestående grantet består (WP-SECFIX2 fiksrunde 1: kun eierens billett re-nøkler en eksisterende rad)", async () => {
     const keyA = generateKeyPairSync("ed25519");
     const keyB = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-c1-self", kind: "mobile", public_key_pem: pem(keyA) });
 
-    // Skaff et utestående grant på DEN GAMLE nøkkelen, slik at vi kan bevise at rotasjonen dreper det.
-    const preChallenge = devices.issueChallenge("dev-c1-self");
-    const preSignature = sign(null, Buffer.from(preChallenge, "utf8"), keyA.privateKey).toString("base64");
-    const preProven = await devices.verifyChallenge(TENANT, "dev-c1-self", preChallenge, preSignature, PERSON);
+    // Skaff et utestående grant på DEN GAMLE nøkkelen, slik at vi kan bevise at avslaget ikke dreper det.
+    const preChallenge = devices.issueChallenge("dev-c1-self", "session");
+    const preSignature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge: preChallenge });
+    const preProven = await devices.verifyChallenge(TENANT, "dev-c1-self", preChallenge, preSignature, { purpose: "session" }, PERSON);
     const preOutcome = await authorizeProvenDevice(authorityDeps, {
       person_id: PERSON, tenant_id: TENANT, device_id: "dev-c1-self", memory_space: "personal",
       channel: "mobile", auth_strength: "signed", proven_key_fingerprint: preProven as string
     });
     expect(preOutcome.ok).toBe(true);
+    const openGrants = async (): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL", [TENANT, "dev-c1-self"])).rows[0].n as number;
+    expect(await openGrants()).toBe(1);
 
-    const rotChallenge = devices.issueChallenge("dev-c1-self");
-    const rotSignature = sign(null, Buffer.from(rotChallenge, "utf8"), keyA.privateKey).toString("base64");
+    const rotChallenge = devices.issueChallenge("dev-c1-self", "enroll");
+    const rotSignature = signDeviceProof(keyA.privateKey, { purpose: "enroll", challenge: rotChallenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(keyB)) });
     const result = await enrollment.enroll({
       tenant_id: TENANT,
       person_id: PERSON,
       device: { device_id: "dev-c1-self", kind: "mobile", public_key_pem: pem(keyB) },
       enrollment: { kind: "device_proof", authorizing_device_id: "dev-c1-self", challenge: rotChallenge, signature: rotSignature }
     });
-    expect(result).toEqual({ ok: true, device_id: "dev-c1-self", rotated: true, revoked_grants: 1 });
+    expect(result).toEqual({ ok: false, reason: "enrollment_ticket_required" });
+    expect((await currentPem("dev-c1-self"))?.trim()).toBe(pem(keyA).trim());
+    expect(await openGrants()).toBe(1);
+  });
+
+  it("C1b: rotasjon med EIERENS billett for raden lykkes og dreper gamle grants (positiv kontroll for tilbakekallingen; den gamle nøkkelen og grantet er borte)", async () => {
+    const keyA = generateKeyPairSync("ed25519");
+    const keyB = generateKeyPairSync("ed25519");
+    await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-c1b-self", kind: "mobile", public_key_pem: pem(keyA) });
+    const preChallenge = devices.issueChallenge("dev-c1b-self", "session");
+    const preSignature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge: preChallenge });
+    const preProven = await devices.verifyChallenge(TENANT, "dev-c1b-self", preChallenge, preSignature, { purpose: "session" }, PERSON);
+    const preOutcome = await authorizeProvenDevice(authorityDeps, {
+      person_id: PERSON, tenant_id: TENANT, device_id: "dev-c1b-self", memory_space: "personal",
+      channel: "mobile", auth_strength: "signed", proven_key_fingerprint: preProven as string
+    });
+    expect(preOutcome.ok).toBe(true);
+
+    const ticket = await createEnrollmentTicket(adminPool, { tenant_id: TENANT, person_id: PERSON, device_id: "dev-c1b-self" });
+    const result = await enrollment.enroll({
+      tenant_id: TENANT,
+      person_id: PERSON,
+      device: { device_id: "dev-c1b-self", kind: "mobile", public_key_pem: pem(keyB) },
+      enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket }
+    });
+    expect(result).toEqual({ ok: true, device_id: "dev-c1b-self", rotated: true, revoked_grants: 1 });
+    expect((await currentPem("dev-c1b-self"))?.trim()).toBe(pem(keyB).trim());
+    const open = await adminPool.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL", [TENANT, "dev-c1b-self"]);
+    expect(open.rows[0].n).toBe(0);
   });
 
   it("C2: bevis mot nøkkel A, presentert etter en KONKURRERENDE rotasjon (A->B) allerede fullførte => avvist, rotasjonsforsøket (A->C) skriver ALDRI nøkkel C", async () => {
@@ -334,8 +365,8 @@ describe("D-131b C: en enhet ruller sin EGEN nøkkel - konkurrerende rotasjon fu
     const keyC = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-c2-self", kind: "mobile", public_key_pem: pem(keyA) });
 
-    const challenge = devices.issueChallenge("dev-c2-self");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyA.privateKey).toString("base64");
+    const challenge = devices.issueChallenge("dev-c2-self", "enroll");
+    const signature = signDeviceProof(keyA.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(keyC)) });
 
     // En ANNEN, samtidig rotasjon (A -> B) fullfører i vinduet.
     await rotateKeyDirectly("dev-c2-self", pem(keyB));
@@ -409,9 +440,9 @@ describe("D-131b D: EKTE overlappende transaksjoner - FOR UPDATE serialiserer fa
     const keyB = generateKeyPairSync("ed25519");
     await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-d2-lock", kind: "mobile", public_key_pem: pem(keyA) });
 
-    const challenge = devices.issueChallenge("dev-d2-lock");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), keyA.privateKey).toString("base64");
-    const provenOld = await devices.verifyChallenge(TENANT, "dev-d2-lock", challenge, signature, PERSON);
+    const challenge = devices.issueChallenge("dev-d2-lock", "session");
+    const signature = signDeviceProof(keyA.privateKey, { purpose: "session", challenge });
+    const provenOld = await devices.verifyChallenge(TENANT, "dev-d2-lock", challenge, signature, { purpose: "session" }, PERSON);
     expect(provenOld).not.toBeNull();
 
     // Den ANDRE rotasjonen fullfører FØR autoriseringen i det hele tatt starter -
