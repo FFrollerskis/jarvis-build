@@ -202,7 +202,9 @@ Sletting: den eksisterende erasure-veien (klasse D, uendret). En ny produsent M�
 ## 11. Idempotens, samtidighet og klokker
 
 Samtidige skrivere med samme nøkkel gir én rad og én gjentakelse: UNIQUE-begrensningen er det siste forsvaret, og taperen av kappløpet (SQLSTATE `23505`) slår opp raden på nytt ÉN gang og får da en gjentakelse (samme innhold) eller `idempotency_conflict` (annet innhold); begge utfall er festet deterministisk i `wpev11-recorder-db.test.ts` (mot en ikke-committet like rad).
-`recorded_at` er DB-tid ved innsetting, ikke commit-rekkefølge; en forbruker av `listByCursor` må være idempotent og kan lese på nytt fra en sikkerhetsmargin. `registered_at` kan KUN oppgis av skriveren bundet til kilden `growth_experiment_projector` (en deterministisk produsent som gjengir kildens eget registreringstidspunkt, aldri senere enn `recorded_at` og aldri mer enn 4016 døgn før); alle andre får DB-klokka (stempelet overstyrer en oppgitt verdi, F-A5).
+`recorded_at` er DB-tid ved innsetting, ikke commit-rekkefølge; en forbruker av `listByCursor` må være idempotent og kan lese på nytt fra en sikkerhetsmargin.
+Kursoren er `(recorded_at, id)`: hver tabell leses i SQL (databasens kollasjon for id), og sammenslåingen av de fire tabellene bruker JavaScripts strengrekkefølge for id. Id-ene har distinkte prefikser per tabell (`oex_`, `odc_`, `oac_`, `oob_`) og lik `recorded_at` på mikrosekund er sjelden, så forskjellen gir i praksis ingen omordning; den er en dokumentasjonsnote (INFO), ikke en kjent feil, og ingen forbruker er koblet.
+`registered_at` kan KUN oppgis av skriveren bundet til kilden `growth_experiment_projector` (en deterministisk produsent som gjengir kildens eget registreringstidspunkt, aldri senere enn `recorded_at` og aldri mer enn 4016 døgn før); alle andre får DB-klokka (stempelet overstyrer en oppgitt verdi, F-A5).
 Å stole på en kildes klokke er en egen åpen risiko (§14). En avbrutt jobb fortsetter uten duplikater (festet ved hvert skrivepunkt i `wpev11-projector-db.test.ts`).
 
 ## 12. Sikkerhetsflater endret (til reviewer)
