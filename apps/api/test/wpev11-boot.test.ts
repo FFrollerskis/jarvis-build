@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { signDeviceProof } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { growthServices, ledgerRowCounts, seedExperiment } from "./support/wpev11-db.ts";
@@ -134,12 +135,12 @@ async function post(baseUrl: string, path: string, body: unknown): Promise<{ sta
   }
 }
 
-/** En ekte tilgangsbevilling: utfordring signert med enhetens nøkkel (samme vei som alle klienter). */
+/** En ekte tilgangsbevilling: utfordring med formål signert med enhetens nøkkel via den delte signeringsfunksjonen (samme vei som alle klienter, WP-SECFIX2). */
 async function mintGrant(baseUrl: string): Promise<string> {
-  const issued = await post(baseUrl, "/devices/challenge", { device_id: DEVICE });
+  const issued = await post(baseUrl, "/devices/challenge", { device_id: DEVICE, purpose: "session" });
   const challenge = issued.body["challenge"];
-  if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}`);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), deviceKey.privateKey).toString("base64");
+  if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}:${JSON.stringify(issued.body)}`);
+  const signature = signDeviceProof(deviceKey.privateKey, { purpose: "session", challenge });
   const authorized = await post(baseUrl, "/session/authorize", { channel: "web", person_id: PERSON, tenant_id: TENANT, device_id: DEVICE, memory_space: "personal", device_proof: { challenge, signature } });
   const grant = authorized.body["grant"] as { grant_token?: string } | undefined;
   if (typeof grant?.grant_token !== "string") throw new Error(`authorize_failed:${authorized.status}`);
