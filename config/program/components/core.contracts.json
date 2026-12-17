@@ -37,6 +37,7 @@
       "packages/contracts/src/job.ts",
       "packages/contracts/src/mobility.ts",
       "packages/contracts/src/model.ts",
+      "packages/contracts/src/org-runtime.ts",
       "packages/contracts/src/org-session.ts",
       "packages/contracts/src/organization.ts",
       "packages/contracts/src/owner-config.ts",
@@ -52,8 +53,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:5e314ee4f2f3a3e30e3cea9c55631281cec8159d67f43d0ce0e273cfb5d0b279",
-    "changed_at": "2026-12-17T08:48:06.057Z"
+    "fingerprint": "sha256:9b4d2f32438ae8f1b8d70052ef7b85d12c7433333d28f7e90d7e9e33700070d8",
+    "changed_at": "2026-12-17T10:26:31.575Z"
   },
   "code_paths": [
     "packages/contracts"

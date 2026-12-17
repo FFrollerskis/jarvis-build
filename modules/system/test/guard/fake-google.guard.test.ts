@@ -1,0 +1,138 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FakeWorld } from "../../src/world/fake-world.ts";
+import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/index.ts";
+
+/**
+ * Google-fakens kontrakt (SYS2a): formen er den modules/tool-gateway/src/live-transports.ts sender og leser (token-utveksling, Gmail messages.list/get,
+ * Calendar events.list), og ALT annet er uhåndtert (404 + uventet utgående trafikk). Autorisasjonsheaderen er maskert av FakeWorld før leverandøren
+ * ser den: fakes krever kun at den er til stede. Verdiene her er komponert i testen og ligner ikke en ekte leverandør-nøkkel.
+ */
+let world: FakeWorld;
+let vendors: WorldVendors;
+
+const OAUTH = "oauth2.googleapis.com";
+const GMAIL = "gmail.googleapis.com";
+const API = "www.googleapis.com";
+
+beforeAll(async () => {
+  world = await FakeWorld.start();
+  vendors = registerAllVendors(world);
+});
+afterAll(async () => {
+  await world.stop();
+});
+beforeEach(() => {
+  vendors.google.reset();
+});
+
+const call = (host: string, path: string, init: { method?: string; body?: string; auth?: boolean } = {}) =>
+  fetch(`${world.url}${path}`, {
+    method: init.method ?? "GET",
+    headers: { "x-sys-original-host": host, ...(init.auth === false ? {} : { authorization: "Bearer composed-at-runtime" }), ...(init.body !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+    ...(init.body !== undefined ? { body: init.body } : {})
+  });
+const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
+const refreshForm = (extra: Record<string, string> = {}) => form({ client_id: "cid-sys", client_secret: "csec-sys", grant_type: "refresh_token", refresh_token: "rt-sys", ...extra });
+
+describe("Google-fake: token-utveksling", () => {
+  it("utsteder access_token og expires_in for en refresh_token-utveksling (og teller dem)", async () => {
+    const res = await call(OAUTH, "/token", { method: "POST", body: refreshForm() });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { access_token: string; expires_in: number };
+    expect(body.access_token.length).toBeGreaterThan(16);
+    expect(body.expires_in).toBe(3600);
+    expect(vendors.google.accessTokensIssued).toBe(1);
+    const second = (await (await call(OAUTH, "/token", { method: "POST", body: refreshForm() })).json()) as { access_token: string };
+    expect(second.access_token).not.toBe(body.access_token);
+  });
+
+  it("avviser feil grant_type og manglende felt, og (med forventning) feil klient eller refresh token", async () => {
+    expect((await call(OAUTH, "/token", { method: "POST", body: refreshForm({ grant_type: "authorization_code" }) })).status).toBe(400);
+    expect((await call(OAUTH, "/token", { method: "POST", body: form({ grant_type: "refresh_token", client_id: "cid-sys" }) })).status).toBe(400);
+    expect(vendors.google.accessTokensIssued).toBe(0);
+    vendors.google.expectOAuth({ clientId: "cid-sys", clientSecret: "csec-sys", refreshToken: "rt-sys" });
+    expect((await call(OAUTH, "/token", { method: "POST", body: refreshForm({ client_secret: "annet" }) })).status).toBe(401);
+    const wrongToken = await call(OAUTH, "/token", { method: "POST", body: refreshForm({ refresh_token: "annet" }) });
+    expect(wrongToken.status).toBe(400);
+    expect(((await wrongToken.json()) as { error: string }).error).toBe("invalid_grant");
+    expect((await call(OAUTH, "/token", { method: "POST", body: refreshForm() })).status).toBe(200);
+    expect(vendors.google.accessTokensIssued).toBe(1);
+  });
+});
+
+describe("Google-fake: Gmail", () => {
+  const messages = [
+    { id: "m1", from: "a@sys.invalid", subject: "Første", labelIds: ["UNREAD"], bodyText: "kropp en" },
+    { id: "m2", from: "b@sys.invalid", subject: "Andre", to: "eier@sys.invalid", date: "Mon, 5 Jan 2026 10:00:00 +0000" },
+    { id: "m3", from: "c@sys.invalid", subject: "Tredje" }
+  ];
+
+  it("lister ID-er i rekkefølge med maxResults og nextPageToken, og krever autorisasjonsheader", async () => {
+    vendors.google.setMailbox(...messages);
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages?maxResults=2&q=newer_than%3A2d", { auth: false })).status).toBe(401);
+    const page1 = (await (await call(GMAIL, "/gmail/v1/users/me/messages?maxResults=2&q=newer_than%3A2d")).json()) as { messages: { id: string }[]; nextPageToken?: string };
+    expect(page1.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
+    expect(page1.nextPageToken).toBeDefined();
+    const page2 = (await (await call(GMAIL, `/gmail/v1/users/me/messages?maxResults=2&q=newer_than%3A2d&pageToken=${encodeURIComponent(page1.nextPageToken as string)}`)).json()) as { messages: { id: string }[]; nextPageToken?: string };
+    expect(page2.messages.map((m) => m.id)).toEqual(["m3"]);
+    expect(page2.nextPageToken).toBeUndefined();
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages?maxResults=2&pageToken=ugyldig")).status).toBe(400);
+  });
+
+  it("metadata returnerer kun de forespurte headerne og ingen kropp; full returnerer kroppen som base64url", async () => {
+    vendors.google.setMailbox(...messages);
+    const meta = (await (await call(GMAIL, "/gmail/v1/users/me/messages/m2?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date")).json()) as {
+      id: string; threadId: string; internalDate: string; payload: { headers: { name: string; value: string }[]; body?: unknown };
+    };
+    expect(meta.payload.headers.map((h) => h.name)).toEqual(["From", "Subject", "Date"]);
+    expect(meta.payload.body).toBeUndefined();
+    expect(Number(meta.internalDate)).toBeGreaterThan(0);
+    const full = (await (await call(GMAIL, "/gmail/v1/users/me/messages/m1?format=full")).json()) as { labelIds: string[]; payload: { mimeType: string; body: { data: string } } };
+    expect(full.labelIds).toEqual(["UNREAD"]);
+    expect(full.payload.mimeType).toBe("text/plain");
+    expect(Buffer.from(full.payload.body.data, "base64url").toString("utf8")).toBe("kropp en");
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/finnes-ikke?format=metadata")).status).toBe(404);
+  });
+
+  it("skrivekall og vedlegg er ikke modellert: 404 og uventet utgående trafikk", async () => {
+    vendors.google.setMailbox(...messages);
+    const before = world.unexpectedEgress().length;
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/send", { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/m1/attachments/a1")).status).toBe(404);
+    expect(world.unexpectedEgress().slice(before).map((e) => e.kind)).toEqual(["unhandled_world_request", "unhandled_world_request"]);
+  });
+});
+
+describe("Google-fake: Calendar", () => {
+  const events = [
+    { id: "e1", summary: "Møte A", start: { dateTime: "2026-01-05T09:00:00+01:00" }, end: { dateTime: "2026-01-05T10:00:00+01:00" }, attendees: [{ email: "x@sys.invalid" }] },
+    { id: "e2", summary: "Møte B", start: { dateTime: "2026-01-05T11:00:00+01:00" }, end: { dateTime: "2026-01-05T12:00:00+01:00" } }
+  ];
+  const path = "/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=2026-01-05T00%3A00%3A00%2B01%3A00&timeMax=2026-01-06T00%3A00%3A00%2B01%3A00";
+
+  it("lister hendelser med maxResults/nextPageToken, og krever autorisasjonsheader", async () => {
+    vendors.google.setCalendar(...events);
+    expect((await call(API, `${path}&maxResults=1`, { auth: false })).status).toBe(401);
+    const page1 = (await (await call(API, `${path}&maxResults=1`)).json()) as { items: { id: string }[]; nextPageToken?: string };
+    expect(page1.items.map((e) => e.id)).toEqual(["e1"]);
+    const page2 = (await (await call(API, `${path}&maxResults=1&pageToken=${encodeURIComponent(page1.nextPageToken as string)}`)).json()) as { items: { id: string }[]; nextPageToken?: string };
+    expect(page2.items.map((e) => e.id)).toEqual(["e2"]);
+    expect(page2.nextPageToken).toBeUndefined();
+  });
+
+  it("skriving (insert/patch/delete) og alt annet på www.googleapis.com (Drive) er uhåndtert og teller som uventet utgående trafikk", async () => {
+    const before = world.unexpectedEgress().length;
+    expect((await call(API, "/calendar/v3/calendars/primary/events", { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await call(API, "/calendar/v3/calendars/primary/events/e1", { method: "DELETE" })).status).toBe(404);
+    expect((await call(API, "/drive/v3/files")).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(3);
+  });
+
+  it("autorisasjonsheaderen lagres aldri i klartekst i forespørselsloggen", async () => {
+    vendors.google.setCalendar(...events);
+    await call(API, `${path}&maxResults=5`);
+    const logged = world.requests("google").at(-1);
+    expect(logged?.headers["authorization"]).toBe("<masked>");
+    expect(logged?.vendor).toBe("google");
+  });
+});

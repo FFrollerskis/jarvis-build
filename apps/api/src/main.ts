@@ -20,7 +20,7 @@ import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
-import { outcomeLedgerOrExit } from "./outcome-ledger-wiring.ts";
+import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -2205,7 +2205,7 @@ porter: se docs/RUNTIME_GATES.md`;
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret - fører avgjorte vekst-eksperimenter (første produsent; kun lesing av vekst-tabellene) og sletter beslutningstrær eldre enn oppbevaringsgrensen. Idempotent (nøklene er utledet av kilde-id: en ny kjøring gir 0 nye rader), så et nytt forsøk (D-442) er trygt.
   // KUN registrert med JARVIS_EV_OUTCOME_LEDGER=on (AV = ingen jobb og ingen rad i scheduler_state). Fast klokkeslett (kl. 05, Europe/Oslo): ingen ny variabel.
   if (outcomeLedger.enabled) {
-    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run)));
+    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run)));
   }
   // D-386: nattlig rekompilering av den alltid-tilstede eierprofilen per space (deterministisk, ingen LLM).
   new DailyScheduler(
