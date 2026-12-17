@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "core.connector-sdk",
   "title": "Connector SDK og CI-vakt",
-  "summary": "Manifestskjema for connectorer, avledning av skjelettmanifester, CI-vakt og connector-gjeld; ren verktøymodul uten kjøretidseffekt.",
+  "summary": "Manifestskjema for connectorer, avledning av skjelettmanifester, CI-vakt, kontraktkit med real_transport-bro (kun testinngang) og connector-gjeld; ren verktøymodul uten egne bivirkninger. Hovedinngangen leses av Integrasjonssenteret bak JARVIS_CONNECTOR_DEBT_SECTION (AV).",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF1",
@@ -11,7 +11,7 @@
       "D-472"
     ]
   },
-  "runtime_state": "built_unwired",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
@@ -67,5 +67,7 @@
     "runbook": "docs/runbooks/WPI_CONNECTOR_SDK.md"
   },
   "pending_work": [],
-  "notes": []
+  "notes": [
+    "WP-I2a: apps/api importerer KUN hovedinngangen (gjeldsmodellen) og leser den bak JARVIS_CONNECTOR_DEBT_SECTION (AV). Testinngangen og broen (`proven` = ekte transport og ekte gateway mot en falsk leverandør modellert slik koden forutsetter) finnes ikke i produksjonsbildet; ingenting er VERIFIED."
+  ]
 }
