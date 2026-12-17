@@ -7,7 +7,7 @@ import { inScope, type LedgerScope } from "./store.ts";
 /**
  * WP-EV11 punkt 6 (c): OPPBEVARING (skrive-flaten: dette er en av to filer med `DELETE FROM outcome_ledger_...`; den andre er `modules/erasure/src/plan.ts`). Sletter BESLUTNINGSTRÆR (beslutning + handlinger + observasjoner) der
  * den YNGSTE raden er eldre enn grensen, per tenant og rom, i begrensede biter (hver bit i sin egen transaksjon: en lang jobb holder aldri en lang lås), og deretter eksperimenter som ingen beslutning peker på lenger og som selv er eldre
- * enn grensen. Barn slettes FØR forelder (FK-ene er restriktive). Idempotent: en ny kjøring uten nye gamle rader sletter ingenting. Grensen regnes fra DB-klokka (aldri applikasjonens klokke).
+ * enn grensen. Barn slettes FØR forelder (FK-ene er restriktive) og med samme aldersvilkår som utvelgelsen, så en fersk rad en samtidig skriver rekker å committe aldri slettes (F-A9; se `sweepDecisions`). Idempotent: en ny kjøring uten nye gamle rader sletter ingenting. Grensen regnes fra DB-klokka (aldri applikasjonens klokke).
  * Hver bit som faktisk slettet noe skriver en revisjonsrad `outcome_ledger.retention_swept` (kun tall, aldri innhold) i SAMME transaksjon som slettingen, som en systemhandling (klasse A: eierens egen konfigurerte grense, kun modulens egne tabeller).
  */
 
@@ -46,10 +46,13 @@ async function sweepDecisions(pool: pg.Pool, scope: LedgerScope, days: number, c
     );
     const ids = expired.rows.map((r) => r.id);
     if (ids.length === 0) return { decisions: 0, actions: 0, observations: 0 };
-    const params = [scope.tenant_id, scope.memory_space_id, ids];
-    const observations = await client.query("DELETE FROM outcome_ledger_observations WHERE tenant_id = $1 AND memory_space_id = $2 AND decision_id = ANY($3::text[])", params);
-    const actions = await client.query("DELETE FROM outcome_ledger_actions WHERE tenant_id = $1 AND memory_space_id = $2 AND decision_id = ANY($3::text[])", params);
-    const decisions = await client.query("DELETE FROM outcome_ledger_decisions WHERE tenant_id = $1 AND memory_space_id = $2 AND id = ANY($3::text[])", params);
+    // F-A9: barna slettes med SAMME aldersvilkår som utvelgelsen (`recorded_at < grensen`), aldri bare på beslutnings-id. Utvelgelsen og slettingen er egne setninger (READ COMMITTED), så en annen skriver kan committe en FERSK observasjon
+    // eller handling på en utløpt beslutning imellom. Aldersvilkåret lar den ferske raden stå, og beslutningens DELETE (eller en erstatningskjede) feiler da på FK-en (23503): hele bitten rulles tilbake (`parent_not_found`), og den ferske
+    // raden og treet består. Neste kjøring velger ikke lenger beslutningen (den har nå en fersk rad). En fersk rad slettes aldri av oppbevaringen.
+    const childParams = [scope.tenant_id, scope.memory_space_id, days, ids];
+    const observations = await client.query(`DELETE FROM outcome_ledger_observations WHERE tenant_id = $1 AND memory_space_id = $2 AND decision_id = ANY($4::text[]) AND recorded_at < ${CUTOFF}`, childParams);
+    const actions = await client.query(`DELETE FROM outcome_ledger_actions WHERE tenant_id = $1 AND memory_space_id = $2 AND decision_id = ANY($4::text[]) AND recorded_at < ${CUTOFF}`, childParams);
+    const decisions = await client.query("DELETE FROM outcome_ledger_decisions WHERE tenant_id = $1 AND memory_space_id = $2 AND id = ANY($3::text[])", [scope.tenant_id, scope.memory_space_id, ids]);
     const done = { decisions: decisions.rowCount ?? 0, actions: actions.rowCount ?? 0, observations: observations.rowCount ?? 0 };
     await writeAudit(client, { tenant_id: scope.tenant_id, person_id: "system" }, { ...RETENTION_AUDIT, payload: { memory_space_id: scope.memory_space_id, retention_days: days, ...done } });
     return done;

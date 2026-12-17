@@ -263,6 +263,86 @@ describe("WP-EV11 oppbevaring: biter, rom og tenanter", () => {
   });
 });
 
+/**
+ * F-A9: en annen skriver kan committe en FERSK rad på en utløpt beslutning i vinduet mellom utvelgelsen av utløpte beslutninger og slettingen. Pool-proxyen kjører `inject` (på en egen tilkobling, som en ekte samtidig skriver) rett etter at
+ * utvelgelsen har svart og før oppbevaringen sletter. `fired()` viser at vinduet faktisk ble åpnet (en test som aldri utløser vinduet beviser ingenting).
+ */
+function racingPool(inject: () => Promise<void>): { readonly pool: pg.Pool; readonly fired: () => number } {
+  let fired = 0;
+  const bound = (target: object, prop: string | symbol): unknown => {
+    const value = Reflect.get(target, prop, target) as unknown;
+    return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+  };
+  const wrap = (client: pg.PoolClient): pg.PoolClient =>
+    new Proxy(client, {
+      get(target, prop) {
+        if (prop !== "query") return bound(target, prop);
+        return async (...args: unknown[]) => {
+          const result = await (target.query as unknown as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          if (fired === 0 && typeof args[0] === "string" && args[0].includes("SELECT d.id FROM outcome_ledger_decisions d") && Array.isArray(args[1]) && args[1][1] === "business") {
+            fired += 1;
+            await inject();
+          }
+          return result;
+        };
+      }
+    });
+  const pool = new Proxy(db.appPool, {
+    get(target, prop) {
+      if (prop !== "connect") return bound(target, prop);
+      return async () => wrap(await target.connect());
+    }
+  });
+  return { pool, fired: () => fired };
+}
+
+describe("WP-EV11 oppbevaring: en samtidig skriver rekker inn mellom utvelgelsen og slettingen (F-A9)", () => {
+  it.each([
+    ["en fersk observasjon (akkurat nå)", "observation", 0, false],
+    ["en ung observasjon (innenfor grensen, men eldre enn jobbens start)", "observation", 5 * DAY, false],
+    ["en ung handling (innenfor grensen, men eldre enn jobbens start)", "action", 5 * DAY, false],
+    ["en fersk handling (akkurat nå)", "action", 0, false],
+    ["en fersk observasjon som ERSTATTER en gammel", "observation", 0, true]
+  ] as const)("%s slettes aldri: bitten rulles tilbake som dokumentert, treet og den ferske raden består, og neste kjøring tar resten", async (_label, kind, age, supersedes) => {
+    const raced = await seedTree({ decisionAge: 100 * DAY, actionAges: [100 * DAY], observationAges: [100 * DAY], experimentAge: 100 * DAY });
+    const other = await seedTree({ decisionAge: 100 * DAY + HOUR, actionAges: [100 * DAY], observationAges: [100 * DAY] });
+    const scope = base(TENANT_A, "business");
+    let freshId = "";
+    const { pool, fired } = racingPool(async () => {
+      freshId =
+        kind === "action"
+          ? await mustInsert(seeder, "outcome_ledger_actions", actionRow(raced.decision, { ...scope, recorded_at: ago(age) }))
+          : await mustInsert(seeder, "outcome_ledger_observations", observationRow(raced.decision, raced.experiment, "variant_b", { ...scope, recorded_at: ago(age), ...(supersedes ? { supersedes: raced.observations[0] } : {}) }));
+    });
+    const freshTable = kind === "action" ? "outcome_ledger_actions" : "outcome_ledger_observations";
+    const auditBefore = (await retentionAudit(TENANT_A)).length;
+    const thrown = await runOutcomeRetention(pool, { tenant_id: TENANT_A, retention_days: 30 }).then(() => null, (e: unknown) => e);
+    expect(fired()).toBe(1);
+    expect(freshId).not.toBe("");
+    expect(thrown).toBeInstanceOf(OutcomeLedgerError);
+    expect((thrown as OutcomeLedgerError).reason).toBe("parent_not_found");
+    // Den ferske raden lever, og HELE bitten er rullet tilbake: begge trærne er intakte og ingen revisjonsrad er skrevet.
+    expect(await ids(freshTable, TENANT_A, "business")).toContain(freshId);
+    expect(await ids("outcome_ledger_decisions", TENANT_A, "business")).toEqual([raced.decision, other.decision].sort());
+    expect(await rowCounts(TENANT_A, "business")).toEqual({ outcome_ledger_observations: kind === "action" ? 2 : 3, outcome_ledger_actions: kind === "action" ? 3 : 2, outcome_ledger_decisions: 2, outcome_ledger_experiments: 1 });
+    expect((await retentionAudit(TENANT_A)).length).toBe(auditBefore);
+    // Neste kjøring (uten samtidig skriver) tar det andre treet, men aldri treet med den ferske raden eller eksperimentet det peker på.
+    const second = await runOutcomeRetention(db.appPool, { tenant_id: TENANT_A, retention_days: 30 });
+    expect(second).toEqual({ tenant_id: TENANT_A, decisions_deleted: 1, actions_deleted: 1, observations_deleted: 1, experiments_deleted: 0, more_pending: false });
+    expect(await ids("outcome_ledger_decisions", TENANT_A, "business")).toEqual([raced.decision]);
+    expect(await ids(freshTable, TENANT_A, "business")).toContain(freshId);
+    expect(await rowCounts(TENANT_A, "business")).toEqual({ outcome_ledger_observations: kind === "action" ? 1 : 2, outcome_ledger_actions: kind === "action" ? 2 : 1, outcome_ledger_decisions: 1, outcome_ledger_experiments: 1 });
+  });
+
+  it("uten samtidig skriver gjør proxyen ingen forskjell (kontroll av testverktøyet): treet slettes helt", async () => {
+    await seedTree({ decisionAge: 100 * DAY, actionAges: [100 * DAY], observationAges: [100 * DAY] });
+    const { pool, fired } = racingPool(async () => undefined);
+    const result = await runOutcomeRetention(pool, { tenant_id: TENANT_A, retention_days: 30 });
+    expect(fired()).toBe(1);
+    expect(result).toMatchObject({ decisions_deleted: 1, actions_deleted: 1, observations_deleted: 1 });
+  });
+});
+
 describe("WP-EV11 oppbevaring: revisjon og parametere", () => {
   it("hver bit som slettet noe skriver en systemrevisjon med kun tall (aldri ID-er eller innhold), i samme transaksjon som slettingen", async () => {
     await seedTree({ decisionAge: 100 * DAY, actionAges: [100 * DAY], observationAges: [100 * DAY, 100 * DAY - HOUR], experimentAge: 100 * DAY });
