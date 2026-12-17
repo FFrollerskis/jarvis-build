@@ -2069,6 +2069,8 @@ export class SituationEngine {
     const result: AutoActResult = { attempted: 0, succeeded: 0, denied: 0, skipped: 0 };
     // WP-G4 fiks-runde (A-MEDIUM-4): FERSKHETSVINDU - kun situasjoner som er evaluert/observert innen vinduet er kandidater (standard 1 time; en gammel `suggest` utføres aldri når eieren senere binder domenet).
     const maxAgeSeconds = Math.max(1, (options.maxAgeMs ?? DEFAULT_AUTO_ACT_MAX_AGE_MS) / 1000);
+    // WP-SECFIX9 (T2): utvalgsrekkefølgen er RUNDGANG mellom (domene, regel)-partisjoner (den effektive bindingen avgjøres av domene og regel), og eldst først INNEN en partisjon. Rekkefølgen gjelder både skannvinduet (LIMIT)
+    // og forsøksbudsjettet (forsøkene tas i utvalgsrekkefølge), så ett flommet domene/én flommet regel kan ikke fylle vinduet eller budsjettet alene. `situation_id` er kun en deterministisk tiebryter.
     const situationsInReach = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
         `SELECT s.* FROM situations s
@@ -2082,7 +2084,7 @@ export class SituationEngine {
                AND p.enabled AND (p.expires_at IS NULL OR p.expires_at > now())
                AND (p.acts_window_start IS DISTINCT FROM (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') OR p.acts_in_window < p.max_acts_per_day)
            )
-         ORDER BY s.opened_at ASC
+         ORDER BY row_number() OVER (PARTITION BY s.domain, s.rule_key ORDER BY s.opened_at ASC, s.situation_id ASC), s.opened_at ASC, s.situation_id ASC
          LIMIT $5::integer`,
         [tenantId, memorySpace, [...NEVER_ACT_DOMAINS], maxAgeSeconds, AUTO_ACT_SCAN_LIMIT]
       );

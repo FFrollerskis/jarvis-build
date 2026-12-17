@@ -689,6 +689,117 @@ async function seedCandidates(n: number, domain = "pipeline"): Promise<string[]>
   return ids;
 }
 
+describe("T2: auto-ACT-utvalget deler skannvinduet og forsøksbudsjettet rettferdig mellom domener og regler (ingen binding sulter en annen)", () => {
+  const countIn = (done: readonly string[], ids: readonly string[]): number => done.filter((id) => ids.includes(id)).length;
+  const dbOrder = async (ids: readonly string[]): Promise<string[]> =>
+    (await sql(`SELECT situation_id FROM situations WHERE situation_id = ANY($1::text[]) ORDER BY situation_id`, [[...ids]])).map((r) => String(r["situation_id"]));
+
+  it("skannvinduet: 250 eldste forslag i ett domene (tak 10) fyller ikke vinduet alene; et nyere domene med egen binding får sine handlinger i SAMME løp", async () => {
+    const gw = db.newGateway();
+    const flood = await seedCandidates(AUTO_ACT_SCAN_LIMIT + 50, "support");
+    const newer: string[] = [];
+    for (let i = 0; i < 3; i += 1) newer.push(await seedCandidate(1000 + i, { domain: "pipeline" }));
+    await bindClose({ domain: "support", max_acts_per_day: 10 });
+    await bindClose({ domain: "pipeline" });
+    const r = await autoAct(gw);
+    expect(r).toMatchObject({ attempted: 13, succeeded: 13, denied: 0, skipped: 0 });
+    expect(r.capped).toBeGreaterThan(0);
+    const done = closes(gw);
+    // det nyere domenet er helt ferdig behandlet (alle tre, eldst først), og det flommede domenet fikk akkurat taket sitt, de eldste først
+    expect(done.filter((id) => newer.includes(id))).toEqual(newer);
+    expect(done.filter((id) => flood.includes(id))).toEqual(flood.slice(0, 10));
+    expect((await policyRow("pipeline")).acts_in_window).toBe(3);
+    expect((await policyRow("support")).acts_in_window).toBe(10);
+  }, 240_000);
+
+  it("forsøksbudsjettet: to bindinger med høyt tak deler de 25 forsøkene (rundgang); bindingen med de nyeste sakene får forsøk i samme løp, og alt som ikke ble forsøkt står i køen", async () => {
+    const gw = db.newGateway();
+    const older = await seedCandidates(250, "pipeline");
+    const newer = await seedCandidates(30, "operations");
+    await bindClose({ max_acts_per_day: 500 });
+    await bindClose({ domain: "operations", max_acts_per_day: 500 });
+    const first = await autoAct(gw);
+    expect(first).toEqual({ attempted: MAX_AUTO_ACT_PER_SWEEP, succeeded: MAX_AUTO_ACT_PER_SWEEP, denied: 0, skipped: 0 });
+    const done = closes(gw);
+    const fromOlder = countIn(done, older);
+    const fromNewer = countIn(done, newer);
+    expect(fromOlder + fromNewer).toBe(MAX_AUTO_ACT_PER_SWEEP);
+    expect(fromNewer).toBeGreaterThan(0);
+    expect(Math.abs(fromOlder - fromNewer)).toBeLessThanOrEqual(1);
+    // neste løp fortsetter rundgangen der den slapp (ingen dobbeltbehandling, ingenting tapt)
+    const second = await autoAct(gw);
+    expect(second.attempted).toBe(MAX_AUTO_ACT_PER_SWEEP);
+    const all = closes(gw);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).toHaveLength(2 * MAX_AUTO_ACT_PER_SWEEP);
+    expect(Math.abs(countIn(all, older) - countIn(all, newer))).toBeLessThanOrEqual(2);
+    expect(await sql(`SELECT count(*)::int AS n FROM situations WHERE tenant_id = $1 AND status = 'open' AND stage = 'suggest' AND act_idempotency_key IS NULL`, [TENANT_A])).toEqual([{ n: 280 - 2 * MAX_AUTO_ACT_PER_SWEEP }]);
+  }, 240_000);
+
+  it("rekkefølgen er rundgang mellom domenene og eldst først INNEN hvert domene: a1, b1, a2, b2, ... (aldri nyeste først, aldri ett domene først til det er tomt)", async () => {
+    const gw = db.newGateway();
+    const a = await seedCandidates(8, "pipeline");
+    const b = await seedCandidates(8, "operations");
+    await bindClose({ max_acts_per_day: 500 });
+    await bindClose({ domain: "operations", max_acts_per_day: 500 });
+    const r = await autoAct(gw);
+    expect(r).toEqual({ attempted: 16, succeeded: 16, denied: 0, skipped: 0 });
+    expect(closes(gw)).toEqual(a.flatMap((id, k) => [id, b[k]!]));
+  }, 120_000);
+
+  it("ved lik åpningstid er rekkefølgen likevel deterministisk (situasjons-id), både innen og mellom domener", async () => {
+    const gw = db.newGateway();
+    const a = await seedCandidates(3, "pipeline");
+    const b = await seedCandidates(3, "operations");
+    await sql(`UPDATE situations SET opened_at = timestamptz '2026-01-01 00:00:00+00' WHERE tenant_id = $1`, [TENANT_A]);
+    await bindClose({ max_acts_per_day: 500 });
+    await bindClose({ domain: "operations", max_acts_per_day: 500 });
+    expect(await autoAct(gw)).toMatchObject({ attempted: 6, succeeded: 6 });
+    const inA = await dbOrder(a);
+    const inB = await dbOrder(b);
+    const expected: string[] = [];
+    for (let k = 0; k < 3; k += 1) expected.push(...(await dbOrder([inA[k]!, inB[k]!])));
+    expect(closes(gw)).toEqual(expected);
+  }, 120_000);
+
+  it("to skop-bindinger i samme domene: en flommet domenebred mengde sulter ikke en nyere regelbinding (rundgangen er per domene OG regel)", async () => {
+    const DOOR = "home_assistant:door_open_too_long";
+    const gw = db.newGateway();
+    const unruled = await seedCandidates(AUTO_ACT_SCAN_LIMIT + 50, "home");
+    const ruled: string[] = [];
+    for (let i = 0; i < 3; i += 1) ruled.push(await seedCandidate(2000 + i, { domain: "home", rule_key: DOOR }));
+    await bindClose({ domain: "home", max_acts_per_day: 500 });
+    await bindClose({ domain: "home", rule: DOOR, max_acts_per_day: 500 });
+    const r = await autoAct(gw);
+    expect(r).toEqual({ attempted: MAX_AUTO_ACT_PER_SWEEP, succeeded: MAX_AUTO_ACT_PER_SWEEP, denied: 0, skipped: 0 });
+    const done = closes(gw);
+    expect(done.filter((id) => ruled.includes(id))).toEqual(ruled);
+    expect(countIn(done, unruled)).toBe(MAX_AUTO_ACT_PER_SWEEP - ruled.length);
+    // hver binding har brukt sin egen teller: regelen tre, den domenebrede resten
+    expect(await sql(`SELECT scope_key, acts_in_window FROM situation_autonomy_policies WHERE tenant_id = $1 AND domain = 'home' ORDER BY scope_key`, [TENANT_A])).toEqual([
+      { scope_key: "*", acts_in_window: MAX_AUTO_ACT_PER_SWEEP - ruled.length },
+      { scope_key: `rule:${DOOR}`, acts_in_window: ruled.length }
+    ]);
+  }, 240_000);
+
+  it("to UTC-døgn på rad: det flommede domenet sulter ikke det nyere domenet noen av dagene (rundgangen gjelder hvert løp)", async () => {
+    const gw = db.newGateway();
+    const flood = await seedCandidates(AUTO_ACT_SCAN_LIMIT + 50, "support");
+    const dayOne: string[] = [];
+    for (let i = 0; i < 3; i += 1) dayOne.push(await seedCandidate(1000 + i, { domain: "pipeline" }));
+    await bindClose({ domain: "support", max_acts_per_day: 10 });
+    await bindClose({ domain: "pipeline" });
+    expect(await autoAct(gw)).toMatchObject({ attempted: 13, succeeded: 13 });
+    await nextUtcDay();
+    const dayTwo: string[] = [];
+    for (let i = 0; i < 3; i += 1) dayTwo.push(await seedCandidate(1100 + i, { domain: "pipeline" }));
+    expect(await autoAct(gw)).toMatchObject({ attempted: 13, succeeded: 13 });
+    const done = closes(gw);
+    expect(done.filter((id) => dayOne.includes(id) || dayTwo.includes(id))).toEqual([...dayOne, ...dayTwo]);
+    expect(done.filter((id) => flood.includes(id))).toEqual(flood.slice(0, 20));
+  }, 240_000);
+});
+
 describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning, ingen automatisk gjenutførelse)", () => {
   /** En kraftig suggest-situasjon der claimen er satt men aldri fullført: nøyaktig det en krasj midt i en ACT etterlater. */
   async function crashedClaim(minutesAgo: number, i = 1, tenantId: string = TENANT_A): Promise<string> {
