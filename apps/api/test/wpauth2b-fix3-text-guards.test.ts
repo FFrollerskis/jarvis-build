@@ -453,3 +453,32 @@ describe("Fiksrunde 4 (L-D, L-G): parse none er konservativ (ikke «sendingens s
     for (const need of [`«${quote}»`, "https://vercel.com/docs/environment-variables/sensitive-environment-variables", "lest direkte 2026-12-16", "VALGFRI teampolicy", "Fiksrunde 4 (L-G)", "NOT VERIFIED"]) expect(row, need).toContain(need);
   });
 });
+
+describe("Fiksrunde 4 (delta-review 4, LOW-2 og INFO-3): tekstpåstandene i F7 og M-1 er pinnet, så de ikke kan endres stille", () => {
+  it("runbooken: M-1 (topplinjen og §9), D-526-tillegget, Q-forslag A, «IKKE et kapabilitetstap» og testtallet 699 står som påstått", () => {
+    const text = read(RUNBOOK);
+    for (const need of [
+      "mens rot-listingen (kunnskapskilden `whole_drive`) IKKE sender den",
+      "KUN for en mappe-listing (fiksrunde 4, M-1: rot-listingen `whole_drive` sender den ikke, så den ser ikke delte stasjoner)",
+      "**Tillegg fiksrunde 3 og 4 (flagg-uavhengige transportendringer):**",
+      "så flagg AV er ikke byte-lik `main` på HTTP-nivå for Drive",
+      "det er IKKE et kapabilitetstap: en lesbar Config-verdi skrives fortsatt (`sensitive: false` gir `type: plain`)",
+      "| hele `modules/comms/test` | 51 filer, **699 tester, alle bestått**"
+    ]) expect(text, need).toContain(need);
+  });
+
+  it("kommentaren i drive-source.ts, .env.example og KNOWLEDGE_SOURCES.md sier at whole_drive ikke gir innholdet i delte stasjoner, og at rot-listing av delte stasjoner er DEFERRED", () => {
+    const source = read("modules/knowledge/src/drive-source.ts");
+    expect(source).toContain("den gir IKKE innholdet i delte stasjoner");
+    expect(source).toContain("Rot-listing av delte stasjoner er `DEFERRED` (D-41-gap)");
+    expect(read(".env.example")).toContain("whole_drive:true (Min disk og det som er delt med deg; ikke innholdet i delte stasjoner)");
+    expect(read("docs/runbooks/KNOWLEDGE_SOURCES.md")).toContain("Min disk og det som er delt med deg, ikke innholdet i delte stasjoner: rot-listing av delte stasjoner er `DEFERRED`");
+  });
+
+  it("INFO-3: Slack-sitatet i runbooken har riktig ordtall (14) og står i raden for comms.edit_message", () => {
+    const row = lineStartingWith(read(RUNBOOK), "| `comms.edit_message` | S Slack `chat.update` |");
+    const quote = "By default, URLs will be hyperlinked. Set parse to none to remove the hyperlinks.";
+    expect(quote.split(" ")).toHaveLength(14);
+    expect(row).toContain(`«${quote}», 14 ord`);
+  });
+});

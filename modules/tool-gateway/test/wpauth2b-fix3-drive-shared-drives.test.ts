@@ -32,6 +32,9 @@ const originalFetch = global.fetch;
 
 const FILE_JSON = { id: "f1", name: "n", mimeType: "text/plain", trashed: false, parents: ["p1"], headRevisionId: "r1", modifiedTime: null, type: "user", role: "reader", permissions: [], files: [] };
 const okJson = (): Response => new Response(JSON.stringify(FILE_JSON), { status: 200, headers: { "content-type": "application/json" } });
+const LIST_FIELDS = "nextPageToken,files(id,name,mimeType,modifiedTime,size)";
+/** Parametrene som sorterte (navn, verdi)-par: pinner HELE settet (delta-review 4, INFO-5), ikke bare enkeltparametre, slik at en ekstra `driveId`/`corpora` eller en annen verdi feller testen. */
+const sortedParams = (url: URL): Array<[string, string]> => [...url.searchParams.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
 
 beforeEach(() => {
   seen = [];
@@ -97,6 +100,7 @@ describe("M2: hvert Drive-kall sender supportsAllDrives=true (unntatt files.expo
     expect(params.has("corpora")).toBe(false);
     expect(params.has("driveId")).toBe(false);
     expect(seen[0]!.url.toString()).not.toContain("includeItemsFromAllDrives");
+    expect(sortedParams(seen[0]!.url), "nøyaktig dette parametersettet og ingenting annet").toEqual([["fields", LIST_FIELDS], ["pageSize", "100"], ["q", "trashed=false"], ["spaces", "drive"], ["supportsAllDrives", "true"]]);
   });
 
   it("M-1: mappe-listingen (en mappe i en delt stasjon, D-41) sender includeItemsFromAllDrives=true sammen med supportsAllDrives=true, avgrenset av q til barna av ÉN mappe; en side til beholder begge", async () => {
@@ -110,6 +114,9 @@ describe("M2: hvert Drive-kall sender supportsAllDrives=true (unntatt files.expo
       expect(call.url.searchParams.get("q")).toBe("'fold1' in parents and trashed=false");
       expect(call.url.searchParams.has("corpora")).toBe(false);
     }
+    const folderQ = "'fold1' in parents and trashed=false";
+    expect(sortedParams(seen[0]!.url), "første side: nøyaktig dette parametersettet").toEqual([["fields", LIST_FIELDS], ["includeItemsFromAllDrives", "true"], ["pageSize", "100"], ["q", folderQ], ["spaces", "drive"], ["supportsAllDrives", "true"]]);
+    expect(sortedParams(seen[1]!.url), "side to: samme sett pluss pageToken").toEqual([["fields", LIST_FIELDS], ["includeItemsFromAllDrives", "true"], ["pageSize", "100"], ["pageToken", "pt2"], ["q", folderQ], ["spaces", "drive"], ["supportsAllDrives", "true"]]);
   });
 
   it("M-1: parameteren følger NØYAKTIG samme betingelse som mappe-avgrensningen i q: den sendes aldri uten at q er begrenset til barna av én mappe, uansett hva folder_id er (utelatt, tom streng, tom liste, 0, null og false er rot-listinger)", async () => {
@@ -250,7 +257,8 @@ describe("kildevakten selv (L-B): de fem omgåelsene fra delta-review 3 felles, 
     ["variant: en let-variabel er ikke godt nok (kan omtilordnes)", inDriveClass(`let url = allDrives(new URL("${URL_X}")); const r = await fetch(url, { headers });`), ["consumer"]],
     ["variant: en parameter er ikke godt nok", inDriveClass("const r = await fetch(id, { headers });"), ["consumer"]],
     ["variant: en const som ikke er satt til allDrives(...) er ikke godt nok", inDriveClass("const url = new URL(`https://example.invalid/${id}`); const r = await fetch(url, { headers });"), ["consumer"]],
-    ["variant: guardedFetch med en URL som ikke går gjennom allDrives(", inDriveClass("const r = await guardedFetch(`https://example.invalid/${id}`, { headers });"), ["consumer"]]
+    ["variant: guardedFetch med en URL som ikke går gjennom allDrives(", inDriveClass("const r = await guardedFetch(`https://example.invalid/${id}`, { headers });"), ["consumer"]],
+    ["variant (delta-review 4, LOW-1): en const med samme navn bundet til allDrives( i en SØSKENMETODE gjør ikke en ubeskyttet url trygg", `class GoogleDriveTransport {\n  async a(headers: Record<string, string>): Promise<void> { const url = allDrives(new URL("${URL_X}")); await guardedFetch(url, { headers }); }\n  async b(headers: Record<string, string>, id: string): Promise<void> { const url = new URL(\`https://example.invalid/\${id}\`); await guardedFetch(url, { headers }); }\n}\n`, ["consumer"]]
   ];
   for (const [name, source, rules] of CAUGHT) {
     it(`felles (${[...rules].sort().join("+")}): ${name}`, () => {
@@ -275,7 +283,8 @@ describe("kildevakten selv (L-B): de fem omgåelsene fra delta-review 3 felles, 
     ["const-variabel satt til allDrives(new URL(...)) og brukt i guardedFetch i en GoogleDrive*-klasse", inDriveClass(`const url = allDrives(new URL("${URL_X}")); url.searchParams.set("q", "x"); const r = await guardedFetch(url, { headers });`)],
     ["opplastings-URL rundt allDrives( i en GoogleDrive*-klasse", inDriveClass("const r = await guardedFetch(allDrives(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`), { headers });")],
     ["en annen leverandørs fetch i en klasse som ikke heter GoogleDrive*", "class OtherTransport {\n  async probe(): Promise<void> { await fetch(\"https://example.invalid/x\"); }\n}\n"],
-    ["en variabel satt til allDrives(...) i en omsluttende funksjon, brukt i en indre funksjon", inDriveClass(`const url = allDrives(new URL("${URL_X}")); const run = async () => fetch(url, { headers }); await run();`)]
+    ["en variabel satt til allDrives(...) i en omsluttende funksjon, brukt i en indre funksjon", inDriveClass(`const url = allDrives(new URL("${URL_X}")); const run = async () => fetch(url, { headers }); await run();`)],
+    ["to metoder som hver binder sin egen const-variabel (samme navn) til allDrives(", `class GoogleDriveTransport {\n  async a(headers: Record<string, string>): Promise<void> { const url = allDrives(new URL("${URL_X}")); await guardedFetch(url, { headers }); }\n  async b(headers: Record<string, string>): Promise<void> { const url = allDrives(new URL("${URL_X}")); await guardedFetch(url, { headers }); }\n}\n`]
   ];
   it("ærlige former gir ingen feil (ingen falsk alarm)", () => {
     for (const [name, source] of HONEST) expect(scanDriveUrls(source).violations, name).toEqual([]);

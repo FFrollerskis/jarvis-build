@@ -5,8 +5,8 @@ import ts from "typescript";
  * et kall via variabelen, en URL satt sammen av segmenter, `allDrives(` bare i en kommentar på linjen og `allDrives(` som et ubrukt hjelpekall. Tre regler lukker dem:
  *   - `literal`: hver tekststreng (også en del av en mal-streng) som peker på `/drive/v3` (også `upload/drive/v3` og et segment `drive/v3/...` uten ledende skråstrek) må være en DIREKTE del av FØRSTE argument til et
  *     `allDrives(`-kall: ikke i en kommentar, ikke i en tekststreng, ikke i et annet argument og ikke inni en lukket funksjon i kallet.
- *   - `consumer`: i en klasse `GoogleDrive*` må første argument til `fetch`/`guardedFetch` være et `allDrives(`-kall eller en `const`-variabel (i samme eller en omsluttende funksjon) som er satt til et `allDrives(`-kall;
- *     en basevariabel, en parameter eller en `let` slipper ikke gjennom.
+ *   - `consumer`: i en klasse `GoogleDrive*` må første argument til `fetch`/`guardedFetch` være et `allDrives(`-kall eller en `const`-variabel (i samme eller en omsluttende funksjon, aldri i en søskenfunksjon) som er
+ *     satt til et `allDrives(`-kall; en basevariabel, en parameter, en `let` eller en `const` med samme navn i en annen metode slipper ikke gjennom.
  *   - `segments`: to tekststrenger «drive» og «v3» etter hverandre i en liste eller en argumentliste (en URL satt sammen av segmenter).
  * Et unntak gis kun av testens eksplisitte unntaksliste (fil og tekst på den FYSISKE linjen), aldri av noe skanneren selv godtar.
  */
@@ -56,19 +56,23 @@ function wrappedByAllDrives(node: ts.Node): boolean {
   return false;
 }
 
-/** Variabelen er en `const` som er satt direkte til et `allDrives(`-kall i funksjonen den brukes i, eller i en omsluttende funksjon. */
+/**
+ * Variabelen er en `const` som er satt direkte til et `allDrives(`-kall i funksjonen den brukes i, eller i en omsluttende funksjon. Søket går aldri INN i en annen (søsken- eller indre) funksjon enn den som gjennomsøkes
+ * (delta-review 4, LOW-1): en `const url = allDrives(...)` i en annen metode i samme fil binder ikke en `url` som er satt på en annen måte her.
+ */
 function boundToAllDrivesConst(identifier: ts.Identifier): boolean {
   let found = false;
-  const search = (node: ts.Node): void => {
+  const search = (node: ts.Node, scope: ts.Node): void => {
     if (found) return;
+    if (node !== scope && ts.isFunctionLike(node)) return;
     if (
       ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === identifier.text && ts.isVariableDeclarationList(node.parent) &&
       (node.parent.flags & ts.NodeFlags.Const) !== 0 && isAllDrivesCall(node.initializer)
     ) found = true;
-    ts.forEachChild(node, search);
+    ts.forEachChild(node, (child) => search(child, scope));
   };
   for (let scope: ts.Node | undefined = identifier.parent; scope !== undefined && !found; scope = scope.parent) {
-    if (ts.isFunctionLike(scope) || ts.isSourceFile(scope)) search(scope);
+    if (ts.isFunctionLike(scope) || ts.isSourceFile(scope)) search(scope, scope);
   }
   return found;
 }
