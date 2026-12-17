@@ -1,5 +1,6 @@
 import type pg from "pg";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { RetrievalGuard, type RetrievalScope } from "@jarvis/core";
 import { orTsQuery, queryTerms, withMemoryTransaction, type EmbeddingProvider } from "@jarvis/memory";
 import type { KnowledgeSourceKind } from "@jarvis/tool-gateway";
 import { documentsMentioning, loadEntitiesForDocuments, mentionTargets } from "./entity-graph.ts";
@@ -56,8 +57,14 @@ const MAX_HITS = 10;
  * samme RLS-transaksjonsmønster som `MemoryRetriever` - INGEN ny
  * isolasjonslogikk, samme sikkerhetsgrense.
  */
+/** WP-MC8b: valgfrie avhengigheter. Utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
+export interface KnowledgeRetrieverOptions {
+  guard?: RetrievalGuard;
+}
+
 export class KnowledgeRetriever {
   private pgVectorCache: boolean | undefined;
+  private readonly guard: RetrievalGuard;
 
   private async usesPgVector(client: pg.PoolClient): Promise<boolean> {
     if (this.pgVectorCache === undefined) {
@@ -71,16 +78,21 @@ export class KnowledgeRetriever {
 
   constructor(
     private readonly pool: pg.Pool,
-    private readonly embeddings: EmbeddingProvider
-  ) {}
+    private readonly embeddings: EmbeddingProvider,
+    options: KnowledgeRetrieverOptions = {}
+  ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+  }
 
   async search(identity: IdentityContext, options: KnowledgeSearchOptions): Promise<KnowledgeSearchResult[]> {
     const limit = options.limit ?? 8;
     const queryVector = await this.embeddings.embed(options.query);
+    // WP-MC8b (DA2): kandidatene valideres mot forespurt tenant + autoriserte rom FØR fusjon og begrensning (fremmede rader kan aldri ta plassen til egne eller telles med).
+    const scope: RetrievalScope = { entry: "knowledge:KnowledgeRetriever.search", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
 
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const fts = await client.query(
-        `SELECT knowledge_document_id, title, content, source_type, source_instance_id, external_id,
+        `SELECT knowledge_document_id, tenant_id, memory_space_id, title, content, source_type, source_instance_id, external_id,
                 canonical_uri, content_hash, version, last_synced_at, modified_at,
                 ts_rank(fts, plainto_tsquery('norwegian', $1)) AS fts_rank
          FROM knowledge_documents
@@ -93,7 +105,7 @@ export class KnowledgeRetriever {
       const simExpr = pgv ? "1 - (e.vec <=> ($1::text)::vector)" : "cosine_sim(e.embedding, $1::real[])";
       const vecArg = pgv ? JSON.stringify(queryVector) : queryVector;
       const vec = await client.query(
-        `SELECT d.knowledge_document_id, d.title, d.content, d.source_type, d.source_instance_id, d.external_id,
+        `SELECT d.knowledge_document_id, d.tenant_id, d.memory_space_id, d.title, d.content, d.source_type, d.source_instance_id, d.external_id,
                 d.canonical_uri, d.content_hash, d.version, d.last_synced_at, d.modified_at,
                 ${simExpr} AS sim
          FROM knowledge_embeddings e
@@ -130,8 +142,8 @@ export class KnowledgeRetriever {
         else entry.sim = Number(row["sim"]);
         byId.set(id, entry);
       };
-      for (const row of fts.rows) upsert(row as Record<string, unknown>, "fts");
-      for (const row of vec.rows) upsert(row as Record<string, unknown>, "vec");
+      for (const row of this.guard.admit(fts.rows as Array<Record<string, unknown>>, scope)) upsert(row, "fts");
+      for (const row of this.guard.admit(vec.rows as Array<Record<string, unknown>>, scope)) upsert(row, "vec");
 
       const maxFts = Math.max(0.001, ...[...byId.values()].map((e) => e.fts_rank));
       for (const entry of byId.values()) {
@@ -170,6 +182,8 @@ export class KnowledgeRetriever {
     const tsQuery = orTsQuery(terms);
     const sourceTypes = options.source_kinds && options.source_kinds.length > 0 ? options.source_kinds.map(sourceTypeOf) : undefined;
     const queryVector = await this.embeddings.embed(query);
+    // WP-MC8b (DA2): kandidater (fulltekst/vektor/entitetsfilter) og detaljradene valideres mot forespurt tenant + autoriserte rom FØR rangering, begrensning og retur.
+    const scope: RetrievalScope = { entry: "knowledge:KnowledgeRetriever.searchHits", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
 
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const scores = new Map<string, { fts: number; sim: number }>();
@@ -178,13 +192,13 @@ export class KnowledgeRetriever {
       let mentionCounts: Map<string, number> | undefined;
       let mentionIds: string[] | undefined;
       if (options.mentions !== undefined) {
-        const linked = await documentsMentioning(client, identity.tenant_id, options.spaces, mentionTargets(options.mentions));
+        const linked = await documentsMentioning(client, identity.tenant_id, options.spaces, mentionTargets(options.mentions), this.guard);
         if (linked.length === 0) return [];
         const allowed = await client.query(
-          `SELECT knowledge_document_id FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])${sourceTypes ? " AND source_type = ANY($2::text[])" : ""}`,
+          `SELECT knowledge_document_id, tenant_id, memory_space_id FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])${sourceTypes ? " AND source_type = ANY($2::text[])" : ""}`,
           sourceTypes ? [linked.map((d) => d.knowledge_document_id), sourceTypes] : [linked.map((d) => d.knowledge_document_id)]
         );
-        const allowedIds = new Set((allowed.rows as Array<{ knowledge_document_id: string }>).map((r) => r.knowledge_document_id));
+        const allowedIds = new Set(this.guard.admit(allowed.rows as Array<{ knowledge_document_id: string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#mentions" }).map((r) => r.knowledge_document_id));
         mentionIds = [...allowedIds];
         if (mentionIds.length === 0) return [];
         mentionCounts = new Map(linked.filter((d) => allowedIds.has(d.knowledge_document_id)).map((d) => [d.knowledge_document_id, d.mention_count]));
@@ -209,13 +223,13 @@ export class KnowledgeRetriever {
       if (tsQuery !== "") {
         const f = filters("source_type", "knowledge_document_id", 2);
         const fts = await client.query(
-          `SELECT knowledge_document_id, ts_rank_cd(fts, to_tsquery('norwegian', $1)) AS fts_rank
+          `SELECT knowledge_document_id, tenant_id, memory_space_id, ts_rank_cd(fts, to_tsquery('norwegian', $1)) AS fts_rank
              FROM knowledge_documents
             WHERE deleted = false AND fts @@ to_tsquery('norwegian', $1)${f.sql}
             ORDER BY fts_rank DESC LIMIT ${CANDIDATE_LIMIT}`,
           [tsQuery, ...f.params]
         );
-        for (const row of fts.rows as Array<{ knowledge_document_id: string; fts_rank: number | string }>) {
+        for (const row of this.guard.admit(fts.rows as Array<{ knowledge_document_id: string; fts_rank: number | string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#fts" })) {
           const entry = scores.get(row.knowledge_document_id) ?? { fts: 0, sim: 0 };
           entry.fts = Number(row.fts_rank);
           scores.set(row.knowledge_document_id, entry);
@@ -227,7 +241,7 @@ export class KnowledgeRetriever {
       const vecArg = pgv ? JSON.stringify(queryVector) : queryVector;
       const vf = filters("d.source_type", "d.knowledge_document_id", 4);
       const vec = await client.query(
-        `SELECT d.knowledge_document_id, ${simExpr} AS sim
+        `SELECT d.knowledge_document_id, d.tenant_id, d.memory_space_id, ${simExpr} AS sim
            FROM knowledge_embeddings e
            JOIN knowledge_documents d ON d.knowledge_document_id = e.knowledge_document_id
           WHERE d.deleted = false AND e.model = $2 AND e.dim = $3${pgv ? " AND e.vec IS NOT NULL" : ""} AND ${simExpr} >= 0.4${vf.sql}
@@ -235,7 +249,7 @@ export class KnowledgeRetriever {
         // D-396 (JARVIS-031): kun vektorer fra SAMME embedding-modell/dimensjon som spørringen.
         [vecArg, this.embeddings.model, this.embeddings.dim, ...vf.params]
       );
-      for (const row of vec.rows as Array<{ knowledge_document_id: string; sim: number | string }>) {
+      for (const row of this.guard.admit(vec.rows as Array<{ knowledge_document_id: string; sim: number | string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#vector" })) {
         const entry = scores.get(row.knowledge_document_id) ?? { fts: 0, sim: 0 };
         entry.sim = Number(row.sim);
         scores.set(row.knowledge_document_id, entry);
@@ -249,11 +263,11 @@ export class KnowledgeRetriever {
         .slice(0, limit);
 
       const details = await client.query(
-        `SELECT knowledge_document_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
+        `SELECT knowledge_document_id, tenant_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
            FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])`,
         [ranked.map((r) => r.id)]
       );
-      const byId = new Map((details.rows as Array<Record<string, unknown>>).map((row) => [row["knowledge_document_id"] as string, row]));
+      const byId = new Map(this.guard.admit(details.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#details" }).map((row) => [row["knowledge_document_id"] as string, row]));
       const hits: KnowledgeHit[] = [];
       for (const { id, score } of ranked) {
         const row = byId.get(id);
@@ -261,7 +275,7 @@ export class KnowledgeRetriever {
         hits.push(this.toHit(row, score, terms));
       }
       // Entitetsgrafen: hvilke entiteter hvert treff nevner (tom når grafen er av/ikke bygget for dokumentet).
-      const entities = await loadEntitiesForDocuments(client, identity.tenant_id, options.spaces, hits.map((h) => h.document_id));
+      const entities = await loadEntitiesForDocuments(client, identity.tenant_id, options.spaces, hits.map((h) => h.document_id), this.guard);
       for (const hit of hits) {
         const list = entities.get(hit.document_id);
         if (list !== undefined && list.length > 0) hit.entities = list;

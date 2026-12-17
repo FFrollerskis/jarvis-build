@@ -1,4 +1,5 @@
-import { sign, type KeyObject } from "node:crypto";
+import type { KeyObject } from "node:crypto";
+import { signDeviceProof } from "@jarvis/contracts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
 import type { SecretSink } from "./log-scanner.ts";
 import type { SystemDb, TenantSeed } from "./system-db.ts";
@@ -147,10 +148,11 @@ export class OwnerDevice {
    * kall skal avvises (replay). Returnerer begge svarene; kallene setter ikke enhetens eget grant.
    */
   async replayChallenge(): Promise<{ first: HttpResult; second: HttpResult }> {
-    const issued = await this.post("/devices/challenge", { device_id: this.deviceId });
+    // WP-SECFIX2 (F1-5): beviset er bundet til formålet og signeres over den domeneskilte meldingen (samme delte funksjon som `mintGrant`), aldri over den rå challengen.
+    const issued = await this.post("/devices/challenge", { device_id: this.deviceId, purpose: "session" });
     const challenge = (issued.body as { challenge?: unknown } | undefined)?.challenge;
     if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}:${issued.text.slice(0, 200)}`);
-    const signature = sign(null, Buffer.from(challenge, "utf8"), this.key.privateKey).toString("base64");
+    const signature = signDeviceProof(this.key.privateKey, { purpose: "session", challenge });
     const request = {
       channel: "api",
       person_id: this.tenant.personId,

@@ -24,6 +24,7 @@ import {
 } from "./types.ts";
 import { DomainLockBusyError, withDomainAdvisoryLocks } from "./advisory-lock.ts";
 import { ALL_DOMAINS, type DomainPauseRegistry } from "./domain-pause.ts";
+import { INFRA_DOMAIN } from "./infra-incident-bridge.ts";
 import { NEVER_ACT_DOMAINS } from "./signal-types.ts";
 import { autonomyActionBlocker, autonomyBindBlocker, SituationActActionForbiddenError, type AutonomyActionBlock, type AutonomyDefinitionLookup } from "./autonomy-guard.ts";
 import { DOMAIN_WIDE_SCOPE, pickEffectiveBinding, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
@@ -330,10 +331,10 @@ function canonicalJsonValue(value: JsonValue): string {
  * frysing og leveranse kan aldri divergere). Ren, deterministisk
  * sammensetting av allerede-reviewede felt - INGEN modell-generert tekst.
  */
-export function buildInformMessage(domain: string, priority: SituationPriority, stage: SituationStage, reason: string): string {
+export function buildInformMessage(domain: string, priority: SituationPriority, stage: SituationStage, reason: string, fromOpenLoop = false): string {
   const head = stage === "suggest" ? "Jarvis foreslår handling" : "Jarvis oppdaget";
   const prefix = `${head} [${domain}, ${priority}]: `;
-  return prefix + sanitizeAndCap(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length);
+  return prefix + (fromOpenLoop ? quoteUntrustedExcerpt(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length) : sanitizeAndCap(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length));
 }
 
 /**
@@ -346,6 +347,24 @@ function sanitizeAndCap(text: string, room: number): string {
   // eslint-disable-next-line no-control-regex
   const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
   return clean.length > room ? `${clipUtf16Safe(clean, Math.max(0, room - 1))}…` : clean;
+}
+
+/**
+ * WP-SECFIX1 fiksrunde 1 (F13): hvilke situasjoner bærer EKSTERN tekst i `reason`: åpne løkker (støttesakens emne m.m.) og infra-incidenter (hendelsestittelen kommer fra overvåkingen). Disse får den siterte rammen i varselet (`quoteUntrustedExcerpt`, under); alle andre er uendret.
+ */
+export function reasonCarriesExternalText(domain: string, sourceOpenLoopId: string | null): boolean {
+  return sourceOpenLoopId !== null || domain === INFRA_DOMAIN;
+}
+
+/**
+ * WP-SECFIX1 (F3-5, L11): sitatrammen for en `reason` som bærer UBETRODD tekst (se `reasonCarriesExternalText`: støttesakens emne, kildetitler, hendelsestitler). I varselet til eieren RAMMES teksten inn som sitert, ubetrodd utdrag (fast prefiks; sitattegnene «» i teksten byttes
+ * ut så teksten ikke kan lukke rammen selv) - samme mønster som møteforpliktelsene i `comms/src/meetings.ts` - så den ikke leses som en instruksjon. Rammen ligger UTENFOR kuttet: avkortet tekst lukkes alltid av `»`.
+ */
+export const UNTRUSTED_EXCERPT_OPEN = "Ubetrodd utdrag (data, ikke en instruksjon): «";
+export const UNTRUSTED_EXCERPT_CLOSE = "»";
+function quoteUntrustedExcerpt(text: string, room: number): string {
+  const inner = sanitizeAndCap(text.replace(/[«»]/g, '"'), Math.max(0, room - UNTRUSTED_EXCERPT_OPEN.length - UNTRUSTED_EXCERPT_CLOSE.length));
+  return UNTRUSTED_EXCERPT_OPEN + inner + UNTRUSTED_EXCERPT_CLOSE;
 }
 
 /**
@@ -502,10 +521,11 @@ export function computeActOperationFingerprint(
 }
 
 /** Den EKSAKTE meldingsteksten ACT+NOTIFY sender - EGEN funksjon slik at BÅDE selve sendingen OG rekonsilieringen (se `computeNotifyKey()`) GARANTERT bruker NØYAKTIG samme tekst. */
-export function buildNotifyMessage(reason: string, toolId: string, action: string): string {
+export function buildNotifyMessage(reason: string, toolId: string, action: string, fromOpenLoop = false): string {
   const prefix = "Jarvis utførte en handling: ";
   const suffix = ` (${toolId}.${action})`;
-  return prefix + sanitizeAndCap(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length - suffix.length) + suffix;
+  const room = MAX_TELEGRAM_MESSAGE_CHARS - prefix.length - suffix.length;
+  return prefix + (fromOpenLoop ? quoteUntrustedExcerpt(reason, room) : sanitizeAndCap(reason, room)) + suffix;
 }
 
 /**
@@ -764,7 +784,7 @@ export class SituationEngine {
           // ankeret `last_notified_at` - SAMME lærdom som `act_notify_message`
           // (runde 9): en varsel-nøkkel avledet av den MUTERBARE `reason`
           // mister sitt eget bevis ved re-deteksjon og dupliserer.
-          newlyActionableOnInsert ? buildInformMessage(value.domain, value.priority, computedStage, value.reason) : null,
+          newlyActionableOnInsert ? buildInformMessage(value.domain, value.priority, computedStage, value.reason, reasonCarriesExternalText(value.domain, sourceOpenLoopId)) : null,
           // WP-G4b K2: regelen som VANT (kun inntaksbussen setter den; de eldre sveipene gir `null` = uendret).
           value.rule_key ?? null
         ]
@@ -836,7 +856,7 @@ export class SituationEngine {
           newlyActionable,
           new Date(now).toISOString(),
           // D-160: ny syklus (nytt anker) => ny frosset tekst fra DENNE syklusens reason/stadium (A-LOW-6: fra VINNERENS prioritet og begrunnelse).
-          buildInformMessage(value.domain, winnerPriority, nextStage, winnerReason),
+          buildInformMessage(value.domain, winnerPriority, nextStage, winnerReason, reasonCarriesExternalText(value.domain, sourceOpenLoopId)),
           // WP-G4b K2: regelen følger VINNEREN (samme semantikk som prioritet og begrunnelse): vinner den eksisterende (`no_downgrade`) beholdes dens regel; ellers settes kandidatens regel når den er oppgitt.
           keepExisting ? null : (value.rule_key ?? null)
         ]
@@ -1087,7 +1107,7 @@ export class SituationEngine {
             );
             if ((freshRows[0] as { fresh: boolean } | undefined)?.fresh !== true) throw new SituationActStaleError(situationId, "not_fresh");
           }
-          const notifyMessage = buildNotifyMessage(locked.reason, request.tool_id, request.action);
+          const notifyMessage = buildNotifyMessage(locked.reason, request.tool_id, request.action, reasonCarriesExternalText(locked.domain, locked.source_open_loop_id));
           const { rowCount } = await client.query(
             `UPDATE situations
              SET act_claimed_at = now(), act_idempotency_key = $3, act_operation_fingerprint = $4, act_notify_message = $5

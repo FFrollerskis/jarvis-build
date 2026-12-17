@@ -290,9 +290,9 @@ describe("oppgavefamilier mot koden", () => {
   it("DailyScheduler-jobbene i main.ts er nøyaktig oppsummerings- og vedlikeholdsjobbene (ny jobb krever bevisst klassifisering), og standardjobben heter daily-brief", () => {
     expect(read("modules/tool-gateway/src/scheduler.ts")).toMatch(/DAILY_BRIEF_JOB_NAME = "daily-brief"/);
     const jobs = schedulerJobs("apps/api/src/main.ts", "daily-brief");
-    expect(jobs.length).toBe(28);
+    expect(jobs.length).toBe(29); // 28 -> 29: WP-EV11 (`evolution-outcome-ledger-sweep`, kun registrert med JARVIS_EV_OUTCOME_LEDGER=on; klassifisert som vedlikeholdsjobb)
     expect(jobs).not.toContain("(uttrykk)");
-    expect(new Set(jobs).size).toBe(28);
+    expect(new Set(jobs).size).toBe(29);
     expect([...jobs].sort()).toEqual([...BRIEFING_JOBS, ...MAINTENANCE_JOBS].sort());
   });
 

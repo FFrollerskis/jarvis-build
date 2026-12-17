@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { assertRequestToken, assertWellFormedToken, TOKEN_SOURCE_TIMEOUT_MS } from "./credentials.mjs";
-import { CancelToken, ConfigError, RunnerError } from "./errors.mjs";
+import { CancelToken, ConfigError, RunnerError, redactedDetail } from "./errors.mjs";
 import { ensurePrivateDir, forceRemoveTree } from "./fsutil.mjs";
 import { UUID_V4 } from "./schemas.mjs";
 import { buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
@@ -30,6 +30,8 @@ import { buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.
  * døde. Verdier dedupes per jobb, og går grensen over avvises forespørselen (400 `env_values_limit_exceeded`) FØR noe registreres. Standard `env_allow` er kun én nøkkel, så grensene merkes ikke i bruk.
  */
 export const MAX_JOB_SECRET_VALUES = 64;
+/** N5: ventetid (ms) mellom ekstra `rm`-kontroller etter en jobb som ble avbrutt mens `docker create` pågikk (daemonen kan fullføre en allerede mottatt forespørsel etter at klienten er drept). */
+export const CREATE_RACE_RECHECK_MS = Object.freeze([250, 750, 1500]);
 export const MAX_JOB_SECRET_BYTES = 256 * 1024;
 
 export class JobManager {
@@ -39,6 +41,7 @@ export class JobManager {
    *   docker: import("./docker.mjs").DockerClient,
    *   git: import("./git.mjs").HostGit,
    *   credentials: import("./credentials.mjs").GitCredentialSource,
+   *   networkGuard: { assertFresh: () => Promise<void> },
    *   logger: ReturnType<typeof import("./log.mjs").createLogger>,
    *   now?: () => number,
    *   randomId?: () => string,
@@ -47,6 +50,9 @@ export class JobManager {
    */
   constructor(options) {
     if (!options.config) throw new ConfigError("runner_config_missing");
+    // SECFIX11 N2: vaktfilen er OBLIGATORISK (ingen bryter, ingen standard «av»): uten den kan ingen jobb opprettes.
+    if (!options.networkGuard) throw new ConfigError("network_guard_missing");
+    this.networkGuard = options.networkGuard;
     this.config = options.config;
     this.docker = options.docker;
     this.git = options.git;
@@ -201,6 +207,8 @@ export class JobManager {
       containerCreated: false,
       cancel: new CancelToken(),
       /** @type {Promise<unknown> | null} */ inflight: null,
+      /** Løftet for `docker create` mens det pågår (N5): ellers `null`. */
+      /** @type {Promise<unknown> | null} */ creating: null,
       secretValues: /** @type {string[]} */ ([])
     };
     this.registerSecrets(job, Object.values(req.env)); // kaster FØR jobben er i oversikten og før noe er registrert (en avvist forespørsel etterlater ingenting)
@@ -209,6 +217,8 @@ export class JobManager {
     // Tokenet holdes i hemmelighetsregisteret så lenge forespørselen behandles (logg/feildetaljer redigeres uansett hvem som skriver) og frigjøres i `finally`.
     const releaseToken = req.gitToken !== undefined ? this.logger.registry.hold(req.gitToken) : () => undefined;
     try {
+      // N2: vaktfilen (ferskt, root-eid bevis for at HELE nettverks-/brannmuroppsettet bestod) FØR noe annet; så live-sjekken av nettverket.
+      await this.networkGuard.assertFresh();
       await this.docker.assertNetworkInternal(this.config.policy.network);
       // Credentialen hentes FØR noe opprettes: en manglende/ødelagt PAT eller et ugyldig token skal ikke etterlate en katalog og ikke starte et eneste git- eller docker-kall.
       const token = await this.obtainToken(req.repo, req.gitToken);
@@ -236,7 +246,14 @@ export class JobManager {
         ...(req.taskId !== undefined ? { taskId: req.taskId } : {})
       });
       job.containerCreated = true;
-      await this.docker.create(createArgs, req.env, job.cancel);
+      // N5 (I-4): `destroy` må kunne vente på at `docker create` er ferdig FØR containeren fjernes (se destroy).
+      const creating = this.docker.create(createArgs, req.env, job.cancel);
+      job.creating = creating.then(() => undefined, () => undefined);
+      try {
+        await creating;
+      } finally {
+        job.creating = null;
+      }
       await this.docker.start(job.containerName, job.cancel);
       if (job.cancel.cancelled) throw new RunnerError("job_cancelled", 409);
       job.state = "ready";
@@ -354,7 +371,8 @@ export class JobManager {
     if (created.status !== 0) {
       const stderr = created.stderr.toString("utf8");
       if (/empty bundle/i.test(stderr)) throw new RunnerError("no_changes", 422, "no_commits_beyond_the_base");
-      throw new RunnerError("bundle_create_failed", 422, this.logger.registry.redact(stderr.replace(/\s+/g, " ").trim()).slice(0, 160));
+      // stderr er agentstyrt (UBETRODD, N6): den felles rekkefølgen (F3) rens -> rediger -> kutt (160) -> rens igjen.
+      throw new RunnerError("bundle_create_failed", 422, redactedDetail(stderr, { registry: this.logger.registry, max: 160 }));
     }
     const token = await this.obtainToken(job.slug, req.gitToken);
     try {
@@ -453,8 +471,19 @@ export class JobManager {
     if (job.destroying) return job.destroying;
     job.destroying = (async () => {
       job.state = "closing";
+      const creatingAtCancel = job.creating;
       job.cancel.cancel();
-      const gone = job.containerCreated ? await this.docker.remove(job.containerName).catch(() => false) : true;
+      // N5 (I-4): avbrytes en jobb mens `docker create` pågår, må `rm` ikke utstedes før barneprosessen er ferdig: ellers svarer `rm` «no such container» (regnes som borte) mens daemonen
+      // fullfører opprettelsen, og containeren blir stående urørt til neste oppstartsavstemming. Vent (begrenset) på create-kallet, og kontroller deretter noen ganger til at daemonen ikke
+      // har fullført en allerede mottatt forespørsel etter første `rm`.
+      if (creatingAtCancel) await Promise.race([creatingAtCancel, new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
+      let gone = job.containerCreated ? await this.docker.remove(job.containerName).catch(() => false) : true;
+      if (creatingAtCancel && job.containerCreated) {
+        for (const waitMs of CREATE_RACE_RECHECK_MS) {
+          await new Promise((resolve) => setTimeout(resolve, waitMs).unref());
+          gone = (await this.docker.remove(job.containerName).catch(() => false)) && gone;
+        }
+      }
       if (job.inflight) {
         await Promise.race([job.inflight, new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
       }

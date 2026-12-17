@@ -54,7 +54,9 @@ afterAll(async () => {
 function customerMessage(thread: string, id: string) {
   return {
     channel: "email" as const, source_type: "gmail", source_instance_id: "acct-1", source_thread_id: thread,
-    source_message_id: id, subject: `Tråd ${thread}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched" as const
+    source_message_id: id, subject: `Tråd ${thread}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched" as const,
+    // WP-SECFIX1 (L3 b): mottakeren må stå på saken - avsenderen fra kildetråden registreres som motpart.
+    counterpart_email: "k@example.test"
   };
 }
 
@@ -101,7 +103,7 @@ describe("2-3: svar er idempotente og feil lagres som notat", () => {
   it("samme idempotency_key to ganger => gateway kalles én gang, ETT agent_reply", async () => {
     const t = await support.ingestMessage(TENANT, "business", customerMessage("t-idem", "m-i1"));
     const { svc, calls } = emailService([true]);
-    const input = { to: "k@example.no", subject: "Re", body: "Svar", idempotency_key: "idem-1" };
+    const input = { to: "k@example.test", subject: "Re", body: "Svar", idempotency_key: "idem-1" };
     const r1 = await svc.reply(TENANT, "business", identity, t.ticket.ticket_id, input);
     const r2 = await svc.reply(TENANT, "business", identity, t.ticket.ticket_id, input);
     expect(r1.sent).toBe(true);
@@ -114,7 +116,7 @@ describe("2-3: svar er idempotente og feil lagres som notat", () => {
   it("mislykket sending => internal_note (ikke agent_reply); samme nøkkel kan prøves på nytt og lykkes", async () => {
     const t = await support.ingestMessage(TENANT, "business", customerMessage("t-fail", "m-f1"));
     const { svc, calls } = emailService([false, true]);
-    const input = { to: "k@example.no", subject: "Re", body: "Svar", idempotency_key: "idem-fail" };
+    const input = { to: "k@example.test", subject: "Re", body: "Svar", idempotency_key: "idem-fail" };
     const failed = await svc.reply(TENANT, "business", identity, t.ticket.ticket_id, input);
     expect(failed.sent).toBe(false);
     expect(failed.event.event_type).toBe("internal_note");

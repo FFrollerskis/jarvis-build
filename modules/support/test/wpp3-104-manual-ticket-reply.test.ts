@@ -89,7 +89,11 @@ function build(email: ToolTransport = new FakeTransport()) {
 type Built = ReturnType<typeof build>;
 
 const replyInput = (key: string) => ({ to: "kunde@example.test", subject: "Re: P3 104", body: "Svar", idempotency_key: key });
-const manualTicket = (support: SupportService, subject = "Manuelt P3 104") => support.createTicket(TENANT, "business", { subject });
+// WP-SECFIX1 (L3 b): mottakeren må stå på saken - det manuelle ticketet får en kontakt med mottakerens adresse.
+const manualTicket = async (support: SupportService, subject = "Manuelt P3 104") => {
+  const contact = await new BusinessService(appPool).createContact(TENANT, "business", { name: "Kunde", email: "kunde@example.test" });
+  return support.createTicket(TENANT, "business", { subject, contact_id: contact.contact_id });
+};
 const countTickets = async (tenant = TENANT): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM support_tickets WHERE tenant_id = $1", [tenant])).rows[0].n as number;
 const countEvents = async (tenant: string, ticketId: string): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM support_ticket_events WHERE tenant_id = $1 AND ticket_id = $2", [tenant, ticketId])).rows[0].n as number;
 const typesOf = async (t: Built, ticketId: string): Promise<string[]> => (await t.support.listEvents(TENANT, "business", ticketId)).map((e) => e.event_type);
@@ -102,7 +106,8 @@ async function threadTicket(support: SupportService, instance = "acct-p3-104"): 
   const thread = `thread-p3-104-${threadSeq}`;
   const result = await support.ingestMessage(TENANT, "business", {
     channel: "email", source_type: "gmail", source_instance_id: instance, source_thread_id: thread, source_message_id: `msg-p3-104-${threadSeq}`,
-    subject: `P3 104 tråd ${threadSeq}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched"
+    subject: `P3 104 tråd ${threadSeq}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched",
+    counterpart_email: "kunde@example.test"
   });
   return { ticketId: result.ticket.ticket_id, thread };
 }

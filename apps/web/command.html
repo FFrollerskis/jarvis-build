@@ -240,8 +240,9 @@
 
 <script>
   /**
-   * Samme-origin iframes - localStorage (jarvis.deviceid/jarvis.devicekey) deles automatisk med denne siden og mellom
-   * fanene, SAMME nøkler index.html/voice.html/dashboard.html allerede bruker. Ingen identitets-/auth-logikk her.
+   * Samme-origin iframes - enhets-id (localStorage `jarvis.deviceid`) og enhetsnøkkelen (IndexedDB, WP-SECFIX2: en ikke-eksporterbar CryptoKey)
+   * deles automatisk med denne siden og mellom fanene, SAMME lagring index.html/voice.html/dashboard.html bruker. Skallet leser aldri
+   * nøkkelen og har ingen identitets-/auth-logikk her: det trenger derfor ikke de delte skriptene.
    */
   const tabs = document.querySelectorAll("#tabs button");
   const frames = {
@@ -263,7 +264,7 @@
   /**
    * D-361: Oversikt/Tale-fanene monteres SAMTIDIG med Samtale-fanen ved sidelasting - hvis enheten innrulleres via
    * Samtale-fanens EGEN ?enroll=-flyt ETTERPÅ, rakk de andre fanene allerede forsøke OG feile sin ensureGrant() FØR
-   * localStorage fikk den ferske enhetsnøkkelen. Reload derfor den (ENDA ikke-aktiverte) fanen sin iframe FØRSTE gang
+   * lagringen (IndexedDB) fikk den ferske enhetsnøkkelen. Reload derfor den (ENDA ikke-aktiverte) fanen sin iframe FØRSTE gang
    * brukeren faktisk bytter til den etter en innrullering startet herfra.
    */
   const pendingReload = { voice: false, dashboard: false };

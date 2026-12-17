@@ -11,12 +11,21 @@ import { SentenceChunker } from "./chunker.ts";
 import { isRequestNotSent } from "./core-errors.ts";
 import { errorCode, withDeadline } from "./deadline.ts";
 import { UtteranceJournal, journalKey } from "./journal.ts";
+import { DEFAULT_ECHO_WINDOW_MS, SpokenEchoGuard } from "./echo-guard.ts";
 import { DEFAULT_VOICE_LIMITS, VoiceBusyError } from "./limits.ts";
+import { PlaybackClock } from "./playback-clock.ts";
 import type { SpeechCallContext } from "./speech-context.ts";
 import { sanitizeForSpeech } from "./text-sanitize.ts";
 import type { VoiceHealth } from "./health.ts";
 import type { SttAdapter, SttStream } from "./stt.ts";
-import { DEFAULT_VOICE_SETTINGS, sanitizeVoiceSettings, type TtsAdapter, type TtsPlayback, type VoiceSettings } from "./tts.ts";
+import {
+  DEFAULT_TTS_SAMPLE_RATE,
+  DEFAULT_VOICE_SETTINGS,
+  sanitizeVoiceSettings,
+  type TtsAdapter,
+  type TtsPlayback,
+  type VoiceSettings
+} from "./tts.ts";
 
 // WP-V2 (K5): journalen bor i journal.ts (prosess-delt, claim-før-Core, LRU+TTL). Re-eksport så eksisterende importer virker.
 export { UtteranceJournal } from "./journal.ts";
@@ -176,6 +185,12 @@ export interface VoiceSessionOptions {
   maxPendingTurns?: number;
   /** Maks køede TTS-chunker. Over = chunken forkastes (`tts_queue_full`). */
   maxQueuedTtsChunks?: number;
+  /**
+   * WP-SECFIX10 G3 (F9-1): ekko-vern. STT-tekst som i hovedsak gjengir det Jarvis sa innenfor dette vinduet (ms, regnet fra
+   * at en opplesningsbit ble ferdig eller avbrutt) forkastes før den blir en `/chat`-tur. PÅ som standard (`DEFAULT_ECHO_WINDOW_MS`);
+   * `0` slår av; ugyldig verdi = standard. Se `echo-guard.ts`.
+   */
+  echoWindowMs?: number;
 }
 
 const DEFAULT_STT_END_TIMEOUT_MS = 60_000;
@@ -255,6 +270,13 @@ export class VoiceSession {
   private readonly maxTurnBytes: number;
   private readonly maxPendingTurns: number;
   private readonly maxQueuedTtsChunks: number;
+  /** G3: husker hva Jarvis nettopp sa, så STT-tekst som er ekko av det forkastes (se `echo-guard.ts`). */
+  private readonly echoGuard: SpokenEchoGuard;
+  /**
+   * SECFIX10 fiksrunde 2 (G3): regnskap over lyden som er SENDT til klienten, så ekkovinduet teller fra BEREGNET slutt på avspillingen
+   * og ikke fra slutten av syntesen (rask syntese er ferdig lenge før klienten er ferdig med å spille). Se `playback-clock.ts`.
+   */
+  private readonly playbackClock = new PlaybackClock();
   /** D-390: ringbuffer med lyd fra FØR turen (se `VoiceSessionOptions.preRollMs`). */
   private preRoll: Buffer[] = [];
   private preRollBytes = 0;
@@ -351,6 +373,13 @@ export class VoiceSession {
     this.maxTurnBytes = positiveOr(options.maxTurnBytes, DEFAULT_VOICE_LIMITS.maxTurnBytes);
     this.maxPendingTurns = positiveOr(options.maxPendingTurns, DEFAULT_VOICE_LIMITS.maxPendingTurns);
     this.maxQueuedTtsChunks = positiveOr(options.maxQueuedTtsChunks, DEFAULT_VOICE_LIMITS.maxQueuedTtsChunks);
+    const echoWindow = options.echoWindowMs;
+    this.echoGuard = new SpokenEchoGuard(
+      typeof echoWindow === "number" && Number.isFinite(echoWindow) && echoWindow >= 0 ? echoWindow : DEFAULT_ECHO_WINDOW_MS,
+      Date.now,
+      // Kun tall i loggen, aldri tekst.
+      { onEvict: (info) => console.error(JSON.stringify({ msg: "voice_echo_memory_evicted", chunks: info.chunks, tokens: info.tokens })) }
+    );
   }
 
   currentState(): VoiceState {
@@ -596,6 +625,32 @@ export class VoiceSession {
         return;
       }
       this.health?.recordSuccess("stt");
+      // G3 (F9-1): Jarvis hører ikke seg selv. Tekst som i hovedsak er det som nettopp ble lest opp (mikrofonen fanget høyttaleren)
+      // blir verken en `final` eller en `/chat`-tur - ellers ville opplest, kanskje ubetrodd, tekst kommet tilbake som eierens ord.
+      // Kun lengde logges, aldri teksten.
+      // Vinduet måles mot når talen STARTET (`t_speech_start`), ikke når transkripsjonen ble ferdig.
+      const echo = this.echoGuard.assess(text, metrics.t_speech_start);
+      if (echo.kind === "echo") {
+        console.error(
+          JSON.stringify({ msg: "voice_turn_dropped_echo", text_length: text.length, reason: echo.reason, dropped_total: this.echoGuard.stats.droppedTurns })
+        );
+        return;
+      }
+      if (echo.kind === "partial") {
+        // Delvis ekko: løpene fjernes, bare resten blir brukerens tur (ekko-delen skal aldri bli en instruks). Kun tall i loggen.
+        console.error(
+          JSON.stringify({
+            msg: "voice_turn_partial_echo",
+            text_length: text.length,
+            rest_length: echo.rest.length,
+            heard_tokens: echo.heardTokens,
+            covered_tokens: echo.coveredTokens,
+            runs: echo.runs,
+            partial_total: this.echoGuard.stats.partialEchoTurns
+          })
+        );
+        text = echo.rest;
+      }
       this.events.onFinal(text);
       await this.runTurn(metrics.utterance_id, text, atMs, metrics);
     };
@@ -869,6 +924,8 @@ export class VoiceSession {
     }
     const playback = primed.playback;
     this.playback = playback;
+    // G3: det som FAKTISK syntetiseres (etter sanering) huskes mens det spilles og i vinduet etterpå (også når det avbrytes/feiler).
+    const spokenHandle = this.echoGuard.begin(item.text);
     let first = true;
     const stallMs = positiveOr(this.options.ttsStallTimeoutMs, DEFAULT_TTS_STALL_TIMEOUT_MS);
     const chunkMs = positiveOr(this.options.ttsChunkTimeoutMs, DEFAULT_TTS_CHUNK_TIMEOUT_MS);
@@ -885,6 +942,8 @@ export class VoiceSession {
           first = false;
         }
         this.events.onTtsFrame(frame);
+        // G3: rammen er sendt; klienten spiller den etter alt som allerede står i kø. Samme rate som klienten får beskjed om.
+        this.playbackClock.noteFrame(frame.length, this.ttsAdapter.sampleRate ?? DEFAULT_TTS_SAMPLE_RATE);
       }
       this.health?.recordSuccess("tts");
     } catch (err) {
@@ -899,6 +958,8 @@ export class VoiceSession {
         this.events.onError("tts_error");
       }
     } finally {
+      // G3: vinduet teller fra beregnet slutt på avspillingen (siste SENDTE ramme pluss beregnet spilletid), ikke fra nå.
+      this.echoGuard.end(spokenHandle, this.playbackClock.audibleUntil());
       if (this.playback === playback) {
         this.playback = null;
       }
@@ -928,6 +989,9 @@ export class VoiceSession {
     if (this.playback) {
       this.playback.cancel();
       this.playback = null;
+      // G3: kun her sender vi `tts_cancelled`, og det er det eneste som får klienten til å stoppe lyden; da er det som ikke ble
+      // spilt ikke lenger i kø. Uten pågående avspilling (ferdig syntetisert, klienten spiller fortsatt) står klokka urørt.
+      this.playbackClock.reset();
       const afterMs = Date.now() - atMs;
       if (this.metrics) {
         this.metrics.barge_in_ms = afterMs;

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfigFile } from "./lib/config.mjs";
 import { CancelToken } from "./lib/errors.mjs";
 import { createLogger } from "./lib/log.mjs";
+import { DEFAULT_MAX_CLIENT_HELLO_BYTES, inspectClientHello } from "./lib/tls-hello.mjs";
 
 /**
  * WP-C1 (D-32 port 9, Q-46 punkt 4): egress-proxy for jobb-containere. Jobbnettverket er `docker network create --internal`;
@@ -21,6 +22,11 @@ import { createLogger } from "./lib/log.mjs";
  *     (`maxRawConnectionsPerClient`, standard 2 x per-klient-tunnelgrensen) og kort header-timeout (5 s), så én klient ikke kan fylle alle plasser med halvsendte forespørsler (B-L1).
  *   - Når en klient forsvinner (RST/lukking) midt i DNS-oppslag eller oppkobling, rives alt vi har åpnet UMIDDELBART - aldri en upstream-socket som henger til idle-tidsavbruddet (B-M1).
  *   - Logger kun vert:port + årsak - aldri innhold (en CONNECT-tunnel er uansett kryptert) og aldri URL-er.
+ *   - SECFIX11 N1 (L-1): tunnelen BINDES til CONNECT-navnet. Etter `200` leser proxyen klientens TLS ClientHello FØR noe sendes videre og krever at SNI er NØYAKTIG CONNECT-verten (små bokstaver). Avvist
+ *     (tunnelen rives, ingen byte når oppstrøms): manglende SNI, flere navn, ECH, første byte som ikke er et TLS-håndtrykk, hilsen som ikke er komplett innen fristen eller over byte-taket (delt over
+ *     flere TCP-segmenter/TLS-records håndteres; bufferen er begrenset). De leste bytene sendes UENDRET videre etter godkjenning. Dette stopper IKKE «domain fronting» (riktig SNI, annen `Host` inne i TLS)
+ *     hos en kant som tillater det: det er en kjent, dokumentert grense (PARTIAL) som først lukkes når modelltrafikken går via et eget relé (runbook).
+ *     Konsekvens: allowlisten kan bare inneholde TLS-endepunkter (en oppføring for en ikke-TLS-port kan aldri bære trafikk).
  */
 
 const blocked = new BlockList();
@@ -155,6 +161,7 @@ export class EgressProxy {
    *   maxConnections?: number, maxConnectionsPerClient?: number, maxRawConnectionsPerClient?: number,
    *   idleTimeoutMs?: number, connectTimeoutMs?: number, maxTunnelMs?: number,
    *   headersTimeoutMs?: number, requestTimeoutMs?: number, timeoutCheckIntervalMs?: number,
+   *   helloTimeoutMs?: number, maxClientHelloBytes?: number,
    *   onEvent?: (event: { event: string, host?: string, port?: number, reason?: string, client?: string }) => void
    * }} options
    */
@@ -175,6 +182,9 @@ export class EgressProxy {
     this.headersTimeoutMs = options.headersTimeoutMs ?? 5_000;
     this.requestTimeoutMs = Math.max(options.requestTimeoutMs ?? 10_000, this.headersTimeoutMs);
     this.timeoutCheckIntervalMs = options.timeoutCheckIntervalMs ?? 1_000;
+    /** N1: fristen for en KOMPLETT ClientHello etter at `200` er sendt, og byte-taket for hele hilsenen. */
+    this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
+    this.maxClientHelloBytes = options.maxClientHelloBytes ?? DEFAULT_MAX_CLIENT_HELLO_BYTES;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.active = 0;
     /** @type {Map<string, number>} */
@@ -297,11 +307,9 @@ export class EgressProxy {
       const lifetime = setTimeout(() => { clientSocket.destroy(); tunnel.destroy(); }, this.maxTunnelMs);
       lifetime.unref();
       clientSocket.once("close", () => clearTimeout(lifetime));
-      this.onEvent({ event: "connect_allowed", host: target.host, port: target.port, client });
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length > 0) tunnel.write(head);
-      tunnel.pipe(clientSocket);
-      clientSocket.pipe(tunnel);
+      // N1: ingenting sendes oppstrøms før ClientHello er lest og SNI er bundet til CONNECT-navnet. Fra nå av finnes det ingen HTTP-svar å gi: avvisning = riv tunnelen.
+      this.bindTunnelToHello({ clientSocket, tunnel, head, host: target.host, port: target.port, client });
     } catch (error) {
       release();
       if (error instanceof ClientGoneError || clientSocket.destroyed) {
@@ -316,6 +324,57 @@ export class EgressProxy {
       this.onEvent({ event: "connect_failed", reason: "upstream_unreachable", ...(target ? { host: target.host, port: target.port } : {}), client });
       return reply(502, "Bad Gateway");
     }
+  }
+
+  /**
+   * N1: leser klientens ClientHello (delt over TCP-segmenter og TLS-records), krever SNI == CONNECT-vert, og kobler FØRST DA klient og tunnel sammen.
+   * Hendelsesdrevet (ingen `await` som kan kaste etter at `200` er sendt). Alt avvist = begge sokler rives; ingen byte når oppstrøms.
+   * @param {{ clientSocket: net.Socket, tunnel: net.Socket, head: Buffer, host: string, port: number, client: string }} p
+   */
+  bindTunnelToHello(p) {
+    const { clientSocket, tunnel, host, port, client } = p;
+    let received = Buffer.from(p.head);
+    let settled = false;
+    /** @type {NodeJS.Timeout | undefined} */
+    let timer;
+    const stop = () => {
+      settled = true;
+      clearTimeout(timer);
+      clientSocket.off("data", onData);
+    };
+    const deny = (/** @type {string} */ reason) => {
+      if (settled) return;
+      stop();
+      this.onEvent({ event: "connect_denied", reason, host, port, client });
+      received = Buffer.alloc(0);
+      clientSocket.destroy();
+      tunnel.destroy();
+    };
+    const evaluate = () => {
+      const verdict = inspectClientHello(received, { maxBytes: this.maxClientHelloBytes });
+      if (verdict.state === "need_more") return;
+      if (verdict.state === "reject") return deny(verdict.reason);
+      if (verdict.sni !== host) return deny("sni_mismatch"); // eksakt, små bokstaver: `host` er allerede normalisert av parseConnectTarget
+      stop();
+      clientSocket.pause();
+      this.onEvent({ event: "connect_allowed", host, port, client });
+      tunnel.write(received); // nøyaktig de leste bytene (hilsenen og evt. byte etter den), uendret
+      received = Buffer.alloc(0);
+      tunnel.pipe(clientSocket);
+      clientSocket.pipe(tunnel);
+    };
+    function onData(/** @type {Buffer} */ chunk) {
+      if (settled) return;
+      received = received.length === 0 ? Buffer.from(chunk) : Buffer.concat([received, chunk]);
+      evaluate();
+    }
+    timer = setTimeout(() => deny("client_hello_timeout"), this.helloTimeoutMs);
+    timer.unref();
+    clientSocket.once("close", () => { settled = true; clearTimeout(timer); received = Buffer.alloc(0); });
+    // HTTP-serverens sokler er halvåpne (allowHalfOpen): en klient som lukker sin side før hilsenen er komplett ville ellers latt tunnelen (og plassen) stå til fristen/idle-tidsavbruddet.
+    clientSocket.once("end", () => deny("client_hello_incomplete"));
+    clientSocket.on("data", onData);
+    if (received.length > 0) evaluate();
   }
 
   /**

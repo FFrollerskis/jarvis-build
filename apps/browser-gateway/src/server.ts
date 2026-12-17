@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { BrowserBusyError, assertNavigableUrl, type BrowserEngine } from "./browser-engine.ts";
+import { BrowserBusyError, BrowserDeadlineError, assertNavigableUrl, type BrowserEngine } from "./browser-engine.ts";
 import { EgressBlockedError } from "./egress-policy.ts";
 import { ServiceTokenVerifier } from "./service-token.ts";
 
@@ -24,6 +24,8 @@ interface InvokeRequestBody {
 
 export const MAX_BODY_BYTES = 64 * 1024;
 export const INVOKE_TIMEOUT_MS = 30_000;
+/** G4: hvor lenge et `/health`-svar (ok eller ikke) gjenbrukes. */
+export const HEALTH_CACHE_MS = 5_000;
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -84,6 +86,27 @@ export interface BrowserGatewayOptions {
 
 export function createBrowserGateway(options: BrowserGatewayOptions): Server {
   const verifier = new ServiceTokenVerifier(options.tokenSecret, options.now);
+  const clock = options.now ?? Date.now;
+  // G4 (F9-3): `/health` er uautentisert. Et ferskt svar gjenbrukes i `HEALTH_CACHE_MS`, og samtidige kall deler ETT motorkall,
+  // så en løkke mot `/health` aldri kan lage en ny nettleserkontekst per kall.
+  let healthSnapshot: { ok: boolean; at: number } | undefined;
+  let healthInFlight: Promise<boolean> | undefined;
+  const cachedHealth = (): Promise<boolean> => {
+    if (healthSnapshot !== undefined && clock() - healthSnapshot.at < HEALTH_CACHE_MS) {
+      return Promise.resolve(healthSnapshot.ok);
+    }
+    if (healthInFlight === undefined) {
+      healthInFlight = options.engine.healthCheck().then(
+        (ok) => ok,
+        () => false
+      ).then((ok) => {
+        healthSnapshot = { ok, at: clock() };
+        healthInFlight = undefined;
+        return ok;
+      });
+    }
+    return healthInFlight;
+  };
   return createServer((req, res) => {
     const requestId = `bg_${randomUUID()}`;
     res.setHeader("x-request-id", requestId);
@@ -92,7 +115,7 @@ export function createBrowserGateway(options: BrowserGatewayOptions): Server {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && req.url === "/health") {
-      options.engine.healthCheck().then(
+      cachedHealth().then(
         (ok) => send(ok ? 200 : 503, { status: ok ? "ok" : "unhealthy", service: "jarvis-browser-gateway" }),
         () => send(503, { status: "unhealthy", service: "jarvis-browser-gateway" })
       );
@@ -131,6 +154,9 @@ export function createBrowserGateway(options: BrowserGatewayOptions): Server {
           }
           if (error instanceof EgressBlockedError) {
             return send(403, { error: "egress_blocked", request_id: requestId });
+          }
+          if (error instanceof BrowserDeadlineError) {
+            return send(504, { error: "timeout", request_id: requestId });
           }
           if (error instanceof BrowserBusyError) {
             return send(429, { error: "busy", request_id: requestId });

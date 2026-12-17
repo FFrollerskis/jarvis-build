@@ -1,6 +1,10 @@
+import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EgressProxy, isPublicAddress, parseConnectTarget } from "../egress-proxy.mjs";
+import { DEFAULT_MAX_CLIENT_HELLO_BYTES } from "../lib/tls-hello.mjs";
+import { captureNodeClientHello, clientHello, EXT, extension } from "./support/tls-hello.mjs";
 
 /**
  * WP-C1 (D-32 port 9): egress-proxyen er CONNECT-only med eksakt vert:port-allowlist og SSRF-/DNS-rebinding-vern. Testes mot
@@ -10,11 +14,12 @@ import { EgressProxy, isPublicAddress, parseConnectTarget } from "../egress-prox
 const LOOPBACK_CLIENTS = [{ network: "127.0.0.0", prefix: 8 }];
 const ALLOW = ["github.com:443", "api.github.com:443", "api.anthropic.com:443"];
 
-let echo; let echoPort; let proxy; let proxyPort; let events; let dials; let resolveCalls;
+let echo; let echoPort; let proxy; let proxyPort; let events; let dials; let resolveCalls; let echoReceived;
 const cleanup = [];
 
 beforeEach(async () => {
-  echo = net.createServer((socket) => { socket.on("data", (d) => socket.write(d)); socket.on("error", () => undefined); });
+  echoReceived = [];
+  echo = net.createServer((socket) => { socket.on("data", (d) => { echoReceived.push(Buffer.from(d)); socket.write(d); }); socket.on("error", () => undefined); });
   await new Promise((r) => echo.listen(0, "127.0.0.1", r));
   echoPort = echo.address().port;
   events = []; dials = []; resolveCalls = [];
@@ -38,7 +43,7 @@ async function startProxy(options = {}) {
 }
 
 /** Sender en rå forespørsel til proxyen; returnerer statuslinje + resten. */
-function rawRequest(text, { keepOpen = false } = {}) {
+function rawRequest(text, { keepOpen = false, binary = false } = {}) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(proxyPort, "127.0.0.1");
     cleanup.push(socket);
@@ -51,7 +56,7 @@ function rawRequest(text, { keepOpen = false } = {}) {
     socket.on("end", done);
     socket.on("close", done);
     socket.on("error", reject);
-    socket.write(text);
+    socket.write(binary ? Buffer.from(text, "latin1") : text);
   });
 }
 const connectReq = (authority, extra = "") => `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${extra}\r\n`;
@@ -61,19 +66,26 @@ describe("A: gyldig tunnel", () => {
     await startProxy();
     const r = await rawRequest(connectReq("github.com:443"), { keepOpen: true });
     expect(r.status).toBe(200);
-    const got = await new Promise((resolve) => { r.socket.once("data", (d) => resolve(d.toString())); r.socket.write("hei-fra-klient"); });
-    expect(got).toBe("hei-fra-klient");
+    const hello = clientHello({ sni: "github.com" }); // N1: tunnelen åpnes først etter at SNI-en er bundet til CONNECT-navnet
+    const got = await new Promise((resolve) => {
+      let seen = Buffer.alloc(0);
+      r.socket.on("data", (d) => { seen = Buffer.concat([seen, d]); if (seen.length >= hello.length + "hei-fra-klient".length) resolve(seen); });
+      r.socket.write(hello);
+      setTimeout(() => r.socket.write("hei-fra-klient"), 50);
+    });
+    expect(got.equals(Buffer.concat([hello, Buffer.from("hei-fra-klient")]))).toBe(true);
     expect(dials).toEqual([{ ip: "140.82.112.3", port: 443 }]);
     expect(resolveCalls).toEqual(["github.com"]);
     expect(events.find((e) => e.event === "connect_allowed")).toMatchObject({ host: "github.com", port: 443 });
   });
 
-  it("bytes sendt rett etter CONNECT-headerne (TLS ClientHello i samme pakke) videresendes", async () => {
+  it("bytes sendt rett etter CONNECT-headerne (TLS ClientHello i samme pakke) videresendes - når hilsenen er en gyldig ClientHello for CONNECT-navnet (N1)", async () => {
     await startProxy();
-    const r = await rawRequest(`${connectReq("api.anthropic.com:443")}HELLO`, { keepOpen: true });
+    const hello = clientHello({ sni: "api.anthropic.com" });
+    const r = await rawRequest(`${connectReq("api.anthropic.com:443")}${hello.toString("latin1")}`, { keepOpen: true, binary: true });
     expect(r.status).toBe(200);
-    const echoed = r.text.endsWith("HELLO") ? "HELLO" : await new Promise((resolve) => r.socket.once("data", (d) => resolve(d.toString())));
-    expect(echoed).toContain("HELLO");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(Buffer.concat(echoReceived).equals(hello)).toBe(true);
   });
 
   it("normaliserer store bokstaver og avsluttende punktum i verten (samme vert)", async () => {
@@ -242,11 +254,14 @@ describe("E: klient-CIDR og grenser", () => {
   it("idle-tidsavbrudd og maks tunnel-levetid river tunnelen", async () => {
     await startProxy({ idleTimeoutMs: 250 });
     const idle = await rawRequest(connectReq("github.com:443"), { keepOpen: true });
+    idle.socket.write(clientHello({ sni: "github.com" })); // godkjent hilsen først: det er den etablerte tunnelen som skal tidsavbrytes
     const closedIdle = await new Promise((resolve) => { idle.socket.on("close", () => resolve(true)); setTimeout(() => resolve(false), 3_000); });
     expect(closedIdle).toBe(true);
+    expect(events.some((e) => e.event === "connect_allowed")).toBe(true);
     await proxy.stop();
     await startProxy({ idleTimeoutMs: 60_000, maxTunnelMs: 300 });
     const live = await rawRequest(connectReq("github.com:443"), { keepOpen: true });
+    live.socket.write(clientHello({ sni: "github.com" }));
     const keepAlive = setInterval(() => live.socket.write("x"), 50);
     const closedLife = await new Promise((resolve) => { live.socket.on("close", () => resolve(true)); setTimeout(() => resolve(false), 3_000); });
     clearInterval(keepAlive);
@@ -446,6 +461,370 @@ describe("F: logging - kun vert:port og årsak, aldri innhold", () => {
     const logged = JSON.stringify(events);
     for (const secret of ["TOPP-HEMMELIG", "HEMMELIG-HEADER", "TUNNEL-HEMMELIG-DATA", "QUERY-HEMMELIG", "/hemmelig/sti"]) expect(logged, secret).not.toContain(secret);
     for (const e of events) expect(Object.keys(e).every((k) => ["event", "host", "port", "reason", "client"].includes(k))).toBe(true);
+  });
+});
+
+describe("J: SNI-binding (SECFIX11 N1/L-1) - tunnelen bindes til CONNECT-navnet; ClientHello leses FØR noe videresendes", () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const received = () => Buffer.concat(echoReceived);
+
+  /** CONNECT, vent på 200, send så `chunks` (med `gapMs` mellom) og se hva som skjer. */
+  async function tunnelSend(authority, chunks, { gapMs = 15, waitMs = 300 } = {}) {
+    const socket = net.connect(proxyPort, "127.0.0.1");
+    cleanup.push(socket);
+    let head = Buffer.alloc(0); let headDone = false; let status = 0; let closed = false;
+    const echoed = [];
+    socket.on("data", (d) => {
+      if (headDone) { echoed.push(Buffer.from(d)); return; }
+      head = Buffer.concat([head, d]);
+      const end = head.indexOf("\r\n\r\n");
+      if (end === -1) return;
+      headDone = true;
+      status = Number(/^HTTP\/1\.1 (\d{3})/.exec(head.toString("latin1"))?.[1] ?? 0);
+      echoed.push(head.subarray(end + 4));
+    });
+    socket.on("close", () => { closed = true; });
+    socket.on("error", () => undefined);
+    socket.write(connectReq(authority));
+    for (let i = 0; i < 100 && !headDone && !closed; i += 1) await sleep(10);
+    if (status === 200) {
+      for (const chunk of chunks) {
+        if (closed) break;
+        socket.write(chunk);
+        await sleep(gapMs);
+      }
+      for (let i = 0; i < waitMs / 10 && !closed; i += 1) await sleep(10);
+    }
+    return { status, closed, echoed: Buffer.concat(echoed), socket };
+  }
+  const denials = () => events.filter((e) => e.event === "connect_denied").map((e) => e.reason);
+
+  it("riktig SNI: tilkoblingen virker som før, og de leste bytene sendes UENDRET videre (ekkoserveren får nøyaktig hilsenen)", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const hello = clientHello({ sni: "api.anthropic.com" });
+    const r = await tunnelSend("api.anthropic.com:443", [hello]);
+    expect(r.status).toBe(200);
+    expect(r.closed).toBe(false);
+    expect(received().equals(hello)).toBe(true);
+    expect(r.echoed.equals(hello)).toBe(true); // og data flyter tilbake
+    expect(events.find((e) => e.event === "connect_allowed")).toMatchObject({ host: "api.anthropic.com", port: 443 });
+    const more = Buffer.from("etter-hilsenen");
+    r.socket.write(more);
+    await sleep(100);
+    expect(received().subarray(hello.length).equals(more)).toBe(true);
+  });
+
+  it("fremmed SNI (CONNECT til tillatt vert, hilsen for et annet domene) rives: ingenting når oppstrøms, og årsaken logges", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "angriper.example" })]);
+    expect(r.closed).toBe(true);
+    expect(received().length).toBe(0);
+    expect(events.filter((e) => e.event === "connect_allowed")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ event: "connect_denied", reason: "sni_mismatch", host: "api.anthropic.com", port: 443 });
+    expect(JSON.stringify(events)).not.toContain("angriper");
+  });
+
+  it("SNI for en ANNEN allowlistet vert er også en avvisning (binding mot det aktuelle CONNECT-navnet, ikke mot allowlisten)", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "github.com" })]);
+    expect(r.closed).toBe(true);
+    expect(received().length).toBe(0);
+    expect(denials()).toEqual(["sni_mismatch"]);
+  });
+
+  it("SNI skal være eksakt og med små bokstaver: store bokstaver, avsluttende punktum, ledende/etterfølgende tegn og IP-literal avvises", async () => {
+    for (const sni of ["API.anthropic.com", "api.anthropic.com.", "xapi.anthropic.com", "api.anthropic.com\u0000", "140.82.112.3", " api.anthropic.com"]) {
+      await startProxy({ helloTimeoutMs: 2_000 });
+      const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni })], { waitMs: 100 });
+      expect(r.closed, JSON.stringify(sni)).toBe(true);
+      expect(received().length, JSON.stringify(sni)).toBe(0);
+      echoReceived = [];
+      await proxy.stop();
+    }
+  });
+
+  it("manglende SNI avvises (hilsen uten server_name)", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: null })]);
+    expect(r.closed).toBe(true);
+    expect(received().length).toBe(0);
+    expect(denials()).toEqual(["sni_missing"]);
+  });
+
+  it("flere navn i server_name-listen avvises, selv om det første er riktig", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: ["api.anthropic.com", "angriper.example"] })]);
+    expect(r.closed).toBe(true);
+    expect(received().length).toBe(0);
+    expect(denials()).toEqual(["sni_multiple_names"]);
+  });
+
+  it("ECH-utvidelsen (og eldre ESNI-utkast) avvises, selv med riktig ytre SNI", async () => {
+    for (const ext of [{ ech: true }, { extensions: [extension(EXT.ESNI_DRAFT, Buffer.alloc(8, 2))] }]) {
+      await startProxy({ helloTimeoutMs: 2_000 });
+      const r = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "api.anthropic.com", ...ext })], { waitMs: 100 });
+      expect(r.closed).toBe(true);
+      expect(received().length).toBe(0);
+      expect(denials()).toEqual(["ech_not_allowed"]);
+      echoReceived = []; events = [];
+      await proxy.stop();
+    }
+  });
+
+  it("hilsen delt over flere TCP-segmenter OG flere TLS-records godtas når SNI stemmer (og sendes uendret videre)", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const hello = clientHello({ sni: "api.anthropic.com", split: [7, 1, 40] }); // tre records (7, 1, 40 byte + resten)
+    const pieces = [];
+    for (let i = 0; i < hello.length; i += 9) pieces.push(hello.subarray(i, i + 9)); // 9 byte per TCP-segment, midt i record-hoder og felt
+    const r = await tunnelSend("api.anthropic.com:443", pieces, { gapMs: 5 });
+    expect(r.closed).toBe(false);
+    expect(received().equals(hello)).toBe(true);
+  });
+
+  it("hilsen delt over flere records med FREMMED SNI avvises også", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const hello = clientHello({ sni: "angriper.example", split: [20, 20] });
+    const r = await tunnelSend("api.anthropic.com:443", [hello.subarray(0, 30), hello.subarray(30)]);
+    expect(r.closed).toBe(true);
+    expect(received().length).toBe(0);
+  });
+
+  it("søppel som første byte (HTTP-tekst, SSLv2-hilsen, nullbyte, annen record-type) rives uten å vente på fristen", async () => {
+    const junk = [Buffer.from("GET / HTTP/1.1\r\n\r\n"), Buffer.from([0x80, 0x2e, 0x01, 0x00, 0x02]), Buffer.alloc(40), Buffer.from([0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5]), Buffer.from([0x16, 0x02, 0x00, 0x00, 0x05, 1, 2, 3, 4, 5])];
+    for (const bytes of junk) {
+      await startProxy({ helloTimeoutMs: 5_000 });
+      const t0 = Date.now();
+      const r = await tunnelSend("api.anthropic.com:443", [bytes], { waitMs: 1_500 });
+      expect(r.closed, bytes.toString("hex")).toBe(true);
+      expect(Date.now() - t0, bytes.toString("hex")).toBeLessThan(1_500);
+      expect(received().length).toBe(0);
+      expect(denials().at(-1)).toMatch(/^(not_tls_handshake|tls_version_invalid)$/);
+      echoReceived = []; events = [];
+      await proxy.stop();
+    }
+  });
+
+  it("treg klient: hilsen som ikke er ferdig innen fristen rives (både «ingenting sendt» og «halv hilsen»)", async () => {
+    const hello = clientHello({ sni: "api.anthropic.com" });
+    for (const chunks of [[], [hello.subarray(0, 12)]]) {
+      await startProxy({ helloTimeoutMs: 250 });
+      const t0 = Date.now();
+      const r = await tunnelSend("api.anthropic.com:443", chunks, { waitMs: 2_000 });
+      expect(r.closed).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(1_800);
+      expect(received().length).toBe(0);
+      expect(denials()).toEqual(["client_hello_timeout"]);
+      expect(proxy.active).toBe(0);
+      events = [];
+      await proxy.stop();
+    }
+  });
+
+  it("ingen ubegrenset buffer: erklært lengde over taket avvises umiddelbart, og en strøm uten fullført hilsen avvises ved taket", async () => {
+    await startProxy({ helloTimeoutMs: 5_000, maxClientHelloBytes: 2_048 });
+    const huge = Buffer.concat([Buffer.from([0x16, 0x03, 0x01, 0x3f, 0xff]), Buffer.from([0x01, 0x00, 0xff, 0xff]), Buffer.alloc(100, 7)]); // handshake-lengde 65535
+    const a = await tunnelSend("api.anthropic.com:443", [huge], { waitMs: 800 });
+    expect(a.closed).toBe(true);
+    expect(denials().at(-1)).toBe("client_hello_too_large");
+    events = [];
+    // gyldige record-hoder som aldri fullfører en hilsen: 1-bytes records
+    const trickle = Buffer.concat([Buffer.from([0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x05, 0xdc]), ...Array.from({ length: 400 }, () => Buffer.from([0x16, 0x03, 0x01, 0x00, 0x01, 0x00]))]);
+    const b = await tunnelSend("api.anthropic.com:443", [trickle], { waitMs: 800 });
+    expect(b.closed).toBe(true);
+    expect(denials().at(-1)).toBe("client_hello_too_large");
+    expect(received().length).toBe(0);
+  });
+
+  it("hilsen fra en ekte Node-TLS-klient (fanget på loopback) godtas med riktig SNI og avvises med feil", async () => {
+    const real = await captureNodeClientHello("api.anthropic.com");
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const ok = await tunnelSend("api.anthropic.com:443", [real]);
+    expect(ok.closed).toBe(false);
+    expect(received().equals(real)).toBe(true);
+    echoReceived = [];
+    const wrong = await tunnelSend("github.com:443", [real]);
+    expect(wrong.closed).toBe(true);
+    expect(received().length).toBe(0);
+  });
+
+  it("hilsen sendt i SAMME pakke som CONNECT-headerne (head-bytes) bindes også til navnet", async () => {
+    await startProxy({ helloTimeoutMs: 2_000 });
+    const good = clientHello({ sni: "api.anthropic.com" });
+    const r1 = await rawRequest(Buffer.concat([Buffer.from(connectReq("api.anthropic.com:443")), good]).toString("latin1"), { keepOpen: true, binary: true });
+    expect(r1.status).toBe(200);
+    await sleep(150);
+    expect(received().equals(good)).toBe(true);
+    echoReceived = [];
+    const r2 = await rawRequest(Buffer.concat([Buffer.from(connectReq("api.anthropic.com:443")), clientHello({ sni: "angriper.example" })]).toString("latin1"), { keepOpen: true, binary: true });
+    await sleep(150);
+    expect(r2.socket.destroyed).toBe(true);
+    expect(received().length).toBe(0);
+  });
+
+  it("en avvisning river BEGGE sider: den oppstrøms soklen som allerede er åpnet blir lukket (ingen halvåpen tunnel), og plassen frigis", async () => {
+    const upstreams = [];
+    await startProxy({ helloTimeoutMs: 300, connect: () => { const u = net.connect(echoPort, "127.0.0.1"); upstreams.push(u); return u; } });
+    const bad = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "angriper.example" })], { waitMs: 100 });
+    expect(bad.closed).toBe(true);
+    const slow = await tunnelSend("api.anthropic.com:443", [], { waitMs: 800 });
+    expect(slow.closed).toBe(true);
+    expect(upstreams).toHaveLength(2);
+    await sleep(100);
+    expect(upstreams.every((u) => u.destroyed)).toBe(true);
+    expect(proxy.active).toBe(0);
+    expect(proxy.perClient.size).toBe(0);
+  });
+
+  it("hendelsene inneholder fortsatt kun event/host/port/reason/client (ingen SNI-tekst, ingen byte)", async () => {
+    await startProxy({ helloTimeoutMs: 400 });
+    await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "hemmelig-angriper.example" })], { waitMs: 100 });
+    await tunnelSend("api.anthropic.com:443", [Buffer.from("TUNNEL-HEMMELIG")], { waitMs: 100 });
+    for (const e of events) expect(Object.keys(e).every((k) => ["event", "host", "port", "reason", "client"].includes(k))).toBe(true);
+    expect(JSON.stringify(events)).not.toMatch(/hemmelig/i);
+  });
+
+  describe("SECFIX11-fix1 F6: standardverdiene i produksjon, oppstrøms-lukking i bufferfasen og halv-lukking etter godkjenning", () => {
+    /** Falsk sokkel med nøyaktig det `bindTunnelToHello` rører (on/once/off/emit, pause, pipe, write, destroy); alt som skjer er loggført. */
+    class FakeSocket extends EventEmitter {
+      constructor() {
+        super();
+        this.destroyCalls = 0;
+        /** @type {Buffer[]} */
+        this.writes = [];
+        /** @type {unknown[]} */
+        this.pipedTo = [];
+        this.paused = false;
+      }
+
+      destroy() { this.destroyCalls += 1; return this; }
+
+      pause() { this.paused = true; return this; }
+
+      /** @param {Buffer | string} chunk */
+      write(chunk) { this.writes.push(Buffer.from(chunk)); return true; }
+
+      /** @param {unknown} destination */
+      pipe(destination) { this.pipedTo.push(destination); return destination; }
+    }
+    const HOST = "api.anthropic.com";
+    /** En proxy UTEN overstyring av hilsen-fristen/-taket (slik `main()` bygger den), og et sokkelpar bundet til den. */
+    const bound = (head = Buffer.alloc(0)) => {
+      const seen = [];
+      const p = new EgressProxy({ allow: ALLOW, allowedClientCidrs: LOOPBACK_CLIENTS, onEvent: (e) => seen.push(e) });
+      const clientSocket = new FakeSocket();
+      const tunnel = new FakeSocket();
+      p.bindTunnelToHello({ clientSocket, tunnel, head, host: HOST, port: 443, client: "127.0.0.1" });
+      return { p, seen, clientSocket, tunnel };
+    };
+    /** En komplett, gyldig hilsen (én record) på NØYAKTIG `wireSize` trådbyte, fylt med en utvidelse parseren ikke tolker. */
+    const helloOfWireSize = (wireSize) => {
+      const filler = (n) => extension(0x1234, Buffer.alloc(n));
+      const base = clientHello({ sni: HOST, extensions: [filler(0)] });
+      const hello = clientHello({ sni: HOST, extensions: [filler(wireSize - base.length)] });
+      expect(hello.length).toBe(wireSize);
+      return hello;
+    };
+
+    it("standardverdiene: hilsen-frist 5 s og tak 16 KiB (A-L3); main() overstyrer ingen av dem, så produksjon bruker nøyaktig disse", async () => {
+      const p = new EgressProxy({ allow: ALLOW, allowedClientCidrs: LOOPBACK_CLIENTS });
+      expect([p.helloTimeoutMs, p.maxClientHelloBytes]).toEqual([5_000, 16_384]);
+      expect(DEFAULT_MAX_CLIENT_HELLO_BYTES).toBe(16_384);
+      const source = await readFile(new URL("../egress-proxy.mjs", import.meta.url), "utf8");
+      const mainSource = source.slice(source.indexOf("async function main()"));
+      expect(mainSource.length).toBeGreaterThan(200);
+      expect(mainSource).not.toMatch(/helloTimeoutMs|maxClientHelloBytes/);
+    });
+
+    it("fristen er 5 s FRA bindingen (fake timere mot standarden): ingenting etter 4999 ms, avvist med client_hello_timeout ved 5000 ms, og ingen byte nådde oppstrøms", () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { seen, clientSocket, tunnel } = bound();
+        vi.advanceTimersByTime(4_999);
+        expect(seen).toEqual([]);
+        expect([clientSocket.destroyCalls, tunnel.destroyCalls]).toEqual([0, 0]);
+        vi.advanceTimersByTime(1);
+        expect(seen).toEqual([{ event: "connect_denied", reason: "client_hello_timeout", host: HOST, port: 443, client: "127.0.0.1" }]);
+        expect([clientSocket.destroyCalls, tunnel.destroyCalls]).toEqual([1, 1]);
+        expect(tunnel.writes).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("taket er trådbyte inkl. record-hode (standarden): 16384 byte godtas uendret, 16385 avvises client_hello_too_large - både i ett stykke og delt i segmenter", () => {
+      for (const chunk of [Number.POSITIVE_INFINITY, 4_096, 1_000]) {
+        const accepted = helloOfWireSize(16_384);
+        const ok = bound();
+        for (let at = 0; at < accepted.length; at += Math.min(chunk, accepted.length)) ok.clientSocket.emit("data", accepted.subarray(at, at + chunk));
+        expect(ok.seen.map((e) => e.event), `16384 / ${chunk}`).toEqual(["connect_allowed"]);
+        expect(Buffer.concat(ok.tunnel.writes).equals(accepted), `16384 / ${chunk}: de leste bytene sendes uendret videre`).toBe(true);
+        expect(ok.clientSocket.destroyCalls).toBe(0);
+
+        const rejected = helloOfWireSize(16_385);
+        const bad = bound();
+        for (let at = 0; at < rejected.length && bad.seen.length === 0; at += Math.min(chunk, rejected.length)) bad.clientSocket.emit("data", rejected.subarray(at, at + chunk));
+        expect(bad.seen, `16385 / ${chunk}`).toEqual([{ event: "connect_denied", reason: "client_hello_too_large", host: HOST, port: 443, client: "127.0.0.1" }]);
+        expect([bad.clientSocket.destroyCalls, bad.tunnel.destroyCalls]).toEqual([1, 1]);
+        expect(bad.tunnel.writes).toEqual([]);
+      }
+    });
+
+    it("oppstrøms som lukker mens hilsenen leses (bufferfasen) river klienten med en gang (A-L4): ikke først ved hilsen-fristen, og plassen frigis", async () => {
+      const closing = net.createServer((socket) => socket.destroy());
+      await new Promise((resolveListen) => closing.listen(0, "127.0.0.1", resolveListen));
+      const closingPort = /** @type {net.AddressInfo} */ (closing.address()).port;
+      try {
+        await startProxy({ helloTimeoutMs: 10_000, connect: () => net.connect(closingPort, "127.0.0.1") });
+        const t0 = Date.now();
+        const r = await tunnelSend(`${HOST}:443`, [], { waitMs: 3_000 });
+        expect(r.status).toBe(200);
+        expect(r.closed, "klienten er revet av oppstrøms-lukkingen").toBe(true);
+        expect(Date.now() - t0, "godt under hilsen-fristen på 10 s").toBeLessThan(2_500);
+        await sleep(50);
+        expect(denials(), "revet av lukkingen, ikke av hilsen-fristen").toEqual([]);
+        expect(proxy.active).toBe(0);
+        expect(proxy.perClient.size).toBe(0);
+      } finally {
+        await new Promise((resolveClose) => closing.close(resolveClose));
+      }
+    });
+
+    it("halv-lukking (FIN) FØR hilsen er komplett avvises client_hello_incomplete; ETTER godkjent hilsen er den uten virkning (deny()-vakten, B-LOW-3 PX7)", () => {
+      const early = bound();
+      early.clientSocket.emit("data", clientHello({ sni: HOST }).subarray(0, 20));
+      early.clientSocket.emit("end");
+      expect(early.seen).toEqual([{ event: "connect_denied", reason: "client_hello_incomplete", host: HOST, port: 443, client: "127.0.0.1" }]);
+      expect([early.clientSocket.destroyCalls, early.tunnel.destroyCalls]).toEqual([1, 1]);
+
+      const hello = clientHello({ sni: HOST });
+      const late = bound();
+      late.clientSocket.emit("data", hello);
+      expect(late.seen.map((e) => e.event)).toEqual(["connect_allowed"]);
+      late.clientSocket.emit("end");
+      expect(late.seen.map((e) => e.event), "ingen avvisningshendelse etter godkjenning").toEqual(["connect_allowed"]);
+      expect([late.clientSocket.destroyCalls, late.tunnel.destroyCalls], "ingen sokkel rives av FIN-en").toEqual([0, 0]);
+      expect(late.tunnel.writes).toEqual([hello]);
+    });
+
+    it("halv-lukking etter godkjent hilsen leverer svaret (reviewerens probe): hele ekkoet kommer tilbake, og hendelsene er kun connect_allowed", async () => {
+      await startProxy({ helloTimeoutMs: 2_000 });
+      const hello = clientHello({ sni: HOST });
+      const socket = net.connect(proxyPort, "127.0.0.1");
+      cleanup.push(socket);
+      /** @type {Buffer[]} */
+      const chunks = [];
+      socket.on("data", (d) => chunks.push(Buffer.from(d)));
+      socket.on("error", () => undefined);
+      const closed = new Promise((resolveClosed) => socket.once("close", resolveClosed));
+      socket.write(connectReq(`${HOST}:443`));
+      for (let i = 0; i < 100 && !Buffer.concat(chunks).includes("\r\n\r\n"); i += 1) await sleep(10);
+      expect(Buffer.concat(chunks).toString("latin1")).toMatch(/^HTTP\/1\.1 200 /);
+      socket.end(hello); // hilsenen og FIN i ett
+      await Promise.race([closed, sleep(3_000)]);
+      const all = Buffer.concat(chunks);
+      expect(all.subarray(all.indexOf("\r\n\r\n") + 4).equals(hello), "hele hilsenen ekkoet tilbake etter halv-lukkingen").toBe(true);
+      expect(events.map((e) => e.event)).toEqual(["connect_allowed"]);
+    });
   });
 });
 

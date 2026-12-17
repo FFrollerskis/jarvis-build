@@ -1,4 +1,5 @@
 import type { BackupManifest } from "./backup.mjs";
+import type { IsolationResult } from "./post-restore-isolation.mjs";
 import type { PgRunner } from "./runner.mjs";
 
 export declare const SCRATCH_DB_PREFIX: string;
@@ -15,6 +16,7 @@ export declare function checkScratchServer(
 ): Promise<{ ok: true; systemIdentifier: "checked" | "absent" } | { ok: false; error: string }>;
 export interface RestoreVerifyDatabaseReport {
   database: string;
+  /** Tabell-/radtall-sammenligningen mot manifestet (isolasjonsbeviset har sitt eget felt `isolation`). */
   ok: boolean;
   tables_expected: number;
   tables_restored: number;
@@ -22,10 +24,13 @@ export interface RestoreVerifyDatabaseReport {
   missing_tables: string[];
   extra_tables: string[];
   row_count_mismatches: Array<{ table: string; expected: number; restored: number }>;
+  /** WP-MC8b DA6: isolasjonsbeviset etter restore. Kun Jarvis-databasen får det; de øvrige har `{ skipped: true }`. `ok: false` gjør hele rapporten `ok: false`. */
+  isolation: IsolationResult | { skipped: true; reason: string };
 }
 export interface RestoreVerifyReport {
   ok: boolean;
-  stage: "manifest" | "integrity" | "scratch_guard" | "globals" | "restore" | "complete";
+  /** `isolation` = restoren stemte med manifestet, men isolasjonsbeviset feilet (WP-MC8b DA6). */
+  stage: "manifest" | "integrity" | "scratch_guard" | "globals" | "restore" | "isolation" | "complete";
   set?: string;
   source_endpoint?: string;
   scratch_endpoint?: string;

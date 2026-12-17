@@ -1,5 +1,4 @@
-import { RunnerError } from "./errors.mjs";
-import { scrubPaths } from "./log.mjs";
+import { RunnerError, redactedDetail } from "./errors.mjs";
 import { runProcess } from "./process.mjs";
 
 /**
@@ -30,6 +29,18 @@ export function createDockerExec(options) {
 
 const CONTAINER_NAME = /^jarvis-job-[a-f0-9-]{36}$/;
 
+/**
+ * `X.Y.Z` / `X.Y` (f.eks. `1.2.3`, `1.2`) -> trippelen [major, minor, patch] (manglende patch = 0); alt annet -> null.
+ * SECFIX11-fix1 F7: `marked` er sann når det står NOE bak versjonstallet etter trim (`1.2.3-rc.1`, `1.2.3+build`, `1.2.3~rc1`, `1.2.3 x`), ikke bare tallene.
+ * Koden kjenner ingen «riktige» versjoner; formatene over er nøytrale eksempler, ikke påstander om hva Docker melder.
+ * @param {string} text @returns {{ triple: number[], marked: boolean } | null}
+ */
+function parseVersion(text) {
+  const trimmed = text.trim();
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?(?![0-9.])/.exec(trimmed);
+  return m === null ? null : { triple: [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)], marked: trimmed.length > m[0].length };
+}
+
 /** Tynn, typet fasade over `docker` for akkurat de kallene runneren trenger - ingenting annet kan utføres. */
 export class DockerClient {
   /** @param {{ exec: DockerExec, registry: import("./log.mjs").SecretRegistry, scrub?: ReadonlyArray<readonly [string, string]> }} options */
@@ -40,9 +51,9 @@ export class DockerClient {
     this.scrub = options.scrub ?? [];
   }
 
-  /** @param {ProcessResult} r */
+  /** SECFIX11-fix1 F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (den felles rekkefølgen i `redactedDetail`). @param {ProcessResult} r */
   detail(r) {
-    return scrubPaths(this.registry.redact(`${r.stderr.toString("utf8")} ${r.stdout.toString("utf8")}`.replace(/\s+/g, " ").trim()), this.scrub).slice(0, 200);
+    return redactedDetail(`${r.stderr.toString("utf8")} ${r.stdout.toString("utf8")}`, { registry: this.registry, scrub: this.scrub });
   }
 
   /** Daemon nåbar? Returnerer server-versjon. */
@@ -53,14 +64,39 @@ export class DockerClient {
   }
 
   /**
+   * SECFIX11 N4 (I-1): håndhever `runner.min_docker_version` mot daemonens faktiske versjon. Fail-closed: en versjon som ikke kan tolkes
+   * nektes når en grense er satt. Tallene `major.minor[.patch]` avgjør (`1.2.4-rc.1` er høyere enn minimum `1.2.3`); koden kjenner ingen «riktige» versjoner.
+   * SECFIX11-fix1 F7: er trippelen LIK minimum og noe står bak tallet (prerelease/build: `-rc.1`, `+build`, `~rc1`, ` x`), teller versjonen som LAVERE enn selve
+   * utgaven (en forhåndsversjon kan mangle det utgaven fikk): `docker_too_old` med suffiks-hint. Et høyere tall slipper gjennom også med markering.
+   * Minimumsverdien fra konfigen har aldri markering (`config.mjs` avviser det), så kun den faktiske versjonen kan være markert.
+   * @param {string} actual det `version()` ga
+   * @param {string} minimum `major.minor[.patch]` fra konfigen
+   */
+  assertMinVersion(actual, minimum) {
+    const have = parseVersion(actual);
+    if (have === null) throw new RunnerError("docker_version_unparseable", 500);
+    const need = /** @type {{ triple: number[] }} */ (parseVersion(minimum)).triple;
+    for (let i = 0; i < 3; i += 1) {
+      if (have.triple[i] !== need[i]) {
+        if (/** @type {number} */ (have.triple[i]) < /** @type {number} */ (need[i])) throw new RunnerError("docker_too_old", 500, `need>=${minimum}`);
+        return;
+      }
+    }
+    if (have.marked) throw new RunnerError("docker_too_old", 500, `need>=${minimum} prerelease_or_build_suffix`);
+  }
+
+  /**
    * Jobbnettverket MÅ være `--internal` (ellers har containeren direkte rute ut og proxyen er bare en anbefaling).
    * Sjekkes ved oppstart og FØR hver jobb: en omkonfigurert nettverk gir lukket feil, aldri en jobb med åpent nett.
    * @param {string} name
    */
   async assertNetworkInternal(name) {
-    const r = await this.exec(["network", "inspect", "--format", "{{.Internal}} {{.Driver}}", name], { timeoutMs: 15_000 });
+    // SECFIX11 N2: også `enable_icc` MÅ stå eksplisitt til `false` (Docker-standarden er `true`: jobb-containere kan ellers nå hverandre).
+    // Et manglende valg gir tom streng og nektes (fail-closed).
+    const template = '{{.Internal}} {{.Driver}} {{index .Options "com.docker.network.bridge.enable_icc"}}';
+    const r = await this.exec(["network", "inspect", "--format", template, name], { timeoutMs: 15_000 });
     if (r.status !== 0) throw new RunnerError("job_network_missing", 503, this.detail(r));
-    if (r.stdout.toString("utf8").trim() !== "true bridge") throw new RunnerError("job_network_not_internal", 503);
+    if (r.stdout.toString("utf8").trim() !== "true bridge false") throw new RunnerError("job_network_not_internal", 503);
   }
 
   /**

@@ -134,10 +134,11 @@ describe("TASK_FAMILIES: liten, lukket og bevisst utvidbar liste", () => {
 });
 
 describe("classifyTaskFamily: ren, deterministisk, UNKNOWN er et gyldig svar", () => {
-  it("planlagte jobber: oppsummeringsjobbene og vedlikeholdsjobbene; alle 28 jobbene i main.ts klassifiseres, ukjente jobber er UNKNOWN", () => {
+  it("planlagte jobber: oppsummeringsjobbene og vedlikeholdsjobbene; alle 29 jobbene i main.ts klassifiseres, ukjente jobber er UNKNOWN", () => {
     for (const job of BRIEFING_JOBS) expect(classify({ source: "scheduler_job", job_name: job }).task_family, job).toBe("scheduled.briefing");
     for (const job of MAINTENANCE_JOBS) expect(classify({ source: "scheduler_job", job_name: job }).task_family, job).toBe("scheduled.maintenance");
-    expect(BRIEFING_JOBS.length + MAINTENANCE_JOBS.length).toBe(28);
+    expect(BRIEFING_JOBS.length + MAINTENANCE_JOBS.length).toBe(29); // 28 -> 29: WP-EV11 (`evolution-outcome-ledger-sweep`)
+    expect(MAINTENANCE_JOBS).toContain("evolution-outcome-ledger-sweep");
     for (const bad of ["ukjent-jobb", "Daily-Brief", "daily-brief ", "daily_brief", "", null, undefined, 3]) {
       const d = classify({ source: "scheduler_job", job_name: bad });
       expect(d.task_family, String(bad)).toBe("UNKNOWN");
@@ -145,7 +146,7 @@ describe("classifyTaskFamily: ren, deterministisk, UNKNOWN er et gyldig svar", (
       expect(d.risk_ceiling).toBeNull();
       expect(d.learning_eligible).toBe(false);
     }
-    expect(new Set([...BRIEFING_JOBS, ...MAINTENANCE_JOBS]).size).toBe(28);
+    expect(new Set([...BRIEFING_JOBS, ...MAINTENANCE_JOBS]).size).toBe(29);
     expect([...MAINTENANCE_JOBS]).toEqual([...MAINTENANCE_JOBS].sort());
     for (const f of FINANCE_JOBS) expect(MAINTENANCE_JOBS, f).toContain(f);
     for (const h of HEALTH_JOBS) expect(MAINTENANCE_JOBS, h).toContain(h);

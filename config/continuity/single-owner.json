@@ -14,14 +14,15 @@
     { "id": "self_model", "label_no": "Selvmodell (EV-1: selvdiagnose, begrensninger, SLO)", "plan_ref": "JX-6, D-JX-16", "owner_component": "ev.self-model", "owner_gap": null, "proposed_owner": null },
     { "id": "goal_hierarchy", "label_no": "Målhierarki (EV-15: eier, business, SLO, oppgaver)", "plan_ref": "JX-6, D-JX-17", "owner_component": null, "owner_gap": "EV-15 har ingen skjerv i programindeksen; foreslått komponent ev.goal-hierarchy (planlagt, HF2)", "proposed_owner": "ev.goal-hierarchy" },
     { "id": "expert_regime", "label_no": "Ekspertregime (EX-pakker, -register og -ruting, med EV-3, EV-4 og EV-10)", "plan_ref": "JX-7, D-JX-18", "owner_component": "ex.expert-registry", "owner_gap": null, "proposed_owner": null },
-    { "id": "event_transport", "label_no": "Hendelsestransport (konvolutt, utboks, typeregister)", "plan_ref": "§1, D-JX-02", "owner_component": "core.event-transport", "owner_gap": null, "proposed_owner": null }
+    { "id": "event_transport", "label_no": "Hendelsestransport (konvolutt, utboks, typeregister)", "plan_ref": "§1, D-JX-02", "owner_component": "core.event-transport", "owner_gap": null, "proposed_owner": null },
+    { "id": "outcome_evidence", "label_no": "Utfalls- og evidenslager (EV-11: eksperimentdesign, beslutning, handling, observasjon og påstandsvakt)", "plan_ref": "EV-11, PCF-2-04", "owner_component": "ev.outcome-ledger", "owner_gap": null, "proposed_owner": null }
   ],
   "jx_bases": {
     "jx.commitments": ["ua.conversation-graph"],
     "jx.continuity-audit": ["program.canonical-index"],
     "jx.control-center": ["ua.control-center"],
     "jx.crm-calls": ["ua.business", "ua.comms"],
-    "jx.impact-ledger": ["ua.executive"],
+    "jx.impact-ledger": ["ev.outcome-ledger", "ua.executive"],
     "jx.knowledge-gap-workspace": ["ua.knowledge"],
     "jx.resilience": ["core.tasks", "core.watchdog"]
   },

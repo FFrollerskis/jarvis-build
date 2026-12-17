@@ -3,7 +3,7 @@ import os from "node:os";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
 import type { Observation, ObservationReader } from "@jarvis/executive";
-import { describeSchedulerProblem, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { describeSchedulerProblem, describeSchedulerSkip, readSchedulerHealth } from "@jarvis/tool-gateway";
 import { observeBackupStatus, type BackupStatusRead } from "./backup-status.ts";
 import { readWatchdogObservation, type WatchdogRunSource } from "./watchdog-status.ts";
 
@@ -119,27 +119,33 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
     /**
      * D-443: daglige bakgrunnsjobber (`DailyScheduler` -> `scheduler_state`, global tabell uten tenant-RLS - derfor poolen direkte). DOWN når dagens (eller
      * gårsdagens) arbeid er TAPT (ga opp / ikke fullført), DEGRADED når et nytt forsøk er planlagt eller en claim henger. Ingen rader = UNKNOWN, aldri «frisk».
+     * WP-SECFIX4 (F5): en daglig kjøring nødbremsen hoppet over (`health.skipped`) er ikke en feil og ikke «alt OK»: uten andre problemer er svaret DEGRADED med jobbene navngitt; med et ekte problem følger statusen problemet, og de hoppede nevnes i tillegg.
      */
     async scheduled_jobs(): Promise<Observation> {
       const at = iso(now());
       const health = await readSchedulerHealth(deps.pool);
+      const skipped = health.skipped ?? [];
       const count = (kind: string) => health.problems.filter((p) => p.kind === kind).length;
       const lostCritical = health.problems.some((p) => (p.kind === "gave_up" || p.kind === "lost_previous_day") && !p.best_effort);
       const data = {
         jobs_seen: health.jobs_seen, completed: health.completed,
         gave_up: count("gave_up"), lost_previous_day: count("lost_previous_day"), retry_pending: count("retry_pending"), stalled: count("stalled"),
-        best_effort: health.problems.filter((p) => p.best_effort).length
+        best_effort: health.problems.filter((p) => p.best_effort).length,
+        ...(skipped.length > 0 ? { skipped: skipped.length } : {})
       };
       if (health.jobs_seen === 0) {
         return { status: "UNKNOWN", source: "scheduler_state", observed_at: null, detail: "Ingen daglige jobber har kjørt i dag eller i går (nylig oppstart?) - ingen måling." };
       }
+      const skippedShown = skipped.slice(0, 4).map(describeSchedulerSkip).join("; ") + (skipped.length > 4 ? ` (+${skipped.length - 4} til)` : "");
       if (health.problems.length === 0) {
-        return { status: "OK", source: "scheduler_state", observed_at: at, detail: `${health.completed} av ${health.jobs_seen} daglige jobber er fullført, ingen feil.`, data };
+        if (skipped.length === 0) return { status: "OK", source: "scheduler_state", observed_at: at, detail: `${health.completed} av ${health.jobs_seen} daglige jobber er fullført, ingen feil.`, data };
+        return { status: "DEGRADED", source: "scheduler_state", observed_at: at, detail: `${health.completed} av ${health.jobs_seen} daglige jobber er fullført; ${skipped.length} hoppet over av nødbremsen: ${skippedShown}.`, data };
       }
       const shown = health.problems.slice(0, 4).map(describeSchedulerProblem).join("; ");
       const more = health.problems.length > 4 ? ` (+${health.problems.length - 4} til)` : "";
+      const skippedTail = skipped.length === 0 ? "" : ` I tillegg ${skipped.length} hoppet over av nødbremsen: ${skippedShown}.`;
       // D-445: kun tap i KRITISKE jobber er DOWN; jobber som avhenger av eierens PC (BEST_EFFORT_JOBS) gir DEGRADED selv om de ga opp.
-      return { status: lostCritical ? "DOWN" : "DEGRADED", source: "scheduler_state", observed_at: at, detail: `${health.problems.length} daglige jobber har problemer: ${shown}${more}.`, data };
+      return { status: lostCritical ? "DOWN" : "DEGRADED", source: "scheduler_state", observed_at: at, detail: `${health.problems.length} daglige jobber har problemer: ${shown}${more}.${skippedTail}`, data };
     },
 
     async errors(): Promise<Observation> {

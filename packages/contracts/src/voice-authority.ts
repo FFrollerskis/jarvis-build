@@ -47,14 +47,15 @@ import { MemorySpaceAuthoritySchema, type MemorySpaceAuthority } from "./speech.
 /**
  * Enhetsbeviset klienten legger fram. Nøyaktig de to feltene den EKSISTERENDE
  * `DeviceService`-challenge-/respons-flyten allerede bruker
- * (`POST /devices/challenge` → signér nonce med den registrerte enhetsnøkkelen)
+ * (`POST /devices/challenge` med formålet `voice_session` → signér den domeneskilte
+ * meldingen (`buildDeviceProofMessage`) med den registrerte enhetsnøkkelen)
  * - ingen ny kryptomekanisme, ingen ny nøkkelhåndtering.
  */
 export const VoiceDeviceProofSchema = z
   .object({
-    /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge()`. */
+    /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge(deviceId, "voice_session")`. */
     challenge: z.string().min(1),
-    /** Base64-signatur over nonce-en, laget med enhetens private nøkkel. */
+    /** Base64-signatur over den domeneskilte meldingen for formålet `voice_session` (ikke den rå nonce-en), laget med enhetens private nøkkel. */
     signature: z.string().min(1)
   })
   .strict();

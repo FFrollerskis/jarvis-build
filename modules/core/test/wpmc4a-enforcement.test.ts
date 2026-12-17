@@ -172,11 +172,11 @@ describe("A: utstedelse", () => {
     const voice = new VoiceSessionAuthority(s.deps);
     const okChannel = await channel.authorize("web", deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device));
     expect(okChannel.ok).toBe(true);
-    const okVoice = await voice.authorize(deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device));
+    const okVoice = await voice.authorize(deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device, "business", "voice_session"));
     expect(okVoice.ok).toBe(true);
     await limit(s);
     expect(await channel.authorize("web", deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device))).toEqual({ ok: false, reason: "reauthorization_required" });
-    expect(await voice.authorize(deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device))).toEqual({ ok: false, reason: "reauthorization_required" });
+    expect(await voice.authorize(deviceProofFor(s.svc.devices, s.cast, s.org.tenant, s.org.device, "business", "voice_session"))).toEqual({ ok: false, reason: "reauthorization_required" });
   });
 });
 

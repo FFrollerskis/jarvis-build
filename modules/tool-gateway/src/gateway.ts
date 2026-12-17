@@ -543,6 +543,12 @@ export interface ToolDefinition {
    */
   step_up_required?: boolean;
   /**
+   * WP-SECFIX1 (F1-3, L3 c): transporten til denne definisjonen KALLER en klasse D-handling via `gateway.execute` (f.eks. `support.reply` som nøster `email.send`). For en suveren eier gir klasse D ALLOW uten godkjenningsobjekt,
+   * så det ytre kallets bekreftelse er den eneste kontrollen over den nøstede handlingen - en slik definisjon kan derfor ALDRI stå på en modellflate (inkludert chattens handlingsnivå). Håndheves av `assertManifestInvariants`;
+   * en statisk vakt (`secfix1-nested-class-d-guard.test.ts`) krever at hver definisjon med et nøstet klasse D-kall er erklært her.
+   */
+  nests_class_d?: boolean;
+  /**
    * WP-F1 (review F8): CONNECTOR-id-ene (f.eks. `stripe`, `vipps`, `fiken`, `neonomics`) en frys skal gjelde for, utledet av den LØSTE credential-referansen. Frys-sjekken (`isFrozenDurable`)
    * gjaldt bare `tool_id` (namespacet `finance`/`finance_stripe`/`finance_vipps`), så en eier som frøs connectoren `stripe` stoppet ikke pengehandlingene. Sjekkes både ved start og
    * på nytt rett før leverandørkallet. Utelatt = kun `tool_id` (uendret oppførsel for alle andre verktøy).
