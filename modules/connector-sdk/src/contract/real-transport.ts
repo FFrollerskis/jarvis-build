@@ -52,6 +52,7 @@ export interface WorldResponse {
 
 export interface WorldVendor {
   readonly id: string;
+  /** Endepunktene verdenen tjenes på: `vert` (kun `https` på standardporten 443) eller `vert:port` (kun `https` på den porten). En annen vert, `http:` eller en annen port er et brudd og når aldri verdenen. */
   readonly hosts: readonly string[];
   readonly pathPrefixes: readonly string[];
   /** undefined = leverandøren kjenner ikke forespørselen. */
@@ -133,6 +134,26 @@ const PRODUCTION_TRANSPORT_CLASSES: readonly TransportClass[] = [GithubTransport
 
 /** Nøyaktig en instans av `cls`: prototypen er `cls.prototype` (ikke en subklasse som kan overstyre atferd, og ikke et objekt som bare har en `constructor`-egenskap). */
 const isExactInstance = (value: unknown, cls: { readonly prototype: object }): boolean => typeof value === "object" && value !== null && Object.getPrototypeOf(value) === cls.prototype;
+
+/** Et endepunkt verdenen tjenes på, som vert og port slik `URL` normaliserer dem (liten bokstav, standardporten utelatt). */
+interface Endpoint { readonly host: string; readonly port: string }
+
+/** `vert` betyr `https` på 443; `vert:port` betyr `https` på den porten. */
+function endpointOf(entry: string): Endpoint {
+  const at = entry.lastIndexOf(":");
+  return at === -1 ? { host: entry, port: "443" } : { host: entry.slice(0, at), port: entry.slice(at + 1) };
+}
+
+/** Tjenes kallet av verdenen? Bare `https:` mot en registrert vert OG port (en URL uten port er 443). */
+function isServed(endpoints: readonly Endpoint[], url: URL): boolean {
+  const port = url.port === "" ? "443" : url.port;
+  return url.protocol === "https:" && endpoints.some((e) => e.host === url.hostname && e.port === port);
+}
+
+/** Navnet på et avvist endepunkt i brudd og feilmelding: bare verten for `https` på standardporten, ellers skjema og port også. Aldri sti, søk eller brukerinfo. */
+function egressLabel(url: URL): string {
+  return url.protocol === "https:" && url.port === "" ? url.hostname : `${url.protocol}//${url.host}`;
+}
 
 export interface RealTransportBridgeConfig {
   manifest: ConnectorManifest;
@@ -456,6 +477,7 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
   const identityList = Object.values(config.identities);
   const tenants = [...new Set(identityList.map((i) => i.tenant_id))];
 
+  const endpoints = world.hosts.map(endpointOf);
   const flights: Flight[] = [];
   const clock = new BridgeClock(flights, config.maxQuiesceMs ?? 20_000);
   const violationList: string[] = [];
@@ -493,10 +515,11 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
       requestRecords.push({ seq: mySeq, host: url.hostname, method, path: url.pathname, status: null, credential_in_header: false });
       throw new Error("real_transport_bridge_fetch_outside_flight");
     }
-    if (!world.hosts.includes(url.hostname)) {
-      violationList.push(`${method} ${url.hostname}`);
+    if (!isServed(endpoints, url)) {
+      const label = egressLabel(url);
+      violationList.push(`${method} ${label}`);
       requestRecords.push({ seq: mySeq, host: url.hostname, method, path: url.pathname, status: null, credential_in_header: false });
-      throw new Error(`real_transport_bridge_unregistered_host:${url.hostname}`);
+      throw new Error(`real_transport_bridge_unregistered_host:${label}`);
     }
     providerCallCount += 1;
     // Feilinjeksjonen treffer forespørselen kittet prøver. En lese-handling har bare lese-forespørsler og feiler på alle. En skrive-handling prøves på SKRIVINGEN: gatewayens preflight-/readback-lesinger (GET) svarer normalt, ellers ville en 5xx eller et
