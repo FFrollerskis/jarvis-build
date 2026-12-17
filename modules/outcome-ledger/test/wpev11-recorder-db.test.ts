@@ -18,6 +18,12 @@ vi.mock("../src/causality.ts", async (importOriginal) => {
   return { ...actual, validateDesign: vi.fn(actual.validateDesign) };
 });
 
+// Skrivefunksjonen for observasjoner pakkes inn på samme måte (delegerer til den ekte): R07-testene beviser at KODENS egen sjekk avviser FØR noe forsøkes skrevet, og ikke først når databasens tvilling (trigger OL003 eller fremmednøkkelen) gjør det.
+vi.mock("../src/store.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/store.ts")>();
+  return { ...actual, insertObservation: vi.fn(actual.insertObservation) };
+});
+
 let db: LedgerDb;
 /** Skriveren bundet til vekst-projektoren (standardkonteksten `ctx()`), og skriveren bundet til eierens inngang (F-A5): kilden er instansens, aldri kallerens påstand. */
 let recorder: OutcomeRecorder;
@@ -414,6 +420,60 @@ describe("forelder- og designsjekk", () => {
     expect(reason(await recorder.recordObservation(c, observationInput(decControl.id, two.id, "control", { idempotency_key: k("obs") })))).toBe("design_invalid");
     // metoden må være eksperimentets
     expect(reason(await recorder.recordObservation(c, observationInput(dec2.id, two.id, "variant_b", { idempotency_key: k("obs"), method: "holdout" })))).toBe("design_invalid");
+  });
+
+  // R07 (testhull, koden var riktig): skrivestien avviser en observasjon når `decision.experiment_id !== i.experiment_id || decision.arm !== i.arm_key`. Databasen binder det samme (armen i triggeren OL003, eksperimentet i fremmednøkkelen), og et avvik i BARE ÉTT av de to felt var ikke testet:
+  // da kunne `||` bli `&&` (eller en av sidene falle bort) uten at noe feilet, fordi databasen tok det. Koden skal avvise FØR en skriving forsøkes, med koden `design_invalid`. Armavviket gir den samme koden fra databasen (OL003), så der er det skriveforsøket som skiller; eksperimentavviket gir `parent_not_found` fra fremmednøkkelen.
+  it("R07: riktig eksperiment men FEIL arm gir design_invalid fra koden: ingen rad, ingen skriveforsøk, revidert avslag", async () => {
+    const c = ctx();
+    const experiment = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), treatment_arm_keys: ["variant_b", "variant_c"], registered_at: TIMES.registered, status: "closed" }))).record;
+    const onB = must(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec") }))).record;
+    const onControl = must(await recorder.recordDecision(c, decisionInput(experiment.id, "control", { idempotency_key: k("dec") }))).record;
+    const insert = vi.mocked(store.insertObservation);
+    // positiv kontroll: den riktige observasjonen når skrivestien (spionen er levende og fixturen er gyldig), så avslagene under skyldes armen
+    insert.mockClear();
+    must(await recorder.recordObservation(c, observationInput(onB.id, experiment.id, "variant_b", { idempotency_key: k("obs") })));
+    expect(insert).toHaveBeenCalledTimes(1);
+    insert.mockClear();
+    const rowsBefore = await total();
+    const deniedBefore = (await auditRows("outcome_ledger.write_denied")).length;
+    // samme eksperiment i begge tilfeller; observasjonens arm er en ANNEN gyldig behandlingsarm enn beslutningens (b mot c), og en behandlingsarm mot en beslutning på kontrollarmen
+    expect(reason(await recorder.recordObservation(c, observationInput(onB.id, experiment.id, "variant_c", { idempotency_key: k("obs") })))).toBe("design_invalid");
+    expect(reason(await recorder.recordObservation(c, observationInput(onControl.id, experiment.id, "variant_b", { idempotency_key: k("obs") })))).toBe("design_invalid");
+    expect(insert, "koden skal avvise før noe forsøkes skrevet").not.toHaveBeenCalled();
+    expect(await total()).toBe(rowsBefore);
+    const denied = (await auditRows("outcome_ledger.write_denied")).slice(deniedBefore);
+    expect(denied.map((r) => [r.action, r.reason])).toEqual([["record_observation", "design_invalid"], ["record_observation", "design_invalid"]]);
+  });
+
+  it("R07: riktig arm men FEIL eksperiment-id gir design_invalid fra koden (ikke parent_not_found fra fremmednøkkelen): ingen rad, ingen skriveforsøk; arm uten eksperiment-id (og omvendt) stoppes allerede av zod som invalid_input", async () => {
+    const c = ctx();
+    // to like eksperimenter (samme arm, metode, primærmetrikk og vindu, hver sin id): ingen annen sjekk i skrivestien kan avvise observasjonen, bare likheten mellom beslutningens og observasjonens eksperiment
+    const first = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: "closed" }))).record;
+    const second = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: "closed" }))).record;
+    expect(second.id).not.toBe(first.id);
+    const decision = must(await recorder.recordDecision(c, decisionInput(first.id, "variant_b", { idempotency_key: k("dec") }))).record;
+    const insert = vi.mocked(store.insertObservation);
+    // positiv kontroll: den samme observasjonen mot beslutningens eget eksperiment lykkes
+    insert.mockClear();
+    must(await recorder.recordObservation(c, observationInput(decision.id, first.id, "variant_b", { idempotency_key: k("obs") })));
+    expect(insert).toHaveBeenCalledTimes(1);
+    insert.mockClear();
+    const rowsBefore = await total();
+    const deniedBefore = (await auditRows("outcome_ledger.write_denied")).length;
+    // riktig arm, men det ANDRE eksperimentet (som også har armen): koden avviser med design_invalid
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, second.id, "variant_b", { idempotency_key: k("obs") })))).toBe("design_invalid");
+    expect(insert, "koden skal avvise før noe forsøkes skrevet").not.toHaveBeenCalled();
+    expect(await total()).toBe(rowsBefore);
+    const denied = (await auditRows("outcome_ledger.write_denied")).slice(deniedBefore);
+    expect(denied.map((r) => [r.action, r.reason])).toEqual([["record_observation", "design_invalid"]]);
+    // «manglende» eksperiment-id med riktig arm (og eksperiment-id uten arm) er ingen form skrivestien ser: zod krever begge eller ingen, og avviser det før kodens vakt
+    const armOnly = { ...observationInput(decision.id, undefined, undefined, { idempotency_key: k("obs"), method: "none" }), arm_key: "variant_b" };
+    const experimentOnly = { ...observationInput(decision.id, undefined, undefined, { idempotency_key: k("obs"), method: "none" }), experiment_id: first.id };
+    expect(reason(await recorder.recordObservation(c, armOnly))).toBe("invalid_input");
+    expect(reason(await recorder.recordObservation(c, experimentOnly))).toBe("invalid_input");
+    expect(insert).not.toHaveBeenCalled();
+    expect(await total()).toBe(rowsBefore);
   });
 
   it("supersedes må peke på en observasjon i SAMME beslutning", async () => {
