@@ -1,0 +1,928 @@
+{
+  "schema": "jarvis.retrieval-register/1",
+  "wp": "WP-MC8b",
+  "description": "Register over ALLE retrieval-innganger (kode som leser lagret innhold og gir det videre til en kaller, en kontekst eller et verktoy) i skannede kilderoter. Hver inngang er WIRED (valideres mot forespurt tenant/space/person FOER retur via RetrievalGuard, @jarvis/core) eller PARTIAL (kun RLS + eksplisitt SQL-filter, med grunn og oppfolging). Guard-testen modules/core/test/mc8b-retrieval-register.test.ts feiler paa en NY lesing som ikke er fort hit eller hvitelistet, paa en guard-literal uten register-rad, og paa en WIRED-rad uten literal i kilden eller uten eksisterende test. Takene for PARTIAL og hvitelisten ligger i testkoden (bare krymping uten bevisst endring). Nye roter legges til i scan.roots/scan.files.",
+  "scan": {
+    "roots": [
+      "modules/memory/src",
+      "modules/knowledge/src",
+      "modules/vision/src",
+      "modules/conversation-graph/src",
+      "modules/context/src",
+      "apps/api/src",
+      "modules/erasure/src"
+    ],
+    "files": [
+      "modules/core/src/services/context-builder.ts",
+      "modules/core/src/services/message-store.ts",
+      "apps/api/src/control-center/memory.ts"
+    ]
+  },
+  "entries": [
+    {
+      "id": "memory:MemoryRetriever.search",
+      "kind": "retriever",
+      "file": "modules/memory/src/retriever.ts",
+      "symbols": ["MemoryRetriever.search"],
+      "guard_entries": ["memory:MemoryRetriever.search", "memory:MemoryRetriever.search#versions", "memory:MemoryRetriever.search#versions_item", "memory:MemoryRetriever.search#conflict_versions", "memory:MemoryRetriever.search#final"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "memory:MemoryRetriever.contextWithMeta",
+      "kind": "retriever",
+      "file": "modules/memory/src/retriever.ts",
+      "symbols": ["MemoryRetriever.contextWithMeta"],
+      "guard_entries": ["memory:MemoryRetriever.contextWithMeta", "memory:MemoryRetriever.contextWithMeta#profile", "memory:MemoryRetriever.contextWithMeta#upcoming", "memory:MemoryRetriever.contextWithMeta#sensitivity"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "memory:MemoryExporter",
+      "kind": "export",
+      "file": "modules/memory/src/export.ts",
+      "symbols": ["MemoryExporter.exportAll", "MemoryExporter.exportSpace"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: eierens menneskelesbare eksport (backup-visning) leser memory_items/decisions/commitments/messages/memory_versions UTEN eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake. Resultatet skrives til lokal disk, ikke til en kaller.",
+      "followup": "Legg tenant_id/memory_space_id i de fem SELECT-ene og koble RetrievalGuard (liten endring, trenger eksport-test med to tenanter).",
+      "tests": []
+    },
+    {
+      "id": "memory:MemoryJsonExporter",
+      "kind": "export",
+      "file": "modules/memory/src/export-json.ts",
+      "symbols": ["MemoryJsonExporter.export", "MemoryJsonExporter.select", "OWN_ITEMS", "SPACE_SECTIONS"],
+      "guard_entries": [],
+      "scope": ["tenant", "space", "person"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY (WP-H3, lagt til ved flettingen av main): eierens versjonerte JSON-eksport (kontrollsenterruten) leser med eksplisitt tenant_id-filter i hver SELECT, ett memory space om gangen under RLS, og personscope kun for identitetens egen person; radene valideres ikke mot tenant/space/person FOER de havner i eksporten, og eksporten returnerer innhold til eieren.",
+      "followup": "Koble RetrievalGuard (admit per seksjon, tenant/space/person) i MemoryJsonExporter.export, med en eksporttest der en fremmed rad fjernes og gir en revisjonsrad.",
+      "tests": []
+    },
+    {
+      "id": "memory:compileMemoryProfile",
+      "kind": "retriever",
+      "file": "modules/memory/src/profile.ts",
+      "symbols": ["compileMemoryProfile"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY: profilen kompileres fra eksplisitt tenant/space-filtrerte lesinger, men raden valideres ikke foer den blir tekst. Retriever-grenen (contextWithMeta#profile) er WIRED; selve kompilatoren er det ikke.",
+      "followup": "Koble RetrievalGuard i compileMemoryProfile (samme form som contextWithMeta#profile).",
+      "tests": []
+    },
+    {
+      "id": "memory:MemoryWriter.listProposals",
+      "kind": "retriever",
+      "file": "modules/memory/src/memory-writer.ts",
+      "symbols": ["MemoryWriter.listProposals"],
+      "guard_entries": [],
+      "scope": ["tenant", "space", "person"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY: SQL-en filtrerer eksplisitt paa tenant, space og eier-person (+ RLS), men raden valideres ikke foer retur. Eksponert som verktoyet memory.list_proposals.",
+      "followup": "Koble RetrievalGuard med personOf = owner_person_id (kolonnenavnene avviker fra standardfeltene).",
+      "tests": []
+    },
+    {
+      "id": "knowledge:KnowledgeRetriever.search",
+      "kind": "retriever",
+      "file": "modules/knowledge/src/retriever.ts",
+      "symbols": ["KnowledgeRetriever.search"],
+      "guard_entries": ["knowledge:KnowledgeRetriever.search"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "knowledge:KnowledgeRetriever.searchHits",
+      "kind": "retriever",
+      "file": "modules/knowledge/src/retriever.ts",
+      "symbols": ["KnowledgeRetriever.searchHits"],
+      "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#details"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "knowledge:entity-graph.documentsMentioning",
+      "kind": "retriever",
+      "file": "modules/knowledge/src/entity-graph.ts",
+      "symbols": ["documentsMentioning"],
+      "guard_entries": ["knowledge:entity-graph.documentsMentioning"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "knowledge:entity-graph.loadEntitiesForDocuments",
+      "kind": "retriever",
+      "file": "modules/knowledge/src/entity-graph.ts",
+      "symbols": ["loadEntitiesForDocuments"],
+      "guard_entries": ["knowledge:entity-graph.loadEntitiesForDocuments", "knowledge:entity-graph.loadEntitiesForDocuments#entity"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "knowledge:ClaimVerificationService.getClaim",
+      "kind": "retriever",
+      "file": "modules/knowledge/src/claim-service.ts",
+      "symbols": ["ClaimVerificationService.getClaim"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY: paastandsraden og evidensen leses med eksplisitt tenant/space-filter (+ RLS) men valideres ikke foer retur. Eksponert som verktoyet knowledge.get_claim_status.",
+      "followup": "Koble RetrievalGuard paa getClaim (claim-rad + evidens-rader).",
+      "tests": []
+    },
+    {
+      "id": "vision:VisionService.getRetentionPolicy",
+      "kind": "service",
+      "file": "modules/vision/src/service.ts",
+      "symbols": ["VisionService.getRetentionPolicy"],
+      "guard_entries": ["vision:VisionService.getRetentionPolicy"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionService.listRooms",
+      "kind": "service",
+      "file": "modules/vision/src/service.ts",
+      "symbols": ["VisionService.listRooms"],
+      "guard_entries": ["vision:VisionService.listRooms"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionService.findBySourceEvent",
+      "kind": "service",
+      "file": "modules/vision/src/service.ts",
+      "symbols": ["VisionService.findBySourceEvent"],
+      "guard_entries": ["vision:VisionService.findBySourceEvent"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionService.getRecentEvents",
+      "kind": "service",
+      "file": "modules/vision/src/service.ts",
+      "symbols": ["VisionService.getRecentEvents"],
+      "guard_entries": ["vision:VisionService.getRecentEvents"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionService.getLastSeen",
+      "kind": "service",
+      "file": "modules/vision/src/service.ts",
+      "symbols": ["VisionService.getLastSeen"],
+      "guard_entries": ["vision:VisionService.getLastSeen"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionCameraService.getCamera",
+      "kind": "service",
+      "file": "modules/vision/src/cameras.ts",
+      "symbols": ["VisionCameraService.getCamera"],
+      "guard_entries": ["vision:VisionCameraService.getCamera"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionCameraService.listCameras",
+      "kind": "service",
+      "file": "modules/vision/src/cameras.ts",
+      "symbols": ["VisionCameraService.listCameras"],
+      "guard_entries": ["vision:VisionCameraService.listCameras"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionCameraService.listEnabledForPolling",
+      "kind": "service",
+      "file": "modules/vision/src/cameras.ts",
+      "symbols": ["VisionCameraService.listEnabledForPolling"],
+      "guard_entries": ["vision:VisionCameraService.listEnabledForPolling"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionInventoryService.list",
+      "kind": "service",
+      "file": "modules/vision/src/inventory.ts",
+      "symbols": ["VisionInventoryService.list"],
+      "guard_entries": ["vision:VisionInventoryService.list"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionEmbeddingService.searchObjects",
+      "kind": "retriever",
+      "file": "modules/vision/src/embeddings.ts",
+      "symbols": ["VisionEmbeddingService.searchObjects"],
+      "guard_entries": ["vision:VisionEmbeddingService.searchObjects"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionLastSeenService.whereLastSeen",
+      "kind": "retriever",
+      "file": "modules/vision/src/last-seen.ts",
+      "symbols": ["VisionLastSeenService.exactSightings"],
+      "guard_entries": ["vision:VisionLastSeenService.whereLastSeen"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionSnapshotService.getMetadata",
+      "kind": "service",
+      "file": "modules/vision/src/snapshots.ts",
+      "symbols": ["VisionSnapshotService.getMetadata"],
+      "guard_entries": ["vision:VisionSnapshotService.getMetadata"],
+      "scope": ["tenant", "space", "person"],
+      "status": "WIRED",
+      "tests": ["modules/vision/test/mc8b-vision-retrieval-isolation.test.ts", "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "vision:VisionCaptureService.listPending",
+      "kind": "service",
+      "file": "modules/vision/src/capture.ts",
+      "symbols": ["VisionCaptureService.listPending"],
+      "guard_entries": [],
+      "scope": ["tenant", "person"],
+      "status": "PARTIAL",
+      "reason": "RLS_SPACE_ONLY: SQL-en filtrerer eksplisitt paa tenant, person og enhet, men ikke paa space (kun RLS holder space), og raden valideres ikke. Kun metadata (id, kamera, utloep), ingen bilde.",
+      "followup": "Koble RetrievalGuard paa listPending (tenant + space + person).",
+      "tests": []
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.resolveIdentityByChannel",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.resolveIdentityByChannel"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.resolveIdentityByChannel"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.resolveIdentityByPhone",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.resolveIdentityByPhone"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.resolveIdentityByPhone"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.readIdentity",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.readIdentity"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.readIdentity"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.resolveEffectiveIdentity",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.resolveEffectiveIdentity", "ConversationGraphService.resolveEffectiveIdentityIn"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.resolveEffectiveIdentity"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.listChannelLinks",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.listChannelLinks"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.listChannelLinks"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.listLinksBySource",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.listLinksBySource"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.listLinksBySource"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.crossChannelCommitments",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.crossChannelCommitments"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.crossChannelCommitments"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.crossChannelCommitmentView",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.crossChannelCommitmentView", "ConversationGraphService.activeChannelReach", "ConversationGraphService.commitmentsForContacts"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.activeChannelReach", "conversation-graph:ConversationGraphService.commitmentsForContacts"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.crossChannelAttention",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.crossChannelAttention"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.crossChannelAttention"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "conversation-graph:ConversationGraphService.identityTimeline",
+      "kind": "service",
+      "file": "modules/conversation-graph/src/service.ts",
+      "symbols": ["ConversationGraphService.identityTimeline"],
+      "guard_entries": ["conversation-graph:ConversationGraphService.identityTimeline"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts", "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts"]
+    },
+    {
+      "id": "core:ContextBuilder.build",
+      "kind": "context",
+      "file": "modules/core/src/services/context-builder.ts",
+      "symbols": ["ContextBuilder.build"],
+      "guard_entries": ["core:ContextBuilder.build#open_tasks"],
+      "scope": ["tenant"],
+      "status": "WIRED",
+      "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "core:MessageStore.history",
+      "kind": "context",
+      "file": "modules/core/src/services/message-store.ts",
+      "symbols": ["MessageStore.history"],
+      "guard_entries": [],
+      "scope": ["tenant"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: spoerringen leser paa sesjons-id uten tenant-betingelse, og raden bærer ingen tenant-kolonne. SQL-teksten og spoerringsrekkefoelgen er pinnet som flagg-AV-paritet mot main (modules/core/test/wpn1-message-store-sql.test.ts), et grunnlag som ikke skal oppdateres i dette arbeidspakke-omfanget. Hullet er festet av en TRIPWIRE-test (mc8b-context-retrieval-isolation.test.ts).",
+      "followup": "Oppdater det pinnede grunnlaget (eierbeslutning) og koble RetrievalGuard med tenant_id i SELECT; snu TRIPWIRE-testen.",
+      "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "context:ContextEngine.getCurrentContext",
+      "kind": "context",
+      "file": "modules/context/src/service.ts",
+      "symbols": ["ContextEngine.getCurrentContext"],
+      "guard_entries": [],
+      "scope": ["tenant", "space", "person"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY: observasjonsraden hentes med eksplisitt tenant/person/space-filter (+ RLS), men valideres ikke foer retur.",
+      "followup": "Koble RetrievalGuard paa context_observations-lesingen.",
+      "tests": []
+    },
+    {
+      "id": "context:FamilyService.reads",
+      "kind": "service",
+      "file": "modules/context/src/family/service.ts",
+      "symbols": ["FamilyService.topology", "FamilyService.getCircle", "FamilyService.listInvitations", "FamilyService.listShares", "FamilyService.readShared", "FamilyService.listDelegations", "FamilyService.listLists", "FamilyService.listItems", "FamilyService.listEvents"],
+      "guard_entries": [],
+      "scope": ["tenant", "person"],
+      "status": "PARTIAL",
+      "reason": "EXPLICIT_SQL_ONLY: alle lesingene filtrerer eksplisitt paa tenant_id (+ RLS); person-/rolleautorisasjon haandheves i kode (permissions.ts). Familiekretsen er innen EN tenant (ingen kryss-org-deling bygget, DA9). Raden valideres ikke foer retur.",
+      "followup": "Koble RetrievalGuard paa de ni lesingene (familie-tjenesten er 700 linjer med mange skrivestier; egen liten arbeidspakke).",
+      "tests": []
+    },
+    {
+      "id": "app:control-center.memory",
+      "kind": "owner-ui",
+      "file": "apps/api/src/control-center/memory.ts",
+      "symbols": ["readMemorySources", "readMemoryItems", "readMemoryProvenance", "readMemoryConflicts", "readErasure", "readGovernanceJournal", "readMemoryDataActivity"],
+      "guard_entries": [],
+      "scope": ["tenant"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: eierens Memory Center (kontrollsenter, egen autentisering) leser under tenant-RLS og er pinnet av wph1-memory-center-db-grunnlaget; radene valideres ikke foer retur. readMemoryDataActivity (WP-H3) leser kun tellere og tidspunkt fra audit_events (memory_data.*) med eksplisitt tenant_id-filter; aldri innhold.",
+      "followup": "Koble RetrievalGuard (tenant_id i SELECT) naar wph1-grunnlaget oppdateres.",
+      "tests": []
+    },
+    {
+      "id": "app:chat-jobs.read",
+      "kind": "owner-ui",
+      "file": "apps/api/src/chat-jobs.ts",
+      "symbols": ["ChatJobs.list", "ChatJobs.get", "ChatJobs.sweepDeliveries"],
+      "guard_entries": [],
+      "scope": ["tenant", "person"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: chat-jobber (maal/resultat) leses under tenant-RLS med eksplisitt eier-/tenantfilter i SQL; radene valideres ikke foer retur. Oppdaget av utvidet skanning (fiksrunde 1, F9).",
+      "followup": "Koble RetrievalGuard (tenant_id/person_id i SELECT) paa ChatJobs.list/get.",
+      "tests": []
+    },
+    {
+      "id": "app:evolution-source.memory",
+      "kind": "owner-ui",
+      "file": "apps/api/src/evolution-source.ts",
+      "symbols": ["memorySection"],
+      "guard_entries": [],
+      "scope": ["tenant"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: memorySection leser memory_items.content under tenant-RLS for evolusjonsgrunnlaget; ingen validering foer retur. Oppdaget av utvidet skanning (fiksrunde 1, F9).",
+      "followup": "Koble RetrievalGuard (tenant_id i SELECT) eller redusere til tellere.",
+      "tests": []
+    },
+    {
+      "id": "tool:memory.search",
+      "kind": "tool",
+      "file": "modules/tool-gateway/src/memory-transport.ts",
+      "symbols": ["MemorySearchTransport.invoke"],
+      "action": "search",
+      "delegates_to": ["memory:MemoryRetriever.search"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/mc8b-isolation-flow.test.ts"]
+    },
+    {
+      "id": "tool:memory.list_proposals",
+      "kind": "tool",
+      "file": "modules/tool-gateway/src/memory-transport.ts",
+      "symbols": ["MemorySearchTransport.invoke"],
+      "action": "list_proposals",
+      "delegates_to": ["memory:MemoryWriter.listProposals"],
+      "guard_entries": [],
+      "scope": ["tenant", "space", "person"],
+      "status": "PARTIAL",
+      "reason": "DELEGATES_TO_PARTIAL: verktoyet delegerer til MemoryWriter.listProposals (PARTIAL, se den).",
+      "followup": "Foelger listProposals.",
+      "tests": []
+    },
+    {
+      "id": "tool:knowledge.search",
+      "kind": "tool",
+      "file": "modules/tool-gateway/src/knowledge-transport.ts",
+      "symbols": ["KnowledgeSearchTransport.invoke"],
+      "action": "search",
+      "delegates_to": ["knowledge:KnowledgeRetriever.searchHits"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/mc8b-isolation-flow.test.ts"]
+    },
+    {
+      "id": "tool:knowledge.get_claim_status",
+      "kind": "tool",
+      "file": "modules/tool-gateway/src/knowledge-transport.ts",
+      "symbols": ["KnowledgeSearchTransport.invoke"],
+      "action": "get_claim_status",
+      "delegates_to": ["knowledge:ClaimVerificationService.getClaim"],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "PARTIAL",
+      "reason": "DELEGATES_TO_PARTIAL: verktoyet delegerer til ClaimVerificationService.getClaim (PARTIAL, se den).",
+      "followup": "Foelger getClaim.",
+      "tests": []
+    },
+    {
+      "id": "tool:conversation_graph.read",
+      "kind": "tool",
+      "file": "modules/conversation-graph/src/transport.ts",
+      "symbols": ["ConversationGraphTransport.invoke"],
+      "action": "resolve_identity",
+      "delegates_to": [
+        "conversation-graph:ConversationGraphService.resolveIdentityByChannel",
+        "conversation-graph:ConversationGraphService.readIdentity",
+        "conversation-graph:ConversationGraphService.resolveEffectiveIdentity",
+        "conversation-graph:ConversationGraphService.listChannelLinks",
+        "conversation-graph:ConversationGraphService.crossChannelCommitments",
+        "conversation-graph:ConversationGraphService.identityTimeline",
+        "conversation-graph:ConversationGraphService.crossChannelCommitmentView",
+        "conversation-graph:ConversationGraphService.crossChannelAttention"
+      ],
+      "guard_entries": [],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/mc8b-isolation-flow.test.ts"]
+    }
+  ],
+  "allowlist": [
+    {
+      "file": "modules/memory/src/memory-writer.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Skrivestien leser rader kun for aa avgjoere/utfoere en skriving (duplikatsjekk, naboer for ekstraksjon, versjonering, invalidering); ingen lest rad gis videre til en kaller utover identifikatorer den selv har opprettet.",
+      "symbols": ["MemoryWriter.persistEpisode", "MemoryWriter.invalidateBySubject", "MemoryWriter.relatedHints", "MemoryWriter.semanticNeighbours", "MemoryWriter.apply", "MemoryWriter.invalidate"]
+    },
+    {
+      "file": "modules/memory/src/summaries.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Daglig oppsummering leser episoder for aa avlede og skrive en oppsummering til samme tenant/space; ingen lesing returneres til en kaller.",
+      "symbols": ["SummaryService.generateDaily"]
+    },
+    {
+      "file": "modules/memory/src/vectors.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "Katalogsjekk av om pgvector finnes (ingen tenantdata).",
+      "symbols": ["hasPgVector"]
+    },
+    {
+      "file": "modules/memory/src/reembed-sweep.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Vedlikeholdssveip over kilde-tabellene (re-embedding); skriver embeddinger tilbake per rad, returnerer ingen innhold.",
+      "symbols": ["SOURCES"]
+    },
+    {
+      "file": "modules/memory/src/resensitize-sweep.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Sensitivitetssveip over alle tenanter (egen tenant-kontekst per runde); returnerer kun tellere.",
+      "symbols": ["runMemoryResensitizeSweepForAllTenants"]
+    },
+    {
+      "file": "modules/memory/src/retention-sweep.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Retensjonskandidater for sletting (id-er), brukt av sveipet selv.",
+      "symbols": ["findEpisodicCandidates"]
+    },
+    {
+      "file": "modules/knowledge/src/claim-service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Paastands-skrivestier (registrer, legg til evidens, forslag om promotering, laas) leser rader for aa validere og skrive; returnerer det de selv opprettet.",
+      "symbols": ["ClaimVerificationService.registerClaim", "ClaimVerificationService.addEvidence", "ClaimVerificationService.proposePromotion", "ClaimVerificationService.lockClaim"]
+    },
+    {
+      "file": "modules/knowledge/src/entity-graph.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Indeksering: erstatter dokumentlenker og rydder foreldreloese entiteter innen eksplisitt tenant/space; ingen lesing returneres.",
+      "symbols": ["replaceDocumentLinks", "pruneOrphanEntities"]
+    },
+    {
+      "file": "modules/knowledge/src/entity-indexer.ts",
+      "reason_code": "INGESTION_INTERNAL",
+      "justification": "Laster kjente entitetsnavn for tagging under ingest (intern, aldri et kallersvar). Cachen er et DA4-objekt (cache-register).",
+      "symbols": ["KnowledgeEntityIndexer.loadKnown"]
+    },
+    {
+      "file": "modules/knowledge/src/entity-llm.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "LLM-entitetspass over egne dokumenter; skriver entiteter/lenker, returnerer tellere.",
+      "symbols": ["KnowledgeLlmEntityPass.run"]
+    },
+    {
+      "file": "modules/knowledge/src/retention.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Retensjon og sletting av dokumenter med avledede rader; returnerer tellere.",
+      "symbols": ["deleteDocumentsWithDerived", "KnowledgeRetentionService.purgeExpired"]
+    },
+    {
+      "file": "modules/knowledge/src/retriever.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "Katalogsjekk av pgvector (ingen tenantdata).",
+      "symbols": ["KnowledgeRetriever.usesPgVector"]
+    },
+    {
+      "file": "modules/knowledge/src/sync-runner.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Leser siste synk-tidspunkt for planleggeren (en tidsstempelverdi).",
+      "symbols": ["KnowledgeSyncRunner.lastSyncedAt"]
+    },
+    {
+      "file": "modules/knowledge/src/sync.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Synk-skrivestien (hent, upsert, embed) leser eksisterende dokumentrader for aa avgjoere endring; returnerer en tellerrapport.",
+      "symbols": ["KnowledgeSyncService.sync", "KnowledgeSyncService.upsertOne", "KnowledgeSyncService.embedAndStore"]
+    },
+    {
+      "file": "modules/vision/src/cameras.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Kamera-oppdatering/fjerning leser raden for aa skrive/slette; returnerer boolsk/den oppdaterte raden etter skriving under samme tenant-/person-filter.",
+      "symbols": ["VisionCameraService.updateCamera", "VisionCameraService.removeCamera"]
+    },
+    {
+      "file": "modules/vision/src/capture.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Opptaksforesporsel og opplasting (skrivestier) leser eksisterende foresporsler for idempotens/tilstand.",
+      "symbols": ["VisionCaptureService.requestCapture", "VisionCaptureService.submitUpload"]
+    },
+    {
+      "file": "modules/vision/src/embeddings.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "Backfill av manglende embeddinger (id-er, skriver tilbake); returnerer en teller.",
+      "symbols": ["VisionEmbeddingService.backfillMissing"]
+    },
+    {
+      "file": "modules/vision/src/service.ts",
+      "reason_code": "CONFIG_SCALAR",
+      "justification": "Leser retensjonsvinduer som skalarer inne i en skrivetransaksjon (dager), samt innsetting med dedupe-oppslag; ingen rader gis videre.",
+      "symbols": ["VisionService.applyRetentionPolicy", "VisionService.retentionDaysInTransaction", "VisionService.snapshotRetentionDaysInTransaction", "VisionService.insertValidatedDetailed"]
+    },
+    {
+      "file": "modules/vision/src/snapshots.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "begin: kvote-/tilstandsoppslag foer lagring (skrivesti). reapTombstones: sletting av gravstein-rader (vedlikehold, DEFERRED: nokkeleierskap, se runbook).",
+      "symbols": ["VisionSnapshotService.begin", "VisionSnapshotService.reapTombstones"]
+    },
+    {
+      "file": "modules/conversation-graph/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Lenking, sammenslaaing og splitting leser identiteter/lenker under tenant-filter for aa validere og skrive (reversibel merge-historikk); returnerer det de selv skrev.",
+      "symbols": ["ConversationGraphService.linkChannelIdentityIn", "ConversationGraphService.linkExclusiveIdentifiers", "ConversationGraphService.restoreLinksBySource", "ConversationGraphService.mergeIdentities", "ConversationGraphService.splitMerge"]
+    },
+    {
+      "file": "modules/context/src/family/service.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Medlemskaps-/rolle-/delegeringssjekker og skrivestier (inviter, godta, del, delegér, legg til) leser rader under eksplisitt tenant-filter for aa autorisere eller skrive; de gir ikke lest innhold til en kaller.",
+      "symbols": ["FamilyService.activeMember", "FamilyService.isEnrolled", "FamilyService.requireDedicated", "FamilyService.bootstrapOwner", "FamilyService.invite", "FamilyService.loadInvitation", "FamilyService.loadInvitationFor", "FamilyService.acceptInvitation", "FamilyService.endMembership", "FamilyService.grantShare", "FamilyService.revokeShare", "FamilyService.grantDelegation", "FamilyService.revokeDelegation", "FamilyService.proveActingAs", "FamilyService.addListItem"]
+    },
+    {
+      "file": "modules/context/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Observasjonsskriving (fra sesjon/kalender) leser siste observasjon for aa avlede og skrive; returnerer det skrevne.",
+      "symbols": ["ContextEngine.recordDeviceObservationFromSession", "ContextEngine.recordMeetingObservationFromCalendar", "ContextEngine.writeObservation"]
+    },
+    {
+      "file": "modules/core/src/services/message-store.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "markRestricted oppdaterer en melding (restricted-flagg) etter oppslag; returnerer ingen rad.",
+      "symbols": ["MessageStore.markRestricted"]
+    },
+    {
+      "file": "modules/memory/src/memory-writer.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "promoteFromQuarantine oppdaterer en karantenert rad til autoritativt minne under eksplisitt tenant-filter og returnerer raden som ble skrevet (UPDATE ... RETURNING); ingen soke-/lesesti.",
+      "symbols": ["MemoryWriter.promoteFromQuarantine"]
+    },
+    {
+      "file": "modules/vision/src/cameras.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "registerCamera setter inn en kamerarad og returnerer den (INSERT ... RETURNING) under tenant-RLS; konfigurasjon, ikke bildeinnhold.",
+      "symbols": ["VisionCameraService.registerCamera"]
+    },
+    {
+      "file": "modules/vision/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "upsertRetention og createRoom skriver konfigurasjon (oppbevaring, rom) og returnerer raden som ble skrevet (RETURNING); ingen lesing av lagret innhold.",
+      "symbols": ["VisionService.upsertRetention", "VisionService.createRoom"]
+    },
+    {
+      "file": "modules/conversation-graph/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "revokeLinksBySource oppdaterer koblinger (revokert) og returnerer de berorte radene (UPDATE ... RETURNING) under tenant-filter; skrivesti.",
+      "symbols": ["ConversationGraphService.revokeLinksBySource"]
+    },
+    {
+      "file": "modules/context/src/family/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Skrivestier i familiemodulen (trekk tilbake/avslaa invitasjon, sett datatenant, opprett liste/hendelse, avkryss, avlys) returnerer raden som ble skrevet (RETURNING) under eksplisitt tenant-filter.",
+      "symbols": ["FamilyService.revokeInvitation", "FamilyService.declineInvitation", "FamilyService.setDataTenant", "FamilyService.createList", "FamilyService.setItemDone", "FamilyService.createEvent", "FamilyService.cancelEvent"]
+    },
+    {
+      "file": "apps/api/src/authority-v2-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "SCHEMA_PROBES er LIMIT 0-/katalogprober ved oppstart som sjekker at tabeller finnes; returnerer ingen rader.",
+      "symbols": ["SCHEMA_PROBES"]
+    },
+    {
+      "file": "apps/api/src/mc-security-events.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "assertSecurityEventSchema er en katalogprobe (pg_tables/kolonner) ved oppstart; ingen innhold.",
+      "symbols": ["assertSecurityEventSchema"]
+    },
+    {
+      "file": "apps/api/src/platform-vault-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "assertTenantRuntimeIsolatedFromPlatform er en katalog-/rettighetsprobe ved oppstart; ingen innhold.",
+      "symbols": ["assertTenantRuntimeIsolatedFromPlatform"]
+    },
+    {
+      "file": "apps/api/src/org-admin-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI (kjoert av plattformoperatoeren, ikke av en tenant-kaller) leser organisasjon/medlem for aa autorisere og vise status; returnerer ikke lagret innhold til en kontekst.",
+      "symbols": ["readOrg", "readMember", "status"]
+    },
+    {
+      "file": "apps/api/src/device-trust-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI for enhetstillit: status/setState leser og skriver tilstandsrader for aa vise eller endre tillit; ikke minne-/dokumentinnhold.",
+      "symbols": ["status", "setState"]
+    },
+    {
+      "file": "apps/api/src/authority-policy-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI: relationOf slaar opp en autorisasjonsrelasjon; ingen lagret innhold.",
+      "symbols": ["relationOf"]
+    },
+    {
+      "file": "apps/api/src/recovery-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI for gjenoppretting; leser/skriver gjenopprettingstilstand, ikke lagret innhold til en kaller.",
+      "symbols": ["runRecoveryCli"]
+    },
+    {
+      "file": "apps/api/src/company-lock-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling som leser konfigurasjon/laastilstand for selskapslaas; ingen lagret innhold.",
+      "symbols": ["startCompanyLock"]
+    },
+    {
+      "file": "apps/api/src/connections-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for tilkoblinger; leser tilkoblingskonfigurasjon, ikke lagret innhold.",
+      "symbols": ["startConnections"]
+    },
+    {
+      "file": "apps/api/src/device-trust-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for enhetstillit; konfigurasjon/tilstand, ikke innhold.",
+      "symbols": ["startDeviceTrust"]
+    },
+    {
+      "file": "apps/api/src/org-sessions-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for organisasjonssesjoner; sesjonstilstand, ikke lagret innhold.",
+      "symbols": ["startOrgSessions"]
+    },
+    {
+      "file": "apps/api/src/recovery-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for gjenoppretting; tilstand, ikke lagret innhold.",
+      "symbols": ["startRecovery"]
+    },
+    {
+      "file": "apps/api/src/vault-v2-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for hvelvet; leser metadata/tilstand, ikke hemmeligheter eller innhold til en kontekst.",
+      "symbols": ["startVaultV2"]
+    },
+    {
+      "file": "apps/api/src/ai-mesh-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "readUsage leser aggregert bruk (tellere/kostnad) for driftsvisning; ingen minne-, dokument- eller samtaleinnhold.",
+      "symbols": ["readUsage"]
+    },
+    {
+      "file": "apps/api/src/claude-budget-surfaces.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Budsjett-/bruksaggregater og varslingsnoekler (tellere, beloep); ingen lagret innhold.",
+      "symbols": ["readClaudeUsage", "readClaudeDecisionCounts", "ClaudeBudgetAlerter.sentKeys"]
+    },
+    {
+      "file": "apps/api/src/chat-jobs.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "isRestrictedOrigin og activeCount returnerer et flagg/en teller for en jobb; ikke innhold.",
+      "symbols": ["ChatJobs.isRestrictedOrigin", "ChatJobs.activeCount"]
+    },
+    {
+      "file": "apps/api/src/control-center/agent.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter-aggregater over artefakter (tellinger per art/total); aldri innhold.",
+      "symbols": ["ARTIFACT_TOTALS_SQL", "ARTIFACT_KINDS_SQL", "readAgentAggregates"]
+    },
+    {
+      "file": "apps/api/src/control-center/agents.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: aktive oppgaver (id/status/tidspunkt) og tellere; ikke oppgavens maal/resultat.",
+      "symbols": ["readActiveTasks", "readTaskCounts"]
+    },
+    {
+      "file": "apps/api/src/control-center/ai.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: rutings-/kostnadsaggregater per formaal; ingen prompt- eller svarinnhold.",
+      "symbols": ["readRoutingUsage", "readLastRoutePerPurpose", "readDelegationCost"]
+    },
+    {
+      "file": "apps/api/src/control-center/authority.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: autoritets-/enhets-/pausetilstand og ventende bekreftelser (metadata og tellere); ikke lagret innhold.",
+      "symbols": ["readDevices", "readAutonomy", "readDomainPauses", "readFinanceKillSwitch", "readPendingConfirmations"]
+    },
+    {
+      "file": "apps/api/src/control-center/evolution.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: evolusjonsregister og eierbeslutninger (styringsmetadata); ikke minneinnhold.",
+      "symbols": ["readLedger", "readOwnerDecisions"]
+    },
+    {
+      "file": "apps/api/src/control-center/finance.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: okonomiaggregater og -metadata (intensjoner, forbruk, avvik, leverandoerer, avstemming); ikke minne-/dokumentinnhold.",
+      "symbols": ["readIntents", "readSpend", "readAnomalies", "readVendorsAccounts", "readReconciliation"]
+    },
+    {
+      "file": "apps/api/src/control-center/integration.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: verktoy-/leverandoerkall og jobbstatus (tellere, status); ikke nyttelast.",
+      "symbols": ["readToolAudit", "readProviderCalls", "readJobs", "readMaintenance"]
+    },
+    {
+      "file": "apps/api/src/control-center/operations.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: driftsbok, jobber og kapasitet (tellere/storrelser); ingen innhold.",
+      "symbols": ["readRunbooks", "readAllJobs", "readDatabaseCapacity", "readQueueCapacity"]
+    },
+    {
+      "file": "apps/api/src/control-center/privacy-vision.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: oppbevaringsregler for vision (konfigurasjon); ikke bilder.",
+      "symbols": ["readVisionRetention"]
+    },
+    {
+      "file": "apps/api/src/control-center/privacy.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: antall rader per levende tabell og oppbevaringsetterslep (tellere); ikke innhold.",
+      "symbols": ["readLiveTables", "readRetentionBacklog"]
+    },
+    {
+      "file": "apps/api/src/control-center/security.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: sikkerhetsaggregater og revisjonstrigger-status (tellere/metadata).",
+      "symbols": ["readSecurityAggregates", "readAuditTrigger"]
+    },
+    {
+      "file": "apps/api/src/evolution-decisions.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Evolusjonsregisterets siste rad og forrige beslutning (styringsmetadata); ikke minneinnhold.",
+      "symbols": ["LATEST_LEDGER_ROW", "PREVIOUS_DECISION"]
+    },
+    {
+      "file": "apps/api/src/evolution-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Evolusjonskildens seksjoner for hendelser, forslag, kostnad og vedlikehold gir tellere og styringsmetadata; memorySection er egen PARTIAL-rad.",
+      "symbols": ["openIncidentCount", "proposalsSection", "costSection", "maintenanceSection"]
+    },
+    {
+      "file": "apps/api/src/follow-up-push.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "readPushLedgerRows leser push-regnskap (tidspunkt/antall) for oppfoelging; ikke innhold.",
+      "symbols": ["readPushLedgerRows"]
+    },
+    {
+      "file": "apps/api/src/infra-status-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Infrastatus (tilstand og tellere); ikke innhold.",
+      "symbols": ["createInfraStatusSource"]
+    },
+    {
+      "file": "apps/api/src/run-rate.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Driftsrate og vedlikehold uten finans: tellere/beloep; ikke innhold.",
+      "symbols": ["RunRateService.report", "RunRateService.maintenanceWithoutFinance"]
+    },
+    {
+      "file": "apps/api/src/self-model-readers.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Selvmodellens lesere gir tellere/styringsstatus, ikke lagret innhold.",
+      "symbols": ["buildSelfModelReaders"]
+    },
+    {
+      "file": "apps/api/src/slo-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "SLO-/datakvalitetstellere; ingen innhold.",
+      "symbols": ["createSloSource", "createDataQualityCounts"]
+    },
+    {
+      "file": "apps/api/src/value-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "VALUE_PROBES er telle-/verdiprober (aggregater); ikke innhold.",
+      "symbols": ["VALUE_PROBES"]
+    },
+    {
+      "file": "modules/erasure/src/context.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "tenantSpaces returnerer rom-id-er for sletteplanen; ikke innhold.",
+      "symbols": ["tenantSpaces"]
+    },
+    {
+      "file": "modules/erasure/src/erasure-service.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "verifyErasure teller gjenvaerende rader per tabell og returnerer tellere/id-er; aldri innhold.",
+      "symbols": ["ErasureService.verifyErasure"]
+    },
+    {
+      "file": "modules/erasure/src/plan.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson"]
+    }
+  ]
+}
