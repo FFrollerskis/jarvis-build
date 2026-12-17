@@ -105,7 +105,8 @@
       { "id": "modules/tool-gateway/src/class-c-pipeline.ts::ClassCPipeline.adapters", "key": "adapternøkkel" },
       { "id": "modules/tasks/src/worker.ts::InProcessWorker.handlers", "key": "agentprofil" },
       { "id": "modules/executive/src/control-center/registry.ts::ControlCenterRegistry.centers", "key": "senter-id" },
-      { "id": "modules/tool-gateway/src/turn-context.ts::<module>.toolIntentCache", "key": "tool_id (statisk hensikt per verktøy)" }
+      { "id": "modules/tool-gateway/src/turn-context.ts::<module>.toolIntentCache", "key": "tool_id (statisk hensikt per verktøy)" },
+      { "id": "modules/tool-gateway/src/credential-groups.ts::<module>.defaultGroups", "key": "credential-ref-navn (statisk konnektorregister; fylles én gang fra CONNECTOR_REGISTRY, aldri fra forespørsler)" }
     ] },
     { "reason_code": "PURE_FUNCTION_MEMO", "justification": "Memo av en ren funksjon av nøkkelen (tegnfolding, tidssoneformaterer); verdien avhenger ikke av org eller data.", "stores": [
       { "id": "modules/core/src/services/secret-scan-view.ts::<module>.foldCache", "key": "kodepunkt" },
