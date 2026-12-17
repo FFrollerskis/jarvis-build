@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as realFs from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_LIMITS, HARD_LIMITS, ToolError, canonicalJson, isSafeDisplayPath } from "../crm-common.mjs";
-import { buildInventory, resolveLimits, validateInventory } from "../crm-inventory.mjs";
+import { buildInventory, linesAt, resolveLimits, validateInventory } from "../crm-inventory.mjs";
 import { getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, pseudo, snapshot, writeTree } from "./helpers.mjs";
 
 /**
@@ -729,6 +730,136 @@ describe("moduler, manifester, rammeverk og lisenser", () => {
     writeTree(w.src, { "package.json": "{}\n", "src/main.js~": "a\n", "scratch~/n.txt": "b\n", "src/ok.js": "c\n", "tilde~mid/x.js": "d\n" });
     const inv = await inventoryOf(w.src);
     expect(inv.modules[0].possibly_retired).toEqual(["scratch~", "src/main.js~"]);
+  });
+});
+
+describe("linesAt: lineær tid og byte-lik utdata med den opprinnelige (kvadratiske) modellen (fiksrunde 1, F3)", () => {
+  /** Den opprinnelige modellen fra før fiksrunden: ett indexOf-kall per treff, så en enkelt lang linje med mange treff ga kvadratisk tid. */
+  const legacy = (text, offsets) => {
+    const out = [];
+    let line = 1;
+    let pos = 0;
+    for (const off of offsets) {
+      let nl = text.indexOf("\n", pos);
+      while (nl !== -1 && nl < off) {
+        line += 1;
+        pos = nl + 1;
+        nl = text.indexOf("\n", pos);
+      }
+      out.push(line);
+    }
+    return out;
+  };
+  /** Definisjonen: 1 + antall linjeskift FØR forskyvet. */
+  const oracle = (text, offsets) => offsets.map((off) => text.slice(0, off).split("\n").length);
+  const SAMPLES = [
+    ["tom tekst uten treff", "", []],
+    ["tom tekst med ett treff i 0", "", [0]],
+    ["én linje med flere treff på samme linje", "aaa bbb ccc ddd", [0, 4, 8, 12]],
+    ["tomme linjer", "\n\n\nabc\n\n", [0, 1, 2, 3, 5, 6, 7]],
+    ["CRLF", "a\r\nb\r\n\r\nc", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]],
+    ["sluttlinje uten linjeskift", "x\ny\nz", [0, 2, 4]],
+    ["linjeskift sist og treff etter det", "x\ny\n", [0, 2, 4]],
+    ["forskyv nøyaktig på linjeskiftet og rett etter det", "ab\ncd\nef", [2, 3, 5, 6]],
+    ["samme forskyv flere ganger", "a\nb\nc", [3, 3, 3]],
+    ["flerbyte-tegn og surrogatpar (forskyv i UTF-16-enheter)", "é\n😀 x\n😀😀\nz", [0, 2, 3, 4, 5, 8, 9, 10, 12]],
+    ["forskyv utenfor teksten", "a\nb", [5, 99]]
+  ];
+
+  it.each(SAMPLES)("%s: samme linjenumre som før og som definisjonen", (_name, text, offsets) => {
+    expect(linesAt(text, offsets)).toEqual(legacy(text, offsets));
+    expect(linesAt(text, offsets)).toEqual(oracle(text, offsets));
+  });
+
+  it("forskyv som ikke stiger gir det samme som før (modellen er ikke avhengig av at kalleren sorterer)", () => {
+    const text = "a\nb\nc\nd\ne";
+    for (const offsets of [[6, 0, 4, 2], [8, 8, 0, 8], [3, 2, 1, 0]]) expect(linesAt(text, offsets)).toEqual(legacy(text, offsets));
+  });
+
+  it("tilfeldige tekster og stigende forskyv: 400 tilfeller, alltid som før og som definisjonen", () => {
+    let x = 20260117;
+    const next = (n) => {
+      x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+      return (x >>> 8) % n;
+    };
+    const alphabet = ["a", " ", "\n", "\r", "é", "😀", "\n"];
+    for (let i = 0; i < 400; i += 1) {
+      const text = Array.from({ length: next(200) }, () => alphabet[next(alphabet.length)]).join("");
+      const offsets = Array.from({ length: next(30) }, () => next(text.length + 4)).sort((a, b) => a - b);
+      expect(linesAt(text, offsets), JSON.stringify({ text, offsets })).toEqual(legacy(text, offsets));
+      expect(linesAt(text, offsets), JSON.stringify({ text, offsets })).toEqual(oracle(text, offsets));
+    }
+  });
+
+  it("kostnadsmodell (deterministisk, ingen klokke): hele teksten skannes høyst én gang uansett antall treff, og indexOf kalles høyst én gang per linjeskift pluss én", () => {
+    const meter = (text) => {
+      const stats = { calls: 0, scanned: 0 };
+      return {
+        stats,
+        text: {
+          indexOf: (needle, from = 0) => {
+            const at = text.indexOf(needle, from);
+            stats.calls += 1;
+            stats.scanned += (at === -1 ? text.length : at) - from + 1;
+            return at;
+          }
+        }
+      };
+    };
+    // én lang linje med 50 000 treff
+    const one = "k".repeat(200_000);
+    const m1 = meter(one);
+    const offsets1 = Array.from({ length: 50_000 }, (_, i) => i * 4);
+    const out1 = linesAt(m1.text, offsets1);
+    expect(out1.every((l) => l === 1)).toBe(true);
+    expect(out1).toHaveLength(50_000);
+    expect(m1.stats.calls).toBe(1);
+    expect(m1.stats.scanned).toBeLessThanOrEqual(one.length + 1);
+    // 300 linjer à 1 000 tegn, 40 treff per linje
+    const many = Array.from({ length: 300 }, () => "k".repeat(999)).join("\n");
+    const m2 = meter(many);
+    const offsets2 = Array.from({ length: 12_000 }, (_, i) => Math.floor((i * many.length) / 12_000));
+    const out2 = linesAt(m2.text, offsets2);
+    expect(out2).toEqual(legacy(many, offsets2));
+    expect(m2.stats.calls).toBeLessThanOrEqual(300 + 1);
+    expect(m2.stats.scanned).toBeLessThanOrEqual(many.length + 2);
+  });
+
+  it("2 MiB på én linje med 100 000 treff tar under 2 sekunder (den kvadratiske modellen brukte flere sekunder), med riktig utdata", () => {
+    const text = "k".repeat(2 * 1024 * 1024);
+    const offsets = Array.from({ length: 100_000 }, (_, i) => i * 20);
+    const t0 = performance.now();
+    const out = linesAt(text, offsets);
+    const ms = performance.now() - t0;
+    expect(out).toHaveLength(100_000);
+    expect(out.every((l) => l === 1)).toBe(true);
+    expect(ms, `brukte ${Math.round(ms)} ms`).toBeLessThan(2000);
+  });
+
+  it("gjennom inventaret: funn og tabellkandidater får riktig linje med CRLF, tomme linjer, flere treff på én linje og en sluttlinje uten linjeskift", async () => {
+    const w = ws("lines-integration");
+    const a = plantedSecrets(51);
+    const b = plantedSecrets(52);
+    writeTree(w.src, {
+      "notes/hits.txt": `first\r\n${a.token} ${b.token} ${a.aws}\r\n\r\n${b.token}`,
+      "db/schema.sql": "CREATE TABLE a (x int);\r\n\r\nCREATE TABLE b (y int);\r\nCREATE TABLE c (z int);"
+    });
+    const inv = await inventoryOf(w.src);
+    expect(inv.secret_findings.map((f) => `${f.path}:${f.line}:${f.kind}`).sort()).toEqual(["notes/hits.txt:2:aws_access_key", "notes/hits.txt:2:github_token", "notes/hits.txt:4:github_token"]);
+    const db = inv.modules.find((m) => m.table_candidates.length > 0);
+    expect(db.table_candidates.map((t) => [t.name, t.line])).toEqual([["a", 1], ["b", 3], ["c", 4]]);
+    expect(validateInventory(inv)).toBe(inv);
+  });
+
+  it("gjennom inventaret: én lang linje med 4000 treff gir ett funn per type og linje, og det neste linjeskiftet teller riktig", async () => {
+    const w = ws("lines-longline");
+    const line = Array.from({ length: 4000 }, (_, i) => `${"AK"}${"IA"}${pseudo(16, 700 + i, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")}`).join(" ");
+    writeTree(w.src, { "dump/line.txt": `${line}\nlast\n${plantedSecrets(53).token}\n` });
+    const inv = await inventoryOf(w.src);
+    expect(inv.secret_findings).toEqual([
+      { path: "dump/line.txt", line: 1, kind: "aws_access_key" },
+      { path: "dump/line.txt", line: 3, kind: "github_token" }
+    ]);
   });
 });
 

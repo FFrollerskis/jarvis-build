@@ -283,17 +283,18 @@ export function classifyContent(buf, ext) {
 // Innholdsfunn (mønstre som TELLES eller navngis som kandidater; ingen tolkning)
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
-/** Linjenumre (1-basert) for stigende forskyv i en tekst. */
-function linesAt(text, offsets) {
+/**
+ * Linjenumre (1-basert: 1 + antall linjeskift FØR forskyvet) for stigende forskyv i en tekst. Lineær: pekeren `nl` er det neste ikke-telte linjeskiftet og flyttes kun fremover, så hele teksten skannes høyst én gang uansett antall treff
+ * (før ble det neste linjeskiftet søkt opp på nytt for HVERT treff, og én lang linje med mange treff ga kvadratisk tid).
+ */
+export function linesAt(text, offsets) {
   const out = [];
   let line = 1;
-  let pos = 0;
+  let nl = text.indexOf("\n");
   for (const off of offsets) {
-    let nl = text.indexOf("\n", pos);
     while (nl !== -1 && nl < off) {
       line += 1;
-      pos = nl + 1;
-      nl = text.indexOf("\n", pos);
+      nl = text.indexOf("\n", nl + 1);
     }
     out.push(line);
   }
