@@ -1,0 +1,555 @@
+import { spawnSync } from "node:child_process";
+import * as realFs from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { GATE_FAIL_CODES, GATE_WARN_CODES, REPO_ROOT, ToolError, canonicalJson } from "../crm-common.mjs";
+import { EXIT_BY_VERDICT, GATE_REASON_TEXT, evaluateGate, main, normaliseOptions, renderVerdictText } from "../crm-import-gate.mjs";
+import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, reseal, snapshot, writeTree } from "./helpers.mjs";
+
+/**
+ * WP-JX4a (JX4-08): importgaten. Hver forbudt kategori snur PASS til FAIL ALENE; avkortet, tomt og ugyldig inventar er aldri en stille PASS; ukjent lisens er WARN som krever eierens beslutning.
+ */
+const spaces = [];
+const ws = (label) => {
+  const w = makeWorkspace(label);
+  spaces.push(w);
+  return w;
+};
+afterAll(() => {
+  for (const w of spaces) w.cleanup();
+});
+
+/** Det rene treet: miniCrm med en kjent lisens også i den andre modulen, slik at ingenting gir WARN eller FAIL. */
+const cleanFiles = () => {
+  const f = miniCrm();
+  f["reports/pyproject.toml"] = f["reports/pyproject.toml"].replace("Proprietary-Custom", "MIT");
+  return f;
+};
+const codes = (verdict) => verdict.reasons.map((r) => r.code);
+const evaluateTree = async (files, options = {}, limits = {}, fs) => {
+  const w = ws("gate");
+  writeTree(w.src, files);
+  const inv = await inventoryOf(w.src, limits, fs);
+  return { w, inv, verdict: evaluateGate(inv, options) };
+};
+const writeInventoryFile = (w, inv, name = "inventory.json") => {
+  const p = join(w.base, name);
+  realFs.writeFileSync(p, canonicalJson(inv));
+  return p;
+};
+const run = async (argv, deps = {}) => {
+  const cap = captureIo();
+  const code = await main(argv, cap.io, deps);
+  return { code, out: cap.out(), err: cap.err() };
+};
+
+describe("grunnlinjen: et rent inventar gir PASS", () => {
+  it("PASS uten årsaker, exit-kode 0, og dommen er deterministisk", async () => {
+    const { inv, verdict } = await evaluateTree(cleanFiles());
+    expect(verdict).toMatchObject({ verdict: "PASS", reasons: [], scope: { intended: null, files_in_scope: 16, modules_in_scope: 2 }, inventory_content_hash: inv.content_hash, decisions_applied: { licence_decided: [], history_accepted: false } });
+    expect(EXIT_BY_VERDICT[verdict.verdict]).toBe(0);
+    expect(evaluateGate(inv)).toEqual(verdict);
+    expect(Object.values(EXIT_BY_VERDICT).filter((c) => c === 0)).toHaveLength(1);
+  });
+
+  it("årsakskodene er lukkede og har en forklaring hver", () => {
+    expect(GATE_FAIL_CODES).toHaveLength(10);
+    expect(GATE_WARN_CODES).toHaveLength(2);
+    for (const c of [...GATE_FAIL_CODES, ...GATE_WARN_CODES]) expect(typeof GATE_REASON_TEXT[c]).toBe("string");
+    expect(Object.keys(GATE_REASON_TEXT).sort()).toEqual([...GATE_FAIL_CODES, ...GATE_WARN_CODES].sort());
+  });
+});
+
+describe("hver forbudt kategori snur PASS til FAIL ALENE", () => {
+  const token = plantedSecrets(41).token;
+  const CASES = [
+    ["hemmelighetsfunn i innhold", { "config/settings.txt": `key = ${token}\n` }, "secret_finding"],
+    ["byggutdata", { "lib/compiled.pyc": "not really bytecode\n" }, "build_output"],
+    ["avhengighetsbuffer", { "node_modules/dep/index.js": "x\n" }, "dependency_cache"],
+    ["ukjent binærfil", { "blob.bin": Buffer.from([0, 1, 2, 3, 4]) }, "unknown_binary"]
+  ];
+  it.each(CASES)("%s", async (_name, extra, expected) => {
+    const base = await evaluateTree(cleanFiles());
+    expect(base.verdict.verdict).toBe("PASS");
+    const { verdict } = await evaluateTree({ ...cleanFiles(), ...extra });
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toEqual([expected]);
+    expect(verdict.reasons[0]).toMatchObject({ severity: "FAIL", count: 1 });
+    expect(verdict.reasons[0].examples).toHaveLength(1);
+    expect(EXIT_BY_VERDICT[verdict.verdict]).toBe(1);
+  });
+
+  it("varianter: hver av dem gir FAIL med riktig kode", async () => {
+    const t = plantedSecrets(42);
+    const VARIANTS = [
+      [{ ".env": "A=1\n" }, "secret_finding"],
+      [{ "keys/id_rsa": "not a key\n" }, "secret_finding"],
+      [{ [`docs/${t.token}.md`]: "harmless\n" }, "secret_finding"],
+      [{ "k/key.txt": `${t.pem}\n` }, "secret_finding"],
+      [{ "dist/bundle.js": "b\n" }, "build_output"],
+      [{ "target/classes/A.class": "c\n" }, "build_output"],
+      [{ "public/app.min.js": "m\n" }, "build_output"],
+      [{ "vendor/lib/x.php": "<?php\n" }, "dependency_cache"],
+      [{ ".venv/bin/python": "p\n" }, "dependency_cache"],
+      [{ "evil.js": Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0]) }, "unknown_binary"],
+      [{ "photo.png": "this is text\n" }, "unknown_binary"],
+      [{ "empty.png": "" }, "unknown_binary"],
+      [{ "archive.zip": Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x61, 0x62, 0x63]) }, "unknown_binary"]
+    ];
+    for (const [extra, expected] of VARIANTS) {
+      const { verdict } = await evaluateTree({ ...cleanFiles(), ...extra });
+      expect(verdict.verdict, JSON.stringify(Object.keys(extra))).toBe("FAIL");
+      expect(codes(verdict)).toContain(expected);
+    }
+  });
+
+  it("tillatte binærfiler (riktig endelse og magiske bytes) gir ikke FAIL", async () => {
+    const { verdict } = await evaluateTree({ ...cleanFiles(), "img/a.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]), "doc/x.pdf": "%PDF-1.4\n", "fonts/f.woff2": Buffer.concat([Buffer.from("wOF2"), Buffer.from([0, 1])]) });
+    expect(verdict.verdict).toBe("PASS");
+  });
+});
+
+describe("symlenker, ulesbare oppføringer og spesialfiler", () => {
+  it("en symlenke ut av roten (eller som ikke kan løses opp) er FAIL; en symlenke inni roten er ikke det", async () => {
+    const w = ws("gate-links");
+    writeTree(join(w.base, "outside"), { "x.txt": "x\n" });
+    writeTree(w.src, cleanFiles());
+    link("README.md", join(w.src, "alias-inside.md"));
+    expect(evaluateGate(await inventoryOf(w.src)).verdict).toBe("PASS");
+    link(join(w.base, "outside"), join(w.src, "out-dir"));
+    const out = evaluateGate(await inventoryOf(w.src));
+    expect(out.verdict).toBe("FAIL");
+    expect(codes(out)).toEqual(["symlink_out_of_root"]);
+    expect(out.reasons[0].examples).toEqual(["out-dir"]);
+    link("nowhere/at/all", join(w.src, "dangling"));
+    const both = evaluateGate(await inventoryOf(w.src));
+    expect(both.reasons[0]).toMatchObject({ code: "symlink_out_of_root", count: 2 });
+  });
+
+  it("en fil som ikke kunne åpnes og en katalog som ikke kunne listes er FAIL unreadable_file", async () => {
+    const eacces = () => Object.assign(new Error("x"), { code: "EACCES" });
+    const files = { ...cleanFiles(), "locked/inner.txt": "i\n", "secret-file.txt": "s\n" };
+    const { verdict } = await evaluateTree(files, {}, {}, {
+      openSync: (p, f) => {
+        if (Buffer.from(p).toString("utf8").endsWith("/secret-file.txt")) throw eacces();
+        return realFs.openSync(p, f);
+      },
+      readdirSync: (p, o) => {
+        if (Buffer.from(p).toString("utf8").endsWith("/locked")) throw eacces();
+        return realFs.readdirSync(p, o);
+      }
+    });
+    expect(verdict.verdict).toBe("FAIL");
+    const r = verdict.reasons.find((x) => x.code === "unreadable_file");
+    expect(r.examples).toEqual(["locked", "secret-file.txt"]);
+  });
+
+  it("en spesialfil (FIFO) er FAIL unreadable_file", async () => {
+    const w = ws("gate-fifo");
+    writeTree(w.src, cleanFiles());
+    expect(spawnSync("mkfifo", [join(w.src, "pipe")]).status).toBe(0);
+    const verdict = evaluateGate(await inventoryOf(w.src));
+    expect(verdict.verdict).toBe("FAIL");
+    expect(verdict.reasons).toMatchObject([{ code: "unreadable_file", examples: ["pipe"] }]);
+  });
+
+  it("et håndlaget, GYLDIG inventar med en uleset fil uten avkorting er likevel FAIL (forsvar i dybden)", async () => {
+    const { inv } = await evaluateTree(cleanFiles());
+    const copy = deepCopy(inv);
+    copy.files[0].content = "unread";
+    copy.files[0].sha256 = null;
+    copy.files[0].flags = ["oversize_not_read"];
+    copy.totals.unscanned += 1;
+    const verdict = evaluateGate(reseal(copy));
+    expect(copy.truncated).toBe(false);
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toEqual(["unreadable_file"]);
+  });
+});
+
+describe("avkortet, tomt og ugyldig inventar er aldri en stille PASS", () => {
+  const files = { ...cleanFiles(), "a/b/c/d/e/deep.txt": "d\n", "big.txt": "y".repeat(200) };
+  const CAPS = [
+    ["file_count_cap", { maxFiles: 5 }],
+    ["depth_cap", { maxDepth: 2 }],
+    ["file_size_cap", { maxFileBytes: 100 }],
+    ["total_bytes_cap", { maxTotalBytes: 300 }]
+  ];
+  it.each(CAPS)("%s gir FAIL inventory_truncated", async (reason, limits) => {
+    const { inv, verdict } = await evaluateTree(files, {}, limits);
+    expect(inv.truncation.map((t) => t.reason)).toContain(reason);
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toContain("inventory_truncated");
+    expect(verdict.reasons.find((r) => r.code === "inventory_truncated").examples.some((e) => e.startsWith(`${reason}:`))).toBe(true);
+  });
+
+  it("findings_cap og candidates_cap gir også FAIL inventory_truncated", async () => {
+    const t = (n) => `${plantedSecrets(n).token}\n`;
+    const a = await evaluateTree({ "a.txt": t(51), "b.txt": t(52), "c.txt": t(53) }, {}, { maxFindings: 1 });
+    expect(codes(a.verdict)).toContain("inventory_truncated");
+    const b = await evaluateTree({ "db/migrations/1.sql": "CREATE TABLE a (x int);\nCREATE TABLE b (x int);\n" }, {}, { maxCandidates: 1 });
+    expect(codes(b.verdict)).toContain("inventory_truncated");
+  });
+
+  it("avkortingen teller også når de valgte stiene ligger helt utenfor det som ble avkortet", async () => {
+    const { verdict } = await evaluateTree(files, { intended: ["src"] }, { maxDepth: 2 });
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toContain("inventory_truncated");
+    expect(verdict.scope.files_in_scope).toBeGreaterThan(0);
+  });
+
+  it("tom kilde er FAIL empty_inventory; en kilde med kun avgrensede kataloger likeså", async () => {
+    const empty = await evaluateTree({});
+    expect(empty.verdict.verdict).toBe("FAIL");
+    expect(codes(empty.verdict)).toEqual(["empty_inventory"]);
+    const onlyPruned = await evaluateTree({ "node_modules/x/index.js": "x\n" });
+    expect(onlyPruned.verdict.verdict).toBe("FAIL");
+    expect(codes(onlyPruned.verdict)).toEqual(["dependency_cache", "empty_inventory"]);
+  });
+
+  it("en valgt sti uten treff er FAIL intended_path_unmatched (og tomt omfang er FAIL empty_inventory)", async () => {
+    const { verdict } = await evaluateTree(cleanFiles(), { intended: ["no/such/path"] });
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toEqual(["empty_inventory", "intended_path_unmatched"]);
+    expect(verdict.reasons.find((r) => r.code === "intended_path_unmatched").examples).toEqual(["no/such/path"]);
+    const mixed = evaluateGate((await evaluateTree(cleanFiles())).inv, { intended: ["src", "no/such"] });
+    expect(mixed.verdict).toBe("FAIL");
+    expect(codes(mixed)).toEqual(["intended_path_unmatched"]);
+  });
+
+  it("ugyldig eller endret inventar er FAIL inventory_invalid uten å kaste, og hashen er ukjent", async () => {
+    const { inv } = await evaluateTree(cleanFiles());
+    const tampered = deepCopy(inv);
+    tampered.files[0].size += 1;
+    const edited = deepCopy(inv);
+    edited.categories.source += 1;
+    for (const bad of [tampered, edited, null, [], "x", 42, {}, { ...deepCopy(inv), extra: 1 }]) {
+      const v = evaluateGate(bad);
+      expect(v.verdict).toBe("FAIL");
+      expect(codes(v)).toEqual(["inventory_invalid"]);
+      expect(v.inventory_content_hash).toBeNull();
+      expect(v.scope).toEqual({ intended: null, files_in_scope: 0, modules_in_scope: 0 });
+    }
+  });
+});
+
+describe("lisens og versjonshistorikk: WARN som krever eierens beslutning", () => {
+  it("ukjent lisens er WARN (exit 3), og en eierbeslutning for modulen gir PASS", async () => {
+    const { inv, verdict } = await evaluateTree(miniCrm());
+    expect(verdict.verdict).toBe("WARN");
+    expect(verdict.reasons).toEqual([{ code: "unknown_licence", severity: "WARN", count: 1, examples: ["reports"] }]);
+    expect(EXIT_BY_VERDICT.WARN).toBe(3);
+    const decided = evaluateGate(inv, { licenceDecided: ["reports"] });
+    expect(decided.verdict).toBe("PASS");
+    expect(decided.decisions_applied.licence_decided).toEqual(["reports"]);
+    expect(() => evaluateGate(inv, { licenceDecided: ["no-such-module"] })).toThrow(ToolError);
+  });
+
+  it("status uten kjent lisens: missing, file_only og declared_unknown gir alle WARN; kun declared_known er stille", async () => {
+    const files = {
+      "known/package.json": JSON.stringify({ name: "k", license: "MIT" }),
+      "unknown/package.json": JSON.stringify({ name: "u", license: "UNLICENSED" }),
+      "fileonly/package.json": JSON.stringify({ name: "f" }),
+      "fileonly/LICENSE": "text\n",
+      "missing/package.json": JSON.stringify({ name: "m" })
+    };
+    const { inv, verdict } = await evaluateTree(files);
+    expect(verdict.verdict).toBe("WARN");
+    expect(verdict.reasons[0]).toMatchObject({ code: "unknown_licence", count: 3, examples: ["fileonly", "missing", "unknown"] });
+    const part = evaluateGate(inv, { licenceDecided: ["fileonly", "missing"] });
+    expect(part.reasons[0]).toMatchObject({ count: 1, examples: ["unknown"] });
+    expect(evaluateGate(inv, { licenceDecided: ["fileonly", "missing", "unknown"] }).verdict).toBe("PASS");
+  });
+
+  it("kun moduler med filer i omfanget trenger en lisensbeslutning", async () => {
+    const { inv } = await evaluateTree(miniCrm());
+    expect(evaluateGate(inv, { intended: ["src"] }).verdict).toBe("PASS");
+    expect(evaluateGate(inv, { intended: ["reports"] }).verdict).toBe("WARN");
+    expect(evaluateGate(inv, { intended: ["reports/app.py"] }).verdict).toBe("WARN");
+  });
+
+  it("versjonshistorikk i kilden (.git som katalog eller fil) er WARN, og eieren kan akseptere den", async () => {
+    for (const files of [{ ...cleanFiles(), ".git/config": "[core]\n" }, { ...cleanFiles(), ".git": "gitdir: ../x\n" }]) {
+      const { inv, verdict } = await evaluateTree(files);
+      expect(verdict.verdict).toBe("WARN");
+      expect(verdict.reasons).toEqual([{ code: "vcs_history_unscanned", severity: "WARN", count: 1, examples: [".git"] }]);
+      const accepted = evaluateGate(inv, { historyAccepted: true });
+      expect(accepted.verdict).toBe("PASS");
+      expect(accepted.decisions_applied.history_accepted).toBe(true);
+    }
+  });
+
+  it("en FAIL-årsak vinner over WARN, men begge listes", async () => {
+    const { verdict } = await evaluateTree({ ...miniCrm(), "dist/x.js": "x\n" });
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toEqual(["build_output", "unknown_licence"]);
+    expect(verdict.reasons.map((r) => r.severity)).toEqual(["FAIL", "WARN"]);
+  });
+});
+
+describe("--intended: omfang etter sti (med katalogsgrense), også for avgrensede kataloger", () => {
+  const tree = () => ({
+    ...cleanFiles(),
+    "outside/.env": "A=1\n",
+    "src2/.env": "B=2\n",
+    "a/src/ok.js": "ok\n",
+    "a/node_modules/x/y.js": "y\n"
+  });
+
+  it("det som ligger utenfor de valgte stiene ignoreres, det som ligger innenfor teller", async () => {
+    const { inv } = await evaluateTree(tree());
+    expect(evaluateGate(inv).verdict).toBe("FAIL");
+    const src = evaluateGate(inv, { intended: ["src"] });
+    expect(src.verdict).toBe("PASS");
+    expect(src.scope).toEqual({ intended: ["src"], files_in_scope: 4, modules_in_scope: 1 });
+    expect(evaluateGate(inv, { intended: ["src", "outside"] }).reasons.map((r) => r.code)).toEqual(["secret_finding"]);
+  });
+
+  it("katalogsgrensen: «src» treffer ikke «src2», og en avsluttende skråstrek spiller ingen rolle", async () => {
+    const { inv } = await evaluateTree(tree());
+    const a = evaluateGate(inv, { intended: ["src"] });
+    const b = evaluateGate(inv, { intended: ["src/"] });
+    expect(b).toEqual(a);
+    expect(a.scope.files_in_scope).toBe(4);
+    expect(evaluateGate(inv, { intended: ["src2"] }).reasons.map((r) => r.code)).toEqual(["secret_finding"]);
+    expect(evaluateGate(inv, { intended: ["sr"] }).reasons.map((r) => r.code)).toEqual(["empty_inventory", "intended_path_unmatched"]);
+  });
+
+  it("enkeltfiler kan velges, og dubletter og rekkefølge har ingen betydning", async () => {
+    const { inv } = await evaluateTree(tree());
+    const one = evaluateGate(inv, { intended: ["src/server.js"] });
+    expect(one.verdict).toBe("PASS");
+    expect(one.scope.files_in_scope).toBe(1);
+    const x = evaluateGate(inv, { intended: ["src", "docs", "src"] });
+    const y = evaluateGate(inv, { intended: ["docs", "src"] });
+    expect(x).toEqual(y);
+    expect(x.scope.intended).toEqual(["docs", "src"]);
+  });
+
+  it("en avgrenset katalog under en valgt sti teller; en ved siden av gjør det ikke; en valgt sti UNDER den teller også", async () => {
+    const { inv } = await evaluateTree(tree());
+    expect(codes(evaluateGate(inv, { intended: ["a"] }))).toEqual(["dependency_cache"]);
+    expect(evaluateGate(inv, { intended: ["a/src"] }).verdict).toBe("PASS");
+    const under = evaluateGate(inv, { intended: ["a/node_modules/x"] });
+    expect(under.verdict).toBe("FAIL");
+    expect(codes(under)).toEqual(["dependency_cache", "empty_inventory"]);
+    expect(under.reasons.some((r) => r.code === "intended_path_unmatched")).toBe(false);
+  });
+});
+
+describe("valgene valideres og ekkoes aldri", () => {
+  const hostile = plantedSecrets(61).token;
+  it("avviser ukjente nøkler, feil typer, tomme lister, usikre stier og for mange elementer", () => {
+    const BAD = [
+      { unknown: 1 },
+      { intended: "src" },
+      { intended: [] },
+      { intended: [hostile + "/../x"] },
+      { intended: ["../x"] },
+      { intended: ["/abs"] },
+      { intended: ["a//b"] },
+      { intended: [42] },
+      { intended: ["."] },
+      { intended: Array.from({ length: 501 }, (_, i) => `d${i}`) },
+      { licenceDecided: "reports" },
+      { licenceDecided: [""] },
+      { historyAccepted: "yes" },
+      null,
+      [],
+      "x"
+    ];
+    for (const options of BAD) {
+      let err;
+      try {
+        normaliseOptions(options);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ToolError);
+      expect(err.exitCode).toBe(2);
+      expect(err.message).not.toContain(hostile);
+    }
+  });
+  it("gyldige valg normaliseres (sortert, uten dubletter, uten avsluttende skråstrek)", () => {
+    expect(normaliseOptions({})).toEqual({ intended: null, licenceDecided: [], historyAccepted: false });
+    expect(normaliseOptions({ intended: ["b/", "a", "b"], licenceDecided: [".", "x", "x"], historyAccepted: true })).toEqual({ intended: ["a", "b"], licenceDecided: [".", "x"], historyAccepted: true });
+    expect(normaliseOptions({ intended: null, licenceDecided: undefined })).toEqual({ intended: null, licenceDecided: [], historyAccepted: false });
+  });
+});
+
+describe("dommens form: sortert, avgrenset og uten hemmeligheter", () => {
+  it("antall er berørte stier, eksemplene er sorterte og høyst ti", async () => {
+    const files = { ...cleanFiles(), ...Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`keys/k${String(14 - i).padStart(2, "0")}.pem`, "x\n"])) };
+    const { verdict } = await evaluateTree(files);
+    const r = verdict.reasons[0];
+    expect(r).toMatchObject({ code: "secret_finding", count: 15 });
+    expect(r.examples).toHaveLength(10);
+    expect(r.examples).toEqual([...r.examples].sort());
+    expect(r.examples[0]).toBe("keys/k00.pem");
+  });
+
+  it("et funn og et hemmelighetsnavn på samme fil teller som én berørt sti", async () => {
+    const { verdict } = await evaluateTree({ ...cleanFiles(), ".env": `${plantedSecrets(71).named}\n` });
+    expect(verdict.reasons).toEqual([{ code: "secret_finding", severity: "FAIL", count: 1, examples: [".env"] }]);
+  });
+
+  it("renderVerdictText: lukkede koder, forklaring, redigering av eksempler og kun teknisk-kontroll-merknad", async () => {
+    const { verdict } = await evaluateTree({ ...miniCrm(), "dist/x.js": "x\n" });
+    const text = renderVerdictText(verdict);
+    expect(text).toContain("Importgate-dom: FAIL");
+    expect(text).toContain("FAIL build_output: 1");
+    expect(text).toContain("WARN unknown_licence: 1");
+    expect(text).toContain(GATE_REASON_TEXT.build_output);
+    expect(renderVerdictText(verdict, (s) => s.toUpperCase())).toContain("eksempler: DIST");
+    const pass = renderVerdictText((await evaluateTree(cleanFiles())).verdict);
+    expect(pass).toContain("Importgate-dom: PASS");
+    expect(pass).toContain("ingenting er importert");
+    expect(renderVerdictText(evaluateGate(null))).toContain("(ukjent: inventaret er ugyldig)");
+  });
+});
+
+describe("crm-import-gate main()", () => {
+  it("PASS gir exit 0, FAIL 1, WARN 3, og stdout viser dommen", async () => {
+    const pass = ws("main-pass");
+    writeTree(pass.src, cleanFiles());
+    const passFile = writeInventoryFile(pass, await inventoryOf(pass.src));
+    const r0 = await run(["--inventory", passFile]);
+    expect(r0.code).toBe(0);
+    expect(r0.out).toContain("Importgate-dom: PASS");
+    const fail = ws("main-fail");
+    writeTree(fail.src, { ...cleanFiles(), ".env": "A=1\n" });
+    const r1 = await run(["--inventory", writeInventoryFile(fail, await inventoryOf(fail.src))]);
+    expect(r1.code).toBe(1);
+    expect(r1.out).toContain("FAIL secret_finding");
+    const warn = ws("main-warn");
+    writeTree(warn.src, miniCrm());
+    const warnFile = writeInventoryFile(warn, await inventoryOf(warn.src));
+    const r3 = await run(["--inventory", warnFile]);
+    expect(r3.code).toBe(3);
+    expect(r3.out).toContain("WARN unknown_licence");
+    const decided = await run(["--inventory", warnFile, "--licence-decided", "reports"]);
+    expect(decided.code).toBe(0);
+    const scoped = await run(["--inventory", warnFile, "--intended", "src"]);
+    expect(scoped.code).toBe(0);
+    expect(scoped.out).toContain("1 valgte stier");
+  });
+
+  it("--history-accepted avgjør versjonshistorikk-advarselen", async () => {
+    const w = ws("main-history");
+    writeTree(w.src, { ...cleanFiles(), ".git/config": "[core]\n" });
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    expect((await run(["--inventory", file])).code).toBe(3);
+    expect((await run(["--inventory", file, "--history-accepted"])).code).toBe(0);
+  });
+
+  it("kan ikke kjøre: manglende eller ugyldige valg, uleselig eller ugyldig JSON gir exit 2 uten å ekkoe verdier", async () => {
+    const w = ws("main-bad");
+    realFs.writeFileSync(join(w.base, "notjson.json"), "{ not json");
+    realFs.writeFileSync(join(w.base, "empty.json"), "");
+    const secret = plantedSecrets(81).token;
+    const ARGV = [
+      [],
+      ["--inventory"],
+      ["--bogus", "1"],
+      [secret],
+      [`--${secret}`, "x"],
+      ["--inventory", join(w.base, "missing.json")],
+      ["--inventory", join(w.base, "notjson.json")],
+      ["--inventory", join(w.base, "empty.json")],
+      ["--inventory", w.base],
+      ["--inventory", join(w.base, "a.json"), "--inventory", join(w.base, "b.json")],
+      ["--inventory", join(w.base, "notjson.json"), "--intended", "../x"],
+      ["--inventory", join(w.base, "notjson.json"), "--licence-decided", ""]
+    ];
+    for (const argv of ARGV) {
+      const r = await run(argv);
+      expect(r.code, JSON.stringify(argv)).toBe(2);
+      expect(r.out).toBe("");
+      expect(r.err).not.toContain(secret);
+      expect(r.err.length).toBeGreaterThan(0);
+    }
+    expect((await run(["--help"])).code).toBe(0);
+  });
+
+  it("ugyldig valg mot et gyldig inventar: ukjent modul i --licence-decided og usikker --intended gir exit 2", async () => {
+    const w = ws("main-opts");
+    writeTree(w.src, cleanFiles());
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    const secret = plantedSecrets(82).token;
+    const r = await run(["--inventory", file, "--licence-decided", secret]);
+    expect(r.code).toBe(2);
+    expect(r.err).not.toContain(secret);
+    expect((await run(["--inventory", file, "--intended", `../${secret}`])).code).toBe(2);
+  });
+
+  it("et ugyldig inventar gir FAIL (exit 1) med inventory_invalid, ikke et unntak", async () => {
+    const w = ws("main-invalid");
+    writeTree(w.src, cleanFiles());
+    const inv = await inventoryOf(w.src);
+    inv.totals.files += 1;
+    const r = await run(["--inventory", writeInventoryFile(w, inv)]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("FAIL inventory_invalid");
+  });
+
+  it("--out skriver gate.json (modus 0600), overskriver aldri, og nekter utdata i kilden og i repoet", async () => {
+    const w = ws("main-out");
+    writeTree(w.src, { ...cleanFiles(), ".env": "A=1\n" });
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    const outDir = w.out();
+    const r = await run(["--inventory", file, "--out", outDir]);
+    expect(r.code).toBe(1);
+    const gateText = realFs.readFileSync(join(outDir, "gate.json"), "utf8");
+    expect(JSON.parse(gateText)).toMatchObject({ verdict: "FAIL", tool: "jarvis-crm-import-gate" });
+    expect(realFs.statSync(join(outDir, "gate.json")).mode & 0o077).toBe(0);
+    const again = await run(["--inventory", file, "--out", outDir]);
+    expect(again.code).toBe(2);
+    expect(realFs.readFileSync(join(outDir, "gate.json"), "utf8")).toBe(gateText);
+    const before = snapshot(w.src);
+    const inSource = await run(["--inventory", file, "--out", join(w.src, "gate-out")]);
+    expect(inSource.code).toBe(2);
+    expect(inSource.err).toContain("kildemappen");
+    expect(snapshot(w.src)).toBe(before);
+    const inRepo = join(REPO_ROOT, "tmp-jx4a-gate-must-not-exist");
+    expect((await run(["--inventory", file, "--out", inRepo])).code).toBe(2);
+    expect(realFs.existsSync(inRepo)).toBe(false);
+  });
+
+  it("et håndredigert inventar med en hemmelighet i en sti: verken stdout, stderr eller gate.json viser den", async () => {
+    const w = ws("main-hostile");
+    writeTree(w.src, cleanFiles());
+    const token = plantedSecrets(83).token;
+    const inv = deepCopy(await inventoryOf(w.src));
+    const f = inv.files.find((x) => x.path === "README.md");
+    f.path = `docs/${token}.md`;
+    f.category = "secret_candidate";
+    inv.categories.doc -= 1;
+    inv.categories.secret_candidate += 1;
+    const file = writeInventoryFile(w, reseal(inv));
+    const r = await run(["--inventory", file, "--out", w.out(), "--intended", "docs"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("secret_finding");
+    expect(r.out + r.err).not.toContain(token);
+    for (const { text } of readAllText(w.out())) expect(text).not.toContain(token);
+  });
+
+  it("uten skanner nekter gaten å kjøre (exit 2)", async () => {
+    const w = ws("main-noscan");
+    writeTree(w.src, cleanFiles());
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    const r = await run(["--inventory", file], { scanner: null });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("skanner");
+  });
+
+  it("uventet feil gir exit 2 med kun feiltypen", async () => {
+    const w = ws("main-boom");
+    writeTree(w.src, cleanFiles());
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    const real = await getScanner();
+    const r = await run(["--inventory", file], { scanner: { scanForSecrets: () => { throw new RangeError("details /private"); }, scanSecretSpans: real.scanSecretSpans } });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("RangeError");
+    expect(r.err).not.toContain("private");
+  });
+});
