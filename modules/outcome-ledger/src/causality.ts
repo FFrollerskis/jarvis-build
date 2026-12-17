@@ -102,9 +102,12 @@ export type EffectResult = { readonly ok: true; readonly effect: OutcomeEffect }
 
 const interval = (diff: number, se: number): OutcomeEffect => ({ diff, ci_low: diff - OUTCOME_Z_95 * se, ci_high: diff + OUTCOME_Z_95 * se, level: OUTCOME_CONFIDENCE_LEVEL });
 
+/** Et effektestimat er bare et estimat når differansen og begge grensene er ENDELIGE: en overflyt (Infinity) eller NaN ville ellers sett ut som et intervall som utelukker 0 (en grense på Infinity er større enn 0). Aldri en fabrikkert effekt: `no_numbers`. */
+const finiteEffect = (effect: OutcomeEffect): EffectResult => (Number.isFinite(effect.diff) && Number.isFinite(effect.ci_low) && Number.isFinite(effect.ci_high) ? { ok: true, effect } : { ok: false, reason: "no_numbers" });
+
 /**
  * Differansen behandling MINUS kontroll med Wald-intervall på fast 95 %-nivå, fra OPPSUMMERTE tall. `proportion`: treff/n (nøyaktig vekst-modulens `twoProportionTest`: seDiff = sqrt(p1(1-p1)/n1 + p2(1-p2)/n2), z = 1.959963984540054);
- * `mean`: n/snitt/standardavvik (seDiff = sqrt(sd1^2/n1 + sd2^2/n2)). `ratio_of_sums` (kost per klikk o.l.) støttes IKKE: et forholdstall av summer har ikke en egen varians her. Manglende kontroll, tomt utvalg eller ugyldige tall gir `no_numbers`.
+ * `mean`: n/snitt/standardavvik (seDiff = sqrt(sd1^2/n1 + sd2^2/n2)). `ratio_of_sums` (kost per klikk o.l.) støttes IKKE: et forholdstall av summer har ikke en egen varians her. Manglende kontroll, tomt utvalg, ugyldige tall eller en ikke-endelig differanse/standardfeil (overflyt, NaN) gir `no_numbers`.
  */
 export function estimateEffect(input: { readonly kind: OutcomeMetricKind; readonly treatment: OutcomeArmSummary; readonly control: OutcomeArmSummary | undefined }): EffectResult {
   const { kind, treatment, control } = input;
@@ -115,12 +118,12 @@ export function estimateEffect(input: { readonly kind: OutcomeMetricKind; readon
     const p1 = treatment.value / treatment.n;
     const p2 = control.value / control.n;
     const se = Math.sqrt((p1 * (1 - p1)) / treatment.n + (p2 * (1 - p2)) / control.n);
-    return { ok: true, effect: interval(p1 - p2, se) };
+    return finiteEffect(interval(p1 - p2, se));
   }
   // mean: utvalgsstandardavvik krever n >= 2 og et oppgitt standardavvik i begge armer.
   if (treatment.n < 2 || control.n < 2 || treatment.spread === undefined || control.spread === undefined) return { ok: false, reason: "no_numbers" };
   const se = welchSe(treatment, control);
-  return { ok: true, effect: interval(treatment.value - control.value, se) };
+  return finiteEffect(interval(treatment.value - control.value, se));
 }
 
 /** Standardfeilen for differansen av to snitt (Welch): sqrt(sd1^2/n1 + sd2^2/n2). Kalleren har sjekket at begge standardavvik er oppgitt. */

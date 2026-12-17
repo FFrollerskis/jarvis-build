@@ -357,6 +357,35 @@ describe("utvalgsgulv, hendelser per arm og estimatorenes enighet (F-A1, D-497)"
   });
 });
 
+describe("ikke-endelige tall gir aldri en påstand (F-A8)", () => {
+  const mean = (treatment: OutcomeArmSummary, control: OutcomeArmSummary): ClaimInput => input({ metric_kind: "mean", treatment, control });
+
+  it("en differanse eller en standardfeil som ikke er endelig er `no_numbers` (ingen effekt, ingen påstand), i begge retninger", () => {
+    const cases: ReadonlyArray<readonly [string, OutcomeArmSummary, OutcomeArmSummary]> = [
+      ["differansen går over", { n: 100, value: 1e308, spread: 1 }, { n: 100, value: -1e308, spread: 1 }],
+      ["differansen går under", { n: 100, value: -1e308, spread: 1 }, { n: 100, value: 1e308, spread: 1 }],
+      ["standardfeilen går over", { n: 100, value: 5, spread: 1e300 }, { n: 100, value: -5, spread: 1e300 }],
+      ["ikke-et-tall som snitt", { n: 100, value: Number.NaN, spread: 1 }, { n: 100, value: 1, spread: 1 }],
+      ["ikke-et-tall som standardavvik", { n: 100, value: 5, spread: Number.NaN }, { n: 100, value: 1, spread: 1 }]
+    ];
+    for (const [label, treatment, control] of cases) {
+      const a = classifyClaim(mean(treatment, control));
+      expect(a.claim, label).toBe("insufficient_evidence");
+      expect(a.reason, label).toBe("no_numbers");
+      expect(a.effect, label).toBeNull();
+      expect(estimateEffect({ kind: "mean", treatment, control }), label).toEqual({ ok: false, reason: "no_numbers" });
+    }
+  });
+
+  it("store, men endelige tall virker som før (grensen er ikke-endelig, ikke stor)", () => {
+    const big = classifyClaim(mean({ n: 100, value: 1e12 + 5e9, spread: 1e9 }, { n: 100, value: 1e12, spread: 1e9 }));
+    expect(big.reason).toBe("controlled_effect");
+    expect(big.claim).toBe("improved");
+    const flat = estimateEffect({ kind: "mean", treatment: { n: 100, value: 1e12, spread: 1e9 }, control: { n: 100, value: 1e12, spread: 1e9 } });
+    expect(flat.ok && Number.isFinite(flat.effect.ci_low) && Number.isFinite(flat.effect.ci_high)).toBe(true);
+  });
+});
+
 describe("uttømmende oppramsing over vokabularene", () => {
   const statuses = OUTCOME_EXPERIMENT_STATUSES;
   const directions: OutcomeDirection[] = ["increase", "decrease"];
