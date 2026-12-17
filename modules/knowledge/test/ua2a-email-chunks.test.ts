@@ -493,6 +493,27 @@ describe("OCR-sensitivitet følger rommet (pkt 6, sikkerhetsfiks)", () => {
   }, 60_000);
 });
 
+describe("`policyFor` når selve synken, ikke bare OCR-valget (policyen sendes til `sync.sync`)", () => {
+  const marks = async (instance: string): Promise<Array<{ sensitivity: string; trust_level: string }>> =>
+    (await adminPool.query("SELECT DISTINCT sensitivity, trust_level FROM knowledge_documents WHERE source_type = 'email_attachment' AND source_instance_id = $1 AND memory_space_id = 'personal'", [instance])).rows as Array<{ sensitivity: string; trust_level: string }>;
+
+  it("uten policy lagres standardmerkene; med policy (gulv special, tillit internal) bærer ALLE dokumenter policyens merker: både i enkeltsynken (tilstanden AV) og i deler med tilstand (PÅ)", async () => {
+    const policy = { default_sensitivity: "special" as const, trust: "internal" as const };
+    const none = uniq("policy-none");
+    await harness(none, makeMails(3)).handler(taskOf(none), ctxOf());
+    expect(await marks(none), "uten policy").toEqual([{ sensitivity: "sensitive", trust_level: "untrusted" }]);
+
+    const off = uniq("policy-off");
+    await harness(off, makeMails(3), { policyFor: () => policy }).handler(taskOf(off), ctxOf());
+    expect(await marks(off), "tilstanden AV: enkeltsynk").toEqual([{ sensitivity: "special", trust_level: "internal" }]);
+
+    const on = uniq("policy-on");
+    const result = await harness(on, makeMails(3), { policyFor: () => policy, syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(on), ctxOf());
+    expect(result).toMatchObject({ chunks_total: 2, failed: 0 });
+    expect(await marks(on), "tilstanden PÅ: i deler").toEqual([{ sensitivity: "special", trust_level: "internal" }]);
+  }, 120_000);
+});
+
 /* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* Kilden alene                                                                                                                                                                  */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */

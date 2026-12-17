@@ -11,6 +11,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ErasureService } from "../src/erasure-service.ts";
+import { buildErasurePlanView } from "../src/memory-data-plan.ts";
 
 /**
  * WP-UA2a (migrasjon 310): synk-tilstanden (`knowledge_sync_state`) er avledet av kildene og MÅ følge dem ved sletting. Ekte embedded Postgres, ekte RLS (app-rolle), ekte `ErasureService`.
@@ -91,6 +92,8 @@ describe("A: kildeinstans-omfanget sletter kildens tilstand i alle rom (også he
     const scope = { type: "knowledge_source" as const, tenant_id: T1, source_type: "google_drive", source_instance_id: "drive:src-a" };
     const preview = await service.previewErasure(scope);
     expect(preview.affected["knowledge_sync_state"]).toBe(7);
+    // `ERASURE_DERIVED_TABLES` styrer KUN merkelappen «avledet» i eierens planvisning; selve slettingen kommer fra `plan.ts` og er uavhengig av settet (en mutant som tar tabellen ut av settet er atferdslik for slettingen, og kun denne linjen ser den).
+    expect(buildErasurePlanView(scope, preview).deleted).toContainEqual({ table: "knowledge_sync_state", count: 7, class: "derived" });
     const result = await service.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(T1) });
     expect(result.status).toBe("completed");
     expect(result.record_counts["knowledge_sync_state"]).toBe(7);

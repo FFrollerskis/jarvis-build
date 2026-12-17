@@ -920,6 +920,40 @@ describe("tjenesten: commit i samme transaksjon, ett skriv om gangen, ingen dupl
     expect((await stateRows(instance)).find((row) => row.state_kind === "listing_watermark")?.generation, "markøren er flyttet av vinneren alene").toBe(2);
   }, 120_000);
 
+  it("synker som skiller seg i ÉN dimensjon av kildeidentiteten (rom, instans, kildetype, tenant) blokkerer ikke hverandre: låsnøkkelen har alle fire i seg, så ingen får en falsk `busy` mens den første holder sin lås", async () => {
+    const variants: Array<{ name: string; who: IdentityContext; space: MemorySpace; type: string; instance: (base: string) => string }> = [
+      { name: "rom", who: identityHealth, space: "health", type: "ua2a_test", instance: (base) => base },
+      { name: "instans", who: identity, space: "personal", type: "ua2a_test", instance: (base) => `${base}-annen` },
+      { name: "kildetype", who: identity, space: "personal", type: "ua2a_annen", instance: (base) => base },
+      { name: "tenant", who: { ...identity, tenant_id: T2 }, space: "personal", type: "ua2a_test", instance: (base) => base }
+    ];
+    const storedDocs = async (tenant: string, type: string, instance: string, space: MemorySpace): Promise<number> =>
+      Number(((await adminPool.query("SELECT count(*) AS n FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND memory_space_id = $4", [tenant, type, instance, space])).rows[0] as { n: string }).n);
+    for (const variant of variants) {
+      const base = uniq(`svc-lock-${variant.name}`);
+      const state = stateOn();
+      const held = holdFirstEmbedding();
+      const svc = new KnowledgeSyncService(appPool, held.embeddings);
+      const firstRun = svc.sync(identity, "personal", versionedSource(base, items3, newCounters()), { sync_state: state });
+      let otherRun: Promise<SyncReport> | undefined;
+      let other: SyncReport | "timeout" | undefined;
+      try {
+        expect(await within(30_000, held.firstCallStarted), `${variant.name}: den første synken står midt i skrivingen og holder sin lås`).toBeUndefined();
+        // En ANNEN kilde (egne dokumenter, egen tilstand) som bare skiller seg i én dimensjon: den skal verken vente på eller avvises av låsen til den første.
+        otherRun = svc.sync(variant.who, variant.space, versionedSource(variant.instance(base), items3, newCounters(), variant.type), { sync_state: state });
+        other = await within(20_000, otherRun);
+      } finally {
+        held.release();
+        await Promise.allSettled([firstRun, ...(otherRun !== undefined ? [otherRun] : [])]);
+      }
+      expect(other, `${variant.name}: den andre synken fullføres uten å vente`).toMatchObject({ created: 3, failed: 0 });
+      expect(typeof other === "object" ? other.sync_state : "timeout", `${variant.name}: ingen falsk \`busy\``).toBeUndefined();
+      expect(await firstRun, `${variant.name}: den første synken`).toMatchObject({ created: 3, failed: 0 });
+      expect(await storedDocs(identity.tenant_id, "ua2a_test", base, "personal"), `${variant.name}: dokumenter fra den første`).toBe(3);
+      expect(await storedDocs(variant.who.tenant_id, variant.type, variant.instance(base), variant.space), `${variant.name}: dokumenter fra den andre`).toBe(3);
+    }
+  }, 120_000);
+
   it("en synk som leste tilstanden før en annen rakk å committe er utdatert: den avbrytes etter låsen FØR noen embedding (conflict), og dokumentene fra vinneren står urørt", async () => {
     const instance = uniq("svc-race-stale");
     const embeddings = new CountingEmbedding();
