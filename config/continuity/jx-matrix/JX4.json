@@ -39,7 +39,9 @@
         "modules/core/src/services/secret-scan.ts",
         "docs/runbooks/WPJX4A_CRM_INVENTORY.md"
       ],
-      "absence_terms": [],
+      "absence_terms": [
+        "crm_extraction"
+      ],
       "wp": "WP-JX4a",
       "gates": [],
       "flags": [],
