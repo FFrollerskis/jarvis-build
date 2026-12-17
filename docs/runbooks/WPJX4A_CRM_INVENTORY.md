@@ -30,15 +30,17 @@ Node 22.18 eller nyere (på eldre 22.x: legg `--experimental-strip-types` foran 
 
 ```
 node ops/crm/crm-inventory.mjs --source <CRM-MAPPE> --out <UTMAPPE> [--max-depth N] [--max-files N] [--max-file-bytes N] [--max-total-bytes N]
-node ops/crm/crm-import-gate.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
-node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> --init-mapping
+node ops/crm/crm-import-gate.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> [--source <CRM-MAPPE>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
+node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> [--source <CRM-MAPPE>] --init-mapping
 # rediger <UTMAPPE>/mapping.json for hånd (se §6), og kjør så rapporten:
-node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE-2> --mapping <UTMAPPE>/mapping.json [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
+node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE-2> [--source <CRM-MAPPE>] --mapping <UTMAPPE>/mapping.json [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
 ```
 
 Én utdatamappe kan holde alle filene (`inventory.json`, `gate.json`, `mapping.json`, `report.md`). Verktøyene overskriver ALDRI en eksisterende fil (exit 2): velg en ny mappe eller fjern filen selv. Mapper opprettes med modus 0700 og filer med 0600.
 
 Utdatamappen sjekkes mot kilden, repoet og git-arbeidstrær både FØR arbeidet starter og på nytt rett før den opprettes og filen skrives: en mappe som i mellomtiden er byttet mot en symlenke (til kilden, repoet eller en annen mappe) nektes med exit 2. Et vindu på mikrosekunder mellom den siste sjekken og selve skrivingen gjenstår, og det krever lokal skriverett i utdatamappens forelder (`PARTIAL`; se §10). Inventaret valideres av verktøyets egen validator før det skrives: en visningssti som blir over 4096 tegn etter escaping (et kontrolltegn blir 5 eller 6 tegn) gir exit 2 og ingenting skrevet, ikke et inventar som gaten senere avviser.
+
+Gaten og rapporten finner kilden i inventarets `source_id`. Er inventaret ugyldig eller endret finnes ingen pålitelig `source_id`: gaten nekter da `--out` (exit 2, ingenting skrevet) med mindre kilden oppgis med `--source`, så en dom aldri havner i kilden. Den valgfrie `--source <CRM-MAPPE>` på gate og rapport kontrollerer i tillegg `--out` mot akkurat den mappen (utenfor repoet, som for inventaret), også når et gyldig inventar kommer fra en annen mappe. Feiler selve utskriften (stdout er full eller lukket: ENOSPC, EPIPE), skriver verktøyet `kan ikke skrive til utskriften (<kode>)` til stderr og avslutter med exit 1 i stedet for et rått stakkspor; filene er da allerede skrevet hele, og meldingen skiller dette fra gatens dom FAIL (også exit 1).
 
 | Verktøy | Exit |
 |---|---|
@@ -87,7 +89,7 @@ Rapporten (`report.md`, norsk Markdown, uten tidsstempler) har syv seksjoner: te
 
 ## 7. FLYT OG KOBLING
 
-Verktøyene kjøres for hånd av en person med repoet utsjekket. Ingen kjøretidskode (`modules/*/src`, `packages/*/src`, `apps/*/src`) nevner eller importerer `ops/crm/` (testet), og verktøyene importerer kun node-innebygde moduler, hverandre og den felles skanneren. Beviset for kjeden er `ops/crm/test/crm-e2e.test.mjs`: de tre verktøyene kjøres som egne prosesser, slik eieren kjører dem, over en syntetisk CRM-mappe med hemmeligheter plantet i innhold, filnavn, katalognavn, lisensfelt, tabellnavn og notat: inventar (byte-lik ved gjentakelse, kilden uendret inkludert tider og rettigheter) → gate (FAIL) → tomt mapping → utfylt mapping → rapport, og ingen plantet verdi finnes i noen utdatafil, stdout eller stderr. Samme test viser at en ren kilde gir PASS hele veien, og at verktøyene nekter å kjøre uten den felles skanneren.
+Verktøyene kjøres for hånd av en person med repoet utsjekket. Ingen kjøretidskode (`modules/*/src`, `packages/*/src`, `apps/*/src`) nevner eller importerer `ops/crm/` (testet), og verktøyene importerer kun node-innebygde moduler, hverandre og den felles skanneren. Beviset for kjeden er `ops/crm/test/crm-e2e.test.mjs`: de tre verktøyene kjøres som egne prosesser, slik eieren kjører dem, over en syntetisk CRM-mappe med hemmeligheter plantet i innhold, filnavn, katalognavn, lisensfelt, tabellnavn og notat: inventar (byte-lik ved gjentakelse, kilden uendret, unntatt atime: innhold, mtime, ctime, rettigheter og inode kontrolleres, men en lesing oppdaterer kildens atime) → gate (FAIL) → tomt mapping → utfylt mapping → rapport, og ingen plantet verdi finnes i noen utdatafil, stdout eller stderr. Samme test viser at en ren kilde gir PASS hele veien, og at verktøyene nekter å kjøre uten den felles skanneren.
 
 ## 8. Testing
 
@@ -97,12 +99,12 @@ pnpm exec eslint ops/crm
 pnpm exec tsc --noEmit --skipLibCheck false --strict --module nodenext --moduleResolution nodenext --target es2023 --types node ops/crm/*.d.mts
 ```
 
-Testene bruker kun syntetiske mapper i en midlertidig katalog utenfor repoet; hemmelighetslignende verdier bygges sammensatt ved kjøring (aldri som bokstav i en fil). Dekning: klassifisering og kategorirekkefølge, vandring (sortering, tak, symlenker, FIFO og socket, ikke-UTF-8 og bidi-navn), validering av inventaret (mutasjoner og fuzz), gaten (hver kategori alene, omfang, valg, exit-koder), rapport og mapping (escaping, lukket skjema), hele kjeden og motstanderprøver (symlenkeløkker, 1 GiB sparse-fil, patologiske filer, ugyldig JSON, hemmelighetslignende argumenter). Mutasjonsprøving står i byggerens sluttrapport.
+Testene bruker kun syntetiske mapper i en midlertidig katalog utenfor repoet; hemmelighetslignende verdier bygges sammensatt ved kjøring (aldri som bokstav i en fil). Dekning: klassifisering og kategorirekkefølge, vandring (sortering, tak, symlenker, FIFO og socket, ikke-UTF-8 og bidi-navn), validering av inventaret (mutasjoner og fuzz), gaten (hver kategori alene, omfang, valg, exit-koder), rapport og mapping (escaping, lukket skjema), hele kjeden og motstanderprøver (symlenkeløkker, 1 GiB sparse-fil, patologiske filer, ugyldig JSON, duplikate JSON-nøkler, hemmelighetslignende argumenter, utdatamappe byttet mot en symlenke mellom sjekk og skriving (in-process), full stdout mot `/dev/full` på Linux). Mutasjonsprøving står i byggerens sluttrapport.
 
 ## 9. NOT VERIFIED (ingenting er verifisert i drift)
 
 - Ikke kjørt mot den virkelige CRM-mappen (finnes ikke ennå): `BLOCKED_EXTERNAL`. Rammeverkstegn, kategorier og kandidater er mønstre og navn, ikke en forståelse av koden.
-- Kun kjørt hermetisk i en Linux-sandkasse (Node 22), ikke på NAS eller eierens maskin. macOS og Windows er ikke testet (Windows mangler `O_NOFOLLOW`).
+- Kun kjørt hermetisk i en Linux-sandkasse (Node 22), ikke på NAS eller eierens maskin. macOS og Windows er ikke testet (Windows mangler `O_NOFOLLOW`; feil på stdout er kun prøvd mot `/dev/full`).
 - Den felles skannerens dekning er mønsterbasert: en hemmelighet uten kjent mønster, i et arkiv, i git-historikk eller i en binærfil finnes ikke. Gaten er en sperre, ikke et bevis på at mappen er ren.
 - Ytelse over veldig store mapper (millioner av filer) er ikke målt; takene finnes for å gjøre dette trygt, ikke raskt.
 - Ingen juridisk vurdering av lisenser; ingen vurdering av personopplysninger i CRM-dataene (kun navn, størrelse, hash for større filer utenfor datadumper, og mønstre leses ut).
@@ -116,17 +118,19 @@ Testene bruker kun syntetiske mapper i en midlertidig katalog utenfor repoet; he
 | Telefoni, leverandørvalg (D-64-porten), `CRMOutcome` og `CallCompleted` | `DEFERRED` til JX-5 |
 | Modellbasert analyse av kode og tabeller; deteksjon av arbeidsflyter; åpning av arkiver; skanning av git-historikk; lesing av databasedumper | `DEFERRED` (ikke bygget; står som «ikke analysert» i hver rapport) |
 | Å åpne utdatamappen med `O_DIRECTORY\|O_NOFOLLOW` og kontrollere den med `fstat` (lukker det siste mikrosekundvinduet mellom den siste sjekken og skrivingen, se §3) | `DEFERRED` (til da: `PARTIAL`) |
+| En toppnivåfil i kilden med navn som begynner med `--` kan ikke velges med `--intended` (flaggparseren avviser verdier som begynner med `--`); uten `--intended` er hele inventaret i omfang | `DEFERRED` (sjelden) |
 | Eierbeslutning per modul og godkjenning (`owner_approval`) | eierens: verktøyene fyller aldri ut noe |
 
 ## 11. Tilbakeføring
 
-Det finnes intet å tilbakeføre i kjøretiden: ingen migrasjon, ingen flagg, ingen tjeneste. Utdata er filer i utdatamappen; fjern mappen når den ikke trengs (kun eieren sletter). Verktøyene har aldri rørt kilden.
+Det finnes intet å tilbakeføre i kjøretiden: ingen migrasjon, ingen flagg, ingen tjeneste. Utdata er filer i utdatamappen; fjern mappen når den ikke trengs (kun eieren sletter). Verktøyene har aldri endret kilden (en lesing kan oppdatere filenes atime).
 
 ## 12. Designantakelser (til eierens bekreftelse)
 
-- Importgaten har to flere FAIL-koder enn de fire forbudte kategoriene (`symlink_out_of_root`, `unreadable_file`, `inventory_truncated`, `empty_inventory`, `inventory_invalid`, `intended_path_unmatched`) og to WARN-koder, fordi «ingen stille PASS» krever at det ukjente aldri teller som rent.
+- Importgaten har seks flere FAIL-koder enn de fire forbudte kategoriene (`symlink_out_of_root`, `unreadable_file`, `inventory_truncated`, `empty_inventory`, `inventory_invalid`, `intended_path_unmatched`) og fire WARN-koder (`unknown_licence`, `vcs_history_unscanned`, `copyleft_declared`, `data_dump_present`), fordi «ingen stille PASS» krever at det ukjente aldri teller som rent.
 - Valgene `--intended`, `--licence-decided` og `--history-accepted` finnes fordi en WARN ikke kan fjernes uten en eierbeslutning, og fordi eieren kan ville importere en del av mappen.
 - `source_id` er sha256 av kildens virkelige sti: gate og rapport kan da nekte utdata inne i kilden uten at stien lagres. `content_hash` er en integritetskontroll (ikke en signatur): en som kan endre filen kan også regne den ut på nytt.
 - Navn som skannerne redigerer kan kollidere (to kataloger med ulike hemmeligheter får samme visningsnavn); funnene telles likevel per oppføring, og gaten sier FAIL.
 - `file_count_cap` oppgir antall uprosesserte navn i den katalogen vandringen stoppet i: et nedre estimat, ikke det totale antallet.
+- Terskelen på 4096 byte for `sha256` er en heuristikk: den fjerner hashen av korte, gjettbare innhold (et nummer, en adresse, et navn), men en lengre fil med gjettbart innhold har fortsatt hash. Gaten og rapporten bruker ikke per-fil-hashen.
 - En eiergodkjenning er «ikke tom» når den har minst ett synlig tegn (kontroll-, format- og skilletegn, mellomrom og usynlige tegn teller ikke). Verktøyet vurderer aldri HVA som står der: «ok» er en godkjenning, og at den er ekte er eierens ansvar.
