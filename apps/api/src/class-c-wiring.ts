@@ -1,12 +1,16 @@
+import { agreementsClassCAdapters } from "@jarvis/agreements";
 import { businessClassCAdapters } from "@jarvis/business";
+import { commsClassCAdapters } from "@jarvis/comms";
 import { growthClassCAdapters } from "@jarvis/growth";
+import { operationsClassCAdapters } from "@jarvis/operations";
+import { productClassCAdapters } from "@jarvis/product";
 import { CLASS_C_PIPELINE_FLAG, createClassCPipeline, defaultClassCAdapters, parseClassCMode, redactVendorText, type ClassCPipeline } from "@jarvis/tool-gateway";
 
 /**
  * WP-AUTH2a (JARVIS-014): ÉN felles kobling av klasse C-pipelinen for api OG worker (API/worker-parity: begge kaller denne, ingen kopi). Modus leses fra `JARVIS_CLASS_C_PIPELINE`:
  *   - `off` (standard, tom/usatt og ENHVER ukjent verdi): INGEN option sendes til `ToolGateway` - gatewayen er identisk med main (ukjent verdi meldes høyt, aldri en stille `enforce`);
  *     verdien leses som de øvrige flerverdige modus-flaggene på main (`JARVIS_MODEL_ADVISOR` m.fl.): omsluttende blanke og store/små bokstaver spiller ingen rolle (` ENFORCE ` er `enforce`), alt annet er ukjent (A-L2);
- *   - `observe` / `enforce`: pipelinen settes sammen av adaptere fra tool-gateway (GitHub, Drive) og fra domenemodulene som eier tilstanden (vekst, forretning).
+ *   - `observe` / `enforce`: pipelinen settes sammen av adaptere fra tool-gateway (GitHub, Drive) og fra domenemodulene som eier tilstanden (vekst, forretning; WP-AUTH2b: drift, produkt, kontrakt, kommunikasjon).
  * Et adapter-sett for en handling som ikke er registrert i denne prosessen er harmløst (`begin()` engasjerer kun for registrerte klasse C-handlinger med adapter).
  */
 export interface ClassCWiring {
@@ -43,6 +47,12 @@ export function createClassCWiring(env: Record<string, string | undefined>): Cla
     };
   }
   if (mode === "off") return { options: {}, log: null, invalid: false };
-  const pipeline = createClassCPipeline({ mode, adapters: [...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters()] });
+  const pipeline = createClassCPipeline({
+    mode,
+    adapters: [
+      ...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters(),
+      ...operationsClassCAdapters(), ...productClassCAdapters(), ...agreementsClassCAdapters(), ...commsClassCAdapters()
+    ]
+  });
   return { options: { classCPipeline: pipeline }, log: pipeline.describe(), invalid: false };
 }
