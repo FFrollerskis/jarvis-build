@@ -137,7 +137,7 @@ export class PgOutcomeLedgerReader implements OutcomeLedgerReader {
       const decisions = await store.decisionsOfStrategy(client, scope, key, STRATEGY_DECISION_CAP);
       const observations = await store.observationsOfDecisions(client, scope, decisions.map((d) => d.id));
       const assessed = (await assessObservations(client, scope, observations)).filter((a) => !a.superseded);
-      return buildTrackRecord(key, assessed.map((a) => ({ assessment: a.assessment, outcome_state: a.record.outcome_state })));
+      return buildTrackRecord(key, assessed.map((a) => ({ assessment: a.assessment, outcome_state: a.record.outcome_state, experiment_id: a.record.experiment_id })));
     });
   }
 

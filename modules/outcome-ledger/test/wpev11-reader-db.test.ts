@@ -249,6 +249,32 @@ describe("strategihistorikk og erfaringsmotor (rådgivende)", () => {
     expect(Object.keys(bad).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "trust_signal"]);
   });
 
+  it("uavhengighet (F-A6): tre armer i ÉTT eksperiment og tre duplikater på én arm er ÉN evidens (hold); tre distinkte eksperimenter er review_candidate", async () => {
+    // (a) ett eksperiment, tre behandlingsarmer, én beslutning og én kontrollert improved per arm
+    const c = ctx();
+    const arms = ["variant_b", "variant_c", "variant_d"];
+    const multi = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), treatment_arm_keys: arms, control_share_bp: 2500, registered_at: TIMES.registered, status: "closed" })));
+    for (const arm of arms) {
+      const d = must(await recorder.recordDecision(c, decisionInput(multi.id, arm, { idempotency_key: k("dec"), strategy_key: "indep_arms" })));
+      must(await recorder.recordObservation(c, observationInput(d.id, multi.id, arm, { idempotency_key: k("obs") })));
+    }
+    const threeArms = await reader.trackRecord(scopeA(), key("indep_arms"));
+    expect(threeArms).toMatchObject({ observations: 3, controlled_improved: 1, negative_observed: 0, trust_signal: "hold" });
+    expect(threeArms.claims.improved).toBe(3);
+    // (b) én beslutning og to duplikater (egne idempotensnøkler, ingen `supersedes`) på samme arm og metrikk
+    const dup = await chain({ strategy: "indep_dups" });
+    for (let i = 0; i < 2; i += 1) must(await recorder.recordObservation(dup.c, observationInput(dup.decision.id, dup.experiment.id, "variant_b", { idempotency_key: k("obs") })));
+    const duplicates = await reader.trackRecord(scopeA(), key("indep_dups"));
+    expect(duplicates).toMatchObject({ observations: 3, controlled_improved: 1, negative_observed: 0, trust_signal: "hold" });
+    expect(duplicates.claims.improved).toBe(3);
+    // (c) tre DISTINKTE eksperimenter (hvert med et duplikat) er tre uavhengige evidenser
+    for (let i = 0; i < 3; i += 1) {
+      const e = await chain({ strategy: "indep_three" });
+      must(await recorder.recordObservation(e.c, observationInput(e.decision.id, e.experiment.id, "variant_b", { idempotency_key: k("obs") })));
+    }
+    expect(await reader.trackRecord(scopeA(), key("indep_three"))).toMatchObject({ observations: 6, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate" });
+  });
+
   it("uten kontrollert evidens kan historikken aldri bli review_candidate (eierbekreftet, ikke forhåndsregistrert, kontrollperiode)", async () => {
     for (let i = 0; i < 5; i += 1) await chain({ strategy: "hist_owner", source_trust: "owner_confirmed" });
     const owner = await reader.trackRecord(scopeA(), key("hist_owner"));

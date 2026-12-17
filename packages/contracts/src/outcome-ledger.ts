@@ -486,7 +486,10 @@ const ClaimCountsSchema = z
   .strict();
 export type OutcomeClaimCounts = z.infer<typeof ClaimCountsSchema>;
 
-/** Historikk per (domene, beslutningsslag, strategi). `trust_signal` er RÅDGIVENDE: ingen boolsk verdi her kan leses som tillatelse, og ingenting endrer budsjett, autonominivå, modellvei, porter eller terskler. */
+/**
+ * Historikk per (domene, beslutningsslag, strategi). `observations` og `claims` er per OBSERVASJON; `controlled_improved` er antallet DISTINKTE eksperimenter med minst ett kontrollert `improved` (F-A6: duplikater og flere armer av ett eksperiment er én evidens).
+ * `trust_signal` er RÅDGIVENDE: ingen boolsk verdi her kan leses som tillatelse, og ingenting endrer budsjett, autonominivå, modellvei, porter eller terskler.
+ */
 export const OutcomeTrackRecordSchema = z
   .object({
     key: OutcomeStrategyKeySchema,

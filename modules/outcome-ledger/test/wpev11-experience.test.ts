@@ -30,7 +30,9 @@ const assessment = (claim: OutcomeClaim, controlled: boolean): OutcomeAssessment
   controlled,
   effect: null
 });
-const item = (claim: OutcomeClaim, controlled = false, state: OutcomeState = "SUCCESS"): ExperienceItem => ({ assessment: assessment(claim, controlled), outcome_state: state });
+let experimentSeq = 0;
+/** Hver observasjon er som standard fra sitt EGET eksperiment (altså uavhengig av de andre); F-A6-testene under gir eksplisitte, delte eksperiment-ider. */
+const item = (claim: OutcomeClaim, controlled = false, state: OutcomeState = "SUCCESS", experiment_id: string = `exp-auto-${(experimentSeq += 1)}`): ExperienceItem => ({ assessment: assessment(claim, controlled), outcome_state: state, experiment_id });
 
 const controlledImproved = (n: number): ExperienceItem[] => Array.from({ length: n }, () => item("improved", true));
 const signalOf = (items: readonly ExperienceItem[]): OutcomeTrustSignal => buildTrackRecord(KEY, items).trust_signal;
@@ -108,6 +110,91 @@ describe("buildTrackRecord", () => {
     const items = [...controlledImproved(2), item("worsened"), item("improved", false, "FAILED")];
     const first = JSON.stringify(buildTrackRecord(KEY, items));
     for (let i = 0; i < 20; i += 1) expect(JSON.stringify(buildTrackRecord(KEY, items))).toBe(first);
+  });
+});
+
+describe("uavhengighet (F-A6): tillit teller distinkte eksperimenter, ikke observasjoner", () => {
+  const improvedIn = (experiment: string, times = 1): ExperienceItem[] => Array.from({ length: times }, () => item("improved", true, "SUCCESS", experiment));
+  const noExperiment = (times: number): ExperienceItem[] => Array.from({ length: times }, () => ({ assessment: assessment("improved", true), outcome_state: "SUCCESS" as const, experiment_id: undefined }));
+
+  it("tre kontrollerte improved fra ÉTT eksperiment (duplikater eller tre armer) er ÉN evidens: hold, aldri review_candidate", () => {
+    const r = buildTrackRecord(KEY, improvedIn("exp-one", 3));
+    expect(r).toMatchObject({ observations: 3, controlled_improved: 1, negative_observed: 0, trust_signal: "hold" });
+    // påstandstellingen er fortsatt per observasjon (duplikatene skjules ikke)
+    expect(r.claims.improved).toBe(3);
+    expect(buildTrackRecord(KEY, improvedIn("exp-one", 100))).toMatchObject({ observations: 100, controlled_improved: 1, trust_signal: "hold" });
+  });
+
+  it("to eksperimenter med mange observasjoner hver er fortsatt hold; tre distinkte er review_candidate, og duplikater endrer ikke tallet", () => {
+    expect(signalOf([...improvedIn("e1", 40), ...improvedIn("e2", 40)])).toBe("hold");
+    expect(buildTrackRecord(KEY, [...improvedIn("e1", 4), ...improvedIn("e2", 2), ...improvedIn("e3")])).toMatchObject({ observations: 7, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate" });
+  });
+
+  it("uttømmende: alle tildelinger av seks kontrollerte improved til fire eksperimenter gir distinkte eksperimenter som teller, og review_candidate bare ved minst tre", () => {
+    const ids = ["e1", "e2", "e3", "e4"] as const;
+    const violations: string[] = [];
+    let assignments = 0;
+    let reached = 0;
+    const walk = (picked: string[]): void => {
+      if (picked.length === 6) {
+        assignments += 1;
+        const distinct = new Set(picked).size;
+        const r = buildTrackRecord(KEY, picked.map((id) => item("improved", true, "SUCCESS", id)));
+        if (r.controlled_improved !== distinct || r.observations !== 6 || r.claims.improved !== 6) violations.push(`teller ${picked.join(",")}`);
+        const expected: OutcomeTrustSignal = distinct >= OUTCOME_REVIEW_CANDIDATE_MIN_CONTROLLED_IMPROVED ? "review_candidate" : "hold";
+        if (r.trust_signal !== expected) violations.push(`signal ${picked.join(",")}`);
+        if (r.trust_signal === "review_candidate") reached += 1;
+        return;
+      }
+      for (const id of ids) walk([...picked, id]);
+    };
+    walk([]);
+    expect(assignments).toBe(4 ** 6);
+    expect(reached).toBeGreaterThan(0);
+    expect(reached).toBeLessThan(assignments);
+    expect(violations).toEqual([]);
+  });
+
+  it("bare KONTROLLERTE improved teller som eksperiment: ukontrollert improved og andre påstander med distinkte ider teller aldri", () => {
+    const noise = [
+      item("improved", false, "SUCCESS", "u1"),
+      item("improved", false, "SUCCESS", "u2"),
+      item("improved", false, "SUCCESS", "u3"),
+      item("no_detectable_change", true, "SUCCESS", "n1"),
+      item("observed_after", false, "SUCCESS", "o1"),
+      item("insufficient_evidence", false, "SUCCESS", "i1")
+    ];
+    expect(buildTrackRecord(KEY, noise)).toMatchObject({ controlled_improved: 0, trust_signal: "hold" });
+    expect(buildTrackRecord(KEY, [...noise, ...improvedIn("e1"), ...improvedIn("e2")])).toMatchObject({ controlled_improved: 2, trust_signal: "hold" });
+    expect(buildTrackRecord(KEY, [...noise, ...improvedIn("e1"), ...improvedIn("e2"), ...improvedIn("e3")])).toMatchObject({ controlled_improved: 3, trust_signal: "review_candidate" });
+    // et ukontrollert improved i andre eksperimenter enn de kontrollerte endrer ikke tellingen
+    expect(buildTrackRecord(KEY, [...improvedIn("e1"), item("improved", false, "SUCCESS", "e2"), item("improved", false, "SUCCESS", "e3")])).toMatchObject({ controlled_improved: 1, trust_signal: "hold" });
+  });
+
+  it("uten eksperiment-id kan et kontrollert improved ikke vises uavhengig og teller ikke (fail-closed)", () => {
+    expect(buildTrackRecord(KEY, noExperiment(5))).toMatchObject({ observations: 5, controlled_improved: 0, trust_signal: "hold" });
+    expect(buildTrackRecord(KEY, noExperiment(5)).claims.improved).toBe(5);
+    expect(signalOf([...noExperiment(5), ...improvedIn("e1"), ...improvedIn("e2")])).toBe("hold");
+    expect(signalOf([...noExperiment(5), ...improvedIn("e1"), ...improvedIn("e2"), ...improvedIn("e3")])).toBe("review_candidate");
+  });
+
+  it("negative observasjoner senker fortsatt, i samme eller et annet eksperiment, og hindrer review_candidate; de telles per observasjon", () => {
+    const three = [...improvedIn("e1", 2), ...improvedIn("e2"), ...improvedIn("e3")];
+    expect(signalOf(three)).toBe("review_candidate");
+    expect(buildTrackRecord(KEY, [...three, item("worsened", true, "SUCCESS", "e1")])).toMatchObject({ controlled_improved: 3, negative_observed: 1, trust_signal: "lower" });
+    expect(buildTrackRecord(KEY, [...three, item("worsened", false, "SUCCESS", "e9")])).toMatchObject({ controlled_improved: 3, negative_observed: 1, trust_signal: "lower" });
+    expect(buildTrackRecord(KEY, [...three, item("observed_after", false, "FAILED", "e1")])).toMatchObject({ negative_observed: 1, trust_signal: "lower" });
+    expect(buildTrackRecord(KEY, [item("worsened", true, "SUCCESS", "e1"), item("worsened", true, "SUCCESS", "e1")])).toMatchObject({ negative_observed: 2, trust_signal: "lower" });
+  });
+
+  it("er uavhengig av rekkefølgen og deterministisk også med delte eksperiment-ider", () => {
+    const items = [...improvedIn("e1", 3), ...improvedIn("e2", 2), ...improvedIn("e3"), item("worsened", false, "SUCCESS", "e2"), item("observed_after", false, "SUCCESS", "e1")];
+    const forward = buildTrackRecord(KEY, items);
+    expect(forward.controlled_improved).toBe(3);
+    expect(buildTrackRecord(KEY, [...items].reverse())).toEqual(forward);
+    expect(buildTrackRecord(KEY, [...items.slice(4), ...items.slice(0, 4)])).toEqual(forward);
+    for (let i = 0; i < 20; i += 1) expect(JSON.stringify(buildTrackRecord(KEY, items))).toBe(JSON.stringify(forward));
+    expect(OutcomeTrackRecordSchema.parse(forward)).toEqual(forward);
   });
 });
 
