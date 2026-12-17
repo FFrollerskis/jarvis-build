@@ -51,9 +51,12 @@ const MAX_MIN_SAMPLE = 1_000_000_000;
 /** Lagerets øvre grense for behandlingsarmer per eksperiment (kontrakten). */
 const MAX_TREATMENT_ARMS = 8;
 const MAX_WINDOW_DAYS = 366;
+const DAY_MS = 86_400_000;
+/** Utfallets lagringstid fra vekstregisteret har ALLTID denne faste formen (seks desimaler, UTC): bare da kan den sammenlignes leksikografisk med planens vindusslutt, og en annen form føres ikke. */
+const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
 export const SKIP_REASONS = Object.freeze([
-  "plan_missing", "evidence_unreadable", "evidence_mismatch", "no_control", "no_treatment", "too_many_arms", "variant_missing", "id_unusable", "min_sample_out_of_range", "design_changed", "status_conflict"
+  "plan_missing", "evidence_unreadable", "evidence_mismatch", "no_control", "no_treatment", "too_many_arms", "variant_missing", "id_unusable", "min_sample_out_of_range", "window_unusable", "design_changed", "status_conflict"
 ] as const);
 export type SkipReason = (typeof SKIP_REASONS)[number];
 
@@ -72,6 +75,8 @@ export interface GrowthSource {
     readonly primary_metric: string;
     /** `marketing_experiment_outcomes.evidence` (jsonb), uparset. */
     readonly evidence: unknown;
+    /** Når utfallet ble lagret i vekstregisteret (UTC, alltid seks desimaler). Observasjonens vindu slutter aldri etter dette. */
+    readonly created_at: string;
   };
   readonly plan: {
     readonly primary_metric: string;
@@ -193,6 +198,11 @@ export function buildProjection(source: GrowthSource): BuildResult {
   const direction = plan.metric_direction === "lower_is_better" ? "decrease" : "increase";
   const windowStart = `${plan.window_start}T00:00:00Z`;
   const windowEnd = `${plan.window_end_exclusive}T00:00:00Z`;
+  // Designets vindu er det PLANLAGTE (høyst 366 døgn, og fremover). Observasjonens vindu er MÅLT og er derfor over når utfallet ble lagret: en måling som ble avgjort før planlagt slutt dekker ikke resten (slutten klippes til lagringstidspunktet).
+  // Kan ingen av dem føres (over 366 døgn, en lagringstid uten fast form, eller et målt vindu uten bredde: det dekker også et planlagt vindu uten bredde) hoppes eksperimentet over i stedet for å gjette.
+  if (Date.parse(windowEnd) - Date.parse(windowStart) > MAX_WINDOW_DAYS * DAY_MS || !MICRO_ISO.test(source.outcome.created_at)) return skip("window_unusable");
+  const observedEnd = source.outcome.created_at < `${plan.window_end_exclusive}T00:00:00.000000Z` ? source.outcome.created_at : windowEnd;
+  if (!(Date.parse(observedEnd) > Date.parse(windowStart))) return skip("window_unusable");
   const registeredAt = [plan.updated_at, ...source.variants.map((v) => v.created_at)].reduce((latest, at) => (at > latest ? at : latest));
   const state = outcomeStateOf(source, evaluation.verdict);
   const trust = trustOf(source);
@@ -247,7 +257,7 @@ export function buildProjection(source: GrowthSource): BuildResult {
             treatment: treatmentArm,
             control: controlArm,
             window_start: windowStart,
-            window_end: windowEnd,
+            window_end: observedEnd,
             measurement_source_kind: MEASUREMENT_SOURCE_KIND,
             measurement_source_id: source.outcome.id,
             source_trust: trust,
@@ -283,6 +293,7 @@ interface CandidateRow {
   decided_by: string;
   primary_metric: string;
   evidence: unknown;
+  outcome_created_at: string;
 }
 
 /** Siste utfall per eksperiment (de nyeste først) innenfor oppbevaringsgrensen, med plan, varianter og observasjonenes kildetyper. Leser aldri hypotese, navn, begrunnelse eller annen fritekst. */
@@ -291,7 +302,7 @@ export async function readGrowthSources(pool: pg.Pool, tenantId: string, options
   return withMemoryTransaction(pool, tenantId, [PROJECTOR_SPACE], async (client) => {
     const candidates = (
       await client.query<CandidateRow>(
-        `SELECT e.experiment_id, e.status AS experiment_status, o.outcome_id, o.verdict, o.decided_by, o.primary_metric, o.evidence
+        `SELECT e.experiment_id, e.status AS experiment_status, o.outcome_id, o.verdict, o.decided_by, o.primary_metric, o.evidence, ${TS("o.created_at")} AS outcome_created_at
            FROM marketing_experiments e
            JOIN LATERAL (
              SELECT x.* FROM marketing_experiment_outcomes x
@@ -336,7 +347,7 @@ export async function readGrowthSources(pool: pg.Pool, tenantId: string, options
       out.push({
         experiment_id: c.experiment_id,
         experiment_status: c.experiment_status,
-        outcome: { id: c.outcome_id, verdict: c.verdict, decided_by: c.decided_by, primary_metric: c.primary_metric, evidence: c.evidence },
+        outcome: { id: c.outcome_id, verdict: c.verdict, decided_by: c.decided_by, primary_metric: c.primary_metric, evidence: c.evidence, created_at: c.outcome_created_at },
         plan,
         variants,
         observations

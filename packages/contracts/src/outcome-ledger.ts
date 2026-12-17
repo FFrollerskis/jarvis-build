@@ -173,6 +173,9 @@ export const OUTCOME_Z_95 = 1.959963984540054;
 export const OUTCOME_MIN_SAMPLE_PER_ARM_FLOOR = 30;
 /** For andeler: minst så mange treff OG bom per arm før vakten gir en påstand (n·p >= 5 og n·(1-p) >= 5, den vanlige regelen for normaltilnærming av en andel). */
 export const OUTCOME_MIN_EVENTS_PER_ARM = 5;
+/** Høyeste vindusbredde i døgn for et design og for en observasjon (ett år og en skuddag; zod og CHECK i migrasjon 285). Et lengre vindu er ikke ett målevindu, og hindrer at en måling dekker «hele fremtiden». */
+export const OUTCOME_MAX_WINDOW_DAYS = 366;
+const MS_PER_DAY = 86_400_000;
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Formater (låst: ingen fritekst i noe som lagres eller sendes)
@@ -255,10 +258,17 @@ const ExperimentFields = {
   status: OutcomeExperimentStatusSchema
 };
 
+/** Vinduet går fremover og er høyst `OUTCOME_MAX_WINDOW_DAYS` døgn. Millisekund-presis (`Date.parse`): aldri strengere enn CHECK-en i databasen, som regner på mikrosekund. */
+function windowIssues(value: { window_start: string; window_end: string }, ctx: z.RefinementCtx): void {
+  const span = Date.parse(value.window_end) - Date.parse(value.window_start);
+  if (span <= 0) ctx.addIssue({ code: "custom", path: ["window_end"], message: "window_not_forward" });
+  else if (span > OUTCOME_MAX_WINDOW_DAYS * MS_PER_DAY) ctx.addIssue({ code: "custom", path: ["window_end"], message: "window_too_long" });
+}
+
 function experimentIssues(value: { control_arm_key: string; treatment_arm_keys: string[]; window_start: string; window_end: string }, ctx: z.RefinementCtx): void {
   if (new Set(value.treatment_arm_keys).size !== value.treatment_arm_keys.length) ctx.addIssue({ code: "custom", path: ["treatment_arm_keys"], message: "duplicate_arm" });
   if (value.treatment_arm_keys.includes(value.control_arm_key)) ctx.addIssue({ code: "custom", path: ["control_arm_key"], message: "control_is_also_treatment" });
-  if (Date.parse(value.window_end) <= Date.parse(value.window_start)) ctx.addIssue({ code: "custom", path: ["window_end"], message: "window_not_forward" });
+  windowIssues(value, ctx);
 }
 
 export const OutcomeExperimentInputSchema = z.object(ExperimentFields).strict().superRefine(experimentIssues);
@@ -400,7 +410,7 @@ type ObservationShape = {
 function observationIssues(value: ObservationShape, ctx: z.RefinementCtx): void {
   armIssues(value.metric_kind, value.treatment, "treatment", ctx);
   armIssues(value.metric_kind, value.control, "control", ctx);
-  if (Date.parse(value.window_end) <= Date.parse(value.window_start)) ctx.addIssue({ code: "custom", path: ["window_end"], message: "window_not_forward" });
+  windowIssues(value, ctx);
   if (new Set(value.confounders).size !== value.confounders.length) ctx.addIssue({ code: "custom", path: ["confounders"], message: "duplicate_confounder" });
   if ((value.method === "ab_test" || value.method === "holdout") && (value.experiment_id === undefined || value.arm_key === undefined)) ctx.addIssue({ code: "custom", path: ["experiment_id"], message: "controlled_method_needs_experiment_and_arm" });
   if ((value.experiment_id === undefined) !== (value.arm_key === undefined)) ctx.addIssue({ code: "custom", path: ["arm_key"], message: "experiment_and_arm_together" });

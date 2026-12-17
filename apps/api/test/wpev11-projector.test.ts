@@ -32,6 +32,10 @@ interface Over {
   windowDays?: number;
   planUpdatedAt?: string;
   variantsCreatedAt?: [string, string];
+  /** Når utfallet ble lagret i vekstregisteret (UTC, mikrosekund). Standard: etter planlagt vindusslutt. */
+  outcomeCreatedAt?: string;
+  windowStart?: string;
+  windowEndExclusive?: string;
 }
 function source(o: Over = {}): GrowthSource {
   const metric = o.metric ?? "ctr";
@@ -43,11 +47,11 @@ function source(o: Over = {}): GrowthSource {
     experiment_id: "grw-ex-1",
     experiment_status: o.status ?? "concluded",
     outcome: {
-      id: "grw-xr-1", verdict: o.verdict ?? "winner", decided_by: o.decidedBy ?? "rule", primary_metric: metric,
+      id: "grw-xr-1", verdict: o.verdict ?? "winner", decided_by: o.decidedBy ?? "rule", primary_metric: metric, created_at: o.outcomeCreatedAt ?? "2026-12-29T00:00:00.000000Z",
       evidence: { evaluation: { metric, verdict: o.evalVerdict ?? o.verdict ?? "winner", data_quality: o.quality ?? [], variants }, owner_override: false }
     },
     plan: {
-      primary_metric: metric, metric_direction: o.direction ?? "higher_is_better", window_start: "2026-12-20", window_end_exclusive: "2026-12-28", window_days: o.windowDays ?? 8,
+      primary_metric: metric, metric_direction: o.direction ?? "higher_is_better", window_start: o.windowStart ?? "2026-12-20", window_end_exclusive: o.windowEndExclusive ?? "2026-12-28", window_days: o.windowDays ?? 8,
       min_impressions: o.minImpressions ?? "1000", updated_at: o.planUpdatedAt ?? "2026-12-16T08:00:00.123456Z"
     },
     variants: [
@@ -237,6 +241,55 @@ describe("flere behandlingsarmer: deterministisk rekkefølge og nominell fordeli
   });
 });
 
+describe("målevinduene (F-A4): observasjonens vindu slutter senest når utfallet ble lagret, designets vindu er det planlagte, og et vindu som ikke kan føres hoppes over", () => {
+  const observationOf = (o: Over): { window_start: string; window_end: string } => {
+    const arm = projectionOf(buildProjection(source(o))).arms[0]?.observation;
+    if (arm === null || arm === undefined) throw new Error("ingen observasjon");
+    return { window_start: arm.window_start, window_end: arm.window_end };
+  };
+
+  it("utfallet lagret ETTER planlagt vindusslutt (eller nøyaktig ved den): vinduet er planens, uendret", () => {
+    expect(observationOf({ outcomeCreatedAt: "2026-12-29T00:00:00.000000Z" })).toEqual({ window_start: "2026-12-20T00:00:00Z", window_end: "2026-12-28T00:00:00Z" });
+    expect(observationOf({ outcomeCreatedAt: "2026-12-28T00:00:00.000000Z" })).toEqual({ window_start: "2026-12-20T00:00:00Z", window_end: "2026-12-28T00:00:00Z" });
+  });
+
+  it("utfallet lagret FØR planlagt vindusslutt (eksperimentet ble avgjort tidlig): observasjonens vindu klippes til lagringstidspunktet (mikrosekund-presis), og designets vindu er fortsatt det planlagte", () => {
+    const early = source({ outcomeCreatedAt: "2026-12-24T10:30:15.123456Z" });
+    const p = projectionOf(buildProjection(early));
+    expect(p.arms[0]?.observation?.window_end).toBe("2026-12-24T10:30:15.123456Z");
+    expect(p.arms[0]?.observation?.window_start).toBe("2026-12-20T00:00:00Z");
+    expect(p.experiment.window_end).toBe("2026-12-28T00:00:00Z");
+    expect(p.experiment.window_start).toBe("2026-12-20T00:00:00Z");
+    // det som føres passerer lagerets skjema (vinduet går fremover og er under 366 døgn)
+    const experimentId = `oex_${"a".repeat(32)}`;
+    const decisionId = `odc_${"b".repeat(32)}`;
+    expect(OutcomeObservationInputSchema.safeParse({ ...p.arms[0]?.observation, decision_id: decisionId, experiment_id: experimentId }).success).toBe(true);
+    // ett mikrosekund før planlagt slutt klippes også
+    expect(observationOf({ outcomeCreatedAt: "2026-12-27T23:59:59.999999Z" }).window_end).toBe("2026-12-27T23:59:59.999999Z");
+  });
+
+  it("et klippet vindu uten bredde (utfallet lagret før eller ved vindusstart, eller mindre enn ett millisekund etter) kan ikke føres: window_unusable", () => {
+    for (const outcomeCreatedAt of ["2026-12-19T23:59:59.999999Z", "2026-12-20T00:00:00.000000Z", "2026-12-20T00:00:00.000500Z", "2026-11-01T00:00:00.000000Z"]) {
+      expect(reason(buildProjection(source({ outcomeCreatedAt }))), outcomeCreatedAt).toBe("window_unusable");
+    }
+    expect(reason(buildProjection(source({ outcomeCreatedAt: "2026-12-20T00:00:00.001000Z" })))).toBe("ok");
+  });
+
+  it("et planlagt vindu over 366 døgn (eller uten bredde) kan ikke føres: window_unusable; 366 døgn er innenfor", () => {
+    expect(reason(buildProjection(source({ windowStart: "2025-12-27", windowEndExclusive: "2026-12-28" })))).toBe("ok");
+    expect(reason(buildProjection(source({ windowStart: "2025-12-26", windowEndExclusive: "2026-12-28" })))).toBe("window_unusable");
+    expect(reason(buildProjection(source({ windowStart: "2025-01-01", windowEndExclusive: "2026-12-28" })))).toBe("window_unusable");
+    expect(reason(buildProjection(source({ windowStart: "2026-12-28", windowEndExclusive: "2026-12-28" })))).toBe("window_unusable");
+    expect(reason(buildProjection(source({ windowStart: "2026-12-29", windowEndExclusive: "2026-12-28" })))).toBe("window_unusable");
+  });
+
+  it("et lagringstidspunkt som ikke har den faste mikrosekundformen er ikke brukbart: window_unusable (aldri en gjetning)", () => {
+    for (const outcomeCreatedAt of ["2026-12-24", "2026-12-24T10:30:15Z", "2026-12-24T10:30:15.123Z", "ikke en tid", ""]) {
+      expect(reason(buildProjection(source({ outcomeCreatedAt }))), outcomeCreatedAt).toBe("window_unusable");
+    }
+  });
+});
+
 describe("hopp i stedet for gjetting: en lukket årsak, aldri en delvis føring", () => {
   it("plan mangler, uleselig eller uforenlig evaluering, ingen eller flere kontroller, ingen behandling, for mange armer, variant som mangler i registeret, ubrukelige id-er og for stort utvalgskrav", () => {
     const base = source();
@@ -272,7 +325,7 @@ describe("hopp i stedet for gjetting: en lukket årsak, aldri en delvis føring"
   });
 
   it("årsakene er et lukket ordforråd (også de to skriveårsakene `design_changed` og `status_conflict`)", () => {
-    expect([...SKIP_REASONS].sort()).toEqual(["design_changed", "evidence_mismatch", "evidence_unreadable", "id_unusable", "min_sample_out_of_range", "no_control", "no_treatment", "plan_missing", "status_conflict", "too_many_arms", "variant_missing"]);
+    expect([...SKIP_REASONS].sort()).toEqual(["design_changed", "evidence_mismatch", "evidence_unreadable", "id_unusable", "min_sample_out_of_range", "no_control", "no_treatment", "plan_missing", "status_conflict", "too_many_arms", "variant_missing", "window_unusable"]);
   });
 });
 

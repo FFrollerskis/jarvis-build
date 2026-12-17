@@ -84,18 +84,41 @@ describe("beslutningstreet", () => {
     expect(first?.assessment.effect?.level).toBe(0.95);
   });
 
-  it("påstanden lagres ALDRI: den følger designets tilstand ved lesing (løpende eksperiment -> ikke avgjort; lukket -> improved), mens lagret tillit er et øyeblikksbilde", async () => {
+  it("påstanden lagres ALDRI, og «lukket» avgjøres ved SKRIVING (F-A4): en observasjon skrevet mens eksperimentet kjørte blir ikke en påstand ved senere lukking, men en ny observasjon etter lukkingen (som erstatter den) blir det", async () => {
     const { c, experiment, decision, observation } = await chain({ experimentStatus: "running" });
     expect(observation.causal_confidence).toBe("medium");
     const before = await reader.decisionTree(scopeA(), decision.id);
     expect(before?.observations[0]?.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "experiment_not_closed", controlled: true });
-    must(await recorder.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "closed" }));
+    const closed = must(await recorder.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "closed" }));
+    expect(closed.status_changed_at).not.toBeNull();
+    // fortsatt IKKE en påstand: observasjonen ble skrevet FØR lukkingen (et blikk på et løpende eksperiment blir aldri en påstand ved at eksperimentet lukkes etterpå)
     const after = await reader.decisionTree(scopeA(), decision.id);
-    expect(after?.observations[0]?.assessment).toMatchObject({ claim: "improved", causal_confidence: "high" });
+    expect(after?.observations[0]?.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "experiment_not_closed", causal_confidence: "medium" });
     expect(after?.observations[0]?.record.causal_confidence).toBe("medium");
+    // en NY observasjon skrevet etter lukkingen, som erstatter den første, er en påstand
+    const fresh = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: observation.id })));
+    expect(fresh.causal_confidence).toBe("high");
+    const last = await reader.decisionTree(scopeA(), decision.id);
+    const byId = new Map(last?.observations.map((o) => [o.record.id, o.assessment]));
+    expect(byId.get(observation.id)).toMatchObject({ claim: "insufficient_evidence", reason: "superseded" });
+    expect(byId.get(fresh.id)).toMatchObject({ claim: "improved", causal_confidence: "high" });
     // ingen kolonne i databasen bærer påstanden
     const columns = await db.adminPool.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name LIKE 'outcome_ledger_%'");
     expect(columns.rows.map((r) => r.column_name).filter((name) => /claim|improved|worsened|verdict/.test(name))).toEqual([]);
+  });
+
+  it("peeking uten start (F-A4): en observasjon skrevet mens eksperimentet bare er registrert blir heller aldri en påstand ved lukking; et eksperiment satt inn som lukket teller fra sin egen skrivetid", async () => {
+    const { c, experiment, decision, observation } = await chain({ experimentStatus: "registered" });
+    must(await recorder.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "running" }));
+    must(await recorder.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "closed" }));
+    const tree = await reader.decisionTree(scopeA(), decision.id);
+    expect(tree?.observations[0]?.record.id).toBe(observation.id);
+    expect(tree?.observations[0]?.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "experiment_not_closed" });
+    // satt inn som lukket (ingen statusendring): lukketidspunktet er eksperimentets egen skrivetid, og observasjonen kom etter
+    const direct = await chain({ experimentStatus: "closed" });
+    expect(direct.experiment.status_changed_at).toBeNull();
+    expect(Date.parse(direct.observation.recorded_at)).toBeGreaterThan(Date.parse(direct.experiment.recorded_at));
+    expect((await reader.decisionTree(scopeA(), direct.decision.id))?.observations[0]?.assessment).toMatchObject({ claim: "improved", causal_confidence: "high" });
   });
 
   it("en erstattet observasjon gir aldri en påstand, og den nye gjelder", async () => {

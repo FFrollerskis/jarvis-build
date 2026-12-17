@@ -206,6 +206,25 @@ describe("gyldige poster godtas (positiv kontroll)", () => {
     const rest = omit(observationInput, "experiment_id", "arm_key", "control");
     expect(OutcomeObservationInputSchema.safeParse({ ...rest, method: "none" }).success).toBe(true);
   });
+
+  it("et vindu er høyst 366 døgn (F-A4): 366 døgn er innenfor, ett millisekund over er det ikke, for design og observasjon, input og lagret post", () => {
+    const start = "2026-01-01T00:00:00.000Z";
+    const within = "2027-01-02T00:00:00.000Z"; // nøyaktig 366 døgn
+    const over = "2027-01-02T00:00:00.001Z";
+    const issuesOf = (result: { success: boolean; error?: { issues: Array<{ message: string }> } }): string[] => (result.success ? [] : (result.error?.issues ?? []).map((i) => i.message));
+    for (const [name, schema, base] of [
+      ["eksperiment", OutcomeExperimentInputSchema, experimentInput],
+      ["observasjon", OutcomeObservationInputSchema, observationInput]
+    ] as const) {
+      expect(schema.safeParse({ ...base, window_start: start, window_end: within }).success, `${name} 366 døgn`).toBe(true);
+      const long = schema.safeParse({ ...base, window_start: start, window_end: over });
+      expect(long.success, `${name} 366 døgn + 1 ms`).toBe(false);
+      expect(issuesOf(long), name).toContain("window_too_long");
+      expect(schema.safeParse({ ...base, window_start: "2025-01-01T00:00:00.000Z", window_end: "2026-06-01T00:00:00.000Z" }).success, `${name} 17 måneder`).toBe(false);
+    }
+    expect(OutcomeExperimentRecordSchema.safeParse({ ...experimentInput, ...ctxTags, id: `oex_${hex(32)}`, registered_at: T0, status_changed_at: null, window_start: start, window_end: over }).success).toBe(false);
+    expect(OutcomeObservationRecordSchema.safeParse({ ...observationInput, ...ctxTags, id: `oob_${hex(32)}`, causal_confidence: "high", window_start: start, window_end: over }).success).toBe(false);
+  });
 });
 
 describe("strengt: ukjente felt, fritekst og ikke-endelige tall avvises", () => {

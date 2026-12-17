@@ -493,11 +493,35 @@ describe("kausal tillit utledes av skriveren", () => {
   });
 
   it("et ikke-forhåndsregistrert eksperiment (registrert etter vindusstart) gir low", async () => {
-    const c = ctx({ source: "owner_confirmed_entry" });
-    const late = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), window_start: "2026-03-02T00:00:00.000Z", window_end: "2026-03-09T00:00:00.000Z", status: "closed" }))).record;
+    const c = ctx();
+    const late = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), window_start: "2026-03-02T00:00:00.000Z", window_end: "2026-03-09T00:00:00.000Z", registered_at: "2026-03-03T00:00:00.000Z", status: "closed" }))).record;
     const dec = must(await recorder.recordDecision(c, decisionInput(late.id, "variant_b", { idempotency_key: k("dec") }))).record;
     const obs = must(await recorder.recordObservation(c, observationInput(dec.id, late.id, "variant_b", { idempotency_key: k("obs") }))).record;
     expect(obs.causal_confidence).toBe("low");
+  });
+
+  it("tilliten er et skrivetids-øyeblikksbilde av «lukket» (F-A4): skrevet mot et løpende eksperiment er den medium, og etter lukkingen er den high", async () => {
+    const c = ctx();
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: "running" }))).record;
+    const dec = must(await recorder.recordDecision(c, decisionInput(e.id, "variant_b", { idempotency_key: k("dec") }))).record;
+    expect(must(await recorder.recordObservation(c, observationInput(dec.id, e.id, "variant_b", { idempotency_key: k("obs") }))).record.causal_confidence).toBe("medium");
+    must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "closed" }));
+    expect(must(await recorder.recordObservation(c, observationInput(dec.id, e.id, "variant_b", { idempotency_key: k("obs") }))).record.causal_confidence).toBe("high");
+  });
+
+  it("status closed ved registrering kan bare gis av vekst-projektoren (F-A4): en annen kilde registrerer som registered og går via statusmaskinen; alle andre statuser er uendret", async () => {
+    const owner = ctx({ source: "owner_confirmed_entry" });
+    const before = await total();
+    expect(reason(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status: "closed" })))).toBe("source_not_allowed");
+    expect(await total()).toBe(before);
+    expect((await auditRows("outcome_ledger.write_denied")).some((r) => r.reason === "source_not_allowed" && r.action === "register_experiment")).toBe(true);
+    for (const status of ["registered", "running", "aborted"] as const) expect(must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), status }))).record.status, status).toBe(status);
+    // eierens vei til closed er statusmaskinen: registered -> running -> closed
+    const viaMachine = must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
+    must(await recorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "running" }));
+    expect(must(await recorder.advanceExperimentStatus(owner, { experiment_id: viaMachine.id, status: "closed" })).record.status).toBe("closed");
+    // projektoren kan fortsatt føre et allerede avsluttet eksperiment som lukket
+    expect(must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), status: "closed", registered_at: TIMES.registered }))).record.status).toBe("closed");
   });
 });
 

@@ -74,7 +74,7 @@ beforeAll(async () => {
     errorLines.push(String(line));
   });
   db = await startEv11Db("wpev11f");
-  services = growthServices(db.appPool);
+  services = growthServices(db.appPool, db.adminPool);
   reader = new PgOutcomeLedgerReader(db.appPool);
 }, 240_000);
 

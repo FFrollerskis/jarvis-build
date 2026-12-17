@@ -67,7 +67,7 @@ export async function assessObservations(client: pg.PoolClient, scope: LedgerSco
     const experiment = record.experiment_id === undefined ? undefined : experimentById.get(record.experiment_id);
     const isSuperseded = superseded.has(record.id);
     const assessment = classifyClaim({
-      observation: { method: record.method, metric_key: record.metric_key, metric_kind: record.metric_kind, treatment: record.treatment, control: record.control, window_start: record.window_start, source_trust: record.source_trust, data_quality: record.data_quality, outcome_state: record.outcome_state, confounders: record.confounders },
+      observation: { method: record.method, metric_key: record.metric_key, metric_kind: record.metric_kind, treatment: record.treatment, control: record.control, window_start: record.window_start, recorded_at: record.recorded_at, source_trust: record.source_trust, data_quality: record.data_quality, outcome_state: record.outcome_state, confounders: record.confounders },
       experiment: experiment === undefined ? null : experimentFactsOf(experiment),
       superseded: isSuperseded
     });

@@ -46,7 +46,7 @@ const FLAT = { impressions: 2000, clicks: 104 } as const;
 
 beforeAll(async () => {
   db = await startEv11Db("wpev11p");
-  services = growthServices(db.appPool);
+  services = growthServices(db.appPool, db.adminPool);
   recorder = new OutcomeRecorder(db.appPool);
   reader = new PgOutcomeLedgerReader(db.appPool);
   deps = { pool: db.appPool, recorder, reader };
@@ -230,7 +230,7 @@ describe("C: tillit, forhåndsregistrering, metrikker og risikoklasse utledes av
     await services.registry.recordObservation(tenant, "business", need(mix.variants["control"], "control"), { observed_on: addDays(mix.window_start, 3), impressions: 0, clicks: 0, source_type: "manual" }, ownerProvenance("mix2"));
     const mixOutcome = await services.registry.recordOutcome(tenant, "business", mix.experiment_id, { decided_by: "rule" }, ownerProvenance("mix3"));
     s.mix = { ...mix, outcome_id: mixOutcome.outcome.outcome_id, verdict: mixOutcome.outcome.verdict, status: mixOutcome.experiment.status };
-    s.pre = await seedExperiment(services, tenant, { tag: "pre", ...strong, start_in_days: -1 });
+    s.pre = await seedExperiment(services, tenant, { tag: "pre", ...strong, start_in_days: -1, registered_days_before_window: null });
     s.cvr = await seedExperiment(services, tenant, { tag: "cvr", metric: "cvr", control: { impressions: 2000, clicks: 1000, conversions: 100 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 1000, conversions: 150 } }] });
     s.cpa = await seedExperiment(services, tenant, {
       tag: "cpa", metric: "cpa", control: { impressions: 2000, clicks: 100, conversions: 20, spend_ore: 100_000 }, treatments: [{ key: "b", arm: { impressions: 2000, clicks: 100, conversions: 30, spend_ore: 100_000 } }]
@@ -411,7 +411,8 @@ describe("D: avvik og kantfall (hvert i sin egen tenant)", () => {
   it("oppbevaringsgrensen: et utfall eldre enn grensen leses ikke (ellers ville produsenten føre tilbake rader som oppbevaringen slettet), og det leses igjen med en lengre grense", async () => {
     const tenant = await freshTenant("horizon");
     const fresh = await seedExperiment(services, tenant, { tag: "fresh", control: CONTROL, treatments: [{ key: "b", arm: STRONG }] });
-    const old = await seedExperiment(services, tenant, { tag: "old", control: CONTROL, treatments: [{ key: "b", arm: FLAT }] });
+    // Vinduet ligger FØR utfallet ble lagret (400 døgn siden): et utfall avgjort før vinduet startet er ingen måling (F-A4).
+    const old = await seedExperiment(services, tenant, { tag: "old", control: CONTROL, treatments: [{ key: "b", arm: FLAT }], start_in_days: -420 });
     await db.adminPool.query("UPDATE marketing_experiment_outcomes SET created_at = now() - interval '400 days' WHERE tenant_id = $1 AND experiment_id = $2", [tenant, old.experiment_id]);
     expect((await readGrowthSources(db.appPool, tenant, { retention_days: 365 })).map((x) => x.experiment_id)).toEqual([fresh.experiment_id]);
     expect(await project(tenant, { retention_days: 365 })).toMatchObject({ candidates: 1, projected: 1 });

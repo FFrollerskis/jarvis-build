@@ -258,6 +258,8 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       ["retning", { expected_direction: "sideways" }, "outcome_ledger_experiments_direction_ck"],
       ["vindu bakover", { window_end: "2026-03-01T00:00:00Z" }, "outcome_ledger_experiments_window_ck"],
       ["vindu null langt", { window_end: "2026-03-02T00:00:00Z" }, "outcome_ledger_experiments_window_ck"],
+      ["vindu over 366 døgn (F-A4)", { window_end: "2027-03-04T00:00:00Z" }, "outcome_ledger_experiments_window_span_ck"],
+      ["vindu 366 døgn og ett sekund (F-A4)", { window_end: "2027-03-03T00:00:01Z" }, "outcome_ledger_experiments_window_span_ck"],
       ["registrert i fremtiden", { registered_at: "2999-01-01T00:00:00Z" }, "outcome_ledger_experiments_registered_ck"],
       ["status", { status: "finished" }, "outcome_ledger_experiments_status_ck"]
     ];
@@ -266,6 +268,7 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       // grensene som SKAL slippe inn: gulvet (30) og taket
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 30 })), "gulvet er inklusivt").toBeNull();
       expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ min_sample_per_arm: 1_000_000_000 })), "taket er inklusivt").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_experiments", experimentRow({ window_end: "2027-03-03T00:00:00Z" })), "366 døgn er innenfor (inklusivt)").toBeNull();
       for (const [label, over, constraint] of cases) {
         const failure = await tryInsert(admin, "outcome_ledger_experiments", experimentRow(over));
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
@@ -344,12 +347,16 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
   });
 
   it("observasjoner", async () => {
+    const ahead = (ms: number): string => new Date(Date.now() + ms).toISOString();
     await sandbox(admin, async () => {
       const e = await mustInsert(admin, "outcome_ledger_experiments", experimentRow());
       const d = await mustInsert(admin, "outcome_ledger_decisions", decisionRow({ experiment_id: e, arm: "variant_b" }));
       const plain = await mustInsert(admin, "outcome_ledger_decisions", decisionRow());
       expect(await tryInsert(admin, "outcome_ledger_observations", observationRow(d, e, "variant_b"))).toBeNull();
       const controlled = (over: Row): Row => observationRow(d, e, "variant_b", over);
+      // vinduene som SKAL slippe inn: et vindu som akkurat er over (ett sekund siden) og 366 døgn (inklusivt)
+      expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ window_start: ahead(-1000 - 7 * 86_400_000), window_end: ahead(-1000) })), "et vindu som nettopp er over").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ window_start: "2025-03-08T00:00:00Z", window_end: "2026-03-09T00:00:00Z" })), "366 døgn er innenfor (inklusivt)").toBeNull();
       const uncontrolled = (over: Row): Row => observationRow(plain, null, null, over);
       const cases: ReadonlyArray<readonly [string, Row, string | readonly string[]]> = [
         ["id", controlled({ id: "oob_1" }), "outcome_ledger_observations_id_ck"],
@@ -391,6 +398,12 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
         ["forholdstall negativt", controlled({ metric_kind: "ratio_of_sums", treatment_value: -0.5, control_value: 0.4 }), "outcome_ledger_observations_ratio_ck"],
         ["forholdstall med standardavvik", controlled({ metric_kind: "ratio_of_sums", treatment_value: 0.5, control_value: 0.4, treatment_spread: 1 }), "outcome_ledger_observations_ratio_ck"],
         ["vindu bakover", controlled({ window_end: "2026-03-01T00:00:00Z" }), "outcome_ledger_observations_window_ck"],
+        // F-A4: et målevindu som ikke er over når raden lagres er ikke en måling (og et vindu over 366 døgn er ikke ett vindu)
+        ["vindu som slutter om en time", controlled({ window_end: ahead(3_600_000) }), "outcome_ledger_observations_window_recorded_ck"],
+        ["vindu som slutter om ett minutt", controlled({ window_end: ahead(60_000) }), "outcome_ledger_observations_window_recorded_ck"],
+        ["vindu 400 døgn frem i tid", controlled({ window_start: ahead(400 * 86_400_000), window_end: ahead(401 * 86_400_000) }), "outcome_ledger_observations_window_recorded_ck"],
+        ["vindu over 366 døgn", controlled({ window_start: "2025-01-01T00:00:00Z", window_end: "2026-03-09T00:00:00Z" }), "outcome_ledger_observations_window_span_ck"],
+        ["vindu 366 døgn og ett sekund", controlled({ window_start: "2025-03-07T23:59:59Z", window_end: "2026-03-09T00:00:00Z" }), "outcome_ledger_observations_window_span_ck"],
         ["målekilde-slag", controlled({ measurement_source_kind: "Fri Tekst" }), "outcome_ledger_observations_source_kind_ck"],
         ["målekilde-id", controlled({ measurement_source_id: "a b" }), "outcome_ledger_observations_source_id_ck"],
         ["målekilde model_verified", controlled({ source_trust: "model_verified", causal_confidence: "low" }), "outcome_ledger_observations_trust_ck"],
@@ -436,6 +449,16 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
         expect(await tryInsert(admin, "outcome_ledger_observations", { ...row, causal_confidence: "low" }), label).toBeNull();
       }
     });
+  });
+
+  it("vindus-CHECK-ene (F-A4) er pinnet: grensen `window_end <= recorded_at` kan ikke observeres via rader (recorded_at er DB-klokka), og spennet er 366 døgn inklusivt for begge tabellene", async () => {
+    const defs = await admin.query<{ conname: string; def: string }>(
+      "SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname IN ('outcome_ledger_observations_window_recorded_ck', 'outcome_ledger_observations_window_span_ck', 'outcome_ledger_experiments_window_span_ck')"
+    );
+    const byName = new Map(defs.rows.map((r) => [r.conname, r.def.replace(/[()\s]+/g, " ").trim()]));
+    expect(byName.get("outcome_ledger_observations_window_recorded_ck")).toBe("CHECK window_end <= recorded_at");
+    expect(byName.get("outcome_ledger_observations_window_span_ck")).toBe("CHECK window_end - window_start <= '366 days'::interval");
+    expect(byName.get("outcome_ledger_experiments_window_span_ck")).toBe("CHECK window_end - window_start <= '366 days'::interval");
   });
 
   it("uncontrolled_ck er en BEVISST dobbeltsikring av confidence_floor_ck (samme radmengde): en svekkelse kan ikke observeres via rader, så definisjonene er pinnet", async () => {

@@ -62,6 +62,8 @@ export class OutcomeRecorder implements OutcomeRecorderPort {
   registerExperiment(ctx: OutcomeWriteContext, input: OutcomeExperimentInput): Promise<OutcomeWriteResult<OutcomeExperimentRecord>> {
     return this.execute("register_experiment", ctx, input, OutcomeExperimentInputSchema, async (client, scope, c, i): Promise<Written<OutcomeExperimentRecord>> => {
       if (i.registered_at !== undefined && c.source !== "growth_experiment_projector") throw new OutcomeLedgerError("invalid_input");
+      // Et eksperiment kan bare FØRES som allerede lukket av kilden som projiserer et avsluttet eksperiment fra vekstregisteret; en annen kilde registrerer det som `registered` og går via statusmaskinen (OL002), så lukketidspunktet er alltid DB-klokka.
+      if (i.status === "closed" && c.source !== "growth_experiment_projector") throw new OutcomeLedgerError("source_not_allowed");
       const digest = sha256Hex(canonicalJson({ kind: "experiment", ...i, window_start: normalizeIso(i.window_start), window_end: normalizeIso(i.window_end), registered_at: i.registered_at === undefined ? null : normalizeIso(i.registered_at) }));
       const existing = await store.findExperimentByKey(client, scope, i.idempotency_key);
       if (existing !== null) return replayOrConflict(existing, digest, "register_experiment", "experiment");

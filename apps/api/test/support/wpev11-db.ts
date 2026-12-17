@@ -8,14 +8,17 @@ export { seedTenants, startH0Db as startEv11Db, type H0Db } from "./h0-db.ts";
  * WP-EV11: felles hjelpere for DB-testene av første produsent (vekst-eksperimenter -> utfallslageret) og flyten gjennom den ekte sammensetningen. Alt går mot en EKTE Postgres som `jarvis_app`-avledet rolle (RLS gjelder); superbrukeren brukes bare til å SÅ tenanter,
  * observere (omgår RLS) og tukle. Vekstradene lages med de EKTE tjenestene (`GrowthService`, `ExperimentRegistryService`): produsenten leser nøyaktig det de skriver.
  *
- * Datoer: planens vindu må starte i FREMTIDEN (relativt til databasens klokke) for at lageret skal kunne kalle eksperimentet forhåndsregistrert; vinduet regnes derfor fra dagens dato (UTC) når testen kjører (ingen tidsbombe).
+ * Datoer (F-A4): en observasjon beskriver aldri tid som ikke har vært, så planens vindu ligger i FORTIDEN (standard 10 døgn bakover fra dagens dato, UTC, når testen kjører: ingen tidsbombe). For at lageret likevel skal kunne kalle eksperimentet forhåndsregistrert
+ * (registreringen må ligge strengt før første måledag) settes plan og varianter bakover i tid etter oppsettet: vekstregisteret stempler med databaseklokka, og det er bare dette ene steget som flytter tidsstempler (superbrukeren, utenom tjenestene).
  */
 export interface GrowthServices {
   readonly growth: GrowthService;
   readonly registry: ExperimentRegistryService;
+  /** Superbruker-pool: brukes kun til å flytte registreringstidspunktet bakover (se over). */
+  readonly admin: pg.Pool;
 }
 
-export const growthServices = (appPool: pg.Pool): GrowthServices => ({ growth: new GrowthService(appPool), registry: new ExperimentRegistryService(appPool) });
+export const growthServices = (appPool: pg.Pool, adminPool: pg.Pool): GrowthServices => ({ growth: new GrowthService(appPool), registry: new ExperimentRegistryService(appPool), admin: adminPool });
 
 export const OWNER_PERSON = "person-ev11-owner";
 
@@ -65,8 +68,10 @@ export interface SeedOptions {
   /** Kilden til ALLE observasjonsradene (standard `provider_sync` = maskinkilde). */
   readonly source_type?: SeedSourceType;
   readonly min_impressions?: number;
-  /** Dager fra i dag til vinduet starter (standard 3 = forhåndsregistrert; 0 eller negativt = vinduet har startet: ikke forhåndsregistrert). */
+  /** Dager fra i dag til vinduet starter (standard -10: hele vinduet ligger i fortiden; et vindu som ikke har startet gir ingen observasjon, projektoren hopper det over som `window_unusable`). */
   readonly start_in_days?: number;
+  /** Døgn FØR vinduet starter at plan og varianter står registrert (standard 2 = forhåndsregistrert). `null` lar registreringen stå på tidspunktet den faktisk skjedde, altså etter at vinduet startet (ikke forhåndsregistrert). */
+  readonly registered_days_before_window?: number | null;
   /** `undefined` = regelen avgjør; `null` = ingen avgjørelse føres. */
   readonly decide?: SeedDecision | null;
   /** Fritekstmarkør som plantes i navn, hypotese, etikett og begrunnelse (lageret skal aldri bære den). */
@@ -104,7 +109,7 @@ export async function seedExperiment(services: GrowthServices, tenant: string, o
   const experiment = await growth.createExperiment(tenant, space, { name: `Eksperiment ${marker}`, hypothesis: `Hypotese ${marker}` });
   const id = experiment.experiment_id;
   await growth.setExperimentStatus(tenant, space, id, "running");
-  const start = dayFromToday(options.start_in_days ?? 3);
+  const start = dayFromToday(options.start_in_days ?? -10);
   await registry.setPlan(tenant, space, id, { primary_metric: options.metric ?? "ctr", window_start: start, window_end: addDays(start, 6), min_impressions_per_variant: options.min_impressions ?? 1000 }, prov);
   const variants: Record<string, string> = {};
   variants["control"] = (await registry.addVariant(tenant, space, id, { variant_key: "control", label: `Kontroll ${marker}`, variant_kind: "creative", is_control: true, status: "live" }, prov)).variant_id;
@@ -125,6 +130,12 @@ export async function seedExperiment(services: GrowthServices, tenant: string, o
         prov
       );
     }
+  }
+  const lead = options.registered_days_before_window === undefined ? 2 : options.registered_days_before_window;
+  if (lead !== null) {
+    const registeredAt = `${addDays(start, -lead)}T00:00:00Z`;
+    await services.admin.query("UPDATE marketing_experiment_plans SET updated_at = $3 WHERE tenant_id = $1 AND experiment_id = $2", [tenant, id, registeredAt]);
+    await services.admin.query("UPDATE marketing_experiment_variants SET created_at = $3 WHERE tenant_id = $1 AND experiment_id = $2", [tenant, id, registeredAt]);
   }
   const decide = options.decide === undefined ? ({ by: "rule" } as const) : options.decide;
   let outcomeId: string | null = null;

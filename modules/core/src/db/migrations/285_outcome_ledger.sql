@@ -84,6 +84,8 @@ CREATE TABLE outcome_ledger_experiments (
   CONSTRAINT outcome_ledger_experiments_metric_kind_ck CHECK (primary_metric_kind IN ('proportion', 'mean', 'ratio_of_sums')),
   CONSTRAINT outcome_ledger_experiments_direction_ck CHECK (expected_direction IN ('increase', 'decrease')),
   CONSTRAINT outcome_ledger_experiments_window_ck CHECK (window_end > window_start),
+  -- Et målevindu er høyst 366 døgn (ett år og en skuddag).
+  CONSTRAINT outcome_ledger_experiments_window_span_ck CHECK (window_end - window_start <= interval '366 days'),
   CONSTRAINT outcome_ledger_experiments_registered_ck CHECK (registered_at <= recorded_at),
   CONSTRAINT outcome_ledger_experiments_status_ck CHECK (status IN ('registered', 'running', 'closed', 'aborted'))
 );
@@ -265,6 +267,9 @@ CREATE TABLE outcome_ledger_observations (
     OR (treatment_value >= 0 AND treatment_spread IS NULL AND (control_n IS NULL OR (control_value >= 0 AND control_spread IS NULL)))
   ),
   CONSTRAINT outcome_ledger_observations_window_ck CHECK (window_end > window_start),
+  -- Målevinduet er OVER når raden lagres (`recorded_at` er DB-klokka): en observasjon av en periode som ikke er ferdig er ikke en måling. Og høyst 366 døgn bredt.
+  CONSTRAINT outcome_ledger_observations_window_recorded_ck CHECK (window_end <= recorded_at),
+  CONSTRAINT outcome_ledger_observations_window_span_ck CHECK (window_end - window_start <= interval '366 days'),
   CONSTRAINT outcome_ledger_observations_source_kind_ck CHECK (measurement_source_kind ~ '^[a-z][a-z0-9_.-]{1,63}$'),
   CONSTRAINT outcome_ledger_observations_source_id_ck CHECK (measurement_source_id ~ '^[A-Za-z0-9._:-]{1,128}$'),
   CONSTRAINT outcome_ledger_observations_trust_ck CHECK (source_trust IN ('deterministic', 'owner_confirmed')),

@@ -17,7 +17,7 @@ import {
   type OutcomeClaimReason,
   type OutcomeDirection
 } from "@jarvis/contracts";
-import { assignArm, classifyClaim, deriveCausalConfidence, estimateEffect, pooledProportionZ, validateDesign, type ClaimExperimentFacts, type ClaimInput, type ClaimObservationFacts, type DesignInput } from "../src/causality.ts";
+import { assignArm, classifyClaim, compareIsoTimes, deriveCausalConfidence, estimateEffect, experimentFactsOf, pooledProportionZ, validateDesign, type ClaimExperimentFacts, type ClaimInput, type ClaimObservationFacts, type DesignInput } from "../src/causality.ts";
 
 /**
  * WP-EV11 punkt 4 (PCF-6-10): påstandsvakten. UTTØMMENDE oppramsing over vokabularene (ingen kombinasjon uten ab_test/holdout gir `improved`; `improved` krever ALLE vilkår), grensetester (n = min-1, intervall som berører 0, registrert etter
@@ -29,12 +29,14 @@ const WINDOW_END = "2026-03-09T00:00:00.000Z";
 const REGISTERED_BEFORE = "2026-03-01T12:00:00.000Z";
 const MIN = 100;
 
+const CLOSED_AT = "2026-03-10T00:00:00.000000Z";
 const experiment = (over: Partial<ClaimExperimentFacts> = {}): ClaimExperimentFacts => ({
   method: "ab_test",
   min_sample_per_arm: MIN,
   registered_at: REGISTERED_BEFORE,
   window_start: WINDOW_START,
   status: "closed",
+  closed_at: CLOSED_AT,
   expected_direction: "increase",
   primary_metric_key: "ctr",
   primary_metric_kind: "proportion",
@@ -417,6 +419,82 @@ describe("observasjonens metrikk må være designets forhåndsregistrerte primæ
   });
 });
 
+describe("«lukket» vurderes ved skriving, ikke ved lesing (F-A4)", () => {
+  const closed = "2026-03-10T00:00:00.000000Z";
+  /** Observasjonen med en lagret skrivetid (lesing) eller uten (skrives nå), mot et eksperiment med status og lukketidspunkt. */
+  const at = (recordedAt: string | undefined, closedAt: string | null, status: ClaimExperimentFacts["status"] = "closed"): ClaimInput => input(recordedAt === undefined ? {} : { recorded_at: recordedAt }, { status, closed_at: closedAt });
+
+  it("en observasjon skrevet FØR eksperimentet ble lukket blir aldri improved ved senere lukking (peeking); skrevet ved eller etter lukking teller", () => {
+    const cases: ReadonlyArray<readonly [string, ClaimInput, "improved" | "experiment_not_closed"]> = [
+      ["skrevet ett sekund etter lukking", at("2026-03-10T00:00:01.000000Z", closed), "improved"],
+      ["skrevet i samme mikrosekund som lukkingen", at(closed, closed), "improved"],
+      ["skrevet ett mikrosekund etter lukking", at("2026-03-10T00:00:00.000001Z", closed), "improved"],
+      ["skrevet ett mikrosekund FØR lukking", at("2026-03-09T23:59:59.999999Z", closed), "experiment_not_closed"],
+      ["skrevet en time før lukking (peeking)", at("2026-03-09T23:00:00.000000Z", closed), "experiment_not_closed"],
+      ["samme millisekund, tidligere mikrosekund (millisekund-avrunding ville sagt lukket)", at("2026-03-10T00:00:00.123400Z", "2026-03-10T00:00:00.123900Z"), "experiment_not_closed"],
+      ["samme millisekund, senere mikrosekund", at("2026-03-10T00:00:00.123900Z", "2026-03-10T00:00:00.123400Z"), "improved"],
+      ["skrives NÅ (ingen skrivetid ennå): statusen som akkurat er lest avgjør", at(undefined, closed), "improved"],
+      ["lukket, men lukketidspunktet er ukjent mens raden har en skrivetid: ikke bevist lukket først", at("2026-03-10T00:00:01.000000Z", null), "experiment_not_closed"],
+      ["skrivetid uten fast UTC-form: ikke bevist etter lukking (feiler lukket)", at("2026-03-10T01:00:01+01:00", closed), "experiment_not_closed"],
+      ["lukketidspunkt uten fast UTC-form: ikke bevist (feiler lukket)", at("2026-03-10T00:00:01.000000Z", "2026-03-10 00:00:00"), "experiment_not_closed"]
+    ];
+    for (const [label, i, expected] of cases) {
+      const a = classifyClaim(i);
+      if (expected === "improved") {
+        expect(a.claim, label).toBe("improved");
+        expect(a.reason, label).toBe("controlled_effect");
+        expect(a.causal_confidence, label).toBe("high");
+      } else {
+        expect(a.claim, label).toBe("insufficient_evidence");
+        expect(a.reason, label).toBe("experiment_not_closed");
+        expect(a.effect, label).toBeNull();
+        // tallene er kontrollert evidens, men ikke fra et lukket eksperiment: aldri `high`
+        expect(a.controlled, label).toBe(true);
+        expect(a.causal_confidence, label).toBe("medium");
+      }
+      expect(deriveCausalConfidence(i), label).toBe(a.causal_confidence);
+    }
+  });
+
+  it("et eksperiment som ikke er lukket gir aldri improved, uansett tidspunkter (løpende, registrert, avbrutt)", () => {
+    for (const status of ["registered", "running", "aborted"] as const) {
+      for (const recorded of [undefined, "2026-03-10T00:00:01.000000Z"]) {
+        const a = classifyClaim(at(recorded, closed, status));
+        expect(a.claim, `${status}/${recorded ?? "nå"}`).toBe("insufficient_evidence");
+        expect(["experiment_not_closed", "experiment_aborted"]).toContain(a.reason);
+      }
+    }
+  });
+
+  it("compareIsoTimes sammenligner på mikrosekund (og nanosekund), uavhengig av hvor mange desimaler som er skrevet; uten fast UTC-form er svaret null", () => {
+    expect(compareIsoTimes("2026-03-10T00:00:00.000001Z", "2026-03-10T00:00:00.000000Z")).toBe(1);
+    expect(compareIsoTimes("2026-03-10T00:00:00.000000Z", "2026-03-10T00:00:00.000001Z")).toBe(-1);
+    expect(compareIsoTimes("2026-03-10T00:00:00.123400Z", "2026-03-10T00:00:00.123900Z")).toBe(-1);
+    expect(compareIsoTimes("2026-03-10T00:00:00Z", "2026-03-10T00:00:00.000000Z")).toBe(0);
+    expect(compareIsoTimes("2026-03-10T00:00:00.5Z", "2026-03-10T00:00:00.500000Z")).toBe(0);
+    expect(compareIsoTimes("2026-03-10T00:00:00.123456789Z", "2026-03-10T00:00:00.123456788Z")).toBe(1);
+    expect(compareIsoTimes("2026-03-10T00:00:01Z", "2026-03-10T00:00:00.999999Z")).toBe(1);
+    expect(compareIsoTimes("2026-03-10T00:00:00.999999Z", "2026-03-10T00:00:01Z")).toBe(-1);
+    expect(compareIsoTimes("2026-03-10T00:00:00+01:00", "2026-03-10T00:00:00Z")).toBeNull();
+    expect(compareIsoTimes("2026-03-10T00:00:00Z", "2026-03-10 00:00:00")).toBeNull();
+    expect(compareIsoTimes("2026-13-40T00:00:00Z", "2026-03-10T00:00:00Z")).toBeNull();
+    expect(compareIsoTimes("", "2026-03-10T00:00:00Z")).toBeNull();
+  });
+
+  it("experimentFactsOf: lukketidspunktet er statusendringen (DB-klokka), eller eksperimentets egen skrivetid når det ble satt inn som lukket; ikke-lukkede har ingen", () => {
+    const row = {
+      method: "ab_test", min_sample_per_arm: 100, registered_at: REGISTERED_BEFORE, window_start: WINDOW_START, status: "closed", status_changed_at: "2026-03-10T00:00:00.250000Z", recorded_at: "2026-03-01T12:00:00.500000Z",
+      expected_direction: "increase", primary_metric_key: "ctr", primary_metric_kind: "proportion"
+    } as const;
+    expect(experimentFactsOf(row).closed_at).toBe("2026-03-10T00:00:00.250000Z");
+    expect(experimentFactsOf({ ...row, status_changed_at: null }).closed_at).toBe("2026-03-01T12:00:00.500000Z");
+    expect(experimentFactsOf({ ...row, status: "running" }).closed_at).toBeNull();
+    expect(experimentFactsOf({ ...row, status: "aborted" }).closed_at).toBeNull();
+    expect(experimentFactsOf({ ...row, status: "registered", status_changed_at: null }).closed_at).toBeNull();
+    expect(experimentFactsOf(row)).toMatchObject({ method: "ab_test", min_sample_per_arm: 100, status: "closed", expected_direction: "increase", primary_metric_key: "ctr", primary_metric_kind: "proportion" });
+  });
+});
+
 describe("ikke-endelige tall gir aldri en påstand (F-A8)", () => {
   const mean = (treatment: OutcomeArmSummary, control: OutcomeArmSummary): ClaimInput => input({ metric_kind: "mean", treatment, control });
 
@@ -464,20 +542,20 @@ describe("uttømmende oppramsing over vokabularene", () => {
     let worsened = 0;
     const violations: string[] = [];
     for (const method of OUTCOME_CAUSAL_METHODS) for (const metric_kind of OUTCOME_METRIC_KINDS) for (const source_trust of OUTCOME_SOURCE_TRUST) for (const data_quality of OUTCOME_DATA_QUALITIES) for (const outcome_state of CI_OUTCOME_STATES)
-      for (const status of statuses) for (const registered_at of regs) for (const pair of armPairs) for (const expected_direction of directions) for (const superseded of [false, true]) for (const expMethod of OUTCOME_CAUSAL_METHODS) for (const primary of [true, false]) {
+      for (const status of statuses) for (const registered_at of regs) for (const pair of armPairs) for (const expected_direction of directions) for (const superseded of [false, true]) for (const expMethod of OUTCOME_CAUSAL_METHODS) for (const primary of [true, false]) for (const timing of ["after", "before"] as const) {
         if (expMethod === "none") continue;
         const kind = metric_kind;
         // standardavvik 10 gjør at «flat» (9,2 mot 9,0) også er flat for gjennomsnitt: z * 10 * sqrt(2/1000) ≈ 0,88 > 0,2.
         const treatment = kind === "mean" ? { ...pair.treatment, value: pair.treatment.value / 10, spread: 10 } : pair.treatment;
         const control = pair.control === undefined ? undefined : kind === "mean" ? { ...pair.control, value: pair.control.value / 10, spread: 10 } : pair.control;
         const i: ClaimInput = {
-          observation: { method, metric_key: "ctr", metric_kind: kind, treatment, control, window_start: WINDOW_START, source_trust, data_quality, outcome_state, confounders: [] },
-          experiment: experiment({ method: expMethod, status, registered_at, expected_direction, primary_metric_key: primary ? "ctr" : "other_metric", primary_metric_kind: kind }),
+          observation: { method, metric_key: "ctr", metric_kind: kind, treatment, control, window_start: WINDOW_START, source_trust, data_quality, outcome_state, confounders: [], recorded_at: timing === "after" ? "2026-03-10T00:00:01.000000Z" : "2026-03-09T23:59:59.000000Z" },
+          experiment: experiment({ method: expMethod, status, closed_at: status === "closed" ? CLOSED_AT : null, registered_at, expected_direction, primary_metric_key: primary ? "ctr" : "other_metric", primary_metric_kind: kind }),
           superseded
         };
         const a = classifyClaim(i);
         combos += 1;
-        const label = `${method}/${expMethod}/${metric_kind}/${source_trust}/${data_quality}/${outcome_state}/${status}/${registered_at}/${pair.label}/${expected_direction}/${superseded}/${primary ? "primær" : "annen metrikk"}`;
+        const label = `${method}/${expMethod}/${metric_kind}/${source_trust}/${data_quality}/${outcome_state}/${status}/${registered_at}/${pair.label}/${expected_direction}/${superseded}/${primary ? "primær" : "annen metrikk"}/${timing === "after" ? "skrevet etter lukking" : "skrevet før lukking"}`;
         const check = (ok: boolean, what: string): void => { if (!ok) violations.push(`${what}: ${label}`); };
         if (a.claim === "improved") {
           improved += 1;
@@ -486,6 +564,7 @@ describe("uttømmende oppramsing over vokabularene", () => {
           check(registered_at === REGISTERED_BEFORE, "improved uten forhåndsregistrering");
           check(primary, "improved på en metrikk som ikke er den forhåndsregistrerte primærmetrikken");
           check(status === "closed", "improved på et eksperiment som ikke er lukket");
+          check(timing === "after", "improved på en observasjon skrevet før eksperimentet ble lukket (peeking)");
           check(source_trust === "deterministic", "improved uten deterministisk kilde");
           check(data_quality === "ok", "improved med dårlig datakvalitet");
           check(metric_kind !== "ratio_of_sums", "improved på forholdstall");

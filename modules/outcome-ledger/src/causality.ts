@@ -26,7 +26,7 @@ import { sha256Hex } from "./json.ts";
  *
  * `improved` gis KUN når ALT gjelder: metode ab_test eller holdout; eksperimentet ble registrert FØR første målevindu startet; kontroll-/holdout-arm finnes og n >= det strengeste av `min_sample_per_arm` og gulvet (30) i BEGGE armer, med minst 5 treff og 5 bom per arm
  * for andeler og en standardfeil over 0 for snitt; intervallet utelukker 0 i forventet retning (for andeler OGSÅ z-testen med felles andel: uenighet er `estimators_disagree`); datakvalitet ok; kilde `deterministic`; observasjonen er ikke erstattet av
- * en nyere; og eksperimentet er LUKKET (fast horisont: et midlertidig blikk på et løpende eksperiment er ikke en påstand). `control_period` og `none` gir aldri mer enn `observed_after`.
+ * en nyere; og eksperimentet var LUKKET da observasjonen ble skrevet (fast horisont: et midlertidig blikk på et løpende eksperiment er ikke en påstand, og blir det aldri ved at eksperimentet lukkes senere). `control_period` og `none` gir aldri mer enn `observed_after`.
  * En observasjon som ikke oppfyller kravene faller NED (aldri opp): til `observed_after` (tallene finnes, men effekten er ikke kontrollert isolert) eller `insufficient_evidence` (tallene bærer ikke en påstand).
  *
  * ÆRLIG GRENSE (NOT VERIFIED, eierens gjennomgang): estimatoren er en fast 95 %-Wald-test for differansen (samme formel som vekst-modulens `twoProportionTest`); den korrigerer ikke for flere sammenligninger og er ikke en t-test for små utvalg. Det er
@@ -159,25 +159,58 @@ export interface ClaimExperimentFacts {
   readonly registered_at: string;
   readonly window_start: string;
   readonly status: OutcomeExperimentStatus;
+  /** Når eksperimentet ble lukket (DB-klokka ved statusendringen; skrivetiden når det ble satt inn som lukket). `null` = ikke lukket, eller ukjent. En observasjon skrevet FØR dette er aldri en påstand (se `closedBeforeWrite`). */
+  readonly closed_at: string | null;
   readonly expected_direction: OutcomeDirection;
   /** Den FORHÅNDSREGISTRERTE primærmetrikken (nøkkel og slag): bare en observasjon av den kan bære en kontrollert påstand (en metrikk valgt etterpå er `metric_not_primary`). */
   readonly primary_metric_key: string;
   readonly primary_metric_kind: OutcomeMetricKind;
 }
 
-/** Eksperimentets fakta til vakten fra den lagrede raden: ÉN avbildning for leseren og skriveporten (de kan aldri komme ulikt ut). */
-export function experimentFactsOf(e: Pick<OutcomeExperimentRecord, "method" | "min_sample_per_arm" | "registered_at" | "window_start" | "status" | "expected_direction" | "primary_metric_key" | "primary_metric_kind">): ClaimExperimentFacts {
+/** Eksperimentets fakta til vakten fra den lagrede raden: ÉN avbildning for leseren og skriveporten (de kan aldri komme ulikt ut). Lukketidspunktet er statusendringen, eller eksperimentets egen skrivetid når det ble satt inn som lukket (da finnes ingen statusendring). */
+export function experimentFactsOf(e: Pick<OutcomeExperimentRecord, "method" | "min_sample_per_arm" | "registered_at" | "window_start" | "status" | "status_changed_at" | "recorded_at" | "expected_direction" | "primary_metric_key" | "primary_metric_kind">): ClaimExperimentFacts {
   return {
     method: e.method,
     min_sample_per_arm: e.min_sample_per_arm,
     registered_at: e.registered_at,
     window_start: e.window_start,
     status: e.status,
+    closed_at: e.status === "closed" ? (e.status_changed_at ?? e.recorded_at) : null,
     expected_direction: e.expected_direction,
     primary_metric_key: e.primary_metric_key,
     primary_metric_kind: e.primary_metric_kind
   };
 }
+
+const ISO_UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
+
+/**
+ * Sammenligner to UTC-tider på mikrosekund (og nanosekund): lagrede tider kommer med seks desimaler, og `Date.parse` runder ned til millisekund, så to tider i samme millisekund ville ellers vært «like».
+ * Gir -1, 0 eller 1, eller `null` når en av dem ikke har den faste UTC-formen `ÅÅÅÅ-MM-DDTHH:MM:SS[.brøk]Z` (aldri en gjetning: kalleren feiler lukket).
+ */
+export function compareIsoTimes(a: string, b: string): -1 | 0 | 1 | null {
+  const left = ISO_UTC.exec(a);
+  const right = ISO_UTC.exec(b);
+  if (left === null || right === null) return null;
+  const leftSecond = Date.parse(`${left[1] as string}Z`);
+  const rightSecond = Date.parse(`${right[1] as string}Z`);
+  if (!Number.isFinite(leftSecond) || !Number.isFinite(rightSecond)) return null;
+  if (leftSecond !== rightSecond) return leftSecond < rightSecond ? -1 : 1;
+  const leftFraction = (left[2] ?? "").padEnd(9, "0");
+  const rightFraction = (right[2] ?? "").padEnd(9, "0");
+  return leftFraction === rightFraction ? 0 : leftFraction < rightFraction ? -1 : 1;
+}
+
+/**
+ * «Lukket» er en tilstand ved SKRIVING, ikke ved lesing: en observasjon skrevet mens eksperimentet kjørte er et blikk på et løpende eksperiment og blir aldri en påstand ved at eksperimentet lukkes senere (fast horisont).
+ * Uten skrivetid (`recorded_at` mangler) skrives observasjonen NÅ, og statusen som akkurat er lest er avgjørende. Med skrivetid må den være ved eller etter lukketidspunktet; et ukjent eller uleselig tidspunkt er ikke bevist og feiler lukket.
+ */
+const closedBeforeWrite = (e: ClaimExperimentFacts, recordedAt: string | undefined): boolean => {
+  if (recordedAt === undefined) return true;
+  if (e.closed_at === null) return false;
+  const order = compareIsoTimes(recordedAt, e.closed_at);
+  return order !== null && order >= 0;
+};
 
 export interface ClaimObservationFacts {
   readonly method: OutcomeCausalMethod;
@@ -186,6 +219,8 @@ export interface ClaimObservationFacts {
   readonly treatment: OutcomeArmSummary;
   readonly control?: OutcomeArmSummary | undefined;
   readonly window_start: string;
+  /** Når observasjonen ble lagret (DB-klokka). Utelatt = den skrives NÅ (skriveporten): da er statusen som akkurat er lest avgjørende for «lukket». Leseren oppgir alltid den lagrede tiden. */
+  readonly recorded_at?: string | undefined;
   readonly source_trust: OutcomeSourceTrust;
   readonly data_quality: OutcomeDataQuality;
   readonly outcome_state: OutcomeState;
@@ -251,7 +286,7 @@ function gatesOf(input: ClaimInput): Gates {
     sampleOk: designPresent && sampleGate(o, e.min_sample_per_arm),
     trustOk: o.source_trust === "deterministic",
     preregistered: Number.isFinite(registered) && Number.isFinite(firstWindow) && registered < firstWindow,
-    closed: designPresent && e.status === "closed"
+    closed: designPresent && e.status === "closed" && closedBeforeWrite(e, o.recorded_at)
   };
 }
 
