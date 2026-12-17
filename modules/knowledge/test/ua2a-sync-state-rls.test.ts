@@ -259,6 +259,25 @@ describe("CHECK-regler: formen på tilstanden er lukket", () => {
     expect(await insert({ type: "t".repeat(128), instance: instanceOf(1024), key: "k".repeat(128) })).toBe("ok");
   });
 
+  it("den bredeste identiteten synk-tjenesten godtar (type 128 tegn, instans 2048 byte av 3-byte-tegn, nøkkel 128) får plass i den unike indeksen; en bredere gjør ikke det", async () => {
+    // Tjenesten (`stateIdentityFits`) lar instans-id-en være høyst 2048 byte UTF-8 fordi en indeksrad i Postgres ikke kan bli større enn ca. 2,7 kB.
+    // Tilfeldige 3-byte-tegn fra en fast generator (samme tegn hver gang) lar seg ikke komprimere: dette er verste tilfellet for kombinasjonen.
+    let seed = 12345;
+    const wide = (count: number): string => {
+      let out = "";
+      for (let i = 0; i < count; i += 1) {
+        seed = (seed * 48271) % 2147483647;
+        out += String.fromCodePoint(0x4e00 + (seed % 20000));
+      }
+      return out;
+    };
+    const widest = "drive:check" + wide(679);
+    expect(Buffer.byteLength(widest, "utf8")).toBe(2048);
+    expect(await insert({ type: wide(128), instance: widest, key: "k".repeat(128) })).toBe("ok");
+    // Uten bytesperren ville 900 slike tegn (godkjent av CHECK-regelen: høyst 1024 tegn) feilet først i indeksen (SQLSTATE 54000, program_limit_exceeded).
+    expect(await insert({ instance: "drive:check" + wide(900) })).toBe("54000");
+  });
+
   it("identiteten er unik: samme (tenant, rom, kilde, instans, type, nøkkel) kan ikke lagres to ganger", async () => {
     await adminPool.query(
       "INSERT INTO knowledge_sync_state (tenant_id, memory_space_id, source_type, source_instance_id, state_kind, generation) VALUES ($1, 'personal', 'google_drive', 'drive:check-unique', 'listing_cursor', 1)",
