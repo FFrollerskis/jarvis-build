@@ -94,3 +94,25 @@ describe("F9: vaktens enkeltregler", () => {
     expect(leak?.file).toBe("f.txt");
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+describe("fiksrunde 2, F3 b: størrelsestaket på tekst som skannes (32 MiB)", () => {
+  const MIB = 1024 * 1024;
+  const addedLine = (file: string, line: string): string => `diff --git a/${file} b/${file}\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
+
+  it("tekst over 32 MiB kan ikke skannes og stoppes lukket (too_large_to_scan), også uten treff på verdi eller mønster", () => {
+    const guard = createJobOutputGuard({ ANTHROPIC_API_KEY: makeKey() });
+    expect(guard.checkText("stor.txt", "a".repeat(33 * MIB))).toEqual({ file: "stor.txt", rule: "too_large_to_scan" });
+  });
+
+  it("det samme gjelder tilføyde linjer i en diff: filetiketten er filen, regelen too_large_to_scan", () => {
+    const guard = createJobOutputGuard({});
+    expect(guard.checkPatch(addedLine("stor.txt", "a".repeat(33 * MIB)))).toEqual({ file: "stor.txt", rule: "too_large_to_scan" });
+  });
+
+  it("er verdien fra jobb-env med i en tekst over taket, navngis verdien (jobenv:<NAVN>) foran størrelsesregelen", () => {
+    const key = makeKey();
+    const guard = createJobOutputGuard({ ANTHROPIC_API_KEY: key });
+    expect(guard.checkText("stor.txt", `${"a".repeat(33 * MIB)}${key}`)).toEqual({ file: "stor.txt", rule: "jobenv:ANTHROPIC_API_KEY" });
+  });
+});

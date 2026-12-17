@@ -24,6 +24,14 @@ const BRANCH = "jarvis/secfix3-exact";
 const BASE = "0123456789abcdef0123456789abcdef01234567";
 const WRITE_SCRIPT = "const fs = require('fs'); const path = require('path'); fs.mkdirSync(path.dirname(process.argv[1]), { recursive: true }); fs.writeFileSync(process.argv[1], process.argv[2]);";
 const WRITE_BINARY_SCRIPT = "const fs = require('fs'); fs.writeFileSync(process.argv[1], Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(process.argv[2])]));";
+/** `node -e <skript> <kodingsnavn> <melding>`: et rått commit-objekt som barn av HEAD med `encoding <kodingsnavn>` i hodet (git utelater selv hodet for UTF-8), og jobb-branchen flyttet til det. */
+const LABELLED_COMMIT_SCRIPT = [
+  "const cp = require('child_process');",
+  "const sh = (c, input) => cp.execSync(c, { input, encoding: 'utf8' }).trim();",
+  "const head = sh('git rev-parse HEAD'); const tree = sh('git rev-parse HEAD^{tree}');",
+  "const body = 'tree ' + tree + '\\nparent ' + head + '\\nauthor a <a@example.invalid> 1700000000 +0000\\ncommitter a <a@example.invalid> 1700000000 +0000\\nencoding ' + process.argv[1] + '\\n\\n' + process.argv[2] + '\\n';",
+  "sh('git update-ref HEAD ' + sh('git hash-object -t commit -w --stdin --literally', body));"
+].join("\n");
 
 /**
  * Emulerer vertsrunnerens filter (`SecretRegistry.redact`): hele env-verdier på minst 8 tegn erstattes med `[REDACTED]` i stdout og stderr FØR workeren ser dem, lengste først. Husker hver kommando og hvert ekstra env.
@@ -402,6 +410,23 @@ describe("F6 a: eksakt-testen i sandboxen gir samme svar som vakten for hver til
     if (Buffer.byteLength(message) % 2 === 0) message = `fiks! ${key}`;
     await lab.must("git", ["config", "i18n.commitEncoding", "UTF-16LE"]);
     await lab.commit(message);
+    await expect(lab.scanWorker()).rejects.toThrow(/^secret_scan_incomplete$/);
+    await expect(lab.scanSandboxed()).rejects.toThrow(/^secret_scan_incomplete$/);
+  }, 60_000);
+
+  it.each(["utf8", "UTF-8", "utf-8", "Utf-8", "UTF8"])("en eksplisitt UTF-8-betegnelse i commit-hodet (%s) leses som tekst: begge skanningene finner verdien i meldingen, og en ren melding passerer", async (label) => {
+    const key = makeKey();
+    const clean = await Lab.create({ [NAME]: key });
+    await clean.must("node", ["-e", LABELLED_COMMIT_SCRIPT, label, "ren melding"]);
+    expectParity(await clean.verdicts(), null);
+    const leaking = await Lab.create({ [NAME]: key });
+    await leaking.must("node", ["-e", LABELLED_COMMIT_SCRIPT, label, `fiks ${key}`]);
+    expectParity(await leaking.verdicts(), hit("message"));
+  }, 60_000);
+
+  it.each(["latin1", "ISO-8859-1", "utf-16", "utf-8x", "xutf8", "utf--8", "utf-8 x"])("en annen koding enn UTF-8 i commit-hodet (%s) stopper begge skanningene lukket: betegnelsen må være en UTF-8-betegnelse i sin helhet", async (label) => {
+    const lab = await Lab.create({ [NAME]: makeKey() });
+    await lab.must("node", ["-e", LABELLED_COMMIT_SCRIPT, label, "ren melding"]);
     await expect(lab.scanWorker()).rejects.toThrow(/^secret_scan_incomplete$/);
     await expect(lab.scanSandboxed()).rejects.toThrow(/^secret_scan_incomplete$/);
   }, 60_000);

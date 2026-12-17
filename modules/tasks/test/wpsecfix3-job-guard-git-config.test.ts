@@ -312,3 +312,37 @@ describe("F7: utgangspunktet for skanningen (resolveBaseSha)", () => {
     await expect(resolveBaseSha(answers(failed(1), ok(`${validId}\n`)))).resolves.toBe(validId); // grunnlinje for stubbene: ingen commit ennå gir det tomme treet
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+describe("fiksrunde 2, F3 a: HEAD-sjekken i skanningen før commit (scanJobChanges)", () => {
+  const BRANCH = "jarvis/secfix3-head-check";
+  const BASE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  const reply = (code: number, stdout = ""): ExecResult => ({ code, stdout, stderr: "" });
+  /** En git som svarer fast per kommando og husker kommandoene: HEAD står på jobb-branchen, `rev-parse` får svaret `head`, og alt annet (logg og diff) er tomt. */
+  const fakeGit = (head: ExecResult): { git: LocalGit; commands: string[] } => {
+    const commands: string[] = [];
+    const git: LocalGit = (args) => {
+      commands.push(args[0] ?? "");
+      if (args[0] === "symbolic-ref") return reply(0, `refs/heads/${BRANCH}\n`);
+      if (args[0] === "rev-parse") return head;
+      return reply(0);
+    };
+    return { git, commands };
+  };
+  const scan = (git: LocalGit) => scanJobChanges({ git, guard: createJobOutputGuard({}), baseSha: BASE, branch: BRANCH });
+
+  it.each([2, 127, 128, 129, 255, -1])("en HEAD-sjekk som svarer med exit-kode %i (verken «finnes» eller «ingen commit ennå») stopper lukket, og ingenting leses som et tomt repo", async (code) => {
+    const { git, commands } = fakeGit(reply(code));
+    await expect(scan(git)).rejects.toThrow(/^secret_scan_incomplete$/);
+    expect(commands).toEqual(["symbolic-ref", "rev-parse"]); // verken historikk eller indeks er lest
+  });
+
+  it("de to gyldige svarene: «ingen commit ennå» (1) leser kun det staget, «finnes» (0) leser også historikken", async () => {
+    const unborn = fakeGit(reply(1));
+    expect(await scan(unborn.git)).toBeNull();
+    expect(unborn.commands).toEqual(["symbolic-ref", "rev-parse", "diff"]);
+    const born = fakeGit(reply(0, `${BASE}\n`));
+    expect(await scan(born.git)).toBeNull();
+    expect(born.commands).toEqual(["symbolic-ref", "rev-parse", "log", "log", "diff"]);
+  });
+});
