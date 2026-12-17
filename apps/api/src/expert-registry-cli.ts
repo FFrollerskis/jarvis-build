@@ -298,7 +298,7 @@ const HINTS: Readonly<Record<string, string>> = {
   expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: import og export er avslått (også som dry-run). Ingenting er lest eller skrevet i databasen.`,
   secret_in_pack: "utkastet ser ut til å inneholde en hemmelighet (funnet gjengis aldri, ikke engang type eller sti): fjern den og prøv igjen",
   compile_rejected: "kompileringen avviste utkastet (årsakene står under; ingen tekst fra utkastet gjengis)",
-  pack_too_large: `pakken er for stor (høyst ${MAX_PACK_BYTES} byte kanonisk tekst)`,
+  pack_too_large: `pakken er for stor (høyst ${MAX_PACK_BYTES} byte kanonisk tekst), eller utkastet bryter en strukturgrense (detaljen etter kolonet navngir den: claims, sources, array, nodes eller depth)`,
   scope_unresolvable: "scope kan ikke bevises for tenanten (empire og deling på tvers av organisasjoner avvises lukket; referansene må finnes i tenanten)",
   expert_identity_mismatch: "ekspertens identitet er endret mot den registrerte (domene, jurisdiksjoner, scope, risikoklasse eller minneområde): en ny versjon må beholde den",
   previous_required: "eksperten finnes allerede: et nytt utkast må sette previous_version_id til forrige versjon",

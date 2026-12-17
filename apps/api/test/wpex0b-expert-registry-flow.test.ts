@@ -300,6 +300,36 @@ describe("ex.registry.import_verify: status, import (dry-run og bekreftet), list
     expect(leaks.rows[0]?.n).toBe("0");
   });
 
+  it("et utkast over en strukturgrense (for mange claims, for mange kilder, for dypt) avvises lukket (exit 3, pack_too_large med detalj) uten rader og med én avvisningsrevisjon per bekreftet kjøring", async () => {
+    const oversized: Array<[string, Raw, string]> = [];
+    const many = draftPack({ expert_id: "flow-claims", scope: companyScope(T_A) });
+    many["claims"] = Array.from({ length: 5001 }, (_, i) => claim(`c-${String(i + 1).padStart(4, "0")}`, { statement: `S ${i + 1}.` }));
+    oversized.push(["claims", many, "claims"]);
+    const sources = draftPack({ expert_id: "flow-sources", scope: companyScope(T_A) });
+    sources["sources"] = Array.from({ length: 2001 }, (_, i) => ({ source_id: `src-${i}` }));
+    oversized.push(["sources", sources, "sources"]);
+    let deep: unknown = [];
+    for (let i = 0; i < 70; i += 1) deep = [deep];
+    oversized.push(["depth", { ...draftPack({ expert_id: "flow-depth", scope: companyScope(T_A) }), extra: deep }, "depth"]);
+    for (const [name, draft, detail] of oversized) {
+      const before = await snapshot(T_A);
+      const dry = await cli(["import", "--tenant", T_A, "--file", writeDraft(`limit-${name}.json`, draft)]);
+      expect(dry.code, name).toBe(3);
+      expect(dry.errText).toContain(`avvist: pack_too_large:${detail}`);
+      expect(await snapshot(T_A), `${name}: en dry-run skriver ingenting (heller ikke en revisjon)`).toEqual(before);
+      const real = await cli(["import", "--tenant", T_A, "--file", writeDraft(`limit-${name}.json`, draft), "--confirm", T_A]);
+      expect(real.code, name).toBe(3);
+      expect(real.errText).toContain(`avvist: pack_too_large:${detail}`);
+      expect(real.errText).toContain("strukturgrense");
+      const after = await snapshot(T_A);
+      expect(TABLES.map((t) => after[t]), name).toEqual(TABLES.map((t) => before[t]));
+      expect(after.audit_events - before.audit_events, name).toBe(1);
+      const denial = (await auditRows(T_A, "expertise.import_denied")).at(-1);
+      expect(denial?.payload).toMatch(/"code":\s*"pack_too_large"/);
+      expect(denial?.payload).not.toContain("store_error");
+    }
+  });
+
   it("scope empire avvises lukket (scope_unresolvable) uten at navnet gjengis; en pakke for et annet selskap avvises også", async () => {
     const before = await snapshot(T_A);
     const empire = await cli(["import", "--tenant", T_A, "--file", writeDraft("empire.json", draftPack({ expert_id: "flow-empire", scope: empireScope("empire:omega") })), "--confirm", T_A]);

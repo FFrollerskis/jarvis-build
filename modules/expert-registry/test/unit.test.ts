@@ -3,6 +3,7 @@ import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import { GENESIS_HASH, TRANSITION_CHAIN_DOMAIN, firstBrokenSeq, stateOf, transitionEntryHash, type ChainRow, type StoredChainRow, type TransitionKind } from "../src/chain.ts";
 import { REGISTRY_ERROR_CODES, RegistryError, isDriverError, mapDatabaseError, reasonFromDatabaseError } from "../src/errors.ts";
+import { CanonicalizationError } from "../src/expertise-adapter.ts";
 import { EXPERTISE_FLAG_NAME, parseExpertiseFlag } from "../src/flag.ts";
 import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type ExpertIdentity } from "../src/projections.ts";
 import { freshnessSnapshotOf, onlyTenant } from "../src/reader.ts";
@@ -312,6 +313,23 @@ describe("feilkoder", () => {
     expect(isDriverError({ code: 42 })).toBe(false);
     expect(isDriverError(null)).toBe(false);
     expect(isDriverError("23505")).toBe(false);
+  });
+
+  it("isDriverError: SQLSTATE-formen (fem tegn, store bokstaver og siffer) og en lukket liste Node-koder er databasefeil, hver for seg", () => {
+    for (const code of ["23505", "23514", "42501", "40001", "40P01", "57P01", "XX000", "08006", "0A000"]) expect(isDriverError({ code }), code).toBe(true);
+    for (const code of ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ECONNABORTED"]) {
+      expect(isDriverError(Object.assign(new Error("x"), { code })), code).toBe(true);
+    }
+    // listen er lukket: en Node-kode utenfor den er ikke en databasefeil (med mindre den tilfeldigvis har SQLSTATE-formen)
+    for (const code of ["ENOENT", "EACCES", "EMFILE", "ERR_INVALID_ARG_TYPE", "ECONNREFUSED2", "econnrefused", "ETIMEDOUT "]) expect(isDriverError({ code }), code).toBe(false);
+  });
+
+  it("isDriverError: en `code`-streng i en annen form er ikke en databasefeil (bibliotekfeil og programmeringsfeil skal komme høylytt frem)", () => {
+    for (const code of ["lone_surrogate", "too_deep", "non_finite_number", "key_collision", "cycle", "version_unknown", "invalid_input", "23a05", "2350", "235055", "", " 23505", "23505 ", "23-05"]) {
+      expect(isDriverError({ code }), JSON.stringify(code)).toBe(false);
+    }
+    expect(isDriverError(new CanonicalizationError("lone_surrogate", "claims.0.statement"))).toBe(false);
+    for (const value of [undefined, 23505, true, [], { code: 23505 }, { code: null }, { code: undefined }, {}, Object.assign(new TypeError("x"), { code: 42 })]) expect(isDriverError(value), String(value)).toBe(false);
   });
 });
 

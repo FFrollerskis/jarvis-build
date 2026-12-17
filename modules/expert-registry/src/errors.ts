@@ -112,5 +112,15 @@ export function mapDatabaseError(error: unknown): unknown {
   return new RegistryError("store_error", typeof e?.code === "string" && SQLSTATE_FORMAT.test(e.code) ? e.code.toLowerCase() : "unknown");
 }
 
-/** En databasefeil (SQLSTATE fra serveren eller en Node-kode som `ECONNREFUSED`) bærer alltid en `code`-streng; en programmeringsfeil (`TypeError`, ...) gjør ikke det og skal komme høylytt frem, ikke maskeres som `store_error`. */
-export const isDriverError = (error: unknown): boolean => typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string";
+/** Node-koder for en forbindelse som ikke kan brukes (nettverk og oppslag). En FROSSEN liste og `includes` i stedet for et register på modulnivå: listen er lukket, og en kode utenfor den er en programmeringsfeil. */
+const NODE_CONNECTION_CODES: readonly string[] = Object.freeze(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ECONNABORTED"]);
+
+/**
+ * En databasefeil: `code` er en SQLSTATE fra serveren (fem tegn, store bokstaver og siffer) eller en av de lukkede Node-kodene for en forbindelse som ikke kan brukes (`ECONNREFUSED` o.l.). En `code`-streng i en annen form er IKKE en databasefeil: bibliotekfeil
+ * som bærer en kode av egen art (f.eks. `CanonicalizationError`: `lone_surrogate`) og programmeringsfeil (`TypeError`, ...) skal komme høylytt frem eller avvises der de oppstår, ikke maskeres som `store_error`.
+ */
+export const isDriverError = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && (SQLSTATE_FORMAT.test(code) || NODE_CONNECTION_CODES.includes(code));
+};

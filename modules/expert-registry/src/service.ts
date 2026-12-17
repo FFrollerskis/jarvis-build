@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { containsSecret, scanStructuredForSecrets, writeAudit } from "@jarvis/core";
 import {
-  canonicalPackJson, compileDraftPack, parseExpertPack, versionIdOf,
+  CanonicalizationError, canonicalPackJson, compileDraftPack, parseExpertPack, versionIdOf,
   type CompileReport, type ExpertPack, type QuarantinedText
 } from "./expertise-adapter.ts";
 import { isDriverError, isRegistryError, mapDatabaseError, type RegistryErrorCode } from "./errors.ts";
@@ -11,7 +11,7 @@ import {
   findExpert, findExpertSpace, findTransitionByKey, findVersion, inRegistryTx, insertClaims, insertExpert, insertSources, insertTransition, insertVersion, lockExpert, spaceForScope, versionExistsForExpert,
   type RegistrySpace
 } from "./store.ts";
-import { actorMetaOf, assertIdempotencyKey, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
+import { actorMetaOf, assertIdempotencyKey, assertTenantId, draftLimitExceeded, safeToken, type ActorInput, type DraftLimit } from "./validate.ts";
 
 /**
  * WP-EX0b: skrivestien for en ekspertversjon (`registerVersion`). Registeret kompilerer SELV (et «ferdig kompilert»-flagg fra innsenderen finnes ikke), parser med `parseExpertPack`, regner `versionIdOf`, og lagrer `canonicalPackJson` (SAMME bytes som hashes)
@@ -104,8 +104,31 @@ interface Prepared {
   readonly report: CompileReport;
 }
 
-/** Ren del (ingen database): hemmelighetsvakt, egen kompilering, parsing, kanonisk tekst, avtrykk og de strukturelle avvisningene. */
+/**
+ * En pakke som ikke lar seg kanonisere (f.eks. et enslig surrogat i en tekst, som ikke har noen entydig UTF-8-form) er et innholdsproblem i pakken: lukket avvisning, ikke en lagringsfeil og ikke en kastet feil. Alt annet kastes videre (en programmeringsfeil skal
+ * komme høylytt frem).
+ */
+function canonicalized<T>(compute: () => T): T {
+  try {
+    return compute();
+  } catch (error) {
+    if (error instanceof CanonicalizationError) return reject("compile_rejected", "canonical");
+    throw error;
+  }
+}
+
+/** Ren del (ingen database): strukturgrenser, hemmelighetsvakt, egen kompilering, parsing, kanonisk tekst, avtrykk og de strukturelle avvisningene. */
 function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedText[] | undefined): Prepared {
+  // FØRST: de strukturelle grensene (liste- og tellergrenser, nodetak, dybde). De er billige og avbrytes ved første brudd, så hverken skanneren eller kompileringen kan påføres arbeid som avhenger av utkastets størrelse.
+  let exceeded: DraftLimit | null;
+  try {
+    exceeded = draftLimitExceeded(draft);
+  } catch {
+    // et utkast som ikke lar seg lese (kastende egenskap, tilbakekalt proxy) kan ikke vurderes: lukket avvisning
+    return reject("invalid_input", "scan_failed");
+  }
+  if (exceeded !== null) return reject("pack_too_large", exceeded);
+
   let secretFindings: number;
   try {
     secretFindings = scanStructuredForSecrets(draft).findings.length;
@@ -123,14 +146,15 @@ function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedTex
   const parsed = parseExpertPack(compiled.pack);
   if (!parsed.ok) return reject("compile_rejected", "schema");
   const pack = parsed.pack;
-  const canonical = canonicalPackJson(pack);
+  // kanonisk tekst og versjons-ID under ÉN vakt (versjons-ID-en kanoniserer den samme pakken på nytt og kan ikke feile når den første lyktes, men hører likevel hjemme under samme vakt)
+  const { canonical, versionId } = canonicalized(() => ({ canonical: canonicalPackJson(pack), versionId: versionIdOf(pack) }));
   if (Buffer.byteLength(canonical, "utf8") > MAX_PACK_BYTES) return reject("pack_too_large");
   if (containsSecret(canonical)) return reject("secret_in_pack");
   // `empire` har ingen id-kilde før MCE1/MCE2, og en kilde med `share_ref` er en kryss-organisasjonsdeling som ikke kan løses her: begge avvises lukket (aldri en stille lagring av en referanse som ikke kan bevises).
   if (pack.expert.scope.kind === EMPIRE_KIND) return reject("scope_unresolvable", "unsupported_kind");
   if (pack.sources.some((s) => s.share_ref !== null)) return reject("scope_unresolvable", "share_ref");
   const facts = packFacts(pack);
-  return { pack, canonical, version_id: versionIdOf(pack), facts, space: spaceForScope(facts.scope_kind), report: compiled.report };
+  return { pack, canonical, version_id: versionId, facts, space: spaceForScope(facts.scope_kind), report: compiled.report };
 }
 
 const planOf = (p: Prepared, newExpert: boolean): RegistrationPlan => ({
