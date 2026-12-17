@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -16,6 +16,35 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
 /** Fjerner hele kommentarlinjer (`//`, `/*`, ` *`), slik at omtale i kommentarer aldri teller som kode. */
 const code = (rel: string): string => read(rel).split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+
+/** Én .dockerignore-regel som regulært uttrykk (forenklet nok for denne filen): `**` = alt (`**` + skråstrek = null eller flere mapper), `*` = alt untatt skråstrek, `?` = ett tegn. */
+function dockerRule(rule: string): RegExp {
+  let re = "";
+  for (let i = 0; i < rule.length; i += 1) {
+    const ch = rule.charAt(i);
+    if (ch === "*" && rule.charAt(i + 1) === "*") {
+      i += 1;
+      if (rule.charAt(i + 1) === "/") { i += 1; re += "(?:.*/)?"; } else re += ".*";
+    } else if (ch === "*") re += "[^/]*";
+    else if (ch === "?") re += "[^/]";
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+/** Er stien utelatt fra bygge-konteksten? En regel treffer stien eller en av dens foreldremapper; `!` angrer; siste treff vinner (som docker). */
+function dockerIgnored(rules: readonly string[], path: string): boolean {
+  const parts = path.split("/");
+  const candidates = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  let ignored = false;
+  for (const raw of rules) {
+    const negate = raw.startsWith("!");
+    const rule = (negate ? raw.slice(1) : raw).replace(/^\/+/, "").replace(/\/+$/, "");
+    if (rule === "") continue;
+    const re = dockerRule(rule);
+    if (candidates.some((c) => re.test(c))) ignored = !negate;
+  }
+  return ignored;
+}
 
 interface Entry { class: string; file: string; why: string; enforced_by?: string; gate?: string }
 interface RouteEntry extends Entry { route: string }
@@ -66,6 +95,21 @@ describe("SECFIX4 register: form og innhold", () => {
 
   it("Dockerfilen kopierer config/ inn i api-bildet (registeret leses ved oppstart)", () => {
     expect(read("infra/local/api.Dockerfile")).toMatch(/^COPY config \.\/config$/m);
+  });
+
+  it("registeret kommer med i api-bildet: stien koden leser peker til /app/config/security (WORKDIR /app), og .dockerignore holder verken config/ eller registerfilen ute (statisk kontroll; selve bildet er IKKE bygget her)", () => {
+    expect(read("infra/local/api.Dockerfile")).toMatch(/^WORKDIR \/app$/m);
+    expect(code("apps/api/src/kill-switch-brake.ts")).toContain('new URL("../../../config/security/kill-switch-routes.json", import.meta.url)');
+    expect(posix.resolve("/app", "apps/api/src", "../../../config/security/kill-switch-routes.json")).toBe("/app/config/security/kill-switch-routes.json");
+    expect(existsSync(join(ROOT, "config/security/kill-switch-routes.json"))).toBe(true);
+    const rules = read(".dockerignore").split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+    expect(dockerIgnored(rules, "config/security/kill-switch-routes.json"), ".dockerignore utelater registeret").toBe(false);
+    // positive kontroller: matcheren fanger det .dockerignore faktisk utelater, og de to vanligste feilene (en regel for hele config/ eller for alle json-filer)
+    for (const path of ["docs/CANONICAL_SPEC.md", "node_modules/pkg/index.js", "apps/api/node_modules/pkg/index.js", ".env", ".git/HEAD"]) expect(dockerIgnored(rules, path), path).toBe(true);
+    expect(dockerIgnored([...rules, "config"], "config/security/kill-switch-routes.json")).toBe(true);
+    expect(dockerIgnored([...rules, "config/security"], "config/security/kill-switch-routes.json")).toBe(true);
+    expect(dockerIgnored([...rules, "**/*.json"], "config/security/kill-switch-routes.json")).toBe(true);
+    expect(dockerIgnored([...rules, "config", "!config/security"], "config/security/kill-switch-routes.json"), "en senere ! angrer en tidligere regel").toBe(false);
   });
 });
 

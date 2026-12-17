@@ -157,6 +157,7 @@ Jobber der klassen alene kan villede, med det som faktisk skjer:
 ## 6. Slik verifiserer eieren på NAS-en (NOT VERIFIED - utføres av eieren; kun testdata, ingen ekte opptak/utsendelse)
 
 Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og lesing av containerloggen; ingen verdier skal limes inn i chat.
+0. Bekreft FØRST at api-imaget inneholder registeret (uten det stopper api-prosessen ved oppstart med `kill_switch_register_invalid`): `docker compose -f infra/local/docker-compose.yml exec api ls -l /app/config/security/kill-switch-routes.json` skal vise filen. `api.Dockerfile` kopierer `config/` til `/app/config`, `.dockerignore` utelater den ikke, og koden leser den tre nivåer opp fra `apps/api/src`; en statisk test (`secfix4-register-guard.test.ts`) låser alle tre. Selve imaget er IKKE bygget eller undersøkt her: **NOT VERIFIED** inntil dette trinnet er kjørt.
 1. Slå bremsen PÅ med eierens vanlige kontroll (`/executive/mutate`, handling `activate_kill_switch`, med en begrunnelse). Forventet: 200.
 2. Prøv en `effect`-rute som ufarlig test (krever `JARVIS_VISION_ENABLED=on`; ellers finnes `/vision/*` ikke og ruten gir 404): `/vision/capture/request` skal gi 503 `effect_blocked` (`kill_switch_active`), og `vision_capture_requests` skal ikke få en ny rad.
 3. En `config`-rute (f.eks. `/vision/cameras/update`) skal fortsatt virke og svaret skal ha `kill_switch: "active"` når kallet gjøres med eierens egen sesjon; en `stop`-rute og `/session/authorize` skal virke.

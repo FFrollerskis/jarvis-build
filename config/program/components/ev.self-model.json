@@ -36,8 +36,8 @@
       "modules/executive/src/slo/report.ts",
       "modules/executive/src/slo/types.ts"
     ],
-    "fingerprint": "sha256:2c40d7b686a272e493a4b382ee3920d50a9a509e25f61f7b320dce9069042aeb",
-    "changed_at": "2026-12-16T06:19:59.128Z"
+    "fingerprint": "sha256:80e554e2cf907a769e17a680c4a50e10f01954360be125dd9d25d36ea2bcea18",
+    "changed_at": "2026-12-17T00:01:51.291Z"
   },
   "code_paths": [
     "apps/api/src/self-model-readers.ts",
