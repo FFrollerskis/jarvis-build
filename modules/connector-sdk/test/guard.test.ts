@@ -130,6 +130,27 @@ describe("PORTEN: hvert connector-manifest i repoet holder reglene (feiler CI ve
     }
   });
 
+  it("evidenceText (leseren bak innholdsreglene) er like streng: en vanlig fil opp til og med 4 MiB leses, mens en tom fil, en fil på 4 MiB + 1 byte, en symlenke, en katalog og en sti som ikke finnes gir null", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wpi-evidence-text-"));
+    const sub = join(dir, "t");
+    mkdirSync(sub);
+    try {
+      writeFileSync(join(sub, "small.test.ts"), "it('x', () => undefined);\n");
+      writeFileSync(join(sub, "empty.test.ts"), "");
+      writeFileSync(join(sub, "limit.test.ts"), "a".repeat(4_194_304));
+      writeFileSync(join(sub, "over.test.ts"), "a".repeat(4_194_305));
+      symlinkSync(join(sub, "small.test.ts"), join(sub, "link.test.ts")); // peker til en gyldig, fylt fil - er likevel ikke bevis
+      symlinkSync(join(dir, "finnes-ikke.ts"), join(sub, "dangling.test.ts"));
+      mkdirSync(join(sub, "dir.test.ts"));
+      const read = evidenceText(dir);
+      expect(read("t/small.test.ts")).toBe("it('x', () => undefined);\n");
+      expect(read("t/limit.test.ts")?.length).toBe(4_194_304);
+      for (const bad of ["empty", "over", "link", "dangling", "dir", "no-such"]) expect(read(`t/${bad}.test.ts`), bad).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("vaktens regelliste er låst (en ny regel krever en bevisst endring her)", () => {
     expect([...GUARD_RULES]).toEqual([
       "registry_connector_without_manifest", "manifest_invalid", "missing_owner", "missing_trust_class", "action_without_risk_class", "authored_manifest_not_full",
