@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { quarantineRawText, routeExperts } from "../src/expertise-adapter.ts";
 import { buildCatalog, exportVersion, listExperts, registryStatus, showVersion, tenantKnown, verifyRegistry } from "../src/reader.ts";
 import { RegistryError } from "../src/errors.ts";
-import { registerVersion, type RegisterRequest } from "../src/service.ts";
+import { MAX_PACK_BYTES, registerVersion, type RegisterRequest } from "../src/service.ts";
 import { draftPack, companyScope, businessUnitScope, empireScope, privateScope, restrictedScope, publicSource, claim, sha, type Raw } from "./support/fixtures.ts";
 import { P_A, P_B, T_A, T_B, actorOf, registerOk, startHarness, type Harness } from "./support/harness.ts";
 import { asApp, insertFreshness, insertRecall, insertRecalled, publishViaGate, tamper, uid, type VersionRef } from "./support/seed.ts";
@@ -143,6 +143,31 @@ describe("registerVersion: innsending", () => {
     const all = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND payload::text LIKE '%PRIVATE%'", [T_A]);
     expect(all.rows[0]?.n).toBe("0");
   });
+
+  it("en gyldig, men for stor pakke (over taket på kanonisk tekst) avvises som pack_too_large uten at noe skrives og uten at teksten gjengis; en mindre pakke er fortsatt gyldig", async () => {
+    const draft = draftPack({ expert_id: uid("big"), scope: companyScope(T_A) });
+    const filler = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu ".repeat(14);
+    const claims = draft["claims"] as Raw[];
+    for (let i = 4; i <= 1100; i += 1) claims.push(claim(`c-${String(i).padStart(4, "0")}`, { statement: `Claim ${i}: ${filler}`.slice(0, 1990) }));
+    expect(Buffer.byteLength(JSON.stringify(draft), "utf8")).toBeGreaterThan(MAX_PACK_BYTES);
+    const before = await snapshot(T_A);
+    const auditBefore = (await auditOf(T_A, "expertise.import_denied")).length;
+    const r = await register(T_A, draft);
+    expect(r).toMatchObject({ ok: false, code: "pack_too_large", detail: null });
+    expect(JSON.stringify(r)).not.toContain("alpha bravo");
+    const after = await snapshot(T_A);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+    const denials = await auditOf(T_A, "expertise.import_denied");
+    expect(denials.length).toBe(auditBefore + 1);
+    expect(denials.at(-1)?.reason).toBe("pack_too_large");
+    expect(denials.at(-1)?.payload).not.toContain("alpha bravo");
+    // grensen er et tak, ikke en generell avvisning av store pakker: 400 claims (godt under taket) er fortsatt gyldige
+    const smaller = draftPack({ expert_id: uid("big-ok"), scope: companyScope(T_A) });
+    const smallClaims = smaller["claims"] as Raw[];
+    for (let i = 4; i <= 400; i += 1) smallClaims.push(claim(`c-${String(i).padStart(4, "0")}`, { statement: `Claim ${i}: ${filler}`.slice(0, 1990) }));
+    expect(Buffer.byteLength(JSON.stringify(smaller), "utf8")).toBeLessThan(MAX_PACK_BYTES);
+    expect(await register(T_A, smaller, { dry_run: true })).toMatchObject({ ok: true, outcome: "would_register" });
+  }, 120_000);
 
   it("et utkast som ikke kompilerer gir compile_rejected med lukkede, korte avviksmerker (aldri pakketekst)", async () => {
     const draft = draftPack({ expert_id: uid("broken"), scope: companyScope(T_A) });
