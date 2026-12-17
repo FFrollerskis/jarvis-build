@@ -3,5 +3,6 @@ export * from "./scope.ts";
 export * from "./decision.ts";
 export * from "./sweep-registry.ts";
 export * from "./facts.ts";
+export { ORG_FACTS_TIMEOUT_BOUNDS, ORG_FACTS_TIMEOUT_MS, OrgFactsConfigError, OrgFactsTimeoutError } from "./timebox.ts";
 export * from "./planner.ts";
 export * from "./install.ts";
