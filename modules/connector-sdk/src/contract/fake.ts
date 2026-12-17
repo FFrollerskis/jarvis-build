@@ -13,7 +13,7 @@ import type {
  *
  * Leverandørspesifikk oppførsel legges inn som `handlers` per handling (les-data, skrive-effekt, readback); uten handler brukes en generisk ressursmodell (en handling skriver/sletter en ressurs identifisert
  * av de påkrevde parametrene), som er nok til å bevise kontrakten. HARNESSEN ER EN MODELL: den beviser at manifestets deklarerte garantier er konsistente og at kittet fanger brudd - den beviser IKKE at en
- * ekte transport holder dem (det krever en bro mot en ekte transport bak en fake leverandørserver, DEFERRED, eller live smoke, BLOCKED_EXTERNAL).
+ * ekte transport holder dem (det krever broen mot en ekte transport bak en ekte gateway, `createRealTransportBridge`, WP-I2a, eller live smoke, BLOCKED_EXTERNAL).
  *
  * `defects` er KUN for kittets egne mutasjonstester: hver defekt gjør fakeen brutal mot nøyaktig én kontraktsegenskap, og kittet må da feile den egenskapen.
  * En fake bygget av manifestet har `adapter_kind: "fake_from_manifest"` (review M4): den kan aldri gi akseptansestatus `proven`, kun `modelled`.

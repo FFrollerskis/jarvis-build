@@ -24,7 +24,7 @@ import type { AdapterIdentity, AdapterKind, AdapterRequest, AdapterResult, Check
 
 export interface ContractReport {
   connector_id: string;
-  /** Proveniens for beviset (review M4/N3): en fake bygget av manifestet (`fake_from_manifest`, gir høyst `modelled`) eller en ekte transport (`real_transport`, DEFERRED: kun en adapter merket av den utsatte broen, aldri bare et felt). */
+  /** Proveniens for beviset (review M4/N3): en fake bygget av manifestet (`fake_from_manifest`, gir høyst `modelled`) eller en ekte transport (`real_transport`: kun en adapter merket av broen, aldri bare et felt). */
   adapter_kind: AdapterKind;
   checks: ContractCheckResult[];
   passed: number;

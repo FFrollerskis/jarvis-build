@@ -6,3 +6,4 @@ export * from "./scoring.ts";
 export * from "./redact.ts";
 export * from "./real-transport.ts";
 export * from "./worlds/github-world.ts";
+export * from "./worlds/cloudflare-world.ts";

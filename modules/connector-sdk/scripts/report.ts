@@ -111,7 +111,7 @@ async function contractReport(id: string, json: boolean, io: Io): Promise<number
   const r = await runConnectorContract(manifest, adapter);
   if (json) { io.log(JSON.stringify(r, null, 2)); return r.ok ? 0 : 1; }
   io.log(`Kontraktstest-kit for ${r.connector_id}: ${r.ok ? "OK" : "BRUDD"} - ${r.passed} bestått, ${r.failed} feilet, ${r.skipped} hoppet over (adapter_kind: ${r.adapter_kind})`);
-  if (r.adapter_kind === "fake_from_manifest") io.log("MERK: beviset er MODELLERT mot en fake bygget fra manifestet - ikke mot en ekte transport (bro DEFERRED) og ikke mot en ekte leverandør (live smoke BLOCKED_EXTERNAL). Ingenting er VERIFIED.");
+  if (r.adapter_kind === "fake_from_manifest") io.log("MERK: beviset er MODELLERT mot en fake bygget fra manifestet - ikke mot en ekte transport (den kjøres kun av real_transport-testene under test/real-transport, for connectorene som har en) og ikke mot en ekte leverandør (live smoke BLOCKED_EXTERNAL). Ingenting er VERIFIED.");
   for (const c of r.checks.filter((x) => x.status !== "pass")) io.log(`  ${c.status.toUpperCase().padEnd(4)} ${c.id}${c.detail !== undefined ? ` - ${c.detail}` : ""}${c.subjects !== undefined ? `: ${c.subjects.join("; ")}` : ""}`);
   const a = r.acceptance;
   io.log(`Akseptanse (Appendiks B nivå ${a.required_level}): dom ${a.verdict}; ${Object.entries(a.summary).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(", ")}`);

@@ -69,9 +69,10 @@ export const identities = {
   delegated_approved: { tenant_id: TENANT_A, person_id: OWNER, delegated: true, approved: true }
 } as const satisfies Record<string, AdapterIdentity>;
 
-export function toIdentityContext(identity: AdapterIdentity): IdentityContext {
+/** `authStrength` er `active` som standard; en connector med `step_up_required` (Cloudflare) kjører med `signed` (enhetssignert økt, kanal `api` = eier-kanal) for alle identitetene. */
+export function toIdentityContext(identity: AdapterIdentity, authStrength: "active" | "signed" = "active"): IdentityContext {
   return {
-    person_id: identity.person_id, tenant_id: identity.tenant_id, memory_space_id: "personal", session_id: "sess-i2a", device_id: "dev-i2a", channel: "api", auth_strength: "active",
+    person_id: identity.person_id, tenant_id: identity.tenant_id, memory_space_id: "personal", session_id: "sess-i2a", device_id: "dev-i2a", channel: "api", auth_strength: authStrength,
     ...(identity.delegated === true ? { delegation_id: DELEGATION } : {})
   };
 }
@@ -91,6 +92,8 @@ export interface BridgeRecipe {
   credentialRef: string;
   sampleParameters: Record<string, Record<string, JsonValue>>;
   compensations: Record<string, BridgeCompensation>;
+  /** Økt-styrken identitetene får (utelatt = `active`). Skrivehandlinger med `step_up_required` krever `signed`. */
+  authStrength?: "active" | "signed";
 }
 
 export interface BuiltBridge {
@@ -135,7 +138,7 @@ export async function buildBridge(db: BridgeDatabase, recipe: BridgeRecipe, mode
   const bridge = await createRealTransportBridge({
     manifest: recipe.manifest, gateway, definitions, transportClasses: recipe.transportClasses, world: recipe.world,
     sql: db.adminPool, controls, ownerPersonId: OWNER, credentialRef: recipe.credentialRef, credentialCanary: canary, identities,
-    toIdentityContext, sampleParameters: recipe.sampleParameters, compensations: recipe.compensations, observations,
+    toIdentityContext: (identity) => toIdentityContext(identity, recipe.authStrength), sampleParameters: recipe.sampleParameters, compensations: recipe.compensations, observations,
     classCExtensions: mode === "strictest", modeLabel: mode
   });
   return { bridge, gateway, observations, canary, mode, options };
