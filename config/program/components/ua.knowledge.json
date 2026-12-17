@@ -32,7 +32,8 @@
       "knowledge_documents",
       "knowledge_embeddings",
       "knowledge_entities",
-      "knowledge_links"
+      "knowledge_links",
+      "knowledge_sync_state"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -40,7 +41,8 @@
       "017_knowledge.sql",
       "086_knowledge_space_aware.sql",
       "087_knowledge_entity_graph.sql",
-      "088_claim_verifications.sql"
+      "088_claim_verifications.sql",
+      "310_knowledge_sync_state.sql"
     ],
     "services": [],
     "files": []

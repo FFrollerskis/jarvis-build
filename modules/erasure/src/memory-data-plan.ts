@@ -26,7 +26,9 @@ export const ERASURE_CATALOGUE_VERSION = 1;
 /** Tabeller som er AVLEDET av andre rader (slettes sammen med kilden): vektorer, grafer, versjonshistorikk, sammendrag og profiler. Resten med tellinger > 0 er innhold/domenedata. */
 export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   "embeddings", "memory_vectors", "knowledge_embeddings", "memory_links", "memory_item_entities", "entities", "relations", "memory_versions", "summaries", "memory_profiles",
-  "knowledge_links", "knowledge_entities", "claim_evidence", "claim_verifications"
+  "knowledge_links", "knowledge_entities", "claim_evidence", "claim_verifications",
+  // WP-UA2a (310): synk-tilstanden er avledet av kildene (markør, målepunkt, sjekkpunkt) og bærer aldri innhold.
+  "knowledge_sync_state"
 ]);
 
 export type ErasureRetainedId =

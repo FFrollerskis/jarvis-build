@@ -116,6 +116,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "knowledge_entities", await run(client, mode, "knowledge_entities", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "knowledge_embeddings", await run(client, mode, "knowledge_embeddings", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "knowledge_documents", await run(client, mode, "knowledge_documents", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-UA2a (310): synk-tilstanden (listingmarkør, målepunkt, inntakssjekkpunkt) til kildene i rommet. Den bærer ingen innhold, men er avledet av kildene og hører til rommet: slettes sammen med dokumentene.
+  add(result, "knowledge_sync_state", await run(client, mode, "knowledge_sync_state", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-3 Native Jarvis Support Core (D-66) §21 i byggeordren: registrer
   // support-tabellene i erasure-planen (samme mønster som knowledge_*
   // over). Kjent, dokumentert begrensning (ikke stille utelatt - se
@@ -606,6 +608,8 @@ export async function planKnowledgeSource(
       )
     );
     add(result, "knowledge_documents", await run(client, mode, "knowledge_documents", docsWhere, tv));
+    // WP-UA2a (310): kildeinstansens synk-tilstand (markør, målepunkt, sjekkpunkt) følger kilden. Uten dette ville en slettet og gjenopprettet kilde fortsette fra en markør som peker forbi innhold som ikke lenger finnes.
+    add(result, "knowledge_sync_state", await run(client, mode, "knowledge_sync_state", docsWhere, tv));
     return result;
   });
 }
