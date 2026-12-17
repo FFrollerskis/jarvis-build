@@ -1,0 +1,368 @@
+import { describe, expect, it } from "vitest";
+import type { ConnectionsMode, OrgLifecycleState, OrgOwnershipRelation, SweepExclusionCode, SweepFanoutSpec } from "@jarvis/contracts";
+import { ORG_LIFECYCLE_STATES, SWEEP_AUDIENCES, SWEEP_CREDENTIALS, SWEEP_EXCLUSION_CODES, SWEEP_IDENTITIES } from "@jarvis/contracts";
+import {
+  CONNECTION_FACTS_NOT_READ, SWEEP_REGISTRY, connectionFactsNeeded, decideSweepTarget,
+  type OrgFacts, type SweepConnectionFacts, type SweepDecision, type SweepDecisionEnv
+} from "../src/index.ts";
+
+/**
+ * WP-MC9 del a (A4, A7): AVGJØRELSESTABELLEN, hver celle. Ren funksjon uten I/O. Tre lag: (1) håndskrevne rader som leser som ordren (V1-V4), (2) et uavhengig fasit-orakel over HELE kryssproduktet (spesifikasjon x eierskap x tilkoblingsfakta x
+ * MC6a-modus), skrevet som en lineær beslutningsliste i testen og ikke som en kopi av implementasjonens struktur, og (3) invarianter (åpne rader, fail closed, frosne svar).
+ */
+type DecisionSpec = Pick<SweepFanoutSpec, "identity" | "audience" | "uses_model" | "credentials" | "connector_ids">;
+
+const INTERNAL: DecisionSpec = { identity: "none", audience: "org_internal", uses_model: false, credentials: "none", connector_ids: [] };
+const spec = (overrides: Partial<DecisionSpec> = {}): DecisionSpec => ({ ...INTERNAL, ...overrides });
+const GLOBAL_CRED: Pick<DecisionSpec, "credentials" | "connector_ids"> = { credentials: "owner_global", connector_ids: ["stripe"] };
+const PER_ORG: Pick<DecisionSpec, "credentials" | "connector_ids"> = { credentials: "per_org", connector_ids: ["stripe"] };
+
+const off: SweepDecisionEnv = { connections_mode: "off" };
+const observe: SweepDecisionEnv = { connections_mode: "observe" };
+const enforce: SweepDecisionEnv = { connections_mode: "enforce" };
+
+const owned = (lifecycle: OrgLifecycleState = "active"): OrgFacts => ({ tenant_kind: "business", profile: { ownership_relation: "owner_controlled", lifecycle_state: lifecycle }, external_in_owner_tenants: false });
+const external = (lifecycle: OrgLifecycleState = "active"): OrgFacts => ({ tenant_kind: "business", profile: { ownership_relation: "external", lifecycle_state: lifecycle }, external_in_owner_tenants: false });
+const noProfile: OrgFacts = { tenant_kind: "business", profile: null, external_in_owner_tenants: false };
+const personal: OrgFacts = { tenant_kind: "other", profile: null, external_in_owner_tenants: false };
+
+const NOT_READ = CONNECTION_FACTS_NOT_READ;
+const LEGACY: SweepConnectionFacts = { kind: "legacy" };
+const ALLOW: SweepConnectionFacts = { kind: "allow" };
+const DENY: SweepConnectionFacts = { kind: "deny", code: "connection_revoked" };
+
+const include: SweepDecision = { kind: "include" };
+const exclude = (code: SweepExclusionCode): SweepDecision => ({ kind: "exclude", code });
+const unavailable: SweepDecision = { kind: "unavailable", code: "org_facts_unavailable" };
+
+describe("WP-MC9 avgjørelse: faktaene mangler (fail closed)", () => {
+  it("null-fakta er `unavailable` for ethvert sveip og enhver modus: aldri en ekskludering og aldri en stille ta-med", () => {
+    for (const s of [INTERNAL, spec({ identity: "owner" }), spec(GLOBAL_CRED), spec(PER_ORG)]) {
+      for (const env of [off, observe, enforce]) {
+        expect(decideSweepTarget(s, null, NOT_READ, env)).toEqual(unavailable);
+        expect(decideSweepTarget(s, null, ALLOW, env)).toEqual(unavailable);
+      }
+    }
+  });
+});
+
+describe("WP-MC9 avgjørelse: PCF-3-02, en ekstern org i owner_tenants (A6)", () => {
+  it("ekskluderes fra ALLE sveip, uansett eierskap, art og tilkoblingsfakta", () => {
+    for (const base of [owned(), external(), noProfile, personal]) {
+      for (const s of [INTERNAL, spec({ identity: "owner" }), spec(GLOBAL_CRED), spec(PER_ORG), spec({ uses_model: true })]) {
+        expect(decideSweepTarget(s, { ...base, external_in_owner_tenants: true }, ALLOW, enforce)).toEqual(exclude("external_tenant_in_owner_tenants"));
+        expect(decideSweepTarget(s, { ...base, external_in_owner_tenants: true }, NOT_READ, off)).toEqual(exclude("external_tenant_in_owner_tenants"));
+      }
+    }
+  });
+});
+
+describe("WP-MC9 avgjørelse (a): tenant som ikke er business (personlig tenant) er uendret", () => {
+  it("tas med for ethvert sveip, også de eier-bundne, modell- og credential-sveipene, og uansett MC6a-modus og tilkoblingsfakta", () => {
+    const specs = [INTERNAL, spec({ identity: "owner", audience: "owner" }), spec({ uses_model: true }), spec(GLOBAL_CRED), spec(PER_ORG), spec({ identity: "system", ...GLOBAL_CRED })];
+    for (const s of specs) {
+      for (const env of [off, observe, enforce]) {
+        for (const connections of [NOT_READ, LEGACY, ALLOW, DENY]) expect(decideSweepTarget(s, personal, connections, env)).toEqual(include);
+      }
+    }
+  });
+
+  it("en personlig tenant trenger aldri tilkoblingsfakta", () => {
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), personal, enforce)).toBe(false);
+    expect(connectionFactsNeeded(spec(PER_ORG), personal, enforce)).toBe(false);
+  });
+});
+
+describe("WP-MC9 avgjørelse (c): eierkontrollert org beholder dagens fan-out (D-41)", () => {
+  it("alle sveiptyper tas med når MC6a er av, uansett tilkoblingsfakta", () => {
+    const specs = [INTERNAL, spec({ identity: "owner", audience: "owner", ...GLOBAL_CRED }), spec({ uses_model: true }), spec(GLOBAL_CRED), spec(PER_ORG), spec({ identity: "system", ...GLOBAL_CRED })];
+    for (const s of specs) {
+      for (const connections of [NOT_READ, LEGACY, ALLOW, DENY]) expect(decideSweepTarget(s, owned(), connections, off)).toEqual(include);
+    }
+  });
+
+  it("alle livssyklustilstander tas med (A4e: livssyklus er bevisst IKKE en del av avgjørelsen)", () => {
+    for (const lifecycle of ORG_LIFECYCLE_STATES) {
+      expect(decideSweepTarget(INTERNAL, owned(lifecycle), NOT_READ, off)).toEqual(include);
+      expect(decideSweepTarget(spec(GLOBAL_CRED), owned(lifecycle), LEGACY, enforce)).toEqual(include);
+    }
+  });
+
+  it("V3: et sveip med connector_ids og MC6a på følger MC6a: avslag = connection_not_usable, legacy og allow = ta med", () => {
+    for (const env of [observe, enforce]) {
+      const s = spec(GLOBAL_CRED);
+      expect(decideSweepTarget(s, owned(), DENY, env)).toEqual(exclude("connection_not_usable"));
+      expect(decideSweepTarget(s, owned(), LEGACY, env)).toEqual(include);
+      expect(decideSweepTarget(s, owned(), ALLOW, env)).toEqual(include);
+    }
+  });
+
+  it("V3: ikke-lest tilkoblingsfakta der avgjørelsen trenger dem er `unavailable` (en feil i kallekjeden), aldri en stille ta-med", () => {
+    expect(decideSweepTarget(spec(GLOBAL_CRED), owned(), NOT_READ, observe)).toEqual(unavailable);
+    expect(decideSweepTarget(spec(GLOBAL_CRED), owned(), NOT_READ, enforce)).toEqual(unavailable);
+  });
+
+  it("V3 gjelder ikke sveip uten connector_ids: avslag og ikke-lest påvirker dem ikke", () => {
+    for (const env of [off, observe, enforce]) {
+      for (const connections of [NOT_READ, LEGACY, ALLOW, DENY]) expect(decideSweepTarget(INTERNAL, owned(), connections, env)).toEqual(include);
+    }
+  });
+
+  it("V3 gjelder ikke når MC6a er av: et avslag i registeret ekskluderer ingenting", () => {
+    expect(decideSweepTarget(spec(GLOBAL_CRED), owned(), DENY, off)).toEqual(include);
+  });
+});
+
+describe("WP-MC9 avgjørelse (d): ekstern org er default-deny (V1/V2), reglene i fast rekkefølge", () => {
+  const cases: Array<[string, DecisionSpec, SweepDecision]> = [
+    ["identitet = eier", spec({ identity: "owner" }), exclude("external_org_owner_identity")],
+    ["mottaker = eier", spec({ audience: "owner" }), exclude("external_org_owner_audience")],
+    ["modellbruk", spec({ uses_model: true }), exclude("external_org_model_egress_unsettled")],
+    ["delt eier-credential", spec(GLOBAL_CRED), exclude("external_org_shared_credential")],
+    ["identitet = system + delt credential (Q-48)", spec({ identity: "system", ...GLOBAL_CRED }), exclude("external_org_shared_credential")],
+    ["rent org-internt vedlikehold", INTERNAL, include],
+    ["org-internt vedlikehold med retensjon (ingen modell, ingen credential)", spec(), include]
+  ];
+  for (const [name, s, expected] of cases) {
+    it(`${name}: ${expected.kind === "exclude" ? expected.code : "ta med"}`, () => {
+      for (const env of [off, observe, enforce]) {
+        for (const connections of [NOT_READ, LEGACY, ALLOW, DENY]) expect(decideSweepTarget(s, external(), connections, env)).toEqual(expected);
+      }
+    });
+  }
+
+  it("rekkefølgen: identitet slår mottaker slår modell slår delt credential", () => {
+    expect(decideSweepTarget(spec({ identity: "owner", audience: "owner", uses_model: true, ...GLOBAL_CRED }), external(), NOT_READ, enforce)).toEqual(exclude("external_org_owner_identity"));
+    expect(decideSweepTarget(spec({ audience: "owner", uses_model: true, ...GLOBAL_CRED }), external(), NOT_READ, enforce)).toEqual(exclude("external_org_owner_audience"));
+    expect(decideSweepTarget(spec({ uses_model: true, ...GLOBAL_CRED }), external(), NOT_READ, enforce)).toEqual(exclude("external_org_model_egress_unsettled"));
+  });
+
+  it("alle livssyklustilstander gir samme svar for en ekstern org (livssyklus er ikke en del av avgjørelsen)", () => {
+    for (const lifecycle of ORG_LIFECYCLE_STATES) {
+      expect(decideSweepTarget(INTERNAL, external(lifecycle), NOT_READ, enforce)).toEqual(include);
+      expect(decideSweepTarget(spec(GLOBAL_CRED), external(lifecycle), NOT_READ, enforce)).toEqual(exclude("external_org_shared_credential"));
+    }
+  });
+
+  it("per_org: kun en registrert og brukbar EGEN rad (`allow`) tar den med; legacy, avslag og ikke-lest ekskluderes", () => {
+    expect(decideSweepTarget(spec(PER_ORG), external(), ALLOW, enforce)).toEqual(include);
+    for (const connections of [LEGACY, DENY, NOT_READ]) {
+      expect(decideSweepTarget(spec(PER_ORG), external(), connections, enforce)).toEqual(exclude("external_org_no_own_connection"));
+    }
+  });
+
+  it("per_org bruker tilkoblingsfaktaene uavhengig av MC6a-modus (en ekstern org har aldri en «legacy»-vei)", () => {
+    for (const env of [off, observe, enforce]) {
+      expect(decideSweepTarget(spec(PER_ORG), external(), ALLOW, env)).toEqual(include);
+      expect(decideSweepTarget(spec(PER_ORG), external(), LEGACY, env)).toEqual(exclude("external_org_no_own_connection"));
+    }
+  });
+
+  it("per_org med eier-identitet, eier-mottaker eller modell ekskluderes av den tidligere regelen selv med `allow`", () => {
+    expect(decideSweepTarget(spec({ ...PER_ORG, identity: "owner" }), external(), ALLOW, enforce)).toEqual(exclude("external_org_owner_identity"));
+    expect(decideSweepTarget(spec({ ...PER_ORG, audience: "owner" }), external(), ALLOW, enforce)).toEqual(exclude("external_org_owner_audience"));
+    expect(decideSweepTarget(spec({ ...PER_ORG, uses_model: true }), external(), ALLOW, enforce)).toEqual(exclude("external_org_model_egress_unsettled"));
+  });
+});
+
+describe("WP-MC9 avgjørelse (b): business-tenant uten org-profil (V4, eierskapet er UKJENT)", () => {
+  it("de eksterne reglene gjelder, med koden org_profile_missing på det som ekskluderes", () => {
+    for (const s of [spec({ identity: "owner" }), spec({ audience: "owner" }), spec({ uses_model: true }), spec(GLOBAL_CRED), spec(PER_ORG)]) {
+      for (const connections of [NOT_READ, LEGACY, DENY]) {
+        expect(decideSweepTarget(s, noProfile, connections, enforce)).toEqual(exclude("org_profile_missing"));
+      }
+    }
+    expect(decideSweepTarget(spec(PER_ORG), noProfile, ALLOW, enforce)).toEqual(include);
+  });
+
+  it("org-internt vedlikehold (ingen modell, ingen credential, ingen eier) kjører fortsatt", () => {
+    for (const env of [off, observe, enforce]) expect(decideSweepTarget(INTERNAL, noProfile, NOT_READ, env)).toEqual(include);
+  });
+
+  it("er bevisst strengere enn en eierkontrollert org: samme sveip som tas med for `owner_controlled` ekskluderes uten profil", () => {
+    const s = spec(GLOBAL_CRED);
+    expect(decideSweepTarget(s, owned(), LEGACY, enforce)).toEqual(include);
+    expect(decideSweepTarget(s, noProfile, LEGACY, enforce)).toEqual(exclude("org_profile_missing"));
+  });
+});
+
+describe("WP-MC9 avgjørelse: ukjente verdier feiler lukket", () => {
+  it("en ukjent eierskapsrelasjon behandles som ekstern (aldri den slappe veien)", () => {
+    const odd = { tenant_kind: "business", profile: { ownership_relation: "partner" as unknown as OrgOwnershipRelation, lifecycle_state: "active" }, external_in_owner_tenants: false } as const;
+    expect(decideSweepTarget(spec(GLOBAL_CRED), odd, LEGACY, enforce)).toEqual(exclude("external_org_shared_credential"));
+    expect(decideSweepTarget(INTERNAL, odd, LEGACY, enforce)).toEqual(include);
+  });
+
+  it("en ukjent tenant-art behandles som business (aldri «personlig, ta med»)", () => {
+    const odd = { tenant_kind: "agency" as unknown as "business", profile: null, external_in_owner_tenants: false } as const;
+    expect(decideSweepTarget(spec(GLOBAL_CRED), odd, LEGACY, enforce)).toEqual(exclude("org_profile_missing"));
+  });
+
+  it("en ukjent tilkoblingsfaktum-art er aldri `allow`", () => {
+    const odd = { kind: "maybe" } as unknown as SweepConnectionFacts;
+    expect(decideSweepTarget(spec(PER_ORG), external(), odd, enforce)).toEqual(exclude("external_org_no_own_connection"));
+  });
+});
+
+describe("WP-MC9 avgjørelse: connectionFactsNeeded følger nøyaktig der avgjørelsen bruker dem", () => {
+  it("eierkontrollert: kun med connector_ids og MC6a på", () => {
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), owned(), off)).toBe(false);
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), owned(), observe)).toBe(true);
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), owned(), enforce)).toBe(true);
+    expect(connectionFactsNeeded(INTERNAL, owned(), enforce)).toBe(false);
+  });
+
+  it("ekstern/ukjent: kun for per_org som ingen tidligere regel ekskluderer", () => {
+    expect(connectionFactsNeeded(spec(PER_ORG), external(), off)).toBe(true);
+    expect(connectionFactsNeeded(spec(PER_ORG), noProfile, off)).toBe(true);
+    expect(connectionFactsNeeded(spec({ ...PER_ORG, identity: "owner" }), external(), off)).toBe(false);
+    expect(connectionFactsNeeded(spec({ ...PER_ORG, audience: "owner" }), external(), off)).toBe(false);
+    expect(connectionFactsNeeded(spec({ ...PER_ORG, uses_model: true }), external(), off)).toBe(false);
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), external(), enforce)).toBe(false);
+    expect(connectionFactsNeeded(INTERNAL, external(), enforce)).toBe(false);
+  });
+
+  it("aldri for manglende fakta, en ekstern org i owner_tenants eller en personlig tenant", () => {
+    expect(connectionFactsNeeded(spec(PER_ORG), null, enforce)).toBe(false);
+    expect(connectionFactsNeeded(spec(PER_ORG), { ...external(), external_in_owner_tenants: true }, enforce)).toBe(false);
+    expect(connectionFactsNeeded(spec(GLOBAL_CRED), personal, enforce)).toBe(false);
+  });
+});
+
+describe("WP-MC9 avgjørelse: svarene er frosne og kodene tilhører det lukkede settet", () => {
+  it("include og unavailable er frosne delte objekter; en ekskludering er frosset", () => {
+    const a = decideSweepTarget(INTERNAL, owned(), NOT_READ, off);
+    const b = decideSweepTarget(INTERNAL, owned(), NOT_READ, off);
+    expect(a).toBe(b);
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(Object.isFrozen(decideSweepTarget(INTERNAL, null, NOT_READ, off))).toBe(true);
+    expect(Object.isFrozen(decideSweepTarget(spec(GLOBAL_CRED), external(), NOT_READ, off))).toBe(true);
+    expect(() => {
+      (a as { kind: string }).kind = "exclude";
+    }).toThrow(TypeError);
+  });
+
+  it("CONNECTION_FACTS_NOT_READ er frosset", () => {
+    expect(Object.isFrozen(CONNECTION_FACTS_NOT_READ)).toBe(true);
+  });
+});
+
+/**
+ * Fasit-orakelet: en lineær beslutningsliste skrevet UAVHENGIG av implementasjonens kodestruktur (ingen delt hjelpefunksjon). Hver gren bærer sin egen begrunnelse.
+ */
+function oracle(s: DecisionSpec, facts: { kind: "business" | "other"; relation: "owner_controlled" | "external" | "none"; inOwnerTenants: boolean }, conn: SweepConnectionFacts["kind"], mode: ConnectionsMode): string {
+  if (facts.inOwnerTenants) return "exclude:external_tenant_in_owner_tenants";
+  if (facts.kind === "other") return "include";
+  const hasConnectors = s.connector_ids.length > 0;
+  if (facts.relation === "owner_controlled") {
+    if (hasConnectors && mode !== "off") {
+      if (conn === "not_read") return "unavailable";
+      if (conn === "deny") return "exclude:connection_not_usable";
+    }
+    return "include";
+  }
+  const missing = facts.relation === "none";
+  const pick = (specific: string): string => `exclude:${missing ? "org_profile_missing" : specific}`;
+  if (s.identity === "owner") return pick("external_org_owner_identity");
+  if (s.audience === "owner") return pick("external_org_owner_audience");
+  if (s.uses_model) return pick("external_org_model_egress_unsettled");
+  if (s.credentials === "owner_global") return pick("external_org_shared_credential");
+  if (s.credentials === "per_org" && conn !== "allow") return pick("external_org_no_own_connection");
+  return "include";
+}
+
+describe("WP-MC9 avgjørelse: fasit-orakel over HELE kryssproduktet", () => {
+  it("implementasjonen og orakelet er enige i hver eneste celle", () => {
+    const modes: ConnectionsMode[] = ["off", "observe", "enforce"];
+    const connKinds: Array<SweepConnectionFacts["kind"]> = ["not_read", "legacy", "allow", "deny"];
+    const connByKind: Record<SweepConnectionFacts["kind"], SweepConnectionFacts> = { not_read: NOT_READ, legacy: LEGACY, allow: ALLOW, deny: DENY };
+    const relations = ["owner_controlled", "external", "none"] as const;
+    const kinds = ["business", "other"] as const;
+    let cells = 0;
+    for (const identity of SWEEP_IDENTITIES) {
+      for (const audience of SWEEP_AUDIENCES) {
+        for (const uses_model of [false, true]) {
+          for (const credentials of SWEEP_CREDENTIALS) {
+            // Registerets egen regel: tomme connector_ids hvis og bare hvis credentials = none.
+            const s: DecisionSpec = { identity, audience, uses_model, credentials, connector_ids: credentials === "none" ? [] : ["stripe"] };
+            for (const kind of kinds) {
+              for (const relation of relations) {
+                for (const inOwnerTenants of [false, true]) {
+                  for (const conn of connKinds) {
+                    for (const mode of modes) {
+                      const facts: OrgFacts = {
+                        tenant_kind: kind,
+                        profile: relation === "none" ? null : { ownership_relation: relation, lifecycle_state: "active" },
+                        external_in_owner_tenants: inOwnerTenants
+                      };
+                      const got = decideSweepTarget(s, facts, connByKind[conn], { connections_mode: mode });
+                      const gotText = got.kind === "exclude" ? `exclude:${got.code}` : got.kind;
+                      expect(gotText, JSON.stringify({ s, kind, relation, inOwnerTenants, conn, mode })).toBe(oracle(s, { kind, relation, inOwnerTenants }, conn, mode));
+                      cells += 1;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    // 3 x 2 x 2 x 3 spesifikasjoner x 2 arter x 3 eierskap x 2 x 4 tilkoblingsfakta x 3 moduser
+    expect(cells).toBe(3 * 2 * 2 * 3 * 2 * 3 * 2 * 4 * 3);
+  });
+
+  it("hver eneste ekskluderingskode kan nås fra en celle (ingen død kode i det lukkede settet)", () => {
+    const reached = new Set<string>();
+    const connByKind = [NOT_READ, LEGACY, ALLOW, DENY];
+    for (const s of [INTERNAL, spec({ identity: "owner" }), spec({ audience: "owner" }), spec({ uses_model: true }), spec(GLOBAL_CRED), spec(PER_ORG)]) {
+      for (const facts of [owned(), external(), noProfile, personal, { ...external(), external_in_owner_tenants: true }]) {
+        for (const conn of connByKind) {
+          for (const env of [off, observe, enforce]) {
+            const d = decideSweepTarget(s, facts, conn, env);
+            if (d.kind === "exclude") reached.add(d.code);
+          }
+        }
+      }
+    }
+    expect([...reached].sort()).toEqual([...SWEEP_EXCLUSION_CODES].sort());
+  });
+});
+
+describe("WP-MC9 avgjørelse mot de ekte registerradene (23)", () => {
+  const rows = [...SWEEP_REGISTRY.values()];
+  const eligibleWhenExternal = new Set([
+    "finance-spend-integrity-sweep", "business-open-loop-sweep", "business-scoring-recalc", "growth-action-recommendation-sweep", "location-retention-sweep", "health-retention-sweep",
+    "vision-retention-sweep", "memory-resensitize-sweep", "memory-profile-sweep", "tool-ledger-reconcile"
+  ]);
+
+  it("en ekstern org får akkurat de ti rene org-interne vedlikeholdssveipene og ingen connector-, eier- eller modellsveip", () => {
+    const included = rows.filter((row) => decideSweepTarget(row, external(), NOT_READ, enforce).kind === "include").map((row) => row.job_name).sort();
+    expect(included).toEqual([...eligibleWhenExternal].sort());
+  });
+
+  it("en eierkontrollert org får alle 23 når MC6a er av eller registeret er tomt (legacy)", () => {
+    for (const row of rows) {
+      expect(decideSweepTarget(row, owned(), LEGACY, enforce), row.job_name).toEqual(include);
+      expect(decideSweepTarget(row, owned(), NOT_READ, off), row.job_name).toEqual(include);
+    }
+  });
+
+  it("business-tenant uten profil får de samme ti som en ekstern org, og de 13 andre ekskluderes med org_profile_missing", () => {
+    const excluded = rows.filter((row) => !eligibleWhenExternal.has(row.job_name));
+    expect(excluded).toHaveLength(13);
+    for (const row of rows) {
+      const got = decideSweepTarget(row, noProfile, NOT_READ, enforce);
+      expect(got, row.job_name).toEqual(eligibleWhenExternal.has(row.job_name) ? include : exclude("org_profile_missing"));
+    }
+  });
+
+  it("retensjonssveipene en ekstern org IKKE får er nøyaktig de som bruker modell (memory-retention, vision-maintenance) - de øvrige retensjonssveipene kjører", () => {
+    const retentionNotRun = rows.filter((row) => row.retention && decideSweepTarget(row, external(), NOT_READ, enforce).kind === "exclude").map((row) => row.job_name).sort();
+    expect(retentionNotRun).toEqual(["memory-retention-sweep", "vision-maintenance-sweep"]);
+  });
+
+  it("de personlige tenantene i alle-katalogen er uberørt for alle 23", () => {
+    for (const row of rows) expect(decideSweepTarget(row, personal, NOT_READ, enforce), row.job_name).toEqual(include);
+  });
+});
