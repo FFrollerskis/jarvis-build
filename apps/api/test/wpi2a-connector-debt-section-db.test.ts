@@ -26,9 +26,11 @@ let db: H0Db;
 const TENANT_A = "tenant-dc-a";
 const TENANT_B = "tenant-dc-b";
 const TENANT_C = "tenant-dc-c";
+const TENANT_D = "tenant-dc-d";
 const OWNER = "person-dc-a";
 const PERSON_B = "person-dc-b";
 const PERSON_C = "person-dc-c";
+const PERSON_D = "person-dc-d";
 const MEMBER = "person-dc-member";
 /** Syntetisk canary satt sammen ved kjøring (aldri en leverandørformet nøkkel): den står i rader seksjonen LESER, og skal aldri nå rapporten. */
 const CANARY = ["canary", "dc", "7f3a9c1e"].join("-");
@@ -64,7 +66,7 @@ async function maintenance(tenant: string, person: string, connector: string, ki
 beforeAll(async () => {
   db = await startH0Db("dc");
   const admin = db.adminPool;
-  await seedTenants(admin, [{ tenant_id: TENANT_A, person_id: OWNER }, { tenant_id: TENANT_B, person_id: PERSON_B }, { tenant_id: TENANT_C, person_id: PERSON_C }]);
+  await seedTenants(admin, [{ tenant_id: TENANT_A, person_id: OWNER }, { tenant_id: TENANT_B, person_id: PERSON_B }, { tenant_id: TENANT_C, person_id: PERSON_C }, { tenant_id: TENANT_D, person_id: PERSON_D }]);
   await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [MEMBER]);
   await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [MEMBER, TENANT_A]);
 
@@ -102,6 +104,10 @@ beforeAll(async () => {
        FROM generate_series(1, $3::int) AS g`,
     [TENANT_C, PERSON_C, AUTH_FAILURE_GROUP_LIMIT + 1]
   );
+  // --- Org D: ett vellykket kall, én feil som IKKE er auth (404) og tre avslag (`tool.denied`) med auth-lignende årsakskoder. Et avslag er ikke en leverandørfeil og skal aldri telle som en auth-feil.
+  await audit(TENANT_D, PERSON_D, "tool.executed", "github", "read_issues", ago(2 * H));
+  await audit(TENANT_D, PERSON_D, "tool.failed", "github", "read_issues", ago(1 * H), "github_http_404");
+  for (const reason of ["owner_auth_required", "step_up_auth_required", "unauthorized_identity"]) await audit(TENANT_D, PERSON_D, "tool.denied", "github", "read_issues", ago(1 * H), reason);
   // --- Synk: tre fullførte daglige jobber (Gmail leser alle tre) for 5 timer siden.
   await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ('business-events-sync', current_date, 'test', $1), ('conversation-graph-sync', current_date, 'test', $1), ('support-inbox-sync', current_date, 'test', $1)", [ago(5 * H)]);
 }, 240_000);
@@ -211,6 +217,49 @@ describe("lesespørringene som app-rolle (ekte SQL, ekte GRANT-er, RLS, vinduer)
     expect(rows).toHaveLength(1);
     const allowed = [...String((rows[0] as { def: string }).def).matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
     expect(allowed).toEqual([...DEBT_EVENT_KINDS].sort());
+  });
+});
+
+describe("lesespørringenes eget tenant- og typefilter (administratorrollen omgår RLS, så bare spørringen selv skiller org-ene og radtypene)", () => {
+  it("forutsetningen: administratorpoolen omgår RLS og ser rader fra flere org-er", async () => {
+    const role = await db.adminPool.query("SELECT (rolsuper OR rolbypassrls) AS bypass FROM pg_roles WHERE rolname = current_user");
+    expect((role.rows[0] as { bypass: boolean }).bypass).toBe(true);
+    const journal = await db.adminPool.query("SELECT count(DISTINCT tenant_id)::int AS n FROM connector_maintenance_log");
+    const trail = await db.adminPool.query("SELECT count(DISTINCT tenant_id)::int AS n FROM audit_events WHERE type = 'tool.failed'");
+    expect((journal.rows[0] as { n: number }).n).toBeGreaterThanOrEqual(2);
+    expect((trail.rows[0] as { n: number }).n).toBeGreaterThanOrEqual(2);
+  });
+
+  it("journalen per hendelsestype: A og B får hver sine rader også uten RLS (275 min mot 960 min på GitHub), og typene summerer til totalen", async () => {
+    const a = await readMaintenance(db.adminPool, TENANT_A, NOW.getTime(), { byKind: true });
+    expect(a.find((r) => r.connector_id === "github")).toMatchObject({ events: 5, minutes: 275 });
+    for (const row of a) {
+      expect(row.kinds, row.connector_id).toBeDefined();
+      expect(row.kinds!.reduce((n, k) => n + k.events, 0), `${row.connector_id}: hendelser`).toBe(row.events);
+      expect(row.kinds!.reduce((n, k) => n + k.minutes, 0), `${row.connector_id}: minutter`).toBe(row.minutes);
+    }
+    const b = await readMaintenance(db.adminPool, TENANT_B, NOW.getTime(), { byKind: true });
+    expect(b).toHaveLength(1);
+    expect(b[0]).toMatchObject({ connector_id: "github", events: 1, minutes: 960, kinds: [{ event_kind: "outage", events: 1, minutes: 960 }] });
+    // samme tall gjennom app-rollen (RLS) som uten: ingen av de to veiene avhenger av den andre
+    expect(a.map((r) => ({ id: r.connector_id, events: r.events, minutes: r.minutes }))).toEqual((await readMaintenance(db.appPool, TENANT_A, NOW.getTime(), { byKind: true })).map((r) => ({ id: r.connector_id, events: r.events, minutes: r.minutes })));
+  });
+
+  it("auth-feil: A og B får hver sin telling (3 mot 1) også uten RLS, og en tenant uten rader gir ingenting", async () => {
+    const a = await readToolAudit(db.adminPool, TENANT_A, NOW.getTime(), { authFailures: true });
+    const b = await readToolAudit(db.adminPool, TENANT_B, NOW.getTime(), { authFailures: true });
+    expect(a.find((r) => r.tool_id === "email" && r.action === "read_inbox")?.auth_failures_7d).toBe(3);
+    expect(b.find((r) => r.tool_id === "email" && r.action === "read_inbox")?.auth_failures_7d).toBe(1);
+    expect(await readToolAudit(db.adminPool, "tenant-finnes-ikke", NOW.getTime(), { authFailures: true })).toEqual([]);
+  });
+
+  it("auth-feil: bare `tool.failed` teller - tre avslag (`tool.denied`) med auth-lignende årsakskoder gir 0, med og uten RLS", async () => {
+    const denied = await db.adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'tool.denied'", [TENANT_D]);
+    expect((denied.rows[0] as { n: number }).n).toBe(3);
+    for (const pool of [db.adminPool, db.appPool]) {
+      const rows = await readToolAudit(pool, TENANT_D, NOW.getTime(), { authFailures: true });
+      expect(rows.find((r) => r.tool_id === "github" && r.action === "read_issues")).toMatchObject({ ok_24h: 1, fail_24h: 1, auth_failures_7d: 0 });
+    }
   });
 });
 
