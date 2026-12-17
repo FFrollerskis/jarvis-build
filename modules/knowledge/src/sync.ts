@@ -475,10 +475,12 @@ export class KnowledgeSyncService {
           // Som TEKST med databasens fulle presisjon: en JS-`Date` har kun millisekunder og ville ligget før `last_synced_at` på dokumentene som ble skrevet i denne transaksjonen.
           const clock = await client.query("SELECT now()::text AS at");
           const at = (clock.rows[0] as { at: string }).at;
-          // «Siste fulle lesing» flyttes kun av en kjøring som faktisk leste alt innhold og der ingen post feilet; ellers beholdes det forrige målepunktet (en feilet post leses igjen neste gang fordi dens lagrede versjon ikke stemmer).
+          // «Siste fulle lesing» flyttes kun av en kjøring som faktisk leste alt innhold: ingen post feilet og ingen post ble forbigående hoppet over (rate-limit, nettverk, kilden utilgjengelig). Ellers beholdes det forrige målepunktet.
+          // En feilet post leses igjen neste gang fordi dens lagrede versjon ikke stemmer; en forbigående hoppet-over post er IKKE lest, og dens lagrede innhold kan være utdatert mens leverandørens markør er uendret, så neste runde må fortsatt være en full lesing.
+          // En deterministisk hoppet-over post (f.eks. en filtype som ikke kan leses) hindrer ikke flyttingen: den hoppes over ved enhver lesing, så én slik post ville ellers stoppet alle fremtidige fulle lesinger.
           // `advance_full_listing: false` (en løpsdel som ikke er den siste, se `force_full`) flytter aldri målepunktet: det flyttes først når HELE løpet er ferdig.
           // En inkrementell kilde som svarte `full` men `partial` har ikke avstemt noe: da flyttes målepunktet heller ikke.
-          const fullDone = fullRead && report.failed === 0 && stateOptions.advance_full_listing !== false && !(incrementalSource && listingPartial);
+          const fullDone = fullRead && report.failed === 0 && !retryableSkip && stateOptions.advance_full_listing !== false && !(incrementalSource && listingPartial);
           const committed = await stateOptions.store.commit(
             scope,
             { kind: "listing_watermark", expected_generation: prepared.generation, cursor: null, watermark_at: at, full_listing_at: fullDone ? at : prepared.previous_full_listing_at },

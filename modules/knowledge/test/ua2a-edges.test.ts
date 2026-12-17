@@ -10,7 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import type {
-  KnowledgeIncrementalResult, KnowledgeIncrementalState, KnowledgeListOptions, KnowledgeListResult, KnowledgeRecord, KnowledgeSource, KnowledgeUnchangedRecord
+  KnowledgeIncrementalResult, KnowledgeIncrementalState, KnowledgeListOptions, KnowledgeListResult, KnowledgeRecord, KnowledgeSource, KnowledgeUnchangedRecord, SkippedRecord, SourceErrorClass
 } from "../src/source.ts";
 import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } from "../src/sync.ts";
 import { PgKnowledgeSyncStateStore, isFullResyncDueFor, type KnowledgeSyncStateOptions, type SyncStateRecord, type SyncStateScope, type SyncStateSnapshot } from "../src/sync-state.ts";
@@ -409,29 +409,34 @@ describe("romskoping i koden, bevist uten RLS (superuser-pool): mutantene SY18 o
   }, 60_000);
 });
 
-describe("kartet over lagrede versjoner (`known`) utelater slettede dokumenter: et tombstonet dokument som dukker opp igjen leses i sin helhet", () => {
-  interface Item { id: string; content: string; version: string }
-  /** En kilde som en ekte kilde med versjonsgenvei: svarer «uendret» KUN når `known` har byte-lik versjon, ellers leser den innholdet. */
-  const honoringKnown = (instance: string, items: () => Item[]): ScriptedSource => {
-    const source = new ScriptedSource(instance);
-    source.onList = (options) => {
-      const records: KnowledgeRecord[] = [];
-      const unchanged: KnowledgeUnchangedRecord[] = [];
-      for (const item of items()) {
-        if (options?.known?.get(item.id) === item.version) unchanged.push(answer(item.id, item.version));
-        else records.push(rec(instance, item.id, item.content, item.version));
-      }
-      return { records, skipped: [], ...(unchanged.length > 0 ? { unchanged } : {}) };
-    };
-    return source;
+interface VersionedItem { id: string; content: string; version: string }
+/**
+ * En kilde som en ekte kilde med versjonsgenvei: svarer «uendret» KUN når `known` har byte-lik versjon, ellers leser den innholdet. `skipped` = poster kilden akkurat nå ikke fikk lest (de listes ikke som poster og er ikke svart «uendret»).
+ */
+const versionAware = (instance: string, items: () => VersionedItem[], skipped: () => SkippedRecord[] = () => []): ScriptedSource => {
+  const source = new ScriptedSource(instance);
+  source.onList = (options) => {
+    const skippedNow = skipped();
+    const unreadable = new Set(skippedNow.map((entry) => entry.external_id));
+    const records: KnowledgeRecord[] = [];
+    const unchanged: KnowledgeUnchangedRecord[] = [];
+    for (const item of items()) {
+      if (unreadable.has(item.id)) continue;
+      if (options?.known?.get(item.id) === item.version) unchanged.push(answer(item.id, item.version));
+      else records.push(rec(instance, item.id, item.content, item.version));
+    }
+    return { records, skipped: skippedNow, ...(unchanged.length > 0 ? { unchanged } : {}) };
   };
+  return source;
+};
 
+describe("kartet over lagrede versjoner (`known`) utelater slettede dokumenter: et tombstonet dokument som dukker opp igjen leses i sin helhet", () => {
   it("a slettes i kilden (tombstone) og er tilbake med SAMME versjonsmarkør: `known` har ikke a, så a leses fullt og reaktiveres i samme runde (ikke et avvist «uendret»-svar)", async () => {
     const instance = uniq("known-tomb");
-    const alpha: Item = { id: "a", content: "alfa innhold", version: "V1" };
-    const beta: Item = { id: "b", content: "beta innhold", version: "VB1" };
-    let items: Item[] = [alpha, beta];
-    const source = honoringKnown(instance, () => items);
+    const alpha: VersionedItem = { id: "a", content: "alfa innhold", version: "V1" };
+    const beta: VersionedItem = { id: "b", content: "beta innhold", version: "VB1" };
+    let items: VersionedItem[] = [alpha, beta];
+    const source = versionAware(instance, () => items);
     expect(await run(source)).toMatchObject({ created: 2, failed: 0 });
 
     items = [beta];
@@ -446,6 +451,60 @@ describe("kartet over lagrede versjoner (`known`) utelater slettede dokumenter: 
     expect(await live(instance)).toEqual(["a", "b"]);
     const stored = await adminPool.query("SELECT content, deleted FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'a'", [T, TYPE, instance]);
     expect(stored.rows).toEqual([{ content: "alfa innhold", deleted: false }]);
+  }, 60_000);
+});
+
+describe("«siste fulle lesing» flyttes kun av en kjøring der alle poster faktisk ble lest: en forbigående hoppet-over post flytter den ikke", () => {
+  const HOUR_MS = 3_600_000;
+  const fullListingAt = async (instance: string): Promise<Date | null> => {
+    const at = (await store.freshness(scopeOf(instance))).full_listing_at;
+    return at === null ? null : new Date(at);
+  };
+  const plus = (base: Date | null, ms: number): Date => new Date((base?.getTime() ?? Number.NaN) + ms);
+  const options = (now: Date) => ({ sync_state: { store, full_resync_hours: 1 }, now });
+
+  it("tvunget full lesing der a hoppes over med RATE_LIMIT: målepunktet står, og a leses i sin helhet i neste forfalne runde (utdatert innhold blir ikke stående et helt intervall til)", async () => {
+    const instance = uniq("fullskip");
+    let a: VersionedItem = { id: "a", content: "A innhold 1", version: "V1" };
+    const b: VersionedItem = { id: "b", content: "B innhold 1", version: "VB1" };
+    let skipped: SkippedRecord[] = [];
+    const source = versionAware(instance, () => [a, b], () => skipped);
+
+    // Runde 1: første synk er en full lesing (ingen tilstand finnes ennå).
+    expect(await service.sync(identity, "personal", source, options(new Date()))).toMatchObject({ created: 2, full_read: true, failed: 0 });
+    const first = await fullListingAt(instance);
+    expect(first).not.toBeNull();
+    await sleep(25); // et senere målepunkt skal kunne skilles fra det første
+
+    // Runde 2 (ikke forfalt): kilden har endret innholdet i a men IKKE markøren (en leverandørmarkør er ikke bevist å endres ved enhver innholdsendring): «uendret», og lagret innhold er fortsatt «A innhold 1».
+    a = { ...a, content: "A innhold 2" };
+    expect(await service.sync(identity, "personal", source, options(new Date()))).toMatchObject({ unchanged_by_version: 2, created: 0, updated: 0, failed: 0 });
+
+    // Runde 3 (forfalt, tvunget full lesing): a ble IKKE lest (RATE_LIMIT), så kjøringen har ikke avstemt a og «siste fulle lesing» skal stå.
+    skipped = [{ external_id: "a", reason: "RATE_LIMIT" }];
+    expect(await service.sync(identity, "personal", source, options(plus(first, 2 * HOUR_MS)))).toMatchObject({ full_read: true, skipped: 1, failed: 0 });
+    expect(await fullListingAt(instance), "målepunktet står uendret").toEqual(first);
+
+    // Runde 4: a er tilgjengelig igjen, og målepunktet er fortsatt forfalt (1 time + 1 ms etter runde 1): full lesing, og a leses i sin helhet.
+    skipped = [];
+    const again = await service.sync(identity, "personal", source, options(plus(first, HOUR_MS + 1)));
+    expect(again).toMatchObject({ full_read: true, updated: 1, failed: 0 });
+    expect(again.unchanged_by_version).toBeUndefined();
+    const stored = await adminPool.query("SELECT content FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'a'", [T, TYPE, instance]);
+    expect(stored.rows).toEqual([{ content: "A innhold 2" }]);
+    expect((await fullListingAt(instance))?.getTime(), "nå er alt lest, og målepunktet flyttes").toBeGreaterThan(first?.getTime() ?? Number.POSITIVE_INFINITY);
+  }, 60_000);
+
+  it("kun en FORBIGÅENDE årsak (RATE_LIMIT, TRANSIENT_NETWORK, SOURCE_UNAVAILABLE) hindrer flyttingen; en deterministisk (UNSUPPORTED_CONTENT, NOT_FOUND) gjør det ikke (ellers ville én ustøttet fil hindret alle fremtidige fulle lesinger)", async () => {
+    const cases: Array<[SourceErrorClass, boolean]> = [
+      ["RATE_LIMIT", false], ["TRANSIENT_NETWORK", false], ["SOURCE_UNAVAILABLE", false], ["UNSUPPORTED_CONTENT", true], ["NOT_FOUND", true]
+    ];
+    for (const [reason, completes] of cases) {
+      const instance = uniq(`fullskip-${reason.toLowerCase()}`);
+      const source = versionAware(instance, () => [{ id: "a", content: "A innhold", version: "V1" }, { id: "b", content: "B innhold", version: "VB1" }], () => [{ external_id: "a", reason }]);
+      expect(await service.sync(identity, "personal", source, { sync_state: { store, full_resync_hours: 1 } }), reason).toMatchObject({ full_read: true, created: 1, skipped: 1, failed: 0 });
+      expect((await fullListingAt(instance)) !== null, `${reason}: er den fulle lesingen regnet som fullført?`).toBe(completes);
+    }
   }, 60_000);
 });
 
