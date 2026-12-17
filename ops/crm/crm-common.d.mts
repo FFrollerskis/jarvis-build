@@ -16,7 +16,7 @@ export declare const LANGUAGES: readonly ["javascript", "typescript", "python", 
 export declare const FRAMEWORKS: readonly ["express", "fastify", "koa", "nestjs", "nextjs", "nuxt", "react", "vue", "angular", "svelte", "prisma", "typeorm", "sequelize", "knex", "mongoose", "graphql", "django", "flask", "fastapi", "sqlalchemy", "rails", "sinatra", "laravel", "symfony", "spring_boot", "dotnet_aspnet"];
 export declare const NOT_ANALYSED: readonly ["git_history", "binary_contents", "archives_not_opened", "runtime_behaviour", "semantic_meaning", "external_services", "database_contents", "symlink_targets_not_followed", "pruned_directories_not_entered"];
 export declare const GATE_FAIL_CODES: readonly ["secret_finding", "build_output", "dependency_cache", "unknown_binary", "symlink_out_of_root", "unreadable_file", "inventory_truncated", "empty_inventory", "inventory_invalid", "intended_path_unmatched"];
-export declare const GATE_WARN_CODES: readonly ["unknown_licence", "vcs_history_unscanned"];
+export declare const GATE_WARN_CODES: readonly ["unknown_licence", "vcs_history_unscanned", "copyleft_declared", "data_dump_present"];
 export declare const DECISIONS: readonly ["reuse", "extract", "rewrite", "reject", "undecided"];
 export declare const REASON_CODES: readonly ["domain_logic_reusable", "data_model_reusable", "api_contract_reusable", "duplicates_jarvis_component", "ui_only", "licence_unclear", "security_concern", "unmaintained", "framework_mismatch", "out_of_scope", "needs_owner_input"];
 export declare const RISKS: readonly ["low", "medium", "high"];

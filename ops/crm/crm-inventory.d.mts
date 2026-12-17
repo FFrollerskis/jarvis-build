@@ -72,6 +72,7 @@ export interface FsDeps {
   realpathSync: (path: Uint8Array, options: { encoding: "buffer" }) => Uint8Array;
 }
 
+export declare const COPYLEFT_LICENCE_IDS: readonly string[];
 export declare function linesAt(text: string, offsets: readonly number[]): number[];
 export declare function extOf(baseLower: string): string;
 export declare function classifyEntry(input: { segs: readonly string[]; size?: number; content?: ContentClass }): Category;

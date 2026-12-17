@@ -130,6 +130,8 @@ const JSON_DEP_SECTIONS = { "package.json": ["dependencies", "devDependencies", 
 
 /** Kjente lisens-id-er (liten SPDX-liste). Alt annet i et license-felt er «ukjent» (UNLICENSED, uttrykk, fritekst): verktøyet tolker ikke lisenser. */
 const KNOWN_LICENCE_IDS = setOf("MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MPL-2.0 0BSD Unlicense CC0-1.0 GPL-2.0 GPL-3.0 LGPL-2.1 LGPL-3.0 AGPL-3.0 GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later AGPL-3.0-only AGPL-3.0-or-later");
+/** Kopivenstre-familien (GPL, LGPL og AGPL) blant de kjente id-ene, avledet fra listen over slik at de to ikke kommer ut av takt. Kun en heuristikk på selve id-en (importgaten advarer med `copyleft_declared`): verktøyet vurderer ikke lisensvilkår. */
+export const COPYLEFT_LICENCE_IDS = Object.freeze([...KNOWN_LICENCE_IDS].filter((id) => /^(?:AGPL|LGPL|GPL)-/.test(id)).sort());
 /** Filer under denne størrelsen (og datadumper, uansett størrelse) får ALDRI per-fil-hash: en sha256 av en liten fil med lav entropi (et nummer, en e-postadresse, et navn) kan gjettes ut og er da klartekst-ekvivalent. */
 const SHA256_MIN_BYTES = 4096;
 const LICENCE_FILE_RE = /^(licen[cs]e|copying|copyright|notice|unlicense|patents)([._-].*)?$/i;

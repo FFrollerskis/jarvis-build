@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // WP-JX4a (HF5 JX-4 del a, JX4-04): RAPPORTMAL for CRM-inventaret. Lager en norsk Markdown-rapport fra `inventory.json` og en HÅNDUTFYLT `mapping.json`. Verktøyet forhåndsutfyller ALT som `undecided` og AVGJØR INGENTING: avgjørelsene (reuse, extract, rewrite, reject) og eiergodkjenningen er eierens.
 //   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] --init-mapping          (skriver et tomt mapping.json: alle moduler undecided)
-//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]   (skriver report.md)
+//   node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]   (skriver report.md)
 // Ubetrodd inndata: inventaret valideres strengt, mapping.json er LUKKET (kun kjente felt, avgjørelser, årsakskoder og risikonivåer; målkomponent må finnes i config/program/components) og all tekst fra dem kommer ut escapet (Markdown og HTML) og skannet av den FELLES hemmelighetsskanneren.
 // Rapporten viser: tellinger, moduler med avgjørelse, tabell-/API-kandidater (Business Graph-feltene står TOMME: kartlegging mot Business Graph er JX4b), lisenser, hemmelighetsfunn (antall og stier, aldri verdier), importgatens dom og hva som IKKE er analysert.
 // Verktøyet importerer, kopierer og flytter ingenting. Utdata skrives aldri over en eksisterende fil og aldri inne i kilden, repoet eller et git-arbeidstre. Exit: 0 = skrevet, 2 = nektet eller kan ikke kjøre (ingenting skrevet).
@@ -349,7 +349,7 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
   if (verdict.reasons.length > 0) L.push(...table(["Kode", "Alvor", "Antall", "Beskrivelse", "Eksempler"], verdict.reasons.map((r) => [code(r.code), code(r.severity), num(r.count), escapeMd(GATE_REASON_TEXT[r.code]), r.examples.map(path).join(", ")])), "");
   else L.push("Ingen årsaker: ingen kjent sperre i inventaret.", "");
   const d = verdict.decisions_applied;
-  L.push(`Eierbeslutninger brukt i dommen: lisens besluttet for ${num(d.licence_decided.length)} moduler; versjonshistorikk akseptert: ${d.history_accepted ? "ja" : "nei"}.`, "");
+  L.push(`Eierbeslutninger brukt i dommen: lisens besluttet for ${num(d.licence_decided.length)} moduler; versjonshistorikk akseptert: ${d.history_accepted ? "ja" : "nei"}; datadumper akseptert: ${d.data_dumps_accepted ? "ja" : "nei"}.`, "");
   L.push("Gaten er en teknisk kontroll av inventaret, ikke en godkjenning: import krever eierens eksplisitte godkjenning og hører til JX4b.", "");
 
   L.push("## 7. Ikke analysert", "");
@@ -382,16 +382,16 @@ export function renderReport({ inventory, rows, verdict, scanner, mappingGiven }
 // Kommandolinje
 
 export const USAGE = `bruk: node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] --init-mapping
-       node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+       node ops/crm/crm-report.mjs --inventory <inventory.json> --out <mappe> [--source <mappe>] [--mapping <mapping.json>] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
   --inventory         inventory.json fra crm-inventory.mjs
   --out               utdatamappen (utenfor kilden, repoet og git-arbeidstrær; en eksisterende fil overskrives aldri)
   --source            valgfri kildemappen inventaret er laget fra (utenfor repoet): --out kontrolleres også mot den, selv om inventaret kommer fra en annen mappe
   --init-mapping      skriv et tomt mapping.json (alle moduler undecided) i stedet for en rapport
   --mapping           den håndutfylte mapping.json; utelatt = alle moduler undecided
-  --intended, --licence-decided, --history-accepted   som for importgaten (dommen i rapporten regnes med de samme valgene)
+  --intended, --licence-decided, --history-accepted, --data-dumps-accepted   som for importgaten (dommen i rapporten regnes med de samme valgene)
 Exit: 0 skrevet, 2 nektet eller kan ikke kjøre.
 `;
-const SPEC = { values: { "--inventory": "once", "--mapping": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--init-mapping", "--history-accepted", "--help"] };
+const SPEC = { values: { "--inventory": "once", "--mapping": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--init-mapping", "--history-accepted", "--data-dumps-accepted", "--help"] };
 
 /** Kommandoen. `deps` er kun for tester (skanner, repo-rot, komponent-id-er). Aldri et unntak ut: hver feil blir en lukket melding og exit 2. */
 export async function main(argv, io = defaultIo(), deps = {}) {
@@ -405,8 +405,8 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     const out = flags.get("--out");
     if (invPath === undefined || out === undefined) throw new ToolError("usage", "--inventory og --out må oppgis begge");
     const init = flags.has("--init-mapping");
-    if (init && ["--mapping", "--intended", "--licence-decided", "--history-accepted"].some((f) => flags.has(f))) throw new ToolError("usage", "--init-mapping kan ikke kombineres med de andre valgene");
-    const gateOptions = { intended: flags.get("--intended"), licenceDecided: flags.get("--licence-decided"), historyAccepted: flags.has("--history-accepted") };
+    if (init && ["--mapping", "--intended", "--licence-decided", "--history-accepted", "--data-dumps-accepted"].some((f) => flags.has(f))) throw new ToolError("usage", "--init-mapping kan ikke kombineres med de andre valgene");
+    const gateOptions = { intended: flags.get("--intended"), licenceDecided: flags.get("--licence-decided"), historyAccepted: flags.has("--history-accepted"), dataDumpsAccepted: flags.has("--data-dumps-accepted") };
     normaliseOptions(gateOptions);
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const inventory = validateInventory(readJsonFile(invPath, MAX_INVENTORY_BYTES, "inventaret"));

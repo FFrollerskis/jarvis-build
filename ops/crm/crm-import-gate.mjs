@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // WP-JX4a (HF5 JX-4 del a, JX4-08): IMPORTGATE for CRM-inventaret. Ren funksjon over et inventar (`inventory.json` fra crm-inventory.mjs) og en valgfri liste over stier som er TENKT importert: gir PASS, WARN eller FAIL med LUKKEDE årsakskoder.
-//   node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+//   node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
 // Gaten LESER bare inventaret (ubetrodd inndata, validert strengt først: et ugyldig eller endret inventar gir FAIL `inventory_invalid`) og importerer, kopierer eller endrer ingenting. Den er en teknisk kontroll, ikke en godkjenning: også PASS betyr kun «ingen kjent sperre i inventaret».
-// FAIL: secret_finding, build_output, dependency_cache, unknown_binary, symlink_out_of_root, unreadable_file, inventory_truncated, empty_inventory, inventory_invalid, intended_path_unmatched. WARN (krever eierens beslutning): unknown_licence, vcs_history_unscanned.
+// FAIL: secret_finding, build_output, dependency_cache, unknown_binary, symlink_out_of_root, unreadable_file, inventory_truncated, empty_inventory, inventory_invalid, intended_path_unmatched. WARN (krever eierens beslutning): unknown_licence, vcs_history_unscanned, copyleft_declared, data_dump_present.
+// De to siste er heuristikker (lisens-id-en står i GPL-/LGPL-/AGPL-familien; filen er i kategorien datadump): ingen juridisk vurdering, og eieren avgjør.
 // Aldri en stille tom PASS: et tomt omfang er FAIL, og et avkortet inventar er FAIL uansett omfang (innholdet utenfor takene er ukjent).
 // Exit: 0 = PASS, 1 = FAIL, 3 = WARN (eierbeslutning mangler), 2 = kan ikke kjøre (ugyldig bruk, inventaret kan ikke leses, skanneren mangler).
 import {
@@ -24,7 +25,7 @@ import {
   requireScanner,
   writeNewFile
 } from "./crm-common.mjs";
-import { InventoryError, validateInventory } from "./crm-inventory.mjs";
+import { COPYLEFT_LICENCE_IDS, InventoryError, validateInventory } from "./crm-inventory.mjs";
 
 export const GATE_TOOL = "jarvis-crm-import-gate";
 export const GATE_FILE = "gate.json";
@@ -37,6 +38,7 @@ const MAX_INVENTORY_BYTES = 256 * 1024 * 1024;
 const MAX_OPTION_ITEMS = 500;
 /** Innholdsklasser som gaten nekter (binære filer som ikke er på listen over tillatte, eller der endelsen og de magiske bytene ikke stemmer). */
 const UNKNOWN_BINARY = new Set(["binary_unknown", "binary_mismatch", "binary_disguised"]);
+const COPYLEFT = new Set(COPYLEFT_LICENCE_IDS);
 
 /** Forklaring per årsakskode (norsk, til kommandolinjen og rapporten). */
 export const GATE_REASON_TEXT = Object.freeze({
@@ -51,15 +53,17 @@ export const GATE_REASON_TEXT = Object.freeze({
   inventory_invalid: "inventaret er ugyldig eller endret etter at det ble laget",
   intended_path_unmatched: "en valgt importsti finnes ikke i inventaret",
   unknown_licence: "modul uten kjent lisens (trenger eierens beslutning)",
-  vcs_history_unscanned: "versjonshistorikk finnes i kilden og er ikke skannet (trenger eierens beslutning)"
+  vcs_history_unscanned: "versjonshistorikk finnes i kilden og er ikke skannet (trenger eierens beslutning)",
+  copyleft_declared: "modul med deklarert kopivenstre-lisens (GPL, LGPL eller AGPL): en heuristikk på lisens-id-en og ikke en juridisk vurdering; eieren avgjør",
+  data_dump_present: "fil i kategorien datadump (data- eller eksportfil som kan bære personopplysninger): en heuristikk på navn og endelse og ikke en juridisk vurdering; eieren avgjør"
 });
 
-const OPTION_KEYS = ["intended", "licenceDecided", "historyAccepted"];
+const OPTION_KEYS = ["intended", "licenceDecided", "historyAccepted", "dataDumpsAccepted"];
 
 /**
  * Validerer og normaliserer valgene (kaster `ToolError("usage")`, aldri med verdien i meldingen).
  * `intended`: stier slik inventaret viser dem (en avsluttende «/» fjernes); utelatt = hele inventaret; en tom liste er en feil.
- * `licenceDecided`: modul-id-er eieren har tatt stilling til lisensen for. `historyAccepted`: eieren har akseptert at versjonshistorikk ikke er skannet.
+ * `licenceDecided`: modul-id-er eieren har tatt stilling til lisensen for (gjelder både ukjent og kopivenstre-lisens). `historyAccepted`: eieren har akseptert at versjonshistorikk ikke er skannet. `dataDumpsAccepted`: eieren har sett datadumpene i omfanget og tar dem med.
  */
 export function normaliseOptions(options = {}) {
   if (options === null || typeof options !== "object" || Array.isArray(options)) throw new ToolError("usage", "ugyldige valg for gaten");
@@ -78,7 +82,9 @@ export function normaliseOptions(options = {}) {
   const licenceDecided = listOf(options.licenceDecided, "--licence-decided", isSafeModuleId, (v) => v) ?? [];
   const historyAccepted = options.historyAccepted ?? false;
   if (typeof historyAccepted !== "boolean") throw new ToolError("usage", "historyAccepted må være sann/usann");
-  return { intended, licenceDecided, historyAccepted };
+  const dataDumpsAccepted = options.dataDumpsAccepted ?? false;
+  if (typeof dataDumpsAccepted !== "boolean") throw new ToolError("usage", "dataDumpsAccepted må være sann/usann");
+  return { intended, licenceDecided, historyAccepted, dataDumpsAccepted };
 }
 
 /** Alle stier som er prefiks av `p` (a, a/b, a/b/c), inkludert `p` selv. */
@@ -113,7 +119,7 @@ function assemble(inv, opts, verdictBuckets, scope) {
     inventory_content_hash: inv === null ? null : inv.content_hash,
     verdict,
     scope,
-    decisions_applied: { licence_decided: opts.licenceDecided.slice(), history_accepted: opts.historyAccepted },
+    decisions_applied: { licence_decided: opts.licenceDecided.slice(), history_accepted: opts.historyAccepted, data_dumps_accepted: opts.dataDumpsAccepted },
     reasons
   };
 }
@@ -161,6 +167,7 @@ export function evaluateGate(inventory, options = {}) {
     if (f.category === "dependency_cache") hit("dependency_cache", f.path);
     if (UNKNOWN_BINARY.has(f.content)) hit("unknown_binary", f.path);
     if (f.content === "unread") hit("unreadable_file", f.path);
+    if (f.category === "data_dump" && !opts.dataDumpsAccepted) hit("data_dump_present", f.path);
   }
   for (const s of inv.secret_findings) if (inScope(s.path)) hit("secret_finding", s.path);
   for (const s of inv.symlinks) if (inScope(s.path) && s.class !== "inside_root") hit("symlink_out_of_root", s.path);
@@ -181,6 +188,8 @@ export function evaluateGate(inventory, options = {}) {
   }
   const decided = new Set(opts.licenceDecided);
   for (const m of inv.modules) if (scopedModules.has(m.id) && m.licence_status !== "declared_known" && !decided.has(m.id)) hit("unknown_licence", m.id);
+  // Kopivenstre: en kjent id er ikke automatisk en trygg id. Enhver deklarert GPL-/LGPL-/AGPL-id i modulen gir WARN (også når en annen id i samme modul er ukjent), til eieren har tatt stilling.
+  for (const m of inv.modules) if (scopedModules.has(m.id) && !decided.has(m.id) && m.licence_fields.some((f) => COPYLEFT.has(f.value.trim()))) hit("copyleft_declared", m.id);
 
   return assemble(inv, opts, buckets, { intended: opts.intended, files_in_scope: files.length, modules_in_scope: scopedModules.size });
 }
@@ -196,22 +205,23 @@ export function renderVerdictText(verdict, redact = (s) => s) {
     if (r.examples.length > 0) lines.push(`  eksempler: ${r.examples.map(redact).join(", ")}`);
   }
   const d = verdict.decisions_applied;
-  lines.push(`Eierbeslutninger brukt: lisens besluttet for ${d.licence_decided.length} moduler; historikk akseptert: ${d.history_accepted ? "ja" : "nei"}`);
+  lines.push(`Eierbeslutninger brukt: lisens besluttet for ${d.licence_decided.length} moduler; historikk akseptert: ${d.history_accepted ? "ja" : "nei"}; datadumper akseptert: ${d.data_dumps_accepted ? "ja" : "nei"}`);
   if (verdict.verdict === "PASS") lines.push("PASS er kun en teknisk kontroll av inventaret: ingenting er importert, og import krever eierens eksplisitte godkjenning (JX4b).");
   if (verdict.verdict === "WARN") lines.push("WARN: eieren må ta stilling (se over) og kjøre gaten på nytt med beslutningen; exit-koden er ikke 0.");
   return `${lines.join("\n")}\n`;
 }
 
-export const USAGE = `bruk: node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+export const USAGE = `bruk: node ops/crm/crm-import-gate.mjs --inventory <inventory.json> [--out <mappe> [--source <mappe>]] [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
   --inventory         inventory.json fra crm-inventory.mjs
   --out               valgfri utdatamappe for gate.json (utenfor kilden, repoet og git-arbeidstrær; en eksisterende gate.json overskrives aldri). Er inventaret ugyldig eller endret, finnes ingen pålitelig kilde-id: --out nektes da uten --source
   --source            valgfri kildemappen inventaret er laget fra (utenfor repoet): --out kontrolleres også mot den, selv om inventaret er ugyldig eller kommer fra en annen mappe
   --intended          en sti (slik inventaret viser den) som er tenkt importert; kan gjentas; utelatt = hele inventaret
-  --licence-decided   modul-id eieren har tatt stilling til lisensen for; kan gjentas
+  --licence-decided   modul-id eieren har tatt stilling til lisensen for (ukjent lisens og deklarert GPL/LGPL/AGPL); kan gjentas
   --history-accepted  eieren aksepterer at versjonshistorikk i kilden ikke er skannet
+  --data-dumps-accepted  eieren har sett datadumpene (data- og eksportfiler) i omfanget og tar dem med
 Exit: 0 PASS, 1 FAIL, 3 WARN (eierbeslutning mangler), 2 kan ikke kjøre.
 `;
-const SPEC = { values: { "--inventory": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--history-accepted", "--help"] };
+const SPEC = { values: { "--inventory": "once", "--out": "once", "--source": "once", "--intended": "many", "--licence-decided": "many" }, bools: ["--history-accepted", "--data-dumps-accepted", "--help"] };
 
 /** Kommandoen. `deps` er kun for tester (skanner, repo-rot). Aldri et unntak ut: hver feil blir en lukket melding og exit 2. */
 export async function main(argv, io = defaultIo(), deps = {}) {
@@ -223,7 +233,7 @@ export async function main(argv, io = defaultIo(), deps = {}) {
     }
     const invPath = flags.get("--inventory");
     if (invPath === undefined) throw new ToolError("usage", "--inventory må oppgis");
-    const options = { intended: flags.get("--intended"), licenceDecided: flags.get("--licence-decided"), historyAccepted: flags.has("--history-accepted") };
+    const options = { intended: flags.get("--intended"), licenceDecided: flags.get("--licence-decided"), historyAccepted: flags.has("--history-accepted"), dataDumpsAccepted: flags.has("--data-dumps-accepted") };
     normaliseOptions(options);
     const scanner = requireScanner(deps.scanner !== undefined ? deps.scanner : await loadSharedScanner());
     const raw = readJsonFile(invPath, MAX_INVENTORY_BYTES, "inventaret");

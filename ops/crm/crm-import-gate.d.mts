@@ -13,11 +13,13 @@ export interface GateOptions {
   intended?: readonly string[] | null;
   licenceDecided?: readonly string[] | null;
   historyAccepted?: boolean;
+  dataDumpsAccepted?: boolean;
 }
 export interface NormalisedGateOptions {
   intended: string[] | null;
   licenceDecided: string[];
   historyAccepted: boolean;
+  dataDumpsAccepted: boolean;
 }
 export interface GateReason {
   code: GateFailCode | GateWarnCode;
@@ -31,7 +33,7 @@ export interface GateVerdict {
   inventory_content_hash: string | null;
   verdict: Verdict;
   scope: { intended: string[] | null; files_in_scope: number; modules_in_scope: number };
-  decisions_applied: { licence_decided: string[]; history_accepted: boolean };
+  decisions_applied: { licence_decided: string[]; history_accepted: boolean; data_dumps_accepted: boolean };
   reasons: GateReason[];
 }
 

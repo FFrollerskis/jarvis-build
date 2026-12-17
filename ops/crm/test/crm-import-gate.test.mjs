@@ -3,7 +3,8 @@ import * as realFs from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { GATE_FAIL_CODES, GATE_WARN_CODES, REPO_ROOT, ToolError, canonicalJson } from "../crm-common.mjs";
-import { EXIT_BY_VERDICT, GATE_REASON_TEXT, evaluateGate, main, normaliseOptions, renderVerdictText } from "../crm-import-gate.mjs";
+import { EXIT_BY_VERDICT, GATE_REASON_TEXT, USAGE, evaluateGate, main, normaliseOptions, renderVerdictText } from "../crm-import-gate.mjs";
+import { COPYLEFT_LICENCE_IDS } from "../crm-inventory.mjs";
 import { captureIo, deepCopy, getScanner, inventoryOf, link, makeWorkspace, miniCrm, plantedSecrets, readAllText, reseal, snapshot, writeTree } from "./helpers.mjs";
 
 /**
@@ -54,7 +55,7 @@ describe("grunnlinjen: et rent inventar gir PASS", () => {
 
   it("årsakskodene er lukkede og har en forklaring hver", () => {
     expect(GATE_FAIL_CODES).toHaveLength(10);
-    expect(GATE_WARN_CODES).toHaveLength(2);
+    expect(GATE_WARN_CODES).toEqual(["unknown_licence", "vcs_history_unscanned", "copyleft_declared", "data_dump_present"]);
     for (const c of [...GATE_FAIL_CODES, ...GATE_WARN_CODES]) expect(typeof GATE_REASON_TEXT[c]).toBe("string");
     expect(Object.keys(GATE_REASON_TEXT).sort()).toEqual([...GATE_FAIL_CODES, ...GATE_WARN_CODES].sort());
   });
@@ -303,6 +304,133 @@ describe("lisens og versjonshistorikk: WARN som krever eierens beslutning", () =
   });
 });
 
+describe("kopivenstre-lisens og datadumper: WARN som krever eierens beslutning, aldri en stille PASS (fiksrunde 1, F5)", () => {
+  const FAMILY = ["AGPL-3.0", "AGPL-3.0-only", "AGPL-3.0-or-later", "GPL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later", "LGPL-2.1", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-only", "LGPL-3.0-or-later"];
+  const OTHER_KNOWN = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "0BSD", "Unlicense", "CC0-1.0"];
+  const licensed = (license) => ({ ...cleanFiles(), "copyleft/package.json": JSON.stringify({ name: "c", license }) });
+  /** Et GYLDIG inventar (omforseglet) der rotmodulen har akkurat disse lisensfeltene. */
+  const withFields = async (values, status) => {
+    const { inv } = await evaluateTree(cleanFiles());
+    const copy = deepCopy(inv);
+    const root = copy.modules.find((m) => m.id === ".");
+    root.licence_fields = values.map((value, i) => ({ manifest: i === 0 ? "package.json" : `extra${i}/package.json`, value }));
+    root.licence_status = status;
+    return reseal(copy);
+  };
+  const DUMPS = { "backup/dump.sql": "-- dump\n", "data/export.csv": "id,name\n", "data/x.ndjson": "{}\n" };
+
+  it("familien er nøyaktig GPL-, LGPL- og AGPL-id-ene blant de kjente lisens-id-ene", () => {
+    expect([...COPYLEFT_LICENCE_IDS].sort()).toEqual([...FAMILY].sort());
+    expect(Object.isFrozen(COPYLEFT_LICENCE_IDS)).toBe(true);
+  });
+
+  it.each(FAMILY)("%s er WARN copyleft_declared (exit 3), og --licence-decided for modulen avgjør den", async (id) => {
+    const { inv, verdict } = await evaluateTree(licensed(id));
+    expect(verdict.verdict).toBe("WARN");
+    expect(verdict.reasons).toEqual([{ code: "copyleft_declared", severity: "WARN", count: 1, examples: ["copyleft"] }]);
+    expect(EXIT_BY_VERDICT[verdict.verdict]).toBe(3);
+    expect(evaluateGate(inv, { licenceDecided: ["copyleft"] }).verdict).toBe("PASS");
+    expect(evaluateGate(inv, { licenceDecided: ["reports"] }).verdict).toBe("WARN");
+  });
+
+  it.each(OTHER_KNOWN)("%s er en kjent lisens utenfor familien: PASS", async (id) => {
+    const { verdict } = await evaluateTree(licensed(id));
+    expect(verdict).toMatchObject({ verdict: "PASS", reasons: [] });
+  });
+
+  it("er ett av flere lisensfelt i modulen kopivenstre, er modulen WARN; et ukjent felt i tillegg gir begge kodene, og én beslutning avgjør begge", async () => {
+    const mixed = evaluateGate(await withFields(["GPL-3.0", "MIT"], "declared_known"));
+    expect(mixed.verdict).toBe("WARN");
+    expect(mixed.reasons).toEqual([{ code: "copyleft_declared", severity: "WARN", count: 1, examples: ["."] }]);
+    const both = evaluateGate(await withFields(["GPL-3.0", "UNLICENSED"], "declared_unknown"));
+    expect(codes(both)).toEqual(["unknown_licence", "copyleft_declared"]);
+    expect(both.reasons.map((r) => r.severity)).toEqual(["WARN", "WARN"]);
+    expect(evaluateGate(await withFields(["GPL-3.0", "UNLICENSED"], "declared_unknown"), { licenceDecided: ["."] }).verdict).toBe("PASS");
+    expect(codes(evaluateGate(await withFields(["  GPL-3.0 "], "declared_known")))).toEqual(["copyleft_declared"]);
+  });
+
+  it("kun den nøyaktige id-en teller (heuristikk): en annen skrivemåte eller et uttrykk er ukjent lisens, aldri stille", async () => {
+    for (const value of ["gpl-3.0", "GPL-3.0+", "GPL-3.0-or-later OR MIT", "(MIT AND GPL-2.0)", "GNU General Public License v3"]) {
+      const verdict = evaluateGate(await withFields([value], "declared_unknown"));
+      expect(codes(verdict), value).toEqual(["unknown_licence"]);
+      expect(verdict.verdict).toBe("WARN");
+    }
+  });
+
+  it("kun moduler med filer i omfanget trenger beslutningen", async () => {
+    const { inv } = await evaluateTree(licensed("AGPL-3.0"));
+    expect(evaluateGate(inv, { intended: ["src"] }).verdict).toBe("PASS");
+    expect(codes(evaluateGate(inv, { intended: ["copyleft"] }))).toEqual(["copyleft_declared"]);
+    expect(codes(evaluateGate(inv, { intended: ["copyleft/package.json"] }))).toEqual(["copyleft_declared"]);
+  });
+
+  it("datadumper er WARN data_dump_present (exit 3): antall er filer, eksemplene sortert, og kun --data-dumps-accepted (dataDumpsAccepted) avgjør den", async () => {
+    const { inv, verdict } = await evaluateTree({ ...cleanFiles(), ...DUMPS });
+    expect(inv.categories.data_dump).toBe(3);
+    expect(verdict.verdict).toBe("WARN");
+    expect(verdict.reasons).toEqual([{ code: "data_dump_present", severity: "WARN", count: 3, examples: ["backup/dump.sql", "data/export.csv", "data/x.ndjson"] }]);
+    expect(EXIT_BY_VERDICT[verdict.verdict]).toBe(3);
+    expect(verdict.decisions_applied).toEqual({ licence_decided: [], history_accepted: false, data_dumps_accepted: false });
+    for (const other of [{ historyAccepted: true }, { licenceDecided: ["reports"] }, { licenceDecided: ["."] }]) expect(codes(evaluateGate(inv, other)), JSON.stringify(other)).toEqual(["data_dump_present"]);
+    const accepted = evaluateGate(inv, { dataDumpsAccepted: true });
+    expect(accepted.verdict).toBe("PASS");
+    expect(accepted.reasons).toEqual([]);
+    expect(accepted.decisions_applied).toEqual({ licence_decided: [], history_accepted: false, data_dumps_accepted: true });
+  });
+
+  it("én enkelt datadump er nok, og kun dumper i omfanget teller", async () => {
+    const { inv } = await evaluateTree({ ...cleanFiles(), "data/export.csv": "id\n" });
+    expect(codes(evaluateGate(inv))).toEqual(["data_dump_present"]);
+    expect(evaluateGate(inv, { intended: ["src"] }).verdict).toBe("PASS");
+    expect(codes(evaluateGate(inv, { intended: ["src", "data"] }))).toEqual(["data_dump_present"]);
+    expect(codes(evaluateGate(inv, { intended: ["data/export.csv"] }))).toEqual(["data_dump_present"]);
+  });
+
+  it("en FAIL-årsak vinner over de nye advarslene, men alle listes i lukket rekkefølge", async () => {
+    const { verdict } = await evaluateTree({ ...licensed("GPL-3.0"), ...DUMPS, "dist/x.js": "x\n" });
+    expect(verdict.verdict).toBe("FAIL");
+    expect(codes(verdict)).toEqual(["build_output", "copyleft_declared", "data_dump_present"]);
+    expect(verdict.reasons.map((r) => r.severity)).toEqual(["FAIL", "WARN", "WARN"]);
+  });
+
+  it("teksten sier at det er en heuristikk og ingen juridisk vurdering, og at eieren avgjør", () => {
+    for (const code of ["copyleft_declared", "data_dump_present"]) {
+      expect(GATE_REASON_TEXT[code], code).toContain("heuristikk");
+      expect(GATE_REASON_TEXT[code], code).toContain("ikke en juridisk vurdering");
+      expect(GATE_REASON_TEXT[code], code).toContain("eieren avgjør");
+    }
+    expect(GATE_REASON_TEXT.copyleft_declared).toContain("GPL");
+    expect(GATE_REASON_TEXT.data_dump_present).toContain("datadump");
+  });
+
+  it("kommandolinjen: exit 3 og WARN-linjer uten valget, exit 0 med det; --licence-decided avgjør kopivenstre; gate.json har beslutningene", async () => {
+    const w = ws("main-f5");
+    writeTree(w.src, { ...licensed("LGPL-2.1"), ...DUMPS });
+    const file = writeInventoryFile(w, await inventoryOf(w.src));
+    const warn = await run(["--inventory", file]);
+    expect(warn.code).toBe(3);
+    expect(warn.out).toContain("WARN copyleft_declared: 1");
+    expect(warn.out).toContain("WARN data_dump_present: 3");
+    expect(warn.out).toContain(GATE_REASON_TEXT.data_dump_present);
+    expect(warn.out).toContain("datadumper akseptert: nei");
+    const onlyLicence = await run(["--inventory", file, "--licence-decided", "copyleft"]);
+    expect(onlyLicence.code).toBe(3);
+    expect(onlyLicence.out).not.toContain("copyleft_declared");
+    const onlyDumps = await run(["--inventory", file, "--data-dumps-accepted"]);
+    expect(onlyDumps.code).toBe(3);
+    expect(onlyDumps.out).not.toContain("data_dump_present");
+    expect(onlyDumps.out).toContain("datadumper akseptert: ja");
+    const out = w.out("gate");
+    const pass = await run(["--inventory", file, "--licence-decided", "copyleft", "--data-dumps-accepted", "--out", out]);
+    expect(pass.code).toBe(0);
+    const written = JSON.parse(realFs.readFileSync(join(out, "gate.json"), "utf8"));
+    expect(written.verdict).toBe("PASS");
+    expect(written.decisions_applied).toEqual({ licence_decided: ["copyleft"], history_accepted: false, data_dumps_accepted: true });
+    expect(USAGE).toContain("--data-dumps-accepted");
+    expect((await run(["--help"])).out).toBe(USAGE);
+  });
+});
+
 describe("--intended: omfang etter sti (med katalogsgrense), også for avgrensede kataloger", () => {
   const tree = () => ({
     ...cleanFiles(),
@@ -370,6 +498,8 @@ describe("valgene valideres og ekkoes aldri", () => {
       { licenceDecided: "reports" },
       { licenceDecided: [""] },
       { historyAccepted: "yes" },
+      { dataDumpsAccepted: "yes" },
+      { dataDumpsAccepted: 1 },
       null,
       [],
       "x"
@@ -387,9 +517,10 @@ describe("valgene valideres og ekkoes aldri", () => {
     }
   });
   it("gyldige valg normaliseres (sortert, uten dubletter, uten avsluttende skråstrek)", () => {
-    expect(normaliseOptions({})).toEqual({ intended: null, licenceDecided: [], historyAccepted: false });
-    expect(normaliseOptions({ intended: ["b/", "a", "b"], licenceDecided: [".", "x", "x"], historyAccepted: true })).toEqual({ intended: ["a", "b"], licenceDecided: [".", "x"], historyAccepted: true });
-    expect(normaliseOptions({ intended: null, licenceDecided: undefined })).toEqual({ intended: null, licenceDecided: [], historyAccepted: false });
+    expect(normaliseOptions({})).toEqual({ intended: null, licenceDecided: [], historyAccepted: false, dataDumpsAccepted: false });
+    expect(normaliseOptions({ intended: ["b/", "a", "b"], licenceDecided: [".", "x", "x"], historyAccepted: true })).toEqual({ intended: ["a", "b"], licenceDecided: [".", "x"], historyAccepted: true, dataDumpsAccepted: false });
+    expect(normaliseOptions({ intended: null, licenceDecided: undefined })).toEqual({ intended: null, licenceDecided: [], historyAccepted: false, dataDumpsAccepted: false });
+    expect(normaliseOptions({ dataDumpsAccepted: true })).toEqual({ intended: null, licenceDecided: [], historyAccepted: false, dataDumpsAccepted: true });
   });
 });
 

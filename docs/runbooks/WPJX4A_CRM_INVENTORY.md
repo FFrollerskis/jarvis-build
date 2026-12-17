@@ -30,10 +30,10 @@ Node 22.18 eller nyere (på eldre 22.x: legg `--experimental-strip-types` foran 
 
 ```
 node ops/crm/crm-inventory.mjs --source <CRM-MAPPE> --out <UTMAPPE> [--max-depth N] [--max-files N] [--max-file-bytes N] [--max-total-bytes N]
-node ops/crm/crm-import-gate.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+node ops/crm/crm-import-gate.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
 node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE> --init-mapping
 # rediger <UTMAPPE>/mapping.json for hånd (se §6), og kjør så rapporten:
-node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE-2> --mapping <UTMAPPE>/mapping.json [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted]
+node ops/crm/crm-report.mjs --inventory <UTMAPPE>/inventory.json --out <UTMAPPE-2> --mapping <UTMAPPE>/mapping.json [--intended <sti>]... [--licence-decided <modul>]... [--history-accepted] [--data-dumps-accepted]
 ```
 
 Én utdatamappe kan holde alle filene (`inventory.json`, `gate.json`, `mapping.json`, `report.md`). Verktøyene overskriver ALDRI en eksisterende fil (exit 2): velg en ny mappe eller fjern filen selv. Mapper opprettes med modus 0700 og filer med 0600.
@@ -70,6 +70,10 @@ Gjør IKKE: skriver, flytter, endrer eller sletter noe i kilden; kjører, instal
 | `intended_path_unmatched` | FAIL | en valgt `--intended`-sti finnes ikke i inventaret | rett stien (slik inventaret viser den) |
 | `unknown_licence` | WARN | modul med filer i omfanget uten kjent lisens (`declared_unknown`, `file_only`, `missing`) | eieren avgjør lisensen og gjentar kjøringen med `--licence-decided <modul>` |
 | `vcs_history_unscanned` | WARN | versjonshistorikk finnes i kilden og er ikke skannet | eieren aksepterer med `--history-accepted`, eller lever kilden uten historikk |
+| `copyleft_declared` | WARN | modul med filer i omfanget der minst ett deklarert lisensfelt er en GPL-, LGPL- eller AGPL-id (blant de kjente id-ene): en heuristikk på selve id-en, ikke en juridisk vurdering | eieren avgjør og gjentar kjøringen med `--licence-decided <modul>` (samme valg som for ukjent lisens) |
+| `data_dump_present` | WARN | fil i kategorien `data_dump` i omfanget (data- og eksportfiler som kan bære personopplysninger): en heuristikk på navn og endelse, ikke en vurdering av innholdet | eieren har sett filene og aksepterer med `--data-dumps-accepted`, eller velger stier uten dem (`--intended`) |
+
+Tabellen har 10 FAIL- og 4 WARN-koder; en WARN gir exit 3 og aldri PASS. De to siste WARN-kodene er heuristikker: verktøyet vurderer verken lisensvilkår, filinnhold eller personopplysninger, og eieren avgjør. `copyleft_declared` ser kun nøyaktige id-er fra GPL-/LGPL-/AGPL-familien på listen over kjente id-er; andre skrivemåter og uttrykk er ukjent lisens (`unknown_licence`), mens en kjent id utenfor familien (for eksempel MPL-2.0 med filbasert kopivenstre) gir ingen advarsel.
 
 Hver forbudt kategori (hemmelighet, byggutdata, avhengighetsbuffer, ukjent binærfil) snur `PASS` til `FAIL` ALENE (en test hver). `--intended` avgrenser omfanget til de stiene som er tenkt importert (katalogsgrense: `src` treffer ikke `src2`); en avgrenset katalog under en valgt sti teller.
 

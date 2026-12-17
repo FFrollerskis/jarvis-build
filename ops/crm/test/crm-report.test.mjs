@@ -531,6 +531,23 @@ describe("renderReport: innhold", () => {
     expect(clean.text).toContain("Gaten er en teknisk kontroll av inventaret, ikke en godkjenning");
   });
 
+  it("de nye advarslene (kopivenstre-lisens og datadumper) og beslutningen om datadumper vises i rapporten (fiksrunde 1, F5)", async () => {
+    const w = ws("report-f5");
+    writeTree(w.src, { ...miniCrm(), "data/export.csv": "id\n", "gpl/package.json": JSON.stringify({ name: "g", license: "GPL-3.0" }) });
+    const inv = await inventoryOf(w.src);
+    const warn = await render(inv, null, { licenceDecided: ["reports"] });
+    expect(warn.text).toContain("Dom: **WARN**");
+    const reasons = tableWith(warn.text, "Kode");
+    expect(reasons.rows.map((r) => r.slice(0, 3))).toEqual([[escapeMd("copyleft_declared"), "WARN", "1"], [escapeMd("data_dump_present"), "WARN", "1"]]);
+    expect(reasons.rows[0][4]).toBe("gpl");
+    expect(reasons.rows[1][4]).toBe(escapeMd("data/export.csv"));
+    expect(reasons.rows[1][3]).toContain("heuristikk");
+    expect(warn.text).toContain("datadumper akseptert: nei");
+    const done = await render(inv, null, { licenceDecided: ["reports", "gpl"], dataDumpsAccepted: true });
+    expect(done.text).toContain("Dom: **PASS**");
+    expect(done.text).toContain("lisens besluttet for 2 moduler; versjonshistorikk akseptert: nei; datadumper akseptert: ja");
+  });
+
   it("hemmelighetsfunn vises som antall, sti, linje og type: aldri verdien, og navnefunn vises som «navn»", async () => {
     const t = plantedSecrets(31);
     const w = ws("report-secrets");
@@ -1023,6 +1040,26 @@ describe("crm-report main()", () => {
     expect(realFs.existsSync(s.w.out("c"))).toBe(false);
   });
 
+  it("--data-dumps-accepted regnes med i dommen i rapporten og kan ikke kombineres med --init-mapping (fiksrunde 1, F5)", async () => {
+    const s = stage("cli-f5", { ...miniCrm(), "data/export.csv": "id\n" });
+    const { invFile } = await s.prepare();
+    const a = s.w.out("a");
+    expect((await run(["--inventory", invFile, "--out", a, "--licence-decided", "reports"])).code).toBe(0);
+    const warnText = realFs.readFileSync(join(a, REPORT_FILE), "utf8");
+    expect(warnText).toContain("Dom: **WARN**");
+    expect(warnText).toContain(escapeMd("data_dump_present"));
+    const b = s.w.out("b");
+    expect((await run(["--inventory", invFile, "--out", b, "--licence-decided", "reports", "--data-dumps-accepted"])).code).toBe(0);
+    const passText = realFs.readFileSync(join(b, REPORT_FILE), "utf8");
+    expect(passText).toContain("Dom: **PASS**");
+    expect(passText).toContain("datadumper akseptert: ja");
+    const init = await run(["--inventory", invFile, "--out", s.w.out("c"), "--init-mapping", "--data-dumps-accepted"]);
+    expect(init.code).toBe(2);
+    expect(init.err).toContain("--init-mapping kan ikke kombineres");
+    expect(realFs.existsSync(s.w.out("c"))).toBe(false);
+    expect(USAGE).toContain("--data-dumps-accepted");
+  });
+
   it("nekter å skrive i kilden, i repoet og i et git-arbeidstre, og skriver da ingenting", async () => {
     const s = stage("cli-guards", miniCrm());
     const { invFile } = await s.prepare();
@@ -1071,6 +1108,7 @@ describe("crm-report main()", () => {
       ["--inventory", invFile, "--out", out, "--init-mapping", "--mapping", invFile],
       ["--inventory", invFile, "--out", out, "--init-mapping", "--intended", "src"],
       ["--inventory", invFile, "--out", out, "--init-mapping", "--history-accepted"],
+      ["--inventory", invFile, "--out", out, "--init-mapping", "--data-dumps-accepted"],
       ["--inventory", invFile, "--out", out, "--intended", `../${secret}`],
       ["--inventory", invFile, "--out", out, "--inventory", invFile]
     ];

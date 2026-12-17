@@ -29,7 +29,7 @@ export const FRAMEWORKS = Object.freeze(["express", "fastify", "koa", "nestjs", 
 export const NOT_ANALYSED = Object.freeze(["git_history", "binary_contents", "archives_not_opened", "runtime_behaviour", "semantic_meaning", "external_services", "database_contents", "symlink_targets_not_followed", "pruned_directories_not_entered"]);
 
 export const GATE_FAIL_CODES = Object.freeze(["secret_finding", "build_output", "dependency_cache", "unknown_binary", "symlink_out_of_root", "unreadable_file", "inventory_truncated", "empty_inventory", "inventory_invalid", "intended_path_unmatched"]);
-export const GATE_WARN_CODES = Object.freeze(["unknown_licence", "vcs_history_unscanned"]);
+export const GATE_WARN_CODES = Object.freeze(["unknown_licence", "vcs_history_unscanned", "copyleft_declared", "data_dump_present"]);
 
 export const DECISIONS = Object.freeze(["reuse", "extract", "rewrite", "reject", "undecided"]);
 export const REASON_CODES = Object.freeze(["domain_logic_reusable", "data_model_reusable", "api_contract_reusable", "duplicates_jarvis_component", "ui_only", "licence_unclear", "security_concern", "unmaintained", "framework_mismatch", "out_of_scope", "needs_owner_input"]);
