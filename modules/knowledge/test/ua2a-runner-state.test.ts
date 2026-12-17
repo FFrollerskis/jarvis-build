@@ -215,4 +215,39 @@ describe("løperen: en synk tilstanden stoppet prøves igjen raskt, uten opprydd
     expect(llmCalls).toBe(1);
     expect(runner.status()[0]?.next_due_at).toBe(new Date(clock.now.getTime() + 240 * 60_000).toISOString());
   }, 60_000);
+
+  it("en synk tilstanden stoppet (busy) kjører heller ingen oppbevaringsopprydding: utløpt innhold blir liggende til en ekte synk har kjørt, og først da ryddes det (SR06)", async () => {
+    const root = join(base, "frist");
+    await mkdir(root, { recursive: true });
+    const tenDaysAgo = Math.floor(Date.now() / 1000) - 10 * 86_400;
+    const file = join(root, "a.md");
+    await writeFile(file, "notat a");
+    await utimes(file, tenDaysAgo, tenDaysAgo);
+    const sources = await configure([{ id: "frist", kind: "filesystem", memory_space: "personal", path: root, sync_interval_minutes: 240, retention_days: 30 }]);
+    const source = sources[0];
+    if (source === undefined) throw new Error("test setup");
+    const { runner, clock } = makeRunner(sources, { syncState: stateOn() });
+    const first = await runner.runNow("frist");
+    expect(first.status === "synced" && first.report).toMatchObject({ created: 1 });
+    expect(first.status === "synced" && first.purged).toBe(0); // 10 dager gammelt, fristen er 30
+    expect(await versions("frist")).toHaveLength(1);
+
+    // 60 dager frem: filen er nå 70 dager gammel, altså utløpt etter fristen på 30 dager.
+    clock.now = new Date(clock.now.getTime() + 60 * 86_400_000);
+    const holder = await adminPool.connect();
+    try {
+      const key = `knowledge-sync|${TENANT}|personal|${source.config.source_type}|${source.config.source_instance_id}`;
+      await holder.query("SELECT pg_advisory_lock(hashtextextended($1, 8300310))", [key]);
+      const busy = await runner.runNow("frist");
+      expect(busy.status === "synced" && busy.report).toMatchObject({ sync_state: "busy", created: 0 });
+      expect(busy.status === "synced" && busy.purged).toBe(0);
+      expect(await versions("frist")).toHaveLength(1); // intet er ryddet: synken skrev ingenting, og da gjør heller ikke oppryddingen det
+      await holder.query("SELECT pg_advisory_unlock(hashtextextended($1, 8300310))", [key]);
+    } finally {
+      holder.release();
+    }
+    const done = await runner.runNow("frist");
+    expect(done.status === "synced" && done.purged).toBeGreaterThanOrEqual(1);
+    expect(await versions("frist")).toEqual([]);
+  }, 60_000);
 });

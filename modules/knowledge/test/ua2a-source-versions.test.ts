@@ -16,7 +16,7 @@ import type { ImageInput, OcrProvider, VisionDescriptionProvider } from "../src/
 import { ObsidianVaultKnowledgeSource } from "../src/obsidian-source.ts";
 import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
 import { PgKnowledgeSyncStateStore, type KnowledgeSyncStateOptions } from "../src/sync-state.ts";
-import type { KnowledgeSource } from "../src/source.ts";
+import type { KnowledgeSource, KnowledgeUnchangedRecord } from "../src/source.ts";
 
 /**
  * WP-UA2a pkt 4 (kildesiden): hver kilde beregner en endringsmarkør (`source_version`) og besvarer «uendret» UTEN innholdslesing når synk-tjenesten gir den lagrede markøren (`known`).
@@ -602,6 +602,23 @@ describe("Obsidian: versjonsgenvei og vault-regler (pkt 4)", () => {
     expect(result.records).toEqual([]);
     expect(result.unchanged?.map((a) => a.external_id)).toEqual(["Note.md"]);
   });
+
+  it("vaulten filtrerer `.obsidian/`-svar også selv om den indre filkilden skulle gi dem (forsvar i flere lag, OB01); en fil som bare har et lignende navn beholdes", async () => {
+    const vault = await mkdtemp(join(tmpdir(), "jarvis-ua2a-obs-inner-"));
+    try {
+      const source = new ObsidianVaultKnowledgeSource(vault, "obsidian-inner");
+      const answerFor = (id: string): KnowledgeUnchangedRecord => ({ external_id: id, canonical_uri: `test://${id}`, title: id, content_type: "text/markdown", modified_at: null, metadata: {}, source_version: `fs-v1:1:${OLD_ISO}` });
+      const inner: KnowledgeSource = {
+        source_type: "filesystem", source_instance_id: "obsidian-inner",
+        list: async () => ({ records: [], skipped: [], unchanged: [answerFor(".obsidian"), answerFor(".obsidian/app.json"), answerFor("Note.md"), answerFor(".obsidian-lignende.md")] })
+      };
+      (source as unknown as { inner: KnowledgeSource }).inner = inner;
+      const result = await source.list();
+      expect(result.unchanged?.map((a) => a.external_id)).toEqual(["Note.md", ".obsidian-lignende.md"]);
+    } finally {
+      await rm(vault, { recursive: true, force: true });
+    }
+  });
 });
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
@@ -942,5 +959,15 @@ describe("E-postvedlegg: versjonsgenvei (pkt 4)", () => {
     const onlyMessages = await source.list({ known: new Map([["msg:m7", "x"]]) });
     expect(onlyMessages.unchanged).toBeUndefined();
     expect(counts.read_attachment).toBe(2);
+  });
+
+  it("et vedlegg med en ustøttet filtype svares aldri «uendret», selv om lagrede dokumenter bærer riktig markør (filtypen kan ha endret seg, EA05)", async () => {
+    const messages: FakeMessage[] = [{ id: "m8", body_text: "tekst", attachments: [{ attachment_id: "z1", filename: "arkiv.zip", mime_type: "application/zip", size_bytes: 40, base64: b64("pakket") }] }];
+    const { gateway } = emailFixture(messages);
+    const source = emailSource(gateway, new FakeOcr(), "email-unsupported");
+    const result = await source.list({ known: new Map([["att:m8:z1", 'att-v1:["z1",40,1]']]) });
+    expect(result.unchanged).toBeUndefined();
+    expect(result.records.map((r) => r.external_id)).toEqual(["msg:m8"]);
+    expect(result.skipped.some((s) => s.reason === "UNSUPPORTED_CONTENT")).toBe(true);
   });
 });

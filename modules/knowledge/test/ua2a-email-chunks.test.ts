@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
@@ -32,8 +32,11 @@ const OWNER = "person-ua2a-chunk";
 
 class CountingEmbedding extends LocalHashEmbedding {
   calls = 0;
+  /** Satt: en tekst som inneholder strengen feiler (en feil per dokument, ikke per del), for å prøve feilhåndteringen mellom delene. */
+  failOn: string | null = null;
   override async embed(text: string): Promise<number[]> {
     this.calls += 1;
+    if (this.failOn !== null && text.includes(this.failOn)) throw new Error("embedding_down");
     return super.embed(text);
   }
 }
@@ -67,8 +70,8 @@ const uniq = (prefix: string): string => `${prefix}-${(counter += 1)}`;
 interface Mail {
   id: string;
   body: string;
-  /** Et bilde-vedlegg per melding (krever OCR). */
-  image: { attachment_id: string; bytes: string } | null;
+  /** Et bilde-vedlegg per melding (krever OCR). `size` er størrelsen postkassen oppgir (standard 100). */
+  image: { attachment_id: string; bytes: string; size?: number } | null;
 }
 interface MailCounts {
   list_messages: number;
@@ -92,7 +95,7 @@ function mailbox(mails: Mail[]): { gateway: ToolGateway; counts: MailCounts; fai
           data: {
             messages: shuffled.map((m) => ({
               id: m.id, thread: `thr-${m.id}`, from: "avsender@example.org", subject: `Emne ${m.id}`, at: "2026-12-01T10:00:00Z", body_text: m.body, account: "test",
-              attachments: m.image === null ? [] : [{ attachment_id: m.image.attachment_id, filename: `bilde-${m.id}.png`, mime_type: "image/png", size_bytes: 100 }]
+              attachments: m.image === null ? [] : [{ attachment_id: m.image.attachment_id, filename: `bilde-${m.id}.png`, mime_type: "image/png", size_bytes: m.image.size ?? 100 }]
             }))
           } as JsonValue
         };
@@ -504,5 +507,128 @@ describe("kilden i deler (fetchWindow/forMessages)", () => {
     expect(part.listing).toBe("partial");
     expect(part.tombstone_scope).toEqual({ metadata_key: "message_id", values: ["m02", "m03"] });
     expect(part.records.map((r) => r.external_id).sort()).toEqual(["att:m02:i2", "att:m03:i3", "msg:m02", "msg:m03"]);
+  }, 60_000);
+});
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
+/* Grenser og feilveier                                                                                                                                                       */
+/* ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ */
+describe("delene: grenser og feilveier (hullprøver mot mutantene EH02, EH04, EH05, EH06, EH08, EH10, EH14, EH20)", () => {
+  /** Avbryter løpet før del 3 (sjekk 5): del 1 og 2 er ferdige og sjekkpunktet står på `:2`. Returnerer markøren. */
+  async function interruptedAfterTwo(instance: string, mails: Mail[], chunkMessages = 2): Promise<string> {
+    const run = harness(instance, mails, { syncState: stateOn(), chunkMessages });
+    await expect(run.handler(taskOf(instance), ctxOf(5))).rejects.toThrow("job_interrupted");
+    const cursor = (await stateRow(instance, "ingest_checkpoint", "email-ingest"))?.cursor_value;
+    expect(cursor).toMatch(/^v1:[a-p]{16}:2$/);
+    return cursor ?? "";
+  }
+  const rewriteCheckpoint = (instance: string, cursor: string): Promise<unknown> =>
+    adminPool.query("UPDATE knowledge_sync_state SET cursor_value = $3 WHERE tenant_id = $1 AND source_instance_id = $2 AND state_kind = 'ingest_checkpoint'", [T, instance, cursor]);
+
+  it("delstørrelsen har et tak på 50 meldinger per del (EH02); ikke-endelige og for små verdier faller tilbake til standard og 1", async () => {
+    const instance = uniq("chunk-cap");
+    const mails: Mail[] = Array.from({ length: 51 }, (_, i) => ({ id: id2(i + 1), body: `Tekst nummer ${i + 1}`, image: null }));
+    const capped = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 500 }).handler(taskOf(instance), ctxOf());
+    expect(capped).toMatchObject({ chunks_total: 2, chunks_run: 2, created: 51, failed: 0 });
+    expect((await docs(instance)).length).toBe(51);
+
+    const few = makeMails(6);
+    for (const [requested, expectedChunks] of [[Number.NaN, 2], [Number.POSITIVE_INFINITY, 2], [0, 6], [-3, 6], [2.9, 3]] as const) {
+      const other = uniq("chunk-cap-small");
+      const result = await harness(other, few, { syncState: stateOn(), chunkMessages: requested }).handler(taskOf(other), ctxOf());
+      expect(result, String(requested)).toMatchObject({ chunks_total: expectedChunks, failed: 0 });
+    }
+  }, 240_000);
+
+  it("en ANNEN delstørrelse enn før avbruddet er en annen oppdeling: løpet starter på del 0 (EH04), og alle meldinger blir behandlet", async () => {
+    const instance = uniq("chunk-size");
+    const mails = makeMails(8);
+    await interruptedAfterTwo(instance, mails, 2);
+    const result = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 3 }).handler(taskOf(instance), ctxOf());
+    expect(result).toMatchObject({ chunks_total: 3, chunks_resumed_from: 0, chunks_run: 3, failed: 0 });
+    expect((await docs(instance)).length).toBe(16);
+  }, 180_000);
+
+  it("endres størrelsen på et vedlegg (samme id-er) mellom forsøkene, er vinduet et annet: løpet starter på del 0 (EH05)", async () => {
+    const instance = uniq("chunk-attsize");
+    const mails = makeMails(6);
+    await interruptedAfterTwo(instance, mails);
+    const target = mails[4];
+    if (target?.image == null) throw new Error("test setup");
+    target.image.size = 250;
+    const result = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(instance), ctxOf());
+    expect(result).toMatchObject({ chunks_total: 3, chunks_resumed_from: 0, chunks_run: 3, failed: 0 });
+    expect((await docs(instance)).length).toBe(12);
+  }, 180_000);
+
+  it("et sjekkpunkt som er markert ugyldig stoles aldri på, selv om markøren fortsatt står der (EH06)", async () => {
+    const instance = uniq("chunk-invalid-kept");
+    const mails = makeMails(6);
+    await interruptedAfterTwo(instance, mails);
+    await adminPool.query("UPDATE knowledge_sync_state SET invalidated_at = now(), invalid_reason = 'manual_test' WHERE tenant_id = $1 AND source_instance_id = $2 AND state_kind = 'ingest_checkpoint'", [T, instance]);
+    const result = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(instance), ctxOf());
+    expect(result).toMatchObject({ chunks_total: 3, chunks_resumed_from: 0, chunks_run: 3, failed: 0 });
+    expect((await docs(instance)).length).toBe(12);
+  }, 180_000);
+
+  it("en markør med riktig fingeravtrykk men en del utenfor området (lik antallet deler, eller langt over) brukes aldri: løpet starter på del 0 og behandler alt (EH08)", async () => {
+    const instance = uniq("chunk-range");
+    const mails = makeMails(6);
+    const cursor = await interruptedAfterTwo(instance, mails);
+    for (const next of ["3", "4", "99", "999999"]) {
+      await rewriteCheckpoint(instance, cursor.replace(/:[0-9]+$/, `:${next}`));
+      const result = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(instance), ctxOf());
+      expect(result, `del ${next}`).toMatchObject({ chunks_total: 3, chunks_resumed_from: 0, chunks_run: 3, failed: 0 });
+    }
+    expect((await docs(instance)).length).toBe(12);
+    // Kontroll: den samme markøren med en del INNENFOR området gjenopptas (del 2 av 0..2).
+    await rewriteCheckpoint(instance, cursor);
+    const resumed = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(instance), ctxOf());
+    expect(resumed).toMatchObject({ chunks_resumed_from: 2, chunks_run: 1 });
+  }, 240_000);
+
+  it("en feil i en tidligere del hindrer at «siste fulle lesing» flyttes når den siste delen er ferdig (EH10, EH14); en feilfri full lesing etterpå flytter den", async () => {
+    const instance = uniq("chunk-fail");
+    const mails = makeMails(6);
+    const first = mails[0];
+    if (first === undefined) throw new Error("test setup");
+    first.body = "FEILMARKOR i denne meldingen";
+    const broken = harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 });
+    broken.embedding.failOn = "FEILMARKOR";
+    const result = await broken.handler(taskOf(instance), ctxOf());
+    expect(result).toMatchObject({ chunks_total: 3, chunks_run: 3, failed: 1, full_read: true });
+    expect((await stateRow(instance, "ingest_checkpoint", "email-ingest"))?.cursor_value).toBeNull(); // løpet er ferdig: sjekkpunktet er lukket
+    const afterBroken = await stateRow(instance, "listing_watermark");
+    expect(afterBroken).toBeDefined();
+    expect(afterBroken?.full_listing_at).toBeNull(); // ...men en full lesing med en feil er ikke en fullført full lesing
+
+    const healed = await harness(instance, mails, { syncState: stateOn(), chunkMessages: 2 }).handler(taskOf(instance), ctxOf());
+    expect(healed).toMatchObject({ failed: 0, full_read: true });
+    expect((await stateRow(instance, "listing_watermark"))?.full_listing_at).toBeInstanceOf(Date);
+    expect((await docs(instance)).length).toBe(12);
+  }, 180_000);
+
+  it("en annen kildetype enn e-postvedlegg bak instans-id-en deles ikke i meldingsdeler: ÉN synk med tilstanden, uten sjekkpunkt (EH20)", async () => {
+    const instance = uniq("chunk-other-type");
+    const root = await mkdtemp(join(tmpdir(), "jarvis-ua2a-chunk-fs-"));
+    try {
+      const file = join(root, "a.md");
+      await writeFile(file, "et notat");
+      await utimes(file, 1_700_000_000, 1_700_000_000);
+      const handler = emailIngestHandler({
+        pool: appPool, toolGateway: mailbox([]).gateway, embeddings: new CountingEmbedding(), visionGateway: new FakeVision(),
+        registry: new KnowledgeSourceRegistry([{ source_type: "filesystem", tenant_id: T, memory_space_id: "personal", source_instance_id: instance, root_path: root }]),
+        syncState: stateOn()
+      });
+      const result = await handler(taskOf(instance), ctxOf());
+      expect(result).toMatchObject({ created: 1, failed: 0, full_read: true });
+      expect(result).not.toHaveProperty("chunks_total");
+      const stored = await adminPool.query("SELECT external_id, source_version FROM knowledge_documents WHERE tenant_id = $1 AND source_instance_id = $2", [T, instance]);
+      expect(stored.rows).toHaveLength(1);
+      expect((stored.rows[0] as { source_version: string }).source_version).toMatch(/^fs-v1:/);
+      expect(await stateRow(instance, "ingest_checkpoint", "email-ingest")).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }, 60_000);
 });

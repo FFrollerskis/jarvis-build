@@ -1,0 +1,451 @@
+import { createHash } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
+import { createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { LocalHashEmbedding } from "@jarvis/memory";
+import type {
+  KnowledgeIncrementalResult, KnowledgeIncrementalState, KnowledgeListOptions, KnowledgeListResult, KnowledgeRecord, KnowledgeSource, KnowledgeUnchangedRecord
+} from "../src/source.ts";
+import { KnowledgeSyncService, type SyncReport } from "../src/sync.ts";
+import { PgKnowledgeSyncStateStore, isFullResyncDueFor, type KnowledgeSyncStateOptions, type SyncStateRecord, type SyncStateScope, type SyncStateSnapshot } from "../src/sync-state.ts";
+
+/**
+ * WP-UA2a, kantene mutasjonstesten fant: hull i beviset for tilstandsporten og synk-tjenesten som de øvrige UA2a-testene ikke fanget. Hver test er skrevet mot en NAMNGITT mutant (se kommentar), og går mot ekte embedded Postgres.
+ * Romskoping i koden (i tillegg til RLS) bevises med en tjeneste på superuser-pool: da stopper kun `memory_space_id`-vilkåret i SQL-en en krysning mellom rom.
+ */
+let stop: (() => Promise<void>) | undefined;
+let adminPool: pg.Pool;
+let appPool: pg.Pool;
+
+const T = "tenant-ua2a-edges";
+const TYPE = "ua2a_edges";
+const identity: IdentityContext = { person_id: "person-ua2a-edges", tenant_id: T, memory_space_id: "personal", session_id: "sess-ua2a-edges", device_id: "dev-ua2a-edges", channel: "api", auth_strength: "active" };
+const identityHealth: IdentityContext = { ...identity, memory_space_id: "health" };
+
+class CountingEmbedding extends LocalHashEmbedding {
+  calls = 0;
+  failOn: string | null = null;
+  override async embed(text: string): Promise<number[]> {
+    this.calls += 1;
+    if (this.failOn !== null && text.includes(this.failOn)) throw new Error("embedding_down");
+    return super.embed(text);
+  }
+}
+const embeddings = new CountingEmbedding();
+const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+let counter = 0;
+const uniq = (prefix: string): string => `${prefix}-${(counter += 1)}`;
+
+let service: KnowledgeSyncService;
+let adminService: KnowledgeSyncService;
+let store: PgKnowledgeSyncStateStore;
+let adminStore: PgKnowledgeSyncStateStore;
+const on = (s: PgKnowledgeSyncStateStore = store): KnowledgeSyncStateOptions => ({ store: s });
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-ua2a-edges-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  adminPool = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  adminPool.on("error", () => undefined);
+  await runMigrations(adminPool);
+  await adminPool.query("CREATE ROLE jarvis_ua2a_edges LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
+  await adminPool.query("GRANT jarvis_app TO jarvis_ua2a_edges");
+  await adminPool.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('${T}','E','person');
+    INSERT INTO people (person_id, display_name) VALUES ('person-ua2a-edges','E');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-ua2a-edges','${T}');
+  `);
+  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_ua2a_edges", password: "pw2" });
+  service = new KnowledgeSyncService(appPool, embeddings);
+  adminService = new KnowledgeSyncService(adminPool, embeddings);
+  store = new PgKnowledgeSyncStateStore(appPool);
+  adminStore = new PgKnowledgeSyncStateStore(adminPool);
+}, 240_000);
+
+afterAll(async () => {
+  await appPool?.end();
+  await adminPool?.end();
+  await stop?.();
+}, 120_000);
+
+const scopeOf = (instance: string, space: MemorySpace = "personal"): SyncStateScope => ({ tenant_id: T, memory_space_id: space, source_type: TYPE, source_instance_id: instance });
+const rec = (instance: string, id: string, content: string, version?: string): KnowledgeRecord => ({
+  source_type: TYPE, source_instance_id: instance, external_id: id, canonical_uri: `test://${instance}/${id}`, title: id, content, content_type: "text/plain",
+  content_hash: sha(content), modified_at: null, metadata: {}, ...(version !== undefined ? { source_version: version } : {})
+});
+const answer = (id: string, version: string, metadata: Record<string, JsonValue> = {}): KnowledgeUnchangedRecord => ({
+  external_id: id, canonical_uri: `test://x/${id}`, title: id, content_type: "text/plain", modified_at: null, metadata, source_version: version
+});
+
+/** En kilde med manus: `list` og `listIncremental` styres av testen (og kan holdes igjen av en port). */
+class ScriptedSource implements KnowledgeSource {
+  readonly source_type = TYPE;
+  listOptions: Array<KnowledgeListOptions | undefined> = [];
+  incrementalStates: KnowledgeIncrementalState[] = [];
+  onList: (options?: KnowledgeListOptions) => Promise<KnowledgeListResult> | KnowledgeListResult = () => ({ records: [], skipped: [] });
+  onIncremental: ((state: KnowledgeIncrementalState) => Promise<KnowledgeIncrementalResult> | KnowledgeIncrementalResult) | undefined;
+  constructor(readonly source_instance_id: string) {}
+  async list(options?: KnowledgeListOptions): Promise<KnowledgeListResult> {
+    this.listOptions.push(options);
+    return this.onList(options);
+  }
+  /** Finnes kun når testen har satt `onIncremental` (en kilde uten delta har ingen `listIncremental`). Typen utelater `undefined` bevisst (`exactOptionalPropertyTypes`); ved kjøretid er egenskapen `undefined` uten manus. */
+  get listIncremental(): (state: KnowledgeIncrementalState) => Promise<KnowledgeIncrementalResult> {
+    const handler = this.onIncremental;
+    if (handler === undefined) return undefined as never;
+    return async (state) => {
+      this.incrementalStates.push(state);
+      return handler(state);
+    };
+  }
+}
+const withList = (instance: string, records: KnowledgeRecord[]): ScriptedSource => {
+  const source = new ScriptedSource(instance);
+  source.onList = () => ({ records, skipped: [] });
+  return source;
+};
+const run = (source: KnowledgeSource, who: IdentityContext = identity, space: MemorySpace = "personal", svc: KnowledgeSyncService = service, s: PgKnowledgeSyncStateStore = store): Promise<SyncReport> =>
+  svc.sync(who, space, source, { sync_state: on(s) });
+
+interface DocRow { external_id: string; deleted: boolean; memory_space_id: string }
+async function docs(instance: string): Promise<DocRow[]> {
+  return (await adminPool.query("SELECT external_id, deleted, memory_space_id FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 ORDER BY memory_space_id, external_id", [T, TYPE, instance])).rows as DocRow[];
+}
+const live = async (instance: string, space = "personal"): Promise<string[]> => (await docs(instance)).filter((d) => !d.deleted && d.memory_space_id === space).map((d) => d.external_id);
+async function cursorValue(instance: string): Promise<string | null | undefined> {
+  const result = await adminPool.query("SELECT cursor_value FROM knowledge_sync_state WHERE tenant_id = $1 AND source_instance_id = $2 AND state_kind = 'listing_cursor'", [T, instance]);
+  return (result.rows[0] as { cursor_value: string | null } | undefined)?.cursor_value;
+}
+
+describe("tilstandsporten: ferskhet (mutantene SS13, SS15, SS19)", () => {
+  it("freshness gir den NYESTE ugyldig-markeringen på tvers av radene, i begge rekkefølger (SS13)", async () => {
+    const first = scopeOf(uniq("fresh"));
+    await store.invalidate(first, "listing_cursor", "cursor_invalid");
+    await sleep(25);
+    await store.invalidate(first, "ingest_checkpoint", "window_changed", "email-ingest");
+    expect((await store.freshness(first)).invalid).toMatchObject({ kind: "ingest_checkpoint", reason: "window_changed" });
+    const second = scopeOf(uniq("fresh"));
+    await store.invalidate(second, "ingest_checkpoint", "window_changed", "email-ingest");
+    await sleep(25);
+    await store.invalidate(second, "listing_cursor", "cursor_invalid");
+    expect((await store.freshness(second)).invalid).toMatchObject({ kind: "listing_cursor", reason: "cursor_invalid" });
+  });
+
+  it("open_checkpoints teller kun ÅPNE sjekkpunkt (markør satt): et lukket sjekkpunkt teller ikke (SS15)", async () => {
+    const scope = scopeOf(uniq("chk"));
+    expect((await store.freshness(scope)).open_checkpoints).toBe(0);
+    expect(await store.commit(scope, { kind: "ingest_checkpoint", key: "run-a", expected_generation: 0, cursor: "v1:abc:1", watermark_at: null, full_listing_at: null })).toEqual({ ok: true, generation: 1 });
+    expect(await store.commit(scope, { kind: "ingest_checkpoint", key: "run-b", expected_generation: 0, cursor: "v1:def:2", watermark_at: null, full_listing_at: null })).toEqual({ ok: true, generation: 1 });
+    expect((await store.freshness(scope)).open_checkpoints).toBe(2);
+    expect(await store.commit(scope, { kind: "ingest_checkpoint", key: "run-a", expected_generation: 1, cursor: null, watermark_at: null, full_listing_at: null })).toEqual({ ok: true, generation: 2 });
+    expect((await store.freshness(scope)).open_checkpoints).toBe(1);
+  });
+
+  it("isFullResyncDueFor: en ugyldig MARKØR alene (med gyldig målepunkt) gjør full lesing forfalt, og det samme gjør et ugyldig målepunkt (SS19)", () => {
+    const at = new Date();
+    const row = (kind: "listing_watermark" | "listing_cursor", invalid: boolean): SyncStateRecord => ({
+      kind, key: "", cursor: null, watermark_at: at, watermark_exact: at.toISOString(), full_listing_at: at, generation: 1, invalid: invalid ? { reason: "cursor_invalid", at } : null, updated_at: at
+    });
+    const snapshot = (watermarkInvalid: boolean, cursorInvalid: boolean): SyncStateSnapshot => ({ rows: [row("listing_watermark", watermarkInvalid), row("listing_cursor", cursorInvalid)] });
+    expect(isFullResyncDueFor(snapshot(false, false), at, 168)).toBe(false);
+    expect(isFullResyncDueFor(snapshot(false, true), at, 168)).toBe(true);
+    expect(isFullResyncDueFor(snapshot(true, false), at, 168)).toBe(true);
+  });
+});
+
+describe("inkrementell listing: svar og markør (mutantene SY06, SY07, SY08, SY25)", () => {
+  it("ugyldige id-er i `deleted` (tom streng, tall, null) ignoreres: kun en ekte streng-id tombstones, og et dokument med id «1» står (SY06)", async () => {
+    const instance = uniq("delbad");
+    const source = new ScriptedSource(instance);
+    source.onIncremental = (state) =>
+      state.cursor === null
+        ? { mode: "full", records: [rec(instance, "1", "tall-id notat"), rec(instance, "gone.md", "skal bort"), rec(instance, "keep.md", "skal bli")], skipped: [], next_cursor: "c1" }
+        : { mode: "delta", records: [], skipped: [], deleted: ["", 1 as unknown as string, null as unknown as string, "gone.md"], next_cursor: "c2" };
+    await run(source);
+    const second = await run(source);
+    expect(second).toMatchObject({ listing_mode: "delta", tombstoned: 1, failed: 0 });
+    expect(await live(instance)).toEqual(["1", "keep.md"]);
+  }, 60_000);
+
+  it("en `full`-respons med `more: true` gir ikke `delta_more` (kun et delta kan ha flere sider) (SY08)", async () => {
+    const instance = uniq("fullmore");
+    const source = new ScriptedSource(instance);
+    source.onIncremental = () => ({ mode: "full", records: [rec(instance, "a", "a notat")], skipped: [], next_cursor: "c1", more: true });
+    const first = await run(source);
+    expect(first).toMatchObject({ listing_mode: "full", created: 1 });
+    expect(first.delta_more).toBeUndefined();
+  }, 60_000);
+
+  it("en kilde uten markør får `known`, og et «uendret»-svar i en `full`-respons er IKKE en full lesing: `full_read` uteblir og «siste fulle lesing» flyttes ikke (SY07)", async () => {
+    const instance = uniq("fullknown");
+    const source = new ScriptedSource(instance);
+    source.onIncremental = (state) =>
+      state.known === undefined || state.known.size === 0
+        ? { mode: "full", records: [rec(instance, "a", "a notat", "v1"), rec(instance, "b", "b notat", "v1")], skipped: [], next_cursor: null }
+        : { mode: "full", records: [], unchanged: [...state.known].map(([id, version]) => answer(id, version)), skipped: [], next_cursor: null };
+    const first = await run(source);
+    expect(first).toMatchObject({ created: 2, full_read: true });
+    const fullAt = (await store.freshness(scopeOf(instance))).full_listing_at;
+    expect(fullAt).not.toBeNull();
+    await sleep(25);
+    const second = await run(source);
+    expect(second).toMatchObject({ unchanged_by_version: 2, created: 0, failed: 0 });
+    expect(second.full_read).toBeUndefined();
+    expect((await store.freshness(scopeOf(instance))).full_listing_at).toBe(fullAt);
+  }, 60_000);
+
+  it("et avvist «uendret»-svar (feil versjon) i en inkrementell runde stopper markøren: den står uendret og posten er hoppet over, ikke tombstonet (SY25)", async () => {
+    const instance = uniq("mismatch");
+    const source = new ScriptedSource(instance);
+    let round = 0;
+    source.onIncremental = (state) => {
+      round += 1;
+      if (round === 1) return { mode: "full", records: [rec(instance, "a", "a notat", "v1"), rec(instance, "b", "b notat", "v1")], skipped: [], next_cursor: null };
+      return { mode: "full", records: [], unchanged: [answer("a", state.known?.get("a") ?? "v1"), answer("b", "feil-versjon")], skipped: [], next_cursor: "c2" };
+    };
+    await run(source);
+    expect(await cursorValue(instance)).toBeNull();
+    const second = await run(source);
+    expect(second).toMatchObject({ unchanged_by_version: 1, version_mismatch: 1, skipped: 1, tombstoned: 0 });
+    expect(await cursorValue(instance)).toBeNull();
+    expect(await live(instance)).toEqual(["a", "b"]);
+  }, 60_000);
+});
+
+describe("synk-tjenesten: full lesing, svar som feiler og tilstand som flytter seg (mutantene SY20, SY13, SY10, SY11)", () => {
+  it("en feilet post i en full lesing flytter IKKE «siste fulle lesing»; først en feilfri kjøring gjør det (SY20)", async () => {
+    const instance = uniq("failfull");
+    const records = [rec(instance, "ok", "vanlig notat", "v1"), rec(instance, "bad", "dette notatet inneholder boom", "v1")];
+    embeddings.failOn = "boom";
+    let failed: SyncReport;
+    try {
+      failed = await run(withList(instance, records));
+    } finally {
+      embeddings.failOn = null;
+    }
+    expect(failed).toMatchObject({ created: 1, failed: 1, full_read: true });
+    expect((await store.freshness(scopeOf(instance))).full_listing_at).toBeNull();
+    const retry = await run(withList(instance, records));
+    expect(retry).toMatchObject({ created: 1, failed: 0, full_read: true });
+    expect((await store.freshness(scopeOf(instance))).full_listing_at).not.toBeNull();
+  }, 60_000);
+
+  it("et «uendret»-svar som FEILER ved skrivingen er fortsatt ikke bekreftet borte: dokumentet beskyttes mot tombstone og feilen telles (SY13)", async () => {
+    const instance = uniq("answerfail");
+    const first = withList(instance, [rec(instance, "a", "a notat", "v1"), rec(instance, "b", "b notat", "v1")]);
+    await run(first);
+    const poisoned = new ScriptedSource(instance);
+    // Et NUL-tegn i en metadataverdi kan ikke lagres som jsonb: skrivingen av a feiler inne i savepointet (tegnet bygges ved kjøring, ikke skrevet som escape i kilden).
+    const nul = String.fromCharCode(0);
+    poisoned.onList = (options) => ({ records: [], skipped: [], unchanged: [answer("a", options?.known?.get("a") ?? "v1", { note: ["a", "b"].join(nul) }), answer("b", options?.known?.get("b") ?? "v1")] });
+    const second = await run(poisoned);
+    expect(second).toMatchObject({ failed: 1, unchanged_by_version: 1, tombstoned: 0 });
+    expect(await live(instance)).toEqual(["a", "b"]);
+  }, 60_000);
+
+  it("tilstanden som flyttet seg mens listingen pågikk (annen synk committet) gir conflict FØR noen embedding-kall (SY10)", async () => {
+    const instance = uniq("early");
+    await run(withList(instance, [rec(instance, "a", "a notat", "v1")]));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow = new ScriptedSource(instance);
+    slow.onList = async () => {
+      await gate;
+      return { records: [rec(instance, "bare-i-slow", "nytt innhold bare i den trege synken", "v9")], skipped: [] };
+    };
+    const pending = run(slow);
+    await sleep(200);
+    await run(withList(instance, [rec(instance, "a", "a notat", "v1"), rec(instance, "b", "b notat", "v1")]));
+    const before = embeddings.calls;
+    release();
+    const report = await pending;
+    expect(report.sync_state).toBe("conflict");
+    expect(embeddings.calls).toBe(before);
+    expect(await live(instance)).toEqual(["a", "b"]);
+  }, 60_000);
+
+  it("en markør som ble ugyldiggjort mens deltaet ble hentet gir conflict FØR noen embedding-kall (SY11)", async () => {
+    const instance = uniq("earlycursor");
+    const source = new ScriptedSource(instance);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let round = 0;
+    source.onIncremental = async (state) => {
+      round += 1;
+      if (round === 1) return { mode: "full", records: [rec(instance, "a", "a notat")], skipped: [], next_cursor: "c1" };
+      expect(state.cursor).toBe("c1");
+      await gate;
+      return { mode: "delta", records: [rec(instance, "ny", "nytt innhold fra deltaet")], skipped: [], deleted: [], next_cursor: "c2" };
+    };
+    await run(source);
+    const pending = run(source);
+    await sleep(200);
+    await store.invalidate(scopeOf(instance), "listing_cursor", "cursor_invalid");
+    const before = embeddings.calls;
+    release();
+    const report = await pending;
+    expect(report.sync_state).toBe("conflict");
+    expect(embeddings.calls).toBe(before);
+    expect(await live(instance)).toEqual(["a"]);
+  }, 60_000);
+});
+
+/**
+ * En pool der `onBeforeStateCommit` kjøres på en ANNEN tilkobling akkurat før tjenesten committer tilstanden (etter alle tidlige kontroller): en samtidig skriver uten lås, f.eks. en ugyldiggjøring fra en annen prosess.
+ * `matches` velger hvilken setning som utløser det (standard: tilstandens tidsstempel-spørring rett før commit); kroken kjøres FØR setningen sendes, hver gang den treffer.
+ */
+function racingPool(real: pg.Pool, onBeforeStateCommit: () => Promise<void>, matches: (normalizedText: string) => boolean = (text) => text === "select now()::text as at"): pg.Pool {
+  const wrapClient = (client: pg.PoolClient): pg.PoolClient =>
+    new Proxy(client, {
+      get(target, prop) {
+        if (prop === "query") {
+          return async (...args: unknown[]) => {
+            const text = String(typeof args[0] === "string" ? args[0] : (args[0] as { text?: string }).text ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+            if (matches(text)) await onBeforeStateCommit();
+            return (target.query as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        const value = Reflect.get(target, prop) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+    });
+  return new Proxy(real, {
+    get(target, prop) {
+      if (prop === "connect") return async () => wrapClient(await target.connect());
+      const value = Reflect.get(target, prop) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+}
+const bump = (instance: string, kind: string): Promise<unknown> =>
+  adminPool.query("UPDATE knowledge_sync_state SET generation = generation + 1 WHERE tenant_id = $1 AND source_instance_id = $2 AND state_kind = $3", [T, instance, kind]);
+
+describe("tilstand som flytter seg MELLOM lesing og commit ruller alt tilbake (mutantene SY42, SY46, SY48)", () => {
+  it("en ukjent `mode` fra en inkrementell kilde feiler runden også når en markør finnes: ingenting behandles (SY42)", async () => {
+    const instance = uniq("badmode");
+    const source = new ScriptedSource(instance);
+    let round = 0;
+    source.onIncremental = () => {
+      round += 1;
+      return round === 1
+        ? { mode: "full", records: [rec(instance, "a", "a notat")], skipped: [], next_cursor: "c1" }
+        : { mode: "bogus" as unknown as "delta", records: [rec(instance, "ny", "skal aldri lagres")], skipped: [], deleted: ["a"], next_cursor: "c2" };
+    };
+    await run(source);
+    const before = embeddings.calls;
+    const bad = await run(source);
+    expect(bad).toMatchObject({ failed: 1, created: 0, tombstoned: 0 });
+    expect(embeddings.calls).toBe(before);
+    expect(await live(instance)).toEqual(["a"]);
+    expect(await cursorValue(instance)).toBe("c1");
+  }, 60_000);
+
+  it("markøren flyttet av en annen skriver rett før commit gir conflict og ruller dokumentene tilbake (SY48)", async () => {
+    const instance = uniq("racecursor");
+    const source = new ScriptedSource(instance);
+    let round = 0;
+    source.onIncremental = () => {
+      round += 1;
+      return round === 1
+        ? { mode: "full", records: [rec(instance, "a", "a notat")], skipped: [], next_cursor: "c1" }
+        : { mode: "delta", records: [rec(instance, "ny", "nytt innhold fra deltaet")], skipped: [], deleted: [], next_cursor: "c2" };
+    };
+    await run(source);
+    const racing = new KnowledgeSyncService(racingPool(appPool, async () => { await bump(instance, "listing_cursor"); }), embeddings);
+    const report = await racing.sync(identity, "personal", source, { sync_state: on() });
+    expect(report.sync_state).toBe("conflict");
+    expect(await live(instance)).toEqual(["a"]);
+    expect(await cursorValue(instance)).toBe("c1");
+  }, 60_000);
+
+  it("sjekkpunktet flyttet av en annen skriver rett før commit gir conflict og ruller dokumentene tilbake (SY46)", async () => {
+    const instance = uniq("racechk");
+    const first = await service.sync(identity, "personal", withList(instance, [rec(instance, "a", "a notat")]), { sync_state: { store, checkpoint: { key: "run", cursor: "v1:abc:1" } } });
+    expect(first.failed).toBe(0);
+    const racing = new KnowledgeSyncService(racingPool(appPool, async () => { await bump(instance, "ingest_checkpoint"); }), embeddings);
+    const report = await racing.sync(identity, "personal", withList(instance, [rec(instance, "a", "a notat"), rec(instance, "b", "b notat")]), { sync_state: { store, checkpoint: { key: "run", cursor: "v1:abc:2" } } });
+    expect(report.sync_state).toBe("conflict");
+    expect(await live(instance)).toEqual(["a"]);
+  }, 60_000);
+});
+
+describe("romskoping i koden, bevist uten RLS (superuser-pool): mutantene SY18 og SY32", () => {
+  it("en eksplisitt sletting i et delta i `personal` rører aldri samme instans og id i `health` (SY18)", async () => {
+    const instance = uniq("scope-del");
+    const seedBoth = async (): Promise<void> => {
+      await run(withList(instance, [rec(instance, "d1", "felles notat", "v1")]), identity, "personal", adminService, adminStore);
+      await run(withList(instance, [rec(instance, "d1", "felles notat", "v1")]), identityHealth, "health", adminService, adminStore);
+    };
+    await seedBoth();
+    expect(await live(instance, "personal")).toEqual(["d1"]);
+    expect(await live(instance, "health")).toEqual(["d1"]);
+    const source = new ScriptedSource(instance);
+    source.onIncremental = (state) => (state.cursor === null ? { mode: "full", records: [rec(instance, "d1", "felles notat", "v1")], skipped: [], next_cursor: "c1" } : { mode: "delta", records: [], skipped: [], deleted: ["d1"], next_cursor: "c2" });
+    await run(source, identity, "personal", adminService, adminStore);
+    const delta = await run(source, identity, "personal", adminService, adminStore);
+    expect(delta).toMatchObject({ listing_mode: "delta", tombstoned: 1 });
+    expect(await live(instance, "personal")).toEqual([]);
+    expect(await live(instance, "health")).toEqual(["d1"]);
+  }, 60_000);
+
+  it("kartet over lagrede versjoner (`known`) i `personal` inneholder aldri dokumenter fra samme instans i `health` (SY32)", async () => {
+    const instance = uniq("scope-known");
+    await run(withList(instance, [rec(instance, "h1", "helsenotat", "v-health")]), identityHealth, "health", adminService, adminStore);
+    await sleep(25);
+    await run(withList(instance, [rec(instance, "p1", "personlig notat", "v-personal")]), identity, "personal", adminService, adminStore);
+    const probe = withList(instance, [rec(instance, "p1", "personlig notat", "v-personal")]);
+    await run(probe, identity, "personal", adminService, adminStore);
+    const last = probe.listOptions[probe.listOptions.length - 1];
+    expect([...(last?.known?.keys() ?? [])]).toEqual(["p1"]);
+  }, 60_000);
+});
+
+describe("et «uendret»-svar mot en skriver UTENFOR synken (erasure, en gammel worker uten lås): det andre laget avviser svaret (mutantene SY33, SY34)", () => {
+  /** Skrivesetningens lesning av raden (andre lag): kjører etter at første lag (`loadStoredForAnswer`) allerede har godtatt svaret. */
+  const secondLayerRead = (text: string): boolean => text.startsWith("select knowledge_document_id, content_hash, deleted, entities_indexed_key from knowledge_documents");
+  const stored = async (instance: string): Promise<{ deleted: boolean; content: string; version: number }> =>
+    (await adminPool.query("SELECT deleted, content, version FROM knowledge_documents WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'd'", [T, TYPE, instance])).rows[0] as { deleted: boolean; content: string; version: number };
+
+  async function seedThenAnswer(instance: string, outOfBand: () => Promise<unknown>): Promise<SyncReport> {
+    expect(await run(withList(instance, [rec(instance, "d", "opprinnelig innhold", "v1")]))).toMatchObject({ created: 1, failed: 0 });
+    const source = new ScriptedSource(instance);
+    source.onList = () => ({ records: [], skipped: [], unchanged: [answer("d", "v1")] });
+    let fired = false;
+    const racing = new KnowledgeSyncService(racingPool(appPool, async () => { if (fired) return; fired = true; await outOfBand(); }, secondLayerRead), embeddings);
+    return run(source, identity, "personal", racing);
+  }
+
+  it("dokumentet slettes (tombstone) av en annen skriver etter første kontroll: svaret avvises og dokumentet gjenopplives ALDRI (SY33)", async () => {
+    const instance = uniq("race-deleted");
+    const report = await seedThenAnswer(instance, () => adminPool.query("UPDATE knowledge_documents SET deleted = true, deleted_at = now() WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'd'", [T, TYPE, instance]));
+    expect(report).toMatchObject({ version_mismatch: 1, reactivated: 0, failed: 0 });
+    expect(report.unchanged_by_version).toBeUndefined();
+    expect((await stored(instance)).deleted).toBe(true);
+  }, 60_000);
+
+  it("innholdet endres av en annen skriver etter første kontroll: svaret avvises, og det nyere innholdet overskrives ALDRI med det gamle (SY34)", async () => {
+    const instance = uniq("race-changed");
+    const newer = "nyere innhold fra en annen skriver";
+    const report = await seedThenAnswer(instance, () => adminPool.query("UPDATE knowledge_documents SET content = $4, content_hash = $5, version = version + 1 WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = 'd'", [T, TYPE, instance, newer, sha(newer)]));
+    expect(report).toMatchObject({ version_mismatch: 1, updated: 0, failed: 0 });
+    expect(report.unchanged_by_version).toBeUndefined();
+    expect(await stored(instance)).toMatchObject({ deleted: false, content: newer, version: 2 });
+  }, 60_000);
+
+  it("kontroll: uten en samtidig skriver godtas svaret (ingen ny lesing, ingen ny versjon)", async () => {
+    const instance = uniq("race-none");
+    const report = await seedThenAnswer(instance, async () => undefined);
+    expect(report).toMatchObject({ unchanged_by_version: 1, failed: 0 });
+    expect(report.version_mismatch).toBeUndefined();
+    expect(await stored(instance)).toMatchObject({ deleted: false, content: "opprinnelig innhold", version: 1 });
+  }, 60_000);
+});
