@@ -329,10 +329,20 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "modules/expertise/test/guards-repo.test.ts": "selvtest av SQL-vakten (analyzeTableName og SELECT INTO-fiksturer) og importørvakten; ingen spørring mot noen database"
 };
 /**
- * Produksjonskode der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse: `src` i ALLE apper, moduler og pakker (ikke bare de delene som aldri kan avhenge av registeret). TOM: ingen produksjonskode laster noe
- * beregnet i dag (kontrollert mot hele treet); en ny beregnet lasting må begrunnes her, synlig.
+ * Produksjonskode der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> { antall treff, begrunnelse }: `src` i ALLE apper, moduler og pakker (ikke bare de delene som aldri kan avhenge av registeret). I dag laster kun
+ * testharnessen (`modules/system`, SYS1) noe beregnet, to steder, begge med en fast repo-sti som spesifier (aldri en verdi fra en kaller, aldri registeret). En listet fil slipper gjennom kun med NØYAKTIG det listede antallet treff: ett treff til i den, eller en
+ * ny fil, må begrunnes her, synlig.
  */
-const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, string>> = {};
+const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, { readonly hits: number; readonly why: string }>> = {
+  "modules/system/src/log-scanner.ts": {
+    hits: 1,
+    why: "testharnessen (SYS1) laster evidensopptakerens regelsett (`ops/acceptance/record-evidence.mjs`) fra en fast repo-sti (`REPO_ROOT` pluss konstante segmenter) for å dele ett sett hemmelighetsmønstre; spesifieren er aldri en kallerverdi og peker aldri på registeret"
+  },
+  "modules/system/src/profile.ts": {
+    hits: 1,
+    why: "testharnessen (SYS1) laster tjenestemanifestet (`infra/local/service-env.mjs`, en .mjs uten typedeklarasjon) fra en fast repo-sti (`SERVICE_ENV_PATH`); spesifieren er aldri en kallerverdi og peker aldri på registeret"
+  }
+};
 const inProductionScope = (path: string): boolean => /^(apps|modules|packages)\/[^/]+\/src\//.test(path);
 
 const importerFiles = new Set([...ALLOWED_WRITER_IMPORTERS, ...ALLOWED_READER_IMPORTERS]);
@@ -343,8 +353,17 @@ const escapesIn = (kinds: readonly EscapeKind[], files: readonly Scanned[]): str
 };
 const filesOf = (hitList: readonly string[]): string[] => [...new Set(hitList.map((h) => h.split(":")[0] as string))].sort();
 const DYNAMIC_KINDS: readonly EscapeKind[] = ["non_literal_import", "non_literal_require", "create_require"];
-/** Beregnet lasting i produksjonskode, uten de listede unntakene. */
-const dynamicLoadsIn = (files: readonly Scanned[]): string[] => escapesIn(DYNAMIC_KINDS, files.filter((f) => inProductionScope(f.path) && DYNAMIC_LOAD_EXCEPTIONS[f.path] === undefined));
+/** Beregnet lasting i produksjonskode, uten de listede unntakene: en listet fil slipper gjennom kun med NØYAKTIG det listede antallet treff (ett til, og alle treffene i den meldes). */
+const dynamicLoadsIn = (files: readonly Scanned[]): string[] => {
+  const out: string[] = [];
+  for (const f of files) {
+    if (!inProductionScope(f.path)) continue;
+    const hits = escapesIn(DYNAMIC_KINDS, [f]);
+    if (DYNAMIC_LOAD_EXCEPTIONS[f.path]?.hits === hits.length) continue;
+    out.push(...hits);
+  }
+  return out;
+};
 
 describe("skjulte veier inn: strengverdier med registerets navn og beregnet lasting", () => {
   it("ingen fil utenfor pakken har pakkenavnet (eller en sti inn i den) som strengverdi, med unntak av de listede importørene og unntakene", () => {
@@ -380,7 +399,13 @@ describe("skjulte veier inn: strengverdier med registerets navn og beregnet last
       expect(PACKAGE_NAME_MENTIONS[path]?.length ?? 0, path).toBeGreaterThan(20);
       expect(importerFiles.has(path), `${path} er en importør og trenger ikke unntak`).toBe(false);
     }
-    for (const path of Object.keys(DYNAMIC_LOAD_EXCEPTIONS)) expect(scanned.some((f) => f.path === path), path).toBe(true);
+    for (const [path, exception] of Object.entries(DYNAMIC_LOAD_EXCEPTIONS)) {
+      const file = scanned.find((f) => f.path === path);
+      expect(file, path).toBeDefined();
+      // en liste som ikke lenger stemmer (lastingen er fjernet, eller en ny er kommet til) feller vakten: unntaket må rettes sammen med koden
+      expect(escapesIn(DYNAMIC_KINDS, file === undefined ? [] : [file]).length, path).toBe(exception.hits);
+      expect(exception.why.length, path).toBeGreaterThan(20);
+    }
   });
 
   it("ingen produksjonskode (`src` i apps, modules og packages) laster noe beregnet (`import(x)`, `require(x)`, `createRequire`), med unntak av de listede", () => {
@@ -596,6 +621,14 @@ describe("selve skanningen (de samme funksjonene som kontrollerer repoet) ser ve
     });
     expect(dynamicLoadsIn(files)).toEqual(["modules/memory/src/zz.ts:2:non_literal_import", "packages/provider-adapters/src/zz.ts:2:non_literal_import", "apps/web/src/zz.ts:2:non_literal_import"]);
     expect(escapesIn(DYNAMIC_KINDS, files)).toHaveLength(5);
+  });
+
+  it("en listet unntaksfil slipper gjennom kun med NØYAKTIG det listede antallet beregnede lastinger: ett treff til i den, eller det samme i en annen fil i samme pakke, fanges", () => {
+    const TWO_COMPUTED = `${COMPUTED_IMPORT}export const second = (): Promise<unknown> => import(parts.join("/"));\n`;
+    const files = synth({ "modules/system/src/profile.ts": COMPUTED_IMPORT, "modules/system/src/log-scanner.ts": TWO_COMPUTED, "modules/system/src/other.ts": COMPUTED_IMPORT });
+    expect(dynamicLoadsIn(files)).toEqual(["modules/system/src/log-scanner.ts:2:non_literal_import", "modules/system/src/log-scanner.ts:3:non_literal_import", "modules/system/src/other.ts:2:non_literal_import"]);
+    // akkurat det listede antallet i begge listede filer gir ingen treff
+    expect(dynamicLoadsIn(synth({ "modules/system/src/profile.ts": COMPUTED_IMPORT, "modules/system/src/log-scanner.ts": COMPUTED_IMPORT }))).toEqual([]);
   });
 
   it("alle tre slags beregnet lasting (import, require og createRequire) teller som beregnet lasting i produksjonskode", () => {
