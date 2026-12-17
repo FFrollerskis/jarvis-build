@@ -5,7 +5,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { computeErasureFingerprint, containsSecret, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding, withMemoryTransaction } from "@jarvis/memory";
@@ -62,7 +62,7 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('person-ua2a','Ua2a');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-ua2a','${T}');
   `);
-  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_ua2a_state", password: "pw2", max: 12 });
+  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_ua2a_state", password: "pw2" });
 }, 240_000);
 
 afterAll(async () => {
@@ -86,6 +86,7 @@ interface Item {
   version: string | null;
   modified_at?: string | null;
   title?: string;
+  metadata?: Record<string, JsonValue>;
 }
 interface Counters {
   list_calls: number;
@@ -106,7 +107,7 @@ function versionedSource(instance: string, items: () => Item[], counters: Counte
       const unchanged: KnowledgeUnchangedRecord[] = [];
       for (const item of items()) {
         const known = options?.known?.get(item.id);
-        const base = { canonical_uri: `test://${item.id}`, title: item.title ?? item.id, content_type: "text/plain", modified_at: item.modified_at ?? null, metadata: {} };
+        const base = { canonical_uri: `test://${item.id}`, title: item.title ?? item.id, content_type: "text/plain", modified_at: item.modified_at ?? null, metadata: item.metadata ?? {} };
         if (item.version !== null && known !== undefined && known === item.version) {
           unchanged.push({ external_id: item.id, ...base, source_version: item.version });
           continue;
@@ -426,6 +427,22 @@ describe("tjenesten med synk-tilstand PÅ: versjonsgenveien", () => {
     expect((await docs(instance))[0]?.source_version).toBe("m2");
     const third = await svc.sync(identity, "personal", src, { sync_state: state });
     expect(third.unchanged_by_version).toBe(1);
+  });
+
+  it("godtatt «uendret»-svar: svarets metadata legges OVER lagret metadata (svaret vinner), og nøkler svaret utelater beholdes (utledet av innholdet kilden ikke har lest)", async () => {
+    const instance = uniq("svc-meta-merge");
+    const svc = new KnowledgeSyncService(appPool, new CountingEmbedding());
+    const counters = newCounters();
+    const item: Item = { id: "m", content: "tekst som ikke endres", version: "v1", metadata: { rows: 3, truncated: true, label: "gammel" } };
+    const src = versionedSource(instance, () => [item], counters);
+    const state = stateOn();
+    await svc.sync(identity, "personal", src, { sync_state: state });
+    item.metadata = { label: "ny", extra: 1 };
+    const second = await svc.sync(identity, "personal", src, { sync_state: state });
+    expect(second).toMatchObject({ unchanged: 1, unchanged_by_version: 1 });
+    expect(counters.content_reads).toBe(1);
+    const stored = await adminPool.query("SELECT metadata FROM knowledge_documents WHERE source_type = 'ua2a_test' AND source_instance_id = $1", [instance]);
+    expect((stored.rows[0] as { metadata: Record<string, JsonValue> }).metadata).toEqual({ rows: 3, truncated: true, label: "ny", extra: 1 });
   });
 
   it("en kilde uten versjoner (null) leses i sin helhet hver gang, og kolonnen forblir NULL", async () => {

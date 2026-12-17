@@ -173,6 +173,16 @@ interface StoredForAnswer {
   content_hash: string;
   deleted: boolean;
   source_version: string | null;
+  metadata: Record<string, JsonValue> | null;
+}
+
+/**
+ * WP-UA2a: metadata for et godtatt «uendret»-svar = lagret metadata med svarets nøkler lagt over (grunn: noen nøkler utledes av innholdet, f.eks. radtall for et regneark, og kilden har ikke lest innholdet). Innholdet er uendret per versjonsmarkøren,
+ * så en lagret nøkkel kan ikke være utdatert; en nøkkel kilden alltid gir (tittel-/størrelsesfelt osv.) overstyrer lagret verdi.
+ */
+function mergeAnswerMetadata(stored: Record<string, JsonValue> | null, answer: Record<string, JsonValue>): Record<string, JsonValue> {
+  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return answer;
+  return { ...stored, ...answer };
 }
 
 const EMPTY_REPORT: SyncReport = {
@@ -321,7 +331,7 @@ export class KnowledgeSyncService {
           const outcome = await handle(
             {
               source_type: source.source_type, source_instance_id: source.source_instance_id, external_id: answer.external_id, canonical_uri: answer.canonical_uri, title: answer.title,
-              content: stored.content, content_type: answer.content_type, content_hash: stored.content_hash, modified_at: answer.modified_at, metadata: answer.metadata, source_version: answer.source_version
+              content: stored.content, content_type: answer.content_type, content_hash: stored.content_hash, modified_at: answer.modified_at, metadata: mergeAnswerMetadata(stored.metadata, answer.metadata), source_version: answer.source_version
             },
             true
           );
@@ -430,7 +440,7 @@ export class KnowledgeSyncService {
   /** WP-UA2a: det lagrede dokumentet et «uendret»-svar verifiseres mot (kildens EGEN identitet i dette rommet, aldri en identitet fra svaret). */
   private async loadStoredForAnswer(client: pg.PoolClient, scope: SyncStateScope, externalId: string): Promise<StoredForAnswer | undefined> {
     const result = await client.query(
-      `SELECT content, content_hash, deleted, source_version FROM knowledge_documents
+      `SELECT content, content_hash, deleted, source_version, metadata FROM knowledge_documents
        WHERE tenant_id = $1 AND memory_space_id = $2 AND source_type = $3 AND source_instance_id = $4 AND external_id = $5`,
       [scope.tenant_id, scope.memory_space_id, scope.source_type, scope.source_instance_id, externalId]
     );
