@@ -15,7 +15,7 @@ import { createAiCenter, type AiCenterDeps } from "./ai.ts";
 import { createAuthorityCenter, type AuthorityCenterDeps } from "./authority.ts";
 import { createEvolutionCenter, type EvolutionReportRead } from "./evolution.ts";
 import { createFinanceCenter } from "./finance.ts";
-import { createIntegrationCenter, type IntegrationCenterDeps } from "./integration.ts";
+import { CONNECTOR_DEBT_SECTION_FLAG, createIntegrationCenter, type IntegrationCenterDeps } from "./integration.ts";
 import { createMemoryCenter } from "./memory.ts";
 import { createOperationsCenter } from "./operations.ts";
 import { createPrivacyCenter } from "./privacy.ts";
@@ -177,7 +177,9 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
   if (wiring.toolGateway && wiring.ownerControls) {
     registry.register(createIntegrationCenter({
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls,
-      ...(wiring.meshStatus ? { meshStatus: wiring.meshStatus } : {})
+      ...(wiring.meshStatus ? { meshStatus: wiring.meshStatus } : {}),
+      // WP-I2a: den SISTE seksjonen `debt` (connector-gjeld) kun med JARVIS_CONNECTOR_DEBT_SECTION=on (eksakt `on`, AV som standard). Uten flagget er senteret uendret fra WP-H0: seks seksjoner og ingen ekstra spørring.
+      ...(flagOn(wiring.env, CONNECTOR_DEBT_SECTION_FLAG) ? { debtSection: true as const } : {})
     }));
   }
   if (wiring.modelGateway && wiring.toolGateway && wiring.ownerControls) {

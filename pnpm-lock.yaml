@@ -38,6 +38,9 @@ importers:
       '@jarvis/comms':
         specifier: workspace:*
         version: link:../../modules/comms
+      '@jarvis/connector-sdk':
+        specifier: workspace:*
+        version: link:../../modules/connector-sdk
       '@jarvis/consent':
         specifier: workspace:*
         version: link:../../modules/consent

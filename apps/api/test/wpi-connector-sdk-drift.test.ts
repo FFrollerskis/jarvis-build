@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { CONNECTOR_REGISTRY } from "@jarvis/tool-gateway";
 import { CONNECTOR_API_FACTS, CONNECTOR_SYNC_JOBS, connectorViews } from "../src/control-center/integration.ts";
-// Connector SDK (WP-I, D-472) er bevisst IKKE en avhengighet i apps/api (ingen kjøretidskobling); testen leser den via relativ sti.
+// WP-I2a: Connector SDK er nå en avhengighet i apps/api (`@jarvis/connector-sdk`, KUN hovedinngangen: gjeldsmodellen `computeConnectorDebt` brukes av Integrasjonssenteret bak `JARVIS_CONNECTOR_DEBT_SECTION`),
+// så testen leser den via pakkenavnet - samme sti som produksjonskoden. `/testing` (fake-harness, kontraktskitt, bro) importeres aldri herfra.
 import {
   DEFAULT_INTERNAL_CREDENTIAL_REFS, FULL_MANIFESTS, buildManifestCatalogue, claimedDefinitions, deriveSkeletonManifests, productionConnectorDefinitions, validateConnectorManifest
-} from "../../../modules/connector-sdk/src/index.ts";
+} from "@jarvis/connector-sdk";
 
 /**
  * WP-I (D-472): DRIFT-vakt mellom Connector SDK-ets avledning og Integrasjonssenteret (WP-H0). Begge leser samme registeret og kobler handlinger til connectorer; denne testen låser at de to
  * implementasjonene gir NØYAKTIG samme handlingsmengde for hele registeret, og at Integrasjonssenterets egne fakta (API-versjon, synk-jobber) kan mates inn i avledningen uten drift mot
- * de håndskrevne manifestene. Ingen produksjonskode er endret av WP-I; dette er en ren test.
+ * de håndskrevne manifestene. WP-I2a koblet gjeldsmodellen inn i senteret (DORMANT bak flagget), men avledningen og faktatabellene her er uendret.
  */
 const definitions = productionConnectorDefinitions();
 
