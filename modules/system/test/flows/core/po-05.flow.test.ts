@@ -217,7 +217,8 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(res.body).toMatchObject({ reply: ANSWER, routed: "model" });
     expect(turn).toHaveLength(2);
     expect(turn[0]?.tools).toContain(TOOL);
-    expect(lastToolEnvelope(turn)).toMatchObject({ success: true, trust: "internal", source: "executive.get_capability_status", provenance: { tool_name: TOOL } });
+    // SECFIX1 (F5): statuslesingene gjengir kuttede leverandørfeil, jobbfeil og hendelsestitler, så en vellykket konvolutt er `untrusted` (en nektelse fra bremsen er fortsatt `internal`, se de negative stegene under).
+    expect(lastToolEnvelope(turn)).toMatchObject({ success: true, trust: "untrusted", source: "executive.get_capability_status", provenance: { tool_name: TOOL } });
     const session = sessionOf(res);
     const policy = await rowsWhen("policy ALLOW (api)", () => policyOf(owner, (r) => r["session_id"] === session && r["tool_id"] === "executive"), 1);
     expect(policy).toHaveLength(1);
@@ -239,7 +240,7 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(String(row["worker_id"])).toMatch(/^worker-/);
     const turn = system.vendors.model.chatCalls.slice(before) as ModelCall[];
     expect(turn).toHaveLength(2);
-    expect(lastToolEnvelope(turn)).toMatchObject({ success: true, trust: "internal", source: "executive.get_capability_status" });
+    expect(lastToolEnvelope(turn)).toMatchObject({ success: true, trust: "untrusted", source: "executive.get_capability_status" }); // som i api-steget over (SECFIX1 F5)
     const policy = await rowsWhen("policy ALLOW (worker)", () => policyOf(owner, (r) => r["session_id"] === `job:${taskId}`), 1);
     expect(policy).toHaveLength(1);
     expect(policy[0]).toMatchObject({ decision: "ALLOW", reason: "class_a_read", capability_class: "A", tool_id: "executive", action: "get_capability_status", process: "worker", task_id: taskId });
