@@ -506,6 +506,50 @@ describe("«siste fulle lesing» flyttes kun av en kjøring der alle poster fakt
       expect((await fullListingAt(instance)) !== null, `${reason}: er den fulle lesingen regnet som fullført?`).toBe(completes);
     }
   }, 60_000);
+
+  it("en INKREMENTELL kilde (`listIncremental`) følger samme regel: en forbigående hoppet-over post i en full listing flytter verken «siste fulle lesing» eller markøren, både første gang (målepunktet er da null) og ved en tvungen full lesing (målepunktet står uendret)", async () => {
+    const instance = uniq("fullskip-inc");
+    let skipped: SkippedRecord[] = [];
+    let proposed = "c1";
+    const source = new ScriptedSource(instance);
+    // Kilden svarer alltid `mode: "full"` (hele tilstanden, unntatt det som akkurat nå hoppes over) og foreslår en startmarkør: det er tjenesten som avgjør om målepunktet og markøren får flyttes.
+    source.onIncremental = () => ({
+      mode: "full",
+      records: ["a", "b"].filter((id) => !skipped.some((entry) => entry.external_id === id)).map((id) => rec(instance, id, `${id} innhold`, `V-${id}`)),
+      skipped,
+      next_cursor: proposed
+    });
+    const lastRequestedCursor = (): string | null | undefined => source.incrementalStates[source.incrementalStates.length - 1]?.cursor;
+
+    // Runde 1: første listing, og a hoppes over med RATE_LIMIT. Ingen full lesing er fullført, så målepunktet er fortsatt null, og markøren er ikke lagret (et delta fra den ville hoppet forbi a).
+    skipped = [{ external_id: "a", reason: "RATE_LIMIT" }];
+    expect(await service.sync(identity, "personal", source, options(new Date())), "runde 1").toMatchObject({ listing_mode: "full", full_read: true, created: 1, skipped: 1, failed: 0, tombstoned: 0 });
+    expect(await fullListingAt(instance), "runde 1: ingen full lesing er fullført").toBeNull();
+    expect(await cursorValue(instance), "runde 1: markøren er ikke flyttet").toBeUndefined();
+
+    // Runde 2: a er tilgjengelig. Nå er alt lest, og både målepunktet og markøren flyttes (kontroll: nullen over skyldes hoppet, ikke at en inkrementell kilde aldri flytter målepunktet).
+    skipped = [];
+    expect(await service.sync(identity, "personal", source, options(new Date())), "runde 2").toMatchObject({ listing_mode: "full", full_read: true, created: 1, skipped: 0, failed: 0 });
+    const completed = await fullListingAt(instance);
+    expect(completed, "runde 2: en full lesing er fullført").not.toBeNull();
+    expect(await cursorValue(instance), "runde 2: markøren er flyttet").toBe("c1");
+
+    // Runde 3: tvunget full lesing (intervallet er utløpt, så tjenesten ber om en full listing selv om en markør finnes), og a hoppes over med RATE_LIMIT igjen: målepunktet og markøren står uendret.
+    skipped = [{ external_id: "a", reason: "RATE_LIMIT" }];
+    proposed = "c2";
+    expect(await service.sync(identity, "personal", source, options(plus(completed, 2 * HOUR_MS))), "runde 3").toMatchObject({ listing_mode: "full", full_read: true, skipped: 1, failed: 0, tombstoned: 0 });
+    expect(lastRequestedCursor(), "runde 3: tjenesten ba om en full listing (tvunget)").toBeNull();
+    expect(await fullListingAt(instance), "runde 3: målepunktet står uendret").toEqual(completed);
+    expect(await cursorValue(instance), "runde 3: markøren står uendret").toBe("c1");
+
+    // Runde 4: a er tilgjengelig igjen, og målepunktet er fortsatt forfalt: full lesing, og nå flyttes begge.
+    await sleep(25); // et senere målepunkt skal kunne skilles fra det forrige
+    skipped = [];
+    proposed = "c3";
+    expect(await service.sync(identity, "personal", source, options(plus(completed, HOUR_MS + 1))), "runde 4").toMatchObject({ listing_mode: "full", full_read: true, skipped: 0, failed: 0 });
+    expect((await fullListingAt(instance))?.getTime(), "runde 4: nå er alt lest, og målepunktet flyttes").toBeGreaterThan(completed?.getTime() ?? Number.POSITIVE_INFINITY);
+    expect(await cursorValue(instance), "runde 4: markøren er flyttet").toBe("c3");
+  }, 60_000);
 });
 
 describe("kildeidentitet som tilstandstabellen kan bære: instans opptil 1024 tegn og type opptil 128; utenfor gir `unavailable` uten kast", () => {
