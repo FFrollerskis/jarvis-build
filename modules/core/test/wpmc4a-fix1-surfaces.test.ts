@@ -70,10 +70,10 @@ const SURFACES: Readonly<Record<string, { status: Status; calls: readonly string
 const DEFINITIONS = ["modules/core/src/services/device-service.ts", "modules/core/src/services/session-grant-service.ts", "modules/policy/src/device-registry.ts"];
 
 /**
- * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke) eller et SKJEMA (kun et feltnavn).
+ * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke), et SKJEMA (kun et feltnavn) eller TESTHARNESSEN (`modules/system/src`: sender en testnøkkel til den ekte innrullingsruten, kaller ingen primitiv og er ikke nåbar fra produksjonskode).
  * Merk (ærlig): dette er en tripwire mot en forglemt flate, ikke et bevis for fullstendighet; en flate som slår opp nøkkelen via en annen kolonne eller en annen tjeneste fanges av primitiv-skanningen over, ikke av denne.
  */
-const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2"; why: string }>> = {
+const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2" | "HARNESS"; why: string }>> = {
   "modules/core/src/services/device-service.ts": { role: "DEFINITION", why: "lagrer, leser og tilbakekaller nøkkelen (registerDeviceOn, verifyChallenge, revokeDeviceKeyOn, lockDeviceKeyOn)" },
   "modules/core/src/services/session-grant-service.ts": { role: "DEFINITION", why: "sammenligner nøkkelavtrykket ved utstedelse og verify (gaten sitter her)" },
   "modules/core/src/services/org-session-service.ts": { role: "COVERED", why: "leser nøkkelavtrykket i SQL ved org-switch; utstedelsen går via SessionGrantService.issueOn (surface switch)" },
@@ -90,7 +90,9 @@ const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "
   "modules/core/src/services/recovery-approver-facts.ts": { role: "APPROVER_V2", why: "MC-4b (fiks-runde 1): leser godkjennerens enhet (nøkkel og avtrykk, FOR SHARE) og rolle NÅ ved fullføring; tilliten vurderes av recheckRecoveryApprover (device_not_trusted/device_revoked/enhetstype) før godkjenningen teller" },
   "modules/owner-controls/src/revoke-all.ts": { role: "OWNER_ACTION", why: "leser kun om en enhet HAR en nøkkel (`keyed`) og tilbakekaller den; autoriserer ingenting" },
   "apps/api/src/device-trust-cli.ts": { role: "OWNER_ACTION", why: "eier-CLI: viser kun `has_key` (aldri nøkkelen)" },
-  "packages/contracts/src/session-grant.ts": { role: "SCHEMA", why: "innrullingsforespørselens felt `public_key_pem` (validert som Ed25519 før noe skrives)" }
+  "packages/contracts/src/session-grant.ts": { role: "SCHEMA", why: "innrullingsforespørselens felt `public_key_pem` (validert som Ed25519 før noe skrives)" },
+  // WP-SYS1a: testharnessen `modules/system` melder en eierenhet gjennom den EKTE innrullingsruten (`/devices/register` med en eierbillett) og sender den offentlige delen av en testnøkkel. Den leser, lagrer og autoriserer ingenting selv.
+  "modules/system/src/owner-device.ts": { role: "HARNESS", why: "testharness (SYS1a): lager en Ed25519-testnøkkel og SENDER den offentlige delen til den ekte innrullingsruten med en eierbillett; kaller ingen primitiv, leser og lagrer ikke nøkler" }
 };
 
 describe("flateregisteret (B-H1, B-I3)", () => {
@@ -125,6 +127,11 @@ describe("flateregisteret (B-H1, B-I3)", () => {
       expect(spec.why.length, file).toBeGreaterThan(20);
       if (spec.role === "COVERED") expect(SURFACES[file]?.status, `${file} må også stå i flateregisteret som COVERED`).toBe("COVERED");
       if (spec.role === "DEFINITION") expect(DEFINITIONS, file).toContain(file);
+      // testharnessen er unntatt kun fordi den ikke er en flate: den ligger i `modules/system/src` og kaller ingen av primitivene (en harness-fil som begynner å kalle en primitiv må klassifiseres som en flate)
+      if (spec.role === "HARNESS") {
+        expect(file.startsWith("modules/system/src/"), `${file}: HARNESS gjelder kun modules/system/src`).toBe(true);
+        expect(found.get(file), `${file}: en harness-fil kaller ingen primitiv`).toBeUndefined();
+      }
     }
   });
 
