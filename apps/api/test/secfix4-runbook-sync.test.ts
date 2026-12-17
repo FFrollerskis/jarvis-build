@@ -23,6 +23,10 @@ function section(start: string): string {
   return next === -1 ? rest : rest.slice(0, next);
 }
 const ticked = (text: string): string[] => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!);
+/** Tabellradene (linjer som starter med `|`) i `text` som inneholder `needle`. */
+const tableRows = (text: string, needle: string): string[] => text.split("\n").filter((line) => line.startsWith("|") && line.includes(needle));
+/** Første tabellrad i `text` som inneholder `needle`; tom streng når ingen finnes. */
+const tableRow = (text: string, needle: string): string => tableRows(text, needle)[0] ?? "";
 
 describe("SECFIX4 runbook og register er enige", () => {
   it("hver rute står under SIN klasse i §3 (ingen mangler, ingen ekstra, ingen på feil klasse), og antallet i overskriften stemmer", () => {
@@ -147,5 +151,49 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-container
     expect(s4).toContain("ikke en utadrettet effekt");
     expect(s4).toContain("Eieren kan reversere valget");
     expect(REGISTER.jobs.filter((j) => j.class === "stop")).toHaveLength(8);
+  });
+});
+
+/**
+ * FRISTVAKT (fiksrunde 2, F1): lesefristen på bremsen (3 s) binder avslaget bare når poolen har ledige tilkoblinger. Avslaget venter også på revisjonsskrivingen (best-effort), og når alle poolens tilkoblinger er opptatt av ventende
+ * lesinger kan den ventetiden vare til databasens tilkoblingsfrist (standard 30 s). §1 og §7 skal si det, og teksten skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
+ */
+describe("SECFIX4 lesefristen: runbooken sier hva fristen binder og hva den ikke binder", () => {
+  const POOL_PHRASE = "først når databasens tilkoblingsfrist utløper";
+  const rows = (): Array<[string, string]> => [
+    ["§1 «Fail closed»", tableRow(section("## 1. Hva var hullet, og hva er bygget"), "| Fail closed |")],
+    ["§7 «lesefristen på bremsen»", tableRow(section("## 7. Kjente hull og tvil"), "| lesefristen på bremsen (3 sekunder) |")]
+  ];
+
+  it("både §1-raden «Fail closed» og §7-raden om lesefristen finnes", () => {
+    for (const [name, text] of rows()) expect(text, name).not.toBe("");
+  });
+
+  it("begge radene sier at avslaget følger fristen når poolen har ledige tilkoblinger, at det under en mettet pool kan komme først når databasens tilkoblingsfrist utløper, og at revisjonsraden kan utebli", () => {
+    for (const [name, text] of rows()) {
+      expect(text, `${name}: ledige tilkoblinger`).toContain("når poolen har ledige tilkoblinger");
+      expect(text, `${name}: mettet pool`).toContain(POOL_PHRASE);
+      expect(text, `${name}: revisjonsraden`).toContain("revisjonsraden for avslaget kan utebli");
+      expect(text, `${name}: fail closed gjelder uansett`).toContain("fail closed gjelder uansett");
+    }
+  });
+
+  it("§7-raden sier at det å avgrense ventetiden på revisjonsskrivingen er DEFERRED (SECFIX4b/hygienepakken)", () => {
+    const text = rows()[1]![1];
+    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "revisjonsskrivingen"]) expect(text, phrase).toContain(phrase);
+  });
+
+  it("runbooken lover ingen steder en hengende forespørsel «i stedet» for avslaget", () => {
+    expect(RUNBOOK.match(/i stedet for en hengende forespørsel/g) ?? []).toEqual([]);
+  });
+
+  it("tallene i teksten er koden: fristen er 3 s (BRAKE_READ_TIMEOUT_MS), poolens standard tilkoblingsfrist er 30 s", () => {
+    expect(read("apps/api/src/kill-switch-brake.ts")).toContain("export const BRAKE_READ_TIMEOUT_MS = 3000;");
+    expect(read("modules/core/src/db/pool.ts")).toContain("export const DB_CONNECT_TIMEOUT_DEFAULT_MS = 30_000;");
+    for (const [name, text] of rows()) expect(text, `${name}: 30 s`).toContain("30 s");
+  });
+
+  it("forbeholdet er sant i koden: avslaget venter på revisjonsskrivingen før 503 sendes (fjernes ventingen, skal §1 og §7 rettes)", () => {
+    expect(read("apps/api/src/kill-switch-brake.ts"), "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
   });
 });
