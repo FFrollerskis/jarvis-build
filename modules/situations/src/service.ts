@@ -2171,8 +2171,25 @@ export class SituationEngine {
         throw err;
       }
     }
-    if (capped > 0) {
-      result.capped = capped;
+    // WP-SECFIX9 (T2): en binding som ALLEREDE er full (taket ble nådd NØYAKTIG i et tidligere løp samme døgn, uten at noe ble avvist) har ingen kandidater i utvalget over (kapasitetsfilteret), så `actOn` nås aldri og `cap_reached_at` settes aldri.
+    // Marker derfor fulle bindinger (aktiv, ikke utløpt, dagens vindu, teller >= tak) som har minst ett ferskt, åpent, uclaimet forslag i domenet (samme vilkår og ferskhetsvindu som utvalget), slik at taksvarselet (ett per binding og døgn)
+    // også kommer når taket ble nådd i et tidligere løp. Vilkåret er på domenenivå: finnes det ventende forslag i domenet, kan varselet bli sant men overflødig for en full skop-binding når forslagene hører til et annet skop.
+    const waitingOnFull = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE situation_autonomy_policies p SET cap_reached_at = COALESCE(p.cap_reached_at, now())
+         WHERE p.tenant_id = $1 AND p.memory_space_id = $2 AND p.enabled AND (p.expires_at IS NULL OR p.expires_at > now())
+           AND p.acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND p.acts_in_window >= p.max_acts_per_day AND p.cap_reached_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM situations s
+             WHERE s.tenant_id = p.tenant_id AND s.memory_space_id = p.memory_space_id AND s.domain = p.domain AND s.status = 'open' AND s.stage = 'suggest' AND s.act_idempotency_key IS NULL
+               AND NOT (s.domain = ANY($3::text[])) AND s.updated_at >= now() - make_interval(secs => $4::double precision)
+           )`,
+        [tenantId, memorySpace, [...NEVER_ACT_DOMAINS], maxAgeSeconds]
+      );
+      return rowCount ?? 0;
+    });
+    if (capped > 0 || waitingOnFull > 0) {
+      if (capped > 0) result.capped = capped;
       // Eieren skal få VITE det i samme løp (leveringssteget kjører FØR auto-ACT i sveipen): ETT evidens-først-varsel per binding og døgn. Best effort - en feil her endrer ikke utfallet; samme varsel prøves i neste leveringssyklus.
       try {
         await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, { delivered: 0, reconciled_from_evidence: 0, pending: 0, evidence_mismatch: 0, deferred: 0, paused: 0 });

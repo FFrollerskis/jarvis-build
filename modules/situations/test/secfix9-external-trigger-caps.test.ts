@@ -800,6 +800,171 @@ describe("T2: auto-ACT-utvalget deler skannvinduet og forsøksbudsjettet rettfer
   }, 240_000);
 });
 
+describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidligere løp (ingen avvisning) og nye forslag venter", () => {
+  const none = { attempted: 0, succeeded: 0, denied: 0, skipped: 0 };
+  /** Binder tak 2 og utfører nøyaktig to forslag: taket er nådd uten at noe er avvist, og det er ikke sendt noe varsel ennå. */
+  async function fillExactly(gw: Gw): Promise<void> {
+    await seedCandidates(2);
+    await bindClose({ max_acts_per_day: 2 });
+    expect(await autoAct(gw)).toEqual({ attempted: 2, succeeded: 2, denied: 0, skipped: 0 });
+    expect(capMessages(gw)).toEqual([]);
+    expect(await policyRow()).toMatchObject({ acts_in_window: 2, max_acts_per_day: 2, cap_reached_at: null, cap_notified_window: null });
+  }
+
+  it("tak nådd nøyaktig i løp 1 og nye forslag i løp 2 samme døgn: ETT taksvarsel totalt (også etter løp 3 og en leveringssyklus), og ingen handling utover taket", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await seedCandidate(10);
+    await seedCandidate(11);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain(`taket på 2 handlinger per døgn`);
+    expect(capMessages(gw)[0]).toContain("pipeline");
+    expect(oneLine(capMessages(gw)[0]!)).toBe(true);
+    const row = await policyRow();
+    expect(row.cap_reached_at).not.toBeNull();
+    expect(row.cap_notified_window).not.toBeNull();
+    expect(await autoAct(gw)).toEqual(none);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+    // ingen ekstra aktuatorkall utover taket, og de to nye forslagene står uberørt i køen
+    expect(closes(gw)).toHaveLength(2);
+    expect(await sql(`SELECT count(*)::int AS n FROM situations WHERE tenant_id = $1 AND stage = 'suggest' AND act_idempotency_key IS NULL`, [TENANT_A])).toEqual([{ n: 2 }]);
+  }, 120_000);
+
+  it("kontroll: en avvisning i SAMME løp (4 forslag, tak 2) gir også nøyaktig ETT taksvarsel og nøyaktig to handlinger", async () => {
+    const gw = db.newGateway();
+    await seedCandidates(4);
+    await bindClose({ max_acts_per_day: 2 });
+    expect(await autoAct(gw)).toEqual({ ...none, attempted: 2, succeeded: 2, capped: 2 });
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(closes(gw)).toHaveLength(2);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+  }, 120_000);
+
+  it("gårsdagens fulle teller og nye forslag i et nytt UTC-døgn: INGEN varsel om gårsdagens vindu, handlingene går som vanlig, og et varsel kommer først når det nye vinduet er fullt og noe venter", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await nextUtcDay();
+    await seedCandidate(10);
+    await seedCandidate(11);
+    expect(await autoAct(gw)).toEqual({ attempted: 2, succeeded: 2, denied: 0, skipped: 0 });
+    expect(capMessages(gw)).toEqual([]);
+    expect(closes(gw)).toHaveLength(4);
+    expect(await policyRow()).toMatchObject({ acts_in_window: 2, cap_reached_at: null, cap_notified_window: null });
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toEqual([]);
+    // først nå venter et forslag på et fullt vindu: ETT varsel (om DETTE døgnets vindu)
+    await seedCandidate(12);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(closes(gw)).toHaveLength(4);
+  }, 120_000);
+
+  it("et gammelt fullt vindu merkes aldri som nådd: forslag som ikke utføres (pauset domene) lager ingen markør, og ingen varsel om gårsdagen når pausen oppheves", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await nextUtcDay();
+    await seedCandidate(10);
+    await seedCandidate(11);
+    await db.domainPauses.pauseDurable("pipeline", "eier pauset", OWNER);
+    expect(await autoAct(gw)).toEqual({ ...none, skipped: 2 });
+    expect((await policyRow()).cap_reached_at).toBeNull();
+    await db.domainPauses.unpauseDurable("pipeline", OWNER);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toEqual([]);
+    expect(await autoAct(gw)).toEqual({ attempted: 2, succeeded: 2, denied: 0, skipped: 0 });
+    expect(capMessages(gw)).toEqual([]);
+    expect(closes(gw)).toHaveLength(4);
+  }, 120_000);
+
+  it("en full binding UTEN ventende forslag gir intet varsel og ingen markør (taket er nådd, men ingenting er stoppet)", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    expect(await autoAct(gw)).toEqual(none);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toEqual([]);
+    expect((await policyRow()).cap_reached_at).toBeNull();
+  }, 120_000);
+
+  it("pauset domene: markøren settes, men varselet hoppes over til pausen er opphevet; så kommer ETT", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await seedCandidate(10);
+    await db.domainPauses.pauseDurable("pipeline", "eier pauset", OWNER);
+    // bindingen er full, så forslaget når aldri `actOn` (kapasitetsfilteret i utvalget): ingen forsøk, ingen hopp, men markøren settes
+    expect(await autoAct(gw)).toEqual(none);
+    expect((await policyRow()).cap_reached_at).not.toBeNull();
+    expect((await deliver(gw)).paused).toBeGreaterThanOrEqual(1);
+    expect(capMessages(gw)).toEqual([]);
+    await db.domainPauses.unpauseDurable("pipeline", OWNER);
+    expect(await deliver(gw)).toMatchObject({ cap_notices: 1 });
+    expect(capMessages(gw)).toHaveLength(1);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(closes(gw)).toHaveLength(2);
+  }, 120_000);
+
+  it("bare ferske, åpne, uclaimede forslag i stadiet suggest venter på taket: et gammelt, et løst, et i annet stadium og et claimet gir intet varsel; et ferskt gir ETT", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    const quiet = async (): Promise<void> => {
+      expect(await autoAct(gw)).toEqual(none);
+      expect(capMessages(gw)).toEqual([]);
+      expect((await policyRow()).cap_reached_at).toBeNull();
+    };
+    const old = await seedCandidate(10);
+    await sql(`UPDATE situations SET updated_at = now() - interval '3 hours' WHERE situation_id = $1`, [old]);
+    await quiet();
+    const resolved = await seedCandidate(11);
+    await sql(`UPDATE situations SET status = 'resolved', resolved_at = now() WHERE situation_id = $1`, [resolved]);
+    await quiet();
+    const informing = await seedCandidate(12);
+    await sql(`UPDATE situations SET stage = 'inform' WHERE situation_id = $1`, [informing]);
+    await quiet();
+    const claimed = await seedCandidate(13);
+    await sql(`UPDATE situations SET act_claimed_at = now(), act_idempotency_key = $2, act_operation_fingerprint = 'fp-sf9', act_notify_message = 'm' WHERE situation_id = $1`, [claimed, `situation:${claimed}:claimed`]);
+    await quiet();
+    await sql(`UPDATE situations SET updated_at = now() WHERE situation_id = $1`, [old]);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+  }, 120_000);
+
+  it("en avslått eller utløpt binding har ingen ventende forslag å varsle om: først når den er aktiv igjen kommer ETT varsel", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await seedCandidate(10);
+    await bindClose({ enabled: false });
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toEqual([]);
+    expect((await policyRow()).cap_reached_at).toBeNull();
+    await bindClose({ enabled: true });
+    await sql(`UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 minute' WHERE tenant_id = $1`, [TENANT_A]);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toEqual([]);
+    expect((await policyRow()).cap_reached_at).toBeNull();
+    await sql(`UPDATE situation_autonomy_policies SET expires_at = NULL WHERE tenant_id = $1`, [TENANT_A]);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toHaveLength(1);
+  }, 120_000);
+
+  it("et domene der ACT er forbudt (helse) får aldri taksvarsel, heller ikke med en full bindingsrad som er skrevet utenom applikasjonen", async () => {
+    const gw = db.newGateway();
+    const id = await seedCandidate(1, { domain: "health" });
+    await sql(`UPDATE situations SET stage = 'suggest' WHERE situation_id = $1`, [id]);
+    await sql(
+      `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, scope_key, max_acts_per_day, acts_window_start, acts_in_window)
+       VALUES ($1, $2, 'health', 'test_actuator', 'close', '{}'::jsonb, true, $3, '*', 1, (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 1)`,
+      [TENANT_A, SPACE, OWNER]
+    );
+    expect(await autoAct(gw)).toEqual(none);
+    expect(capMessages(gw)).toEqual([]);
+    expect((await policyRow("health")).cap_reached_at).toBeNull();
+  }, 120_000);
+});
+
 describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning, ingen automatisk gjenutførelse)", () => {
   /** En kraftig suggest-situasjon der claimen er satt men aldri fullført: nøyaktig det en krasj midt i en ACT etterlater. */
   async function crashedClaim(minutesAgo: number, i = 1, tenantId: string = TENANT_A): Promise<string> {
