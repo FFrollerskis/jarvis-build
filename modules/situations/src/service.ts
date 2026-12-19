@@ -386,7 +386,9 @@ function quoteUntrustedExcerpt(text: string, room: number, senderControlled = fa
   // avsenderstyrt sak (støttesakens emne) kuttes i tillegg sitatet til `EXTERNAL_EXCERPT_MAX_CHARS` tegn, så en avsender ikke kan fylle varselet. Rammen ligger fortsatt UTENFOR kuttet.
   const oneLine = toSingleLine(text.replace(/[«»]/g, '"'));
   const inner = sanitizeAndCap(senderControlled ? clipExcerpt(oneLine, EXTERNAL_EXCERPT_MAX_CHARS) : oneLine, Math.max(0, room - UNTRUSTED_EXCERPT_OPEN.length - UNTRUSTED_EXCERPT_CLOSE.length));
-  return UNTRUSTED_EXCERPT_OPEN + inner + UNTRUSTED_EXCERPT_CLOSE;
+  // Tom, blank eller bare usynlig tekst skal aldri bli en tom ramme («»): eieren ser da at det finnes et sitat, men at det er tomt.
+  const shown = inner === "" ? "(tom)" : inner;
+  return UNTRUSTED_EXCERPT_OPEN + shown + UNTRUSTED_EXCERPT_CLOSE;
 }
 
 /**

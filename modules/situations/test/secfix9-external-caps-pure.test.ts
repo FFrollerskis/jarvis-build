@@ -68,6 +68,121 @@ describe("A: toSingleLine - ubetrodd tekst blir ALLTID én linje", () => {
   });
 });
 
+const hex4 = (code: number): string => code.toString(16).toUpperCase().padStart(4, "0");
+/** Kodepunktene i en rekke inklusive områder. */
+const codesIn = (ranges: ReadonlyArray<readonly [number, number]>): number[] => ranges.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i));
+/** Kodepunktene (hex) der `x<tegn>y` IKKE ble til «x y»: lista skal alltid være tom. */
+const notReplacedBySpace = (codes: readonly number[]): string[] => codes.filter((code) => toSingleLine(`x${cp(code)}y`) !== "x y").map(hex4);
+/** De «utseende-blanke» og usynlige tegnene som den gamle, håndskrevne tegnlista IKKE fjernet (fuzz over alle kodepunkt før/etter). Hvert område står her eksplisitt, så en senere innsnevring av regelen peker ut kodepunktet. */
+const FORMERLY_KEPT_INVISIBLE: ReadonlyArray<readonly [number, number]> = [
+  [0x034f, 0x034f], // kombinerende grafemforbinder
+  [0x0600, 0x0605], [0x061c, 0x061c], [0x06dd, 0x06dd], [0x070f, 0x070f], [0x0890, 0x0891], [0x08e2, 0x08e2], // arabiske og syriske formattegn
+  [0x115f, 0x1160], [0x3164, 0x3164], [0xffa0, 0xffa0], // hangul-fyllere
+  [0x17b4, 0x17b5], // khmer: iboende vokaler
+  [0x180b, 0x180f], // mongolske variasjonsvelgere og vokalskille
+  [0x2065, 0x2065], [0x206a, 0x206f], // reservert og utdaterte formattegn (2060-2064 og 2066-2069 var med fra før)
+  [0xfe00, 0xfe0f], // variasjonsvelgere
+  [0xfff0, 0xfff8], [0xfff9, 0xfffb], // reserverte og interlineære merknadstegn
+  [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x1343f], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], // formattegn i tilleggsplanene
+  [0xe0000, 0xe0001], [0xe0002, 0xe001f], [0xe0020, 0xe007f], [0xe0080, 0xe00ff], [0xe0100, 0xe01ef], [0xe01f0, 0xe0fff], // tag-tegn, variasjonsvelgere (supplement) og reservert
+  [0x2800, 0x2800] // blankt blindeskrift-mønster (symbol, ikke kontroll- eller formattegn)
+];
+/** Det den gamle listen allerede fjernet (kontroll, linje-/avsnittsskille, null-bredde, retningsstyring, myk bindestrek, BOM) og alle slags vanlige blanke: skal fortsatt bli et mellomrom. */
+const ALWAYS_REPLACED: ReadonlyArray<readonly [number, number]> = [
+  [0x00, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200f], [0x2028, 0x202f], [0x205f, 0x2064], [0x2066, 0x2069], [0x3000, 0x3000], [0xfeff, 0xfeff]
+];
+
+describe("A (unicode): toSingleLine - usynlige og blanke tegn fjernes etter Unicode-egenskaper, ikke etter en håndskrevet liste", () => {
+  it("hvert område den gamle listen lot stå blir nå ett mellomrom (eksplisitt liste)", () => {
+    expect(notReplacedBySpace(codesIn(FORMERLY_KEPT_INVISIBLE))).toEqual([]);
+    // et spotprøve-utvalg med navngitte tegn, så en feil peker rett på tegnet
+    for (const code of [0x034f, 0x0600, 0x061c, 0x06dd, 0x180e, 0x206a, 0x2065, 0x3164, 0xfe0f, 0xffa0, 0xfff9, 0xe0001, 0xe0041, 0xe0100, 0x2800]) {
+      expect(toSingleLine(`x${cp(code)}y`), `U+${hex4(code)}`).toBe("x y");
+    }
+  });
+
+  it("det den gamle listen fjernet, og alle vanlige blanke, blir fortsatt ett mellomrom", () => {
+    expect(notReplacedBySpace(codesIn(ALWAYS_REPLACED))).toEqual([]);
+  });
+
+  it("flere usynlige tegn på rad blir ÉTT mellomrom, og kantene trimmes", () => {
+    expect(toSingleLine(`a${cp(0x3164, 0x2800, 0xfe0f, 0x2065, 0xe0041, 0x180e)}b`)).toBe("a b");
+    expect(toSingleLine(`${cp(0x3164, 0x2800)}a${cp(0xffa0)}`)).toBe("a");
+  });
+
+  it("usynlig utfylling spiser ikke de 80 tegnene: teksten etter den er fortsatt med", () => {
+    for (const filler of [0x3164, 0x2800, 0xffa0, 0x115f, 0xfe0f, 0xe0020, 0x2065]) {
+      const msg = buildInformMessage("support", "high", "suggest", `${cp(filler).repeat(300)}Betaling mangler`, true, true);
+      expect(msg, `U+${hex4(filler)}`).toBe(`Jarvis foreslår handling [support, high]: ${UNTRUSTED_EXCERPT_OPEN}Betaling mangler${UNTRUSTED_EXCERPT_CLOSE}`);
+    }
+  });
+
+  it("fuzz over ALLE kodepunkt: nøyaktig kontroll-/format-/linjeskille-/standard-ignorerbare/blanke tegn og U+2800 fjernes - ingenting annet", () => {
+    const REMOVABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}]/u;
+    const removedButShouldStay: string[] = [];
+    const keptButShouldGo: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) continue; // ensomme surrogater har ingen tegnegenskap; egen test under
+      if (code === 0x20) continue; // selve skilletegnet
+      const ch = cp(code);
+      const shouldGo = code === 0x2800 || REMOVABLE.test(ch);
+      const gone = toSingleLine(`x${ch}y`) === "x y";
+      if (shouldGo && !gone) keptButShouldGo.push(hex4(code));
+      if (!shouldGo && gone) removedButShouldStay.push(hex4(code));
+    }
+    expect(keptButShouldGo).toEqual([]);
+    expect(removedButShouldStay).toEqual([]);
+    // et ensomt surrogat er ikke et tegn: det passerer som før (ingen unntak, ingen endring)
+    expect(toSingleLine(`a${String.fromCharCode(0xd800)}b`)).toBe(`a${String.fromCharCode(0xd800)}b`);
+  }, 30_000);
+
+  it("bokstaver, siffer, tegnsetting, symboler, kombinerende merker, CJK og emoji-basis beholdes uendret", () => {
+    const kept = [
+      "abcXYZ 0123456789",
+      "æøå ÆØÅ éüñ",
+      "Faktura 4711: 1 250,50 kr (forfalt) - se https://example.com/a?b=1&c=2",
+      `tankestrek ${cp(0x2014)} utelatelse ${cp(0x2026)} euro ${cp(0x20ac)}`,
+      `a${cp(0x30a)} (a med kombinerende ring)`,
+      `${cp(0x6f22, 0x5b57)} ${cp(0x30ab, 0x30ca)} ${cp(0xd55c, 0xae00)}`,
+      `${cp(0x1f600)} ${cp(0x1f4a1)}`
+    ];
+    for (const text of kept) expect(toSingleLine(text), text).toBe(text);
+  });
+
+  it("kjent kosmetisk virkning: ZWJ og variasjonsvelgere fjernes, så en emoji-sekvens deles i enkeltsymboler (usynlige tegn er selve kanalen vi lukker)", () => {
+    expect(toSingleLine(cp(0x1f468, 0x200d, 0x1f469))).toBe(`${cp(0x1f468)} ${cp(0x1f469)}`);
+    expect(toSingleLine(cp(0x2764, 0xfe0f))).toBe(cp(0x2764));
+  });
+});
+
+describe("A (tom): tom, blank eller bare usynlig sitert tekst vises som «(tom)», aldri som en tom ramme", () => {
+  const EMPTY_LIKE = ["", "   ", "\n\t \r\n", cp(0x200b, 0x2060, 0xfeff), cp(0x2800), cp(0x3164, 0xffa0), cp(0xfe0f, 0x2065, 0xe0001), `${cp(0xa0)}${cp(0x3000)}`];
+
+  it("varselet om et forslag: avsenderstyrt og annen ekstern tekst får «(tom)» mellom sitattegnene", () => {
+    for (const text of EMPTY_LIKE) {
+      expect(buildInformMessage("support", "high", "suggest", text, true, true), JSON.stringify(text)).toBe(`Jarvis foreslår handling [support, high]: ${UNTRUSTED_EXCERPT_OPEN}(tom)${UNTRUSTED_EXCERPT_CLOSE}`);
+      expect(buildInformMessage("infra", "high", "inform", text, true, false), JSON.stringify(text)).toBe(`Jarvis oppdaget [infra, high]: ${UNTRUSTED_EXCERPT_OPEN}(tom)${UNTRUSTED_EXCERPT_CLOSE}`);
+    }
+  });
+
+  it("ACT-varselet bruker samme ramme med «(tom)»", () => {
+    for (const text of EMPTY_LIKE) {
+      expect(buildNotifyMessage(text, "test_actuator", "close", true, true), JSON.stringify(text)).toBe(`Jarvis utførte en handling: ${UNTRUSTED_EXCERPT_OPEN}(tom)${UNTRUSTED_EXCERPT_CLOSE} (test_actuator.close)`);
+    }
+  });
+
+  it("synlig tekst er uendret: rammen, ett mellomrom mellom ordene og kuttet på 80 tegn", () => {
+    expect(buildInformMessage("support", "high", "suggest", "Et   emne\ndel to", true, true)).toBe(`Jarvis foreslår handling [support, high]: ${UNTRUSTED_EXCERPT_OPEN}Et emne del to${UNTRUSTED_EXCERPT_CLOSE}`);
+    expect(buildInformMessage("support", "high", "suggest", "x".repeat(80), true, true)).toBe(`Jarvis foreslår handling [support, high]: ${UNTRUSTED_EXCERPT_OPEN}${"x".repeat(80)}${UNTRUSTED_EXCERPT_CLOSE}`);
+    expect(buildInformMessage("support", "high", "suggest", "x".repeat(81), true, true)).toBe(`Jarvis foreslår handling [support, high]: ${UNTRUSTED_EXCERPT_OPEN}${"x".repeat(79)}…${UNTRUSTED_EXCERPT_CLOSE}`);
+  });
+
+  it("tekst som IKKE er ekstern er uendret, også når den er tom (kun sitatrammen får «(tom)»)", () => {
+    expect(buildInformMessage("pipeline", "normal", "inform", "")).toBe("Jarvis oppdaget [pipeline, normal]: ");
+    expect(buildNotifyMessage("", "growth", "reduce")).toBe("Jarvis utførte en handling:  (growth.reduce)");
+  });
+});
+
 describe("B: clipExcerpt - kutt aldri midt i et surrogatpar", () => {
   it("innenfor grensen er teksten uendret", () => {
     expect(clipExcerpt("kort", 80)).toBe("kort");

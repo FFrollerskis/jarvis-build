@@ -39,24 +39,21 @@ export const HELD_SUMMARY_KEY_PREFIX = "situation-held-summary:";
 export const AUTO_ACT_CAP_KEY_PREFIX = "situation-autoact-cap:";
 export const STUCK_ACT_KEY_PREFIX = "situation-stuck-act:";
 
-/** Tegn som aldri skal stå i en sitert, ubetrodd tekst: kontroll (C0/C1), linje-/avsnittsskille, null-bredde- og retningsstyringstegn, myk bindestrek. De blir til ett mellomrom. */
-function isControlOrFormat(cp: number): boolean {
-  return (
-    cp <= 0x1f ||
-    (cp >= 0x7f && cp <= 0x9f) ||
-    cp === 0xad ||
-    cp === 0x2028 ||
-    cp === 0x2029 ||
-    (cp >= 0x200b && cp <= 0x200f) ||
-    (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x2064) ||
-    (cp >= 0x2066 && cp <= 0x2069) ||
-    cp === 0xfeff
-  );
+/**
+ * Tegn som aldri skal stå i en sitert, ubetrodd tekst, bestemt av Unicode-egenskaper og ikke av en håndskrevet liste (en liste blir alltid utdatert): kontrolltegn (Cc: C0/C1), formattegn (Cf: null-bredde, retningsstyring, myk bindestrek, arabiske/syriske tallformat, tag-tegn m.fl.),
+ * linje- og avsnittsskille (Zl/Zp) og alle «standard-ignorerbare» kodepunkt (Default_Ignorable_Code_Point: bl.a. hangul-fyllere, variasjonsvelgere, kombinerende grafemforbinder og reserverte kodepunkt i de ignorerbare blokkene). Vanlige blanke (Zs, tabulator osv.) fanges av `\s`-sjekken i `toSingleLine`.
+ * De blir til ett mellomrom. Kjent kosmetisk virkning: ZWJ og variasjonsvelgere fjernes også, så en sammensatt emoji deles i enkeltsymboler; teksten er en sitert, ubetrodd kant og skal ikke bære skjulte tegn.
+ */
+const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+/** U+2800 (blankt blindeskrift-mønster) ser blankt ut, men er et symbol (So) og dermed verken kontroll-, format-, blankt eller standard-ignorerbart: det tas med som eneste enkelttegn. */
+const BRAILLE_PATTERN_BLANK = 0x2800;
+
+function isControlOrFormat(cp: number, ch: string): boolean {
+  return cp === BRAILLE_PATTERN_BLANK || CONTROL_OR_FORMAT.test(ch);
 }
 
 /**
- * Ubetrodd tekst -> EN linje: alle linjeskift, tabulatorer, kontroll-/formattegn og alle slags blanke (inkludert smale/brede mellomrom) blir ett vanlig mellomrom, gjentatte mellomrom slås sammen, og kantene trimmes.
+ * Ubetrodd tekst -> EN linje: alle linjeskift, tabulatorer, kontroll-/formattegn, usynlige (standard-ignorerbare) tegn og alle slags blanke (inkludert smale/brede mellomrom og U+2800) blir ett vanlig mellomrom, gjentatte mellomrom slås sammen, og kantene trimmes.
  * Rekkefølgen bevares; ingen tegn legges til. En avsender kan dermed ikke lage en ny «linje» i varselet som ser ut som Jarvis' egne ord.
  */
 export function toSingleLine(text: string): string {
@@ -64,7 +61,7 @@ export function toSingleLine(text: string): string {
   let pendingSpace = false;
   for (const ch of text) {
     const cp = ch.codePointAt(0) ?? 0;
-    if (isControlOrFormat(cp) || /\s/u.test(ch)) {
+    if (isControlOrFormat(cp, ch) || /\s/u.test(ch)) {
       pendingSpace = out.length > 0;
       continue;
     }
