@@ -15,7 +15,7 @@ import type { HealthState } from "./health-state.ts";
  *
  * WIRING MOT INTEGRASJONSSENTERET (WP-I2a): WIRED bak `JARVIS_CONNECTOR_DEBT_SECTION=on` (AV som standard, DORMANT til eieren slår det på). `apps/api/src/control-center/integration.ts` leser vedlikeholdsjournalen gruppert per
  * `event_kind` (`GROUP BY connector_id, event_kind`, tenant-RLS) og auth-feil gruppert fra revisjonssporet, avbilder `AuditToolRow`/`JobState`/`CONNECTOR_API_FACTS` til `DebtInput` og viser resultatet som en SISTE seksjon `debt`
- * (kun connector-id, tall og minutter). Uten flagget er seksjonslisten uendret (seks seksjoner). Se `docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md`.
+ * (connector-id, tall, minutter og statiske visningsnavn, aldri tekst fra databasen). Uten flagget er seksjonslisten uendret (seks seksjoner). Se `docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md`.
  */
 
 export const DEBT_EVENT_KINDS = ["incident", "credential_rotation", "api_change", "manual_fix", "upgrade", "outage", "other"] as const;

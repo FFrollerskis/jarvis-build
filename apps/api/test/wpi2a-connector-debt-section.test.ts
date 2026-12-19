@@ -214,7 +214,7 @@ describe("connectorDebtInput: hver avbildningsregel", () => {
   });
 });
 
-describe("buildDebtSection: seksjonen er rangert, kun id-er, tall og minutter, og ærlig om det den ikke vet", () => {
+describe("buildDebtSection: seksjonen er rangert, har kun id-er, statiske navn, tall og minutter, og er ærlig om det den ikke vet", () => {
   const input = (over: Partial<ConnectorDebtMeasures>) => computeConnectorDebt(connectorDebtInput(measures(over)));
   const ok = auditRow("github.read_issues", { auth_failures_7d: 0 });
   const HIGH = input({

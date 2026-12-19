@@ -31,8 +31,8 @@ import { HOUR_MS, ageMs, bySeverityThenLabel, countsNo, globalRows, joinFact, re
  * tilbys IKKE frys (det ville også stanset nødbryteren og interne lesinger); da tilbys tilbakekall av leverandør-credentialen i stedet, som kun stanser leverandørhandlingene.
  *
  * CONNECTOR-GJELD (WP-I2a, DORMANT bak `JARVIS_CONNECTOR_DEBT_SECTION=on`): med flagget får senteret en SISTE seksjon `debt` (ren lesemodell fra `@jarvis/connector-sdk`: `computeConnectorDebt`). Den leser vedlikeholdsjournalen gruppert per
- * hendelsestype og auth-feil gruppert fra revisjonssporet (begge tenant-RLS, kun lesing), avbilder det senteret allerede måler til `DebtInput` (en faktor uten måling er ukjent, aldri 0) og viser kun connector-id, tall og minutter -
- * aldri `recorded_by`, aldri feiltekst. Uten flagget er senteret byte-likt WP-H0: seks seksjoner og ingen ekstra spørring.
+ * hendelsestype og auth-feil gruppert fra revisjonssporet (begge tenant-RLS, kun lesing), avbilder det senteret allerede måler til `DebtInput` (en faktor uten måling er ukjent, aldri 0) og viser connector-id, tall, minutter og statiske visningsnavn -
+ * aldri `recorded_by`, aldri feiltekst, aldri tekst fra databasen. Uten flagget er senteret byte-likt WP-H0: seks seksjoner og ingen ekstra spørring.
  */
 
 /** Eldre enn dette er en «i orden»-måling ikke lenger bevis (helsesveipen kjører daglig). */
@@ -604,7 +604,7 @@ function debtItem(d: ConnectorDebt, label: string): ControlItem {
     // Gjeld er rådgivende, aldri en driftsfeil: høy = WARN (aldri FAIL); for lite målt = UNKNOWN; resten OK.
     status: d.level === "high" ? "WARN" : d.level === "unknown" ? "UNKNOWN" : "OK",
     detail_no: `${d.recommendation_no}${measuredText !== "" ? ` Målt: ${measuredText}.` : ""}${unmeasuredText !== "" ? ` Ikke målt: ${unmeasuredText}.` : ""}`,
-    // KUN connector-id, nivå, tall og minutter/timer: aldri `recorded_by`/`maintenance_owner`, aldri feiltekst eller journalens `reason`.
+    // KUN connector-id, nivå, tall og minutter/timer i faktaene (elementets navn er connectorens statiske visningsnavn): aldri `recorded_by`/`maintenance_owner`, aldri feiltekst eller journalens `reason`.
     facts: {
       debt_level: d.level,
       debt_score: d.score,
@@ -635,7 +635,7 @@ export interface DebtSectionInput {
   nowIso: string;
 }
 
-/** Den SISTE seksjonen `debt`: rangert (høyest gjeld først, ukjent sist), kun connector-id, tall og minutter/timer. Gjeld er et grovt sorteringsverktøy for vedlikeholdsbudsjettet, ikke en dom (se `debt.ts`). */
+/** Den SISTE seksjonen `debt`: rangert (høyest gjeld først, ukjent sist), med connector-id, tall, minutter/timer og statiske visningsnavn (aldri tekst fra databasen). Gjeld er et grovt sorteringsverktøy for vedlikeholdsbudsjettet, ikke en dom (se `debt.ts`). */
 export function buildDebtSection(input: DebtSectionInput): ControlSection {
   const labelById = new Map(input.entries.map((e) => [e.debt.connector_id, e.label] as [string, string]));
   const summary = summarizeConnectorDebt(input.entries.map((e) => e.debt));
