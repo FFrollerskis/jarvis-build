@@ -122,7 +122,7 @@ function presentations(spaces: readonly OwnerUiSpace[]): Readonly<Record<string,
         { name: "event_type", kind: "enum", label_no: "Hendelsestype", required: true, options_by: { field: "source", map: eventTypesBySource() } },
         {
           name: "filter", kind: "json", label_no: "Filter (JSON)", required: false, max_length: 2000,
-          help_no: "Lukket filter, tomt = {}. Hjem: {\"entities\":[{\"entity_id\":\"binary_sensor.eksempel\",\"role\":\"door\"}]} (roller: door, window, garage_door, gate, opening, leak, alarm, power; power krever limit_w). Kamera: {} eller {\"night_hours_utc\":{\"start\":22,\"end\":6}}. Helse: {\"person_id\":\"<din egen person-id>\"}. Hendelser: {}."
+          help_no: "Lukket filter, tomt = {}. Hjem: {\"entities\":[{\"entity_id\":\"binary_sensor.eksempel\",\"role\":\"door\"}]} (roller: door, window, garage_door, gate, opening, leak, alarm, power; power krever limit_w). Kamera: {} eller {\"night_hours_utc\":{\"start\":22,\"end\":6}}. Helse: {\"person_id\":\"DIN-EGEN-PERSON-ID\"}. Hendelser: {}."
         },
         { name: "enabled", kind: "boolean", label_no: "På", required: false, default: true }
       ],

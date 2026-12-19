@@ -1,7 +1,7 @@
 import { OWNER_UI_SURFACE_IDS, type OwnerUiSurfaceId } from "./contract.ts";
 
 /**
- * WP-UI1 (UI1a): flaggene for eier-flaten. FAIL-CLOSED parser (REN: miljøet kommer kun som parameter, aldri fra prosessmiljøet; en vakttest låser at filen aldri nevner `process`):
+ * WP-UI1 (UI1a): flaggene for eier-flaten. FAIL-CLOSED parser (REN: miljøet kommer kun som parameter, aldri fra det globale miljøet; en vakttest låser det):
  *   - `JARVIS_OWNER_UI` slår på flaten KUN med den eksakte verdien `on` (ikke `ON`, `true`, `1` eller ` on `). En ikke-tom verdi som ikke er `on`/`off` meldes (`invalid_flag`) og tolkes som AV: aldri en stille aktivering.
  *   - `JARVIS_OWNER_UI_SURFACES` er en kommaliste av flate-id-er. Tom/usatt = INGEN flate (siden viser «ingen flater aktivert»). `*` og `all` finnes ikke: en ukjent id (også skrivefeil og storbokstaver) ignoreres og meldes i oppstartsloggen.
  *   - Uten hovedbryteren leses ikke flatelisten.

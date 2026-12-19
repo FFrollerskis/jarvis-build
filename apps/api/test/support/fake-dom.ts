@@ -217,7 +217,7 @@ export interface FetchCall { path: string; body: Record<string, unknown> }
 export type FetchRoute = (call: FetchCall) => { status?: number; body: unknown } | undefined;
 /** WP-UI1 (tillegg): et skriptet svar som i tillegg kan være `networkError` (får `fetch` til å avvises, som et brutt nett) eller `hang` (en forespørsel som aldri svarer: tidsavbrudd). `FetchRoute` er uendret; `runPage` tar imot begge former. */
 export type FetchAnswer = { status?: number; body: unknown } | { networkError: true } | { hang: true };
-export type ScriptedFetchRoute = (call: FetchCall) => FetchAnswer | undefined;
+export type ScriptedFetchRoute = (call: FetchCall) => FetchAnswer | undefined | Promise<FetchAnswer | undefined>;
 
 /** Adressen siden står på. Den er statisk (som før) med mindre `runPage` får `trackLocation`: da oppdaterer `history.replaceState` den, slik at en test kan se hva som står i adresselinjen etterpå. */
 export interface PageLocation { search: string; pathname: string; hash: string; origin: string; protocol: string; hostname: string; host: string }
@@ -266,7 +266,7 @@ export function runPage(
     const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const call = { path, body };
     fetchCalls.push(call);
-    const answer = route(call) ?? { status: 404, body: { error: "no_route_in_test" } };
+    const answer = (await route(call)) ?? { status: 404, body: { error: "no_route_in_test" } };
     if ("networkError" in answer) throw new TypeError("Failed to fetch");
     if ("hang" in answer) return new Promise<never>(() => undefined);
     const status = answer.status ?? 200;
