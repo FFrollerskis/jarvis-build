@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { productionDefinitions } from "./support/production-registry.ts";
 import { SF6_OWNER_PERSON, SF6_OWNER_TENANT, startRig, type Rig } from "./support/secfix6-harness.ts";
 
 /**
@@ -282,6 +283,55 @@ describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", 
     expect(weak.body["error"]).toBe("step_up_required");
     expect(touchedRecoveryTables(pool.sql)).toBe(false);
     await rig.post("/infra/execution/mutate", body("owner-signed"));
+    expect(touchedRecoveryTables(pool.sql)).toBe(true);
+  });
+});
+
+describe("R8a: gjenoppretting av en permanent branch-sletting krever step-up, hentet fra den ekte verktøydefinisjonen", () => {
+  // Her er `gateway.get` de REELLE produksjonsdefinisjonene (ikke en test-dobbel som påstår at kravet finnes), så ruten bare kan kreve step-up når `github.delete_branch` selv bærer `step_up_required`.
+  const definitions = new Map(productionDefinitions().map((d) => [`${d.tool_id}.${d.action}`, d]));
+  const pool = poolSpy();
+  const gateway = { get: (tool: string, action: string) => definitions.get(`${tool}.${action}`), execute: vi.fn(async () => ({ ok: false as const, reason: "not_available" })) };
+  let rig: Rig;
+  beforeEach(async () => {
+    pool.connect.mockClear(); pool.sql.length = 0;
+    rig ??= await track({ incidents: { service: {}, deployments: {}, gateway, infraGate: {}, pool } });
+  });
+  const recovery = (token: string, action: string): Record<string, unknown> =>
+    ({ grant_token: token, tool_id: "github", action, idempotency_key: "recovery-key-gh-0001", parameters: { repo: "acme/app", branch: "feature-x" } });
+
+  it("definisjonen er klasse D med step_up_required (kilden til kravet)", () => {
+    const def = definitions.get("github.delete_branch");
+    expect(def?.capability_class).toBe("D");
+    expect(def?.step_up_required).toBe(true);
+  });
+
+  it("en eier-økt uten enhetssignatur får 403 step_up_required før journalen røres", async () => {
+    const r = await rig.post("/infra/recovery/attempt", recovery("owner-active", "delete_branch"));
+    expect({ status: r.status, error: r.body["error"] }).toEqual({ status: 403, error: "step_up_required" });
+    expect(touchedRecoveryTables(pool.sql)).toBe(false);
+  });
+
+  it("en eier-økt fra tale (signert, men ikke en eier-kanal) får 403 step_up_required før journalen røres", async () => {
+    const r = await rig.post("/infra/recovery/attempt", recovery("owner-voice", "delete_branch"));
+    expect({ status: r.status, error: r.body["error"] }).toEqual({ status: 403, error: "step_up_required" });
+    expect(touchedRecoveryTables(pool.sql)).toBe(false);
+  });
+
+  it("en annen person enn eieren får 403 owner_required før journalen røres", async () => {
+    const r = await rig.post("/infra/recovery/attempt", recovery("member-signed", "delete_branch"));
+    expect({ status: r.status, error: r.body["error"] }).toEqual({ status: 403, error: "owner_required" });
+    expect(touchedRecoveryTables(pool.sql)).toBe(false);
+  });
+
+  it("en signert eier-økt fra en eier-kanal når gjenopprettingen", async () => {
+    await rig.post("/infra/recovery/attempt", recovery("owner-signed", "delete_branch"));
+    expect(touchedRecoveryTables(pool.sql)).toBe(true);
+  });
+
+  it("kontroll: en handling uten step-up-krav i definisjonen (github.create_branch, klasse B) stoppes ikke av step-up på ruten", async () => {
+    expect(definitions.get("github.create_branch")?.step_up_required).not.toBe(true);
+    await rig.post("/infra/recovery/attempt", recovery("owner-active", "create_branch"));
     expect(touchedRecoveryTables(pool.sql)).toBe(true);
   });
 });

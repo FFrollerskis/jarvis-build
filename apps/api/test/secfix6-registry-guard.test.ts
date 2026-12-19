@@ -43,7 +43,6 @@ const STEP_UP_EXEMPT_CLASS_D: Readonly<Record<string, string>> = {
   "drive.update_permission": EXTERNAL_EFFECT,
   "drive.delete_permission": EXTERNAL_EFFECT,
   "github.merge_pr": EXTERNAL_EFFECT,
-  "github.delete_branch": EXTERNAL_EFFECT,
   "mcp_zapier.call_tool": EXTERNAL_EFFECT,
   "home-assistant.lock_set": LEGACY_HOME,
   "home-assistant.alarm_set": LEGACY_HOME,
@@ -84,6 +83,22 @@ describe("A (R8a): hver klasse D-definisjon har step-up eller en begrunnet unnta
       expect(def?.step_up_required, k).toBe(true);
       expect(STEP_UP_EXEMPT_CLASS_D[k], k).toBeUndefined();
     }
+  });
+
+  it("`github.delete_branch` (permanent sletting) har `step_up_required` og står ikke på unntakslisten", () => {
+    const def = classD.find((d) => key(d) === "github.delete_branch");
+    expect(def, "github.delete_branch").toBeDefined();
+    expect(def?.step_up_required).toBe(true);
+    expect(STEP_UP_EXEMPT_CLASS_D["github.delete_branch"]).toBeUndefined();
+  });
+
+  it("unntakslisten er festet: 23 oppføringer (8 sikkerhetsbrytere, 8 eksterne effekter, 2 gamle hjem-definisjoner, 5 kommunikasjon). Et nytt unntak er en bevisst beslutning, ikke en stille utvidelse", () => {
+    const reasons = Object.values(STEP_UP_EXEMPT_CLASS_D);
+    expect(reasons).toHaveLength(23);
+    expect(reasons.filter((r) => r === KILL_SWITCH)).toHaveLength(8);
+    expect(reasons.filter((r) => r === EXTERNAL_EFFECT)).toHaveLength(8);
+    expect(reasons.filter((r) => r === LEGACY_HOME)).toHaveLength(2);
+    expect(reasons.filter((r) => r === COMMS_OWNER_ONLY)).toHaveLength(5);
   });
 });
 

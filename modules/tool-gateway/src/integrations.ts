@@ -1685,6 +1685,8 @@ export function firstWaveTools(
       tool_id: "github", action: "delete_branch", description: "Slett en branch PERMANENT (main/master/production strukturelt nektet)",
       input_schema: record({ repo: z.string(), branch: z.string() }), capability_class: "D",
       scopes: ["repo:write"], reversible: true,
+      // WP-SECFIX6 (R8a): permanent sletting krever en enhetssignert eier-økt (`ownerStepUpDenial`) i selve definisjonen, også via `/infra/recovery/attempt` (gjenoppretting av en slettet branch er skrivende mot leverandøren).
+      step_up_required: true,
       rollback_procedure: "gjenopprett branchen fra sha-en get_branch (preflight) fanget FØR sletting, via github.create_branch",
       idempotent_external: false, timeout_ms: 10_000, rate_limit_per_minute: 10,
       credential_ref: "JARVIS_GITHUB_TOKEN", output_trust: "internal", transport: transport("github"),

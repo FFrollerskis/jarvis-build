@@ -127,7 +127,7 @@ Cloudflare List Members-/list roles-tillatelsen, purge-maksimum og 90-dagers rot
 2. GitHub: transporten gjentar aldri selv en mutasjon ved 5xx (D-392/JARVIS-018, `isRetrySafeStatus`), men en 5xx på en mutasjon kastes som en vanlig feil og MERKES IKKE `outcome_unknown` (kun gateway-tidsavbrudd og transporter som selv sier `outcome_unknown:` gir ukjent utfall, `gateway.ts`).
    Handlinger uten leverandør-idempotens (`create_issue`, `comment_on_issue`, rerun/cancel/dispatch) kan derfor i teorien dobbeltutføres hvis en KALLER prøver på nytt uten å avstemme mot GitHub. Manifestet erklærer kontrakten (`reconcile_before_retry`) og navngir gapet i
    `idempotency.retry_semantics.note`. Kittet har nå sjekken `errors.write_5xx_is_outcome_unknown` og fakeen modellerer kontrakten - men fakeen er laget fra manifestet; den ekte transportens 5xx-oppførsel er uendret og ubevist (samme åpne punkt som WP-K 018: HTTP 5xx-svar er ikke dekket).
-3. GitHub: de eldre klasse D-handlingene `merge_pr` og `delete_branch` mangler `step_up_required` (allerede kjent i lukkingsmatrisen, UA-5).
+3. GitHub: den eldre klasse D-handlingen `merge_pr` mangler `step_up_required` (allerede kjent i lukkingsmatrisen, UA-5). `delete_branch` har det siden WP-SECFIX6 (R8a).
 4. De to klasse D-handlingene uten komplett kjede (`mcp_zapier.call_tool`, `microsoft_outlook.send_mail`) er `deferred` i skeletonene og regnes som `gap` i akseptansen (utilgjengelige under håndhevelse, jf. `EXPECTED_DEFERRED` i `modules/tool-gateway/test/part3-class-d-pipeline.test.ts`; `derive.test.ts` speiler listen, så en ny klasse D-handling uten kjede gjør testen rød).
 
 ## 5. Kontraktstest-kittet
