@@ -967,14 +967,27 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
 
 describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning, ingen automatisk gjenutførelse)", () => {
   /** En kraftig suggest-situasjon der claimen er satt men aldri fullført: nøyaktig det en krasj midt i en ACT etterlater. */
-  async function crashedClaim(minutesAgo: number, i = 1, tenantId: string = TENANT_A): Promise<string> {
+  async function crashedClaim(minutesAgo: number, i = 1, tenantId: string = TENANT_A, claimName = "crashed"): Promise<string> {
     const { situation } = await db.engine.evaluateCandidate(tenantId, SPACE, { domain: "pipeline", detection_key: `sf9-stuck:${i}`, priority: "high", confidence: 0.9, reason: `Sak ${i}` }, nowBase + i);
     await sql(
       `UPDATE situations SET act_claimed_at = now() - make_interval(mins => $3::integer), act_idempotency_key = $4, act_operation_fingerprint = 'fp-sf9', act_notify_message = 'm' WHERE tenant_id = $1 AND situation_id = $2`,
-      [tenantId, situation.situation_id, minutesAgo, `situation:${situation.situation_id}:crashed`]
+      [tenantId, situation.situation_id, minutesAgo, `situation:${situation.situation_id}:${claimName}`]
     );
     return situation.situation_id;
   }
+  /** En NY claim på en situasjon som eieren har frigjort: samme claim-nøkkel som før (auto-ACT-nøkkelen er deterministisk per situasjon), men et nytt claim-tidspunkt. */
+  async function claimAgain(situationId: string, minutesAgo: number, claimName: string): Promise<void> {
+    await sql(
+      `UPDATE situations SET act_claimed_at = now() - make_interval(mins => $2::integer), act_idempotency_key = $3, act_operation_fingerprint = 'fp-sf9', act_notify_message = 'm' WHERE situation_id = $1`,
+      [situationId, minutesAgo, `situation:${situationId}:${claimName}`]
+    );
+  }
+  /** Claimens tidsstempel slik databasen selv skriver det (UTC, mikrosekunder, ingen JS-avrunding): den delen av varselnøkkelen som skiller to claims med samme nøkkel. */
+  const stampOf = async (situationId: string): Promise<string> =>
+    String((await sql(`SELECT to_char(act_claimed_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"."US') AS stamp FROM situations WHERE situation_id = $1`, [situationId]))[0]!["stamp"]);
+  const stuckKeyOf = async (situationId: string, claimName = "crashed"): Promise<string> => `${STUCK_ACT_KEY_PREFIX}${situationId}:situation:${situationId}:${claimName}:${await stampOf(situationId)}`;
+  const stuckKeys = async (): Promise<string[]> =>
+    (await sql(`SELECT idempotency_key FROM tool_executions WHERE tenant_id = $1 AND idempotency_key LIKE $2 ORDER BY idempotency_key`, [TENANT_A, `${STUCK_ACT_KEY_PREFIX}%`])).map((r) => String(r["idempotency_key"]));
   const stuckMessages = (gw: Gw): string[] => gw.telegram.messages.filter((m) => m.includes("henger"));
 
   it("etter fristen får eieren ETT varsel (situasjon + domene), uten at noe utføres eller frigjøres; samme claim varsles aldri to ganger", async () => {
@@ -1027,11 +1040,54 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
   it("fremmed bevis under varselnøkkelen er fail-closed: ingen sending, mismatch", async () => {
     const gw = db.newGateway();
     const id = await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 5);
-    await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'email', 'send', 'succeeded')`, [TENANT_A, `${STUCK_ACT_KEY_PREFIX}${id}:situation:${id}:crashed`]);
+    await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'email', 'send', 'succeeded')`, [TENANT_A, await stuckKeyOf(id)]);
     const r = await deliver(gw);
     expect(r.evidence_mismatch).toBe(1);
     expect(stuckMessages(gw)).toEqual([]);
   });
+
+  it("varselnøkkelen er bundet til selve claimen: prefiks, situasjon, claim-nøkkel og claimens tidsstempel i mikrosekunder (skrevet av databasen), godt under lengdegrensen", async () => {
+    const gw = db.newGateway();
+    const id = await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 5, 1, TENANT_A, "auto-act");
+    await deliver(gw);
+    const stamp = await stampOf(id);
+    expect(stamp).toMatch(/^\d{8}T\d{6}\.\d{6}$/);
+    const keys = await stuckKeys();
+    expect(keys).toEqual([`${STUCK_ACT_KEY_PREFIX}${id}:situation:${id}:auto-act:${stamp}`]);
+    expect(keys[0]!.length).toBeLessThan(200);
+  }, 120_000);
+
+  it("samme claim varsles kun én gang over mange leveringssykluser (også etter at bevisraden finnes)", async () => {
+    const gw = db.newGateway();
+    await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 5);
+    expect((await deliver(gw)).stuck_notices).toBe(1);
+    for (let cycle = 0; cycle < 4; cycle += 1) expect((await deliver(gw)).stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toHaveLength(1);
+    expect(await stuckKeys()).toHaveLength(1);
+  }, 120_000);
+
+  it("auto-ACT-nøkkelen er deterministisk: når eieren har frigjort claimen og en NY claim med SAMME nøkkel henger, kommer et NYTT varsel (to varsler, to ulike nøkler), og hver claim varsles likevel bare én gang", async () => {
+    const gw = db.newGateway();
+    const id = await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 90, 1, TENANT_A, "auto-act");
+    const firstKey = await stuckKeyOf(id, "auto-act");
+    await deliver(gw);
+    expect(stuckMessages(gw)).toHaveLength(1);
+    expect(await stuckKeys()).toEqual([firstKey]);
+    // eieren frigjør claimen (ingen bevis for at handlingen ble utført); claimen er borte, og ingen varsler følger
+    await db.engine.releaseStuckActClaim(TENANT_A, SPACE, id, owner());
+    expect((await deliver(gw)).stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toHaveLength(1);
+    // en ny claim med SAMME nøkkel, et nytt claim-tidspunkt og en ny hengning
+    await claimAgain(id, STUCK_ACT_NOTICE_AFTER_MINUTES + 45, "auto-act");
+    const secondKey = await stuckKeyOf(id, "auto-act");
+    expect(secondKey).not.toBe(firstKey);
+    expect((await deliver(gw)).stuck_notices).toBe(1);
+    expect(stuckMessages(gw)).toHaveLength(2);
+    expect(await stuckKeys()).toEqual([firstKey, secondKey].sort());
+    // og begge claims er nå varslet nøyaktig én gang
+    expect((await deliver(gw)).stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toHaveLength(2);
+  }, 120_000);
 
   it("et pauset domene varsles ikke før pausen er opphevet; en fullført eller frigjort claim varsles aldri", async () => {
     const gw = db.newGateway();

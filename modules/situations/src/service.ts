@@ -1824,22 +1824,23 @@ export class SituationEngine {
   }
 
   /**
-   * WP-SECFIX9 (T5, INFO): en ACT-claim uten `act_result` etter `STUCK_ACT_NOTICE_AFTER_MINUTES` minutter (en krasj midt i en ACT) henger ikke lenger stille: eieren får ÉN melding per claim (nøkkelen er bundet til situasjonen og claim-nøkkelen).
+   * WP-SECFIX9 (T5, INFO): en ACT-claim uten `act_result` etter `STUCK_ACT_NOTICE_AFTER_MINUTES` minutter (en krasj midt i en ACT) henger ikke lenger stille: eieren får ÉN melding per claim. Nøkkelen er bundet til situasjonen, claim-nøkkelen OG claimens tidsstempel
+   * (databasens tekst, mikrosekunder, ingen JS-avrunding): auto-ACT-nøkkelen er deterministisk per situasjon, så en ny claim etter at eieren har frigjort den forrige har samme claim-nøkkel, men et nytt tidsstempel og dermed et nytt varsel.
    * INGEN automatisk gjenutførelse og ingen frigjøring her (kun `releaseStuckActClaim`, kun eier, kun uten bevis). Teksten har kun situasjons-id og domene, aldri situasjonens tekst.
    */
   private async deliverStuckActNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
     const stuck = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT situation_id, domain, act_idempotency_key FROM situations
+        `SELECT situation_id, domain, act_idempotency_key, to_char(act_claimed_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"."US') AS claim_stamp FROM situations
          WHERE tenant_id = $1 AND memory_space_id = $2 AND act_idempotency_key IS NOT NULL AND act_result IS NULL
            AND act_claimed_at IS NOT NULL AND act_claimed_at < now() - make_interval(mins => $3::integer)
          ORDER BY act_claimed_at ASC LIMIT 100`,
         [tenantId, memorySpace, STUCK_ACT_NOTICE_AFTER_MINUTES]
       );
-      return rows as Array<{ situation_id: string; domain: string; act_idempotency_key: string }>;
+      return rows as Array<{ situation_id: string; domain: string; act_idempotency_key: string; claim_stamp: string }>;
     });
     if (stuck.length === 0) return;
-    const keyOf = (row: { situation_id: string; act_idempotency_key: string }): string => `${STUCK_ACT_KEY_PREFIX}${row.situation_id}:${row.act_idempotency_key}`;
+    const keyOf = (row: { situation_id: string; act_idempotency_key: string; claim_stamp: string }): string => `${STUCK_ACT_KEY_PREFIX}${row.situation_id}:${row.act_idempotency_key}:${row.claim_stamp}`;
     const evidenceByKey = await this.readNoticeEvidence(tenantId, memorySpace, stuck.map(keyOf));
     for (const row of stuck) {
       if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
