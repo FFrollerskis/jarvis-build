@@ -1,0 +1,238 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadManifest } from "../lib/manifest.mjs";
+import { proposalState } from "../lib/ci-proposal.mjs";
+import { checkWorkflowContract, gitleaksInstallRun, githubTreeProblems, stepsAgainstReal } from "../lib/workflow.mjs";
+import { sub } from "./helpers.mjs";
+
+/**
+ * WP-OPS2b (B3): arbeidsflyt-kontrakten. Lead-valg (OPS2b pkt 2): `ci.yml` er KUN et forslag (`ops/ci/ci.yml.proposed`); den ekte `.github/workflows/ci.yml` er uendret.
+ * Vakten leser tekst linje for linje (ingen YAML-avhengighet), validerer forslaget (eller den ekte filen hvis eieren har tatt forslaget i bruk), og viser at den ekte filen er uendret ved at forslaget er
+ * NØYAKTIG det generatoren lager av den. Hver egenskap har en negativ test: en mutert kopi av forslaget må gi nettopp den feilkoden.
+ */
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
+const manifest = loadManifest(join(ROOT, "config/ci/gates.json"));
+const pins = JSON.parse(read("config/ci/pins.json"));
+const REAL = read(".github/workflows/ci.yml");
+const PROPOSAL = read("ops/ci/ci.yml.proposed");
+const problemsOf = (text) => checkWorkflowContract(text, { manifest, pins });
+
+const CK = pins.actions["actions/checkout"].sha;
+const PNPM = pins.actions["pnpm/action-setup"].sha;
+const NODE = pins.actions["actions/setup-node"].sha;
+const SHA = pins.tools.gitleaks.sha256;
+
+const flipLast = (hex) => hex.slice(0, -1) + (hex.endsWith("c") ? "d" : "c");
+const LINT = "      - name: Lint\n        run: pnpm ci:gates --only lint\n\n";
+const TYPECHECK = "      - name: Typecheck\n        run: pnpm ci:gates --only typecheck\n\n";
+
+describe("kontrakten: forslaget og den ekte filen", () => {
+  const state = proposalState(REAL, PROPOSAL, manifest, pins);
+
+  it("forslaget oppfyller hele kontrakten (ingen brudd)", () => {
+    expect(problemsOf(PROPOSAL)).toEqual([]);
+  });
+
+  it("forslaget er NØYAKTIG det generatoren lager av dagens ci.yml (eller eieren har tatt det i bruk): aldri foreldet", () => {
+    expect(["current", "adopted"], "regenerer med: node ops/ci/propose-ci.mjs --write").toContain(state);
+  });
+
+  it("den ekte ci.yml er uendret: fortsatt flytende @v4, ingen timeout, ingen portsteg (med mindre forslaget er tatt i bruk)", () => {
+    if (state === "adopted") {
+      expect(problemsOf(REAL)).toEqual([]);
+      return;
+    }
+    expect(REAL).toContain("actions/checkout@v4");
+    expect(REAL).not.toContain("timeout-minutes");
+    expect(REAL).not.toContain("ci:gates");
+    expect(REAL).not.toContain("persist-credentials");
+    expect(REAL.split("\n")).toHaveLength(111);
+    expect(problemsOf(REAL).length).toBeGreaterThan(10);
+  });
+
+  it("forslag = dagens ci.yml + nøyaktig de nye stegene (ingenting droppet, ingenting annet lagt til)", () => {
+    // Når eieren har tatt forslaget i bruk (state adopted) finnes det ikke lenger en «dagens ci.yml» å sammenligne mot; da er likheten selv beviset.
+    if (state === "adopted") expect(REAL).toBe(PROPOSAL);
+    else expect(stepsAgainstReal(REAL, PROPOSAL, manifest)).toEqual([]);
+  });
+
+  it(".github/ inneholder kun workflows/ci.yml (ingen andre arbeidsflyter, ingen CODEOWNERS, ingen handlinger)", () => {
+    const walk = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+    expect(githubTreeProblems(walk(".github"))).toEqual([]);
+    expect(githubTreeProblems([".github/workflows/ci.yml", ".github/workflows/other.yml"])).toEqual(["github_file_not_allowed:.github/workflows/other.yml"]);
+    expect(githubTreeProblems([".github/CODEOWNERS", ".github/workflows/ci.yml"])).toEqual(["github_file_not_allowed:.github/CODEOWNERS"]);
+    expect(githubTreeProblems([])).toEqual(["github_file_missing:.github/workflows/ci.yml"]);
+  });
+});
+
+describe("kontrakten: paritet mot config/ci/gates.json", () => {
+  const callsIn = (text) => [...text.matchAll(/^ {8}run: pnpm ci:gates --only ([a-z0-9-]+)$/gm)].map((m) => m[1]);
+
+  it("hver port med jobb står nøyaktig én gang som `pnpm ci:gates --only <id>`, og ingen port uten jobb står der", () => {
+    const wanted = manifest.gates.filter((g) => g.job !== null).map((g) => g.id).sort();
+    expect(callsIn(PROPOSAL).sort()).toEqual(wanted);
+    expect(wanted).toHaveLength(10);
+    expect(callsIn(PROPOSAL)).not.toContain("test-system");
+    expect(manifest.gates.find((g) => g.id === "test-system").job).toBeNull();
+  });
+
+  it("rekkefølgen i hver jobb følger manifestet", () => {
+    const text = PROPOSAL;
+    const at = (id) => text.indexOf(`--only ${id}\n`);
+    const build = manifest.gates.filter((g) => g.job === "build-test").map((g) => at(g.id));
+    expect([...build].sort((a, b) => a - b)).toEqual(build);
+    expect(build.every((n) => n > 0)).toBe(true);
+  });
+
+  it("de tre jobbnavnene er uendret, slik at ruleset-main.draft.json ikke må endres", () => {
+    const ruleset = JSON.parse(read("ops/security/github-governance/ruleset-main.draft.json"));
+    const required = JSON.stringify(ruleset).match(/"context"\s*:\s*"([^"]+)"/g)?.map((s) => s.split('"')[3]) ?? [];
+    expect(required.sort()).toEqual(["build-test", "gitleaks", "windows-git-auth"]);
+    expect(Object.keys(manifest.jobs).sort()).toEqual(required.sort());
+    expect(ruleset.enforcement).toBe("disabled");
+  });
+
+  it("gitleaks-nedlastingen er verifisert med sha256sum -c mot den pinnede sjekksummen fra utgiverens egen fil", () => {
+    expect(PROPOSAL).toContain(`echo "${SHA}  gitleaks.tar.gz" | sha256sum -c -`);
+    expect(PROPOSAL).toContain(pins.tools.gitleaks.url);
+    expect(gitleaksInstallRun(pins)).toContain("sha256sum -c -");
+    expect(PROPOSAL).toContain(`gitleaks_${pins.tools.gitleaks.version}_linux_x64.tar.gz`);
+    expect(pins.tools.gitleaks.source).toContain("sjekksumfil");
+  });
+
+  it("hver uses: er pinnet til 40 hex med versjonskommentar og lik pins.json; ingen andre handlinger", () => {
+    const uses = [...PROPOSAL.matchAll(/^\s*- uses: (\S+)$|^\s*- uses: (\S+) # (\S+)$/gm)];
+    const lines = PROPOSAL.split("\n").filter((l) => /- uses: /.test(l));
+    expect(lines).toHaveLength(9);
+    for (const l of lines) {
+      const m = /- uses: ([^@\s]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/.exec(l);
+      expect(m, l).not.toBeNull();
+      expect(pins.actions[m[1]]).toEqual(expect.objectContaining({ sha: m[2], version: m[3] }));
+    }
+    expect(Object.keys(pins.actions).sort()).toEqual(["actions/checkout", "actions/setup-node", "pnpm/action-setup"]);
+    expect(uses.length).toBeGreaterThan(0);
+  });
+});
+
+describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslaget)", () => {
+  const cases = [
+    ["trigger: ekstra gren", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), ["trigger_mismatch"]],
+    ["trigger: pull_request fjernet", (t) => sub(t, "  pull_request:\n\nconcurrency", "\nconcurrency"), ["trigger_mismatch"]],
+    ["trigger: pull_request_target", (t) => sub(t, "  pull_request:\n\nconcurrency", "  pull_request_target:\n\nconcurrency"), ["trigger_mismatch", "forbidden_pull_request_target"]],
+    ["concurrency avbryter ikke gamle kjøringer", (t) => sub(t, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", "cancel-in-progress: false"), ["concurrency_mismatch"]],
+    ["permissions utvidet på toppnivå", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions:\n  contents: write\n\njobs:"), ["permissions_mismatch"]],
+    ["permissions utvidet i jobb", (t) => sub(t, "    permissions:\n      contents: read\n    steps:", "    permissions:\n      contents: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
+    ["ekstra permission i jobb", (t) => sub(t, "      contents: read\n    steps:", "      contents: read\n      id-token: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
+    ["timeout-minutes mangler", (t) => sub(t, "    timeout-minutes: 150\n", ""), ["job_timeout_missing:build-test"]],
+    ["timeout-minutes avviker fra manifestet", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 151\n"), ["job_timeout_mismatch:build-test"]],
+    ["timeout-minutes er et uttrykk", (t) => sub(t, "    timeout-minutes: 30\n", "    timeout-minutes: ${{ inputs.t }}\n"), ["job_timeout_mismatch:windows-git-auth"]],
+    ["ny jobb", (t) => `${t}\n  extra:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo hi\n`, ["job_unknown:extra", "run_not_allowed:extra:0"]],
+    ["jobb fjernet", (t) => t.slice(0, t.indexOf("  windows-git-auth:")) + t.slice(t.indexOf("  gitleaks:")), ["job_missing:windows-git-auth", "gate_missing:windows-git-auth"]],
+    ["matrise", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    strategy:\n      matrix:\n        os: [a, b]\n"), ["job_key_not_allowed:build-test:strategy"]],
+    ["needs", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    needs: gitleaks\n"), ["job_key_not_allowed:build-test:needs"]],
+    ["services", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    services:\n      pg:\n        image: x\n"), ["job_key_not_allowed:build-test:services"]],
+    ["runs-on endret", (t) => sub(t, "    runs-on: ubuntu-24.04\n    timeout-minutes: 150", "    runs-on: ubuntu-latest\n    timeout-minutes: 150"), ["job_runs_on:build-test"]],
+    ["toppnivå env", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions:\n  contents: read\n\nenv:\n  SOME_FLAG: \"1\"\n\njobs:"), ["top_key_not_allowed:env"]],
+    ["uses uten pinne", (t) => sub(t, `actions/checkout@${CK} # v4.4.0\n        with:\n          # WP-MC6a`, "actions/checkout@v4\n        with:\n          # WP-MC6a"), ["uses_not_pinned:actions/checkout", "uses_version_comment:actions/checkout"]],
+    ["pinnen avviker fra pins.json", (t) => sub(t, CK, flipLast(CK)), ["uses_pin_mismatch:actions/checkout"]],
+    ["pinnen er 39 tegn", (t) => sub(t, `@${CK} #`, `@${CK.slice(0, 39)} #`), ["uses_not_pinned:actions/checkout"]],
+    ["pinnen er stor bokstav", (t) => sub(t, `@${CK} #`, `@${CK.toUpperCase()} #`), ["uses_not_pinned:actions/checkout"]],
+    ["feil versjonskommentar", (t) => sub(t, "# v4.4.0", "# v4.3.9"), ["uses_version_comment:actions/checkout"]],
+    ["versjonskommentar mangler", (t) => sub(t, `actions/setup-node@${NODE} # v4.4.0`, `actions/setup-node@${NODE}`), ["uses_version_comment:actions/setup-node"]],
+    ["ny tredjepartshandling (cache)", (t) => sub(t, "      - name: Install\n", `      - uses: actions/cache@${"a".repeat(40)} # v4.0.0\n\n      - name: Install\n`), ["uses_unknown_action:actions/cache"]],
+    ["ny tredjepartshandling (gitleaks-action)", (t) => sub(t, "      - name: Install\n", `      - uses: gitleaks/gitleaks-action@${"b".repeat(40)} # v2.0.0\n\n      - name: Install\n`), ["uses_unknown_action:gitleaks/gitleaks-action"]],
+    ["lokal handling", (t) => sub(t, "      - name: Install\n", "      - uses: ./.github/actions/x\n\n      - name: Install\n"), ["uses_unknown_action:./.github/actions/x"]],
+    ["docker-handling", (t) => sub(t, "      - name: Install\n", "      - uses: docker://alpine:3.20\n\n      - name: Install\n"), ["uses_unknown_action"]],
+    ["persist-credentials mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "          fetch-depth: 0\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:build-test"]],
+    ["persist-credentials: true", (t) => sub(t, "persist-credentials: false", "persist-credentials: true"), ["checkout_persist_credentials:build-test", "with_not_allowed:actions/checkout:persist-credentials"]],
+    ["persist-credentials mangler (windows)", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]],
+    ["fetch-depth mangler (gitleaks)", (t) => sub(t, "          fetch-depth: 0\n", "", 1), ["checkout_fetch_depth:gitleaks"]],
+    ["fetch-depth mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n", ""), ["checkout_fetch_depth:build-test"]],
+    ["secrets i if", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", "        if: github.event_name == 'pull_request' && secrets.TOKEN != ''\n"), ["forbidden_secrets", "gate_if:dependency-check"]],
+    ["secrets i env", (t) => sub(t, "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n          TOKEN: ${{ secrets.TOKEN }}\n"), ["forbidden_secrets", "gate_env:dependency-check", "expression_not_allowed"]],
+    ["hendelsesnyttelast i run", (t) => sub(t, "        run: pnpm ci:gates --only lint", '        run: echo "${{ github.event.pull_request.title }}"'), ["run_expression:build-test", "forbidden_event_payload", "run_not_allowed:build-test", "gate_missing:lint"]],
+    ["uttrykk i run", (t) => sub(t, "        run: pnpm ci:gates --only typecheck", "        run: pnpm ci:gates --only ${{ matrix.x }}"), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:typecheck"]],
+    ["base-referansen interpolert i run i stedet for env", (t) => sub(t, "        run: pnpm ci:gates --only dependency-check", "        run: JARVIS_CI_BASE_REF=origin/${{ github.base_ref }} pnpm ci:gates --only dependency-check"), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:dependency-check"]],
+    ["env mangler på dependency-check", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", ""), ["gate_env:dependency-check"]],
+    ["if mangler på dependency-check", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", ""), ["gate_if:dependency-check"]],
+    ["port fjernet", (t) => sub(t, LINT, ""), ["gate_missing:lint"]],
+    ["port duplisert", (t) => sub(t, LINT, LINT + LINT), ["gate_duplicate:lint"]],
+    ["port i feil jobb", (t) => sub(t, "        run: pnpm ci:gates --only windows-git-auth", "        run: pnpm ci:gates --only containment"), ["gate_wrong_job:containment", "gate_missing:windows-git-auth"]],
+    ["ukjent port", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates --only nonexistent"), ["gate_unknown:nonexistent", "gate_missing:lint"]],
+    ["feilformet portkall (ekstra flagg)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates --only lint --json"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
+    ["feilformet portkall (uten --only)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
+    ["test-system (kun lokal) i CI", (t) => sub(t, "      - name: Test\n        run: pnpm ci:gates --only test\n", "      - name: Test\n        run: pnpm ci:gates --only test\n\n      - name: System\n        run: pnpm ci:gates --only test-system\n"), ["gate_not_in_ci:test-system"]],
+    ["rekkefølgen avviker fra manifestet", (t) => sub(sub(t, LINT + TYPECHECK, "@@"), "@@", TYPECHECK + LINT), ["gate_order:build-test"]],
+    ["portnavn avviker", (t) => sub(t, "      - name: Lint\n", "      - name: Linting\n"), ["gate_step_name:lint"]],
+    ["legacy-kommando utenfor manifestet (pnpm lint)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm lint"), ["run_not_allowed:build-test", "gate_missing:lint"]],
+    ["vitest direkte i windows-jobben", (t) => sub(t, "        run: pnpm ci:gates --only windows-git-auth", "        run: pnpm exec vitest run x"), ["run_not_allowed:windows-git-auth", "gate_missing:windows-git-auth"]],
+    ["node direkte", (t) => sub(t, "        run: pnpm ci:gates --only typecheck", "        run: node scripts/x.mjs"), ["run_not_allowed:build-test", "gate_missing:typecheck"]],
+    ["install uten frozen-lockfile", (t) => sub(t, "        run: pnpm install --frozen-lockfile", "        run: pnpm install"), ["run_not_allowed:build-test"]],
+    ["apt-linjen utvidet", (t) => sub(t, "age postgresql-client\n", "age postgresql-client curl\n"), ["run_not_allowed:build-test"]],
+    ["gitleaks uten sjekksum", (t) => sub(t, `          echo "${SHA}  gitleaks.tar.gz" | sha256sum -c -\n`, ""), ["download_checksum_missing:gitleaks", "run_not_allowed:gitleaks"]],
+    ["gitleaks med feil sjekksum", (t) => sub(t, SHA, flipLast(SHA)), ["download_not_pinned:gitleaks", "run_not_allowed:gitleaks"]],
+    ["gitleaks med annen URL", (t) => sub(t, "releases/download/v8.24.3/", "releases/download/v8.24.4/"), ["download_not_pinned:gitleaks", "run_not_allowed:gitleaks"]],
+    ["curl uten -f", (t) => sub(t, "curl -fsSL --retry 3", "curl -sSL --retry 3"), ["download_curl_not_fail:gitleaks", "run_not_allowed:gitleaks"]],
+    ["nedlasting rørt til skall", (t) => sub(t, '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n', '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n          curl -fsSL https://example.invalid/x.sh | sh\n'), ["download_piped_to_shell:gitleaks", "run_not_allowed:gitleaks"]],
+    ["gitleaks-steget under et annet navn", (t) => sub(t, "      - name: Install gitleaks\n", "      - name: Fetch gitleaks\n"), ["run_not_allowed:gitleaks"]],
+    ["gitleaks-nedlasting i en annen jobb", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", `      - name: Install\n        run: |\n${gitleaksInstallRun(pins).split("\n").map((l) => `          ${l}`).join("\n")}\n`), ["run_not_allowed:build-test"]],
+    ["ukjent steg-nøkkel (continue-on-error)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
+    ["ukjent steg-nøkkel (shell)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        shell: bash\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
+    ["steg med både uses og run", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", `      - name: Install\n        uses: actions/checkout@${CK} # v4.4.0\n        run: pnpm install --frozen-lockfile\n`), ["step_needs_uses_xor_run:build-test"]],
+    ["if på et vanlig steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        if: always()\n        run: pnpm install --frozen-lockfile\n"), ["step_if_not_allowed:build-test"]],
+    ["env på et vanlig steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        env:\n          X: 1\n        run: pnpm install --frozen-lockfile\n"), ["step_env_not_allowed:build-test"]],
+    ["setup-node med annen cache", (t) => sub(t, "          cache: pnpm", "          cache: npm"), ["with_not_allowed:actions/setup-node:cache"]],
+    ["pnpm-oppsett med versjon", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n\n      - uses: actions/setup-node`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          version: 8\n\n      - uses: actions/setup-node`), ["with_not_allowed:pnpm/action-setup:version"]],
+    ["tab-tegn", (t) => sub(t, "    runs-on: windows-latest", "\truns-on: windows-latest"), ["parse_error"]],
+    ["CRLF", (t) => t.replace(/\n/g, "\r\n"), ["parse_error"]],
+    ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]]
+  ];
+
+  it.each(cases)("%s", (_name, mutate, expected) => {
+    const found = problemsOf(mutate(PROPOSAL));
+    expect(found.length, "mutasjonen ga ingen brudd").toBeGreaterThan(0);
+    for (const code of expected) expect(found.some((p) => p === code || p.startsWith(`${code}:`) || p.startsWith(code)), `${code} mangler i ${JSON.stringify(found)}`).toBe(true);
+    // Mutasjonen skal fanges av den egenskapen den angriper, ikke bare av at filen ikke lar seg lese.
+    if (!expected.includes("parse_error")) expect(found.filter((p) => p.startsWith("parse_error")), `uventet parse_error: ${JSON.stringify(found)}`).toEqual([]);
+  });
+
+  it("alle mutasjonene er forskjellige fra forslaget og hver gir minst ett brudd (ingen tom test)", () => {
+    expect(cases.length).toBeGreaterThanOrEqual(60);
+    for (const [name, mutate] of cases) {
+      const text = mutate(PROPOSAL);
+      expect(text, name).not.toBe(PROPOSAL);
+    }
+  });
+
+  it("den ekte ci.yml (flytende @v4, ingen timeouts) bryter kontrakten på alle punktene forslaget fikser", () => {
+    const found = problemsOf(REAL);
+    for (const code of ["uses_not_pinned:actions/checkout", "job_timeout_missing:build-test", "job_timeout_missing:windows-git-auth", "job_timeout_missing:gitleaks", "checkout_persist_credentials:build-test", "gate_missing:lint", "gate_missing:test", "run_not_allowed:build-test"]) {
+      expect(found.some((p) => p.startsWith(code)), code).toBe(true);
+    }
+  });
+});
+
+describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye stegene", () => {
+  it.each([
+    ["et beholdt steg droppet (Install)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      # Remediering", "      # Remediering"), "steps_differ_from_real:build-test"],
+    ["et ekstra steg som ikke er en port", (t) => sub(t, "      - name: Install\n", "      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n      - name: Install\n"), "steps_differ_from_real:build-test"],
+    ["en beholdt kommando endret", (t) => sub(t, "apt-get install -y age postgresql-client\n", "apt-get install -y age postgresql-client curl\n"), "steps_differ_from_real:build-test"],
+    ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`), "steps_differ_from_real:gitleaks"],
+    ["pnpm-oppsett lagt til i en jobb som ikke er gitleaks", (t) => sub(t, "      - name: Install\n", `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n\n      - name: Install\n`), "steps_differ_from_real:build-test"],
+    ["triggerne endret", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), "top_changed:on"],
+    ["navnet endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), "top_changed:name"],
+    ["concurrency endret", (t) => sub(t, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", "cancel-in-progress: true"), "top_changed:concurrency"],
+    ["runs-on endret", (t) => sub(t, "    runs-on: windows-latest", "    runs-on: windows-2022"), "runs_on_changed:windows-git-auth"],
+    ["ny jobb i forslaget", (t) => `${t}\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n`, "proposal_job_not_in_real:extra"],
+    ["jobb droppet fra forslaget", (t) => t.slice(0, t.indexOf("  windows-git-auth:")) + t.slice(t.indexOf("  gitleaks:")), "real_job_missing_in_proposal:windows-git-auth"]
+  ])("%s", (_name, mutate, code) => {
+    expect(stepsAgainstReal(REAL, mutate(PROPOSAL), manifest)).toContain(code);
+  });
+
+  it("er kun definert mot filen FØR forslaget er tatt i bruk: forslaget mot seg selv er `adopted` for proposalState (likheten er beviset)", () => {
+    expect(proposalState(PROPOSAL, PROPOSAL, manifest, pins)).toBe("adopted");
+  });
+});

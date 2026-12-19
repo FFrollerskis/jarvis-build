@@ -47,6 +47,16 @@ export function seedScripts(root) {
 
 export const PROBES_OK = { non_root: () => true, git_history: () => true, git_base_ref: () => true, tool: () => true };
 
+/** Bytter forekomst nr. `nth` (0-basert) av `from` med `to`. Kaster hvis den ikke finnes: en mutasjon som ikke treffer er en tom test. */
+export function sub(text, from, to, nth = 0) {
+  let at = -1;
+  for (let i = 0; i <= nth; i++) {
+    at = text.indexOf(from, at + 1);
+    if (at === -1) throw new Error(`mutasjonen traff ikke: ${JSON.stringify(from.slice(0, 60))}`);
+  }
+  return text.slice(0, at) + to + text.slice(at + from.length);
+}
+
 /** Fanger skrivinger til en strøm. */
 export function sink() {
   const chunks = [];
