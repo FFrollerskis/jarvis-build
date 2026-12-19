@@ -297,6 +297,23 @@ describe("buildDebtSection: seksjonen er rangert, kun id-er, tall og minutter, o
     expect(s.summary_no).toContain("4 journalhendelser (40 min) står på navn som ikke finnes i registeret og er ikke regnet med.");
   });
 
+  it("journalhendelser på connectorer som ikke er bygget (backlog) står som egen post i sammendraget: aldri stille utelatt og aldri blandet med ukjente navn", () => {
+    const only = section({ notBuilt: { events: 3, minutes: 95 } });
+    expect(only.summary_no).toContain("3 journalhendelser (95 min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.");
+    expect(only.summary_no).not.toContain("ikke finnes i registeret");
+    // begge postene samtidig: hver med sine egne tall (ikke slått sammen)
+    const both = section({ unmatched: { events: 4, minutes: 40 }, notBuilt: { events: 3, minutes: 95 } });
+    expect(both.summary_no).toContain("4 journalhendelser (40 min) står på navn som ikke finnes i registeret og er ikke regnet med.");
+    expect(both.summary_no).toContain("3 journalhendelser (95 min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.");
+    // ingen hendelser (eller feltet utelatt): ingen post
+    for (const none of [section(), section({ notBuilt: { events: 0, minutes: 0 } })]) expect(none.summary_no).not.toContain("ikke er bygget");
+    // posten følger antall hendelser, ikke minutter
+    expect(section({ notBuilt: { events: 2, minutes: 0 } }).summary_no).toContain("2 journalhendelser (0 min) står på connectorer som ikke er bygget (backlog)");
+    // et tall som ikke er regnet med endrer aldri seksjonens status eller radene
+    expect(only.status).toBe(section().status);
+    expect(only.items).toEqual(section().items);
+  });
+
   it("en kilde som ikke kunne leses gjør seksjonen UKJENT (gulv) og står i sammendraget; uten brudd er gulvet OK", () => {
     const s = section({ entries: [{ label: "Notion", debt: LOW }], gaps: ["revisjonssporet (DatabaseError)", "jobbtilstanden (DatabaseError)"] });
     expect(s.status).toBe("UNKNOWN");
@@ -464,6 +481,28 @@ describe("senteret med gjeld PÅ: syv seksjoner, `debt` SIST, de seks første UE
     expect(debt.items.map((i) => i.facts?.["debt_level"])).toEqual(["low", "low", "low"]);
     expect(debt.items.find((i) => i.id === "github")!.facts).toMatchObject({ maintenance_hours_30d: 0, incidents_30d: 0, api_changes_30d: 0 });
     expect(debt.status).toBe("OK");
+  });
+
+  it("journal på en connector som ikke er bygget (backlog): vedlikeholdsseksjonen viser den, gjeldsseksjonen teller den som egen post - og tallene går opp", async () => {
+    const kinds = [...KIND_ROWS, { connector_id: "apple_music", event_kind: "manual_fix", events: 2, minutes: 70 }, { connector_id: "apple_music", event_kind: "incident", events: 1, minutes: 25 }];
+    const base = [...BASE_ROWS, { connector_id: "apple_music", events: 3, minutes: 95, last_at: ago(12 * H), last_kind: "incident", last_by: "person-hemmelig" }];
+    const withBacklog = await build(new ScriptedPool(rulesFor({ kinds, base })), true);
+    const without = await build(new ScriptedPool(rulesFor()), true);
+    const debt = section(withBacklog, "debt");
+    expect(debt.summary_no).toContain("3 journalhendelser (95 min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.");
+    // ukjente navn har fortsatt bare sine egne tall (legacy-tool), og de vurderte radene er identiske med kjøringen uten backlog-hendelser
+    expect(debt.summary_no).toContain("4 journalhendelser (40 min) står på navn som ikke finnes i registeret og er ikke regnet med.");
+    expect(debt.items).toEqual(section(without, "debt").items);
+    expect(debt.items.map((i) => i.id)).not.toContain("apple_music");
+    expect(section(without, "debt").summary_no).not.toContain("ikke er bygget");
+    // vedlikeholdsseksjonen (H0) viser de samme 95 min på backlog-connectoren, og totalen er de vurderte (250 + 60) + ukjente navn (40) + backlog (95)
+    const maint = section(withBacklog, "maintenance");
+    expect(maint.items.find((i) => i.id === "apple_music")!.facts).toMatchObject({ minutes_30d: 95, events_30d: 3 });
+    expect(maint.summary_no).toContain(`${250 + 60 + 40 + 95} min totalt`);
+    // gjeld AV: ingen gjeldsseksjon, og vedlikeholdsseksjonen er den samme
+    const off = await build(new ScriptedPool(rulesFor({ kinds, base })), false);
+    expect(off.sections.map((s) => s.id)).toEqual(SIX);
+    expect(section(off, "maintenance")).toEqual(maint);
   });
 });
 

@@ -628,6 +628,8 @@ export interface DebtSectionInput {
   /** Bygde connectorer som ikke er vurdert (ikke konfigurert eller ikke målt, og uten hendelser i journalen). Telles kun. */
   notAssessed: number;
   unmatched: { events: number; minutes: number };
+  /** Journalhendelser på connectorer som ikke er bygget (backlog): vedlikeholdsseksjonen viser dem, men det finnes ingen tilkobling å måle gjeld på. Telles kun, så tallene på siden går opp. Utelatt = ingen. */
+  notBuilt?: { events: number; minutes: number };
   /** Kilder som ikke kunne leses (kategori, aldri feilmelding): seksjonen er da minst UNKNOWN. */
   gaps: readonly string[];
   nowIso: string;
@@ -647,6 +649,7 @@ export function buildDebtSection(input: DebtSectionInput): ControlSection {
     review.length > 0 ? `Gjentatt vedlikeholdskostnad (se på; ingen beslutning): ${joinFact(review, 160)}.` : "",
     input.notAssessed > 0 ? `${input.notAssessed} bygde tilkoblinger er ikke vurdert (ikke konfigurert eller ikke målt).` : "",
     input.unmatched.events > 0 ? `${input.unmatched.events} journalhendelser (${input.unmatched.minutes} min) står på navn som ikke finnes i registeret og er ikke regnet med.` : "",
+    input.notBuilt !== undefined && input.notBuilt.events > 0 ? `${input.notBuilt.events} journalhendelser (${input.notBuilt.minutes} min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.` : "",
     input.gaps.length > 0 ? `Kunne ikke leses: ${input.gaps.join(", ")} - berørte faktorer er ukjente.` : "",
     "Grovt sorteringsverktøy, ikke en dom."
   ].filter((p) => p !== "");
@@ -731,6 +734,7 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
       const debtLedger = debtOn && maintR.ok ? debtLedgerByConnector(maintR.value, names) : null;
       const debtEntries: Array<{ label: string; debt: ConnectorDebt }> = [];
       let debtNotAssessed = 0;
+      const debtNotBuilt = { events: 0, minutes: 0 };
 
       const live: ControlItem[] = [];
       const other: ControlItem[] = [];
@@ -746,6 +750,12 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
             detail_no: "Ikke bygget (backlog) - ingen tilkobling å måle. Synlig her så den aldri utelates stille.",
             facts: { category: def.category, built: false, configured: false, credential_refs: def.credential_refs.length }
           }));
+          // WP-I2a: journalhendelser på en connector som ikke er bygget har ingen tilkobling å måle gjeld på, men vedlikeholdsseksjonen viser dem: gjeldsseksjonen teller dem for seg (aldri stille borte, og ikke «ukjent navn»).
+          const unbuiltMaint = maintById.get(def.id);
+          if (unbuiltMaint !== undefined) {
+            debtNotBuilt.events += unbuiltMaint.events;
+            debtNotBuilt.minutes += unbuiltMaint.minutes;
+          }
           continue;
         }
 
@@ -1037,7 +1047,7 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
           else if (auditR.value.length > 0 && auditR.value.every((r) => r.auth_failures_7d === undefined)) gaps.push(`auth-feil (over ${AUTH_FAILURE_GROUP_LIMIT} ulike feilgrupper i revisjonssporet - ikke talt)`);
           if (!jobsR.ok) gaps.push(`jobbtilstanden (${jobsR.category})`);
           if (credentialSourceNote !== null) gaps.push(credentialSourceNote);
-          sections.push(buildDebtSection({ entries: debtEntries, notAssessed: debtNotAssessed, unmatched: debtLedger?.unmatched ?? { events: 0, minutes: 0 }, gaps, nowIso }));
+          sections.push(buildDebtSection({ entries: debtEntries, notAssessed: debtNotAssessed, unmatched: debtLedger?.unmatched ?? { events: 0, minutes: 0 }, notBuilt: debtNotBuilt, gaps, nowIso }));
         }
       }
 

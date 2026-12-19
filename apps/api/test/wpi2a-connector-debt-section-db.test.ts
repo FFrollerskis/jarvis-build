@@ -27,10 +27,12 @@ const TENANT_A = "tenant-dc-a";
 const TENANT_B = "tenant-dc-b";
 const TENANT_C = "tenant-dc-c";
 const TENANT_D = "tenant-dc-d";
+const TENANT_E = "tenant-dc-e";
 const OWNER = "person-dc-a";
 const PERSON_B = "person-dc-b";
 const PERSON_C = "person-dc-c";
 const PERSON_D = "person-dc-d";
+const PERSON_E = "person-dc-e";
 const MEMBER = "person-dc-member";
 /** Syntetisk canary satt sammen ved kjøring (aldri en leverandørformet nøkkel): den står i rader seksjonen LESER, og skal aldri nå rapporten. */
 const CANARY = ["canary", "dc", "7f3a9c1e"].join("-");
@@ -44,6 +46,7 @@ const idFor = (person: string, tenant: string, extra: Partial<IdentityContext> =
 const idA = idFor(OWNER, TENANT_A);
 const idB = idFor(PERSON_B, TENANT_B);
 const idC = idFor(PERSON_C, TENANT_C);
+const idE = idFor(PERSON_E, TENANT_E);
 const authority = { owner_person_id: OWNER, owner_tenants: [TENANT_A] };
 const secrets: SecretProvider = { name: "test", async get() { return "test-token"; } };
 const defs = productionToolDefinitions();
@@ -66,7 +69,7 @@ async function maintenance(tenant: string, person: string, connector: string, ki
 beforeAll(async () => {
   db = await startH0Db("dc");
   const admin = db.adminPool;
-  await seedTenants(admin, [{ tenant_id: TENANT_A, person_id: OWNER }, { tenant_id: TENANT_B, person_id: PERSON_B }, { tenant_id: TENANT_C, person_id: PERSON_C }, { tenant_id: TENANT_D, person_id: PERSON_D }]);
+  await seedTenants(admin, [{ tenant_id: TENANT_A, person_id: OWNER }, { tenant_id: TENANT_B, person_id: PERSON_B }, { tenant_id: TENANT_C, person_id: PERSON_C }, { tenant_id: TENANT_D, person_id: PERSON_D }, { tenant_id: TENANT_E, person_id: PERSON_E }]);
   await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [MEMBER]);
   await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [MEMBER, TENANT_A]);
 
@@ -108,6 +111,13 @@ beforeAll(async () => {
   await audit(TENANT_D, PERSON_D, "tool.executed", "github", "read_issues", ago(2 * H));
   await audit(TENANT_D, PERSON_D, "tool.failed", "github", "read_issues", ago(1 * H), "github_http_404");
   for (const reason of ["owner_auth_required", "step_up_auth_required", "unauthorized_identity"]) await audit(TENANT_D, PERSON_D, "tool.denied", "github", "read_issues", ago(1 * H), reason);
+  // --- Org E: journal på to connectorer som ikke er bygget (`apple_music`: to hendelser, og en gammel utenfor vinduet; `homekit`: én), ett ukjent navn og én bygd connector (GitHub, 60 min = nøyaktig 1 time).
+  await maintenance(TENANT_E, PERSON_E, "github", "manual_fix", 60, ago(2 * D));
+  await maintenance(TENANT_E, PERSON_E, "apple_music", "manual_fix", 50, ago(3 * D));
+  await maintenance(TENANT_E, PERSON_E, "apple_music", "incident", 25, ago(4 * D));
+  await maintenance(TENANT_E, PERSON_E, "apple_music", "manual_fix", 999, ago(31 * D));
+  await maintenance(TENANT_E, PERSON_E, "homekit", "upgrade", 20, ago(5 * D));
+  await maintenance(TENANT_E, PERSON_E, "legacy-tool", "manual_fix", 10, ago(6 * D));
   // --- Synk: tre fullførte daglige jobber (Gmail leser alle tre) for 5 timer siden.
   await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ('business-events-sync', current_date, 'test', $1), ('conversation-graph-sync', current_date, 'test', $1), ('support-inbox-sync', current_date, 'test', $1)", [ago(5 * H)]);
 }, 240_000);
@@ -330,7 +340,49 @@ describe("hele senteret mot ekte data", () => {
     await report(idA, true);
     await report(idB, true);
     await report(idC, true);
+    await report(idE, true);
     expect(await count()).toEqual(before);
+  });
+});
+
+describe("journal på connectorer som ikke er bygget (backlog), mot ekte data", () => {
+  it("E: vedlikeholdsseksjonen viser dem, gjeldsseksjonen teller dem som egen post uten å vurdere dem, og tallene går opp (vinduet er det samme)", async () => {
+    const r = await report(idE, true);
+    const maint = byId(r.sections, "maintenance");
+    // vedlikeholdsseksjonen (H0): 75 min / 2 hendelser på apple_music (rad utenfor 30 døgn er ikke med), 20 min / 1 på homekit, 60 min / 1 på github, 10 min / 1 på ukjent navn
+    expect(byId(maint.items, "apple_music").facts).toMatchObject({ minutes_30d: 75, events_30d: 2 });
+    expect(byId(maint.items, "homekit").facts).toMatchObject({ minutes_30d: 20, events_30d: 1 });
+    expect(byId(maint.items, "github").facts).toMatchObject({ minutes_30d: 60, events_30d: 1 });
+    expect(byId(maint.items, "_unmatched").facts).toMatchObject({ minutes_30d: 10, events_30d: 1 });
+    expect(maint.summary_no).toContain(`${75 + 20 + 60 + 10} min totalt`);
+    const debt = debtOf(r);
+    expect(debt.summary_no).toContain("3 journalhendelser (95 min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.");
+    expect(debt.summary_no).toContain("1 journalhendelser (10 min) står på navn som ikke finnes i registeret og er ikke regnet med.");
+    // ingen rad for en connector som ikke er bygget; GitHub er vurdert med sin ene time
+    expect(debt.items.map((i) => i.id)).not.toContain("apple_music");
+    expect(debt.items.map((i) => i.id)).not.toContain("homekit");
+    expect(byId(debt.items, "github").facts).toMatchObject({ maintenance_hours_30d: 1 });
+    // summen på siden: vurderte connectorers timer (her nøyaktige) + ikke bygget + ukjent navn = alt vedlikeholdsseksjonen viser
+    const minutesIn = (re: RegExp): number => Number(re.exec(debt.summary_no)?.[1] ?? Number.NaN);
+    const notBuilt = minutesIn(/\d+ journalhendelser \((\d+) min\) står på connectorer som ikke er bygget/);
+    const unmatched = minutesIn(/\d+ journalhendelser \((\d+) min\) står på navn som ikke finnes/);
+    const assessed = debt.items.reduce((a, i) => a + Number(i.facts?.["maintenance_hours_30d"] ?? 0) * 60, 0);
+    const shown = maint.items.reduce((a, i) => a + Number(i.facts?.["minutes_30d"] ?? 0), 0);
+    expect(Math.round(assessed) + notBuilt + unmatched).toBe(shown);
+  });
+
+  it("A, B og C har ingen journal på connectorer som ikke er bygget og får ingen slik post, og E sin rapport nevner verken A sin eier eller canary", async () => {
+    for (const identity of [idA, idB, idC]) expect(debtOf(await report(identity, true)).summary_no, identity.tenant_id).not.toContain("ikke er bygget");
+    const text = JSON.stringify(await report(idE, true));
+    for (const foreign of [OWNER, CANARY]) expect(text, foreign).not.toContain(foreign);
+  });
+
+  it("flagget AV: ingen gjeldsseksjon og ingen post om connectorer som ikke er bygget, og de seks første seksjonene er de samme som med flagget PÅ", async () => {
+    const off = await report(idE, false);
+    const on = await report(idE, true);
+    expect(off.sections.map((s) => s.id)).toEqual(SIX);
+    expect(on.sections.slice(0, 6)).toEqual(off.sections);
+    expect(JSON.stringify(off)).not.toContain("ikke er bygget (backlog) og er ikke regnet med");
   });
 });
 
