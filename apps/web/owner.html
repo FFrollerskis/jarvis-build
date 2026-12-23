@@ -226,7 +226,9 @@
     const body = await res.json();
     if (res.ok && body.ok) return body.grant;
     if (body.reason === "device_proof_invalid" || body.reason === "unknown_device") return null;
-    throw Object.assign(new Error("session/authorize: " + (body.reason || res.status)), { refused: res.status === 401 || res.status === 403 });
+    // Et tydelig avslag (401/403) merkes, så oppfriskningen river flaten; alt annet (429, 5xx) er forbigående.
+    if (res.status === 401 || res.status === 403) throw Object.assign(new Error("session/authorize: " + (body.reason || res.status)), { refused: true });
+    throw new Error("session/authorize: " + (body.reason || res.status));
   }
   async function enrollDevice(privateKey, publicKey, ticket) {
     const pem = await JarvisDeviceKey.publicKeyPem(publicKey);

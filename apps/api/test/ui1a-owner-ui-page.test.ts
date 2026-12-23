@@ -1194,6 +1194,19 @@ describe("FANEN BLIR SYNLIG IGJEN: flatene lastes på nytt med en gang, men aldr
     await b.page.waitFor(() => catalogCalls(b.page) > whileDialog, "ny henting når siden er ledig");
   });
 
+  it("en åpen dialog alene (også uten en pågående handling) stopper oppfriskningen", async () => {
+    const b = await ready();
+    const dialog = b.page.byId("confirm-dialog");
+    dialog.showModal();
+    const before = catalogCalls(b.page);
+    visibility(b.page, "visible");
+    await sleep(30);
+    expect(catalogCalls(b.page)).toBe(before);
+    dialog.close("cancel");
+    visibility(b.page, "visible");
+    await b.page.waitFor(() => catalogCalls(b.page) === before + 1, "hentes når dialogen er lukket");
+  });
+
   it("den faste oppfriskningen følger samme regel: ingenting mens en dialog er åpen eller fanen er skjult", async () => {
     let tick: (() => void) | undefined;
     const b = await ready({}, { globals: { setInterval: (fn: () => void, ms: number): number => { if (ms === 60000) tick = fn; return 1; } } });
@@ -1424,6 +1437,18 @@ describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tek
     const text = b.page.byId(`res-${domId(LIST_ID)}`).textContent;
     expect(text).toContain("før [skjult] etter");
     expect(text.includes("A1A1A1")).toBe(false);
+  });
+
+  it("en verdi serveren ber eieren skrive (dialogen setter teksten direkte, uten tabellcellens dobbelte vask) skjules også når den er delt opp", async () => {
+    const token = `gh${"p"}_${"A1".repeat(15)}`;
+    const split = `${token.slice(0, 10)}${String.fromCodePoint(0xe0041)}${token.slice(10)}`;
+    const b = await ready({ subs: [subRow(1)], override: (call) => (call.path === REMOVE ? { status: 409, body: { error: "confirmation_required", reason: "confirm_x", confirm_subscription_id_required: split } } : undefined) });
+    clickRow(b.page, ID.remove, "sub-1");
+    await confirmWrite(b.page, "ok", "sub-1");
+    await b.page.waitFor(() => dialogOpen(b.page) && b.page.byId("confirm-desc").textContent.includes("på nytt"), "ny dialog");
+    expect(dialogState(b.page).typedLabel).toBe("Skriv «[skjult]» for å bekrefte");
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
   });
 });
 
