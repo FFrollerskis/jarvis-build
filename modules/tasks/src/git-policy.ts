@@ -165,12 +165,16 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
  *  - `log.showRoot=true`: en rot-commit vises som en endring (diff mot tomt tre);
  *  - `diff.ignoreSubmodules=none`: endringer i submodul-pekere (og stiene deres) vises;
  *  - `core.quotePath=false`: filnavn skrives som de er, ikke som oktal-escapede sekvenser;
+ *  - `diff.relative=false`: diffen dekker hele repoet; `true` sammen med et `core.worktree` utenfor repoet viser bare filer under katalogen git kjøres fra;
+ *  - `log.diffMerges=separate`: en sammenslåing vises som diff mot hver forelder (`off` skjuler den helt);
+ *  - `log.showSignature=false`: `git log` kjører ellers signeringsprogrammet i repoets konfig (`gpg.program`) mens vakten leser;
  *  - `commit.gpgsign=false`: ingen commit i jobben signeres. En jobb trenger aldri signering, og et signeringsprogram og en signaturtekst i commit-hodet er konfig og innhold vakten ikke leser (kodejobbens egen commit får ellers et
  *    hode med det programmet skriver). En commit agenten selv ber om med `-S` er agentens egen og leses som rå tekst i skanningen av den endelige commiten (`job-change-scan.ts`).
  *  - `core.commitGraph=false`: foreldrene leses fra commit-objektene, ikke fra commit-graph-filen i `.git`, som agenten kan skrive. Grafinfo og avgrensningsfilen lukkes i tillegg med `GIT_GRAPH_ENV`
  *    (`job-container-spec.mjs`) på kodejobbens egne git-kall, i skanneskriptet, på pushen og i runnerens bundle;
  *  - `advice.graftFileDeprecated=false`: git skriver ellers et råd om grafinfo-filen til stderr når den peker på `/dev/null`, og det ville fylt feilteksten til et steg før selve feilen.
  * Andre nøkler som påvirker utskriften eller commit-objektet er vurdert og ikke låst fordi de ikke endrer hva vakten ser eller hva commiten inneholder (se `docs/runbooks/WPSECFIX3_STOP_CONTROLS.md`).
+ * De siste lesingene (etter kodejobbens commit) skjer i et rent repo uten konfig (`job-clean-repo.ts`); verdiene her er forsvar i dybden for lesingen før commit, agentens git-kall og eksakt-testen.
  * `i18n.commitEncoding` står IKKE her: den låses kun på kodejobbens egen commit (`coding.ts`), slik at en commit agenten selv har skrevet i en annen koding fortsatt stopper skanningen lukket. Alle linjene her er `-c <nøkkel>=<verdi>`-par, bortsett fra det ene flagget først.
  */
 export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
@@ -182,6 +186,9 @@ export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
   "-c", "log.showRoot=true",
   "-c", "diff.ignoreSubmodules=none",
   "-c", "core.quotePath=false",
+  "-c", "diff.relative=false",
+  "-c", "log.diffMerges=separate",
+  "-c", "log.showSignature=false",
   "-c", "commit.gpgsign=false",
   "-c", "core.commitGraph=false",
   "-c", "advice.graftFileDeprecated=false"

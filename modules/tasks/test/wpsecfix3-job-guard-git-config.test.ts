@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -142,7 +142,10 @@ describe("F1: faste git-verdier - nøkkelen stoppes uansett hva repoets konfig s
     ["diff.ignoreSubmodules", "all"],
     ["i18n.logOutputEncoding", "UTF-16LE"],
     ["core.quotePath", "true"],
-    ["core.useReplaceRefs", "true"]
+    ["core.useReplaceRefs", "true"],
+    ["diff.relative", "true"],
+    ["log.diffMerges", "off"],
+    ["log.showSignature", "true"]
   ])("nøkkel med virkning på utskriften: %s=%s endrer ikke hva vakten leser", async (key, value) => {
     await withConfig(key, value, expectAllPlacements);
   });
@@ -151,9 +154,9 @@ describe("F1: faste git-verdier - nøkkelen stoppes uansett hva repoets konfig s
   it.each([
     ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.interHunkContext", "20"], ["diff.context", "20"], ["diff.algorithm", "patience"], ["diff.indentHeuristic", "false"],
     ["diff.renames", "copies"], ["diff.suppressBlankEmpty", "true"], ["diff.wordRegex", "[a-z]"], ["color.ui", "always"], ["color.diff", "always"], ["core.abbrev", "4"],
-    ["log.decorate", "full"], ["log.showSignature", "true"], ["format.pretty", "oneline"], ["notes.displayRef", "refs/notes/x"], ["diff.relative", "true"], ["diff.submodule", "log"],
+    ["log.decorate", "full"], ["format.pretty", "oneline"], ["notes.displayRef", "refs/notes/x"], ["diff.submodule", "log"],
     ["diff.colorMoved", "zebra"], ["core.excludesFile", "/dev/null"], ["core.attributesFile", "/dev/null"], ["core.autocrlf", "true"], ["core.bigFileThreshold", "1"],
-    ["diff.dirstat", "files"], ["core.pager", "cat"], ["log.mailmap", "true"], ["log.diffMerges", "first-parent"], ["merge.renames", "false"], ["diff.external", "true"],
+    ["diff.dirstat", "files"], ["core.pager", "cat"], ["log.mailmap", "true"], ["merge.renames", "false"], ["diff.external", "true"],
     ["log.abbrevCommit", "true"], ["log.date", "iso"], ["log.follow", "true"], ["pretty.x", "format:x"], ["format.notes", "x"], ["core.commentChar", ";"],
     ["diff.autoRefreshIndex", "false"], ["core.fileMode", "false"], ["core.symlinks", "false"], ["core.precomposeUnicode", "true"], ["core.whitespace", "trailing-space"],
     ["diff.wsErrorHighlight", "all"], ["diff.statNameWidth", "10"], ["diff.tool", "x"], ["core.preloadIndex", "false"], ["status.showUntrackedFiles", "no"]
@@ -169,6 +172,81 @@ describe("F1: faste git-verdier - nøkkelen stoppes uansett hva repoets konfig s
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+describe("F1: lesingen står imot innstillinger som gjemmer endringer eller kjører programmer (kontroll: uten den faste verdien slår innstillingen til)", () => {
+  /** De faste verdiene uten paret for én nøkkel: viser at innstillingen i fixturen virker når den ikke er låst. */
+  const without = (name: string): string[] => GIT_LOCAL_HARDENING_ARGS.filter((arg, at) => !arg.startsWith(`${name}=`) && !(arg === "-c" && GIT_LOCAL_HARDENING_ARGS[at + 1]?.startsWith(`${name}=`)));
+  const gitWith = (repo: string, args: readonly string[]): LocalGit => (rest) => {
+    const result = spawnSync("git", [...args, ...rest], { cwd: repo, env: gitEnv(home), encoding: "utf8" });
+    return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr } satisfies ExecResult;
+  };
+
+  /** Et eget repo med en base-commit og jobb-branchen utsjekket (i en underkatalog, så en arbeidstre-innstilling kan peke på katalogen over). */
+  function jobRepo(): { repo: string; parent: string; baseSha: string; key: string } {
+    const parent = mkdtempSync(join(tmpdir(), "jarvis-secfix3gc-hide-"));
+    const repo = join(parent, "arbeid");
+    mkdirSync(repo);
+    run(repo, ["init", "-q", "--initial-branch=main", "."]);
+    writeFileSync(join(repo, "README.md"), "# repo\n");
+    run(repo, ["add", "-A"]);
+    run(repo, ["commit", "-q", "-m", "base"]);
+    const baseSha = run(repo, ["rev-parse", "HEAD"]);
+    run(repo, ["checkout", "-q", "-b", "jarvis/jobb"]);
+    return { repo, parent, baseSha, key: makeKey() };
+  }
+  const scan = (repo: string, git: LocalGit, baseSha: string, key: string, commitSha?: string) =>
+    scanJobChanges({ git, guard: createJobOutputGuard({ ANTHROPIC_API_KEY: key }), baseSha, branch: "jarvis/jobb", ...(commitSha === undefined ? {} : { commitSha }) });
+
+  it("diff.relative sammen med et arbeidstre over repoet viser ellers bare filer under gjeldende katalog", async () => {
+    const { repo, parent, baseSha, key } = jobRepo();
+    writeFileSync(join(repo, "LEAK.txt"), `${key}\n`);
+    run(repo, ["add", "-A"]);
+    run(repo, ["commit", "-q", "-m", "endring"]);
+    run(repo, ["config", "--local", "core.worktree", parent]);
+    run(repo, ["config", "--local", "diff.relative", "true"]);
+    expect(await scan(repo, gitWith(repo, without("diff.relative")), baseSha, key)).toBeNull(); // kontroll: innstillingen gjemmer endringen
+    expect((await scan(repo, gitWith(repo, GIT_LOCAL_HARDENING_ARGS), baseSha, key))?.file).toBe("LEAK.txt");
+  });
+
+  it("log.diffMerges=off gjemmer ellers en verdi som kun finnes i en sammenslåing", async () => {
+    const { repo, baseSha, key } = jobRepo();
+    run(repo, ["branch", "side", baseSha]);
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    run(repo, ["add", "-A"]);
+    run(repo, ["commit", "-q", "-m", "a"]);
+    run(repo, ["checkout", "-q", "side"]);
+    writeFileSync(join(repo, "b.txt"), "b\n");
+    run(repo, ["add", "-A"]);
+    run(repo, ["commit", "-q", "-m", "b"]);
+    run(repo, ["checkout", "-q", "jarvis/jobb"]);
+    run(repo, ["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    writeFileSync(join(repo, "merge-only.txt"), `${key}\n`);
+    run(repo, ["add", "-A"]);
+    run(repo, ["commit", "-q", "-m", "sammenslåing"]);
+    const merge = run(repo, ["rev-parse", "HEAD"]);
+    run(repo, ["config", "--local", "log.diffMerges", "off"]);
+    expect(await scan(repo, gitWith(repo, without("log.diffMerges")), baseSha, key, merge)).toBeNull(); // kontroll
+    expect((await scan(repo, gitWith(repo, GIT_LOCAL_HARDENING_ARGS), baseSha, key, merge))?.file).toBe("merge-only.txt");
+  });
+
+  it("log.showSignature kjører ellers signeringsprogrammet i repoets konfig mens vakten leser", async () => {
+    const { repo, baseSha, key } = jobRepo();
+    const tree = run(repo, ["rev-parse", "HEAD^{tree}"]);
+    const signed = `tree ${tree}\nparent ${baseSha}\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n signaturtekst\n -----END PGP SIGNATURE-----\n\nmelding\n`;
+    run(repo, ["update-ref", "refs/heads/jarvis/jobb", run(repo, ["hash-object", "-t", "commit", "-w", "--stdin", "--literally"], signed)]);
+    const marker = join(repo, "..", "kjørt");
+    const program = join(repo, ".git", "verify.sh");
+    writeFileSync(program, `#!/bin/sh\necho kjørt >> '${marker}'\ncat > /dev/null\nexit 1\n`, { mode: 0o755 });
+    run(repo, ["config", "--local", "gpg.program", program]);
+    run(repo, ["config", "--local", "log.showSignature", "true"]);
+    await scan(repo, gitWith(repo, without("log.showSignature")), baseSha, key);
+    expect(existsSync(marker)).toBe(true); // kontroll: programmet kjøres når nøkkelen ikke er låst
+    rmSync(marker);
+    expect(await scan(repo, gitWith(repo, GIT_LOCAL_HARDENING_ARGS), baseSha, key)).toBeNull();
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
   it("flagget først, så kun -c <nøkkel>=<verdi>-par, med nøyaktig disse verdiene", () => {
     expect([...GIT_LOCAL_HARDENING_ARGS]).toEqual([
@@ -180,6 +258,9 @@ describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
       "-c", "log.showRoot=true",
       "-c", "diff.ignoreSubmodules=none",
       "-c", "core.quotePath=false",
+      "-c", "diff.relative=false",
+      "-c", "log.diffMerges=separate",
+      "-c", "log.showSignature=false",
       "-c", "commit.gpgsign=false",
       "-c", "core.commitGraph=false",
       "-c", "advice.graftFileDeprecated=false"
