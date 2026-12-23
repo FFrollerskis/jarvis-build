@@ -402,7 +402,10 @@ describe("F1 g: skanningen av en endelig commit mot ekte git (differensial mot H
   it("et tomt område (SHA-en er utgangspunktet) er aldri rent i den endelige skanningen: begge skanninger stopper lukket", async () => {
     const r = await repo();
     await expect(scanJobChanges({ ...r.input, commitSha: r.baseSha })).rejects.toThrow(/^secret_scan_incomplete$/);
-    await expect(scanJobEnvInSandbox({ exec: r.exec, jobEnv: r.jobEnv, baseSha: r.baseSha, commitSha: r.baseSha })).rejects.toThrow(/^secret_scan_incomplete$/);
+    let protocol = "";
+    const recording = async (command: string, args: string[], timeoutMs?: number): Promise<ExecResult> => { const result = await r.sandbox.exec(command, args, timeoutMs); protocol = result.stdout; return result; };
+    await expect(scanJobEnvInSandbox({ exec: recording, jobEnv: r.jobEnv, baseSha: r.baseSha, commitSha: r.baseSha })).rejects.toThrow(/^secret_scan_incomplete$/);
+    expect(protocol).toBe("INCOMPLETE:empty\n");
   }, 60_000);
 
   it("en SHA som ikke finnes i repoet stopper lukket i begge skanninger", async () => {

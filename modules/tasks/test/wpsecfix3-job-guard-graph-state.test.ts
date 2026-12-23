@@ -9,6 +9,7 @@ import {
   GIT_LOCAL_HARDENING_ARGS, HostJobSandboxRunner, ProcessSandboxRunner, createCodingHandler,
   type ArtifactStore, type ClaimedTask, type CodingAgentAdapter, type CodingAgentExec, type JobContext, type Sandbox, type SandboxRunner
 } from "@jarvis/tasks";
+import { GIT_GRAPH_ENV } from "../src/job-container-spec.mjs";
 import { DockerJobSandboxRunner, type DockerExec, type JobContainerPolicy } from "../src/job-container.ts";
 import { scanJobEnvInSandbox } from "../src/job-env-scan.ts";
 // @ts-expect-error - .mjs uten typer (ops/job-runner)
@@ -150,9 +151,8 @@ describe("eksakt-testen i sandboxen setter selv verdiene: skriptets git-kall fø
   const sandboxes: Sandbox[] = [];
   afterEach(async () => { await Promise.all(sandboxes.splice(0).map((sandbox) => sandbox.dispose())); });
 
-  it.each(STATES)("tilstanden ligger i arbeidskopien ($name)", async (state) => {
-    const key = makeKey();
-    const jobEnv = { [NAME]: key };
+  /** Et repo med en base-commit i en prosess-sandbox med `jobEnv` som miljø, og `history` med tilstanden `state` lagt oppå. */
+  async function repoWith(jobEnv: Record<string, string>, state: Pick<GraphState, "write">) {
     const sandbox = await new ProcessSandboxRunner().create(jobEnv);
     sandboxes.push(sandbox);
     const must = async (script: string): Promise<string> => {
@@ -162,11 +162,28 @@ describe("eksakt-testen i sandboxen setter selv verdiene: skriptets git-kall fø
     };
     await must("git init --quiet --initial-branch=main . && printf '# repo\\n' > README.md && git add -A && git commit -q -m seed");
     const baseSha = await must("git rev-parse HEAD");
-    await must(historyWithState(state, KEY_EXPRESSION));
+    await must(historyWithState({ name: "", path: "", write: state.write }, KEY_EXPRESSION));
     const tip = await must("git rev-parse HEAD");
     const exec = (command: string, args: string[], timeoutMs?: number) => sandbox.exec(command, args, timeoutMs);
-    expect(await scanJobEnvInSandbox({ exec, jobEnv, baseSha, commitSha: tip })).toEqual({ file: "changes", rule: `jobenv:${NAME}` });
+    return { exec, baseSha, tip };
+  }
+
+  it.each(STATES)("tilstanden ligger i arbeidskopien ($name)", async (state) => {
+    const jobEnv = { [NAME]: makeKey() };
+    const r = await repoWith(jobEnv, state);
+    expect(await scanJobEnvInSandbox({ exec: r.exec, jobEnv, baseSha: r.baseSha, commitSha: r.tip })).toEqual({ file: "changes", rule: `jobenv:${NAME}` });
   }, 60_000);
+
+  it("skriptets egne verdier gjelder foran sandboxens miljø (her en variabel som peker på en annen avgrensningsfil)", async () => {
+    const jobEnv = { [NAME]: makeKey(), GIT_SHALLOW_FILE: ".git/avg" }; // under 9 tegn: ikke en verdi vakten sammenligner
+    const r = await repoWith(jobEnv, { write: "git rev-parse HEAD~1 > .git/avg" });
+    expect(await scanJobEnvInSandbox({ exec: r.exec, jobEnv, baseSha: r.baseSha, commitSha: r.tip })).toEqual({ file: "changes", rule: `jobenv:${NAME}` });
+  }, 60_000);
+
+  it("de faste verdiene er de to /dev/null-variablene, og kan ikke endres etter innlasting", () => {
+    expect(GIT_GRAPH_ENV).toEqual(GRAPH_ENV);
+    expect(Object.isFrozen(GIT_GRAPH_ENV)).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
