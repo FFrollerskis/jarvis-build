@@ -546,7 +546,36 @@ describe("kilder som svikter gir ukjent gjeld, aldri lav gjeld", () => {
   const LEAK_HOST = ["192", "0", "2", "9"].join(".");
   const boom = (): Error => Object.assign(new Error(`connect ECONNREFUSED ${LEAK_HOST}:5432 ${["pass", "word"].join("")}=${LEAK_VALUE}`), { name: "DatabaseError" });
 
-  it("journalen kan ikke leses (begge journal-spørringene deler transaksjon): hele `debt` er `Ikke målt`, og feilmeldingen lekker ikke", async () => {
+  it.each([
+    ["fordelingen per hendelsestype", { kinds: boom() }],
+    ["auth-feil gruppert per årsak", { groups: boom() }]
+  ] as const)("feiler den nye spørringen for %s, er de seks H0-seksjonene og handlingene lik en vellykket kjøring", async (_name, script) => {
+    const ok = await build(new ScriptedPool(rulesFor()), true);
+    const broken = await build(new ScriptedPool(rulesFor(script)), true);
+    expect(broken.sections.map((s) => s.id)).toEqual([...SIX, "debt"]);
+    expect(broken.sections.slice(0, 6)).toEqual(ok.sections.slice(0, 6));
+    expect(broken.actions).toEqual(ok.actions);
+    expect(JSON.stringify(broken)).not.toContain(LEAK_VALUE);
+    expect(JSON.stringify(broken)).not.toContain(LEAK_HOST);
+  });
+
+  it("auth-tellingen alene feiler: journalfaktorene er målt, auth er ukjent, og sammendraget nevner auth-feil (ikke hele revisjonssporet og ikke «over grensen»)", async () => {
+    const r = await build(new ScriptedPool(rulesFor({ groups: boom() })), true);
+    const debt = section(r, "debt");
+    expect(debt.items.find((i) => i.id === "github")!.facts).toMatchObject({ auth_failures_7d: null, incidents_30d: 3 });
+    expect(debt.items.find((i) => i.id === "gmail")!.facts).toMatchObject({ auth_failures_7d: null });
+    expect(debt.summary_no).toContain("Kunne ikke leses: auth-feil i revisjonssporet (DatabaseError)");
+    expect(debt.summary_no).not.toContain("ikke talt");
+    const quiet = await build(new ScriptedPool(rulesFor({ groups: boom(), kinds: [], base: [] })), true);
+    expect(section(quiet, "debt").status).toBe("UNKNOWN");
+  });
+
+  it("uten `onExtraError` kaster leserne tilleggsspørringens feil videre (ingen stille «ikke målt» for en direkte kaller)", async () => {
+    await expect(readToolAudit(new ScriptedPool(rulesFor({ groups: boom() })).asPool(), identity.tenant_id, NOW.getTime(), { authFailures: true })).rejects.toThrow("ECONNREFUSED");
+    await expect(readMaintenance(new ScriptedPool(rulesFor({ kinds: boom() })).asPool(), identity.tenant_id, NOW.getTime(), { byKind: true })).rejects.toThrow("ECONNREFUSED");
+  });
+
+  it("fordelingen per hendelsestype kan ikke leses: hele `debt` er `Ikke målt`, og feilmeldingen lekker ikke", async () => {
     const r = await build(new ScriptedPool(rulesFor({ kinds: boom() })), true);
     const debt = section(r, "debt");
     expect(debt).toMatchObject({ status: "UNKNOWN", measured: false, items: [] });

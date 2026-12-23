@@ -71,7 +71,7 @@ const PRESENT = new Set([...refsOf("github"), ...refsOf("gmail"), ...refsOf("ant
 const JOB_NAMES = [...new Set([CONNECTOR_HEALTH_SWEEP_JOB, ...Object.values(CONNECTOR_SYNC_JOBS).flat()])];
 
 /**
- * `debtSection` (WP-I2a): slår på den SISTE seksjonen `debt`. Journalen gruppert per hendelsestype er en EGEN spørring (`debt`-avhengigheten) i samme transaksjon som vedlikeholdsspørringen: svikter en av dem, er begge seksjonene ukjente.
+ * `debtSection` (WP-I2a): slår på den SISTE seksjonen `debt`. Journalen gruppert per hendelsestype er en EGEN spørring i egen transaksjon (`debt`-avhengigheten): svikter den, rammes kun `debt`. Svikter vedlikeholdsspørringen (`maintenance`), er begge seksjonene ukjente.
  * Revisjonsspørringen som teller auth-feil (`GROUP BY tool_id, action, reason`) deler regelen `audit` med de to H0-spørringene.
  */
 async function buildIntegration(down: ReadonlySet<string>, debtSection = false): Promise<ControlCenterReport> {
@@ -143,11 +143,11 @@ describe("Integration Center: hver avhengighet nede ⇒ ingenting som hviler på
   });
 });
 
-// WP-I2a: SAMME matrise med connector-gjeld PÅ. Seksjonen `debt` hviler på journalen per hendelsestype (og dermed vedlikeholdsspørringen), revisjonssporet (auth-feil), jobbtilstanden og credential-kilden - er en av dem nede, er `debt` aldri OK.
+// WP-I2a: SAMME matrise med connector-gjeld PÅ. Seksjonen `debt` hviler på journalen per hendelsestype (og vedlikeholdsspørringen), revisjonssporet (auth-feil), jobbtilstanden og credential-kilden - er en av dem nede, er `debt` aldri OK.
 // Frys/tilbakekall, kostradene og modellmeshen brukes ikke av gjeld: den står uendret OK når de er nede.
 const debtDeps: Dependency[] = [
   ...integrationDeps.map((d) => (["credentials", "audit", "jobs", "maintenance"].includes(d.name) ? { ...d, affected: [...d.affected, "debt"] } : d)),
-  { name: "debt", affected: ["maintenance", "debt"] }
+  { name: "debt", affected: ["debt"] }
 ];
 
 describe("Integration Center med connector-gjeld PÅ: hver avhengighet nede ⇒ ingenting som hviler på den er OK", () => {
@@ -161,6 +161,13 @@ describe("Integration Center med connector-gjeld PÅ: hver avhengighet nede ⇒ 
     expect(base.sections.map((s) => s.id)).toEqual(["live", "configured_other", "not_configured", "maintenance", "jobs", "backlog", "debt"]);
     expect(statusOf(base, "debt")).toBe("OK");
     expect(base.status).toBe("OK");
+  });
+
+  it("journalen per hendelsestype nede: kun `debt` rammes, de seks H0-seksjonene er like grunnscenarioets", async () => {
+    const base = await buildOn(new Set());
+    const down = await buildOn(new Set(["debt"]));
+    expect(down.sections.slice(0, 6)).toEqual(base.sections.slice(0, 6));
+    expect(statusOf(down, "debt")).toBe("UNKNOWN");
   });
 
   it("kilder gjeld IKKE bruker (frys/tilbakekall, kostrader, mesh) påvirker ikke `debt`", async () => {

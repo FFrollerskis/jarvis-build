@@ -321,7 +321,21 @@ export interface AuditToolRow {
   auth_failures_7d?: number;
 }
 
-export interface ToolAuditOptions {
+/** WP-I2a: tilleggsspørringene (auth-feil gruppert per årsak, journalen per hendelsestype) går i EGNE transaksjoner etter H0-lesingen, så en feil i dem aldri rammer H0-tallene. */
+export interface ExtraReadOptions {
+  /** Oppgitt: feiler tilleggsspørringen, kalles den med feilKATEGORIEN (aldri meldingen) og radene returneres uten tilleggsfeltet. Utelatt: feilen kastes videre. */
+  onExtraError?: (category: string) => void;
+}
+
+async function extraRead<T>(read: () => Promise<T>, onError: ExtraReadOptions["onExtraError"]): Promise<T | null> {
+  if (onError === undefined) return read();
+  const settled = await settle(read);
+  if (settled.ok) return settled.value;
+  onError(settled.category);
+  return null;
+}
+
+export interface ToolAuditOptions extends ExtraReadOptions {
   /** WP-I2a: tell også auth-feil (en tredje, avgrenset spørring: gruppert per verktøy, handling og årsak - kun tallene forlater funksjonen). Standard AV: da kjører nøyaktig de to spørringene fra WP-H0. */
   authFailures?: boolean;
 }
@@ -329,8 +343,8 @@ export interface ToolAuditOptions {
 export async function readToolAudit(pool: ControlCenterPool, tenantId: string, nowMs: number, options: ToolAuditOptions = {}): Promise<AuditToolRow[]> {
   const since = new Date(nowMs - AUDIT_WINDOW_MS);
   const day = new Date(nowMs - 24 * HOUR_MS);
-  return tenantRead(pool, tenantId, async (query) => {
-    const counts = await query(
+  const { counts, failures } = await tenantRead(pool, tenantId, async (query) => ({
+    counts: await query(
       `SELECT tool_id, action,
               max(at) FILTER (WHERE type = 'tool.executed') AS last_ok_at,
               max(at) FILTER (WHERE type = 'tool.failed')   AS last_fail_at,
@@ -340,48 +354,48 @@ export async function readToolAudit(pool: ControlCenterPool, tenantId: string, n
         WHERE tenant_id = $1 AND at >= $2 AND type IN ('tool.executed', 'tool.failed') AND tool_id IS NOT NULL
         GROUP BY tool_id, action`,
       [tenantId, since, day]
-    );
-    const failures = await query(
+    ),
+    failures: await query(
       `SELECT DISTINCT ON (tool_id, action) tool_id, action, reason
          FROM audit_events
         WHERE tenant_id = $1 AND at >= $2 AND type = 'tool.failed' AND tool_id IS NOT NULL
         ORDER BY tool_id, action, at DESC, audit_id DESC`,
       [tenantId, since]
-    );
-    const category = new Map<string, FailureCategory>();
-    for (const f of failures) category.set(`${String(f["tool_id"])}.${String(f["action"])}`, classifyFailureReason(f["reason"] as string | null));
-    // WP-I2a (kun med `authFailures`): ALLE feil i vinduet gruppert per verktøy, handling og årsak, og klassifisert med SAMME `classifyFailureReason` som resten av senteret. Årsakene forlater aldri funksjonen (kun tallene). Over grensen er
-    // tellingen IKKE målt for noen rad (aldri en delvis telling som ser ut som en lav).
-    let authFailures: Map<string, number> | null = null;
-    if (options.authFailures === true) {
-      const grouped = await query(
-        `SELECT tool_id, action, reason, (count(*))::int AS n
-           FROM audit_events
-          WHERE tenant_id = $1 AND at >= $2 AND type = 'tool.failed' AND tool_id IS NOT NULL
-          GROUP BY tool_id, action, reason
-          LIMIT $3`,
-        [tenantId, since, AUTH_FAILURE_GROUP_LIMIT + 1]
-      );
-      if (grouped.length <= AUTH_FAILURE_GROUP_LIMIT) {
-        authFailures = new Map<string, number>();
-        for (const g of grouped) {
-          if (classifyFailureReason(g["reason"] as string | null) !== "auth") continue;
-          const key = `${String(g["tool_id"])}.${String(g["action"])}`;
-          authFailures.set(key, (authFailures.get(key) ?? 0) + Number(g["n"] ?? 0));
-        }
+    )
+  }));
+  const category = new Map<string, FailureCategory>();
+  for (const f of failures) category.set(`${String(f["tool_id"])}.${String(f["action"])}`, classifyFailureReason(f["reason"] as string | null));
+  // WP-I2a (kun med `authFailures`, egen transaksjon): ALLE feil i vinduet gruppert per verktøy, handling og årsak, og klassifisert med SAMME `classifyFailureReason` som resten av senteret. Årsakene forlater aldri funksjonen (kun tallene).
+  // Over grensen er tellingen IKKE målt for noen rad (aldri en delvis telling som ser ut som en lav).
+  let authFailures: Map<string, number> | null = null;
+  if (options.authFailures === true) {
+    const grouped = await extraRead(() => tenantRead(pool, tenantId, (query) => query(
+      `SELECT tool_id, action, reason, (count(*))::int AS n
+         FROM audit_events
+        WHERE tenant_id = $1 AND at >= $2 AND type = 'tool.failed' AND tool_id IS NOT NULL
+        GROUP BY tool_id, action, reason
+        LIMIT $3`,
+      [tenantId, since, AUTH_FAILURE_GROUP_LIMIT + 1]
+    )), options.onExtraError);
+    if (grouped !== null && grouped.length <= AUTH_FAILURE_GROUP_LIMIT) {
+      authFailures = new Map<string, number>();
+      for (const g of grouped) {
+        if (classifyFailureReason(g["reason"] as string | null) !== "auth") continue;
+        const key = `${String(g["tool_id"])}.${String(g["action"])}`;
+        authFailures.set(key, (authFailures.get(key) ?? 0) + Number(g["n"] ?? 0));
       }
     }
-    return counts.map((r) => ({
-      tool_id: String(r["tool_id"]),
-      action: String(r["action"]),
-      last_ok_at: toIso(r["last_ok_at"]),
-      last_fail_at: toIso(r["last_fail_at"]),
-      ok_24h: Number(r["ok_24h"] ?? 0),
-      fail_24h: Number(r["fail_24h"] ?? 0),
-      fail_category: category.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? null,
-      ...(authFailures !== null ? { auth_failures_7d: authFailures.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? 0 } : {})
-    }));
-  });
+  }
+  return counts.map((r) => ({
+    tool_id: String(r["tool_id"]),
+    action: String(r["action"]),
+    last_ok_at: toIso(r["last_ok_at"]),
+    last_fail_at: toIso(r["last_fail_at"]),
+    ok_24h: Number(r["ok_24h"] ?? 0),
+    fail_24h: Number(r["fail_24h"] ?? 0),
+    fail_category: category.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? null,
+    ...(authFailures !== null ? { auth_failures_7d: authFailures.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? 0 } : {})
+  }));
 }
 
 export interface ProviderCostRow { provider: string; last_ok_at: string | null; last_fail_at: string | null }
@@ -427,41 +441,41 @@ export interface MaintenanceRow {
   kinds?: MaintenanceKindRow[];
 }
 
-export interface MaintenanceOptions {
-  /** WP-I2a: les også journalen gruppert per hendelsestype (en ekstra, tenant-skopet `GROUP BY connector_id, event_kind` i samme transaksjon). Standard AV: da kjører nøyaktig den ene spørringen fra WP-H0. */
+export interface MaintenanceOptions extends ExtraReadOptions {
+  /** WP-I2a: les også journalen gruppert per hendelsestype (en ekstra, tenant-skopet `GROUP BY connector_id, event_kind` i egen transaksjon). Standard AV: da kjører nøyaktig den ene spørringen fra WP-H0. */
   byKind?: boolean;
 }
 
 export async function readMaintenance(pool: ControlCenterPool, tenantId: string, nowMs: number, options: MaintenanceOptions = {}): Promise<MaintenanceRow[]> {
   const since = new Date(nowMs - MAINTENANCE_WINDOW_DAYS * 24 * HOUR_MS);
-  return tenantRead(pool, tenantId, async (query) => {
-    const rows = await query(
+  const rows = await tenantRead(pool, tenantId, (query) => query(
       `SELECT connector_id, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes, max(occurred_at) AS last_at,
               (array_agg(event_kind  ORDER BY occurred_at DESC, log_id DESC))[1] AS last_kind,
               (array_agg(recorded_by ORDER BY occurred_at DESC, log_id DESC))[1] AS last_by
          FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id`,
       [tenantId, since]
-    );
-    const base: MaintenanceRow[] = rows.map((r) => ({
-      connector_id: String(r["connector_id"]), events: Number(r["events"] ?? 0), minutes: Number(r["minutes"] ?? 0),
-      last_at: toIso(r["last_at"]), last_kind: r["last_kind"] === null ? null : String(r["last_kind"]), last_by: r["last_by"] === null ? null : String(r["last_by"])
-    }));
-    if (options.byKind !== true) return base;
-    // WP-I2a: journalen er append-only, og begge spørringene går i samme tenant-transaksjon. En rad som ble ført mellom de to (READ COMMITTED) mangler i `base` og regnes derfor ikke med her - som om målingen var tatt et øyeblikk tidligere.
-    const kindRows = await query(
-      `SELECT connector_id, event_kind, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes
-         FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id, event_kind`,
-      [tenantId, since]
-    );
-    const kindsById = new Map<string, MaintenanceKindRow[]>();
-    for (const k of kindRows) {
-      const id = String(k["connector_id"]);
-      const list = kindsById.get(id) ?? [];
-      list.push({ event_kind: String(k["event_kind"]), events: Number(k["events"] ?? 0), minutes: Number(k["minutes"] ?? 0) });
-      kindsById.set(id, list);
-    }
-    return base.map((r) => ({ ...r, kinds: kindsById.get(r.connector_id) ?? [] }));
-  });
+  ));
+  const base: MaintenanceRow[] = rows.map((r) => ({
+    connector_id: String(r["connector_id"]), events: Number(r["events"] ?? 0), minutes: Number(r["minutes"] ?? 0),
+    last_at: toIso(r["last_at"]), last_kind: r["last_kind"] === null ? null : String(r["last_kind"]), last_by: r["last_by"] === null ? null : String(r["last_by"])
+  }));
+  if (options.byKind !== true) return base;
+  // WP-I2a: de to lesingene deler ikke øyeblikksbilde (READ COMMITTED: hver setning ser sitt eget, her i hver sin transaksjon). En rad som føres mellom dem teller i `debt` (fordelingen), men ikke i `maintenance`, når connectoren allerede
+  // har en rad i `base`; er det connectorens FØRSTE rad, er den ikke med i noen av dem (`base` bestemmer hvilke connectorer som finnes). Journalen er append-only, så ingen rad forsvinner mellom dem.
+  const kindRows = await extraRead(() => tenantRead(pool, tenantId, (query) => query(
+    `SELECT connector_id, event_kind, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes
+       FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id, event_kind`,
+    [tenantId, since]
+  )), options.onExtraError);
+  if (kindRows === null) return base;
+  const kindsById = new Map<string, MaintenanceKindRow[]>();
+  for (const k of kindRows) {
+    const id = String(k["connector_id"]);
+    const list = kindsById.get(id) ?? [];
+    list.push({ event_kind: String(k["event_kind"]), events: Number(k["events"] ?? 0), minutes: Number(k["minutes"] ?? 0) });
+    kindsById.set(id, list);
+  }
+  return base.map((r) => ({ ...r, kinds: kindsById.get(r.connector_id) ?? [] }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -678,6 +692,8 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
       const defs = deps.toolGateway.list();
       // WP-I2a: AV = nøyaktig WP-H0 (de samme tre lesningene med de samme spørringene, seks seksjoner). PÅ = auth-feil telt fra revisjonssporet, journalen fordelt på hendelsestype og en SISTE seksjon `debt`.
       const debtOn = deps.debtSection === true;
+      // Feiler en av tilleggsspørringene (egne transaksjoner), rammes KUN `debt`: H0-radene returneres uansett, og kategorien meldes her.
+      const extraFailed: { auth?: string; kinds?: string } = {};
 
       // 1. Presence for unike credential-refs til BYGDE connectorer (backlog har ingen mottaker for en verdi). TRI-STATE og fail-soft: en ref kilden ikke kunne svare på er «ukjent» (null), aldri «mangler».
       const builtRefs = [...new Set(registry.filter((c) => c.category !== "backlog" && c.category !== "backlog_d64_gate").flatMap((c) => c.credential_refs))];
@@ -685,10 +701,10 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
       const [presenceR, controlsR, auditR, providerR, jobsR, maintR] = await Promise.all([
         settle(() => presenceReader.readAll(builtRefs, nowMs)),
         settle(async () => ({ frozen: await deps.ownerControls.listFrozenConnectorsDurable(), revoked: await deps.ownerControls.listRevokedCredentialsDurable() })),
-        settle(() => readToolAudit(deps.pool, tenantId, nowMs, debtOn ? { authFailures: true } : {})),
+        settle(() => readToolAudit(deps.pool, tenantId, nowMs, debtOn ? { authFailures: true, onExtraError: (category) => { extraFailed.auth = category; } } : {})),
         settle(() => readProviderCalls(deps.pool, tenantId, nowMs)),
         settle(() => readJobs(deps.pool, jobNames)),
-        settle(() => readMaintenance(deps.pool, tenantId, nowMs, debtOn ? { byKind: true } : {}))
+        settle(() => readMaintenance(deps.pool, tenantId, nowMs, debtOn ? { byKind: true, onExtraError: (category) => { extraFailed.kinds = category; } } : {}))
       ]);
 
       const presence = new Map<string, boolean | null>();
@@ -731,7 +747,7 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
         }
       }
       // WP-I2a: journalen per hendelsestype knyttet til registrerte connectorer med de SAMME navnene som vedlikeholdsseksjonen (null = AV, eller journalen kunne ikke leses).
-      const debtLedger = debtOn && maintR.ok ? debtLedgerByConnector(maintR.value, names) : null;
+      const debtLedger = debtOn && maintR.ok && extraFailed.kinds === undefined ? debtLedgerByConnector(maintR.value, names) : null;
       const debtEntries: Array<{ label: string; debt: ConnectorDebt }> = [];
       let debtNotAssessed = 0;
       const debtNotBuilt = { events: 0, minutes: 0 };
@@ -1039,11 +1055,13 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
 
       // WP-I2a: gjeldsseksjonen er ALLTID SIST (de seks WP-H0-seksjonene beholder plass og rekkefølge). Kan journalen ikke leses, er seksjonen ukjent (aldri «lav gjeld» av en tom liste).
       if (debtOn) {
-        if (!maintR.ok) {
-          sections.push(unknownControlSection(DEBT_SECTION_ID, DEBT_SECTION_TITLE, DEBT_SECTION_SOURCE, `kunne ikke leses (${maintR.category})`));
+        const journalFailure = maintR.ok ? extraFailed.kinds : maintR.category;
+        if (journalFailure !== undefined) {
+          sections.push(unknownControlSection(DEBT_SECTION_ID, DEBT_SECTION_TITLE, DEBT_SECTION_SOURCE, `kunne ikke leses (${journalFailure})`));
         } else {
           const gaps: string[] = [];
           if (!auditR.ok) gaps.push(`revisjonssporet (${auditR.category})`);
+          else if (extraFailed.auth !== undefined) gaps.push(`auth-feil i revisjonssporet (${extraFailed.auth})`);
           else if (auditR.value.length > 0 && auditR.value.every((r) => r.auth_failures_7d === undefined)) gaps.push(`auth-feil (over ${AUTH_FAILURE_GROUP_LIMIT} ulike feilgrupper i revisjonssporet - ikke talt)`);
           if (!jobsR.ok) gaps.push(`jobbtilstanden (${jobsR.category})`);
           if (credentialSourceNote !== null) gaps.push(credentialSourceNote);
