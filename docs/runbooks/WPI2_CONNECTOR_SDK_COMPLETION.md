@@ -47,7 +47,11 @@ Broen er en oversetter (identitet inn, gateway-resultat ut) pluss en vert-for-ve
 |---|---|---|---|
 | `timeout_ms` per handling | typisk 25 000 / 45 000 ms | 1 000 ms | gatewayen bruker ekte timere, kittet en virtuell klokke; kittets fristfeil (T x 10) må slå ut mot en liten ekte frist |
 | `rate_limit_per_minute` per handling | 10 / 30 / 5 | 1 000 000 | kittet gjør hundrevis av kall mot samme handling |
-| Falsk Cloudflare: `Retry-After` på 429/5xx | (leverandøren) | `0.001` | transportens egen reservetid (0,5 s + 1 s) ville overskredet den skalerte 1 s-fristen og gjort hver 429/5xx til et tidsavbrudd - en artefakt av skaleringen, ikke av produksjonskoden. Ukjent hvordan en ekte leverandør formaterer headeren (`NOT VERIFIED`) |
+| Falsk GitHub: `Retry-After` på 429/500 | (leverandøren) | `0` | transporten leser headeren som sekunder x 1000 og venter da 0 ms; uten headeren ville dens egen reservetid (0,5 s + 1 s) overskredet den skalerte 1 s-fristen og gjort hver 429/500 til et tidsavbrudd - en artefakt av skaleringen, ikke av produksjonskoden. Ukjent hvordan en ekte leverandør formaterer headeren (`NOT VERIFIED`) |
+| Falsk Cloudflare: `Retry-After` på 429/5xx | (leverandøren) | `0.001` | samme grunn; transporten bruker reservetiden når headeren ikke er et positivt tall, så verdien er satt til 1 ms og ikke `0` |
+| Cloudflare-oppskriften: `auth_strength` for ALLE identiteter | følger den enkelte økten | `signed` | skrivehandlingene har `step_up_required`; med `signed` utøves step-up-sperren aldri, og `proven` for Cloudflare dekker derfor IKKE step-up (heller ikke nektelsen av en for svak økt). GitHub-oppskriften kjører med `active` |
+
+De to første radene beregnes av broen ved å sammenligne mot produksjonsfabrikken; de tre siste er SELVRAPPORTERT av verdenen (`ProviderWorld.deviations`) og oppskriften (`BridgeRecipe.deviations`) og settes inn i `bridge.deviations` i den rekkefølgen (skalert felt, verdenens, oppskriftens). Broen kan ikke oppdage et avvik en ny verden eller oppskrift utelater; nye verdener og oppskrifter må selv oppgi sine.
 
 Alt annet i definisjonen er sjekket LIK produksjonsfabrikken (`productionShapeProblems`); broen nekter ellers å starte (`definition_not_production:*`).
 

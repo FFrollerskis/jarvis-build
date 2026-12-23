@@ -101,6 +101,7 @@ export function cloudflareRecipe(world: CloudflareWorld = createCloudflareWorld(
     credentialRef: "JARVIS_CLOUDFLARE_API_TOKEN",
     sampleParameters,
     compensations,
-    authStrength: "signed"
+    authStrength: "signed",
+    deviations: ["oppskrift (cloudflare): alle identiteter kjører med auth_strength `signed` (enhetssignert økt), så step-up-sperren på skrivehandlingene utøves aldri, og `proven` dekker ikke step-up for denne connectoren"]
   };
 }

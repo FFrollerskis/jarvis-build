@@ -6,6 +6,9 @@ import type { ProviderWorld, WorldFaultKind, WorldRequest, WorldResponse } from 
  * transportens fil:linje i `docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md` §3. Ingen leverandørfakta er gjettet: der transporten kun sjekker `response.ok` (rerun/cancel/dispatch) har leverandøren ingen tilstand
  * (en akseptert forespørsel telles som effekt, men endrer ikke `snapshot()` - rollback-sjekken er da TRIVIELT sann for disse tre, og rapporten sier det). Statuskoder utover det transporten leser er nøytrale (200/201/202/204: transporten sjekker kun `response.ok`).
  *
+ * AVVIK FRA EN EKTE LEVERANDØR (rapporteres i `bridge.deviations`): 429/500-feilene sender `Retry-After: 0` (transporten leser headeren som `Number(header) * 1000`; en ekte leverandør sender hele sekunder). Transportens egen reservetid
+ * på 0,5 s + 1 s ville ellers overskride broens skalerte tidsfrist (1 s) og gjort hver 429/500 til et tidsavbrudd, som er en artefakt av skaleringen og ikke av produksjonskoden.
+ *
  * Fabrikken er lukkings-basert (ingen modulnivå-tilstand): hver verden eier sin egen tilstand. Verten er en bar vertsstreng (aldri en URL-literal), URL-er i svarene bygges ved kjøring.
  */
 
@@ -277,6 +280,7 @@ export function createGithubWorld(options: { repo?: string } = {}): GithubWorld 
     id: "github",
     hosts: [HOST],
     pathPrefixes: ["/repos/"],
+    deviations: ["verden (github): 429/500-svarene sender `Retry-After: 0` (en ekte leverandør sender hele sekunder; transportens reservetid på 0,5 s + 1 s ville ellers overskredet den skalerte fristen)"],
     fixtures,
     handle,
     faultResponse(kind: WorldFaultKind, seed: string | null): WorldResponse {

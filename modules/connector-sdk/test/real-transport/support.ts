@@ -94,6 +94,8 @@ export interface BridgeRecipe {
   compensations: Record<string, BridgeCompensation>;
   /** Økt-styrken identitetene får (utelatt = `active`). Skrivehandlinger med `step_up_required` krever `signed`. */
   authStrength?: "active" | "signed";
+  /** Avvik fra produksjon oppskriften selv har (utover skalert frist/rate og verdenens egne): ordrett til `bridge.deviations`. */
+  deviations?: readonly string[];
 }
 
 export interface BuiltBridge {
@@ -139,7 +141,8 @@ export async function buildBridge(db: BridgeDatabase, recipe: BridgeRecipe, mode
     manifest: recipe.manifest, gateway, definitions, transportClasses: recipe.transportClasses, world: recipe.world,
     sql: db.adminPool, controls, ownerPersonId: OWNER, credentialRef: recipe.credentialRef, credentialCanary: canary, identities,
     toIdentityContext: (identity) => toIdentityContext(identity, recipe.authStrength), sampleParameters: recipe.sampleParameters, compensations: recipe.compensations, observations,
-    classCExtensions: mode === "strictest", modeLabel: mode
+    classCExtensions: mode === "strictest", modeLabel: mode,
+    ...(recipe.deviations !== undefined ? { recipeDeviations: recipe.deviations } : {})
   });
   return { bridge, gateway, observations, canary, mode, options };
 }

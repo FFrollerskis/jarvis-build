@@ -104,10 +104,15 @@ describe.each(GATEWAY_MODES)("cloudflare gjennom real_transport-broen (%s)", (mo
     expect(built.observations.notifications.length).toBeGreaterThan(0);
   });
 
-  it("avvikene fra produksjonsdefinisjonene er kun skalert frist og hevet rate limit", () => {
-    expect(built.bridge.deviations).toHaveLength(2);
+  it("alle kjente avvik fra produksjon er oppgitt i bridge.deviations: skalert frist, hevet rate limit, verdenens Retry-After og identitetenes økt-styrke", () => {
+    expect(built.bridge.deviations).toHaveLength(4);
     expect(built.bridge.deviations[0]).toContain("timeout_ms skalert");
     expect(built.bridge.deviations[1]).toContain("rate_limit_per_minute hevet");
+    expect(built.bridge.deviations[2]).toContain("verden (cloudflare)");
+    expect(built.bridge.deviations[2]).toContain("Retry-After: 0.001");
+    expect(built.bridge.deviations[3]).toContain("oppskrift (cloudflare)");
+    expect(built.bridge.deviations[3]).toContain("auth_strength `signed`");
+    expect(built.bridge.deviations[3]).toContain("step-up");
   });
 });
 

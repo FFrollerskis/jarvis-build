@@ -11,7 +11,7 @@ import type { ProviderWorld, WorldFaultKind, WorldRequest, WorldResponse } from 
  * `snapshot()` er INNHOLDSBASERT: leverandørtildelte id-er (post-id, regel-id, ruleset-id) er ikke del av «tilstanden», fordi manifestets rollback (`rollback_procedure` for `delete_dns_record`/`delete_waf_rule`) selv sier at en gjenopprettet
  * ressurs får ny id. Uten dette kunne en sletting aldri vises rullet tilbake. Rekkefølgen på DNS-poster er mengdesemantikk (sortert); regler beholder rekkefølgen (den har betydning), og den slettede eksempelregelen ligger sist.
  *
- * AVVIK FRA EN EKTE LEVERANDØR (rapporteres): 429/5xx-feilene sender `Retry-After: 0.001` (transporten tolker headeren med `Number()`; en ekte leverandør sender hele sekunder). Transportens egen reservetid på 0,5 s + 1 s ville ellers
+ * AVVIK FRA EN EKTE LEVERANDØR (rapporteres i `bridge.deviations`): 429/5xx-feilene sender `Retry-After: 0.001` (transporten tolker headeren med `Number()`; en ekte leverandør sender hele sekunder). Transportens egen reservetid på 0,5 s + 1 s ville ellers
  * overskride broens skalerte tidsfrist (1 s) og gjort hver 429/5xx til et tidsavbrudd, som er en artefakt av skaleringen og ikke av produksjonskoden (25 s frist).
  */
 
@@ -281,6 +281,7 @@ export function createCloudflareWorld(): CloudflareWorld {
     id: "cloudflare",
     hosts: [HOST],
     pathPrefixes: [`${BASE}/`],
+    deviations: ["verden (cloudflare): 429/500-svarene sender `Retry-After: 0.001` (en ekte leverandør sender hele sekunder; transportens reservetid på 0,5 s + 1 s ville ellers overskredet den skalerte fristen)"],
     fixtures,
     handle,
     faultResponse(kind: WorldFaultKind, seed: string | null): WorldResponse {

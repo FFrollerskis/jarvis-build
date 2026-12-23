@@ -16,7 +16,8 @@ import type { AdapterError, AdapterEvidence, AdapterHealth, AdapterIdentity, Ada
  * idempotens, autoritet, pause, tilbakekall, klasse D, evidens og audit er det den ekte gatewayen gjør, og kittet måler den. En sjekk som den ekte koden ikke holder FEILER (et funn), den svekkes aldri.
  *
  * AVVIK FRA PRODUKSJON (kun disse, og de listes i `deviations`): `timeout_ms` er skalert ned til en liten ekte frist (gatewayen bruker ekte timere, kittet en virtuell klokke) og `rate_limit_per_minute` er hevet (kittet
- * gjør hundrevis av kall). Alt annet i definisjonen er sjekket lik produksjonsfabrikken (`productionShapeProblems`). Flaggene i gatewayen (T1-modus, klasse C-pipeline) settes av kalleren via gateway-OPTIONS.
+ * gjør hundrevis av kall); pluss avvik verdenen selv oppgir (`ProviderWorld.deviations`, f.eks. et skalert `Retry-After`) og avvik oppskriften oppgir (`recipeDeviations`, f.eks. identitetenes økt-styrke).
+ * Alt annet i definisjonen er sjekket lik produksjonsfabrikken (`productionShapeProblems`). Flaggene i gatewayen (T1-modus, klasse C-pipeline) settes av kalleren via gateway-OPTIONS.
  *
  * AVGRENSING (ærlig): `proven` via broen betyr «den ekte transporten og den ekte gatewayen holder kontrakten mot en falsk leverandør modellert slik KODEN forutsetter, med flaggene i den oppgitte modusen». Det er
  * IKKE leverandørsannhet og aldri `VERIFIED` (det krever en kjøring mot en ekte konto/sandbox). Hver rute og hvert svarfelt i leverandørmodellen er sitert til transportens fil:linje i runbooken.
@@ -63,6 +64,8 @@ export type WorldFaultKind = "auth" | "rate_limit" | "server" | "not_found" | "i
 
 /** En falsk leverandørserver som kan brukes av broen: `WorldVendor` pluss de kontrollkrokene kittet trenger. */
 export interface ProviderWorld extends WorldVendor {
+  /** Avvik fra en ekte leverandør slik verdenen er modellert (f.eks. et skalert `Retry-After`): listes ordrett i `bridge.deviations`, etter de skalerte feltene. */
+  readonly deviations?: readonly string[];
   /** Leverandørformet feilsvar (status + kropp slik transportens parser leser den) for en injisert feil. Teksten er tredjepartstekst leverandøren siterer (eller null). */
   faultResponse(kind: WorldFaultKind, seedText: string | null): WorldResponse;
   /** Leverandør-side tilstand (sammenlignes før handling og etter kompensasjon). */
@@ -180,6 +183,8 @@ export interface RealTransportBridgeConfig {
   maxQuiesceMs?: number;
   /** Samme verdi som `productionConnectorDefinitionsWith({ classCExtensions })` ble bygget med (utelatt = følger flagget som i produksjon). */
   classCExtensions?: boolean;
+  /** Avvik oppskriften selv har fra produksjon (f.eks. identitetenes økt-styrke): listes ordrett i `bridge.deviations`, sist (etter de skalerte feltene og verdenens egne). */
+  recipeDeviations?: readonly string[];
   /** Fritekst til rapporten (hvilken flaggmodus gatewayen kjører i). */
   modeLabel: string;
 }
@@ -212,7 +217,7 @@ export interface BridgeCallRecord {
 export interface RealTransportBridge {
   readonly adapter: ContractAdapter;
   readonly mode: string;
-  /** Avvik fra produksjonsdefinisjonene (skalerte felt), ordrett til rapporten. */
+  /** Avvik fra produksjon (skalerte felt, så verdenens egne, så oppskriftens), ordrett til rapporten. */
   readonly deviations: readonly string[];
   /** Kall til verter uten registrert falsk server (aldri ekte nett): skal være tom. */
   violations(): readonly string[];
@@ -693,7 +698,7 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
   return {
     adapter,
     mode: config.modeLabel,
-    deviations: deviationsOf(config.definitions, shapeOptions),
+    deviations: [...deviationsOf(config.definitions, shapeOptions), ...(world.deviations ?? []), ...(config.recipeDeviations ?? [])],
     violations: () => violationList,
     requestLog: () => requestRecords,
     callLog: () => callRecords

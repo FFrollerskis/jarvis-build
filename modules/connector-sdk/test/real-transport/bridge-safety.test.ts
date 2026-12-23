@@ -164,6 +164,30 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
     bridge.adapter.injectFault(null);
     expect(provisions).toBe(start + 1);
   });
+
+  it("avvikene fra produksjon settes sammen i fast rekkefølge: skalerte felt, så verdenens egne, så oppskriftens (ingen utelates, ingen legges til)", async () => {
+    const withWorld = (deviations: readonly string[]): RealTransportBridgeConfig => {
+      const config = baseConfig();
+      return { ...config, world: { ...config.world, deviations } };
+    };
+    const scaled = (await createRealTransportBridge(withWorld([]))).deviations;
+    expect(scaled).toHaveLength(2);
+    expect(scaled[0]).toContain("timeout_ms skalert");
+    expect(scaled[1]).toContain("rate_limit_per_minute hevet");
+    // Verdenens egne avvik kommer rett etter de skalerte feltene, oppskriftens sist.
+    expect((await createRealTransportBridge(withWorld(["verden: a", "verden: b"]))).deviations).toEqual([...scaled, "verden: a", "verden: b"]);
+    expect((await createRealTransportBridge({ ...withWorld([]), recipeDeviations: ["oppskrift: c"] })).deviations).toEqual([...scaled, "oppskrift: c"]);
+    expect((await createRealTransportBridge({ ...withWorld(["verden: a"]), recipeDeviations: ["oppskrift: c", "oppskrift: d"] })).deviations).toEqual([...scaled, "verden: a", "oppskrift: c", "oppskrift: d"]);
+    // En verden som ikke oppgir noe selv (feltet er valgfritt) gir bare de skalerte feltene.
+    const bare = baseConfig();
+    const world: ProviderWorld = { ...bare.world };
+    Reflect.deleteProperty(world, "deviations");
+    expect((await createRealTransportBridge({ ...bare, world })).deviations).toEqual(scaled);
+    // Den falske GitHub-verdenen oppgir sitt eget avvik.
+    const github = (await createRealTransportBridge(baseConfig())).deviations;
+    expect(github).toHaveLength(3);
+    expect(github[2]).toContain("verden (github)");
+  });
 });
 
 describe("feiloversettelsen fra gateway-årsak til kittets feilvokabular (ren funksjon, hver gren)", () => {

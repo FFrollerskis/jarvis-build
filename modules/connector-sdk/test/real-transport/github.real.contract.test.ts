@@ -100,9 +100,11 @@ describe.each(GATEWAY_MODES)("github gjennom real_transport-broen (%s)", (mode: 
     expect(built.observations.notifications.length).toBeGreaterThan(0);
   });
 
-  it("avvikene fra produksjonsdefinisjonene er kun skalert frist og hevet rate limit", () => {
-    expect(built.bridge.deviations).toHaveLength(2);
+  it("alle kjente avvik fra produksjon er oppgitt i bridge.deviations: skalert frist, hevet rate limit og verdenens Retry-After", () => {
+    expect(built.bridge.deviations).toHaveLength(3);
     expect(built.bridge.deviations[0]).toContain("timeout_ms skalert");
     expect(built.bridge.deviations[1]).toContain("rate_limit_per_minute hevet");
+    expect(built.bridge.deviations[2]).toContain("verden (github)");
+    expect(built.bridge.deviations[2]).toContain("Retry-After: 0");
   });
 });
