@@ -22,7 +22,8 @@ import { validateConnectorManifest, type ManifestIssue } from "./validate.ts";
  *  - et håndskrevet manifest har ingen drift mot registeret (handlingsmengde og alle avledbare fakta), er ikke foreldreløst og ikke dobbelt.
  * Bevisinnhold (WP-I2a): en teststi som finnes er ikke nok. Hver teststi i et fullt manifest må NEVNE connectoren (`test_evidence_unrelated`), og for kategoriene som påstår handlingsnivå-bevis (`fake_adapter`, `contract`,
  * `live_smoke`) må minst én sti per kategori nevne minst én av manifestets handlinger (`test_evidence_without_action`). Skillet er separator- og store/små-bokstavs-uavhengig («createIssue», «create_issue» og «create-issue» er samme navn).
- * ÆRLIG GRENSE: et nevn beviser at filen HANDLER OM connectoren, ikke at den dekker noe - en kommentar som nevner navnet er nok, og et kort/vanlig ord som connector-id (f.eks. `make`) nevnes nesten overalt. Det stopper en feil
+ * En sti i en pakkes produksjonskilde (`apps|modules|packages/<pakke>/src/...`, også manifestkilden selv) er ikke testbevis, og hele kommentarlinjer (linjekommentarer og blokkommentarer som starter først på en linje) teller ikke som nevn.
+ * ÆRLIG GRENSE: et nevn beviser at filen HANDLER OM connectoren, ikke at den dekker noe - et nevn i en streng eller bak kode på samme linje teller, og et kort/vanlig ord som connector-id (f.eks. `make`) nevnes nesten overalt. Det stopper en feil
  * eller urelatert sti, ikke en villet omgåelse (den er synlig i diffen). authority/recovery/security er mekanismebevis (hvem får, hva rulles tilbake, SSRF/rate/signatur) som med rette går gjennom domenetjenester uten å nevne
  * connector-handlinger ved navn; for dem kreves bare connector-nevnet (målt mot de tre fulle manifestene: runbook WPI2_CONNECTOR_SDK_COMPLETION).
  * Grense: «finnes» betyr at filen/beslutningen/runbooken eksisterer og har synlig innhold; runbooken leses ikke (at den nevner connectoren er DEFERRED, runbook §11).
@@ -136,6 +137,46 @@ const shortActionName = (key: string): string => key.slice(key.indexOf(".") + 1)
  */
 const ACTION_EVIDENCE_CATEGORIES: readonly string[] = ["fake_adapter", "contract", "live_smoke"];
 
+/** Stisegmentene uten tomme segmenter og `.` (`./a//b` blir `a/b`). Skjemaet (`REPO_PATH`) utelukker `..` og rot-stier før evidensfasen kjører. */
+const pathSegments = (p: string): string[] => p.split("/").filter((seg) => seg !== "" && seg !== ".");
+
+/** En pakkes produksjonskilde: `apps|modules|packages/<pakke>/src/...` (manifestkilden og annen produksjonskode). Smal med vilje: en `src`-mappe dypere nede (f.eks. i en testmappe) og mapper utenfor de tre rotene regnes ikke. */
+const isPackageSource = (p: string): boolean => {
+  const s = pathSegments(p);
+  return (s[0] === "apps" || s[0] === "modules" || s[0] === "packages") && s[2] === "src";
+};
+
+/**
+ * Teksten uten HELE kommentarlinjer: linjer som starter med to skråstreker, og blokkommentarer som starter først på en linje (over flere linjer om nødvendig; det som står etter blokkens slutt på samme linje beholdes).
+ * Konservativ med vilje: bare det som uten tvil er en kommentar fjernes, så en blokkstart midt i en streng eller et glob-mønster aldri sluker kode. En kommentar etter kode på samme linje, og kommentarer i filer som ikke er
+ * kode (markdown, JSON), fjernes ikke: dette er et nett mot uhell, ikke en parser.
+ */
+const withoutCommentLines = (text: string): string => {
+  const kept: string[] = [];
+  let inBlock = false;
+  for (const line of text.split("\n")) {
+    let rest = line;
+    if (inBlock) {
+      const end = rest.indexOf("*/");
+      if (end === -1) continue;
+      inBlock = false;
+      rest = rest.slice(end + 2);
+    }
+    const t = rest.trimStart();
+    if (t.startsWith("//")) continue;
+    if (t.startsWith("/*")) {
+      const end = t.indexOf("*/", 2);
+      if (end === -1) {
+        inBlock = true;
+        continue;
+      }
+      rest = t.slice(end + 2);
+    }
+    kept.push(rest);
+  }
+  return kept.join("\n");
+};
+
 /** Runbook- og testbevis-stier i et FULLT manifest må finnes, og beslutningene som loggførte D-64-porten likeså. Teststier leses i tillegg (WP-I2a): de må nevne connectoren, og handlingsnivå-kategoriene minst én handling. */
 function evidenceViolations(m: ConnectorManifest, fileExists: (p: string) => boolean, readEvidence: (p: string) => string | null, decisionExists: (id: string) => boolean, out: GuardViolation[]): void {
   const id = m.identity.id;
@@ -157,14 +198,18 @@ function evidenceViolations(m: ConnectorManifest, fileExists: (p: string) => boo
         out.push({ rule: "test_file_missing", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen finnes ikke: ${p}` });
         return;
       }
+      if (isPackageSource(p)) {
+        out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `stien ligger i en pakkes produksjonskilde (src/), ikke i en test, og er ikke testbevis: ${p}` });
+        return;
+      }
       const text = readEvidence(p);
       if (text === null) {
         out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen kunne ikke leses som tekst (for stor, ikke lesbar eller ikke en vanlig fil), så innholdet er ikke kontrollert: ${p}` });
         return;
       }
       readable += 1;
-      const flat = compactName(text);
-      if (!flat.includes(connectorName)) out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen nevner ikke connectoren «${id}» - et bevis som ikke handler om connectoren er ikke bevis: ${p}` });
+      const flat = compactName(withoutCommentLines(text));
+      if (!flat.includes(connectorName)) out.push({ rule: "test_evidence_unrelated", connector_id: id, path: `tests.${name}.paths[${i}]`, message: `testfilen nevner ikke connectoren «${id}» utenfor kommentarlinjer - et bevis som ikke handler om connectoren er ikke bevis: ${p}` });
       if (actionNames.some((n) => flat.includes(n))) namesAnAction = true;
     });
     if (ACTION_EVIDENCE_CATEGORIES.includes(name) && readable > 0 && !namesAnAction) {

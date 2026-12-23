@@ -327,8 +327,72 @@ describe("mutasjonstester: hver regel biter", () => {
     const two = clone(m);
     two.tests.contract = { status: "present", paths: ["modules/x/test/a.test.ts", "modules/x/test/b.test.ts"] };
     expect(guard([two], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations).toEqual([]);
-    // ÆRLIG GRENSE (kjent og dokumentert): et nevn i en kommentar teller. Reglene stopper en feil eller urelatert sti, ikke en villet omgåelse.
-    expect(run("// github create_issue\n").map((x) => x.rule)).toEqual([]);
+    // ÆRLIG GRENSE (kjent og dokumentert): et nevn i en streng eller bak kode på samme linje teller. Reglene stopper en feil eller urelatert sti, ikke en villet omgåelse.
+    expect(run("const note = 'github create_issue';").map((x) => x.rule)).toEqual([]);
+    expect(run("const c = 1; // github create_issue").map((x) => x.rule)).toEqual([]);
+  });
+
+  it("WP-I2a 3b: en sti i en pakkes produksjonskilde (apps|modules|packages/<pakke>/src/) er ikke testbevis - heller ikke manifestkilden, i noen kategori og uansett skrivemåte på stien", () => {
+    const categories = ["fake_adapter", "contract", "live_smoke", "authority", "recovery", "security"] as const;
+    const source = "modules/connector-sdk/src/manifests/github.ts";
+    expect(fileExists(source)).toBe(true);
+    const runAll = (path: string): string[] => {
+      const m = clone(FULL_MANIFESTS[0]!);
+      for (const category of categories) m.tests[category] = { status: "present", paths: [path] };
+      return guard([m]).violations.map((x) => `${x.rule} ${x.path}`).sort();
+    };
+    const expected = categories.map((c) => `test_evidence_unrelated tests.${c}.paths[0]`).sort();
+    expect(runAll(source)).toEqual(expected);
+    // `.` og doble skråstreker flytter ikke stien ut av kildemappen, og `..` avvises allerede av skjemaet (aldri en sti som når evidensfasen):
+    for (const spelling of ["./modules/connector-sdk/src/manifests/github.ts", "modules//connector-sdk/src/manifests/github.ts", "modules/connector-sdk/./src/manifests/github.ts"]) {
+      expect(runAll(spelling), spelling).toEqual(expected);
+    }
+    expect(runAll("modules/connector-sdk/test/../src/manifests/github.ts")).toEqual(categories.map((c) => `manifest_invalid tests.${c}.paths[0]`).sort());
+    const one = clone(FULL_MANIFESTS[0]!);
+    one.tests.contract = { status: "present", paths: [source] };
+    expect(guard([one]).violations.map((x) => x.message)).toEqual([expect.stringContaining("produksjonskilde")]);
+    // Ett brudd per sti: en kildefil som bare nevner connectoren gir ikke i tillegg «ingen handling», og andre pakker/roter er likt behandlet:
+    const files: Record<string, string> = { "modules/x/src/only-connector.ts": "const name = 'github';", "apps/y/src/only-connector.ts": "const name = 'github';", "packages/z/src/only-connector.ts": "const name = 'github';" };
+    for (const path of Object.keys(files)) {
+      const mm = clone(FULL_MANIFESTS[0]!);
+      mm.tests.contract = { status: "present", paths: [path] };
+      expect(guard([mm], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations.map((x) => `${x.rule} ${x.path}`), path).toEqual(["test_evidence_unrelated tests.contract.paths[0]"]);
+    }
+    // Smal med vilje: en `src`-mappe dypere nede (i en testmappe) og mapper utenfor apps/modules/packages er ikke en pakkes produksjonskilde:
+    const fine: Record<string, string> = { "modules/x/test/src/fixture.test.ts": "const c = 'github'; call('create_issue');", "ops/connector/src/check.test.ts": "const c = 'github'; call('create_issue');" };
+    for (const path of Object.keys(fine)) {
+      const mm = clone(FULL_MANIFESTS[0]!);
+      mm.tests.contract = { status: "present", paths: [path] };
+      expect(guard([mm], { exists: (p) => p in fine || fileExists(p), read: (p) => fine[p] ?? readEvidence(p) }).violations, path).toEqual([]);
+    }
+  });
+
+  it("WP-I2a 3b: et nevn i hele kommentarlinjer er ikke et nevn - men kode og strenger er det, også etter en blokkommentar eller med en blokkstart midt i en streng før", () => {
+    const run = (text: string): string[] => {
+      const files: Record<string, string> = { "modules/x/test/comments.test.ts": text };
+      const mm = clone(FULL_MANIFESTS[0]!);
+      mm.tests.contract = { status: "present", paths: ["modules/x/test/comments.test.ts"] };
+      return guard([mm], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations.map((x) => x.rule);
+    };
+    const onlyComments: Array<[string, string]> = [
+      ["linjekommentar", "// github create_issue\n"],
+      ["innrykket linjekommentar", "const x = 1;\n    // github create_issue\n"],
+      ["blokkommentar på én linje", "/* github create_issue */\n"],
+      ["blokkommentar over flere linjer", "/*\n * github\n * create_issue\n */\n"],
+      ["linjekommentar rett etter en avsluttet blokkommentar", "/*\n x\n*/ // github create_issue\n"],
+      ["uavsluttet blokkommentar", "const x = 1;\n/* github create_issue\n"]
+    ];
+    for (const [label, text] of onlyComments) expect(run(text), label).toEqual(["test_evidence_unrelated", "test_evidence_without_action"]);
+    const withCode: Array<[string, string]> = [
+      ["kode etter en blokkommentar på samme linje", "/* x */ const c = 'github'; call('create_issue');"],
+      ["kode etter en blokkommentar over flere linjer", "/*\n x\n */\nconst c = 'github'; call('create_issue');"],
+      ["kode på samme linje som slutten på en blokkommentar over flere linjer", "/*\n x\n*/ const c = 'github'; call('create_issue');"],
+      ["kommentar etter kode på samme linje", "const c = 'github'; call('create_issue'); // ok"],
+      ["blokkstart midt i en streng sluker ikke koden etter", "const g = 'a/*b';\nconst c = 'github'; call('create_issue');\nconst h = 'c*/d';"]
+    ];
+    for (const [label, text] of withCode) expect(run(text), label).toEqual([]);
+    // Bare handlingen står i en kommentar, connectoren i kode: handlingsregelen ser ikke kommentaren.
+    expect(run("const c = 'github';\n// create_issue\n")).toEqual(["test_evidence_without_action"]);
   });
 
   it("WP-I2a 3b: sifre i navnet teller - «github2» er ikke «github3» og ikke «github» (skrivemåte og skilletegn er uten betydning, tallet er det ikke)", () => {
