@@ -514,6 +514,7 @@ export async function createRealTransportBridge(config: RealTransportBridgeConfi
     const method = (init?.method ?? (typeof input === "object" && input !== null && "method" in input ? String((input as { method: unknown }).method) : "GET")).toUpperCase();
     const mySeq = (seq += 1);
     // Bare et kall som hører til en AKTIV flight i denne broen tjenes: et kall utenfra (eller fra en flight som allerede er ferdig) er et brudd og når aldri verdenen, så det ikke kan endre dens tilstand eller telle som en leverandørforespørsel.
+    // Dette gjelder bare mens avlyttingen står (minst én flight aktiv): etter siste flight er `fetch` den ekte igjen, og et etternølende kall når den uten å bli sett her.
     const flight = flightScope.getStore();
     if (flight === undefined || !flights.includes(flight)) {
       violationList.push(`outside_flight ${method} ${url.hostname}`);

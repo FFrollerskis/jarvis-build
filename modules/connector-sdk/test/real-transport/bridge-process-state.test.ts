@@ -231,6 +231,31 @@ describe("broen etterlater prosessen som den var (global fetch og console), og t
     });
   }, 120_000);
 
+  it("etter den siste flighten er `fetch` den ekte igjen: et etternølende kall når den og føres ikke som brudd (dokumentert grense)", async () => {
+    const sentinel = vi.fn(async () => { throw new Error("real_fetch_reached"); });
+    vi.stubGlobal("fetch", sentinel);
+    try {
+      const w = world({ hold: false });
+      const { bridge } = await buildBridge(db, githubRecipe(w.world), "default");
+      let late: (() => Promise<string>) | undefined;
+      w.onHandle.run = (): void => {
+        const run = AsyncLocalStorage.snapshot();
+        late = () => run(() => globalThis.fetch(`https://api.github.com/repos/${REPO}`).then(() => "served", (e: unknown) => (e as Error).message));
+        w.onHandle.run = undefined;
+      };
+      expect((await fly(bridge)).ok).toBe(true);
+      expect(globalThis.fetch).toBe(sentinel);
+      expect(await within(late!(), "late_call_hung")).toBe("real_fetch_reached");
+      expect(sentinel).toHaveBeenCalledTimes(1);
+      expect(bridge.violations()).toEqual([]);
+      expect(w.seen).toHaveLength(1);
+    } finally {
+      worlds.length = 0;
+      started.length = 0;
+      vi.unstubAllGlobals();
+    }
+  }, 120_000);
+
   it("et kall fra en flight som allerede er ferdig avvises på samme måte mens en ny flight pågår", async () => {
     await withSentinel(async () => {
       const w = world({ hold: false });
