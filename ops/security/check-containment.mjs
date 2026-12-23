@@ -364,7 +364,7 @@ export function harnessSurface(repoRoot) {
 }
 
 /**
- * WP-OPS2b (B5): alle Dockerfiler under `ops/` (`Dockerfile`, `Dockerfile.*` og `*.Dockerfile`; rekursivt, repo-relative stier, sortert). I dag kun `ops/backup/age.Dockerfile`; en ny engangs-image under `ops/` er på flaten fra første dag.
+ * WP-OPS2b (B5): alle Dockerfiler under `ops/` (`Dockerfile`/`Containerfile` med eller uten `.*`, og `*.Dockerfile`/`*.containerfile`; rekursivt, repo-relative stier, sortert). I dag kun `ops/backup/age.Dockerfile`; en ny engangs-image under `ops/` er på flaten fra første dag.
  * Flaten under `infra/local` har sin egen, strengere regel (`checkDockerfile`: pin + USER).
  */
 export function opsDockerfiles(repoRoot) {
@@ -376,7 +376,7 @@ export function opsDockerfiles(repoRoot) {
       if (SURFACE_SKIP_DIRS.has(entry.name)) continue;
       const rel = `${dir}/${entry.name}`;
       if (entry.isDirectory()) walk(rel);
-      else if ((entry.isFile() || entry.isSymbolicLink()) && /^Dockerfile(?:\..+)?$|\.Dockerfile$/.test(entry.name)) found.push(rel);
+      else if ((entry.isFile() || entry.isSymbolicLink()) && /^(?:Docker|Container)file(?:\..+)?$|\.(?:[Dd]ocker|[Cc]ontainer)file$/.test(entry.name)) found.push(rel);
     }
   };
   walk("ops");

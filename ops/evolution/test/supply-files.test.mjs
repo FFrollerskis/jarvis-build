@@ -172,6 +172,12 @@ describe("compareSupplyFiles: .npmrc", () => {
       expect(compare({}, npmrc(`${line}\n`), true).findings.filter((f) => f.severity === "rejected"), line).toEqual([]);
     }
   });
+  it("legitimasjon gjemt bak JSON-escaping i en sitert verdi avvises (npm leser verdien som JSON)", () => {
+    for (const value of [String.raw`"https:\/\/user:pw@r.example/"`, String.raw`"https\u003a\u002f\u002fuser:pw@r.example/"`]) {
+      expect(value).not.toContain("://");
+      expect(compare({}, npmrc(`registry=${value}\n`), true).findings.filter((f) => f.severity === "rejected"), value).toHaveLength(1);
+    }
+  });
   it("URL med innebygd legitimasjon i en verdi avvises", () => {
     for (const value of ["https://user:pw@r.example/", "https://token@r.example/"]) {
       expect(compare({}, npmrc(`registry=${value}\n`), true).findings.filter((f) => f.severity === "rejected"), value).toHaveLength(1);

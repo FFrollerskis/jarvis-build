@@ -35,7 +35,10 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
 /** Forklaring under en port som ikke kunne kjøres (årsakskoden alene sier for lite). */
 const NEED_HINTS = { git_history: "full git-historikk mangler (grunn klone eller ikke et git-tre): hent hele historikken først (git fetch --unshallow; i Actions fetch-depth: 0). Ingenting er talt." };
-const REASON_HINTS = { pnpm_entry_unusable: "på Windows startes pnpm-porter via inngangen pnpm oppgir (npm_execpath), som mangler eller ikke er pnpm: start kjøreren med `pnpm ci:gates`." };
+const REASON_HINTS = {
+  pnpm_entry_unusable: "på Windows startes pnpm-porter via inngangen pnpm oppgir (npm_execpath), som mangler eller ikke er pnpm: start kjøreren med `pnpm ci:gates`.",
+  test_file_missing: "en testfil i portens argv finnes ikke; testkjøreren ville hoppet over den i stillhet. Rett argv i config/ci/gates.json."
+};
 /** SIGQUIT kan ikke fanges på Windows. */
 const STOP_SIGNALS = process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 

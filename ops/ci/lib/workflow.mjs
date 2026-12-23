@@ -132,10 +132,13 @@ function parseJob(lines, id, start, end) {
     } else if (indentOf(line) < 4 || found.length === 0) throw new WorkflowParseError(`linje ${i + 1}: uventet innrykk i jobben ${id}`);
   }
   found.forEach((k, n) => { if (n + 1 < found.length) k.end = found[n + 1].line; });
-  const job = { id, start, end, keys: found.map((k) => k.key), runsOn: null, runsOnLine: -1, timeoutRaw: null, permissions: null, steps: [] };
+  const job = { id, start, end, keys: found.map((k) => k.key), runsOn: null, runsOnLine: -1, timeoutRaw: null, permissions: null, permissionsInline: null, steps: [] };
   for (const k of found) {
     if (k.key === "runs-on") { job.runsOn = unquote(k.inline); job.runsOnLine = k.line; } else if (k.key === "timeout-minutes") job.timeoutRaw = k.inline;
-    else if (k.key === "permissions") job.permissions = lines.slice(k.line + 1, k.end).filter((l) => !skippable(l)).map(rtrim);
+    else if (k.key === "permissions") {
+      job.permissions = lines.slice(k.line + 1, k.end).filter((l) => !skippable(l)).map(rtrim);
+      job.permissionsInline = k.inline;
+    }
     else if (k.key === "steps") job.steps = parseSteps(lines, k.line + 1, k.end);
   }
   return job;
@@ -288,7 +291,7 @@ export function checkWorkflowContract(text, { manifest, pins }) {
     const wantTimeout = manifest.jobs[job.id]?.timeout_minutes;
     if (job.timeoutRaw === null) add(`job_timeout_missing:${job.id}`);
     else if (!/^[1-9]\d*$/.test(job.timeoutRaw) || Number(job.timeoutRaw) !== wantTimeout) add(`job_timeout_mismatch:${job.id}`);
-    if (job.permissions !== null && !sameLines(job.permissions, ["      contents: read"])) add(`job_permissions_widened:${job.id}`);
+    if (job.permissions !== null && (job.permissionsInline !== "" || !sameLines(job.permissions, ["      contents: read"]))) add(`job_permissions_widened:${job.id}`);
 
     job.steps.forEach((step, n) => {
       const where = `${job.id}:${n}`;

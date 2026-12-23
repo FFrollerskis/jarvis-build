@@ -16,14 +16,14 @@ const HASH = "a".repeat(64);
 /** Bygg- og cachemapper: ingenting håndskrevet ligger der (samme liste som containment-flaten bruker). */
 const SKIP = new Set(["node_modules", ".git", "dist", ".claude", ".next", ".turbo", ".pnpm-store", "coverage"]);
 
-/** Alle Dockerfiler i repoet: `Dockerfile`, `Dockerfile.*` og `*.Dockerfile`, uansett mappe. */
+/** Alle Dockerfiler i repoet: `Dockerfile`/`Containerfile` (også `.*`) og `*.Dockerfile`/`*.containerfile`, uansett mappe (samme navn som containment-flaten). */
 function dockerfiles(dir = "") {
   const out = [];
   for (const entry of readdirSync(join(ROOT, dir || "."), { withFileTypes: true })) {
     if (SKIP.has(entry.name)) continue;
     const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
     if (entry.isDirectory()) out.push(...dockerfiles(rel));
-    else if (/^Dockerfile(?:\..+)?$|\.Dockerfile$/.test(entry.name)) out.push(rel);
+    else if (/^(?:Docker|Container)file(?:\..+)?$|\.(?:[Dd]ocker|[Cc]ontainer)file$/.test(entry.name)) out.push(rel);
   }
   return out.sort();
 }
@@ -125,6 +125,27 @@ describe("hver nedlasting må ha sin egen sjekksum", () => {
     for (const tail of [`${sum("/a")} && tar -xf /a`, `(${sum("/a")} && echo ok) && true`, `${sum("/a")} 2>&1 && true`, `${sum("/a")} && (rm -f /tmp/x || true)`]) {
       expect(verified(run(`${a} && ${tail}`)), tail).toEqual([["a", true]]);
     }
+  });
+
+  it("en beregning uten -c/--check verifiserer ingenting", () => {
+    for (const tail of [`echo "${HASH}  /a" | sha256sum`, `echo "${HASH}  /a" | sha256sum -`, `echo "${HASH}  /a" | sha256sum --status`, `echo "${HASH}  /a" | shasum -a 256`]) {
+      expect(verified(run(`${a} && ${tail}`)), tail).toEqual([["a", false]]);
+    }
+  });
+
+  it("ADD: hver URL telles, `--checksum` verifiserer bare en ADD med én URL; JSON-form, ONBUILD og store bokstaver i skjemaet telles", () => {
+    const sha = `--checksum=sha256:${HASH}`;
+    expect(verified(`ADD https://h.example/a https://h.example/b /x/\n`)).toEqual([["a", false], ["b", false]]);
+    expect(verified(`ADD ${sha} https://h.example/a https://h.example/b /x/\n`)).toEqual([["a", false], ["b", false]]);
+    expect(verified(`ADD ${sha} https://h.example/a /x\n`)).toEqual([["a", true]]);
+    expect(verified(`ADD --chown=1:1 ${sha} ["https://h.example/a", "/x"]\n`)).toEqual([["a", true]]);
+    expect(verified(`ADD ["https://h.example/a", "/x"]\n`)).toEqual([["a", false]]);
+    expect(verified(`ONBUILD ADD https://h.example/a /x\n`)).toEqual([["a", false]]);
+    expect(verified(`add https://h.example/a /x\n`)).toEqual([["a", false]]);
+    expect(scanDownloads("ADD HTTPS://h.example/a /x\n").map((d) => d.url)).toEqual(["HTTPS://h.example/a"]);
+    expect(scanDownloads("RUN curl -fL -o /x HTTPS://h.example/a\n")).toMatchObject([{ kind: "download", verified: false }]);
+    expect(scanDownloads("RUN git clone HTTPS://h.example/r.git /r\n")).toMatchObject([{ kind: "git_clone", verified: false }]);
+    expect(scanDownloads("ADD ./local.tar /x\nADD a b /c\n")).toEqual([]);
   });
 
   it("sjekksum fra en fil, fra et annet verktøy eller uten rør er ikke lesbar for skanneren", () => {

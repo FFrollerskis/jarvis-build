@@ -143,6 +143,22 @@ describe("runGate (ekte prosesser)", () => {
     expect(await runGate(g3, ctx({ probes }))).toMatchObject({ status: "FAILED", variant: "fallback", exit_code: 7 });
   });
 
+  it("en testfil i argv som ikke finnes, feiler porten uten å kjøre noe (testkjøreren ville ellers blitt grønn med halv dekning)", async () => {
+    writeFile(ROOT, "tests/a.test.ts", "// finnes\n");
+    let spawned = 0;
+    const spawn = () => { spawned++; throw new Error("skulle ikke kjøres"); };
+    for (const argv of [["node", "ok.mjs", "tests/a.test.ts", "tests/missing.test.ts"], ["node", "{root}/ok.mjs", "{root}/tests/missing.spec.tsx"], ["node", "ok.mjs", "tests"].concat("tests/missing.test.mjs")]) {
+      const r = await runGate(gate({ argv }), ctx({ spawn }));
+      expect(r, argv.join(" ")).toMatchObject({ status: "FAILED", reason: "test_file_missing", exit_code: null });
+    }
+    expect(spawned).toBe(0);
+    // også reservevariantens testfiler må finnes; en som finnes, kjøres som vanlig
+    const probes = { ...PROBES_OK, non_root: () => false };
+    const fallback = gate({ needs: ["non_root"], argv: ["node", "{root}/ok.mjs"], fallback: { when_unmet: ["non_root"], argv: ["node", "{root}/ok.mjs", "tests/missing.test.ts"] } });
+    expect(await runGate(fallback, ctx({ probes, spawn }))).toMatchObject({ status: "FAILED", reason: "test_file_missing", variant: "fallback", unmet: ["non_root"] });
+    expect(await runGate(gate({ argv: ["node", "{root}/ok.mjs", "tests/a.test.ts", "{root}/tests/a.test.ts"] }), ctx())).toMatchObject({ status: "PASSED", exit_code: 0 });
+  });
+
   it("hendelsen styrer: port som ikke gjelder er NOT_APPLICABLE og kjøres ikke", async () => {
     const spawn = () => { throw new Error("skulle ikke kjøres"); };
     const r = await runGate(gate({ on: ["pull_request"] }), ctx({ event: "push", spawn }));

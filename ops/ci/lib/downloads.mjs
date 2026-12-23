@@ -2,7 +2,7 @@
  * WP-OPS2b (B5): skanner for nedlastinger i Dockerfiler som ikke verifiseres, og avstemming mot en ratchet (`config/ci/unverified-downloads.json`).
  *
  * Hva «verifisert» betyr her: HVER nedlasting har sin egen kontroll. Målfilen (`-o`/`-O`/`>`/wget-navnet) må stå i en `echo "<64 hex eller $VAR>  <fil>" | sha256sum -c` (eller `shasum -a 256 -c`,
- * eller `printf`) ETTER nedlastingen i samme logiske linje, og en feil i kontrollen må stoppe linjen (bare `&&` etter den). `ADD --checksum=sha256:` verifiserer sin egen URL. En `git clone` er pinnet
+ * eller `printf`) ETTER nedlastingen i samme logiske linje, og en feil i kontrollen må stoppe linjen (bare `&&` etter den). `ADD --checksum=sha256:` verifiserer en ADD med nøyaktig én URL. En `git clone` er pinnet
  * når en `git checkout`/`reset`/`switch` til en 40-tegns commit i samme klonemappe følger. Alt annet (sjekksumfil, `||`, `;`, ukjent form) regnes som uverifisert. Skanneren kan IKKE se om sjekksummen
  * kommer fra oppstrøms eller er selvberegnet: en selvberegnet sjekksum er en pinning, ikke en verifisering, og må merkes slik i runbooken.
  * Ratchetten krymper bare: en NY uverifisert nedlasting feiler (må enten verifiseres eller føres inn med begrunnelse), og en oppføring som ikke lenger
@@ -11,7 +11,7 @@
 
 export const DOWNLOAD_KINDS = Object.freeze(["download", "git_clone"]);
 
-const URL_RE = /https?:\/\/[^\s"'\\]+/g;
+const URL_RE = /https?:\/\/[^\s"'\\]+/gi;
 const LOOPBACK = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)/i;
 const COMMIT = /^[0-9a-f]{40}$/;
 /** En linje i sjekksumformat: hash (64 hex eller en variabel) og filnavnet. */
@@ -226,7 +226,7 @@ function clonesIn(parsed) {
       else if (!git.args[i].startsWith("-")) positional.push(git.args[i]);
     }
     const url = cleanUrl(positional[0] ?? "");
-    if (!/^https?:\/\//.test(url)) return;
+    if (!/^https?:\/\//i.test(url)) return;
     clones.push({ url, dir: positional[1] ?? basename(url.replace(/\/+$/, "")).replace(/\.git$/, ""), at: k });
   });
   return clones.map((clone) => ({
@@ -251,9 +251,13 @@ export function scanDownloads(text) {
     else if (!verified) prior.verified = false;
   };
   for (const { line, text: logical } of logicalLines(text)) {
-    const addMatch = /^ADD\s+((?:--\S+\s+)*)(https?:\/\/\S+)/i.exec(logical);
+    // ADD (også etter ONBUILD og i JSON-form): HVER URL er en egen nedlasting. `--checksum` gjelder én kilde, så den verifiserer bare en ADD med nøyaktig én URL.
+    const addMatch = /^(?:ONBUILD\s+)?ADD\s+(.*)$/i.exec(logical);
     if (addMatch) {
-      add("download", cleanUrl(addMatch[2]), line, /--checksum=sha256:[0-9a-f]{64}\b/i.test(addMatch[1]));
+      const urls = (addMatch[1].match(URL_RE) ?? []).map(cleanUrl);
+      const flags = /^(?:--\S+\s+)*/.exec(addMatch[1])[0];
+      const pinned = urls.length === 1 && /--checksum=sha256:[0-9a-f]{64}\b/i.test(flags);
+      for (const url of urls) add("download", url, line, pinned);
       continue;
     }
     const parsed = parseCommands(logical);

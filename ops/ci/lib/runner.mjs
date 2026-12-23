@@ -9,6 +9,8 @@
  *  - totalen er aldri grønn uten at minst én port faktisk ble kjørt.
  */
 import { spawn as nodeSpawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { argv0Basename, effectiveNeeds } from "./manifest.mjs";
 import { summarizeTotal, TOTAL_EXIT } from "./evidence.mjs";
@@ -205,6 +207,9 @@ export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn 
  * @property {ReturnType<typeof createAbort>} [abort] @property {string} [platform] @property {number} [killGraceMs] @property {number} [hardStopMs] @property {number} [timeoutScale]
  */
 
+/** Argv-elementer som er testfiler (`*.test.*`, `*.spec.*`): testkjøreren hopper i stillhet over en fil den ikke finner, så en port ville ellers bli grønn med halv dekning. */
+const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
+
 /**
  * Kjører én port og returnerer et bevisrad.
  * @param {object} gate
@@ -231,6 +236,7 @@ export async function runGate(gate, ctx) {
 
   const { file, args, error } = resolveArgv(argv, ctx);
   if (error !== undefined) return { ...base, status: "FAILED", reason: error, variant, unmet: variant === "fallback" ? unmet : [] };
+  if (args.some((arg) => TEST_FILE_RE.test(arg) && !existsSync(resolve(ctx.root, arg)))) return { ...base, status: "FAILED", reason: "test_file_missing", variant, unmet: variant === "fallback" ? unmet : [] };
   const started = now();
   const run = await execute(file, args, {
     cwd: ctx.root,

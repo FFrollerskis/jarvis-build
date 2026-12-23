@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -139,6 +139,12 @@ describe("portmanifestet er festet", () => {
   it("skjema og jobbfrister", () => {
     const rest = Object.fromEntries(Object.entries(manifest).filter(([key]) => key !== "gates"));
     expect(rest).toEqual({ schema: "ci-gates/v1", jobs: { "build-test": { timeout_minutes: 270 }, "windows-git-auth": { timeout_minutes: 30 }, gitleaks: { timeout_minutes: 40 } } });
+  });
+
+  it("hver testfil en port peker på finnes i repoet (en testkjører hopper i stillhet over et filnavn den ikke finner, så halv dekning ville vært grønn)", () => {
+    const files = manifest.gates.flatMap((g) => [...g.argv, ...(g.fallback?.argv ?? [])]).filter((arg) => /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/.test(arg));
+    expect(files.length).toBeGreaterThanOrEqual(2);
+    expect(files.filter((arg) => !existsSync(join(ROOT, arg)))).toEqual([]);
   });
 
   it("portene og rekkefølgen", () => {

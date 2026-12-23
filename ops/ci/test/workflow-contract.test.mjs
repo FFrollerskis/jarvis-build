@@ -145,6 +145,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["concurrency avbryter ikke gamle kjøringer", (t) => sub(t, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", "cancel-in-progress: false"), ["concurrency_mismatch"]],
     ["permissions utvidet på toppnivå", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions:\n  contents: write\n\njobs:"), ["permissions_mismatch"]],
     ["permissions utvidet i jobb", (t) => sub(t, "    permissions:\n      contents: read\n    steps:", "    permissions:\n      contents: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
+    ["jobbtillatelser på samme linje som blokken", (t) => sub(t, "    permissions:\n      contents: read\n    steps:", "    permissions: write-all\n      contents: read\n    steps:"), ["job_permissions_widened:gitleaks"]],
     ["ekstra permission i jobb", (t) => sub(t, "      contents: read\n    steps:", "      contents: read\n      id-token: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
     ["timeout-minutes mangler", (t) => sub(t, BT_LINE, ""), ["job_timeout_missing:build-test"]],
     ["timeout-minutes avviker fra manifestet", (t) => sub(t, BT_LINE, `    timeout-minutes: ${BT + 1}\n`), ["job_timeout_mismatch:build-test"]],

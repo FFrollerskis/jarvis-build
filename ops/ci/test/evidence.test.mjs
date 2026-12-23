@@ -142,7 +142,7 @@ describe("evidenceProblems", () => {
   });
 
   it("alle begrunnelser er en lukket liste", () => {
-    expect([...REASONS].sort()).toEqual(["exit_nonzero", "fallback_used", "interrupted", "metric_missing", "not_applicable", "not_run", "pnpm_entry_unusable", "ratchet_breached", "spawn_failed", "timeout", "tolerated_within_ratchet", "unmet_needs"]);
+    expect([...REASONS].sort()).toEqual(["exit_nonzero", "fallback_used", "interrupted", "metric_missing", "not_applicable", "not_run", "pnpm_entry_unusable", "ratchet_breached", "spawn_failed", "test_file_missing", "timeout", "tolerated_within_ratchet", "unmet_needs"]);
   });
 });
 
