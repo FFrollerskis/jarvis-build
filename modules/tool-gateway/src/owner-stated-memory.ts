@@ -40,12 +40,16 @@ export function ownerStatesMemory(userMessage: string | undefined, subject: stri
   return ownerTextSupports(content, userMessage, undefined, { requireAll: turn.tainted !== false });
 }
 
+/** En vanlig merkelapp: bokstaver, sifre, punktum, understrek, bindestrek og mellomrom, pluss tegnene i en e-postadresse eller prosent. */
+const PLAIN_LABEL = /^[\p{L}\p{M}\p{N}._ @+%-]+$/u;
+
 /**
- * Emnet et godkjent forslag lagres under: modellens emne når verdiene i det er eierens (og i en tainted tur også hvert ledd), ellers
- * en nøytral nøkkel avledet av det LAGREDE innholdet. Et emne lagres og vises sammen med minnet, så det kan ikke bære noe eieren ikke skrev.
+ * Emnet et godkjent forslag lagres under: modellens emne når verdiene i det er eierens (og i en tainted tur også hvert ledd, og emnet er en vanlig
+ * merkelapp), ellers en nøytral nøkkel avledet av det LAGREDE innholdet. Et emne lagres og vises sammen med minnet, så det kan ikke bære noe eieren ikke skrev.
  */
 export function ownerStatedSubject(userMessage: string, subject: string, content: string, turn: { tainted?: boolean | undefined } = {}): string {
   const tainted = turn.tainted !== false;
+  if (tainted && !PLAIN_LABEL.test(subject)) return neutralSubject(content);
   return ownerSupport(userMessage).field(subject, { words: tainted, strictNumbers: tainted }) ? subject : neutralSubject(content);
 }
 

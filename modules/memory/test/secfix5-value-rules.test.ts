@@ -126,6 +126,19 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
     expect(ownerStatedSubject("husk at det bare er kaffe", "barn", "Det bare er kaffe", { tainted: true })).toBe(neutralSubject("Det bare er kaffe"));
   });
 
+  it("i en tainted tur må emnet også være en vanlig merkelapp: tegn og symboler modellen legger til gir en nøytral nøkkel", () => {
+    const owner = "husk at bankkortet ligger hos husmoren";
+    const content = "Bankkortet ligger hos husmoren";
+    for (const subject of ["bankkortet.husmoren", "bankkortet_husmoren", "bankkortet husmoren", "bankkortet-husmoren"]) {
+      expect(ownerStatedSubject(owner, subject, content, { tainted: true }), subject).toBe(subject);
+    }
+    for (const subject of ["bankkortet!", "bankkortet.husmoren?", `bankkortet ${cp(0x26a0)}`, `bankkortet ${cp(0x2192)} husmoren`, "bankkortet\nhusmoren", "<bankkortet>"]) {
+      expect(ownerStatedSubject(owner, subject, content, { tainted: true }), subject).toBe(neutralSubject(content));
+    }
+    // ren tur: uendret, bare verdiene kontrolleres
+    expect(ownerStatedSubject(owner, "bankkortet!", content, { tainted: false })).toBe("bankkortet!");
+  });
+
   it.each([
     ["bar", "barn"], ["barn", "bar"], ["bar", "barna"], ["hav", "havn"], ["sal", "salt"], ["bar", "bare"]
   ])("eierens «%s» er ikke emnet «%s»: en endelse på én konsonant krever en lengre stamme", (written, subject) => {
