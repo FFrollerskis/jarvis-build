@@ -2,16 +2,21 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { renderProposal } from "../lib/ci-proposal.mjs";
 import { loadManifest } from "../lib/manifest.mjs";
 import { EXPECTED_CONCURRENCY, EXPECTED_ON, EXPECTED_RUNS_ON, GATE_CALL, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "../lib/workflow.mjs";
 
-/** WP-OPS2b (B3): enhetstester for den linjebaserte arbeidsflyt-leseren. Kontraktvaktene bygger på den, så den må feile lukket (kaste) på alt den ikke forstår. */
+/**
+ * WP-OPS2b (B3): enhetstester for den linjebaserte arbeidsflyt-leseren. Kontraktvaktene bygger på den, så den må feile lukket (kaste) på alt den ikke forstår.
+ * Inndataene er FRYSTE: `REAL` er en bokstavelig kopi av `ci.yml` slik den var før WP-OPS2b (fixtures/ci.pre-ops2b.yml) og `PROPOSAL` er det generatoren lager av den med dagens manifest og
+ * pinner. Testene leser dermed ikke den levende `.github/workflows/ci.yml`, og består også etter at eieren har tatt forslaget i bruk (da er den levende filen en annen).
+ */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
-const REAL = read(".github/workflows/ci.yml");
-const PROPOSAL = read("ops/ci/ci.yml.proposed");
 const pins = JSON.parse(read("config/ci/pins.json"));
 const manifest = loadManifest(join(ROOT, "config/ci/gates.json"));
+const REAL = read("ops/ci/test/fixtures/ci.pre-ops2b.yml");
+const PROPOSAL = renderProposal(REAL, manifest, pins);
 
 const mini = (stepLines, extraJobLines = []) => ["name: CI", "", "on:", "  push:", "", "jobs:", "  a:", "    runs-on: ubuntu-24.04", ...extraJobLines, "    steps:", ...stepLines, ""].join("\n");
 

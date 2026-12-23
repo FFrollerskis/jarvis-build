@@ -11,26 +11,35 @@ import { makeRoot, sink, sub, writeFile } from "./helpers.mjs";
 
 /**
  * WP-OPS2b (B2): generatoren som avleder `ops/ci/ci.yml.proposed` av den ekte `ci.yml`, og kommandolinjen rundt den. Alle skrivinger går til en midlertidig rot; den ekte `.github/` leses bare.
+ * Inndataene er FRYSTE: `REAL` er en bokstavelig kopi av `ci.yml` slik den var før WP-OPS2b (fixtures/ci.pre-ops2b.yml) og `PROPOSAL` er det generatoren lager av den med dagens manifest og pinner.
+ * Dermed består alt unntatt de to testene som leser den levende repo-filen også etter at eieren har tatt forslaget i bruk (`ADOPTED`: den levende `ci.yml` er ikke lenger fixturen).
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
-const REAL = read(".github/workflows/ci.yml");
-const PROPOSAL = read("ops/ci/ci.yml.proposed");
+const LIVE = read(".github/workflows/ci.yml");
+const REAL = read("ops/ci/test/fixtures/ci.pre-ops2b.yml");
 const MANIFEST_TEXT = read("config/ci/gates.json");
 const PINS_TEXT = read("config/ci/pins.json");
 const manifest = loadManifest(join(ROOT, "config/ci/gates.json"));
 const pins = JSON.parse(PINS_TEXT);
+const PROPOSAL = renderProposal(REAL, manifest, pins);
 const clone = (value) => JSON.parse(JSON.stringify(value));
-const ADOPTED = REAL === PROPOSAL;
+const ADOPTED = LIVE !== REAL;
 
-describe.skipIf(ADOPTED)("renderProposal: dagens ci.yml + de nye stegene", () => {
+describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
   const out = renderProposal(REAL, manifest, pins);
 
-  it("er deterministisk og lik den innsjekkede fila", () => {
+  it("er deterministisk, slutter med nøyaktig én linjeskift og er forskjellig fra inndata", () => {
     expect(renderProposal(REAL, manifest, pins)).toBe(out);
     expect(out).toBe(PROPOSAL);
+    expect(out).not.toBe(REAL);
     expect(out.endsWith("\n")).toBe(true);
     expect(out.endsWith("\n\n")).toBe(false);
+  });
+
+  it.skipIf(ADOPTED)("den innsjekkede forslagsfila er nøyaktig det generatoren lager av den levende ci.yml (CLI-en uten flagg gir den samme teksten)", () => {
+    expect(read("ops/ci/ci.yml.proposed")).toBe(out);
+    expect(LIVE).toBe(REAL);
   });
 
   it("oppfyller kontrakten og avviker fra den ekte filen kun med de nye stegene", () => {
@@ -75,6 +84,14 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
   const manifestWith = (change) => { const m = clone(manifest); change(m); return m; };
   const gateOf = (m, id) => m.gates.find((g) => g.id === id);
   const real = (text) => ({ real: text, manifest, pins });
+  // Uten kommentarene foran stegene, og med en port som sier at den erstatter selve installasjonssteget i gitleaks-jobben: generatoren vil da både erstatte installasjonssteget (med den pinnede
+  // nedlastingen) og erstatte det med portsteget, to endringer over de samme linjene. Formen er ikke forstått, så den skal feile lukket i stedet for å skrive en ødelagt fil.
+  const BARE = REAL.split("\n").filter((l) => !/^ {6}# /.test(l)).join("\n");
+  const LEGACY_INSTALL = [
+    "curl -sSL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz",
+    "tar -xzf gitleaks.tar.gz gitleaks",
+    "chmod +x gitleaks"
+  ].join("\n");
 
   it.each([
     ["en jobb har allerede timeout-minutes", real(sub(REAL, "    runs-on: windows-latest\n", "    runs-on: windows-latest\n    timeout-minutes: 20\n")), /har allerede timeout-minutes/],
@@ -96,7 +113,8 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["en port-id som ikke er et gyldig portkall", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "lint").id = "Lint"; }), pins }, /ugyldig id/],
     ["en pinne mangler for en handling i bruk", { real: REAL, manifest, pins: (() => { const p = clone(pins); delete p.actions["actions/checkout"]; return p; })() }, /ingen pinne for actions\/checkout/],
     ["manifestet har en jobb som ikke finnes i ci.yml", { real: REAL, manifest: manifestWith((m) => { m.jobs.extra = { timeout_minutes: 5 }; }), pins }, /manifestets jobb extra finnes ikke i ci\.yml/],
-    ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/]
+    ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/],
+    ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/]
   ])("%s", (_name, input, pattern) => {
     expect(() => renderProposal(input.real, input.manifest, input.pins)).toThrow(ProposalError);
     expect(() => renderProposal(input.real, input.manifest, input.pins)).toThrow(pattern);
@@ -155,18 +173,18 @@ describe("proposalState", () => {
     expect(proposalState(PROPOSAL, PROPOSAL, manifest, pins)).toBe("adopted");
   });
 
-  it.skipIf(ADOPTED)("current: forslaget er avledet av den ekte filen slik den er nå", () => {
+  it("current: forslaget er avledet av den ekte filen slik den er nå", () => {
     expect(proposalState(REAL, PROPOSAL, manifest, pins)).toBe("current");
   });
 
-  it.skipIf(ADOPTED)("stale: forslaget er endret for hånd, eller den ekte filen er endret etter at forslaget ble laget", () => {
+  it("stale: forslaget er endret for hånd, eller den ekte filen er endret etter at forslaget ble laget", () => {
     expect(proposalState(REAL, `${PROPOSAL}# håndskrevet\n`, manifest, pins)).toBe("stale");
     expect(proposalState(REAL, sub(PROPOSAL, "timeout-minutes: 150", "timeout-minutes: 149"), manifest, pins)).toBe("stale");
     expect(proposalState(`${REAL}# ny kommentar i ci.yml\n`, PROPOSAL, manifest, pins)).toBe("stale");
     expect(proposalState(sub(REAL, "      - name: Install\n", "      - name: Setup\n"), PROPOSAL, manifest, pins)).toBe("stale");
   });
 
-  it.skipIf(ADOPTED)("en ci.yml generatoren ikke forstår er et unntak (ProposalError), ikke et stille «stale»", () => {
+  it("en ci.yml generatoren ikke forstår er et unntak (ProposalError), ikke et stille «stale»", () => {
     expect(() => proposalState(sub(REAL, "      - name: Lint\n        run: pnpm lint\n\n", ""), PROPOSAL, manifest, pins)).toThrow(ProposalError);
   });
 });
@@ -188,7 +206,7 @@ describe("propose-ci (kommandolinje mot en midlertidig rot)", () => {
   };
   const tree = (root, dir) => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? tree(root, `${dir}/${e.name}`) : [`${dir}/${e.name}`]));
 
-  describe.skipIf(ADOPTED)("når ci.yml er dagens fil", () => {
+  describe("når ci.yml er dagens fil (den frosne fixturen)", () => {
     it("--check: current → exit 0", () => {
       const r = run(["--check"], seed());
       expect(r).toEqual({ code: 0, out: "propose-ci: current\n", err: "" });
@@ -280,11 +298,14 @@ describe("propose-ci (kommandolinje mot en midlertidig rot)", () => {
     expect(r.err).not.toContain("    at ");
   });
 
-  it("den ekte kommandolinjen: --check mot repoet er current eller adopted (aldri foreldet), og --help virker", () => {
-    const node = process.execPath;
-    const check = spawnSync(node, [join(ROOT, "ops/ci/propose-ci.mjs"), "--check"], { cwd: ROOT, encoding: "utf8" });
+  it.skipIf(ADOPTED)("den ekte kommandolinjen: --check mot repoet er `current` (aldri foreldet)", () => {
+    const check = spawnSync(process.execPath, [join(ROOT, "ops/ci/propose-ci.mjs"), "--check"], { cwd: ROOT, encoding: "utf8" });
     expect(check.status, check.stderr).toBe(0);
-    expect(check.stdout).toMatch(/^propose-ci: (current|adopted)\n$/);
+    expect(check.stdout).toBe("propose-ci: current\n");
+  });
+
+  it("den ekte kommandolinjen: --help virker og et ukjent flagg er en bruksfeil", () => {
+    const node = process.execPath;
     const help = spawnSync(node, [join(ROOT, "ops/ci/propose-ci.mjs"), "--help"], { cwd: ROOT, encoding: "utf8" });
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("Bruk: node ops/ci/propose-ci.mjs");
