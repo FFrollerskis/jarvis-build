@@ -1700,7 +1700,8 @@ export class SituationEngine {
         continue;
       }
       if (evidence?.status === "succeeded") {
-        // Krasj mellom bekreftet sending og bokføring - selv-helbred UTEN transportkall (bruker ikke av døgntaket: ingenting nytt ble sendt).
+        // Krasj mellom bekreftet sending og bokføring - selv-helbred UTEN transportkall og uten en sendeplass i DENNE syklusen (ingenting nytt ble sendt). Situasjonen bokføres som `individual` med `inform_sent_at = now()`, så den teller mot dagens
+        // kvote for avsenderstyrte enkeltvarsler fra neste leveringssyklus (også når selve sendingen skjedde før UTC-midnatt).
         if (await this.markInformDelivered(tenantId, memorySpace, item.situation.situation_id, item.anchor)) {
           result.reconciled_from_evidence += 1;
         }
