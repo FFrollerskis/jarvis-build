@@ -131,15 +131,18 @@ async function until(condition: () => boolean | Promise<boolean>, ms = 10_000): 
   }
 }
 
-/** Første kall til oppbevaringstjenesten blir stående til `release()`; senere kall går til den ekte. */
-function hungPurge() {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const spy = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementationOnce(async () => {
-    await held;
-    return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
-  });
-  return { spy, release: (): void => release() };
+/** De første `count` kallene til oppbevaringstjenesten blir stående til `release(nr)` (standard det første); senere kall går til den ekte. */
+function hungPurge(count = 1) {
+  const releases: Array<() => void> = [];
+  const spy = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+  for (let i = 0; i < count; i += 1) {
+    const held = new Promise<void>((resolve) => { releases.push(resolve); });
+    spy.mockImplementationOnce(async () => {
+      await held;
+      return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
+    });
+  }
+  return { spy, release: (nr = 0): void => releases[nr]?.() };
 }
 
 const statusOf = (r: Rig, id: string) => r.runner.status().find((s) => s.id === id)!;
@@ -257,6 +260,21 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     expect(purge, "synken sletter selv etterpå").toHaveBeenCalledTimes(1);
   }, 30_000);
 
+  it("en kilde hoppet over på grunn av en synk bruker ikke opp runden: første stengte tikk etter at synken er ferdig sletter", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const r = await rig([{ id: "ret-skipped-round", retention_days: 30 }], { preflight: async () => { await held; return "unavailable"; } }); // synken hoppes over og sletter ikke selv
+    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+    await r.runner.tick(); // synken er i gang
+    r.gate.fn = async () => false;
+    await r.runner.tick();
+    release();
+    await r.runner.idle();
+    expect(purge).not.toHaveBeenCalled();
+    await run(r); // samme klokkeslett
+    expect(purge).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
   it("en sletting som henger på en radlås stanser bare SIN kilde: de andre slettes og synkes, «kjør nå» svarer straks, og kilden synkes når låsen slippes", async () => {
     const r = await rig([{ id: "hang-a", retention_days: 30 }, { id: "hang-b", sync_interval_minutes: 60 }, { id: "hang-c", retention_days: 30 }], { maxConcurrent: 3 });
     await run(r);
@@ -365,6 +383,90 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     r.gate.fn = async () => true;
     await run(r);
     expect(r.built).toEqual(["ret-slow"]);
+  }, 30_000);
+
+  it("høyst to slettinger går samtidig: radlåser på alle kildene holder to tilkoblinger, en urelatert spørring går gjennom, og alle slettes når låsen slippes", async () => {
+    const ids = ["cap-1", "cap-2", "cap-3", "cap-4", "cap-5", "cap-6"];
+    const r = await rig(ids.map((id) => ({ id, retention_days: 30 })));
+    for (let i = 0; i < 3; i += 1) await run(r); // to kilder per runde
+    expect(await Promise.all(ids.map((id) => countRows("knowledge_documents", id)))).toEqual([2, 2, 2, 2, 2, 2]);
+    ticks(r);
+    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+    const lockWaiters = async (): Promise<number> =>
+      ((await adminPool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = 'jarvis_sfx4b_ret' AND wait_event_type = 'Lock'")).rows[0] as { n: number }).n;
+    const locker = await adminPool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT 1 FROM knowledge_documents WHERE tenant_id = $1 FOR UPDATE", [TENANT]);
+      r.gate.fn = async () => false;
+      expect(await settles(r.runner.tick(), 5_000), "tikket venter ikke på køen").toBe(true);
+      await until(async () => (await lockWaiters()) >= 2);
+      await new Promise((resolve) => setTimeout(resolve, 500)); // en tredje sletting ville nådd låsen innen da
+      expect(await lockWaiters()).toBe(2);
+      expect(purge).toHaveBeenCalledTimes(2);
+      expect([appPool.totalCount - appPool.idleCount, appPool.waitingCount]).toEqual([2, 0]);
+      expect(await settles(appPool.query("SELECT 1"), 2_000), "en urelatert spørring får en tilkobling").toBe(true);
+    } finally {
+      await locker.query("ROLLBACK");
+      locker.release();
+    }
+    await r.runner.idle(); // venter også på dem køen starter underveis
+    expect(await Promise.all(ids.map((id) => countRows("knowledge_documents", id)))).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(purge).toHaveBeenCalledTimes(6);
+  }, 60_000);
+
+  it("en kilde i kø regnes ikke som under sletting: «kjør nå» og løkka synker den når porten åpner, og slettingen hoppes over når turen kommer mens synken går", async () => {
+    let releaseSync: () => void = () => undefined;
+    const syncHeld = new Promise<void>((resolve) => { releaseSync = resolve; });
+    let holding = "";
+    const preflighted: string[] = [];
+    const r = await rig(["ko-1", "ko-2", "ko-3", "ko-4"].map((id) => ({ id, retention_days: 30 })), {
+      preflight: async (source) => { preflighted.push(source.id); if (source.id === holding) await syncHeld; return null; }
+    });
+    for (let i = 0; i < 2; i += 1) await run(r);
+    ticks(r);
+    const hung = hungPurge(2);
+    const callsFor = (id: string): number => hung.spy.mock.calls.filter((c) => c[2].source_instance_id === id).length;
+    r.gate.fn = async () => false;
+    await r.runner.tick(); // ko-1 og ko-2 slettes (og henger), ko-3 og ko-4 står i kø
+    expect(hung.spy).toHaveBeenCalledTimes(2);
+
+    r.gate.fn = async () => true;
+    const manual = r.runner.runNow("ko-3");
+    expect(await settles(manual, 10_000)).toBe(true);
+    expect((await manual).status, "en kilde i kø synkes").toBe("synced");
+    preflighted.length = 0;
+    holding = "ko-4";
+    expect(await settles(r.runner.tick(), 5_000)).toBe(true);
+    await until(() => preflighted.includes("ko-4"));
+    expect(preflighted, "løkka starter kilden i kø, men ikke de to som slettes").toEqual(["ko-4"]);
+
+    hung.release(0);
+    hung.release(1);
+    await until(() => callsFor("ko-3") === 2); // synkens egen og den fra køen
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(callsFor("ko-4"), "slettingen hoppes over mens ko-4 synkes").toBe(0);
+    releaseSync();
+    await r.runner.idle();
+    expect(callsFor("ko-4"), "kun synkens egen sletting").toBe(1);
+  }, 60_000);
+
+  it("en hengende sletting beholder plassen sin etter fristen: ingen flere startes, idle() venter ikke på køen, og resten slettes når de slipper", async () => {
+    const ids = ["plass-1", "plass-2", "plass-3", "plass-4"];
+    const r = await rig(ids.map((id) => ({ id, retention_days: 30 })), { sourceTimeoutMs: 500 });
+    const hung = hungPurge(2);
+    r.gate.fn = async () => false;
+    await r.runner.tick();
+    expect(await settles(r.runner.idle(), 10_000), "idle() går ikke i runddans mens to henger og to står i kø").toBe(true);
+    expect(r.logs.filter((l) => l["msg"] === "knowledge_source_purge_overdue").map((l) => l["source_id"])).toEqual(["plass-1", "plass-2"]);
+    r.clock.now = new Date(r.clock.now.getTime() + HELD_PURGE_EVERY_MS);
+    await r.runner.tick(); // en ny runde
+    expect(hung.spy, "plassene frigjøres ikke ved fristen").toHaveBeenCalledTimes(2);
+    hung.release(0);
+    hung.release(1);
+    await until(() => hung.spy.mock.calls.length === 4);
+    await r.runner.idle();
+    expect(hung.spy.mock.calls.map((c) => c[2].source_instance_id)).toEqual(ids);
   }, 30_000);
 
   it("en sletting som er ferdig i tide gir ingen forsinkelseslogg (tidtakeren ryddes)", async () => {

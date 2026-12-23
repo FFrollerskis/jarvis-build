@@ -25,9 +25,10 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *  - WP-SECFIX4b: `shouldRun` er en valgfri port (utelatt = alltid) som worker-main kobler til nødbremsen: stengt port = ingen kilde starter i den runden, og kildene tas igjen på første tikk etter at porten åpner. En synk som allerede kjører stoppes ikke.
  *    Oppbevaringsslettingen (`retention_days`) kjører LIKEVEL med stengt port: sletting av utløpt innhold reduserer risiko og berører ingen tredjepart. Den bruker kun databasen (ingen kildebygging, `preflight`, synk, embeddinger eller modellpass),
  *    og kjører straks ved første stengte runde, deretter høyst hvert `HELD_PURGE_EVERY_MS` (30 min) så lenge porten er stengt.
- *    Hver kildes sletting går for seg, så en sletting som henger (radlås, død tilkobling) stanser ingen andre kilder. Mens den pågår hopper løkka og `runNow` (`purge_in_progress`) over KUN den kilden. Varer den lenger enn `sourceTimeoutMs`,
- *    logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes (den holder en tilkobling, og kilden synkes ikke før den er ferdig), og en synk vakthunden har gitt opp regnes ikke som pågående,
- *    så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
+ *    Hver kildes sletting går for seg, men høyst `HELD_PURGE_MAX_CONCURRENT` (2) går samtidig på tvers av kildene (hver holder en tilkobling); resten står i kø i samme runde og starter når en plass blir ledig. `tick()` og `runNow` venter aldri på køen.
+ *    Løkka og `runNow` (`purge_in_progress`) hopper over KUN en kilde hvis sletting faktisk går: en kilde i kø synkes som vanlig (har den en synk i gang når turen kommer, hoppes slettingen over). En sletting som henger (radlås, død tilkobling)
+ *    stanser ingen annen kildes synk. Varer den lenger enn `sourceTimeoutMs`, logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes og beholder plassen sin til den er ferdig (to hengende
+ *    slettinger utsetter de andres sletting så lenge de henger, og kildene deres synkes ikke før de er ferdige), og en synk vakthunden har gitt opp regnes ikke som pågående, så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
  */
 export type SyncRunOutcome =
   | { status: "skipped"; reason: string }
@@ -75,6 +76,8 @@ const MINUTE_MS = 60_000;
 export const DEFAULT_SOURCE_TIMEOUT_MS = 20 * MINUTE_MS;
 /** Hvor ofte utløpt innhold slettes mens porten er stengt (første stengte runde sletter straks). */
 export const HELD_PURGE_EVERY_MS = 30 * MINUTE_MS;
+/** Høyst så mange slettinger av utløpt innhold går samtidig mens porten er stengt (hver holder én databasetilkobling); resten står i kø. */
+export const HELD_PURGE_MAX_CONCURRENT = 2;
 
 export interface SyncRunnerStatusEntry {
   id: string;
@@ -94,8 +97,10 @@ export class KnowledgeSyncRunner {
   /** Kilder der «synket nylig»-sjekken mot databasen er gjort (høyst én gang per kilde per oppstart). */
   private readonly resumeChecked = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
-  /** Kilder med en sletting av utløpt innhold i gang (stengt port). Løkka hopper over KUN dem. Verdien løses når slettingen er ferdig ELLER fristen er ute (det `idle()` venter på); nøkkelen fjernes først når slettingen faktisk er ferdig. */
+  /** Slettinger av utløpt innhold som FAKTISK går (høyst `HELD_PURGE_MAX_CONCURRENT`). Løkka og `runNow` hopper over KUN disse kildene. Verdien løses når slettingen er ferdig ELLER fristen er ute (det `idle()` venter på); nøkkelen fjernes først når slettingen faktisk er ferdig. */
   private readonly purging = new Map<string, Promise<void>>();
+  /** Slettinger som venter på ledig plass, i tur. Ikke startet, så kilden regnes ikke som under sletting. */
+  private readonly purgeQueue = new Map<string, { source: ConfiguredKnowledgeSource; days: number }>();
   /** Tidligste tidspunkt for neste runde med slettinger mens porten er stengt. */
   private heldPurgeNotBefore = 0;
   private readonly clock: () => Date;
@@ -181,8 +186,8 @@ export class KnowledgeSyncRunner {
 
   /**
    * Sletting av utløpt innhold mens porten er stengt. KUN databasen (identitet, rom, kildetype og instans kommer fra den konfigurerte kilden, samme felter synken lagrer under): ingen kildebygging, `preflight`, synk, embeddinger eller modellpass,
-   * og synkens tidsplan røres ikke. Hver kildes sletting startes for seg og ventes ikke på her: en kilde med en synk (den sletter selv når den er ferdig) eller en sletting i gang hoppes over. Oppbevaringstjenesten svikter lukket (ugyldig frist = ingen
-   * sletting), og en feil stopper ikke de andre kildene.
+   * og synkens tidsplan røres ikke. Slettingene stilles i kø og ventes ikke på her: en kilde med en synk (den sletter selv når den er ferdig) eller en sletting i gang stilles ikke i kø, og en som alt står i kø beholder plassen sin.
+   * Oppbevaringstjenesten svikter lukket (ugyldig frist = ingen sletting), og en feil stopper ikke de andre kildene.
    */
   private beginHeldPurge(): void {
     const now = this.clock().getTime();
@@ -190,10 +195,20 @@ export class KnowledgeSyncRunner {
       source.retention_days !== undefined && !this.inFlight.has(this.keyOf(source)) && !this.isPurging(source) ? [{ source, days: source.retention_days }] : []);
     if (due.length === 0 || now < this.heldPurgeNotBefore) return;
     this.heldPurgeNotBefore = now + HELD_PURGE_EVERY_MS;
-    for (const { source, days } of due) this.startHeldPurge(source, days);
+    for (const entry of due) this.purgeQueue.set(this.purgeKeyOf(entry.source), entry);
+    this.startQueuedPurges();
   }
 
-  /** Én sletting for én kilde. Etter `sourceTimeoutMs` logges den som forsinket og ventes ikke lenger på; den kan ikke avbrytes, så kilden regnes som under sletting til den er ferdig. */
+  /** Starter slettinger fra køen til alle plasser er tatt. Har kilden en synk i gang når turen kommer, hoppes den over (neste stengte runde tar den igjen). */
+  private startQueuedPurges(): void {
+    for (const [tenantKey, { source, days }] of this.purgeQueue) {
+      if (this.purging.size >= HELD_PURGE_MAX_CONCURRENT) return;
+      this.purgeQueue.delete(tenantKey);
+      if (!this.inFlight.has(this.keyOf(source))) this.startHeldPurge(source, days);
+    }
+  }
+
+  /** Én sletting for én kilde. Etter `sourceTimeoutMs` logges den som forsinket og ventes ikke lenger på; den kan ikke avbrytes, så kilden regnes som under sletting, og plassen er opptatt, til den er ferdig. */
   private startHeldPurge(source: ConfiguredKnowledgeSource, days: number): void {
     const tags = { source_id: source.id, kind: source.kind, memory_space: source.memory_space };
     const tenantKey = this.purgeKeyOf(source);
@@ -208,6 +223,7 @@ export class KnowledgeSyncRunner {
     void this.purgeOne(source, days, tags).finally(() => {
       clearTimeout(timer);
       this.purging.delete(tenantKey);
+      this.startQueuedPurges(); // plassen er ledig (før `release`, så `idle()` ser den neste)
       release();
     });
   }
@@ -250,7 +266,7 @@ export class KnowledgeSyncRunner {
     });
   }
 
-  /** Venter til alle pågående synker og slettinger av utløpt innhold er ferdige. En sletting som har vart lenger enn `sourceTimeoutMs` ventes det ikke på (den går videre i bakgrunnen, se klassens hode). */
+  /** Venter til alle pågående synker og slettinger av utløpt innhold er ferdige, også dem køen starter underveis. En sletting som har vart lenger enn `sourceTimeoutMs` ventes det ikke på (den går videre i bakgrunnen), og heller ikke på køen bak to slike (se klassens hode). */
   async idle(): Promise<void> {
     const awaited = new Set<Promise<unknown>>(); // hvert løfte ventes på én gang: en forsinket sletting (verdien er løst, nøkkelen står) gir ingen runddans
     for (;;) {
