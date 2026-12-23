@@ -255,7 +255,7 @@ export interface InformDeliveryResult {
   pending: number;
   /** Bevis under nøkkelen som IKKE er en `telegram`/`notify`-rad - fail-closed, aldri godtatt. */
   evidence_mismatch: number;
-  /** D-396: over per-sveip-taket - utsatt til neste sveip (ikke en feil). */
+  /** D-396: over per-sveip-taket - utsatt til neste sveip (ikke en feil). WP-SECFIX9: gjelder også varsler om hengende claims over sendegrensen per syklus. */
   deferred: number;
   /** D-396: hoppet over fordi domenet (eller alle domener) er satt på pause. */
   paused: number;

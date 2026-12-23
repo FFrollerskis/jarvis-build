@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { BusinessOpenLoop, OpenLoopType } from "@jarvis/business";
 import {
   AUTO_ACT_CAP_KEY_PREFIX, AUTO_ACT_SCAN_LIMIT, DEFAULT_MAX_ACTS_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS, HELD_SUMMARY_KEY_PREFIX, MAX_ACTS_PER_DAY_LIMIT,
-  MAX_AUTO_ACT_PER_SWEEP, MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES,
+  MAX_AUTO_ACT_PER_SWEEP, MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, MAX_STUCK_ACT_NOTICES_PER_CYCLE, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES,
   buildAutoActCapMessage, buildHeldSummaryMessage, buildStuckActMessage, clipExcerpt, safeLabel, toSingleLine
 } from "../src/external-trigger-caps.ts";
 import { mapOpenLoopToCandidate, originKeyForLoop } from "../src/open-loop-bridge.ts";
@@ -397,10 +397,10 @@ describe("G: konstantene er låst mot migrasjonen og mot hverandre", () => {
   it("PIN: takene har akkurat disse verdiene (en endring av et sikkerhetstak krever en bevisst endring her)", () => {
     expect({
       MAX_SENDER_NOTICES_PER_DAY, MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS,
-      DEFAULT_MAX_ACTS_PER_DAY, MAX_ACTS_PER_DAY_LIMIT, MAX_AUTO_ACT_PER_SWEEP, AUTO_ACT_SCAN_LIMIT, STUCK_ACT_NOTICE_AFTER_MINUTES
+      DEFAULT_MAX_ACTS_PER_DAY, MAX_ACTS_PER_DAY_LIMIT, MAX_AUTO_ACT_PER_SWEEP, AUTO_ACT_SCAN_LIMIT, STUCK_ACT_NOTICE_AFTER_MINUTES, MAX_STUCK_ACT_NOTICES_PER_CYCLE
     }).toEqual({
       MAX_SENDER_NOTICES_PER_DAY: 3, MAX_EXTERNAL_NOTICES_PER_DAY: 10, MAX_HELD_SUMMARIES_PER_DAY: 3, EXTERNAL_EXCERPT_MAX_CHARS: 80,
-      DEFAULT_MAX_ACTS_PER_DAY: 10, MAX_ACTS_PER_DAY_LIMIT: 500, MAX_AUTO_ACT_PER_SWEEP: 25, AUTO_ACT_SCAN_LIMIT: 200, STUCK_ACT_NOTICE_AFTER_MINUTES: 30
+      DEFAULT_MAX_ACTS_PER_DAY: 10, MAX_ACTS_PER_DAY_LIMIT: 500, MAX_AUTO_ACT_PER_SWEEP: 25, AUTO_ACT_SCAN_LIMIT: 200, STUCK_ACT_NOTICE_AFTER_MINUTES: 30, MAX_STUCK_ACT_NOTICES_PER_CYCLE: 5
     });
   });
 
@@ -412,6 +412,8 @@ describe("G: konstantene er låst mot migrasjonen og mot hverandre", () => {
     expect(MAX_AUTO_ACT_PER_SWEEP).toBeGreaterThanOrEqual(DEFAULT_MAX_ACTS_PER_DAY);
     expect(AUTO_ACT_SCAN_LIMIT).toBeGreaterThanOrEqual(MAX_AUTO_ACT_PER_SWEEP);
     expect(STUCK_ACT_NOTICE_AFTER_MINUTES).toBeGreaterThan(0);
+    expect(MAX_STUCK_ACT_NOTICES_PER_CYCLE).toBeGreaterThanOrEqual(1);
+    expect(MAX_STUCK_ACT_NOTICES_PER_CYCLE).toBeLessThan(MAX_AUTO_ACT_PER_SWEEP);
   });
 
   it("nøkkelprefiksene er forskjellige og aldri et prefiks av hverandre (ingen kollisjon i tool_executions)", () => {

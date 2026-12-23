@@ -5,7 +5,7 @@ import { OpenLoopService } from "@jarvis/business";
 import type { Incident } from "@jarvis/incidents";
 import {
   AUTO_ACT_CAP_KEY_PREFIX, AUTO_ACT_SCAN_LIMIT, DEFAULT_MAX_ACTS_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS, HELD_SUMMARY_KEY_PREFIX, MAX_AUTO_ACT_PER_SWEEP,
-  MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES
+  MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, MAX_STUCK_ACT_NOTICES_PER_CYCLE, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES
 } from "../src/external-trigger-caps.ts";
 import { MAX_INFORM_DELIVERIES_PER_SWEEP, SituationEngineValidationError, UNTRUSTED_EXCERPT_CLOSE, UNTRUSTED_EXCERPT_OPEN } from "../src/service.ts";
 import { SituationSignalBus } from "../src/signal-bus.ts";
@@ -1118,4 +1118,146 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     const b = await deliver(gw, TENANT_B);
     expect(b.stuck_notices).toBe(1);
   }, 120_000);
+
+  // ---- sendegrensen per syklus og lesevinduet: allerede varslede claims fyller ikke de 100 første, og høyst 5 sendeforsøk per syklus ----
+  /** Forslagsvarslene (suggest) for de seedede situasjonene er ikke temaet her: bokfør dem som levert, så kun varslene om hengende claims gjenstår i leveringssyklusen (og `deferred`/`pending` bare teller dem). */
+  const settleInforms = (): Promise<unknown> => sql(`UPDATE situations SET inform_delivered_at = last_notified_at WHERE tenant_id = $1 AND last_notified_at IS NOT NULL`, [TENANT_A]);
+  /** Et bekreftet telegram.notify-varsel under hver av claimenes varselnøkkel, slik en tidligere syklus ville ha etterlatt det. */
+  async function markNoticeSent(situationIds: readonly string[]): Promise<void> {
+    for (const id of situationIds) {
+      await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'telegram', 'notify', 'succeeded')`, [TENANT_A, await stuckKeyOf(id)]);
+    }
+  }
+  /** Situasjons-id-en en varseltekst gjelder (teksten har den som ett ord etter «situasjon»). */
+  const idOf = (message: string): string => /situasjon (\S+) \(domene/.exec(message)?.[1] ?? "";
+  /** Seeder `count` hengende claims, eldst først i rekkefølgen som returneres. */
+  async function seedStuck(count: number, firstIndex = 1): Promise<string[]> {
+    const ids: string[] = [];
+    for (let n = 0; n < count; n += 1) ids.push(await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 400 - n, firstIndex + n));
+    return ids;
+  }
+
+  it("de 100 eldste claimene er allerede varslet: claim nr. 101 får sitt varsel i første syklus (allerede varslede fyller ikke leseviduet)", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(101);
+    await settleInforms();
+    await markNoticeSent(ids.slice(0, 100));
+    const first = await deliver(gw);
+    expect(first).toMatchObject({ stuck_notices: 1, pending: 0, evidence_mismatch: 0, deferred: 0, paused: 0 });
+    expect(stuckMessages(gw).map(idOf)).toEqual([ids[100]]);
+    // og ingenting mer i senere sykluser: alle 101 er varslet nøyaktig én gang
+    const again = await deliver(gw);
+    expect(again.stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toHaveLength(1);
+    expect(await stuckKeys()).toHaveLength(101);
+  }, 180_000);
+
+  it("20 hengende claims: nøyaktig 5 varsler per syklus (eldst først), resten utsettes uten tap, alle 20 til slutt og ingen dobbelt", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(20);
+    await settleInforms();
+    const cycles: Array<Awaited<ReturnType<typeof deliver>>> = [];
+    for (let cycle = 0; cycle < 5; cycle += 1) cycles.push(await deliver(gw));
+    // 5, 5, 5, 5 og så ingenting mer; `deferred` er det som ble utsatt (ikke en feil, ikke usunt)
+    expect(cycles.map((c) => c.stuck_notices)).toEqual([MAX_STUCK_ACT_NOTICES_PER_CYCLE, MAX_STUCK_ACT_NOTICES_PER_CYCLE, MAX_STUCK_ACT_NOTICES_PER_CYCLE, MAX_STUCK_ACT_NOTICES_PER_CYCLE, undefined]);
+    expect(cycles.map((c) => c.deferred)).toEqual([15, 10, 5, 0, 0]);
+    for (const c of cycles) expect(c).toMatchObject({ pending: 0, evidence_mismatch: 0, paused: 0 });
+    // eldst først, og hver claim nøyaktig én gang
+    expect(stuckMessages(gw).map(idOf)).toEqual(ids);
+    expect(await stuckKeys()).toHaveLength(20);
+    // første syklus sendte nøyaktig de fem eldste (før de neste to syklusene tok resten)
+    expect(stuckMessages(gw).slice(0, MAX_STUCK_ACT_NOTICES_PER_CYCLE).map(idOf)).toEqual(ids.slice(0, MAX_STUCK_ACT_NOTICES_PER_CYCLE));
+  }, 240_000);
+
+  it("en feilende sending teller mot sendegrensen og forblir ventende: høyst 5 forsøk per syklus selv med transporten nede, og alle varsles (én gang hver) når den er tilbake", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(8);
+    await settleInforms();
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    let attempts = 0;
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).includes("henger")) {
+        attempts += 1;
+        throw new Error("telegram_unavailable");
+      }
+      return original(action, parameters);
+    };
+    const down = await deliver(gw);
+    expect(attempts).toBe(MAX_STUCK_ACT_NOTICES_PER_CYCLE);
+    expect(down).toMatchObject({ pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 3 });
+    expect(down.stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toEqual([]);
+    // samme igjen: de fem eldste står fortsatt ventende (ingen får «hoppe over» ved å feile), og forsøkene er igjen nøyaktig fem
+    const downAgain = await deliver(gw);
+    expect(attempts).toBe(2 * MAX_STUCK_ACT_NOTICES_PER_CYCLE);
+    expect(downAgain).toMatchObject({ pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 3 });
+    // transporten er tilbake: de fem eldste først (feilede forsøk skjuler ikke claimen), så de tre siste
+    gw.telegram.invoke = original;
+    const back = await deliver(gw);
+    expect(back).toMatchObject({ stuck_notices: MAX_STUCK_ACT_NOTICES_PER_CYCLE, pending: 0, deferred: 3 });
+    expect(stuckMessages(gw).map(idOf)).toEqual(ids.slice(0, MAX_STUCK_ACT_NOTICES_PER_CYCLE));
+    const rest = await deliver(gw);
+    expect(rest).toMatchObject({ stuck_notices: 3, pending: 0, deferred: 0 });
+    expect(stuckMessages(gw).map(idOf)).toEqual(ids);
+    expect(await stuckKeys()).toHaveLength(8);
+  }, 240_000);
+
+  it("det som hoppes over (fremmed bevis, pauset domene, allerede levert) teller ikke mot sendegrensen: de fem neste claimene får likevel sitt varsel", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(11);
+    await settleInforms();
+    await sql(`UPDATE situations SET domain = 'finance' WHERE situation_id = ANY($1::text[])`, [ids.slice(2, 4)]);
+    await db.domainPauses.pauseDurable("finance", "eier pauset", OWNER);
+    for (const id of ids.slice(0, 2)) {
+      await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'email', 'send', 'succeeded')`, [TENANT_A, await stuckKeyOf(id)]);
+    }
+    await markNoticeSent(ids.slice(4, 5));
+    // ids[0..1]: fremmed bevis, ids[2..3]: pauset domene, ids[4]: allerede levert; ids[5..10]: seks som kan varsles
+    const first = await deliver(gw);
+    expect(first).toMatchObject({ stuck_notices: 5, evidence_mismatch: 2, paused: 2, deferred: 1, pending: 0 });
+    expect(stuckMessages(gw).map(idOf)).toEqual(ids.slice(5, 10));
+    const second = await deliver(gw);
+    expect(second).toMatchObject({ stuck_notices: 1, evidence_mismatch: 2, paused: 2, deferred: 0 });
+    expect(stuckMessages(gw).map(idOf)).toEqual(ids.slice(5, 11));
+  }, 180_000);
+
+  it("forsvar i koden: et bekreftet varsel som dukker opp mellom utvalget og bevisavlesingen (en samtidig levering) gir ingen ny sending og telles ikke som levert", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(2);
+    await settleInforms();
+    const engine = db.engine as unknown as { readNoticeEvidence: (tenantId: string, space: string, keys: readonly string[]) => Promise<Map<string, unknown>> };
+    const original = engine.readNoticeEvidence.bind(engine);
+    engine.readNoticeEvidence = async (tenantId, space, keys) => {
+      if (keys.some((k) => k.startsWith(STUCK_ACT_KEY_PREFIX))) {
+        engine.readNoticeEvidence = original;
+        await markNoticeSent([ids[0]!]); // en annen leveringskjøring rakk å bekrefte varselet etter at utvalget var lest
+      }
+      return original(tenantId, space, keys);
+    };
+    try {
+      const r = await deliver(gw);
+      expect(r).toMatchObject({ stuck_notices: 1, pending: 0, evidence_mismatch: 0, deferred: 0 });
+      expect(stuckMessages(gw).map(idOf)).toEqual([ids[1]]);
+    } finally {
+      engine.readNoticeEvidence = original;
+    }
+  }, 120_000);
+
+  it("kun en BEKREFTET telegram.notify-rad skjuler claimen: en rad under nøkkelen som er noe annet gir evidence_mismatch uten sending (fail-closed), også når den er «succeeded»", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(3);
+    await settleInforms();
+    // feil verktøy, feil handling, og begge feil: alle tre er «succeeded» men beviser ingenting om DETTE varselet
+    const foreign: Array<[string, string]> = [["email", "send"], ["telegram", "send"], ["email", "notify"]];
+    for (const [n, [toolId, action]] of foreign.entries()) {
+      await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, $3, $4, 'succeeded')`, [TENANT_A, await stuckKeyOf(ids[n]!), toolId, action]);
+    }
+    const r = await deliver(gw);
+    expect(r).toMatchObject({ evidence_mismatch: 3, pending: 0 });
+    expect(r.stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toEqual([]);
+    // og de står fortsatt der, syklus etter syklus: fail-closed, aldri et kall på en mistenkelig nøkkel
+    expect(await deliver(gw)).toMatchObject({ evidence_mismatch: 3 });
+    expect(stuckMessages(gw)).toEqual([]);
+  }, 180_000);
 });

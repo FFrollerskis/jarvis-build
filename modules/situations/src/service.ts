@@ -38,6 +38,7 @@ import {
   MAX_EXTERNAL_NOTICES_PER_DAY,
   MAX_HELD_SUMMARIES_PER_DAY,
   MAX_SENDER_NOTICES_PER_DAY,
+  MAX_STUCK_ACT_NOTICES_PER_CYCLE,
   STUCK_ACT_KEY_PREFIX,
   STUCK_ACT_NOTICE_AFTER_MINUTES,
   buildAutoActCapMessage,
@@ -1829,33 +1830,50 @@ export class SituationEngine {
    * WP-SECFIX9 (T5, INFO): en ACT-claim uten `act_result` etter `STUCK_ACT_NOTICE_AFTER_MINUTES` minutter (en krasj midt i en ACT) henger ikke lenger stille: eieren får ÉN melding per claim. Nøkkelen er bundet til situasjonen, claim-nøkkelen OG claimens tidsstempel
    * (databasens tekst, mikrosekunder, ingen JS-avrunding): auto-ACT-nøkkelen er deterministisk per situasjon, så en ny claim etter at eieren har frigjort den forrige har samme claim-nøkkel, men et nytt tidsstempel og dermed et nytt varsel.
    * INGEN automatisk gjenutførelse og ingen frigjøring her (kun `releaseStuckActClaim`, kun eier, kun uten bevis). Teksten har kun situasjons-id og domene, aldri situasjonens tekst.
+   * Høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk per syklus (ingen samlemelding): resten står i køen og tas i neste syklus. Allerede varslede claims filtreres bort i SQL FØR `LIMIT 100`. Leseviduet på 100 kan fortsatt bli fylt av claims som ikke kan varsles (pausede domener, fremmed bevis under nøkkelen): fail-closed, dokumentert i runbooken.
    */
   private async deliverStuckActNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
+    // Varselnøkkelen bygges ÉN gang, her i SQL (prefiks + situasjon + claim-nøkkel + claimens tidsstempel); JS bruker `notice_key` uendret. Claims som allerede har et BEKREFTET telegram.notify-varsel under nøkkelen filtreres bort FØR `LIMIT`, så de 100 eldste
+    // aldri blokkerer nr. 101. En rad under nøkkelen som er noe annet (eller `failed`) beholdes og når sjekkene under: fremmed bevis telles som `evidence_mismatch` (fail-closed), en feilet sending forsøkes på nytt.
     const stuck = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT situation_id, domain, act_idempotency_key, to_char(act_claimed_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"."US') AS claim_stamp FROM situations
-         WHERE tenant_id = $1 AND memory_space_id = $2 AND act_idempotency_key IS NOT NULL AND act_result IS NULL
-           AND act_claimed_at IS NOT NULL AND act_claimed_at < now() - make_interval(mins => $3::integer)
-         ORDER BY act_claimed_at ASC LIMIT 100`,
-        [tenantId, memorySpace, STUCK_ACT_NOTICE_AFTER_MINUTES]
+        `SELECT c.situation_id, c.domain, c.notice_key FROM (
+           SELECT situation_id, domain, act_claimed_at,
+                  $4::text || situation_id || ':' || act_idempotency_key || ':' || to_char(act_claimed_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"."US') AS notice_key
+           FROM situations
+           WHERE tenant_id = $1 AND memory_space_id = $2 AND act_idempotency_key IS NOT NULL AND act_result IS NULL
+             AND act_claimed_at IS NOT NULL AND act_claimed_at < now() - make_interval(mins => $3::integer)
+         ) c
+         WHERE NOT EXISTS (
+           SELECT 1 FROM tool_executions te
+           WHERE te.tenant_id = $1 AND te.idempotency_key = c.notice_key AND te.tool_id = 'telegram' AND te.action = 'notify' AND te.status = 'succeeded'
+         )
+         ORDER BY c.act_claimed_at ASC, c.situation_id ASC LIMIT 100`,
+        [tenantId, memorySpace, STUCK_ACT_NOTICE_AFTER_MINUTES, STUCK_ACT_KEY_PREFIX]
       );
-      return rows as Array<{ situation_id: string; domain: string; act_idempotency_key: string; claim_stamp: string }>;
+      return rows as Array<{ situation_id: string; domain: string; notice_key: string }>;
     });
     if (stuck.length === 0) return;
-    const keyOf = (row: { situation_id: string; act_idempotency_key: string; claim_stamp: string }): string => `${STUCK_ACT_KEY_PREFIX}${row.situation_id}:${row.act_idempotency_key}:${row.claim_stamp}`;
-    const evidenceByKey = await this.readNoticeEvidence(tenantId, memorySpace, stuck.map(keyOf));
+    const evidenceByKey = await this.readNoticeEvidence(tenantId, memorySpace, stuck.map((row) => row.notice_key));
+    let attempts = 0;
     for (const row of stuck) {
       if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
         result.paused += 1;
         continue;
       }
-      const key = keyOf(row);
+      const key = row.notice_key;
       const evidence = evidenceByKey.get(key);
       if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) {
         result.evidence_mismatch += 1;
         continue;
       }
       if (evidence?.status === "succeeded") continue;
+      // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som hoppes over her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert) teller ikke.
+      if (attempts >= MAX_STUCK_ACT_NOTICES_PER_CYCLE) {
+        result.deferred += 1;
+        continue;
+      }
+      attempts += 1;
       if (await this.sendOwnerNotice(gateway, identity, key, buildStuckActMessage(row.situation_id, row.domain, STUCK_ACT_NOTICE_AFTER_MINUTES))) {
         result.stuck_notices = (result.stuck_notices ?? 0) + 1;
       } else {
