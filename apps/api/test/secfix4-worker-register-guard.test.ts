@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
  *  - HVER `effect`-oppføring der har `executiveDrainTick`/`underBrake` synlig i selve kallet (tekstvakt) OG en atferdstest (`secfix4-worker-brake-db.test.ts`, titler `[<jobb>] ...`),
  *  - HVER `exempt`-løper står UTEN bremse i kallet og har en test som viser at den fortsetter med bryteren PÅ,
  *  - recurring `setInterval` INNE i moduler (`modules/<modul>/src`, utenom `testing/`) er festet per fil og knyttet til en registerjobb (en ny tidtaker i en modul feller vakten til den er vurdert).
- * Vakten er en NAIV kildeskanning (CI-port mot uaktsomhet, ikke et bevis mot en bevisst omgåelse; runbook §5). Prosess-til-prosess der den ekte workeren startes er DEFERRED til SYS-INT-harnessen.
+ * Vakten er en NAIV kildeskanning (CI-port mot uaktsomhet, ikke et bevis mot en bevisst omgåelse; runbook §5). Atferden i den ekte worker-prosessen (startet mot Postgres) står i `secfix4-worker-process-db.test.ts`.
  */
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
@@ -96,7 +96,7 @@ describe("SECFIX4b worker-main: hver tidtaker/løper er festet og klassifisert",
     for (const forbidden of [/\bsetTimeout\b/, /\bsetImmediate\b/, /\bqueueMicrotask\b/, /new DailyScheduler\(/, /\bprocess\.(on|once)\(/]) expect(SRC, String(forbidden)).not.toMatch(forbidden);
     const starters = [...new Set([...SRC.matchAll(/(?<![A-Za-z0-9_$.])(start[A-Z][A-Za-z0-9]*)\(/g)].map((m) => m[1] as string))].sort();
     expect(starters).toEqual(["startClaudeBudgetAlerts", "startWatchdogHeartbeat", "startWorkerRegistry"]);
-    const receivers = [...SRC.matchAll(/(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\.start\(\)/g)].map((m) => m[1] as string).sort();
+    const receivers = [...SRC.matchAll(/(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\.start\(/g)].map((m) => m[1] as string).sort(); // også start() med argumenter
     expect(receivers).toEqual(["connections", "knowledgeSyncRunner"]);
   });
 
@@ -156,11 +156,20 @@ describe("SECFIX4b worker-main: effekt-løperne står under bremsen i selve kall
     expect(SRC, "executiveDrainTick og underBrake er importert fra bremsemodulen").toMatch(/import\s*\{[^}]*\bexecutiveDrainTick\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/);
   });
 
+  it("dreneren brukes NØYAKTIG ett sted: ett worker.drain/tick i hele worker-main (det inne i executiveDrainTick), og ingen omvei (worker[...] eller utpakking)", () => {
+    const uses = [...SRC.matchAll(/(?<![A-Za-z0-9_$.])worker\s*\??\.\s*(drain|tick)\b/g)].map((m) => m[1] as string);
+    expect(uses, "et kall utenfor bremsen (for eksempel `void worker.drain()` ved oppstart) feller testen").toEqual(["drain"]);
+    expect(SRC).not.toMatch(/(?<![A-Za-z0-9_$.])worker\s*\??\.?\s*\[/);
+    expect(SRC).not.toMatch(/\}\s*=\s*worker\b(?!\s*\.)/);
+  });
+
   it("kunnskapssynken: new KnowledgeSyncRunner({... shouldRun: () => underBrake(killSwitch, \"knowledge-sync-runner\", ...) ...}) - den DELTE bryteren, jobbnavnet i registeret og den demte loggen; nøyaktig én løper, og start() kalles på den", () => {
     expect([...SRC.matchAll(/new KnowledgeSyncRunner\(/g)].length, "nøyaktig én løper bygges").toBe(1);
     const at = SRC.indexOf("new KnowledgeSyncRunner(");
     const call = balanced(SRC, at + "new KnowledgeSyncRunner".length);
-    expect(call, "porten shouldRun er satt").toMatch(/shouldRun\s*:\s*\(\)\s*=>\s*underBrake\(\s*killSwitch\s*,\s*"knowledge-sync-runner"\s*,\s*async\s*\(\)\s*=>\s*undefined\s*,\s*\{\s*logEveryMs\s*:\s*[A-Z_0-9]+\s*\}\s*\)/);
+    // Svaret fra underBrake returneres DIREKTE: `(?=...)` krever at egenskapen slutter der (ingen `.then(() => true)`, `|| true` eller annen omskriving etter kallet).
+    expect(call, "porten shouldRun er satt og gir underBrake sitt svar uendret").toMatch(/shouldRun\s*:\s*\(\)\s*=>\s*underBrake\(\s*killSwitch\s*,\s*"knowledge-sync-runner"\s*,\s*async\s*\(\)\s*=>\s*undefined\s*,\s*\{\s*logEveryMs\s*:\s*[A-Z_0-9]+\s*\}\s*\)\s*(?=[,}])/);
+    expect([...call.matchAll(/\bshouldRun\b/g)].length, "shouldRun settes nøyaktig én gang").toBe(1);
     expect(SRC, "løperen er den som startes").toMatch(/const knowledgeSyncRunner\s*=\s*new KnowledgeSyncRunner\(/);
     expect(SRC, "underBrake er importert fra bremsemodulen").toMatch(/import\s*\{[^}]*\bunderBrake\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/);
   });
