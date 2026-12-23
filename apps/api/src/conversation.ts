@@ -1,5 +1,5 @@
 import { envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, scanForSecrets } from "@jarvis/core";
+import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
@@ -30,7 +30,7 @@ import type { TaskService, InProcessWorker } from "@jarvis/tasks";
 import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
-import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
+import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { FAST_INTENT_RESTRICTED, RestrictedTurnMarker, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
 
@@ -443,7 +443,9 @@ export class ConversationEngine {
     marker?.attachTurn(turn); // WP-N1 (F-A2): en turbilde-markering `restricted` følger låsen (kun med vakten på)
     // Del 3: ingen minneskriving av en melding som inneholdt en hemmelighet; lange/innlimte tekster (e-post, dokumenter) regnes ikke
     // som eierens egne ord (JARVIS-013) og går via karantene i stedet for å bli aktivt, betrodd minne.
-    const intent = fastRoute(text);
+    const routed = fastRoute(text);
+    // WP-SECFIX5: talt tekst hurtigrutes bare til en bakgrunnsjobb når bestillingen står først eller sist; frasen midt i en setning er vanlig samtale og går til en modelltur. Skrevet tekst er uendret.
+    const intent = routed?.kind === "delegate_background" && surface === "voice" && !spokenDelegationAtEdge(text) ? null : routed;
     // D-386 (JARVIS-067): en rask-bane-kommando («status», «lys på») er aldri et faktum om eieren - ingen uttrekk for den.
     // De siste turene FØR denne meldingen sendes med som DATA, så «han»/«det»/svar på Charlies spørsmål kan tolkes.
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
@@ -1047,7 +1049,7 @@ export class ConversationEngine {
     surface: Surface;
     provider: string | undefined;
     override: RoutingOverrideIntent | null;
-    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string> }>;
+    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string>; spoken?: boolean }>;
     touchMemory: boolean;
   }): Promise<TurnRouting> {
     const { identity, text, surface, provider, override } = input;
@@ -1066,7 +1068,9 @@ export class ConversationEngine {
     });
     // WP-SECFIX5 (P2): ligger det en MERKET rad blant radene som kan sendes til modellen (hele det siste vinduet, før D-384-oppdelingen - en lokal reserve får hele historikken), starter turen tainted.
     const markedRows = fullHistory.filter((m) => m.tainted === true);
-    const historyTaint = markedRows.length > 0 ? markedRows.flatMap((m) => m.taint_sources ?? []) : undefined;
+    // WP-SECFIX5: en talt brukerrad lagres uten taint-merke (`spoken` er en egen kolonne), men er ikke eierens skrevne ord - den teller også når ingen assistentrad ble lagret etter den (f.eks. ved en modellfeil).
+    const spokenSources = input.historyRows.slice(-20).some((m) => m.role === "user" && m.spoken === true) ? ["input:voice"] : [];
+    const historyTaint = markedRows.length > 0 || spokenSources.length > 0 ? [...markedRows.flatMap((m) => m.taint_sources ?? []), ...spokenSources] : undefined;
     const memoryMeta: TurnRouting["memoryMeta"] = this.deps.memory
       ? this.deps.memory.contextWithMeta
         // D-386: tokenbudsjett per flate - tale er latens-sensitiv og svarer kort (max_tokens 320), chat får full blokk.
@@ -1236,6 +1240,8 @@ export class ConversationEngine {
       case "self_diagnosis": {
         // EV-1 (D-412): aldri en hardkodet «Jarvis kjører» - kun det som faktisk er målt, med kilde og tidspunkt.
         const text = this.deps.selfDiagnosis ? await this.deps.selfDiagnosis.run(identity, { brief: intent.kind === "system_status" }).catch(() => null) : null;
+        // WP-SECFIX5 (P1): selvdiagnosen gjengir verktøyoutput (bl.a. leverandørfeil og jobbers siste feil) - svaret lagres merket med kilden, slik som `jobbstatus` under.
+        if (text !== null) turn?.taint.mark("untrusted_output:executive.get_self_diagnosis");
         return {
           reply: text ?? "Jeg kan ikke lese selvdiagnosen akkurat nå (verktøyet svarte ikke eller ble avslått), så jeg vil ikke påstå at alt er bra.",
           routed: "fast"
@@ -1259,7 +1265,9 @@ export class ConversationEngine {
         return { reply: text ?? "Jeg kan ikke lese verdi- og bruksrapporten akkurat nå, så jeg vil ikke gjette på hva jeg har hjulpet deg med.", routed: "fast" };
       }
       case "delegate_background": {
-        const cloud: { allowed: boolean; reasons: string[]; restricted?: boolean } = this.deps.delegateBackground ? await this.delegationCloudDecision(identity, text, surface, provider) : { allowed: false, reasons: [] };
+        const decided: { allowed: boolean; reasons: string[]; restricted?: boolean } = this.deps.delegateBackground ? await this.delegationCloudDecision(identity, text, surface, provider) : { allowed: false, reasons: [] };
+        // WP-SECFIX5: talt tekst gir aldri sky-ruting eller eier-merket jobbtekst (jobben kjører lokalt). Avgjørelsen over regnes likevel ut, så begrenset-låsen (WP-N1) gjelder tale som før.
+        const cloud = surface === "voice" ? { ...decided, allowed: false, reasons: [...decided.reasons, "spoken_origin"] } : decided;
         // WP-N1: er ruteavgjørelsen LÅST til SECRET_RESTRICTED (kun med vakten på; `routing_unreadable` regnes som låst, fail-closed), låses turen FØR jobben startes - brukermeldingen merkes, og en kastet merking etterlater ingen kjørende jobb (F-A6).
         // Det gjelder også når jobben ikke lar seg starte (svaret under merkes likevel, C11). `restricted` følger med til jobben, så leveringen av resultatet lagres begrenset (F-A2).
         if (marker && cloud.restricted === true) await marker.lock(["fast_intent:delegate_background"]);
@@ -1274,7 +1282,7 @@ export class ConversationEngine {
         const jobLocal = started.started && !(cloud.allowed && started.cloud);
         const localReasons = cloud.allowed ? ["job_text_gate"] : cloud.reasons;
         if (jobLocal) console.log(JSON.stringify({ msg: "d449_fast_delegate_local", reasons: localReasons }));
-        const note = jobLocal && surface !== "voice" ? jobLocalOnlyNote(localReasons) : "";
+        const note = !jobLocal ? "" : surface === "voice" ? spokenJobNote() : jobLocalOnlyNote(localReasons);
         return { reply: `${started.reply}${note}`, routed: "fast" };
       }
       case "help":
@@ -1296,7 +1304,8 @@ export class ConversationEngine {
         };
       }
       case "task_status": {
-        const result = await this.deps.tasks.get(identity, intent.task_id);
+        // WP-SECFIX5 (P9): kun eierens egne jobber (også en annen persons jobb i samme tenant er «ikke funnet»).
+        const result = await this.deps.tasks.get(identity, intent.task_id, { ownedOnly: true });
         if (!result.ok) {
           return { reply: `Fant ikke jobben: ${result.reason}`, routed: "fast" };
         }
@@ -1324,7 +1333,7 @@ export class ConversationEngine {
         };
       }
       case "cancel_task": {
-        const result = await this.deps.tasks.cancel(identity, intent.task_id);
+        const result = await this.deps.tasks.cancel(identity, intent.task_id, { ownedOnly: true });
         if (!result.ok) {
           return { reply: `Kunne ikke avbryte: ${result.reason}`, routed: "fast" };
         }

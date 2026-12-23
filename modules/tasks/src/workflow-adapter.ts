@@ -44,8 +44,9 @@ export interface WorkflowAdapter {
    * ferdig/kansellert) - kalleren skal da slutte å tro at den eier jobben.
    */
   renewLease(tenantId: string, taskId: string, workerId: string, leaseSeconds: number): Promise<boolean>;
-  get(tenantId: string, taskId: string): Promise<TaskView | null>;
-  /** Kansellering: created→cancelled direkte; running→cancel_requested; ferdig→false. */
-  requestCancel(tenantId: string, taskId: string): Promise<"cancelled" | "requested" | "not_cancellable">;
+  /** `ownerPersonId` satt: bare jobber eid av den personen (ellers hele tenanten). */
+  get(tenantId: string, taskId: string, ownerPersonId?: string): Promise<TaskView | null>;
+  /** Kansellering: created→cancelled direkte; running→cancel_requested; ferdig→false. `ownerPersonId` som i `get`. */
+  requestCancel(tenantId: string, taskId: string, ownerPersonId?: string): Promise<"cancelled" | "requested" | "not_cancellable">;
   isCancelRequested(tenantId: string, taskId: string): Promise<boolean>;
 }

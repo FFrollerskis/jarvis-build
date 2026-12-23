@@ -62,7 +62,8 @@ export class TaskService {
     return { ok: true, value: { task_id: contract.task_id } };
   }
 
-  async get(identity: IdentityContext, taskId: string): Promise<TaskServiceResult<TaskView>> {
+  /** `ownedOnly`: bare kallerens egne jobber (`owner_person_id`), ellers hele tenanten som før. */
+  async get(identity: IdentityContext, taskId: string, opts: { ownedOnly?: boolean } = {}): Promise<TaskServiceResult<TaskView>> {
     const decision = await this.policy.authorize({
       identity,
       toolCall: { tool_id: "tasks", action: "read_task", capability_class: "A", parameters: { task_id: taskId } }
@@ -70,7 +71,7 @@ export class TaskService {
     if (decision.decision !== "ALLOW") {
       return { ok: false, reason: decision.reason };
     }
-    const task = await this.queue.get(identity.tenant_id, taskId);
+    const task = await this.queue.get(identity.tenant_id, taskId, opts.ownedOnly === true ? identity.person_id : undefined);
     return task ? { ok: true, value: task } : { ok: false, reason: "task_not_found" };
   }
 
@@ -78,7 +79,7 @@ export class TaskService {
    * Avbryter en jobb (EKSISTERENDE kanselleringsvei: chatens «avbryt jobb <id>» og, fra WP-H0, kontrollsenterets avbryt-handling via `executive.cancel_task`). `outcome` (additivt) sier hva som skjedde:
    * `cancelled` = ikke startet og avbrutt med en gang, `requested` = kjører og stopper ved neste trygge punkt, `not_cancellable` = ferdig/pauset/finnes ikke.
    */
-  async cancel(identity: IdentityContext, taskId: string): Promise<TaskServiceResult<{ cancelled: boolean; outcome: "cancelled" | "requested" | "not_cancellable" }>> {
+  async cancel(identity: IdentityContext, taskId: string, opts: { ownedOnly?: boolean } = {}): Promise<TaskServiceResult<{ cancelled: boolean; outcome: "cancelled" | "requested" | "not_cancellable" }>> {
     const decision = await this.policy.authorize({
       identity,
       toolCall: { tool_id: "tasks", action: "cancel_task", capability_class: "B", parameters: { task_id: taskId } }
@@ -86,7 +87,7 @@ export class TaskService {
     if (decision.decision !== "ALLOW") {
       return { ok: false, reason: decision.reason };
     }
-    const outcome = await this.queue.requestCancel(identity.tenant_id, taskId);
+    const outcome = await this.queue.requestCancel(identity.tenant_id, taskId, opts.ownedOnly === true ? identity.person_id : undefined);
     await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
       writeAudit(client, identity, { type: "task.cancelled", payload: { task_id: taskId, outcome } })
     );
