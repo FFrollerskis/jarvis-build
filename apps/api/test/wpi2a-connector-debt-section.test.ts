@@ -590,6 +590,14 @@ describe("kilder som svikter gir ukjent gjeld, aldri lav gjeld", () => {
     await expect(readMaintenance(new ScriptedPool(rulesFor({ kinds: boom() })).asPool(), identity.tenant_id, NOW.getTime(), { byKind: true })).rejects.toThrow("ECONNREFUSED");
   });
 
+  it("med `onExtraError` gir en feilende fordeling radene UTEN `kinds` (utelatt, aldri en tom liste), og kategorien meldes", async () => {
+    const categories: string[] = [];
+    const rows = await readMaintenance(new ScriptedPool(rulesFor({ kinds: boom() })).asPool(), identity.tenant_id, NOW.getTime(), { byKind: true, onExtraError: (category) => { categories.push(category); } });
+    expect(rows.map((r) => r.connector_id)).toEqual(["github", "email", "gmail", "legacy-tool"]);
+    for (const row of rows) expect("kinds" in row).toBe(false);
+    expect(categories).toEqual(["DatabaseError"]);
+  });
+
   it("fordelingen per hendelsestype kan ikke leses: hele `debt` er `Ikke målt`, og feilmeldingen lekker ikke", async () => {
     const r = await build(new ScriptedPool(rulesFor({ kinds: boom() })), true);
     const debt = section(r, "debt");
