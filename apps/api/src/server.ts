@@ -783,7 +783,8 @@ const AUTH_ROUTES: ReadonlySet<string> = new Set([
 
 /**
  * WP-G1 (D-463): de fire signerte kommunikasjons-webhook-rutene. De er KUN med i den strenge per-IP-grensen (som `AUTH_ROUTES`) når `deps.comms.webhooks` er satt og leverandøren er slått på - uten flagg er stien
- * en vanlig 404 helt uten grensen (flagg AV = identisk med main, også for rate limits; `AUTH_ROUTES` er bevisst uendret).
+ * en vanlig 404 helt uten grensen (flagg AV = identisk med main, også for rate limits; kommunikasjonsstiene står aldri i `AUTH_ROUTES`). Unntaket er de fire finans-webhookene (WP-SECFIX6, R6): de står ubetinget i
+ * `AUTH_ROUTES`, så uten finans-tjeneste gir de 404 og deretter 429 over grensen (harmløst: per IP og sti, men en bevisst avvikelse fra «flagg AV = identisk»).
  */
 const COMMS_WEBHOOK_ROUTES: ReadonlyMap<string, CommsWebhookProvider> = new Map<string, CommsWebhookProvider>([
   ["/webhooks/comms/slack", "slack"], ["/webhooks/comms/meta", "meta"], ["/webhooks/comms/twilio", "twilio"], ["/webhooks/comms/telnyx", "telnyx"]
