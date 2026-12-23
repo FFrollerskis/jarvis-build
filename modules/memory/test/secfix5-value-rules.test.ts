@@ -196,6 +196,19 @@ describe("tall i eierens tekst settes aldri sammen på tvers av skilletegn", () 
   });
 });
 
+describe("eierens tall kan ikke deles opp med tegn som endrer betydningen", () => {
+  it.each(["1/2", "1-2", "1:2", "1+2", "1\n2"])("«%j» er ikke tolv", (written) => {
+    const content = `Vi bor i nummer ${written} ved sjøen`;
+    expect(strict(content, "husk at vi bor i nummer 12 ved sjøen")).toBe(false);
+    expect(numbers(content, "husk at vi bor i nummer 12 ved sjøen")).toBe(false);
+  });
+
+  it("gruppeskilletegn er fortsatt greit", () => {
+    expect(numbers("Kontoen til hytta er 1234.56.78901", "husk at kontoen til hytta er 1234 56 78901")).toBe(true);
+    expect(numbers("Summen for hytta er 25 000", "husk at summen for hytta er 25.000")).toBe(true);
+  });
+});
+
 describe("fortegn, prosent- og valutategn må stå hos eieren", () => {
   const dollar = cp(0x24);
   it.each([

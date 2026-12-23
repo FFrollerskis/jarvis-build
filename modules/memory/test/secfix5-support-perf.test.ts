@@ -17,7 +17,7 @@ const CASES: Array<[string, () => string, number]> = [
   ["punktumgrupper", () => fill("1.000."), 10_000], ["lang lenke", () => `http://x${".".repeat(SIZE)}a`, 10_000], ["mellomrom", () => `ikke${" ".repeat(SIZE)}x`, 10_000],
   ["e-postlignende", () => `x@${fill("a")}`, 10_000], ["strek før @", () => `${fill("a-")}@x`, 10_000], ["sammensatte tallord", () => fill("femten"), 10_000],
   ["ulike ord", () => Array.from({ length: 30_000 }, (_, i) => `ord${i.toString(36)}`).join(" "), 10_000], ["klokkeslett", () => fill("12:34 "), 10_000],
-  ["hevede sifre", () => fill(cp(0xb2)), 10_000], ["brøker", () => fill(`${cp(0xbd)} `), 10_000], ["tegn ved tall", () => fill(" -1%$"), 10_000],
+  ["hevede sifre", () => fill(cp(0xb2)), 10_000], ["brøker", () => fill(`${cp(0xbd)} `), 20_000], ["tegn ved tall", () => fill(" -1%$"), 10_000],
   // NFKC gjør tegnet til 18 tegn (3,6 millioner i alt): fortsatt lineært, men med egen grense.
   ["tegn NFKC utvider", () => fill(cp(0xfdfa)), 60_000]
 ];

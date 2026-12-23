@@ -261,6 +261,11 @@ const ONLY_TIME = new RegExp(`^${CLOCK}(?:\\s?[-–‐]\\s?${CLOCK})?$`);
 const YEAR_RANGE = /(?<![\d.\-/])((?:19|20)\d{2})\s?[-–/]\s?((?:19|20)\d{2})(?![\d]|[.\-/]\d)/g;
 /** INNHOLDET: sifre uten bokstav eller annet tall-tegn mellom seg er ETT tall, uansett hvilke og hvor mange skilletegn som står der. */
 const DIGIT_RUN = /\d(?:[^\p{L}\p{N}]*\d)*/gu;
+/**
+ * Et tall i innholdet kan være skrevet annerledes enn hos eieren bare med gruppeskilletegn (bindestrek bare i numre med minst tre
+ * grupper): «1/2» og «1-2» er ikke «12».
+ */
+const GROUPING_ONLY = /^\d+(?:[ .,]\d+)*$|^\d+(?:-\d+){2,}$/;
 /** EIERENS tekst: sifergrupper med ett skilletegn mellom (ikke linjeskift, «/», «:» eller «_»). */
 const SEPARATED_RUN = /\d+(?:(?:[^\S\r\n]|[.,\-–‐‑])\d+)*/g;
 
@@ -454,7 +459,7 @@ function numbersSupported(text: string, owner: Evidence, strict: boolean): boole
     .replace(YEAR_RANGE, (all: string, from: string, to: string) => (has(from) && has(to) ? cut : all));
   return (rest.match(DIGIT_RUN) ?? []).every((run) => {
     if (!strict && (digitsOf(run).length < MIN_EXACT_DIGITS || ONLY_TIME.test(run))) return true;
-    return owner.runs.has(literalKey(run)) || has(valueOf(run));
+    return owner.runs.has(literalKey(run)) || (GROUPING_ONLY.test(run) && has(valueOf(run)));
   });
 }
 
