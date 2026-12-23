@@ -159,6 +159,8 @@ export function parseWorkflow(text) {
   if (typeof text !== "string") throw new WorkflowParseError("arbeidsflyt-teksten må være en streng");
   if (text.includes("\t")) throw new WorkflowParseError("tab-tegn støttes ikke");
   if (text.includes("\r")) throw new WorkflowParseError("CR-tegn støttes ikke (bruk LF)");
+  // YAML 1.1 regner disse som linjeskift; en linjebasert leser ville ikke se det en annen leser ser etter dem.
+  if (/[\u0085\u2028\u2029]/.test(text)) throw new WorkflowParseError("linjeskilletegnene U+0085, U+2028 og U+2029 støttes ikke (bruk LF)");
   const lines = text.split("\n");
   const top = [];
   lines.forEach((line, i) => {
@@ -369,12 +371,16 @@ export function checkWorkflowContract(text, { manifest, pins }) {
   return problems;
 }
 
-/** `.github/` skal kun inneholde `workflows/ci.yml` (ingen andre arbeidsflyter, ingen `CODEOWNERS`, ingen handlinger). `files` = repo-relative stier under `.github/`. */
+/**
+ * `.github/` skal inneholde `workflows/ci.yml` og kan i tillegg inneholde `CODEOWNERS` (eierens dokumenterte steg i `ops/security/github-governance/`). Alt annet (andre arbeidsflyter, handlinger,
+ * dependabot) er ikke tillatt. `files` = repo-relative stier under `.github/`.
+ */
 export function githubTreeProblems(files) {
-  const allowed = [".github/workflows/ci.yml"];
+  const required = [".github/workflows/ci.yml"];
+  const optional = [".github/CODEOWNERS"];
   return [
-    ...files.filter((f) => !allowed.includes(f)).map((f) => `github_file_not_allowed:${f}`),
-    ...allowed.filter((a) => !files.includes(a)).map((a) => `github_file_missing:${a}`)
+    ...files.filter((f) => !required.includes(f) && !optional.includes(f)).map((f) => `github_file_not_allowed:${f}`),
+    ...required.filter((a) => !files.includes(a)).map((a) => `github_file_missing:${a}`)
   ];
 }
 

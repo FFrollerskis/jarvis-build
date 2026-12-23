@@ -139,14 +139,12 @@
       "title": "Hemmelighetsskanning av hele git-historikken (gitleaks)",
       "argv": ["gitleaks", "detect", "--source", ".", "--no-banner", "--no-color", "--redact", "-v"],
       "job": "gitleaks",
-      "status": "report_only",
-      "blocking": false,
-      "reason": "Ren main er grønn alene, men en klone med alle grener (Actions: fetch-depth 0) gir 2 funn på andre grener enn main (falske positiver, målt 2026-12-23 i en full klone). Tolereres kun opp til ratchet 2; strammes til 0 og gjøres blokkerende når fingeravtrykkene er ført i .gitleaksignore.",
+      "status": "active",
+      "blocking": true,
       "needs": ["git_history"],
       "timeout_minutes": 20,
       "on": ["push", "pull_request", "local"],
       "metrics": [{ "name": "leaks", "regex": "leaks found: (\\d+)", "absent_means": 0 }],
-      "ratchet": { "metric": "leaks", "max": 2 },
       "ci": { "step_name": "Gitleaks (secret-skanning av hele historikken)", "replaces": "./gitleaks detect --source . --no-banner -v" }
     }
   ]

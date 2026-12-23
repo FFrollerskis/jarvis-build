@@ -22,14 +22,11 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
     expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
   });
 
-  it("report_only er kun gitleaks, med begrunnelse og ratchet; alt annet er blokkerende", () => {
-    for (const g of REAL.gates) {
-      if (g.id === "gitleaks") {
-        expect(g).toMatchObject({ status: "report_only", blocking: false });
-        expect(g.reason.length).toBeGreaterThan(20);
-        expect(g.ratchet).toEqual({ metric: "leaks", max: 2 });
-      } else expect(g, g.id).toMatchObject({ status: "active", blocking: true });
-    }
+  it("alle porter er blokkerende (ingen report_only, ingen toleransetak i gitleaks)", () => {
+    for (const g of REAL.gates) expect(g, g.id).toMatchObject({ status: "active", blocking: true });
+    const gitleaks = REAL.gates.find((g) => g.id === "gitleaks");
+    expect(gitleaks.ratchet).toBeUndefined();
+    expect(gitleaks.reason).toBeUndefined();
   });
 
   it("ingen port bruker shell, og ingen kjører et program utenom node/pnpm/gitleaks", () => {
@@ -191,8 +188,23 @@ describe("manifestProblems: ugyldig data gir funnrader, aldri unntak", () => {
     expect(codes(withGate({ ...base, ci: { step_name: "Steg", replaces: 5 } }))).toContain("ci_invalid");
     expect(codes(withGate({ ...base, ci: { step_name: "Steg", if: 5 } }))).toContain("ci_invalid");
     expect(codes(withGate({ ...base, ci: { step_name: "Steg", env: { liten: "x" } } }))).toContain("ci_invalid");
-    expect(codes(withGate({ ...base, ci: { step_name: "Steg", env: { STOR_NOKKEL: "x" } } }))).toEqual([]);
     expect(codes(withGate({ ...base, ci: { step_name: "Steg", extra: 1 } }))).toContain("unknown_key");
+  });
+
+  it("ci.if og ci.env er lukkede sett: kun base-referansen for dependency-porten", () => {
+    const ci = (over) => codes(withGate({ job: "job-a", ci: { step_name: "Steg", ...over } }));
+    expect(ci({ if: "github.event_name == 'pull_request'" })).toEqual([]);
+    expect(ci({ env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } })).toEqual([]);
+    for (const expression of ["false", "true", "always()", "github.event_name == 'push'", "github.event_name == 'pull_request' && false"]) expect(ci({ if: expression }), expression).toContain("ci_invalid");
+    for (const env of [
+      {},
+      { STOR_NOKKEL: "x" },
+      { NODE_OPTIONS: "--no-warnings" },
+      { JARVIS_CI_BASE_REF: "${{ toJSON(secrets) }}" },
+      { JARVIS_CI_BASE_REF: "${{ github.token }}" },
+      { JARVIS_CI_BASE_REF: "${{ toJSON(github.event) }}" },
+      { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}", NODE_OPTIONS: "x" }
+    ]) expect(ci({ env }), JSON.stringify(env)).toContain("ci_invalid");
   });
 
   it("ukjente nøkler på en port", () => {

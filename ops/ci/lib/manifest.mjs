@@ -21,6 +21,9 @@ const FALLBACK_KEYS = ["when_unmet", "argv"];
 const METRIC_KEYS = ["name", "regex", "absent_means"];
 const RATCHET_KEYS = ["metric", "max"];
 const CI_KEYS = ["step_name", "replaces", "if", "env"];
+/** `ci.if` og `ci.env` er LUKKEDE sett: teksten skrives rett inn i arbeidsflyten, og kontrakten tillater uttrykk på nettopp de linjene. */
+export const CI_IF_ALLOWED = Object.freeze(["github.event_name == 'pull_request'"]);
+export const CI_ENV_ALLOWED = Object.freeze({ JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" });
 
 export class ManifestError extends Error {
   /** @param {string} code */
@@ -165,8 +168,10 @@ export function manifestProblems(manifest) {
         for (const key of Object.keys(ci)) if (!CI_KEYS.includes(key)) add("unknown_key", `${label}: ci: ukjent nøkkel ${key.slice(0, 40)}`);
         if (!isStr(ci.step_name, 3, 160) || /[:#\n]/.test(ci.step_name)) add("ci_invalid", `${label}: ci.step_name må være 3-160 tegn uten kolon eller #`);
         if (ci.replaces !== undefined && !isStr(ci.replaces, 3, 400)) add("ci_invalid", `${label}: ci.replaces må være en streng`);
-        if (ci.if !== undefined && !isStr(ci.if, 3, 200)) add("ci_invalid", `${label}: ci.if må være en streng`);
-        if (ci.env !== undefined && !(isRecord(ci.env) && Object.entries(ci.env).every(([k, v]) => /^[A-Z][A-Z0-9_]{1,40}$/.test(k) && isStr(v, 1, 200)))) add("ci_invalid", `${label}: ci.env må være en tabell NAVN -> verdi`);
+        if (ci.if !== undefined && !CI_IF_ALLOWED.includes(ci.if)) add("ci_invalid", `${label}: ci.if må være et tillatt uttrykk (${CI_IF_ALLOWED.join(", ")})`);
+        if (ci.env !== undefined && !(isRecord(ci.env) && Object.entries(ci.env).length > 0 && Object.entries(ci.env).every(([k, v]) => Object.hasOwn(CI_ENV_ALLOWED, k) && CI_ENV_ALLOWED[k] === v))) {
+          add("ci_invalid", `${label}: ci.env må være en ikke-tom delmengde av ${Object.keys(CI_ENV_ALLOWED).join(", ")} med fastsatt verdi`);
+        }
         if (gate.job === null) add("ci_invalid", `${label}: ci kan bare brukes på porter med job`);
       }
     }

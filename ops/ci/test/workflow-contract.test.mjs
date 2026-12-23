@@ -59,7 +59,7 @@ describe("kontrakten: forslaget og den ekte filen", () => {
   });
 
   it.runIf(ADOPTED)("eieren har tatt forslaget i bruk: selve ci.yml oppfyller hele kontrakten (ingen brudd)", () => {
-    expect(problemsOf(LIVE), "ci.yml avviker fra kontrakten; se koden i listen").toEqual([]);
+    expect(problemsOf(LIVE), "ci.yml er endret, og leses derfor som at forslaget er tatt i bruk: ta inn HELE ops/ci/ci.yml.proposed, eller rull tilbake endringen. Kodene i listen sier hva som avviker").toEqual([]);
   });
 
   it("forslag = ci.yml fra før WP-OPS2b + nøyaktig de nye stegene (ingenting droppet, ingenting annet lagt til)", () => {
@@ -72,11 +72,14 @@ describe("kontrakten: forslaget og den ekte filen", () => {
     expect(problemsOf(REAL).length).toBeGreaterThan(10);
   });
 
-  it(".github/ inneholder kun workflows/ci.yml (ingen andre arbeidsflyter, ingen CODEOWNERS, ingen handlinger)", () => {
+  it(".github/ inneholder workflows/ci.yml og ellers bare eventuelt CODEOWNERS (ingen andre arbeidsflyter, ingen handlinger, ingen dependabot)", () => {
     const walk = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
     expect(githubTreeProblems(walk(".github"))).toEqual([]);
-    expect(githubTreeProblems([".github/workflows/ci.yml", ".github/workflows/other.yml"])).toEqual(["github_file_not_allowed:.github/workflows/other.yml"]);
-    expect(githubTreeProblems([".github/CODEOWNERS", ".github/workflows/ci.yml"])).toEqual(["github_file_not_allowed:.github/CODEOWNERS"]);
+    expect(githubTreeProblems([".github/CODEOWNERS", ".github/workflows/ci.yml"])).toEqual([]);
+    for (const extra of [".github/workflows/other.yml", ".github/dependabot.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS.bak", ".github/codeowners", ".github/workflows/CODEOWNERS", ".github/workflows/ci.yaml"]) {
+      expect(githubTreeProblems([".github/workflows/ci.yml", extra]), extra).toEqual([`github_file_not_allowed:${extra}`]);
+    }
+    expect(githubTreeProblems([".github/CODEOWNERS"])).toEqual(["github_file_missing:.github/workflows/ci.yml"]);
     expect(githubTreeProblems([])).toEqual(["github_file_missing:.github/workflows/ci.yml"]);
   });
 });
@@ -206,7 +209,25 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["pnpm-oppsett med versjon", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n\n      - uses: actions/setup-node`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          version: 8\n\n      - uses: actions/setup-node`), ["with_not_allowed:pnpm/action-setup:version"]],
     ["tab-tegn", (t) => sub(t, "    runs-on: windows-latest", "\truns-on: windows-latest"), ["parse_error"]],
     ["CRLF", (t) => t.replace(/\n/g, "\r\n"), ["parse_error"]],
-    ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]]
+    ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]],
+    ["if på en jobb (hele jobben kan hoppes over)", (t) => sub(t, BT_LINE, `${BT_LINE}    if: github.ref == 'refs/heads/main'\n`), ["job_key_not_allowed:build-test:if"]],
+    ["env på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    env:\n      NODE_OPTIONS: --no-warnings\n`), ["job_key_not_allowed:build-test:env"]],
+    ["continue-on-error på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    continue-on-error: true\n`), ["job_key_not_allowed:build-test:continue-on-error"]],
+    ["defaults på en jobb (annet skall)", (t) => sub(t, BT_LINE, `${BT_LINE}    defaults:\n      run:\n        shell: bash\n`), ["job_key_not_allowed:build-test:defaults"]],
+    ["container på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    container: alpine:3.20\n`), ["job_key_not_allowed:build-test:container"]],
+    ["working-directory på et steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        working-directory: /tmp\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
+    ["timeout-minutes på et steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        timeout-minutes: 1\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
+    ["apt-linjen i en annen jobb", (t) => sub(t, "      - name: Install gitleaks\n", "      - name: Backup tooling\n        run: sudo apt-get update && sudo apt-get install -y age postgresql-client\n\n      - name: Install gitleaks\n"), ["run_not_allowed:gitleaks"]],
+    ["kommando lagt til ETTER slutten av gitleaks-installasjonen", (t) => sub(t, '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n', '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n          echo extra\n'), ["run_not_allowed:gitleaks"]],
+    ["navnet på arbeidsflyten endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), ["name_mismatch"]],
+    ["ekstra trigger lagt til sist", (t) => sub(t, "  pull_request:\n\nconcurrency", "  pull_request:\n  workflow_run:\n    workflows: [x]\n\nconcurrency"), ["trigger_mismatch"]],
+    ["timeout-minutes lavere enn manifestet", (t) => sub(t, BT_LINE, `    timeout-minutes: ${BT - 1}\n`), ["job_timeout_mismatch:build-test"]],
+    ["permissions med verdi på samme linje som blokken", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions: read-all\n  contents: read\n\njobs:"), ["permissions_mismatch"]],
+    ["jobbnøkkel duplisert", (t) => sub(t, BT_LINE, BT_LINE + BT_LINE), ["job_key_duplicate:build-test"]],
+    ["steg-nøkkel duplisert", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n        run: pnpm install --frozen-lockfile\n"), ["step_key_duplicate:build-test"]],
+    ["U+2028 i en kommentar skjuler en toppnivånøkkel for en linjeleser", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2028env: {}\n"), ["parse_error"]],
+    ["U+2029 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2029env: {}\n"), ["parse_error"]],
+    ["U+0085 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u0085env: {}\n"), ["parse_error"]]
   ];
 
   it.each(cases)("%s", (_name, mutate, expected) => {
@@ -218,7 +239,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
   });
 
   it("alle mutasjonene er forskjellige fra forslaget og hver gir minst ett brudd (ingen tom test)", () => {
-    expect(cases.length).toBeGreaterThanOrEqual(60);
+    expect(cases.length).toBeGreaterThanOrEqual(90);
     for (const [name, mutate] of cases) {
       const text = mutate(PROPOSAL);
       expect(text, name).not.toBe(PROPOSAL);
