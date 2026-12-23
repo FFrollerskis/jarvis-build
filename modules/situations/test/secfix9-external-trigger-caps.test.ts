@@ -1083,6 +1083,33 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     expect(capMessages(gw)).toHaveLength(1);
   }, 120_000);
 
+  it("kun forslag i bindingens EGET domene venter på taket: en full binding får intet varsel når det bare venter forslag i et annet (pauset) domene", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await bindClose({ domain: "support", max_acts_per_day: 500 });
+    await db.domainPauses.pauseDurable("support", "eier pauset", OWNER);
+    await seedCandidate(10, { domain: "support" });
+    expect(await autoAct(gw)).toEqual({ ...none, skipped: 1 }); // støtteforslaget velges, men det pausede domenet stopper det
+    expect((await policyRow()).cap_reached_at).toBeNull();
+    await db.domainPauses.unpauseDurable("support", OWNER);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toEqual([]);
+  }, 120_000);
+
+  it("en binding med ledig kapasitet får intet taksvarsel: 2 av 3 brukt og et ventende (pauset) forslag gir verken markør eller varsel", async () => {
+    const gw = db.newGateway();
+    await seedCandidates(2);
+    await bindClose({ max_acts_per_day: 3 });
+    expect(await autoAct(gw)).toEqual({ attempted: 2, succeeded: 2, denied: 0, skipped: 0 });
+    await db.domainPauses.pauseDurable("pipeline", "eier pauset", OWNER);
+    await seedCandidate(10);
+    expect(await autoAct(gw)).toEqual({ ...none, skipped: 1 });
+    expect(await policyRow()).toMatchObject({ acts_in_window: 2, max_acts_per_day: 3, cap_reached_at: null, cap_notified_window: null });
+    await db.domainPauses.unpauseDurable("pipeline", OWNER);
+    expect((await deliver(gw)).cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toEqual([]);
+  }, 120_000);
+
   it("et domene der ACT er forbudt (helse) får aldri taksvarsel, heller ikke med en full bindingsrad som er skrevet utenom applikasjonen", async () => {
     const gw = db.newGateway();
     const id = await seedCandidate(1, { domain: "health" });

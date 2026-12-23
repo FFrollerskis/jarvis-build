@@ -221,13 +221,14 @@ describe("worker-oppstart: delvis register (uten memory/executive) skal ikke kra
   it("med ignoreUnregisteredGrants (workeren) består den - øvrige invarianter gjelder fortsatt", () => {
     expect(() => assertManifestInvariants(partial, { ignoreUnregisteredGrants: true })).not.toThrow();
   });
+  /** Kildevakten teller bare et ekte kall: blokkommentarer (på egne linjer) fjernes, og kallet må stå først på sin linje, så verken `//`- eller `/* ... *\/`-utkommentert kode regnes. */
+  const codeOf = (file: string): string => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8").replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "");
   it("worker-main.ts bruker flagget", () => {
-    const src = readFileSync(fileURLToPath(new URL("../src/worker-main.ts", import.meta.url)), "utf8");
-    expect(src).toMatch(/assertManifestInvariants\(toolManifest, \{ ignoreUnregisteredGrants: true \}\)/);
+    expect(codeOf("../src/worker-main.ts")).toMatch(/^[ \t]*assertManifestInvariants\(toolManifest, \{ ignoreUnregisteredGrants: true \}\);/m);
   });
   it("main.ts (API) kjører manifest-vakten uten unntak: oppstarten feiler på en ugyldig invariant, også bindbarhet til autonom ACT", () => {
-    const mainSrc = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
-    expect(mainSrc).toMatch(/assertManifestInvariants\(toolManifest\);/);
+    const mainSrc = codeOf("../src/main.ts");
+    expect(mainSrc).toMatch(/^[ \t]*assertManifestInvariants\(toolManifest\);/m);
     expect(mainSrc).not.toMatch(/assertManifestInvariants\(toolManifest, \{[^}]*ignoreUnregisteredGrants/);
   });
 });
