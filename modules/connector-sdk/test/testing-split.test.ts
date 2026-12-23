@@ -230,7 +230,8 @@ describe("pakkens exports-kart", () => {
 
 /**
  * WP-I2a (vakt 3c): former for modulinnlasting som statisk analyse IKKE kan avgjøre. En beregnet spesifikator kan peke hvor som helst (også til test-inngangen), og et alias for `require`, et lagret `createRequire`-resultat,
- * `eval` og `new Function` skjuler selve innlastingen - også når de brukes som VERDI (`const e = eval`, `Reflect.construct(Function, ...)`) eller hentes med en literal nøkkel (`obj["require"]`, `globalThis["eval"]`).
+ * `eval` og `new Function` skjuler selve innlastingen - også når de brukes som VERDI (`const e = eval`, `Reflect.construct(Function, ...)`), hentes med en literal nøkkel (`obj["require"]`, `globalThis["eval"]`), hentes fra det globale objektet
+ * (`globalThis.Function`/`globalThis.eval`, også `global.`/`window.`/`self.`: kall, `new` eller verdi), eller når `module.require` brukes som verdi.
  * Før var slike former ikke-funn (de passerte skanningen stille); nå er de funn som må begrunnes en for en (`REVIEWED_OPAQUE_LOADS`).
  */
 export type OpaqueForm = "computed_specifier" | "require_alias" | "stored_require_factory" | "dynamic_code";
@@ -255,6 +256,15 @@ const isDeclaredName = (id: ts.Identifier): boolean => {
   return (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassDeclaration(p)
     || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isEnumMember(p)) && p.name === id;
 };
+
+/** Uttrykket uten parenteser og type-pynt (`(globalThis as any)`, `globalThis!`). */
+const bare = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) ? bare(e.expression) : e);
+const GLOBAL_OBJECTS: readonly string[] = ["globalThis", "global", "window", "self"];
+const isNamed = (e: ts.Expression, names: readonly string[]): boolean => { const inner = bare(e); return ts.isIdentifier(inner) && names.includes(inner.text); };
+/** `globalThis.eval`/`globalThis.Function` (også `global.`/`window.`/`self.`): det globale `eval`/`Function` hentet som medlem. */
+const isGlobalDynamicMember = (e: ts.Expression): boolean => ts.isPropertyAccessExpression(e) && (e.name.text === "eval" || e.name.text === "Function") && isNamed(e.expression, GLOBAL_OBJECTS);
+/** Medlemmet brukt som annet enn det som kalles eller `new`-es (de har egne grener). */
+const isUsedAsValue = (e: ts.Expression): boolean => !((ts.isCallExpression(e.parent) || ts.isNewExpression(e.parent)) && e.parent.expression === e);
 
 /** `createRequire(...)` eller `x.createRequire(...)`. */
 const isCreateRequireCall = (n: ts.Node): n is ts.CallExpression =>
@@ -306,7 +316,7 @@ export function scanModuleReferences(fileName: string, text: string): ModuleScan
         || (ts.isPropertyAccessExpression(callee) && ((ts.isIdentifier(callee.expression) && callee.expression.text === "require") || ts.isMetaProperty(callee.expression) || callee.name.text === "require"))
         || isCreateRequireCall(callee);
       if (isRequireLike) specifier(n.arguments[0], n);
-      if ((ts.isIdentifier(callee) && (callee.text === "eval" || callee.text === "Function")) || (ts.isPropertyAccessExpression(callee) && callee.name.text === "eval")) note(n, "dynamic_code");
+      if ((ts.isIdentifier(callee) && (callee.text === "eval" || callee.text === "Function")) || (ts.isPropertyAccessExpression(callee) && callee.name.text === "eval") || isGlobalDynamicMember(callee)) note(n, "dynamic_code");
       if (isCreateRequireCall(n)) {
         // `createRequire(...)("x")` leses som et require-kall; `const require = createRequire(...)` gir et kall som leses ved navn. Alt annet (lagret under et annet navn, sendt videre) skjuler kallene.
         const outer = n.parent;
@@ -314,7 +324,9 @@ export function scanModuleReferences(fileName: string, text: string): ModuleScan
         const namedRequire = ts.isVariableDeclaration(outer) && outer.initializer === n && ts.isIdentifier(outer.name) && outer.name.text === "require";
         if (!calledAtOnce && !namedRequire) note(n, "stored_require_factory");
       }
-    } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Function") note(n, "dynamic_code");
+    } else if (ts.isNewExpression(n) && ((ts.isIdentifier(n.expression) && n.expression.text === "Function") || isGlobalDynamicMember(n.expression))) note(n, "dynamic_code");
+    else if (ts.isPropertyAccessExpression(n) && isUsedAsValue(n) && isGlobalDynamicMember(n)) note(n.parent, "dynamic_code");
+    else if (ts.isPropertyAccessExpression(n) && isUsedAsValue(n) && n.name.text === "require" && isNamed(n.expression, ["module"])) note(n.parent, "require_alias");
     else if (ts.isIdentifier(n)) {
       if (n.text === "require" && isRequireValue(n)) note(n.parent, "require_alias");
       else if (n.text === "createRequire" && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isImportSpecifier(n.parent) && n.parent.propertyName === undefined) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !isDeclaredName(n)) note(n.parent, "stored_require_factory");
@@ -483,14 +495,26 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["element-tilgang: Function", 'globalThis["Function"]("return 1")();', "dynamic_code"],
       ["element-tilgang: mal-literal uten innsetting", 'globalThis[`eval`]("1 + 1");', "dynamic_code"],
       ["element-tilgang: require", 'module["require"]("node:fs");', "require_alias"],
-      ["element-tilgang: createRequire", 'mod["createRequire"](import.meta.url)("node:fs");', "stored_require_factory"]
+      ["element-tilgang: createRequire", 'mod["createRequire"](import.meta.url)("node:fs");', "stored_require_factory"],
+      ["globalThis.Function med new", 'const f = new globalThis.Function("return 1");', "dynamic_code"],
+      ["globalThis.Function uten new", 'globalThis.Function("return 1")();', "dynamic_code"],
+      ["globalThis.eval med new", 'new globalThis.eval("1");', "dynamic_code"],
+      ["globalThis.eval som verdi: alias", 'const e = globalThis.eval; e("1");', "dynamic_code"],
+      ["globalThis.Function som verdi: alias", "const F = globalThis.Function;", "dynamic_code"],
+      ["globalThis.Function som verdi: sendt videre", 'Reflect.construct(globalThis.Function, ["return 1"]);', "dynamic_code"],
+      ["global.eval som verdi", "run(global.eval);", "dynamic_code"],
+      ["window.Function med new", 'new window.Function("return 1");', "dynamic_code"],
+      ["globalThis bak en typepåstand", '(globalThis as any).Function("return 1")();', "dynamic_code"],
+      ["module.require som verdi: alias", 'const r = module.require; r("x");', "require_alias"],
+      ["module.require som verdi: sendt videre", "load(module.require);", "require_alias"],
+      ["module.require som verdi: bundet", "const r = module.require.bind(module);", "require_alias"]
     ];
     for (const [label, code, form] of violations) {
       const forms = asScan(code).map((l) => l.form);
       expect(forms, label).toContain(form);
     }
     // Ett funn per konstruksjon: kall-, new- og verdigrenene teller aldri samme uttrykk to ganger.
-    for (const code of ['eval("1");', 'Function("return 1");', 'new Function("return 1");', 'globalThis.eval("1");', 'globalThis["eval"];', 'const e = eval;']) expect(asScan(code), code).toHaveLength(1);
+    for (const code of ['eval("1");', 'Function("return 1");', 'new Function("return 1");', 'globalThis.eval("1");', 'globalThis["eval"];', 'const e = eval;', 'new globalThis.Function("1");', 'globalThis.Function("1");', "const e = globalThis.eval;", "const r = module.require;"]) expect(asScan(code), code).toHaveLength(1);
   });
 
   it("vakten flagger IKKE det som er analyserbart: literale spesifikatorer, `const require = createRequire(...)`, createRequire(...)(literal), og navn som bare ligner (require som felt/parameter/metode, evaluate, Function som type, eval som datafelt)", () => {
@@ -507,7 +531,10 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["export uten kilde", "export { a };\nexport const b = 1;"], ["import.meta.url (ikke et kall)", "const u = import.meta.url;"],
       ["eval som datafelt (medlem, ikke det globale eval)", "const o = { eval: 1 }; o.eval; signals.eval = 2;"],
       ["eval og Function i typeposisjon", "type A = typeof eval; type B = typeof Function; const f: Function = () => 1;"],
-      ["element-tilgang med andre literaler og tall", 'const v = o["evaluate"] + o["requires"] + o["create"] + arr[0];']
+      ["element-tilgang med andre literaler og tall", 'const v = o["evaluate"] + o["requires"] + o["create"] + arr[0];'],
+      ["andre globalThis-medlemmer", 'const f = globalThis.fetch; globalThis.setTimeout(() => 1, 0); new globalThis.URL("https://a.invalid");'],
+      ["Function og require som medlem på andre objekter", "const F = factory.Function; const r = app.require; handlers.require;"],
+      ["module.require kalt med literal", 'module.require("node:fs");'], ["module.exports (ikke require)", "module.exports = { a: 1 };"]
     ];
     for (const [label, code] of fine) expect(asScan(code), label).toEqual([]);
   });
@@ -526,6 +553,8 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
 
   it("kjente grenser (ærlig): det statisk analyse fortsatt ikke ser - en beregnet nøkkel (`globalThis[...]` med et sammensatt navn), `process.binding`, `vm`, barnprosesser - dekkes ikke; vakten er en regresjonssperre, ikke et sandkassebevis", () => {
     expect(asScan("const e = globalThis['ev' + 'al']; e('1');")).toEqual([]);
+    // Et alias av selve det globale objektet ser vi heller ikke (`g.eval(...)` som KALL fanges av navnet, `g.Function` som verdi ikke):
+    expect(asScan("const g = globalThis; const F = g.Function;")).toEqual([]);
     // Et alias av et allerede flagget uttrykk er flagget ved opphavet (verdien `Function`), ikke ved hvert senere kall:
     expect(asScan("const F = Function; const f = new F('return 1');").map((l) => l.code)).toEqual(["F = Function"]);
   });
