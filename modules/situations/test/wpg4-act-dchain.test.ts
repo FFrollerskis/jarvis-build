@@ -314,12 +314,13 @@ describe("B: fysiske/kritiske handlinger (lås, alarm, lys, klima, bil, critical
     expect(physical.scenarios[0]!.requires_owner_approval).toBe(true);
     expect(physical.caveats.join(" ")).toMatch(/fysisk\/kritisk/);
     expect(physical.caveats.join(" ")).not.toMatch(/klasse D uten step-up/); // en blokkert fysisk binding «kan ikke utføres» - ingen villedende klasse D-påstand
-    // en klasse D UTEN step-up (utenfor de fysiske navnerommene) er ikke nektet av step-up: simuleringen sier at den kan utføres autonomt
+    // en klasse D UTEN step-up (utenfor de fysiske navnerommene) er ikke nektet av step-up. Testregisteret erklærer `test_gate` bindbar (`TEST_BINDABLE`) selv om produksjonens manifest-invariant aldri tillater det for klasse D
+    // (den kjøres ikke her), så ingenting blokkerer i dette oppsettet; simuleringen skal likevel ikke påstå at en klasse D «kan utføres autonomt» (klasse C/D kan aldri bindes i drift)
     await db.adminPool.query(`DELETE FROM situation_autonomy_policies`);
     await bind("test_gate", "close", { situation_id: "{{situation_id}}" });
     const classD = await sim.simulate(TENANT_A, "home", sit.situation_id);
     expect(classD.scenarios[0]!.blocked_by).toEqual([]);
-    expect(classD.caveats.join(" ")).toMatch(/klasse D uten step-up/);
+    expect(classD.caveats.join(" ")).not.toMatch(/klasse D uten step-up|kan utføres autonomt/);
     // en definisjon MED step_up_required gir `step_up_required`
     await db.adminPool.query(`DELETE FROM situation_autonomy_policies`);
     await bind("test_stepup", "apply", { situation_id: "{{situation_id}}" });

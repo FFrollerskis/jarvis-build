@@ -452,7 +452,7 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
       if (entry.surfaces.includes("background") && entry.effect !== "read") violations.push(`${entry.key}: bakgrunnsjobber er read-only`);
     }
     // WP-G4b K1 (D-484): en definisjon som ERKLÆRER seg bindbar til autonom ACT skal ha en reell begrunnelse og kan aldri stå i et fysisk navnerom, ha effekt pay/control/delete (CLAUDE.md regel 8: ingen destruktive handlinger
-    // uten eksplisitt bekreftelse) eller kreve step-up (den autonome identiteten har ingen enhetssignert økt, så bindingen kunne aldri lykkes). Å åpne en slik handling krever en bevisst endring av DENNE invarianten med en beslutning.
+    // uten eksplisitt bekreftelse), ha risikoklasse C eller D (WP-SECFIX9, T3: kun klasse A og B kan bindes) eller kreve step-up (den autonome identiteten har ingen enhetssignert økt, så bindingen kunne aldri lykkes). Å åpne en slik handling krever en bevisst endring av DENNE invarianten med en beslutning.
     if (entry.autonomy_bindable) {
       if (entry.autonomy_reason === null) violations.push(`${entry.key}: autonomy_bindable krever en begrunnelse på minst ${AUTONOMY_REASON_MIN_CHARS} tegn (en ugyldig erklæring gjør handlingen IKKE bindbar)`);
       if (AUTONOMY_FORBIDDEN_NAMESPACES.has(entry.tool_id)) violations.push(`${entry.key}: fysiske navnerom kan aldri erklæres bindbare til autonom ACT`);
