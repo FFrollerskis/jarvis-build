@@ -371,8 +371,11 @@ describe("lange løp av kombinerende tegn avvises før normalisering", () => {
   it("30 på rad går gjennom, 31 gjør ikke det, verken i eierens tekst eller i innholdet", () => {
     expect(strict("Kaffen er god", owner(`x${mark.repeat(30)}`))).toBe(true);
     expect(strict("Kaffen er god", owner(`x${mark.repeat(31)}`))).toBe(false);
-    expect(strict(`Kaffen er god x${mark.repeat(31)}`, owner(""))).toBe(false);
-    expect(ownerStatedSubject("husk at kaffen er god", `kaffen${mark.repeat(31)}`, "Kaffen er god", { tainted: true })).toBe(neutralSubject("Kaffen er god"));
+    // merkene står utenfor ordene, så uten sperren ville innholdet og emnet vært dekket
+    expect(strict(`Kaffen er god ${mark.repeat(30)}`, owner(""))).toBe(true);
+    expect(strict(`Kaffen er god ${mark.repeat(31)}`, owner(""))).toBe(false);
+    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(30)}`, "Kaffen er god", { tainted: true })).toBe(`kaffen.${mark.repeat(30)}`);
+    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(31)}`, "Kaffen er god", { tainted: true })).toBe(neutralSubject("Kaffen er god"));
   });
 
   it.each([["halvbredde stemmemerker", cp(0xff9e)], ["med usynlige tegn mellom", `${mark}${cp(0x200b)}`], ["med skjøteforbyder mellom", `${mark}${cp(0x34f)}`]])(

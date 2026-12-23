@@ -83,6 +83,16 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await propose(clean(long), SHORTER)).toMatchObject({ owner_stated: true, content: SHORTER });
   });
 
+  it("en melding med en kjent hemmelighet lagres ikke som eierens ord: forslaget går til karantene som det er", async () => {
+    const secret = ["ghp", "A".repeat(36)].join("_");
+    const words = `${WORDS} med nøkkelen ${secret}`;
+    const sent = await propose(byTool(words), SHORTER);
+    expect(sent).not.toHaveProperty("owner_stated");
+    expect(sent).toMatchObject({ content: SHORTER });
+    // ren tur: modellens tekst uten nøkkelen lagres som før
+    expect(await propose(clean(words), SHORTER)).toMatchObject({ owner_stated: true, content: SHORTER });
+  });
+
   it("den lagrede meldingen mister tegn uten synlig form og styretegn, og kanttegn i mellomrom", async () => {
     const hidden = String.fromCodePoint(0x200b, 0xe0041);
     const words = `  husk at kvitteringer fra Nordlys Regnskap${hidden} sendt til regnskapsføreren Kari${String.fromCodePoint(0x1)}\n `;
