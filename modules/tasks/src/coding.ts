@@ -208,7 +208,7 @@ export function createCodingHandler(deps: {
     /**
      * WP-SECFIX3 (L3): «er modellnøkkelen tilbakekalt, eller leverandøren pauset?» - samme mønster som `gitAuth.isRevoked`. `true` stopper jobben FØR nøkkelen leses og FØR sandboxen opprettes (`claude_code_credential_revoked`); en sjekk som
      * selv feiler stopper også (`claude_code_credential_revocation_check_failed`). Sjekkes på nytt rett før agenten kjører, så en tilbakekalling under clone stopper agenten. Uten feltet er oppførselen uendret (lokale tester, eval).
-     * Merk: en nøkkel som allerede ligger i en kjørende sandbox kan ikke trekkes tilbake herfra - kun neste jobb og agentstart stoppes (flytting av nøkkelen ut av containeren er SECFIX7).
+     * Merk: en nøkkel som allerede ligger i en kjørende sandbox kan ikke trekkes tilbake herfra - kun neste jobb og agentstart stoppes. Med `modelRelay` (WP-SECFIX7) går nøkkelen aldri dit, og reléet sjekker bremsene på hvert kall.
      */
     isRevoked?: (ref: string) => Promise<boolean>;
   };
