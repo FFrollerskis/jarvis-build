@@ -525,7 +525,8 @@ export class MeshToolExecutor {
       // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
       // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
-      parameters = ownerStatesMemory(ownerWords, String(rest["subject"] ?? ""), String(rest["content"] ?? ""))
+      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord.
+      parameters = ownerStatesMemory(ownerWords, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), { tainted: this.turn?.taint?.tainted !== false })
         ? { ...rest, owner_stated: true }
         : rest;
     }

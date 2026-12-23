@@ -24,10 +24,11 @@ describe("P4a: tracesToOwnerText krever antall OG andel støttede ord (som memor
     expect(tracesToOwnerText({ content: "Brukeren elsker pizza" }, "jeg skal på kino")).toBe(false);
   });
 
-  it("antallskravet: ETT betydningsbærende ord som står i eierens tekst er ikke nok (samme regel som memory.propose), to er det", () => {
+  it("antallskravet: minst to betydningsbærende ord må stå i eierens tekst, men innhold med bare ett slikt ord krever bare det (samme regel som memory.propose)", () => {
     expect(MIN_SUPPORTED_TOKENS).toBe(2);
     expect(MIN_SUPPORT_RATIO).toBe(0.6);
-    expect(ownerTextSupports("Vegetarianer", "jeg er vegetarianer")).toBe(false);
+    expect(ownerTextSupports("Vegetarianer", "jeg er vegetarianer")).toBe(true);
+    expect(ownerTextSupports("Vegetarianer pizza", "jeg er vegetarianer")).toBe(false);
     expect(ownerTextSupports("Vegetarianer og pescetarianer", "jeg er vegetarianer og pescetarianer")).toBe(true);
   });
 

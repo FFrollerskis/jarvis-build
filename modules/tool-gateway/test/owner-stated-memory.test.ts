@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { MeshToolExecutor, curatedReadOnlyMeshTools, ownerStatesMemory } from "../src/index.ts";
+import { MeshToolExecutor, TurnTaint, curatedReadOnlyMeshTools, ownerStatesMemory as ownerStatesMemoryIn } from "../src/index.ts";
+
+/** Disse testene gjelder en REN tur (de strengere reglene for en tainted tur ligger i `secfix5-taint-owner-stated.test.ts`). */
+const ownerStatesMemory = (message: string | undefined, subject: string, content: string): boolean => ownerStatesMemoryIn(message, subject, content, { tainted: false });
 
 /**
  * D-369: deterministisk «eieren ba uttrykkelig om dette»-sjekk for auto-godkjenning av `memory.propose`.
@@ -47,7 +50,7 @@ describe("MeshToolExecutor: owner_stated settes kun av trusted lag", () => {
   const run = async (userMessage: string | undefined, args: Record<string, unknown>) => {
     const seen: Array<Record<string, unknown>> = [];
     const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
-    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, userMessage === undefined ? undefined : { user_message: userMessage, message_origin: "owner_typed" as const });
+    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, userMessage === undefined ? undefined : { user_message: userMessage, message_origin: "owner_typed" as const, taint: new TurnTaint() });
     await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: args, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
     return seen[0]!;
   };

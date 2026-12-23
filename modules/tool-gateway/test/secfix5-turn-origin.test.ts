@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MeshToolExecutor, curatedReadOnlyMeshTools, createTurnContext, describeTaintNote, markHistoryTaint, taintProvenanceOf, viewWithoutOwnerMessage,
+  MeshToolExecutor, TurnTaint, curatedReadOnlyMeshTools, createTurnContext, describeTaintNote, markHistoryTaint, taintProvenanceOf, viewWithoutOwnerMessage,
   type TurnContext
 } from "../src/index.ts";
 
@@ -42,7 +42,7 @@ describe("B: owner_stated fra en turs opprinnelse", () => {
   const run = async (turn: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const seen: Array<Record<string, unknown>> = [];
     const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
-    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, turn as never);
+    const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, { taint: new TurnTaint(), ...turn } as never);
     await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "eieren.kaffe", content: "Eieren liker svart kaffe" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
     return seen[0]!;
   };
