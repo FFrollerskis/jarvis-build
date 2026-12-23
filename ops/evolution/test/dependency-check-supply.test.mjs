@@ -69,6 +69,8 @@ describe("dependency-check: lockfil", () => {
     expect(r.out).toContain("OPPMERKSOMHET lockfile_only_change (pnpm-lock.yaml)");
     expect(r.out).toContain("KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc eller pnpmfile): pnpm-lock.yaml");
     expect(jsonOf(r).packages_added).toEqual(["left-pad@1.3.0"]);
+    // En endring som kun står i lockfilen er fortsatt en avhengighetsendring (E2), ikke «ingen endring» (E0).
+    expect(jsonOf(r)).toMatchObject({ change_class: "E2", supply_changed: true, changed: [] });
   });
 
   it.each([

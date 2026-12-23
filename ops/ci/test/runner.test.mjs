@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { summarizeTotal } from "../lib/evidence.mjs";
 import { SelectionError, createAbort, decideOutcome, execute, extractMetrics, resolveArgv, runGate, runGates, selectGates } from "../lib/runner.mjs";
@@ -170,6 +172,34 @@ describe("runGate (ekte prosesser)", () => {
     const r = await runGate(gate({ argv: ["node", "{root}/stubborn.mjs"] }), ctx({ timeoutScale: 0.002, killGraceMs: 150 }));
     expect(r).toMatchObject({ status: "FAILED", reason: "timeout" });
     expect(r.duration_ms).toBeLessThan(8000);
+  });
+
+  it.skipIf(process.platform === "win32")("frist: hele prosessgruppen drepes, også et barnebarn porten selv startet (ingen foreldreløse prosesser etter fristen)", async () => {
+    const pidFile = join(ROOT, "grandchild.pid");
+    // En prosess som er drept men ikke høstet (zombie) regnes som borte; kill(pid, 0) lykkes for den.
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+      try {
+        return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      } catch {
+        return true;
+      }
+    };
+    let pid = null;
+    try {
+      const r = await runGate(gate({ argv: ["node", "{root}/family.mjs", pidFile] }), ctx({ timeoutScale: 0.05 }));
+      expect(r).toMatchObject({ status: "FAILED", reason: "timeout" });
+      pid = Number(readFileSync(pidFile, "utf8"));
+      expect(Number.isInteger(pid) && pid > 1, `ugyldig pid ${pid}`).toBe(true);
+      for (let i = 0; i < 50 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(alive(pid), "barnebarnet lever fortsatt etter at porten ble drept ved fristen").toBe(false);
+    } finally {
+      if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+    }
   });
 
   it("oppstartsfeil (program finnes ikke) er FAILED/spawn_failed, aldri grønn", async () => {

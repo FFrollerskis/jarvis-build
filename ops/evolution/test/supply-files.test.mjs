@@ -244,6 +244,12 @@ describe("compareSupplyFiles: .npmrc", () => {
     const same = npmrc(`${KEY}=${SECRET}\n`);
     expect(compare(same, same, true).findings.map((f) => f.severity)).toEqual(["rejected"]);
   });
+  it("hver .npmrc-sti vurderes for seg: en nøstet fil med legitimasjon er avvist selv om rot-.npmrc er uendret", () => {
+    const root = { ".npmrc": "save-exact=true\n" };
+    const r = compare({ npmrc: root }, { npmrc: { ...root, "apps/web/.npmrc": `${KEY}=${SECRET}\n` } }, true);
+    expect(codes(r).sort()).toEqual(["npmrc_added:apps/web/.npmrc", "npmrc_credential:apps/web/.npmrc:1"]);
+    expect(r.findings.filter((f) => f.severity === "rejected").map((f) => f.path)).toEqual(["apps/web/.npmrc"]);
+  });
   it("fjernet .npmrc er kun informasjon", () => {
     const r = compare(npmrc("save-exact=true\n"), {}, true);
     expect(r.findings).toEqual([expect.objectContaining({ code: "npmrc_removed:.npmrc", severity: "info" })]);

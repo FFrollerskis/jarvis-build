@@ -69,6 +69,17 @@ describe("scanDownloads", () => {
     expect(scanDownloads(`RUN git clone https://h.example/r.git /src && git -C /src checkout ${"b".repeat(40)}\n`)[0]).toMatchObject({ kind: "git_clone", verified: true });
     expect(scanDownloads(`RUN git clone https://h.example/${"c".repeat(40)}.git /src\n`)[0]).toMatchObject({ verified: false });
   });
+  it("en kort commit (7-39 tegn) og en 41-tegns streng er ikke commit-pinning", () => {
+    for (const hex of ["abcdef1", "b".repeat(39), "b".repeat(41)]) {
+      expect(scanDownloads(`RUN git clone https://h.example/r.git /src && git -C /src checkout ${hex}\n`)[0], hex).toMatchObject({ kind: "git_clone", verified: false });
+    }
+  });
+  it("loopback er kun selve loopback-verten: en vert som bare BEGYNNER med localhost eller 127.0.0.1 er en ekte nedlasting", () => {
+    expect(scanDownloads("RUN curl -fsSL http://localhost.example.invalid/x -o /x\n")).toEqual([{ kind: "download", url: "http://localhost.example.invalid/x", line: 1, verified: false }]);
+    expect(scanDownloads("RUN curl -fsSL http://127.0.0.1.example.invalid/x -o /x\n")).toHaveLength(1);
+    expect(scanDownloads("RUN curl -fsSL http://localhost/x -o /x\n")).toEqual([]);
+    expect(scanDownloads("RUN curl -fsSL http://[::1]:8080/x -o /x\n")).toEqual([]);
+  });
   it("git clone og curl i samme linje gir to kilder", () => {
     const found = scanDownloads("RUN git clone https://h.example/r.git /s && curl -o /m https://h.example/m\n");
     expect(found.map((d) => [d.kind, d.url])).toEqual([["git_clone", "https://h.example/r.git"], ["download", "https://h.example/m"]]);

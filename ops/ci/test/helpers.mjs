@@ -42,6 +42,12 @@ export function seedScripts(root) {
   writeFile(root, "say1.mjs", "console.log(process.argv[2] ?? ''); process.exit(1);\n");
   writeFile(root, "hang.mjs", "setInterval(() => {}, 1000);\n");
   writeFile(root, "stubborn.mjs", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);\n");
+  // `family.mjs <pid-fil>`: starter et barnebarn i samme prosessgruppe (pid-en skrives til fila) og henger så selv.
+  writeFile(
+    root,
+    "family.mjs",
+    "import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nconst child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });\nwriteFileSync(process.argv[2], String(child.pid));\nsetInterval(() => {}, 1000);\n"
+  );
   return root;
 }
 
