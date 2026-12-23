@@ -166,6 +166,43 @@ describe("P9: svepet leverer kun eierens egne jobber", () => {
   });
 });
 
+describe("P9: liste, oppslag og antall gjelder kun egne jobber (to personer, samme tenant)", () => {
+  it("list, get og activeCount ser bare eierens egne; den andre personen ser sine", async () => {
+    await quiet();
+    const mine = contract(OWNER, "Min ventende", "s-own-1");
+    const theirs = contract(OTHER, "Andres ventende", "s-other");
+    await queue.enqueue(TENANT, mine);
+    await queue.enqueue(TENANT, theirs);
+    const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
+    const owner = { tenant_id: TENANT, person_id: OWNER };
+    const other = { tenant_id: TENANT, person_id: OTHER };
+    expect((await jobs.list(owner, 25)).map((j) => j.task_id)).toContain(mine.task_id);
+    expect((await jobs.list(owner, 25)).map((j) => j.task_id)).not.toContain(theirs.task_id);
+    expect(await jobs.get(owner, theirs.task_id)).toBeNull();
+    expect((await jobs.get(owner, mine.task_id))?.task_id).toBe(mine.task_id);
+    expect((await jobs.get(other, theirs.task_id))?.task_id).toBe(theirs.task_id);
+    expect(await jobs.activeCount(owner)).toBe(1);
+    expect(await jobs.activeCount(other)).toBe(1);
+  });
+});
+
+describe("sveipet: samtidige sveip leverer hver jobb nøyaktig én gang", () => {
+  it("tre sveip samtidig over de samme jobbene gir én levering per jobb", async () => {
+    await quiet();
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const job = contract(OWNER, `Samtidig ${i}`, "s-own-1");
+      await finish(job, "ok");
+      ids.push(job.task_id);
+    }
+    const saved: string[] = [];
+    const jobs = new ChatJobs(app, { saveMessage: async (_id, _role, text) => { await new Promise((resolve) => setTimeout(resolve, 50)); saved.push(text); } });
+    const counts = await Promise.all([jobs.sweepDeliveries(base), jobs.sweepDeliveries(base), jobs.sweepDeliveries(base)]);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(3);
+    expect(saved).toHaveLength(3);
+  });
+});
+
 describe("sveipet: en levering som ikke kan lykkes står aldri i veien", () => {
   const marked = async (ids: readonly string[]) =>
     (await admin.query("SELECT count(*)::int AS n FROM tasks WHERE task_id = ANY($1::text[]) AND delivered_at IS NOT NULL", [ids])).rows[0].n as number;

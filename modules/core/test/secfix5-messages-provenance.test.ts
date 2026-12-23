@@ -111,6 +111,29 @@ describe("B: MessageStore.save", () => {
     }
   });
 
+  it("`input:`-kilder godtas bare som `input:` + 1 til 16 små bokstaver", () => {
+    expect(sanitizeTaintSources(["input:voice", "input:a", `input:${"a".repeat(16)}`])).toEqual(["input:a", `input:${"a".repeat(16)}`, "input:voice"]);
+    expect(sanitizeTaintSources(["input:", `input:${"a".repeat(17)}`, "input:voice1", "input:Voice", "INPUT:voice", "input:vo ice", "input:voice\nx", "xinput:voice"])).toEqual([]);
+  });
+
+  it("`taint: null` er «ingen merking» (som utelatt): kun et faktisk taint-valg merker raden", async () => {
+    const id = await store.save(web, "assistant", "svar", { taint: null as never });
+    expect(await rowOf(id)).toMatchObject({ tainted: false, taint_sources: [], spoken: false });
+  });
+
+  it("hemmeligheter redigeres også i grenen for merkede og talte rader, og funnet står i revisjonen uten selve verdien", async () => {
+    const token = "ghp_" + "A".repeat(36);
+    for (const [identity, opts] of [[web, { taint: { sources: ["email.read_inbox"] } }], [voice, {}]] as const) {
+      const id = await store.save(identity, "assistant", `tokenet er ${token} her`, opts);
+      const row = await rowOf(id);
+      expect(row.content, identity.channel).not.toContain(token);
+      expect(row.content, identity.channel).toContain("REDACTED");
+      const audit = (await admin.query("SELECT payload::text AS p FROM audit_events WHERE type = 'message.saved' ORDER BY audit_id DESC LIMIT 1")).rows[0] as { p: string };
+      expect(audit.p, identity.channel).toContain("github_token");
+      expect(audit.p, identity.channel).not.toContain(token);
+    }
+  });
+
   it("kilder over taket (16) kuttes, og raden blir like fullt lagret", async () => {
     const sources = Array.from({ length: 30 }, (_, i) => `svc${String(i).padStart(2, "0")}.read`);
     const id = await store.save(web, "assistant", "svar", { taint: { sources } });

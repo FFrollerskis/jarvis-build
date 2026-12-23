@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
 import { createPool, runMigrations } from "@jarvis/core";
@@ -191,5 +191,28 @@ describe("godkjenning og avvisning er person-avgrenset", () => {
     expect((await rows(TENANT, "eier.privat"))[0]).toMatchObject({ status: "quarantined" });
     expect(await w.promoteFromQuarantine(ID, "personal", itemId)).toBe(true);
     expect((await rows(TENANT, "eier.privat"))[0]).toMatchObject({ status: "active" });
+  });
+});
+
+describe("godkjenn/avvis: bare karantene-rader, og alltid klasse B via Policy Gateway", () => {
+  it("et aktivt minne endres ikke av godkjenn eller avvis", async () => {
+    const w = writerWith();
+    const added = await w.apply(ID, CONVERSATION, item("eier.aktivt", "Brukeren har en katt"));
+    const itemId = (added as { memory_item_id: string }).memory_item_id;
+    expect(await w.rejectFromQuarantine(ID, "personal", itemId)).toBe(false);
+    expect(await w.promoteFromQuarantine(ID, "personal", itemId)).toBe(false);
+    expect((await rows(TENANT, "eier.aktivt"))[0]).toMatchObject({ status: "active", trust_level: "trusted" });
+  });
+
+  it("begge spør Policy Gateway med kapabilitetsklasse B", async () => {
+    const gateway = policy();
+    const spy = vi.spyOn(gateway, "authorize");
+    const w = new MemoryWriter(app, new LocalHashEmbedding(), new LlmExtractionAdapter(new ScriptedCompleter([])), gateway);
+    const first = (await w.propose(ID, { subject: "eier.klasse.a", content: "Brukeren har en sykkel" })) as { memory_item_id: string };
+    const second = (await w.propose(ID, { subject: "eier.klasse.b", content: "Brukeren har en båt" })) as { memory_item_id: string };
+    spy.mockClear();
+    expect(await w.promoteFromQuarantine(ID, "personal", first.memory_item_id)).toBe(true);
+    expect(await w.rejectFromQuarantine(ID, "personal", second.memory_item_id)).toBe(true);
+    expect(spy.mock.calls.map((c) => [c[0].toolCall.action, c[0].toolCall.capability_class])).toEqual([["promote_quarantined", "B"], ["reject_quarantined", "B"]]);
   });
 });

@@ -177,3 +177,14 @@ describe("E: lås satt ETTER at executoren er laget når verktøykallet (P6, gje
     expect(requests[1]!["parameters"]).toMatchObject({ owner_stated: true }); // kontroll: uten visningen er den satt
   });
 });
+
+describe("visningen uten eierens ord kan ikke pirkes fra hverandre", () => {
+  it("`user_message` kan ikke slettes fra visningen (da ville teksten skint gjennom fra originalen)", () => {
+    const turn = createTurnContext("web_chat", "syntetisk eiertekst");
+    const view = viewWithoutOwnerMessage(turn);
+    expect(view.user_message).toBe("");
+    expect(Reflect.deleteProperty(view, "user_message")).toBe(false);
+    expect(view.user_message).toBe("");
+    expect(turn.user_message).toBe("syntetisk eiertekst");
+  });
+});
