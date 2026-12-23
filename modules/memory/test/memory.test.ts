@@ -191,14 +191,17 @@ describe("D-357: et invalidert faktum kan læres på nytt (gjenoppliving, ikke e
     const add = await writer.apply(id, TRUSTED, candidate("personal", "test.untrusted-gjenopplivet", "Sannhet phi1."));
     await writer.invalidate(id, "personal", add.memory_item_id, "test-utgått");
 
+    // WP-SECFIX5: en usikker kilde gjenbruker ikke den trukne raden, den får sitt eget forslag (samme krav som før: ikke synlig før eierens godkjenning).
     const revived = await writer.apply(id, UNTRUSTED, candidate("personal", "test.untrusted-gjenopplivet", "Ubetrodd påstand phi1."));
-    expect(revived.op).toBe("UPDATE");
+    expect(revived).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect(revived.memory_item_id).not.toBe(add.memory_item_id);
     let results = await retriever.search(id, { spaces: ["personal"], query: "phi1" });
-    expect(results.find((r) => r.memory_item_id === add.memory_item_id)).toBeUndefined();
+    expect(results.find((r) => r.memory_item_id === add.memory_item_id || r.memory_item_id === revived.memory_item_id)).toBeUndefined();
 
-    expect(await writer.promoteFromQuarantine(id, "personal", add.memory_item_id)).toBe(true);
+    expect(await writer.promoteFromQuarantine(id, "personal", revived.memory_item_id)).toBe(true);
     results = await retriever.search(id, { spaces: ["personal"], query: "phi1" });
-    expect(results.find((r) => r.memory_item_id === add.memory_item_id)?.content).toBe("Ubetrodd påstand phi1.");
+    expect(results.find((r) => r.memory_item_id === revived.memory_item_id)?.content).toBe("Ubetrodd påstand phi1.");
+    expect(results.find((r) => r.memory_item_id === add.memory_item_id)).toBeUndefined();
   });
 
   it("en gjenopplivet rad sin gamle invaliderte tilstand forblir bevart i memory_versions (append-only historikk, aldri skjult)", async () => {

@@ -10,7 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  LlmExtractionAdapter, LocalHashEmbedding, MAX_OPEN_PROPOSALS, MemoryWriter,
+  LlmExtractionAdapter, LocalHashEmbedding, MAX_OPEN_PROPOSALS, MemoryWriter, runMemoryRetentionSweepForAllTenants,
   type MemoryCandidate, type MemoryExtractionCompleter, type SourceRef
 } from "@jarvis/memory";
 
@@ -56,7 +56,8 @@ beforeAll(async () => {
   await admin.query(`
     INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}','SECFIX5','person'), ('${CAP_TENANT}','SECFIX5-tak','person');
     INSERT INTO people (person_id, display_name) VALUES ('p-1','Eier'), ('p-2','Annen');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('p-1','${TENANT}'), ('p-2','${TENANT}'), ('p-1','${CAP_TENANT}');
+    INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ('ms-qh', '${TENANT}', 'personal');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('p-1','${TENANT}'), ('p-2','${TENANT}'), ('p-1','${CAP_TENANT}'), ('p-2','${CAP_TENANT}');
     INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ('s-${TENANT}','${TENANT}','p-1','active','web','d-1'), ('s-${CAP_TENANT}','${CAP_TENANT}','p-1','active','web','d-1');
   `);
   app = createPool({ ...base, user: "jarvis_secfix5qh", password: "pw2" });
@@ -131,7 +132,104 @@ describe("tak på åpne forslag", () => {
     // nå er køen full igjen: et nytt innhold for det avviste emnet gjenoppliver ikke raden
     expect((await w.propose(id, { subject: "tak.0", content: "et annet innhold" })).op).toBe("DROPPED");
     expect((await rows(CAP_TENANT, "tak.0"))[0]).toMatchObject({ status: "invalidated", content: "forslag nummer 0" });
+    // taket teller per person: en annen persons kø er ikke full av eierens forslag
+    const other = identity(CAP_TENANT, "p-2");
+    expect(await w.propose(other, { subject: "annen.forslag", content: "den andres forslag" })).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect((await w.listProposals(other)).map((p) => p.total_open)).toEqual([1]);
   }, 120_000);
+});
+
+describe("søsken-oppslaget gjelder forslagets egen person", () => {
+  it("to personer med likt forslag mot samme faktum får hvert sitt forslag, og hver ser sitt", async () => {
+    const w = writerWith();
+    await w.apply(ID, CONVERSATION, item("delt.faktum", "Brukeren liker te"));
+    const mine = await w.propose(ID, { subject: "delt.faktum", content: "Brukeren liker saft" });
+    const theirs = await w.propose(OTHER, { subject: "delt.faktum", content: "Brukeren liker saft" });
+    expect(mine.op).toBe("QUARANTINED_CONFLICT");
+    expect(theirs.op).toBe("QUARANTINED_CONFLICT");
+    expect((theirs as { memory_item_id: string }).memory_item_id).not.toBe((mine as { memory_item_id: string }).memory_item_id);
+    expect((await w.listProposals(OTHER)).map((p) => p.memory_item_id)).toContain((theirs as { memory_item_id: string }).memory_item_id);
+    expect((await w.propose(OTHER, { subject: "delt.faktum", content: "Brukeren liker saft" })).op).toBe("NOOP");
+  });
+});
+
+describe("avvist innhold kommer ikke tilbake via samme emne", () => {
+  it("nytt usikkert innhold mot en avvist rad blir et eget forslag; den avviste raden står urørt", async () => {
+    const w = writerWith();
+    const a = "Brukeren har båten liggende i Arendal";
+    const b = "Brukeren har båten liggende i Tønsberg";
+    const first = (await w.propose(ID, { subject: "eier.baat", content: a })) as { memory_item_id: string };
+    expect(await w.rejectFromQuarantine(ID, "personal", first.memory_item_id)).toBe(true);
+    const next = await w.propose(ID, { subject: "eier.baat", content: b });
+    expect(next).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect((next as { memory_item_id: string }).memory_item_id).not.toBe(first.memory_item_id);
+    expect((await rows(TENANT, "eier.baat%")).map((r) => [r.content, r.status, r.has_conflict])).toEqual([[a, "invalidated", false], [b, "quarantined", false]]);
+    // samme usikre innhold en gang til gir ingen ny rad, og det avviste kommer ikke tilbake
+    expect((await w.propose(ID, { subject: "eier.baat", content: b })).op).toBe("NOOP");
+    expect(await w.propose(ID, { subject: "eier.baat", content: a })).toMatchObject({ op: "NOOP", reason: "previously_rejected" });
+    expect(await rows(TENANT, "eier.baat%")).toHaveLength(2);
+  });
+
+  it("også etter at eieren har gjenopplivet emnet med annet innhold, gir usikre kilder ikke det avviste tilbake", async () => {
+    const w = writerWith();
+    const a = "Brukeren har hytta si på Hvaler";
+    const b = "Brukeren har hytta si på Geilo";
+    const first = (await w.propose(ID, { subject: "eier.hytte", content: a })) as { memory_item_id: string };
+    expect(await w.rejectFromQuarantine(ID, "personal", first.memory_item_id)).toBe(true);
+    expect((await w.apply(ID, CONVERSATION, item("eier.hytte", b))).op).toBe("UPDATE");
+    expect(await w.propose(ID, { subject: "eier.hytte", content: a })).toMatchObject({ op: "NOOP", reason: "previously_rejected" });
+    expect(await w.apply(ID, CONVERSATION, item("eier.hytte", a, 0.2))).toMatchObject({ op: "NOOP", reason: "previously_rejected" });
+    expect(await rows(TENANT, "eier.hytte%")).toEqual([expect.objectContaining({ content: b, status: "active" })]);
+    // eierens eget, betrodde utsagn kan fortsatt si det samme igjen
+    expect((await w.apply(ID, CONVERSATION, item("eier.hytte", a))).op).toBe("UPDATE");
+    expect(await rows(TENANT, "eier.hytte%")).toEqual([expect.objectContaining({ content: a, status: "active" })]);
+  });
+
+  it("innholdet i et avvist søsken kommer heller ikke tilbake som oppdatering fra en kandidat med lav konfidens", async () => {
+    const w = writerWith();
+    await w.apply(ID, CONVERSATION, item("eier.jobb", "Brukeren jobber på kontoret"));
+    const sibling = (await w.propose(ID, { subject: "eier.jobb", content: "Brukeren jobber hjemmefra" })) as { memory_item_id: string };
+    expect(await w.rejectFromQuarantine(ID, "personal", sibling.memory_item_id)).toBe(true);
+    expect(await w.apply(ID, CONVERSATION, item("eier.jobb", "Brukeren jobber hjemmefra", 0.2))).toMatchObject({ op: "NOOP", reason: "previously_rejected", memory_item_id: sibling.memory_item_id });
+    expect((await rows(TENANT, "eier.jobb")).map((r) => [r.content, r.status])).toEqual([["Brukeren jobber på kontoret", "active"]]);
+  });
+
+  it("en trukket rad blir ikke aktiv igjen av en kandidat med lav konfidens: den blir et forslag", async () => {
+    const w = writerWith();
+    const added = (await w.apply(ID, CONVERSATION, item("eier.sykkel", "Brukeren sykler til jobben"))) as { memory_item_id: string };
+    await w.invalidate(ID, "personal", added.memory_item_id, "owner_negation");
+    const guess = await w.apply(ID, CONVERSATION, item("eier.sykkel", "Brukeren går til jobben", 0.2));
+    expect(guess).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect((await rows(TENANT, "eier.sykkel%")).map((r) => r.status)).toEqual(["invalidated", "quarantined"]);
+  });
+});
+
+describe("en overskriving tilskrives den nye kilden", () => {
+  const sourceOf = async (itemId: string): Promise<Record<string, unknown>> =>
+    (await admin.query("SELECT s.kind, s.ref, s.trust_level FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id WHERE m.memory_item_id = $1", [itemId])).rows[0] as Record<string, unknown>;
+
+  it("kildepekeren følger den nye verdien, og den forrige står i revisjonsraden", async () => {
+    const w = writerWith();
+    const added = (await w.apply(ID, CONVERSATION, item("eier.kontor", "Brukeren har kontor i Bergen"))) as { memory_item_id: string };
+    expect(await sourceOf(added.memory_item_id)).toMatchObject({ kind: "conversation", ref: CONVERSATION.ref });
+    const ownerStated: SourceRef = { kind: "tool", ref: "memory.propose.owner:s-t-qh", trust: "trusted" };
+    expect((await w.apply(ID, ownerStated, item("eier.kontor", "Brukeren har kontor i Oslo"))).op).toBe("UPDATE");
+    expect(await sourceOf(added.memory_item_id)).toMatchObject({ kind: "tool", ref: ownerStated.ref, trust_level: "trusted" });
+    const audit = (await admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'memory.update' ORDER BY audit_id DESC LIMIT 1", [TENANT])).rows[0] as { payload: Record<string, unknown> };
+    expect(String(audit.payload["previous_source_id"])).toContain("conversation");
+  });
+
+  it("konsolideringen av gamle episoder gjelder samtalekilder: en episode eieren siden har sagt på nytt via verktøy tas ikke med", async () => {
+    const w = writerWith();
+    const episodic = (subject: string, content: string): MemoryCandidate => ({ ...item(subject, content), type: "episodic" });
+    const kept = (await w.apply(ID, CONVERSATION, episodic("eier.tur.a", "Brukeren var i Bodø i går"))) as { memory_item_id: string };
+    const moved = (await w.apply(ID, CONVERSATION, episodic("eier.tur.b", "Brukeren var i Molde i går"))) as { memory_item_id: string };
+    await w.apply(ID, { kind: "tool", ref: "memory.propose.owner:s-t-qh", trust: "trusted" }, episodic("eier.tur.b", "Brukeren var i Molde forrige uke"));
+    await runMemoryRetentionSweepForAllTenants(app, w, { generateDaily: async () => undefined } as never, 0);
+    const status = async (id: string): Promise<string> => (await admin.query("SELECT status FROM memory_items WHERE memory_item_id = $1", [id])).rows[0].status as string;
+    expect(await status(kept.memory_item_id)).toBe("invalidated");
+    expect(await status(moved.memory_item_id)).toBe("active");
+  });
 });
 
 describe("et avvist forslag kommer ikke tilbake fra en usikker kilde", () => {
