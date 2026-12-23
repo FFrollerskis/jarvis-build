@@ -223,7 +223,9 @@
         device_id: identity.device_id, memory_space: space, device_proof: { challenge, signature }
       })
     });
-    const body = await res.json();
+    // Uleselig kropp (f.eks. en feilside fra en proxy) er ingen grunn til å miste avslaget: 401/403 merkes også da.
+    const parsed = await res.json().catch(() => null);
+    const body = isPlainObject(parsed) ? parsed : {};
     if (res.ok && body.ok) return body.grant;
     if (body.reason === "device_proof_invalid" || body.reason === "unknown_device") return null;
     // Et tydelig avslag (401/403) merkes, så oppfriskningen river flaten; alt annet (429, 5xx) er forbigående.
@@ -244,14 +246,25 @@
     if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
   function isSpaceId(space) { return typeof space === "string" && /^[a-z][a-z_]{1,31}$/.test(space); }
+  // Frist rundt HELE innloggingen (enhetsnøkkel, `/devices/challenge` og `/session/authorize` med svaret): verken `fetch` eller de delte enhetsskriptene har en egen. Et forsøk uten svar avvises, så knappene og
+  // oppfriskningen aldri blir stående; et svar som kommer etterpå, brukes aldri (grantet lagres ikke og innrulleringspanelet åpnes ikke).
+  const LOGIN_TIMEOUT_MS = 15000;
+  function withDeadline(promise) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("login_timeout")), LOGIN_TIMEOUT_MS);
+      promise.then((value) => { clearTimeout(timer); resolve(value); }, (err) => { clearTimeout(timer); reject(err); });
+    });
+  }
   function ensureGrant(space) {
     if (!isSpaceId(space)) return Promise.reject(new Error("ugyldig rom"));
     const cached = grants[space];
     if (cached && cached.expires_at_ms - 30000 > Date.now()) return Promise.resolve(cached);
     if (pendingGrants[space]) return pendingGrants[space];
-    const pending = (async () => {
+    const login = (async () => {
       const key = await loadOrCreateDeviceKey();
-      const fresh = await authorize(key.privateKey, space);
+      return authorize(key.privateKey, space);
+    })();
+    const pending = withDeadline(login).then((fresh) => {
       if (!fresh) {
         delete grants[space];
         enrollPanel.classList.add("open");
@@ -260,7 +273,7 @@
       grants[space] = fresh;
       enrollPanel.classList.remove("open");
       return fresh;
-    })();
+    });
     pendingGrants[space] = pending;
     const clear = () => { if (pendingGrants[space] === pending) delete pendingGrants[space]; };
     pending.then(clear, clear);
@@ -831,6 +844,7 @@
     const message = err && typeof err.message === "string" ? err.message : "ukjent feil";
     if (message.indexOf("unknown_memory_space") !== -1) return "Rommet finnes ikke for denne eieren ennå (ingen rad i memory_spaces). Se runbooken for eierflaten.";
     if (message.indexOf("enhet ikke innrullert") !== -1) return "Enheten er ikke innrullert. Innrullér den under (billett fra enroll-ticket --kind web_browser).";
+    if (message === "login_timeout") return "Innloggingen svarte ikke innen " + LOGIN_TIMEOUT_MS / 1000 + " sekunder. Prøv igjen.";
     return shown(message, CLIP_ERROR);
   }
 

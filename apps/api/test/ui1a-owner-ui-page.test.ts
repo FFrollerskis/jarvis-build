@@ -44,6 +44,13 @@ const catalogCalls = (page: PageHarness): number => callsTo(page, "/owner/surfac
 const liveCatalog = (brake: () => boolean): NonNullable<ScriptedOwnerOptions["override"]> => (call) => (call.path === "/owner/surfaces" ? { body: { ok: true, data: realCatalog({ lockdown: brake() }) } } : undefined);
 /** Tidsavbruddet for en forespørsel (20 s) forkortet til 40 ms. */
 const SHORT_TIMEOUT = { setTimeout: (fn: () => void, ms?: number): unknown => setTimeout(fn, ms === 20000 ? 40 : ms) };
+/** Innloggingsfristen (15 s) forkortet til 300 ms, men FØRST når `short.on` settes (ellers går innloggingene med den ekte fristen, så en belastet maskin ikke gir falske tidsavbrudd). */
+function shortLogin(): { short: { on: boolean }; globals: Record<string, unknown> } {
+  const short = { on: false };
+  return { short, globals: { setTimeout: (fn: () => void, ms?: number): unknown => setTimeout(fn, short.on && ms === 15000 ? 300 : ms) } };
+}
+/** Et svar med en kropp som ikke kan leses (f.eks. en feilside fra en proxy): `res.json()` avvises. */
+const unreadable = (status: number): FetchAnswer => ({ status, get body(): unknown { throw new SyntaxError("uleselig kropp"); } });
 const UNLOCK = "Jeg har kontrollert tilstanden";
 const unlockButtons = (page: PageHarness): FakeElement[] => page.byId("surface-panel").findAll((el) => el.tagName === "button" && el.textContent === UNLOCK);
 
@@ -1328,6 +1335,12 @@ describe("«UTFALL UKJENT» OVERLEVER OMTEGNING OG EN MISLYKKET OPPFRISKNING: me
     ["ikke innrullert (ukjent enhet)", "/session/authorize", { status: 403, body: { ok: false, reason: "unknown_device" } }, false],
     ["avvist innlogging (403)", "/session/authorize", { status: 403, body: { ok: false, reason: "device_revoked" } }, false],
     ["avvist utfordring (403)", "/devices/challenge", { status: 403, body: { error: "identity_denied" } }, false],
+    ["avvist innlogging (401)", "/session/authorize", { status: 401, body: { ok: false, reason: "grant_required" } }, false],
+    ["avvist utfordring (401)", "/devices/challenge", { status: 401, body: { error: "identity_denied" } }, false],
+    ["avvist innlogging (403, uleselig kropp)", "/session/authorize", unreadable(403), false],
+    ["avvist innlogging (401, uleselig kropp)", "/session/authorize", unreadable(401), false],
+    ["innlogging med uleselig 200-svar", "/session/authorize", unreadable(200), true],
+    ["innlogging med uleselig 502-svar", "/session/authorize", unreadable(502), true],
     ["utfordring som feiler på serveren (500)", "/devices/challenge", { status: 500, body: { error: "internal_error" } }, true],
     ["innlogging som feiler på serveren (500)", "/session/authorize", { status: 500, body: { ok: false, reason: "internal_error" } }, true],
     ["innlogging uten nett", "/session/authorize", { networkError: true }, true]
@@ -1486,5 +1499,109 @@ describe("BEKREFTELSEN: ingen arv fra forrige dialog, og manglende sikkerhetsfel
     answerDialog(b.page, "cancel");
     await idle(b.page);
     expect(b.server.writes.length).toBe(0);
+  });
+});
+
+describe("INNLOGGINGEN HAR EN FRIST: en utfordring eller innlogging som aldri svarer gir samme retning som ellers (bremsen ukjent), og ingenting blir stående avslått", () => {
+  const quietForm = (page: PageHarness): void => { setField(page, ID.quiet, "enabled", "true"); submitForm(page, ID.quiet); };
+  const freeControls = (page: PageHarness): boolean => !need(buttonsFor(page, ID.quiet)[0], "knapp").disabled && !page.byId("space-select").disabled;
+
+  it.each(["/session/authorize", "/devices/challenge"])("%s svarer aldri (utløpt grant): skrevet bekreftelse med advarsel, ingenting sendt, knappene frie, og neste forsøk virker", async (path) => {
+    const { short, globals } = shortLogin();
+    let hang = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (hang && call.path === path ? { hang: true } : undefined) }, { globals });
+    short.on = true;
+    hang = true;
+    quietForm(b.page);
+    await waitDialog(b.page);
+    const d = dialogState(b.page);
+    expect(d.typedShown).toBe(true);
+    expect(d.lockdownShown).toBe(true);
+    expect(bannerShown(b.page)).toBe(true);
+    // Eieren bekrefter med riktig tekst: innloggingen for selve skrivingen henger også, og gir en synlig feil - ingenting er sendt.
+    answerDialog(b.page, "ok", ID.quiet);
+    await b.page.waitFor(() => messageOf(b.page, ID.quiet).startsWith("Ikke utført"), "ikke utført");
+    expect(messageOf(b.page, ID.quiet)).toContain("Innloggingen svarte ikke innen 15 sekunder");
+    expect(b.server.writes.length).toBe(0);
+    await b.page.waitFor(() => freeControls(b.page), "kontrollene er frie");
+    // Når serveren svarer igjen går alt som før (banneret står til neste fulle oppfriskning, så bekreftelsen er fortsatt skrevet).
+    hang = false;
+    short.on = false;
+    quietForm(b.page);
+    await confirmWrite(b.page, "ok", ID.quiet);
+    await waitCalls(b.page, P("quiet-bypass"), 1);
+  });
+
+  it.each(["/session/authorize", "/devices/challenge"])("%s svarer aldri under oppfriskningen: etter fristen står panelet (merket utdatert), «Oppdater» er fri, og neste oppfriskning henter på nytt", async (path) => {
+    const { short, globals } = shortLogin();
+    let hang = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (hang && call.path === path ? { hang: true } : undefined) }, { globals });
+    const before = catalogCalls(b.page);
+    short.on = true;
+    hang = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Kunne ikke oppdatere") && !b.page.byId("refresh").disabled, "oppfriskningen ga opp");
+    expect(b.page.byId("notices").textContent).toContain("Innloggingen svarte ikke innen 15 sekunder");
+    expect(b.page.byId("surface-panel").children.length).toBeGreaterThan(0);
+    expect(bannerShown(b.page)).toBe(true);
+    expect(catalogCalls(b.page)).toBe(before); // innloggingen kom aldri gjennom
+    hang = false;
+    short.on = false;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => !b.page.byId("notices").textContent.includes("Kunne ikke oppdatere") && !bannerShown(b.page), "ny oppfriskning virker");
+    expect(catalogCalls(b.page)).toBe(before + 1);
+  });
+
+  it("en innlogging som svarer ETTER fristen brukes aldri: et sent «ukjent enhet» åpner ikke innrulleringspanelet og fjerner ikke flaten", async () => {
+    const { short, globals } = shortLogin();
+    let release: ((answer: FetchAnswer) => void) | undefined;
+    let holding = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (holding && call.path === "/session/authorize" && release === undefined ? new Promise<FetchAnswer>((resolve) => { release = resolve; }) : undefined) }, { globals });
+    short.on = true;
+    holding = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Kunne ikke oppdatere") && !b.page.byId("refresh").disabled, "oppfriskningen ga opp");
+    holding = false;
+    need(release, "innloggingen ble holdt igjen")({ status: 403, body: { ok: false, reason: "unknown_device" } });
+    await sleep(40);
+    expect(b.page.byId("enroll").classList.contains("open")).toBe(false);
+    expect(b.page.byId("surface-panel").children.length).toBeGreaterThan(0);
+  });
+
+  it("innloggingen ved ALLER FØRSTE lasting svarer aldri: en forklaring etter fristen, ingen flate, og «Oppdater» virker når serveren svarer", async () => {
+    const { short, globals } = shortLogin();
+    short.on = true;
+    let hang = true;
+    const b = boot({ override: (call) => (hang && call.path === "/session/authorize" ? { hang: true } : undefined) }, { globals });
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Innloggingen svarte ikke") && !b.page.byId("refresh").disabled, "forklaring etter fristen");
+    expect(b.page.byId("surface-panel").textContent).toBe("");
+    expect(b.page.byId("surface-nav").textContent).toBe("");
+    hang = false;
+    short.on = false;
+    b.page.byId("refresh").dispatch("click");
+    await loaded(b.page);
+  });
+});
+
+describe("FEIL VED ALLER FØRSTE LASTING: ingen flate og ingenting «utdatert», en forklaring, og «Oppdater» henter den når serveren svarer", () => {
+  it.each([
+    ["nettverksfeil i katalogen", "/owner/surfaces", { networkError: true }],
+    ["500 i katalogen", "/owner/surfaces", { status: 500, body: { error: "internal_error" } }],
+    ["429 i katalogen", "/owner/surfaces", { status: 429, body: { error: "rate_limited" } }],
+    ["nettverksfeil i innloggingen", "/session/authorize", { networkError: true }],
+    ["401 fra innloggingen", "/session/authorize", { status: 401, body: { ok: false, reason: "grant_required" } }],
+    ["401 fra utfordringen", "/devices/challenge", { status: 401, body: {} }]
+  ] as Array<[string, string, FetchAnswer]>)("%s", async (_name, path, answer) => {
+    let broken = true;
+    const b = boot({ override: (call) => (broken && call.path === path ? answer : undefined) });
+    await b.page.waitFor(() => b.page.byId("status").textContent.startsWith("Feil") && !b.page.byId("refresh").disabled, "feilen vises");
+    expect(b.page.byId("notices").textContent).not.toBe("");
+    expect(b.page.byId("notices").textContent).not.toContain("utdatert");
+    expect(b.page.byId("surface-panel").textContent).toBe("");
+    expect(b.page.byId("surface-nav").textContent).toBe("");
+    broken = false;
+    b.page.byId("refresh").dispatch("click");
+    await loaded(b.page);
+    expect(b.page.byId("surface-nav").textContent).toBe("Situasjoner");
   });
 });
