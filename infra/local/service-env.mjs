@@ -582,6 +582,9 @@ export const SERVICE_ENV = {
     // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
     // WP-MC6a: connections-CLI-en (ops/nas/connections.sh) kjører her; flagget leses kun for å vise modusen og konfigurasjonskontrollen i `status` (registeret kan forberedes også med flagget AV). `JARVIS_ENV` er allerede med. Ingen hemmeligheter.
     "JARVIS_MC_CONNECTIONS",
+    // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
+    // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    "JARVIS_EXPERTISE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

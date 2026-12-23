@@ -68,17 +68,18 @@ export class OwnerControlsTransport implements ToolTransport {
         await this.service.deactivateKillSwitch(actor);
         return { data: (await this.service.getControlState()) as unknown as JsonValue };
       }
+      // WP-SECFIX3: svaret sier hva som FAKTISK ble stanset/åpnet (`applied`), så «Utført» alltid kan leses mot en virkning.
       case "freeze_connector": {
-        await this.service.freezeConnector(requireString(parameters, "connector_id"), requireString(parameters, "reason"), actor);
-        return { data: (await this.service.getControlState()) as unknown as JsonValue };
+        const applied = await this.service.freezeConnector(requireString(parameters, "connector_id"), requireString(parameters, "reason"), actor);
+        return { data: { ...(await this.service.getControlState()), applied } as unknown as JsonValue };
       }
       case "unfreeze_connector": {
-        await this.service.unfreezeConnector(requireString(parameters, "connector_id"), actor);
-        return { data: (await this.service.getControlState()) as unknown as JsonValue };
+        const applied = await this.service.unfreezeConnector(requireString(parameters, "connector_id"), actor);
+        return { data: { ...(await this.service.getControlState()), applied } as unknown as JsonValue };
       }
       case "revoke_credential": {
-        await this.service.revokeCredential(requireString(parameters, "credential_ref"), requireString(parameters, "reason"), actor);
-        return { data: (await this.service.getControlState()) as unknown as JsonValue };
+        const applied = await this.service.revokeCredential(requireString(parameters, "credential_ref"), requireString(parameters, "reason"), actor);
+        return { data: { ...(await this.service.getControlState()), applied } as unknown as JsonValue };
       }
       case "restore_credential": {
         await this.service.restoreCredential(requireString(parameters, "credential_ref"), actor);
