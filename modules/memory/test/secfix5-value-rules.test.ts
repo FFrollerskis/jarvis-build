@@ -259,6 +259,12 @@ describe("grenser med egen test", () => {
     expect(numbers("Vi har 1 12.05.2026 5 stoler", "husk at vi har 15 stoler, møte 12.05.2026")).toBe(false);
   });
 
+  it("tallene på hver side av et klokkeslett leses hver for seg", () => {
+    const owner = "husk at vi møtes i rom 12 14:30 35 personer kommer";
+    expect(numbers("Vi møtes i rom 12 14:30 35 personer", owner)).toBe(true);
+    expect(clean("Vi møtes i rom 12 14:30 35 personer", owner)).toBe(true);
+  });
+
   it("en periode der bare det ene klokkeslettet er eierens avvises", () => {
     expect(strict("Kontortiden starter 09.00-23.00", "husk at kontortiden starter 09.00")).toBe(false);
     expect(numbers("Kontortiden starter 09.00-23.00", "husk at kontortiden starter 09.00")).toBe(false);
