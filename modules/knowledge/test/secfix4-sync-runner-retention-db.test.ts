@@ -526,15 +526,19 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     expect(order()).toEqual(["tur-a", "tur-b", "tur-c", "tur-d", "tur-a"]);
   }, 30_000);
 
-  it("stop() tømmer slettekøen: slettingene som går får gå ferdig, ingen fra køen starter", async () => {
+  it("stop() tømmer slettekøen: slettingene som går får gå ferdig og regnes fortsatt som pågående, ingen fra køen starter", async () => {
     const r = await rig(["stopp-a", "stopp-b", "stopp-c"].map((id) => ({ id, retention_days: 30 })));
     const hung = hungPurge(2);
     r.gate.fn = async () => false;
     await r.runner.tick(); // to går, én står i kø
     r.runner.stop();
+    await expect(r.runner.runNow("stopp-a")).resolves.toEqual({ status: "skipped", reason: "purge_in_progress" });
+    const idle = r.runner.idle();
+    expect(await settles(idle, 50), "idle venter på slettingene som går").toBe(false);
     hung.release(0);
     hung.release(1);
-    await r.runner.idle();
+    await idle;
+    await new Promise((resolve) => setImmediate(resolve)); // en neste sletting fra køen ville vært startet nå
     expect(hung.spy).toHaveBeenCalledTimes(2);
   }, 30_000);
 });
