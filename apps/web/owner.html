@@ -528,7 +528,7 @@
   let rerun = false;
   let actionBusy = false;
   const spaceOf = Object.create(null);
-  const locked = Object.create(null);
+  const locked = Object.create(null); // handlings-id -> { room }: låst etter ukjent utfall, med rommet handlingen ble sendt i
   let resultAreas = Object.create(null);
   let messageAreas = Object.create(null);
   let controls = [];
@@ -549,6 +549,11 @@
     for (const a of surface.actions) if (a.id === id) return a;
     return null;
   }
+  function roomLabel(surface, space) {
+    const found = surface.spaces.filter((s) => s.id === space)[0];
+    return found ? found.label_no : space;
+  }
+  function isLocked(action) { return locked[action.id] !== undefined; }
 
   // Kill switch: katalogen (`lockdown`), et svar med markøren `kill_switch`, eller en avvisning med årsaken `kill_switch_active`/`kill_switch_unreadable` slår banneret PÅ. Banneret slås kun AV av en FULL oppfriskning der katalogen sier `false`.
   function noteKillSwitch(body) {
@@ -864,10 +869,10 @@
   }
   function registerControl(action, button, source) {
     controls.push({ action, button, source: source || null });
-    button.disabled = actionBusy || locked[action.id] === true;
+    button.disabled = actionBusy || isLocked(action);
   }
   function syncControls() {
-    for (const c of controls) c.button.disabled = actionBusy || locked[c.action.id] === true;
+    for (const c of controls) c.button.disabled = actionBusy || isLocked(c.action);
     if (spaceSelect !== null) spaceSelect.disabled = actionBusy;
   }
   function messageArea(action) {
@@ -879,19 +884,20 @@
     area.textContent = "";
     area.appendChild(el("span", { text }));
   }
+  // Kalles med en lås på plass (`locked[action.id]`, satt av runWrite): meldingen nevner rommet handlingen ble SENDT i, også etter et rombytte (panelet viser da et annet roms data).
   function showUnknownOutcome(surface, action) {
-    locked[action.id] = true;
+    const room = locked[action.id].room;
     syncControls();
     const area = messageArea(action);
     area.className = "form-msg error";
     area.textContent = "";
     const preview = action.preview_action ? actionById(surface, action.preview_action) : null;
-    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt, men svaret kom ikke fram eller var uleselig. Kontroller tilstanden" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " }));
+    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men svaret kom ikke fram eller var uleselig. Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " }));
     const dismiss = el("button", { class: "btn small", text: "Jeg har kontrollert tilstanden", attrs: { type: "button" } });
     dismiss.addEventListener("click", () => {
       delete locked[action.id];
       syncControls();
-      setMessage(area, "", "Låst opp. Kontroller tilstanden før du sender på nytt.");
+      setMessage(area, "", "Låst opp. Kontroller tilstanden i rommet «" + room + "» før du sender på nytt.");
     });
     area.appendChild(dismiss);
   }
@@ -995,11 +1001,16 @@
   }
 
   async function runWrite(surface, action, values, trigger) {
-    if (actionBusy || locked[action.id] === true) return;
+    if (actionBusy || isLocked(action)) return;
     actionBusy = true;
     syncControls();
     const msg = messageArea(action);
     const space = currentSpace(surface); // rommet handlingen ble startet i (velgeren er avslått til den er ferdig)
+    const lockUnknown = () => {
+      locked[action.id] = { room: roomLabel(surface, space) };
+      showUnknownOutcome(surface, action);
+      say("Utfall ukjent for «" + action.label_no + "».");
+    };
     try {
       let serverTyped = null;
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -1021,11 +1032,11 @@
         let grant;
         try { grant = await ensureGrant(space); } catch (err) { setMessage(msg, "error", "Ikke utført: " + explainThrown(err)); say("Ikke utført: " + explainThrown(err)); return; }
         let reply;
-        try { reply = await sendWithGrant(action.endpoint, payload, grant, space); } catch (err) { showUnknownOutcome(surface, action); say("Utfall ukjent for «" + action.label_no + "»."); return; }
+        try { reply = await sendWithGrant(action.endpoint, payload, grant, space); } catch (err) { lockUnknown(); return; }
         const { res, body } = reply;
         noteKillSwitch(body);
         const kind = classify(res, body);
-        if (kind === "unknown") { showUnknownOutcome(surface, action); say("Utfall ukjent for «" + action.label_no + "»."); return; }
+        if (kind === "unknown") { lockUnknown(); return; }
         if (kind === "ok") {
           setMessage(msg, "ok", "Utført: " + action.label_no + ". Oppdaterer …");
           say("Utført: " + action.label_no + ".");
@@ -1077,7 +1088,7 @@
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       // En handling som pågår eller er låst (ukjent utfall) rører verken meldingen eller skjemaet: «utfall ukjent» og opplåsingsknappen skal stå urørt til eieren har kontrollert tilstanden.
-      if (actionBusy || locked[action.id] === true) return;
+      if (actionBusy || isLocked(action)) return;
       if (write) {
         const { values, errors } = collect(widgets);
         if (errors.length > 0) { setMessage(msg, "error", errors.join(" ")); return; }
@@ -1146,7 +1157,7 @@
     syncControls();
     autoLoad(surface);
     // «Utfall ukjent» overlever omtegningen (rombytte, endret katalog, flaten tilbake etter et avslag): forklaringen og opplåsingsknappen tegnes på nytt for hver handling som fortsatt er låst.
-    for (const action of surface.actions) if (locked[action.id] === true) showUnknownOutcome(surface, action);
+    for (const action of surface.actions) if (isLocked(action)) showUnknownOutcome(surface, action);
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------

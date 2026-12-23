@@ -1358,6 +1358,62 @@ describe("«UTFALL UKJENT» OVERLEVER OMTEGNING OG EN MISLYKKET OPPFRISKNING: me
   });
 });
 
+describe("«UTFALL UKJENT» NEVNER ROMMET handlingen ble sendt i, også etter rombytte (panelet viser da et annet roms data)", () => {
+  const LOST_REPLY: Array<[string, FetchAnswer]> = [["svaret kommer aldri fram", { networkError: true }], ["serveren svarer 500", { status: 500, body: { error: "internal_error" } }]];
+  const loseQuiet = (answer: FetchAnswer): NonNullable<ScriptedOwnerOptions["override"]> => (call) => (call.path === P("quiet-bypass") ? answer : undefined);
+  const chooseRoom = async (b: Boot, room: string): Promise<void> => {
+    const select = b.page.byId("space-select");
+    select.value = room;
+    select.dispatch("change");
+    await b.page.waitFor(() => callsTo(b.page, P("subscriptions/list")).some((c) => String(c.body["grant_token"]).startsWith(`GRANT-${room}-`)), "listen i det valgte rommet");
+  };
+  const sendQuiet = async (b: Boot): Promise<void> => {
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => messageOf(b.page, ID.quiet).includes("Utfall ukjent"), "utfall ukjent");
+  };
+
+  it.each(LOST_REPLY)("%s: meldingen nevner rommet «Hjem», gjør det fortsatt etter bytte til «Helse», og opplåsingsmeldingen også", async (_name, answer) => {
+    const b = await ready({ override: loseQuiet(answer) });
+    await sendQuiet(b);
+    expect(messageOf(b.page, ID.quiet)).toContain("forespørselen ble sendt i rommet «Hjem»");
+    await chooseRoom(b, "health");
+    expect(messageOf(b.page, ID.quiet)).toContain("forespørselen ble sendt i rommet «Hjem»");
+    expect(messageOf(b.page, ID.quiet)).not.toContain("«Helse»");
+    need(unlockButtons(b.page)[0], "opplåsing").dispatch("click");
+    expect(messageOf(b.page, ID.quiet)).toContain("Låst opp. Kontroller tilstanden i rommet «Hjem» før du sender på nytt.");
+  });
+
+  it("sendt i et annet rom enn standard: det rommet nevnes, og en ny sending etter opplåsing nevner sitt eget rom", async () => {
+    const b = await ready({ override: loseQuiet({ networkError: true }) });
+    await chooseRoom(b, "health");
+    await sendQuiet(b);
+    expect(messageOf(b.page, ID.quiet)).toContain("sendt i rommet «Helse»");
+    need(unlockButtons(b.page)[0], "opplåsing").dispatch("click");
+    await chooseRoom(b, "business");
+    await sendQuiet(b);
+    expect(messageOf(b.page, ID.quiet)).toContain("sendt i rommet «Forretning»");
+  });
+
+  it("rommet er det handlingen ble STARTET i: et skriptet bytte mens skrivingen er på vei endrer det ikke", async () => {
+    let release: (() => void) | undefined;
+    const b = await ready({ override: async (call) => {
+      if (call.path !== P("quiet-bypass")) return undefined;
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { networkError: true };
+    } });
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => release !== undefined, "skrivingen er på vei");
+    await chooseRoom(b, "business");
+    need(release, "slipp")();
+    await b.page.waitFor(() => messageOf(b.page, ID.quiet).includes("Utfall ukjent"), "utfall ukjent");
+    expect(messageOf(b.page, ID.quiet)).toContain("sendt i rommet «Hjem»");
+  });
+});
+
 describe("DOMENENES EGNE FEIL: 404 med en domenekode er ikke «ruten finnes ikke», og 400 viser koden", () => {
   const simulate = (page: PageHarness): void => { setField(page, ID.simulate, "situation_id", "sit-ukjent"); submitForm(page, ID.simulate); };
 
