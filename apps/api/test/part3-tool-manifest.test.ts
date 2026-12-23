@@ -225,4 +225,9 @@ describe("worker-oppstart: delvis register (uten memory/executive) skal ikke kra
     const src = readFileSync(fileURLToPath(new URL("../src/worker-main.ts", import.meta.url)), "utf8");
     expect(src).toMatch(/assertManifestInvariants\(toolManifest, \{ ignoreUnregisteredGrants: true \}\)/);
   });
+  it("main.ts (API) kjører manifest-vakten uten unntak: oppstarten feiler på en ugyldig invariant, også bindbarhet til autonom ACT", () => {
+    const mainSrc = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
+    expect(mainSrc).toMatch(/assertManifestInvariants\(toolManifest\);/);
+    expect(mainSrc).not.toMatch(/assertManifestInvariants\(toolManifest, \{[^}]*ignoreUnregisteredGrants/);
+  });
 });

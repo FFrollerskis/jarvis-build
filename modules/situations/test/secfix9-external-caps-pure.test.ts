@@ -216,6 +216,18 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     expect(noControlOrLineBreak(msg)).toBe(true);
   });
 
+  it("samlevarselets eksakte tekst: samlet antall, domenene sortert alfabetisk (uavhengig av innsendt rekkefølge) og antall enkeltvarsler i dag", () => {
+    expect(buildHeldSummaryMessage([{ domain: "support", count: 2 }, { domain: "pipeline", count: 1 }], 8)).toBe(
+      "Jarvis har samlet 3 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (pipeline: 1, support: 2). 8 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+    );
+    expect(buildHeldSummaryMessage([{ domain: "support", count: 30 }, { domain: "pipeline", count: 2 }, { domain: "finance", count: 4 }], 10)).toBe(
+      "Jarvis har samlet 36 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (finance: 4, pipeline: 2, support: 30). 10 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+    );
+    expect(buildHeldSummaryMessage([{ domain: "support", count: 5 }], 0)).toBe(
+      "Jarvis har samlet 5 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (support: 5). 0 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+    );
+  });
+
   it("selv et domenenavn med kontrolltegn og sitattegn kan ikke bære fritekst inn i varselet", () => {
     const evil = `da\nomain${cp(0x2028)} «injiser» ${cp(0)}`;
     for (const msg of [
