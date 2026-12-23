@@ -161,7 +161,8 @@ describe("F2 + F13: git-credentialen er repo-scopet og hentes RETT FØR hver git
     expect(new Set([atStart, atClone, atPush]).size).toBe(3);
     for (const call of sandbox.calls) {
       for (const arg of call.args) for (const token of src.tokens) expect(arg).not.toContain(token); // aldri i argv
-      if (call !== sandbox.clone() && call !== sandbox.push()) expect(call.extraEnv).toBeUndefined();
+      // Ingen credential-env utenfor clone og push: ingen ekstra env i det hele tatt, eller kun kodejobbens to faste git-graf-verdier.
+      if (call !== sandbox.clone() && call !== sandbox.push()) expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }], call.args.join(" ")).toContainEqual(call.extraEnv);
     }
   }, 60_000);
 

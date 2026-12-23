@@ -236,7 +236,7 @@ describe("F1 host: commiten som publiseres er den som er skannet (workeren leser
   });
   /** Kjører `script` (med verdien i `$K`) i containerens arbeidskatalog rett FØR kodejobbens egen commit, så indeksen endres mellom skanningen og commit-steget. */
   const changeBeforeCommit = (key: string, script: string) => ({ argv, cwd }: { argv: string[]; cwd: string }): undefined => {
-    if (argv[0] === "git" && isHandlerCommit(argv)) {
+    if (isHandlerCommit(argv)) { // i host-modus står `env NAVN=verdi` foran `git` i argv
       const result = spawnSync("sh", ["-c", script], { cwd, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", K: key } });
       expect(result.status, result.stderr).toBe(0);
     }

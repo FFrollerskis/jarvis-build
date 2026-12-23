@@ -1,4 +1,5 @@
 import { GIT_LOCAL_HARDENING_ARGS } from "./git-policy.ts";
+import { GIT_GRAPH_ENV } from "./job-container-spec.mjs";
 import { COMMIT_TEXT_FORMAT, OBJECT_ID_PATTERN, PATCH_ARGS } from "./job-change-scan.ts";
 import { MIN_JOB_ENV_SECRET_LENGTH, needleParts, type JobOutputLeak } from "./job-output-guard.ts";
 import type { ExecResult } from "./sandbox.ts";
@@ -28,7 +29,8 @@ import type { ExecResult } from "./sandbox.ts";
 export const JOB_ENV_SCAN_TIMEOUT_MS = 120_000;
 
 /**
- * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, fmt, patch, base, names }`, og `tip` (en objekt-id) når den endelige commiten skannes: da leses `base..tip` og verken HEAD eller indeksen).
+ * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, env, fmt, patch, base, names }`, og `tip` (en objekt-id) når den endelige commiten skannes: da leses `base..tip` og verken HEAD eller indeksen).
+ * `env` (`GIT_GRAPH_ENV`) legges over `process.env` for hvert git-kall i skriptet, så foreldrene leses fra commit-objektene også her.
  * Kun ASCII, under 8192 tegn (grensen for ett argv-element hos runneren), uten mal-strenger.
  * `\x00`/`\x01` skrives som escape-sekvenser i selve skriptet (String.raw bevarer skråstrekene).
  */
@@ -56,7 +58,7 @@ const scan = (text, scope) => {
     if (!seen.has(key) && n.parts.some((part) => text.includes(part))) { seen.add(key); out.push("HIT:" + key); }
   }
 };
-const run = (args) => cp.spawnSync("git", cfg.git.concat(args), { encoding: "utf8", maxBuffer: 268435456 });
+const run = (args) => cp.spawnSync("git", cfg.git.concat(args), { encoding: "utf8", maxBuffer: 268435456, env: Object.assign({}, process.env, cfg.env) });
 const read = (args) => {
   const r = run(args);
   if (r.error || r.status !== 0) throw new Error("git");
@@ -140,7 +142,7 @@ export async function scanJobEnvInSandbox(input: JobEnvScanInput): Promise<JobOu
   const names = jobEnvScanNames(input.jobEnv);
   if (names.length === 0) return null;
   if (!OBJECT_ID_PATTERN.test(input.baseSha) || (input.commitSha !== undefined && !OBJECT_ID_PATTERN.test(input.commitSha))) throw new Error("secret_scan_incomplete");
-  const config = { min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base: input.baseSha, ...(input.commitSha !== undefined ? { tip: input.commitSha } : {}), names };
+  const config = { min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], env: { ...GIT_GRAPH_ENV }, fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base: input.baseSha, ...(input.commitSha !== undefined ? { tip: input.commitSha } : {}), names };
   let result: ExecResult;
   try {
     result = await input.exec("node", ["-e", JOB_ENV_SCAN_SCRIPT, JSON.stringify(config)], JOB_ENV_SCAN_TIMEOUT_MS);

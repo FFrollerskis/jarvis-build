@@ -47,7 +47,8 @@ export function makeOrigin(seeded: boolean, files: Readonly<Record<string, strin
 
 export const makeKey = (bytes = 16): string => `k${randomBytes(bytes).toString("hex")}`;
 
-export interface Call { command: string; args: string[] }
+/** `env` er den ekstra env-en kallet fikk (`undefined` når ingen ble gitt). */
+export interface Call { command: string; args: string[]; env?: Record<string, string> }
 export type SandboxRun = (command: string, args: string[]) => Promise<ExecResult>;
 
 /** Meldingsprefikset kodejobbens egen commit alltid har (`jarvis: <mål>`): slik skilles den fra commits agenten selv lager. */
@@ -78,7 +79,7 @@ export class SpyRunner implements SandboxRunner {
           rewritten = [...rewritten.slice(0, idx), "-c", "protocol.file.allow=always", ...rewritten.slice(idx)];
         }
       }
-      const call = { command, args: rewritten };
+      const call = { command, args: rewritten, ...(extraEnv ? { env: extraEnv } : {}) };
       const answered = this.answer?.(call, this.calls);
       this.calls.push(call);
       return answered ?? sandbox.exec(command, rewritten, timeoutMs, extraEnv);

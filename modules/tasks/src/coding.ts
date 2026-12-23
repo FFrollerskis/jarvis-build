@@ -4,6 +4,7 @@ import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
+import { GIT_GRAPH_ENV } from "./job-container-spec.mjs";
 import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
 import { scanJobEnvInSandbox } from "./job-env-scan.ts";
 import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
@@ -13,6 +14,9 @@ import {
 import { publishPullRequestForCodingJob, type PrPublishingGateway } from "./pr-publisher.ts";
 import type { ExecResult, SandboxRunner } from "./sandbox.ts";
 import type { TaskHandler } from "./worker.ts";
+
+/** `GIT_GRAPH_ENV` som `NAVN=verdi`-argumenter til `env` (host-modus, der env per kall ikke kan settes gjennom runneren). */
+const GIT_GRAPH_ENV_ARGV: readonly string[] = Object.entries(GIT_GRAPH_ENV).map(([name, value]) => `${name}=${value}`);
 
 /** Kodejobb-eksekutør slik sandboxen faktisk eksponerer den (samme signatur som `Sandbox.exec`). */
 export type CodingAgentExec = (cmd: string, args: string[], timeoutMs?: number) => ExecResult | Promise<ExecResult>;
@@ -377,15 +381,19 @@ export function createCodingHandler(deps: {
     try {
       const sandbox = await deps.sandbox.create(jobEnv, { task_id: task.task_id, tenant_id: task.tenant_id });
       try {
-      // `run` brukes for agent.modify() OG alle LOKALE git-operasjoner (branch/
-      // add/commit/status/show/rev-parse) - ALDRI gitAuth.env. Kun de to
-      // faktiske nettverkskallene (clone/push, under) kaller sandbox.exec()
-      // direkte med gitAuth?.env som fjerde argument - dette er den ENESTE
-      // veien token-verdien noensinne når et git-underprosess-env, og den når
-      // ALDRI `run` (og dermed ALDRI `ClaudeCodeAgent`s eget exec-kall).
+      // `run` brukes for agent.modify(), og `localGit` (under) for kodejobbens egne LOKALE git-operasjoner (branch/
+      // add/commit/status/show/rev-parse) - ALDRI gitAuth.env i noen av dem. Kun de to faktiske nettverkskallene
+      // (clone/push, under) kaller sandbox.exec() direkte med gitAuth?.env i fjerde argument - dette er den ENESTE
+      // veien token-verdien noensinne når et git-underprosess-env, og den når ALDRI `run` (og dermed ALDRI
+      // `ClaudeCodeAgent`s eget exec-kall).
       const run: CodingAgentExec = (cmd, args, timeoutMs) =>
         sandbox.exec(cmd, cmd === "git" ? [...GIT_LOCAL_HARDENING_ARGS, ...args] : args, timeoutMs);
-      const localGit = (args: string[]) => sandbox.exec("git", [...GIT_LOCAL_HARDENING_ARGS, ...args]);
+      // WP-SECFIX3: kodejobbens EGNE lokale git-kall (utsjekk, lesing, commit) går i tillegg uten grafinfo og avgrensningsfil (`GIT_GRAPH_ENV`), så foreldrene som leses er de commit-objektene selv oppgir.
+      // Agentens `run` får det ikke: agentens kall må virke i en grunn arbeidskopi. I host-modus settes variablene i argv (`env NAVN=verdi git ...`), for runneren tar kun imot env per kall for navnene i allow-listen, som ikke utvides.
+      const localGit = (args: string[]) => {
+        const git = [...GIT_LOCAL_HARDENING_ARGS, ...args];
+        return hostGit ? sandbox.exec("env", [...GIT_GRAPH_ENV_ARGV, "git", ...git]) : sandbox.exec("git", git, undefined, { ...GIT_GRAPH_ENV });
+      };
       const must = (label: string, result: { code: number; stderr?: string }) => {
         if (result.code !== 0) {
           // stderr kan bære jobbens env-verdier (f.eks. en test som skriver ut miljøet); redigeres FØR den kuttes til 300 tegn, ellers kan snittet dele en verdi.
@@ -417,7 +425,7 @@ export function createCodingHandler(deps: {
       await ctx.assertNotCancelled();
       // WP-SECFIX3: utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet.
       const baseSha = await resolveBaseSha(localGit);
-      must("branch", await run("git", ["checkout", "-b", branch]));
+      must("branch", await localGit(["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
       let description: string;
       try {
@@ -447,7 +455,7 @@ export function createCodingHandler(deps: {
       if (status.stdout.trim().length === 0) {
         throw new Error(NO_CHANGES_TO_COMMIT_LABEL);
       }
-      must("add", await run("git", ["add", "-A"]));
+      must("add", await localGit(["add", "-A"]));
       // WP-SECFIX3: alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
       // Commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
       const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
@@ -456,12 +464,13 @@ export function createCodingHandler(deps: {
       const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha });
       if (envLeak) throw jobOutputLeakError(envLeak);
       // Commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
-      must("commit", await run("git", ["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
-      const revParsed = await run("git", ["rev-parse", "HEAD"]);
+      must("commit", await localGit(["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
+      const revParsed = await localGit(["rev-parse", "HEAD"]);
       let commitSha = revParsed.stdout.trim();
       // Det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
       if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
-      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (uforanderlig; ikke HEAD) FØR noe pushes, så det som pushes er nøyaktig det som er skannet.
+      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (ikke HEAD) FØR noe pushes.
+      // Selve commit-objektet er uforanderlig, men hvilke commits som hører til `base..SHA` avgjøres av grafen git leser: skanningene, pushen og runnerens bundle leser derfor foreldrene fra commit-objektene (`GIT_GRAPH_ENV`, `core.commitGraph=false`).
       const finalChangeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch, commitSha });
       if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
       const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha });
@@ -485,7 +494,8 @@ export function createCodingHandler(deps: {
         commitSha = published.commitSha;
       } else {
         // Pusher den skannede commiten på SHA (aldri `branch:branch`: referansen kan ha flyttet seg siden skanningen), og ingen tagger følger med selv om repoets konfig ber om det.
-        must("push", await sandbox.exec("git", netArgs(["-c", "push.followTags=false", "push", "origin", `${commitSha}:refs/heads/${branch}`]), undefined, await networkEnv()));
+        // Pushen leser foreldrene fra commit-objektene, som skanningene: ellers kunne det som sendes vært noe annet enn det som ble lest.
+        must("push", await sandbox.exec("git", netArgs(["-c", "push.followTags=false", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false", "push", "origin", `${commitSha}:refs/heads/${branch}`]), undefined, { ...(await networkEnv()), ...GIT_GRAPH_ENV }));
       }
       await deps.artifacts.save(task.tenant_id, task.task_id, "pr-proposal", "pr.json",
         JSON.stringify({ branch, title: `jarvis: ${task.contract.goal}`, body: description, merge: "KREVER MENNESKELIG GODKJENNING" }));

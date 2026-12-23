@@ -180,7 +180,9 @@ describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
       "-c", "log.showRoot=true",
       "-c", "diff.ignoreSubmodules=none",
       "-c", "core.quotePath=false",
-      "-c", "commit.gpgsign=false"
+      "-c", "commit.gpgsign=false",
+      "-c", "core.commitGraph=false",
+      "-c", "advice.graftFileDeprecated=false"
     ]);
     for (let i = 1; i < GIT_LOCAL_HARDENING_ARGS.length; i += 2) {
       expect(GIT_LOCAL_HARDENING_ARGS[i]).toBe("-c");

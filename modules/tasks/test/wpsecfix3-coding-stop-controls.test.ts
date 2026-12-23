@@ -291,7 +291,7 @@ describe("hemmelighetsvakt: hemmelighet i diff / PR-tekst / resultat stopper job
     const agent = new ScriptAgent(async (exec) => { await writeFileViaNode(exec, "LEAK.txt", "process.env.ANTHROPIC_API_KEY"); });
     const harness = setup({ agent, credential: { value: key } });
     await expectBlocked(harness, claimed(), [key], /file=LEAK\.txt rule=jobenv:ANTHROPIC_API_KEY/);
-    expect(harness.runner.calls.some((c) => c.command === "git" && c.args.includes("commit"))).toBe(false);
+    expect(harness.runner.calls.some((c) => c.args.includes("commit"))).toBe(false);
   }, 60_000);
 
   it("vertsside git (hostGit): lekkasjen stopper FØR gitPublish", async () => {

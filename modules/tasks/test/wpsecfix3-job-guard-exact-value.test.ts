@@ -141,7 +141,7 @@ function expectParity(verdicts: Verdicts, expected: Expected): void {
 const hit = (scope: "message" | "patch", name = NAME): Expected => ({ name, scope });
 
 /** Konfigen skriptet får (samme felt som `scanJobEnvInSandbox` sender), for tester som kjører skriptet direkte. */
-const scriptConfig = (base: string, names: string[]): string => JSON.stringify({ min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base, names });
+const scriptConfig = (base: string, names: string[]): string => JSON.stringify({ min: MIN_JOB_ENV_SECRET_LENGTH, git: [...GIT_LOCAL_HARDENING_ARGS], env: { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }, fmt: COMMIT_TEXT_FORMAT, patch: [...PATCH_ARGS], base, names });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 describe("F6 a: eksakt-testen i sandboxen gir samme svar som vakten for hver tilstand i repoet (ekte git)", () => {
@@ -628,7 +628,9 @@ describe("F6 d: kodejobben stopper FØR commit og push når eksakt-testen i sand
     expect(first.tip).toBeUndefined(); // før commit: HEAD og indeksen
     expect(final.tip).toBe(commit); // etter commit: den endelige SHA-en (den som pushes) som øvre ende, ikke HEAD
     expect(JSON.stringify(runner.argvs)).not.toContain(key);
-    expect(runner.extraEnvs.every((env) => env === undefined)).toBe(true);
+    // Kodejobbens egne git-kall og pushen går med de to faste git-graf-verdiene; ingen annen env per kall, og eksakt-testens kall får ingen.
+    for (const env of runner.extraEnvs) expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }]).toContainEqual(env);
+    expect(runner.argvs.flatMap((argv, at) => (isScan(argv) ? [runner.extraEnvs[at]] : []))).toEqual([undefined, undefined]);
   }, 60_000);
 
   it("uten modellnøkkel finnes ingen jobb-env å teste: ingen eksakt-test kjøres, og jobben fullføres", async () => {

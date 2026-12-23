@@ -236,7 +236,8 @@ describe("C: createCodingHandler med App-basert gitAuth.secretProvider (reserves
     expect(push?.extraEnv?.[GIT_CREDENTIAL_TOKEN_ENV]).toBe(token);
     for (const call of sandbox.calls) {
       for (const arg of call.args) expect(arg).not.toContain(token);
-      if (call !== clone && call !== push) expect(call.extraEnv).toBeUndefined();
+      // Ingen credential-env utenfor clone og push: ingen ekstra env i det hele tatt, eller kun kodejobbens to faste git-graf-verdier.
+      if (call !== clone && call !== push) expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }], call.args.join(" ")).toContainEqual(call.extraEnv);
     }
     expect(artifacts.texts.join("\n")).not.toContain(token);
     expect(JSON.stringify(result)).not.toContain(token);
