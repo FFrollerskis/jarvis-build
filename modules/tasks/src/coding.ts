@@ -475,8 +475,9 @@ export function createCodingHandler(deps: {
       if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
       const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha });
       if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
-      const diff = await localGit(["show", "--stat", "HEAD"]);
-      await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", diff.stdout);
+      // Oppsummeringen bygges av den skannede commiten (aldri HEAD: branch-referansen kan ha flyttet seg siden skanningen), og redigeres som annen jobbutdata.
+      const diff = await localGit(["show", "--stat", commitSha]);
+      await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", outputGuard.redact(diff.stdout));
       // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
       // sideeffekten (en ekte branch synlig på GitHub) skal ALDRI skje etter
       // en allerede innkommet kanselleringsforespørsel.

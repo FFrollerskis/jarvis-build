@@ -192,7 +192,7 @@ describe("F1 d: commit-objektene leses som ren tekst (hoder som ikke vises av va
       ["log", "-p", "-m", "--format=", ...PATCH_ARGS, `${base}..${commit}`],
       ["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${base}..${commit}`],
       ["cat-file", "commit", commit],
-      ["show", "--stat", "HEAD"]
+      ["show", "--stat", commit]
     ]);
     const before = calls.slice(0, commitAt).map(local).filter((args): args is string[] => args !== null);
     expect(before).toContainEqual(["log", COMMIT_TEXT_FORMAT, `${base}..HEAD`]);
@@ -252,6 +252,33 @@ describe("F1 e: det som skannes er SHA-en som pushes, og en skanning som ikke ka
     const configs = scans.map((call) => JSON.parse(call.args[2] ?? "{}") as { tip?: string });
     expect(configs[0]?.tip).toBeUndefined();
     expect(configs[1]?.tip).toBe(commit);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+describe("endringsoppsummeringen (artefaktet patch/change.txt) beskriver den skannede commiten og redigeres som øvrig jobbutdata", () => {
+  const origin = makeOrigin(true);
+  const changeArtifact = (harness: ReturnType<typeof setup>): string => harness.saved.find((a) => a.kind === "patch" && a.name === "change.txt")?.content ?? "";
+
+  it("oppsummeringen bygges av den skannede SHA-en som pushes, ikke av HEAD", async () => {
+    let side = "";
+    const agent = new ScriptAgent(async (exec) => { side = (await run(exec, 'git commit-tree "$(git write-tree)" -p HEAD -m sidecommit-uten-branch')).stdout.trim(); });
+    const harness = setup({ agent, origin });
+    harness.runner.answer = (call, earlier) => (call.args.includes("rev-parse") && call.args.includes("HEAD") && earlier.some((c) => isHandlerCommit(c.args)) ? { code: 0, stdout: `${side}\n`, stderr: "" } : undefined);
+    const task = claimed();
+    expect(expectPushedExactly(harness, origin, task, await harness.handler(task, jobContext))).toBe(side);
+    expect(changeArtifact(harness)).toContain(`commit ${side}`);
+    expect(changeArtifact(harness)).toContain("sidecommit-uten-branch");
+    expect(changeArtifact(harness)).not.toContain("jarvis: secfix3 git-tilstand"); // meldingen til commiten på HEAD
+  }, 60_000);
+
+  it("oppsummeringen redigeres for jobbens env-verdier før den lagres", async () => {
+    const key = makeKey();
+    const harness = setup({ origin, credential: { value: key } });
+    harness.runner.answer = (call) => (call.args.includes("show") && call.args.includes("--stat") ? { code: 0, stdout: `commit x\n\n    melding med ${key} midt i teksten\n`, stderr: "" } : undefined);
+    const task = claimed();
+    await harness.handler(task, jobContext);
+    expect(changeArtifact(harness)).toBe("commit x\n\n    melding med [REDACTED] midt i teksten\n");
   }, 60_000);
 });
 
