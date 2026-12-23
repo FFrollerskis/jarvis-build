@@ -433,7 +433,7 @@ describe("skjulte veier inn: strengverdier med registerets navn og beregnet last
 const BS = String.fromCharCode(92);
 
 /** Scopet satt sammen ved kjøring: en annen vakt leser hele repoets tekst og feller en fil der selve scopet står rett foran en dynamisk del. */
-const SCOPE = "@jar" + "vis";
+const JARVIS_SCOPE = "@jar" + "vis";
 
 /** Fiksturer for detektoren: hver må felle vakten (som en importør, en stavemåte eller en beregnet lasting). */
 const VARIANTS: ReadonlyArray<{ name: string; text: string; needs: readonly EscapeKind[] }> = [
@@ -457,7 +457,7 @@ const VARIANTS: ReadonlyArray<{ name: string; text: string; needs: readonly Esca
   { name: "pakkenavnet med en unicode-escape i en dynamisk import", text: `export async function v10(): Promise<unknown> {\n  return import("@jarvis/expert${BS}u002dregistry/writer");\n}`, needs: ["spelling_package"] },
   { name: "dynamisk import av pakken med spesifieren slått sammen av to biter", text: 'export async function v11(): Promise<unknown> {\n  return import("@jarvis/expert" + "-registry/writer");\n}', needs: ["spelling_package"] },
   { name: "require av pakken med spesifieren slått sammen av to biter", text: 'declare const require: (name: string) => unknown;\nexport const v12 = require("@jarvis/expert" + "-registry");', needs: ["spelling_package"] },
-  { name: "dynamisk import av pakken med spesifieren i en mal med bokstavelig innsetting", text: 'export async function v13(): Promise<unknown> {\n  return import(`' + SCOPE + '/${"expert-registry"}/writer`);\n}', needs: ["spelling_package"] },
+  { name: "dynamisk import av pakken med spesifieren i en mal med bokstavelig innsetting", text: 'export async function v13(): Promise<unknown> {\n  return import(`' + JARVIS_SCOPE + '/${"expert-registry"}/writer`);\n}', needs: ["spelling_package"] },
   { name: "tabellnavnet delt i tre biter og slått sammen i en SQL-streng", text: 'export const v15 = "SELECT version_id FROM ex" + "pert_ver" + "sions WHERE tenant_id = $1";', needs: ["spelling_table"] },
   { name: "tabellnavnet i en mal med bokstavelige innsettinger", text: 'export const v16 = `SELECT 1 FROM ${"expert_"}${"claims"}`;', needs: ["spelling_table"] },
   { name: "tabellnavnet slått sammen i parentes og med typepåstand", text: 'export const v17 = ("SELECT 1 FROM expert_" + "evals") as string;', needs: ["spelling_table"] },
@@ -471,7 +471,7 @@ const SINGLES: ReadonlyArray<{ name: string; text: string; kinds: readonly Escap
   { name: "bare beregnet import (spesifieren bygges av et funksjonskall)", text: 'const parts = ["..", "..", "somewhere", "src", "index.ts"];\nexport const f = (): Promise<unknown> => import(parts.join("/"));', kinds: ["non_literal_import"] },
   { name: "import med spesifieren i en mal med innsetting som ikke er bokstavelig", text: "export const f = (name: string): Promise<unknown> => import(`./plugins/${name}.ts`);", kinds: ["non_literal_import"] },
   { name: "pakkenavnet delt i to biter: nøyaktig ett treff (verdien, ikke bitene)", text: 'export const f = () => import("@jarvis/expert" + "-registry");', kinds: ["spelling_package"] },
-  { name: "pakkenavnet delt i tre biter og slått sammen i en vanlig streng", text: 'export const name = "' + SCOPE + '/" + "expert" + "-regis" + "try/writer";', kinds: ["spelling_package"] },
+  { name: "pakkenavnet delt i tre biter og slått sammen i en vanlig streng", text: 'export const name = "' + JARVIS_SCOPE + '/" + "expert" + "-regis" + "try/writer";', kinds: ["spelling_package"] },
   { name: "tabellnavnet delt i to biter der den første ender på prefikset: ett treff, ikke to", text: 'export const sql = "SELECT 1 FROM expert_" + "versions";', kinds: ["spelling_table"] },
   { name: "tabellnavnet i en mal med bokstavelige innsettinger: ett treff", text: 'export const sql = `SELECT 1 FROM ${"expert_"}${"claims"}`;', kinds: ["spelling_table"] },
   { name: "bare beregnet require", text: 'declare const require: (name: string) => unknown;\nconst name = "a" + "b";\nexport const r = require(name);', kinds: ["non_literal_require"] },
