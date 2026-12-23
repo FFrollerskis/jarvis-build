@@ -12,14 +12,14 @@ Statusord: `BUILT` / `DORMANT` / `PARTIAL` / `DEFERRED` / `NOT VERIFIED` (ADR-00
 
 | Punkt | Status | Kode | Test |
 |---|---|---|---|
-| B1 portmanifest + lokal kjører (`pnpm ci:gates`) | `BUILT` (lokalt kjørbar; `NOT VERIFIED` i Actions) | `config/ci/gates.json`, `config/ci/pins.json`, `ops/ci/run-gates.mjs`, `ops/ci/lib/{vocab,args,manifest,git,needs,runner,evidence,cli}.mjs`, `ops/ci/check-tools.mjs`, rot-skript `ci:gates` i `package.json` | `ops/ci/test/{args,manifest,needs,runner,evidence,cli}.test.mjs` (161) |
-| B2 forslag til `ci.yml` | `BUILT` som FORSLAG; `BLOCKED_EXTERNAL` (eierens aksept av den beskyttede stien) | `ops/ci/ci.yml.proposed`, `ops/ci/propose-ci.mjs`, `ops/ci/lib/{ci-proposal,propose-cli,workflow}.mjs` | `ci-proposal.test.mjs` (53) |
-| B3 kontraktvakt for arbeidsflyten | `BUILT` (kjører i vitest, ikke i Actions) | `ops/ci/lib/workflow.mjs` (`checkWorkflowContract`, `stepsAgainstReal`, `githubTreeProblems`) | `workflow-contract.test.mjs` (94, hvorav 70 mutasjoner), `workflow.test.mjs` (39) |
-| B4 EV-7 `dependency-check`: lockfil, workspace, `.npmrc`, `.pnpmfile` + port | `BUILT` (port i manifestet; kjører i Actions først når eieren slår Actions på) | `ops/evolution/supply-files.ts`, `ops/evolution/dependency-check.ts` | `ops/evolution/test/{supply-files(57),dependency-check-supply(34),dependency-check(24)}.test.mjs`, `ops/ci/test/dependency-gate.test.mjs` (13) |
-| B5 JARVIS-089-rester | `BUILT`/`PARTIAL` (§8) | `ops/backup/age.Dockerfile`, `ops/security/check-containment.mjs`, `ops/ci/lib/downloads.mjs`, `config/ci/unverified-downloads.json` | `ops/security/test/check-containment.test.mjs` (112), `ops/ci/test/downloads.test.mjs` (26) |
+| B1 portmanifest + lokal kjører (`pnpm ci:gates`) | `BUILT` (lokalt kjørbar; `NOT VERIFIED` i Actions) | `config/ci/gates.json`, `config/ci/pins.json`, `ops/ci/run-gates.mjs`, `ops/ci/lib/{vocab,args,manifest,git,needs,runner,evidence,cli}.mjs`, `ops/ci/check-tools.mjs`, rot-skript `ci:gates` i `package.json` | `ops/ci/test/{args,manifest,needs,runner,evidence,cli}.test.mjs` (162) |
+| B2 forslag til `ci.yml` | `BUILT` som FORSLAG; `BLOCKED_EXTERNAL` (eierens aksept av den beskyttede stien) | `ops/ci/ci.yml.proposed`, `ops/ci/propose-ci.mjs`, `ops/ci/lib/{ci-proposal,propose-cli,workflow}.mjs` | `ci-proposal.test.mjs` (56), fixtur `ops/ci/test/fixtures/ci.pre-ops2b.yml` |
+| B3 kontraktvakt for arbeidsflyten | `BUILT` (kjører i vitest, ikke i Actions) | `ops/ci/lib/workflow.mjs` (`checkWorkflowContract`, `stepsAgainstReal`, `githubTreeProblems`) | `workflow-contract.test.mjs` (101, hvorav 75 mutasjonsrader; 1 test hoppes bevisst over til eieren har tatt forslaget i bruk), `workflow.test.mjs` (39) |
+| B4 EV-7 `dependency-check`: lockfil, workspace, `.npmrc`, `.pnpmfile` + port | `BUILT` (port i manifestet; kjører i Actions først når eieren slår Actions på) | `ops/evolution/supply-files.ts`, `ops/evolution/dependency-check.ts` | `ops/evolution/test/{supply-files(58),dependency-check-supply(34),dependency-check(24)}.test.mjs`, `ops/ci/test/dependency-gate.test.mjs` (13) |
+| B5 JARVIS-089-rester | `BUILT`/`PARTIAL` (§8) | `ops/backup/age.Dockerfile`, `ops/security/check-containment.mjs`, `ops/ci/lib/downloads.mjs`, `config/ci/unverified-downloads.json` | `ops/security/test/check-containment.test.mjs` (112), `ops/ci/test/downloads.test.mjs` (28) |
 | Ingen HTTP-flate | `BUILT` (vakt) | - | `ops/ci/test/no-http-surface.test.mjs` (28) |
 
-Sammenlagt `ops/ci/test` + `ops/evolution/test`: 16 filer, 563 tester (kjørt som OS-bruker `postgres`, `--maxWorkers=2`). Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
+Sammenlagt `ops/ci/test` + `ops/evolution/test`: 16 filer, 577 tester, 576 bestått og 1 som bevisst hoppes over før adopsjon (kjørt som OS-bruker `postgres`, `--maxWorkers=2`). Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
 
 ## 2. Slik kjører du portene lokalt (`pnpm ci:gates`)
 
@@ -71,6 +71,8 @@ Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den b
 
 **Den ekte `.github/workflows/ci.yml` er byte-lik basen** (`git diff origin/main -- .github` er tom; `.github/` inneholder kun `workflows/ci.yml`). Forslaget er `ops/ci/ci.yml.proposed`, og en vakt krever at det til enhver tid er **nøyaktig det generatoren lager** av dagens `ci.yml`, `config/ci/gates.json` og `config/ci/pins.json` (tilstand `current`), eller at eieren allerede har tatt det i bruk (`adopted`: den ekte filen er lik forslaget). Aldri `stale`.
 
+**Testene består både før og etter adopsjon** (simulert 2026-12-23 i en kopi utenfor repoet der `ci.yml` var byte-lik forslaget, med forslagsfila beholdt og slettet: `ci-proposal`-, `workflow-contract`- og `workflow`-testene 191 bestått, 5 hoppet over, 0 feil). Generator- og parsertestene leser ikke den levende `ci.yml`, men den frosne `ops/ci/test/fixtures/ci.pre-ops2b.yml` (en byte-lik kopi av `ci.yml` slik den var før WP-OPS2b) og forslaget generatoren lager av den med dagens manifest og pinner. Kun to tester leser den levende filen, og begge følger tilstanden: er `ci.yml` fortsatt fixturen, må forslagsfila være `current`; er den byttet ut, må selve `ci.yml` oppfylle hele kontrakten. Forslagsfila kan stå igjen eller slettes etter adopsjon. Endres `config/ci/gates.json` eller `pins.json` senere, endres også det genererte forslaget som testene bruker, så kontrakten og manifestet kan ikke gli fra hverandre uten at en test feiler.
+
 ```
 node ops/ci/propose-ci.mjs --check     # propose-ci: current | adopted (exit 0), stale/mangler (exit 1), bruksfeil/ukjent form (exit 2)
 node ops/ci/propose-ci.mjs --write     # skriver ops/ci/ci.yml.proposed; rører aldri .github/
@@ -109,7 +111,7 @@ Alt annet om GitHubs oppførsel (Actions på/av, påkrevde statussjekker, regels
 1. Kontroller at forslaget er ferskt: `node ops/ci/propose-ci.mjs --check` skal si `current`. Se over forskjellen: `git diff --no-index .github/workflows/ci.yml ops/ci/ci.yml.proposed`.
 2. Bestem Actions-budsjettet (§5: anslått tillegg) og om `dependency-check` skal være blokkerende fra første dag (§10 «utelåsing»).
 3. Be lead føre fingeravtrykkene i `.gitleaksignore` først (§3), ellers tolererer `gitleaks`-porten 154 historiske funn.
-4. Eier-PR: kopier `ops/ci/ci.yml.proposed` til `.github/workflows/ci.yml` (beskyttet sti, E3) og merge med to-forelder merge-commit. Etter det sier `--check` `adopted`, og kontraktvakten validerer selve `ci.yml`.
+4. Eier-PR: kopier `ops/ci/ci.yml.proposed` til `.github/workflows/ci.yml` (beskyttet sti, E3) og merge med to-forelder merge-commit. Etter det sier `--check` `adopted` (hvis forslagsfila står igjen), og kontraktvakten validerer selve `ci.yml`. Testene består i begge tilstander (§5).
 5. Slå på Actions for repoet (innstillingsnavn og -plassering er `unverified`; kontroller mot GitHubs gjeldende dokumentasjon). Se at de tre jobbene rapporterer under de tre navnene.
 6. Først da: regelsett og kodeeier, i den rekkefølgen og med forbeholdene i `ops/security/github-governance/README.md` (`enforcement: disabled` står i utkastet; en enkelt eier kan låse seg ute).
 7. Ta stilling til de to øvrige eierhandlingene som følger av pakken: ombygging av `jarvis-age`-imaget på NAS-en (§8) og `.gitleaksignore` (steg 3).
@@ -170,7 +172,7 @@ I tillegg rapporteres mengden `navn@versjon` som er lagt til og fjernet (informa
 
 ## 12. FLYT OG KOBLING (BUILDER_COMMON §7d)
 
-- **OP-14** (`pnpm ci:gates` + kontraktvakten): ekte kjøring av `ops/ci/run-gates.mjs` som barneprosess mot syntetiske manifester og mot det virkelige manifestet (`ops/ci/test/cli.test.mjs`, `runner.test.mjs`); det virkelige forslaget og den virkelige `ci.yml` gjennom `checkWorkflowContract` og `stepsAgainstReal` (`workflow-contract.test.mjs`); `node ops/ci/propose-ci.mjs` som barneprosess (`ci-proposal.test.mjs`). Falskt er kun det som er utenfor maskinen: GitHub Actions.
+- **OP-14** (`pnpm ci:gates` + kontraktvakten): ekte kjøring av `ops/ci/run-gates.mjs` som barneprosess mot syntetiske manifester og mot det virkelige manifestet (`ops/ci/test/cli.test.mjs`, `runner.test.mjs`); forslaget generatoren lager av den frosne `ci.yml` (fra før WP-OPS2b), den innsjekkede forslagsfila og den levende `ci.yml` (tilstandsbevisst: uendret eller tatt i bruk) gjennom `checkWorkflowContract` og `stepsAgainstReal` (`workflow-contract.test.mjs`); `node ops/ci/propose-ci.mjs` som barneprosess (`ci-proposal.test.mjs`). Falskt er kun det som er utenfor maskinen: GitHub Actions.
 - **OP-15** (lockfil-/`.npmrc`-funn gjennom porten): midlertidig git-repo med base og hode per funnklasse kjørt gjennom `ops/ci/run-gates.mjs --only dependency-check` (`ops/ci/test/dependency-gate.test.mjs`), og gjennom skriptet direkte (`ops/evolution/test/dependency-check-supply.test.mjs`); legitimasjonsverdien finnes verken i tekst eller bevis.
 - Ikke koblet i Actions (`BLOCKED_EXTERNAL`): alt over kjører i bygget og lokalt, ikke i GitHub.
 
