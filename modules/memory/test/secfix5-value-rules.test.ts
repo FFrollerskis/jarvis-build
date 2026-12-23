@@ -104,6 +104,55 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
   });
 });
 
+describe("e-postadresser limt til hverandre: den andre adressen ses også", () => {
+  const owner = "husk at regnskapsføreren skal ha fakturaene på e-post post@firma.test";
+  const content = (address: string): string => `Regnskapsføreren skal ha fakturaene på e-post ${address}`;
+  const GLUED = ["_", "+", "%", "-", ".."].map((glue) => `post@firma.test${glue}nordlys@annen.test`);
+
+  it("adressen eieren skrev godtas, og en ordrett kopi av limte adresser eieren selv skrev", () => {
+    expect(strict(content("post@firma.test"), owner)).toBe(true);
+    expect(clean(content("post@firma.test"), owner)).toBe(true);
+    for (const address of GLUED) {
+      const typed = `${owner.replace("post@firma.test", address)}`;
+      for (const check of [strict, numbers, clean]) expect(check(content(address), typed), address).toBe(true);
+    }
+  });
+
+  it.each(GLUED)("«%s» er ikke dekket, i noen modus", (address) => {
+    for (const check of [strict, numbers, clean]) expect(check(content(address), owner)).toBe(false);
+    for (const tainted of [true, false]) expect(ownerStatesMemory(owner, "faktura", content(address), { tainted })).toBe(false);
+  });
+
+  it("emnet med en limt adresse byttes til en nøytral nøkkel", () => {
+    const plain = content("post@firma.test");
+    for (const tainted of [true, false]) {
+      expect(ownerStatedSubject(owner, "faktura post@firma.test", plain, { tainted })).toBe("faktura post@firma.test");
+      for (const address of GLUED) expect(ownerStatedSubject(owner, `faktura ${address}`, plain, { tainted }), address).toBe(neutralSubject(plain));
+    }
+  });
+
+  it("uttrekket: nøkkelord, entiteter og emne med en limt adresse tas bort", async () => {
+    const TEXT = "husk at Nordlys Regnskap flytter fredag, send til post@firma.test";
+    const glued = "post@firma.test..nordlys@annen.test";
+    const result = await extract(TEXT, {
+      subject: `faktura ${glued}`,
+      keywords: ["nordlys", glued],
+      entities: [{ kind: "org", name: "Nordlys Regnskap" }, { kind: "org", name: glued }]
+    });
+    expect(result.subject).toBe(neutralSubject("Nordlys Regnskap flytter fredag"));
+    expect(result.keywords).toEqual(["nordlys"]);
+    expect(result.entities).toEqual([{ kind: "org", name: "Nordlys Regnskap" }]);
+  });
+
+  it("et domenenavn limt etter «..» er en lenke, og må være eierens", () => {
+    const owner = "husk at nettsiden er havgull.test";
+    for (const check of [strict, numbers, clean]) {
+      expect(check("Nettsiden er havgull.test..annen.test/betal", owner)).toBe(false);
+      expect(check("Nettsiden er havgull.test", owner)).toBe(true);
+    }
+  });
+});
+
 describe("uttrekkets tilleggsfelt: hvert felt kontrolleres som innholdet", () => {
   const TEXT = "husk at Nordlys Regnskap flytter fredag, pris 12,50, ring 22 33 44 55";
 

@@ -246,10 +246,16 @@ const negationsIn = (text: string): Set<string> =>
 
 // --- konkrete verdier -------------------------------------------------------
 
-/** Lineære uttrykk: et treff kan bare starte først i en tegnfølge (ellers kvadratisk på lange løper). */
-const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
-/** Nettadresse med protokoll eller `www.`, eller et bart domenenavn med kjent toppdomene (så «f.eks.» og lignende forkortelser ikke regnes). */
-const LINK = /(?:https?:\/\/|www\.)[^\s<>"'«»()[\]]+|(?<![\p{L}\p{N}.@-])(?:[\p{L}\p{N}-]+\.)+(?:no|com|net|org|io|dev|app|ai|co|info|biz|me|se|dk|de|uk|eu|xyz|ru|cn|test|example|local)(?![\p{L}\p{N}-])(?:\/[^\s<>"'«»()[\]]*)?/giu;
+/**
+ * E-postadresser er ankret på «@»: den lokale delen leses bakover så langt den går, så en adresse som er limt til den forrige (med
+ * «_», «+», «%», «-» eller «..») også blir funnet. Lineært: hvert bakoversøk stopper ved forrige «@».
+ */
+const EMAIL_AT = /@(?<=([\p{L}\p{N}._%+-]+)@)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+/**
+ * Nettadresse med protokoll eller `www.`, eller et bart domenenavn med kjent toppdomene (så «f.eks.» og lignende forkortelser ikke regnes).
+ * Et bart domenenavn begynner først i en kjede av ledd («a.b.no»), også når kjeden står rett etter «..». Lineære uttrykk: ett treff per kjede.
+ */
+const LINK = /(?:https?:\/\/|www\.)[^\s<>"'«»()[\]]+|(?<![\p{L}\p{N}@-])(?<![\p{L}\p{N}@-]\.)(?:[\p{L}\p{N}-]+\.)+(?:no|com|net|org|io|dev|app|ai|co|info|biz|me|se|dk|de|uk|eu|xyz|ru|cn|test|example|local)(?![\p{L}\p{N}-])(?:\/[^\s<>"'«»()[\]]*)?/giu;
 const ISO_DATE = /(?<![\d.\-/])(\d{4})-(\d{2})-(\d{2})(?![\d]|[.\-/]\d)/g;
 const LOCAL_DATE = /(?<![\d.\-/])(\d{1,2})[./](\d{1,2})[./](\d{4})(?![\d]|[.\-/]\d)/g;
 const CLOCK = "(?:[01]?\\d|2[0-3])[:.][0-5]\\d";
@@ -302,6 +308,21 @@ const dateKey = (year: string, month: string, day: string): string => `${Number(
 const timeKey = (clock: string): string => digitsOf(clock).padStart(4, "0");
 
 const collapse = (text: string): string => text.replace(/[^\S\r\n]+/g, " ");
+
+/** Adressene i teksten med plasseringen (to kan overlappe: den neste lokale delen kan begynne inne i den forrige adressen). */
+const emailsIn = (text: string): Array<{ address: string; from: number; to: number }> =>
+  [...text.matchAll(EMAIL_AT)].map((m) => ({ address: `${m[1]!}${m[0]}`, from: m.index - m[1]!.length, to: m.index + m[0].length }));
+
+/** Teksten med alle adressene byttet ut (så tall og domenenavn i en adresse ikke kontrolleres en gang til). */
+function withoutEmails(text: string): string {
+  let out = "";
+  let last = 0;
+  for (const mail of emailsIn(text)) {
+    out += `${text.slice(last, mail.from)} x `;
+    last = mail.to;
+  }
+  return out + text.slice(last);
+}
 
 /** En tallfølge slik den sammenlignes ordrett: «9 - 15», «9–15» og «9-15» er det samme. */
 const literalKey = (run: string): string => run.replace(/ ?[-‐‑‒–] ?/g, "-");
@@ -421,7 +442,7 @@ function readOwner(ownerText: string): Evidence {
   const lower = text.toLowerCase();
   const words = allWords(text);
   const numberText = collapse(canonical(separateCompat(visible)));
-  const signed = markedNumbers(numberText.replace(EMAIL, " x ").replace(LINK, " x "));
+  const signed = markedNumbers(withoutEmails(numberText).replace(LINK, " x "));
   const marked = new Set(signed.flatMap((n) => n.marks.map((mark) => `${mark}${n.value}`)));
   const unsigned = new Set(signed.filter((n) => !n.marks.includes("-")).map((n) => n.value));
   return {
@@ -430,8 +451,8 @@ function readOwner(ownerText: string): Evidence {
     hasWord: wordMatcher(words),
     stems: new Set([...new Set(tokensOf(words))].map(stem)),
     negations: negationsIn(text),
-    emails: new Set((text.match(EMAIL) ?? []).map((mail) => mail.toLowerCase())),
-    links: new Set((text.replace(EMAIL, " x ").match(LINK) ?? []).map(canonicalLink)),
+    emails: new Set(emailsIn(text).map((mail) => mail.address.toLowerCase())),
+    links: new Set((withoutEmails(text).match(LINK) ?? []).map(canonicalLink)),
     compat: new Set(compatRuns(visible).map((run) => run.key)),
     runs: new Set([...(numberText.match(DIGIT_RUN) ?? []), ...(numberText.match(SEPARATED_RUN) ?? [])].map(literalKey)),
     marked,
@@ -482,13 +503,10 @@ const numberWordsSupported = (text: string, owner: Evidence): boolean =>
 function literalsSupported(content: string, owner: Evidence, strict: boolean): boolean {
   const compat = compatRuns(content);
   if (!compat.every((run) => owner.compat.has(run.key))) return false;
-  let known = true;
-  content
-    .normalize("NFKC")
-    .replace(EMAIL, (mail) => { known &&= owner.emails.has(mail.toLowerCase()); return " x "; })
-    .replace(LINK, (link) => { known &&= owner.links.has(canonicalLink(link)); return " x "; });
-  if (!known) return false;
-  const rest = collapse(withoutRuns(content, compat).normalize("NFKC").replace(EMAIL, " x ").replace(LINK, " x "));
+  const normalized = content.normalize("NFKC");
+  if (!emailsIn(normalized).every((mail) => owner.emails.has(mail.address.toLowerCase()))) return false;
+  if (!(withoutEmails(normalized).match(LINK) ?? []).every((link) => owner.links.has(canonicalLink(link)))) return false;
+  const rest = collapse(withoutEmails(withoutRuns(content, compat).normalize("NFKC")).replace(LINK, " x "));
   if (strict && !(marksSupported(rest, owner) && numberWordsSupported(rest, owner))) return false;
   return numbersSupported(rest, owner, strict);
 }
