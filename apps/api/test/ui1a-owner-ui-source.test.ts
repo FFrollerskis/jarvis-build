@@ -125,7 +125,9 @@ describe("KILDE: samme hemmelighetsvask og samme enhetsbevis som kontrollsentren
     }
     expect(OWNER_SOURCE.includes("<!--JARVIS_OWNER_META-->")).toBe(true);
     expect(OWNER_SOURCE.includes("<!--JARVIS_DEVICE_KEY_SCRIPT-->")).toBe(true);
-    expect(/person-tobias|tenant-personal/.test(OWNER_SOURCE)).toBe(false);
+    // Ingen identitet (person eller tenant) står i kilden: hverken testens egne verdier eller en `person-`/`tenant-`-id i det hele tatt.
+    expect(OWNER_SOURCE.includes(OWNER_IDENTITY.person_id) || OWNER_SOURCE.includes(OWNER_IDENTITY.tenant_id)).toBe(false);
+    expect(/["'](person|tenant)-[a-z0-9-]+["']/.test(OWNER_SOURCE)).toBe(false);
   });
 
   it("innrulleringsbilletten fjernes fra adressen FØR innrulleringen sendes (replaceState står før submitEnrollment i den automatiske flyten)", () => {
