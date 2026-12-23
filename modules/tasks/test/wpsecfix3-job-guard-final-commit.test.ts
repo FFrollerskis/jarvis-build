@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GIT_LOCAL_HARDENING_ARGS, ProcessSandboxRunner, createJobOutputGuard, type CodingAgentExec, type ExecResult, type Sandbox } from "@jarvis/tasks";
 import { COMMIT_TEXT_FORMAT, MAX_COMMIT_OBJECTS, MAX_COMMIT_OBJECT_CHARS, PATCH_ARGS, resolveBaseSha, scanCommitObjects, scanJobChanges } from "../src/job-change-scan.ts";
 import { JOB_ENV_SCAN_SCRIPT, scanJobEnvInSandbox } from "../src/job-env-scan.ts";
-import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, isHandlerCommit, jobContext, makeKey, makeOrigin, setup, writeFileViaNode, type Call } from "./support/secfix3-job-harness.ts";
+import { ScriptAgent, claimed, expectPushedExactly, expectStopped, fixedGitCall, git, isHandlerCommit, jobContext, makeKey, makeOrigin, setup, writeFileViaNode, type Call } from "./support/secfix3-job-harness.ts";
 
 /**
  * WP-SECFIX3: commiten som pushes er den som er skannet. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner` (felles oppsett i `support/secfix3-job-harness.ts`); ingen nettverk og ingen Postgres.
@@ -180,24 +180,24 @@ describe("F1 d: commit-objektene leses som ren tekst (hoder som ikke vises av va
     const result = await harness.handler(task, jobContext);
     const commit = expectPushedExactly(harness, origin, task, result);
     const base = git(origin, "rev-parse", "main");
-    const hardening = [...GIT_LOCAL_HARDENING_ARGS];
-    const local = (call: Call): string[] | null => (call.command === "git" && hardening.every((a, i) => call.args[i] === a) ? call.args.slice(hardening.length) : null);
+    const fixed = (calls: readonly Call[]) => calls.map(fixedGitCall).filter((call): call is { clean: boolean; args: string[] } => call !== null);
     const calls = harness.runner.calls;
     const commitAt = calls.findIndex((call) => isHandlerCommit(call.args));
     const pushAt = calls.findIndex((call) => call.args.includes("push"));
-    const after = calls.slice(commitAt + 1, pushAt).map(local).filter((args): args is string[] => args !== null);
+    const after = fixed(calls.slice(commitAt + 1, pushAt));
     expect(after).toEqual([
-      ["rev-parse", "HEAD"],
-      ["log", COMMIT_TEXT_FORMAT, `${base}..${commit}`],
-      ["log", "-p", "-m", "--format=", ...PATCH_ARGS, `${base}..${commit}`],
-      ["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${base}..${commit}`],
-      ["cat-file", "commit", commit],
-      ["show", "--stat", commit]
+      { clean: false, args: ["rev-parse", "HEAD"] }, // det eneste kallet i arbeidskopien etter commit: id-en
+      { clean: true, args: ["log", COMMIT_TEXT_FORMAT, `${base}..${commit}`] },
+      { clean: true, args: ["log", "-p", "-m", "--format=", ...PATCH_ARGS, `${base}..${commit}`] },
+      { clean: true, args: ["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${base}..${commit}`] },
+      { clean: true, args: ["cat-file", "commit", commit] },
+      { clean: true, args: ["show", "--stat", commit] }
     ]);
-    const before = calls.slice(0, commitAt).map(local).filter((args): args is string[] => args !== null);
-    expect(before).toContainEqual(["log", COMMIT_TEXT_FORMAT, `${base}..HEAD`]);
-    expect(before).toContainEqual(["diff", "--cached", ...PATCH_ARGS, base]);
-    expect(before.some((args) => args[0] === "cat-file")).toBe(false); // den rå lesingen hører til skanningen av den endelige commiten
+    const before = fixed(calls.slice(0, commitAt));
+    expect(before.every((call) => !call.clean)).toBe(true);
+    expect(before.map((call) => call.args)).toContainEqual(["log", COMMIT_TEXT_FORMAT, `${base}..HEAD`]);
+    expect(before.map((call) => call.args)).toContainEqual(["diff", "--cached", ...PATCH_ARGS, base]);
+    expect(before.some((call) => call.args[0] === "cat-file")).toBe(false); // den rå lesingen hører til skanningen av den endelige commiten
   }, 60_000);
 });
 
@@ -234,10 +234,9 @@ describe("F1 e: det som skannes er SHA-en som pushes, og en skanning som ikke ka
   for (const { id, fails } of failing) {
     it(`git feiler i skanningen av den endelige commiten (${id}): jobben stopper lukket, ingenting pushes`, async () => {
       const harness = setup({ origin });
-      const hardening = [...GIT_LOCAL_HARDENING_ARGS];
       harness.runner.answer = (call, earlier) => {
-        const args = call.command === "git" && hardening.every((a, i) => call.args[i] === a) ? call.args.slice(hardening.length) : null;
-        return args !== null && earlier.some((c) => isHandlerCommit(c.args)) && fails(args) ? { code: 128, stdout: "", stderr: "fatal: simulert feil" } : undefined;
+        const fixed = fixedGitCall(call);
+        return fixed !== null && earlier.some((c) => isHandlerCommit(c.args)) && fails(fixed.args) ? { code: 128, stdout: "", stderr: "fatal: simulert feil" } : undefined;
       };
       await expectStopped(harness, origin, claimed(), [], /^secret_scan_incomplete$/);
     }, 60_000);
@@ -245,8 +244,7 @@ describe("F1 e: det som skannes er SHA-en som pushes, og en skanning som ikke ka
 
   it("utskriften fra den endelige skanningen er avkortet: jobben stopper lukket", async () => {
     const harness = setup({ origin });
-    const hardening = [...GIT_LOCAL_HARDENING_ARGS];
-    harness.runner.answer = (call, earlier) => (call.command === "git" && call.args[hardening.length] === "cat-file" && earlier.some((c) => isHandlerCommit(c.args)) ? { code: 0, stdout: "tree x\n", stderr: "[output_truncated]" } : undefined);
+    harness.runner.answer = (call, earlier) => (fixedGitCall(call)?.args[0] === "cat-file" && earlier.some((c) => isHandlerCommit(c.args)) ? { code: 0, stdout: "tree x\n", stderr: "[output_truncated]" } : undefined);
     await expectStopped(harness, origin, claimed(), [], /^secret_scan_incomplete$/);
   }, 60_000);
 

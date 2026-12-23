@@ -11,16 +11,16 @@ import type { ExecResult } from "./sandbox.ts";
  *  - en commit som er skrevet i en annen tegnkoding enn UTF-8 kan ikke leses som tekst: jobben stopper lukket (`secret_scan_incomplete`) i stedet for å anta at teksten er ren;
  *  - HEAD må stå på jobb-branchen: det er den som skannes og den som committes og pushes.
  *
- * Skanningen kjøres to ganger: før kodejobbens egen commit (indeksen og det agenten har committet, så en lekkasje stopper før commiten finnes) og etter den, mot den ENDELIGE commiten (`commitSha`). Den siste
- * leser området `baseSha..<commitSha>` på SHA, aldri HEAD eller indeksen. Selve commit-objektet kan ikke endres, og kodejobbens git-kall leser foreldrene fra objektene (`GIT_GRAPH_ENV`, `core.commitGraph=false`), så området som
- * leses er det pushen sender (kodejobben pusher `<sha>:refs/heads/<branch>`; hva skanningen forutsetter om sandboxen står i runbooken WPSECFIX3, §4). Den ser også det
- * kodejobbens egen commit fikk med seg som skanningen før commit ikke leste (indeksen endret mellom skanning og commit, en ekstra forelder eller en annen forfatter fra en pågående sammenslåing eller cherry-pick).
+ * Skanningen kjøres to ganger. Før kodejobbens egen commit leser den arbeidskopien (indeksen og det agenten har committet), så en lekkasje stopper før commiten finnes. Den lesingen er forsvar i dybden og IKKE den autoritative:
+ * arbeidskopien er agentens. Etter commiten leser den i et RENT bare-repo utenfor arbeidskopien (`job-clean-repo.ts`), der nøyaktig den commiten er hentet inn: området `baseSha..<commitSha>` leses på SHA, aldri HEAD eller indeksen,
+ * uten system- og global konfig og uten attributter, og pushen skjer derfra (kodejobben pusher `<sha>:refs/heads/<branch>`; hva skanningen forutsetter om sandboxen står i runbooken WPSECFIX3, §4). Den ser også det kodejobbens egen
+ * commit fikk med seg som skanningen før commit ikke leste (indeksen endret mellom skanning og commit, en ekstra forelder eller en annen forfatter fra en pågående sammenslåing eller cherry-pick).
  * I tillegg leses hvert commit-objekt i området som rå tekst (`scanCommitObjects`): hoder som vanlig utskrift ikke viser (signatur, ekstra hoder, koding) blir tekst vakten sammenligner med.
  *
- * Kjent begrensning (DEFERRED): vakten leser porcelain-tekst fra git av den siste commiten, låst mot konfig agenten kan skrive, pluss rå commit-objekter som tekst. Strukturell løsning: objektskanning (`rev-list --objects` + `cat-file --batch`) med differanse mot basen.
+ * Kjent begrensning (DEFERRED): vakten leser porcelain-tekst fra git av den siste commiten pluss rå commit-objekter som tekst. Strukturell løsning: objektskanning (`rev-list --objects` + `cat-file --batch`) med differanse mot basen.
  */
 
-/** Utfører `git <args>` lokalt i sandboxen (med `GIT_LOCAL_HARDENING_ARGS` foran) - samme som `localGit` i kodejobben. */
+/** Utfører `git <args>` i sandboxen (med `GIT_LOCAL_HARDENING_ARGS` foran): `localGit` i arbeidskopien, eller `git` i det rene repoet (`job-clean-repo.ts`). */
 export type LocalGit = (args: string[]) => ExecResult | Promise<ExecResult>;
 
 /** Et objekt-id (SHA-1 eller SHA-256) slik `git rev-parse` skriver det ut. */

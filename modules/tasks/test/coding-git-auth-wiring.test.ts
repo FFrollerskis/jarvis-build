@@ -15,6 +15,7 @@ import {
   createCodingHandler, type CodingAgentAdapter, type CodingAgentExec
 } from "@jarvis/tasks";
 import type { ExecResult, Sandbox, SandboxRunner } from "../src/sandbox.ts";
+import { credentialFreeEnvs } from "./support/job-call-env.ts";
 
 /**
  * D-103 (UA-5 Production Coding Reachability Repair v1) - Blokker B:
@@ -204,7 +205,7 @@ describe("D-103: git-auth wiring i createCodingHandler (Blokker B)", () => {
     expect(view?.status).toBe("completed"); // ekte push mot lokalt bare-repo lyktes
   });
 
-  it("C: ALLE andre kall (branch/agent/status/add/commit/rev-parse/show) får ingen ekstra env utover kodejobbens faste git-graf-verdier - token når ALDRI utover clone/push", async () => {
+  it("C: ALLE andre kall (branch/agent/status/add/commit/rev-parse/show) får ingen ekstra env utover kodejobbens faste git-verdier - token når ALDRI utover clone/push", async () => {
     const sandbox = new CapturingRedirectingSandboxRunner(new ProcessSandboxRunner(), GITHUB_SHAPED_URL, bareRepo);
     const { worker, c } = runJob(sandbox, REAL_TOKEN);
     await queue.enqueue("tenant-a", c);
@@ -212,7 +213,7 @@ describe("D-103: git-auth wiring i createCodingHandler (Blokker B)", () => {
     const nonNetworkCalls = sandbox.calls.filter((call) => !call.args.includes("clone") && !call.args.includes("push"));
     expect(nonNetworkCalls.length).toBeGreaterThan(0); // branch/add/commit/status/rev-parse/show/agentens node-kall
     for (const call of nonNetworkCalls) {
-      expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }], call.args.join(" ")).toContainEqual(call.extraEnv);
+      expect(credentialFreeEnvs(call.extraEnv), call.args.join(" ")).toContainEqual(call.extraEnv);
     }
     // Spesifikt: agentens EGET kall (identifiserbart som "node" med "-e") fikk aldri gitAuth-env.
     const agentCall = sandbox.calls.find((call) => call.command === "node" && call.args[0] === "-e");
@@ -267,7 +268,7 @@ describe("D-103: git-auth wiring i createCodingHandler (Blokker B)", () => {
     expect(sandbox.calls.find((call) => call.args.includes("clone"))).toBeUndefined(); // clone ALDRI forsøkt
   });
 
-  it("G: uten gitAuth-feltet i det hele tatt (default) får ingen kall credential-env - lokalt bare-repo-push fungerer fortsatt, og eneste ekstra env er kodejobbens faste git-graf-verdier", async () => {
+  it("G: uten gitAuth-feltet i det hele tatt (default) får ingen kall credential-env - lokalt bare-repo-push fungerer fortsatt, og eneste ekstra env er kodejobbens faste git-verdier", async () => {
     const sandbox = new CapturingRedirectingSandboxRunner(new ProcessSandboxRunner(), GITHUB_SHAPED_URL, bareRepo);
     const { worker, c } = runJob(sandbox, undefined);
     await queue.enqueue("tenant-a", c);
@@ -275,7 +276,7 @@ describe("D-103: git-auth wiring i createCodingHandler (Blokker B)", () => {
     const view = await queue.get("tenant-a", c.task_id);
     expect(view?.status).toBe("completed");
     for (const call of sandbox.calls) {
-      expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }], call.args.join(" ")).toContainEqual(call.extraEnv);
+      expect(credentialFreeEnvs(call.extraEnv), call.args.join(" ")).toContainEqual(call.extraEnv);
     }
   });
 

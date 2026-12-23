@@ -13,6 +13,7 @@ import {
   type ArtifactStore, type ClaimedTask, type CodingAgentAdapter, type CodingAgentExec, type ExecResult, type JobContext, type Sandbox, type SandboxRunner
 } from "@jarvis/tasks";
 import { createGitHubAuth, type SecretProvider } from "@jarvis/tool-gateway";
+import { credentialFreeEnvs } from "../../../modules/tasks/test/support/job-call-env.ts";
 // @ts-expect-error - .mjs uten typer (delt med ops/security)
 import { CONNECTOR_ENV, SERVICE_ENV, WORKER_CONNECTOR_ENV } from "../../../infra/local/service-env.mjs";
 
@@ -236,8 +237,8 @@ describe("C: createCodingHandler med App-basert gitAuth.secretProvider (reserves
     expect(push?.extraEnv?.[GIT_CREDENTIAL_TOKEN_ENV]).toBe(token);
     for (const call of sandbox.calls) {
       for (const arg of call.args) expect(arg).not.toContain(token);
-      // Ingen credential-env utenfor clone og push: ingen ekstra env i det hele tatt, eller kun kodejobbens to faste git-graf-verdier.
-      if (call !== clone && call !== push) expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }], call.args.join(" ")).toContainEqual(call.extraEnv);
+      // Ingen credential-env utenfor clone og push: ingen ekstra env i det hele tatt, eller kun kodejobbens faste git-verdier (arbeidskopien og det rene repoet).
+      if (call !== clone && call !== push) expect(credentialFreeEnvs(call.extraEnv), call.args.join(" ")).toContainEqual(call.extraEnv);
     }
     expect(artifacts.texts.join("\n")).not.toContain(token);
     expect(JSON.stringify(result)).not.toContain(token);

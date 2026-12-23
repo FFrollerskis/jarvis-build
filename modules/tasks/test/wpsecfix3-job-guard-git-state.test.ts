@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GIT_LOCAL_HARDENING_ARGS } from "@jarvis/tasks";
-import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, jobContext, makeKey, makeOrigin, setup, writeFileViaNode } from "./support/secfix3-job-harness.ts";
+import { ScriptAgent, claimed, expectPushedExactly, expectStopped, fixedGitCall, git, jobContext, makeKey, makeOrigin, setup, writeFileViaNode } from "./support/secfix3-job-harness.ts";
 
 /**
  * WP-SECFIX3: vakten skanner det som faktisk pushes. Ekte `git` mot lokale bare-repoer og ekte `ProcessSandboxRunner`; ingen nettverk og ingen Postgres (felles oppsett i `support/secfix3-job-harness.ts`).
@@ -126,8 +125,7 @@ describe("F1: vakten leser samme tekst som pushes (melding og identitet som ren 
     const result = await harness.handler(task, jobContext);
     expectPushedExactly(harness, origin, task, result);
     const base = git(origin, "rev-parse", "main");
-    const hardening = [...GIT_LOCAL_HARDENING_ARGS];
-    const local = harness.runner.calls.filter((c) => c.command === "git" && hardening.every((a, i) => c.args[i] === a)).map((c) => c.args.slice(hardening.length));
+    const local = harness.runner.calls.map(fixedGitCall).flatMap((call) => (call && !call.clean ? [call.args] : [])); // arbeidskopiens lesinger (det rene repoets lesinger er pinnet i final-commit-testen)
     const patchArgs = ["--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0"];
     expect(local).toContainEqual(["symbolic-ref", "-q", "HEAD"]);
     expect(local).toContainEqual(["log", "--format=%e%x01%an%n%ae%n%cn%n%ce%n%B%x00", `${base}..HEAD`]);
@@ -136,7 +134,7 @@ describe("F1: vakten leser samme tekst som pushes (melding og identitet som ren 
     // Ingen skanning-lesing går forbi de faste verdiene: hver `git log`/`git diff` i sandboxen har dem foran.
     const reads = harness.runner.calls.filter((c) => c.command === "git" && (c.args.includes("log") || c.args.includes("diff")));
     expect(reads.length).toBeGreaterThanOrEqual(3);
-    for (const call of reads) expect(call.args.slice(0, hardening.length)).toEqual(hardening);
+    for (const call of reads) expect(fixedGitCall(call), call.args.join(" ")).not.toBeNull();
   }, 60_000);
 
   it("commit-id som ikke kan leses etter commit (git svarer ikke med en ekte objekt-id): stopper lukket (commit_sha_unreadable), ingenting pushes", async () => {

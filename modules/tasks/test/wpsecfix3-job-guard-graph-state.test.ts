@@ -10,6 +10,7 @@ import {
   type ArtifactStore, type ClaimedTask, type CodingAgentAdapter, type CodingAgentExec, type JobContext, type Sandbox, type SandboxRunner
 } from "@jarvis/tasks";
 import { GIT_GRAPH_ENV } from "../src/job-container-spec.mjs";
+import { credentialFreeEnvs } from "./support/job-call-env.ts";
 import { DockerJobSandboxRunner, type DockerExec, type JobContainerPolicy } from "../src/job-container.ts";
 import { scanJobEnvInSandbox } from "../src/job-env-scan.ts";
 // @ts-expect-error - .mjs uten typer (ops/job-runner)
@@ -136,7 +137,15 @@ describe.each(LOCAL_MODES)("kjøremodus $mode: skanningen og pushen følger fore
     const isAgentCall = (call: Call): boolean => JSON.stringify(call.args) === JSON.stringify(agentArgs);
     const own = gitCalls.filter((call) => !isAgentCall(call));
     expect(own.length).toBeGreaterThan(10); // utsjekk, lesing, commit og push
-    for (const call of own) expect(call.env, call.args.join(" ")).toEqual(GRAPH_ENV);
+    const isCleanCall = (call: Call): boolean => call.args[0] === "init" || call.args.some((a) => a.startsWith("--git-dir="));
+    expect(own.filter(isCleanCall).length).toBeGreaterThan(5); // det rene repoet: init, uthenting, lesing og push
+    for (const call of own) {
+      if (!isCleanCall(call)) expect(call.env, call.args.join(" ")).toEqual(GRAPH_ENV);
+      else {
+        expect(call.env?.["GIT_SHALLOW_FILE"], call.args.join(" ")).toMatch(/jarvis-clean-[^/]+\/shallow$/);
+        expect(credentialFreeEnvs(call.env), call.args.join(" ")).toContainEqual(call.env);
+      }
+    }
     expect(gitCalls.filter(isAgentCall)).toHaveLength(1);
     expect(gitCalls.find(isAgentCall)?.env).toBeUndefined();
     const push = harness.runner.push()?.args ?? [];
@@ -287,9 +296,19 @@ describe("kjøremodus vert: skanningen og publiseringen følger foreldrene i com
 
     const own = gitExecs.filter((call) => call.argv[0] === "env");
     expect(own.length).toBeGreaterThan(10); // utsjekk, lesing og commit
-    for (const call of own) {
+    const isClean = (argv: string[]): boolean => argv.includes("GIT_CONFIG_GLOBAL=/dev/null");
+    for (const call of own.filter((c) => !isClean(c.argv))) {
       expect(call.argv.slice(0, 4), call.argv.join(" ")).toEqual(["env", ...GRAPH_ENV_ARGV, "git"]);
       expect(call.argv.slice(4, 4 + GIT_LOCAL_HARDENING_ARGS.length)).toEqual([...GIT_LOCAL_HARDENING_ARGS]);
+      expect(call.env).toEqual({});
+    }
+    // Det rene repoet (init, uthenting, lesing): isolasjonen står i argv, og ingenting går som env per kall.
+    const clean = own.filter((c) => isClean(c.argv));
+    expect(clean.length).toBeGreaterThan(5);
+    for (const call of clean) {
+      const variables = Object.fromEntries(call.argv.slice(1, call.argv.indexOf("git")).map((v) => [v.slice(0, v.indexOf("=")), v.slice(v.indexOf("=") + 1)]));
+      expect(credentialFreeEnvs(variables), call.argv.join(" ")).toContainEqual(variables);
+      expect(variables["GIT_SHALLOW_FILE"]).toMatch(/jarvis-clean-[^/]+\/shallow$/);
       expect(call.env).toEqual({});
     }
 

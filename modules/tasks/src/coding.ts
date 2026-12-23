@@ -4,6 +4,7 @@ import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
+import { createCleanRepo, readShallowBoundary } from "./job-clean-repo.ts";
 import { GIT_GRAPH_ENV } from "./job-container-spec.mjs";
 import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
 import { scanJobEnvInSandbox } from "./job-env-scan.ts";
@@ -425,6 +426,8 @@ export function createCodingHandler(deps: {
       await ctx.assertNotCancelled();
       // WP-SECFIX3: utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet.
       const baseSha = await resolveBaseSha(localGit);
+      // Klonens avgrensningsfil slik den står FØR agenten kan skrive i `.git`: det rene repoet (under) leser arbeidskopien med akkurat den.
+      const shallow = await readShallowBoundary((command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs));
       must("branch", await localGit(["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
       let description: string;
@@ -469,34 +472,40 @@ export function createCodingHandler(deps: {
       let commitSha = revParsed.stdout.trim();
       // Det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
       if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
-      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget): det som kan gi den innhold er konfig og `.git`-tilstand agenten kan skrive, og indeksen kan ha endret seg siden skanningen. Begge skanninger kjøres derfor på nytt mot den endelige SHA-en (ikke HEAD) FØR noe pushes.
-      // Selve commit-objektet er uforanderlig, men hvilke commits som hører til `base..SHA` avgjøres av grafen git leser: skanningene, pushen og runnerens bundle leser derfor foreldrene fra commit-objektene (`GIT_GRAPH_ENV`, `core.commitGraph=false`).
-      const finalChangeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch, commitSha });
-      if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
-      const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha });
-      if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
-      // Oppsummeringen bygges av den skannede commiten (aldri HEAD: branch-referansen kan ha flyttet seg siden skanningen), og redigeres som annen jobbutdata.
-      const diff = await localGit(["show", "--stat", commitSha]);
-      await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", outputGuard.redact(diff.stdout));
-      // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
-      // sideeffekten (en ekte branch synlig på GitHub) skal ALDRI skje etter
-      // en allerede innkommet kanselleringsforespørsel.
-      await ctx.assertNotCancelled();
-      // WP-C3 (review F3): policy (kill switch, frys) vurderes på nytt rett før den eksterne bivirkningen - den første vurderingen er mange minutter gammel.
-      await authorizePush();
-      // Guard i runneren: kun jobb-branchen pushes; aldri beskyttede brancher.
-      if (hostGit) {
-        // Publish via verifisert git-bundle: runneren lager bundlen i containeren (uten credential), verifiserer den i et ferskt bare-repo
-        // på verten og pusher KUN den verifiserte committen til denne jobb-branchen. SHA-en runneren faktisk pushet er autoritativ.
-        await assertNotRevoked(); // B-M2: en credential som er tilbakekalt MIDT i jobben stopper publiseringen (samme sjekk som før klonen)
-        // B-L6: runneren avviser FØR pushen hvis den verifiserte committen ikke er den vi leste i containeren (`expectedSha`). Sjekken under er beholdt som siste skanse (eldre runner uten feltet).
-        const published = await (sandbox.gitPublish as NonNullable<typeof sandbox.gitPublish>)({ branch, expectedSha: commitSha });
-        if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
-        commitSha = published.commitSha;
-      } else {
-        // Pusher den skannede commiten på SHA (aldri `branch:branch`: referansen kan ha flyttet seg siden skanningen), og ingen tagger følger med selv om repoets konfig ber om det.
-        // Pushen leser foreldrene fra commit-objektene, som skanningene: ellers kunne det som sendes vært noe annet enn det som ble lest.
-        must("push", await sandbox.exec("git", netArgs(["-c", "push.followTags=false", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false", "push", "origin", `${commitSha}:refs/heads/${branch}`]), undefined, { ...(await networkEnv()), ...GIT_GRAPH_ENV }));
+      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget, i arbeidskopien). Det autoritative leses nå fra et RENT, ferskt bare-repo utenfor arbeidskopien, der NØYAKTIG denne commiten er hentet inn:
+      // arbeidskopiens konfig, attributter, referanser og grafinfo påvirker verken hva vakten leser eller hva som pushes, og pushen skjer derfra (`job-clean-repo.ts`). Feiler noe av dette, er jobben `secret_scan_incomplete` og ingenting pushes.
+      const clean = await createCleanRepo({
+        exec: (command, args, timeoutMs, env) => sandbox.exec(command, args, timeoutMs, env), argvEnv: hostGit, commitSha, baseSha, shallow
+      });
+      try {
+        const finalChangeLeak = await scanJobChanges({ git: clean.git, guard: outputGuard, baseSha, branch, commitSha });
+        if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
+        const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha, git: clean.gitArgs, env: clean.env });
+        if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
+        // Oppsummeringen bygges av den skannede commiten i det rene repoet (aldri HEAD), og redigeres som annen jobbutdata.
+        const diff = await clean.git(["show", "--stat", commitSha]);
+        await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", outputGuard.redact(diff.stdout));
+        // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
+        // sideeffekten (en ekte branch synlig på GitHub) skal ALDRI skje etter
+        // en allerede innkommet kanselleringsforespørsel.
+        await ctx.assertNotCancelled();
+        // WP-C3 (review F3): policy (kill switch, frys) vurderes på nytt rett før den eksterne bivirkningen - den første vurderingen er mange minutter gammel.
+        await authorizePush();
+        // Guard i runneren: kun jobb-branchen pushes; aldri beskyttede brancher.
+        if (hostGit) {
+          // Publish via verifisert git-bundle: runneren lager bundlen i containeren (uten credential), verifiserer den i et ferskt bare-repo
+          // på verten og pusher KUN den verifiserte committen til denne jobb-branchen. SHA-en runneren faktisk pushet er autoritativ.
+          await assertNotRevoked(); // B-M2: en credential som er tilbakekalt MIDT i jobben stopper publiseringen (samme sjekk som før klonen)
+          // B-L6: runneren avviser FØR pushen hvis den verifiserte committen ikke er den vi leste i containeren (`expectedSha`). Sjekken under er beholdt som siste skanse (eldre runner uten feltet).
+          const published = await (sandbox.gitPublish as NonNullable<typeof sandbox.gitPublish>)({ branch, expectedSha: commitSha });
+          if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
+          commitSha = published.commitSha;
+        } else {
+          // Pusher den skannede commiten på SHA fra det rene repoet, til den samme adressen som ble klonet (aldri `origin` i arbeidskopien), uten system- og global konfig; ingen tagger følger med.
+          must("push", await sandbox.exec("git", netArgs([`--git-dir=${clean.dir}`, "-c", "push.followTags=false", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false", "push", cloneUrl, `${commitSha}:refs/heads/${branch}`]), undefined, { ...(await networkEnv()), ...clean.env }));
+        }
+      } finally {
+        await clean.remove();
       }
       await deps.artifacts.save(task.tenant_id, task.task_id, "pr-proposal", "pr.json",
         JSON.stringify({ branch, title: `jarvis: ${task.contract.goal}`, body: description, merge: "KREVER MENNESKELIG GODKJENNING" }));

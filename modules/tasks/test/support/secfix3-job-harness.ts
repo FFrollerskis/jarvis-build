@@ -7,7 +7,7 @@ import { expect } from "vitest";
 import type { JobContract } from "@jarvis/contracts";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
-  ProcessSandboxRunner, createCodingHandler,
+  GIT_LOCAL_HARDENING_ARGS, ProcessSandboxRunner, createCodingHandler,
   type ArtifactStore, type ClaimedTask, type CodingAgentAdapter, type CodingAgentExec, type ExecResult, type JobContext, type Sandbox, type SandboxRunner
 } from "@jarvis/tasks";
 
@@ -55,6 +55,13 @@ export type SandboxRun = (command: string, args: string[]) => Promise<ExecResult
 export const HANDLER_COMMIT_MESSAGE_PREFIX = "jarvis: ";
 /** Er dette kodejobbens egen `git commit` (ikke en commit agenten lager)? */
 export const isHandlerCommit = (args: readonly string[]): boolean => args.includes("commit") && args.some((a) => a.startsWith(HANDLER_COMMIT_MESSAGE_PREFIX));
+/** Underkommandoen til et git-kall med de faste verdiene: i arbeidskopien eller (`clean`) i det rene repoet (`--git-dir=… -c core.attributesFile=/dev/null` foran). `null` for andre kall. */
+export function fixedGitCall(call: { command: string; args: readonly string[] }): { clean: boolean; args: string[] } | null {
+  if (call.command !== "git") return null;
+  const clean = call.args[0]?.startsWith("--git-dir=") === true && call.args[1] === "-c" && call.args[2] === "core.attributesFile=/dev/null";
+  const rest = clean ? call.args.slice(3) : call.args;
+  return GIT_LOCAL_HARDENING_ARGS.every((a, i) => rest[i] === a) ? { clean, args: rest.slice(GIT_LOCAL_HARDENING_ARGS.length) } : null;
+}
 
 /** Sandbox som redirigerer den github-formede URL-en til et lokalt bare-repo og husker alle kall. `beforeCommit` og `beforePush` kjører i sandboxen rett FØR henholdsvis kodejobbens egen commit og push-kallet videresendes. */
 export class SpyRunner implements SandboxRunner {

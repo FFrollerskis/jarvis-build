@@ -9,6 +9,8 @@ import { GIT_LOCAL_HARDENING_ARGS, ProcessSandboxRunner, createJobOutputGuard, t
 import { MIN_JOB_ENV_SECRET_LENGTH } from "../src/job-output-guard.ts";
 import { COMMIT_TEXT_FORMAT, OBJECT_ID_PATTERN, PATCH_ARGS, resolveBaseSha, scanJobChanges } from "../src/job-change-scan.ts";
 import { JOB_ENV_SCAN_SCRIPT, JOB_ENV_SCAN_TIMEOUT_MS, jobEnvScanNames, scanJobEnvInSandbox } from "../src/job-env-scan.ts";
+import { cleanRepoEnv } from "../src/job-clean-repo.ts";
+import { credentialFreeEnvs } from "./support/job-call-env.ts";
 import { ScriptAgent, claimed, expectPushedExactly, expectStopped, git, jobContext, makeKey, makeOrigin, setup, type Call } from "./support/secfix3-job-harness.ts";
 
 /**
@@ -617,19 +619,25 @@ describe("F6 d: kodejobben stopper FØR commit og push når eksakt-testen i sand
     expect(commitAt).toBeLessThan(finalScanAt); // skanning av den ferdige commiten ...
     expect(finalScanAt).toBeLessThan(pushAt); // ... og før noe pushes
 
-    const configAt = (at: number) => JSON.parse(runner.argvs[at]?.[3] ?? "{}") as { names: string[]; min: number; base: string; git: string[]; tip?: string };
+    const configAt = (at: number) => JSON.parse(runner.argvs[at]?.[3] ?? "{}") as { names: string[]; min: number; base: string; git: string[]; env: Record<string, string>; tip?: string };
     const [first, final] = [configAt(firstScanAt), configAt(finalScanAt)];
     for (const config of [first, final]) {
       expect(config.names).toEqual([NAME]);
       expect(config.min).toBe(MIN_JOB_ENV_SECRET_LENGTH);
-      expect(config.git).toEqual([...GIT_LOCAL_HARDENING_ARGS]);
       expect(config.base).toBe(git(origin, "rev-parse", "main"));
     }
+    // Før commit: arbeidskopien. Etter commit: det rene repoet, uten konfig og attributter.
+    expect(first.git).toEqual([...GIT_LOCAL_HARDENING_ARGS]);
+    expect(first.env).toEqual({ GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" });
+    const cleanDir = /^--git-dir=(.*jarvis-clean-[^/]+)$/.exec(final.git[0] ?? "")?.[1] ?? "";
+    expect(cleanDir).not.toBe("");
+    expect(final.git).toEqual([`--git-dir=${cleanDir}`, "-c", "core.attributesFile=/dev/null", ...GIT_LOCAL_HARDENING_ARGS]);
+    expect(final.env).toEqual(cleanRepoEnv(cleanDir));
     expect(first.tip).toBeUndefined(); // før commit: HEAD og indeksen
     expect(final.tip).toBe(commit); // etter commit: den endelige SHA-en (den som pushes) som øvre ende, ikke HEAD
     expect(JSON.stringify(runner.argvs)).not.toContain(key);
-    // Kodejobbens egne git-kall og pushen går med de to faste git-graf-verdiene; ingen annen env per kall, og eksakt-testens kall får ingen.
-    for (const env of runner.extraEnvs) expect([undefined, { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" }]).toContainEqual(env);
+    // Kodejobbens egne git-kall og pushen går med faste git-verdier; ingen annen env per kall, og eksakt-testens kall får ingen.
+    for (const env of runner.extraEnvs) expect(credentialFreeEnvs(env)).toContainEqual(env);
     expect(runner.argvs.flatMap((argv, at) => (isScan(argv) ? [runner.extraEnvs[at]] : []))).toEqual([undefined, undefined]);
   }, 60_000);
 
