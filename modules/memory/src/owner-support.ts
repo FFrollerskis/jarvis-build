@@ -111,8 +111,8 @@ const NUMBER_INITIALS: ReadonlySet<string> = new Set([...NORWEGIAN_NUMBERS, ...E
 const isNumberWord = (word: string): boolean =>
   word.length <= 40 && NUMBER_INITIALS.has(word[0] ?? "") && (spelledBy(word, NORWEGIAN_NUMBERS) || spelledBy(word, ENGLISH_NUMBERS));
 
-/** Tallord som også er artikkel eller preposisjon («en», «to») kreves ikke for seg. */
-const NUMBER_ARTICLES: ReadonlySet<string> = new Set(["en", "ein", "ett", "eitt", "to"]);
+/** Artiklene («en hytte», «ett år») er også tallord, og kreves ikke for seg. */
+const NUMBER_ARTICLES: ReadonlySet<string> = new Set(["en", "ein", "ett", "eitt"]);
 
 /** Enkel prefiks-«stamme» så bøyning (barn/barna, liker/likte) ikke gir falske avslag. Tallord beholdes hele. */
 const stem = (t: string): string => (isNumberWord(t) ? t : t.slice(0, Math.min(t.length, 5)));

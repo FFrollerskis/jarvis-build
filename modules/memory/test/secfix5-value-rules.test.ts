@@ -157,8 +157,9 @@ describe("tallord sammenlignes bare eksakt", () => {
     expect(strict("Nordlys sender fakturaen", "husk at Nordlys sender faktura")).toBe(true);
   });
 
-  it("uttrekket: tallord må stå hos eieren; «en» og «to» er også artikkel og preposisjon og kreves ikke for seg", () => {
+  it("uttrekket: tallord må stå hos eieren; artikkelen «en» kreves ikke for seg", () => {
     expect(numbers("Det er ti stoler igjen", "husk at det er tolv stoler igjen")).toBe(false);
+    expect(numbers("Det er to stoler igjen", "husk at det er tolv stoler igjen")).toBe(false);
     expect(numbers("Brukeren har en hytte ved sjøen", "husk at jeg har hytte ved sjøen")).toBe(true);
   });
 });
