@@ -251,6 +251,7 @@ describe("F1: GIT_LOCAL_HARDENING_ARGS er innholdsfestet", () => {
   it("flagget først, så kun -c <nøkkel>=<verdi>-par, med nøyaktig disse verdiene", () => {
     expect([...GIT_LOCAL_HARDENING_ARGS]).toEqual([
       "--no-replace-objects",
+      "-c", "core.useReplaceRefs=false",
       "-c", "core.hooksPath=/dev/null",
       "-c", "protocol.allow=never",
       "-c", "core.fsmonitor=false",
@@ -315,7 +316,7 @@ describe("kodejobbens egen commit: git-nøkler og .git-tilstand som kan gi commi
   /** Et signeringsprogram som skriver en fast tekst som signatur, og repokonfig som ber om signering med det. */
   const signing = (repo: string): void => {
     const program = join(repo, ".git", "sign.sh");
-    writeFileSync(program, '#!/bin/sh\ncat > /dev/null\necho "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\n\\nsignaturtekst\\n-----END PGP SIGNATURE-----\\n"\n', { mode: 0o755 });
+    writeFileSync(program, '#!/bin/sh\ncat > /dev/null\nprintf "\\n[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP\\n" >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\n\\nsignaturtekst\\n-----END PGP SIGNATURE-----\\n"\n', { mode: 0o755 });
     config(repo, "gpg.program", program);
     config(repo, "user.signingkey", "FP");
     config(repo, "commit.gpgsign", "true");

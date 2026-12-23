@@ -70,7 +70,7 @@ describe("faste verdier for det rene repoet er innholdsfestet", () => {
   });
 
   it("kommandoen som leser arbeidskopien: variablene settes i selve kommandoen (git sender dem ikke videre), og ingen protokoll kan hente manglende objekter", () => {
-    expect(CLEAN_UPLOAD_PACK).toBe('env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_SHALLOW_FILE="$JARVIS_SOURCE_SHALLOW" GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git --no-replace-objects -c core.hooksPath=/dev/null -c core.commitGraph=false -c core.fsmonitor=false upload-pack');
+    expect(CLEAN_UPLOAD_PACK).toBe('env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_SHALLOW_FILE="$JARVIS_SOURCE_SHALLOW" GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git --no-replace-objects -c core.useReplaceRefs=false -c core.hooksPath=/dev/null -c core.commitGraph=false -c core.fsmonitor=false upload-pack');
   });
 });
 

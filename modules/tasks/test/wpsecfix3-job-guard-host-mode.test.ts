@@ -221,7 +221,7 @@ describe("F6 host b: hele kodejobben mot den ekte runner-tjenesten", () => {
 describe("F1 host: commiten som publiseres er den som er skannet (workeren leser redigert tekst, så kun eksakt-testen i containeren leser den endelige commiten)", () => {
   /** Et signeringsprogram som skriver jobb-env-verdien som signatur. */
   const SIGN_PROGRAM = [
-    "#!/bin/sh", "cat > /dev/null", 'echo "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2',
+    "#!/bin/sh", "cat > /dev/null", 'printf "\\n[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP\\n" >&2',
     'printf -- "-----BEGIN PGP SIGNATURE-----\\n\\n%s\\n-----END PGP SIGNATURE-----\\n" "$ANTHROPIC_API_KEY"', ""
   ].join("\n");
   const signingAgent = (): ScriptedAgent => new ScriptedAgent(async (exec) => {

@@ -161,6 +161,7 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
  * Hardening for rent lokale git-kall (ingen nettverk): hooks av og ingen eksterne transporter. WP-SECFIX3: i tillegg faste verdier for alt som styrer HVA `git log`/`git diff` viser frem, fordi hemmelighetsvakten
  * (`job-change-scan.ts`) leser nettopp den teksten og repoets konfig er skrivbar for agenten (`-c` har høyere presedens enn repoets konfig):
  *  - `--no-replace-objects`: les de ekte objektene (det som pushes), ikke erstatningsobjekter;
+ *  - `core.useReplaceRefs=false`: på eldre git (vist med 2.34) slår repoets `core.useReplaceRefs=true` erstatningsobjektene på igjen til tross for flagget over;
  *  - `i18n.logOutputEncoding=UTF-8`: commit-meldinger skrives alltid i samme koding som vakten leser;
  *  - `log.showRoot=true`: en rot-commit vises som en endring (diff mot tomt tre);
  *  - `diff.ignoreSubmodules=none`: endringer i submodul-pekere (og stiene deres) vises;
@@ -179,6 +180,7 @@ export const GIT_HARDENING_ARGS: readonly string[] = [
  */
 export const GIT_LOCAL_HARDENING_ARGS: readonly string[] = [
   "--no-replace-objects",
+  "-c", "core.useReplaceRefs=false",
   "-c", "core.hooksPath=/dev/null",
   "-c", "protocol.allow=never",
   "-c", "core.fsmonitor=false",

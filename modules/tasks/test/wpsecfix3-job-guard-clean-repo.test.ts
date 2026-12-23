@@ -97,6 +97,7 @@ const BLINDING_CONFIG: Scenario[] = [
 const HIDDEN_STATES: Scenario[] = [
   { name: "vanlig commit", script: `${LEAK} && git commit -qm N && git rm -q LEAK.txt && git commit -qm M` },
   { name: "erstatningsreferanse", script: `${LEAK} && git commit -qm N && X=$(git rev-parse HEAD) && git rm -q LEAK.txt && git commit -qm M && git replace "$X" "$(git commit-tree "$(git rev-parse "$X~1^{tree}")" -p "$X~1" -m N)"` },
+  { name: "erstatningsreferanse slått på med core.useReplaceRefs", script: `${LEAK} && git commit -qm N && X=$(git rev-parse HEAD) && git rm -q LEAK.txt && git commit -qm M && git replace "$X" "$(git commit-tree "$(git rev-parse "$X~1^{tree}")" -p "$X~1" -m N)" && git config core.useReplaceRefs true` },
   { name: "avgrensningsfil", script: `${LEAK} && git commit -qm N && git rm -q LEAK.txt && git commit -qm M && git rev-parse HEAD > .git/shallow` },
   { name: "grafinfo", script: `${LEAK} && git commit -qm N && git rm -q LEAK.txt && git commit -qm M && mkdir -p .git/info && printf '%s %s\\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD~2)" > .git/info/grafts` },
   { name: "attributter og tekstkonvertering", script: `mkdir -p .git/info && printf '* -diff binary diff=skjul\\n' > .git/info/attributes && git config diff.skjul.textconv /bin/true && ${LEAK} && git commit -qm N && git rm -q LEAK.txt && git commit -qm M` },
@@ -451,7 +452,7 @@ describe("kjøremodus vert: det autoritative leses fra det rene repoet i contain
     expect(existsSync(marker)).toBe(false);
   }, 90_000);
 
-  it.each(HIDDEN_STATES.filter((s) => s.name === "vanlig commit" || s.name === "erstatningsreferanse"))("arbeidskopiens lesinger er blinde ($name): det rene repoet finner verdien likevel", async ({ script }) => {
+  it.each(HIDDEN_STATES.filter((s) => s.name === "vanlig commit" || s.name.startsWith("erstatningsreferanse")))("arbeidskopiens lesinger er blinde ($name): det rene repoet finner verdien likevel", async ({ script }) => {
     await expectStoppedOnHost(await hostJob(script, blindWorkReads));
   }, 90_000);
 

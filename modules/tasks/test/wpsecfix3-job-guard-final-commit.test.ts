@@ -26,7 +26,7 @@ describe("F1 a: kodejobbens egen commit er usignert og i UTF-8, uansett hva repo
   const SIGN_PROGRAM = [
     "#!/bin/sh",
     "cat > /dev/null",
-    'echo "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP" >&2',
+    'printf "\\n[GNUPG:] SIG_CREATED D 1 8 00 1700000000 00 FP\\n" >&2',
     'printf -- "-----BEGIN PGP SIGNATURE-----\\n\\n%s\\n-----END PGP SIGNATURE-----\\n" "$ANTHROPIC_API_KEY"',
     ""
   ].join("\n");

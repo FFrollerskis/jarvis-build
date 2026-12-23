@@ -57,7 +57,7 @@ export const CLEAN_FETCH_CONFIG_ARGS: readonly string[] = Object.freeze([
  */
 export const CLEAN_UPLOAD_PACK = [
   "env", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_GRAFT_FILE=/dev/null", 'GIT_SHALLOW_FILE="$JARVIS_SOURCE_SHALLOW"', "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none",
-  "git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false", "-c", "core.fsmonitor=false", "upload-pack"
+  "git", "--no-replace-objects", "-c", "core.useReplaceRefs=false", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false", "-c", "core.fsmonitor=false", "upload-pack"
 ].join(" ");
 
 /** Miljøet for all git i det rene repoet: ingen system- og global konfig, ingen attributter utenfra, ingen grafinfo; avgrensningsfilen er repoets egen. */
