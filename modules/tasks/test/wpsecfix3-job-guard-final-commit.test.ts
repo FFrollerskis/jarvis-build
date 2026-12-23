@@ -357,6 +357,38 @@ describe("F1 g: skanningen av en endelig commit mot ekte git (differensial mot H
     await expect(scanJobChanges(r.input)).rejects.toThrow(/^job_head_not_on_branch$/);
   }, 60_000);
 
+  it("eksakt-testen og workerens skanning av den endelige commiten er uavhengige av HEAD: også når HEAD er ufødt leses SHA-en", async () => {
+    const r = await repo();
+    await r.must("git", ["symbolic-ref", "HEAD", "refs/heads/ufodt"]);
+    expect(await scanJobEnvInSandbox({ exec: r.exec, jobEnv: r.jobEnv, baseSha: r.baseSha, commitSha: r.dangling })).toEqual({ file: "changes", rule: `jobenv:${NAME}` });
+    expect(await scanJobChanges({ ...r.input, commitSha: r.dangling })).toEqual({ file: "LEAK.txt", rule: `jobenv:${NAME}` });
+  }, 60_000);
+
+  it("en ugyldig objekt-id som utgangspunkt stopper skanningen av den endelige commiten før første git-kall", async () => {
+    const r = await repo();
+    const calls: string[][] = [];
+    const counted = async (args: string[]): Promise<ExecResult> => { calls.push(args); return { code: 0, stdout: "", stderr: "" }; };
+    for (const bad of ["", "HEAD", "--all", `${r.baseSha}0`, r.baseSha.toUpperCase()]) {
+      await expect(scanJobChanges({ ...r.input, git: counted, baseSha: bad, commitSha: r.dangling }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
+    }
+    expect(calls).toEqual([]);
+  }, 60_000);
+
+  it("en ugyldig objekt-id (utgangspunkt eller SHA) stopper eksakt-testen før noe kall til sandboxen", async () => {
+    const calls: string[] = [];
+    const exec = async (command: string): Promise<ExecResult> => { calls.push(command); return { code: 0, stdout: "DONE\n", stderr: "" }; };
+    const jobEnv = { [NAME]: makeKey() };
+    const sha = "a".repeat(40);
+    for (const bad of ["", "HEAD", "--all", `${sha}0`, sha.toUpperCase()]) {
+      await expect(scanJobEnvInSandbox({ exec, jobEnv, baseSha: sha, commitSha: bad }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
+      await expect(scanJobEnvInSandbox({ exec, jobEnv, baseSha: bad, commitSha: sha }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
+      await expect(scanJobEnvInSandbox({ exec, jobEnv, baseSha: bad }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
+    }
+    expect(calls).toEqual([]);
+    expect(await scanJobEnvInSandbox({ exec, jobEnv, baseSha: sha, commitSha: sha })).toBeNull(); // kontroll: gyldige id-er når sandboxen
+    expect(calls).toEqual(["node"]);
+  });
+
   it("en SHA som ikke er en objekt-id leses aldri som en revisjon: begge skanninger stopper lukket uten å kjøre noe", async () => {
     const r = await repo();
     const neverGit = async (): Promise<ExecResult> => { throw new Error("ingen git-kall skulle skje"); };
@@ -438,6 +470,19 @@ describe("F1 h: objektskanningen (enhetstester mot en fiktiv git)", () => {
     await expect(scan(over.git)).rejects.toThrow(/^secret_scan_incomplete$/);
     expect(over.seen.every((args) => args[0] === "rev-list")).toBe(true);
   });
+
+  it("takene er de runbooken oppgir: 100 commits og 8 MiB rå tekst", () => {
+    expect(MAX_COMMIT_OBJECTS).toBe(100);
+    expect(MAX_COMMIT_OBJECT_CHARS).toBe(8 * 1024 * 1024);
+  });
+
+  it("nøyaktig taket på tekst leses og er rent (grensen er inklusiv), alene eller fordelt på to commits", async () => {
+    const lines = "x\n".repeat(MAX_COMMIT_OBJECT_CHARS / 2);
+    expect(lines).toHaveLength(MAX_COMMIT_OBJECT_CHARS);
+    expect(await scan(fake([id(1)], () => ok(lines)).git)).toBeNull();
+    const half = "x\n".repeat(MAX_COMMIT_OBJECT_CHARS / 4);
+    expect(await scan(fake([id(1), id(2)], () => ok(half)).git)).toBeNull();
+  }, 60_000);
 
   it("tak på størrelse: mer tekst enn taket til sammen stopper lukket, også fordelt på flere commits", async () => {
     const half = "x".repeat(Math.floor(MAX_COMMIT_OBJECT_CHARS / 2) + 1);

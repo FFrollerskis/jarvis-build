@@ -105,6 +105,12 @@ describe("størrelsestaket på tekst som skannes (32 MiB)", () => {
     expect(guard.checkText("stor.txt", "a".repeat(33 * MIB))).toEqual({ file: "stor.txt", rule: "too_large_to_scan" });
   });
 
+  it("grensen er inklusiv: nøyaktig 32 MiB skannes og er rent, ett tegn mer stoppes (too_large_to_scan)", () => {
+    const guard = createJobOutputGuard({ ANTHROPIC_API_KEY: makeKey() });
+    expect(guard.checkText("stor.txt", "a\n".repeat(16 * MIB))).toBeNull();
+    expect(guard.checkText("stor.txt", `${"a\n".repeat(16 * MIB)}a`)).toEqual({ file: "stor.txt", rule: "too_large_to_scan" });
+  }, 60_000);
+
   it("det samme gjelder tilføyde linjer i en diff: filetiketten er filen, regelen too_large_to_scan", () => {
     const guard = createJobOutputGuard({});
     expect(guard.checkPatch(addedLine("stor.txt", "a".repeat(33 * MIB)))).toEqual({ file: "stor.txt", rule: "too_large_to_scan" });
