@@ -1486,6 +1486,20 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     expect(stuckMessages(gw)).toEqual([]);
   }, 180_000);
 
+  it("en fremmed rad under nøkkelen er evidence_mismatch også når den er «unverified»/«reserved» (ikke «ventende»): fremmed-sjekken går foran statusgrenen", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(4);
+    await settleInforms();
+    const foreign: Array<[string, string, "unverified" | "reserved"]> = [["email", "send", "unverified"], ["email", "send", "reserved"], ["telegram", "send", "unverified"], ["email", "notify", "reserved"]];
+    for (const [n, [toolId, action, status]] of foreign.entries()) {
+      await sql(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, $3, $4, $5)`, [TENANT_A, await stuckKeyOf(ids[n]!), toolId, action, status]);
+    }
+    const r = await deliver(gw);
+    expect(r).toMatchObject({ evidence_mismatch: 4, pending: 0, deferred: 0 });
+    expect(r.stuck_notices).toBeUndefined();
+    expect(stuckMessages(gw)).toEqual([]);
+  }, 180_000);
+
   /** En rad under claimens varselnøkkel i en status som ikke sendes automatisk på nytt; `unknown_outcome` og `needs_resolution` kommer fra avstemmingssveipet og bærer sin utgangsstatus (CHECK i 154). */
   async function seedNoticeRow(situationId: string, status: "reserved" | "unverified" | "unknown_outcome" | "needs_resolution"): Promise<void> {
     const before = status === "unknown_outcome" ? "reserved" : status === "needs_resolution" ? "unverified" : null;
