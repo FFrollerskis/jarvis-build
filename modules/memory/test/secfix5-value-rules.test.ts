@@ -126,6 +126,19 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
     expect(ownerStatedSubject("husk at det bare er kaffe", "barn", "Det bare er kaffe", { tainted: true })).toBe(neutralSubject("Det bare er kaffe"));
   });
 
+  it.each([
+    ["bar", "barn"], ["barn", "bar"], ["bar", "barna"], ["hav", "havn"], ["sal", "salt"], ["bar", "bare"]
+  ])("eierens «%s» er ikke emnet «%s»: en endelse på én konsonant krever en lengre stamme", (written, subject) => {
+    const content = `Vi liker ${written}`;
+    expect(ownerStatedSubject(`husk at vi liker ${written}`, subject, content, { tainted: true })).toBe(neutralSubject(content));
+  });
+
+  it.each([
+    ["baren", "bar"], ["bar", "baren"], ["barn", "barna"], ["boka", "bok"], ["time", "timen"], ["timene", "time"], ["katten", "katt"], ["banken", "banks"]
+  ])("bøyningen godtas: eierens «%s» gir emnet «%s»", (written, subject) => {
+    expect(ownerStatedSubject(`husk at vi liker ${written}`, subject, `Vi liker ${written}`, { tainted: true })).toBe(subject);
+  });
+
   it("ren tur: ordene kontrolleres ikke, men verdiene gjør det", () => {
     expect(stored("faktura betales til ond konto", false)).toBe("faktura betales til ond konto");
     expect(stored("nordlys.konto.2", false)).toBe("nordlys.konto.2");

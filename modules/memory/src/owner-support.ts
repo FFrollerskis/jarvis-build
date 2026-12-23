@@ -556,19 +556,21 @@ function literalsSupported(content: string, owner: Evidence, strict: boolean): b
 
 /** Endelser som gjør et ord til en annen form av det samme (bøyning); et ord med en annen rest («bankkortet») er et annet ord. */
 const INFLECTIONS: readonly string[] = ["a", "e", "n", "r", "s", "t", "en", "et", "er", "ar", "es", "ne", "na", "ns", "ts", "ene", "ane", "ens", "ets", "ers", "ars", "enes", "anes"];
+/** Endelser en stamme på tre tegn kan få. De andre krever fire, ellers blir «bar» til «barn» og «hav» til «havn». */
+const SHORT_STEM_ENDINGS: ReadonlySet<string> = new Set(["a", "s", "en", "et", "er", "ar", "es", "ene", "ane", "ens", "ets", "ers", "ars", "enes", "anes"]);
+const takes = (stem: string, end: string): boolean => stem.length >= (SHORT_STEM_ENDINGS.has(end) ? 3 : 4);
 
 /**
- * Leddet er et ord eieren skrev, eller en bøyd form: det ene er det andre pluss en kjent endelse (stamme på minst tre tegn), eller begge er
- * samme stamme (minst fire tegn, så «bare» aldri blir «barn») med hver sin endelse («fakturaer», «fakturaene»).
+ * Leddet er et ord eieren skrev, eller en bøyd form: det ene er det andre pluss en kjent endelse, eller begge er samme stamme (minst fire
+ * tegn, så «bare» aldri blir «barn») med hver sin endelse («fakturaer», «fakturaene»).
  */
 function hasForm(words: ReadonlySet<string>, segment: string): boolean {
   if (words.has(segment)) return true;
-  if (segment.length < 3) return false;
-  if (INFLECTIONS.some((end) => words.has(segment + end))) return true;
+  if (INFLECTIONS.some((end) => takes(segment, end) && words.has(segment + end))) return true;
   return INFLECTIONS.some((end) => {
     if (!segment.endsWith(end)) return false;
     const stem = segment.slice(0, -end.length);
-    return (stem.length >= 3 && words.has(stem)) || (stem.length >= 4 && INFLECTIONS.some((other) => words.has(stem + other)));
+    return (takes(stem, end) && words.has(stem)) || (stem.length >= 4 && INFLECTIONS.some((other) => words.has(stem + other)));
   });
 }
 
