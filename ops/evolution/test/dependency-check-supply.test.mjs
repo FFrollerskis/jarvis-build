@@ -313,13 +313,14 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
     const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts"];
-    for (const path of [...pure, "ops/evolution/dependency-check.ts"]) {
+    const lookalikeModule = "modules/self-modification/src/evolution/supply-chain.ts";
+    for (const path of [...pure, "ops/evolution/dependency-check.ts", lookalikeModule]) {
       for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);
     }
-    // de rene modulene bruker kun hverandre og node:path (ingen fil-, prosess- eller nettverkstilgang)
-    for (const path of pure) {
+    // de rene modulene bruker kun hverandre, node:path og navnelikhetsfunksjonen (ingen fil-, prosess- eller nettverkstilgang); den modulen bruker kun zod og typer
+    for (const [path, allowed] of [...pure.map((p) => [p, ["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path", `../../${lookalikeModule}`]]), [lookalikeModule, ["zod", "../constitution.ts"]]]) {
       const imports = [...source(path).matchAll(/^(?:import|export)\b[^\n]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1]);
-      for (const from of imports) expect(["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path"], `${path} ${from}`).toContain(from);
+      for (const from of imports) expect(allowed, `${path} ${from}`).toContain(from);
     }
     expect(source("ops/evolution/supply-files.ts")).not.toMatch(/require\s*\(/);
   });

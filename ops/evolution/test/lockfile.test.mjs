@@ -233,18 +233,29 @@ describe("sammenligning: importørene", () => {
     ["link til en mappe uten package.json", "link:../../packages/missing", "link_outside_workspace"],
     ["link til en mappe utenfor globene", "link:../../tools/x", "link_outside_workspace"],
     ["absolutt link", "link:/opt/x", "link_outside_workspace"],
+    ["absolutt link som ser ut som en arbeidsområdemappe", "link:/apps/api", "link_outside_workspace"],
+    ["link med parentes rett etter en arbeidsområdepakke", "link:../../modules/core(x)", "link_outside_workspace"],
+    ["link der parentesen skjuler en sti ut av repoet", "link:../../modules/core(/../../../payload", "link_outside_workspace"],
     ["file utenfor arbeidsområdet", "file:../x", "file_outside_workspace"],
     ["file til en tarball", "file:x.tgz", "file_outside_workspace"],
     ["git", "git+https://git.example/r.git#abc", "not_a_registry_version"],
     ["http", "https://elsewhere.invalid/p.tgz", "not_a_registry_version"],
     ["github-kortform", "github:u/r", "not_a_registry_version"],
     ["URL-pakkenøkkel", "dep@https://elsewhere.invalid/p.tgz", "not_a_registry_version"],
-    ["udeklarert alias", "other@1.0.0", "undeclared_alias"]
-  ])("eierens oppmerksomhet: %s (verdien skrives aldri)", (_name, version, reason) => {
-    const report = compare(BASE, importerLock(version));
+    ["udeklarert alias", "other@1.0.0", "undeclared_alias"],
+    ["alias til et annet navn enn specifier oppgir", "evil@1.0.0", "undeclared_alias", "npm:good@^1.0.0"],
+    ["alias til et navn som bare begynner likt", "good-evil@1.0.0", "undeclared_alias", "npm:good@^1.0.0"],
+    ["specifier begynner likt med målet", "good@1.0.0", "undeclared_alias", "npm:goodness@^1.0.0"]
+  ])("eierens oppmerksomhet: %s (verdien skrives aldri)", (_name, version, reason, specifier) => {
+    const report = compare(BASE, importerLock(version, specifier === undefined ? {} : { specifier }));
     expect(codes(report)).toEqual(["lockfile_importer_non_registry:apps/api:dep"]);
     expect(report.findings[0].detail).toContain(reason);
     expect(JSON.stringify(report.findings)).not.toContain(version);
+  });
+  it("en arbeidsområdepakke med parentes i mappenavnet er lovlig når hele stien er den", () => {
+    const packageDirs = new Set([...dirs, "modules/group(a)"]);
+    expect(codes(compare(BASE, importerLock("link:../../modules/group(a)", { specifier: "workspace:*" }), packageDirs))).toEqual([]);
+    expect(codes(compare(BASE, importerLock("link:../../modules/group(b)", { specifier: "workspace:*" }), packageDirs))).toEqual(["lockfile_importer_non_registry:apps/api:dep"]);
   });
   it("kun nye og endrede verdier vurderes; en uendret verdi støyer ikke", () => {
     const git = importerLock("git+https://git.example/r.git#abc");
@@ -254,14 +265,14 @@ describe("sammenligning: importørene", () => {
   it("uten kjente mapper (ingen packageDirs) regnes ingen link/file som lovlig", () => {
     expect(codes(compare(BASE, importerLock("link:../../packages/contracts"), new Set()))).toEqual(["lockfile_importer_non_registry:apps/api:dep"]);
   });
-  it("repoets egne link:-oppføringer er alle lovlige, og repoets egen lockfil gir ingen funn ut over «ny»", () => {
+  it("repoets egne link:-oppføringer er alle lovlige, og repoets egen lockfil gir ingen funn ut over «ny» (navnelikhet for seg: den dekkes under)", () => {
     const real = repoText("pnpm-lock.yaml");
     const packageDirs = new Set([".", ...["apps", "packages", "modules"].flatMap((top) => readdirSync(new URL(top, ROOT)).map((name) => `${top}/${name}`)).filter((dir) => existsSync(new URL(`${dir}/package.json`, ROOT)))]);
     const links = [...parseLockfile(real).importers.values()].flat().filter((d) => d.version.startsWith("link:"));
     expect(links.length).toBeGreaterThan(100);
     const before = { ...EMPTY_SUPPLY_FILES, workspace: repoText("pnpm-workspace.yaml") };
     const report = compareSupplyFiles(before, { ...before, lockfile: real }, { dependencyChangeInPackageJson: true, packageDirs });
-    expect(codes(report)).toEqual(["lockfile_added"]);
+    expect(codes(report).filter((code) => !code.startsWith("lockfile_lookalike_name:"))).toEqual(["lockfile_added"]);
   });
 });
 
@@ -285,12 +296,110 @@ describe("sammenligning: pakker og snapshots", () => {
   });
   it("også en NY snapshot-oppføring flagges når den peker på en mappe eller URL utenfor arbeidsområdet", () => {
     const fresh = (value) => snapshotLock("1.0.0", "dep", { "b@1.0.0": res({ integrity: INTEGRITY(3) }) }).replace("  b@1.0.0: {}\n", `  b@1.0.0:\n    dependencies:\n      dep: ${value}\n`);
-    for (const value of ["link:../evil", "link:/etc/x", "link:vendor/x", "file:vendor/x", "'https://host.invalid/x.tgz'", "git+https://host.invalid/x.git"]) {
+    for (const value of ["link:../evil", "link:/etc/x", "link:vendor/x", "file:vendor/x", "'https://host.invalid/x.tgz'", "git+https://host.invalid/x.git", "link:packages/contracts(x)", "link:packages/contracts(/../../payload"]) {
       expect(codes(compare(snapshotLock("1.0.0"), fresh(value))), value).toEqual(["lockfile_snapshot_redirect:b@1.0.0:dep"]);
       expect(codes(compare(null, fresh(value))), `ny lockfil: ${value}`).toContain("lockfile_snapshot_redirect:b@1.0.0:dep");
     }
-    for (const value of ["link:packages/contracts", "1.2.3", "other@1.0.0"]) expect(codes(compare(snapshotLock("1.0.0"), fresh(value))), value).toEqual([]);
+    for (const value of ["link:packages/contracts", "1.2.3"]) expect(codes(compare(snapshotLock("1.0.0"), fresh(value))), value).toEqual([]);
     expect(codes(compare(fresh("link:vendor/x"), fresh("link:vendor/x")))).toEqual([]);
+  });
+});
+
+describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og aliaser må finnes fra før", () => {
+  const I = res({ integrity: INTEGRITY(7) });
+  /** `pkgs` = pakkenøkler, `snaps` = { snapshot-nøkkel: { avhengighet: verdi } }, `peers` = { pakkenøkkel: { felt: [navn] } }. */
+  function lockWith(pkgs, snaps, peers = {}) {
+    let text = lockText(Object.fromEntries(pkgs.map((key) => [key, I])));
+    for (const [key, fields] of Object.entries(peers)) {
+      const anchor = `  ${key}:\n    resolution: ${I}\n`;
+      const extra = Object.entries(fields).map(([field, names]) => `    ${field}:\n${names.map((n) => `      ${n}: ${field === "peerDependencies" ? "'*'" : "{optional: true}"}\n`).join("")}`).join("");
+      expect(text).toContain(anchor);
+      text = text.replace(anchor, `${anchor}${extra}`);
+    }
+    const body = Object.entries(snaps).map(([key, deps]) => {
+      const rows = Object.entries(deps);
+      return rows.length === 0 ? `  ${key}: {}\n` : `  ${key}:\n    dependencies:\n${rows.map(([n, v]) => `      ${n}: ${v}\n`).join("")}`;
+    }).join("\n");
+    return `${text.slice(0, text.indexOf("snapshots:\n"))}snapshots:\n\n${body}`;
+  }
+  const PKGS = ["zod@3.25.76", "a@1.0.0", "b@1.0.0"];
+  const base = (snaps = {}, peers = {}) => lockWith(PKGS, { "zod@3.25.76": {}, "a@1.0.0": {}, "b@1.0.0": {}, ...snaps }, peers);
+  const added = (key, name) => `lockfile_snapshot_dependency_added:${key}:${name}`;
+  const redirect = (key, name) => `lockfile_snapshot_redirect:${key}:${name}`;
+
+  it("en eksisterende snapshot får et nytt avhengighetsnavn (også via optionalDependencies)", () => {
+    const after = base({ "a@1.0.0": { b: "1.0.0" } });
+    expect(codes(compare(base(), after))).toEqual([added("a@1.0.0", "b")]);
+    expect(codes(compare(base(), after.replace("  a@1.0.0:\n    dependencies:\n", "  a@1.0.0:\n    optionalDependencies:\n")))).toEqual([added("a@1.0.0", "b")]);
+  });
+  it("en ny snapshot-nøkkel (oppdiktet peer-suffiks) for en uendret pakkeversjon får et nytt avhengighetsnavn", () => {
+    const after = lockWith(PKGS, { "zod@3.25.76": {}, "a@1.0.0(b@1.0.0)": { b: "1.0.0" }, "b@1.0.0": {} });
+    expect(codes(compare(base(), after))).toEqual([added("a@1.0.0(b@1.0.0)", "b")]);
+  });
+  it("funnet sier hva som skjedde, uten verdien", () => {
+    const [finding] = compare(base(), base({ "a@1.0.0": { b: "1.0.0" } })).findings;
+    expect(finding.severity).toBe("owner_review");
+    expect(finding.detail).toContain("b");
+    expect(finding.detail).toContain("a@1.0.0");
+    expect(finding.detail).not.toContain("1.0.0(");
+  });
+  it("oppgitte peers (begge feltene) kan få en verdi; en peer som bare oppgis i HEAD-fila teller ikke", () => {
+    const after = (peers) => lockWith(PKGS, { "zod@3.25.76": {}, "a@1.0.0(b@1.0.0)": { b: "1.0.0" }, "b@1.0.0": {} }, peers);
+    for (const field of ["peerDependencies", "peerDependenciesMeta"]) {
+      const peers = { "a@1.0.0": { [field]: ["b"] } };
+      expect(codes(compare(base({}, peers), after(peers))), field).toEqual([]);
+      expect(codes(compare(base(), after(peers))), `kun i head: ${field}`).toEqual([added("a@1.0.0(b@1.0.0)", "b")]);
+    }
+  });
+  it("versjonsbytte av en avhengighet, og et navn en annen snapshot av samme versjon alt hadde, er ikke nye", () => {
+    expect(codes(compare(base({ "a@1.0.0": { b: "1.0.0" } }), base({ "a@1.0.0": { b: "1.0.1" } })))).toEqual([]);
+    const before = base({ "a@1.0.0(zod@3.25.76)": { b: "1.0.0" } });
+    const after = base({ "a@1.0.0(zod@3.25.76)": { b: "1.0.0" }, "a@1.0.0(x@1.0.0)": { b: "1.0.0" } });
+    expect(codes(compare(before, after))).toEqual([]);
+  });
+  it("en NY pakkeversjon får sine avhengigheter uten funn (kan ikke kontrolleres uten registerdata)", () => {
+    const after = lockWith([...PKGS, "a@2.0.0", "c@1.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "b@1.0.0": {}, "a@2.0.0": { b: "1.0.0", c: "1.0.0" }, "c@1.0.0": {} });
+    expect(codes(compare(base(), after))).toEqual([]);
+  });
+  it("uten en lockfil i basen er det ingen «ny avhengighet»-funn (alt er nytt)", () => {
+    expect(codes(compare(null, base({ "a@1.0.0": { b: "1.0.0" } })))).toEqual(["lockfile_added"]);
+  });
+  it("et nytt alias flagges, også i snapshoten til en ny pakkeversjon; et alias som fantes fra før gjør ikke", () => {
+    const upgraded = (value) => lockWith([...PKGS, "a@2.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "b@1.0.0": {}, "a@2.0.0": { helper: value } });
+    expect(codes(compare(base(), upgraded("b@1.0.0")))).toEqual([redirect("a@2.0.0", "helper")]);
+    const known = base({ "b@1.0.0": { helper: "zod@3.25.76" } });
+    const reused = lockWith([...PKGS, "a@2.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "b@1.0.0": { helper: "zod@3.25.76" }, "a@2.0.0": { helper: "zod@3.25.76" } });
+    expect(codes(compare(known, reused))).toEqual([]);
+    const otherTarget = reused.replace("  a@2.0.0:\n    dependencies:\n      helper: zod@3.25.76", "  a@2.0.0:\n    dependencies:\n      helper: b@1.0.0");
+    expect(codes(compare(known, otherTarget))).toEqual([redirect("a@2.0.0", "helper")]);
+  });
+  it("et kjent navn i en uendret pakkeversjon kan ikke få et nytt alias eller en ny arbeidsområdelenke i en ny nøkkel", () => {
+    const before = base({ "a@1.0.0": { b: "1.0.0" } });
+    for (const value of ["zod@3.25.76", "link:packages/contracts"]) {
+      const after = base({ "a@1.0.0": { b: "1.0.0" }, "a@1.0.0(x@1.0.0)": { b: value } });
+      expect(codes(compare(before, after)), value).toEqual([redirect("a@1.0.0(x@1.0.0)", "b")]);
+    }
+  });
+  it("en oppgitt peer kan oppfylles av en arbeidsområdepakke, men ikke av et alias", () => {
+    const peers = { "a@1.0.0": { peerDependencies: ["b"] } };
+    const withPeer = (value) => lockWith(PKGS, { "zod@3.25.76": {}, "a@1.0.0(x@1.0.0)": { b: value }, "b@1.0.0": {} }, peers);
+    expect(codes(compare(base({}, peers), withPeer("link:packages/contracts")))).toEqual([]);
+    expect(codes(compare(base({}, peers), withPeer("zod@3.25.76")))).toEqual([redirect("a@1.0.0(x@1.0.0)", "b")]);
+  });
+});
+
+describe("sammenligning: nye pakkenavn i lockfilen sjekkes for navnelikhet", () => {
+  const lock = (...keys) => lockText(Object.fromEntries(["zod@3.25.76", ...keys].map((key) => [key, res({ integrity: INTEGRITY(1) })])));
+  it("et nytt navn som ligner på en populær pakke flagges én gang, også i to versjoner", () => {
+    const report = compare(lock(), lock("lodahs@1.0.0", "lodahs@2.0.0"));
+    expect(codes(report)).toEqual(["lockfile_lookalike_name:lodahs"]);
+    expect(report.findings[0].severity).toBe("owner_review");
+    expect(report.findings[0].detail).toContain("lodash");
+    expect(codes(compare(lock(), lock("'@evil/lodash@1.0.0'")))).toEqual(["lockfile_lookalike_name:@evil/lodash"]);
+  });
+  it("en ny versjon av et navn som fantes fra før, og vanlige navn, flagges ikke", () => {
+    expect(codes(compare(lock("lodahs@1.0.0"), lock("lodahs@2.0.0")))).toEqual([]);
+    expect(codes(compare(lock(), lock("lodash@4.17.21", "left-pad@1.3.0", "'@types/lodash@4.0.0'")))).toEqual([]);
   });
 });
 

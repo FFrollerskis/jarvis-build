@@ -3,6 +3,7 @@
 // Viktig: pnpm slår sammen `snapshots:`-oppføringen med `packages:`-oppføringen (`Object.assign(snapshot, packages[base])`). Felt en snapshot har utover det pnpm selv skriver (f.eks. `resolution` eller `version`), eller en
 // snapshot uten `packages:`-oppføring, ville derfor styre hva som lastes ned. Slike filer avvises (kaster), ikke bare flagges.
 import { posix } from "node:path";
+import { lookalikes } from "../../modules/self-modification/src/evolution/supply-chain.ts";
 import { SupplyFilesError, parseLockYaml, type LockNode } from "./lockfile-yaml.ts";
 import type { SupplyFinding } from "./supply-files.ts";
 
@@ -27,6 +28,8 @@ export interface LockEntry {
   versionField: string | null;
   /** Kanonisk tekst av det som avgjør hva som lastes ned (kun til sammenligning). */
   identity: string;
+  /** Navnene pakken selv oppgir som peers (`peerDependencies`/`peerDependenciesMeta`): bare disse kan få en verdi i en snapshot uten å være en ny avhengighet. */
+  peers: readonly string[];
 }
 
 export interface ImporterDep {
@@ -104,7 +107,11 @@ export function parseLockfile(text: string): ParsedLockfile {
       resolution: flatStrings(resolution),
       nameField: fieldText(entry.get("name")),
       versionField: fieldText(entry.get("version")),
-      identity: canonical([resolution, entry.get("name") ?? null, entry.get("version") ?? null])
+      identity: canonical([resolution, entry.get("name") ?? null, entry.get("version") ?? null]),
+      peers: ["peerDependencies", "peerDependenciesMeta"].flatMap((field) => {
+        const block = entry.get(field);
+        return block === undefined ? [] : [...mappingOf(block, `${field} i pakken ${show(key)}`).keys()];
+      })
     });
   }
 
@@ -162,8 +169,10 @@ export function classifyLockEntry(entry: Pick<LockEntry, "name" | "version" | "r
   return { registry: true, reason: "registry" };
 }
 
-/** Peer-suffikset påvirker ikke hvor en pakke hentes fra. */
-const withoutPeers = (version: string): string => (version.includes("(") ? version.slice(0, version.indexOf("(")) : version);
+/** Verdien peker på en mappe eller URL (`link:`, `file:`, `https:` ...), ikke på et registernavn. */
+const PROTOCOL = /^([a-z][a-z0-9+.-]*):/i;
+/** Peer-suffikset påvirker ikke hvor en pakke hentes fra. `link:` har aldri et suffiks: pnpm bruker HELE resten som sti (også med parenteser), så den kuttes aldri. */
+const withoutPeers = (version: string): string => (version.startsWith("link:") || !version.includes("(") ? version : version.slice(0, version.indexOf("(")));
 const trimSlash = (dir: string): string => dir.replace(/\/+$/, "");
 
 /** null = lovlig referanse; ellers en kode (aldri selve verdien, den kan være en URL). */
@@ -190,7 +199,7 @@ export function importerVersionProblem(importer: string, dep: ImporterDep, isWor
 function targetName(name: string, value: string): string {
   const core = withoutPeers(value);
   if (SEMVER.test(core)) return name;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(core)) return core;
+  if (PROTOCOL.test(core)) return core;
   const at = core.lastIndexOf("@");
   return at > 0 ? core.slice(0, at) : core;
 }
@@ -198,11 +207,26 @@ function targetName(name: string, value: string): string {
 /** En snapshot-verdi med protokoll (`link:`, `file:`, URL) er en mappe eller URL: bare arbeidsområdepakker er vanlige (stien leses fra lockfilens mappe). */
 function outsideWorkspace(value: string, isWorkspaceDir: (dir: string) => boolean): boolean {
   const core = withoutPeers(value);
-  const protocol = /^([a-z][a-z0-9+.-]*):/i.exec(core);
+  const protocol = PROTOCOL.exec(core);
   if (protocol === null) return false;
   if (protocol[1] !== "link" && protocol[1] !== "file") return true;
   const target = core.slice(protocol[0].length);
   return target.startsWith("/") || !isWorkspaceDir(trimSlash(posix.normalize(target)));
+}
+
+/** Hva hver pakkeversjon i basen avhang av (navn → målene: navnet selv for en versjon, ellers aliaset eller lenken) på tvers av snapshot-nøklene for `navn@versjon`, og alle aliaser som fantes. */
+function baseDependencies(before: ParsedLockfile | null): { byVersion: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>; aliases: ReadonlySet<string> } {
+  const byVersion = new Map<string, Map<string, Set<string>>>([...(before?.packages.keys() ?? [])].map((key) => [key, new Map()]));
+  const aliases = new Set<string>();
+  for (const [key, deps] of before?.snapshots ?? []) {
+    const names = byVersion.get(removeDepSuffix(key)) as Map<string, Set<string>>;
+    for (const [name, value] of deps) {
+      const target = targetName(name, value);
+      names.set(name, (names.get(name) ?? new Set<string>()).add(target));
+      if (target !== name && !PROTOCOL.test(target)) aliases.add(`${name}>${target}`);
+    }
+  }
+  return { byVersion, aliases };
 }
 
 export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLockfile | null, path: string, isWorkspaceDir: (dir: string) => boolean): { findings: SupplyFinding[]; added: string[]; removed: string[] } {
@@ -240,15 +264,30 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
     }
   }
 
+  const base = baseDependencies(before);
   for (const [key, deps] of after?.snapshots ?? []) {
     const old = before?.snapshots.get(key);
+    const version = removeDepSuffix(key);
+    const known = base.byVersion.get(version);
+    const peers = before?.packages.get(version)?.peers ?? [];
+    const redirect = (name: string, detail: string): void => review(`lockfile_snapshot_redirect:${key}:${name}`, detail);
     for (const [name, value] of deps) {
       const previous = old?.get(name);
       if (previous === value) continue;
-      const redirected = old !== undefined && targetName(name, value) !== (previous === undefined ? name : targetName(name, previous));
-      if (redirected) review(`lockfile_snapshot_redirect:${key}:${name}`, `${key} peker nå på en annen pakke for ${name}`);
-      else if (outsideWorkspace(value, isWorkspaceDir)) review(`lockfile_snapshot_redirect:${key}:${name}`, `${key} peker for ${name} på en mappe eller URL utenfor registeret og arbeidsområdet`);
+      const target = targetName(name, value);
+      if (old !== undefined && target !== (previous === undefined ? name : targetName(name, previous))) redirect(name, `${key} peker nå på en annen pakke for ${name}`);
+      else if (outsideWorkspace(value, isWorkspaceDir)) redirect(name, `${key} peker for ${name} på en mappe eller URL utenfor registeret og arbeidsområdet`);
+      else if (known !== undefined && !known.has(name) && !peers.includes(name)) review(`lockfile_snapshot_dependency_added:${key}:${name}`, `${key} får avhengigheten ${name} selv om pakkeversjonen ${version} er uendret (bare peers kan legges til)`);
+      else if (target !== name && !(known?.get(name)?.has(target) ?? false) && (PROTOCOL.test(target) ? (known?.has(name) ?? false) : !base.aliases.has(`${name}>${target}`))) redirect(name, `${key} får et alias eller en lenke for ${name} som ikke fantes før`);
     }
+  }
+
+  // Navnelikhet (samme sjekk som for package.json) på pakkenavn som er nye i lockfilen: også transitive pakker kan hete noe som ligner på en populær pakke.
+  const knownNames = new Set([...b.values()].map((entry) => entry.name));
+  for (const name of new Set(added.map((key) => (a.get(key) as LockEntry).name))) {
+    if (knownNames.has(name)) continue;
+    const hits = lookalikes(name);
+    if (hits.length > 0) review(`lockfile_lookalike_name:${name}`, `den nye pakken ${name} ligner på ${hits.join(", ")} (navnelikhet)`);
   }
   return { findings, added, removed };
 }
