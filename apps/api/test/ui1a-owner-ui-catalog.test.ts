@@ -247,6 +247,16 @@ describe("avledning: klasse, step-up, angrebarhet, tillit og bekreftelsesnivå f
     }
   });
 
+  it("feiltekster for domenekoder ved 404: kun på abonnementets radhandlinger og simuleringen, med kodene rutene svarer med (den ekte serveren bevises i flyttesten)", () => {
+    const own = surface.actions.filter((a) => a.error_texts !== undefined).map((a) => [a.id, Object.keys(a.error_texts ?? {})]).sort(([a], [b]) => String(a).localeCompare(String(b)));
+    expect(own).toEqual([
+      ["situations.simulate", ["situation_not_found"]],
+      ["situations.subscriptions.remove", ["subscription_not_found"]],
+      ["situations.subscriptions.set_enabled", ["subscription_not_found"]]
+    ]);
+    for (const action of surface.actions) for (const text of Object.values(action.error_texts ?? {})) expect(text.length > 0 && text.length <= 300, action.id).toBe(true);
+  });
+
   it("tilliten: modelltekst og kildetekst er `untrusted`, øvrige svar `internal`", () => {
     expect(byEndpoint("/situations/signals/assessments").output_trust).toBe("untrusted");
     expect(byEndpoint("/situations/signals/log").output_trust).toBe("untrusted");

@@ -16,7 +16,7 @@ let server: OwnerUiServer;
 
 const ID = {
   list: LIST_ID, subscribe: "situations.subscriptions.subscribe", toggle: "situations.subscriptions.set_enabled", remove: "situations.subscriptions.remove", quiet: "situations.quiet_bypass",
-  tuning: "situations.rule_tuning", feedback: "situations.feedback", reset: "situations.rule_tuning.reset"
+  tuning: "situations.rule_tuning", feedback: "situations.feedback", reset: "situations.rule_tuning.reset", simulate: "situations.simulate"
 } as const;
 const P = (suffix: string): string => `/situations/signals/${suffix}`;
 const FILTER = JSON.stringify({ entities: [{ entity_id: "binary_sensor.inngang", role: "door" }] });
@@ -261,6 +261,41 @@ describe("FLYT: kill switch og flagg mot den ekte serveren", () => {
     server.setKillSwitch("unreadable");
     const { page } = await openReady();
     expect(page.byId("lockdown").classList.contains("hidden")).toBe(false);
+  });
+
+  it.each(["active", "unreadable"] as const)("kill switch «%s» slås på ETTER at siden er lastet: neste skriving leser bremsen på nytt og krever skrevet tekst med advarsel", async (mode) => {
+    const { page } = await openReady();
+    expect(page.byId("lockdown").classList.contains("hidden")).toBe(true);
+    server.setKillSwitch(mode);
+    fillSubscribe(page);
+    submitForm(page, ID.subscribe);
+    await waitDialog(page);
+    expect(dialogState(page).typedShown).toBe(true);
+    expect(dialogState(page).lockdownShown).toBe(true);
+    expect(page.byId("lockdown").classList.contains("hidden")).toBe(false);
+    answerDialog(page, "cancel");
+    await page.waitFor(() => !dialogOpen(page) && !page.byId(`btn-${domId(ID.subscribe)}`).disabled, "siden er ledig");
+    expect(await subscriptionRows()).toEqual([]);
+  });
+
+  it("serverens egne domenekoder ved 404 vises med eierens tekst: et abonnement fjernet et annet sted og en ukjent situasjon, aldri «ruten finnes ikke»", async () => {
+    world.grants.set("flow-owner", world.grant());
+    expect((await world.call(server.base, P("subscriptions/subscribe"), "flow-owner", { source: "home_assistant", event_type: "door_open_too_long", filter: JSON.parse(FILTER) })).status).toBe(200);
+    const id = need((await subscriptionRows())[0], "raden").subscription_id;
+    const { page } = await openReady();
+    await page.waitFor(() => rowButton(page, ID.toggle, id) !== undefined, "raden vises");
+    expect((await world.call(server.base, P("subscriptions/remove"), "flow-owner", { subscription_id: id, confirm: true, confirm_subscription_id: id })).status).toBe(200);
+    clickRow(page, ID.toggle, id);
+    await waitDialog(page);
+    answerDialog(page, "ok");
+    await page.waitFor(() => messageOf(page, ID.toggle).startsWith("Ikke utført"), "avslått");
+    expect(messageOf(page, ID.toggle)).toContain("Abonnementet finnes ikke");
+    expect(messageOf(page, ID.toggle)).not.toContain("Ruten finnes ikke");
+    await page.waitFor(() => !dialogOpen(page) && !page.byId(`btn-${domId(ID.subscribe)}`).disabled, "siden er ledig");
+    setField(page, ID.simulate, "situation_id", "sit-finnes-ikke");
+    submitForm(page, ID.simulate);
+    await page.waitFor(() => resultText(page, ID.simulate).includes("Situasjonen finnes ikke"), "ukjent situasjon");
+    expect(resultText(page, ID.simulate)).not.toContain("Ruten finnes ikke");
   });
 
   it("flagg AV: katalogen gir 404 (siden sier «ikke aktivert»), ingen flate vises, og de eksisterende situasjonsrutene svarer identisk med og uten eierflaten", async () => {

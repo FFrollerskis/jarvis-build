@@ -432,7 +432,14 @@
       if (isPlainObject(raw.row_binding.when) && isText(raw.row_binding.when.key, 64) && isScalar(raw.row_binding.when.equals)) action.row_binding.when = { key: raw.row_binding.when.key, equals: raw.row_binding.when.equals };
     }
     if (isId(raw.preview_action)) action.preview_action = raw.preview_action;
+    action.error_texts = cleanErrorTexts(raw.error_texts);
     return action;
+  }
+  // Eierens tekster for rutens domenekoder (siden kjenner ingen domener selv): kun enkle koder som nøkler og korte tekster. Uten prototype, så en kode som «constructor» aldri treffer noe.
+  function cleanErrorTexts(raw) {
+    const out = Object.create(null);
+    if (isPlainObject(raw)) for (const key of Object.keys(raw)) if (/^[a-z][a-z0-9_]{0,63}$/.test(key) && isText(raw[key], 300)) out[key] = raw[key];
+    return out;
   }
   function cleanSurface(raw, dropped) {
     if (!isPlainObject(raw) || !isId(raw.id) || !Array.isArray(raw.actions)) { dropped.push("en flate uten gyldig id eller handlinger"); return null; }
@@ -788,9 +795,10 @@
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
   // Feilmeldinger: generelle (ikke hardkodet per rute), slik at nye step-up-krav og avvisninger senere vises riktig uten sideendring.
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
-  function failureMessage(res, body) {
+  function failureMessage(res, body, action) {
     const error = typeof body.error === "string" ? body.error : "";
     const reason = typeof body.reason === "string" ? body.reason : "";
+    const code = typeof body.code === "string" ? body.code : "";
     if (res.status === 403 && error === "step_up_required") {
       const code = shown(reason || "step_up_required", 120);
       const channel = /channel_([a-z]+)_not_allowed/.exec(code);
@@ -804,8 +812,17 @@
     if (res.status === 409 && error === "confirmation_required") return "Serveren krever skrevet bekreftelse (" + shown(reason || "confirmation_required", 120) + ").";
     if (res.status === 429) return "For mange forespørsler - vent litt og prøv igjen.";
     if (res.status === 503 && error === "effect_blocked") return "Stoppet av kill switch (" + shown(reason || "ukjent", 80) + "). Ingenting er utført.";
-    if (res.status === 404) return "Ruten finnes ikke (er flaten slått av på serveren?).";
-    if (res.status === 400) return "Ugyldig forespørsel" + (reason ? " (" + shown(reason, 120) + ")" : error ? " (" + shown(error, 120) + ")" : "") + ". Ingenting er utført.";
+    if (res.status === 404) {
+      // En domenekode (rad eller objekt som ikke finnes) er noe annet enn at selve ruten mangler (tjeneren svarer da kun `not_found`).
+      const missing = reason || error;
+      if (!missing || (error === "not_found" && !reason)) return "Ruten finnes ikke (er flaten slått av på serveren?).";
+      const own = action ? action.error_texts[missing] : undefined;
+      return own !== undefined ? shown(own, CLIP_ERROR) : "Finnes ikke (" + shown(missing, 120) + "). Ingenting er utført.";
+    }
+    if (res.status === 400) {
+      const detail = [reason || error, code].filter(Boolean).join(": ");
+      return "Ugyldig forespørsel" + (detail ? " (" + shown(detail, 120) + ")" : "") + ". Ingenting er utført.";
+    }
     return "Feilet (" + res.status + (error ? ": " + shown(error, 80) : "") + (reason ? ", " + shown(reason, 80) : "") + ").";
   }
   function explainThrown(err) {
@@ -873,7 +890,7 @@
       noteKillSwitch(body);
       if (res.ok && body.ok === true) { renderResult(area, surface, action, body); return true; }
       area.textContent = "";
-      area.appendChild(el("p", { class: "form-msg error", text: failureMessage(res, body) }));
+      area.appendChild(el("p", { class: "form-msg error", text: failureMessage(res, body, action) }));
     } catch (err) {
       area.textContent = "";
       area.appendChild(el("p", { class: "form-msg error", text: explainThrown(err) }));
@@ -1003,9 +1020,10 @@
           return;
         }
         const required = typed && typed.echo_key ? body[typed.echo_key + "_required"] : undefined;
-        if (attempt === 0 && res.status === 409 && body.error === "confirmation_required" && typeof required === "string" && required.length > 0) { serverTyped = required; setMessage(msg, "error", failureMessage(res, body)); continue; }
-        setMessage(msg, "error", "Ikke utført: " + failureMessage(res, body));
-        say("Ikke utført: " + failureMessage(res, body));
+        if (attempt === 0 && res.status === 409 && body.error === "confirmation_required" && typeof required === "string" && required.length > 0) { serverTyped = required; setMessage(msg, "error", failureMessage(res, body, action)); continue; }
+        const failure = "Ikke utført: " + failureMessage(res, body, action);
+        setMessage(msg, "error", failure);
+        say(failure);
         return;
       }
     } finally {

@@ -123,6 +123,8 @@ export interface OwnerSurfaceAction {
   readonly row_binding?: OwnerUiRowBinding;
   /** En lesehandling som viser tilstanden før/etter (avstemming etter et ukjent utfall). */
   readonly preview_action?: string;
+  /** Eierens tekst for rutens egne domenekoder ved 404 (nøkkelen er svarets `reason`, ellers `error`). Siden kjenner ingen domener selv, så uten en tekst her viser den kun koden. */
+  readonly error_texts?: Readonly<Record<string, string>>;
 }
 
 export interface OwnerUiSection {

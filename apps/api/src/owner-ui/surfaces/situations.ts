@@ -85,7 +85,12 @@ interface Presentation {
   readonly preview_action?: string;
   /** Skrevet bekreftelse når ruten selv ikke har et `confirm_*`-felt: feltet eieren må skrive (kun klientside). */
   readonly typed_field?: string;
+  /** Tekster for rutens domenekoder ved 404 (rutetabellens egne koder; se `situation-signal-routes.ts`). */
+  readonly error_texts?: Readonly<Record<string, string>>;
 }
+
+const SUBSCRIPTION_GONE: Readonly<Record<string, string>> = { subscription_not_found: "Abonnementet finnes ikke (det kan allerede være fjernet). Oppdater listen under «Abonnementer»." };
+const SITUATION_UNKNOWN: Readonly<Record<string, string>> = { situation_not_found: "Situasjonen finnes ikke. Kontroller id-en (du finner den i signalloggen)." };
 
 const SECTIONS: readonly { readonly id: string; readonly title_no: string; readonly description_no: string }[] = [
   { id: "status", title_no: "Status", description_no: "Hendelsesløperen: i gang eller ikke, og hva siste tikk gjorde (tellere, aldri innhold)." },
@@ -129,12 +134,12 @@ function presentations(spaces: readonly OwnerUiSpace[]): Readonly<Record<string,
       result: { view: "detail", path: "data" }
     },
     set_subscription_enabled: {
-      section: "subscriptions", label_no: "Slå av/på", description_no: "Slå ett abonnement av eller på.", preview_action: "situations.subscriptions.list", row_binding: subscriptionRow,
+      section: "subscriptions", label_no: "Slå av/på", description_no: "Slå ett abonnement av eller på.", preview_action: "situations.subscriptions.list", row_binding: subscriptionRow, error_texts: SUBSCRIPTION_GONE,
       fields: [idField("subscription_id", "Abonnements-id", 200, true), { name: "enabled", kind: "boolean", label_no: "På", required: true, default_from_row: { key: "enabled", negate: true } }],
       result: { view: "detail", path: "data" }
     },
     remove_subscription: {
-      section: "subscriptions", label_no: "Fjern", description_no: "Fjern ett abonnement. Situasjonene og loggen består. Du må skrive abonnementets id for å bekrefte.", preview_action: "situations.subscriptions.list", row_binding: subscriptionRow,
+      section: "subscriptions", label_no: "Fjern", description_no: "Fjern ett abonnement. Situasjonene og loggen består. Du må skrive abonnementets id for å bekrefte.", preview_action: "situations.subscriptions.list", row_binding: subscriptionRow, error_texts: SUBSCRIPTION_GONE,
       fields: [idField("subscription_id", "Abonnements-id", 200, true)],
       result: { view: "detail", path: "data" }
     },
@@ -165,7 +170,7 @@ function presentations(spaces: readonly OwnerUiSpace[]): Readonly<Record<string,
       }
     },
     get_situation_simulation: {
-      section: "simulation", label_no: "Kjør simulering", description_no: "Kontrafaktisk simulering over registrerte hendelser. Ingen sideeffekt; bevis med antakelser og forbehold.",
+      section: "simulation", label_no: "Kjør simulering", description_no: "Kontrafaktisk simulering over registrerte hendelser. Ingen sideeffekt; bevis med antakelser og forbehold.", error_texts: SITUATION_UNKNOWN,
       fields: [idField("situation_id", "Situasjons-id", 200, true)],
       result: { view: "detail", path: "data" }
     },
@@ -240,7 +245,8 @@ function actionOf(path: string, spec: RouteSpec, tools: readonly OwnerUiToolMeta
     ...(mode === "write" ? { rollback_no: meta.rollback_procedure } : {}),
     destructive, confirm: confirmLevel(mode, meta.capability_class, destructive), ...(mode === "write" && typed !== undefined ? { typed_confirm: typed } : {}),
     idempotency_key: false, output_trust: untrusted ? "untrusted" : "internal", result: present.result,
-    ...(present.row_binding !== undefined ? { row_binding: present.row_binding } : {}), ...(present.preview_action !== undefined ? { preview_action: present.preview_action } : {})
+    ...(present.row_binding !== undefined ? { row_binding: present.row_binding } : {}), ...(present.preview_action !== undefined ? { preview_action: present.preview_action } : {}),
+    ...(present.error_texts !== undefined ? { error_texts: present.error_texts } : {})
   };
 }
 

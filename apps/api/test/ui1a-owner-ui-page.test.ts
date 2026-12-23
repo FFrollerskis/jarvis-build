@@ -1330,6 +1330,76 @@ describe("«UTFALL UKJENT» OVERLEVER OMTEGNING OG EN MISLYKKET OPPFRISKNING: me
   });
 });
 
+describe("DOMENENES EGNE FEIL: 404 med en domenekode er ikke «ruten finnes ikke», og 400 viser koden", () => {
+  const simulate = (page: PageHarness): void => { setField(page, ID.simulate, "situation_id", "sit-ukjent"); submitForm(page, ID.simulate); };
+
+  it.each([
+    ["Slå av/på", ID.toggle],
+    ["Fjern", ID.remove]
+  ])("«%s» på et abonnement som er borte: eierens tekst fra katalogen, ingen lås og ingen «ruten finnes ikke»", async (_name, actionId) => {
+    const b = await ready({ subs: [subRow(1)] });
+    b.server.subs.splice(0); // fjernet et annet sted
+    clickRow(b.page, actionId, "sub-1");
+    await confirmWrite(b.page, "ok", actionId === ID.remove ? "sub-1" : undefined);
+    await b.page.waitFor(() => messageOf(b.page, actionId).startsWith("Ikke utført"), "avvist");
+    const text = messageOf(b.page, actionId);
+    expect(text).toContain("Abonnementet finnes ikke");
+    expect(text).not.toContain("Ruten finnes ikke");
+    expect(unlockButtons(b.page).length).toBe(0);
+  });
+
+  it("simulering av en ukjent situasjon: eierens tekst i resultatflaten, ikke «ruten finnes ikke»", async () => {
+    const b = await ready({ override: (call) => (call.path === P("simulate") ? { status: 404, body: { error: "not_found", reason: "situation_not_found" } } : undefined) });
+    simulate(b.page);
+    await resultHas(b.page, ID.simulate, "Situasjonen finnes ikke");
+    expect(b.page.byId(`res-${domId(ID.simulate)}`).textContent).not.toContain("Ruten finnes ikke");
+  });
+
+  it.each([
+    ["kode i `error`", { error: "noe_not_found" }, "Finnes ikke (noe_not_found). Ingenting er utført."],
+    ["kode i `reason`", { error: "not_found", reason: "annet_not_found" }, "Finnes ikke (annet_not_found). Ingenting er utført."],
+    ["prototypenavn", { error: "constructor" }, "Finnes ikke (constructor). Ingenting er utført."],
+    ["tom kropp", {}, "Ruten finnes ikke (er flaten slått av på serveren?)."],
+    ["kun ruten mangler", { error: "not_found", request_id: "r-1" }, "Ruten finnes ikke (er flaten slått av på serveren?)."]
+  ])("404 uten egen tekst (%s) sier hva som mangler", async (_name, body, expected) => {
+    const b = await ready({ override: (call) => (call.path === P("simulate") ? { status: 404, body } : undefined) });
+    simulate(b.page);
+    await resultHas(b.page, ID.simulate, expected);
+  });
+
+  it("400 viser serverens kode sammen med feilen (begge som ubetrodd, vasket og avkortet tekst)", async () => {
+    let code = "source_unknown";
+    const b = await ready({ override: (call) => (call.path === SUBSCRIBE ? { status: 400, body: { error: "subscription_invalid", code } } : undefined) });
+    await subscribeAndConfirm(b.page);
+    await b.page.waitFor(() => messageOf(b.page, ID.subscribe).startsWith("Ikke utført"), "avvist");
+    expect(messageOf(b.page, ID.subscribe)).toBe("Ikke utført: Ugyldig forespørsel (subscription_invalid: source_unknown). Ingenting er utført.");
+    code = `filter_invalid:${String.fromCodePoint(0x202e)}${"q".repeat(500)}`;
+    await idle(b.page);
+    await subscribeAndConfirm(b.page);
+    await b.page.waitFor(() => messageOf(b.page, ID.subscribe).includes("filter_invalid"), "avvist igjen");
+    const text = messageOf(b.page, ID.subscribe);
+    expect(text).toContain("[avkortet]");
+    expect(text.includes(String.fromCodePoint(0x202e))).toBe(false);
+    expect(text.length).toBeLessThan(600);
+  });
+
+  it("katalogens feiltekster vaskes: ugyldige nøkler og verdier droppes, og siden viser da koden", async () => {
+    const catalog = mutated((c) => {
+      actionIn(c, ID.simulate)["error_texts"] = { "IKKE EN KODE": "a", situation_not_found: 7, kort_nok: "b".repeat(301), gyldig: "Gyldig tekst." };
+    });
+    let body: Record<string, unknown> = { error: "not_found", reason: "situation_not_found" };
+    const b = await ready({ catalog, override: (call) => (call.path === P("simulate") ? { status: 404, body } : undefined) });
+    simulate(b.page);
+    await resultHas(b.page, ID.simulate, "Finnes ikke (situation_not_found).");
+    body = { error: "kort_nok" };
+    simulate(b.page);
+    await resultHas(b.page, ID.simulate, "Finnes ikke (kort_nok).");
+    body = { error: "gyldig" };
+    simulate(b.page);
+    await resultHas(b.page, ID.simulate, "Gyldig tekst.");
+  });
+});
+
 describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tekst består", () => {
   /** Tegnene bygges av kodepunkter, så kildefilen har aldri et skjult tegn selv: taggtegn, variasjonsvelgere, linje- og avsnittsskille, nullbredde, retning, fyllere og andre «Default_Ignorable». */
   const HIDDEN_CODES = [0x00, 0x08, 0x7f, 0x85, 0x9f, 0xad, 0x061c, 0x115f, 0x17b4, 0x180e, 0x200b, 0x200d, 0x200e, 0x2028, 0x2029, 0x202e, 0x2063, 0x3164, 0xfe0e, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0x1d173, 0xe0001, 0xe0041, 0xe007f, 0xe0100];
