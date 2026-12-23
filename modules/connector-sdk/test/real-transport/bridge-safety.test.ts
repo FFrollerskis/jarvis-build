@@ -116,6 +116,33 @@ describe("broen nekter alt som ikke er en produksjonstransport bak en ekte gatew
     expect(await refusal({ ...config, gateway: subclass })).toBe("gateway_not_real");
   });
 
+  const canned = async (): Promise<{ data: JsonValue }> => ({ data: {} });
+  const cannedExecute = async (): Promise<ToolResult> => ({ ok: true, data: { canned: true } }) as unknown as ToolResult;
+
+  it.each<[string, () => object]>([
+    ["en Proxy rundt den ekte transporten", () => new Proxy(new GithubTransport(), {})],
+    ["en Proxy som bytter ut invoke", () => new Proxy(new GithubTransport(), { get: (target, key, receiver) => (key === "invoke" ? canned : Reflect.get(target, key, receiver)) })],
+    ["en Object.create-instans med egen invoke", () => Object.create(GithubTransport.prototype, { invoke: { value: canned } }) as object],
+    ["en ekte instans med overstyrt invoke", () => Object.assign(new GithubTransport(), { invoke: canned })]
+  ])("%s er ikke produksjonstransporten", async (_label, make) => {
+    const config = baseConfig();
+    const transport = make();
+    const definitions = config.definitions.map((d) => (d.action === "read_issues" ? ({ ...d, transport } as ToolDefinition) : d));
+    expect(await refusal({ ...config, definitions, gateway: stubGateway(definitions) })).toBe("transport_not_production:github.read_issues");
+  });
+
+  it.each<[string, (real: ToolGateway) => object]>([
+    ["en Proxy rundt den ekte gatewayen", (real) => new Proxy(real, {})],
+    ["en Object.create-instans med egen execute og get", (real) => Object.create(ToolGateway.prototype, { execute: { value: cannedExecute }, get: { value: real.get.bind(real) } }) as object],
+    ["en ekte instans med overstyrt execute", (real) => Object.assign(real, { execute: cannedExecute })],
+    ["en ekte instans med overstyrt get", (real) => Object.assign(real, { get: ToolGateway.prototype.get.bind(real) })],
+    ["en ekte instans med overstyrt intern metode", (real) => Object.assign(real, { setHealth: () => undefined })]
+  ])("%s er ikke en ekte gateway", async (_label, make) => {
+    const config = baseConfig();
+    const gateway = make(stubGateway(config.definitions)) as ToolGateway;
+    expect(await refusal({ ...config, gateway })).toBe("gateway_not_real");
+  });
+
   it("definisjoner som ikke er registrert i gatewayen (identitet), og handlinger uten definisjon eller eksempelparametre", async () => {
     const config = baseConfig();
     expect(await refusal({ ...config, gateway: stubGateway([]) })).toMatch(/^definition_not_registered:/);

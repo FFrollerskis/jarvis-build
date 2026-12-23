@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { types } from "node:util";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { CloudflareTransport, GithubTransport, ToolGateway, isUnknownOutcomeReason, type ToolDefinition, type ToolExecuteRequest } from "@jarvis/tool-gateway";
 import type { ConnectorManifest } from "../manifest.ts";
@@ -131,12 +132,16 @@ export type TransportClass = abstract new (...args: never[]) => object;
 
 /**
  * De ekte produksjonstransportene broen kan merke `real_transport` for (identitet, ikke `instanceof` mot en klasse kalleren selv oppgir): en kaller velger blant dem i `transportClasses`, men kan ikke utvide listen. En ny connector
- * som skal få `real_transport`-bevis føres inn her, i produksjonskoden, ikke i en test. Merket (`provenance.ts`) betyr «den ekte transporten bak den ekte gatewayen», og skal ikke kunne gis til en stubb.
+ * som skal få `real_transport`-bevis føres inn her, i produksjonskoden, ikke i en test. Merket (`provenance.ts`) betyr «den ekte transporten bak den ekte gatewayen»; `isExactInstance` under stenger de kjente måtene å gi det til en stubb.
  */
 const PRODUCTION_TRANSPORT_CLASSES: readonly TransportClass[] = [GithubTransport, CloudflareTransport];
 
-/** Nøyaktig en instans av `cls`: prototypen er `cls.prototype` (ikke en subklasse som kan overstyre atferd, og ikke et objekt som bare har en `constructor`-egenskap). */
-const isExactInstance = (value: unknown, cls: { readonly prototype: object }): boolean => typeof value === "object" && value !== null && Object.getPrototypeOf(value) === cls.prototype;
+/**
+ * Nøyaktig en instans av `cls`, uten forkledning: prototypen er `cls.prototype` (ikke en subklasse, og ikke et objekt som bare har en `constructor`-egenskap), verdien er ingen `Proxy`, og ingen EGEN egenskap skygger et medlem av klassen
+ * (`Object.assign(new X(), { invoke })`, `Object.create(X.prototype, { execute: … })`). En billig sjekk ved oppbygging, ikke en sikkerhetsgrense: den ser ikke en endret prototype, en metode byttet ut etter at broen er bygd, eller en ekte instans med falske avhengigheter.
+ */
+const isExactInstance = (value: unknown, cls: { readonly prototype: object }): boolean =>
+  typeof value === "object" && value !== null && !types.isProxy(value) && Object.getPrototypeOf(value) === cls.prototype && !Object.getOwnPropertyNames(value).some((name) => name in cls.prototype);
 
 /** Et endepunkt verdenen tjenes på, som vert og port slik `URL` normaliserer dem (liten bokstav, standardporten utelatt). */
 interface Endpoint { readonly host: string; readonly port: string }
