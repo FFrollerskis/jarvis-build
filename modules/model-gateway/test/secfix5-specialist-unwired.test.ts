@@ -2,51 +2,83 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import ts from "typescript";
 
 /**
  * WP-SECFIX5 (P7): `delegate_code_task` (spesialist-delegeringen, `specialist-delegation.ts`) forblir UTEN kaller. Det nøstede sky-kallet bruker en hardkodet PUBLIC-sensitivitet og går utenom `paid_models_allowed`/Policy Gateway
  * (JARVIS-035, fryst av remedieringen D-355) - hver ny kaller åpner en vei som ikke bærer taint, bekreftelse eller sensitivitet videre. De eksisterende vaktene dekker bare `main.ts`/`worker-main.ts` (`check-containment`) og `main.ts` (`d355-specialist-delegation-wiring`);
- * denne dekker ALLE `src`-trær (apps, modules, packages), og er en statisk, deterministisk kontroll (ingen avhengighet av prompttekst).
+ * denne dekker ALLE kodemapper (`src` og `scripts` i hver pakke under `apps`, `modules` og `packages`, samt `ops/`), og er en statisk, deterministisk kontroll (ingen avhengighet av prompttekst). Kildene leses med TypeScript-parseren (ikke regex): kommentarer finnes ikke i treet, og
+ * kommentartegn inne i en streng skjuler ingenting.
  *
- * Regelen: bortsett fra selve definisjonsfilen og den rene re-eksporten i `modules/model-gateway/src/index.ts` skal INGEN kildefil (kommentarer strippet) nevne `createSpecialistDelegationExecutor`, `SPECIALIST_DELEGATION_TOOLS`, `DELEGATE_CODE_TASK_TOOL_NAME`
+ * Regelen: bortsett fra selve definisjonsfilen og den rene re-eksporten i `modules/model-gateway/src/index.ts` skal INGEN kildefil nevne `createSpecialistDelegationExecutor`, `SPECIALIST_DELEGATION_TOOLS`, `DELEGATE_CODE_TASK_TOOL_NAME`
  * eller importere `specialist-delegation`. En kaller kan KUN tillates ved å føre den opp i `ALLOWED_CALLERS` under (en bevisst endring i denne testen, synlig i review), og en tillatt kaller MÅ gå gjennom `MeshToolExecutor`
  * (modulen skal «komponeres SAMMEN MED» den, aldri i stedet for den - se filhodet i `specialist-delegation.ts`).
  */
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const SRC_PARENTS = ["apps", "modules", "packages"];
+const CODE_DIRS = ["src", "scripts"];
 const DEFINITION = "modules/model-gateway/src/specialist-delegation.ts";
 const REEXPORT = "modules/model-gateway/src/index.ts";
+/** Vaktskript som LISTER navnene som forbudte (kun som strenger, aldri som identifikatorer). */
+const GUARD_FILES: readonly string[] = ["ops/security/check-containment.mjs"];
 /** Tom ved beslutning (D-355 er fryst). En kaller føres opp her KUN etter en ny, navngitt beslutning der delegeringen er policy-/budsjettstyrt. */
 const ALLOWED_CALLERS: readonly string[] = [];
 
-const REFERENCES: ReadonlyArray<RegExp> = [/\bcreateSpecialistDelegationExecutor\b/, /\bSPECIALIST_DELEGATION_TOOLS\b/, /\bDELEGATE_CODE_TASK_TOOL_NAME\b/, /specialist-delegation/];
-
-/** Strips line and block comments (naive but sufficient for a reference check: a mention in a comment is not a caller). */
-export function stripComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((line) => line.replace(/(^|[^:"'`])\/\/.*$/, "$1")).join("\n");
-}
+const REFERENCE = /\b(createSpecialistDelegationExecutor|SPECIALIST_DELEGATION_TOOLS|DELEGATE_CODE_TASK_TOOL_NAME)\b|specialist-delegation/;
 
 export interface SourceFile { path: string; text: string }
+
+interface Reference { node: ts.Node; name: string; literal: boolean }
+
+const scriptKind = (path: string): ts.ScriptKind => (/\.(js|mjs|cjs)$/.test(path) ? ts.ScriptKind.JS : path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+
+/** Alle navnehenvisninger i koden (identifikatorer og strenger/mønstre), pluss om `MeshToolExecutor` nevnes. */
+function scan(file: SourceFile): { refs: Reference[]; usesExecutor: boolean } {
+  const source = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true, scriptKind(file.path));
+  const refs: Reference[] = [];
+  let usesExecutor = false;
+  const visit = (node: ts.Node): void => {
+    const literal = ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node);
+    if (ts.isIdentifier(node) || literal) {
+      const text = (node as ts.Identifier | ts.LiteralLikeNode).text;
+      if (text === "MeshToolExecutor") usesExecutor = true;
+      const match = REFERENCE.exec(text);
+      if (match) refs.push({ node, name: match[0], literal });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { refs, usesExecutor };
+}
+
+/** Står henvisningen inne i en `export ... from "./specialist-delegation.ts"`? */
+function inPureReexport(node: ts.Node): boolean {
+  for (let current: ts.Node | undefined = node; current; current = current.parent) {
+    if (ts.isExportDeclaration(current)) return current.moduleSpecifier !== undefined && ts.isStringLiteral(current.moduleSpecifier) && current.moduleSpecifier.text === "./specialist-delegation.ts";
+  }
+  return false;
+}
 
 /** Returns one message per violation. `files` use forward-slash paths relative to the repo root. */
 export function findSpecialistViolations(files: ReadonlyArray<SourceFile>, allowed: readonly string[] = ALLOWED_CALLERS): string[] {
   const violations: string[] = [];
   for (const file of files) {
     if (file.path === DEFINITION) continue;
-    const code = stripComments(file.text);
-    const refs = REFERENCES.filter((re) => re.test(code));
-    if (refs.length === 0) continue;
+    const { refs, usesExecutor } = scan(file);
+    const code = GUARD_FILES.includes(file.path) ? refs.filter((r) => !r.literal) : refs;
+    if (code.length === 0) continue;
+    const names = [...new Set(code.map((r) => r.name))].join(", ");
     if (file.path === REEXPORT) {
-      // kun den rene re-eksporten (`export * from "./specialist-delegation.ts"`): ingen kall, ingen import til eget bruk
-      const stray = code.split("\n").filter((l) => REFERENCES.some((re) => re.test(l)) && !/^\s*export\s+(\*|\{[^}]*\})\s+from\s+["']\.\/specialist-delegation\.ts["'];?\s*$/.test(l));
-      if (stray.length > 0) violations.push(`${file.path}: mer enn en ren re-eksport av specialist-delegation (${stray[0]!.trim().slice(0, 80)})`);
+      // kun den rene re-eksporten: ingen kall, ingen import til eget bruk
+      const stray = code.filter((r) => !inPureReexport(r.node));
+      if (stray.length > 0) violations.push(`${file.path}: mer enn en ren re-eksport av specialist-delegation (${stray[0]!.name})`);
       continue;
     }
     if (!allowed.includes(file.path)) {
-      violations.push(`${file.path}: kaller/importerer spesialist-delegeringen (${refs.map((r) => r.source).join(", ")}) - den skal forbli uten kaller (D-355 fryst, JARVIS-035); en kaller krever en ny beslutning og en oppføring i ALLOWED_CALLERS`);
+      violations.push(`${file.path}: kaller/importerer spesialist-delegeringen (${names}) - den skal forbli uten kaller (D-355 fryst, JARVIS-035); en kaller krever en ny beslutning og en oppføring i ALLOWED_CALLERS`);
       continue;
     }
-    if (!/\bMeshToolExecutor\b/.test(code)) violations.push(`${file.path}: en tillatt kaller må gå gjennom MeshToolExecutor, men nevner den ikke`);
+    if (!usesExecutor) violations.push(`${file.path}: en tillatt kaller må gå gjennom MeshToolExecutor, men nevner den ikke`);
   }
   return violations;
 }
@@ -65,24 +97,27 @@ function collectRealSources(): SourceFile[] {
   const files: SourceFile[] = [];
   for (const parent of SRC_PARENTS) {
     for (const pkg of readdirSync(join(ROOT, parent))) {
-      const src = join(ROOT, parent, pkg, "src");
-      try { if (statSync(src).isDirectory()) listSources(src, files); } catch { /* pakken har ingen src */ }
+      for (const sub of CODE_DIRS) {
+        const dir = join(ROOT, parent, pkg, sub);
+        try { if (statSync(dir).isDirectory()) listSources(dir, files); } catch { /* pakken har ingen slik mappe */ }
+      }
     }
   }
+  listSources(join(ROOT, "ops"), files);
   return files;
 }
 
-describe("P7: delegate_code_task forblir uten kaller (statisk vakt over alle src-trær)", () => {
-  it("den ekte kildekoden: ingen fil utenom definisjonen og den rene re-eksporten nevner spesialist-delegeringen, og vakten ser faktisk alle src-trærne", () => {
+describe("P7: delegate_code_task forblir uten kaller (statisk vakt over alle kodemapper)", () => {
+  it("den ekte kildekoden: ingen fil utenom definisjonen og den rene re-eksporten nevner spesialist-delegeringen, og vakten ser faktisk alle kodemappene", () => {
     const files = collectRealSources();
     // vakten ser faktisk koden (ellers ville en tom skanning gitt et falskt «grønt»)
     expect(files.length).toBeGreaterThan(300);
-    for (const must of [DEFINITION, REEXPORT, "apps/api/src/main.ts", "apps/api/src/conversation.ts", "modules/tool-gateway/src/mesh-bridge.ts", "packages/contracts/src/index.ts"]) {
+    for (const must of [DEFINITION, REEXPORT, "apps/api/src/main.ts", "apps/api/src/conversation.ts", "modules/tool-gateway/src/mesh-bridge.ts", "packages/contracts/src/index.ts", "apps/api/scripts/bo11-live.ts", "modules/core/scripts/check-schema-classes.ts", "packages/contracts/scripts/program-index.ts", ...GUARD_FILES]) {
       expect(files.some((f) => f.path === must), must).toBe(true);
     }
     expect(findSpecialistViolations(files)).toEqual([]);
     expect(ALLOWED_CALLERS).toEqual([]);
-  });
+  }, 90_000);
 
   it("re-eksporten i index.ts er ren (kun `export ... from ./specialist-delegation.ts`)", () => {
     const index = readFileSync(join(ROOT, REEXPORT), "utf8");
@@ -118,6 +153,23 @@ describe("P7: delegate_code_task forblir uten kaller (statisk vakt over alle src
       const text = ['// createSpecialistDelegationExecutor er fryst (D-355)', "/* SPECIALIST_DELEGATION_TOOLS", " * DELEGATE_CODE_TASK_TOOL_NAME */", "const x = 1; // specialist-delegation"].join("\n");
       expect(findSpecialistViolations([file("apps/api/src/main.ts", text)])).toEqual([]);
       expect(findSpecialistViolations([file("apps/api/src/main.ts", "const x = 1;")])).toEqual([]);
+    });
+
+    it("kommentartegn inne i en streng skjuler ikke en henvisning som står i koden", () => {
+      for (const text of [
+        'const a = "/*";\ncreateSpecialistDelegationExecutor(model);\nconst b = "*/";',
+        'const u = "a//b"; const e = createSpecialistDelegationExecutor(model);',
+        'const t = `x ${createSpecialistDelegationExecutor(model)} y`;'
+      ]) {
+        expect(findSpecialistViolations([file("apps/api/src/ny-kaller.ts", text)]), text).toHaveLength(1);
+      }
+    });
+
+    it("en vaktfil får bare NEVNE navnene som strenger: en identifikator eller et kall er fortsatt et brudd", () => {
+      const guard = GUARD_FILES[0]!;
+      expect(findSpecialistViolations([file(guard, 'const forbidden = ["SPECIALIST_DELEGATION_TOOLS", "createSpecialistDelegationExecutor"];')])).toEqual([]);
+      expect(findSpecialistViolations([file(guard, "createSpecialistDelegationExecutor(model);")])).toHaveLength(1);
+      expect(findSpecialistViolations([file("ops/security/annet.mjs", 'const forbidden = ["SPECIALIST_DELEGATION_TOOLS"];')])).toHaveLength(1);
     });
 
     it("definisjonsfilen er unntatt, og re-eksporten i index.ts er bare ok når den er ren", () => {
