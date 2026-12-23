@@ -63,6 +63,11 @@ function startDaily(job: string, reader: BrakeReader | undefined, run: () => Pro
   return { calls: () => calls, stop };
 }
 const closed = (job: string): Promise<void> => vi.waitFor(async () => { expect((await rowOf(job))?.completed_at).toBeInstanceOf(Date); }, { timeout: 8000 });
+/**
+ * Venter til ingen spørring fra app-poolen er i gang eller i kø. `clearInterval` stanser bare nye tikk: et claim som alt står i køen (maskin under last) ville ellers kjørt ETTER at neste test har tømt
+ * `scheduler_state` og slått bremsen PÅ, og bokført en jobb den testen ikke startet.
+ */
+const drained = (): Promise<void> => vi.waitFor(() => { expect(db.appPool.waitingCount + db.appPool.totalCount - db.appPool.idleCount).toBe(0); }, { timeout: 8000, interval: 20 });
 
 beforeAll(async () => {
   db = await startH0Db("sfx4bdaily");
@@ -79,6 +84,7 @@ afterEach(async () => {
   logSpy.mockRestore();
   vi.restoreAllMocks();
   for (const close of open.splice(0)) await close();
+  await drained();
   await setBrake(false);
 });
 
