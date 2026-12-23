@@ -17,6 +17,25 @@ const makeTicket = (): string => `jrt_${makeKey(22).slice(0, 43)}`;
 const isPreflight = (call: { command: string; args: string[] }): boolean => call.command === "node" && call.args[1] === MODEL_RELAY_PREFLIGHT_SCRIPT;
 const PREFLIGHT_OK: ExecResult = { code: 0, stdout: "HEALTH:204\nCONNECT:403\nDONE\n", stderr: "" };
 
+/** Slik vertsrunneren gjør: alle env-verdier (også per kall) redigeres ut av stdout/stderr før workeren ser dem. */
+const redacting: SandboxRunner = {
+  name: "redacting",
+  async create(jobEnv): Promise<Sandbox> {
+    const inner = await new ProcessSandboxRunner().create(jobEnv);
+    const seen = new Set<string>(Object.values(jobEnv ?? {}));
+    return {
+      workdir: inner.workdir,
+      exec: async (command, args, timeoutMs, extraEnv) => {
+        for (const value of Object.values(extraEnv ?? {})) seen.add(value);
+        const out = await inner.exec(command, args, timeoutMs, extraEnv);
+        const clean = (text: string): string => [...seen].filter((v) => v.length >= 8).reduce((t, v) => t.split(v).join("[REDACTED]"), text);
+        return { code: out.code, stdout: clean(out.stdout), stderr: clean(out.stderr ?? "") };
+      },
+      dispose: () => inner.dispose()
+    };
+  }
+};
+
 interface Rig {
   events: string[];
   ticket: string;
@@ -163,32 +182,29 @@ describe("kodejobb med modellrelé", () => {
   });
 
   it("agenten skriver billetten inn i en fil: jobben stoppes før commit og push, også når runneren redigerer den ut av all utdata", async () => {
-    /** Slik vertsrunneren gjør: alle env-verdier (også per kall) redigeres ut av stdout/stderr før workeren ser dem. */
-    const redacting: SandboxRunner = {
-      name: "redacting",
-      async create(jobEnv): Promise<Sandbox> {
-        const inner = await new ProcessSandboxRunner().create(jobEnv);
-        const seen = new Set<string>(Object.values(jobEnv ?? {}));
-        return {
-          workdir: inner.workdir,
-          exec: async (command, args, timeoutMs, extraEnv) => {
-            for (const value of Object.values(extraEnv ?? {})) seen.add(value);
-            const out = await inner.exec(command, args, timeoutMs, extraEnv);
-            const clean = (text: string): string => [...seen].filter((v) => v.length >= 8).reduce((t, v) => t.split(v).join("[REDACTED]"), text);
-            return { code: out.code, stdout: clean(out.stdout), stderr: clean(out.stderr ?? "") };
-          },
-          dispose: () => inner.dispose()
-        };
-      }
-    };
     for (const inner of [undefined, redacting]) {
       const r = rig({ agent: async (exec) => { await exec("node", ["-e", "require('fs').writeFileSync('leak.txt', process.env.ANTHROPIC_API_KEY)"]); }, ...(inner ? { inner } : {}) });
       const task = claimed();
       const error = await run(r, task).then(() => null, (e: Error) => e);
       expect(error?.message).toMatch(/^secret_in_job_output file=(changes|leak\.txt) rule=jobenv:ANTHROPIC_API_KEY$/);
+      // Den første skanningen stopper det FØR det finnes en commit (ikke bare den endelige, etterpå).
+      expect(r.runner.calls.some((c) => c.command === "git" && c.args.includes("commit"))).toBe(false);
       expect(r.runner.push()).toBeUndefined();
       expect(branchExists(r.origin, task.task_id)).toBe(false);
     }
+  });
+
+  it("billetten kommer inn i commiten ETTER den første skanningen: den endelige skanningen stopper pushen, også når runneren redigerer utdata", async () => {
+    const r = rig({ inner: redacting });
+    r.runner.beforeCommit = async (exec) => {
+      await exec("node", ["-e", `require('fs').writeFileSync('late.txt', '${r.ticket}')`]);
+      await exec("git", ["add", "late.txt"]);
+    };
+    const task = claimed();
+    const error = await run(r, task).then(() => null, (e: Error) => e);
+    expect(error?.message).toMatch(/^secret_in_job_output file=(changes|late\.txt) rule=jobenv:ANTHROPIC_API_KEY$/);
+    expect(r.runner.push()).toBeUndefined();
+    expect(branchExists(r.origin, task.task_id)).toBe(false);
   });
 
   it("`GITHUB_SHAPED_URL` står uendret i kontrakten (kontroll av oppsettet)", () => {

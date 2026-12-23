@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -9,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type GatewayOptions } from "@jarvis/model-gateway";
+import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type GatewayOptions, type JobRelayJob } from "@jarvis/model-gateway";
 import { AnthropicAdapter } from "@jarvis/provider-adapters";
 import { JobModelRelay, createJobModelRelayFromEnv, jobModelRelayConfigFromEnv, type JobModelRelayConfig, type JobModelRelayDeps } from "../src/job-model-relay.ts";
 
@@ -181,6 +182,52 @@ describe("billetten", () => {
     await t.close();
     expect((await health({ "x-api-key": t.ticket })).status).toBe(401);
     expect(seen).toHaveLength(0);
+  });
+  it("uleselig nødbremse feiler lukket: ingen billett, og et kall på en eksisterende billett nektes uten å nå leverandøren", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    r.brake.isActiveDurable = async () => { throw new Error("db"); };
+    await expect(openTicket(r)).rejects.toThrow("job_model_relay_refused:kill_switch_unreadable");
+    const answer = await call(r.port, messages(t.ticket));
+    expect([answer.status, errorOf(answer).message]).toEqual([403, "jarvis_relay:kill_switch_unreadable"]);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("billetten lagres kun hashet: verken nøklene eller innholdet i tabellen inneholder billetten", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    const grants = (r.relay as unknown as { grants: Map<string, unknown> }).grants;
+    expect([...grants.keys()]).toEqual([createHash("sha256").update(t.ticket).digest("hex")]);
+    expect(JSON.stringify([...grants.values()])).not.toContain(t.ticket);
+  });
+
+  /** Uten gateway og database: kun utstedelsen (hvilken jobb reléet bygger, og taket på antall billetter). */
+  const bareRelay = () => {
+    const jobs: JobRelayJob[] = [];
+    const gateway = {
+      planJobModel: async (job: JobRelayJob) => { jobs.push(job); return { ok: true as const, model: "claude-sonnet-5-5" }; },
+      relayJobCall: async () => { throw new Error("uventet"); }
+    } as unknown as JobModelRelayDeps["gateway"];
+    const relay = new JobModelRelay({ gateway, brake: { isActiveDurable: async () => false }, pool: appPool, config: CONFIG, owner: { tenant_id: TENANT, person_id: "person-owner" } });
+    return { relay, jobs };
+  };
+  const open = (relay: JobModelRelay, who: Partial<IdentityContext> = {}) => relay.open({ task_id: "task-bare", identity: { ...identity, ...who } as IdentityContext, budget_ore: 1_000 });
+
+  it("kun eierens egen jobb (tenant OG person) bokføres som owner_task i Claude-kreditten", async () => {
+    const { relay, jobs } = bareRelay();
+    await open(relay);
+    await open(relay, { person_id: "person-other" });
+    await open(relay, { tenant_id: "tenant-other" });
+    expect(jobs.map((j) => j.budget_origin)).toEqual(["owner_task", undefined, undefined]);
+  });
+
+  it("høyst 64 billetter samtidig; en lukket billett frigjør plassen", async () => {
+    const { relay } = bareRelay();
+    const sessions = [];
+    for (let i = 0; i < 64; i += 1) sessions.push(await open(relay));
+    await expect(open(relay)).rejects.toThrow("job_model_relay_refused:ticket_capacity");
+    await sessions[0]!.close();
+    await expect(open(relay)).resolves.toMatchObject({ model: "claude-sonnet-5-5" });
   });
 });
 

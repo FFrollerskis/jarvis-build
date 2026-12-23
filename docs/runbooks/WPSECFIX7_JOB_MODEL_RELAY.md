@@ -55,6 +55,7 @@ Rekkefølgen er viktig: et halvferdig oppsett feiler LUKKET (ingen kodejobb star
 
 ## 6. Grenser og ikke-verifisert
 
+- **Selvmodifiseringens kodejobber** (`self_modification.propose_code_change`) har i dag `model_budget_ore: 0` og feiler derfor `coding_job_model_budget_zero` så lenge `enforce` er på. Gi dem et budsjett i kode før du er avhengig av dem sammen med reléet (beslutning, ikke gjort i denne pakken). Reparasjonsjobber har budsjett (standard 20 000); delegerte chat-jobber er ikke kodejobber.
 - `NOT VERIFIED`: ekte leverandør (også prisradene), ekte Docker, brannmur og systemd på NAS, override-filens portpublisering, om en ny Claude Code-versjon holder seg innenfor tillatelseslisten. Etter en oppgradering av jobb-imaget: kjør én jobb; `body_*`-avslag i worker-loggen betyr at et nytt felt må vurderes (`packages/provider-adapters/src/anthropic-relay.ts`).
 - Egress-proxyen bufrer hele forespørselen (maks 8 MiB x 16 tilkoblinger per jobb-IP); enheten har ikke `MemoryMax`.
 - Brutt tilkobling før leverandøren har svart bokfører reservasjonen (aldri for lite); etter komplett svar bokføres det faktiske forbruket.

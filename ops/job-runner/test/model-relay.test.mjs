@@ -63,7 +63,7 @@ async function startProxy(options = {}) {
 
 /** Sender rå bytes til proxyen og samler alt til tilkoblingen lukkes (svaret har alltid `Connection: close`). */
 function rawExchange(bytes, { timeoutMs = 4_000, stopAfterHead = false } = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const socket = net.connect(proxyPort, "127.0.0.1");
     sockets.push(socket);
     let buf = Buffer.alloc(0);
@@ -287,10 +287,13 @@ describe("reléet nede eller brutt", () => {
   it("brutt strøm blir aldri et komplett svar", async () => {
     await startProxy();
     upstreamHandler = (req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write("data: 1\n\n"); setTimeout(() => req.socket.destroy(), 100); };
-    const r = await rawExchange(request(), { timeoutMs: 3_000 });
+    const started = Date.now();
+    const r = await rawExchange(request(), { timeoutMs: 10_000 });
     expect(r.status).toBe(200);
     expect(r.text).toContain("data: 1");
     expect(r.text.endsWith("0\r\n\r\n")).toBe(false);
+    // Klientens tilkobling rives straks reléet bryter - en hengende strøm ville først blitt lukket av testens egen frist.
+    expect(Date.now() - started).toBeLessThan(6_000);
   });
 
   it("klienten forsvinner midt i svaret: kallet mot reléet avbrytes og plassen frigis", async () => {

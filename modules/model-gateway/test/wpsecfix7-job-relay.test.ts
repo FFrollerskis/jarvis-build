@@ -243,6 +243,14 @@ describe("call: videresending", () => {
     expect(seen).toHaveLength(0);
   });
 
+  it("jobbudsjettet kappes til kontraktens øvre grense (20 000 øre), også når jobben ber om mer", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 1_000_000 });
+    await seed(20_000, j.task_id);
+    expect(refusal(await send(r, j))).toEqual({ status: 403, reason: "job_budget_exhausted" });
+    expect(seen).toHaveLength(0);
+  });
+
   it("budsjettet deles mellom gateway-instanser (nytt forsøk eller omstart)", async () => {
     const j = job({ budget_ore: 30 });
     respond = sseOk(2_000, 2_000);
