@@ -148,6 +148,25 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     await active.markSkipped("kill_switch");
     expect(await rowOf("open-active-job")).toMatchObject({ last_error: SKIPPED_KILL_SWITCH_MARKER, retry_after: null });
   });
+
+  it("F-LOW-2: hoppet-skrivingen tømmer selv en ventende retry_after (kolonnen er ren for begge markørene, uavhengig av at et claim nullstiller den), og dagen kan ikke claimes etterpå", async () => {
+    for (const [job, reason, marker] of [
+      ["pending-retry-active-job", "kill_switch", SKIPPED_KILL_SWITCH_MARKER],
+      ["pending-retry-unreadable-job", "kill_switch_unreadable", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER]
+    ] as const) {
+      const scheduler = new DailyScheduler(pool, job, 0);
+      expect(await scheduler.claimTodayRun()).not.toBeNull();
+      await scheduler.markFailed(`${job}: 1 tenant-feil (nett)`);
+      expect((await rowOf(job)).retry_after, `${job}: en feil gir en ventende retry_after`).toBeInstanceOf(Date);
+      await scheduler.markSkipped(reason);
+      const r = await rowOf(job);
+      expect(r.retry_after, `${job}: retry_after tømt`).toBeNull();
+      expect(r.completed_at).toBeInstanceOf(Date);
+      expect(r.last_error).toBe(marker);
+      await pool.query("UPDATE scheduler_state SET claimed_at = now() - interval '1 day' WHERE job_name = $1", [job]); // selv en utløpt lease gir intet nytt claim: dagen er avsluttet
+      expect(await new DailyScheduler(pool, job, 0).claimTodayRun(), `${job}: ingen innhenting`).toBeNull();
+    }
+  });
 });
 
 describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri som feil eller vanlig fullføring", () => {
@@ -233,6 +252,17 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(health.completed).toBe(1);
     expect(health.problems.map((p) => [p.job_name, p.kind])).toEqual([["vipps-payment-sync", "gave_up"]]);
     expect(health.skipped?.map((s) => [s.job_name, s.reason])).toEqual([["neonomics-sweep", "kill_switch"], ["wallester-sweep", "kill_switch_unreadable"]]);
+  });
+
+  it("F-LOW-2: `skipped` sorteres på jobbnavn av leseren selv, også når radene kommer i en annen rekkefølge enn spørringen gir (fake pool)", async () => {
+    const row = (job_name: string, last_error: string | null, completed = true): Record<string, unknown> =>
+      ({ job_name, run_date: "2026-12-16", attempts: 1, completed_at: completed ? new Date() : null, retry_after: null, last_error, past_day: false, claim_stale: false });
+    const fake = { query: async () => ({ rows: [row("wallester-sweep", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER), row("neonomics-sweep", SKIPPED_KILL_SWITCH_MARKER), row("evolution-radar-sweep", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER), row("memory-profile-sweep", null)] }) };
+    const health = await readSchedulerHealth(fake as unknown as Pick<pg.Pool, "query">);
+    expect(health.skipped?.map((s) => [s.job_name, s.reason])).toEqual([
+      ["evolution-radar-sweep", "kill_switch_unreadable"], ["neonomics-sweep", "kill_switch"], ["wallester-sweep", "kill_switch_unreadable"]
+    ]);
+    expect(health).toMatchObject({ jobs_seen: 4, completed: 1, problems: [] });
   });
 
   it("F-LOW-2: kun completed_at + markør er en hoppet dag: en rad som ikke er fullført (kjører nå) med markørteksten i last_error vises hverken som hoppet, fullført eller problem", async () => {
