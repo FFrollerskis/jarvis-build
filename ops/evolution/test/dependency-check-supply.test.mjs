@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -221,6 +221,78 @@ describe(".npmrc og pnpmfile", () => {
     const r = scenario((dir) => write(dir, { ".pnpmfile.cjs": "module.exports = { hooks: {} };\n" }));
     expect(r.code).toBe(1);
     expect(codesOf(r)).toEqual(["pnpmfile_added:.pnpmfile.cjs"]);
+  });
+});
+
+describe("dependency-check: filer som ikke kan leses regnes aldri som fraværende", () => {
+  const BOM = "\uFEFF";
+  const withBom = (content) => `${BOM}${JSON.stringify(content)}`;
+  it.each([
+    ["rotens package.json", "package.json"],
+    ["en arbeidsområdepakke", "apps/web/package.json"]
+  ])("BOM i %s: innholdet leses (en git-avhengighet oppdages), og en ren BOM-endring er ingen endring", (_name, path) => {
+    const base = baseFiles({ "apps/web/package.json": pkg({ zod: "^3.25.0" }) });
+    const added = scenario((dir) => write(dir, { [path]: withBom(pkg({ zod: "^3.25.0", p: `git+https://${HOST}/p.git` })) }), { base });
+    expect(added.code).toBe(1);
+    expect(jsonOf(added).owner_review).toEqual([path]);
+    expect(jsonOf(added).changed.map((c) => c.path)).toEqual([path]);
+    expect(added.all).not.toContain(HOST);
+    const onlyBom = scenario((dir) => write(dir, { [path]: withBom(pkg({ zod: "^3.25.0" })) }), { base });
+    expect(onlyBom.code).toBe(0);
+    expect(jsonOf(onlyBom).changed).toEqual([]);
+    // BOM allerede i basisen: endringen etter den sammenlignes mot det tolkede innholdet
+    const bomBase = scenario((dir) => write(dir, { [path]: withBom(pkg({ zod: "^3.25.0", p: `git+https://${HOST}/p.git` })) }), { base: baseFiles({ [path]: withBom(pkg({ zod: "^3.25.0" })) }) });
+    expect(bomBase.code).toBe(1);
+    expect(jsonOf(bomBase).owner_review).toEqual([path]);
+  });
+
+  it.each([
+    ["ugyldig JSON", "{ ikke json"],
+    ["to BOM på rad", `${"\uFEFF".repeat(2)}{}`],
+    ["tom fil", ""]
+  ])("%s i en package.json: exit 2 med filstien, i arbeidstreet og i en commit", (_name, content) => {
+    for (const committed of [false, true]) {
+      const r = scenario((dir) => write(dir, { "apps/web/package.json": content }), { committed });
+      expect(r.code, String(committed)).toBe(2);
+      expect(r.err).toContain('"apps/web/package.json": ugyldig JSON');
+    }
+  });
+
+  it.each(["package.json", "apps/web/package.json", ".npmrc", "apps/web/.pnpmfile.cjs"])("en %s som ikke kan leses (symlenke til en mappe eller uten mål) gir exit 2", (path) => {
+    for (const target of ["..", "finnes-ikke"]) {
+      const r = scenario((dir) => {
+        write(dir, { "apps/web/x": "x" });
+        rmSync(join(dir, path), { force: true });
+        symlinkSync(target, join(dir, path));
+      });
+      expect(r.code, target).toBe(2);
+      expect(r.err).toContain(`${JSON.stringify(path)}: filen kan ikke leses`);
+    }
+  });
+
+  it("en slettet fil (i arbeidstreet) regnes fortsatt som fraværende", () => {
+    const base = baseFiles({ "apps/web/package.json": pkg({ zod: "^3.25.0" }) });
+    const r = scenario((dir) => rmSync(join(dir, "apps/web/package.json")), { base });
+    expect(r.code).toBe(0);
+    expect(jsonOf(r).changed.map((c) => c.path)).toEqual(["apps/web/package.json"]);
+  });
+});
+
+describe("dependency-check: stifiltre", () => {
+  it("store og små bokstaver i filnavnet har ingenting å si for .npmrc, .pnpmfile og package.json", () => {
+    const npmrc = scenario((dir) => write(dir, { "apps/web/.NPMRC": "save-exact=true\n" }));
+    expect(codesOf(npmrc)).toEqual(["npmrc_added:apps/web/.NPMRC"]);
+    const pnpmfile = scenario((dir) => write(dir, { ".Pnpmfile.CJS": "module.exports = {};\n" }));
+    expect(codesOf(pnpmfile)).toEqual(["pnpmfile_added:.Pnpmfile.CJS"]);
+    const manifest = scenario((dir) => write(dir, { "apps/web/Package.JSON": pkg({ p: `git+https://${HOST}/p.git` }) }));
+    expect(manifest.code).toBe(1);
+    expect(jsonOf(manifest).owner_review).toEqual(["apps/web/Package.JSON"]);
+  });
+
+  it("node_modules utelates kun når et helt stiledd heter det", () => {
+    const files = Object.fromEntries(["not_node_modules/.npmrc", "node_modules_x/.npmrc", "apps/node_modules.d/.npmrc", "apps/web/node_modules/x/.npmrc", "node_modules/.npmrc"].map((p) => [p, "save-exact=true\n"]));
+    const r = scenario((dir) => write(dir, files));
+    expect(codesOf(r).sort()).toEqual(["npmrc_added:apps/node_modules.d/.npmrc", "npmrc_added:node_modules_x/.npmrc", "npmrc_added:not_node_modules/.npmrc"]);
   });
 });
 

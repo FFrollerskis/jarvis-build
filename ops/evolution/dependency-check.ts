@@ -1,6 +1,6 @@
 // Kjøres direkte med Nodes type-stripping: `node --experimental-transform-types ops/evolution/dependency-check.ts --base origin/main`
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
@@ -132,14 +132,24 @@ function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
 /** Filnavnet i små bokstaver: pnpm finner manifest og oppsett også der filsystemet ikke skiller store og små. */
 const baseName = (path: string): string => posix.basename(path).toLowerCase();
 
-/** Innholdet, eller null KUN når filen ikke finnes i arbeidstreet (slettet). Alt annet som går galt kaster: aldri «fraværende» ved feil. */
+/** Finnes selve oppføringen (også en symlenke uten mål)? */
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Innholdet, eller null KUN når filen ikke finnes i arbeidstreet (slettet; en symlenke uten mål er ikke slettet). Alt annet som går galt kaster: aldri «fraværende» ved feil. */
 function readAt(ref: string | "WORKTREE", path: string, cwd: string): string | null {
   let text: string;
   try {
     text = ref === "WORKTREE" ? readFileSync(`${cwd}/${path}`, "utf8") : git(["-c", "core.quotePath=false", "show", `${ref}:${path}`], cwd);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (ref === "WORKTREE" && code === "ENOENT") return null;
+    if (ref === "WORKTREE" && code === "ENOENT" && !entryExists(`${cwd}/${path}`)) return null;
     throw new Error(`${JSON.stringify(path)}: filen kan ikke leses (${typeof code === "string" ? code : "git-feil"})`);
   }
   if (text.length > MAX_FILE_CHARS) throw new Error(`${JSON.stringify(path)}: filen er over 16 MB og kan ikke analyseres`);
