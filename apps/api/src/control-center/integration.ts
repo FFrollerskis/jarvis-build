@@ -660,11 +660,12 @@ export function buildDebtSection(input: DebtSectionInput): ControlSection {
     input.entries.length === 0
       ? "Ingen konfigurerte tilkoblinger å vurdere."
       : `${input.entries.length} tilkoblinger vurdert: ${by.high} høy, ${by.moderate} moderat, ${by.low} lav, ${by.unknown} ikke nok målt.`,
+    // Sammendraget klippes på 600 tegn (`controlSection`): hva som ikke kunne leses står derfor rett etter opptellingen, så det aldri faller bort.
+    input.gaps.length > 0 ? `Kunne ikke leses: ${input.gaps.join(", ")} - berørte faktorer er ukjente.` : "",
     review.length > 0 ? `Gjentatt vedlikeholdskostnad (se på; ingen beslutning): ${joinFact(review, 160)}.` : "",
     input.notAssessed > 0 ? `${input.notAssessed} bygde tilkoblinger er ikke vurdert (ikke konfigurert eller ikke målt).` : "",
     input.unmatched.events > 0 ? `${input.unmatched.events} journalhendelser (${input.unmatched.minutes} min) står på navn som ikke finnes i registeret og er ikke regnet med.` : "",
     input.notBuilt !== undefined && input.notBuilt.events > 0 ? `${input.notBuilt.events} journalhendelser (${input.notBuilt.minutes} min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.` : "",
-    input.gaps.length > 0 ? `Kunne ikke leses: ${input.gaps.join(", ")} - berørte faktorer er ukjente.` : "",
     "Grovt sorteringsverktøy, ikke en dom."
   ].filter((p) => p !== "");
   return controlSection({

@@ -321,6 +321,15 @@ describe("buildDebtSection: seksjonen er rangert, har kun id-er, statiske navn, 
     expect(section({ entries: [{ label: "Notion", debt: LOW }] }).status).toBe("OK");
   });
 
+  it("et fullt sammendrag (klippet på 600 tegn) mister aldri hva som ikke kunne leses: setningen står rett etter opptellingen", () => {
+    const longNames = Array.from({ length: 6 }, (_, n) => ({ label: `Tilkobling med et veldig langt visningsnavn nummer ${n}`, debt: { ...REVIEW, connector_id: `lang-${n}` } }));
+    const gaps = ["revisjonssporet (DatabaseError:57P01)", "jobbtilstanden (DatabaseError:57P01)", "credential-kilden (87 av 88 legitimasjoner kunne ikke måles; kilden er utilgjengelig)"];
+    const s = section({ entries: longNames, gaps, notAssessed: 999, unmatched: { events: 99999, minutes: 9999999 }, notBuilt: { events: 99999, minutes: 9999999 } });
+    expect(s.summary_no).toHaveLength(600);
+    expect(s.summary_no.endsWith("…")).toBe(true);
+    expect(s.summary_no.startsWith(`6 tilkoblinger vurdert: 6 høy, 0 moderat, 0 lav, 0 ikke nok målt. Kunne ikke leses: ${gaps.join(", ")} - berørte faktorer er ukjente. Gjentatt vedlikeholdskostnad`)).toBe(true);
+  });
+
   it("ingen vurderte tilkoblinger er en ærlig tom seksjon (ikke «0 av 0 høy»)", () => {
     const s = section({ entries: [], notAssessed: 2 });
     expect(s.items).toEqual([]);
