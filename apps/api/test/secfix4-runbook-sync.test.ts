@@ -138,7 +138,8 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
     for (const phrase of ["**PARTIAL**", "**NOT VERIFIED**", "ingen ny oppgave", "ingen ny kunnskapssynk", "avbrytes ikke", "over hardgrense (kill switch allerede aktiv)"]) expect(cost, phrase).toContain(phrase);
     const apiDrain = tableRow(s7, "api-prosessens drenering midt i runden");
     expect(apiDrain, "raden om api-dreneringen finnes").not.toBe("");
-    for (const phrase of ["**DEFERRED**", "`mayContinue`", "`(mayContinue) => worker.drain(undefined, mayContinue)`", "høyst 10 oppgaver"]) expect(apiDrain, phrase).toContain(phrase);
+    for (const phrase of ["**fikset**", "`(mayContinue) => worker.drain(undefined, mayContinue)`", "før hvert nytt claim", "avbrytes ikke"]) expect(apiDrain, phrase).toContain(phrase);
+    expect(apiDrain).not.toContain("**DEFERRED**");
   });
 
   it("påstandene om worker-containeren er sanne i koden: dreneringen bygges av executiveDrainTick med mayContinue, kunnskapssynken får shouldRun, og InProcessWorker.drain tar porten (endres noe av dette, skal runbooken rettes)", () => {
@@ -147,7 +148,7 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
     expect(workerMain, "kunnskapssynken").toContain('shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner"');
     expect(workerMain, "worker-main leser ikke registerfilen").not.toContain("loadBrakeRegister");
     expect(read("modules/tasks/src/worker.ts"), "porten i drain").toMatch(/async drain\(limit = 10, mayContinue\?: \(\) => Promise<boolean>\)/);
-    expect(read("apps/api/src/main.ts"), "api-dreneringen sender fortsatt ikke porten videre (raden i §7 er sann)").toContain("executiveDrainTick(killSwitch, () => worker.drain(),");
+    expect(read("apps/api/src/main.ts"), "api-dreneringen gir porten videre (raden i §7 er sann)").toContain("executiveDrainTick(killSwitch, (mayContinue) => worker.drain(undefined, mayContinue),");
     expect(section("## 6. Slik verifiserer eieren").includes("7. Worker-containeren (tjenesten `worker`"), "§6 har trinnet for worker-containeren").toBe(true);
   });
 

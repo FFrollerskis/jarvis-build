@@ -374,7 +374,7 @@ export const EXECUTIVE_DRAIN_LOG_EVERY_MS = 900_000;
  * hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan velte prosessen. Trukket ut av `main.ts`/`worker-main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke.
  *
  * WP-SECFIX4b: `drain` får `mayContinue`, en NY lesing av bremsen (samme jobb og samme demper) som en drenering som tar flere oppgaver i ÉN runde spør før hvert nytt claim (`InProcessWorker.drain(limit, mayContinue)`): en bryter som slås på midt i
- * runden stanser dermed de neste claimene i stedet for først ved neste tikk. Lesingen ved starten av tikket er uendret. En `drain` som ignorerer argumentet (api-prosessen: `() => worker.drain()`) oppfører seg som før.
+ * runden stanser dermed de neste claimene i stedet for først ved neste tikk. Lesingen ved starten av tikket er uendret. Både api-prosessen og worker-containeren gir porten videre til `worker.drain`.
  */
 export function executiveDrainTick(brake: BrakeReader | undefined, drain: (mayContinue: () => Promise<boolean>) => Promise<unknown>, onError: (err: unknown) => void): () => void {
   const mayContinue = (): Promise<boolean> => underBrake(brake, EXECUTIVE_DRAIN_JOB, async () => undefined, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS });

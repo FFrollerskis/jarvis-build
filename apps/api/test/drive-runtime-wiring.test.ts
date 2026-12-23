@@ -323,12 +323,12 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
   // feil - de er allerede isolert inne i tick() selv) ville stanset main.ts
   // sin "executive"-oppgavekø stille, uten varsel.
   it("main.ts sin setInterval(...worker.drain()...) logger feilen via console.error, ikke .catch(() => undefined)", () => {
-    const callIdx = mainSource.indexOf("worker.drain()");
+    const callIdx = mainSource.indexOf("worker.drain(undefined, mayContinue)");
     expect(callIdx).toBeGreaterThan(-1);
     const block = mainSource.slice(mainSource.lastIndexOf("setInterval(", callIdx), mainSource.indexOf(").unref();", callIdx) + ").unref();".length);
     expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
     // WP-SECFIX4 (fiksrunde 1, F8): tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), som gir en feil fra drain videre til en `onError`; main.ts gir den en `onError` som logger via console.error, og feilen svelges aldri.
-    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(\)\s*=>\s*worker\.drain\(\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(mayContinue\)\s*=>\s*worker\.drain\(undefined,\s*mayContinue\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).toContain(".unref();");
   });
