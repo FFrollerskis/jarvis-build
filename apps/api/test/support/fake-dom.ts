@@ -215,7 +215,8 @@ export class FakeIndexedDb {
   }
 }
 
-export interface FetchCall { path: string; body: Record<string, unknown> }
+/** `signal` finnes bare når siden sendte et (vm-konteksten har `AbortController`/`AbortSignal` kun når en test gir dem i `globals`). */
+export interface FetchCall { path: string; body: Record<string, unknown>; signal?: AbortSignal }
 export type FetchRoute = (call: FetchCall) => { status?: number; body: unknown } | undefined;
 /** WP-UI1 (tillegg): et skriptet svar som i tillegg kan være `networkError` (får `fetch` til å avvises, som et brutt nett) eller `hang` (en forespørsel som aldri svarer: tidsavbrudd). `FetchRoute` er uendret; `runPage` tar imot begge former. */
 export type FetchAnswer = { status?: number; body: unknown } | { networkError: true } | { hang: true };
@@ -264,13 +265,16 @@ export function runPage(
   const replacedUrls: string[] = [];
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] as string);
   if (scripts.length === 0) throw new Error("fant ikke script i siden");
-  const fakeFetch = async (path: string, init?: { body?: string }) => {
+  const fakeFetch = async (path: string, init?: { body?: string; signal?: AbortSignal }) => {
+    // Som i en nettleser: med et allerede avbrutt signal sendes forespørselen aldri (den registreres ikke), og en hengende forespørsel avvises når signalet avbrytes.
+    const signal = init?.signal;
+    if (signal?.aborted === true) throw signal.reason;
     const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    const call = { path, body };
+    const call: FetchCall = signal === undefined ? { path, body } : { path, body, signal };
     fetchCalls.push(call);
     const answer = (await route(call)) ?? { status: 404, body: { error: "no_route_in_test" } };
     if ("networkError" in answer) throw new TypeError("Failed to fetch");
-    if ("hang" in answer) return new Promise<never>(() => undefined);
+    if ("hang" in answer) return new Promise<never>((_resolve, reject) => { signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); });
     const status = answer.status ?? 200;
     return { ok: status >= 200 && status < 300, status, json: async () => answer.body, text: async () => JSON.stringify(answer.body) };
   };

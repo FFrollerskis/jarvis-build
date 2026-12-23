@@ -49,6 +49,19 @@ function shortLogin(): { short: { on: boolean }; globals: Record<string, unknown
   const short = { on: false };
   return { short, globals: { setTimeout: (fn: () => void, ms?: number): unknown => setTimeout(fn, short.on && ms === 15000 ? 300 : ms) } };
 }
+/**
+ * Som `shortLogin`, men siden får også `AbortController`/`AbortSignal` (vm-konteksten har dem ikke ellers), så forespørslene bærer et signal. Utfordringskallets egen frist (15 s, i det delte nøkkelskriptet) forkortes til 300 ms
+ * og innloggingsfristen til 100 ms når `short.on` er satt, så innloggingsfristen går ut først, som i en nettleser. `asked` noterer hver frist det er bedt om.
+ */
+function abortableLogin(): { short: { on: boolean }; asked: number[]; globals: Record<string, unknown> } {
+  const short = { on: false };
+  const asked: number[] = [];
+  const fakeAbortSignal = Object.assign(function fakeAbortSignal() { /* kun for typeof-sjekken i skriptet */ }, {
+    timeout: (ms: number): AbortSignal => { asked.push(ms); return AbortSignal.timeout(short.on && ms === 15000 ? 300 : ms); }
+  });
+  const globals = { AbortController, AbortSignal: fakeAbortSignal, setTimeout: (fn: () => void, ms?: number): unknown => setTimeout(fn, short.on && ms === 15000 ? 100 : ms) };
+  return { short, asked, globals };
+}
 /** Et svar med en kropp som ikke kan leses (f.eks. en feilside fra en proxy): `res.json()` avvises. */
 const unreadable = (status: number): FetchAnswer => ({ status, get body(): unknown { throw new SyntaxError("uleselig kropp"); } });
 const UNLOCK = "Jeg har kontrollert tilstanden";
@@ -849,6 +862,30 @@ describe("INNRULLERING: panelet, billetten fra adressen, og kappløpet mellom f�
     expect(b.page.byId("enroll").classList.contains("open")).toBe(true);
   });
 
+  it("feiler innloggingen ETTER at enheten er registrert, sier meldingen det (ikke «innrullering feilet») og forklarer feilen i stedet for å vise en intern kode", async () => {
+    const { short, globals } = shortLogin();
+    const b = boot({ registered: false, override: (call, server) => (server.state.registered && call.path === "/session/authorize" ? { hang: true } : undefined) }, { globals });
+    await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panel");
+    short.on = true;
+    b.page.byId("enroll-ticket").value = "BILLETT-SYNTETISK-5";
+    b.page.byId("enroll-form").dispatch("submit");
+    await b.page.waitFor(() => b.page.byId("status").textContent.startsWith("Enheten er innrullert, men innloggingen feilet"), "feilmelding");
+    expect(b.page.byId("status").textContent).toContain("Innloggingen svarte ikke innen 15 sekunder");
+    expect(b.page.byId("status").textContent).not.toContain("login_timeout");
+    expect(b.page.byId("status").history.some((s) => s.startsWith("Innrullering feilet"))).toBe(false);
+  });
+
+  it("avvises enhetsbeviset etter en vellykket registrering, sier meldingen det uten å påstå at enheten ikke er innrullert", async () => {
+    const b = boot({ registered: false, override: (call, server) => (server.state.registered && call.path === "/session/authorize" ? { status: 403, body: { ok: false, reason: "device_proof_invalid" } } : undefined) });
+    await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panel");
+    b.page.byId("enroll-ticket").value = "BILLETT-SYNTETISK-6";
+    b.page.byId("enroll-form").dispatch("submit");
+    await b.page.waitFor(() => b.page.byId("status").textContent.startsWith("Enheten er innrullert, men innloggingen feilet"), "feilmelding");
+    expect(b.page.byId("status").textContent).toContain("serveren godtok ikke enhetsbeviset");
+    expect(b.page.byId("status").textContent).not.toContain("ikke innrullert");
+    expect(b.page.byId("status").history.some((s) => s.startsWith("Innrullering feilet"))).toBe(false);
+  });
+
   it("tom billett sender ingenting", async () => {
     const b = boot({ registered: false });
     await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panel");
@@ -1215,6 +1252,24 @@ describe("BANNERET FØLGER DEN NYESTE OPPLYSNINGEN: et forsinket svar fra en eld
     await b.page.waitFor(() => s.held(2), "oppfriskningen er på vei");
     quietForm(b.page); // avlesningen (kall 3) sier av: vanlig dialog
     await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => bannerShown(b.page), "markøren slår banneret på");
+    s.release(2, catalogAnswer(false));
+    await b.page.waitFor(() => !b.page.byId("refresh").disabled, "oppfriskningen er ferdig");
+    expect(bannerShown(b.page)).toBe(true);
+  });
+
+  it("markøren på et LESEsvar (uten en avlesning imellom) er også nyere enn en oppfriskning som er på vei: den kan ikke slå banneret av igjen", async () => {
+    const s = scripted({ 2: "hold" });
+    let marked = false;
+    const b = await ready({
+      override: (call, server) => {
+        if (call.path === P("status") && s.held(2) && !marked) { marked = true; return { body: { ok: true, data: {}, kill_switch: "active" } }; }
+        return s.override(call, server);
+      }
+    });
+    b.page.byId("refresh").dispatch("click"); // kall 2 henger
+    await b.page.waitFor(() => s.held(2), "oppfriskningen er på vei");
+    need(buttonsFor(b.page, ID.status)[0], "statusknappen").dispatch("click");
     await b.page.waitFor(() => bannerShown(b.page), "markøren slår banneret på");
     s.release(2, catalogAnswer(false));
     await b.page.waitFor(() => !b.page.byId("refresh").disabled, "oppfriskningen er ferdig");
@@ -1627,6 +1682,55 @@ describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tek
     expect(text.includes("QQQ")).toBe(false);
   });
 
+  /** En hemmelighet (syntetisk, satt sammen ved kjøring) og en tekst delt i to av `separator` på plass 10. */
+  const ghToken = (unit: string): string => `gh${"p"}_${unit.repeat(15)}`;
+  const insert = (text: string, separator: string): string => `${text.slice(0, 10)}${separator}${text.slice(10)}`;
+  const INNER: Array<[string, string]> = [["nullbredde", String.fromCodePoint(0x200b)], ["myk bindestrek", String.fromCodePoint(0xad)], ["enslig CR", "\r"], ["U+2028", String.fromCodePoint(0x2028)]];
+
+  it.each(INNER)("to tokener, hver delt av %s, på hver sin CRLF-linje skjules begge: et treff tvers over linjeskiftet spiser aldri begynnelsen på det neste", async (_name, inner) => {
+    const b = await ready({ subs: [subRow(1, { source: `${insert(ghToken("A1"), inner)}\r\n${insert(ghToken("B2"), inner)}` })] });
+    const text = cellText(b);
+    expect(text).toContain("[skjult]");
+    expect(text.includes("A1A1")).toBe(false);
+    expect(text.includes("B2B2")).toBe(false);
+  });
+
+  const HEX = "0123456789abcdef".repeat(3).slice(0, 40);
+  const splitHex = `${HEX.slice(0, 20)}${String.fromCodePoint(0x2028)}${HEX.slice(20)}`;
+  const BEARER_VALUE = `${"Q7".repeat(4)}${String.fromCodePoint(0x2028)}${"Q7".repeat(8)}`;
+  it.each([
+    ["delt heks-streng etterfulgt av en CRLF-linje med et ord", `${splitHex}\r\nXyz`, "[skjult]\nXyz", HEX.slice(0, 20)],
+    ["delt heks-streng etter en CRLF-linje med et ord", `Xyz\r\n${splitHex}`, "Xyz\n[skjult]", HEX.slice(0, 20)],
+    ["Bearer på egen CRLF-linje og verdien delt", `Bea${"rer"}\r\n${BEARER_VALUE}`, "[skjult]", "Q7Q7"],
+    ["URL med delt passord etter en CRLF-linje med et tall", `1\r\nhttps://bruker:pas${String.fromCodePoint(0x2028)}sord@vert.eksempel`, "1\n[skjult]@vert.eksempel", "sord"]
+  ] as Array<[string, string, string, string]>)("%s skjules også", async (_name, source, expected, secret) => {
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain(expected);
+    expect(cellText(b).includes(secret)).toBe(false);
+  });
+
+  it("to delte tokener med ulik form i samme celle skjules begge, uansett rekkefølgen mønstrene treffer i", async () => {
+    const gh = insert(ghToken("A1"), String.fromCodePoint(0x2028));
+    const sk = insert(`sk-${"ant"}-${"B2".repeat(14)}`, String.fromCodePoint(0x2028));
+    const b = await ready({ subs: [subRow(1, { source: `${gh} og ${sk}` })] });
+    expect(cellText(b)).toContain("[skjult] og [skjult]");
+    expect(cellText(b).includes("A1A1")).toBe(false);
+    expect(cellText(b).includes("B2B2")).toBe(false);
+  });
+
+  it("et delt token som er hele verdien vises som «[skjult]», aldri som tom tekst", async () => {
+    const b = await ready({ subs: [subRow(1, { source: insert(ghToken("A1"), String.fromCodePoint(0x2028)) })] });
+    expect(cellText(b)).toContain("[skjult]");
+    expect(cellText(b).includes("A1A1")).toBe(false);
+  });
+
+  it("et passord i en URL som inneholder en delt heks-del og en hale, skjules helt: halen vises ikke", async () => {
+    const source = `https://u:${HEX.slice(0, 20)}${String.fromCodePoint(0x2028)}${HEX.slice(20)}-HALEzzz@vert.eksempel`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain("[skjult]@vert.eksempel");
+    expect(cellText(b).includes("HALE")).toBe(false);
+  });
+
   it("en token delt opp med usynlige tegn settes ikke sammen igjen i visningen: hele tokenet skjules", async () => {
     const token = `gh${"p"}_${"A1".repeat(15)}`;
     const split = `${token.slice(0, 10)}${String.fromCodePoint(0xe0041)}${token.slice(10, 14)}${String.fromCodePoint(0x200b)}${token.slice(14)}`;
@@ -1764,6 +1868,59 @@ describe("INNLOGGINGEN HAR EN FRIST: en utfordring eller innlogging som aldri sv
     short.on = false;
     b.page.byId("refresh").dispatch("click");
     await loaded(b.page);
+  });
+});
+
+describe("FORLATTE INNLOGGINGER AVBRYTES: en forespørsel siden gir opp holdes ikke åpen (nettleseren har få forbindelser per origin), og ingenting sendes etterpå", () => {
+  it("en /session/authorize uten svar avbrytes ved fristen, ved hvert nytt forsøk: ingen forespørsel blir stående åpen", async () => {
+    const { short, globals } = abortableLogin();
+    let hang = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (hang && call.path === "/session/authorize" ? { hang: true } : undefined) }, { globals });
+    const before = callsTo(b.page, "/session/authorize").length;
+    short.on = true;
+    hang = true;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      b.page.byId("refresh").dispatch("click");
+      await b.page.waitFor(() => callsTo(b.page, "/session/authorize").length === before + attempt && !b.page.byId("refresh").disabled, `oppfriskning ${attempt} ga opp`);
+    }
+    expect(callsTo(b.page, "/session/authorize").slice(before).map((c) => c.signal?.aborted)).toEqual([true, true, true]);
+    // Når serveren svarer igjen får det nye forsøket sitt eget signal og går gjennom (et gammelt avbrudd henger ikke ved).
+    hang = false;
+    short.on = false;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => !b.page.byId("notices").textContent.includes("Kunne ikke oppdatere") && !b.page.byId("refresh").disabled, "nytt forsøk virker");
+    expect(callsTo(b.page, "/session/authorize").at(-1)?.signal?.aborted).toBe(false);
+  });
+
+  it("utfordringskallet har sin egen frist på 15 s, og avbrytes når den går ut", async () => {
+    const { short, asked, globals } = abortableLogin();
+    let hang = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (hang && call.path === "/devices/challenge" ? { hang: true } : undefined) }, { globals });
+    const before = callsTo(b.page, "/devices/challenge").length;
+    short.on = true;
+    hang = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => callsTo(b.page, "/devices/challenge").length > before && !b.page.byId("refresh").disabled, "oppfriskningen ga opp");
+    const challenge = need(callsTo(b.page, "/devices/challenge")[before], "utfordringen");
+    await b.page.waitFor(() => challenge.signal?.aborted === true, "utfordringen avbrytes");
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((ms) => ms === 15000)).toBe(true);
+  });
+
+  it("et utfordringssvar som kommer etter fristen fører aldri til at /session/authorize sendes", async () => {
+    const { short, globals } = abortableLogin();
+    let release: ((answer: FetchAnswer) => void) | undefined;
+    let holding = false;
+    const b = await ready({ grantTtlMs: 10_000, override: (call) => (holding && release === undefined && call.path === "/devices/challenge" ? new Promise<FetchAnswer>((resolve) => { release = resolve; }) : undefined) }, { globals });
+    const before = callsTo(b.page, "/session/authorize").length;
+    short.on = true;
+    holding = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Innloggingen svarte ikke") && !b.page.byId("refresh").disabled, "oppfriskningen ga opp");
+    holding = false;
+    need(release, "utfordringen ble holdt igjen")({ body: { challenge: "sen-utfordring" } });
+    await sleep(200);
+    expect(callsTo(b.page, "/session/authorize").length).toBe(before);
   });
 });
 

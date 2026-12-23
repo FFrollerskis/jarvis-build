@@ -214,10 +214,10 @@
     return deviceKeyPromise;
   }
   function signChallenge(privateKey, deviceId) { return JarvisDeviceKey.signChallenge(privateKey, deviceId, "session"); }
-  async function authorize(privateKey, space) {
+  async function authorize(privateKey, space, signal) {
     const { challenge, signature } = await signChallenge(privateKey, identity.device_id);
     const res = await fetch("/session/authorize", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", signal, headers: { "content-type": "application/json" },
       body: JSON.stringify({
         channel: identity.channel, person_id: identity.person_id, tenant_id: identity.tenant_id,
         device_id: identity.device_id, memory_space: space, device_proof: { challenge, signature }
@@ -246,12 +246,13 @@
     if (!res.ok || !body.ok) throw new Error(body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten." : "devices/register: " + (body.reason || res.status));
   }
   function isSpaceId(space) { return typeof space === "string" && /^[a-z][a-z_]{1,31}$/.test(space); }
-  // Frist rundt HELE innloggingen (enhetsnøkkel, `/devices/challenge` og `/session/authorize` med svaret): verken `fetch` eller de delte enhetsskriptene har en egen. Et forsøk uten svar avvises, så knappene og
-  // oppfriskningen aldri blir stående; et svar som kommer etterpå, brukes aldri (grantet lagres ikke og innrulleringspanelet åpnes ikke).
+  // Frist rundt HELE innloggingen (enhetsnøkkel, `/devices/challenge` og `/session/authorize` med svaret). Et forsøk uten svar avvises, så knappene og oppfriskningen aldri blir stående; et svar som kommer etterpå, brukes
+  // aldri (grantet lagres ikke og innrulleringspanelet åpnes ikke). Forespørselen AVBRYTES også: `/session/authorize` ved denne fristen (og et sent utfordringssvar fører da aldri til et kall), utfordringen ved sin egen frist
+  // på 15 s i det delte enhetsskriptet. Ellers hoper forlatte forespørsler seg opp til nettleserens tak på forbindelser per origin, og hele siden (og andre faner på samme origin) blir stående.
   const LOGIN_TIMEOUT_MS = 15000;
-  function withDeadline(promise) {
+  function withDeadline(promise, controller) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("login_timeout")), LOGIN_TIMEOUT_MS);
+      const timer = setTimeout(() => { if (controller) controller.abort(); reject(new Error("login_timeout")); }, LOGIN_TIMEOUT_MS);
       promise.then((value) => { clearTimeout(timer); resolve(value); }, (err) => { clearTimeout(timer); reject(err); });
     });
   }
@@ -260,11 +261,12 @@
     const cached = grants[space];
     if (cached && cached.expires_at_ms - 30000 > Date.now()) return Promise.resolve(cached);
     if (pendingGrants[space]) return pendingGrants[space];
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
     const login = (async () => {
       const key = await loadOrCreateDeviceKey();
-      return authorize(key.privateKey, space);
+      return authorize(key.privateKey, space, controller ? controller.signal : undefined);
     })();
-    const pending = withDeadline(login).then((fresh) => {
+    const pending = withDeadline(login, controller).then((fresh) => {
       if (!fresh) {
         delete grants[space];
         enrollPanel.classList.add("open");
@@ -280,16 +282,20 @@
     return pending;
   }
   async function submitEnrollment(ticket) {
+    let registered = false;
     try {
       const key = await loadOrCreateDeviceKey();
       await enrollDevice(key.privateKey, key.publicKey, ticket);
+      registered = true;
       // Et innloggingsforsøk som startet FØR innrulleringen (sidens første lasting) kan fortsatt være på vei og avvises som «ukjent enhet»: vent til det er ferdig, så det nye forsøket aldri deler et utdatert avslag.
       if (pendingGrants[DEFAULT_SPACE]) { try { await pendingGrants[DEFAULT_SPACE]; } catch (e) { /* utdatert forsøk fra før innrulleringen */ } }
       await ensureGrant(DEFAULT_SPACE);
       say("Enheten er innrullert.");
       await refreshAll();
     } catch (err) {
-      say("Innrullering feilet: " + err.message);
+      // Etter en vellykket registrering er det innloggingen som feilet, ikke innrulleringen. Avslår serveren da enhetsbeviset, sies det (ikke at enheten ikke er innrullert).
+      if (!registered) say("Innrullering feilet: " + explainThrown(err));
+      else say("Enheten er innrullert, men innloggingen feilet: " + (err && err.message === "enhet ikke innrullert" ? "serveren godtok ikke enhetsbeviset. Prøv «Oppdater»; virker det ikke, innrullér på nytt med en ny billett." : explainThrown(err)));
     }
   }
   enrollForm.addEventListener("submit", (e) => {
@@ -317,23 +323,32 @@
   const CLIP_ERROR = 240;
   // Tegn som ikke vises, men kan skjule, snu eller smugle tekst: styre- og formattegn (Cc, Cf), linje- og avsnittsskille (Zl, Zp) og alle «Default_Ignorable» (bl.a. taggtegn og variasjonsvelgere). Linjeskift og tab beholdes.
   const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-  // Linjeskilletegn (CR, CRLF, U+0085, U+2028, U+2029) blir vanlige linjeskift før vasken, så ordene ikke klistres sammen når tegnet fjernes.
-  const LINE_BREAKS = /\r\n?|[\x85\p{Zl}\p{Zp}]/gu;
+  // Linjeskilletegn (CR, CRLF, U+0085, U+2028, U+2029) blir vanlige linjeskift før vasken, så ordene ikke klistres sammen når tegnet fjernes. Gruppen i mønsteret beholder selve skilletegnene i `split` (annenhver bit).
+  const LINE_BREAKS = /(\r\n?|[\x85\p{Zl}\p{Zp}])/u;
   function stripHidden(text) { return text.replace(HIDDEN, ""); }
   function redact(text) {
     for (const re of SECRET_LIKE) text = text.replace(re, "[skjult]");
     return text;
   }
-  // Setter delene (teksten mellom linjeskilletegnene) sammen med linjeskift. En token delt av et slikt tegn skal fortsatt skjules: den letes etter i delene satt sammen UTEN skille, og hele treffet skjules.
-  function joinHidingSplit(parts) {
+  // Setter delene (teksten mellom linjeskilletegnene) sammen med linjeskift. En token delt av et slikt tegn skal fortsatt skjules: den letes etter i delene satt sammen på TO måter, og treffene slås sammen. Uten noe skille
+  // finnes den delte; med CRLF beholdt som linjeskift (teksten slik den er uten CR og de andre skjulte tegnene) finnes alt det et grådig treff tvers over en CRLF ellers ville «spise» starten av.
+  function joinHidingSplit(pieces) {
+    const parts = pieces.filter((_, i) => i % 2 === 0).map(stripHidden);
     const lined = parts.join("\n");
     if (parts.length < 2) return lined;
-    const at = []; // tegnposisjon i den sammensatte teksten -> posisjon i `lined`
-    let offset = 0;
-    for (const part of parts) { for (let i = 0; i < part.length; i++) at.push(offset + i); offset += part.length + 1; }
-    const joined = parts.join("");
     const hits = [];
-    for (const re of SECRET_LIKE) for (const match of joined.matchAll(re)) hits.push([at[match.index], at[match.index + match[0].length - 1] + 1]);
+    for (const keepCrlf of [false, true]) {
+      const at = []; // tegnposisjon i den sammensatte teksten -> posisjon i `lined`
+      let joined = "";
+      let offset = 0;
+      for (let n = 0; n < parts.length; n++) {
+        for (let i = 0; i < parts[n].length; i++) at.push(offset + i);
+        joined += parts[n];
+        offset += parts[n].length + 1;
+        if (keepCrlf && pieces[2 * n + 1] === "\r\n") { at.push(offset - 1); joined += "\n"; }
+      }
+      for (const re of SECRET_LIKE) for (const match of joined.matchAll(re)) hits.push([at[match.index], at[match.index + match[0].length - 1] + 1]);
+    }
     hits.sort((a, b) => a[0] - b[0]);
     let out = "";
     let done = 0;
@@ -347,7 +362,7 @@
     let text = value === null || value === undefined ? "" : String(value);
     if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT);
     // Skjuling FØR og ETTER vaskingen: et usynlig tegn inne i en token-form skal ikke slippe den forbi, og så bli satt sammen igjen til en lesbar token.
-    return redact(joinHidingSplit(redact(text).split(LINE_BREAKS).map(stripHidden)));
+    return redact(joinHidingSplit(redact(text).split(LINE_BREAKS)));
   }
   function clip(text, max) {
     return text.length > max ? text.slice(0, max) + " … [avkortet]" : text;
