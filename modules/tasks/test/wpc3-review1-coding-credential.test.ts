@@ -10,6 +10,7 @@ import {
   GIT_CREDENTIAL_TOKEN_ENV, ProcessSandboxRunner, createCodingHandler,
   type ArtifactStore, type ClaimedTask, type CodingAgentAdapter, type CodingAgentExec, type ExecResult, type JobContext, type Sandbox, type SandboxRunner
 } from "@jarvis/tasks";
+import { credentialFreeEnvs } from "./support/job-call-env.ts";
 
 /**
  * WP-C3, rettelser etter den uavhengige sikkerhetsreviewen (F2, F3, F13) i `createCodingHandler`: git-credentialen er REPO-SCOPET (`GitCredentialSource.tokenFor(<repoet jobben gjelder>)`),
@@ -161,7 +162,8 @@ describe("F2 + F13: git-credentialen er repo-scopet og hentes RETT FØR hver git
     expect(new Set([atStart, atClone, atPush]).size).toBe(3);
     for (const call of sandbox.calls) {
       for (const arg of call.args) for (const token of src.tokens) expect(arg).not.toContain(token); // aldri i argv
-      if (call !== sandbox.clone() && call !== sandbox.push()) expect(call.extraEnv).toBeUndefined();
+      // Ingen credential-env utenfor clone og push: ingen ekstra env i det hele tatt, eller kun kodejobbens faste git-verdier (arbeidskopien og det rene repoet).
+      if (call !== sandbox.clone() && call !== sandbox.push()) expect(credentialFreeEnvs(call.extraEnv), call.args.join(" ")).toContainEqual(call.extraEnv);
     }
   }, 60_000);
 

@@ -207,6 +207,12 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
       };
     case "action_not_permitted":
       return { message: `Sikkerhetspolicyen tillater ikke ${svc}${act} (${category}). Si det kort til eieren; ikke prøv igjen.`, retry: "never" };
+    // WP-SECFIX6 (R1): eier-kun lesing (kontrolloverflate, delegasjon, integrasjonsoversikt) for en samtalepart som ikke er den autentiserte eieren. ÉN fast, ærlig avvisning (aldri en feilmelding som innbyr til nytt forsøk) som ikke sier noe om innholdet.
+    case "owner_only":
+      return {
+        message: "Dette er eierens egne opplysninger, og de vises bare til den autentiserte eieren. Si kort at du ikke kan vise det i denne samtalen. Det er ikke en feil, og du skal ikke prøve igjen.",
+        retry: "never", fix_location: "owner_message"
+      };
     default:
       break;
   }

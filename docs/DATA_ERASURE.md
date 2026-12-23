@@ -33,6 +33,7 @@ Kartlagt ved lesing av faktisk skjema (`modules/core/src/db/migrations/*.sql`), 
 | `deadlines.title` | Fristtittel |
 | `knowledge_documents.title`, `knowledge_documents.content` | Ingestert dokumentinnhold (UA-2 P0) |
 | `artifacts.content` | Jobb-genererte artefakter (tekst/kode/filinnhold) |
+| `expert_versions.canonical_json` | Kuratert ekspertpakke (WP-EX0b, migrasjon 190): kunnskap som kan være selskapsintern, og private pakker (`experts.owner_person_id`). Rå kildetekst lagres aldri her (kun sjekksum og karantene-referanse) |
 
 **D-358-notat (funnet ved kildekode-gjennomgang, ikke en ny Tobias-rapport):** `memory_versions` sin
 `forbid_mutation()`-trigger (008_memory.sql) var FØR D-358 EKSAKT like ubetinget som `events`/
@@ -52,6 +53,8 @@ Se D-358 i DECISIONS_AND_ASSUMPTIONS.md.
 | `memory_items.fts`, `knowledge_documents.fts` | GENERATED-kolonner — forsvinner automatisk med raden, ingen egen sletting nødvendig |
 | `entities`, `relations`, `memory_item_entities` | Utledet minnegraf, space-skopet |
 | `memory_versions` | Historiske snapshots av en `memory_item` |
+| `expert_claims`, `expert_sources` | Projeksjoner av en ekspertversjons kanoniske tekst (`expert_versions`); slettes sammen med versjonen |
+| `expert_evals`, `expert_recall_events`, `expert_usage_events`, `expert_version_transitions` | Bevis- og loggrader knyttet til ekspertversjonen (eval-dossier, tilbakekalling, bruk, hash-kjedet overgangslogg). Slettes som HELE kjeder: én eksperts kjede ligger helt i ett minnerom, så en sletting etterlater aldri en kjede med hull |
 
 ### C. OPERATIONAL METADATA (beholdes — inneholder ikke slettet innhold)
 
@@ -118,15 +121,20 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 |---|---|
 | `knowledge_document` | Én `knowledge_documents`-rad + tilhørende `knowledge_embeddings`-rad |
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
-| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) |
+| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet |
 | `conversation` | `messages` + `sessions`-raden for én session |
-| `person` | `memory_items` eid av personen (alle spaces) + alle personens conversations (sessions+messages) |
+| `person` | `memory_items` eid av personen (alle spaces) + alle personens conversations (sessions+messages) + personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
 
 **Kjent gap:** `knowledge_documents` har ingen person-/subject-kolonne i dagens skjema — `person`-scope
 kan derfor IKKE målrettet slette en gitt persons knowledge-dokumenter (kun kilde-/dokument-/space-nivå).
 Dokumentert som residual gap, foreslått løst ved UA-2 P1 hvis behov oppstår (egen post i
 OPEN_QUESTIONS.md).
+
+**Kjent gap (ekspertregisteret, WP-EX0b):** `person`-scope sletter personens PRIVATE pakker, men ikke selskapets pakker
+personen bare har registrert: de er selskapets kunnskap, og `actor_ref` (`user:<person_id>`, en pseudonym referanse) på
+dem omskrives ikke (radene er append-only). Pseudonymisering ved sletting er en åpen eierbeslutning (samme spørsmål som
+for `audit_events`). Se `docs/runbooks/WPEX0B_EXPERT_REGISTRY.md`.
 
 ## 4. Erasure service
 
@@ -153,6 +161,12 @@ Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
   `knowledge_embeddings` → `knowledge_documents`.
 - **conversation**: `messages` → `sessions`.
 - **knowledge_document**/**knowledge_source**: `knowledge_embeddings` → `knowledge_documents`.
+- **ekspertregisteret** (WP-EX0b, del av `memory_space`/`person`/`tenant`): `expert_version_transitions` →
+  `expert_usage_events` → `expert_recall_events` → `expert_evals` → `expert_claims`/`expert_sources` →
+  `expert_versions` → `experts`. `DELETE` er kun tillatt i slettetransaksjonen (`jarvis.erasure_in_progress`, samme
+  unntaksvei som `memory_versions`); enhver annen sletting (og enhver endring) nektes av trigger, også for
+  `jarvis_app`. Utenfor riktig romkontekst finner en sletting 0 rader (RLS-blind): testet at radene faktisk forsvinner
+  og at andre eksperters kjeder fortsatt verifiserer.
 
 Feiler ett steg: HELE transaksjonen rulles tilbake (ingen delvis sletting), request markeres `failed`
 med en TRYGG (ikke-payload) feilmelding, og resultatet rapporteres ALDRI som `COMPLETE`.

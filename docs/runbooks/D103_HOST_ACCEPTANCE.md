@@ -264,6 +264,15 @@ $workerProc = Start-Process -PassThru -NoNewWindow node `
 Start-Sleep -Seconds 3
 Write-Host "api pid=$($apiProc.Id) worker pid=$($workerProc.Id)"
 
+# MERK (WP-SECFIX6, se docs/runbooks/WPSECFIX6_LEGACY_ROUTES.md): eksempelet under er fra
+#    foer identiteten kom fra grantet og er IKKE lenger gyldig slik det staar. I dag avvises
+#    identitetsfelt i kroppen (400 identity_field_forbidden), og kroppen er
+#    { grant_token, contract } der grant_token er eierens SIGNERTE enhetsoekt fra en
+#    eier-kanal (web, desktop, api, mobile). En kodejobb har ekstern effekt, saa ruten krever
+#    eier OG step-up (ellers 403 owner_required / step_up_required). Hent grantet med eierens
+#    enhet (/devices/challenge + /session/authorize) foer steg 4; manuell innsending uten
+#    signert enhetsoekt er ikke lenger mulig. Skriptet er ikke omskrevet og ikke kjoert paa nytt.
+#
 # 4) Send inn EN EKTE kodejobb via /tasks/submit - identiteten under er
 #    AKKURAT den migrate-main.ts sin seedOwner() allerede opprettet.
 $taskId = "d103-host-acceptance-" + [guid]::NewGuid().ToString("N").Substring(0,8)

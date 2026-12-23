@@ -2,30 +2,50 @@
   "schema_version": "1.0.0",
   "component_id": "ex.expert-registry",
   "title": "Ekspertregister",
-  "summary": "Planlagt register for ekspertpakker med proveniens, rettigheter, ferskhet og tilbakekall.",
-  "kind": "planned",
+  "summary": "Register for ekspertversjoner over det rene biblioteket: versjoner med claim- og kildeprojeksjon, hash-kjedet overgangslogg, tenant-forfiltrert katalog, rettighetsfiltrert eksport og scope-oppslag. Del a er koblet kun via eier-CLI-en bak flagget JARVIS_EXPERTISE (standard AV); del b er ikke bygd.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF4",
     "subsystem": "EX Ekspertise",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/expert-registry/src/index.ts",
+      "modules/expert-registry/src/writer.ts"
+    ],
+    "fingerprint": "sha256:32fa57951e140a2fb7f1d2d15395dec4786f55e3416fb050b61ab39b273bafbf",
+    "changed_at": "2026-12-17T01:39:42.586Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "apps/api/src/expert-registry-cli.ts",
+    "apps/api/src/expert-registry-io.ts",
+    "apps/api/src/expert-registry-main.ts",
+    "modules/expert-registry",
+    "ops/nas/expert-registry.sh"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "expert_claims",
+      "expert_evals",
+      "expert_recall_events",
+      "expert_sources",
+      "expert_usage_events",
+      "expert_version_transitions",
+      "expert_versions",
+      "experts"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "190_expert_registry.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -41,22 +61,56 @@
   "events_in": [],
   "dependencies": [
     {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.identity",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.memory",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ex.expertise-core",
       "min": "0.1.0",
       "max": "0.x"
     }
   ],
   "risk": {
     "data_sensitivity": "PRIVATE",
-    "memory_spaces": [],
-    "max_action_class": "none",
+    "memory_spaces": [
+      "business",
+      "personal"
+    ],
+    "max_action_class": "B",
     "authority_domain": "knowledge"
   },
   "owner": {
     "role": "owner",
-    "escalation": "eier",
-    "runbook": null
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPEX0B_EXPERT_REGISTRY.md"
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-EX0b-del-b",
+      "note": "Evalbevis, publisering med signert v2-godkjenning, ferskhetskontroll, tilbakekall og CLI del b. Ingenting av dette er bygd i del a.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Registeret er JARVIS_CANONICAL (D-64): ingen leverandør og ingen ny avhengighet. Biblioteket @jarvis/expertise nås kun gjennom adapterfilen modules/expert-registry/src/expertise-adapter.ts.",
+    "Koblet kun via eier-CLI-en (apps/api/src/expert-registry-main.ts) i migrate-tjenesten bak flagget JARVIS_EXPERTISE, standard AV. server.ts, main.ts og worker-main.ts er uendret: ingen rute, ingen jobb og ingen modellverktøy.",
+    "Alle åtte tabellene er ORG_OWNED med tenant- og memory_space-RLS; applikasjonsrollen har SELECT, INSERT og (kun under erasure) DELETE, aldri UPDATE. Versjonstilstand utledes av den hash-kjedede overgangsloggen.",
+    "Ikke verifisert på NAS (ADR-001 §2.4): evidens mangler. ExpertVersionRecalled er fortsatt planlagt (del b)."
+  ]
 }

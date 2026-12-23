@@ -48,7 +48,7 @@ const actions = [
     before_state: false, postcondition: "none", required: ["branch", "repo", "title"]
   }),
   mutationAction("github.delete_branch", {
-    effect: "delete", risk: "D", rate: 10, timeout: 10_000, idempotency: "required", provider_idempotent: false, reversible: true,
+    effect: "delete", risk: "D", rate: 10, timeout: 10_000, idempotency: "required", provider_idempotent: false, reversible: true, step_up: true,
     rollback_method: "compensating_action", rollback_procedure: "gjenopprett branchen fra sha-en get_branch (preflight) fanget FØR sletting, via github.create_branch",
     compensating_action: "github.create_branch fra sha-en lagret i before_state", before_state: true, postcondition: "readback", required: ["branch", "repo"]
   }),
@@ -135,7 +135,7 @@ export const GITHUB_MANIFEST: ConnectorManifest = {
   authority: {
     owner: {
       mode: "sovereign", credential_binding: "owner_bound",
-      note: "leverandør-credentialen er bundet til den autentiserte eieren (CredentialBinding, D-377). Kjent gap (CLOSURE_MATRIX UA-5): de eldre klasse D-handlingene merge_pr og delete_branch har ikke step_up_required."
+      note: "leverandør-credentialen er bundet til den autentiserte eieren (CredentialBinding, D-377). delete_branch har step_up_required (WP-SECFIX6, R8a). Kjent gap (CLOSURE_MATRIX UA-5): den eldre klasse D-handlingen merge_pr har ikke step_up_required."
     },
     delegated: { mode: "denied", note: "en delegert/ikke-eier identitet får credential_not_bound_to_identity; ingen egen godkjenningsvei for delegater er bygget" },
     tenant: { binding: "owner_tenants", note: "ingen tenant-parametre i skjemaene; repo-skopet av JARVIS_GITHUB_REPO (Q-50 B: modell-/jobbstyrte lesinger er låst til repoet, eieren kan slå låsen av)" }
@@ -213,7 +213,7 @@ export const GITHUB_MANIFEST: ConnectorManifest = {
       { capability: "Pages, Packages, Projects, Discussions", status: "DEFERRED", reason: "ikke bygget" },
       { capability: "direkte fil-API (PUT contents)", status: "DEFERRED", reason: "filendringer går via git i kodejobber" },
       { capability: "GitHub Enterprise Server", status: "DEFERRED", reason: "kun https://api.github.com støttes" },
-      { capability: "step-up for klasse D (merge_pr, delete_branch)", status: "PARTIAL", reason: "eldre klasse D-handlinger mangler step_up_required (CLOSURE_MATRIX UA-5)" }
+      { capability: "step-up for klasse D (merge_pr)", status: "PARTIAL", reason: "den eldre klasse D-handlingen merge_pr mangler step_up_required (CLOSURE_MATRIX UA-5); delete_branch har det (WP-SECFIX6, R8a)" }
     ]
   },
   core_boundary: {

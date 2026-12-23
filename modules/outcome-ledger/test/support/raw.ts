@@ -39,3 +39,22 @@ export async function mustInsert(client: pg.ClientBase, table: string, row: Row)
   await client.query(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, cols.map((c) => row[c]));
   return row["id"] as string;
 }
+
+/**
+ * WP-MC9a: en UTLØPT beslutning (uten handlinger og observasjoner) i `tenant`/`space`, `ageMs` gammel, satt inn rått utenom skriveporten. Krever en superbruker-tilkobling i `replica`-modus (triggeren som stempler `recorded_at` fra DB-klokka gjelder da ikke; samme teknikk som
+ * `wpev11-retention-db.test.ts`). Brukes av fan-out-testen i `apps/api` til å bevise at oppbevaringen faktisk kjørte for en org (raden er borte etterpå) eller IKKE gjorde det (raden står igjen). Tabellnavnet står bare her, i pakken (importgraf-vakten).
+ */
+export async function seedExpiredDecision(client: pg.ClientBase, tenant: string, space: string, ageMs: number): Promise<string> {
+  const recordedAt = Date.now() - ageMs;
+  return mustInsert(client, "outcome_ledger_decisions", decisionRow({ ...base(tenant, space), recorded_at: new Date(recordedAt).toISOString(), decided_at: new Date(recordedAt - 60_000).toISOString() }));
+}
+
+/** Hvilke av disse beslutningene finnes fortsatt (superbruker; omgår RLS med vilje)? */
+export async function decisionsPresent(client: pg.ClientBase, ids: readonly string[]): Promise<string[]> {
+  return (await client.query<{ id: string }>("SELECT id FROM outcome_ledger_decisions WHERE id = ANY($1::text[]) ORDER BY id", [ids])).rows.map((r) => r.id);
+}
+
+/** Fjerner beslutningene rått (superbruker i `replica`-modus: ingen triggere og ingen FK-sjekk). */
+export async function removeDecisions(client: pg.ClientBase, ids: readonly string[]): Promise<void> {
+  await client.query("DELETE FROM outcome_ledger_decisions WHERE id = ANY($1::text[])", [ids]);
+}

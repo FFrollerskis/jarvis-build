@@ -12,7 +12,10 @@ export {
 export { FakeWorld } from "./world/fake-world.ts";
 export { NON_EGRESS_HOSTS, VENDOR_HOSTS } from "./world/hosts.ts";
 export { registerAllVendors, type WorldVendors } from "./world/vendors/index.ts";
-export { OwnerDevice, parseSse, type ChatResult, type HttpResult, type SseEvent } from "./owner-device.ts";
+export type { ModelCall, ModelMessage, ModelStep, ModelToolCall } from "./world/vendors/model.ts";
+export type { FakeGoogleEvent, FakeGoogleMessage } from "./world/vendors/google.ts";
+export type { FakeGithubIssue, FakeGithubPull, FakeGithubRepo, FakeGithubRequest } from "./world/vendors/github.ts";
+export { OwnerDevice, parseSse, type AuthorizeOutcome, type ChatResult, type HttpResult, type OwnerDeviceKind, type SseEvent } from "./owner-device.ts";
 export { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
 export { Rows, readTrace, type IsolationReport, type Row } from "./rows.ts";
 export {
@@ -23,5 +26,7 @@ export {
   PREFIX_MODULES, ROUTING_TOKENS, countOccurrences, extractRouteLiterals, pathLiterals, probeRoute, readApiSources, routeKey, sweepLiterals,
   type ApiSourceFile, type RouteLiteral, type RouteMethod, type RouteProbeResult
 } from "./routes.ts";
+export { SETTLED_BY, dailyJobNames, osloDate, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, type SchedulerRow, type SettleOptions } from "./scheduler.ts";
+export { SELF_MODIFICATION_MODULE_DIR, readProductionSources, scanFrozenSurface, selfModificationMutators, type FrozenScan, type ScannedSource } from "./frozen.ts";
 export { API_SRC_DIR, REPO_ROOT } from "./paths.ts";
 export { freePort, sleep, until } from "./util.ts";

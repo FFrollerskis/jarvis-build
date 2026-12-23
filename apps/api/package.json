@@ -21,6 +21,7 @@
     "@jarvis/core": "workspace:*",
     "@jarvis/erasure": "workspace:*",
     "@jarvis/executive": "workspace:*",
+    "@jarvis/expert-registry": "workspace:*",
     "@jarvis/finance": "workspace:*",
     "@jarvis/governance": "workspace:*",
     "@jarvis/growth": "workspace:*",

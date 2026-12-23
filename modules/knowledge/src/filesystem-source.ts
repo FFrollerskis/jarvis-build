@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { open, opendir, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { KnowledgeSourceError, type KnowledgeListResult, type KnowledgeRecord, type KnowledgeSource, type SkippedRecord } from "./source.ts";
+import { KnowledgeSourceError, type KnowledgeListOptions, type KnowledgeListResult, type KnowledgeRecord, type KnowledgeSource, type KnowledgeUnchangedRecord, type SkippedRecord } from "./source.ts";
 
 /**
  * UA-2 P0 §2: tekstbaserte filtyper vi faktisk kan parse deterministisk.
@@ -176,6 +176,27 @@ async function realpathWithinRoot(rootResolved: string, candidatePath: string): 
 export interface FilesystemSourceOptions {
   allowedExtensions?: ReadonlySet<string>;
   limits?: Partial<WalkLimits>;
+  /**
+   * WP-UA2a (pkt 4): en fil endret de siste `racy_window_ms` millisekundene får ingen versjonsmarkør (leses i sin helhet, og markøren settes først når filen har vært uendret en stund). Filsystemer og NAS-er har grov tidsstempelnøyaktighet (1-2 sekunder), og en endring i
+   * samme tidsstempelsekund som forrige lesing ville ellers ikke endre (størrelse, mtime). Samme tankegang som git sin «racy timestamp»-regel. Standard 5000; 0 slår regelen av (kun tidspunkt i fremtiden nektes en markør).
+   */
+  racy_window_ms?: number;
+}
+
+/** WP-UA2a (pkt 4): standard for `racy_window_ms`. */
+export const DEFAULT_RACY_WINDOW_MS = 5_000;
+
+/**
+ * WP-UA2a (pkt 4): filens endringsmarkør = størrelse og mtime (ISO-tekst med millisekunder) fra vandringens `stat` (ingen ekstra I/O). Markøren er tatt FØR innholdet leses, så en fil som endres mellom vandring og lesing får en markør som er eldre enn innholdet (aldri nyere): neste synk ser en annen
+ * mtime og leser på nytt. Ingen markør når mtime ikke kan brukes eller er for ny (se `racy_window_ms`; en mtime i fremtiden, f.eks. skjev klokke på en NAS, regnes som ny). En endring som holder både størrelse og mtime uendret (verktøy som setter mtime tilbake) er usynlig for markøren og
+ * fanges av den tvungne fulle lesingen (`JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS`).
+ * mtime er ISO-tekst, ikke et tall: et 13-sifret millisekundtall er et kortnummer-kandidat for hemmelighetsskanneren (Luhn) og ca. hver tiende fil ville fått en markør som aldri lagres.
+ */
+export function fsSourceVersion(file: { size: number; mtime: Date }, nowMs: number, racyWindowMs: number): string | undefined {
+  const mtimeMs = file.mtime.getTime();
+  if (!Number.isFinite(mtimeMs) || !Number.isFinite(file.size)) return undefined;
+  if (nowMs - mtimeMs < racyWindowMs) return undefined; // for ny (og en mtime i fremtiden: differansen er negativ, også med vindu 0)
+  return `fs-v1:${file.size}:${file.mtime.toISOString()}`;
 }
 
 /**
@@ -242,6 +263,7 @@ export class FilesystemKnowledgeSource implements KnowledgeSource {
   private readonly rootResolved: string;
   private readonly allowedExtensions: ReadonlySet<string>;
   private readonly limits: WalkLimits;
+  private readonly racyWindowMs: number;
 
   constructor(
     private readonly rootPath: string,
@@ -253,13 +275,34 @@ export class FilesystemKnowledgeSource implements KnowledgeSource {
     const options: FilesystemSourceOptions = allowedExtensionsOrOptions instanceof Set ? { allowedExtensions: allowedExtensionsOrOptions } : (allowedExtensionsOrOptions as FilesystemSourceOptions);
     this.allowedExtensions = options.allowedExtensions ?? DEFAULT_TEXT_EXTENSIONS;
     this.limits = { ...DEFAULT_WALK_LIMITS, ...(options.limits ?? {}) };
+    const racy = options.racy_window_ms;
+    this.racyWindowMs = typeof racy === "number" && Number.isFinite(racy) && racy >= 0 ? Math.min(Math.floor(racy), 3_600_000) : DEFAULT_RACY_WINDOW_MS;
   }
 
-  async list(): Promise<KnowledgeListResult> {
+  /**
+   * WP-UA2a (pkt 4): `options.known` (relativ sti -> lagret markør, gitt av synk-tjenesten KUN når synk-tilstanden er på) lar en fil hvis (størrelse, mtime) er byte-lik den lagrede besvares «uendret» UTEN å åpne og lese den. Vandringen (sikkerhetsgrensene, tak, `partial`/
+   * `protected_prefixes`) er uendret; en endret fil leses med de samme kontrollene som før, og en fil som mangler i vandringen tombstones som før.
+   */
+  async list(options: KnowledgeListOptions = {}): Promise<KnowledgeListResult> {
     const walk = await walkAllowlistedFiles(this.rootResolved, this.allowedExtensions, this.limits);
     const records: KnowledgeRecord[] = [];
+    const unchanged: KnowledgeUnchangedRecord[] = [];
     const skipped: SkippedRecord[] = walk.oversized.map((f) => ({ external_id: f.relPath, reason: "UNSUPPORTED_CONTENT" as const, detail: "too_large" }));
+    const nowMs = Date.now();
     for (const file of walk.files) {
+      const version = fsSourceVersion(file, nowMs, this.racyWindowMs);
+      if (version !== undefined && options.known?.get(file.relPath) === version) {
+        unchanged.push({
+          external_id: file.relPath,
+          canonical_uri: file.real,
+          title: file.relPath,
+          content_type: contentTypeFor(file.ext),
+          modified_at: file.mtime.toISOString(),
+          metadata: { extension: file.ext, size_bytes: file.size },
+          source_version: version
+        });
+        continue;
+      }
       const read = await readWalkedFile(file, this.limits.maxFileBytes);
       if ("skip" in read) {
         skipped.push({ external_id: file.relPath, reason: read.skip === "unreadable" ? "SOURCE_UNAVAILABLE" : "UNSUPPORTED_CONTENT", detail: read.skip });
@@ -275,13 +318,15 @@ export class FilesystemKnowledgeSource implements KnowledgeSource {
         content_type: contentTypeFor(file.ext),
         content_hash: createHash("sha256").update(read.text).digest("hex"),
         modified_at: file.mtime.toISOString(),
-        metadata: { extension: file.ext, size_bytes: file.size }
+        metadata: { extension: file.ext, size_bytes: file.size },
+        ...(version !== undefined ? { source_version: version } : {})
       });
     }
     return {
       records, skipped,
       ...(walk.truncated ? { listing: "partial" as const } : {}),
-      ...(walk.protected_prefixes.length > 0 ? { protected_prefixes: walk.protected_prefixes } : {})
+      ...(walk.protected_prefixes.length > 0 ? { protected_prefixes: walk.protected_prefixes } : {}),
+      ...(unchanged.length > 0 ? { unchanged } : {})
     };
   }
 }

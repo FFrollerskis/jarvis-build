@@ -229,8 +229,9 @@ function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]
 }
 
 function pickActor(identity: IdentityContext): FamilyActor {
-  const { tenant_id, person_id, memory_space_id, session_id, device_id, channel, auth_strength } = identity;
-  return { tenant_id, person_id, memory_space_id, session_id, device_id, channel, auth_strength };
+  const { tenant_id, person_id, memory_space_id, session_id, device_id, channel, auth_strength, delegation_id } = identity;
+  // WP-SECFIX6 (R13): `delegation_id` følger med (kun når satt) så tjenesten kan avvise en delegert identitet; uten delegasjon er aktøren byte-lik som før.
+  return { tenant_id, person_id, memory_space_id, session_id, device_id, channel, auth_strength, ...(delegation_id !== undefined ? { delegation_id } : {}) };
 }
 
 async function handleFamilyRoute(ctx: PersonalRouteContext, family: PersonalFamilyDeps): Promise<boolean> {
@@ -239,7 +240,8 @@ async function handleFamilyRoute(ctx: PersonalRouteContext, family: PersonalFami
   const authed = await ctx.authed(route.keys);
   if (!authed) return true;
   const { identity, body } = authed;
-  if (route.ownerOnly && identity.person_id !== family.ownerPersonId) return ctx.json(403, { error: "family_rejected", reason: "owner_required", request_id: ctx.requestId() }), true;
+  // WP-SECFIX6 (R13): eier-porten krever ikke-delegert identitet (som `ownerPredicate`/policy: `delegation_id === undefined`).
+  if (route.ownerOnly && (identity.person_id !== family.ownerPersonId || identity.delegation_id !== undefined)) return ctx.json(403, { error: "family_rejected", reason: "owner_required", request_id: ctx.requestId() }), true;
   const needsSignedSession = route.stepUp === "always" || (route.stepUp === "on_behalf_of" && body["on_behalf_of"] !== undefined);
   if (needsSignedSession) {
     const stepUp = ctx.stepUpDenial(identity, `personal_family_${ctx.url.pathname.slice("/personal/family/".length).replaceAll("/", "_")}`);

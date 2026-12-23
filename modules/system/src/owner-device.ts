@@ -62,6 +62,15 @@ function pemBody(key: KeyObject): string {
   return key.export({ type: "pkcs8", format: "pem" }).toString().split("\n").filter((line) => line !== "" && !line.startsWith("-----")).join("");
 }
 
+/**
+ * Enhetstypene en innrullingsbillett kan tildele (serveren setter typen ved innrulling; klienten kan ikke velge den). Skrevet ut her med vilje og IKKE importert fra
+ * produksjonskontrakten: en flyt som sammenligner mot tabellen den tester skal ikke få forventningen sin derfra, og CLI-en avviser en ukjent type høylytt.
+ */
+export type OwnerDeviceKind = "iphone" | "mac" | "windows" | "web_browser" | "watch" | "voice_gateway" | "telegram_gateway" | "api_client" | "service";
+
+/** Svaret fra et forsøk på `/session/authorize`: en grant, eller avslaget slik klienten ser det (status + tekst), aldri et unntak. */
+export type AuthorizeOutcome = { readonly ok: true; readonly grant: string } | { readonly ok: false; readonly status: number; readonly text: string };
+
 export class OwnerDevice {
   readonly baseUrl: string;
   readonly tenant: TenantSeed;
@@ -69,7 +78,8 @@ export class OwnerDevice {
   readonly key: TestDeviceKey;
   readonly #secrets: SecretSink | undefined;
   #grant: string | undefined;
-  #grantCount = 0;
+  /** Delt mellom søsken (`via`): kanarinavnene må være unike per enhet, ellers ville en grant fra den ene overskrevet kanariet til den andre. */
+  #grantCount: { n: number } = { n: 0 };
 
   private constructor(baseUrl: string, tenant: TenantSeed, deviceId: string, key: TestDeviceKey, secrets?: SecretSink) {
     this.baseUrl = baseUrl;
@@ -81,7 +91,17 @@ export class OwnerDevice {
 
   /** En grant er en bærer-hemmelighet: den skal aldri stå i en prosesslogg, så hver utstedte grant meldes som kanari (kun verdien i minnet). */
   #noteGrant(grant: unknown): void {
-    if (typeof grant === "string") this.#secrets?.addCanary(`grant:${this.deviceId}:${(this.#grantCount += 1)}`, grant);
+    if (typeof grant === "string") this.#secrets?.addCanary(`grant:${this.deviceId}:${(this.#grantCount.n += 1)}`, grant);
+  }
+
+  /**
+   * SAMME enhet (samme nøkkel, samme identitet) mot en ANNEN api-prosess på samme database: for flyter som kjører to api-prosesser med ulik konfigurasjon (for eksempel `observe` og
+   * `enforce`). Søskenet har sin egen grant-tilstand, men deler kanari-telleren, så hver grant det mintes fortsatt meldes som kanari under et unikt navn.
+   */
+  via(baseUrl: string): OwnerDevice {
+    const sibling = new OwnerDevice(baseUrl, this.tenant, this.deviceId, this.key, this.#secrets);
+    sibling.#grantCount = this.#grantCount;
+    return sibling;
   }
 
   /** Utsteder en grant via den kanoniske veien og melder den som kanari: ALLE grants som mintes av en enhet går gjennom her. */
@@ -91,11 +111,14 @@ export class OwnerDevice {
     return grant;
   }
 
-  /** Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. Enhetsnøkkelen og grantene meldes som kanarier (billetten gjør databasen selv). */
-  static async enroll(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string }): Promise<OwnerDevice> {
+  /**
+   * Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. Enhetsnøkkelen og grantene meldes som kanarier (billetten gjør databasen selv).
+   * `kind` er enhetstypen eieren velger på billetten (standard `api_client`, eierens egne skript/CLI-klienter); serveren setter typen fra billetten, ikke fra klienten.
+   */
+  static async enroll(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string; kind?: OwnerDeviceKind }): Promise<OwnerDevice> {
     const key = generateDeviceKey();
     input.db.secrets.addCanary(`device_key:${input.deviceId}`, pemBody(key.privateKey));
-    const ticket = await input.db.issueEnrollmentTicket({ tenantId: input.tenant.tenantId, personId: input.tenant.personId, deviceId: input.deviceId, kind: "api_client" });
+    const ticket = await input.db.issueEnrollmentTicket({ tenantId: input.tenant.tenantId, personId: input.tenant.personId, deviceId: input.deviceId, kind: input.kind ?? "api_client" });
     const device = new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key, input.db.secrets);
     const res = await device.post("/devices/register", {
       tenant_id: input.tenant.tenantId,
@@ -121,21 +144,32 @@ export class OwnerDevice {
     return this.#grant;
   }
 
-  /** `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). */
-  async authorize(): Promise<string> {
+  /**
+   * `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). `channel` er kanalen KLIENTEN påstår (standard `api`): serveren avgjør om enhetens type
+   * tillater den. Setter enhetens egen grant (den `chat()` bruker som standard).
+   */
+  async authorize(options: { channel?: string } = {}): Promise<string> {
     // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
-    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: "api" });
+    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
     return this.#grant;
+  }
+
+  /** Som `authorize`, men et avslag er svaret (status + tekst), aldri et unntak, og enhetens egen grant røres ikke: kalleren holder grantet selv (flere kanaler samtidig). */
+  async tryAuthorize(options: { channel?: string } = {}): Promise<AuthorizeOutcome> {
+    return this.#tryMint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
   }
 
   /**
    * Negativ probe: samme enhet (samme nøkkel) ber om en grant for en ANNEN tenant/person. Svaret er avslaget (status + tekst), aldri et unntak;
    * lykkes det mot all forventning, returneres grantet slik at testen kan feile med det.
    */
-  async tryAuthorizeAs(other: TenantSeed): Promise<{ ok: true; grant: string } | { ok: false; status: number; text: string }> {
+  async tryAuthorizeAs(other: TenantSeed): Promise<AuthorizeOutcome> {
+    return this.#tryMint({ device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" });
+  }
+
+  async #tryMint(request: Parameters<typeof mintGrant>[1]): Promise<AuthorizeOutcome> {
     try {
-      const grant = await this.#mint({ device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" });
-      return { ok: true, grant };
+      return { ok: true, grant: await this.#mint(request) };
     } catch (error) {
       const match = /^mintGrant_(?:challenge_)?failed:(\d+):([\s\S]*)$/.exec((error as Error).message);
       if (match === null) throw error;

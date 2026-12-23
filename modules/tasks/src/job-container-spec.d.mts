@@ -41,6 +41,7 @@ export declare const SAFE_PATH: RegExp;
 export declare const ENV_NAME: RegExp;
 export declare const FORBIDDEN_ENV: RegExp;
 export declare const HOST_RUNNER_FORBIDDEN_ENV: RegExp;
+export declare const GIT_GRAPH_ENV: Readonly<{ GIT_GRAFT_FILE: "/dev/null"; GIT_SHALLOW_FILE: "/dev/null" }>;
 
 export declare class JobContainerConfigError extends Error {
   readonly reason: string;

@@ -46,7 +46,8 @@
       "057_situations_activation.sql",
       "059_governance.sql",
       "139_situation_signals.sql",
-      "148_situation_autonomy_scope.sql"
+      "148_situation_autonomy_scope.sql",
+      "305_external_trigger_caps.sql"
     ],
     "services": [],
     "files": []

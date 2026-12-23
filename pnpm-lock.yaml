@@ -62,6 +62,9 @@ importers:
       '@jarvis/executive':
         specifier: workspace:*
         version: link:../../modules/executive
+      '@jarvis/expert-registry':
+        specifier: workspace:*
+        version: link:../../modules/expert-registry
       '@jarvis/finance':
         specifier: workspace:*
         version: link:../../modules/finance
@@ -556,6 +559,31 @@ importers:
       pg:
         specifier: ^8.16.3
         version: 8.23.0
+
+  modules/expert-registry:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jarvis/expertise':
+        specifier: workspace:*
+        version: link:../expertise
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
 
   modules/expertise:
     dependencies:

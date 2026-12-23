@@ -82,7 +82,7 @@ describe("L-5: frys-målet valideres ved skriving (transport + ekte database)", 
 
   it("model:Anthropic / model: / en leverandør ingen adapter har avvises med tydelig feil - og INGEN rad skrives (før ga det «Utført» uten pause)", async () => {
     const t = transport();
-    for (const [target, error] of [["model:Anthropic", "invalid_model_freeze_target:Anthropic"], ["model:", "invalid_model_freeze_target:"], ["model:finnes_ikke", "unknown_model_provider:finnes_ikke"]] as const) {
+    for (const [target, error] of [["model:Anthropic", "invalid_model_freeze_target:len=9"], ["model:", "invalid_model_freeze_target:len=0"], ["model:finnes_ikke", "unknown_model_provider:finnes_ikke"]] as const) {
       await expect(t.invoke("freeze_connector", { connector_id: target, reason: "x" }, "", context), target).rejects.toThrow(error);
     }
     expect(await frozenRows()).toEqual([]);

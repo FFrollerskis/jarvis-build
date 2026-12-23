@@ -194,7 +194,7 @@
       ],
       "absence_terms": [
         "call_session",
-        "call_events"
+        "call_session_events"
       ],
       "wp": "WP-JX5a",
       "gates": [],

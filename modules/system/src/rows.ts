@@ -132,6 +132,19 @@ export class Rows {
     return this.of("policy_decisions", tenantId);
   }
 
+  /**
+   * `owner_control_state`: den varige tilstanden api og worker deler (kill switch, infra-modus, frosne connectorer, tilbakekalte credentials). Ingen tenant og ingen RLS, så
+   * admin-visning. En rad betyr AKTIV; ingen rad betyr inaktiv. `kind` avgrenser til én slags (`kill_switch`, ...).
+   */
+  async controlState(kind?: string): Promise<Row[]> {
+    if (kind !== undefined) this.#assertTable(kind);
+    const res = await this.#db.adminPool.query(
+      `SELECT control_kind, control_target, reason, actor_person_id, changed_at::text AS changed_at FROM owner_control_state ${kind === undefined ? "" : "WHERE control_kind = $1"} ORDER BY control_kind, control_target`,
+      kind === undefined ? [] : [kind]
+    );
+    return res.rows as Row[];
+  }
+
   /** Rader runtime-rollen faktisk ser i `table` når RLS-konteksten er `tenantId` (tenant-probe: andre tenanters rader skal være usynlige). */
   async visibleTo(tenantId: string, table: string): Promise<Row[]> {
     this.#assertTable(table);
