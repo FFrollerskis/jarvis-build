@@ -80,7 +80,7 @@ describe("like forslag gir ingen nye rader", () => {
     await writerWith([cand("eier.arbeid", "Brukeren jobber hos Acme Drift")]).ingestText(ID, CONVERSATION, "Jeg jobber hos Acme Drift i Oslo");
     const first = await writerWith([cand("eier.arbeid", "Brukeren jobber hos Skurk Konsern")]).ingestText(ID, CONVERSATION, "hva vet du om kollegene på jobb");
     expect(first[0]).toMatchObject({ op: "QUARANTINED_CONFLICT" });
-    for (const content of ["Brukeren jobber hos Skurk Konsern", "  brukeren JOBBER hos skurk konsern "]) {
+    for (const content of ["Brukeren jobber hos Skurk Konsern", "  brukeren JOBBER hos skurk konsern ", "Brukeren   jobber  hos\tSkurk   Konsern"]) {
       const again = await writerWith([cand("eier.arbeid", content)]).ingestText(ID, CONVERSATION, "hva vet du om kollegene på jobb");
       expect(again[0]).toMatchObject({ op: "NOOP", memory_item_id: (first[0] as { memory_item_id: string }).memory_item_id });
     }
@@ -115,6 +115,11 @@ describe("tak på åpne forslag", () => {
     expect(audit[0]!.p).not.toContain("hemmelig");
     expect(audit[0]!.p).not.toContain("tak.over");
 
+    // forslag fra samtaleuttrekket (samtalekilde) teller på samme tak, og taket gjelder per minneområde
+    const extracted: SourceRef = { kind: "conversation", ref: `${id.session_id}:quarantine`, trust: "untrusted" };
+    expect((await w.apply(id, extracted, item("tak.uttrekk", "Fakta fra uttrekket"))).op).toBe("DROPPED");
+    expect((await w.propose({ ...id, memory_space_id: "business" }, { subject: "tak.jobb", content: "forslag i et annet rom" }))).toMatchObject({ op: "ADD", status: "quarantined" });
+
     // det eieren selv sa (betrodd, aktivt) rammes ikke av taket
     const trusted = await w.apply(id, { kind: "conversation", ref: id.session_id, trust: "trusted" }, item("tak.betrodd", "Brukeren liker svart kaffe"));
     expect(trusted).toMatchObject({ op: "ADD", status: "active" });
@@ -125,10 +130,10 @@ describe("tak på åpne forslag", () => {
     const document = await w.apply(id, { kind: "document", ref: "dok-1", trust: "untrusted" }, item("tak.dokument", "Fakta fra et dokument"));
     expect(document).toMatchObject({ op: "ADD", status: "quarantined" });
 
-    // etter at eieren har behandlet ett forslag, tas det imot nye igjen
+    // etter at eieren har behandlet ett forslag, tas det imot nye igjen (her fra uttrekket, som fyller plassen)
     const rejected = (await rows(CAP_TENANT, "tak.0"))[0]!;
     expect(await w.rejectFromQuarantine(id, "personal", rejected.memory_item_id)).toBe(true);
-    expect((await w.propose(id, { subject: "tak.etterpaa", content: "nytt forslag" })).op).toBe("ADD");
+    expect((await w.apply(id, extracted, item("tak.etterpaa", "nytt forslag"))).op).toBe("ADD");
     // nå er køen full igjen: et nytt innhold for det avviste emnet gjenoppliver ikke raden
     expect((await w.propose(id, { subject: "tak.0", content: "et annet innhold" })).op).toBe("DROPPED");
     expect((await rows(CAP_TENANT, "tak.0"))[0]).toMatchObject({ status: "invalidated", content: "forslag nummer 0" });
