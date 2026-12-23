@@ -9,7 +9,8 @@ import { productionDefinitions } from "./support/production-registry.ts";
 /**
  * WP-SECFIX6 (R8a og R15): to registervakter over de REELLE produksjonsdefinisjonene (`productionDefinitions()`: `firstWaveTools(...)` + alle fabrikkene `main.ts` spreder inn, alle flagg på).
  *
- *  A (R8a). Hver klasse D-definisjon har `step_up_required: true`, ELLER står på den navngitte unntakslisten under med en begrunnelse. En ny klasse D-definisjon uten begge feiler her.
+ *  A (R8a). Hver klasse D-definisjon har `step_up_required: true`, ELLER står på den navngitte unntakslisten under med en begrunnelse. En ny klasse D-definisjon uten begge feiler her. Listen er en beslutningslogg, ikke en
+ *      godkjenning av unntakene: step-up er autentiseringsstyrke og ingen godkjenningssperre for den suverene eieren (regel 11), og for de eksterne effektene er det flate-, credential- og jobbkontraktgrensene som avgrenser.
  *  B (R15). Hvert verktøy en samtalepart som IKKE er eieren kan nå (klasse A/B uten ekstern credential, ikke `owner_only`) er klassifisert: (i) kallerens egne data, (iii) bevisst delt i tenanten, eller
  *      (ii) eierens opplysninger, og da er det `owner_only` (eller har en `parameterAuthorizer`). Et nytt verktøy som ikke er klassifisert feiler her.
  */
@@ -20,7 +21,7 @@ const classD = ALL.filter((d) => d.capability_class === "D");
 const KILL_SWITCH =
   "Sikkerhetsbryter unntatt klasse D-kjeden (CLASS_D_EXEMPT_ACTIONS): må kunne utløses fra enhver kanal og styrke. Rutene som utfører den håndhever eier og step-up (`stepUpDenial`), og kun aktivering er unntatt der.";
 const EXTERNAL_EFFECT =
-  "Ekstern virkning bak klasse D-kjeden (signert godkjenning bundet til forespørselen, preflight og readback) og en eier-bundet leverandør-credential (alle andre får `credential_not_bound_to_identity`). Ingen egen automatisk rute: utføres via eierens bekreftelse (`/confirmations`, step-up). Step-up på selve definisjonen er en egen beslutning som ikke er tatt her.";
+  "Ekstern virkning uten `step_up_required`, bevisst (regel 11, D-41: step-up er autentiseringsstyrke, ikke en godkjenningssperre for den suverene eieren). Klasse D-kjeden (preflight, utførelse og readback) gjelder, men den suverene eieren trenger ikke et signert godkjenningsobjekt (`class_d_sovereign_authority`), og `microsoft_outlook.send_mail` og `mcp_zapier.call_tool` mangler deler av kjeden og er utilgjengelige under håndhevelse. Det som avgrenser dem: ingen modell-, chat-, MCP- eller bakgrunnsflate (`surfaces: []`, ikke i `CHAT_ACT_TIER`), en eier-bundet leverandør-credential (alle andre får `credential_not_bound_to_identity`) og jobbkontrakten (`tool_not_in_job_contract`). Eneste kjente vei utenom eierens eget kall er det nøstede `support.reply` mot `email.send` (mottaker må stå på saken). Hvilke av dem som SKAL få step-up senere er ikke avgjort (DEFERRED).";
 const LEGACY_HOME =
   "Gammel Home Assistant-definisjon som fjernes ved registrering når den strenge hjem-familien (step-up som standard) er på (`legacyCriticalActionsToDrop`). Klasse D-kjeden og eier-bundet credential gjelder for resten.";
 const COMMS_OWNER_ONLY =
