@@ -23,6 +23,8 @@ import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/gran
  *  F3  P1 (hurtigbanen): `jobbstatus <id>` for en ferdig jobb gjengir resultatet; svaret lagres MERKET med `tasks.get_task_status` (uten modell).
  *  F4  kontroll og grensen for P2: en ren økt (en annen person) lagrer det samme umerket; og hurtigbanen (aldri en modell, aldri historikken) lagrer et deterministisk svar umerket også i eierens økt med merkede rader. Taint-fastholdelsen
  *      for MODELLTURER (historikken sendes til en modell) kan ikke observeres uten en modell her og er bevist med den ekte motoren i `secfix5-provenance-flow.test.ts` (PARTIAL for hele main-sammensetningen).
+ *  F5  P10: en TALT bakgrunnsbestilling gir en lokal jobb (aldri sky-flagget) med kort merknad; samme skrevne bestilling får sky-flagget (kontroll).
+ *  F6  P9 + P1 (hurtigbanen): en annen persons jobb er «ikke funnet» for `jobbstatus <id>`, og svaret på `status` lagres merket med selvdiagnosen.
  * `Testet hermetisk` er ikke `VERIFIED i drift`: ekte modell, enhet og NAS-kjøring gjenstår (se runbooken).
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -275,5 +277,44 @@ describe("F4: kontroll (ren økt) og P2 (taint følger samtalen)", () => {
       return all.length > before ? all : undefined;
     }, 30_000, 500);
     expect(rows[rows.length - 1]).toMatchObject({ tainted: false, taint_sources: [], spoken: false });
+  }, 120_000);
+});
+
+const jobDataFor = async (prompt: string): Promise<Record<string, unknown>> => until(`jobbraden for «${prompt}»`, async () => {
+  const row = (await admin.query("SELECT contract->'input'->'data' AS data FROM tasks WHERE tenant_id = $1 AND contract->'input'->'data'->>'prompt' = $2", [TENANT, prompt])).rows[0] as { data?: Record<string, unknown> } | undefined;
+  return row?.data;
+}, 60_000, 500);
+
+describe("F5 (P10): talt bakgrunnsbestilling i main.ts får aldri sky-flagget", () => {
+  it("talekanalen gir lokal jobb og tale-merknad; samme skrevne bestilling får sky-flagget (kontroll), i en ren økt", async () => {
+    const spoken = "undersøk ukeplanen for mandag i bakgrunnen";
+    const written = "undersøk ukeplanen for tirsdag i bakgrunnen";
+    const voice = await chat(spoken, "voice", CLEAN);
+    expect(voice.status, JSON.stringify(voice.body)).toBe(200);
+    expect(String(voice.body["reply"])).toContain("Talte bestillinger kjører lokalt");
+    const web = await chat(written, "web", CLEAN);
+    expect(web.status, JSON.stringify(web.body)).toBe(200);
+    expect(String(web.body["reply"])).not.toContain("Talte bestillinger kjører lokalt");
+    expect(await jobDataFor(spoken)).not.toHaveProperty("cloud_tool_turns_allowed");
+    expect(await jobDataFor(written)).toMatchObject({ cloud_tool_turns_allowed: true });
+  }, 300_000);
+});
+
+describe("F6 (P9 + P1, hurtigbanen): jobboppslag er personens egne, og selvdiagnosen lagres merket", () => {
+  it("`jobbstatus <id>` for en annen persons jobb gir «ikke funnet» uten innhold, begge veier", async () => {
+    for (const [who, taskId, hidden] of [[WEB, OTHER_TASK, OTHER_RESULT], [CLEAN, OWN_TASK, OWN_RESULT]] as const) {
+      const reply = await chat(`jobbstatus ${taskId}`, "web", who);
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+      expect(String(reply.body["reply"]), taskId).toContain("Fant ikke jobben");
+      expect(JSON.stringify(reply.body)).not.toContain(hidden);
+    }
+  }, 120_000);
+
+  it("`status` lagres merket med executive.get_self_diagnosis", async () => {
+    const reply = await chat("status", "web");
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    const row = await until("assistent-raden for status", async () => (await rowsOf("assistant")).find((r) => r.content === reply.body["reply"]), 30_000, 500);
+    expect(row).toMatchObject({ tainted: true, spoken: false });
+    expect(row.taint_sources).toContain("executive.get_self_diagnosis");
   }, 120_000);
 });
