@@ -37,7 +37,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `FakeWorld` | `world/` | `127.0.0.1:0`, én fil per leverandør i `world/vendors/`, forespørselslogg, skriptbar, `unexpectedEgress()` |
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
 | `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
-| Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 77 rader fra flytmatrisen (76 + UI-04, nettleserflyten for eier-flaten); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
 ## 3. Profiler og flagg
 
@@ -91,6 +91,12 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
    se under) og `flow-rules.guard.test.ts` (syntaksvakten `test/support/flow-file-rules.ts` leser filene som syntakstre, og hver regel har en
    negativ kontroll mot en bevisst brutt fil).
 6. Kjør flyten tre ganger på rad; alle tre må være grønne.
+7. **Flyt i ekte nettleser (UI-04, `flows/control/ui-04.flow.test.ts`).** Hjelpekoden ligger i `test/support/browser.ts`, ikke i flytfilen (flytreglene forbyr `process.env` og `skipIf` i flytfiler):
+   flytfilen importerer `describe` derfra i stedet for fra vitest, og hele suiten (med hooks) HOPPES OVER (feiler ikke) når Chromium-binæren mangler (`JARVIS_TEST_CHROMIUM_PATH`, standard
+   `/opt/pw-browsers/chromium`; samme mønster som `apps/browser-gateway/test/engine-egress.test.ts`). `playwright` er ikke en avhengighet i `modules/system` (ingen lockfile-endring): pakken løses
+   fra `apps/browser-gateway` med `createRequire`, kun i test. Nettleseren kan bare nå `127.0.0.1` (ingen proxy, andre verter løses ikke, ingen bakgrunnsnett), åpnes én gang per fil, og lukkes i
+   `afterAll` FØR `system.stop()`. Siden under test får enhets-id-en sin satt i `localStorage` før skriptene kjører, så billetten fra `issueEnrollmentTicket({ kind: "web_browser" })` er bundet til den.
+   Kjøres som OS-bruker `postgres` (som alle flyter): `pnpm test:system -- modules/system/test/flows/control/ui-04.flow.test.ts`. Rapporter ANTALL kjørte tester, ikke «grønn».
 
 **Ratchetene er eksakte.** `planned`-tallet, settet av `tested`/`blocked_external`-rader, listene over rader uten negativ test og uten
 tenant-probe og en digest over (id, status, klasse, N/T-flagg) er pinnet i `flows.guard.test.ts` med `toBe`/`toEqual`; en endring, også
@@ -257,7 +263,7 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 
 ### Kjente hull (ruter)
 
-Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og ingen av dem er total alene:
+Rutetabellen (`test/fixtures/baseline-routes.json`, 84 ruter) har tre lag, og ingen av dem er total alene:
 
 1. **Trekkeren** (`extractRouteLiterals`, `src/routes.ts`) leser `url.pathname === "<literal>"`/konstant med metoden på samme linje, komms-webhook-kartet og
    ÉN prøve per delegert rutemodul (vision, situation-signals, oidc, tool-ledger, personal; den sjette, minnedata-modulen fra H3, er dormant bak sitt
