@@ -1312,13 +1312,15 @@ describe("«UTFALL UKJENT» OVERLEVER OMTEGNING OG EN MISLYKKET OPPFRISKNING: me
   });
 
   it.each([
-    ["ikke innrullert (ukjent enhet)", { status: 403, body: { ok: false, reason: "unknown_device" } }, false],
-    ["avvist innlogging (403)", { status: 403, body: { ok: false, reason: "device_revoked" } }, false],
-    ["innlogging som feiler på serveren (500)", { status: 500, body: { ok: false, reason: "internal_error" } }, true],
-    ["innlogging uten nett", { networkError: true }, true]
-  ] as Array<[string, FetchAnswer, boolean]>)("innloggingen under oppfriskningen gir %s: panelet %s", async (_name, answer, kept) => {
+    ["ikke innrullert (ukjent enhet)", "/session/authorize", { status: 403, body: { ok: false, reason: "unknown_device" } }, false],
+    ["avvist innlogging (403)", "/session/authorize", { status: 403, body: { ok: false, reason: "device_revoked" } }, false],
+    ["avvist utfordring (403)", "/devices/challenge", { status: 403, body: { error: "identity_denied" } }, false],
+    ["utfordring som feiler på serveren (500)", "/devices/challenge", { status: 500, body: { error: "internal_error" } }, true],
+    ["innlogging som feiler på serveren (500)", "/session/authorize", { status: 500, body: { ok: false, reason: "internal_error" } }, true],
+    ["innlogging uten nett", "/session/authorize", { networkError: true }, true]
+  ] as Array<[string, string, FetchAnswer, boolean]>)("innloggingen under oppfriskningen gir %s", async (_name, path, answer, kept) => {
     let broken = false;
-    const b = await lockedPage((call) => (broken && call.path === "/session/authorize" ? answer : undefined), { grantTtlMs: 10_000 });
+    const b = await lockedPage((call) => (broken && call.path === path ? answer : undefined), { grantTtlMs: 10_000 });
     broken = true;
     b.page.byId("refresh").dispatch("click");
     await b.page.waitFor(() => !b.page.byId("refresh").disabled && b.page.byId("status").textContent.startsWith("Feil"), "oppfriskningen er ferdig");
