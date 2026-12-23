@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { clipUtf16Safe, scanForSecrets, withTenantTransaction, type MessageTaint } from "@jarvis/core";
+import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import type { TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -28,6 +28,15 @@ export const DELEGATED_JOB_BUDGET_ORE = 300;
 /** Maks samtidige delegerte bakgrunnsjobber per eier (eksportert: AI Center viser taket i parallell-delegasjonsoverheaden og må aldri ha en egen kopi). */
 export const MAX_ACTIVE_JOBS = 5;
 const RESULT_PREVIEW_CHARS = 1500;
+/** Maks leveringer per sveip. Sveipet leser et bredere vindu (`DELIVERY_WINDOW`) så jobber som feiler igjen og igjen ikke står i veien for friske bak seg. */
+const DELIVERIES_PER_SWEEP = 10;
+const DELIVERY_WINDOW = 50;
+
+/** SQLSTATE for feil som aldri går over av seg selv (klasse 22: ugyldige data, klasse 23: integritetsbrudd, f.eks. økten finnes ikke). `null` = forbigående/ukjent (prøves igjen). */
+function permanentDeliveryCode(error: unknown): string | null {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^2[23][0-9A-Z]{3}$/.test(code) ? code : null;
+}
 
 /**
  * D-449 (Q-50): `input.data`-nøkler som BARE trusted kode (`TasksDelegateTransport`) kan sette. `POST /tasks/submit` avviser en innsendt kontrakt som bærer dem, så et rutingsflagg aldri kan
@@ -250,7 +259,7 @@ export class ChatJobs {
   /**
    * Leverer ferdige/feilede/avbrutte delegerte jobber tilbake til samtalen: én assistentmelding i opprinnelig økt (så neste tur ser
    * resultatet) + valgfritt varsel. `delivered_at` settes ATOMISK først (UPDATE ... WHERE delivered_at IS NULL) - aldri dobbel levering;
-   * feiler lagringen, nullstilles merket så neste sveip prøver igjen.
+   * feiler lagringen forbigående, nullstilles merket så neste sveip prøver igjen. En levering som ALDRI kan lykkes (f.eks. økten finnes ikke) blir stående merket og får en revisjonsrad uten innhold (`chat_job.delivery_undeliverable`).
    */
   async sweepDeliveries(base: IdentityContext): Promise<number> {
     const pending = await withTenantTransaction(this.pool, base.tenant_id, (client) =>
@@ -260,12 +269,13 @@ export class ChatJobs {
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin
            FROM tasks
           WHERE owner_person_id = $1 AND delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
-          ORDER BY finished_at NULLS LAST LIMIT 10`,
+          ORDER BY finished_at NULLS LAST LIMIT ${DELIVERY_WINDOW}`,
         [base.person_id]
       )
     );
     let delivered = 0;
     for (const row of pending.rows) {
+      if (delivered >= DELIVERIES_PER_SWEEP) break;
       const claimed = await withTenantTransaction(this.pool, base.tenant_id, (client) =>
         client.query(`UPDATE tasks SET delivered_at = now() WHERE task_id = $1 AND delivered_at IS NULL`, [row.task_id])
       );
@@ -283,9 +293,18 @@ export class ChatJobs {
         delivered += 1;
         this.options.log?.({ msg: "chat_job_delivered", task_id: row.task_id, status: row.status });
       } catch (error) {
-        await withTenantTransaction(this.pool, base.tenant_id, (client) =>
-          client.query(`UPDATE tasks SET delivered_at = NULL WHERE task_id = $1`, [row.task_id])
-        );
+        const retry = () => withTenantTransaction(this.pool, base.tenant_id, (client) => client.query(`UPDATE tasks SET delivered_at = NULL WHERE task_id = $1`, [row.task_id]));
+        const permanent = permanentDeliveryCode(error);
+        if (permanent !== null) {
+          try {
+            await withTenantTransaction(this.pool, base.tenant_id, (client) => writeAudit(client, base, { type: "chat_job.delivery_undeliverable", task_id: row.task_id, payload: { code: permanent, status: row.status } }));
+            this.options.log?.({ msg: "chat_job_delivery_undeliverable", task_id: row.task_id, code: permanent });
+            continue;
+          } catch {
+            // revisjonsraden kunne ikke skrives: merket nullstilles, så neste sveip prøver (og reviderer) på nytt
+          }
+        }
+        await retry();
         this.options.log?.({ msg: "chat_job_delivery_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) });
         continue;
       }

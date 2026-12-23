@@ -165,3 +165,66 @@ describe("P9: svepet leverer kun eierens egne jobber", () => {
     expect(saved[1]).toEqual({ session: "s-other", person: OTHER });
   });
 });
+
+describe("sveipet: en levering som ikke kan lykkes står aldri i veien", () => {
+  const marked = async (ids: readonly string[]) =>
+    (await admin.query("SELECT count(*)::int AS n FROM tasks WHERE task_id = ANY($1::text[]) AND delivered_at IS NOT NULL", [ids])).rows[0].n as number;
+
+  it("økten finnes ikke: jobben markeres (revisjonsrad uten innhold) og de friske bak leveres i samme sveip", async () => {
+    await quiet();
+    const lost: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const job = contract(OWNER, `Tapt ${i}`, "s-finnes-ikke");
+      await finish(job, "ok", "HEMMELIG-RESULTAT-TEKST");
+      lost.push(job.task_id);
+    }
+    await finish(contract(OWNER, "Frisk 1", "s-own-1"), "ok");
+    await finish(contract(OWNER, "Frisk 2", "s-own-2"), "ok");
+    const logged: Array<Record<string, unknown>> = [];
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false), log: (entry) => { logged.push(entry as Record<string, unknown>); } });
+    expect(await jobs.sweepDeliveries(base)).toBe(2);
+    expect(await marked(lost)).toBe(10);
+    const audit = (await admin.query("SELECT task_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'chat_job.delivery_undeliverable' ORDER BY audit_id", [TENANT])).rows as Array<{ task_id: string; payload: Record<string, unknown> }>;
+    expect(audit.map((a) => a.task_id).sort()).toEqual([...lost].sort());
+    expect(audit[0]!.payload).toEqual({ code: "23503", status: "completed" });
+    expect(JSON.stringify([audit, logged])).not.toContain("HEMMELIG");
+    // ingen evig gjentakelse
+    logged.length = 0;
+    expect(await jobs.sweepDeliveries(base)).toBe(0);
+    expect(logged).toEqual([]);
+  });
+
+  it("en forbigående feil (ikke en databaseregel) prøves på nytt, og en rekke slike blokkerer ikke de friske bak", async () => {
+    await quiet();
+    const flaky: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const job = contract(OWNER, `Ustabil ${i}`, "s-own-4");
+      await finish(job, "ok");
+      flaky.push(job.task_id);
+    }
+    await finish(contract(OWNER, "Frisk 3", "s-own-1"), "ok");
+    const jobs = new ChatJobs(app, { saveMessage: async (id) => { if (id.session_id === "s-own-4") throw new Error("db nede"); } });
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(await marked(flaky)).toBe(0);
+  });
+
+  it("bare data- og integritetsfeil (SQLSTATE 22 og 23) regnes som varige; andre databasefeil (f.eks. tilgang) prøves på nytt", async () => {
+    await quiet();
+    const bad = contract(OWNER, "Ugyldige data", "s-own-1");
+    await finish(bad, "ok");
+    const denied = contract(OWNER, "Manglende tilgang", "s-own-2");
+    await finish(denied, "ok");
+    const jobs = new ChatJobs(app, { saveMessage: async (id) => { throw Object.assign(new Error("db"), { code: id.session_id === "s-own-1" ? "22021" : "42501" }); } });
+    expect(await jobs.sweepDeliveries(base)).toBe(0);
+    expect(await marked([bad.task_id])).toBe(1);
+    expect(await marked([denied.task_id])).toBe(0);
+  });
+
+  it("taket på leveringer per sveip er uendret (10)", async () => {
+    await quiet();
+    for (let i = 0; i < 12; i += 1) await finish(contract(OWNER, `Mange ${i}`, "s-own-1"), "ok");
+    const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
+    expect(await jobs.sweepDeliveries(base)).toBe(10);
+    expect(await jobs.sweepDeliveries(base)).toBe(2);
+  });
+});
