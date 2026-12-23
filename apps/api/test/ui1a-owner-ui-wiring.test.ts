@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { applyStepUpBindingGate } from "@jarvis/contracts";
 import { SituationSignalsTransport, situationSignalsToolDefinitions } from "@jarvis/situations";
 import { OWNER_UI_SURFACE_IDS } from "../src/owner-ui/contract.ts";
+import { buildSituationsSurface } from "../src/owner-ui/surfaces/situations.ts";
 import { createOwnerUiWiring } from "../src/owner-ui/wiring.ts";
+import { ROUTES, type RouteSpec } from "../src/situation-signal-routes.ts";
 
 /**
  * WP-UI1 (UI1a): koblingen. ALT er AV som standard (byte-identisk med main); flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`), så `JARVIS_OWNER_UI=on` uten `enforce` har INGEN effekt; wiringen leser aldri `process.env`;
@@ -72,6 +74,60 @@ describe("createOwnerUiWiring: flagg PÅ", () => {
       const wiring = createOwnerUiWiring({ env: { JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: id }, situations: situations() });
       expect([...(wiring.api?.surfaces ?? []).map((s) => s.id), ...(wiring.api?.inactive ?? []).map((i) => i.id)], id).toEqual([id]);
     }
+  });
+});
+
+describe("bygger-vaktene: rutetabellen og presentasjonen kan ikke drive fra hverandre (aldri en halvferdig flate)", () => {
+  // Rutetabellen er den EKTE (ikke frosset); hvert forsøk endrer den midlertidig og gjenoppretter den alltid (finally), og siste test låser at den er uendret.
+  const routes = ROUTES as Record<string, RouteSpec>;
+  const original = JSON.stringify(ROUTES);
+  const attempt = (path: string, spec: RouteSpec): string => {
+    const before = routes[path];
+    try {
+      routes[path] = spec;
+      buildSituationsSurface(situations());
+      return "bygde";
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    } finally {
+      if (before === undefined) delete routes[path];
+      else routes[path] = before;
+    }
+  };
+
+  it("en ny rute uten presentasjon feller byggingen (ruten ville ellers manglet i siden, eller siden fått en handling uten tekst)", () => {
+    expect(attempt("/situations/signals/zz-ny", { access: "owner_read", action: "zz_ny", keys: [] })).toBe("owner_ui_presentation_missing:zz_ny");
+  });
+
+  it("en rutenøkkel uten felt i presentasjonen feller byggingen (siden kunne ikke fylt ut det ruten krever)", () => {
+    const status = ROUTES["/situations/signals/status"] as RouteSpec;
+    expect(attempt("/situations/signals/status", { ...status, keys: ["zz"] })).toBe("owner_ui_route_key_without_field:get_signal_status:zz");
+  });
+
+  it("et felt som ruten ikke kjenner feller byggingen (siden ville sendt et felt ruten avviser)", () => {
+    const log = ROUTES["/situations/signals/log"] as RouteSpec;
+    expect(attempt("/situations/signals/log", { ...log, keys: log.keys.filter((key) => key !== "limit") })).toBe("owner_ui_field_not_a_route_key:list_signals:limit");
+  });
+
+  it("byggefeilen i oppstartsloggen er vasket og avkortet (maks 120 tegn, aldri en stakk)", () => {
+    const path = "/situations/signals/zz-lang";
+    try {
+      routes[path] = { access: "owner_read", action: "a".repeat(400), keys: [] };
+      const wiring = createOwnerUiWiring({ env: ON, situations: situations() });
+      expect(wiring.api).toEqual({ surfaces: [], inactive: [{ id: "situations", reason: "catalog_build_failed" }] });
+      const failed = (wiring.log as { build_failed: { id: string; error: string }[] }).build_failed;
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.error.length).toBeLessThanOrEqual(120);
+      expect(failed[0]?.error).toMatch(/^Error: owner_ui_presentation_missing:a+$/);
+    } finally {
+      delete routes[path];
+    }
+  });
+
+  it("uten endring bygger flaten, og rutetabellen er uendret etter forsøkene (alltid gjenopprettet)", () => {
+    expect(buildSituationsSurface(situations()).actions).toHaveLength(Object.keys(ROUTES).length);
+    expect(JSON.stringify(ROUTES)).toBe(original);
+    expect(Object.keys(ROUTES)).toHaveLength(12);
   });
 });
 
