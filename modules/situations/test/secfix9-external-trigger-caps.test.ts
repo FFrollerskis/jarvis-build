@@ -562,6 +562,23 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(closes(gw)).toHaveLength(3);
   }, 120_000);
 
+  it("en ERSTATNING av bindingen beholder dagens teller, mens tilbakekall + ny binding starter på null (et nytt taksvarsel samme døgn kommer likevel ikke: samme varselnøkkel)", async () => {
+    const gw = db.newGateway();
+    await seedCandidates(6);
+    await bindClose({ max_acts_per_day: 2 });
+    expect(await autoAct(gw)).toMatchObject({ attempted: 2, succeeded: 2, capped: 4 });
+    expect(capMessages(gw)).toHaveLength(1);
+    await bindClose();
+    expect(await policyRow()).toMatchObject({ acts_in_window: 2, max_acts_per_day: 2 });
+    expect(await autoAct(gw)).toEqual({ attempted: 0, succeeded: 0, denied: 0, skipped: 0 });
+    await db.engine.clearAutonomyPolicy(TENANT_A, SPACE, "pipeline", OWNER);
+    await bindClose({ max_acts_per_day: 2 });
+    expect(await policyRow()).toMatchObject({ acts_in_window: 0, cap_reached_at: null, cap_notified_window: null });
+    expect(await autoAct(gw)).toMatchObject({ attempted: 2, succeeded: 2, capped: 2 });
+    expect(closes(gw)).toHaveLength(4);
+    expect(capMessages(gw)).toHaveLength(1);
+  }, 180_000);
+
   it("eieren kan heve taket midt i døgnet (telleren står): 10 brukt + tak 12 gir 2 til, og fortsatt bare ETT taksvarsel", async () => {
     const gw = db.newGateway();
     await seedCandidates(15);
