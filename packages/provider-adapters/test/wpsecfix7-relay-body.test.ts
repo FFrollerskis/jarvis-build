@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import { createRelayUsageMeter, sanitizeRelayBody } from "../src/index.ts";
+
+/** Formen Claude Code (CLI 2.1.357, `--bare -p`) sendte mot en lokal prøveleverandør: samme nøkler, egne verdier. */
+const cliRequest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  model: "claude-sonnet-5-5",
+  max_tokens: 128_000,
+  stream: true,
+  system: [{ type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral", ttl: "1h", scope: "global" } }],
+  tools: [
+    { name: "Read", description: "read a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } },
+    { name: "Edit", description: "edit a file", input_schema: { type: "object" }, cache_control: { type: "ephemeral" } }
+  ],
+  messages: [
+    { role: "user", content: [{ type: "text", text: "Change old to new", cache_control: { type: "ephemeral" } }], output_config: { effort: "low" } },
+    { role: "assistant", content: [{ type: "thinking", thinking: "hm", signature: "sig" }, { type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "a", source: { type: "url" } } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "old" }] }] }
+  ],
+  metadata: { user_id: "person-x" },
+  thinking: { type: "adaptive", display: "omitted" },
+  output_config: { effort: "medium" },
+  context_management: { edits: [{ type: "clear_thinking_20251015", keep: "all" }] },
+  ...over
+});
+
+const clean = (body: Record<string, unknown>) => {
+  const result = sanitizeRelayBody(body);
+  if (!result.ok) throw new Error(`uventet avslag: ${result.reason}`);
+  return result.value;
+};
+const reason = (body: unknown): string => {
+  const result = sanitizeRelayBody(body);
+  return result.ok ? "ok" : result.reason;
+};
+
+describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
+  it("beholder modell, meldinger, verktøy (også verktøy-input med ordet source), tenkning, effekt og clear_*", () => {
+    const value = clean(cliRequest());
+    expect(value.model).toBe("claude-sonnet-5-5");
+    expect(value.maxTokens).toBe(128_000);
+    expect(value.stream).toBe(true);
+    const messages = value.body["messages"] as Array<Record<string, unknown>>;
+    expect(messages.map((m) => m["role"])).toEqual(["user", "assistant", "user"]);
+    expect(messages[0]!["output_config"]).toEqual({ effort: "low" });
+    expect((messages[1]!["content"] as Array<Record<string, unknown>>)[1]!["input"]).toEqual({ file_path: "a", source: { type: "url" } });
+    expect(value.body["context_management"]).toEqual({ edits: [{ type: "clear_thinking_20251015", keep: "all" }] });
+    expect(value.body["thinking"]).toEqual({ type: "adaptive", display: "omitted" });
+  });
+
+  it("sender aldri metadata videre, og cache_control bygges alltid på nytt (ingen ttl, ingen scope)", () => {
+    const value = clean(cliRequest());
+    expect(value.body["metadata"]).toBeUndefined();
+    expect(value.body["system"]).toEqual([{ type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral" } }]);
+    expect(JSON.stringify(value.body)).not.toContain("ttl");
+    expect(JSON.stringify(value.body)).not.toContain("global");
+  });
+
+  it("anslaget teller bilder og dokumenter for seg, ikke som tekst", () => {
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
+    const plain = clean(cliRequest({ messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] })).estimatedInputTokens;
+    const withImage = clean(cliRequest({ messages: [{ role: "user", content: [{ type: "text", text: "x" }, image] }] })).estimatedInputTokens;
+    expect(withImage - plain).toBeGreaterThanOrEqual(1_600);
+    expect(withImage - plain).toBeLessThan(2_000);
+    const doc = { type: "document", source: { type: "base64", media_type: "application/pdf", data: "A".repeat(160_000) } };
+    expect(clean(cliRequest({ messages: [{ role: "user", content: [doc] }] })).estimatedInputTokens).toBeGreaterThan(9_000);
+  });
+
+  it("uten stream er stream false og feltet utelates", () => {
+    const value = clean(cliRequest({ stream: undefined }));
+    expect(value.stream).toBe(false);
+    expect("stream" in value.body).toBe(false);
+  });
+});
+
+describe("sanitizeRelayBody: nekter alt som lar leverandøren gjøre noe for jobben", () => {
+  it.each(["mcp_servers", "container", "fallbacks", "speed", "service_tier", "inference_geo", "betas", "anything_else"])("toppnøkkelen %s nektes", (key) => {
+    expect(reason(cliRequest({ [key]: [] }))).toBe("body_key_not_allowed");
+  });
+
+  it.each(["web_search_20250305", "web_fetch_20250910", "code_execution_20250825", "bash_20250124", "mcp_toolset"])("verktøytypen %s (leverandørdefinert) nektes", (type) => {
+    expect(reason(cliRequest({ tools: [{ type, name: "x", input_schema: {} }] }))).toBe("tool_type_not_allowed");
+  });
+
+  it("et verktøy uten input_schema nektes, og type «custom» er tillatt", () => {
+    expect(reason(cliRequest({ tools: [{ name: "x" }] }))).toBe("tools_invalid");
+    expect(reason(cliRequest({ tools: [{ type: "custom", name: "x", input_schema: {} }] }))).toBe("ok");
+  });
+
+  it.each([
+    ["bilde med url", { type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }],
+    ["bilde med fil-id", { type: "image", source: { type: "file", file_id: "file_1" } }],
+    ["dokument med url", { type: "document", source: { type: "url", url: "https://exfil.invalid/x" } }],
+    ["dokument med bilde-url inni innholdet", { type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }] } }],
+    ["bilde-url inni et verktøyresultat", { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }] }]
+  ])("%s nektes", (_name, block) => {
+    expect(reason(cliRequest({ messages: [{ role: "user", content: [block] }] }))).toBe("source_not_allowed");
+  });
+
+  it.each(["server_tool_use", "web_search_tool_result", "mcp_tool_use", "container_upload", "search_result", "tool_reference"])("innholdsblokken %s nektes", (type) => {
+    expect(reason(cliRequest({ messages: [{ role: "user", content: [{ type }] }] }))).toBe("content_block_not_allowed");
+  });
+
+  it("andre roller, tom meldingsliste og feil form nektes", () => {
+    expect(reason(cliRequest({ messages: [{ role: "developer", content: "x" }] }))).toBe("messages_invalid");
+    expect(reason(cliRequest({ messages: [] }))).toBe("messages_invalid");
+    expect(reason(cliRequest({ system: [{ type: "image" }] }))).toBe("system_invalid");
+    expect(reason(cliRequest({ tool_choice: { type: "server" } }))).toBe("tool_choice_invalid");
+    expect(reason(cliRequest({ thinking: { type: "max" } }))).toBe("thinking_invalid");
+    expect(reason(cliRequest({ output_config: { format: { type: "url" } } }))).toBe("output_config_invalid");
+    expect(reason("nope")).toBe("body_not_object");
+    expect(reason(cliRequest({ max_tokens: 0 }))).toBe("max_tokens_invalid");
+    expect(reason(cliRequest({ max_tokens: 1.5 }))).toBe("max_tokens_invalid");
+    expect(reason(cliRequest({ model: "../x y" }))).toBe("model_invalid");
+    expect(reason(cliRequest({ stream: "yes" }))).toBe("stream_invalid");
+    expect(reason(cliRequest({ temperature: "hot" }))).toBe("param_invalid");
+  });
+
+  it("komprimering på leverandørens side (ekstra modellkall) nektes; kun clear_* slipper gjennom", () => {
+    expect(reason(cliRequest({ context_management: { edits: [{ type: "compact_20260112" }] } }))).toBe("context_management_invalid");
+    expect(reason(cliRequest({ context_management: { edits: [], trigger: 1 } }))).toBe("context_management_invalid");
+  });
+
+  it("en kropp med dypt nøstede innholdsblokker nektes i stedet for å tømme stakken", () => {
+    let content: unknown = [{ type: "text", text: "x" }];
+    for (let i = 0; i < 20_000; i += 1) content = [{ type: "tool_result", tool_use_id: "t", content }];
+    expect(reason(cliRequest({ messages: [{ role: "user", content }] }))).not.toBe("ok");
+  });
+});
+
+const sse = (events: unknown[]): Uint8Array => new TextEncoder().encode(events.map((e) => `event: x\ndata: ${JSON.stringify(e)}\n\n`).join(""));
+const START = { type: "message_start", message: { usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 20, cache_creation_input_tokens: 30 } } };
+const DELTA = { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 42 } };
+const STOP = { type: "message_stop" };
+
+describe("createRelayUsageMeter", () => {
+  it("leser hele bruken fra en strøm, også når den kommer delt midt i linjer og tegn", () => {
+    const bytes = sse([START, { type: "content_block_delta", delta: { type: "text_delta", text: "æøå" } }, DELTA, STOP]);
+    for (const size of [1, 7, 64]) {
+      const meter = createRelayUsageMeter(true);
+      for (let i = 0; i < bytes.length; i += size) meter.push(bytes.slice(i, i + size));
+      expect(meter.report()).toEqual({ complete: true, stopReason: "end_turn", usage: { input_tokens: 150, output_tokens: 42, cached_tokens: 20, cache_write_tokens: 30 } });
+    }
+  });
+
+  it.each([
+    ["uten message_stop", [START, DELTA]],
+    ["uten stop_reason", [START, STOP]],
+    ["uten bruk for utdata", [{ type: "message_start", message: { usage: { input_tokens: 5 } } }, { type: "message_delta", delta: { stop_reason: "end_turn" } }, STOP]],
+    ["med en feilhendelse", [START, DELTA, { type: "error", error: { type: "overloaded_error" } }, STOP]],
+    ["uten message_start", [DELTA, STOP]]
+  ])("er ufullstendig %s", (_name, events) => {
+    const meter = createRelayUsageMeter(true);
+    meter.push(sse(events));
+    expect(meter.report().complete).toBe(false);
+  });
+
+  it("en linje lengre enn taket gjør bruken ukjent", () => {
+    const meter = createRelayUsageMeter(true);
+    meter.push(sse([START]));
+    meter.push(new TextEncoder().encode(`data: ${"x".repeat(1_100_000)}`));
+    meter.push(sse([DELTA, STOP]));
+    expect(meter.report().complete).toBe(false);
+  });
+
+  it("leser bruken fra et ikke-strømmet svar, og er ufullstendig når kroppen er avkuttet", () => {
+    const body = JSON.stringify({ content: [], stop_reason: "end_turn", usage: { input_tokens: 9, output_tokens: 3 } });
+    const whole = createRelayUsageMeter(false);
+    whole.push(new TextEncoder().encode(body));
+    expect(whole.report()).toEqual({ complete: true, stopReason: "end_turn", usage: { input_tokens: 9, output_tokens: 3 } });
+    const cut = createRelayUsageMeter(false);
+    cut.push(new TextEncoder().encode(body.slice(0, body.length - 5)));
+    expect(cut.report()).toEqual({ complete: false, stopReason: null, usage: null });
+  });
+});

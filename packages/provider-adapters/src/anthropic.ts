@@ -52,11 +52,36 @@ export function anthropicUsage(u: { input_tokens: number; output_tokens: number;
   };
 }
 
+/** WP-SECFIX7: én videresending for jobbreléet. `body` er allerede bygget fra tillatelseslisten (`sanitizeRelayBody`). */
+export interface MessagesRelayRequest {
+  body: Record<string, unknown>;
+  /** Klientens `anthropic-version`/`anthropic-beta`/`accept`; brukes kun når de har en ufarlig form. */
+  anthropicVersion?: string;
+  anthropicBeta?: string;
+  accept?: string;
+  signal: AbortSignal;
+}
+
+/** Adaptere som kan videresende jobbens Messages-kall (kun Anthropic). Nøkkelen settes her og forlater aldri adapteren. */
+export interface MessagesRelayAdapter extends ModelProviderAdapter {
+  relayMessages(request: MessagesRelayRequest): Promise<Response>;
+  /** Leverandørens feiltekst uten nøkkelen (til 400-svar klienten trenger, f.eks. «prompt is too long»). */
+  redactVendorText(text: string): string;
+}
+
+export function isMessagesRelayAdapter(adapter: ModelProviderAdapter): adapter is MessagesRelayAdapter {
+  return typeof (adapter as Partial<MessagesRelayAdapter>).relayMessages === "function" && typeof (adapter as Partial<MessagesRelayAdapter>).redactVendorText === "function";
+}
+
+const VERSION_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+const BETA_SHAPE = /^[a-z0-9][a-z0-9.-]{0,80}(,[a-z0-9][a-z0-9.-]{0,80}){0,31}$/;
+const ACCEPT_SHAPE = /^[A-Za-z0-9+*/.,;= -]{1,200}$/;
+
 /**
  * Anthropic Messages API-adapter (UA-1 P1A: tekst, tool use og streaming gjennom
  * samme normaliserte kontrakt som OpenAI). Nøkkel fra miljø/vault - aldri kode.
  */
-export class AnthropicAdapter implements ModelProviderAdapter {
+export class AnthropicAdapter implements MessagesRelayAdapter {
   readonly name: string = "anthropic";
 
   constructor(
@@ -68,6 +93,33 @@ export class AnthropicAdapter implements ModelProviderAdapter {
 
   available(): boolean {
     return Boolean(this.apiKey);
+  }
+
+  redactVendorText(text: string): string {
+    return this.apiKey ? text.split(this.apiKey).join("[REDACTED]") : text;
+  }
+
+  /**
+   * WP-SECFIX7 (M3): rå videresending av et allerede rensket kall for jobbreléet. Ingen egen tidsfrist (kalleren styrer avbrudd og frister), ingen omdirigering (nøkkelen skal aldri følge en `Location`),
+   * og kun headerne under går ut - alt klienten ellers sendte (autorisasjon, cookies, egne headere) finnes ikke her.
+   */
+  async relayMessages(request: MessagesRelayRequest): Promise<Response> {
+    if (!this.apiKey) {
+      throw new ProviderError(this.name, "not_configured", `${this.name}_not_configured`);
+    }
+    return fetch(`${this.baseUrl}/v1/messages`, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": this.apiKey,
+        "anthropic-version": request.anthropicVersion !== undefined && VERSION_SHAPE.test(request.anthropicVersion) ? request.anthropicVersion : "2023-06-01",
+        ...(request.anthropicBeta !== undefined && BETA_SHAPE.test(request.anthropicBeta) ? { "anthropic-beta": request.anthropicBeta } : {}),
+        ...(request.accept !== undefined && ACCEPT_SHAPE.test(request.accept) ? { accept: request.accept } : {})
+      },
+      signal: request.signal,
+      body: JSON.stringify(request.body)
+    });
   }
 
   /** Provider-nøytral request → Anthropic-format (tool_use/tool_result-blokker). */
