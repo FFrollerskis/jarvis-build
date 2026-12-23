@@ -367,6 +367,20 @@ function parseEgressProxy(raw) {
 }
 
 /**
+ * WP-SECFIX7: modellreléet for kodejobber (valgfri rot-seksjon `model_relay`, root-eid som resten). ÉN kilde for runner og egress-proxy: satt = jobb-containeren får `ANTHROPIC_BASE_URL` mot reléet, en ekte
+ * nøkkel når aldri inn, proxyen videresender de to stiene til `127.0.0.1:upstream_port` og nekter direkte tunnel til leverandøren. Utelatt = alt er som før.
+ * @param {unknown} value
+ */
+function parseModelRelay(value) {
+  const relay = plainObject(value, "model_relay");
+  onlyKeys(relay, ["upstream_port", "max_body_bytes"], "model_relay");
+  return Object.freeze({
+    upstreamPort: intField(relay, "upstream_port", "model_relay", 1024, 65_535, 8_790),
+    maxBodyBytes: intField(relay, "max_body_bytes", "model_relay", 1_024, 16_777_216, 8_388_608)
+  });
+}
+
+/**
  * Validerer en allerede parset konfig. `sections` angir hvilke seksjoner som er påkrevd (runner-tjenesten krever `runner`,
  * proxy-tjenesten krever `egress_proxy`); den andre seksjonen valideres også hvis den finnes, men mangler den er det ikke en feil.
  *
@@ -375,14 +389,21 @@ function parseEgressProxy(raw) {
  */
 export function validateConfig(raw, options) {
   const root = plainObject(raw, "config");
-  onlyKeys(root, ["version", "runner", "egress_proxy"], "config");
+  onlyKeys(root, ["version", "runner", "egress_proxy", "model_relay"], "config");
   if (root["version"] !== 1) throw new ConfigError("config_invalid", "version:must_be_1");
   for (const section of options.require) {
     if (root[section] === undefined) throw new ConfigError("config_invalid", `${section}:section_required`);
   }
+  const modelRelay = root["model_relay"] !== undefined ? parseModelRelay(root["model_relay"]) : undefined;
+  const egressProxy = root["egress_proxy"] !== undefined ? parseEgressProxy(root["egress_proxy"]) : undefined;
+  if (modelRelay !== undefined && egressProxy !== undefined && modelRelay.upstreamPort === egressProxy.listenPort) {
+    throw new ConfigError("config_invalid", "model_relay.upstream_port:must_differ_from_listen_port");
+  }
+  // Seksjonen deles med begge tjenestene: de leser hver sin del, og må aldri kunne være uenige.
+  const shared = modelRelay !== undefined ? { modelRelay } : {};
   return Object.freeze({
-    ...(root["runner"] !== undefined ? { runner: parseRunner(root["runner"]) } : {}),
-    ...(root["egress_proxy"] !== undefined ? { egressProxy: parseEgressProxy(root["egress_proxy"]) } : {})
+    ...(root["runner"] !== undefined ? { runner: Object.freeze({ ...parseRunner(root["runner"]), ...shared }) } : {}),
+    ...(egressProxy !== undefined ? { egressProxy: Object.freeze({ ...egressProxy, ...shared }) } : {})
   });
 }
 
