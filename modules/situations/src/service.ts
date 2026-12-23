@@ -1791,13 +1791,13 @@ export class SituationEngine {
   private async deliverAutoActCapNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
     const rows = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows: found } = await client.query(
-        `SELECT domain, scope_key, tool_id, action, max_acts_per_day, acts_window_start FROM situation_autonomy_policies
+        `SELECT domain, scope_key, tool_id, action, max_acts_per_day, acts_window_start, acts_in_window FROM situation_autonomy_policies
          WHERE tenant_id = $1 AND memory_space_id = $2 AND cap_reached_at IS NOT NULL AND acts_window_start IS NOT NULL
            AND (cap_notified_window IS NULL OR cap_notified_window < acts_window_start)
          ORDER BY domain ASC, scope_key ASC`,
         [tenantId, memorySpace]
       );
-      return found as Array<{ domain: string; scope_key: string; tool_id: string; action: string; max_acts_per_day: number; acts_window_start: Date | string }>;
+      return found as Array<{ domain: string; scope_key: string; tool_id: string; action: string; max_acts_per_day: number; acts_window_start: Date | string; acts_in_window: number }>;
     });
     for (const row of rows) {
       if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
@@ -1806,8 +1806,9 @@ export class SituationEngine {
       }
       const windowIso = new Date(row.acts_window_start).toISOString();
       const key = `${AUTO_ACT_CAP_KEY_PREFIX}${tenantId}:${memorySpace}:${row.domain}:${row.scope_key}:${windowIso}`;
-      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen).
-      const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, row.max_acts_per_day, windowIso.slice(0, 10)));
+      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen). `acts_in_window` hører til samme vindu; `max_acts_per_day` er taket ved LEVERING (eieren kan ha endret det siden treffet), og teksten sier nettopp det.
+      const message = buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, row.max_acts_per_day, windowIso.slice(0, 10), row.acts_in_window);
+      const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, message);
       if (outcome === "evidence_mismatch") {
         result.evidence_mismatch += 1;
         continue;

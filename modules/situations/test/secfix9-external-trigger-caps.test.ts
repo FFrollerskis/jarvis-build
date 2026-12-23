@@ -85,7 +85,9 @@ const bindClose = (over: Record<string, unknown> = {}, tenantId: string = TENANT
   db.engine.setAutonomyPolicy(tenantId, SPACE, { domain: "pipeline", tool_id: "test_actuator", action: "close", parameters: { situation_id: "{{situation_id}}" }, ...over } as never, OWNER);
 const policyRow = async (domain = "pipeline", tenantId: string = TENANT_A) =>
   (await sql(`SELECT * FROM situation_autonomy_policies WHERE tenant_id = $1 AND domain = $2`, [tenantId, domain]))[0]!;
-const capMessages = (gw: Gw): string[] => gw.telegram.messages.filter((m) => m.includes("taket på"));
+/** Ord som bare står i taksvarselet (brukes både til å finne det og til å simulere at transporten feiler for akkurat det). */
+const CAP_NOTICE_MARKER = "døgntaket ble nådd";
+const capMessages = (gw: Gw): string[] => gw.telegram.messages.filter((m) => m.includes(CAP_NOTICE_MARKER));
 /** Simulerer at et nytt UTC-døgn har begynt (vinduets egne tidsstempler flyttes ett døgn tilbake). */
 async function nextUtcDay(): Promise<void> {
   const window = (await sql(`SELECT acts_window_start AS w FROM situation_autonomy_policies WHERE tenant_id = $1 AND acts_window_start IS NOT NULL LIMIT 1`, [TENANT_A]))[0];
@@ -498,7 +500,8 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(r).toEqual({ attempted: 10, succeeded: 10, denied: 0, skipped: 0, capped: 5 });
     expect(closes(gw)).toHaveLength(10);
     expect(capMessages(gw)).toHaveLength(1);
-    expect(capMessages(gw)[0]).toContain(`taket på ${DEFAULT_MAX_ACTS_PER_DAY} handlinger per døgn`);
+    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (${DEFAULT_MAX_ACTS_PER_DAY} forsøk talt det døgnet; test_actuator.close)`);
+    expect(capMessages(gw)[0]).toContain(`Gjeldende tak: ${DEFAULT_MAX_ACTS_PER_DAY} per døgn`);
     expect(capMessages(gw)[0]).toContain("pipeline");
     expect(oneLine(capMessages(gw)[0]!)).toBe(true);
     expect(await sql(`SELECT count(*)::int AS n FROM situations WHERE tenant_id = $1 AND act_idempotency_key IS NULL`, [TENANT_A])).toEqual([{ n: 5 }]);
@@ -686,7 +689,7 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     await bindClose({ max_acts_per_day: 1 });
     const original = gw.telegram.invoke.bind(gw.telegram);
     gw.telegram.invoke = async (action, parameters) => {
-      if (String(parameters["message"]).includes("taket på")) throw new Error("telegram_unavailable");
+      if (String(parameters["message"]).includes(CAP_NOTICE_MARKER)) throw new Error("telegram_unavailable");
       return original(action, parameters);
     };
     const r = await autoAct(gw);
@@ -746,7 +749,7 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     await bindClose({ max_acts_per_day: 1 });
     const original = gw.telegram.invoke.bind(gw.telegram);
     gw.telegram.invoke = async (action, parameters) => {
-      if (String(parameters["message"]).includes("taket på")) throw new Error("telegram_unavailable");
+      if (String(parameters["message"]).includes(CAP_NOTICE_MARKER)) throw new Error("telegram_unavailable");
       return original(action, parameters);
     };
     await autoAct(gw);
@@ -968,7 +971,8 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     await seedCandidate(11);
     expect(await autoAct(gw)).toEqual(none);
     expect(capMessages(gw)).toHaveLength(1);
-    expect(capMessages(gw)[0]).toContain(`taket på 2 handlinger per døgn`);
+    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (2 forsøk talt det døgnet; test_actuator.close)`);
+    expect(capMessages(gw)[0]).toContain("Gjeldende tak: 2 per døgn");
     expect(capMessages(gw)[0]).toContain("pipeline");
     expect(oneLine(capMessages(gw)[0]!)).toBe(true);
     const row = await policyRow();
@@ -1135,7 +1139,23 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     await autoAct(gw);
     expect(capMessages(gw)).toHaveLength(1);
     expect(capMessages(gw)[0]).toContain(`for døgnet ${today} (UTC)`);
-    expect(capMessages(gw)[0]).not.toContain("resten av døgnet");
+    expect(capMessages(gw)[0]).not.toMatch(/resten av døgnet/i);
+  }, 120_000);
+
+  it.each([50, 1])("taket endres til %i mellom treff og levering: varselet oppgir antall talte forsøk for det døgnet og det gjeldende taket hver for seg", async (newCap) => {
+    const gw = db.newGateway();
+    await fillExactly(gw); // tak 2, to handlinger utført
+    await seedCandidate(10);
+    await db.domainPauses.pauseDurable("pipeline", "eier pauset", OWNER);
+    expect(await autoAct(gw)).toEqual(none); // taket er truffet, varselet venter
+    await bindClose({ max_acts_per_day: newCap });
+    await nextUtcDay();
+    await db.domainPauses.unpauseDurable("pipeline", OWNER);
+    expect(await deliver(gw)).toMatchObject({ cap_notices: 1 });
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (2 forsøk talt det døgnet; test_actuator.close)`);
+    expect(capMessages(gw)[0]).toContain(`Gjeldende tak: ${newCap} per døgn`);
+    expect(capMessages(gw)[0]).not.toContain("taket på");
   }, 120_000);
 
   it("et taksvarsel som først leveres et senere døgn navngir fortsatt døgnet taket ble nådd, ikke leveringsdagen", async () => {
@@ -1151,7 +1171,7 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     expect(capMessages(gw)).toHaveLength(1);
     expect(capMessages(gw)[0]).toContain(`for døgnet ${yesterday} (UTC)`);
     expect(capMessages(gw)[0]).not.toContain(await utcDay());
-    expect(capMessages(gw)[0]).not.toContain("resten av døgnet");
+    expect(capMessages(gw)[0]).not.toMatch(/resten av døgnet/i);
   }, 120_000);
 
   it("et domene der ACT er forbudt (helse) får aldri taksvarsel, heller ikke med en full bindingsrad som er skrevet utenom applikasjonen", async () => {

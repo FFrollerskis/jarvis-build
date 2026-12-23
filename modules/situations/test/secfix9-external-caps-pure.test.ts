@@ -232,7 +232,7 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     const evil = `da\nomain${cp(0x2028)} «injiser» ${cp(0)}`;
     for (const msg of [
       buildHeldSummaryMessage([{ domain: evil, count: 1 }], 0),
-      buildAutoActCapMessage(evil, evil, evil, evil, 10, evil),
+      buildAutoActCapMessage(evil, evil, evil, evil, 10, evil, 10),
       buildStuckActMessage(evil, evil, 30)
     ]) {
       expect(noControlOrLineBreak(msg)).toBe(true);
@@ -245,16 +245,16 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     expect(safeLabel("a".repeat(500)).length).toBe(40);
   });
 
-  it("taksvarselet nevner taket, vinduets UTC-dato og at eieren kan endre det med step-up; domenebredt skop viser ikke skopnøkkelen, og teksten lover aldri «resten av døgnet»", () => {
-    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", 10, "2030-03-04");
-    expect(wide).toContain("taket på 10");
+  it("taksvarselet oppgir vinduets UTC-dato, antall talte forsøk og det GJELDENDE taket hver for seg, og at eieren kan endre det med step-up; domenebredt skop viser ikke skopnøkkelen, og teksten lover aldri «resten av døgnet»", () => {
+    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", 10, "2030-03-04", 7);
+    expect(wide).toContain("døgntaket ble nådd (7 forsøk talt det døgnet; test_actuator.close)");
+    expect(wide).toContain("Gjeldende tak: 10 per døgn; eieren kan endre det på bindingen (krever step-up).");
+    expect(wide).not.toContain("taket på");
     expect(wide).toContain("pipeline");
-    expect(wide).toContain("test_actuator.close");
-    expect(wide).toContain("step-up");
     expect(wide).toContain("i domenet pipeline for døgnet 2030-03-04 (UTC)");
-    expect(wide).not.toContain("resten av døgnet");
+    expect(wide).not.toMatch(/resten av døgnet/i);
     expect(wide).not.toMatch(/pipeline \(/);
-    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3, "2030-03-04");
+    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3, "2030-03-04", 3);
     expect(scoped).toContain("i domenet home (rule:home_assistant:door_open_too_long) for døgnet 2030-03-04 (UTC)");
   });
 

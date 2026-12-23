@@ -99,10 +99,11 @@ export function buildHeldSummaryMessage(parts: readonly HeldSummaryPart[], indiv
 }
 
 /** Eiervarselet når en auto-ACT-binding har nådd døgntaket: KUN Jarvis' egne ord og identifikatorer. ÉN gang per binding og døgn (nøkkelen er bundet til vinduet).
- * Varselet kan leveres en senere dag (pauset domene, feilet sending), så teksten navngir vinduets UTC-dato (`windowDay`, `YYYY-MM-DD`) og lover aldri noe om «resten av døgnet». */
-export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, maxActsPerDay: number, windowDay: string): string {
+ * Varselet kan leveres en senere dag (pauset domene, feilet sending), så teksten navngir vinduets UTC-dato (`windowDay`, `YYYY-MM-DD`) og lover aldri noe om «resten av døgnet».
+ * Eieren kan ha endret taket mellom treffet og leveringen, så teksten sier ikke hvilket tak som ble nådd: den oppgir antall claim-forsøk talt det døgnet (`actsInWindow`) og det GJELDENDE taket (`currentMaxPerDay`) hver for seg. */
+export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, currentMaxPerDay: number, windowDay: string, actsInWindow: number): string {
   const scope = scopeKey === "*" ? "" : ` (${safeLabel(scopeKey, 100)})`;
-  return `Jarvis stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} for døgnet ${safeLabel(windowDay, 10)} (UTC): taket på ${maxActsPerDay} handlinger per døgn ble nådd (${safeLabel(toolId)}.${safeLabel(action)}). Forslagene som ikke ble utført, ble stående i køen. Eieren kan endre taket på bindingen (krever step-up).`;
+  return `Jarvis stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} for døgnet ${safeLabel(windowDay, 10)} (UTC): døgntaket ble nådd (${actsInWindow} forsøk talt det døgnet; ${safeLabel(toolId)}.${safeLabel(action)}). Forslagene som ikke ble utført, ble stående i køen. Gjeldende tak: ${currentMaxPerDay} per døgn; eieren kan endre det på bindingen (krever step-up).`;
 }
 
 /** Eiervarselet om en claim som henger etter en krasj midt i en ACT. Ingenting kjøres på nytt automatisk. */
