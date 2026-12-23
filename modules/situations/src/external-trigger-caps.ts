@@ -33,7 +33,7 @@ export const EXTERNAL_EXCERPT_MAX_CHARS = 80;
 
 /** Etter så mange minutter uten `act_result` regnes en claim som hengende, og eieren varsles (ingen automatisk gjenutførelse). */
 export const STUCK_ACT_NOTICE_AFTER_MINUTES = 30;
-/** Høyst så mange varsler om hengende claims (sendeforsøk, vellykket eller ikke) per leveringssyklus og (tenant, rom): en krasj som etterlater mange claims kan ikke fylle eierens Telegram. Ingen samlemelding: resten står i køen (ett varsel per claim) og tas i neste syklus. */
+/** Høyst så mange varsler om hengende claims (sendeforsøk, vellykket eller ikke) per leveringssyklus og (tenant, rom): en krasj som etterlater mange claims kan ikke fylle eierens Telegram. Ingen samlemelding: claims over grensen står i køen (ett varsel per claim) og tas i neste syklus; en rad som aldri sendes på nytt (verken `succeeded` eller `failed`) bruker ingen plass. */
 export const MAX_STUCK_ACT_NOTICES_PER_CYCLE = 5;
 
 /** Prefiks på nøkkelen til samlevarselet mot `tool_executions` (selve nøkkelen er bundet til mengden situasjoner/anker, se `computeHeldSummaryKey`). */

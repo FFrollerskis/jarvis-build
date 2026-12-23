@@ -1831,7 +1831,7 @@ export class SituationEngine {
    * WP-SECFIX9 (T5, INFO): en ACT-claim uten `act_result` etter `STUCK_ACT_NOTICE_AFTER_MINUTES` minutter (en krasj midt i en ACT) henger ikke lenger stille: eieren får ÉN melding per claim. Nøkkelen er bundet til situasjonen, claim-nøkkelen OG claimens tidsstempel
    * (databasens tekst, mikrosekunder, ingen JS-avrunding): auto-ACT-nøkkelen er deterministisk per situasjon, så en ny claim etter at eieren har frigjort den forrige har samme claim-nøkkel, men et nytt tidsstempel og dermed et nytt varsel.
    * INGEN automatisk gjenutførelse og ingen frigjøring her (kun `releaseStuckActClaim`, kun eier, kun uten bevis). Teksten har kun situasjons-id og domene, aldri situasjonens tekst.
-   * Høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk per syklus (ingen samlemelding): resten står i køen og tas i neste syklus. Allerede varslede claims filtreres bort i SQL FØR `LIMIT 100`. Leseviduet på 100 kan fortsatt bli fylt av claims som ikke kan varsles (pausede domener, fremmed bevis under nøkkelen): fail-closed, dokumentert i runbooken.
+   * Høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk per syklus (ingen samlemelding): claims over grensen står i køen og tas i neste syklus. Allerede varslede claims filtreres bort i SQL FØR `LIMIT 100`. Leseviduet på 100 kan fortsatt bli fylt av claims som ikke kan varsles (pausede domener, fremmed bevis under nøkkelen, rader som aldri sendes på nytt): fail-closed, dokumentert i runbooken.
    */
   private async deliverStuckActNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
     // Varselnøkkelen bygges ÉN gang, her i SQL (prefiks + situasjon + claim-nøkkel + claimens tidsstempel); JS bruker `notice_key` uendret. Claims som allerede har et BEKREFTET telegram.notify-varsel under nøkkelen filtreres bort FØR `LIMIT`, så de 100 eldste
@@ -1869,7 +1869,14 @@ export class SituationEngine {
         continue;
       }
       if (evidence?.status === "succeeded") continue;
-      // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som hoppes over her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert) teller ikke.
+      // En rad under nøkkelen som verken er `succeeded` eller `failed` (`unverified` etter timeout hos transporten, `reserved` etter en krasj midt i sendingen, avstemmingssveipets `unknown_outcome`/`needs_resolution`) sendes ALDRI på nytt:
+      // ToolGateway nekter en ny mutasjon under samme nøkkel. Den teller som ventende (`pending`, synlig i sveipen), ikke som et forsøk; ellers brukte fem slike eldste alle plassene i hver syklus og ingen nyere claim ble noen gang varslet.
+      // Raden blir liggende i lesevinduet på 100 til claimen frigjøres (nøkkelen er bundet til claimens tidsstempel, så en ny claim får en ny nøkkel).
+      if (evidence !== undefined && evidence.status !== "failed") {
+        result.pending += 1;
+        continue;
+      }
+      // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som utsettes her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert, aldri sendes på nytt) teller ikke.
       if (attempts >= MAX_STUCK_ACT_NOTICES_PER_CYCLE) {
         result.deferred += 1;
         continue;

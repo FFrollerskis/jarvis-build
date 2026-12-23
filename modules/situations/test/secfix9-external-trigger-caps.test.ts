@@ -1393,4 +1393,54 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     expect(await deliver(gw)).toMatchObject({ evidence_mismatch: 3 });
     expect(stuckMessages(gw)).toEqual([]);
   }, 180_000);
+
+  /** En rad under claimens varselnøkkel i en status som aldri sendes på nytt; `unknown_outcome` og `needs_resolution` kommer fra avstemmingssveipet og bærer sin utgangsstatus (CHECK i 154). */
+  async function seedNoticeRow(situationId: string, status: "reserved" | "unverified" | "unknown_outcome" | "needs_resolution"): Promise<void> {
+    const before = status === "unknown_outcome" ? "reserved" : status === "needs_resolution" ? "unverified" : null;
+    await sql(
+      `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, status_before_reconcile, reconciled_at, reconcile_basis)
+       VALUES ($1, $2, 'telegram', 'notify', $3, $4::text, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, CASE WHEN $4::text IS NULL THEN NULL ELSE 'test_seed' END)`,
+      [TENANT_A, await stuckKeyOf(situationId), status, before]
+    );
+  }
+
+  it.each(["reserved", "unverified", "unknown_outcome", "needs_resolution"] as const)(
+    "rader under varselnøkkelen som aldri sendes på nytt (status %s) teller som ventende, ikke som forsøk: claim nr. 6 varsles likevel",
+    async (status) => {
+      const gw = db.newGateway();
+      const ids = await seedStuck(MAX_STUCK_ACT_NOTICES_PER_CYCLE + 1);
+      await settleInforms();
+      for (const id of ids.slice(0, MAX_STUCK_ACT_NOTICES_PER_CYCLE)) await seedNoticeRow(id, status);
+      const newest = ids[MAX_STUCK_ACT_NOTICES_PER_CYCLE]!;
+      const first = await deliver(gw);
+      expect(first).toMatchObject({ stuck_notices: 1, pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0, evidence_mismatch: 0 });
+      expect(stuckMessages(gw).map(idOf)).toEqual([newest]);
+      // de fem sendes aldri på nytt, står ventende syklus etter syklus, og ingen forsøk mot transporten
+      const again = await deliver(gw);
+      expect(again).toMatchObject({ pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0 });
+      expect(again.stuck_notices).toBeUndefined();
+      expect(gw.telegram.calls.filter((c) => String(c.parameters["message"]).includes("henger"))).toHaveLength(1);
+    },
+    180_000
+  );
+
+  it("en transport-timeout gir en rad med ukjent utfall som ikke sendes på nytt; en NY hengende claim får likevel sitt varsel når transporten er tilbake", async () => {
+    const gw = db.newGateway();
+    const ids = await seedStuck(MAX_STUCK_ACT_NOTICES_PER_CYCLE);
+    await settleInforms();
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).includes("henger")) throw new Error("tool_timeout");
+      return original(action, parameters);
+    };
+    expect(await deliver(gw)).toMatchObject({ pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0 });
+    expect(await sql(`SELECT DISTINCT status FROM tool_executions WHERE tenant_id = $1 AND idempotency_key LIKE $2`, [TENANT_A, `${STUCK_ACT_KEY_PREFIX}%`])).toEqual([{ status: "unverified" }]);
+    gw.telegram.invoke = original;
+    const late = await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 1, 99);
+    await settleInforms();
+    const back = await deliver(gw);
+    expect(back).toMatchObject({ stuck_notices: 1, pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0 });
+    expect(stuckMessages(gw).map(idOf)).toEqual([late]);
+    expect(ids).not.toContain(late);
+  }, 180_000);
 });
