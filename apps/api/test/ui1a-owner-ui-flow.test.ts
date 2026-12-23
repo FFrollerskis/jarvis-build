@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FORBIDDEN_IDENTITY_BODY_KEYS } from "../src/http-guard.ts";
 import { OWNER_UI_ENDPOINTS } from "../src/owner-ui/contract.ts";
@@ -236,6 +237,21 @@ describe("FLYT: feil identitet, svak økt og feil kanal avvises av serveren og v
     answerDialog(page, "ok");
     await until(subscriptionRows, (r) => r.length === 1, "abonnementet er lagret med det nye grantet");
     expect(issued.length).toBeGreaterThan(before);
+  });
+});
+
+describe("RUNBOOKEN (§4 trinn 5): setningen som oppretter et rom virker mot det ekte skjemaet", () => {
+  it("kjøres ordrett for to tenanter, to ganger: begge får rommet `home`, ingen feil og ingen duplikater", async () => {
+    const statement = /INSERT INTO memory_spaces [^;`]*;/.exec(readFileSync(new URL("../../../docs/runbooks/WPUI1_OWNER_UI.md", import.meta.url), "utf8"))?.[0];
+    const forTenant = (tenant: string): string => need(statement, "INSERT-en i runbooken").replaceAll("<eierens tenant_id>", tenant);
+    try {
+      for (const tenant of [TENANT_A, TENANT_B, TENANT_A, TENANT_B]) await world.db.adminPool.query(forTenant(tenant));
+      const rows = await world.db.adminPool.query(`SELECT tenant_id, space, memory_space_id FROM memory_spaces WHERE tenant_id IN ($1, $2) ORDER BY tenant_id`, [TENANT_A, TENANT_B]);
+      expect(rows.rows.map((r) => [r.tenant_id, r.space])).toEqual([[TENANT_A, "home"], [TENANT_B, "home"]]);
+      expect(new Set(rows.rows.map((r) => r.memory_space_id)).size).toBe(2);
+    } finally {
+      await world.db.adminPool.query(`DELETE FROM memory_spaces WHERE tenant_id IN ($1, $2)`, [TENANT_A, TENANT_B]);
+    }
   });
 });
 
