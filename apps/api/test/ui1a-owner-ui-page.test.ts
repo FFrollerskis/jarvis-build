@@ -1491,12 +1491,54 @@ describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tek
   const EMOJI = String.fromCodePoint(0x1f600);
   const PLAIN = `blåbær på Ørje ÆØÅ ${EMOJI}`;
 
-  it("en celle med skjulte tegn viser bare den synlige teksten: æøå, emoji, linjeskift og tab består", async () => {
+  /** Linjeskilletegnene (CR, CRLF, U+0085, U+2028, U+2029) blir ett vanlig linjeskift i stedet for å fjernes. */
+  const BREAKS = new Set([0x0d, 0x85, 0x2028, 0x2029]);
+  const SEPARATORS: Array<[string, string]> = [["U+2028", String.fromCodePoint(0x2028)], ["U+2029", String.fromCodePoint(0x2029)], ["U+0085", String.fromCodePoint(0x85)], ["enslig CR", "\r"], ["CRLF", "\r\n"]];
+  const cellText = (b: Boot): string => b.page.byId(`res-${domId(LIST_ID)}`).textContent;
+
+  it("en celle med skjulte tegn viser bare den synlige teksten: æøå, emoji, linjeskift og tab består, og linjeskilletegnene blir linjeskift", async () => {
     const source = `${PLAIN}${hidden.join("x")}\n\tslutt`;
     const b = await ready({ subs: [subRow(1, { source })] });
-    const text = b.page.byId(`res-${domId(LIST_ID)}`).textContent;
+    const text = cellText(b);
     for (const [index, ch] of hidden.entries()) expect(text.includes(ch), `U+${(HIDDEN_CODES[index] ?? 0).toString(16)}`).toBe(false);
-    expect(text).toContain(`${PLAIN}${"x".repeat(hidden.length - 1)}\n\tslutt`);
+    expect(text).toContain(`${PLAIN}${HIDDEN_CODES.map((code) => (BREAKS.has(code) ? "\n" : "")).join("x")}\n\tslutt`);
+  });
+
+  it.each(SEPARATORS)("%s blir ETT linjeskift, så ordene ikke klistres sammen", async (_name, separator) => {
+    const b = await ready({ subs: [subRow(1, { source: `ikke${separator}slett` })] });
+    expect(cellText(b)).toContain("ikke\nslett");
+    expect(cellText(b)).not.toContain("ikke\n\nslett");
+  });
+
+  it.each(SEPARATORS)("et token delt av %s skjules i sin helhet: ingen av delene vises på hver sin linje", async (_name, separator) => {
+    const token = `gh${"p"}_${"A1".repeat(15)}`;
+    const b = await ready({ subs: [subRow(1, { source: `før ${token.slice(0, 10)}${separator}${token.slice(10)} etter` })] });
+    expect(cellText(b)).toContain("før [skjult] etter");
+    expect(cellText(b).includes("A1A1")).toBe(false);
+  });
+
+  it("et delt token som to mønstre treffer (overlappende treff) gir nøyaktig ETT «[skjult]»", async () => {
+    const token = `sk-${"ant"}-${"A1".repeat(14)}`;
+    const b = await ready({ subs: [subRow(1, { source: `før ${token.slice(0, 12)}${String.fromCodePoint(0x2028)}${token.slice(12)} etter` })] });
+    expect(cellText(b)).toContain("før [skjult] etter");
+  });
+
+  it.each(SEPARATORS)("to hele tokener skilt av %s skjules begge (ingen rest av det andre)", async (_name, separator) => {
+    const token = `gh${"p"}_${"A1".repeat(15)}`;
+    const b = await ready({ subs: [subRow(1, { source: `${token}${separator}${token}` })] });
+    expect(cellText(b)).toContain("[skjult]\n[skjult]");
+    expect(cellText(b).includes("A1A1")).toBe(false);
+  });
+
+  it("et token delt av et linjeskilletegn OG et usynlig tegn, og en delt Bearer-verdi på neste linje, skjules", async () => {
+    const token = `gh${"p"}_${"A1".repeat(15)}`;
+    const split = `${token.slice(0, 8)}${String.fromCodePoint(0x200b)}${token.slice(8, 14)}${String.fromCodePoint(0x2028)}${token.slice(14)}`;
+    const bearer = `Bea${"rer"}${String.fromCodePoint(0x85)}${"Q".repeat(20)}`;
+    const b = await ready({ subs: [subRow(1, { source: `en ${split} to ${bearer} tre` })] });
+    const text = cellText(b);
+    expect(text).toContain("en [skjult] to [skjult] tre");
+    expect(text.includes("A1A1")).toBe(false);
+    expect(text.includes("QQQ")).toBe(false);
   });
 
   it("en token delt opp med usynlige tegn settes ikke sammen igjen i visningen: hele tokenet skjules", async () => {

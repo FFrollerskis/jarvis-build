@@ -317,16 +317,37 @@
   const CLIP_ERROR = 240;
   // Tegn som ikke vises, men kan skjule, snu eller smugle tekst: styre- og formattegn (Cc, Cf), linje- og avsnittsskille (Zl, Zp) og alle «Default_Ignorable» (bl.a. taggtegn og variasjonsvelgere). Linjeskift og tab beholdes.
   const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+  // Linjeskilletegn (CR, CRLF, U+0085, U+2028, U+2029) blir vanlige linjeskift før vasken, så ordene ikke klistres sammen når tegnet fjernes.
+  const LINE_BREAKS = /\r\n?|[\x85\p{Zl}\p{Zp}]/gu;
   function stripHidden(text) { return text.replace(HIDDEN, ""); }
   function redact(text) {
     for (const re of SECRET_LIKE) text = text.replace(re, "[skjult]");
     return text;
   }
+  // Setter delene (teksten mellom linjeskilletegnene) sammen med linjeskift. En token delt av et slikt tegn skal fortsatt skjules: den letes etter i delene satt sammen UTEN skille, og hele treffet skjules.
+  function joinHidingSplit(parts) {
+    const lined = parts.join("\n");
+    if (parts.length < 2) return lined;
+    const at = []; // tegnposisjon i den sammensatte teksten -> posisjon i `lined`
+    let offset = 0;
+    for (const part of parts) { for (let i = 0; i < part.length; i++) at.push(offset + i); offset += part.length + 1; }
+    const joined = parts.join("");
+    const hits = [];
+    for (const re of SECRET_LIKE) for (const match of joined.matchAll(re)) hits.push([at[match.index], at[match.index + match[0].length - 1] + 1]);
+    hits.sort((a, b) => a[0] - b[0]);
+    let out = "";
+    let done = 0;
+    for (const [start, end] of hits) {
+      if (start >= done) out += lined.slice(done, start) + "[skjult]";
+      done = Math.max(done, end);
+    }
+    return out + lined.slice(done);
+  }
   function safeText(value) {
     let text = value === null || value === undefined ? "" : String(value);
     if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT);
     // Skjuling FØR og ETTER vaskingen: et usynlig tegn inne i en token-form skal ikke slippe den forbi, og så bli satt sammen igjen til en lesbar token.
-    return redact(stripHidden(redact(text)));
+    return redact(joinHidingSplit(redact(text).split(LINE_BREAKS).map(stripHidden)));
   }
   function clip(text, max) {
     return text.length > max ? text.slice(0, max) + " … [avkortet]" : text;
