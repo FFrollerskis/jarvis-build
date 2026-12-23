@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SUPPLY_FILES, NPMRC_CREDENTIAL_KEYS, SupplyFilesError, classifyLockEntry, compareSupplyFiles, npmrcLines, parseFlowMap, parseLockfile, shortList, workspaceSections } from "../supply-files.ts";
+import { EMPTY_SUPPLY_FILES, NPMRC_CREDENTIAL_KEYS, SupplyFilesError, compareSupplyFiles, npmrcLines, shortList, workspaceSections } from "../supply-files.ts";
 import { INTEGRITY, WORKSPACE, baseFiles, lockText, res } from "./supply-fixtures.mjs";
 
 /** WP-OPS2b (B4): de rene sammenligningene bak dependency-check. Hver funnklasse har positiv og negativ kontroll; ingen registeroppslag. */
@@ -7,74 +7,6 @@ const files = (over = {}) => ({ ...EMPTY_SUPPLY_FILES, lockfile: baseFiles()["pn
 const compare = (before, after, dependencyChangeInPackageJson = true) => compareSupplyFiles(files(before), files(after), { dependencyChangeInPackageJson });
 const codes = (report) => report.findings.map((f) => f.code);
 const lockWith = (packages) => lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), ...packages });
-
-describe("parseFlowMap", () => {
-  it("leser enkle kart, siterte verdier og verdier med komma i sitat", () => {
-    expect(parseFlowMap("{integrity: sha512-abc==, tarball: https://x.example/y.tgz}")).toEqual({ integrity: "sha512-abc==", tarball: "https://x.example/y.tgz" });
-    expect(parseFlowMap("{tarball: 'https://x.example/a,b.tgz', integrity: sha512-q}")).toEqual({ tarball: "https://x.example/a,b.tgz", integrity: "sha512-q" });
-    expect(parseFlowMap('{type: "git", commit: abc123}')).toEqual({ type: "git", commit: "abc123" });
-    expect(parseFlowMap("{}")).toEqual({});
-  });
-  it.each(["", "integrity: x", "{integrity x}", "{a: 'ulukket}", "{a: 1, a: 2}", "{a: 'x' b: 'y'}", "[a, b]"])("avviser %j (aldri en gjetning)", (src) => {
-    expect(parseFlowMap(src)).toBeNull();
-  });
-});
-
-describe("parseLockfile", () => {
-  it("leser packages-seksjonen: nøkler med og uten sitat, scopede navn og resolution", () => {
-    const text = lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "@babel/runtime@7.28.4": res({ integrity: INTEGRITY(2) }) });
-    const parsed = parseLockfile(text);
-    expect(parsed.version).toBe("9.0");
-    expect([...parsed.packages.keys()]).toEqual(["zod@3.25.76", "@babel/runtime@7.28.4"]);
-    expect(parsed.packages.get("@babel/runtime@7.28.4")).toMatchObject({ name: "@babel/runtime", version: "7.28.4" });
-    expect(parsed.packages.get("zod@3.25.76")?.resolution).toEqual({ integrity: INTEGRITY(1) });
-  });
-  it("URL-nøkler: navnet er det før første @ etter posisjon 0", () => {
-    const parsed = parseLockfile(lockText({ "thing@https://x.example/t.tgz": res({ tarball: "https://x.example/t.tgz" }) }));
-    expect(parsed.packages.get("thing@https://x.example/t.tgz")).toMatchObject({ name: "thing", version: "https://x.example/t.tgz" });
-  });
-  it("uten packages-seksjon er pakkelisten tom; CRLF og BOM tåles", () => {
-    expect(parseLockfile("lockfileVersion: '9.0'\n\nimporters:\n").packages.size).toBe(0);
-    expect(parseLockfile(`\uFEFF${lockText({ "a@1.0.0": res({ integrity: INTEGRITY(3) }) })}`.replace(/\n/g, "\r\n").replace(/^\uFEFF/, "")).packages.size).toBe(1);
-  });
-  it("feiler lukket for alt den ikke trygt kan lese", () => {
-    expect(() => parseLockfile("importers:\n")).toThrow("lockfileVersion mangler");
-    for (const version of ["6.0", "10.0", "9", "abc"]) expect(() => parseLockfile(`lockfileVersion: '${version}'\n`), version).toThrow(SupplyFilesError);
-    expect(() => parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n   rar@1.0.0:\n")).toThrow("uventet innrykk");
-    expect(() => parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n    resolution: {}\n")).toThrow("uten pakke");
-    expect(() => parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0: {}\n")).toThrow("uventet linje");
-    expect(() => parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n  noversion:\n")).toThrow("uten versjon");
-    expect(() => parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n  a@1.0.0:\n")).toThrow("to ganger");
-  });
-  it("en resolution som ikke kan tolkes gir resolution: null (regnes som ikke-register)", () => {
-    const parsed = parseLockfile("lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution:\n      integrity: x\n");
-    expect(parsed.packages.get("a@1.0.0")?.resolution).toBeNull();
-  });
-});
-
-describe("classifyLockEntry", () => {
-  const entry = (key, resolution) => ({ key, name: key.slice(0, key.indexOf("@", 1)), version: key.slice(key.indexOf("@", 1) + 1), resolution });
-  it("registerpakke: semver + integritet", () => {
-    expect(classifyLockEntry(entry("a@1.2.3", { integrity: "x" }))).toEqual({ registry: true, reason: "registry" });
-    expect(classifyLockEntry(entry("a@1.2.3-rc.1+b.5", { integrity: "x" })).registry).toBe(true);
-  });
-  it("tarball mot standardregisteret er ikke «utenfor registeret»; andre verter er det", () => {
-    expect(classifyLockEntry(entry("a@1.0.0", { integrity: "x", tarball: "https://registry.npmjs.org/a/-/a-1.0.0.tgz" })).registry).toBe(true);
-    expect(classifyLockEntry(entry("a@1.0.0", { integrity: "x", tarball: "https://registry.npmjs.org.evil.example/a.tgz" }))).toEqual({ registry: false, reason: "tarball_outside_default_registry" });
-    expect(classifyLockEntry(entry("a@1.0.0", { integrity: "x", tarball: "http://registry.npmjs.org/a.tgz" })).registry).toBe(false);
-    expect(classifyLockEntry(entry("a@1.0.0", { integrity: "x", tarball: "https://other.example/a.tgz" })).registry).toBe(false);
-  });
-  it("git, katalog, manglende integritet, ikke-semver og uleselig resolution er alle ikke-register", () => {
-    expect(classifyLockEntry(entry("a@1.0.0", { type: "git", repo: "r", commit: "c" }))).toEqual({ registry: false, reason: "git" });
-    expect(classifyLockEntry(entry("a@1.0.0", { commit: "c" })).reason).toBe("git");
-    expect(classifyLockEntry(entry("a@file:../a", { directory: "../a", type: "directory" })).registry).toBe(false);
-    expect(classifyLockEntry(entry("a@1.0.0", { directory: "../a" }))).toEqual({ registry: false, reason: "directory" });
-    expect(classifyLockEntry(entry("a@1.0.0", {}))).toEqual({ registry: false, reason: "no_integrity" });
-    expect(classifyLockEntry(entry("a@1.0.0", { integrity: "" })).reason).toBe("no_integrity");
-    expect(classifyLockEntry(entry("a@https://x.example/a.tgz", { integrity: "x" }))).toEqual({ registry: false, reason: "non_semver_version" });
-    expect(classifyLockEntry(entry("a@1.0.0", null))).toEqual({ registry: false, reason: "resolution_unparsed" });
-  });
-});
 
 describe("compareSupplyFiles: lockfil", () => {
   it("ingen endring: ingen funn og any_change=false", () => {
@@ -113,18 +45,19 @@ describe("compareSupplyFiles: lockfil", () => {
       tarball: res({ integrity: INTEGRITY(7), tarball: "https://elsewhere.example/p.tgz" }),
       git: res({ type: "git", repo: "https://git.example/p.git", commit: "0123456789abcdef" }),
       directory: res({ directory: "../p", type: "directory" }),
-      no_integrity: res({ tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" })
+      no_integrity: res({})
     };
     for (const [reason, resolution] of Object.entries(cases)) {
       const r = compare({}, { lockfile: lockWith({ "p@1.0.0": resolution }) }, true);
       expect(codes(r), reason).toEqual(["lockfile_non_registry_resolution:p@1.0.0"]);
-      expect(r.findings[0]?.detail, reason).toContain(reason === "tarball" ? "tarball_outside_default_registry" : reason);
+      expect(r.findings[0]?.detail, reason).toContain(`(${reason})`);
       expect(r.findings[0]?.severity).toBe("owner_review");
     }
   });
-  it("ny registerpakke (integritet, standardregister-tarball) gir ingen funn", () => {
-    const resolution = res({ integrity: INTEGRITY(8), tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" });
-    expect(codes(compare({}, { lockfile: lockWith({ "p@1.0.0": resolution }) }, true))).toEqual([]);
+  it("ny registerpakke (kun integritet) gir ingen funn; et tarball-felt, også mot standardregisteret, krever eierens oppmerksomhet", () => {
+    expect(codes(compare({}, { lockfile: lockWith({ "p@1.0.0": res({ integrity: INTEGRITY(8) }) }) }, true))).toEqual([]);
+    const tarball = res({ integrity: INTEGRITY(8), tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" });
+    expect(codes(compare({}, { lockfile: lockWith({ "p@1.0.0": tarball }) }, true))).toEqual(["lockfile_non_registry_resolution:p@1.0.0"]);
   });
   it("URL-en i en ikke-register-oppløsning skrives aldri i funnet", () => {
     const r = compare({}, { lockfile: lockWith({ "p@1.0.0": res({ integrity: INTEGRITY(7), tarball: "https://user-info.invalid/p.tgz?token=SENTINEL" }) }) }, true);
@@ -154,6 +87,11 @@ describe("compareSupplyFiles: lockfil", () => {
     expect(codes(compare({}, { lockfile: null }, true))).toContain("lockfile_removed");
     const v = compare({}, { lockfile: baseFiles()["pnpm-lock.yaml"].replace("'9.0'", "'9.1'") }, true);
     expect(v.findings).toEqual([expect.objectContaining({ code: "lockfile_version_changed", severity: "info" })]);
+  });
+  it("et CRLF-bytte og et ledende BOM er ingen endring, men en kommentar eller mellomrom til slutt kaster", () => {
+    const lock = baseFiles()["pnpm-lock.yaml"];
+    expect(compare({}, { lockfile: `\uFEFF${lock.replace(/\n/g, "\r\n")}` }, false)).toMatchObject({ findings: [], lockfile_changed: false });
+    for (const changed of [`# c\n${lock}`, lock.replace("importers:", "importers: ")]) expect(() => compare({}, { lockfile: changed }, true)).toThrow(SupplyFilesError);
   });
   it("en lockfil som ikke kan tolkes kaster (aldri «ingen funn»)", () => {
     expect(() => compare({}, { lockfile: "lockfileVersion: '12.0'\n" }, true)).toThrow(SupplyFilesError);
@@ -210,10 +148,28 @@ describe("compareSupplyFiles: .npmrc", () => {
     const l = npmrcLines(`; c\n# c\n[sec]\n\nregistry = https://r.example/\n//host.example/:${KEY}=${SECRET}\n@scope:registry=https://s.example/\n`);
     expect(l.map((x) => [x.line, x.last, x.credential])).toEqual([[5, "registry", null], [6, "_authtoken", "key"], [7, "registry", null]]);
   });
-  it.each(NPMRC_CREDENTIAL_KEYS)("legitimasjonsnøkkelen %s avvises (også med vert-prefiks, store/små bokstaver og mellomrom)", (key) => {
-    for (const line of [`${key}=${SECRET}`, `//h.example/:${key.toUpperCase()} = ${SECRET}`, `  ${key}  =  \${NPM_VAR}`]) {
+  const CREDENTIAL_KEYS = ["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"];
+  it("listen over legitimasjonsnøkler er nøyaktig den forventede (ingen kan fjernes uten at en test blir rød)", () => {
+    expect([...NPMRC_CREDENTIAL_KEYS]).toEqual(CREDENTIAL_KEYS);
+  });
+  it.each(CREDENTIAL_KEYS)("legitimasjonsnøkkelen %s avvises (også med vert-prefiks, store/små bokstaver, mellomrom, sitater og []-former)", (key) => {
+    const forms = [
+      `${key}=${SECRET}`, `//h.example/:${key.toUpperCase()} = ${SECRET}`, `  ${key}  =  \${NPM_VAR}`,
+      `"${key}"=${SECRET}`, `'${key}'=${SECRET}`, `${key}[]=${SECRET}`, `"//h.example/:${key}"=${SECRET}`, `"${key}[]"=${SECRET}`, `"${key}"[]=${SECRET}`,
+      `//h.example/:${key};merk=${SECRET}`, `"\\u00${key.charCodeAt(0).toString(16)}${key.slice(1)}"=${SECRET}`
+    ];
+    for (const line of forms) {
       const r = compare({}, npmrc(`${line}\n`), true);
       expect(r.findings.filter((f) => f.severity === "rejected"), line).toHaveLength(1);
+      expect(JSON.stringify(r), line).not.toContain(SECRET);
+    }
+  });
+  it("legitimasjon i selve nøkkelen (URL uten skjema) og i sitert verdi avvises; vanlige nøkler gjør ikke", () => {
+    for (const line of [`//user:pw@r.example/:always-auth=true`, `registry="https://user:pw@r.example/"`, `registry='https://token@r.example/'`]) {
+      expect(compare({}, npmrc(`${line}\n`), true).findings.filter((f) => f.severity === "rejected"), line).toHaveLength(1);
+    }
+    for (const line of [`//registry.npmjs.org/:always-auth=true`, `@scope:registry=https://r.example/`, `"save-exact"=true`, `public-hoist-pattern[]=*eslint*`]) {
+      expect(compare({}, npmrc(`${line}\n`), true).findings.filter((f) => f.severity === "rejected"), line).toEqual([]);
     }
   });
   it("URL med innebygd legitimasjon i en verdi avvises", () => {

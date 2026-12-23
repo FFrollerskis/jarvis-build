@@ -41,7 +41,7 @@ describe("dependency-check: ingen endring og vanlige endringer", () => {
     const r = scenario(() => {});
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ingen avhengighetsendringer.");
-    expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer) og .pnpmfile.cjs/.mjs.");
+    expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml.");
     expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
   });
 
@@ -74,10 +74,10 @@ describe("dependency-check: lockfil", () => {
   });
 
   it.each([
-    ["tarball på en annen vert", res({ integrity: INTEGRITY(7), tarball: `https://${HOST}/p/-/p-1.0.0.tgz` }), "tarball_outside_default_registry"],
+    ["tarball på en annen vert", res({ integrity: INTEGRITY(7), tarball: `https://${HOST}/p/-/p-1.0.0.tgz` }), "tarball"],
     ["git", res({ type: "git", repo: `https://${HOST}/p.git`, commit: "0123456789abcdef0123456789abcdef01234567" }), "git"],
     ["katalog", res({ directory: "../p", type: "directory" }), "directory"],
-    ["uten integritet", res({ tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }), "no_integrity"]
+    ["uten integritet", res({}), "no_integrity"]
   ])("ny pakke utenfor standardregisteret (%s): exit 1, og verten skrives aldri", (_name, resolution, reason) => {
     const r = scenario((dir) => {
       write(dir, { "package.json": pkg({ zod: "^3.25.0", p: "^1.0.0" }) });
@@ -89,13 +89,17 @@ describe("dependency-check: lockfil", () => {
     expect(r.all).not.toContain(HOST);
   });
 
-  it("tarball mot standardregisteret med integritet er en vanlig registerpakke: exit 0", () => {
-    const r = scenario((dir) => {
+  it("et tarball-felt, også mot standardregisteret, krever eierens oppmerksomhet; kun integritet gjør ikke det", () => {
+    const run = (resolution) => scenario((dir) => {
       write(dir, { "package.json": pkg({ zod: "^3.25.0", p: "^1.0.0" }) });
-      lockAs({ "p@1.0.0": res({ integrity: INTEGRITY(7), tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }) })(dir);
+      lockAs({ "p@1.0.0": resolution })(dir);
     });
-    expect(r.code).toBe(0);
-    expect(jsonOf(r).findings).toEqual([]);
+    const tarball = run(res({ integrity: INTEGRITY(7), tarball: "https://registry.npmjs.org/p/-/p-1.0.0.tgz" }));
+    expect(tarball.code).toBe(1);
+    expect(tarball.out).toContain("(tarball)");
+    const plain = run(res({ integrity: INTEGRITY(7) }));
+    expect(plain.code).toBe(0);
+    expect(jsonOf(plain).findings).toEqual([]);
   });
 
   it("fjernet og endret integritet for samme navn@versjon gir exit 1 (selv med package.json-endring ellers)", () => {
@@ -236,10 +240,16 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
-    for (const path of ["ops/evolution/supply-files.ts", "ops/evolution/dependency-check.ts"]) {
+    const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts"];
+    for (const path of [...pure, "ops/evolution/dependency-check.ts"]) {
       for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);
     }
-    expect(source("ops/evolution/supply-files.ts")).not.toMatch(/^import /m);
+    // de rene modulene bruker kun hverandre og node:path (ingen fil-, prosess- eller nettverkstilgang)
+    for (const path of pure) {
+      const imports = [...source(path).matchAll(/^(?:import|export)\b[^\n]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1]);
+      for (const from of imports) expect(["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path"], `${path} ${from}`).toContain(from);
+    }
+    expect(source("ops/evolution/supply-files.ts")).not.toMatch(/require\s*\(/);
   });
   it("--json har de nye feltene med riktig form", () => {
     const j = jsonOf(scenario(lockAs({ "x@1.0.0": res({ integrity: INTEGRITY(2) }) })));

@@ -1,11 +1,13 @@
 // WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc` og `.pnpmfile.cjs|mjs` mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
-// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun tekstsammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
-// (DEFERRED), ikke hit. Lesere er bevisst strenge: en fil som ikke kan segmenteres sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
+// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
+// (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
 //
 // Hemmelighetsregel: verdien av en linje i `.npmrc` skrives ALDRI ut (heller ikke delvis, heller ikke URL-en); et funn nevner kun filsti, linjenummer og nøkkelens siste ledd.
 
-export class SupplyFilesError extends Error {}
+import { SupplyFilesError, compareLockfiles, parseLockfile } from "./lockfile.ts";
+
+export { SupplyFilesError, classifyLockEntry, parseLockfile, type LockEntry, type ParsedLockfile } from "./lockfile.ts";
 
 export type FindingSeverity = "rejected" | "owner_review" | "info";
 
@@ -27,6 +29,8 @@ export interface SupplyFiles {
   npmrc: Readonly<Record<string, string>>;
   /** Alle `.pnpmfile.cjs|mjs` på hvilket som helst nivå: sti → innhold. */
   pnpmfiles: Readonly<Record<string, string>>;
+  /** Alle `package.json5`/`package.yaml`: pnpm leser dem som manifest, men package.json-kontrollen gjør det ikke. */
+  manifests?: Readonly<Record<string, string>>;
 }
 
 export interface SupplyReport {
@@ -38,166 +42,21 @@ export interface SupplyReport {
   workspace_changed: boolean;
   npmrc_changed: boolean;
   pnpmfile_changed: boolean;
-  /** Minst én av de fire filtypene er endret (også uten funn). */
+  /** Minst én av filtypene er endret (også uten funn). */
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), manifests: Object.freeze({}) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
-export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "token", "auth", "otp"]);
+export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
 
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-/** En tarball-URL mot standardregisteret er ikke «utenfor registeret» (det er det pnpm skriver når `lockfile-include-tarball-url` er på). */
-const DEFAULT_REGISTRY_TARBALL = /^https:\/\/registry\.npmjs\.org\//;
 const MAX_LIST = 30;
 
 const lines = (text: string): string[] => text.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").split("\n");
 const normalized = (text: string | null): string => (text === null ? "" : lines(text).map((l) => l.replace(/\s+$/, "")).join("\n").trimEnd());
-const unquote = (s: string): string => {
-  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-  return s;
-};
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-// pnpm-lock.yaml (lockfileVersion 9.x)
-
-export interface LockEntry {
-  key: string;
-  name: string;
-  version: string;
-  /** null når `resolution:`-linjen mangler eller ikke kunne tolkes (regnes som ikke-register: aldri stille akseptert). */
-  resolution: Readonly<Record<string, string>> | null;
-}
-
-export interface ParsedLockfile {
-  version: string;
-  packages: ReadonlyMap<string, LockEntry>;
-}
-
-const FLOW_KEY = /^([A-Za-z_][A-Za-z0-9_-]*):\s+/;
-const FLOW_NEXT = /,\s+(?=[A-Za-z_][A-Za-z0-9_-]*:\s)/;
-
-/** `{integrity: sha512-..., tarball: https://...}` → tabell. null ved alt som ikke er et enkelt flow-kart (aldri en gjetning). */
-export function parseFlowMap(src: string): Record<string, string> | null {
-  const s = src.trim();
-  if (!s.startsWith("{") || !s.endsWith("}")) return null;
-  let rest = s.slice(1, -1).trim();
-  const out: Record<string, string> = {};
-  while (rest.length > 0) {
-    const key = FLOW_KEY.exec(rest);
-    if (!key) return null;
-    rest = rest.slice(key[0].length);
-    let value: string;
-    const quote = rest[0];
-    if (quote === "'" || quote === '"') {
-      let end = -1;
-      for (let i = 1; i < rest.length; i++) {
-        if (quote === '"' && rest[i] === "\\") { i++; continue; }
-        if (rest[i] === quote) {
-          if (quote === "'" && rest[i + 1] === "'") { i++; continue; }
-          end = i;
-          break;
-        }
-      }
-      if (end === -1) return null;
-      value = unquote(rest.slice(0, end + 1));
-      rest = rest.slice(end + 1).trimStart();
-      if (rest.length > 0) {
-        if (!rest.startsWith(",")) return null;
-        rest = rest.slice(1).trimStart();
-      }
-    } else {
-      const next = FLOW_NEXT.exec(rest);
-      value = (next ? rest.slice(0, next.index) : rest).trim();
-      rest = next ? rest.slice(next.index + next[0].length) : "";
-    }
-    const name = key[1] as string;
-    if (name in out) return null;
-    out[name] = value;
-  }
-  return out;
-}
-
-/** Leser `packages:`-seksjonen i en pnpm-lockfil v9. Kaster `SupplyFilesError` for alt den ikke trygt kan lese (annen versjon, ukjent innrykk). */
-export function parseLockfile(text: string): ParsedLockfile {
-  const all = lines(text);
-  const versionLine = all.find((l) => l.startsWith("lockfileVersion:"));
-  if (versionLine === undefined) throw new SupplyFilesError("pnpm-lock.yaml: lockfileVersion mangler");
-  const version = unquote(versionLine.slice("lockfileVersion:".length).trim());
-  if (!/^9\.\d{1,3}$/.test(version)) throw new SupplyFilesError(`pnpm-lock.yaml: støtter kun lockfileVersion 9.x (fant ${JSON.stringify(version.slice(0, 12))}); oppdater ops/evolution/supply-files.ts bevisst før en ny versjon tas i bruk`);
-  const start = all.findIndex((l) => l === "packages:");
-  const packages = new Map<string, LockEntry>();
-  if (start === -1) return { version, packages };
-  let current: { key: string; resolution: Record<string, string> | null } | null = null;
-  const flush = (): void => {
-    if (!current) return;
-    const at = current.key.indexOf("@", 1);
-    if (at === -1) throw new SupplyFilesError(`pnpm-lock.yaml: pakkenøkkel uten versjon (${JSON.stringify(current.key.slice(0, 60))})`);
-    if (packages.has(current.key)) throw new SupplyFilesError(`pnpm-lock.yaml: pakkenøkkel står to ganger (${JSON.stringify(current.key.slice(0, 60))})`);
-    packages.set(current.key, { key: current.key, name: current.key.slice(0, at), version: current.key.slice(at + 1), resolution: current.resolution });
-    current = null;
-  };
-  for (let i = start + 1; i < all.length; i++) {
-    const line = all[i] as string;
-    if (line.trim() === "") continue;
-    if (!line.startsWith(" ")) break;
-    if (/^ {2}\S/.test(line)) {
-      flush();
-      if (!line.endsWith(":")) throw new SupplyFilesError(`pnpm-lock.yaml: uventet linje i packages (linje ${i + 1})`);
-      current = { key: unquote(line.slice(2, -1)), resolution: null };
-    } else if (/^ {4}\S/.test(line)) {
-      if (!current) throw new SupplyFilesError(`pnpm-lock.yaml: innrykket linje uten pakke (linje ${i + 1})`);
-      const m = /^ {4}resolution:\s*(.*)$/.exec(line);
-      if (m) current.resolution = parseFlowMap(m[1] as string);
-    } else if (!/^ {5,}/.test(line)) {
-      throw new SupplyFilesError(`pnpm-lock.yaml: uventet innrykk i packages (linje ${i + 1})`);
-    }
-  }
-  flush();
-  return { version, packages };
-}
-
-/** Er oppføringen en vanlig registerpakke (semver-nøkkel, integritet, ingen tarball utenfor standardregisteret, ingen git/katalog)? `reason` er en kode, aldri en URL. */
-export function classifyLockEntry(entry: LockEntry): { registry: boolean; reason: string } {
-  const r = entry.resolution;
-  if (r === null) return { registry: false, reason: "resolution_unparsed" };
-  if (r.directory !== undefined || r.path !== undefined || r.type === "directory") return { registry: false, reason: "directory" };
-  if (r.type !== undefined || r.repo !== undefined || r.commit !== undefined) return { registry: false, reason: "git" };
-  if (r.tarball !== undefined && !DEFAULT_REGISTRY_TARBALL.test(r.tarball)) return { registry: false, reason: "tarball_outside_default_registry" };
-  if (!SEMVER.test(entry.version)) return { registry: false, reason: "non_semver_version" };
-  if (r.integrity === undefined || r.integrity === "") return { registry: false, reason: "no_integrity" };
-  return { registry: true, reason: "registry" };
-}
-
-const sameResolution = (a: LockEntry, b: LockEntry): boolean => JSON.stringify(a.resolution === null ? null : Object.entries(a.resolution).sort()) === JSON.stringify(b.resolution === null ? null : Object.entries(b.resolution).sort());
-
-function compareLockfiles(before: ParsedLockfile | null, after: ParsedLockfile | null, path: string): { findings: SupplyFinding[]; added: string[]; removed: string[] } {
-  const b = before?.packages ?? new Map<string, LockEntry>();
-  const a = after?.packages ?? new Map<string, LockEntry>();
-  const findings: SupplyFinding[] = [];
-  const added = [...a.keys()].filter((k) => !b.has(k)).sort();
-  const removed = [...b.keys()].filter((k) => !a.has(k)).sort();
-  for (const key of [...a.keys()].sort()) {
-    const now = a.get(key) as LockEntry;
-    const old = b.get(key);
-    if (old === undefined) {
-      const c = classifyLockEntry(now);
-      if (!c.registry) findings.push({ code: `lockfile_non_registry_resolution:${key}`, path, severity: "owner_review", detail: `ny pakke ${key} kommer ikke fra standardregisteret med integritet (${c.reason})` });
-      continue;
-    }
-    const oldIntegrity = old.resolution?.integrity;
-    const newIntegrity = now.resolution?.integrity;
-    if (oldIntegrity !== undefined && (newIntegrity === undefined || newIntegrity === "")) findings.push({ code: `lockfile_integrity_removed:${key}`, path, severity: "owner_review", detail: `integriteten er fjernet for ${key}` });
-    else if (oldIntegrity !== undefined && newIntegrity !== oldIntegrity) findings.push({ code: `lockfile_integrity_changed:${key}`, path, severity: "owner_review", detail: `integriteten er endret for samme ${key} (republisert eller manipulert pakke)` });
-    else if (!sameResolution(old, now)) {
-      const c = classifyLockEntry(now);
-      if (!c.registry) findings.push({ code: `lockfile_non_registry_resolution:${key}`, path, severity: "owner_review", detail: `oppløsningen for ${key} er endret og kommer ikke lenger fra standardregisteret med integritet (${c.reason})` });
-    }
-  }
-  return { findings, added, removed };
-}
+/** Lockfiltekst til sammenligning: kun ledende BOM og CRLF er uten betydning (alt annet er en endring, og leseren vurderer den). */
+const lockText = (text: string | null): string | null => (text === null ? null : text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // pnpm-workspace.yaml
@@ -228,6 +87,50 @@ export function workspaceSections(text: string): Map<string, string> {
   return new Map([...sections.entries()].map(([k, v]) => [k, v.join("\n")]));
 }
 
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Et workspace-glob som regulært uttrykk (`*` = ett ledd, `**` = vilkårlig mange). null for syntaks vi ikke forstår. */
+function globRegExp(glob: string): RegExp | null {
+  const clean = glob.replace(/^\.\//, "").replace(/\/+$/, "");
+  if (clean === "" || /[?[\]{}()|\\]/.test(clean)) return null;
+  const parts = clean.split("/");
+  let source = "";
+  for (const [i, part] of parts.entries()) {
+    if (part === "**") {
+      source += i === parts.length - 1 ? (i === 0 ? ".*" : "(?:/.*)?") : i === 0 ? "(?:.*/)?" : "(?:/.*)?/";
+      continue;
+    }
+    if (part.includes("**")) return null;
+    source += `${i > 0 && parts[i - 1] !== "**" ? "/" : ""}${part === "*" ? "[^/]+" : part.split("*").map(escapeRe).join("[^/]*")}`;
+  }
+  return new RegExp(`^${source}$`);
+}
+
+/** `packages:`-listen i pnpm-workspace.yaml som mønstre; null når listen har en form vi ikke forstår (da matcher ingenting). */
+function workspacePatterns(workspace: string | null): { include: RegExp[]; exclude: RegExp[] } | null {
+  const out: { include: RegExp[]; exclude: RegExp[] } = { include: [], exclude: [] };
+  const section = workspace === null ? undefined : workspaceSections(workspace).get("packages");
+  if (section === undefined) return out;
+  const [inline = "", ...rows] = section.split("\n");
+  if (inline !== "") return null;
+  for (const row of rows) {
+    const m = /^\s*-\s+(?:'([^']*)'|"([^"\\]*)"|([^\s#'"]+))(?:\s+#.*)?$/.exec(row);
+    if (m === null) return null;
+    const pattern = (m[1] ?? m[2] ?? m[3]) as string;
+    const negated = pattern.startsWith("!");
+    const re = globRegExp(negated ? pattern.slice(1) : pattern);
+    if (re === null) return null;
+    (negated ? out.exclude : out.include).push(re);
+  }
+  return out;
+}
+
+/** Mappene `link:`/`file:` kan peke på: arbeidsområdepakker (globene i pnpm-workspace.yaml) som har en package.json, og roten. */
+export function workspaceMatcher(workspace: string | null, packageDirs: ReadonlySet<string>): (dir: string) => boolean {
+  const patterns = workspacePatterns(workspace);
+  return (dir) => packageDirs.has(dir) && (dir === "." || (patterns !== null && patterns.include.some((re) => re.test(dir)) && !patterns.exclude.some((re) => re.test(dir))));
+}
+
 function compareWorkspace(before: string | null, after: string | null, path: string): SupplyFinding[] {
   const findings: SupplyFinding[] = [];
   if (before === null && after !== null) findings.push({ code: "workspace_file_added", path, severity: "owner_review", detail: "pnpm-workspace.yaml er ny (pakkeglober, katalog, overrides og byggetillatelser styrer hva som installeres)" });
@@ -254,9 +157,44 @@ export interface NpmrcLine {
   last: string;
   /** Normalisert `nøkkel=verdi` (kun for sammenligning; skrives aldri ut). */
   normalized: string;
-  /** `key` = legitimasjonsnøkkel, `url` = URL med innebygd legitimasjon i verdien, ellers null. */
+  /** `key` = legitimasjonsnøkkel, `url` = URL med innebygd legitimasjon i nøkkel eller verdi, ellers null. */
   credential: "key" | "url" | null;
 }
+
+/** Slik pnpm sin ini-leser tolker en nøkkel eller verdi: sitater fjernes/JSON-dekodes; ukvotert kuttes ved `;`/`#` (med `\`-escape). */
+function iniText(raw: string): string {
+  let value = raw.trim();
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    if (value.startsWith("'")) value = value.slice(1, -1);
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return typeof parsed === "string" ? parsed : value;
+    } catch {
+      return value;
+    }
+  }
+  let out = "";
+  let escaped = false;
+  for (const c of value) {
+    if (escaped) { out += "\\;#".includes(c) ? c : `\\${c}`; escaped = false; }
+    else if (c === ";" || c === "#") break;
+    else if (c === "\\") escaped = true;
+    else out += c;
+  }
+  return (escaped ? `${out}\\` : out).trim();
+}
+
+/** Nøkkelen pnpm ender opp med, uten rester av `[]`-former og sitater (vi flagger heller for mye enn for lite). */
+function npmrcKeyName(raw: string): string {
+  let key = iniText(raw);
+  for (;;) {
+    const next = key.replace(/\[\]$/, "").replace(/^(["'])(.*)\1$/, "$2").trim();
+    if (next === key) return key;
+    key = next;
+  }
+}
+
+const URL_CREDENTIAL = /:\/\/[^/\s@]+@|:\/\/[^/\s@]+:[^/\s@]*@/;
 
 /** Linjer i en `.npmrc` (ini-lignende). Kommentarer (`;`, `#`), seksjonsoverskrifter og tomme linjer hoppes over. */
 export function npmrcLines(text: string): NpmrcLine[] {
@@ -267,8 +205,9 @@ export function npmrcLines(text: string): NpmrcLine[] {
     const eq = line.indexOf("=");
     const key = (eq === -1 ? line : line.slice(0, eq)).trim();
     const value = eq === -1 ? "" : line.slice(eq + 1).trim();
-    const last = (key.split(":").pop() ?? key).trim().toLowerCase();
-    const urlCredential = /:\/\/[^/\s@]+:[^/\s@]*@/.test(value) || /:\/\/[^/\s@:]+@/.test(value);
+    const name = npmrcKeyName(key);
+    const last = (name.split(":").pop() ?? name).trim().toLowerCase();
+    const urlCredential = URL_CREDENTIAL.test(value) || URL_CREDENTIAL.test(iniText(value)) || /^\/\/[^/\s]*@/.test(name);
     out.push({ line: index + 1, key, last, normalized: `${key}=${value}`, credential: NPMRC_CREDENTIAL_KEYS.includes(last) ? "key" : urlCredential ? "url" : null });
   }
   return out;
@@ -304,23 +243,35 @@ function comparePnpmfiles(before: Readonly<Record<string, string>>, after: Reado
   return findings;
 }
 
+function compareManifests(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): SupplyFinding[] {
+  const findings: SupplyFinding[] = [];
+  for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const b = before[path];
+    const a = after[path];
+    const detail = "pnpm leser denne manifestformen, men package.json-kontrollen ser den ikke: les avhengigheter og skript for hånd";
+    if (a !== undefined && (b === undefined || normalized(b) !== normalized(a))) findings.push({ code: `alternative_manifest_${b === undefined ? "added" : "changed"}:${path}`, path, severity: "owner_review", detail });
+    else if (a === undefined) findings.push({ code: `alternative_manifest_removed:${path}`, path, severity: "info", detail: "alternativ manifestfil er fjernet" });
+  }
+  return findings;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Samlet
 
 /**
- * Sammenligner de fire filtypene. `dependencyChangeInPackageJson` = minst én package.json har en AVHENGIGHETSendring (det samme som `changed.length > 0` i dependency-check): en lockfil som endres uten det
- * (og uten en endring i workspace/.npmrc som forklarer den) er `lockfile_only_change`.
+ * Sammenligner filtypene. `dependencyChangeInPackageJson` = minst én package.json har en AVHENGIGHETSendring (det samme som `changed.length > 0` i dependency-check): en lockfil som endres uten det
+ * (og uten en endring i workspace/.npmrc som forklarer den) er `lockfile_only_change`. `packageDirs` = mappene med package.json ved head (roten er `.`); uten den regnes ingen `link:`/`file:` som lovlig.
  */
-export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean }): SupplyReport {
+export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean; packageDirs?: ReadonlySet<string> }): SupplyReport {
   const findings: SupplyFinding[] = [];
   const lockPath = "pnpm-lock.yaml";
-  const lockfile_changed = normalized(before.lockfile) !== normalized(after.lockfile);
+  const lockfile_changed = lockText(before.lockfile) !== lockText(after.lockfile);
   let added: string[] = [];
   let removed: string[] = [];
   if (lockfile_changed) {
     const pb = before.lockfile === null ? null : parseLockfile(before.lockfile);
     const pa = after.lockfile === null ? null : parseLockfile(after.lockfile);
-    const diff = compareLockfiles(pb, pa, lockPath);
+    const diff = compareLockfiles(pb, pa, lockPath, workspaceMatcher(after.workspace, ctx.packageDirs ?? new Set()));
     findings.push(...diff.findings);
     added = diff.added;
     removed = diff.removed;
@@ -331,6 +282,7 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const workspaceFindings = compareWorkspace(before.workspace, after.workspace, "pnpm-workspace.yaml");
   const npmrcFindings = compareNpmrc(before.npmrc, after.npmrc);
   const pnpmfileFindings = comparePnpmfiles(before.pnpmfiles, after.pnpmfiles);
+  const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
@@ -338,8 +290,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings);
-  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed };
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...manifestFindings);
+  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || manifestFindings.length > 0 };
 }
 
 /** Kort, avkortet liste til rapporten. */

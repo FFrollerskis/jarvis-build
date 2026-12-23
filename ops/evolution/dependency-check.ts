@@ -1,7 +1,7 @@
 // Kjøres direkte med Nodes type-stripping: `node --experimental-transform-types ops/evolution/dependency-check.ts --base origin/main`
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
 import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } from "./supply-files.ts";
@@ -11,9 +11,10 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  * git-referanser (standard: `origin/main` mot arbeidstreet) og skriver én rapport. Felt som leses: `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`, `bundledDependencies`,
  * `overrides`, `resolutions` og `pnpm.{overrides,patchedDependencies,packageExtensions,onlyBuiltDependencies,neverBuiltDependencies,ignoredBuiltDependencies}` samt install-skript.
  *
- * WP-OPS2b (B4) leser i tillegg, med rene, deterministiske tekstsammenligninger (se `supply-files.ts`): `pnpm-lock.yaml` (lockfil endret uten package.json-endring = `lockfile_only_change`; mengden `navn@versjon`
- * som er lagt til/fjernet; oppløsning utenfor standardregisteret (tarball-URL/git/katalog); fjernet eller endret integritet), `pnpm-workspace.yaml` (pakkeglober, `catalog`, `overrides`, `onlyBuiltDependencies` og
- * alle andre toppnivåseksjoner), `.npmrc` på ALLE nivåer (ny eller endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut) og `.pnpmfile.cjs|mjs`.
+ * WP-OPS2b (B4) leser i tillegg, med rene, deterministiske sammenligninger (se `supply-files.ts` og `lockfile.ts`): `pnpm-lock.yaml` (lest med en streng grammatikk; lockfil endret uten package.json-endring =
+ * `lockfile_only_change`; mengden `navn@versjon` som er lagt til/fjernet; oppløsning som ikke er en vanlig registerpakke (tarball/git/katalog m.m.); fjernet eller endret integritet; importører som får en
+ * `link:`/`file:` utenfor arbeidsområdet eller en URL), `pnpm-workspace.yaml` (pakkeglober, `catalog`, `overrides`, `onlyBuiltDependencies` og alle andre toppnivåseksjoner), `.npmrc` på ALLE nivåer (ny eller
+ * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs` og alternative manifester (`package.json5`/`package.yaml`).
  * INGEN registeroppslag og ingen nettverk.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (`pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
@@ -22,9 +23,11 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  * EXIT-KONTRAKT:
  *   0 = ingen funn: ingen avhengighetsendring, eller kun ordinære registerendringer (klasse E2 - rapporten sier det, eieren godkjenner i PR-en).
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
- *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning eller endret/fjernet integritet i lockfilen, endret workspace-seksjon, ny/endret `.npmrc` eller `.pnpmfile`;
+ *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
+ *       ny/endret `.npmrc`, `.pnpmfile` eller `package.json5`/`package.yaml`;
  *       legitimasjonsnøkkel i en `.npmrc` (AVVIST).
- *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert). ALDRI 0 ved slik svikt.
+ *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
+ *       ALDRI 0 ved slik svikt.
  *
  * Ærlig om hva som IKKE dekkes (DEFERRED/PARTIAL): SBOM, CodeQL, `pnpm audit`, attestering og malware-/registerdata for nye pakker (EV-7-oppfølgingen; krever nettverk eller plattform). Nøstede lockfiler
  * (`package-lock.json`, `yarn.lock`) og `.yarnrc` leses ikke; repoet bruker kun rotens `pnpm-lock.yaml`.
@@ -84,7 +87,8 @@ export function checkDependencyChanges(before: Readonly<Record<string, unknown>>
   let packages_removed: string[] = [];
   let supply_changed = false;
   if (supply) {
-    const report = compareSupplyFiles(supply.before, supply.after, { dependencyChangeInPackageJson: changed.length > 0 });
+    const packageDirs = new Set(Object.keys(after).filter((p) => posix.basename(p) === "package.json").map((p) => posix.dirname(p)));
+    const report = compareSupplyFiles(supply.before, supply.after, { dependencyChangeInPackageJson: changed.length > 0, packageDirs });
     findings = report.findings;
     packages_added = report.packages_added;
     packages_removed = report.packages_removed;
@@ -111,61 +115,75 @@ function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+const MAX_FILE_CHARS = 16 * 1024 * 1024;
+
 /**
- * Alle `package.json` ved en git-referanse (eller i arbeidstreet). NUL-separert (`-z`) og uten git sin C-sitering av stinavn (`core.quotePath=false`): uten dette ble en sti med ikke-ASCII-tegn
- * (`modules/ü/package.json`) levert som `"modules/\303\274/package.json"` - sitert, aldri funnet av filteret - og en typosquat der ga «Ingen avhengighetsendringer» (M3 a). Mellomrom, anførselstegn
- * og linjeskift i stinavn er også trygge, siden ingenting splittes på linjeskift.
+ * Alle filer ved en git-referanse (eller sporede og ikke-ignorerte i arbeidstreet). NUL-separert (`-z`) og uten git sin C-sitering av stinavn (`core.quotePath=false`): uten dette ble en sti med ikke-ASCII-tegn
+ * (`modules/ü/package.json`) levert som `"modules/\303\274/package.json"` - sitert, aldri funnet av filteret - og en typosquat der ga «Ingen avhengighetsendringer» (M3 a). Mellomrom, anførselstegn og
+ * linjeskift i stinavn er også trygge, siden ingenting splittes på linjeskift. `node_modules` utelates kun når et helt stiledd heter det.
  */
+function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
+  const list = ref === "WORKTREE"
+    ? git(["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd)
+    : git(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", ref], cwd);
+  return list.split("\0").filter((p) => p !== "" && !p.split("/").includes("node_modules"));
+}
+
+/** Filnavnet i små bokstaver: pnpm finner manifest og oppsett også der filsystemet ikke skiller store og små. */
+const baseName = (path: string): string => posix.basename(path).toLowerCase();
+
+/** Innholdet, eller null KUN når filen ikke finnes i arbeidstreet (slettet). Alt annet som går galt kaster: aldri «fraværende» ved feil. */
+function readAt(ref: string | "WORKTREE", path: string, cwd: string): string | null {
+  let text: string;
+  try {
+    text = ref === "WORKTREE" ? readFileSync(`${cwd}/${path}`, "utf8") : git(["-c", "core.quotePath=false", "show", `${ref}:${path}`], cwd);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (ref === "WORKTREE" && code === "ENOENT") return null;
+    throw new Error(`${JSON.stringify(path)}: filen kan ikke leses (${typeof code === "string" ? code : "git-feil"})`);
+  }
+  if (text.length > MAX_FILE_CHARS) throw new Error(`${JSON.stringify(path)}: filen er over 16 MB og kan ikke analyseres`);
+  return text;
+}
+
+/** Alle `package.json` ved en git-referanse (eller i arbeidstreet): sti → tolket innhold. Et ledende BOM fjernes; en fil som ikke kan tolkes kaster (den regnes aldri som fraværende). */
 export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  const list = ref === "WORKTREE"
-    ? git(["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*package.json"], cwd)
-    : git(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", ref], cwd);
-  for (const path of list.split("\0").filter((p) => p !== "" && /(^|\/)package\.json$/.test(p) && !p.includes("node_modules/"))) {
+  for (const path of listFiles(ref, cwd).filter((p) => baseName(p) === "package.json")) {
+    const text = readAt(ref, path, cwd);
+    if (text === null) continue;
     try {
-      out[path] = JSON.parse(ref === "WORKTREE" ? readFileSync(`${cwd}/${path}`, "utf8") : git(["-c", "core.quotePath=false", "show", `${ref}:${path}`], cwd));
+      out[path] = JSON.parse(text.replace(/^\uFEFF/, ""));
     } catch {
-      // Slettet i arbeidstreet eller ugyldig JSON: behandles som fraværende (ugyldig JSON fanges av CI-bygget).
+      throw new Error(`${JSON.stringify(path)}: ugyldig JSON (kan ikke analyseres)`);
     }
   }
   return out;
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer) og .pnpmfile.cjs/.mjs. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
 
 /**
- * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc` og alle `.pnpmfile.cjs|mjs`. Samme listing-regler som `packageFilesAt`
- * (NUL-separert, uten git sin C-sitering). En fil som er listet, men som ikke kan leses (slettet i arbeidstreet), regnes som fraværende. Over 16 MB kaster (aldri en delvis lesning).
+ * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs` og `package.json5`/`package.yaml`. Samme listing- og
+ * leseregler som `packageFilesAt`.
  */
 export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFiles {
-  const list = ref === "WORKTREE"
-    ? git(["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd)
-    : git(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", ref], cwd);
-  const files = list.split("\0").filter((p) => p !== "" && !p.includes("node_modules/"));
-  const read = (path: string): string | null => {
-    let text: string;
-    try {
-      text = ref === "WORKTREE" ? readFileSync(`${cwd}/${path}`, "utf8") : git(["-c", "core.quotePath=false", "show", `${ref}:${path}`], cwd);
-    } catch {
-      return null;
-    }
-    if (text.length > 16 * 1024 * 1024) throw new Error(`${JSON.stringify(path)}: filen er over 16 MB og kan ikke analyseres`);
-    return text;
-  };
-  const collect = (re: RegExp): Record<string, string> => {
+  const files = listFiles(ref, cwd);
+  const collect = (matches: (name: string) => boolean): Record<string, string> => {
     const out: Record<string, string> = {};
-    for (const path of files.filter((p) => re.test(p))) {
-      const text = read(path);
+    for (const path of files.filter((p) => matches(baseName(p)))) {
+      const text = readAt(ref, path, cwd);
       if (text !== null) out[path] = text;
     }
     return out;
   };
   return {
-    lockfile: files.includes("pnpm-lock.yaml") ? read("pnpm-lock.yaml") : null,
-    workspace: files.includes("pnpm-workspace.yaml") ? read("pnpm-workspace.yaml") : null,
-    npmrc: collect(/(^|\/)\.npmrc$/),
-    pnpmfiles: collect(/(^|\/)\.pnpmfile\.(cjs|mjs)$/)
+    lockfile: files.includes("pnpm-lock.yaml") ? readAt(ref, "pnpm-lock.yaml", cwd) : null,
+    workspace: files.includes("pnpm-workspace.yaml") ? readAt(ref, "pnpm-workspace.yaml", cwd) : null,
+    npmrc: collect((name) => name === ".npmrc"),
+    pnpmfiles: collect((name) => name === ".pnpmfile.cjs" || name === ".pnpmfile.mjs"),
+    manifests: collect((name) => name === "package.json5" || name === "package.yaml")
   };
 }
 
@@ -200,7 +218,7 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
 const USAGE = [
   "Bruk: node --experimental-transform-types ops/evolution/dependency-check.ts [--base <ref>] [--head <ref>|WORKTREE] [--cwd <mappe>] [--json]",
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
-  "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer) og .pnpmfile.cjs/.mjs. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
+  "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
   "Port i config/ci/gates.json (pnpm ci:gates --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");
 
