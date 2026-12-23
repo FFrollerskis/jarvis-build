@@ -381,6 +381,56 @@ describe("lange løp av kombinerende tegn avvises før normalisering", () => {
   });
 });
 
+describe("grensene i hver regel: ett tilfelle like utenfor", () => {
+  it("et komma med tre siffer er tvetydig og blir aldri et desimaltall", () => {
+    expect(numbers("Prisen er 1.25 pounds", "husk at prisen er 1,250 pounds")).toBe(false);
+    expect(numbers("Prisen er 1,250 pounds", "husk at prisen er 1,250 pounds")).toBe(true);
+  });
+
+  it("et tall med punktum er ikke et klokkeslett uten kolon, og omvendt", () => {
+    expect(numbers("Prisen er 14.30 kroner", "husk at prisen er 1430 kroner")).toBe(false);
+    expect(numbers("Prisen avtales nærmere 1430", "husk at prisen avtales nærmere 14:30")).toBe(false);
+  });
+
+  it("tallgrupper med to ledd eller blandede skilletegn slås ikke sammen til ett tall", () => {
+    expect(numbers("Salen rommer omtrent 1234 stoler", "husk at salen rommer omtrent 12 34 stoler")).toBe(false);
+    expect(numbers("Koden til boden er 123456", "husk at koden til boden er 12 34-56")).toBe(false);
+    expect(numbers("Koden til boden er 123456", "husk at koden til boden er 12 34 56")).toBe(true);
+  });
+
+  it("siffer fra andre skriftsystemer dekkes aldri, heller ikke ordrett", () => {
+    const content = `Koden er ${cp(0x663, 0x664)}`;
+    for (const check of [strict, numbers, clean]) expect(check(content, `husk at koden er ${cp(0x663, 0x664)}`)).toBe(false);
+  });
+
+  it("fortegn i en adresse eieren skrev er ikke eierens fortegn", () => {
+    const owner = "husk at det er 5 grader, se https://vaer.example/?t=-5";
+    expect(numbers("Det er 5 grader", owner)).toBe(true);
+    expect(numbers("Det er -5 grader", owner)).toBe(false);
+  });
+
+  it("i streng modus teller hvert ord, og en bøyning er høyst tre bokstaver", () => {
+    expect(strict("Møtet er med Kar fredag", "husk at møtet er med Kari fredag")).toBe(false);
+    expect(strict("Avtalen er med Maritsson", "husk at avtalen er med Marit")).toBe(false);
+    expect(strict("Avtalen er med Marit", "husk at avtalen er med Marit")).toBe(true);
+  });
+
+  it("et felt lengre enn en merkelapp står ikke, selv med bare eierens ord", () => {
+    const owner = "husk at Nordlys flytter fredag";
+    const long = Array.from({ length: 40 }, () => "nordlys").join(".");
+    expect(long.length).toBeGreaterThan(200);
+    expect(ownerStatedSubject(owner, long, "Nordlys flytter fredag", { tainted: true })).toBe(neutralSubject("Nordlys flytter fredag"));
+    expect(ownerStatedSubject(owner, "nordlys.flytter", "Nordlys flytter fredag", { tainted: true })).toBe("nordlys.flytter");
+    expect(ownerStatedSubject("husk at mobilen ligger i gangen", "bil", "Mobilen ligger i gangen", { tainted: true })).toBe(neutralSubject("Mobilen ligger i gangen"));
+  });
+
+  it("uttrekkets felt har strenge tall: et kort tall eieren ikke skrev tas bort", async () => {
+    const result = await extract("husk at Nordlys Regnskap flytter fredag", { keywords: ["nordlys", "99"], entities: [{ kind: "org", name: "Nordlys 99" }] });
+    expect(result.keywords).toEqual(["nordlys"]);
+    expect(result).not.toHaveProperty("entities");
+  });
+});
+
 describe("grenser med egen test", () => {
   it("ord på to tegn bøyes ikke: «på» dekker ikke «påske», og «to» ikke «tolv»", () => {
     expect(strict("Møtet er på påske", "husk at møtet er i påske")).toBe(false);

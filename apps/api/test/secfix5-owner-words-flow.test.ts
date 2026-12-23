@@ -190,6 +190,48 @@ describe("følsomhetsgulvet: emnet modellen foreslo senker aldri nivået", () =>
   });
 });
 
+describe("gulvet gjelder hver skrivevei i skrivelaget, og senker aldri", () => {
+  const level = async (id: string): Promise<string> => (await admin.query("SELECT sensitivity FROM memory_items WHERE memory_item_id = $1", [id])).rows[0].sensitivity as string;
+  const own = (subject: string, content: string, floor?: "sensitive" | "special") =>
+    writer.propose(identity, { subject, content, owner_stated: true, ...(floor ? { sensitivity_floor: floor } : {}) });
+
+  it("ny rad, oppdatering, gjentakelse og samme innhold under et annet emne", async () => {
+    const added = await own("gulv.ny", "Kaffen står på benken", "sensitive");
+    expect(added.op).toBe("ADD");
+    expect(await level(added.memory_item_id)).toBe("sensitive");
+    const updated = await own("gulv.ny", "Kaffen står i skapet", "special");
+    expect(updated).toMatchObject({ op: "UPDATE", memory_item_id: added.memory_item_id });
+    expect(await level(added.memory_item_id)).toBe("special");
+    // et lavere gulv senker ikke
+    expect((await own("gulv.ny", "Kaffen står i skapet", "sensitive")).op).toBe("NOOP");
+    expect(await level(added.memory_item_id)).toBe("special");
+
+    const plain = await own("gulv.te", "Teen står på hylla");
+    expect(await level(plain.memory_item_id)).toBe("normal");
+    expect((await own("gulv.te", "Teen står på hylla", "sensitive")).op).toBe("NOOP");
+    expect(await level(plain.memory_item_id)).toBe("sensitive");
+    expect(await own("gulv.annet", "Teen står på hylla", "special")).toMatchObject({ op: "NOOP", memory_item_id: plain.memory_item_id });
+    expect(await level(plain.memory_item_id)).toBe("special");
+  });
+
+  it("et forslag mot en betrodd rad får gulvet på sin egen rad, også ved gjentakelse", async () => {
+    const trusted = await own("gulv.saft", "Safta står i kjelleren");
+    const proposal = await writer.propose(identity, { subject: "gulv.saft", content: "Safta står på loftet" });
+    expect(proposal.op).toBe("QUARANTINED_CONFLICT");
+    expect(await level(proposal.memory_item_id)).toBe("normal");
+    expect((await writer.propose(identity, { subject: "gulv.saft", content: "Safta står på loftet", sensitivity_floor: "special" })).op).toBe("NOOP");
+    expect(await level(proposal.memory_item_id)).toBe("special");
+    expect(await level(trusted.memory_item_id)).toBe("normal");
+    const second = await writer.propose(identity, { subject: "gulv.saft", content: "Safta står i boden", sensitivity_floor: "sensitive" });
+    expect(await level(second.memory_item_id)).toBe("sensitive");
+  });
+
+  it("en ukjent verdi er ikke et gulv", async () => {
+    const added = await writer.propose(identity, { subject: "gulv.ukjent", content: "Saksa ligger i skuffen", owner_stated: true, sensitivity_floor: "hemmelig" as never });
+    expect(await level(added.memory_item_id)).toBe("normal");
+  });
+});
+
 describe("ren tur og uttrekk: modellens tekst som før, men en limt adresse blir aldri betrodd", () => {
   const owner = "husk at revisoren vil ha bilagene sendt til post@firma.test";
 
