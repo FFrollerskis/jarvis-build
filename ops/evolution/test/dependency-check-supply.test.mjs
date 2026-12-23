@@ -175,6 +175,15 @@ describe("dependency-check: pnpm-workspace.yaml", () => {
 });
 
 describe(".npmrc og pnpmfile", () => {
+  it("en fil over 16 MB kan ikke analyseres: exit 2, aldri 0", () => {
+    const dir = gitRepo(baseFiles());
+    write(dir, { ".npmrc": `${"#".repeat(16 * 1024 * 1024)}\n` });
+    const r = cli(dir, "--json");
+    rmSync(join(dir, ".npmrc"));
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("over 16 MB");
+  });
+
   it("ny .npmrc i roten og nøstet (også med ikke-ASCII-sti): exit 1 med funn per sti", () => {
     for (const path of [".npmrc", "apps/web/.npmrc", "modules/ü æ/.npmrc"]) {
       const r = scenario((dir) => write(dir, { [path]: "save-exact=true\n" }));

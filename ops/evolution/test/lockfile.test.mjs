@@ -112,7 +112,7 @@ describe("parseLockYaml: alt annet avvises (aldri en delvis lesning)", () => {
     ["feil innrykk", () => inPackages("   b@1.0.0:\n")],
     ["for dypt innrykk", () => inPackages("      b: 1\n")],
     ["dypere innrykk etter en nøkkel som alt har sin verdi", () => inPackages("  b@1.0.0: {resolution: {integrity: x}}\n      c: 1\n")],
-    ["en liste med en linje uten bindestrek", () => inPackages("  b@1.0.0:\n    transitivePeerDependencies:\n      - x\n      y: 1\n\n")],
+    ["en liste med en linje uten bindestrek", () => inPackages("  b@1.0.0:\n    transitivePeerDependencies:\n      - x\n      xxvalue\n\n")],
     ["liste der det skal være mapping", () => inPackages("  - b\n")],
     ["ulovlig kolon uten mellomrom", () => inPackages("  b@1.0.0:x\n\n")],
     ["ulukket sitat", () => inPackages("  'b@1.0.0:\n\n")],
@@ -235,7 +235,7 @@ describe("sammenligning: importørene", () => {
     ["link til en mappe uten package.json", "link:../../packages/missing", "link_outside_workspace"],
     ["link til en mappe utenfor globene", "link:../../tools/x", "link_outside_workspace"],
     ["absolutt link", "link:/opt/x", "link_outside_workspace"],
-    ["absolutt link som ser ut som en arbeidsområdemappe", "link:/apps/api", "link_outside_workspace"],
+    ["absolutt link som ser ut som en arbeidsområdemappe", "link:/../../packages/contracts", "link_outside_workspace"],
     ["link med parentes rett etter en arbeidsområdepakke", "link:../../modules/core(x)", "link_outside_workspace"],
     ["link der parentesen skjuler en sti ut av repoet", "link:../../modules/core(/../../../payload", "link_outside_workspace"],
     ["file utenfor arbeidsområdet", "file:../x", "file_outside_workspace"],
@@ -381,6 +381,11 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
       const after = base({ "a@1.0.0": { b: "1.0.0" }, "a@1.0.0(x@1.0.0)": { b: value } });
       expect(codes(compare(before, after)), value).toEqual([redirect("a@1.0.0(x@1.0.0)", "b")]);
     }
+  });
+  it("en lenke versjonen alt hadde i en annen snapshot, gjenbrukt i en ny nøkkel, er ikke ny", () => {
+    const before = base({ "a@1.0.0": { b: "link:packages/contracts" } });
+    const after = base({ "a@1.0.0": { b: "link:packages/contracts" }, "a@1.0.0(x@1.0.0)": { b: "link:packages/contracts" } });
+    expect(codes(compare(before, after))).toEqual([]);
   });
   it("en oppgitt peer kan oppfylles av en arbeidsområdepakke, men ikke av et alias", () => {
     const peers = { "a@1.0.0": { peerDependencies: ["b"] } };
