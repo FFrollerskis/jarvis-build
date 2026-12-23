@@ -20,7 +20,9 @@ export type ApplyOutcome =
   | { op: "ADD"; memory_item_id: string; status: "active" | "quarantined" }
   | { op: "UPDATE"; memory_item_id: string; version: number; conflict: boolean }
   | { op: "QUARANTINED_CONFLICT"; memory_item_id: string; conflicts_with: string }
-  | { op: "NOOP"; memory_item_id: string }
+  | { op: "NOOP"; memory_item_id: string; reason?: "previously_rejected" }
+  /** WP-SECFIX5: forslaget ble ikke lagret fordi forslagskøen er full (revisjonsrad uten innhold). Det finnes ingen rad, så `memory_item_id` er tom. */
+  | { op: "DROPPED"; memory_item_id: ""; reason: "proposal_queue_full" }
   | { op: "INVALIDATE"; memory_item_id: string };
 
 interface ItemRow {
@@ -96,6 +98,12 @@ function contentHash(text: string): string {
 }
 
 const PROPOSAL_MAX_SUBJECT = 120;
+/** WP-SECFIX5: flest ÅPNE (karantene-)forslag per tenant og minneområde. Over taket droppes nye kandidater (det eieren selv sier, aktivt og betrodd, rammes ikke). Konstant, ikke miljøvariabel. */
+export const MAX_OPEN_PROPOSALS = 100;
+/** Kildeslag som havner i eierens forslagsliste (og dermed teller mot taket). */
+const PROPOSAL_SOURCE_KINDS: ReadonlyArray<SourceRef["kind"]> = ["tool", "conversation"];
+/** Sammenligningsform for «samme innhold»: Unicode-normalisert, uten store bokstaver og overflødig luft. */
+const normalized = (text: string): string => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const PROPOSAL_MAX_CONTENT = 1000;
 const PROPOSAL_TYPES: readonly MemoryType[] = [
   "semantic", "episodic", "preference", "procedure", "relation", "project", "operational", "decision", "commitment"
@@ -177,7 +185,7 @@ export class MemoryWriter {
     }
     // D-386: profilen (alltid-tilstede blokk) rekompileres når et varig faktum ble lagt til/oppdatert/invalidert - billig og
     // deterministisk; feil her skal aldri velte selve lagringen (nattlig sveip tar det uansett).
-    if (outcomes.some((o) => o.op !== "NOOP")) {
+    if (outcomes.some((o) => o.op !== "NOOP" && o.op !== "DROPPED")) {
       try {
         await compileMemoryProfile(this.pool, identity.tenant_id, space);
       } catch (err) {
@@ -321,6 +329,21 @@ export class MemoryWriter {
       );
       const row = existing.rows[0] as ItemRow | undefined;
 
+      // WP-SECFIX5: forslagskøen er begrenset (se `MAX_OPEN_PROPOSALS`). Gjelder alt som ville LEGGE TIL et åpent forslag.
+      const queueFull = async (): Promise<boolean> => {
+        if (!PROPOSAL_SOURCE_KINDS.includes(source.kind)) return false;
+        const open = await client.query(
+          `SELECT count(*)::int AS n FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
+            WHERE m.tenant_id = $1 AND m.space = $2 AND m.status = 'quarantined' AND s.kind = ANY($3::text[])`,
+          [identity.tenant_id, space, PROPOSAL_SOURCE_KINDS]
+        );
+        return (open.rows[0] as { n: number }).n >= MAX_OPEN_PROPOSALS;
+      };
+      const dropped = async (): Promise<ApplyOutcome> => {
+        await writeAudit(client, identity, { type: "memory.proposal_dropped", payload: { reason: "proposal_queue_full", limit: MAX_OPEN_PROPOSALS, type: candidate.type, source_kind: source.kind } });
+        return { op: "DROPPED", memory_item_id: "", reason: "proposal_queue_full" };
+      };
+
       if (!row) {
         // D-373: NØYAKTIG samme innhold finnes allerede aktivt under et annet emne -> ingen duplikatrad. Sammenlignes i JS
         // (ikke `lower()` i SQL: den følger databasens locale og lowercaser ikke Æ/Ø/Å i C-locale). Begrenset til de 500
@@ -343,6 +366,7 @@ export class MemoryWriter {
         // (eieren godkjenner i dashbordet) - aldri stille et aktivt, autoritativt minne.
         const lowConfidence = source.trust !== "untrusted" && candidate.confidence < CONFIDENCE_MIN_ACTIVE;
         const status = source.trust === "untrusted" || lowConfidence ? "quarantined" : "active";
+        if (status === "quarantined" && (await queueFull())) return dropped();
         const id = await this.insertItem(client, identity, space, candidate, sourceId, observedAt, source.trust, status, meta.evidenceEpisodeId);
         if (status === "active") {
           await this.writeEmbedding(client, identity.tenant_id, space, id, candidate);
@@ -362,10 +386,19 @@ export class MemoryWriter {
       // usynlig for lesing (`status='invalidated'`) uansett hvor mange ganger
       // det gjentas. NOOP-optimaliseringen gjelder derfor KUN en allerede-synlig
       // (active/quarantined) rad, uendret fra før.
-      const normalized = (s: string) => s.trim().toLowerCase();
-      if (row.status !== "invalidated" && normalized(row.content) === normalized(candidate.content)) {
+      // D-386: eierens EGNE, betrodde ord overstyrer en karantenert rad for samme emne (f.eks. først sett i en innlimt e-post) -
+      // raden blir aktiv i stedet for at eierens utsagn forblir usynlig for alltid. Ubetrodd/lav konfidens beholder karantenen.
+      // WP-SECFIX5: avgjøres FØR «samme innhold»-NOOP, så eierens egen, identiske ytring også aktiverer raden.
+      const trustedOverride = row.status === "quarantined" && source.trust === "trusted" && candidate.confidence >= CONFIDENCE_MIN_ACTIVE;
+      const sameContent = normalized(row.content) === normalized(candidate.content);
+      if (row.status !== "invalidated" && sameContent && !trustedOverride) {
         await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: row.memory_item_id } });
         return { op: "NOOP", memory_item_id: row.memory_item_id } as const;
+      }
+      // WP-SECFIX5: et avvist (invalidert) innhold kommer ikke tilbake fra en usikker kilde (ubetrodd eller lav konfidens). Eierens eget, betrodde utsagn gjenoppliver som før.
+      if (row.status === "invalidated" && sameContent && (source.trust === "untrusted" || candidate.confidence < CONFIDENCE_MIN_ACTIVE)) {
+        await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: row.memory_item_id, reason: "previously_rejected" } });
+        return { op: "NOOP", memory_item_id: row.memory_item_id, reason: "previously_rejected" } as const;
       }
 
       // Untrusted kan aldri overskrive eksisterende trusted/internal innhold -
@@ -375,6 +408,19 @@ export class MemoryWriter {
       // under (som selv avgjør ny status ut fra `source.trust`, SAMME regel som
       // `!row`-grenen over bruker for et helt nytt faktum).
       if (source.trust === "untrusted" && row.status !== "invalidated" && row.trust_level !== "untrusted") {
+        // WP-SECFIX5: samme innhold ligger allerede som søsken (åpent, godkjent eller avvist) - ingen ny rad.
+        const siblings = await client.query(
+          `SELECT memory_item_id, content, status FROM memory_items
+            WHERE tenant_id = $1 AND space = $2 AND type = $3 AND starts_with(subject, $4)`,
+          [identity.tenant_id, space, candidate.type, `${candidate.subject}#quarantined-`]
+        );
+        const sibling = (siblings.rows as Array<{ memory_item_id: string; content: string; status: string }>).find((r) => normalized(r.content) === normalized(candidate.content));
+        if (sibling) {
+          const rejected = sibling.status === "invalidated";
+          await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: sibling.memory_item_id, reason: rejected ? "previously_rejected" : "duplicate_proposal" } });
+          return { op: "NOOP", memory_item_id: sibling.memory_item_id, ...(rejected ? { reason: "previously_rejected" as const } : {}) } as const;
+        }
+        if (await queueFull()) return dropped();
         const id = await this.insertItem(
           client, identity, space,
           { ...candidate, subject: `${candidate.subject}#quarantined-${randomUUID().slice(0, 8)}` },
@@ -399,13 +445,14 @@ export class MemoryWriter {
       // quarantined faktum forfremmer det ALDRI stille til active (§"aldri
       // automatisk" i `promoteFromQuarantine()` sin klassekommentar gjelder
       // identisk for denne grenen, ikke bare den eksplisitte godkjenningsveien).
-      // D-386: eierens EGNE, betrodde ord overstyrer en karantenert rad for samme emne (f.eks. først sett i en innlimt e-post) -
-      // raden blir aktiv i stedet for at eierens utsagn forblir usynlig for alltid. Ubetrodd/lav konfidens beholder karantenen.
-      const trustedOverride = row.status === "quarantined" && source.trust === "trusted" && candidate.confidence >= CONFIDENCE_MIN_ACTIVE;
       const newStatus =
         row.status === "invalidated"
           ? (source.trust === "untrusted" ? "quarantined" : "active")
           : trustedOverride ? "active" : row.status;
+      // En gjenopplivet rad i karantene er et nytt åpent forslag og teller mot taket.
+      if (row.status === "invalidated" && newStatus === "quarantined" && (await queueFull())) return dropped();
+      // Identisk innhold (eieren bekrefter) er ingen motstrid.
+      const conflict = sameContent ? false : (candidate.contradicts_existing ?? true);
 
       // Versjoner den gamle sannheten (bitemporalt: gyldig til nå), oppdater itemet.
       await client.query(
@@ -431,7 +478,7 @@ export class MemoryWriter {
          WHERE memory_item_id = $1`,
         [
           row.memory_item_id, candidate.content, newVersion, observedAt, source.trust, candidate.confidence, newStatus,
-          candidate.event_time ?? null, candidate.contradicts_existing ?? true, candidate.importance ?? null,
+          candidate.event_time ?? null, conflict, candidate.importance ?? null,
           normalizeKeywords(candidate.keywords), candidate.event_time_raw ?? null, meta.evidenceEpisodeId ?? null,
           itemSensitivity(space, { subject: row.subject, content: candidate.content })
         ]
@@ -450,7 +497,7 @@ export class MemoryWriter {
         type: "memory.update",
         payload: { memory_item_id: row.memory_item_id, version: newVersion, status: newStatus }
       });
-      return { op: "UPDATE", memory_item_id: row.memory_item_id, version: newVersion, conflict: candidate.contradicts_existing ?? true } as const;
+      return { op: "UPDATE", memory_item_id: row.memory_item_id, version: newVersion, conflict } as const;
     });
   }
 
@@ -529,20 +576,21 @@ export class MemoryWriter {
   }
 
   /** Åpne (karantene-)forslag fra `memory.propose` for eierens space - kun lesing, kun forslag (kilde `tool`). */
-  async listProposals(identity: IdentityContext): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string }>> {
+  async listProposals(identity: IdentityContext): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
     const space = identity.memory_space_id as MemorySpace;
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const result = await client.query(
-        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at
+        // `total_open`: antallet ÅPNE forslag for personen (ikke bare de 50 som vises).
+        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at, count(*) OVER ()::int AS total_open
            FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
           WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3
             AND m.status = 'quarantined' AND s.kind IN ('tool', 'conversation')
           ORDER BY m.observed_at DESC LIMIT 50`,
         [identity.tenant_id, space, identity.person_id]
       );
-      return result.rows.map((r: { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string }) => ({
+      return result.rows.map((r: { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string; total_open: number }) => ({
         memory_item_id: r.memory_item_id, subject: r.subject, content: r.content, type: r.type,
-        proposed_at: new Date(r.observed_at).toISOString()
+        proposed_at: new Date(r.observed_at).toISOString(), total_open: r.total_open
       }));
     });
   }
@@ -557,9 +605,9 @@ export class MemoryWriter {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const result = await client.query(
         `UPDATE memory_items SET status = 'invalidated', valid_to = now(), updated_at = now()
-          WHERE memory_item_id = $1 AND tenant_id = $2 AND space = $3 AND status = 'quarantined'
+          WHERE memory_item_id = $1 AND tenant_id = $2 AND space = $3 AND owner_person_id = $4 AND status = 'quarantined'
           RETURNING memory_item_id`,
-        [itemId, identity.tenant_id, space]
+        [itemId, identity.tenant_id, space, identity.person_id]
       );
       if (result.rowCount === 0) return false;
       await writeAudit(client, identity, { type: "memory.rejected", payload: { memory_item_id: itemId } });
@@ -587,9 +635,9 @@ export class MemoryWriter {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const result = await client.query(
         `UPDATE memory_items SET status = 'active', trust_level = 'internal', updated_at = now()
-         WHERE memory_item_id = $1 AND status = 'quarantined'
+         WHERE memory_item_id = $1 AND tenant_id = $2 AND owner_person_id = $3 AND status = 'quarantined'
          RETURNING subject, content, type`,
-        [itemId]
+        [itemId, identity.tenant_id, identity.person_id]
       );
       const row = result.rows[0] as { subject: string; content: string; type: MemoryCandidate["type"] } | undefined;
       if (!row) {

@@ -1805,13 +1805,15 @@
 
   function renderMemoryProposals(data) {
     const items = Array.isArray(data) ? data : [];
-    summary.proposals = items.length;
+    const total = items.length > 0 ? Number(items[0].total_open) || items.length : 0;
+    summary.proposals = total;
     updateSummary();
     if (items.length === 0) {
       memoryProposalsEl.innerHTML = '<p class="empty">Ingen minneforslag venter på godkjenning.</p>';
       return;
     }
-    memoryProposalsEl.innerHTML = items.map((p) => {
+    const more = total > items.length ? '<p class="empty">Viser de ' + items.length + " nyeste av " + total + " forslag.</p>" : "";
+    memoryProposalsEl.innerHTML = more + items.map((p) => {
       const id = escapeHtml(p.memory_item_id || "");
       return '<div class="card">' +
         '<span class="pill">' + escapeHtml(p.type || "semantic") + "</span>" +

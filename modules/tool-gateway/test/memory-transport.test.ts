@@ -117,6 +117,25 @@ describe("B: memoryToolDefinitions() - klasse A (lesing), strict() skjema uten i
     expect(seen[1]).not.toHaveProperty("owner_stated");
   });
 
+  it("WP-SECFIX5: full kø og tidligere avvisning får egne statuser (aldri «quarantined» for noe som ikke ble lagret)", async () => {
+    const outcomes = [
+      { op: "DROPPED", memory_item_id: "", reason: "proposal_queue_full" },
+      { op: "NOOP", memory_item_id: "mem-2", reason: "previously_rejected" },
+      { op: "NOOP", memory_item_id: "mem-3" }
+    ];
+    const writer = { propose: async () => outcomes.shift(), listProposals: async () => [], promoteFromQuarantine: async () => true, rejectFromQuarantine: async () => true };
+    const transport = new MemorySearchTransport(fakeRetriever().retriever, writer as never);
+    const identity = { tenant_id: "t", person_id: "p", memory_space_id: "personal", session_id: "s", device_id: "d" };
+    const got: Array<{ status: string; note: string; external_id: string | undefined }> = [];
+    for (let i = 0; i < 3; i += 1) {
+      const out = await transport.invoke("propose", { subject: "a", content: "b" }, "x", { identity } as never);
+      got.push({ ...(out.data as { status: string; note: string }), external_id: out.external_id });
+    }
+    expect(got.map((g) => [g.status, g.external_id])).toEqual([["dropped", undefined], ["previously_rejected", "mem-2"], ["already_known", "mem-3"]]);
+    expect(got[0]!.note).toContain("ingenting er lagret");
+    expect(got[1]!.note).toContain("avvist tidligere");
+  });
+
   it("D-367: transporten kaller writer.propose med identiteten fra konteksten og svarer at forslaget er i karantene", async () => {
     const calls: unknown[] = [];
     const writer = {

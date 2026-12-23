@@ -76,17 +76,17 @@ export class MemorySearchTransport implements ToolTransport {
           ...(parameters["owner_stated"] === true ? { owner_stated: true } : {})
         });
         const approved = (outcome as { auto_approved?: boolean }).auto_approved === true;
-        const status = outcome.op === "NOOP" ? "already_known" : approved ? "approved" : "quarantined";
+        const status = outcome.op === "DROPPED" ? "dropped" : outcome.op === "NOOP" ? (outcome.reason === "previously_rejected" ? "previously_rejected" : "already_known") : approved ? "approved" : "quarantined";
+        const notes: Record<typeof status, string> = {
+          approved: "Lagret som minne (eieren ba uttrykkelig om det).",
+          quarantined: "Lagret som FORSLAG i karantene. Det brukes ikke som minne før eieren godkjenner det i dashbordet.",
+          already_known: "Dette er allerede lagret.",
+          previously_rejected: "Dette er avvist tidligere og foreslås ikke på nytt.",
+          dropped: "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
+        };
         return {
-          external_id: "memory_item_id" in outcome ? outcome.memory_item_id : undefined,
-          data: {
-            status,
-            note: status === "approved"
-              ? "Lagret som minne (eieren ba uttrykkelig om det)."
-              : status === "quarantined"
-                ? "Lagret som FORSLAG i karantene. Det brukes ikke som minne før Tobias godkjenner det i dashbordet."
-                : "Dette er allerede lagret."
-          }
+          external_id: outcome.memory_item_id || undefined,
+          data: { status, note: notes[status] }
         } as { external_id?: string; data?: JsonValue };
       }
       case "list_proposals": {
