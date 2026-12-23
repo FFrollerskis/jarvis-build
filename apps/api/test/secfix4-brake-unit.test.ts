@@ -675,6 +675,27 @@ describe("SECFIX4 F8: executive-drain-tikket (api-prosessens egen drenering): de
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("SECFIX4b: dreneringen får `mayContinue`, en NY lesing av bremsen (samme jobb og demper): AV = true, PÅ og ulesbar = false, og hoppene gir ÉN dempet logglinje (ikke én per spørsmål)", async () => {
+    let mode: "off" | "on" | "throws" = "off";
+    const killSwitch: BrakeReader = { isActiveDurable: async () => { if (mode === "throws") throw new Error("pg down"); return mode === "on"; } };
+    const asks: boolean[] = [];
+    const errors: unknown[] = [];
+    const tick = executiveDrainTick(killSwitch, async (mayContinue) => {
+      asks.push(await mayContinue());
+      mode = "on";
+      asks.push(await mayContinue());
+      mode = "throws";
+      asks.push(await mayContinue());
+      mode = "off";
+      asks.push(await mayContinue());
+    }, (err) => errors.push(err));
+    tick();
+    await flush();
+    expect(asks).toEqual([true, false, false, true]);
+    expect(skipLines().map((l) => l["reason"]), "første hopp logges, det neste innenfor vinduet dempes").toEqual(["kill_switch_active"]);
+    expect(errors).toEqual([]);
+  });
 });
 
 describe("SECFIX4 F9: begrunnelse og port i registeret håndheves ved oppstart (ikke bare av vakttesten), og markøren legges kun på rene objekter", () => {

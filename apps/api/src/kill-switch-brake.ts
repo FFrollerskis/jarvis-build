@@ -318,16 +318,20 @@ export function skippedUnlessRan(ran: boolean): typeof SKIPPED_BY_BRAKE | undefi
   return ran ? undefined : SKIPPED_BY_BRAKE;
 }
 
-/** api-prosessens egen executive-drain (`setInterval` i `main.ts`, hvert 2. sekund): jobbnavnet i registeret og demperen for hopp-loggen (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). */
+/** Dreneringen av oppgavekøen (`setInterval` hvert 2. sekund i `main.ts` kun med `JARVIS_API_DRAINS_EXECUTIVE=true`, og alltid i `worker-main.ts`): jobbnavnet i hopp-loggen og demperen for den (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). Registeret har én oppføring per prosess (`executive-drain` i api, `worker-executive-drain` i worker); loggen bruker samme navn. */
 export const EXECUTIVE_DRAIN_JOB = "executive-drain";
 export const EXECUTIVE_DRAIN_LOG_EVERY_MS = 900_000;
 
 /**
- * Tikket (`setInterval`-funksjonen) for api-prosessens executive-drain: `underBrake` rundt `drain` med den demte hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan
- * velte prosessen. Trukket ut av `main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke. Gjelder KUN api-prosessen: worker-containeren har sin egen drenering (utenfor omfang, `SECFIX4b`).
+ * Tikket (`setInterval`-funksjonen) for dreneringen av den utførende oppgavekøen, i api-prosessen (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`) og i worker-containeren (standard-dreneren, `worker-main.ts`): `underBrake` rundt `drain` med den demte
+ * hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan velte prosessen. Trukket ut av `main.ts`/`worker-main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke.
+ *
+ * WP-SECFIX4b: `drain` får `mayContinue`, en NY lesing av bremsen (samme jobb og samme demper) som en drenering som tar flere oppgaver i ÉN runde spør før hvert nytt claim (`InProcessWorker.drain(limit, mayContinue)`): en bryter som slås på midt i
+ * runden stanser dermed de neste claimene i stedet for først ved neste tikk. Lesingen ved starten av tikket er uendret. En `drain` som ignorerer argumentet (api-prosessen: `() => worker.drain()`) oppfører seg som før.
  */
-export function executiveDrainTick(brake: BrakeReader | undefined, drain: () => Promise<unknown>, onError: (err: unknown) => void): () => void {
+export function executiveDrainTick(brake: BrakeReader | undefined, drain: (mayContinue: () => Promise<boolean>) => Promise<unknown>, onError: (err: unknown) => void): () => void {
+  const mayContinue = (): Promise<boolean> => underBrake(brake, EXECUTIVE_DRAIN_JOB, async () => undefined, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS });
   return () => {
-    void underBrake(brake, EXECUTIVE_DRAIN_JOB, drain, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }).catch(onError);
+    void underBrake(brake, EXECUTIVE_DRAIN_JOB, () => drain(mayContinue), { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }).catch(onError);
   };
 }

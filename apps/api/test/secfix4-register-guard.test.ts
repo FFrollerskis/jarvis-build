@@ -342,7 +342,8 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     // F8: executive-drain-tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), DET ENE stedet underBrake kalles for den jobben (demperen og feilhåndteringen er testet direkte); main.ts må gi tikket den DELTE bryteren og bruke det som intervallfunksjon.
     expect(jobs, "executive-drain er en effekt-jobb i main.ts").toContain("executive-drain");
     expect(has(main, /setInterval\(\s*executiveDrainTick\(\s*killSwitch\s*,/), "main.ts: setInterval(executiveDrainTick(killSwitch, ...), 2_000)").toBe(true);
-    expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*drain\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
+    expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*\(\)\s*=>\s*drain\(\s*mayContinue\s*\)\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
+    expect(has(code("apps/api/src/kill-switch-brake.ts"), /const mayContinue\s*=\s*\(\)\s*:\s*Promise<boolean>\s*=>\s*underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*async\s*\(\)\s*=>\s*undefined\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)/), "kill-switch-brake.ts: mayContinue er en ny lesing av bremsen (samme jobb, samme demper)").toBe(true);
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
