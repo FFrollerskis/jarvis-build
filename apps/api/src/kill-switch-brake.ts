@@ -19,9 +19,10 @@ import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
  *
  * PRINSIPPER (alle låst av tester):
  *   1. Bremsen leses PER FORESPØRSEL/KJØRING fra den DELTE durable kilden (`KillSwitch.isActiveDurable`, samme som gatewayen) - ALDRI en prosess-cache. Bare `effect`, `config` og uregistrert leser den (minst mulig lesing, og én
- *      lesing per forespørsel selv om hooken kalles to ganger).
+ *      avgjørelse per forespørsel selv om hooken kalles to ganger). Samtidige kallere deler ÉN utestående lesing per leser (en hengende lesing kan dermed aldri tømme poolen), men hver får et svar fra en lesing som startet ETTER at den spurte, og
+ *      ingenting huskes når lesingen er ferdig (se `readBrakeState`).
  *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling, ELLER intet svar innen fristen `BRAKE_READ_TIMEOUT_MS`) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
- *      Lesingen har alltid en frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
+ *      Hver kaller har sin egen frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
  *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen, og avslaget venter høyst `BRAKE_AUDIT_DEADLINE_MS` på revisjonsraden.
  *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
  *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen avsluttes uten nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). En DAGLIG sveip (`underBrakeDaily`) bokføres som HOPPET OVER
@@ -155,27 +156,68 @@ export const BRAKE_AUDIT_DEADLINE_MS = 2000;
 
 const auditDeadlineMs = (ms: number | undefined): number => (typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : BRAKE_AUDIT_DEADLINE_MS);
 
+/** En kaller som venter på bryterens tilstand. */
+type Waiter = (state: BrakeState) => void;
+/** Mens en lesing pågår for en leser: hvem den svarer, og hvem som må vente på neste. */
+interface Flight {
+  /** De som spurte FØR (eller idet) den pågående lesingen startet: dens svar er deres. */
+  running: Set<Waiter>;
+  /** De som spurte ETTER at den startet: de får svaret fra NESTE lesing, aldri fra en som kan ha sett bryteren før spørsmålet ble stilt. */
+  later: Set<Waiter>;
+}
+const flights = new WeakMap<BrakeReader, Flight>();
+
+/** Starter ÉN lesing for `flight.running`. Når den er ferdig, startes neste KUN hvis noen fortsatt venter på den; ellers glemmes alt om lesingen. */
+function issueRead(reader: BrakeReader, flight: Flight): void {
+  const settle = (state: BrakeState): void => {
+    const served = flight.running;
+    if (flight.later.size === 0) flights.delete(reader);
+    else {
+      flight.running = flight.later;
+      flight.later = new Set();
+      issueRead(reader, flight);
+    }
+    for (const waiter of served) waiter(state);
+  };
+  // En synkron kast fra leseren blir en avvist lesing (fail closed), ikke en feil ut til kalleren.
+  void new Promise<unknown>((resolve) => resolve(reader.isActiveDurable())).then(
+    (active) => settle(active === true ? "active" : active === false ? "off" : "unreadable"),
+    () => settle("unreadable")
+  );
+}
+
 /**
- * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen fristen er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt), tidtakeren
- * ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
+ * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen kallerens frist er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt),
+ * tidtakeren ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
+ *
+ * SINGLE-FLIGHT (SECFIX4b): per leser er det høyst ÉN lesing ute om gangen, slik at en hengende lesing (lås, treg eller død database) aldri fyller poolen med ventende spørringer. Spørsmål stilt mens den pågår får IKKE dens svar; de venter
+ * sammen på én ny lesing som startes når den er ferdig. Et `off` kommer derfor alltid fra en lesing som startet etter at kalleren spurte (som før), og ingen svar huskes. Fristen er kallerens egen: hver venter sin tid og får `unreadable`.
+ * Kommer en lesing aldri tilbake (verken svar eller feil), står leseren som ulesbar (fail closed) til prosessen startes på nytt - kjent begrensning, poolens spørringer har ingen egen frist.
  */
-export async function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
-  if (reader === undefined) return "unreadable";
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const deadline = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), readDeadlineMs(timeoutMs));
-      timer.unref();
-    });
-    const active = await Promise.race([reader.isActiveDurable(), deadline]);
-    if (active === true) return "active";
-    if (active === false) return "off";
-    return "unreadable";
-  } catch {
-    return "unreadable";
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+export function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
+  if (reader === undefined) return Promise.resolve("unreadable");
+  return new Promise<BrakeState>((resolve) => {
+    const pending = flights.get(reader);
+    const flight: Flight = pending ?? { running: new Set(), later: new Set() };
+    const timer = setTimeout(() => {
+      // Fristen er gått: glem denne kalleren (ingen opphopning av ventere bak en hengende lesing). Tidtakeren utløses først etter at `answer` er satt under.
+      flight.running.delete(answer);
+      flight.later.delete(answer);
+      resolve("unreadable");
+    }, readDeadlineMs(timeoutMs));
+    timer.unref();
+    const answer: Waiter = (state) => {
+      clearTimeout(timer);
+      resolve(state);
+    };
+    if (pending === undefined) {
+      flight.running.add(answer);
+      flights.set(reader, flight);
+      issueRead(reader, flight);
+    } else {
+      flight.later.add(answer);
+    }
+  });
 }
 
 interface RequestRoute {
@@ -196,7 +238,7 @@ function requestIdOf(res: ServerResponse): string {
   return typeof header === "string" && header.length > 0 ? header : "unknown";
 }
 
-/** Lesingen deles av alle kall for SAMME forespørsel (én lesing, én avgjørelse), men gjenbrukes aldri mellom forespørsler. */
+/** Svaret deles av alle kall for SAMME forespørsel (én lesing, én avgjørelse) og gjenbrukes aldri mellom forespørsler. Samtidige forespørsler kan dele én databaselesing (se `readBrakeState`), men aldri en lesing som startet før de spurte. */
 function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Promise<BrakeState> {
   let state = requestStates.get(res);
   if (state === undefined) {

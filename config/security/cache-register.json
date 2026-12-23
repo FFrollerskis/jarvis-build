@@ -93,6 +93,7 @@
       { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestRoutes", "key": "respons-objekt (rute for én forespørsel; WP-SECFIX4)" },
       { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestStates", "key": "respons-objekt (bremselesing for én forespørsel; WP-SECFIX4)" },
       { "id": "apps/api/src/kill-switch-brake.ts::<module>.requestMarkers", "key": "respons-objekt (bremsemarkør for én forespørsel; WP-SECFIX4)" },
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.flights", "key": "leser-objekt (den ene utestående bremselesingen og de som venter på den; tømmes når den er ferdig; WP-SECFIX4b)" },
       { "id": "apps/api/src/server.ts::<module>.limiterRegistry", "key": "respons-objekt" },
       { "id": "apps/browser-gateway/src/browser-engine.ts::PlaywrightBrowserEngine.recycleTargets", "key": "nettleser-objekt (Playwright Browser som skal resirkuleres; ingen data; WP-SECFIX10)" },
       { "id": "apps/voice-gateway/src/limits.ts::ConnectionTracker.tickets", "key": "billett-objekt" },

@@ -192,6 +192,30 @@ describe("[worker-executive-drain] dreneringen av oppgavekøen står under brems
     expect(await statuses(ids)).toEqual(["created"]);
   }, 20_000);
 
+  it("[worker-executive-drain] ULESBAR: en LÅST bryter-tabell (lesingen henger) holder høyst ÉN tilkobling uansett antall tikk, resten av poolen virker, og køen tas igjen når låsen slippes", async () => {
+    const ids = await enqueue(1);
+    const locker = await db.adminPool.connect();
+    const rig = drainRig(killSwitch);
+    let ticks = 0;
+    try {
+      await locker.query("BEGIN");
+      await locker.query("LOCK TABLE owner_control_state IN ACCESS EXCLUSIVE MODE");
+      const tick = executiveDrainTick(killSwitch, (mayContinue) => new InProcessWorker(queue, 60).drain(undefined, mayContinue), () => undefined);
+      for (; ticks < 20; ticks += 1) tick(); // i drift: 40 s med ett tikk hvert 2. sekund
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(db.appPool.totalCount - db.appPool.idleCount, "høyst én tilkobling venter på bremselesingen").toBeLessThanOrEqual(1);
+      expect(db.appPool.waitingCount, "ingen står i kø for en tilkobling").toBe(0);
+      await expect(queue.get(TENANT, ids[0]!), "en urelatert spørring virker mens låsen holdes").resolves.toMatchObject({ status: "created" });
+      await until(() => skipLines(EXECUTIVE_DRAIN_JOB).length > 0, 10_000);
+      expect(skipLines(EXECUTIVE_DRAIN_JOB).map((l) => l["reason"])).toEqual(["kill_switch_unreadable"]);
+    } finally {
+      await locker.query("ROLLBACK");
+      locker.release();
+    }
+    await rig.runTick();
+    expect(await statuses(ids), "etter at låsen er sluppet leses bryteren igjen og oppgaven tas").toEqual(["completed"]);
+  }, 30_000);
+
   it("[worker-executive-drain] tar igjen: bremsen slått AV midt i driften gir fullføring ved FØRSTE tikk etter åpningen, uten omstart av workeren (samme instans, samme tikk)", async () => {
     const ids = await enqueue(3);
     await setBrake(true);
