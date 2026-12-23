@@ -54,7 +54,7 @@ describe("flatelisten JARVIS_OWNER_UI_SURFACES: eksplisitt, lukket og uten joker
   });
 
   it("en ukjent id ved siden av en kjent ignoreres og meldes; meldingen er kun synlig ASCII og avkortet", () => {
-    const flags = on({ [OWNER_UI_SURFACES_FLAG]: `situations,${"x".repeat(100)},rom\u200bkode` });
+    const flags = on({ [OWNER_UI_SURFACES_FLAG]: `situations,${"x".repeat(100)},rom${String.fromCharCode(0x200b)}kode` });
     expect(flags.surfaces).toEqual(["situations"]);
     expect(flags.unknown_surface_ids).toHaveLength(2);
     for (const reported of flags.unknown_surface_ids) {
