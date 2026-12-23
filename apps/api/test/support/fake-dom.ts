@@ -89,11 +89,13 @@ export class FakeDocument {
     if (meta) this.owner = { content: meta.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
   }
 
-  /** Sidene som lytter på `visibilitychange` m.m. (kun lagring; testene utløser dem ikke). */
+  /** Sidene som lytter på `visibilitychange` m.m. (lagring; en test utløser dem med `dispatch`). */
   hidden = false;
   private readonly docListeners = new Map<string, Array<(event: unknown) => void>>();
   addEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, [...(this.docListeners.get(type) ?? []), fn]); }
   removeEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, (this.docListeners.get(type) ?? []).filter((f) => f !== fn)); }
+  /** WP-UI1 (tillegg): utløser lyttere siden har lagt på `document` (f.eks. `visibilitychange`). */
+  dispatch(type: string, event: Record<string, unknown> = {}): void { for (const fn of this.docListeners.get(type) ?? []) fn({ type, ...event }); }
   /** Ingen selektormotor: sidene som bruker `querySelectorAll` for tellere m.m. får en tom liste. */
   querySelectorAll(_selector: string): FakeElement[] { return []; }
 

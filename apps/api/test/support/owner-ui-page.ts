@@ -177,6 +177,12 @@ export function answerDialog(page: PageHarness, result: "ok" | "cancel", typed?:
   }
   page.byId("confirm-dialog").close(result);
 }
+/** Dialogen lukkes UTEN et valg (som Escape i en nettleser som ikke rører returverdien): kun `close`-hendelsen, ingen ny returverdi. */
+export function dismissDialog(page: PageHarness): void {
+  const dialog = page.byId("confirm-dialog");
+  dialog.open = false;
+  dialog.dispatch("close");
+}
 /** Utfører en skriving fra skjema til svar: send inn, vent på dialogen, bekreft (med skrevet tekst om nødvendig). */
 export async function confirmWrite(page: PageHarness, result: "ok" | "cancel", typed?: string): Promise<void> {
   await waitDialog(page);

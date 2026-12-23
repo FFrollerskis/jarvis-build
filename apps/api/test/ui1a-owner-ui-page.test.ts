@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FORBIDDEN_IDENTITY_BODY_KEYS } from "../src/http-guard.ts";
-import { FakeIndexedDb, type FetchAnswer, type PageHarness } from "./support/fake-dom.ts";
+import { FakeIndexedDb, type FakeElement, type FetchAnswer, type PageHarness } from "./support/fake-dom.ts";
 import {
-  LIST_ID, NOW_ISO, OWNER_IDENTITY, OWNER_SOURCE, actionIn, answerDialog, boot, businessCalls, buttonsFor, callsTo, clickRow, confirmWrite, dialogOpen, dialogState, domId, fieldOf, loaded, messageOf, mutated, need, ready, realCatalog, resultHas,
-  rowButton, setField, sleep, subRow, submitForm, waitDialog, type Boot
+  LIST_ID, NOW_ISO, OWNER_IDENTITY, OWNER_SOURCE, actionIn, answerDialog, boot, businessCalls, buttonsFor, callsTo, clickRow, confirmWrite, dialogOpen, dialogState, dismissDialog, domId, fieldOf, loaded, messageOf, mutated, need, ready, realCatalog, resultHas,
+  rowButton, setField, sleep, subRow, submitForm, waitDialog, type Boot, type BootRun, type ScriptedOwnerOptions
 } from "./support/owner-ui-page.ts";
 
 /**
@@ -38,6 +38,14 @@ const subscribeButton = (page: PageHarness) => page.byId(`btn-${domId(ID.subscri
 const idle = (page: PageHarness): Promise<void> => page.waitFor(() => !dialogOpen(page) && !subscribeButton(page).disabled, "siden er ledig (ingen handling pågår)");
 const cellsOf = (page: PageHarness, actionId: string): string => page.byId(`res-${domId(actionId)}`).textContent;
 const waitCalls = (page: PageHarness, path: string, count: number): Promise<void> => page.waitFor(() => callsTo(page, path).length >= count, `${count} kall til ${path}`);
+const bannerShown = (page: PageHarness): boolean => !page.byId("lockdown").classList.contains("hidden");
+const catalogCalls = (page: PageHarness): number => callsTo(page, "/owner/surfaces").length;
+/** En katalog som kan endre seg mellom lastingene: `brake()` avgjør `lockdown` i hvert svar. */
+const liveCatalog = (brake: () => boolean): NonNullable<ScriptedOwnerOptions["override"]> => (call) => (call.path === "/owner/surfaces" ? { body: { ok: true, data: realCatalog({ lockdown: brake() }) } } : undefined);
+/** Tidsavbruddet for en forespørsel (20 s) forkortet til 40 ms. */
+const SHORT_TIMEOUT = { setTimeout: (fn: () => void, ms?: number): unknown => setTimeout(fn, ms === 20000 ? 40 : ms) };
+const UNLOCK = "Jeg har kontrollert tilstanden";
+const unlockButtons = (page: PageHarness): FakeElement[] => page.byId("surface-panel").findAll((el) => el.tagName === "button" && el.textContent === UNLOCK);
 
 describe("INNLOGGING OG KROPPER: identitet fra metaen, ett grant per rom i minnet, grant_token alltid sist", () => {
   it("innloggingen sender kun de seks kjente nøklene (identitet fra eier-metaen, kanal web, enhetsbevis); katalogen og lesingene bærer kun grantet", async () => {
@@ -1015,5 +1023,371 @@ describe("TILGJENGELIGHET OG MELDINGER", () => {
     expect(b.page.document.activeElement?.id).toBe(`msg-${domId(ID.toggle)}`);
     expect(b.page.byId("status").history).toContain("Utfører «Slå av/på» …");
     expect(b.page.byId("status").history).toContain("Utført: Slå av/på.");
+  });
+});
+
+describe("FERSK NØDBREMS FØR HVER BEKREFTELSE: lockdown leses på nytt fra serveren, aldri en gammel verdi", () => {
+  it("bremsen slås på etter at flaten er lastet: neste skriving (radknapp og skjema) krever skrevet tekst med advarsel, og banneret vises", async () => {
+    let brake = false;
+    const b = await ready({ subs: [subRow(1)], override: liveCatalog(() => brake) });
+    expect(bannerShown(b.page)).toBe(false);
+    brake = true; // satt på et annet sted: siden har ikke lastet noe på nytt av seg selv
+    clickRow(b.page, ID.toggle, "sub-1");
+    await waitDialog(b.page);
+    const d = dialogState(b.page);
+    expect(d.typedShown).toBe(true);
+    expect(d.typedLabel).toBe(`Skriv «${ID.toggle}» for å bekrefte`);
+    expect(d.okDisabled).toBe(true);
+    expect(d.lockdownShown).toBe(true);
+    expect(d.lockdownText).toContain("kill switch er aktiv");
+    expect(bannerShown(b.page)).toBe(true);
+    answerDialog(b.page, "ok", "feil tekst");
+    await idle(b.page);
+    expect(b.server.writes.length).toBe(0);
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    expect(dialogState(b.page).typedShown).toBe(true);
+    expect(dialogState(b.page).lockdownShown).toBe(true);
+    answerDialog(b.page, "ok", ID.quiet);
+    await waitCalls(b.page, P("quiet-bypass"), 1);
+  });
+
+  it.each([
+    ["nettverksfeil", { networkError: true }],
+    ["500", { status: 500, body: { error: "internal_error" } }],
+    ["429", { status: 429, body: { error: "rate_limited" } }],
+    ["404 (flaten slått av)", { status: 404, body: { error: "not_found" } }],
+    ["401", { status: 401, body: { error: "grant_required" } }],
+    ["403", { status: 403, body: { error: "owner_required" } }],
+    ["200 uten ok", { status: 200, body: {} }],
+    ["200 uten data", { status: 200, body: { ok: true } }],
+    ["lockdown som streng", { status: 200, body: { ok: true, data: { lockdown: "false" } } }],
+    ["lockdown som mangler", { status: 200, body: { ok: true, data: {} } }]
+  ] as Array<[string, FetchAnswer]>)("katalogkallet før bekreftelsen gir %s: behandles som lockdown (skrevet tekst, advarsel, banner)", async (_name, answer) => {
+    let broken = false;
+    const b = await ready({ override: (call) => (broken && call.path === "/owner/surfaces" ? answer : undefined) });
+    expect(bannerShown(b.page)).toBe(false);
+    broken = true;
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    expect(dialogState(b.page).typedShown).toBe(true);
+    expect(dialogState(b.page).lockdownShown).toBe(true);
+    expect(bannerShown(b.page)).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    expect(b.server.writes.length).toBe(0);
+  });
+
+  it("katalogkallet før bekreftelsen svarer aldri: tidsavbruddet regnes som lockdown og dialogen åpnes likevel", async () => {
+    let hang = false;
+    const b = await ready({ override: (call) => (hang && call.path === "/owner/surfaces" ? { hang: true } : undefined) }, { globals: SHORT_TIMEOUT });
+    hang = true;
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    expect(dialogState(b.page).typedShown).toBe(true);
+    expect(dialogState(b.page).lockdownShown).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    expect(b.server.writes.length).toBe(0);
+  });
+
+  it("uten lockdown leses bremsen på nytt, men bekreftelsesnivået er som før (dialog, ikke skrevet tekst)", async () => {
+    const b = await ready({ override: liveCatalog(() => false) });
+    const before = catalogCalls(b.page);
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    expect(catalogCalls(b.page)).toBe(before + 1);
+    expect(dialogState(b.page).typedShown).toBe(false);
+    expect(dialogState(b.page).lockdownShown).toBe(false);
+    expect(b.page.byId("status").textContent).toBe(""); // «kontrollerer nødbremsen» er ryddet bort når dialogen er åpen
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    expect(messageOf(b.page, ID.quiet)).toContain("Avbrutt: ingenting er sendt.");
+  });
+
+  it("bremsen leses FØR hver bekreftelse og før skrivingen, også når serveren krever at id-en skrives på nytt", async () => {
+    const b = await ready({
+      subs: [subRow(1)],
+      override: (call) => (call.path === REMOVE ? { status: 409, body: { error: "confirmation_required", reason: "confirm_x", confirm_subscription_id_required: "sub-1-server", request_id: "r-1" } } : undefined)
+    });
+    const before = catalogCalls(b.page);
+    clickRow(b.page, ID.remove, "sub-1");
+    await waitDialog(b.page);
+    expect(catalogCalls(b.page)).toBe(before + 1);
+    expect(callsTo(b.page, REMOVE).length).toBe(0);
+    answerDialog(b.page, "ok", "sub-1");
+    await b.page.waitFor(() => dialogOpen(b.page) && b.page.byId("confirm-desc").textContent.includes("på nytt"), "ny dialog");
+    expect(catalogCalls(b.page)).toBe(before + 2);
+    answerDialog(b.page, "ok", "sub-1-server");
+    await waitCalls(b.page, REMOVE, 2);
+    const order = b.page.fetchCalls.map((c) => c.path).filter((path) => path === "/owner/surfaces" || path === REMOVE);
+    expect(order.slice(-4)).toEqual(["/owner/surfaces", REMOVE, "/owner/surfaces", REMOVE]);
+  });
+
+  it("rommet låses når handlingen startes: velgeren er avslått mens den pågår, og et bytte mens bremsen leses flytter ikke skrivingen", async () => {
+    let holding = false;
+    let release: (() => void) | undefined;
+    const b = await ready({ subs: [subRow(1)], override: async (call) => { if (holding && call.path === "/owner/surfaces") await new Promise<void>((resolve) => { release = resolve; }); return undefined; } });
+    holding = true;
+    clickRow(b.page, ID.toggle, "sub-1");
+    await b.page.waitFor(() => release !== undefined, "bremsen leses");
+    expect(b.page.byId("space-select").disabled).toBe(true);
+    // Selv om valget likevel skulle bli endret (skript, utvidelse): skrivingen går til rommet den ble startet i.
+    const select = b.page.byId("space-select");
+    select.value = "business";
+    select.dispatch("change");
+    holding = false;
+    need(release, "slipp")();
+    await confirmWrite(b.page, "ok");
+    await waitCalls(b.page, P("subscriptions/set-enabled"), 1);
+    expect(String(need(callsTo(b.page, P("subscriptions/set-enabled"))[0], "kallet").body["grant_token"])).toMatch(/^GRANT-home-/);
+    await b.page.waitFor(() => !b.page.byId("space-select").disabled, "velgeren er fri igjen");
+  });
+});
+
+describe("FANEN BLIR SYNLIG IGJEN: flatene lastes på nytt med en gang, men aldri under en dialog eller en pågående handling", () => {
+  const visibility = (page: PageHarness, state: "visible" | "hidden"): void => { page.document.visibilityState = state; page.document.dispatch("visibilitychange"); };
+
+  it("en synlig fane henter katalogen på nytt og banneret følger den (på og av); en skjult fane henter ingenting", async () => {
+    let brake = false;
+    const b = await ready({ override: liveCatalog(() => brake) });
+    const before = catalogCalls(b.page);
+    brake = true;
+    visibility(b.page, "hidden");
+    await sleep(30);
+    expect(catalogCalls(b.page)).toBe(before);
+    expect(bannerShown(b.page)).toBe(false);
+    visibility(b.page, "visible");
+    await b.page.waitFor(() => bannerShown(b.page), "banneret slås på");
+    brake = false;
+    visibility(b.page, "visible");
+    await b.page.waitFor(() => !bannerShown(b.page), "banneret slås av");
+  });
+
+  it("med dialog åpen eller en forespørsel på vei hentes ingenting; etterpå virker det igjen", async () => {
+    let holding = false;
+    let release: (() => void) | undefined;
+    const b = await ready({ override: async (call) => { if (holding && call.path === SUBSCRIBE) await new Promise<void>((resolve) => { release = resolve; }); return undefined; } });
+    holding = true;
+    fillSubscribe(b.page);
+    submitForm(b.page, ID.subscribe);
+    await waitDialog(b.page);
+    const whileDialog = catalogCalls(b.page);
+    visibility(b.page, "visible");
+    await sleep(30);
+    expect(catalogCalls(b.page)).toBe(whileDialog);
+    expect(dialogOpen(b.page)).toBe(true);
+    answerDialog(b.page, "ok");
+    await b.page.waitFor(() => release !== undefined, "forespørselen er på vei");
+    visibility(b.page, "visible");
+    await sleep(30);
+    expect(catalogCalls(b.page)).toBe(whileDialog);
+    holding = false;
+    need(release, "slipp")();
+    await b.page.waitFor(() => messageOf(b.page, ID.subscribe).includes("Utført"), "utført");
+    await idle(b.page);
+    visibility(b.page, "visible");
+    await b.page.waitFor(() => catalogCalls(b.page) > whileDialog, "ny henting når siden er ledig");
+  });
+
+  it("den faste oppfriskningen følger samme regel: ingenting mens en dialog er åpen eller fanen er skjult", async () => {
+    let tick: (() => void) | undefined;
+    const b = await ready({}, { globals: { setInterval: (fn: () => void, ms: number): number => { if (ms === 60000) tick = fn; return 1; } } });
+    const run = need(tick, "den faste oppfriskningen er satt opp");
+    const before = catalogCalls(b.page);
+    b.page.document.visibilityState = "hidden";
+    run();
+    await sleep(20);
+    expect(catalogCalls(b.page)).toBe(before);
+    b.page.document.visibilityState = "visible";
+    run();
+    await b.page.waitFor(() => catalogCalls(b.page) === before + 1, "henting når siden er ledig");
+    fillSubscribe(b.page);
+    submitForm(b.page, ID.subscribe);
+    await waitDialog(b.page);
+    const whileDialog = catalogCalls(b.page);
+    run();
+    await sleep(20);
+    expect(catalogCalls(b.page)).toBe(whileDialog);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+  });
+});
+
+describe("«UTFALL UKJENT» OVERLEVER OMTEGNING OG EN MISLYKKET OPPFRISKNING: meldingen, opplåsingsknappen og låsen står", () => {
+  const LOST = new Set([P("quiet-bypass"), P("subscriptions/set-enabled")]);
+  /** En side der skrivingen av stilletid-unntaket (skjema) og av/på (radknapp) har mistet svaret: begge er låst. `extra` kan svare før den skriptede serveren. */
+  async function lockedPage(extra: NonNullable<ScriptedOwnerOptions["override"]> = () => undefined, options: ScriptedOwnerOptions = {}, run: BootRun = {}): Promise<Boot> {
+    const b = await ready({ subs: [subRow(1)], ...options, override: async (call, server) => (await extra(call, server)) ?? (LOST.has(call.path) ? { networkError: true } : undefined) }, run);
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => messageOf(b.page, ID.quiet).includes("Utfall ukjent"), "utfall ukjent (skjema)");
+    clickRow(b.page, ID.toggle, "sub-1");
+    await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => messageOf(b.page, ID.toggle).includes("Utfall ukjent"), "utfall ukjent (rad)");
+    return b;
+  }
+  /** Begge de tapte handlingene er fortsatt forklart, har hver sin opplåsingsknapp og er avslått, og ingenting er sendt på nytt. */
+  async function expectStillLocked(b: Boot): Promise<void> {
+    await resultHas(b.page, LIST_ID, "sub-1");
+    for (const id of [ID.quiet, ID.toggle]) expect(messageOf(b.page, id), id).toContain("Utfall ukjent");
+    expect(unlockButtons(b.page).length).toBe(2);
+    expect(need(buttonsFor(b.page, ID.quiet)[0], "skjemaknapp").disabled).toBe(true);
+    expect(need(rowButton(b.page, ID.toggle, "sub-1"), "radknapp").disabled).toBe(true);
+    expect(callsTo(b.page, P("quiet-bypass")).length).toBe(1);
+    expect(callsTo(b.page, P("subscriptions/set-enabled")).length).toBe(1);
+  }
+  const unlockAll = (page: PageHarness): void => { for (const button of unlockButtons(page)) button.dispatch("click"); };
+
+  it("rombytte: forklaringen og opplåsingsknappen tegnes på nytt, og opplåsingen virker i det nye rommet og tilbake", async () => {
+    const b = await lockedPage();
+    const select = b.page.byId("space-select");
+    select.value = "business";
+    select.dispatch("change");
+    await b.page.waitFor(() => callsTo(b.page, P("subscriptions/list")).some((c) => String(c.body["grant_token"]).startsWith("GRANT-business-")), "listen i det nye rommet");
+    await expectStillLocked(b);
+    unlockAll(b.page);
+    expect(unlockButtons(b.page).length).toBe(0);
+    expect(need(buttonsFor(b.page, ID.quiet)[0], "skjemaknapp").disabled).toBe(false);
+    expect(need(rowButton(b.page, ID.toggle, "sub-1"), "radknapp").disabled).toBe(false);
+    for (const id of [ID.quiet, ID.toggle]) expect(messageOf(b.page, id), id).toContain("Låst opp.");
+  });
+
+  it("endret katalog tegner panelet på nytt: forklaringen, knappen og låsen står", async () => {
+    let changed = false;
+    const b = await lockedPage((call) => (changed && call.path === "/owner/surfaces" ? { body: { ok: true, data: mutated((c) => { actionIn(c, ID.subscribe)["label_no"] = "Nytt abonnement (endret)"; }) } } : undefined));
+    changed = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("surface-panel").textContent.includes("Nytt abonnement (endret)"), "panelet er tegnet på nytt");
+    await expectStillLocked(b);
+    unlockAll(b.page);
+    expect(need(buttonsFor(b.page, ID.quiet)[0], "skjemaknapp").disabled).toBe(false);
+  });
+
+  it.each([
+    ["nettverksfeil", { networkError: true }],
+    ["500", { status: 500, body: { error: "internal_error" } }],
+    ["503", { status: 503, body: { error: "effect_blocked", reason: "kill_switch_unreadable" } }],
+    ["429", { status: 429, body: { error: "rate_limited" } }],
+    ["200 uten ok", { status: 200, body: {} }],
+    ["svar som aldri kommer", { hang: true }]
+  ] as Array<[string, FetchAnswer]>)("mislykket oppfriskning (%s): panelet, skjemaverdiene, forklaringen og opplåsingsknappen beholdes, og meldingen forsvinner når serveren svarer igjen", async (_name, answer) => {
+    let broken = false;
+    const b = await lockedPage((call) => (broken && call.path === "/owner/surfaces" ? answer : undefined), {}, { globals: SHORT_TIMEOUT });
+    setField(b.page, ID.subscribe, "filter", "{\"skrevet\":true}");
+    broken = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Kunne ikke oppdatere"), "meldingen om mislykket oppfriskning");
+    await expectStillLocked(b);
+    expect(fieldOf(b.page, ID.subscribe, "filter").value).toBe("{\"skrevet\":true}");
+    expect(b.page.byId("surface-nav").textContent).toBe("Situasjoner");
+    expect(bannerShown(b.page)).toBe(true); // bremsen er ukjent: fail closed
+    broken = false;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => !b.page.byId("notices").textContent.includes("Kunne ikke oppdatere"), "meldingen forsvinner");
+    await b.page.waitFor(() => !bannerShown(b.page), "banneret slås av");
+    await expectStillLocked(b);
+  });
+
+  it.each([
+    ["404", { status: 404, body: { error: "not_found" } }],
+    ["403", { status: 403, body: { error: "owner_required" } }],
+    ["401", { status: 401, body: { error: "grant_required" } }]
+  ] as Array<[string, FetchAnswer]>)("et tydelig avslag (%s) river flaten, men låsen er ikke borte: forklaringen og knappen er tilbake når flaten kommer igjen", async (_name, answer) => {
+    let refused = false;
+    const b = await lockedPage((call) => (refused && call.path === "/owner/surfaces" ? answer : undefined));
+    refused = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("surface-panel").children.length === 0, "flaten er borte");
+    expect(b.page.byId("surface-nav").textContent).toBe("");
+    refused = false;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("surface-nav").textContent === "Situasjoner", "flaten er tilbake");
+    await expectStillLocked(b);
+  });
+
+  it.each([
+    ["ikke innrullert (ukjent enhet)", { status: 403, body: { ok: false, reason: "unknown_device" } }, false],
+    ["avvist innlogging (403)", { status: 403, body: { ok: false, reason: "device_revoked" } }, false],
+    ["innlogging som feiler på serveren (500)", { status: 500, body: { ok: false, reason: "internal_error" } }, true],
+    ["innlogging uten nett", { networkError: true }, true]
+  ] as Array<[string, FetchAnswer, boolean]>)("innloggingen under oppfriskningen gir %s: panelet %s", async (_name, answer, kept) => {
+    let broken = false;
+    const b = await lockedPage((call) => (broken && call.path === "/session/authorize" ? answer : undefined), { grantTtlMs: 10_000 });
+    broken = true;
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => !b.page.byId("refresh").disabled && b.page.byId("status").textContent.startsWith("Feil"), "oppfriskningen er ferdig");
+    if (kept) {
+      expect(b.page.byId("surface-panel").children.length).toBeGreaterThan(0);
+      expect(unlockButtons(b.page).length).toBe(2);
+      for (const id of [ID.quiet, ID.toggle]) expect(messageOf(b.page, id), id).toContain("Utfall ukjent");
+    } else expect(b.page.byId("surface-panel").children.length).toBe(0);
+  });
+});
+
+describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tekst består", () => {
+  /** Tegnene bygges av kodepunkter, så kildefilen har aldri et skjult tegn selv: taggtegn, variasjonsvelgere, linje- og avsnittsskille, nullbredde, retning, fyllere og andre «Default_Ignorable». */
+  const HIDDEN_CODES = [0x00, 0x08, 0x7f, 0x85, 0x9f, 0xad, 0x061c, 0x115f, 0x17b4, 0x180e, 0x200b, 0x200d, 0x200e, 0x2028, 0x2029, 0x202e, 0x2063, 0x3164, 0xfe0e, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0x1d173, 0xe0001, 0xe0041, 0xe007f, 0xe0100];
+  const hidden = HIDDEN_CODES.map((c) => String.fromCodePoint(c));
+  const EMOJI = String.fromCodePoint(0x1f600);
+  const PLAIN = `blåbær på Ørje ÆØÅ ${EMOJI}`;
+
+  it("en celle med skjulte tegn viser bare den synlige teksten: æøå, emoji, linjeskift og tab består", async () => {
+    const source = `${PLAIN}${hidden.join("x")}\n\tslutt`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    const text = b.page.byId(`res-${domId(LIST_ID)}`).textContent;
+    for (const [index, ch] of hidden.entries()) expect(text.includes(ch), `U+${(HIDDEN_CODES[index] ?? 0).toString(16)}`).toBe(false);
+    expect(text).toContain(`${PLAIN}${"x".repeat(hidden.length - 1)}\n\tslutt`);
+  });
+
+  it("en token delt opp med usynlige tegn settes ikke sammen igjen i visningen: hele tokenet skjules", async () => {
+    const token = `gh${"p"}_${"A1".repeat(15)}`;
+    const split = `${token.slice(0, 10)}${String.fromCodePoint(0xe0041)}${token.slice(10, 14)}${String.fromCodePoint(0x200b)}${token.slice(14)}`;
+    const b = await ready({ subs: [subRow(1, { source: `før ${split} etter` })] });
+    const text = b.page.byId(`res-${domId(LIST_ID)}`).textContent;
+    expect(text).toContain("før [skjult] etter");
+    expect(text.includes("A1A1A1")).toBe(false);
+  });
+});
+
+describe("BEKREFTELSEN: ingen arv fra forrige dialog, og manglende sikkerhetsfelt regnes strengest", () => {
+  it("en dialog som lukkes uten et valg bekrefter aldri, selv om forrige bekreftelse står igjen som returverdi", async () => {
+    const b = await ready();
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await confirmWrite(b.page, "ok");
+    await waitCalls(b.page, P("quiet-bypass"), 1);
+    await idle(b.page);
+    setField(b.page, ID.quiet, "enabled", "false");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    dismissDialog(b.page); // lukket uten valg (Escape): returverdien settes ikke av nettleseren
+    await b.page.waitFor(() => messageOf(b.page, ID.quiet).includes("Avbrutt: ingenting er sendt."), "avbrutt");
+    await sleep(30);
+    expect(callsTo(b.page, P("quiet-bypass")).length).toBe(1);
+  });
+
+  it("en katalog uten `destructive` og med vanlig dialog krever likevel skrevet tekst (manglende verdi regnes som destruktiv)", async () => {
+    const catalog = mutated((c) => {
+      const action = actionIn(c, ID.quiet);
+      delete action["destructive"];
+      action["confirm"] = "dialog";
+    });
+    const b = await ready({ catalog });
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    const d = dialogState(b.page);
+    expect(d.cls).toBe("klasse C");
+    expect(d.typedShown).toBe(true);
+    expect(d.okDisabled).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    expect(b.server.writes.length).toBe(0);
   });
 });
