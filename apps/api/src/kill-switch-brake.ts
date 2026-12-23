@@ -146,7 +146,7 @@ export function decideBrake(cls: RouteClass | undefined, method: string, state: 
 export const BRAKE_READ_TIMEOUT_MS = 3000;
 
 /**
- * Høyeste levetid (ms) for ÉN lesing av bryteren (SECFIX4b). Er den ikke besvart innen fristen, forlates den: tilkoblingen ødelegges, ventende kallere får `unreadable`, og neste spørsmål starter en NY lesing. Uten grensen kunne en lesing
+ * Høyeste levetid (ms) for ÉN lesing av bryteren (SECFIX4b). Er den ikke besvart innen fristen, forlates den: en oppkoblet tilkobling ødelegges, ventende kallere får `unreadable`, og neste spørsmål starter en NY lesing. Uten grensen kunne en lesing
  * som aldri kommer tilbake holde bryteren ulesbar til prosessen ble startet på nytt. Lik kallerens frist: en lesing lever aldri lenger enn fristen til kalleren som startet den.
  */
 export const BRAKE_READ_ABORT_MS = BRAKE_READ_TIMEOUT_MS;
@@ -212,10 +212,11 @@ function issueRead(reader: BrakeReader, flight: Flight): void {
  * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen kallerens frist er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt),
  * tidtakeren ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
  *
- * SINGLE-FLIGHT (SECFIX4b): per leser er det høyst ÉN lesing ute om gangen, slik at en hengende lesing (lås, treg eller død database) aldri fyller poolen med ventende spørringer. Spørsmål stilt mens den pågår får IKKE dens svar; de venter
+ * SINGLE-FLIGHT (SECFIX4b): per leser er det høyst ÉN lesing ute om gangen, slik at en hengende lesing (lås, treg eller død database) aldri fyller poolen med ventende spørringer (tilkoblinger som henger under oppkobling er unntaket, se under). Spørsmål stilt mens den pågår får IKKE dens svar; de venter
  * sammen på én ny lesing som startes når den er ferdig. Et `off` kommer derfor alltid fra en lesing som startet etter at kalleren spurte (som før), og ingen svar huskes. Fristen er kallerens egen: hver venter sin tid og får `unreadable`.
- * Ingen lesing lever lenger enn `BRAKE_READ_ABORT_MS`: en som ikke er besvart da, avbrytes og tilkoblingen ødelegges, så en hengende lesing holder høyst én tilkobling og neste spørsmål leser på nytt (en lesing som aldri kommer
- * tilbake, holder dermed aldri bryteren ulesbar til omstart). Serveren gir selv opp etter `BRAKE_READ_SERVER_TIMEOUT_MS`.
+ * Ingen lesing lever lenger enn `BRAKE_READ_ABORT_MS`: en som ikke er besvart da, avbrytes og neste spørsmål leser på nytt (en lesing som aldri kommer tilbake, holder dermed aldri bryteren ulesbar til omstart). Står spørringen på en OPPKOBLET
+ * tilkobling, ødelegges den, så en hengende spørring holder høyst én tilkobling. En tilkobling som henger under selve oppkoblingen (`pool.connect()`) avbrytes IKKE av fristen: den begrenses av poolens tilkoblingsfrist og maks antall
+ * tilkoblinger. Serveren gir selv opp en ventende spørring etter `BRAKE_READ_SERVER_TIMEOUT_MS`.
  */
 export function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
   if (reader === undefined) return Promise.resolve("unreadable");
