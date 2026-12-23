@@ -36,7 +36,10 @@ export const STUCK_ACT_NOTICE_AFTER_MINUTES = 30;
 /** Høyst så mange varsler om hengende claims (sendeforsøk, vellykket eller ikke) per leveringssyklus og (tenant, rom): en krasj som etterlater mange claims kan ikke fylle eierens Telegram. Ingen samlemelding: claims over grensen står i køen (ett varsel per claim) og tas i neste syklus; en rad som ikke sendes automatisk på nytt (verken `succeeded` eller `failed`) bruker ingen plass. */
 export const MAX_STUCK_ACT_NOTICES_PER_CYCLE = 5;
 
-/** Prefiks på nøkkelen til samlevarselet mot `tool_executions` (selve nøkkelen er bundet til mengden situasjoner/anker, se `computeHeldSummaryKey`). */
+// Regel for de tre eiervarslene (samlevarsel, taksvarsel, hengende claim): teksten er en REN FUNKSJON av det nøkkelen i `tool_executions` er bundet til, så et nytt forsøk alltid sender nøyaktig samme forespørsel.
+// Ellers avviser ToolGateway forsøket med `idempotency_key_reuse_mismatch` når `JARVIS_TOOL_REQUEST_DIGEST=enforce`, og varselet kommer aldri. Derfor ingen løpende tellinger, gjeldende tak, klokkeslett eller alder i teksten.
+
+/** Prefiks på nøkkelen til samlevarselet mot `tool_executions` (selve nøkkelen er bundet til mengden situasjoner/anker, se `deliverHeldSummary`). */
 export const HELD_SUMMARY_KEY_PREFIX = "situation-held-summary:";
 export const AUTO_ACT_CAP_KEY_PREFIX = "situation-autoact-cap:";
 export const STUCK_ACT_KEY_PREFIX = "situation-stuck-act:";
@@ -91,22 +94,24 @@ export interface HeldSummaryPart {
   count: number;
 }
 
-/** Samlevarselet for eksternt utløste forslag som ikke fikk et eget varsel: KUN Jarvis' egne ord, antall og domenenavn - ingen avsendertekst. */
-export function buildHeldSummaryMessage(parts: readonly HeldSummaryPart[], individualToday: number): string {
+/** Samlevarselet for eksternt utløste forslag som ikke fikk et eget varsel: KUN Jarvis' egne ord, antall per domene og domenenavn - ingen avsendertekst.
+ * Alle tall kommer fra de holdte forslagene, altså fra mengden nøkkelen er bundet til (en situasjons domene er uforanderlig); ingen andre tellinger. */
+export function buildHeldSummaryMessage(parts: readonly HeldSummaryPart[]): string {
   const total = parts.reduce((sum, p) => sum + p.count, 0);
   const perDomain = [...parts].sort((a, b) => a.domain.localeCompare(b.domain)).map((p) => `${safeLabel(p.domain)}: ${p.count}`).join(", ");
-  return `Jarvis har samlet ${total} forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (${perDomain}). ${individualToday} er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem.`;
+  return `Jarvis har samlet ${total} forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (${perDomain}). Åpne situasjonskøen for å se dem.`;
 }
 
-/** Eiervarselet når en auto-ACT-binding har nådd døgntaket: KUN Jarvis' egne ord og identifikatorer. ÉN gang per binding og døgn (nøkkelen er bundet til vinduet).
+/** Eiervarselet når en auto-ACT-binding har nådd døgntaket: KUN Jarvis' egne ord og identifikatorer. ÉN gang per binding og døgn.
  * Varselet kan leveres en senere dag (pauset domene, feilet sending), så teksten navngir vinduets UTC-dato (`windowDay`, `YYYY-MM-DD`) og lover aldri noe om «resten av døgnet».
- * Eieren kan ha endret taket mellom treffet og leveringen, så teksten sier ikke hvilket tak som ble nådd: den oppgir antall claim-forsøk talt det døgnet (`actsInWindow`) og det GJELDENDE taket (`currentMaxPerDay`) hver for seg. */
-export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, currentMaxPerDay: number, windowDay: string, actsInWindow: number): string {
+ * Alt i teksten (domene, skop, verktøy.handling, dato) står i nøkkelen. Antall og tak står IKKE i teksten: eieren kan endre taket, og flere forsøk kan bli talt, mellom to sendeforsøk. De leses på bindingen. */
+export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, windowDay: string): string {
   const scope = scopeKey === "*" ? "" : ` (${safeLabel(scopeKey, 100)})`;
-  return `Jarvis stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} for døgnet ${safeLabel(windowDay, 10)} (UTC): døgntaket ble nådd (${actsInWindow} forsøk talt det døgnet; ${safeLabel(toolId)}.${safeLabel(action)}). Forslagene som ikke ble utført, ble stående i køen. Gjeldende tak: ${currentMaxPerDay} per døgn; eieren kan endre det på bindingen (krever step-up).`;
+  return `Jarvis stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} for døgnet ${safeLabel(windowDay, 10)} (UTC): døgntaket ble nådd for ${safeLabel(toolId)}.${safeLabel(action)}. Forslagene som ikke ble utført, ble stående i køen. Eieren ser antall og gjeldende tak på bindingen og kan endre det der (krever step-up).`;
 }
 
-/** Eiervarselet om en claim som henger etter en krasj midt i en ACT. Ingenting kjøres på nytt automatisk. */
+/** Eiervarselet om en claim som henger etter en krasj midt i en ACT. Ingenting kjøres på nytt automatisk.
+ * `minutes` er den faste terskelen (`STUCK_ACT_NOTICE_AFTER_MINUTES`), aldri claimens faktiske alder: nøkkelen er bundet til situasjonen og claimen, så teksten må være den samme ved hvert forsøk. */
 export function buildStuckActMessage(situationId: string, domain: string, minutes: number): string {
   return `Jarvis har en handling som henger: situasjon ${safeLabel(situationId, 80)} (domene ${safeLabel(domain)}) har vært claimet i over ${minutes} minutter uten resultat. Ingenting kjøres på nytt automatisk. Eieren kan frigjøre claimen (release_stuck_act_claim) når det ikke finnes bevis for en utført handling.`;
 }

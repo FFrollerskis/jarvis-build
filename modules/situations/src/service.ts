@@ -1732,7 +1732,7 @@ export class SituationEngine {
         result.pending += 1;
       }
     }
-    if (held.length > 0) await this.deliverHeldSummary(tenantId, memorySpace, gateway, identity, held, externalTotal, result);
+    if (held.length > 0) await this.deliverHeldSummary(tenantId, memorySpace, gateway, identity, held, result);
     await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, result);
     await this.deliverStuckActNotices(tenantId, memorySpace, gateway, identity, result);
     return result;
@@ -1741,7 +1741,7 @@ export class SituationEngine {
   /**
    * WP-SECFIX9 (T1): ETT samlevarsel for eksternt utløste forslag over avsendertaket. Nøkkelen er bundet til UTC-døgnet og til nøyaktig mengden (situasjon, anker): samme mengde = samme nøkkel, så en krasj mellom sending og
    * bokføring aldri gir et nytt varsel (evidens-først), og en ny mengde (nye forslag samme døgn) gir et nytt samlevarsel - høyst `MAX_HELD_SUMMARIES_PER_DAY` per døgn; over det blir resten stående som `held` til neste døgn
-   * (aldri tapt: de er fortsatt ventende og står i køen). Teksten bærer KUN antall og domenenavn, aldri avsendertekst.
+   * (aldri tapt: de er fortsatt ventende og står i køen). Teksten bærer KUN antall og domenenavn, aldri avsendertekst, og er en ren funksjon av mengden nøkkelen er bundet til (`situations.domain` er uforanderlig).
    */
   private async deliverHeldSummary(
     tenantId: string,
@@ -1749,7 +1749,6 @@ export class SituationEngine {
     gateway: ToolGateway,
     identity: IdentityContext,
     held: readonly PendingInformNotification[],
-    individualToday: number,
     result: InformDeliveryResult
   ): Promise<void> {
     const day = await this.utcDay(tenantId, memorySpace);
@@ -1774,7 +1773,7 @@ export class SituationEngine {
           return;
         }
       }
-      const message = buildHeldSummaryMessage([...perDomain].map(([domain, count]) => ({ domain, count })), individualToday);
+      const message = buildHeldSummaryMessage([...perDomain].map(([domain, count]) => ({ domain, count })));
       if (!(await this.sendOwnerNotice(gateway, identity, key, message))) {
         result.pending += 1;
         return;
@@ -1786,18 +1785,18 @@ export class SituationEngine {
 
   /**
    * WP-SECFIX9 (T2): ETT eiervarsel per binding og UTC-døgn når døgntaket for autonome handlinger stoppet en kandidat (`cap_reached_at` er satt, `cap_notified_window` er eldre enn vinduet). Evidens-først og idempotent
-   * (nøkkelen er bundet til vinduet), pausede domener hoppes over (varselet er fortsatt ventende). Kalles både fra leveransesyklusen og rett etter auto-ACT, så eieren varsles uten å vente til neste sveip.
+   * (nøkkelen er bundet til vinduet og bindingens verktøy.handling, altså alt teksten er laget av), pausede domener hoppes over (varselet er fortsatt ventende). Kalles både fra leveransesyklusen og rett etter auto-ACT, så eieren varsles uten å vente til neste sveip.
    */
   private async deliverAutoActCapNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
     const rows = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows: found } = await client.query(
-        `SELECT domain, scope_key, tool_id, action, max_acts_per_day, acts_window_start, acts_in_window FROM situation_autonomy_policies
+        `SELECT domain, scope_key, tool_id, action, acts_window_start FROM situation_autonomy_policies
          WHERE tenant_id = $1 AND memory_space_id = $2 AND cap_reached_at IS NOT NULL AND acts_window_start IS NOT NULL
            AND (cap_notified_window IS NULL OR cap_notified_window < acts_window_start)
          ORDER BY domain ASC, scope_key ASC`,
         [tenantId, memorySpace]
       );
-      return found as Array<{ domain: string; scope_key: string; tool_id: string; action: string; max_acts_per_day: number; acts_window_start: Date | string; acts_in_window: number }>;
+      return found as Array<{ domain: string; scope_key: string; tool_id: string; action: string; acts_window_start: Date | string }>;
     });
     for (const row of rows) {
       if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
@@ -1805,9 +1804,10 @@ export class SituationEngine {
         continue;
       }
       const windowIso = new Date(row.acts_window_start).toISOString();
-      const key = `${AUTO_ACT_CAP_KEY_PREFIX}${tenantId}:${memorySpace}:${row.domain}:${row.scope_key}:${windowIso}`;
-      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen). `acts_in_window` hører til samme vindu; `max_acts_per_day` er taket ved LEVERING (eieren kan ha endret det siden treffet), og teksten sier nettopp det.
-      const message = buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, row.max_acts_per_day, windowIso.slice(0, 10), row.acts_in_window);
+      // Nøkkelen bærer alt teksten er laget av (domene, skop, verktøy.handling, vindu): et nytt forsøk sender samme forespørsel, og en binding som har fått en annen handling før leveringen, gir en ny nøkkel.
+      const key = `${AUTO_ACT_CAP_KEY_PREFIX}${tenantId}:${memorySpace}:${row.domain}:${row.scope_key}:${row.tool_id}.${row.action}:${windowIso}`;
+      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen).
+      const message = buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, windowIso.slice(0, 10));
       const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, message);
       if (outcome === "evidence_mismatch") {
         result.evidence_mismatch += 1;

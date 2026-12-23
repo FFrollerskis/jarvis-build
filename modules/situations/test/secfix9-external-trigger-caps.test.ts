@@ -338,6 +338,31 @@ describe("T1: avsendertaket (motorsnivå)", () => {
     expect(await db.engine.listPendingInformNotifications(TENANT_A, SPACE)).toEqual([]);
   });
 
+  it("med forespørselsavtrykk i enforce: en feilet sending av samlevarselet leveres nøyaktig én gang etter at flere enkeltvarsler er sendt, og sveipen er sunn", async () => {
+    const gw = db.newGateway({ requestDigestMode: "enforce" });
+    for (let i = 0; i < 5; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    const attempted: string[] = [];
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).startsWith("Jarvis har samlet ")) {
+        attempted.push(String(parameters["message"]));
+        throw new Error("telegram_unavailable");
+      }
+      return original(action, parameters);
+    };
+    const down = await sweep(gw);
+    expect(down.delivery).toMatchObject({ delivered: MAX_SENDER_NOTICES_PER_DAY, pending: 1 });
+    expect(unhealthySituationSweep(TENANT_A, down)).not.toBeNull();
+    // en annen avsender får to enkeltvarsler mellom forsøkene; de samme to sakene fra den første holdes fortsatt tilbake (samme nøkkel)
+    for (let i = 10; i < 12; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:y" });
+    gw.telegram.invoke = original;
+    const back = await sweep(gw);
+    expect(back.delivery).toMatchObject({ delivered: 2, pending: 0, evidence_mismatch: 0, summarised: 2 });
+    expect(unhealthySituationSweep(TENANT_A, back)).toBeNull();
+    expect(gw.telegram.messages.filter((m) => m.startsWith("Jarvis har samlet "))).toEqual(attempted);
+    expect(await db.engine.listPendingInformNotifications(TENANT_A, SPACE)).toEqual([]);
+  }, 120_000);
+
   it(`samlevarsler er også avgrenset: høyst ${MAX_HELD_SUMMARIES_PER_DAY} per døgn; resten er «held» (ikke tapt, ikke usunt) til neste døgn`, async () => {
     const gw = db.newGateway();
     for (let i = 0; i < 4; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
@@ -395,7 +420,7 @@ describe("T1: avsendertaket (motorsnivå)", () => {
     expect(gw.telegram.messages.filter((m) => m.startsWith("Jarvis foreslår handling [support, high]: "))).toHaveLength(MAX_SENDER_NOTICES_PER_DAY);
   }, 120_000);
 
-  it("samlevarselets eksakte tekst i en ekte levering: antall og domener kommer fra de holdte sakene, og «enkeltvis i dag» teller kun avsenderstyrte enkeltvarsler (ikke de holdte, ikke én bøtte, ikke andre varsler)", async () => {
+  it("samlevarselets eksakte tekst i en ekte levering: antall og domener kommer fra de holdte sakene (ingen andre tall), og kun avsenderstyrte enkeltvarsler teller mot det felles taket", async () => {
     const gw = db.newGateway();
     // support: bøtte x (5 saker: 3 enkeltvis + 2 holdt) og bøtte y (2 saker: begge enkeltvis); pipeline: bøtte z (4 saker: 3 enkeltvis + 1 holdt); pluss én sak uten avsender (varsles enkeltvis, men er ikke avsenderstyrt)
     for (let i = 0; i < 5; i += 1) await seedCandidate(i, { domain: "support", origin_key: "contact:x" });
@@ -405,14 +430,15 @@ describe("T1: avsendertaket (motorsnivå)", () => {
     const r = await deliver(gw);
     expect(r).toMatchObject({ delivered: 9, pending: 0, summarised: 3 });
     expect(gw.telegram.messages.filter((m) => m.startsWith("Jarvis har samlet "))).toEqual([
-      "Jarvis har samlet 3 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (pipeline: 1, support: 2). 8 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+      "Jarvis har samlet 3 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (pipeline: 1, support: 2). Åpne situasjonskøen for å se dem."
     ]);
-    // samme døgn, nytt løp: «enkeltvis i dag» teller også det som allerede er bokført tidligere i dag (8) pluss det som får plass nå (1); bøtte y har ett ledig sted og én sak holdes
+    // samme døgn, nytt løp: 8 avsenderstyrte enkeltvarsler er bokført (det uten avsender teller ikke), så to av de 10 står igjen. Bøtte y har ett ledig sted (én sak holdes), og en ny bøtte får det siste.
     await seedCandidate(40, { domain: "support", origin_key: "contact:y" });
     await seedCandidate(41, { domain: "support", origin_key: "contact:y" });
-    expect(await deliver(gw)).toMatchObject({ delivered: 1, summarised: 1 });
+    await seedCandidate(42, { domain: "support", origin_key: "contact:w" });
+    expect(await deliver(gw)).toMatchObject({ delivered: 2, summarised: 1 });
     expect(gw.telegram.messages.filter((m) => m.startsWith("Jarvis har samlet "))[1]).toBe(
-      "Jarvis har samlet 1 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (support: 1). 9 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+      "Jarvis har samlet 1 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (support: 1). Åpne situasjonskøen for å se dem."
     );
   }, 120_000);
 
@@ -501,8 +527,7 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(r).toEqual({ attempted: 10, succeeded: 10, denied: 0, skipped: 0, capped: 5 });
     expect(closes(gw)).toHaveLength(10);
     expect(capMessages(gw)).toHaveLength(1);
-    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (${DEFAULT_MAX_ACTS_PER_DAY} forsøk talt det døgnet; test_actuator.close)`);
-    expect(capMessages(gw)[0]).toContain(`Gjeldende tak: ${DEFAULT_MAX_ACTS_PER_DAY} per døgn`);
+    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} for test_actuator.close.`);
     expect(capMessages(gw)[0]).toContain("pipeline");
     expect(oneLine(capMessages(gw)[0]!)).toBe(true);
     expect(await sql(`SELECT count(*)::int AS n FROM situations WHERE tenant_id = $1 AND act_idempotency_key IS NULL`, [TENANT_A])).toEqual([{ n: 5 }]);
@@ -724,7 +749,7 @@ describe("T2: auto-ACT har tak per binding og døgn (fail-closed, ETT varsel)", 
     expect(capMessages(gw)).toHaveLength(before);
     expect((await policyRow()).cap_notified_window).not.toBeNull();
     const evidence = await sql(`SELECT idempotency_key FROM tool_executions WHERE tenant_id = $1 AND idempotency_key LIKE $2`, [TENANT_A, `${AUTO_ACT_CAP_KEY_PREFIX}%`]);
-    expect(evidence).toEqual([{ idempotency_key: `${AUTO_ACT_CAP_KEY_PREFIX}${TENANT_A}:${SPACE}:pipeline:*:${windowIso}` }]);
+    expect(evidence).toEqual([{ idempotency_key: `${AUTO_ACT_CAP_KEY_PREFIX}${TENANT_A}:${SPACE}:pipeline:*:test_actuator.close:${windowIso}` }]);
   }, 120_000);
 
   it("fremmed bevis under taksvarslets nøkkel er fail-closed: ingen ny sending, mismatch (usunn sveip), bokføringen står", async () => {
@@ -972,8 +997,7 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     await seedCandidate(11);
     expect(await autoAct(gw)).toEqual(none);
     expect(capMessages(gw)).toHaveLength(1);
-    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (2 forsøk talt det døgnet; test_actuator.close)`);
-    expect(capMessages(gw)[0]).toContain("Gjeldende tak: 2 per døgn");
+    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} for test_actuator.close.`);
     expect(capMessages(gw)[0]).toContain("pipeline");
     expect(oneLine(capMessages(gw)[0]!)).toBe(true);
     const row = await policyRow();
@@ -1143,7 +1167,7 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     expect(capMessages(gw)[0]).not.toMatch(/resten av døgnet/i);
   }, 120_000);
 
-  it.each([50, 1])("taket endres til %i mellom treff og levering: varselet oppgir antall talte forsøk for det døgnet og det gjeldende taket hver for seg", async (newCap) => {
+  it.each([50, 1])("taket endres til %i mellom treff og levering: varselet har verken antall eller tak (de leses på bindingen)", async (newCap) => {
     const gw = db.newGateway();
     await fillExactly(gw); // tak 2, to handlinger utført
     await seedCandidate(10);
@@ -1154,9 +1178,59 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     await db.domainPauses.unpauseDurable("pipeline", OWNER);
     expect(await deliver(gw)).toMatchObject({ cap_notices: 1 });
     expect(capMessages(gw)).toHaveLength(1);
-    expect(capMessages(gw)[0]).toContain(`${CAP_NOTICE_MARKER} (2 forsøk talt det døgnet; test_actuator.close)`);
-    expect(capMessages(gw)[0]).toContain(`Gjeldende tak: ${newCap} per døgn`);
-    expect(capMessages(gw)[0]).not.toContain("taket på");
+    const day = String((await sql(`SELECT to_char((now() AT TIME ZONE 'UTC') - interval '1 day', 'YYYY-MM-DD') AS day`))[0]!["day"]);
+    expect(capMessages(gw)[0]).toBe(`Jarvis stoppet automatiske handlinger i domenet pipeline for døgnet ${day} (UTC): ${CAP_NOTICE_MARKER} for test_actuator.close. Forslagene som ikke ble utført, ble stående i køen. Eieren ser antall og gjeldende tak på bindingen og kan endre det der (krever step-up).`);
+  }, 120_000);
+
+  /** Får transporten til å feile for akkurat taksvarselet, og husker hva som ble forsøkt sendt. */
+  function capNoticeTransportDown(gw: Gw): { attempted: string[]; restore: () => void } {
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    const attempted: string[] = [];
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).includes(CAP_NOTICE_MARKER)) {
+        attempted.push(String(parameters["message"]));
+        throw new Error("telegram_unavailable");
+      }
+      return original(action, parameters);
+    };
+    return { attempted, restore: () => { gw.telegram.invoke = original; } };
+  }
+
+  it("med forespørselsavtrykk i enforce: en feilet sending av taksvarselet leveres nøyaktig én gang etter at taket er hevet og flere handlinger er talt, og sveipen er sunn", async () => {
+    const gw = db.newGateway({ requestDigestMode: "enforce" });
+    await fillExactly(gw);
+    await seedCandidate(10);
+    const transport = capNoticeTransportDown(gw);
+    expect(await autoAct(gw)).toEqual(none); // taket er truffet, det første sendeforsøket feiler
+    expect(transport.attempted).toHaveLength(1);
+    // eieren hever taket, og enda en handling utføres og telles (antall 3, tak 50) mellom forsøkene
+    await bindClose({ max_acts_per_day: 50 });
+    expect(await autoAct(gw)).toMatchObject({ succeeded: 1 });
+    expect(await policyRow()).toMatchObject({ acts_in_window: 3, max_acts_per_day: 50 });
+    transport.restore();
+    const back = await sweep(gw);
+    expect(back.delivery).toMatchObject({ cap_notices: 1, pending: 0, evidence_mismatch: 0 });
+    expect(unhealthySituationSweep(TENANT_A, back)).toBeNull();
+    expect(capMessages(gw)).toEqual(transport.attempted.slice(0, 1));
+    expect((await policyRow()).cap_notified_window).not.toBeNull();
+    expect((await sweep(gw)).delivery.cap_notices).toBeUndefined();
+    expect(capMessages(gw)).toHaveLength(1);
+  }, 120_000);
+
+  it("med forespørselsavtrykk i enforce: bindingen får en annen handling før leveringen, og varselet leveres nøyaktig én gang under en ny nøkkel med den handlingen", async () => {
+    const gw = db.newGateway({ requestDigestMode: "enforce" });
+    await fillExactly(gw);
+    await seedCandidate(10);
+    const transport = capNoticeTransportDown(gw);
+    expect(await autoAct(gw)).toEqual(none);
+    expect(transport.attempted[0]).toContain("test_actuator.close");
+    await bindClose({ tool_id: "telegram", action: "notify", parameters: { message: "{{situation_id}}" } });
+    transport.restore();
+    const back = await sweep(gw);
+    expect(back.delivery).toMatchObject({ cap_notices: 1, pending: 0, evidence_mismatch: 0 });
+    expect(unhealthySituationSweep(TENANT_A, back)).toBeNull();
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain("for telegram.notify.");
   }, 120_000);
 
   it("et taksvarsel som først leveres et senere døgn navngir fortsatt døgnet taket ble nådd, ikke leveringsdagen", async () => {
@@ -1361,6 +1435,33 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     for (let n = 0; n < count; n += 1) ids.push(await crashedClaim(STUCK_ACT_NOTICE_AFTER_MINUTES + 400 - n, firstIndex + n));
     return ids;
   }
+
+  it("med forespørselsavtrykk i enforce: en feilet sending av hengende-claim-varselet leveres i neste sveip med samme tekst (fast terskel, ikke claimens alder), og sveipen er sunn", async () => {
+    const gw = db.newGateway({ requestDigestMode: "enforce" });
+    const [id] = await seedStuck(1); // claimen er 430 minutter gammel
+    await settleInforms();
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    const attempted: string[] = [];
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).includes("henger")) {
+        attempted.push(String(parameters["message"]));
+        throw new Error("telegram_unavailable");
+      }
+      return original(action, parameters);
+    };
+    const down = await sweep(gw);
+    expect(down.delivery).toMatchObject({ pending: 1 });
+    expect(unhealthySituationSweep(TENANT_A, down)).not.toBeNull();
+    expect(attempted[0]).toContain(`har vært claimet i over ${STUCK_ACT_NOTICE_AFTER_MINUTES} minutter uten resultat`);
+    // situasjonen får ny begrunnelse og prioritet mellom forsøkene (claim-feltene er uforanderlige mens claimen står)
+    await sql(`UPDATE situations SET reason = 'Endret', priority = 'low', updated_at = now() WHERE situation_id = $1`, [id]);
+    gw.telegram.invoke = original;
+    const back = await sweep(gw);
+    expect(back.delivery).toMatchObject({ stuck_notices: 1, pending: 0, evidence_mismatch: 0 });
+    expect(unhealthySituationSweep(TENANT_A, back)).toBeNull();
+    expect(stuckMessages(gw)).toEqual(attempted);
+    expect(await stuckKeys()).toEqual([await stuckKeyOf(id!)]);
+  }, 120_000);
 
   it("de 100 eldste claimene er allerede varslet: claim nr. 101 får sitt varsel i første syklus (allerede varslede fyller ikke leseviduet)", async () => {
     const gw = db.newGateway();

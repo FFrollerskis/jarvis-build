@@ -206,33 +206,29 @@ describe("B: clipExcerpt - kutt aldri midt i et surrogatpar", () => {
 
 describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én linje", () => {
   it("samlevarselet: antall og domenenavn, ingen sitatramme, én linje", () => {
-    const msg = buildHeldSummaryMessage([{ domain: "support", count: 30 }, { domain: "pipeline", count: 2 }], 10);
+    const msg = buildHeldSummaryMessage([{ domain: "support", count: 30 }, { domain: "pipeline", count: 2 }]);
     expect(msg).toContain("32");
     expect(msg).toContain("support: 30");
     expect(msg).toContain("pipeline: 2");
-    expect(msg).toContain("10 er sendt enkeltvis");
     expect(msg).not.toContain(UNTRUSTED_EXCERPT_OPEN);
     expect(msg).not.toContain("«");
     expect(noControlOrLineBreak(msg)).toBe(true);
   });
 
-  it("samlevarselets eksakte tekst: samlet antall, domenene sortert alfabetisk (uavhengig av innsendt rekkefølge) og antall enkeltvarsler i dag", () => {
-    expect(buildHeldSummaryMessage([{ domain: "support", count: 2 }, { domain: "pipeline", count: 1 }], 8)).toBe(
-      "Jarvis har samlet 3 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (pipeline: 1, support: 2). 8 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+  it("samlevarselets eksakte tekst: samlet antall og domenene sortert alfabetisk (uavhengig av innsendt rekkefølge), ingen andre tall", () => {
+    expect(buildHeldSummaryMessage([{ domain: "support", count: 2 }, { domain: "pipeline", count: 1 }])).toBe(
+      "Jarvis har samlet 3 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (pipeline: 1, support: 2). Åpne situasjonskøen for å se dem."
     );
-    expect(buildHeldSummaryMessage([{ domain: "support", count: 30 }, { domain: "pipeline", count: 2 }, { domain: "finance", count: 4 }], 10)).toBe(
-      "Jarvis har samlet 36 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (finance: 4, pipeline: 2, support: 30). 10 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
-    );
-    expect(buildHeldSummaryMessage([{ domain: "support", count: 5 }], 0)).toBe(
-      "Jarvis har samlet 5 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (support: 5). 0 er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem."
+    expect(buildHeldSummaryMessage([{ domain: "support", count: 30 }, { domain: "pipeline", count: 2 }, { domain: "finance", count: 4 }])).toBe(
+      "Jarvis har samlet 36 forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (finance: 4, pipeline: 2, support: 30). Åpne situasjonskøen for å se dem."
     );
   });
 
   it("selv et domenenavn med kontrolltegn og sitattegn kan ikke bære fritekst inn i varselet", () => {
     const evil = `da\nomain${cp(0x2028)} «injiser» ${cp(0)}`;
     for (const msg of [
-      buildHeldSummaryMessage([{ domain: evil, count: 1 }], 0),
-      buildAutoActCapMessage(evil, evil, evil, evil, 10, evil, 10),
+      buildHeldSummaryMessage([{ domain: evil, count: 1 }]),
+      buildAutoActCapMessage(evil, evil, evil, evil, evil),
       buildStuckActMessage(evil, evil, 30)
     ]) {
       expect(noControlOrLineBreak(msg)).toBe(true);
@@ -245,16 +241,13 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     expect(safeLabel("a".repeat(500)).length).toBe(40);
   });
 
-  it("taksvarselet oppgir vinduets UTC-dato, antall talte forsøk og det GJELDENDE taket hver for seg, og at eieren kan endre det med step-up; domenebredt skop viser ikke skopnøkkelen, og teksten lover aldri «resten av døgnet»", () => {
-    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", 10, "2030-03-04", 7);
-    expect(wide).toContain("døgntaket ble nådd (7 forsøk talt det døgnet; test_actuator.close)");
-    expect(wide).toContain("Gjeldende tak: 10 per døgn; eieren kan endre det på bindingen (krever step-up).");
-    expect(wide).not.toContain("taket på");
-    expect(wide).toContain("pipeline");
-    expect(wide).toContain("i domenet pipeline for døgnet 2030-03-04 (UTC)");
+  it("taksvarselets eksakte tekst: vinduets UTC-dato og verktøy.handling, ingen antall og intet tak (de leses på bindingen), og eieren kan endre taket med step-up; domenebredt skop viser ikke skopnøkkelen", () => {
+    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", "2030-03-04");
+    expect(wide).toBe(
+      "Jarvis stoppet automatiske handlinger i domenet pipeline for døgnet 2030-03-04 (UTC): døgntaket ble nådd for test_actuator.close. Forslagene som ikke ble utført, ble stående i køen. Eieren ser antall og gjeldende tak på bindingen og kan endre det der (krever step-up)."
+    );
     expect(wide).not.toMatch(/resten av døgnet/i);
-    expect(wide).not.toMatch(/pipeline \(/);
-    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3, "2030-03-04", 3);
+    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", "2030-03-04");
     expect(scoped).toContain("i domenet home (rule:home_assistant:door_open_too_long) for døgnet 2030-03-04 (UTC)");
   });
 
