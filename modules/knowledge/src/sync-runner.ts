@@ -26,9 +26,13 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *    Oppbevaringsslettingen (`retention_days`) kjører LIKEVEL med stengt port: sletting av utløpt innhold reduserer risiko og berører ingen tredjepart. Den bruker kun databasen (ingen kildebygging, `preflight`, synk, embeddinger eller modellpass),
  *    og kjører straks ved første stengte runde, deretter høyst hvert `HELD_PURGE_EVERY_MS` (30 min) så lenge porten er stengt.
  *    Hver kildes sletting går for seg, men høyst `HELD_PURGE_MAX_CONCURRENT` (2) går samtidig på tvers av kildene (hver holder en tilkobling); resten står i kø i samme runde og starter når en plass blir ledig. `tick()` og `runNow` venter aldri på køen.
- *    Løkka og `runNow` (`purge_in_progress`) hopper over KUN en kilde hvis sletting faktisk går: en kilde i kø synkes som vanlig (har den en synk i gang når turen kommer, hoppes slettingen over). En sletting som henger (radlås, død tilkobling)
- *    stanser ingen annen kildes synk. Varer den lenger enn `sourceTimeoutMs`, logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes og beholder plassen sin til den er ferdig (to hengende
- *    slettinger utsetter de andres sletting så lenge de henger, og kildene deres synkes ikke før de er ferdige), og en synk vakthunden har gitt opp regnes ikke som pågående, så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
+ *    Køen fullføres også etter at porten har åpnet (da slettes en køet kilde selv om siste synk mislyktes); `stop()` forkaster den.
+ *    Løkka og `runNow` (`purge_in_progress`) hopper over KUN en kilde hvis sletting faktisk går: en kilde i kø synkes som vanlig (har den en synk i gang når turen kommer, hoppes slettingen over).
+ *    Slettingen venter høyst `HELD_PURGE_LOCK_TIMEOUT_MS` (10 s) på hver databaselås (`lock_timeout`, kun i slettingens egne transaksjoner; synkens sletting er uendret). Utløper den, rulles batchen tilbake, `knowledge_source_purge_failed`
+ *    logges og kilden tas neste runde. Entitetsrader deles mellom kilder: uten grensen ville en blokkert sletting også stanset andre kilders synk. Med den venter de på en varig lås høyst omtrent grensen per forsøk (den gjelder hver enkelt lås).
+ *    En sletting kan likevel henge uten å vente på en lås (død tilkobling). Varer den lenger enn `sourceTimeoutMs`, logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes og beholder plassen
+ *    sin til den er ferdig (to slike utsetter de andres sletting så lenge de henger, uten egen logg for dem i kø), og kilden synkes ikke før den er ferdig. Grensen gjelder ikke synken: en kildes egen synk kan fortsatt hope seg opp mot en
+ *    varig lås på dens egne dokumenter og da også holde entitetsrader andre kilder deler (eldre atferd), og en synk vakthunden har gitt opp regnes ikke som pågående, så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
  */
 export type SyncRunOutcome =
   | { status: "skipped"; reason: string }
@@ -78,6 +82,8 @@ export const DEFAULT_SOURCE_TIMEOUT_MS = 20 * MINUTE_MS;
 export const HELD_PURGE_EVERY_MS = 30 * MINUTE_MS;
 /** Høyst så mange slettinger av utløpt innhold går samtidig mens porten er stengt (hver holder én databasetilkobling); resten står i kø. */
 export const HELD_PURGE_MAX_CONCURRENT = 2;
+/** Maks ventetid på hver lås i slettingen mens porten er stengt (`PurgeOptions.lockTimeoutMs`): en blokkert sletting gir opp og slipper de delte entitetsradene i stedet for å stanse andre kilder. */
+export const HELD_PURGE_LOCK_TIMEOUT_MS = 10_000;
 
 export interface SyncRunnerStatusEntry {
   id: string;
@@ -139,6 +145,7 @@ export class KnowledgeSyncRunner {
   stop(): void {
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
+    this.purgeQueue.clear(); // ingen ny sletting startes etter stopp; de som går får gå ferdig
   }
 
   private keyOf(source: ConfiguredKnowledgeSource): string {
@@ -231,7 +238,7 @@ export class KnowledgeSyncRunner {
   private async purgeOne(source: ConfiguredKnowledgeSource, days: number, tags: Record<string, string>): Promise<void> {
     try {
       const ref = { source_type: source.config.source_type, source_instance_id: source.config.source_instance_id };
-      const result = await this.retention.purgeExpired(this.deps.identityFor(source), source.memory_space, ref, days, { now: this.clock() });
+      const result = await this.retention.purgeExpired(this.deps.identityFor(source), source.memory_space, ref, days, { now: this.clock(), lockTimeoutMs: HELD_PURGE_LOCK_TIMEOUT_MS });
       if (result.documents > 0) this.log({ msg: "knowledge_source_purged_while_held_back", ...tags, purged: result.documents });
     } catch {
       this.log({ msg: "knowledge_source_purge_failed", ...tags });

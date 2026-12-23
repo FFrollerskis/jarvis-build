@@ -8,6 +8,7 @@ import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding } from "@jarvis/memory";
+import { KnowledgeEntityIndexer } from "../src/entity-indexer.ts";
 import { KnowledgeSourceRegistry } from "../src/registry.ts";
 import { KnowledgeRetentionService } from "../src/retention.ts";
 import { parseKnowledgeSources, type ConfiguredKnowledgeSource } from "../src/source-config.ts";
@@ -21,6 +22,7 @@ import { HELD_PURGE_EVERY_MS, KnowledgeSyncRunner, type KnowledgeSyncRunnerDeps 
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
 let appPool: pg.Pool;
+let appConfig: { host: string; port: number; database: string; user: string; password: string };
 const embedding = new LocalHashEmbedding();
 let base: string;
 
@@ -48,7 +50,8 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('${PERSON}','P');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${PERSON}','${TENANT}');
   `);
-  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_sfx4b_ret", password: "pw2" });
+  appConfig = { host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_sfx4b_ret", password: "pw2" };
+  appPool = createPool(appConfig);
 }, 240_000);
 
 afterAll(async () => {
@@ -144,6 +147,22 @@ function hungPurge(count = 1) {
   }
   return { spy, release: (nr = 0): void => releases[nr]?.() };
 }
+
+/** Bytter ut låsegrensen slettingen under stengt port ber om (testen styrer hvor lenge en radlås holder den); `asked` er grensen som faktisk ble bedt om, per kall. `before` kan holde et kall tilbake. */
+function overrideLockTimeout(ms: number, before?: (sourceId: string) => Promise<void> | undefined) {
+  const asked: Array<number | undefined> = [];
+  const real = KnowledgeRetentionService.prototype.purgeExpired;
+  const spy = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementation(async function (this: KnowledgeRetentionService, identity, space, source, days, options) {
+    asked.push(options?.lockTimeoutMs);
+    await before?.(source.source_instance_id);
+    return real.call(this, identity, space, source, days, options?.lockTimeoutMs === undefined ? options : { ...options, lockTimeoutMs: ms });
+  });
+  return { spy, asked };
+}
+
+/** Antall av testrollens tilkoblinger som venter på en databaselås. */
+const lockWaiters = async (): Promise<number> =>
+  ((await adminPool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = 'jarvis_sfx4b_ret' AND wait_event_type = 'Lock'")).rows[0] as { n: number }).n;
 
 const statusOf = (r: Rig, id: string) => r.runner.status().find((s) => s.id === id)!;
 
@@ -243,6 +262,7 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     r.clock.now = new Date(r.clock.now.getTime() + 61 * 60_000);
     await run(r); // forfalt igjen
     expect(purge).toHaveBeenCalledTimes(2);
+    expect(purge.mock.calls.map((c) => c[4]?.lockTimeoutMs), "den ordinære synkens sletting har ingen låsegrense").toEqual([undefined, undefined]);
     expect(r.logs.filter((l) => String(l["msg"]).includes("held_back"))).toEqual([]);
   }, 30_000);
 
@@ -281,7 +301,7 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     expect([await countRows("knowledge_documents", "hang-a"), await countRows("knowledge_documents", "hang-b"), await countRows("knowledge_documents", "hang-c")]).toEqual([2, 2, 2]);
     const lastRunA = statusOf(r, "hang-a").last_run_at;
     ticks(r);
-    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+    const { spy: purge } = overrideLockTimeout(60_000); // radlåsen skal holde slettingen gjennom hele testen
     const synced = (id: string): boolean => statusOf(r, id).last_run_at === r.clock.now.toISOString();
     const locker = await adminPool.connect();
     try {
@@ -339,8 +359,8 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     await r.runner.idle();
   }, 30_000);
 
-  it("en stengt runde mens løkka venter på databasen gjør at kilden som nå slettes ikke startes", async () => {
-    const r = await rig([{ id: "ret-mid-tick", retention_days: 30 }]);
+  it("en stengt runde mens løkka venter på databasen gjør at kilden som nå slettes ikke startes, men neste kilde i samme tikk startes", async () => {
+    const r = await rig([{ id: "ret-mid-tick", retention_days: 30 }, { id: "ret-mid-tick-next" }]);
     let releaseDb: () => void = () => undefined;
     const heldDb = new Promise<void>((resolve) => { releaseDb = resolve; });
     const lastSynced = vi.spyOn(KnowledgeSyncRunner.prototype as unknown as { lastSyncedAt: (source: ConfiguredKnowledgeSource) => Promise<Date | null> }, "lastSyncedAt").mockImplementationOnce(async () => { await heldDb; return null; });
@@ -352,12 +372,13 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     expect(hung.spy).toHaveBeenCalledTimes(1);
     releaseDb();
     await first;
-    expect(r.built).toEqual([]);
+    await until(() => r.built.includes("ret-mid-tick-next")); // hopper over kun kilden som slettes, ikke resten av runden
+    expect(r.built).toEqual(["ret-mid-tick-next"]);
     hung.release();
     await r.runner.idle();
     r.gate.fn = async () => true;
     await run(r);
-    expect(r.built).toEqual(["ret-mid-tick"]);
+    expect(r.built).toEqual(["ret-mid-tick-next", "ret-mid-tick"]);
   }, 30_000);
 
   it("en sletting som varer lenger enn sourceTimeoutMs logges én gang (lukket kode), idle() venter ikke lenger, og kilden synkes ikke før slettingen er ferdig", async () => {
@@ -391,9 +412,7 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     for (let i = 0; i < 3; i += 1) await run(r); // to kilder per runde
     expect(await Promise.all(ids.map((id) => countRows("knowledge_documents", id)))).toEqual([2, 2, 2, 2, 2, 2]);
     ticks(r);
-    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
-    const lockWaiters = async (): Promise<number> =>
-      ((await adminPool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = 'jarvis_sfx4b_ret' AND wait_event_type = 'Lock'")).rows[0] as { n: number }).n;
+    const { spy: purge } = overrideLockTimeout(60_000); // radlåsene skal holde slettingene til testen slipper dem
     const locker = await adminPool.connect();
     try {
       await locker.query("BEGIN");
@@ -477,4 +496,135 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, i
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(r.logs).toEqual([]);
   }, 30_000);
+
+  it("bare kilder med retention_days stilles i kø: en kilde uten frist gir hverken slettekall eller feillogg", async () => {
+    const r = await rig([{ id: "filter-med", retention_days: 30 }, { id: "filter-uten" }]);
+    await run(r);
+    ticks(r);
+    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+    r.gate.fn = async () => false;
+    await run(r);
+    expect(purge.mock.calls.map((c) => c[2].source_instance_id)).toEqual(["filter-med"]);
+    expect(r.logs.filter((l) => l["msg"] === "knowledge_source_purge_failed")).toEqual([]);
+  }, 30_000);
+
+  it("en kilde som alt står i kø beholder plassen sin når neste runde kommer", async () => {
+    const r = await rig(["tur-a", "tur-b", "tur-c", "tur-d"].map((id) => ({ id, retention_days: 30 })));
+    const hung = hungPurge(3);
+    const order = (): string[] => hung.spy.mock.calls.map((c) => c[2].source_instance_id);
+    r.gate.fn = async () => false;
+    await r.runner.tick(); // a og b går, c og d står i kø
+    hung.release(0);
+    await until(() => order().length === 3); // c har fått plassen til a
+    r.clock.now = new Date(r.clock.now.getTime() + HELD_PURGE_EVERY_MS);
+    await r.runner.tick(); // ny runde: a er klar igjen, d står fortsatt i kø
+    hung.release(1);
+    await until(() => order().length >= 4);
+    expect(order()[3], "d har ventet lengst").toBe("tur-d");
+    hung.release(2);
+    await r.runner.idle();
+    expect(order()).toEqual(["tur-a", "tur-b", "tur-c", "tur-d", "tur-a"]);
+  }, 30_000);
+
+  it("stop() tømmer slettekøen: slettingene som går får gå ferdig, ingen fra køen starter", async () => {
+    const r = await rig(["stopp-a", "stopp-b", "stopp-c"].map((id) => ({ id, retention_days: 30 })));
+    const hung = hungPurge(2);
+    r.gate.fn = async () => false;
+    await r.runner.tick(); // to går, én står i kø
+    r.runner.stop();
+    hung.release(0);
+    hung.release(1);
+    await r.runner.idle();
+    expect(hung.spy).toHaveBeenCalledTimes(2);
+  }, 30_000);
+});
+
+describe("SECFIX4b låsegrense: slettingen under stengt port venter kort på hver lås, så delte entiteter ikke stanser andre kilder", () => {
+  /** Et dokument som nevner en prosjektnøkkel: samme entitet i alle kildene som skriver det. */
+  const writeMention = async (id: string, file: string, stampMs: number): Promise<void> => {
+    const path = join(base, id, file);
+    await writeFile(path, "Notat. Sak HAGE-12.");
+    await utimes(path, new Date(stampMs), new Date(stampMs));
+  };
+
+  it("en radlås på A stanser ikke synken av B og C selv om de deler entitet (produksjonsindekseren), heller ikke ved gjentatte forsøk, og tilkoblingene hoper seg ikke opp", async () => {
+    let skipA = false; // As egen synk (uten låsegrense) holdes utenfor mens radlåsen står
+    const r = await rig([{ id: "delt-a", retention_days: 30 }, { id: "delt-b", retention_days: 30, sync_interval_minutes: 15 }, { id: "delt-c", sync_interval_minutes: 15 }], {
+      entityIndexer: new KnowledgeEntityIndexer(), maxConcurrent: 3, preflight: async (source) => (skipA && source.id === "delt-a" ? "unavailable" : null)
+    });
+    for (const id of ["delt-a", "delt-b", "delt-c"]) await writeMention(id, "a.md", START - DAY);
+    await run(r);
+    const shared = await adminPool.query(
+      "SELECT count(DISTINCT d.source_instance_id)::int AS n FROM knowledge_links l JOIN knowledge_documents d ON d.tenant_id = l.tenant_id AND d.knowledge_document_id = l.knowledge_document_id WHERE l.tenant_id = $1 AND d.source_instance_id LIKE 'delt-%' GROUP BY l.entity_id ORDER BY n DESC LIMIT 1", [TENANT]);
+    expect((shared.rows[0] as { n: number }).n, "forutsetning: en entitet er felles for alle tre").toBe(3);
+
+    ticks(r);
+    skipA = true;
+    let letB: () => void = () => undefined;
+    const bHeld = new Promise<void>((resolve) => { letB = resolve; });
+    const { asked } = overrideLockTimeout(2_000, (id) => (id === "delt-b" ? bHeld : undefined)); // Bs sletting venter til As har låst entiteten
+    const synced = (id: string): boolean => statusOf(r, id).last_run_at === r.clock.now.toISOString() && statusOf(r, id).last_outcome === "synced";
+    const failedA = (): number => r.logs.filter((l) => l["msg"] === "knowledge_source_purge_failed" && l["source_id"] === "delt-a").length;
+    const locker = await adminPool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT 1 FROM knowledge_documents WHERE tenant_id = $1 AND source_instance_id = 'delt-a' FOR UPDATE", [TENANT]);
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        r.gate.fn = async () => false;
+        await r.runner.tick(); // ny runde: slettingen av A starter på nytt og blir stående på radlåsen med entitetslåsen
+        await until(async () => (await lockWaiters()) === 1);
+        if (attempt === 1) {
+          letB();
+          await until(async () => (await lockWaiters()) === 2); // Bs sletting venter på As entitetslås
+        }
+        await writeMention("delt-c", `ny-${attempt}.md`, r.clock.now.getTime() - DAY);
+        r.gate.fn = async () => true;
+        await until(async () => { await r.runner.tick(); return synced("delt-b") && synced("delt-c"); });
+        expect(failedA(), `forsøk ${attempt}: As sletting feilet på låsegrensen`).toBe(attempt);
+        expect(await countRows("knowledge_documents", "delt-a"), "og ble rullet tilbake").toBe(2);
+        await r.runner.idle();
+        expect([appPool.totalCount - appPool.idleCount, appPool.waitingCount], "ingen tilkoblinger hoper seg opp").toEqual([0, 0]);
+        r.clock.now = new Date(r.clock.now.getTime() + 31 * 60_000);
+      }
+    } finally {
+      letB();
+      await locker.query("ROLLBACK");
+      locker.release();
+      await r.runner.idle();
+    }
+    expect([...new Set(asked)], "slettingen under stengt port ber om 10 s, synkens egen ingen grense").toEqual(expect.arrayContaining([10_000, undefined]));
+    expect(new Set(asked).size).toBe(2);
+  }, 90_000);
+
+  it("grensen gjelder kun slettingens egne transaksjoner: en radlås gir feil etter grensen og ruller tilbake, tilkoblingen får ikke grensen med seg, og en ugyldig grense kastes", async () => {
+    const r = await rig([{ id: "grense", retention_days: 30 }]);
+    await run(r);
+    const single = new pg.Pool({ ...appConfig, max: 1 });
+    single.on("error", () => undefined);
+    const retention = new KnowledgeRetentionService(single);
+    const purge = (lockTimeoutMs: number, batchSize = 200) =>
+      retention.purgeExpired(identityFor({ id: "grense", memory_space: "personal" } as ConfiguredKnowledgeSource), "personal", { source_type: "filesystem", source_instance_id: "grense" }, 30, { now: new Date(START + 40 * DAY), lockTimeoutMs, batchSize });
+    try {
+      const locker = await adminPool.connect();
+      try {
+        await locker.query("BEGIN");
+        // låser kun det SISTE dokumentet: med én per batch går første batch gjennom og den andre blokkeres
+        await locker.query("SELECT 1 FROM knowledge_documents WHERE tenant_id = $1 AND source_instance_id = 'grense' ORDER BY knowledge_document_id DESC LIMIT 1 FOR UPDATE", [TENANT]);
+        const blocked = purge(300, 1);
+        blocked.catch(() => undefined);
+        expect(await settles(blocked, 10_000), "også batch nummer to venter ikke lenger enn grensen").toBe(true);
+        await expect(blocked).rejects.toMatchObject({ code: "55P03" });
+        expect(await countRows("knowledge_documents", "grense"), "første batch er lagret, den blokkerte er rullet tilbake").toBe(1);
+        expect(await countRows("knowledge_embeddings", "grense"), "også embeddingen som ble slettet før blokkeringen").toBe(1);
+      } finally {
+        await locker.query("ROLLBACK");
+        locker.release();
+      }
+      expect((await purge(5_000)).documents).toBe(1);
+      expect((await single.query("SHOW lock_timeout")).rows[0], "grensen følger ikke med tilkoblingen").toEqual({ lock_timeout: "0" });
+      for (const invalid of [0, -1, 1.5, Number.NaN]) await expect(purge(invalid), String(invalid)).rejects.toThrow("invalid_lock_timeout");
+    } finally {
+      await single.end();
+    }
+  }, 60_000);
 });
