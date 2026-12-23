@@ -217,16 +217,16 @@ function separateCompat(text: string): string {
 /** Ord i innholdet kan være en bøyd form av eierens ord: det ene begynner med det andre og er høyst så mange bokstaver lengre. */
 const MAX_INFLECTION = 3;
 
-/** Eierens ord, slått opp i konstant tid: likt ord, eller (uten sifre, og aldri for tallord) en bøyd form. */
+/** Eierens ord, slått opp i konstant tid: likt ord, eller (uten sifre) en bøyd form. Tallord kontrolleres eksakt for seg (`numberWordsSupported`). */
 function wordMatcher(ownerWords: readonly string[]): (word: string) => boolean {
   const exact = new Set(ownerWords);
-  const inflectable = [...exact].filter((w) => w.length >= 3 && !/\p{N}/u.test(w) && !isNumberWord(w));
+  const inflectable = [...exact].filter((w) => w.length >= 3 && !/\p{N}/u.test(w));
   const whole = new Set(inflectable);
   const shortened = new Set<string>();
   for (const w of inflectable) for (let cut = 1; cut <= MAX_INFLECTION && w.length - cut >= 3; cut += 1) shortened.add(w.slice(0, -cut));
   return (word) => {
     if (exact.has(word)) return true;
-    if (word.length < 3 || /\p{N}/u.test(word) || isNumberWord(word)) return false;
+    if (word.length < 3 || /\p{N}/u.test(word)) return false;
     if (shortened.has(word)) return true;
     for (let cut = 1; cut <= MAX_INFLECTION && word.length - cut >= 3; cut += 1) if (whole.has(word.slice(0, -cut))) return true;
     return false;
@@ -330,15 +330,15 @@ const NUMBER_TOKEN = /\d{1,3}(?:[ .]\d{3})+(?!\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?/g;
 const isNegated = (head: string): boolean =>
   /(?<![\p{L}\p{N}])minus ?$/iu.test(head) || /(?<!\d ?)\u2212 ?$/u.test(head) || /(?<![\p{L}\p{N}%]|\d[ .])[-‐‑‒–]$/u.test(head);
 
-/** Hvert tall i teksten med minus, prosenttegn og valutategn rett ved. Ord for prosent godtas bare i eierens tekst. */
-function markedNumbers(text: string, spelled: boolean): Array<{ value: string; marks: string[] }> {
+/** Hvert tall i teksten med minus, prosent (tegn eller ord) og valutategn rett ved. */
+function markedNumbers(text: string): Array<{ value: string; marks: string[] }> {
   return [...text.matchAll(NUMBER_TOKEN)].map((match) => {
     const head = text.slice(Math.max(0, match.index - 8), match.index);
     const tail = text.slice(match.index + match[0].length, match.index + match[0].length + 10);
     const marks: string[] = [];
     if (isNegated(head)) marks.push("-");
     const percent = /^ ?([%‰‱])/u.exec(tail)?.[1]
-      ?? (spelled && /^ ?(?:prosent|percent|pct)(?!\p{L})/iu.test(tail) ? "%" : spelled && /^ ?promille(?!\p{L})/iu.test(tail) ? "‰" : undefined);
+      ?? (/^ ?(?:prosent|percent|pct)(?!\p{L})/iu.test(tail) ? "%" : /^ ?promille(?!\p{L})/iu.test(tail) ? "‰" : undefined);
     if (percent !== undefined) marks.push(percent);
     const currency = /(\p{Sc}) ?$/u.exec(head)?.[1] ?? /^ ?(\p{Sc})/u.exec(tail)?.[1];
     if (currency !== undefined) marks.push(currency);
@@ -416,7 +416,7 @@ function readOwner(ownerText: string): Evidence {
   const lower = text.toLowerCase();
   const words = allWords(text);
   const numberText = collapse(canonical(separateCompat(visible)));
-  const signed = markedNumbers(numberText.replace(EMAIL, " x ").replace(LINK, " x "), true);
+  const signed = markedNumbers(numberText.replace(EMAIL, " x ").replace(LINK, " x "));
   const marked = new Set(signed.flatMap((n) => n.marks.map((mark) => `${mark}${n.value}`)));
   const unsigned = new Set(signed.filter((n) => !n.marks.includes("-")).map((n) => n.value));
   return {
@@ -458,11 +458,17 @@ function numbersSupported(text: string, owner: Evidence, strict: boolean): boole
   });
 }
 
+/** «minus fem», «fem grader minus»: fortegnet i ord når det ikke står foran sifre (foran sifre dekkes det av merkene). */
+const SPELLED_MINUS = /(?<!\p{L})minus(?!\p{L})(?! ?\d)/iu;
+
 /** Hvert tall med minus, prosent eller valuta må stå slik hos eieren, og et tall eieren bare skrev med minus kan ikke miste det. */
-const marksSupported = (text: string, owner: Evidence): boolean =>
-  markedNumbers(text, false).every(
+function marksSupported(text: string, owner: Evidence): boolean {
+  const flat = text.replace(/\s+/g, " ");
+  if (SPELLED_MINUS.test(flat) && !owner.words.has("minus")) return false;
+  return markedNumbers(flat).every(
     ({ value, marks }) => marks.every((mark) => owner.marked.has(`${mark}${value}`)) && (marks.includes("-") || !owner.onlyNegated.has(value))
   );
+}
 
 const numberWordsSupported = (text: string, owner: Evidence): boolean =>
   allWords(text).every((t) => NUMBER_ARTICLES.has(t) || !isNumberWord(t) || owner.words.has(t));

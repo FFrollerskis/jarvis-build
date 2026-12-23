@@ -49,6 +49,12 @@ describe("tall-tegn NFKC gjør om til sifre (hevet, senket, ringet, matematisk, 
     expect(strict(`Formelen er 4${sup6}`, formula)).toBe(false);
   });
 
+  it("samme tall-tegn etter et annet tegn er ikke dekket", () => {
+    const owner = `husk at akselerasjonen måles i m${cp(0xb2)}`;
+    expect(numbers(`Akselerasjonen måles i m${cp(0xb2)}`, owner)).toBe(true);
+    expect(numbers(`Akselerasjonen måles i s${cp(0xb2)}`, owner)).toBe(false);
+  });
+
   it("hvert tegn som ikke selv er et tall-tegn, men blir et tall etter NFKC, regnes som et annet tegn enn sifrene", () => {
     const missed: string[] = [];
     for (let code = 0x80; code <= 0x10ffff; code += 1) {
@@ -144,12 +150,16 @@ describe("streng modus: ordene for eieren selv teller ikke i andelen", () => {
 describe("tallord sammenlignes bare eksakt", () => {
   it.each([
     ["femti", "femtifem"], ["hundrefem", "hundre"], ["eight", "eighty"], ["eight", "eighteen"], ["seven", "seventy"], ["femte", "femten"],
-    ["tre", "tretti"], ["tusen", "tusener"], ["seksti", "sekstito"]
+    ["tre", "tretti"], ["tusen", "tusener"], ["seksti", "sekstito"], ["femtiår", "femti"]
   ])("«%s» dekker ikke «%s»", (said, proposed) => {
     const owner = `husk at antallet er ${said} stoler`;
     const content = `Antallet er ${proposed} stoler`;
     expect(strict(content, owner)).toBe(false);
     expect(numbers(content, owner)).toBe(false);
+  });
+
+  it("et tallord teller heller ikke i andelen uten å være likt, i noen modus", () => {
+    expect(clean("Femtifem stoler", "husk at det er femti stoler")).toBe(false);
   });
 
   it("samme tallord godtas, og vanlige ord bøyes som før", () => {
@@ -193,6 +203,10 @@ describe("fortegn, prosent- og valutategn må stå hos eieren", () => {
     ["minustegn lagt til", "det er 18 grader i fryseren", `Det er ${cp(0x2212)}18 grader i fryseren`],
     ["minus tatt bort", "det er -18 grader i fryseren", "Det er 18 grader i fryseren"],
     ["prosent lagt til", "rabatten er 5", "Rabatten er 5 %"],
+    ["prosent som ord lagt til", "rabatten er 5", "Rabatten er 5 prosent"],
+    ["prosenttegnet på ny linje", "rabatten er 5", "Rabatten er 5\n%"],
+    ["minus som ord etter tallet", "det er 18 grader i fryseren", "Det er 18 grader minus i fryseren"],
+    ["minus som ord foran et tallord", "det er atten grader i fryseren", "Det er minus atten grader i fryseren"],
     ["valutategn lagt til", "prisen er 100", `Prisen er ${dollar}100`],
     ["valutategn byttet", `prisen er ${dollar}100`, `Prisen er ${cp(0x20ac)}100`]
   ])("%s: avvist", (_name, said, content) => {
@@ -203,6 +217,8 @@ describe("fortegn, prosent- og valutategn må stå hos eieren", () => {
   it("samme tegn hos eieren godtas, og bindestrek og intervall er ikke fortegn", () => {
     expect(strict("Det er -18 grader", "husk at det er -18 grader")).toBe(true);
     expect(strict("Rabatten er 20 %", "husk at rabatten er 20 prosent")).toBe(true);
+    expect(numbers("Det er minus 18 grader i fryseren", "husk at det er -18 grader i fryseren")).toBe(true);
+    expect(numbers("Det er atten grader minus i fryseren", "husk at det er atten grader minus i fryseren")).toBe(true);
     expect(strict("Prisen er €100", "husk at prisen er 100 €")).toBe(true);
     expect(strict("Kontortiden er 9-15", "husk at kontortiden er 9 -15")).toBe(true);
     expect(strict("Koden er ABC-7", "husk at koden er ABC-7")).toBe(true);
