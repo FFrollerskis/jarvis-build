@@ -1,4 +1,5 @@
 // Jarvis worker-prosess (BO-07): egen container/prosess som drenerer durable-køen.
+// SECFIX4b: nødbremsen (kill switch) gjelder også her: dreneringen og kunnskapssynken står under bremsen, overvåkingen (vakthund, hjerteslag, kostnadsvarsel, worker-register) står bevisst utenfor. Klassifiseringen står i config/security/kill-switch-routes.json og vokter secfix4-worker-register-guard.
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
@@ -50,6 +51,7 @@ import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
+import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
 import {
   AnthropicAdapter,
@@ -705,6 +707,8 @@ if (parseIncidentProducerConfig(process.env).enabled) {
   const watchdogIncidents = createWatchdogIncidentBridge({ pool, tenantId: owner.tenant_id });
   watchdog.setObserver((report) => watchdogIncidents.observe(report));
 }
+// SECFIX4b: vakthundens tikk, vakthundens hjerteslag (under) og kostnadsvarselet (under) står BEVISST UTENFOR nødbremsen (register: exempt, med begrunnelse). Overvåking og varsling må virke også med bryteren på (stillhet er alarmen), og
+// `costExplosionCheck` er selv en av de sjekkene som slår bryteren på. Legg aldri `underBrake`/`executiveDrainTick` rundt disse; vakten secfix4-worker-register-guard feller det.
 const WATCHDOG_INTERVAL_MS = parseWatchdogIntervalMs(process.env["JARVIS_WATCHDOG_INTERVAL_MS"]);
 setInterval(
   () =>
@@ -882,6 +886,9 @@ const configuredKnowledgeRegistry = new KnowledgeSourceRegistry(configuredKnowle
 const knowledgeSyncIdentity = systemIdentity(owner, "knowledge-sync", { channel: "api" });
 const knowledgeSyncRunner = new KnowledgeSyncRunner({
   pool, embeddings: memoryEmbedding, sources: configuredKnowledgeSources,
+  // SECFIX4b: nødbremsen. Synken leser eksterne kilder og embedder innholdet, så den står under den DELTE bryteren: med bremsen på eller ulesbar (fail closed) kjøres hverken synk eller henting, og tidsplanen røres ikke, så første tikk etter
+  // at bremsen er av tar igjen uten omstart. Samme demper som dreneringen (én logglinje per 15 minutter). En synk som allerede kjører får gå ferdig.
+  shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner", async () => undefined, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }),
   identityFor: (source) => ({ ...knowledgeSyncIdentity, memory_space_id: source.memory_space }),
   buildSource: (source, identity) => configuredKnowledgeRegistry.build(source.config.tenant_id, source.memory_space, source.id, {
     toolGateway, identity, ocr: new ModelGatewayVisionExtractor(gateway, source.config.tenant_id, `knowledge-sync-${source.id}`, ocrSensitivityForSource(source))
@@ -910,10 +917,14 @@ if (workerRegistryConfig !== null) {
   installWorkerRegistryDrain(startWorkerRegistry({ registry: new PgWorkerRegistry(pool), role: "worker", workerId: worker.workerId, tenants: ownerTenants, config: workerRegistryConfig }));
 }
 console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name }));
+// SECFIX4b: dreneringen står under nødbremsen. `executiveDrainTick` leser den DELTE bryteren (samme `killSwitch` som vakthunden og policy-porten) før hver runde og hopper over runden med bremsen på eller ulesbar (fail closed; én dempet
+// logglinje sweep_skipped_kill_switch). `mayContinue` leser bremsen på nytt FØR hvert nytt claim i en pågående runde, så en bryter slått på midt i runden stanser de neste oppgavene. Oppgaver som allerede kjører avbrytes ikke
+// (registeret, deferred: kjørende oppgaver). Intervallet holder prosessen i live (ingen unref), som før.
 setInterval(
-  () =>
-    void worker
-      .drain()
-      .catch((err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
+  executiveDrainTick(
+    killSwitch,
+    (mayContinue) => worker.drain(undefined, mayContinue),
+    (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))
+  ),
   2_000
 );

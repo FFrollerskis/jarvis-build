@@ -64,7 +64,7 @@ describe("SECFIX4 runbook og register er enige", () => {
 
   it("totaltallene i runbooken (ruter og jobber) er registerets", () => {
     expect(RUNBOOK).toContain(`${REGISTER.routes.length} ruter, ${REGISTER.jobs.length} jobber`);
-    expect(RUNBOOK).toContain(`## 4. Planlagte kjøringer i api-prosessen (${REGISTER.jobs.length})`);
+    expect(RUNBOOK).toContain(`## 4. Planlagte kjøringer i api-prosessen og worker-containeren (${REGISTER.jobs.length})`);
   });
 
   it("kodene runbooken lover eieren (svarform og loggmelding) finnes i bremsemodulen, og runbooken sier ikke noe annet", () => {
@@ -79,15 +79,15 @@ describe("SECFIX4 runbook og register er enige", () => {
 });
 
 /**
- * ORDLYDSVAKT (fiksrunde 1, F3): bremsen gjelder api-prosessen. Worker-containeren (`worker-main.ts`) er standard-dreneren av oppgavekøen og er IKKE bremset i denne pakken. Teksten i registeret og runbooken skal aldri gi inntrykk
- * av at «køen er frosset» generelt, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
+ * ORDLYDSVAKT (fiksrunde 1, F3; omskrevet i SECFIX4b): bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
+ * (`PARTIAL`). Teksten i registeret og runbooken skal aldri gi inntrykk av at «køen er frosset» generelt, aldri at en kjørende oppgave stoppes, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
  */
 interface RegisterText {
   routes: Array<{ route: string; why?: string; enforced_by?: string }>;
   jobs: Array<{ job: string; why?: string; enforced_by?: string }>;
   deferred: Array<{ item: string; status: string; why: string }>;
 }
-describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-containeren er IKKE bremset", () => {
+describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bremset for nye kjøringer, kjørende oppgaver er PARTIAL", () => {
   const TEXT = read("config/security/kill-switch-routes.json");
   const REG = JSON.parse(TEXT) as RegisterText;
   const job = (name: string) => REG.jobs.find((j) => j.job === name);
@@ -100,34 +100,55 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-container
     }
   });
 
-  it("deferred-oppføringen for worker-containeren sier rett ut at den IKKE er bremset, hva som ikke er verifisert, og peker på SECFIX4b", () => {
-    const entry = REG.deferred.find((d) => d.item.includes("worker-main.ts"));
-    expect(entry?.status).toBe("DEFERRED");
+  it("registeret har INGEN DEFERRED-oppføring for worker-main.ts lenger; den sanne resten er «kjørende oppgaver» (PARTIAL), som sier hva som er verifisert, hva som IKKE er stoppet og hva som er NOT VERIFIED", () => {
+    expect(REG.deferred.filter((d) => d.item.includes("worker-main.ts")), "ingen oppføring om worker-main.ts").toEqual([]);
+    const entry = REG.deferred.find((d) => d.item.startsWith("kjørende oppgaver"));
+    expect(entry?.status).toBe("PARTIAL");
     for (const phrase of [
-      "STANDARD-dreneren", "D-433", "IKKE bremset", "tømmer køen hvert 2. sekund uten bremse", "Verktøykall nektes av Policy Gateway",
-      "modellkall og sandkassearbeid for allerede køede oppgaver er IKKE verifisert stoppet", "NOT VERIFIED", "costExplosionCheck", "SECFIX4b"
+      "Policy Gateway", "kill_switch_active", "IKKE stoppet", "modellkall", "ModelGateway ikke har noen bremsesjekk", "sandkassearbeid", "costExplosionCheck", "NOT VERIFIED", "SYS-INT", "secfix4-running-task-db"
     ]) expect(entry?.why ?? "", phrase).toContain(phrase);
   });
 
-  it("registerraden for executive-drain og /worker/tick sier at hoppet gjelder api-prosessen ALENE", () => {
+  it("registerraden for executive-drain og /worker/tick sier at hoppet gjelder api-prosessen/api-ruten ALENE og peker på worker-containerens egen oppføring; ingen rad påstår lenger at worker-containeren ikke er bremset", () => {
     expect(job("executive-drain")?.why ?? "").toContain("KUN api-prosessen");
-    expect(job("executive-drain")?.why ?? "").toContain("IKKE bremset");
+    expect(job("executive-drain")?.why ?? "").toContain("worker-executive-drain");
     expect(route("/worker/tick")?.why ?? "").toContain("KUN denne api-ruten");
-    expect(route("/worker/tick")?.why ?? "").toContain("ikke bremset");
+    expect(route("/worker/tick")?.why ?? "").toContain("worker-executive-drain");
+    expect(REG.jobs.map((j) => j.job), "worker-containerens drenering har en oppføring").toContain("worker-executive-drain");
+    expect(TEXT.match(/worker-containeren er (IKKE|ikke) bremset|IKKE bremset i denne pakken/g) ?? [], "villedende påstand om at worker-containeren ikke er bremset").toEqual([]);
   });
 
-  it("runbooken sier det samme i §1 (avsnitt og tabellrad), §2 og §7 (DEFERRED med risikoen i klartekst og NOT VERIFIED for nødstoppen)", () => {
+  it("runbooken sier det samme i §1 (avsnitt og tabellrad), §2 og §7 (kjørende oppgaver PARTIAL, nødstoppen delvis verifisert og delvis NOT VERIFIED, api-drenering midt i runden DEFERRED)", () => {
     const s1 = section("## 1. Hva var hullet, og hva er bygget");
-    expect(s1).toContain("Omfanget er api-prosessen");
+    expect(s1).toContain("Omfanget er api-prosessen og worker-containeren");
     expect(s1).toContain("tømmer køen hvert 2. sekund");
-    expect(s1).toContain("IKKE bremset i denne pakken");
-    expect(row("Worker-containeren (")).toMatch(/DEFERRED.*SECFIX4b/);
-    expect(section("## 2. Klassene")).toContain("Alt i tabellen gjelder api-prosessen");
+    expect(s1).toContain("Kjørende oppgaver er IKKE stoppet");
+    expect(s1, "ingen rest av den gamle påstanden").not.toContain("IKKE bremset i denne pakken");
+    for (const phrase of ["WIRED", "**PARTIAL**", "NYE claim", "avbrytes IKKE", "**NOT VERIFIED**", "**DEFERRED**", "SYS-INT"]) expect(row("Worker-containeren ("), phrase).toContain(phrase);
+    expect(section("## 2. Klassene")).toContain("Tabellen gjelder både api-prosessen og worker-containeren");
     const s7 = section("## 7. Kjente hull og tvil");
-    const worker = s7.split("\n").find((line) => line.includes("`apps/api/src/worker-main.ts`")) ?? "";
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "STANDARD-dreneren", "uten bremse", "Verktøykall nektes av Policy Gateway", "IKKE verifisert stoppet"]) expect(worker, phrase).toContain(phrase);
-    const cost = s7.split("\n").find((line) => line.includes("costExplosionCheck")) ?? "";
-    expect(cost).toContain("**NOT VERIFIED**");
+    const running = tableRow(s7, "kjørende oppgaver: en oppgave workeren allerede har claimet");
+    expect(running, "raden om kjørende oppgaver finnes").not.toBe("");
+    for (const phrase of [
+      "**PARTIAL**", "Bremsen stanser NYE claim", "Policy Gateway", "`kill_switch_active`", "**IKKE stoppet (verifisert i test):** modellkall", "`ModelGateway` har ingen bremsesjekk",
+      "**IKKE stoppet (kun kildelesing, ikke testet):**", "**NOT VERIFIED:**", "SYS-INT", "secfix4-running-task-db.test.ts"
+    ]) expect(running, phrase).toContain(phrase);
+    const cost = tableRow(s7, "(`costExplosionCheck`, slår den durable bryteren på)");
+    expect(cost, "raden om nødstoppen finnes").not.toBe("");
+    for (const phrase of ["**PARTIAL**", "**NOT VERIFIED**", "ingen ny oppgave", "ingen ny kunnskapssynk", "avbrytes ikke", "over hardgrense (kill switch allerede aktiv)"]) expect(cost, phrase).toContain(phrase);
+    const apiDrain = tableRow(s7, "api-prosessens drenering midt i runden");
+    expect(apiDrain, "raden om api-dreneringen finnes").not.toBe("");
+    for (const phrase of ["**DEFERRED**", "`mayContinue`", "`(mayContinue) => worker.drain(undefined, mayContinue)`", "høyst 10 oppgaver"]) expect(apiDrain, phrase).toContain(phrase);
+  });
+
+  it("påstandene om worker-containeren er sanne i koden: dreneringen bygges av executiveDrainTick med mayContinue, kunnskapssynken får shouldRun, og InProcessWorker.drain tar porten (endres noe av dette, skal runbooken rettes)", () => {
+    const workerMain = read("apps/api/src/worker-main.ts");
+    expect(workerMain, "dreneringen").toMatch(/executiveDrainTick\(\s*killSwitch,\s*\(mayContinue\) => worker\.drain\(undefined, mayContinue\)/);
+    expect(workerMain, "kunnskapssynken").toContain('shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner"');
+    expect(workerMain, "worker-main leser ikke registerfilen").not.toContain("loadBrakeRegister");
+    expect(read("modules/tasks/src/worker.ts"), "porten i drain").toMatch(/async drain\(limit = 10, mayContinue\?: \(\) => Promise<boolean>\)/);
+    expect(read("apps/api/src/main.ts"), "api-dreneringen sender fortsatt ikke porten videre (raden i §7 er sann)").toContain("executiveDrainTick(killSwitch, () => worker.drain(),");
+    expect(section("## 6. Slik verifiserer eieren").includes("7. Worker-containeren (tjenesten `worker`"), "§6 har trinnet for worker-containeren").toBe(true);
   });
 
   it("jobbene der klassen alene kan villede har forklaringen i registeret OG i runbooken (chat-levering, visjonsvedlikehold, Telegram-poller og /chat som PARTIAL, budsjettvarsel kun i worker)", () => {
@@ -320,15 +341,29 @@ describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
 describe("SECFIX4 §9 lister hver secfix4-testfil", () => {
   const s9 = (): string => section("## 9. Tester og kommandoer");
 
-  it("hver secfix4-testfil i apps/api/test, modules/tool-gateway/test og modules/incidents/test har en rad i §9-tabellen", () => {
+  it("hver secfix4-testfil i apps/api/test, modules/tool-gateway/test, modules/incidents/test, modules/knowledge/test og modules/tasks/test har en rad i §9-tabellen", () => {
     let found = 0;
-    for (const dir of ["apps/api/test", "modules/tool-gateway/test", "modules/incidents/test"]) {
+    for (const dir of ["apps/api/test", "modules/tool-gateway/test", "modules/incidents/test", "modules/knowledge/test", "modules/tasks/test"]) {
       for (const file of readdirSync(join(ROOT, dir)).filter((f) => /^secfix4-.*\.test\.ts$/.test(f))) {
         found += 1;
         expect(tableRow(s9(), `${dir}/${file}`), `§9 lister ${dir}/${file}`).not.toBe("");
       }
     }
-    expect(found, "antall secfix4-testfiler").toBeGreaterThanOrEqual(15);
+    expect(found, "antall secfix4-testfiler").toBeGreaterThanOrEqual(20);
+  });
+
+  it("SECFIX4b: de fem testfilene for worker-bremsen (porter, vakt, databasetester) står i §9 med hva de viser", () => {
+    for (const [file, phrases] of [
+      ["modules/knowledge/test/secfix4-sync-runner-gate.test.ts", ["`shouldRun`", "fail closed", "`held_back`"]],
+      ["modules/tasks/test/secfix4-drain-gate.test.ts", ["FØR hvert claim", "avbrytes ikke"]],
+      ["apps/api/test/secfix4-worker-register-guard.test.ts", ["`worker-main.ts`", "atferdstest", "`exempt`"]],
+      ["apps/api/test/secfix4-worker-brake-db.test.ts", ["ULESBAR", "midt i en runde", "`exempt`"]],
+      ["apps/api/test/secfix4-running-task-db.test.ts", ["`costExplosionCheck`", "IKKE stoppet"]]
+    ] as const) {
+      const row = tableRow(s9(), file);
+      expect(row, `${file}: rad`).not.toBe("");
+      for (const phrase of phrases) expect(row, `${file}: ${phrase}`).toContain(phrase);
+    }
   });
 
   it("raden for stiformtesten sier at registeroppslaget bruker den normaliserte stien, at en stopp-rute ikke utestenges av ikke-kanoniske former, og at en effekt-rute ikke slipper gjennom dem", () => {

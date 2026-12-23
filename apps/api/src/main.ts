@@ -1812,7 +1812,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // "executive"-oppgavekø (ConversationEngine sin `tasks.create()`-vei) UTEN
   // noe varsel - samme leksjon som D-180 allerede fastslo for
   // `Watchdog.tick()`, aldri anvendt på DENNE identiske mekanismen.
-  // WP-SECFIX4: med nødbremsen på hopper denne prosessens drener over (`sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes; worker-containeren er IKKE bremset (`SECFIX4b`). Tikket bor i kill-switch-brake.ts (`executiveDrainTick`).
+  // WP-SECFIX4: med nødbremsen på hopper denne prosessens drener over (`sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes; worker-containerens egen drenering er bremset på samme måte (`SECFIX4b`, worker-main.ts) og leser bremsen på nytt FØR hvert nytt claim i en runde, mens denne prosessens `() => worker.drain()` bare leser den ved rundens start (kjent forskjell, runbook §7). Tikket bor i kill-switch-brake.ts (`executiveDrainTick`).
   if (apiDrainsExecutive) setInterval(
     executiveDrainTick(killSwitch, () => worker.drain(), (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
     2_000

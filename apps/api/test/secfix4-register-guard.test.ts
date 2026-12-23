@@ -88,8 +88,8 @@ describe("SECFIX4 register: form og innhold", () => {
     ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
-      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
-      "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep"
+      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
+      "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
     ]);
   });
 
@@ -225,7 +225,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
   });
 
   /**
-   * ALLE .ts-filer under apps/api/src (rekursivt, ikke bare main.ts) unntatt worker-main.ts (egen prosess, DEFERRED i registeret). Jobber som startes INNE i moduler (modules/**) er bare synlige her gjennom api-prosessens egne
+   * ALLE .ts-filer under apps/api/src (rekursivt, ikke bare main.ts) unntatt worker-main.ts (egen prosess; den skannes like strengt av `secfix4-worker-register-guard`). Jobber som startes INNE i moduler (modules/**) er bare synlige her gjennom api-prosessens egne
    * start-kall (f.eks. `startVisionPoller` i vision-runtime.ts); modulene skannes ikke (runbook §5).
    */
   const apiSources = (): string[] => {
@@ -312,8 +312,10 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     expect(runtime).toMatch(/killSwitch\.isActiveDurable\(\)[\s\S]{0,200}isFrozenDurable\("home-assistant"\)[\s\S]{0,200}isRevokedDurable\("JARVIS_HA_TOKEN"\)/);
   });
 
-  it("worker-main.ts er eksplisitt utenfor omfang og står som DEFERRED i registeret", () => {
-    expect(REGISTER.deferred.some((d) => d.item.includes("worker-main.ts") && d.status === "DEFERRED")).toBe(true);
+  it("worker-main.ts er utenfor denne skanningen fordi den har sin egen vakt (secfix4-worker-register-guard); den står ikke lenger som DEFERRED, og registeret har oppføringer for den", () => {
+    expect(REGISTER.deferred.some((d) => d.item.includes("worker-main.ts") && d.status === "DEFERRED")).toBe(false);
+    expect(REGISTER.jobs.filter((j) => j.file === "apps/api/src/worker-main.ts").length).toBeGreaterThanOrEqual(4);
+    expect(existsSync(join(ROOT, "apps/api/test/secfix4-worker-register-guard.test.ts"))).toBe(true);
   });
 });
 

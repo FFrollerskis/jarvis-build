@@ -66,8 +66,8 @@ describe("SECFIX4 register: streng parser", () => {
     };
     expect(reg.routes.size).toBe(134);
     expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 9, read: 47, guarded: 31, inbound: 9, exempt: 9 });
-    expect(reg.jobs.size).toBe(47);
-    expect(count(reg.jobs)).toEqual({ effect: 11, guarded: 11, config: 11, stop: 8, exempt: 5, read: 1 });
+    expect(reg.jobs.size).toBe(51); // 47 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
+    expect(count(reg.jobs)).toEqual({ effect: 13, guarded: 11, config: 11, stop: 8, exempt: 7, read: 1 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)
   });
 

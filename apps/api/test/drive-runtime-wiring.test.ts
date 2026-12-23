@@ -342,11 +342,12 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
     expect(body).toMatch(/\.catch\(onError\)/);
   });
 
-  it("worker-main.ts sin tilsvarende løkke er UENDRET (samme logging-mønster, ALDRI unref - egen dedikert prosess)", () => {
-    const callIdx = workerSource.indexOf("worker\n      .drain()");
+  it("worker-main.ts sin tilsvarende løkke har SAMME logging-mønster (ALDRI unref - egen dedikert prosess); fra SECFIX4b bygges tikket av executiveDrainTick, som gir en feil videre til en onError som logger via console.error", () => {
+    const callIdx = workerSource.indexOf("worker.drain(undefined, mayContinue)");
     expect(callIdx).toBeGreaterThan(-1);
-    const block = workerSource.slice(workerSource.lastIndexOf("setInterval(", callIdx), workerSource.indexOf(");", callIdx) + 2);
-    expect(block).toMatch(/\.catch\(\(err\)\s*=>\s*console\.error\(/);
+    const block = workerSource.slice(workerSource.lastIndexOf("setInterval(", callIdx), workerSource.indexOf("2_000", callIdx) + "2_000".length + 3);
+    expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(mayContinue\)\s*=>\s*worker\.drain\(undefined,\s*mayContinue\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).not.toContain(".unref()");
   });
