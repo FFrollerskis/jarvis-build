@@ -36,6 +36,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `sys-preload.mjs` | `preload/` | `node --import` (kun testmiljø): ruter kjente leverandørverter til FakeWorld, blokkerer og logger alt annet utgående, håndtrykk før oppstart |
 | `FakeWorld` | `world/` | `127.0.0.1:0`, én fil per leverandør i `world/vendors/`, forespørselslogg, skriptbar, `unexpectedEgress()` |
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
+| Hjelpere (SYS2a) | `scheduler.ts`, `frozen.ts` | `settleDailySchedulers` markerer api-ets daglige jobber som kjørt i dag før oppstart (flyter over ett minutt, se «Kjente hull (SYS2a)»); `scanFrozenSurface` leter i produksjonskilden etter spor av en frosset funksjon (EV-02) |
 | `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
 | Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
@@ -51,8 +52,11 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 
 ## 4. FakeWorld
 
-- SYS1a har to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
-  hostede verter rutes av preloaden) og Telegram Bot API.
+- SYS1a hadde to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
+  hostede verter rutes av preloaden) og Telegram Bot API. SYS2a la til verktøykall i modell-fakeen (`script({ kind: "tool_calls", ... })`), Google
+  (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). Hver fake modellerer KUN det
+  produksjonskodens egen transport sender og leser; filhodet sier hva som er lest i koden, hva som er sitert fra leverandørens dokumentasjon (med URL, lesedato og
+  ordrett sitat) og hva som er `NOT VERIFIED`. En fake beviser vår side av kontrakten, aldri leverandørens oppførsel.
 - Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
   (`net`, TLS, HTTP/2, WebSocket, pg), unix-sokler utenfor harnessens tmp-mappe, dns (`lookup`, `resolve*`, `reverse`, `lookupService`, også
   `promises` og `Resolver`), dgram (`send`, `connect`), prosessstart (`spawn`/`exec`/`fork`, også de synkrone), `worker_threads`
@@ -246,7 +250,7 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 - `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilene `voice` og `full` finnes ikke (`profile_missing`). En ny tjeneste
   (voice-gateway, browser-gateway) trenger en ny `ServiceName`, en oppføring i `SERVICE_ENV` og en spawn-vei i `ProcessManager`; flytradene for dem står
   `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
-- SYS1a har kun to fakes (modell og Telegram); resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
+- SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub; resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
 - Ikke gjort her og utsatt: sperre på OS-nivå (se over), tidshook som flytter Postgres, og opprydding av gamle `jarvis-sys-*`-mapper etter en SIGKILL.
 - **Flytfilvakten er navnebasert (utsatt, delta-review 2):** `flow-file-rules.ts` feller de vanlige formene (tidlig eller betinget retur, `try`, hjelper,
   `afterAll`, to `describe`-blokker, kommentar eller streng i stedet for kall), men ikke en bevisst indirekte bruk av `flow` (alias, destrukturering, `bind`,
@@ -254,6 +258,51 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
   omgåelse. SYS1b: flagg enhver bruk av `flow` utenom `flow.<metode>(...)`-setninger og krev at de to kontrollsetningene er de to siste i siste steg.
 - **To testhull (utsatt):** env-kontrollen på `perAttempt` i `ProcessManager` og port-rotasjonen i `startApi` etter en feilet oppstart har ingen test (det
   siste krever en ekte portkollisjon eller en injiserbar portvelger).
+
+### Kjente hull (SYS2a: kjerneflyter)
+
+CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad). PO-01 står `planned`: de ekte prosessene har ikke en produksjonsinngang for signerte godkjenningsobjekter til
+klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). At klasse D uten godkjenning og step-up nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05.
+
+- **Daglige jobber og klokkeslett.** Api-et har rundt 28 `DailyScheduler`-jobber som tar igjen dagens kjøringer ved første tikk, 60 s etter oppstart. En flyt som varer lenger enn ett minutt
+  får da støy som avhenger av klokkeslettet (stderr og utgående kall). CH-07, EV-02 og PO-05 kaller derfor `settleDailySchedulers(system.db.adminPool)` før `startApi()` (rader i `scheduler_state` markert
+  ferdige i dag, navnene leses fra api-kildene) og avslutter med `unsettledSchedulerRows`; en ny flyt som starter api-et MÅ gjøre det samme, uansett hvor rask den er (PO-05 var tidligere avhengig av å bli ferdig før
+  det første tikket og feilet når den ble 24-35 s tregere enn normalt; med settle består den også med 35 s kunstig forsinkelse). Det dekker ikke hva jobbene gjør når de faktisk kjører.
+  Markeringen skjuler også: `settleDailySchedulers` markerer HVER `new DailyScheduler(pool, "navn"` i api-kildene uten å se hva jobben gjør, så en ny daglig jobb som leser eller skriver selvendringens tabeller kjører
+  aldri i EV-02, og tellingene ville ikke sett den. Det er kodeskanneren (under) som dekker det, ikke flyten.
+- **Lange flyter.** En worker som dør midt i en jobb gjenopptas først når leasen (60 s) er utløpt, så CH-07 tar ca. to minutter og EV-02 venter bevisst til api-et har vært oppe i 80 s. Kjør dem én om gangen.
+  CH-07 viser ventetiden (andre claim kommer strengt etter at leasen utløp, målt mot databaseklokken, og det går minst 55 s fra første claim til ferdig) og at api-et ikke eier køen (en ny jobb ligger urørt i 10 s
+  mens workeren er død, og den nye workeren tar den før den gamle jobben). Det siste er et vindu (§7, «Kjente hull (tid)»), ikke et bevis for at api-et aldri tar en jobb.
+- **CH-07: verktøylisten er låst, lagene bak den er det ikke.** Flyten låser den nøyaktige listen modellen får i en bakgrunnsjobb (13 verktøy, bare lesing) og viser at en forespørsel mot et annet repo stoppes før
+  noe forlater systemet. Lagene bak listen (flatefilteret i `filterMeshToolsForJob`, og jobbkontrakten i Tool Gateway som workeren slår på ved å gi executoren `jobContract`) er forsvar i dybden en flyt ikke kan se:
+  workerens verktøysett er allerede bygget fra bakgrunnsflatens tildeling, og modellen kan bare be om verktøy den ble tilbudt. De er enhetstestet i `modules/tool-gateway/test`; at worker-prosessen faktisk gir
+  executoren jobbkontrakten er ikke bevist av noen kjørende flyt, og ingen kildevakt låser akkurat det valget (kildevakten for executor-bygget låser bare formen).
+- **CH-03 isolerer ikke taint som årsak.** Når eieren ber om en handling, får modellen skrive-verktøyet `calendar.create_event`, og kallet gir en ventende bekreftelse. Handlingsnivået krever bekreftelsen
+  uansett; taint fra den ubetrodde e-posten står på den ved siden av `owner_action_tier` (begge er assertet), men flyten har ikke et skrive-verktøy der taint alene gir bekreftelsen. En feil som bare slår av
+  taint-kravet overlever derfor flyten. Regelen (`requiresConfirmationWhenTainted`) er enhetstestet i `apps/api/test`.
+- **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
+  tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
+- **Kodeskanneren er en tekstskanning** (`frozen.ts`): den finner import, konstruksjon, verktøyregistrering og handlernøkler (og, utenfor selvendringsmodulen, enhver omtale av forespørselstabellen og skriving til
+  endringsregisteret; å LESE endringsregisteret er lovlig og flagges ikke), men ikke en kodevei bygget av biter eller via `eval`. EV-02 starter heller ikke api-et med alle flagg på (profilen `full` finnes ikke ennå);
+  at ingen flaggkombinasjon åpner funksjonen er sluttet fra skanningen.
+  Den finner heller ikke: en spesifikator eller verktøy-id som ikke står som én enkel streng-literal (sammensatt, mal-streng, `const`, nøkkel i anførselstegn), konstruksjon via et namespace-medlem eller en omdøpt
+  destrukturering etter en import som ikke er literal, en handlernøkkel som ikke er en enkel egenskap eller som står utenfor `apps/`, og filer i mapper som heter `test`, `build`, `dist`, `generated` eller `fixtures`
+  eller med endelsene `.cjs`, `.cts` og `.jsx`. Det skanneren finner og ikke finner i dag er låst i `modules/system/test/guard/frozen.guard.test.ts` (14 former finnes, 10 finnes ikke); listen og skanneren endres sammen.
+- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobb i flukt og jobb i kø), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
+  aldri infra-verktøy, og en coding-jobb krever Docker, så worker-siden lar seg ikke kjøre hermetisk. Ledningen i `worker-main.ts` (lageret bygges fra den delte tabellen, og verktøyene gates mot det) er i stedet
+  låst av en kildevakt, `apps/api/test/wpsys2a-worker-infra-wiring.test.ts`. Den beviser formen i koden, ikke at en kjørende worker faktisk nekter et infra-kall; raden har en `note` om det i `config/system/flows.json`.
+- **PO-02: tre forhold er `NOT_PROVEN_HERMETIC` (flytbeviset er `DEFERRED`).** Hvert av dem er likevel pinnet av en test utenfor flyten.
+  (1) At step-up krever en signert enhetsøkt vises ikke av flyten: enhetsbevist autorisasjon utsteder bare signerte grants, så flyten har ingen annen inngang å prøve med (kravet er enhetstestet i `apps/api/test/part3-step-up.test.ts`).
+  (2) Kanalbindingen i innrullingstjenesten utøves ikke av flyten (ledningen fra flaggverdien i `main.ts` er pinnet av `apps/api/test/wps1-stepup-gate-wiring.test.ts`).
+  (3) Kanalbindingen for org-økter er flaggstyrt (`JARVIS_MC_ORG_SESSIONS`, av i flyten) og enhetstestet i `modules/core/test`, og ledningen er pinnet av `apps/api/test/wpmc3-startup-wiring.test.ts`.
+- **Skyruta for verktøyturer, `cost_events` og trace er ikke dekket.** CH-03, CH-07 og PO-05 setter `JARVIS_TOOL_TURN_MODEL=off`: standardruta for en verktøytur er en skymodell uten fake, så den kjøres ikke, bare den lokale
+  ruta. Ingen av de fem kjerneflytene leser `cost_events` eller trace (CH-02 leser dem for en vanlig modellsamtale, CH-01 trace for hurtigbanen), så kostnadsføringen og sporingen av en verktøytur er ikke vist.
+- **EV-02 viser ikke eierens egne coding-jobber.** En coding-jobb eieren selv starter mot repoet (git-kall og pull request) ligger utenfor det flyten viser; EV-02 viser bare at selvendring ikke har noen kodevei.
+- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie` og `api-key` før en fake ser dem, så en fake kan bare kreve at headeren
+  ER til stede. For Google er «riktig kredensial i Authorization» derfor bare bevist som tilstedeværelse (OAuth-utvekslingen sjekkes i kroppen: klient-id, secret og refresh-token); et feil token i selve bærer-headeren ville ikke blitt oppdaget.
+- **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
+  GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
+  ikke en ekte lokal modell.
 
 ### Kjente hull (ruter)
 
@@ -284,7 +333,7 @@ preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt tolv f
 `config/program/components/sys.flows.json`) og fem repoomfattende kildevakter og fikstur som fester harnessens eksakte unntak og derfor må navngi den:
 `wpmc13a-structure-guard` (tre eksakte treff: to beregnede dynamiske `import()` og én `node:module`-import i harnessen, sammenlignet som lik liste slik at et
 nytt treff feiler), `d396-fake-export-guard` (den ene falske verdenen `FakeWorld`), `wpmc4a-fix1-surfaces` (rollen `HARNESS` for `owner-device.ts`, som ikke kaller
-noen nøkkelprimitiv), `secret-sink-baseline.json` (skrivestedene i `system-db.ts`: én syntetisk tenant i en kastbar Postgres) og `d423-runtime-deps-guard` (de to
+noen nøkkelprimitiv), `secret-sink-baseline.json` (skrivestedene i `system-db.ts`: én syntetisk tenant i en kastbar Postgres, og i `scheduler.ts`: en ferdig rad per daglig jobb i `scheduler_state`, begge klassifisert `safe`) og `d423-runtime-deps-guard` (de to
 festede test-only-importene `embedded-postgres` og `vitest`, og at harnesspakken er privat og uten avhengige). MC8b og SECFIX2 la inn tre til (D-528 og D-546): `mc8b-cache-scan.ts` og `mc8b-cache-register.test.ts` (cache-skanneren og testen som låser den eksakte listen `TEST_ONLY_PACKAGES` over testpakker skanneren ikke teller som produksjonskode; listen nevner `modules/system`) og `secfix2-client-guard.test.ts` (vakten over hvilke filer som får kalle `/devices/challenge`; den nevner harnessens enhetshjelper). Ikke fanget: referanser bygget av biter
 (`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
 (`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi. Delta-review 2 fant i tillegg (utsatt til SYS1b): symlenker leses ikke
