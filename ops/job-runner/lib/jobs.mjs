@@ -358,7 +358,7 @@ export class JobManager {
     // Foreldrene leses fra commit-objektene, ikke fra filer agenten kan skrive i `.git`: grafinfo og avgrensningsfilen (`GIT_GRAPH_ENV`, satt her av runneren selv; env-allow-listen gjelder kun API-et) og commit-graph-filen.
     const created = await this.docker.execIn(job.containerName, {
       argv: [
-        "git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
+        "git", "--no-replace-objects", "-c", "core.useReplaceRefs=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
         "bundle", "create", "-", `${job.baseSha}..HEAD`
       ],
       env: { ...GIT_GRAPH_ENV }, timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxBundleBytes + 1, cancel: job.cancel

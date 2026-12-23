@@ -496,7 +496,7 @@ describe("H: bundle-trinnene (A-F10: mutanter M10, M46)", () => {
     h.fake.state.onExec = ({ argv, env }) => { if (argv.includes("bundle")) seen = { argv, env }; return undefined; };
     expect((await publish(h, job.job_id)).status).toBe(200);
     expect(seen?.argv).toEqual([
-      "git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
+      "git", "--no-replace-objects", "-c", "core.useReplaceRefs=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
       "bundle", "create", "-", `${job.head_sha}..HEAD`
     ]);
     expect(seen?.env).toEqual({ GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" });
@@ -504,7 +504,9 @@ describe("H: bundle-trinnene (A-F10: mutanter M10, M46)", () => {
 
   it.each([
     ["lokal grafinfo", "mkdir -p .git/info && printf '%s %s\\n' \"$(git rev-parse HEAD~1)\" \"$(git rev-parse HEAD~3)\" > .git/info/grafts"],
-    ["avgrensningsfil", "git rev-parse HEAD~1 > .git/shallow"]
+    ["avgrensningsfil", "git rev-parse HEAD~1 > .git/shallow"],
+    // Eldre git (vist med 2.34) lar denne nøkkelen overstyre `--no-replace-objects`; med nyere git virker ikke raden alene uten flagget.
+    ["erstatningsreferanse slått på i repoets konfig", "git replace \"$(git rev-parse HEAD~1)\" \"$(git commit-tree \"$(git rev-parse 'HEAD~1^{tree}')\" -p \"$(git rev-parse HEAD~3)\" -m A)\" && git config core.useReplaceRefs true"]
   ])("graf-tilstand i arbeidskopien (%s) endrer ikke det som publiseres: foreldrene leses fra commit-objektene", async (_name, write) => {
     const h = await harness();
     const origin = h.origins["owner/repo"].dir;
