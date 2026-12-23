@@ -15,7 +15,8 @@ import { HELD_PURGE_EVERY_MS, KnowledgeSyncRunner, type KnowledgeSyncRunnerDeps 
 
 /**
  * WP-SECFIX4b: oppbevaring (`retention_days`) mens porten `shouldRun` er stengt (i drift: nødbremsen på eller ulesbar). Sletting av utløpt innhold er ikke en utadrettet effekt, så den kjører likevel - KUN mot databasen: ingen kildebygging,
- * ingen `preflight`, ingen synk, ingen embeddinger og ingen modellpass. Med porten åpen er alt som før (én sletting per synk, aldri to). Ekte Postgres som app-rolle, ekte synk og ekte oppbevaringstjeneste.
+ * ingen `preflight`, ingen synk, ingen embeddinger og ingen modellpass. Med porten åpen er alt som før (én sletting per synk, aldri to). Hver kildes sletting går for seg: en som henger stanser ingen andre kilder, og bare den kilden hoppes over av
+ * synken til den er ferdig. Ekte Postgres som app-rolle, ekte synk og ekte oppbevaringstjeneste.
  */
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
@@ -77,6 +78,8 @@ interface Rig {
   gate: { fn: () => Promise<boolean> };
   logs: Array<Record<string, unknown>>;
   calls: { build: number; preflight: number };
+  /** Id-ene til kildene som faktisk ble bygget for synk, i rekkefølge. */
+  built: string[];
 }
 
 /** En løper med en port testen styrer, og tellere for alt som kan nå utenfor databasen. */
@@ -91,9 +94,10 @@ async function rig(entries: Array<{ id: string; retention_days?: number; sync_in
   const gate = { fn: async (): Promise<boolean> => true };
   const logs: Array<Record<string, unknown>> = [];
   const calls = { build: 0, preflight: 0 };
+  const built: string[] = [];
   const runner = new KnowledgeSyncRunner({
     pool: appPool, embeddings: embedding, sources, identityFor,
-    buildSource: (source, identity) => { calls.build += 1; return registry.build(source.config.tenant_id, source.memory_space, source.id, { identity }); },
+    buildSource: (source, identity) => { calls.build += 1; built.push(source.id); return registry.build(source.config.tenant_id, source.memory_space, source.id, { identity }); },
     preflight: async () => { calls.preflight += 1; return null; },
     shouldRun: () => gate.fn(),
     now: () => clock.now,
@@ -103,7 +107,7 @@ async function rig(entries: Array<{ id: string; retention_days?: number; sync_in
   });
   runner.start(); // seeder tidsplanen; tidtakeren stoppes, testen kaller tick() selv
   runner.stop();
-  return { runner, clock, gate, logs, calls };
+  return { runner, clock, gate, logs, calls, built };
 }
 
 const run = async (r: Rig): Promise<void> => { await r.runner.tick(); await r.runner.idle(); };
@@ -114,6 +118,31 @@ const countRows = async (table: "knowledge_documents" | "knowledge_embeddings", 
   return ((await adminPool.query(sql, [TENANT, sourceId])).rows[0] as { n: number }).n;
 };
 const ticks = (r: Rig): void => { r.clock.now = new Date(r.clock.now.getTime() + 40 * DAY); };
+
+/** Løftet er ferdig innen `ms`? (`false` = det henger fortsatt.) */
+const settles = (promise: Promise<unknown>, ms: number): Promise<boolean> =>
+  Promise.race([promise.then(() => true, () => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms))]);
+
+async function until(condition: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error("condition_not_met");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** Første kall til oppbevaringstjenesten blir stående til `release()`; senere kall går til den ekte. */
+function hungPurge() {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const spy = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementationOnce(async () => {
+    await held;
+    return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
+  });
+  return { spy, release: (): void => release() };
+}
+
+const statusOf = (r: Rig, id: string) => r.runner.status().find((s) => s.id === id)!;
 
 describe("SECFIX4b oppbevaring med stengt port: utløpt innhold slettes, ingenting annet skjer", () => {
   it.each([
@@ -164,6 +193,16 @@ describe("SECFIX4b oppbevaring med stengt port: utløpt innhold slettes, ingenti
     expect(HELD_PURGE_EVERY_MS).toBe(30 * 60_000);
   }, 30_000);
 
+  it("hver kilde har sin egen frist: 10 dager gamle dokumenter overlever en stengt runde mot frist 30 og slettes mot frist 7", async () => {
+    const r = await rig([{ id: "ret-30", retention_days: 30 }, { id: "ret-7", retention_days: 7 }]);
+    await run(r); // filene er én dag gamle: begge kildene indekseres
+    r.clock.now = new Date(START + 9 * DAY); // og er nå 10 dager gamle
+    r.gate.fn = async () => false;
+    await run(r);
+    expect([await countRows("knowledge_documents", "ret-30"), await countRows("knowledge_documents", "ret-7")]).toEqual([2, 0]);
+    expect(await countRows("knowledge_embeddings", "ret-30")).toBeGreaterThanOrEqual(2);
+  }, 30_000);
+
   it("«kjør nå» med stengt port gir fortsatt held_back, og sletter ikke noe", async () => {
     const r = await rig([{ id: "ret-runnow", retention_days: 30 }]);
     await run(r);
@@ -190,7 +229,7 @@ describe("SECFIX4b oppbevaring med stengt port: utløpt innhold slettes, ingenti
   }, 30_000);
 });
 
-describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting og ingen kappløp", () => {
+describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting, ingen kappløp, og en hengende sletting stanser bare sin egen kilde", () => {
   it("med porten åpen kalles slettingen nøyaktig ÉN gang per synk (den i synken); tikk uten forfalt kilde sletter ikke", async () => {
     const r = await rig([{ id: "ret-open", retention_days: 30, sync_interval_minutes: 60 }]);
     const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
@@ -218,50 +257,122 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting og
     expect(purge, "synken sletter selv etterpå").toHaveBeenCalledTimes(1);
   }, 30_000);
 
-  it("«kjør nå» venter også på en pågående sletting før den synker", async () => {
-    const r = await rig([{ id: "ret-race-now", retention_days: 30 }]);
+  it("en sletting som henger på en radlås stanser bare SIN kilde: de andre slettes og synkes, «kjør nå» svarer straks, og kilden synkes når låsen slippes", async () => {
+    const r = await rig([{ id: "hang-a", retention_days: 30 }, { id: "hang-b", sync_interval_minutes: 60 }, { id: "hang-c", retention_days: 30 }], { maxConcurrent: 3 });
     await run(r);
+    expect([await countRows("knowledge_documents", "hang-a"), await countRows("knowledge_documents", "hang-b"), await countRows("knowledge_documents", "hang-c")]).toEqual([2, 2, 2]);
+    const lastRunA = statusOf(r, "hang-a").last_run_at;
     ticks(r);
-    r.gate.fn = async () => false;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementationOnce(async () => {
-      await held;
-      return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
-    });
-    await r.runner.tick();
-    r.gate.fn = async () => true;
-    const builtBefore = r.calls.build;
-    const manual = r.runner.runNow("ret-race-now");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(r.calls.build, "«kjør nå» har ikke startet synken mens slettingen pågår").toBe(builtBefore);
-    release();
-    expect((await manual).status).toBe("synced");
-    expect(r.calls.build).toBe(builtBefore + 1);
+    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired");
+    const synced = (id: string): boolean => statusOf(r, id).last_run_at === r.clock.now.toISOString();
+    const locker = await adminPool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT 1 FROM knowledge_documents WHERE tenant_id = $1 AND source_instance_id = 'hang-a' FOR UPDATE", [TENANT]);
+      r.gate.fn = async () => false;
+      await r.runner.tick(); // stengt: hver kildes sletting startes for seg; A blir stående på låsen
+      await until(async () => (await countRows("knowledge_documents", "hang-c")) === 0);
+      expect(await countRows("knowledge_documents", "hang-a"), "A henger fortsatt på låsen").toBe(2);
+
+      r.gate.fn = async () => true; // bremsen av
+      r.built.length = 0;
+      expect(await settles(r.runner.tick(), 5_000), "tikket venter ikke på slettingen av A").toBe(true);
+      await until(() => synced("hang-b") && synced("hang-c"));
+      expect([...r.built].sort()).toEqual(["hang-b", "hang-c"]);
+
+      r.built.length = 0;
+      r.clock.now = new Date(r.clock.now.getTime() + 70 * 60_000); // B er forfalt igjen, A er fortsatt under sletting
+      expect(await settles(r.runner.tick(), 5_000)).toBe(true);
+      await until(() => synced("hang-b"));
+      expect(r.built).not.toContain("hang-a");
+      expect(statusOf(r, "hang-a").last_run_at, "A er ikke kjørt mens den slettes").toBe(lastRunA);
+
+      r.gate.fn = () => new Promise<boolean>(() => undefined); // porten svarer aldri: «kjør nå» skal likevel svare straks
+      const manual = r.runner.runNow("hang-a");
+      expect(await settles(manual, 2_000)).toBe(true);
+      expect(await manual).toEqual({ status: "skipped", reason: "purge_in_progress" });
+      r.gate.fn = async () => true;
+    } finally {
+      await locker.query("ROLLBACK");
+      locker.release();
+    }
+    await until(async () => (await countRows("knowledge_documents", "hang-a")) === 0); // slettingen fullfører
+    await r.runner.idle();
+    r.built.length = 0;
+    await run(r);
+    expect(r.built).toContain("hang-a");
+    expect(purge.mock.calls.filter((c) => c[2].source_instance_id === "hang-a"), "slettingen under låsen og synkens egen etterpå").toHaveLength(2);
+  }, 60_000);
+
+  it("starter en sletting mens «kjør nå» spør porten, synkes ikke kilden (purge_in_progress)", async () => {
+    const r = await rig([{ id: "ret-gate-race", retention_days: 30 }]);
+    const hung = hungPurge();
+    let answer: (allowed: boolean) => void = () => undefined;
+    const slow = new Promise<boolean>((resolve) => { answer = resolve; });
+    let asked = 0;
+    r.gate.fn = () => { asked += 1; return asked === 1 ? slow : Promise.resolve(false); };
+    const manual = r.runner.runNow("ret-gate-race"); // porten er spurt, svaret kommer ikke ennå
+    await r.runner.tick(); // en stengt runde imellom starter slettingen
+    expect(hung.spy).toHaveBeenCalledTimes(1);
+    answer(true);
+    expect(await manual).toEqual({ status: "skipped", reason: "purge_in_progress" });
+    expect(r.built).toEqual([]);
+    hung.release();
     await r.runner.idle();
   }, 30_000);
 
-  it("åpner porten mens en sletting pågår, venter synken til slettingen er ferdig", async () => {
-    const r = await rig([{ id: "ret-race", retention_days: 30 }]);
-    await run(r);
-    ticks(r);
+  it("en stengt runde mens løkka venter på databasen gjør at kilden som nå slettes ikke startes", async () => {
+    const r = await rig([{ id: "ret-mid-tick", retention_days: 30 }]);
+    let releaseDb: () => void = () => undefined;
+    const heldDb = new Promise<void>((resolve) => { releaseDb = resolve; });
+    const lastSynced = vi.spyOn(KnowledgeSyncRunner.prototype as unknown as { lastSyncedAt: (source: ConfiguredKnowledgeSource) => Promise<Date | null> }, "lastSyncedAt").mockImplementationOnce(async () => { await heldDb; return null; });
+    const hung = hungPurge();
+    const first = r.runner.tick(); // porten åpen: kilden er forfalt, løkka venter på databasen
+    await until(() => lastSynced.mock.calls.length === 1);
     r.gate.fn = async () => false;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const purge = vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementationOnce(async () => {
-      await held;
-      return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
-    });
-    await r.runner.tick(); // stengt: slettingen starter og blir stående
-    expect(purge).toHaveBeenCalledTimes(1);
-    r.gate.fn = async () => true;
-    const builtBefore = r.calls.build;
-    const next = r.runner.tick();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(r.calls.build, "synken er ikke startet mens slettingen pågår").toBe(builtBefore);
-    release();
-    await next;
+    await r.runner.tick(); // stengt: slettingen av SAMME kilde starter
+    expect(hung.spy).toHaveBeenCalledTimes(1);
+    releaseDb();
+    await first;
+    expect(r.built).toEqual([]);
+    hung.release();
     await r.runner.idle();
-    expect(r.calls.build, "og starter så i samme tikk").toBe(builtBefore + 1);
+    r.gate.fn = async () => true;
+    await run(r);
+    expect(r.built).toEqual(["ret-mid-tick"]);
+  }, 30_000);
+
+  it("en sletting som varer lenger enn sourceTimeoutMs logges én gang (lukket kode), idle() venter ikke lenger, og kilden synkes ikke før slettingen er ferdig", async () => {
+    const r = await rig([{ id: "ret-slow", retention_days: 30 }], { sourceTimeoutMs: 1_000 });
+    const hung = hungPurge();
+    r.gate.fn = async () => false;
+    await r.runner.tick();
+    const idle = r.runner.idle();
+    expect(await settles(idle, 200), "idle() venter så lenge slettingen er innenfor fristen").toBe(false);
+    expect(await settles(idle, 10_000), "og ikke lenger etter den").toBe(true);
+    expect(r.logs.filter((l) => l["msg"] === "knowledge_source_purge_overdue")).toEqual([
+      { msg: "knowledge_source_purge_overdue", source_id: "ret-slow", kind: "filesystem", memory_space: "personal", after_ms: 1_000 }
+    ]);
+    r.gate.fn = async () => true;
+    await run(r);
+    expect(r.built, "kilden slettes fortsatt: ingen synk").toEqual([]);
+    r.gate.fn = async () => false;
+    r.clock.now = new Date(r.clock.now.getTime() + HELD_PURGE_EVERY_MS);
+    await run(r);
+    expect(hung.spy, "ingen ny sletting oppå den hengende").toHaveBeenCalledTimes(1);
+    hung.release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    r.gate.fn = async () => true;
+    await run(r);
+    expect(r.built).toEqual(["ret-slow"]);
+  }, 30_000);
+
+  it("en sletting som er ferdig i tide gir ingen forsinkelseslogg (tidtakeren ryddes)", async () => {
+    const r = await rig([{ id: "ret-quick", retention_days: 30 }], { sourceTimeoutMs: 300 });
+    vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockResolvedValue({ documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 });
+    r.gate.fn = async () => false;
+    await run(r);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(r.logs).toEqual([]);
   }, 30_000);
 });

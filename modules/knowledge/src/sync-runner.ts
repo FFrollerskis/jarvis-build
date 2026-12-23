@@ -17,6 +17,7 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *  - `preflight` (f.eks. «ligger den sanne roten fortsatt innenfor allowlisten», «finnes Drive-credentialen») avgjør FØR hver synk om kilden kan kjøres nå. En kilde som ikke kan det hoppes over (loggført,
  *    prøves igjen neste runde) - aldri en synk som kan se ut som «alt er slettet».
  *  - Ingen overlapp: en kilde som fortsatt synkes startes ikke på nytt, og høyst `maxConcurrent` kilder går samtidig (Drive er tregt av hensyn til API-begrenseren og skal ikke blokkere lokale kilder).
+ *    En kilde hvis utløpte innhold slettes (se under) synkes heller ikke samtidig.
  *  - Omstart: tidsplanen holdes kun i minnet, men den PLANLAGTE første synken etter en omstart hoppes over når kilden ble synket innenfor intervallet (siste `last_synced_at` i databasen) - en worker som
  *    oppdateres/starter flere ganger skal ikke skanne hele Drive på nytt hver gang (API-kvoten). `runNow` kjører alltid.
  *  - En feil i én kilde (eller i oppbevarings-/modellpasset) stopper aldri de andre eller løkka; ved feil prøves kilden igjen etter høyst 30 minutter.
@@ -24,6 +25,9 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *  - WP-SECFIX4b: `shouldRun` er en valgfri port (utelatt = alltid) som worker-main kobler til nødbremsen: stengt port = ingen kilde starter i den runden, og kildene tas igjen på første tikk etter at porten åpner. En synk som allerede kjører stoppes ikke.
  *    Oppbevaringsslettingen (`retention_days`) kjører LIKEVEL med stengt port: sletting av utløpt innhold reduserer risiko og berører ingen tredjepart. Den bruker kun databasen (ingen kildebygging, `preflight`, synk, embeddinger eller modellpass),
  *    og kjører straks ved første stengte runde, deretter høyst hvert `HELD_PURGE_EVERY_MS` (30 min) så lenge porten er stengt.
+ *    Hver kildes sletting går for seg, så en sletting som henger (radlås, død tilkobling) stanser ingen andre kilder. Mens den pågår hopper løkka og `runNow` (`purge_in_progress`) over KUN den kilden. Varer den lenger enn `sourceTimeoutMs`,
+ *    logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes (den holder en tilkobling, og kilden synkes ikke før den er ferdig), og en synk vakthunden har gitt opp regnes ikke som pågående,
+ *    så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
  */
 export type SyncRunOutcome =
   | { status: "skipped"; reason: string }
@@ -58,7 +62,7 @@ export interface KnowledgeSyncRunnerDeps {
    */
   sourceTimeoutMs?: number | undefined;
   /**
-   * WP-SECFIX4b: valgfri port for «kjør denne runden?» (worker-main kobler den til nødbremsen via `underBrake`). Spørres ÉN gang ved starten av hvert `tick()` og før `runNow`; utelatt = alltid (uendret atferd for alle andre bruk).
+   * WP-SECFIX4b: valgfri port for «kjør denne runden?» (worker-main kobler den til nødbremsen via `underBrake`). Spørres ÉN gang ved starten av hvert `tick()` og før `runNow` (ikke for en kilde under sletting); utelatt = alltid (uendret atferd for alle andre bruk).
    * Svarer porten ikke nøyaktig `true` (`false`, et annet svar, en feil eller en synkron kast), starter INGEN kilde i denne runden (fail closed): tidsplanen røres ikke, så kildene er fortsatt forfalt og tas igjen på første tikk etter at
    * porten åpner (uten omstart). Kun sletting av utløpt innhold (`retention_days`) kjører da (se klassens hode). Porten må selv ha en frist (`underBrake` har det). Den avbryter ikke en synk som allerede kjører. Modulen kjenner ikke bremsen:
    * den får bare en funksjon.
@@ -90,8 +94,9 @@ export class KnowledgeSyncRunner {
   /** Kilder der «synket nylig»-sjekken mot databasen er gjort (høyst én gang per kilde per oppstart). */
   private readonly resumeChecked = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
-  /** Sletting av utløpt innhold mens porten er stengt: høyst én kjøring om gangen, og tidligste tidspunkt for neste. */
-  private heldPurge: Promise<void> | undefined;
+  /** Kilder med en sletting av utløpt innhold i gang (stengt port). Løkka hopper over KUN dem. Verdien løses når slettingen er ferdig ELLER fristen er ute (det `idle()` venter på); nøkkelen fjernes først når slettingen faktisk er ferdig. */
+  private readonly purging = new Map<string, Promise<void>>();
+  /** Tidligste tidspunkt for neste runde med slettinger mens porten er stengt. */
   private heldPurgeNotBefore = 0;
   private readonly clock: () => Date;
   private readonly log: (entry: Record<string, unknown>) => void;
@@ -135,9 +140,16 @@ export class KnowledgeSyncRunner {
     return `${source.id}\u0000${source.memory_space}`;
   }
 
+  private purgeKeyOf(source: ConfiguredKnowledgeSource): string {
+    return `${source.config.tenant_id}\u0000${this.keyOf(source)}`; // tenant først (cache-registeret: SCOPE_KEYED)
+  }
+
+  private isPurging(source: ConfiguredKnowledgeSource): boolean {
+    return this.purging.has(this.purgeKeyOf(source));
+  }
+
   /** Starter alle forfalte kilder (opp til samtidighetsgrensen) uten å vente på dem. Bruk `idle()` for å vente. */
   async tick(): Promise<void> {
-    if (this.heldPurge !== undefined) await this.heldPurge; // en synk skal ikke løpe samtidig med en pågående sletting av det samme innholdet
     if (this.deps.shouldRun !== undefined && !(await this.permitted())) {
       this.beginHeldPurge(); // porten er stengt: ingen kilde starter, tidsplanen er urørt (tas igjen når porten åpner), men utløpt innhold slettes
       return;
@@ -146,11 +158,12 @@ export class KnowledgeSyncRunner {
     for (const source of this.deps.sources) {
       if (this.inFlight.size >= this.maxConcurrent) break;
       const key = this.keyOf(source);
-      if (this.inFlight.has(key)) continue;
+      if (this.inFlight.has(key) || this.isPurging(source)) continue; // aldri synk og sletting av samme kilde samtidig
       if ((this.nextDue.get(key) ?? Number.POSITIVE_INFINITY) > now) continue;
       // Første gang kilden er forfalt etter oppstart: ble den allerede synket innenfor intervallet (før omstarten), utsettes den til intervallet er gått.
       await this.deferIfRecentlySynced(source);
-      if ((this.nextDue.get(key) ?? Number.POSITIVE_INFINITY) > now) continue;
+      // (en stengt runde kan ha startet slettingen av kilden mens vi ventet på databasen)
+      if (this.isPurging(source) || (this.nextDue.get(key) ?? Number.POSITIVE_INFINITY) > now) continue;
       void this.launch(source);
     }
   }
@@ -168,29 +181,44 @@ export class KnowledgeSyncRunner {
 
   /**
    * Sletting av utløpt innhold mens porten er stengt. KUN databasen (identitet, rom, kildetype og instans kommer fra den konfigurerte kilden, samme felter synken lagrer under): ingen kildebygging, `preflight`, synk, embeddinger eller modellpass,
-   * og synkens tidsplan røres ikke. En kilde med en synk i gang hoppes over (den sletter selv når den er ferdig). Oppbevaringstjenesten svikter lukket (ugyldig frist = ingen sletting), og en feil stopper ikke de andre kildene.
+   * og synkens tidsplan røres ikke. Hver kildes sletting startes for seg og ventes ikke på her: en kilde med en synk (den sletter selv når den er ferdig) eller en sletting i gang hoppes over. Oppbevaringstjenesten svikter lukket (ugyldig frist = ingen
+   * sletting), og en feil stopper ikke de andre kildene.
    */
   private beginHeldPurge(): void {
-    if (this.heldPurge !== undefined) return;
     const now = this.clock().getTime();
-    const due = this.deps.sources.flatMap((source) => (source.retention_days !== undefined && !this.inFlight.has(this.keyOf(source)) ? [{ source, days: source.retention_days }] : []));
+    const due = this.deps.sources.flatMap((source) =>
+      source.retention_days !== undefined && !this.inFlight.has(this.keyOf(source)) && !this.isPurging(source) ? [{ source, days: source.retention_days }] : []);
     if (due.length === 0 || now < this.heldPurgeNotBefore) return;
     this.heldPurgeNotBefore = now + HELD_PURGE_EVERY_MS;
-    this.heldPurge = this.purgeHeld(due).finally(() => {
-      this.heldPurge = undefined;
+    for (const { source, days } of due) this.startHeldPurge(source, days);
+  }
+
+  /** Én sletting for én kilde. Etter `sourceTimeoutMs` logges den som forsinket og ventes ikke lenger på; den kan ikke avbrytes, så kilden regnes som under sletting til den er ferdig. */
+  private startHeldPurge(source: ConfiguredKnowledgeSource, days: number): void {
+    const tags = { source_id: source.id, kind: source.kind, memory_space: source.memory_space };
+    const tenantKey = this.purgeKeyOf(source);
+    let release: () => void = () => undefined;
+    const waitable = new Promise<void>((resolve) => { release = resolve; });
+    const timer = setTimeout(() => {
+      this.log({ msg: "knowledge_source_purge_overdue", ...tags, after_ms: this.sourceTimeoutMs });
+      release();
+    }, this.sourceTimeoutMs);
+    timer.unref?.();
+    this.purging.set(tenantKey, waitable);
+    void this.purgeOne(source, days, tags).finally(() => {
+      clearTimeout(timer);
+      this.purging.delete(tenantKey);
+      release();
     });
   }
 
-  private async purgeHeld(due: ReadonlyArray<{ source: ConfiguredKnowledgeSource; days: number }>): Promise<void> {
-    for (const { source, days } of due) {
-      const tags = { source_id: source.id, kind: source.kind, memory_space: source.memory_space };
-      try {
-        const ref = { source_type: source.config.source_type, source_instance_id: source.config.source_instance_id };
-        const result = await this.retention.purgeExpired(this.deps.identityFor(source), source.memory_space, ref, days, { now: this.clock() });
-        if (result.documents > 0) this.log({ msg: "knowledge_source_purged_while_held_back", ...tags, purged: result.documents });
-      } catch {
-        this.log({ msg: "knowledge_source_purge_failed", ...tags });
-      }
+  private async purgeOne(source: ConfiguredKnowledgeSource, days: number, tags: Record<string, string>): Promise<void> {
+    try {
+      const ref = { source_type: source.config.source_type, source_instance_id: source.config.source_instance_id };
+      const result = await this.retention.purgeExpired(this.deps.identityFor(source), source.memory_space, ref, days, { now: this.clock() });
+      if (result.documents > 0) this.log({ msg: "knowledge_source_purged_while_held_back", ...tags, purged: result.documents });
+    } catch {
+      this.log({ msg: "knowledge_source_purge_failed", ...tags });
     }
   }
 
@@ -222,20 +250,27 @@ export class KnowledgeSyncRunner {
     });
   }
 
-  /** Venter til alle pågående synker (og en pågående sletting av utløpt innhold) er ferdige. */
+  /** Venter til alle pågående synker og slettinger av utløpt innhold er ferdige. En sletting som har vart lenger enn `sourceTimeoutMs` ventes det ikke på (den går videre i bakgrunnen, se klassens hode). */
   async idle(): Promise<void> {
-    while (this.inFlight.size > 0 || this.heldPurge !== undefined) await Promise.allSettled([...this.inFlight.values(), ...(this.heldPurge === undefined ? [] : [this.heldPurge])]);
+    const awaited = new Set<Promise<unknown>>(); // hvert løfte ventes på én gang: en forsinket sletting (verdien er løst, nøkkelen står) gir ingen runddans
+    for (;;) {
+      const waiting = [...this.inFlight.values(), ...this.purging.values()].filter((promise) => !awaited.has(promise));
+      if (waiting.length === 0) return;
+      for (const promise of waiting) awaited.add(promise);
+      await Promise.allSettled(waiting);
+    }
   }
 
-  /** Kjører én kilde nå (ellers samme vei som løkka). Pågår den allerede, returneres den pågående kjøringen. */
+  /** Kjører én kilde nå (ellers samme vei som løkka). Pågår den allerede, returneres den pågående kjøringen. En kilde under sletting svarer straks `purge_in_progress`; porten spørres sist, rett før synken startes, så svaret er ferskt. */
   runNow(sourceId: string, memorySpace?: string): Promise<SyncRunOutcome> {
     const source = this.deps.sources.find((s) => s.id === sourceId && (memorySpace === undefined || s.memory_space === memorySpace));
     if (source === undefined) return Promise.resolve({ status: "skipped", reason: "unknown_source" });
-    if (this.deps.shouldRun === undefined) return this.launch(source);
-    return this.permitted().then(async (allowed): Promise<SyncRunOutcome> => {
+    if (this.deps.shouldRun === undefined) return this.launch(source); // uten port finnes ingen slettinger her
+    if (this.isPurging(source)) return Promise.resolve({ status: "skipped", reason: "purge_in_progress" });
+    return this.permitted().then((allowed): SyncRunOutcome | Promise<SyncRunOutcome> => {
       if (!allowed) return { status: "skipped", reason: "held_back" };
-      if (this.heldPurge !== undefined) await this.heldPurge; // som i tick(): ikke synk mens utløpt innhold slettes
-      return this.launch(source);
+      // (en stengt runde kan ha startet slettingen av kilden mens porten ble spurt)
+      return this.isPurging(source) ? { status: "skipped", reason: "purge_in_progress" } : this.launch(source);
     });
   }
 
