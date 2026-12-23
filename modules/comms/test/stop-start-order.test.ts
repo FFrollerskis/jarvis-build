@@ -328,7 +328,7 @@ describe("K1: DELETE-vern (avmeldinger og første-mottak kan bare slettes av era
     const receiptKeys = ["twilio:msg:SMreceipt0000000000000000000000001", "twilio:msg:SMreceipt0000000000000000000000002"];
     const countOf = async (sql: string, params: unknown[]): Promise<number> => Number(((await chain.db.admin.query(sql, params)).rows[0] as { n: number }).n);
     const expiredOnDbClock = await countOf("SELECT count(*)::int AS n FROM comms_inbound_receipts WHERE tenant_id = $1 AND retention_until < now()", [TENANT_A]);
-    chain.setNow(new Date("2031-01-01T00:00:00Z"));
+    chain.setNow(new Date(Date.now() + 10 * 365 * 86_400_000));
     try {
       const swept = await chain.store.purgeExpired(TENANT_A, "business");
       expect(swept.receipts).toBe(expiredOnDbClock);
