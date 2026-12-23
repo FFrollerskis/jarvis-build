@@ -264,25 +264,25 @@ describe.skipIf(process.platform === "win32")("prosessopprydding (ekte barnepros
   let serial = 0;
   const pidFile = () => join(dir, `p${++serial}.pid`);
 
-  /** Kjører porten; `abortWhen` = vent på pid-fila og avbryt. Gir resultatet og barnebarnets pid. */
-  async function run(script, over, abortWhen = false) {
+  /** Kjører porten; `abortWhen` = vent på pid-fila og avbryt. Pid-ene legges i `pids` straks de er kjent, så de ryddes også når testen går ut på tid. */
+  async function run(script, over, pids, abortWhen = false) {
     const file = pidFile();
     const abort = createAbort();
     const pending = runGate(gate({ argv: ["node", `{root}/${script}`, file] }), ctx({ root: dir, abort, ...over }));
     const pid = await waitForPid(file);
+    pids.push(pid);
     if (abortWhen) abort.trigger("SIGTERM");
-    const result = await pending;
-    return { result, pid, file };
+    return { result: await pending, pid, file };
   }
 
   it.each([
     ["frist", false, "timeout"],
     ["avbrudd", true, "interrupted"]
   ])("%s: et barnebarn som ignorerer SIGTERM drepes selv om porten alt er borte", async (_name, abortWhen, reason) => {
-    let pids = [];
+    const pids = [];
     try {
-      const { result, pid, file } = await run("orphan.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200 }, abortWhen);
-      pids = [pid, Number(readFileSync(`${file}.child`, "utf8"))];
+      const { result, pid, file } = await run("orphan.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200 }, pids, abortWhen);
+      pids.push(Number(readFileSync(`${file}.child`, "utf8")));
       expect(result).toMatchObject({ status: "FAILED", reason });
       expect(await waitGone(pids[1]), "porten lever").toBe(true);
       expect(await waitGone(pid), "barnebarnet lever").toBe(true);
@@ -295,13 +295,12 @@ describe.skipIf(process.platform === "win32")("prosessopprydding (ekte barnepros
     ["frist", false],
     ["avbrudd", true]
   ])("%s: en port som ignorerer SIGTERM får SIGKILL etter nådetiden, lenge før den harde stoppen", async (_name, abortWhen) => {
-    let pids = [];
+    const pids = [];
     try {
       const started = Date.now();
-      const { result, pid } = await run("stubborn.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200, hardStopMs: 60_000 }, abortWhen);
-      pids = [pid];
+      const { result, pid } = await run("stubborn.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200, hardStopMs: 15_000 }, pids, abortWhen);
       expect(result.status).toBe("FAILED");
-      expect(Date.now() - started).toBeLessThan(20_000);
+      expect(Date.now() - started).toBeLessThan(10_000);
       expect(await waitGone(pid)).toBe(true);
     } finally {
       killIfAlive(...pids);
