@@ -1,0 +1,23 @@
+{
+  "name": "@jarvis/expert-registry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EX0b (HF4 EX-0 del b, del a): ekspertregisteret over @jarvis/expertise: versjoner, projeksjoner, hash-kjedet overgangslogg, tenant-forfiltrert katalog, rettighetsfiltrert eksport og scope-oppslag. DORMANT: kun eier-CLI-en kobler det, og bare med JARVIS_EXPERTISE=true.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./writer": "./src/writer.ts"
+  },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/expertise": "workspace:*",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

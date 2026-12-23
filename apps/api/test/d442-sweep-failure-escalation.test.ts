@@ -337,6 +337,8 @@ describe("D-442: main.ts forkaster aldri et sveipresultat (kildenivå-vakt, main
     const viaCollector = [...mainSource.matchAll(/failOnSweepFailures\("([a-z-]+)", \(failures\) => (run\w+)\(([^)]*)\)\)/g)];
     expect(viaCollector.map((m) => m[1]).sort()).toEqual([
       "business-events-sync", "business-open-loop-sweep", "business-scoring-recalc", "conversation-graph-sync",
+      // WP-MC9a (EV11): utfallslagersveipet er idempotent (nøklene er utledet av kilde-id: en ny kjøring gir 0 nye rader), så et nytt forsøk via samleren er trygt; jobben finnes KUN med JARVIS_EV_OUTCOME_LEDGER=on.
+      "evolution-outcome-ledger-sweep",
       "finance-reconcile-sweep", "finance-spend-integrity-sweep", "growth-action-recommendation-sweep", "neonomics-sweep", "stripe-payment-sync",
       // WP-T1 K5 (JARVIS-103): ledger-avstemmingen er idempotent per tenant (en ny kjøring finner ingenting), så et nytt forsøk via samleren er trygt; jobben finnes KUN med JARVIS_TOOL_LEDGER_RECONCILE=on.
       "support-inbox-sync", "tool-ledger-reconcile", "vipps-payment-sync", "wallester-sweep"
