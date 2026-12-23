@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ua.owner-ui",
+  "title": "Eier-flaten",
+  "summary": "Eierens flate /owner: katalogstyrt side (apps/web/owner.html) og katalogrute (POST /owner/surfaces) som viser og styrer eksisterende ruter bak JARVIS_OWNER_UI. Serveren er eneste kilde til handlinger, klasser og step-up; UI1a bygger flaten Situasjoner.",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF1",
+    "subsystem": "UA-11 Executive",
+    "d_refs": []
+  },
+  "runtime_state": "dormant",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": null,
+    "files": [
+      "apps/api/src/owner-ui/contract.ts"
+    ],
+    "fingerprint": "sha256:62d4aa705d39b891a2dbc9b200cd59392e706fc3434935b09b6393c954fac65f",
+    "changed_at": "2026-12-23T13:56:24.119Z"
+  },
+  "code_paths": [
+    "apps/api/src/owner-ui",
+    "config/owner-ui"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.api",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.situations",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "SECRET_RESTRICTED",
+    "memory_spaces": [
+      "business",
+      "health",
+      "home",
+      "personal"
+    ],
+    "max_action_class": "D",
+    "authority_domain": "policy"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPUI1_OWNER_UI.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-UI1",
+      "note": "UI1b-UI1h legger til flater (Syn, Vekst, Kommunikasjon, Personlig, Familie, Minne, Drift) i katalogen; kontrakten og dekningsfilen er kun-tillegg.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": []
+}
