@@ -37,7 +37,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `FakeWorld` | `world/` | `127.0.0.1:0`, én fil per leverandør i `world/vendors/`, forespørselslogg, skriptbar, `unexpectedEgress()` |
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
 | `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
-| Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 78 rader fra flytmatrisen (OP-14 og OP-15 er lagt til av WP-OPS2b: byggeportene `pnpm ci:gates` og forsyningskjede-funnene; `planned`, dekket av tester under `ops/`); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
 ## 3. Profiler og flagg
 
