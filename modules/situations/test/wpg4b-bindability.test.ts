@@ -234,6 +234,10 @@ describe("C: motoren avviser ved bind-tid og nekter ved utførelse (ekte Postgre
     const acted = report.scenarios.find((s) => s.id === "acted_at_suggest")!;
     expect(acted.blocked_by).toContain("action_not_bindable");
     expect(acted.requires_owner_approval).toBe(true);
-    expect(report.caveats.join(" ")).toMatch(/autonomy_bindable/);
+    // WP-SECFIX9 (T3): `make.run_scenario` er klasse C, og klasse C/D kan aldri bindes. Forklaringen (ÉN per hinder) er derfor klassen, ikke den generelle default-deny-teksten om `autonomy_bindable`
+    // (den gjelder kun klasse A/B og ukjente definisjoner og er låst av den rene simuleringstesten).
+    const caveats = report.caveats.join(" ");
+    expect(caveats).toContain("Handlingen er klasse C: klasse C/D utføres aldri autonomt (kun klasse A/B kan bindes), uansett binding.");
+    expect(caveats).not.toMatch(/autonomy_bindable|default-deny|kan utføres autonomt/);
   });
 });
