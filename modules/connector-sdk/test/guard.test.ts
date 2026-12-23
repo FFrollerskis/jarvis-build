@@ -395,6 +395,17 @@ describe("mutasjonstester: hver regel biter", () => {
     expect(run("const c = 'github';\n// create_issue\n")).toEqual(["test_evidence_without_action"]);
   });
 
+  it.each(["fake_adapter", "contract", "live_smoke", "authority", "recovery", "security"] as const)("WP-I2a 3b: kommentarlinjer er ikke et nevn i NOEN testkategori: %s", (category) => {
+    const run = (text: string): string[] => {
+      const files: Record<string, string> = { "modules/x/test/comments.test.ts": text };
+      const mm = clone(FULL_MANIFESTS[0]!);
+      mm.tests[category] = { status: "present", paths: ["modules/x/test/comments.test.ts"] };
+      return guard([mm], { exists: (p) => p in files || fileExists(p), read: (p) => files[p] ?? readEvidence(p) }).violations.filter((x) => x.path.startsWith(`tests.${category}`)).map((x) => x.rule);
+    };
+    expect(run("// github create_issue\n/*\n * github create_issue\n */\n")).toContain("test_evidence_unrelated");
+    expect(run("const c = 'github'; call('create_issue');"), "forutsetning: samme nevn i kode holder").toEqual([]);
+  });
+
   it("WP-I2a 3b: sifre i navnet teller - «github2» er ikke «github3» og ikke «github» (skrivemåte og skilletegn er uten betydning, tallet er det ikke)", () => {
     const m = clone(FULL_MANIFESTS[0]!);
     m.identity.id = "github2";

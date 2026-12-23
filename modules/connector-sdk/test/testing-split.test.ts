@@ -182,6 +182,13 @@ describe("grafvandreren følger hver importform og melder det den ikke kan avgj�
     expect(names(walkImports(join(dir, "deep", "a.ts")))).toEqual(["deep/a.ts", "deep/b.ts", "deep/c.ts", "deep/d.ts"]);
   });
 
+  it("en `../`-spesifikator følges også (opp i treet fra filen som importerer), ikke bare `./`", () => {
+    leaf("up/target.ts");
+    const walk = walkImports(write("up/sub/entry.ts", 'import "../target.ts";\n'));
+    expect(names(walk)).toEqual(["up/sub/entry.ts", "up/target.ts"]);
+    expect(walk.unresolved).toEqual([]);
+  });
+
   it("en relativ spesifikator uten fil er `unresolved` (ikke hoppet over), og pakkespesifikatorer følges ikke men står i `specs`", () => {
     const entry = write("odd.ts", 'import "./missing.ts";\nimport "node:fs";\nimport "@jarvis/connector-sdk/testing";\n');
     const walk = walkImports(entry);
@@ -448,6 +455,17 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["relativ til hovedbarrelen", `import { x } from "../../../modules/connector-sdk/src/index.ts";`]
     ];
     for (const [label, code] of fine) expect(hits(code), label).toEqual([]);
+  });
+
+  it("en relativ sti inn i pakkens src/testing, src/contract/, test/ eller scripts/ er et brudd (selvtest), andre stier i pakken er det ikke", () => {
+    const from = join(ROOT, "apps", "api", "src", "x.ts");
+    const into = (sub: string): boolean => reachesSdkTesting(`../../../modules/connector-sdk/${sub}`, from);
+    for (const sub of ["src/testing.ts", "src/testing", "src/contract/kit.ts", "test/real-transport/support.ts", "test", "scripts/connector-debt.ts", "scripts"]) expect(into(sub), sub).toBe(true);
+    for (const sub of ["src/index.ts", "src/manifest.ts", "src/manifests/github.ts", "src/contracts-list.ts", "testing-notes.md"]) expect(into(sub), sub).toBe(false);
+    // også fra en fil inne i pakken
+    expect(reachesSdkTesting("../scripts/tool.ts", join(SRC, "index.ts")), "fra src/").toBe(true);
+    // en sti som bare ligner (en annen pakke med en scripts/-mappe) er ikke et brudd
+    expect(reachesSdkTesting("../../core/scripts/tool.ts", join(SRC, "index.ts")), "annen pakke").toBe(false);
   });
 
   // WP-I2a (vakt 3c): en beregnet spesifikator ble før stille godtatt («kjente grenser»). Nå er den, og aliasene som skjuler innlastingen, et FUNN som må være gjennomgått en for en.

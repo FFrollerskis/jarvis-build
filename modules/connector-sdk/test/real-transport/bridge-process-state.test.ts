@@ -198,6 +198,32 @@ describe("broen etterlater prosessen som den var (global fetch og console), og t
     });
   }, 120_000);
 
+  it.each([
+    ["den første blir ferdig først", 0],
+    ["den siste blir ferdig først", 1]
+  ] as const)("den gjenværende flighten kan fortsatt kalle leverandøren etter at den andre er ferdig (%s): bare den ferdige tas ut av broens liste", async (_label, done) => {
+    await withSentinel(async () => {
+      const w = world({ hold: true });
+      const { bridge } = await buildBridge(db, githubRecipe(w.world), "default");
+      // Ett nytt kall i hver flights egen kontekst, fanget idet flightens første forespørsel når verdenen (indeks = ankomstrekkefølge).
+      const callFrom: Array<() => Promise<string>> = [];
+      w.onHandle.run = (): void => {
+        const run = AsyncLocalStorage.snapshot();
+        callFrom.push(() => run(() => globalThis.fetch(`https://api.github.com/repos/${REPO}`).then((r) => `served ${r.status}`, (e: unknown) => (e as Error).message)));
+      };
+      const flights = await flyTwo(bridge, w);
+      w.onHandle.run = undefined;
+      const remaining = 1 - done;
+      w.open(done);
+      expect(outcomeOf(await flights[done]!)).toBe("ok");
+      w.hold.on = false;
+      expect(await within(callFrom[remaining]!(), "call_waited_in_the_world")).toBe("served 200");
+      expect(bridge.violations()).toEqual([]);
+      w.open(remaining);
+      expect(outcomeOf(await flights[remaining]!)).toBe("ok");
+    });
+  }, 120_000);
+
   it("det som skrives til konsollen mens en flight pågår havner i observasjonene, ikke i den ekte konsollen, også etter at en annen flight er ferdig", async () => {
     await withSentinel(async () => {
       const w = world({ hold: true });
