@@ -53,7 +53,7 @@ Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den b
 | `schema-classes` | `build-test` | blokkerende | `non_root` (reserve `--static`) | 20 min | full kjøring, 0 brudd, ca. 5 s |
 | `lint` | `build-test` | blokkerende | - | 20 min | exit 0 (1 advarsel), ca. 95 s |
 | `typecheck` | `build-test` | blokkerende | - | 30 min | exit 0, ca. 570 s |
-| `test` | `build-test` | blokkerende | `non_root`, `git_history`, `git_base_ref`, `age`, `age-keygen`, `pg_dump`, `pg_restore`, `pg_dumpall`, `psql` | 120 min | ikke kjørt på ren `main` (40-60 min); kjørt via `ci:gates --job build-test` på grenens tipp |
+| `test` | `build-test` | blokkerende | `non_root`, `git_history`, `git_base_ref`, `age`, `age-keygen`, `pg_dump`, `pg_restore`, `pg_dumpall`, `psql` | 180 min | (måles på grenens tipp, se under) |
 | `windows-git-auth` | `windows-git-auth` | blokkerende | - | 15 min | 31 tester, ca. 8 s (Linux; selve Windows-kjøringen er `NOT VERIFIED`) |
 | `gitleaks` | `gitleaks` | **`report_only`**, ratchet «leaks» = 2 | `git_history`, `gitleaks` | 20 min | full klone med alle grener: **2 funn** (begge på andre grener enn `main`); `main` alene: 0 funn (ca. 60 s) |
 | `test-system` | ingen (kun lokalt) | blokkerende lokalt | `non_root` | 30 min | 4 filer / 40 tester, ca. 113 s |
@@ -85,7 +85,7 @@ node ops/ci/propose-ci.mjs             # forslaget på stdout
 
 | Endring | Hvorfor |
 |---|---|
-| `timeout-minutes` på hver jobb (150 / 30 / 40, fra manifestet) | standard er 360 min (se «Bekreftet mot dokumentasjonen» under); en hengt port skal ikke brenne hele kvoten |
+| `timeout-minutes` på hver jobb (210 / 30 / 40, fra manifestet) | standard er 360 min (se «Bekreftet mot dokumentasjonen» under); en hengt port skal ikke brenne hele kvoten |
 | hver `uses:` festet til full 40-hex commit-SHA med versjonskommentar (`# v4.4.0`) | JARVIS-144; tagger kan flyttes |
 | `persist-credentials: false` på hver utsjekking | tokenet blir ikke liggende i `.git/config` for senere steg |
 | hvert legacy-steg en port erstatter byttet mot `pnpm ci:gates --only <id>` i manifestets rekkefølge | samme kodevei lokalt og i CI |
@@ -164,7 +164,7 @@ I tillegg rapporteres mengden `navn@versjon` som er lagt til og fjernet (informa
 
 - **Utelåsing:** `dependency-check` er blokkerende på PR (et funn er per definisjon eierens oppmerksomhet). Regelsett-utkastet har `bypass_actors: []`, og en enkelt eier kan ikke godkjenne sin egen PR. Settes regelsettet til `active` med en påkrevd jobb som kan bli rød av en bevisst avhengighetsendring, kan eieren måtte bruke en bypass-aktør. Eierbeslutning (forslag til lead: `Q`).
 - **`report_only` er ikke «aldri rød»:** innenfor ratchet er den tolerert, over er den `FAILED`. Taket 2 for `gitleaks` er målt 2026-12-23 i en full klone (alle grener) av `126b34c0` pluss denne grenen; en senere gren med et nytt (falskt eller ekte) funn hever tallet og gjør porten rød.
-- **Tidsfristene (fra 2 til 150 minutter) er estimater** fra sandkassemålinger (§3); juster dem i manifestet når første ekte Actions-kjøring finnes, og kjør `node ops/ci/propose-ci.mjs --write`.
+- **Tidsfristene (fra 2 til 210 minutter) er estimater** fra sandkassemålinger (§3); `test` var først satt til 120 min, men en kjøring i den delte sandkassen (4 CPU delt mellom flere økter, load 8-17) lå an til ca. 130 min og ble derfor avbrutt og kjørt på nytt med 180 min (jobben 210 min); juster dem i manifestet når første ekte Actions-kjøring finnes, og kjør `node ops/ci/propose-ci.mjs --write`.
 - **`--redact` og `--no-color`** er lagt til i `gitleaks`-porten (dagens `ci.yml` kjører `-v` uten `--redact`): en loggfil skal ikke inneholde selve hemmeligheten.
 - **Bare én lockfilversjon** forstås (v9.x); alt annet gir exit 2. Nøstede lockfiler og `.yarnrc` leses ikke (repoet bruker kun rotens `pnpm-lock.yaml`).
 
