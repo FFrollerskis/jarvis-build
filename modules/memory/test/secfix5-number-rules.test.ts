@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
 import { LlmExtractionAdapter, ownerTextSupports, type ExistingMemoryHint, type MemoryExtractionCompleter } from "@jarvis/memory";
-import { ownerStatesMemory } from "../../tool-gateway/src/owner-stated-memory.ts";
+import { ownerStatedSubject, ownerStatesMemory } from "../../tool-gateway/src/owner-stated-memory.ts";
 
 /**
  * WP-SECFIX5: reglene for tall (og for nektelser og usynlige tegn) i de to automatiske veiene til betrodd minne.
@@ -134,19 +134,24 @@ describe("streng modus: hvert ord er eierens og nektelser stemmer begge veier", 
 describe("memory.propose: tall i emnet", () => {
   const message = "husk at kontonummeret til Nordlys Regnskap er et nytt nummer";
   const content = "Kontonummeret til Nordlys Regnskap er et nytt nummer";
-  const states = (subject: string, tainted?: boolean): boolean => ownerStatesMemory(message, subject, content, tainted === undefined ? {} : { tainted });
+  const turn = (tainted?: boolean): { tainted?: boolean } => (tainted === undefined ? {} : { tainted });
+  const states = (subject: string, tainted?: boolean): boolean => ownerStatesMemory(message, subject, content, turn(tainted));
+  const stored = (subject: string, tainted?: boolean): string => ownerStatedSubject(message, subject, content, turn(tainted));
 
-  it("i en tainted tur (og uten taint-tilstand) må hvert tall i emnet være eierens", () => {
+  it("i en tainted tur (og uten taint-tilstand) byttes et emne med tall eieren ikke skrev; minnet avvises ikke av den grunn", () => {
     for (const tainted of [true, undefined]) {
-      expect(states("nordlys.konto", tainted), String(tainted)).toBe(true);
-      expect(states("nordlys.konto.43219876543", tainted), String(tainted)).toBe(false);
-      expect(states("nordlys.konto.12.34", tainted), String(tainted)).toBe(false);
-      expect(states(`nordlys.konto${cp(0x200b)}`, tainted), String(tainted)).toBe(false);
+      expect(stored("nordlys.konto", tainted), String(tainted)).toBe("nordlys.konto");
+      for (const subject of ["nordlys.konto.43219876543", "nordlys.konto.12.34", `nordlys.konto${cp(0x200b)}`]) {
+        expect(states(subject, tainted), subject).toBe(true);
+        expect(stored(subject, tainted), subject).toMatch(/^utsagn\.[a-p]{12}$/);
+      }
     }
   });
 
-  it("ren tur: uendret", () => {
+  it("ren tur: korte tall står, som i innholdet; lange tall eieren ikke skrev byttes også der", () => {
     expect(states("nordlys.konto.43219876543", false)).toBe(true);
+    expect(stored("nordlys.konto.43219876543", false)).toMatch(/^utsagn\./);
+    expect(stored("nordlys.konto.12", false)).toBe("nordlys.konto.12");
   });
 });
 
@@ -165,15 +170,18 @@ describe("samtaleuttrekket", () => {
     (await new LlmExtractionAdapter(new Completer([candidate(over)])).extract(text, identity, "trusted", existing))[0]!;
   const TEXT = "husk at Nordlys har en konto";
 
-  it("tall eieren ikke skrev i emnet eller innholdet gir karantenegrunn", async () => {
+  it("et tall eieren ikke skrev i innholdet gir karantenegrunn; i et nytt emne byttes bare emnet", async () => {
+    expect(await extract(TEXT, {})).toMatchObject({ subject: "nordlys.konto" });
     expect((await extract(TEXT, {})).quarantine_reason).toBeUndefined();
-    expect((await extract(TEXT, { subject: "nordlys.konto.43219876543" })).quarantine_reason).toBe("untraced_to_owner_text");
+    const subject = await extract(TEXT, { subject: "nordlys.konto.43219876543" });
+    expect(subject.subject).toMatch(/^utsagn\.[a-p]{12}$/);
+    expect(subject.quarantine_reason).toBeUndefined();
     expect((await extract(TEXT, { content: "Nordlys har 2 konto" })).quarantine_reason).toBe("untraced_to_owner_text");
   });
 
   it("et emne som allerede finnes beholdes (tallet i det ble lagret før)", async () => {
     const existing: ExistingMemoryHint[] = [{ type: "semantic", subject: "nordlys.konto.2", content: "Nordlys har konto" }];
-    expect((await extract(TEXT, { subject: "nordlys.konto.2" }, existing)).quarantine_reason).toBeUndefined();
+    expect(await extract(TEXT, { subject: "nordlys.konto.2" }, existing)).toMatchObject({ subject: "nordlys.konto.2" });
   });
 
   it("nøkkelord, entiteter og tidsuttrykk med tall eieren ikke skrev tas bort", async () => {

@@ -1,7 +1,7 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
-import { ownerStatesMemory } from "./owner-stated-memory.ts";
+import { ownerStatedSubject, ownerStatesMemory } from "./owner-stated-memory.ts";
 import type { JobContract, JsonValue } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
@@ -525,9 +525,12 @@ export class MeshToolExecutor {
       // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
       // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
-      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord.
-      parameters = ownerStatesMemory(ownerWords, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), { tainted: this.turn?.taint?.tainted !== false })
-        ? { ...rest, owner_stated: true }
+      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og emnet byttes når det bærer noe eieren ikke skrev.
+      const state = { tainted: this.turn?.taint?.tainted !== false };
+      const subject = String(rest["subject"] ?? "");
+      const content = String(rest["content"] ?? "");
+      parameters = ownerStatesMemory(ownerWords, subject, content, state)
+        ? { ...rest, subject: ownerStatedSubject(ownerWords!, subject, content, state), owner_stated: true }
         : rest;
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {

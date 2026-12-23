@@ -1,7 +1,7 @@
 import { classifyContentSensitivity, type CompleteInput } from "@jarvis/model-gateway";
 import type { IdentityContext, MemorySpace, TrustLevel } from "@jarvis/contracts";
 import { z } from "zod";
-import { ownerNumbersSupport, ownerTextSupports } from "./owner-support.ts";
+import { neutralSubject, ownerSupport, type OwnerSupport } from "./owner-support.ts";
 
 export type MemoryType =
   | "semantic" | "episodic" | "preference" | "procedure" | "relation"
@@ -361,22 +361,23 @@ export function normalizeKeywords(raw: ReadonlyArray<string> | undefined): strin
  * prompten forbyr det - og de lagres da som betrodd eier-minne. Deterministisk regel uavhengig av modellens ordlyd: en kandidat må kunne spores til
  * eierens SISTE ytring.
  *
- * WP-SECFIX5 (F3-2, P4a): kravet er nå det samme som for `memory.propose` (D-369) og bruker SAMME funksjon (`ownerTextSupports`): både ANTALL og
+ * WP-SECFIX5 (F3-2, P4a): kravet er nå det samme som for `memory.propose` (D-369) og bruker SAMME funksjon (`ownerSupport`): både ANTALL og
  * ANDEL av kandidatens betydningsbærende ord må stå i eierens ord. Før holdt ETT delt ord (f.eks. «leverandør»), så en kandidat med et kontonummer
  * ingen hadde sagt ble betrodd. Fyllordene under (uttrekkets «brukeren»/«samtalen»-formuleringer) teller ikke som betydningsbærende. En kandidat som
  * ikke består, forkastes IKKE: uttrekket merker den (`quarantine_reason`) og skrivelaget lagrer den som karantene-forslag.
  *
- * Uttrekket har ingen turtaint å lene seg på (det kjører før turens verktøy), så tallene er alltid strenge: hvert tall i innholdet og i et
- * NYTT emne må være skrevet av eieren i denne ytringen. Et emne som alt finnes (kalleren utelater det) er skrevet før og kontrolleres ikke.
+ * Uttrekket har ingen turtaint å lene seg på (det kjører før turens verktøy), så tallene er alltid strenge. Et minne sendes aldri til karantene
+ * bare på grunn av emnet: et NYTT emne med verdier eieren ikke skrev byttes til en nøytral nøkkel (se `extract`).
  */
 const TRACE_STOPWORDS: ReadonlySet<string> = new Set([
   "dette", "deres", "hadde", "være", "blir", "skal", "ikke", "fordi", "hvor", "hvis", "uten", "gjøre", "faktisk", "også", "veldig",
   "noen", "disse", "denne", "alle", "andre", "mellom", "etter", "eller", "siden",
   "brukeren", "brukerens", "eieren", "eierens", "tobias", "jarvis", "charlie", "personen", "samtalen", "assistenten", "sier", "snakker"
 ]);
-export function tracesToOwnerText(candidate: { content: string; subject?: string | undefined }, ownerText: string): boolean {
-  if (candidate.subject !== undefined && !ownerNumbersSupport(candidate.subject, ownerText)) return false;
-  return ownerTextSupports(candidate.content, ownerText, TRACE_STOPWORDS, { strictNumbers: true });
+const tracedBy = (owner: OwnerSupport, content: string): boolean => owner.supports(content, TRACE_STOPWORDS, { strictNumbers: true });
+
+export function tracesToOwnerText(candidate: { content: string }, ownerText: string): boolean {
+  return tracedBy(ownerSupport(ownerText), candidate.content);
 }
 
 /** D-402: enkel FIFO-port som begrenser samtidige kall (ingen avhengigheter). */
@@ -450,6 +451,9 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
     const byContent = new Map<string, ExistingMemoryHint>();
     for (const e of existing) byContent.set(normalizeContent(e.content), e);
     const existingKeys = new Set(existing.map((e) => `${e.type}\u0000${e.subject}`));
+    // WP-SECFIX5: eierens tekst leses én gang; tilleggsfeltene lagres og vises sammen med minnet, så de bærer heller ikke verdier eieren ikke skrev.
+    const owner = ownerSupport(text);
+    const written = (value: string): boolean => owner.field(value, { strictNumbers: true });
     return parsed.data.candidates.flatMap((c): MemoryCandidate[] => {
       const same = byContent.get(normalizeContent(c.content));
       const type = same?.type ?? c.type;
@@ -458,24 +462,28 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       if (c.op === "INVALIDATE" && !existingKeys.has(`${type}\u0000${subject}`)) return [];
       // D-428: ADD-kandidater må kunne spores til eierens egne ord i den siste ytringen (ikke assistentens tidligere svar).
       // WP-SECFIX5 (P4b): en kandidat som ikke kan det, forkastes ikke stille og blir ikke aktivt minne: den merkes og går til karantene (forslag eieren kan godkjenne).
-      const newSubject = existingKeys.has(`${type}\u0000${subject}`) ? undefined : subject;
-      const untraced = c.op !== "INVALIDATE" && !tracesToOwnerText({ content: c.content, subject: newSubject }, text);
-      // WP-SECFIX5: tilleggsfeltene lagres og vises sammen med minnet, så de bærer heller ikke tall eieren ikke skrev.
-      const written = (value: string): boolean => ownerNumbersSupport(value, text);
-      const eventTime = typeof c.event_time === "string" && ISO_DATE.test(c.event_time.trim()) ? c.event_time.trim() : undefined;
+      const untraced = c.op !== "INVALIDATE" && !tracedBy(owner, c.content);
+      // Et nytt emne med verdier eieren ikke skrev byttes (aldri karantene bare på grunn av emnet); et emne som alt finnes, er skrevet før.
+      const storedSubject = existingKeys.has(`${type}\u0000${subject}`) || written(subject) ? subject : neutralSubject(c.content);
+      // Tidsuttrykket er «det rå uttrykket eieren brukte», så ordene må også være eierens. Uten et støttet uttrykk beholdes heller ikke ISO-datoen.
+      const rawTime = typeof c.event_time_raw === "string" ? c.event_time_raw.trim().slice(0, 120) : "";
+      const keptRawTime = rawTime.length > 0 && owner.field(rawTime, { strictNumbers: true, words: true }) ? rawTime : undefined;
+      const eventTime = keptRawTime !== undefined && typeof c.event_time === "string" && ISO_DATE.test(c.event_time.trim()) ? c.event_time.trim() : undefined;
       const importance = typeof c.importance === "number" && c.importance >= 1 ? Math.min(10, Math.round(c.importance)) : undefined;
-      const rawTime = typeof c.event_time_raw === "string" && c.event_time_raw.trim().length > 0 ? c.event_time_raw.trim().slice(0, 120) : undefined;
-      const entities = (c.entities ?? []).map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) })).filter((e) => written(`${e.kind} ${e.name}`));
+      const entities = (c.entities ?? [])
+        .map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) }))
+        .filter((e) => written(e.kind) && written(e.name));
       return [{
         space: identity.memory_space_id,
         type,
-        subject,
+        subject: storedSubject,
         content: c.content,
         confidence: c.confidence,
-        keywords: normalizeKeywords(c.keywords).filter(written),
+        // Kontrolleres både før og etter normaliseringen (den fjerner skilletegn, så «12,50» ville blitt tallet 1250).
+        keywords: normalizeKeywords((c.keywords ?? []).filter(written)).filter(written),
         ...(importance !== undefined ? { importance } : {}),
         ...(eventTime !== undefined ? { event_time: eventTime } : {}),
-        ...(rawTime !== undefined && written(rawTime) ? { event_time_raw: rawTime } : {}),
+        ...(keptRawTime !== undefined ? { event_time_raw: keptRawTime } : {}),
         op: c.op ?? "ADD",
         ...(typeof c.contradicts === "boolean" ? { contradicts_existing: c.contradicts } : {}),
         ...(entities.length > 0 ? { entities } : {}),

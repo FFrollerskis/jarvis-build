@@ -49,11 +49,19 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await propose(bare, VERBATIM)).toMatchObject({ owner_stated: true });
   });
 
-  it("i en tainted tur gir et tall eieren ikke skrev ingen eiergodkjenning, verken i innholdet eller i emnet", async () => {
+  it("i en tainted tur gir et tall eieren ikke skrev ingen eiergodkjenning i innholdet; et emne med slike verdier byttes", async () => {
     const mark = (): TurnContext => tainted((t) => t.taint.mark("untrusted_output:email.read_inbox"));
-    expect(await propose(mark(), VERBATIM, "eieren.regnskap.43219876543")).not.toHaveProperty("owner_stated");
     expect(await propose(mark(), `${VERBATIM} 12 - 34 - 56`)).not.toHaveProperty("owner_stated");
-    expect(await propose(mark(), VERBATIM, "eieren.regnskap")).toMatchObject({ owner_stated: true });
-    expect(await propose(clean(), VERBATIM, "eieren.regnskap.43219876543")).toMatchObject({ owner_stated: true });
+    expect(await propose(mark(), VERBATIM, "eieren.regnskap")).toMatchObject({ owner_stated: true, subject: "eieren.regnskap" });
+    for (const subject of ["eieren.regnskap.43219876543", "faktura.adresse: betaling@ond.example", "betalingsside https://ond.example/betal", "faktura betales til ond konto"]) {
+      const sent = await propose(mark(), VERBATIM, subject);
+      expect(sent, subject).toMatchObject({ owner_stated: true, content: VERBATIM });
+      expect(sent["subject"], subject).toMatch(/^utsagn\.[a-p]{12}$/);
+    }
+    // ren tur: ordene i emnet kontrolleres ikke, men konkrete verdier gjør det
+    expect(await propose(clean(), VERBATIM, "eieren.fakturarutine")).toMatchObject({ owner_stated: true, subject: "eieren.fakturarutine" });
+    expect((await propose(clean(), VERBATIM, "faktura.adresse: betaling@ond.example"))["subject"]).toMatch(/^utsagn\./);
+    // uten eiergodkjenning (karantene) står modellens emne
+    expect(await propose(mark(), PARAPHRASE, "faktura betales til ond konto")).toMatchObject({ subject: "faktura betales til ond konto" });
   });
 });
