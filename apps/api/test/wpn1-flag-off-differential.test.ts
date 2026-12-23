@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spokenJobNote } from "../src/tool-turn-route.ts";
 import { runScenario, type ChannelName, type Observation } from "./support/n1-engine-harness.ts";
 import { SCENARIOS } from "./support/n1-scenarios.ts";
 
@@ -28,9 +29,35 @@ const CHANNELS: ChannelName[] = ["web", "voice"];
  * argument (taint-opsjonen), og assistentradens `argc` er 4 i stedet for 3. Alt annet på tale (modellkall, innhold, svar, logger, minne, jobber, råd, rekkefølge) og ALT på web er byte-identisk med main. Fixturen (generert fra en REN main) røres ikke:
  * forskjellen legges på forventningen her, kun for assistentrader på tale, og `secfix5-provenance-flow.test.ts` beviser at raden faktisk bærer `input:voice`.
  */
+/**
+ * WP-SECFIX5 fiksrunde, tre flere bevisste regelforskjeller (kun de navngitte scenariene; alt annet er fortsatt byte-identisk):
+ *  1. `status`/«hva er galt med deg» gjengir verktøyoutput, så svaret lagres MERKET på begge flater (fjerde argument).
+ *  2. En TALT bakgrunnsbestilling kjører alltid lokalt: svaret får tale-merknaden, jobben får aldri sky-flagget, og lokal-loggen skrives.
+ *  3. Talt tekst med bestillingen MIDT i setningen hurtigrutes ikke (`SPOKEN_MID_SENTENCE`: modelltur, egen sjekk i testen).
+ */
+const DIAGNOSIS_REPLIES: readonly string[] = ["fast.status", "fast.selfdiag"];
+const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
+const LOCAL_LOG = "d449_fast_delegate_local";
+
+const spokenLocalJob = (main: Observation): Observation => {
+  if (main.delegate.length === 0 || !("routed" in main.result) || main.result.routed !== "fast") return main;
+  const reply = `${main.result.reply}${spokenJobNote()}`;
+  const withNote = <T extends { role: string; content: string }>(rows: T[]): T[] => rows.map((row) => (row.role === "assistant" && row.content === (main.result as { reply: string }).reply ? { ...row, content: reply } : row));
+  return {
+    ...main,
+    result: { ...main.result, reply },
+    saved: withNote(main.saved),
+    rows_after: withNote(main.rows_after),
+    delegate: main.delegate.map((job) => ({ ...job, cloud_allowed: false })),
+    logs: main.logs.includes(LOCAL_LOG) ? main.logs : [...main.logs, LOCAL_LOG]
+  };
+};
+
 const expectedFor = (id: string, channel: ChannelName): Observation => {
   const main = byId.get(id)![channel];
-  return channel === "voice" ? { ...main, saved: main.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : main;
+  const spoken = channel === "voice" ? spokenLocalJob(main) : main;
+  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id);
+  return marked ? { ...spoken, saved: spoken.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : spoken;
 };
 
 afterEach(() => vi.restoreAllMocks());
@@ -80,6 +107,10 @@ describe("flagg AV er identisk med main", () => {
         for (const channel of CHANNELS) {
           const got = await runScenario(scenario, channel, guard === undefined ? {} : { guard });
           compared += 1;
+          if (channel === "voice" && SPOKEN_MID_SENTENCE.includes(scenario.id)) {
+            expect({ routed: "routed" in got.result ? got.result.routed : "thrown", jobs: got.delegate }, scenario.id).toEqual({ routed: "model", jobs: [] });
+            continue;
+          }
           if (JSON.stringify(got) !== JSON.stringify(expectedFor(scenario.id, channel))) diffs.push(`${scenario.id}/${channel}: ${firstDifference(got, expectedFor(scenario.id, channel))}`);
         }
       }
