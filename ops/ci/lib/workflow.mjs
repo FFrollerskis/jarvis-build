@@ -7,6 +7,7 @@
  * nøyaktig de tre jobbene, `timeout-minutes` på hver jobb lik manifestet, hver `uses:` pinnet til 40 hex med versjonskommentar og lik `config/ci/pins.json`, `persist-credentials: false` på hver utsjekking,
  * ingen `pull_request_target`/`secrets.`/hendelses-nyttelast, ingen `${{` i `run:`, ingen matrise/`needs`/nye jobber, og paritet mot `config/ci/gates.json`: hver port med jobb står NØYAKTIG én gang som
  * `pnpm ci:gates --only <id>` i riktig jobb, i manifestets rekkefølge; ingen andre `run:`-linjer enn en liten tillatelsesliste.
+ * I jobben med forsyningsporten (`dependency-check`) kjører ingen avhengighetsskript før porten: installasjonen er uten skript og pnpmfile, porten står først av portene, og `pnpm -r rebuild` kommer etter den.
  */
 
 export class WorkflowParseError extends Error {}
@@ -186,6 +187,11 @@ export const EXPECTED_CONCURRENCY = Object.freeze(["  group: ci-${{ github.workf
 export const EXPECTED_RUNS_ON = Object.freeze({ "build-test": "ubuntu-24.04", "windows-git-auth": "windows-latest", gitleaks: "ubuntu-24.04" });
 export const PNPM_INSTALL_RUN = "pnpm install --frozen-lockfile";
 export const APT_INSTALL_RUN = "sudo apt-get update && sudo apt-get install -y age postgresql-client";
+/** Porten som vurderer avhengighetsendringer: den leser arbeidstreet, så ingen avhengighetsskript får kjøre før den (et skript kunne gjenopprette filene porten leser). */
+export const SUPPLY_GATE_ID = "dependency-check";
+export const SCRIPT_FREE_INSTALL_RUN = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
+/** Kjører avhengighetenes installasjonsskript ETTER forsyningsporten. `-r` er nødvendig: uten den bygger pnpm bare rotpakkens undertre, og arbeidsområdepakkenes avhengigheter (embedded-postgres) mister symlenkene sine. */
+export const REBUILD_RUN = "pnpm -r rebuild";
 export const GATE_CALL = /^pnpm ci:gates --only ([a-z][a-z0-9-]*)$/;
 export const gateRunLine = (id) => `pnpm ci:gates --only ${id}`;
 
@@ -274,6 +280,7 @@ export function checkWorkflowContract(text, { manifest, pins }) {
 
   const idSet = new Set(manifest.gates.map((g) => g.id));
   const gateSteps = [];
+  const supplyJob = manifest.gates.find((g) => g.id === SUPPLY_GATE_ID)?.job ?? null;
   for (const job of doc.jobs) {
     for (const k of job.keys) if (!JOB_KEYS.includes(k)) add(`job_key_not_allowed:${job.id}:${k}`);
     if (new Set(job.keys).size !== job.keys.length) add(`job_key_duplicate:${job.id}`);
@@ -313,7 +320,8 @@ export function checkWorkflowContract(text, { manifest, pins }) {
         const call = GATE_CALL.exec(run);
         if (call !== null) gateSteps.push({ job, step, id: call[1], where });
         else if (/\bci:gates\b/.test(run)) add(`gate_call_malformed:${where}`);
-        else if (run === PNPM_INSTALL_RUN) {
+        else if (run === PNPM_INSTALL_RUN && job.id === supplyJob) add(`install_runs_scripts:${where}`);
+        else if (run === PNPM_INSTALL_RUN || ((run === SCRIPT_FREE_INSTALL_RUN || run === REBUILD_RUN) && job.id === supplyJob)) {
           if (step.ifExpr !== null) add(`step_if_not_allowed:${where}`);
           if (step.env !== null) add(`step_env_not_allowed:${where}`);
         } else if (run === APT_INSTALL_RUN && job.id === "build-test") {
@@ -360,6 +368,21 @@ export function checkWorkflowContract(text, { manifest, pins }) {
     if (order.join(",") !== want.join(",")) add(`gate_order:${jobId}`);
   }
 
+  // Forsyningsporten: installasjon uten skript FØR porten, porten først av portene, `pnpm -r rebuild` etter.
+  if (supplyJob === null) add("supply_gate_missing");
+  else {
+    const steps = doc.jobs.find((j) => j.id === supplyJob)?.steps ?? [];
+    const indexesOf = (run) => steps.flatMap((step, n) => (step.run === run ? [n] : []));
+    const installs = indexesOf(SCRIPT_FREE_INSTALL_RUN);
+    const rebuilds = indexesOf(REBUILD_RUN);
+    const firstGate = steps.findIndex((step) => step.run !== null && GATE_CALL.test(step.run));
+    const gate = indexesOf(gateRunLine(SUPPLY_GATE_ID))[0] ?? -1;
+    if (installs.length !== 1) add(`supply_install_count:${supplyJob}`);
+    if (rebuilds.length !== 1) add(`supply_rebuild_count:${supplyJob}`);
+    if (gate >= 0 && gate !== firstGate) add(`supply_gate_not_first:${supplyJob}`);
+    if (gate >= 0 && ((installs.length === 1 && installs[0] > gate) || (rebuilds.length === 1 && rebuilds[0] < gate))) add(`supply_order:${supplyJob}`);
+  }
+
   // Tekstskanning av alle linjer som ikke er rene kommentarer.
   lines.forEach((line, i) => {
     if (isComment(line)) return;
@@ -385,17 +408,19 @@ export function githubTreeProblems(files) {
 }
 
 const SETUP_ACTIONS = ["pnpm/action-setup", "actions/setup-node"];
-const stepSignature = (step) => `${step.name ?? ""}|${step.uses?.action ?? ""}|${step.name === "Install gitleaks" ? "" : step.run ?? ""}`;
+const stepSignature = (step) => `${step.name ?? ""}|${step.uses?.action ?? ""}|${step.name === "Install gitleaks" ? "" : step.run === SCRIPT_FREE_INSTALL_RUN ? PNPM_INSTALL_RUN : step.run ?? ""}`;
 
 /**
  * «Forslag = dagens ci.yml + nøyaktig de nye stegene»: toppnivå (navn, triggere, concurrency, permissions) og `runs-on` er uendret; hvert steg i den ekte filen er enten beholdt (samme navn/handling/kommando,
- * i samme rekkefølge) eller erstattet av porten dets `ci.replaces` navngir; alt annet i forslaget er et portsteg eller (kun gitleaks-jobben) pnpm-/node-oppsettet som jobben mangler.
+ * i samme rekkefølge; installasjonen i porten sin jobb får i tillegg flaggene uten skript) eller erstattet av porten dets `ci.replaces` navngir; alt annet i forslaget er et portsteg, `pnpm -r rebuild` i
+ * forsyningsportens jobb eller (kun gitleaks-jobben) pnpm-/node-oppsettet som jobben mangler.
  */
 export function stepsAgainstReal(realText, proposalText, manifest) {
   const problems = [];
   const real = parseWorkflow(realText);
   const prop = parseWorkflow(proposalText);
   const replaced = new Set(manifest.gates.map((g) => g.ci?.replaces).filter((r) => typeof r === "string"));
+  const supplyJob = manifest.gates.find((g) => g.id === SUPPLY_GATE_ID)?.job ?? null;
   for (const key of ["name", "on", "concurrency", "permissions"]) {
     const a = real.top.find((t) => t.key === key);
     const b = prop.top.find((t) => t.key === key);
@@ -407,7 +432,7 @@ export function stepsAgainstReal(realText, proposalText, manifest) {
     if (pj === undefined) { problems.push(`real_job_missing_in_proposal:${rj.id}`); continue; }
     if (pj.runsOn !== rj.runsOn) problems.push(`runs_on_changed:${rj.id}`);
     const kept = rj.steps.filter((s) => !(s.run !== null && replaced.has(s.run))).map(stepSignature);
-    const isAdded = (s) => (s.run !== null && GATE_CALL.test(s.run)) || (rj.id === "gitleaks" && s.uses !== null && SETUP_ACTIONS.includes(s.uses.action) && !rj.steps.some((x) => x.uses?.action === s.uses.action));
+    const isAdded = (s) => (s.run !== null && (GATE_CALL.test(s.run) || (s.run === REBUILD_RUN && rj.id === supplyJob))) || (rj.id === "gitleaks" && s.uses !== null && SETUP_ACTIONS.includes(s.uses.action) && !rj.steps.some((x) => x.uses?.action === s.uses.action));
     const got = pj.steps.filter((s) => !isAdded(s)).map(stepSignature);
     if (kept.join("\n") !== got.join("\n")) problems.push(`steps_differ_from_real:${rj.id}`);
   }

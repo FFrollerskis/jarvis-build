@@ -19,6 +19,16 @@ const testsMetric = [{ name: "tests_passed", regex: "^\\s*Tests\\s+.*?(\\d+) pas
 
 const PINNED = [
   {
+    id: "dependency-check",
+    argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"),
+    job: "build-test",
+    ...active,
+    needs: ["git_base_ref"],
+    timeout_minutes: 5,
+    on: ["pull_request", "local"],
+    ci: { step_name: "Dependency check (EV-7)", if: "github.event_name == 'pull_request'", env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } }
+  },
+  {
     id: "backup-tooling-present",
     argv: node("ops/ci/check-tools.mjs", ...tools),
     job: "build-test",
@@ -49,16 +59,6 @@ const PINNED = [
     metrics: [{ name: "findings", regex: "^Funn: (\\d+) ", absent_means: null }],
     ratchet: { metric: "findings", max: 0 },
     ci: { step_name: "Program index report (0 findings)" }
-  },
-  {
-    id: "dependency-check",
-    argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"),
-    job: "build-test",
-    ...active,
-    needs: ["git_base_ref"],
-    timeout_minutes: 5,
-    on: ["pull_request", "local"],
-    ci: { step_name: "Dependency check (EV-7)", if: "github.event_name == 'pull_request'", env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } }
   },
   {
     id: "schema-classes",

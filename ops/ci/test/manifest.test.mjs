@@ -18,7 +18,7 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
   });
 
   it("har de forventede portene, i en fast rekkefølge, og kun tre CI-jobber", () => {
-    expect(REAL.gates.map((g) => g.id)).toEqual(["backup-tooling-present", "containment", "program-index-report", "dependency-check", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
+    expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
     expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
   });
 

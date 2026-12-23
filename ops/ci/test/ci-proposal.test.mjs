@@ -71,8 +71,20 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
 
   it("legacy-stegene som portene erstatter er borte; installasjonstegene er beholdt", () => {
     for (const legacy of ["run: pnpm check:containment", "run: pnpm lint", "run: pnpm typecheck", "run: pnpm test", "run: pnpm exec vitest", "./gitleaks detect"]) expect(out).not.toContain(legacy);
-    expect(out.match(/run: pnpm install --frozen-lockfile/g)).toHaveLength(2);
+    expect(out.match(/run: pnpm install --frozen-lockfile$/gm)).toHaveLength(1);
+    expect(out.match(/run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile$/gm)).toHaveLength(1);
     expect(out).toContain("sudo apt-get update && sudo apt-get install -y age postgresql-client");
+  });
+
+  it("byggjobben installerer uten skript og pnpmfile, kjører forsyningsporten FØRST av portene og pnpm -r rebuild rett etter; de andre jobbene installerer som før", () => {
+    const build = out.slice(out.indexOf("  build-test:"), out.indexOf("  windows-git-auth:"));
+    const at = (needle) => build.indexOf(needle);
+    const order = ["run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n", "run: pnpm ci:gates --only dependency-check\n", "run: pnpm -r rebuild\n", "run: pnpm ci:gates --only backup-tooling-present\n", "run: pnpm ci:gates --only test\n"].map(at);
+    expect(order.every((n) => n > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(build.indexOf("run: pnpm ci:gates --only ")).toBe(at("run: pnpm ci:gates --only dependency-check\n"));
+    expect(out.match(/run: pnpm -r rebuild$/gm)).toHaveLength(1);
+    expect(out.slice(out.indexOf("  windows-git-auth:"))).toContain("run: pnpm install --frozen-lockfile\n");
   });
 
   it("de tre jobbnavnene og runs-on er uendret", () => {
@@ -114,7 +126,13 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["en pinne mangler for en handling i bruk", { real: REAL, manifest, pins: (() => { const p = clone(pins); delete p.actions["actions/checkout"]; return p; })() }, /ingen pinne for actions\/checkout/],
     ["manifestet har en jobb som ikke finnes i ci.yml", { real: REAL, manifest: manifestWith((m) => { m.jobs.extra = { timeout_minutes: 5 }; }), pins }, /manifestets jobb extra finnes ikke i ci\.yml/],
     ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/],
-    ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/]
+    ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/],
+    ["forsyningsporten står ikke først av portene i jobben", { real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
+    ["manifestet har ingen forsyningsport i en jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "dependency-check").job = null; delete gateOf(m, "dependency-check").ci; }), pins }, /ingen jobb med porten dependency-check/],
+    ["installasjonssteget i forsyningsjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
+    ["to installasjonssteg i forsyningsjobben", real(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      - name: Install again\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
+    ["installasjonssteget står etter portene", real(sub(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n", ""), "      - name: Test\n        run: pnpm test\n", "      - name: Test\n        run: pnpm test\n\n      - name: Install\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
+    ["installasjonssteget er en run-blokk", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: |\n          pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/]
   ])("%s", (_name, input, pattern) => {
     expect(() => renderProposal(input.real, input.manifest, input.pins)).toThrow(ProposalError);
     expect(() => renderProposal(input.real, input.manifest, input.pins)).toThrow(pattern);

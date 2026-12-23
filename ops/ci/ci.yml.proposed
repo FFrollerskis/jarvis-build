@@ -34,12 +34,21 @@ jobs:
           cache: pnpm
 
       - name: Install
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 
       # Remediering del 1 (JARVIS-007): backup/restore-testen kjører de ekte verktøyene
       # (pg_dump/pg_restore/psql + age) mot to ekte Postgres-klustre.
       - name: Install backup tooling (age + PostgreSQL client)
         run: sudo apt-get update && sudo apt-get install -y age postgresql-client
+
+      - name: Dependency check (EV-7)
+        if: github.event_name == 'pull_request'
+        env:
+          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}
+        run: pnpm ci:gates --only dependency-check
+
+      - name: Run install scripts (after dependency check)
+        run: pnpm -r rebuild
 
       - name: Backup tooling present (age + PostgreSQL client)
         run: pnpm ci:gates --only backup-tooling-present
@@ -49,12 +58,6 @@ jobs:
 
       - name: Program index report (0 findings)
         run: pnpm ci:gates --only program-index-report
-
-      - name: Dependency check (EV-7)
-        if: github.event_name == 'pull_request'
-        env:
-          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}
-        run: pnpm ci:gates --only dependency-check
 
       - name: Schema classes
         run: pnpm ci:gates --only schema-classes

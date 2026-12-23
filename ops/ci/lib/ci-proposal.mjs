@@ -1,9 +1,10 @@
-import { GATE_CALL, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
+import { GATE_CALL, PNPM_INSTALL_RUN, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPPLY_GATE_ID, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
 
 /**
  * WP-OPS2b (B2): genererer `ops/ci/ci.yml.proposed` av den EKTE `.github/workflows/ci.yml` (som aldri røres: den er en beskyttet sti og Actions er av, D-407/JARVIS-144). Forslaget er dagens fil pluss:
  * `timeout-minutes` på hver jobb (fra manifestet), hver `uses:` pinnet til commit med versjonskommentar (fra `config/ci/pins.json`), `persist-credentials: false` på hver utsjekking, hvert legacy-steg som en port
  * erstatter (`ci.replaces`) byttet mot portstegene `pnpm ci:gates --only <id>` i manifestets rekkefølge, og i gitleaks-jobben pnpm-/node-oppsett (kjøreren trenger det) og en nedlasting som verifiseres med `sha256sum -c`.
+ * I jobben med forsyningsporten (`dependency-check`, først av portene) installeres det uten skript og pnpmfile, og `pnpm -r rebuild` kommer rett etter porten: ingen avhengighetsskript kjører før den har lest arbeidstreet.
  * Linjebasert og deterministisk: samme inndata gir samme tekst. Alt generatoren ikke forstår gir `ProposalError` (aldri en gjetning), og en vakt-test krever at den innsjekkede fila er nøyaktig det generatoren gir.
  */
 export class ProposalError extends Error {}
@@ -57,6 +58,7 @@ export function renderProposal(realText, manifest, pins) {
   const edits = [];
   /** `at` = første linje som erstattes (eller der det settes inn), `remove` = antall linjer som fjernes. */
   const edit = (at, remove, insert) => edits.push({ at, remove, insert, seq: edits.length });
+  if (!manifest.gates.some((g) => g.id === SUPPLY_GATE_ID && g.job !== null)) throw new ProposalError(`manifestet har ingen jobb med porten ${SUPPLY_GATE_ID}`);
   const wantedJobs = Object.keys(manifest.jobs);
   for (const job of doc.jobs) if (!wantedJobs.includes(job.id)) throw new ProposalError(`jobben ${job.id} finnes ikke i manifestet`);
   for (const id of wantedJobs) if (!doc.jobs.some((j) => j.id === id)) throw new ProposalError(`manifestets jobb ${id} finnes ikke i ci.yml`);
@@ -67,6 +69,8 @@ export function renderProposal(realText, manifest, pins) {
     edit(job.runsOnLine + 1, 0, [`    timeout-minutes: ${manifest.jobs[job.id].timeout_minutes}`]);
 
     const gates = manifest.gates.filter((g) => g.job === job.id);
+    const supply = gates.findIndex((g) => g.id === SUPPLY_GATE_ID);
+    if (supply > 0) throw new ProposalError(`jobben ${job.id}: porten ${SUPPLY_GATE_ID} må stå først av portene`);
     const replaces = new Map(gates.filter((g) => typeof g.ci?.replaces === "string").map((g) => [g.ci.replaces, g.id]));
     const legacy = job.steps.filter((s) => s.run !== null && replaces.has(s.run));
     if (gates.length > 0) {
@@ -74,6 +78,11 @@ export function renderProposal(realText, manifest, pins) {
       if (legacy.length === 0) throw new ProposalError(`jobben ${job.id}: ingen legacy-steg å erstatte`);
       legacy.forEach((s, k) => { if (k > 0 && s.index !== legacy[k - 1].index + 1) throw new ProposalError(`jobben ${job.id}: legacy-stegene som erstattes er ikke sammenhengende`); });
       for (const s of legacy) if (s.leadStart !== s.start) throw new ProposalError(`jobben ${job.id}: et erstattet steg har kommentarer foran seg som ville gått tapt`);
+    }
+    if (supply === 0) {
+      const installs = job.steps.filter((s) => s.run === PNPM_INSTALL_RUN);
+      if (installs.length !== 1 || installs[0].runBlock || installs[0].index > legacy[0].index) throw new ProposalError(`jobben ${job.id}: forventet ett installasjonssteg (\`run: ${PNPM_INSTALL_RUN}\`) foran portene`);
+      edit(installs[0].runLine, 1, [`        run: ${SCRIPT_FREE_INSTALL_RUN}`]);
     }
 
     let setupInserted = false;
@@ -105,6 +114,7 @@ export function renderProposal(realText, manifest, pins) {
       gates.forEach((g, k) => {
         if (k > 0) block.push("");
         block.push(...renderGateStep(g));
+        if (g.id === SUPPLY_GATE_ID) block.push("", "      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`);
       });
       const first = legacy[0];
       const last = legacy[legacy.length - 1];

@@ -7,6 +7,22 @@
   },
   "gates": [
     {
+      "id": "dependency-check",
+      "title": "Avhengighetsendringer mot basen (EV-7: pakker, lockfile, workspace, .npmrc)",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": ["git_base_ref"],
+      "timeout_minutes": 5,
+      "on": ["pull_request", "local"],
+      "ci": {
+        "step_name": "Dependency check (EV-7)",
+        "if": "github.event_name == 'pull_request'",
+        "env": { "JARVIS_CI_BASE_REF": "origin/${{ github.base_ref }}" }
+      }
+    },
+    {
       "id": "backup-tooling-present",
       "title": "Sikkerhetskopiverktøy (age og PostgreSQL-klient) finnes på PATH",
       "argv": ["node", "ops/ci/check-tools.mjs", "age", "age-keygen", "pg_dump", "pg_restore", "pg_dumpall", "psql"],
@@ -43,22 +59,6 @@
       "metrics": [{ "name": "findings", "regex": "^Funn: (\\d+) ", "absent_means": null }],
       "ratchet": { "metric": "findings", "max": 0 },
       "ci": { "step_name": "Program index report (0 findings)" }
-    },
-    {
-      "id": "dependency-check",
-      "title": "Avhengighetsendringer mot basen (EV-7: pakker, lockfile, workspace, .npmrc)",
-      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"],
-      "job": "build-test",
-      "status": "active",
-      "blocking": true,
-      "needs": ["git_base_ref"],
-      "timeout_minutes": 5,
-      "on": ["pull_request", "local"],
-      "ci": {
-        "step_name": "Dependency check (EV-7)",
-        "if": "github.event_name == 'pull_request'",
-        "env": { "JARVIS_CI_BASE_REF": "origin/${{ github.base_ref }}" }
-      }
     },
     {
       "id": "schema-classes",

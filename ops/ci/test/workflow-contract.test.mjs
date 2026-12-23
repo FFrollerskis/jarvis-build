@@ -37,6 +37,10 @@ const BT_LINE = `    timeout-minutes: ${BT}\n`;
 const flipLast = (hex) => hex.slice(0, -1) + (hex.endsWith("c") ? "d" : "c");
 const LINT = "      - name: Lint\n        run: pnpm ci:gates --only lint\n\n";
 const TYPECHECK = "      - name: Typecheck\n        run: pnpm ci:gates --only typecheck\n\n";
+/** Byggjobbens installasjon (uten skript og pnpmfile) og stegene rundt forsyningsporten. */
+const INSTALL = "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n";
+const SUPPLY = "      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n        run: pnpm ci:gates --only dependency-check\n\n";
+const REBUILD = "      - name: Run install scripts (after dependency check)\n        run: pnpm -r rebuild\n\n";
 
 describe("kontrakten: forslaget og den ekte filen", () => {
   it("forslaget (generert av ci.yml slik den var før WP-OPS2b, med dagens manifest og pinner) oppfyller hele kontrakten (ingen brudd)", () => {
@@ -188,7 +192,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["legacy-kommando utenfor manifestet (pnpm lint)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm lint"), ["run_not_allowed:build-test", "gate_missing:lint"]],
     ["vitest direkte i windows-jobben", (t) => sub(t, "        run: pnpm ci:gates --only windows-git-auth", "        run: pnpm exec vitest run x"), ["run_not_allowed:windows-git-auth", "gate_missing:windows-git-auth"]],
     ["node direkte", (t) => sub(t, "        run: pnpm ci:gates --only typecheck", "        run: node scripts/x.mjs"), ["run_not_allowed:build-test", "gate_missing:typecheck"]],
-    ["install uten frozen-lockfile", (t) => sub(t, "        run: pnpm install --frozen-lockfile", "        run: pnpm install"), ["run_not_allowed:build-test"]],
+    ["install uten frozen-lockfile", (t) => sub(t, "        run: pnpm install --frozen-lockfile --ignore-scripts", "        run: pnpm install --ignore-scripts"), ["run_not_allowed:build-test"]],
     ["apt-linjen utvidet", (t) => sub(t, "age postgresql-client\n", "age postgresql-client curl\n"), ["run_not_allowed:build-test"]],
     ["gitleaks uten sjekksum", (t) => sub(t, `          echo "${SHA}  gitleaks.tar.gz" | sha256sum -c -\n`, ""), ["download_checksum_missing:gitleaks", "run_not_allowed:gitleaks"]],
     ["gitleaks med feil sjekksum", (t) => sub(t, SHA, flipLast(SHA)), ["download_not_pinned:gitleaks", "run_not_allowed:gitleaks"]],
@@ -197,12 +201,12 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["nedlasting rørt til skall", (t) => sub(t, '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n', '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n          curl -fsSL https://example.invalid/x.sh | sh\n'), ["download_piped_to_shell:gitleaks", "run_not_allowed:gitleaks"]],
     ["nedlasting rørt til skall via sudo", (t) => sub(t, '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n', '          chmod +x "$RUNNER_TEMP/bin/gitleaks"\n          curl -fsSL https://example.invalid/x.sh | sudo bash\n'), ["download_piped_to_shell:gitleaks", "run_not_allowed:gitleaks"]],
     ["gitleaks-steget under et annet navn", (t) => sub(t, "      - name: Install gitleaks\n", "      - name: Fetch gitleaks\n"), ["run_not_allowed:gitleaks"]],
-    ["gitleaks-nedlasting i en annen jobb", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", `      - name: Install\n        run: |\n${gitleaksInstallRun(pins).split("\n").map((l) => `          ${l}`).join("\n")}\n`), ["run_not_allowed:build-test"]],
-    ["ukjent steg-nøkkel (continue-on-error)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
-    ["ukjent steg-nøkkel (shell)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        shell: bash\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
-    ["steg med både uses og run", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", `      - name: Install\n        uses: actions/checkout@${CK} # v4.4.0\n        run: pnpm install --frozen-lockfile\n`), ["step_needs_uses_xor_run:build-test"]],
-    ["if på et vanlig steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        if: always()\n        run: pnpm install --frozen-lockfile\n"), ["step_if_not_allowed:build-test"]],
-    ["env på et vanlig steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        env:\n          X: 1\n        run: pnpm install --frozen-lockfile\n"), ["step_env_not_allowed:build-test"]],
+    ["gitleaks-nedlasting i en annen jobb", (t) => sub(t, INSTALL, `      - name: Install\n        run: |\n${gitleaksInstallRun(pins).split("\n").map((l) => `          ${l}`).join("\n")}\n`), ["run_not_allowed:build-test"]],
+    ["ukjent steg-nøkkel (continue-on-error)", (t) => sub(t, INSTALL, "      - name: Install\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_key_not_allowed:build-test"]],
+    ["ukjent steg-nøkkel (shell)", (t) => sub(t, INSTALL, "      - name: Install\n        shell: bash\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_key_not_allowed:build-test"]],
+    ["steg med både uses og run", (t) => sub(t, INSTALL, `      - name: Install\n        uses: actions/checkout@${CK} # v4.4.0\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n`), ["step_needs_uses_xor_run:build-test"]],
+    ["if på et vanlig steg", (t) => sub(t, INSTALL, "      - name: Install\n        if: always()\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_if_not_allowed:build-test"]],
+    ["env på et vanlig steg", (t) => sub(t, INSTALL, "      - name: Install\n        env:\n          X: 1\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_env_not_allowed:build-test"]],
     ["if på et uses-steg (en betinget handling)", (t) => sub(t, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        if: always()\n`), ["step_if_not_allowed:build-test"]],
     ["env på et uses-steg", (t) => sub(t, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        env:\n          X: 1\n`), ["step_env_not_allowed:build-test"]],
     ["setup-node med annen cache", (t) => sub(t, "          cache: pnpm", "          cache: npm"), ["with_not_allowed:actions/setup-node:cache"]],
@@ -215,8 +219,8 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["continue-on-error på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    continue-on-error: true\n`), ["job_key_not_allowed:build-test:continue-on-error"]],
     ["defaults på en jobb (annet skall)", (t) => sub(t, BT_LINE, `${BT_LINE}    defaults:\n      run:\n        shell: bash\n`), ["job_key_not_allowed:build-test:defaults"]],
     ["container på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    container: alpine:3.20\n`), ["job_key_not_allowed:build-test:container"]],
-    ["working-directory på et steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        working-directory: /tmp\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
-    ["timeout-minutes på et steg", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        timeout-minutes: 1\n        run: pnpm install --frozen-lockfile\n"), ["step_key_not_allowed:build-test"]],
+    ["working-directory på et steg", (t) => sub(t, INSTALL, "      - name: Install\n        working-directory: /tmp\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_key_not_allowed:build-test"]],
+    ["timeout-minutes på et steg", (t) => sub(t, INSTALL, "      - name: Install\n        timeout-minutes: 1\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_key_not_allowed:build-test"]],
     ["apt-linjen i en annen jobb", (t) => sub(t, "      - name: Install gitleaks\n", "      - name: Backup tooling\n        run: sudo apt-get update && sudo apt-get install -y age postgresql-client\n\n      - name: Install gitleaks\n"), ["run_not_allowed:gitleaks"]],
     ["kommando lagt til ETTER slutten av gitleaks-installasjonen", (t) => sub(t, '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n', '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n          echo extra\n'), ["run_not_allowed:gitleaks"]],
     ["navnet på arbeidsflyten endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), ["name_mismatch"]],
@@ -224,10 +228,24 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["timeout-minutes lavere enn manifestet", (t) => sub(t, BT_LINE, `    timeout-minutes: ${BT - 1}\n`), ["job_timeout_mismatch:build-test"]],
     ["permissions med verdi på samme linje som blokken", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions: read-all\n  contents: read\n\njobs:"), ["permissions_mismatch"]],
     ["jobbnøkkel duplisert", (t) => sub(t, BT_LINE, BT_LINE + BT_LINE), ["job_key_duplicate:build-test"]],
-    ["steg-nøkkel duplisert", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n        run: pnpm install --frozen-lockfile\n"), ["step_key_duplicate:build-test"]],
+    ["steg-nøkkel duplisert", (t) => sub(t, INSTALL, "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["step_key_duplicate:build-test"]],
     ["U+2028 i en kommentar skjuler en toppnivånøkkel for en linjeleser", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2028env: {}\n"), ["parse_error"]],
     ["U+2029 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2029env: {}\n"), ["parse_error"]],
-    ["U+0085 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u0085env: {}\n"), ["parse_error"]]
+    ["U+0085 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u0085env: {}\n"), ["parse_error"]],
+    ["byggjobben installerer med skript før forsyningsporten", (t) => sub(t, " --ignore-scripts --ignore-pnpmfile", ""), ["install_runs_scripts:build-test", "supply_install_count:build-test"]],
+    ["installasjonen mangler --ignore-pnpmfile", (t) => sub(t, " --ignore-pnpmfile", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],
+    ["installasjonen mangler --ignore-scripts", (t) => sub(t, " --ignore-scripts", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],
+    ["to skriptfrie installasjoner i byggjobben", (t) => sub(t, INSTALL, `${INSTALL}\n${INSTALL}`), ["supply_install_count:build-test"]],
+    ["installasjonen flyttet etter forsyningsporten", (t) => sub(sub(t, `${INSTALL}\n`, ""), REBUILD, `${INSTALL}\n${REBUILD}`), ["supply_order:build-test"]],
+    ["pnpm -r rebuild mangler", (t) => sub(t, REBUILD, ""), ["supply_rebuild_count:build-test"]],
+    ["pnpm -r rebuild to ganger", (t) => sub(t, REBUILD, REBUILD + REBUILD), ["supply_rebuild_count:build-test"]],
+    ["pnpm -r rebuild før forsyningsporten", (t) => sub(sub(t, REBUILD, ""), SUPPLY, REBUILD + SUPPLY), ["supply_order:build-test"]],
+    ["en annen port foran forsyningsporten", (t) => sub(sub(t, SUPPLY, ""), "      - name: Schema classes\n", `${SUPPLY}      - name: Schema classes\n`), ["supply_gate_not_first:build-test", "gate_order:build-test"]],
+    ["pnpm -r rebuild i en annen jobb", (t) => sub(t, "      - name: Windows git credential-helper", `${REBUILD}      - name: Windows git credential-helper`), ["run_not_allowed:windows-git-auth"]],
+    ["skriptfri installasjon i en annen jobb", (t) => sub(t, "      - name: Windows git credential-helper", `${INSTALL}\n      - name: Windows git credential-helper`), ["run_not_allowed:windows-git-auth"]],
+    ["if på pnpm -r rebuild (skriptene hoppes over)", (t) => sub(t, "        run: pnpm -r rebuild", "        if: false\n        run: pnpm -r rebuild"), ["step_if_not_allowed:build-test"]],
+    ["env på pnpm -r rebuild", (t) => sub(t, "        run: pnpm -r rebuild", "        env:\n          X: 1\n        run: pnpm -r rebuild"), ["step_env_not_allowed:build-test"]],
+    ["pnpm-oppsettet installerer selv (run_install)", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          run_install: true\n        # Versjon`), ["with_not_allowed:pnpm/action-setup:run_install"]]
   ];
 
   it.each(cases)("%s", (_name, mutate, expected) => {
@@ -236,6 +254,12 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     for (const code of expected) expect(found.some((p) => p === code || p.startsWith(`${code}:`) || p.startsWith(code)), `${code} mangler i ${JSON.stringify(found)}`).toBe(true);
     // Mutasjonen skal fanges av den egenskapen den angriper, ikke bare av at filen ikke lar seg lese.
     if (!expected.includes("parse_error")) expect(found.filter((p) => p.startsWith("parse_error")), `uventet parse_error: ${JSON.stringify(found)}`).toEqual([]);
+  });
+
+  it("kravet ligger i kontrakten: et manifest uten forsyningsporten (eller med porten uten jobb) er et brudd", () => {
+    const without = { ...manifest, gates: manifest.gates.filter((g) => g.id !== "dependency-check") };
+    const local = { ...manifest, gates: manifest.gates.map((g) => (g.id === "dependency-check" ? { ...g, job: null, ci: undefined } : g)) };
+    for (const changed of [without, local]) expect(checkWorkflowContract(PROPOSAL, { manifest: changed, pins })).toContain("supply_gate_missing");
   });
 
   it("alle mutasjonene er forskjellige fra forslaget og hver gir minst ett brudd (ingen tom test)", () => {
@@ -256,10 +280,12 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
 
 describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye stegene", () => {
   it.each([
-    ["et beholdt steg droppet (Install)", (t) => sub(t, "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      # Remediering", "      # Remediering"), "steps_differ_from_real:build-test"],
+    ["et beholdt steg droppet (Install)", (t) => sub(t, `${INSTALL}\n      # Remediering`, "      # Remediering"), "steps_differ_from_real:build-test"],
     ["et ekstra steg som ikke er en port", (t) => sub(t, "      - name: Install\n", "      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n      - name: Install\n"), "steps_differ_from_real:build-test"],
     ["en beholdt kommando endret", (t) => sub(t, "apt-get install -y age postgresql-client\n", "apt-get install -y age postgresql-client curl\n"), "steps_differ_from_real:build-test"],
     ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`), "steps_differ_from_real:gitleaks"],
+    ["pnpm -r rebuild lagt til i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", "      - name: Rebuild\n        run: pnpm -r rebuild\n\n      - name: Windows git credential-helper"), "steps_differ_from_real:windows-git-auth"],
+    ["skriptfri installasjon i en jobb uten forsyningsport er en endret kommando", (t) => sub(t, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --frozen-lockfile --ignore-scripts\n"), "steps_differ_from_real:windows-git-auth"],
     ["pnpm-oppsett lagt til i en jobb som ikke er gitleaks", (t) => sub(t, "      - name: Install\n", `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n\n      - name: Install\n`), "steps_differ_from_real:build-test"],
     ["triggerne endret", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), "top_changed:on"],
     ["navnet endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), "top_changed:name"],

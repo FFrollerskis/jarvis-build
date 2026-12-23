@@ -45,7 +45,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
 
   it("antall steg per jobb", () => {
     expect(real.jobs.map((j) => j.steps.length)).toEqual([9, 5, 3]);
-    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([13, 5, 5]);
+    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([14, 5, 5]);
   });
 
   it("uses/with/ref/kommentar: den ekte filen bruker flytende @v4, forslaget commit-pinner med versjonskommentar", () => {
