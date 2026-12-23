@@ -392,9 +392,9 @@ const gatewayFor = (present: ReadonlySet<string> | null): never => ({
 const gatewayStub = gatewayFor(PRESENT);
 const ownerControlsStub = { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] };
 
-async function build(pool: ScriptedPool, debtSection: boolean): Promise<ControlCenterReport> {
+async function build(pool: ScriptedPool, debtSection: boolean, connectors: typeof REGISTRY5 = REGISTRY5): Promise<ControlCenterReport> {
   const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => NOW });
-  registry.register(createIntegrationCenter({ pool: pool.asPool(), registry: REGISTRY5, toolGateway: gatewayStub, ownerControls: ownerControlsStub, ...(debtSection ? { debtSection: true as const } : {}) }));
+  registry.register(createIntegrationCenter({ pool: pool.asPool(), registry: connectors, toolGateway: gatewayStub, ownerControls: ownerControlsStub, ...(debtSection ? { debtSection: true as const } : {}) }));
   return (await registry.report("integration", identity)) as ControlCenterReport;
 }
 const SIX = ["live", "configured_other", "not_configured", "maintenance", "jobs", "backlog"];
@@ -503,6 +503,21 @@ describe("senteret med gjeld PÅ: syv seksjoner, `debt` SIST, de seks første UE
     const off = await build(new ScriptedPool(rulesFor({ kinds, base })), false);
     expect(off.sections.map((s) => s.id)).toEqual(SIX);
     expect(section(off, "maintenance")).toEqual(maint);
+  });
+
+  it("hendelser på 0 minutter (lovlig i journalen) blir aldri stille borte: ukjente navn, ikke-bygde connectorer (begge backlog-kategoriene) og en ukonfigurert tilkobling", async () => {
+    // Ingen connector i det ekte registeret står i `backlog_d64_gate` akkurat nå (de seks er bygget), så kategorien prøves på en syntetisk oppføring.
+    const gated = { ...CONNECTOR_REGISTRY.find((c) => c.id === "apple_music")!, id: "synthetic_gate", display_name: "Syntetisk portlåst", category: "backlog_d64_gate" as const };
+    const zeroMinutes = [["slack", "incident", 1], ["apple_music", "manual_fix", 2], ["synthetic_gate", "incident", 3], ["ukjent-navn", "manual_fix", 4]] as const;
+    const kinds = zeroMinutes.map(([connector_id, event_kind, events]) => ({ connector_id, event_kind, events, minutes: 0 }));
+    const base = zeroMinutes.map(([connector_id, event_kind, events]) => ({ connector_id, events, minutes: 0, last_at: ago(H), last_kind: event_kind, last_by: "person-hemmelig" }));
+    const debt = section(await build(new ScriptedPool(rulesFor({ kinds, base })), true, [...REGISTRY5, gated]), "debt");
+    expect(debt.summary_no).toContain("4 journalhendelser (0 min) står på navn som ikke finnes i registeret og er ikke regnet med.");
+    expect(debt.summary_no).toContain("5 journalhendelser (0 min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.");
+    // slack er ikke konfigurert, men har en hendelse i journalen: vurdert, ikke bare telt
+    expect(debt.items.map((i) => i.id)).toContain("slack");
+    expect(debt.summary_no).not.toContain("er ikke vurdert");
+    expect(debt.items.map((i) => i.id)).not.toContain("synthetic_gate");
   });
 });
 
