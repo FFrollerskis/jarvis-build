@@ -1110,6 +1110,33 @@ describe("T2: taksvarselet kommer også når taket ble nådd nøyaktig i et tidl
     expect(capMessages(gw)).toEqual([]);
   }, 120_000);
 
+  it("varselteksten navngir vinduets UTC-dato og lover ikke «resten av døgnet» (levert samme dag)", async () => {
+    const gw = db.newGateway();
+    const today = await utcDay();
+    await seedCandidates(4);
+    await bindClose({ max_acts_per_day: 2 });
+    await autoAct(gw);
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain(`for døgnet ${today} (UTC)`);
+    expect(capMessages(gw)[0]).not.toContain("resten av døgnet");
+  }, 120_000);
+
+  it("et taksvarsel som først leveres et senere døgn navngir fortsatt døgnet taket ble nådd, ikke leveringsdagen", async () => {
+    const gw = db.newGateway();
+    await fillExactly(gw);
+    await seedCandidate(10);
+    await db.domainPauses.pauseDurable("pipeline", "eier pauset", OWNER);
+    expect(await autoAct(gw)).toEqual(none); // markøren settes, varselet venter på at pausen oppheves
+    await nextUtcDay(); // vinduet og markøren tilhører nå «i går»
+    await db.domainPauses.unpauseDurable("pipeline", OWNER);
+    expect(await deliver(gw)).toMatchObject({ cap_notices: 1 });
+    const yesterday = String((await sql(`SELECT to_char((now() AT TIME ZONE 'UTC') - interval '1 day', 'YYYY-MM-DD') AS day`))[0]!["day"]);
+    expect(capMessages(gw)).toHaveLength(1);
+    expect(capMessages(gw)[0]).toContain(`for døgnet ${yesterday} (UTC)`);
+    expect(capMessages(gw)[0]).not.toContain(await utcDay());
+    expect(capMessages(gw)[0]).not.toContain("resten av døgnet");
+  }, 120_000);
+
   it("et domene der ACT er forbudt (helse) får aldri taksvarsel, heller ikke med en full bindingsrad som er skrevet utenom applikasjonen", async () => {
     const gw = db.newGateway();
     const id = await seedCandidate(1, { domain: "health" });

@@ -98,10 +98,11 @@ export function buildHeldSummaryMessage(parts: readonly HeldSummaryPart[], indiv
   return `Jarvis har samlet ${total} forslag fra eksterne avsendere i køen uten å varsle hvert enkelt (${perDomain}). ${individualToday} er sendt enkeltvis i dag. Åpne situasjonskøen for å se dem.`;
 }
 
-/** Eiervarselet når en auto-ACT-binding har nådd døgntaket: KUN Jarvis' egne ord og identifikatorer. ÉN gang per binding og døgn (nøkkelen er bundet til vinduet). */
-export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, maxActsPerDay: number): string {
+/** Eiervarselet når en auto-ACT-binding har nådd døgntaket: KUN Jarvis' egne ord og identifikatorer. ÉN gang per binding og døgn (nøkkelen er bundet til vinduet).
+ * Varselet kan leveres en senere dag (pauset domene, feilet sending), så teksten navngir vinduets UTC-dato (`windowDay`, `YYYY-MM-DD`) og lover aldri noe om «resten av døgnet». */
+export function buildAutoActCapMessage(domain: string, scopeKey: string, toolId: string, action: string, maxActsPerDay: number, windowDay: string): string {
   const scope = scopeKey === "*" ? "" : ` (${safeLabel(scopeKey, 100)})`;
-  return `Jarvis har stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} resten av døgnet: taket på ${maxActsPerDay} handlinger per døgn er nådd (${safeLabel(toolId)}.${safeLabel(action)}). Resten av forslagene står i køen. Eieren kan endre taket på bindingen (krever step-up).`;
+  return `Jarvis stoppet automatiske handlinger i domenet ${safeLabel(domain)}${scope} for døgnet ${safeLabel(windowDay, 10)} (UTC): taket på ${maxActsPerDay} handlinger per døgn ble nådd (${safeLabel(toolId)}.${safeLabel(action)}). Forslagene som ikke ble utført, ble stående i køen. Eieren kan endre taket på bindingen (krever step-up).`;
 }
 
 /** Eiervarselet om en claim som henger etter en krasj midt i en ACT. Ingenting kjøres på nytt automatisk. */

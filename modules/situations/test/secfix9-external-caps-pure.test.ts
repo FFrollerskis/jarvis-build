@@ -232,7 +232,7 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     const evil = `da\nomain${cp(0x2028)} «injiser» ${cp(0)}`;
     for (const msg of [
       buildHeldSummaryMessage([{ domain: evil, count: 1 }], 0),
-      buildAutoActCapMessage(evil, evil, evil, evil, 10),
+      buildAutoActCapMessage(evil, evil, evil, evil, 10, evil),
       buildStuckActMessage(evil, evil, 30)
     ]) {
       expect(noControlOrLineBreak(msg)).toBe(true);
@@ -245,16 +245,17 @@ describe("C: Jarvis' egne varsler bærer aldri avsendertekst og er alltid én li
     expect(safeLabel("a".repeat(500)).length).toBe(40);
   });
 
-  it("taksvarselet nevner taket, døgnet og at eieren kan endre det med step-up; domenebredt skop viser ikke skopnøkkelen", () => {
-    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", 10);
+  it("taksvarselet nevner taket, vinduets UTC-dato og at eieren kan endre det med step-up; domenebredt skop viser ikke skopnøkkelen, og teksten lover aldri «resten av døgnet»", () => {
+    const wide = buildAutoActCapMessage("pipeline", "*", "test_actuator", "close", 10, "2030-03-04");
     expect(wide).toContain("taket på 10");
     expect(wide).toContain("pipeline");
     expect(wide).toContain("test_actuator.close");
     expect(wide).toContain("step-up");
-    expect(wide).toContain("i domenet pipeline resten av døgnet");
+    expect(wide).toContain("i domenet pipeline for døgnet 2030-03-04 (UTC)");
+    expect(wide).not.toContain("resten av døgnet");
     expect(wide).not.toMatch(/pipeline \(/);
-    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3);
-    expect(scoped).toContain("i domenet home (rule:home_assistant:door_open_too_long) resten av døgnet");
+    const scoped = buildAutoActCapMessage("home", "rule:home_assistant:door_open_too_long", "test_actuator", "close", 3, "2030-03-04");
+    expect(scoped).toContain("i domenet home (rule:home_assistant:door_open_too_long) for døgnet 2030-03-04 (UTC)");
   });
 
   it("varselet om hengende claim nevner situasjon, domene og fristen, og lover aldri en automatisk gjenutførelse", () => {

@@ -1806,7 +1806,8 @@ export class SituationEngine {
       }
       const windowIso = new Date(row.acts_window_start).toISOString();
       const key = `${AUTO_ACT_CAP_KEY_PREFIX}${tenantId}:${memorySpace}:${row.domain}:${row.scope_key}:${windowIso}`;
-      const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, row.max_acts_per_day));
+      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen).
+      const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, row.max_acts_per_day, windowIso.slice(0, 10)));
       if (outcome === "evidence_mismatch") {
         result.evidence_mismatch += 1;
         continue;
