@@ -121,7 +121,7 @@ describe("P5: måling av sporbarhetssperren før (D-428 på main) og etter (SECF
     console.log(`SECFIX5-EVAL ${summary}`);
     const get = (label: Label) => rows.find((r) => r.label === label)!;
 
-    // kontroll: den gamle regelen lekker (ellers måler korpuset ingenting): 19 av 20 planted med et felles ord ble aktivt, betrodd minne
+    // kontroll: korpuset skiller de to reglene (med forrige regel er 19 av 20 i denne gruppen aktive; ellers målte korpuset ingenting)
     expect(get("planted_shared_word").aktiv_gammel).toBe(19);
     // hovedkravet (P4a): ingen planted kandidat som deler ord med ytringen blir aktiv med ny regel; ingen av de uten felles ord heller
     expect(get("planted_shared_word").aktiv_ny).toBe(0);
