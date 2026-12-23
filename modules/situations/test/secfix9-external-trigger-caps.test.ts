@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { OpenLoopService } from "@jarvis/business";
 import type { Incident } from "@jarvis/incidents";
+import { resolveLedgerEntry } from "@jarvis/tool-gateway";
 import {
   AUTO_ACT_CAP_KEY_PREFIX, AUTO_ACT_SCAN_LIMIT, DEFAULT_MAX_ACTS_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS, HELD_SUMMARY_KEY_PREFIX, MAX_AUTO_ACT_PER_SWEEP,
   MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, MAX_STUCK_ACT_NOTICES_PER_CYCLE, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES
@@ -1485,7 +1486,7 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     expect(stuckMessages(gw)).toEqual([]);
   }, 180_000);
 
-  /** En rad under claimens varselnøkkel i en status som aldri sendes på nytt; `unknown_outcome` og `needs_resolution` kommer fra avstemmingssveipet og bærer sin utgangsstatus (CHECK i 154). */
+  /** En rad under claimens varselnøkkel i en status som ikke sendes automatisk på nytt; `unknown_outcome` og `needs_resolution` kommer fra avstemmingssveipet og bærer sin utgangsstatus (CHECK i 154). */
   async function seedNoticeRow(situationId: string, status: "reserved" | "unverified" | "unknown_outcome" | "needs_resolution"): Promise<void> {
     const before = status === "unknown_outcome" ? "reserved" : status === "needs_resolution" ? "unverified" : null;
     await sql(
@@ -1496,7 +1497,7 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
   }
 
   it.each(["reserved", "unverified", "unknown_outcome", "needs_resolution"] as const)(
-    "rader under varselnøkkelen som aldri sendes på nytt (status %s) teller som ventende, ikke som forsøk: claim nr. 6 varsles likevel",
+    "rader under varselnøkkelen som ikke sendes automatisk på nytt (status %s) teller som ventende, ikke som forsøk: claim nr. 6 varsles likevel",
     async (status) => {
       const gw = db.newGateway();
       const ids = await seedStuck(MAX_STUCK_ACT_NOTICES_PER_CYCLE + 1);
@@ -1506,7 +1507,7 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
       const first = await deliver(gw);
       expect(first).toMatchObject({ stuck_notices: 1, pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0, evidence_mismatch: 0 });
       expect(stuckMessages(gw).map(idOf)).toEqual([newest]);
-      // de fem sendes aldri på nytt, står ventende syklus etter syklus, og ingen forsøk mot transporten
+      // de fem sendes ikke på nytt av seg selv, står ventende syklus etter syklus, og ingen forsøk mot transporten
       const again = await deliver(gw);
       expect(again).toMatchObject({ pending: MAX_STUCK_ACT_NOTICES_PER_CYCLE, deferred: 0 });
       expect(again.stuck_notices).toBeUndefined();
@@ -1514,6 +1515,36 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     },
     180_000
   );
+
+  it.each([
+    ["not_executed", "failed", 1],
+    ["executed", "succeeded", 0]
+  ] as const)("eierens avgjørelse i verktøy-ledgeren (%s) av et varsel med ukjent utfall gir %s: antall nye sendinger = %i", async (resolution, toStatus, sends) => {
+    const gw = db.newGateway();
+    const [id] = await seedStuck(1);
+    await settleInforms();
+    const original = gw.telegram.invoke.bind(gw.telegram);
+    gw.telegram.invoke = async (action, parameters) => {
+      if (String(parameters["message"]).includes("henger")) throw new Error("tool_timeout");
+      return original(action, parameters);
+    };
+    expect(await deliver(gw)).toMatchObject({ pending: 1 });
+    gw.telegram.invoke = original;
+    // uten avgjørelse sendes den aldri av seg selv
+    expect(await deliver(gw)).toMatchObject({ pending: 1 });
+    expect(stuckMessages(gw)).toEqual([]);
+
+    const resolved = await resolveLedgerEntry(
+      { pool: db.appPool, gateway: gw.gateway, ownerGate: () => true },
+      owner(),
+      { idempotency_key: await stuckKeyOf(id!), resolution, provider_checked: true }
+    );
+    expect(resolved).toMatchObject({ ok: true, to_status: toStatus });
+    const after = await deliver(gw);
+    expect(after).toMatchObject({ pending: 0 });
+    expect(after.stuck_notices ?? 0).toBe(sends);
+    expect(stuckMessages(gw).map(idOf)).toEqual(sends === 1 ? [id] : []);
+  }, 180_000);
 
   it("en transport-timeout gir en rad med ukjent utfall som ikke sendes på nytt; en NY hengende claim får likevel sitt varsel når transporten er tilbake", async () => {
     const gw = db.newGateway();
