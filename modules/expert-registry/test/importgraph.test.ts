@@ -333,16 +333,18 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
 /**
  * Produksjonskode der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> { antall treff, begrunnelse }: `src` i ALLE apper, moduler og pakker (ikke bare de delene som aldri kan avhenge av registeret). I dag laster kun
  * testharnessen (`modules/system`, SYS1) noe beregnet, to steder, begge med en fast repo-sti som spesifier (aldri en verdi fra en kaller, aldri registeret). En listet fil slipper gjennom kun med NØYAKTIG det listede antallet treff: ett treff til i den, eller en
- * ny fil, må begrunnes her, synlig.
+ * ny fil, må begrunnes her, synlig. `calls` fester den eksakte kallteksten (ett treff hver), så spesifieren ikke kan byttes ut uten at antallet endres.
  */
-const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, { readonly hits: number; readonly why: string }>> = {
+const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, { readonly hits: number; readonly calls: readonly string[]; readonly why: string }>> = {
   "modules/system/src/log-scanner.ts": {
     hits: 1,
-    why: "testharnessen (SYS1) laster evidensopptakerens regelsett (`ops/acceptance/record-evidence.mjs`) fra en fast repo-sti (`REPO_ROOT` pluss konstante segmenter) for å dele ett sett hemmelighetsmønstre; spesifieren er aldri en kallerverdi og peker aldri på registeret"
+    calls: ['import(pathToFileURL(join(REPO_ROOT, "ops", "acceptance", "record-evidence.mjs")).href)'],
+    why:"testharnessen (SYS1) laster evidensopptakerens regelsett (`ops/acceptance/record-evidence.mjs`) fra en fast repo-sti (`REPO_ROOT` pluss konstante segmenter) for å dele ett sett hemmelighetsmønstre; spesifieren er aldri en kallerverdi og peker aldri på registeret"
   },
   "modules/system/src/profile.ts": {
     hits: 1,
-    why: "testharnessen (SYS1) laster tjenestemanifestet (`infra/local/service-env.mjs`, en .mjs uten typedeklarasjon) fra en fast repo-sti (`SERVICE_ENV_PATH`); spesifieren er aldri en kallerverdi og peker aldri på registeret"
+    calls: ["import(pathToFileURL(SERVICE_ENV_PATH).href)"],
+    why:"testharnessen (SYS1) laster tjenestemanifestet (`infra/local/service-env.mjs`, en .mjs uten typedeklarasjon) fra en fast repo-sti (`SERVICE_ENV_PATH`); spesifieren er aldri en kallerverdi og peker aldri på registeret"
   }
 };
 const inProductionScope = (path: string): boolean => /^(apps|modules|packages)\/[^/]+\/src\//.test(path);
@@ -406,6 +408,8 @@ describe("skjulte veier inn: strengverdier med registerets navn og beregnet last
       expect(file, path).toBeDefined();
       // en liste som ikke lenger stemmer (lastingen er fjernet, eller en ny er kommet til) feller vakten: unntaket må rettes sammen med koden
       expect(escapesIn(DYNAMIC_KINDS, file === undefined ? [] : [file]).length, path).toBe(exception.hits);
+      expect(exception.calls.length, path).toBe(exception.hits);
+      for (const call of exception.calls) expect((file?.text.split(call).length ?? 1) - 1, `${path}: ${call}`).toBe(1);
       expect(exception.why.length, path).toBeGreaterThan(20);
     }
   });
