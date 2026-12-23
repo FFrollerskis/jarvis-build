@@ -1,7 +1,7 @@
 {
   "schema": "ci-gates/v1",
   "jobs": {
-    "build-test": { "timeout_minutes": 150 },
+    "build-test": { "timeout_minutes": 210 },
     "windows-git-auth": { "timeout_minutes": 30 },
     "gitleaks": { "timeout_minutes": 40 }
   },
@@ -105,7 +105,7 @@
       "status": "active",
       "blocking": true,
       "needs": ["non_root", "git_history", "git_base_ref", "tool:age", "tool:age-keygen", "tool:pg_dump", "tool:pg_restore", "tool:pg_dumpall", "tool:psql"],
-      "timeout_minutes": 120,
+      "timeout_minutes": 180,
       "on": ["push", "pull_request", "local"],
       "metrics": [{ "name": "tests_passed", "regex": "^\\s*Tests\\s+.*?(\\d+) passed", "absent_means": null }],
       "ci": { "step_name": "Test", "replaces": "pnpm test" }

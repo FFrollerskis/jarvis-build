@@ -179,7 +179,8 @@ describe("proposalState", () => {
 
   it("stale: forslaget er endret for hånd, eller den ekte filen er endret etter at forslaget ble laget", () => {
     expect(proposalState(REAL, `${PROPOSAL}# håndskrevet\n`, manifest, pins)).toBe("stale");
-    expect(proposalState(REAL, sub(PROPOSAL, "timeout-minutes: 150", "timeout-minutes: 149"), manifest, pins)).toBe("stale");
+    const bt = manifest.jobs["build-test"].timeout_minutes;
+    expect(proposalState(REAL, sub(PROPOSAL, `timeout-minutes: ${bt}`, `timeout-minutes: ${bt - 1}`), manifest, pins)).toBe("stale");
     expect(proposalState(`${REAL}# ny kommentar i ci.yml\n`, PROPOSAL, manifest, pins)).toBe("stale");
     expect(proposalState(sub(REAL, "      - name: Install\n", "      - name: Setup\n"), PROPOSAL, manifest, pins)).toBe("stale");
   });

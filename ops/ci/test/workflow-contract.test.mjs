@@ -30,6 +30,9 @@ const CK = pins.actions["actions/checkout"].sha;
 const PNPM = pins.actions["pnpm/action-setup"].sha;
 const NODE = pins.actions["actions/setup-node"].sha;
 const SHA = pins.tools.gitleaks.sha256;
+/** Jobbfristen i forslaget kommer fra manifestet (aldri et tall skrevet inn her): en senere kalibrering av fristene skal ikke kreve testendringer. */
+const BT = manifest.jobs["build-test"].timeout_minutes;
+const BT_LINE = `    timeout-minutes: ${BT}\n`;
 
 const flipLast = (hex) => hex.slice(0, -1) + (hex.endsWith("c") ? "d" : "c");
 const LINT = "      - name: Lint\n        run: pnpm ci:gates --only lint\n\n";
@@ -136,15 +139,15 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["permissions utvidet på toppnivå", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions:\n  contents: write\n\njobs:"), ["permissions_mismatch"]],
     ["permissions utvidet i jobb", (t) => sub(t, "    permissions:\n      contents: read\n    steps:", "    permissions:\n      contents: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
     ["ekstra permission i jobb", (t) => sub(t, "      contents: read\n    steps:", "      contents: read\n      id-token: write\n    steps:"), ["job_permissions_widened:gitleaks"]],
-    ["timeout-minutes mangler", (t) => sub(t, "    timeout-minutes: 150\n", ""), ["job_timeout_missing:build-test"]],
-    ["timeout-minutes avviker fra manifestet", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 151\n"), ["job_timeout_mismatch:build-test"]],
+    ["timeout-minutes mangler", (t) => sub(t, BT_LINE, ""), ["job_timeout_missing:build-test"]],
+    ["timeout-minutes avviker fra manifestet", (t) => sub(t, BT_LINE, `    timeout-minutes: ${BT + 1}\n`), ["job_timeout_mismatch:build-test"]],
     ["timeout-minutes er et uttrykk", (t) => sub(t, "    timeout-minutes: 30\n", "    timeout-minutes: ${{ inputs.t }}\n"), ["job_timeout_mismatch:windows-git-auth"]],
     ["ny jobb", (t) => `${t}\n  extra:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo hi\n`, ["job_unknown:extra", "run_not_allowed:extra:0"]],
     ["jobb fjernet", (t) => t.slice(0, t.indexOf("  windows-git-auth:")) + t.slice(t.indexOf("  gitleaks:")), ["job_missing:windows-git-auth", "gate_missing:windows-git-auth"]],
-    ["matrise", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    strategy:\n      matrix:\n        os: [a, b]\n"), ["job_key_not_allowed:build-test:strategy"]],
-    ["needs", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    needs: gitleaks\n"), ["job_key_not_allowed:build-test:needs"]],
-    ["services", (t) => sub(t, "    timeout-minutes: 150\n", "    timeout-minutes: 150\n    services:\n      pg:\n        image: x\n"), ["job_key_not_allowed:build-test:services"]],
-    ["runs-on endret", (t) => sub(t, "    runs-on: ubuntu-24.04\n    timeout-minutes: 150", "    runs-on: ubuntu-latest\n    timeout-minutes: 150"), ["job_runs_on:build-test"]],
+    ["matrise", (t) => sub(t, BT_LINE, `${BT_LINE}    strategy:\n      matrix:\n        os: [a, b]\n`), ["job_key_not_allowed:build-test:strategy"]],
+    ["needs", (t) => sub(t, BT_LINE, `${BT_LINE}    needs: gitleaks\n`), ["job_key_not_allowed:build-test:needs"]],
+    ["services", (t) => sub(t, BT_LINE, `${BT_LINE}    services:\n      pg:\n        image: x\n`), ["job_key_not_allowed:build-test:services"]],
+    ["runs-on endret", (t) => sub(t, `    runs-on: ubuntu-24.04\n${BT_LINE}`, `    runs-on: ubuntu-latest\n${BT_LINE}`), ["job_runs_on:build-test"]],
     ["toppnivå env", (t) => sub(t, "permissions:\n  contents: read\n\njobs:", "permissions:\n  contents: read\n\nenv:\n  SOME_FLAG: \"1\"\n\njobs:"), ["top_key_not_allowed:env"]],
     ["uses uten pinne", (t) => sub(t, `actions/checkout@${CK} # v4.4.0\n        with:\n          # WP-MC6a`, "actions/checkout@v4\n        with:\n          # WP-MC6a"), ["uses_not_pinned:actions/checkout", "uses_version_comment:actions/checkout"]],
     ["pinnen avviker fra pins.json", (t) => sub(t, CK, flipLast(CK)), ["uses_pin_mismatch:actions/checkout"]],
