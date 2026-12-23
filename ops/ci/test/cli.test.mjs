@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn as spawnAsync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { detectEvent, main } from "../lib/cli.mjs";
 import { evidenceProblems } from "../lib/evidence.mjs";
-import { PROBES_OK, gate, makeRoot, manifestOf, seedScripts, sink, writeFile } from "./helpers.mjs";
+import { PROBES_OK, gate, killIfAlive, localEnv, makeRoot, manifestOf, seedScripts, sink, waitForPid, waitGone, writeFile } from "./helpers.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const NO_GIT = () => ({ sha: null, dirty: null });
@@ -179,6 +179,34 @@ describe("utskrift, bevis og hendelser", () => {
     expect(JSON.stringify(parsed)).not.toContain("argv");
   });
 
+  it.each([
+    [["--list", "--only", "nope"]],
+    [["--list", "--job", "nope"]],
+    [["--list", "--only", "g-b", "--job", "job-a"]],
+    [["--list", "--json", "--only", "g-a,nope"]]
+  ])("%j: ukjent port/jobb eller tomt utvalg gir exit 2 også for --list", async (argv) => {
+    const { root, manifest } = setup([gate({ id: "g-a", job: "job-a", ci: { step_name: "Steg A" } }), gate({ id: "g-b" })]);
+    const r = await run([...argv, "--manifest", manifest, "--root", root]);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect((await run(["--list", "--only", "g-a", "--manifest", manifest, "--root", root])).code).toBe(0);
+  });
+
+  it("en port som ikke kunne kjøres får en forklaring: grunn klone og manglende pnpm-inngang på Windows", async () => {
+    const shallow = setup([gate({ id: "g-a", needs: ["git_history"] }), gate({ id: "g-b", needs: ["non_root"] })]);
+    const a = await run(["--manifest", shallow.manifest, "--root", shallow.root, "--no-evidence"], { probes: { ...PROBES_OK, git_history: () => false, non_root: () => false } });
+    expect(a.code).toBe(3);
+    expect(a.out).toContain("full git-historikk mangler (grunn klone");
+    expect(a.out).toContain("Ingenting er talt.");
+    expect(a.out.match(/full git-historikk mangler/g)).toHaveLength(1);
+    const win = setup([gate({ id: "g-a", argv: ["pnpm", "x"] })]);
+    const b = await run(["--manifest", win.manifest, "--root", win.root, "--evidence-dir", win.evidence], { platform: "win32" });
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("(pnpm_entry_unusable)");
+    expect(b.out).toContain("start kjøreren med `pnpm ci:gates`");
+    expect(evidenceOf(win.evidence).gates[0]).toMatchObject({ status: "FAILED", reason: "pnpm_entry_unusable", exit_code: null });
+  });
+
   it("detectEvent: kun GitHub Actions med push/pull_request gir en CI-hendelse; alt annet er lokalt", () => {
     expect(detectEvent({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" })).toBe("pull_request");
     expect(detectEvent({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push" })).toBe("push");
@@ -206,7 +234,7 @@ describe("utskrift, bevis og hendelser", () => {
 
 describe("selve skriptet (ekte prosess)", () => {
   const entry = join(REPO, "ops/ci/run-gates.mjs");
-  const spawn = (args, over = {}) => spawnSync(process.execPath, [entry, ...args], { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "", ...over } });
+  const spawn = (args, over = {}) => spawnSync(process.execPath, [entry, ...args], { encoding: "utf8", env: localEnv(over) });
 
   it("--list mot det ekte manifestet: exit 0 og alle elleve portene", () => {
     const r = spawn(["--list"]);
@@ -229,11 +257,34 @@ describe("selve skriptet (ekte prosess)", () => {
     const dir = makeRoot("ci-link-");
     const link = join(dir, "run-gates-link.mjs");
     symlinkSync(entry, link);
-    const r = spawnSync(process.execPath, [link, "--list"], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [link, "--list"], { encoding: "utf8", env: localEnv() });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("backup-tooling-present");
     const fail = setup([gate({ id: "g-a", argv: ["node", "{root}/fail.mjs"] })]);
-    expect(spawnSync(process.execPath, [link, "--manifest", fail.manifest, "--root", fail.root, "--no-evidence"], { encoding: "utf8" }).status).toBe(1);
+    expect(spawnSync(process.execPath, [link, "--manifest", fail.manifest, "--root", fail.root, "--no-evidence"], { encoding: "utf8", env: localEnv() }).status).toBe(1);
+  });
+
+  it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])("%s til kjøreren: porten og alle etterkommere i gruppen drepes, exit 1 (avbrutt)", async (signal) => {
+    const pidDir = makeRoot("ci-sig-");
+    const pidFile = join(pidDir, "grandchild.pid");
+    const s = setup([gate({ id: "g-a", argv: ["node", "{root}/orphan.mjs", pidFile] }), gate({ id: "g-b" })]);
+    const runner = spawnAsync(process.execPath, [entry, "--manifest", s.manifest, "--root", s.root, "--no-evidence"], { env: localEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    runner.stdout.on("data", (d) => { out += d; });
+    runner.stderr.on("data", (d) => { out += d; });
+    const exited = new Promise((done) => runner.once("exit", (code, sig) => done({ code, sig })));
+    const pids = [];
+    try {
+      pids.push(await waitForPid(pidFile), await waitForPid(`${pidFile}.child`));
+      runner.kill(signal);
+      const result = await Promise.race([exited, new Promise((done) => setTimeout(() => done("henger"), 30_000))]);
+      expect(result, out).toEqual({ code: 1, sig: null });
+      expect(out).toContain("(interrupted)");
+      expect(out).toContain("[NOT_RUN] g-b");
+      for (const pid of pids) expect(await waitGone(pid), `pid ${pid} lever`).toBe(true);
+    } finally {
+      killIfAlive(...pids, runner.exitCode === null && runner.signalCode === null ? runner.pid : null);
+    }
   });
 
   it("rot-skriptet `ci:gates` peker på ops/ci/run-gates.mjs", () => {

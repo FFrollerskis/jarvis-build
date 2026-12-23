@@ -1,10 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { summarizeTotal } from "../lib/evidence.mjs";
 import { SelectionError, createAbort, decideOutcome, execute, extractMetrics, resolveArgv, runGate, runGates, selectGates } from "../lib/runner.mjs";
-import { PROBES_OK, gate, makeRoot, manifestOf, seedScripts } from "./helpers.mjs";
+import { PROBES_OK, alive, gate, killIfAlive, makeRoot, manifestOf, seedScripts, waitForPid, waitGone, writeFile, localEnv } from "./helpers.mjs";
 
 const ROOT = seedScripts(makeRoot("ci-run-"));
 const ctx = (over = {}) => ({ root: ROOT, toolRoot: ROOT, baseRef: "origin/main", event: "local", env: process.env, probes: PROBES_OK, relay: null, killGraceMs: 80, ...over });
@@ -176,19 +177,6 @@ describe("runGate (ekte prosesser)", () => {
 
   it.skipIf(process.platform === "win32")("frist: hele prosessgruppen drepes, også et barnebarn porten selv startet (ingen foreldreløse prosesser etter fristen)", async () => {
     const pidFile = join(ROOT, "grandchild.pid");
-    // En prosess som er drept men ikke høstet (zombie) regnes som borte; kill(pid, 0) lykkes for den.
-    const alive = (pid) => {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-      try {
-        return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-      } catch {
-        return true;
-      }
-    };
     let pid = null;
     try {
       const r = await runGate(gate({ argv: ["node", "{root}/family.mjs", pidFile] }), ctx({ timeoutScale: 0.05 }));
@@ -202,6 +190,28 @@ describe("runGate (ekte prosesser)", () => {
     }
   });
 
+  it("oppstartsfeil: uten brukbar pnpm-inngang på Windows er porten FAILED/pnpm_entry_unusable og ingenting startes", async () => {
+    const spawn = () => { throw new Error("skulle ikke kjøres"); };
+    const r = await runGate(gate({ argv: ["pnpm", "lint"] }), ctx({ platform: "win32", env: {}, spawn }));
+    expect(r).toMatchObject({ status: "FAILED", reason: "pnpm_entry_unusable", exit_code: null, duration_ms: 0, variant: "primary" });
+  });
+
+  it("på Windows startes en pnpm-port med Node og npm_execpath (aldri pnpm.cmd, aldri shell)", async () => {
+    const calls = [];
+    const spawn = (file, args, options) => {
+      calls.push({ file, args, shell: options.shell, detached: options.detached });
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      Promise.resolve().then(() => proc.emit("close", 0, null));
+      return proc;
+    };
+    const entry = "C:\\Users\\x\\AppData\\pnpm\\bin\\pnpm.cjs";
+    const r = await runGate(gate({ argv: ["pnpm", "lint"] }), ctx({ platform: "win32", env: { npm_execpath: entry }, spawn }));
+    expect(r).toMatchObject({ status: "PASSED", exit_code: 0 });
+    expect(calls).toEqual([{ file: process.execPath, args: [entry, "lint"], shell: false, detached: false }]);
+  });
+
   it("oppstartsfeil (program finnes ikke) er FAILED/spawn_failed, aldri grønn", async () => {
     const r = await runGate(gate({ argv: ["finnes-ikke-programmet-xyz"] }), ctx({ probes: PROBES_OK }));
     expect(r).toMatchObject({ status: "FAILED", reason: "spawn_failed", exit_code: null });
@@ -213,6 +223,121 @@ describe("runGate (ekte prosesser)", () => {
     expect(r.status).toBe("PASSED");
     expect(relayed.join("")).toContain("N=1; echo hacked $(id) `id`");
     expect(relayed.join("")).not.toContain("uid=");
+  });
+});
+
+describe("resolveArgv på Windows (injisert plattform)", () => {
+  const base = { root: "/r", toolRoot: "/t", baseRef: "origin/main", nodePath: "NODE", platform: "win32" };
+  const at = (npm_execpath, argv = ["pnpm", "lint", "{root}"]) => resolveArgv(argv, { ...base, env: npm_execpath === undefined ? {} : { npm_execpath } });
+
+  it.each([
+    ["C:\\p\\node_modules\\pnpm\\bin\\pnpm.cjs"],
+    ["C:\\p\\node_modules\\pnpm\\dist\\pnpm.mjs"],
+    ["/usr/lib/node_modules/pnpm/bin/pnpm.js"]
+  ])("JavaScript-inngang %s kjøres med Node", (entry) => {
+    expect(at(entry)).toEqual({ file: "NODE", args: [entry, "lint", "/r"] });
+  });
+
+  it("en .exe-inngang kjøres direkte", () => {
+    expect(at("C:\\p\\pnpm.EXE")).toEqual({ file: "C:\\p\\pnpm.EXE", args: ["lint", "/r"] });
+  });
+
+  it.each([
+    ["mangler", undefined],
+    ["npm", "C:\\p\\npm\\bin\\npm-cli.js"],
+    ["yarn", "C:\\p\\yarn.js"],
+    ["cmd-fil", "C:\\p\\pnpm.cmd"],
+    ["navn som bare slutter likt", "C:\\p\\ikke-pnpm.cjs"]
+  ])("ingen brukbar inngang (%s): error, aldri et gjettet program", (_name, entry) => {
+    expect(at(entry)).toEqual({ file: null, args: ["lint", "/r"], error: "pnpm_entry_unusable" });
+  });
+
+  it("andre programmer og andre plattformer er uendret", () => {
+    expect(at("x/pnpm.cjs", ["gitleaks", "detect"])).toEqual({ file: "gitleaks", args: ["detect"] });
+    expect(resolveArgv(["pnpm", "lint"], { ...base, platform: "linux", env: { npm_execpath: "x/pnpm.cjs" } })).toEqual({ file: "pnpm", args: ["lint"] });
+    expect(resolveArgv(["node", "a"], { ...base, env: {} })).toEqual({ file: "NODE", args: ["a"] });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("prosessopprydding (ekte barneprosesser)", () => {
+  const dir = seedScripts(makeRoot("ci-proc-"));
+  let serial = 0;
+  const pidFile = () => join(dir, `p${++serial}.pid`);
+
+  /** Kjører porten; `abortWhen` = vent på pid-fila og avbryt. Gir resultatet og barnebarnets pid. */
+  async function run(script, over, abortWhen = false) {
+    const file = pidFile();
+    const abort = createAbort();
+    const pending = runGate(gate({ argv: ["node", `{root}/${script}`, file] }), ctx({ root: dir, abort, ...over }));
+    const pid = await waitForPid(file);
+    if (abortWhen) abort.trigger("SIGTERM");
+    const result = await pending;
+    return { result, pid, file };
+  }
+
+  it.each([
+    ["frist", false, "timeout"],
+    ["avbrudd", true, "interrupted"]
+  ])("%s: et barnebarn som ignorerer SIGTERM drepes selv om porten alt er borte", async (_name, abortWhen, reason) => {
+    let pids = [];
+    try {
+      const { result, pid, file } = await run("orphan.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200 }, abortWhen);
+      pids = [pid, Number(readFileSync(`${file}.child`, "utf8"))];
+      expect(result).toMatchObject({ status: "FAILED", reason });
+      expect(await waitGone(pids[1]), "porten lever").toBe(true);
+      expect(await waitGone(pid), "barnebarnet lever").toBe(true);
+    } finally {
+      killIfAlive(...pids);
+    }
+  });
+
+  it.each([
+    ["frist", false],
+    ["avbrudd", true]
+  ])("%s: en port som ignorerer SIGTERM får SIGKILL etter nådetiden, lenge før den harde stoppen", async (_name, abortWhen) => {
+    let pids = [];
+    try {
+      const started = Date.now();
+      const { result, pid } = await run("stubborn.mjs", { timeoutScale: abortWhen ? 1 : 0.05, killGraceMs: 200, hardStopMs: 60_000 }, abortWhen);
+      pids = [pid];
+      expect(result.status).toBe("FAILED");
+      expect(Date.now() - started).toBeLessThan(20_000);
+      expect(await waitGone(pid)).toBe(true);
+    } finally {
+      killIfAlive(...pids);
+    }
+  });
+
+  it.each([
+    ["frist", "timeout"],
+    ["avbrudd", "interrupt"]
+  ])("%s: en etterkommer utenfor gruppen som holder rørene: den harde stoppen løser løftet og prosessen kan avslutte", async (_name, mode) => {
+    const file = pidFile();
+    const runnerUrl = new URL("../lib/runner.mjs", import.meta.url).href;
+    writeFile(
+      dir,
+      `hold-${mode}.mjs`,
+      `import { existsSync } from "node:fs";
+import { createAbort, execute } from ${JSON.stringify(runnerUrl)};
+const [pidFile] = process.argv.slice(2);
+const abort = createAbort();
+const pending = execute(process.execPath, [${JSON.stringify(join(dir, "escape.mjs"))}, pidFile], { cwd: ${JSON.stringify(dir)}, env: process.env, deadlineMs: ${mode === "timeout" ? 3000 : 60_000}, killGraceMs: 200, hardStopMs: 800, abort });
+if (${JSON.stringify(mode)} === "interrupt") {
+  const poll = setInterval(() => { if (existsSync(pidFile)) { clearInterval(poll); abort.trigger("SIGTERM"); } }, 50);
+}
+const r = await pending;
+console.log(JSON.stringify({ timedOut: r.timedOut, interrupted: r.interrupted }));
+`
+    );
+    let pid = null;
+    try {
+      const child = spawnSync(process.execPath, [join(dir, `hold-${mode}.mjs`), file], { encoding: "utf8", timeout: 40_000, env: localEnv() });
+      pid = await waitForPid(file);
+      expect({ status: child.status, signal: child.signal, out: child.stdout.trim() }).toEqual({ status: 0, signal: null, out: JSON.stringify({ timedOut: mode === "timeout", interrupted: mode === "interrupt" }) });
+      expect(alive(pid), "barnebarnet skal ha overlevd gruppedrapet (ellers prøver testen ikke rørene)").toBe(true);
+    } finally {
+      killIfAlive(pid);
+    }
   });
 });
 

@@ -10,7 +10,7 @@
  */
 import { spawn as nodeSpawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
-import { effectiveNeeds } from "./manifest.mjs";
+import { argv0Basename, effectiveNeeds } from "./manifest.mjs";
 import { summarizeTotal, TOTAL_EXIT } from "./evidence.mjs";
 import { unmetNeeds } from "./needs.mjs";
 
@@ -38,15 +38,28 @@ export function selectGates(manifest, { only = [], job = null } = {}) {
   return gates;
 }
 
+/** Inngangen pnpm selv oppgir i `npm_execpath`: `.../pnpm.cjs|mjs|js|exe` (aldri npm-cli.js, yarn eller en .cmd). */
+const PNPM_ENTRY_RE = /(?:^|[\\/])pnpm\.(cjs|mjs|js|exe)$/i;
+
 /**
  * `node` som argv[0] erstattes av den kjørende Node-binæren (samme versjon som kjøreren, uavhengig av PATH). Plassholdere erstattes bokstavelig (ingen shell, ingen evaluering).
+ * På Windows er `pnpm` en .cmd-fil som ikke kan startes uten shell: porten startes da via `env.npm_execpath` (satt når kjøreren startes med pnpm), en JavaScript-inngang med Node og en .exe direkte.
+ * Finnes ingen brukbar inngang, returneres `error` og porten feiler lukket.
  * @param {readonly string[]} argv
- * @returns {{ file: string, args: string[] }}
+ * @returns {{ file: string | null, args: string[], error?: string }}
  */
-export function resolveArgv(argv, { root, toolRoot, baseRef, nodePath = process.execPath }) {
+export function resolveArgv(argv, { root, toolRoot, baseRef, nodePath = process.execPath, platform = process.platform, env = process.env }) {
   const values = { root, tool_root: toolRoot, base_ref: baseRef };
   const mapped = argv.map((arg) => arg.replace(/\{(root|tool_root|base_ref)\}/g, (_, key) => values[key]));
-  return { file: argv[0] === "node" ? nodePath : mapped[0], args: mapped.slice(1) };
+  const args = mapped.slice(1);
+  if (argv[0] === "node") return { file: nodePath, args };
+  if (platform === "win32" && argv0Basename(argv[0]) === "pnpm") {
+    const entry = env?.npm_execpath;
+    const match = typeof entry === "string" ? PNPM_ENTRY_RE.exec(entry) : null;
+    if (match === null) return { file: null, args, error: "pnpm_entry_unusable" };
+    return match[1].toLowerCase() === "exe" ? { file: entry, args } : { file: nodePath, args: [entry, ...args] };
+  }
+  return { file: mapped[0], args };
 }
 
 /**
@@ -124,10 +137,11 @@ export function createAbort() {
 }
 
 /**
- * Kjører én prosess med frist. Aldri shell. Ved fristen: SIGTERM til gruppen, SIGKILL etter nådetid, og en hard stopp så løftet alltid løses.
+ * Kjører én prosess med frist. Aldri shell. Ved fristen eller et avbrudd: SIGTERM til gruppen, SIGKILL etter nådetid, og en hard stopp så løftet alltid løses. Avsluttes en kjøring slik, får hele
+ * gruppen SIGKILL også når barnet selv alt er borte (etterkommere kan ignorere SIGTERM), rørene lukkes og barnet slippes, så kjøreren kan avslutte. En etterkommer som har forlatt prosessgruppen nås ikke.
  * @returns {Promise<{ code: number | null, signal: string | null, timedOut: boolean, spawnFailed: boolean, interrupted: boolean, tail: string }>}
  */
-export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn = nodeSpawn, platform = process.platform, abort = null, killGraceMs = KILL_GRACE_MS }) {
+export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn = nodeSpawn, platform = process.platform, abort = null, killGraceMs = KILL_GRACE_MS, hardStopMs = killGraceMs + HARD_STOP_EXTRA_MS }) {
   return new Promise((resolve) => {
     let child;
     let settled = false;
@@ -141,6 +155,12 @@ export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn 
       settled = true;
       for (const t of timers) clearTimeout(t);
       abort?.setCurrent(null);
+      if (timedOut || interrupted) {
+        killGroup(child, "SIGKILL", platform);
+        child.stdout?.destroy?.();
+        child.stderr?.destroy?.();
+        child.unref?.();
+      }
       resolve({ code: null, signal: null, spawnFailed: false, ...extra, timedOut, interrupted, tail: Buffer.concat(chunks).toString("utf8") });
     };
     try {
@@ -159,17 +179,19 @@ export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn 
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
     child.once("close", (code, signal) => finish({ code, signal }));
+    const hardStop = () => timers.push(setTimeout(() => finish({ code: null, signal: "SIGKILL" }), hardStopMs));
     abort?.setCurrent((signal) => {
       interrupted = true;
       killGroup(child, signal, platform);
       timers.push(setTimeout(() => killGroup(child, "SIGKILL", platform), killGraceMs));
+      hardStop();
     });
     timers.push(
       setTimeout(() => {
         timedOut = true;
         killGroup(child, "SIGTERM", platform);
         timers.push(setTimeout(() => killGroup(child, "SIGKILL", platform), killGraceMs));
-        timers.push(setTimeout(() => finish({ code: null, signal: "SIGKILL" }), killGraceMs + HARD_STOP_EXTRA_MS));
+        hardStop();
       }, deadlineMs)
     );
   });
@@ -180,7 +202,7 @@ export function execute(file, args, { cwd, env, deadlineMs, relay = null, spawn 
  * @property {string} root @property {string} toolRoot @property {string} baseRef @property {string} event
  * @property {NodeJS.ProcessEnv} env @property {ReturnType<typeof import("./needs.mjs").defaultProbes>} probes
  * @property {typeof nodeSpawn} [spawn] @property {() => number} [now] @property {((buf: Buffer) => void) | null} [relay]
- * @property {ReturnType<typeof createAbort>} [abort] @property {string} [platform] @property {number} [killGraceMs] @property {number} [timeoutScale]
+ * @property {ReturnType<typeof createAbort>} [abort] @property {string} [platform] @property {number} [killGraceMs] @property {number} [hardStopMs] @property {number} [timeoutScale]
  */
 
 /**
@@ -207,7 +229,8 @@ export async function runGate(gate, ctx) {
     }
   }
 
-  const { file, args } = resolveArgv(argv, ctx);
+  const { file, args, error } = resolveArgv(argv, ctx);
+  if (error !== undefined) return { ...base, status: "FAILED", reason: error, variant, unmet: variant === "fallback" ? unmet : [] };
   const started = now();
   const run = await execute(file, args, {
     cwd: ctx.root,
@@ -217,7 +240,8 @@ export async function runGate(gate, ctx) {
     spawn: ctx.spawn ?? nodeSpawn,
     platform: ctx.platform ?? process.platform,
     abort: ctx.abort ?? null,
-    killGraceMs: ctx.killGraceMs ?? KILL_GRACE_MS
+    killGraceMs: ctx.killGraceMs ?? KILL_GRACE_MS,
+    hardStopMs: ctx.hardStopMs
   });
   const duration = Math.max(0, Math.round(now() - started));
   const { metrics, matched } = extractMetrics(gate, run.tail);

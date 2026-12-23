@@ -15,6 +15,7 @@ export const REASONS = [
   "exit_nonzero",
   "timeout",
   "spawn_failed",
+  "pnpm_entry_unusable",
   "ratchet_breached",
   "metric_missing",
   "interrupted",

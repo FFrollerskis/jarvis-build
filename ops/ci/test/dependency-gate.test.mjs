@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { localEnv } from "./helpers.mjs";
 
 /**
  * WP-OPS2b (B4/B1): funnklassene til dependency-check kjørt GJENNOM selve portkjøreren (`ops/ci/run-gates.mjs --only dependency-check`) mot et midlertidig git-repo.
@@ -17,10 +18,15 @@ const KEY = ["_auth", "Token"].join("");
 const SECRET = ["synthetic", "value", "not", "a", "secret"].join("-");
 
 const integrity = (n) => `sha512-${String(n).repeat(8)}${"A".repeat(60)}==`;
-const lock = (packages) => [
-  "lockfileVersion: '9.0'", "", "importers:", "", "  .:", "    dependencies:", "      zod:", "        specifier: ^3.25.0", "        version: 3.25.76", "", "packages:", "",
-  ...Object.entries({ "zod@3.25.76": integrity(1), ...packages }).flatMap(([key, hash]) => [`  ${key}:`, `    resolution: {integrity: ${hash}}`, ""]), "snapshots:", ""
-].join("\n");
+const lock = (packages) => {
+  const all = { "zod@3.25.76": integrity(1), ...packages };
+  return [
+    "lockfileVersion: '9.0'", "", "importers:", "", "  .:", "    dependencies:", "      zod:", "        specifier: ^3.25.0", "        version: 3.25.76", "", "packages:", "",
+    ...Object.entries(all).flatMap(([key, hash]) => [`  ${key}:`, `    resolution: {integrity: ${hash}}`, ""]),
+    "snapshots:", "",
+    ...Object.keys(all).flatMap((key) => [`  ${key}: {}`, ""])
+  ].join("\n");
+};
 const WORKSPACE = ["packages:", '  - "apps/*"', '  - "modules/*"', ""].join("\n");
 
 const git = (dir, ...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
@@ -42,11 +48,11 @@ function repo() {
   return dir;
 }
 
-/** Kjører porten `dependency-check` gjennom kjøreren. Bevis på stdout (`--json`), ingen bevisfil. */
+/** Kjører porten `dependency-check` gjennom kjøreren. Bevis på stdout (`--json`), ingen bevisfil. Endringen committes først: i CI ligger den i en commit, ikke i arbeidstreet. */
 function gate(dir, { event = "pull_request", baseRef = "base" } = {}) {
-  const env = { ...process.env, JARVIS_CI_BASE_REF: baseRef };
-  delete env.GITHUB_ACTIONS;
-  delete env.GITHUB_EVENT_NAME;
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "change");
+  const env = localEnv({ JARVIS_CI_BASE_REF: baseRef });
   const r = spawnSync(process.execPath, [RUNNER, "--manifest", MANIFEST, "--root", dir, "--only", "dependency-check", "--event", event, "--no-evidence", "--json"], { encoding: "utf8", env });
   let evidence = null;
   try { evidence = JSON.parse(r.stdout); } catch { evidence = null; }

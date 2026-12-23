@@ -33,9 +33,15 @@ function listText(manifest) {
 
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
+/** Forklaring under en port som ikke kunne kjøres (årsakskoden alene sier for lite). */
+const NEED_HINTS = { git_history: "full git-historikk mangler (grunn klone eller ikke et git-tre): hent hele historikken først (git fetch --unshallow; i Actions fetch-depth: 0). Ingenting er talt." };
+const REASON_HINTS = { pnpm_entry_unusable: "på Windows startes pnpm-porter via inngangen pnpm oppgir (npm_execpath), som mangler eller ikke er pnpm: start kjøreren med `pnpm ci:gates`." };
+/** SIGQUIT kan ikke fanges på Windows. */
+const STOP_SIGNALS = process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
+
 /**
  * @param {readonly string[]} argv
- * @param {object} [io] injiserbart for tester: stdout, stderr, env, now, spawn, probes, platform, relay
+ * @param {object} [io] injiserbart for tester: stdout, stderr, env, now, spawn, probes, platform, relay, killGraceMs, hardStopMs, timeoutScale
  * @returns {Promise<number>} exit-kode
  */
 export async function main(argv, io = {}) {
@@ -58,6 +64,7 @@ export async function main(argv, io = {}) {
     const say = (line) => out.write(`${line}\n`);
 
     if (args.list) {
+      selectGates(manifest, { only: args.only, job: args.job }); // ukjent port/jobb er bruksfeil også her
       if (args.json) stdout.write(`${JSON.stringify({ jobs: manifest.jobs, gates: manifest.gates.map((g) => ({ id: g.id, title: g.title, job: g.job, status: g.status, blocking: g.blocking, needs: effectiveNeeds(g), timeout_minutes: g.timeout_minutes, on: g.on, reason: g.reason ?? null })) }, null, 2)}\n`);
       else stdout.write(`${listText(manifest)}\n`);
       return 0;
@@ -69,9 +76,8 @@ export async function main(argv, io = {}) {
     say(`ci:gates: ${gates.length} port(er) valgt; hendelse ${event}, miljo ${environment}, git ${facts.sha === null ? "ukjent" : facts.sha.slice(0, 12)}${facts.dirty ? " (endringer ikke committet)" : ""}`);
 
     const abort = createAbort();
-    const onSignal = (signal) => () => abort.trigger(signal);
-    const handlers = [["SIGINT", onSignal("SIGTERM")], ["SIGTERM", onSignal("SIGTERM")]];
-    if (!io.noSignals) for (const [signal, handler] of handlers) process.on(signal, handler);
+    const stop = () => abort.trigger("SIGTERM");
+    if (!io.noSignals) for (const signal of STOP_SIGNALS) process.on(signal, stop);
     let run;
     try {
       run = await runGates(
@@ -89,6 +95,7 @@ export async function main(argv, io = {}) {
           relay: io.relay === undefined ? (buf) => stderr.write(buf) : io.relay,
           abort,
           killGraceMs: io.killGraceMs,
+          hardStopMs: io.hardStopMs,
           timeoutScale: io.timeoutScale
         },
         {
@@ -97,11 +104,13 @@ export async function main(argv, io = {}) {
             const extra = r.status === "SKIPPED_UNMET" ? ` (mangler: ${r.unmet.join(", ")})` : r.reason && r.status !== "PASSED" ? ` (${r.reason})` : "";
             const metrics = Object.entries(r.metrics).map(([k, v]) => `${k}=${v}`).join(" ");
             say(`  [${r.status}] ${r.id} ${seconds(r.duration_ms)}${extra}${metrics ? ` ${metrics}` : ""}`);
+            for (const need of r.status === "SKIPPED_UNMET" ? r.unmet : []) if (Object.hasOwn(NEED_HINTS, need)) say(`    ${NEED_HINTS[need]}`);
+            if (r.reason !== null && Object.hasOwn(REASON_HINTS, r.reason)) say(`    ${REASON_HINTS[r.reason]}`);
           }
         }
       );
     } finally {
-      if (!io.noSignals) for (const [signal, handler] of handlers) process.off(signal, handler);
+      if (!io.noSignals) for (const signal of STOP_SIGNALS) process.off(signal, stop);
     }
 
     const evidence = {
