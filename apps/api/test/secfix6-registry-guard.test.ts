@@ -209,17 +209,20 @@ describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er 
 });
 
 /**
- * C (R1, kobling). `owner_only` virker KUN når gatewayen har en `credentialBinding` (uten den er flagget uten virkning). Derfor pinner denne vakten at produksjonssammensetningen i `main.ts`
- * (1) lager nøyaktig én `ToolGateway` og gir den en `credentialBinding` med eierens person, eierens tenanter og den interne business-refen, og (2) registrerer executive-, owner-controls- og
- * run-rate-definisjonene (som bærer `owner_only`) i den ene register-løkken. Kommentarer strippes slik at vakten gjelder koden. Kjøretidsbeviset (ekte gateway + DB) står i `secfix6-owner-reads`.
+ * C (R1, kobling). `owner_only` virker KUN når gatewayen har en `credentialBinding` (uten den er flagget uten virkning). Derfor pinner denne vakten at produksjonssammensetningen i `main.ts` (API-prosessen)
+ * og i `worker-main.ts` (worker-prosessen, som skal ha samme binding) (1) lager nøyaktig én `ToolGateway` og gir den en `credentialBinding` med eierens person, eierens tenanter og NØYAKTIG ÉN intern
+ * credential-ref (business-refen: en ref i `internalRefs` slipper unna eier-grensen, så en ekstra ref i workeren ville åpnet en ekstern credential for alle), og (2) kun i `main.ts`: registrerer executive-,
+ * owner-controls- og run-rate-definisjonene (som bærer `owner_only`) i den ene register-løkken. Kommentarer strippes slik at vakten gjelder koden. Kjøretidsbeviset (ekte gateway + DB) står i `secfix6-owner-reads`.
  */
 describe("C. kobling av eier-kun-flagget til produksjonsgatewayen (R1)", () => {
-  const MAIN = readFileSync(resolve(import.meta.dirname, "../src/main.ts"), "utf8");
-  const CODE = MAIN.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
+  const PRODUCTION_ENTRYPOINTS = ["main.ts", "worker-main.ts"] as const;
+  const stripComments = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
+  const codeOf = (file: string): string => stripComments(readFileSync(resolve(import.meta.dirname, "../src", file), "utf8"));
+  const CODE = codeOf("main.ts");
   /** Kroppen til første balanserte `{ ... }` (eller `[ ... ]` med `brackets`) etter `marker`. */
   const blockAfter = (source: string, marker: string, brackets: "{}" | "[]" = "{}"): string => {
     const start = source.indexOf(marker);
-    if (start < 0) throw new Error(`fant ikke «${marker}» i main.ts`);
+    if (start < 0) throw new Error(`fant ikke «${marker}» i kilden`);
     const open = source.indexOf(brackets[0]!, start);
     let depth = 0;
     for (let i = open; i < source.length; i += 1) {
@@ -229,9 +232,11 @@ describe("C. kobling av eier-kun-flagget til produksjonsgatewayen (R1)", () => {
     throw new Error(`ubalansert blokk etter «${marker}»`);
   };
 
-  it("nøyaktig én produksjonsgateway, og den får en credentialBinding med eierens person, eierens tenanter og den interne business-refen", () => {
-    expect(CODE.match(/new ToolGateway\(/g) ?? []).toHaveLength(1);
-    const options = blockAfter(CODE, "new ToolGateway(");
+  it.each(PRODUCTION_ENTRYPOINTS)("%s: nøyaktig én produksjonsgateway, og den får en credentialBinding med eierens person, eierens tenanter og den interne business-refen", (file) => {
+    const code = codeOf(file);
+    expect(code.match(/new ToolGateway\(/g) ?? []).toHaveLength(1);
+    const options = blockAfter(code, "new ToolGateway(");
+    expect(options.match(/credentialBinding:/g) ?? []).toHaveLength(1);
     expect(options).toMatch(/credentialBinding:\s*\{\s*owner_person_id:\s*owner\.owner_person_id,\s*owner_tenants:\s*ownerTenants,\s*internalRefs:\s*new Set\(\[BUSINESS_INTERNAL_CREDENTIAL_REF\]\)\s*\}/);
   });
 

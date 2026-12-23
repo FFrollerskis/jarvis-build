@@ -53,6 +53,20 @@ const post = (url: string, path: string, body = "{}"): Promise<Response> => fetc
 
 const HIGH = { perIpPerMinute: 100_000, authPerIpPerMinute: 100_000, perDevicePerMinute: 100_000 };
 
+const REQUEST_ID = /^req_[0-9a-f-]{36}$/;
+/**
+ * Svar-headerne som kan sammenlignes mellom to svar: alle unntatt tidsstempelet. `x-request-id` normaliseres til om verdien er ekkoet fra forespørselen eller tjenerens egen (`req_…`, ny per svar),
+ * så et svar som ekkoer i det ene tilfellet og ikke i det andre skiller seg ut, mens to likeverdige svar er like.
+ */
+const comparableHeaders = (headers: Headers, echoed: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [name, value] of headers.entries()) {
+    if (name === "date") continue;
+    out[name] = name === "x-request-id" ? (value === echoed ? "<ekko>" : REQUEST_ID.test(value) ? "<tjener>" : value) : value;
+  }
+  return out;
+};
+
 describe("R6a: samme svar utad for ugyldig legitimasjon og manglende oppsett", () => {
   let srv: Awaited<ReturnType<typeof startServer>>;
   const logged: string[] = [];
@@ -61,24 +75,32 @@ describe("R6a: samme svar utad for ugyldig legitimasjon og manglende oppsett", (
   afterEach(() => { mode = "ok"; vi.restoreAllMocks(); logged.length = 0; });
 
   for (const { path } of PROVIDERS) {
-    it(`${path}: status og kropp (uten forespørsels-id) er like for ugyldig legitimasjon, manglende legitimasjon og manglende tenant-oppsett`, async () => {
-      const seen: Array<{ status: number; body: Record<string, unknown> }> = [];
+    it(`${path}: status, kropp (uten forespørsels-id) og svar-headere er like for ugyldig legitimasjon, manglende legitimasjon og manglende tenant-oppsett`, async () => {
+      // Forespørselen bærer en `x-request-id`, slik at et svar som ekkoer den i det ene tilfellet og ikke i det andre (en header-forskjell) også ville vist seg.
+      const echoed = `echo-sf6-${path.slice(path.lastIndexOf("/") + 1)}`;
+      const seen: Array<{ status: number; body: Record<string, unknown>; headers: Record<string, string> }> = [];
       for (const m of ["bad", "unconfigured_credentials", "unconfigured_tenant"] as const) {
         mode = m;
-        const res = await post(srv.url, path);
+        const res = await fetch(`${srv.url}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-request-id": echoed }, body: "{}" });
         const parsed = (await res.json()) as Record<string, unknown>;
-        seen.push({ status: res.status, body: Object.fromEntries(Object.entries(parsed).filter(([name]) => name !== "request_id")) });
+        seen.push({
+          status: res.status, body: Object.fromEntries(Object.entries(parsed).filter(([name]) => name !== "request_id")), headers: comparableHeaders(res.headers, echoed)
+        });
       }
       expect(seen[1]).toEqual(seen[0]);
       expect(seen[2]).toEqual(seen[0]);
       expect(seen[0]!.status).toBeGreaterThanOrEqual(400);
       expect(seen[0]!.status).not.toBe(503); // leverandøren skal ikke kunne lese av om oppsettet finnes; ikke-2xx gir fortsatt gjentakelse
+      // Ikke tom likhet: sammenligningen ser faktisk headere (innholdstype og forespørsels-id), og bare Wallester ekkoer id-en fra forespørselen.
+      expect(Object.keys(seen[0]!.headers)).toEqual(expect.arrayContaining(["content-type", "x-request-id"]));
+      expect(seen[0]!.headers["x-request-id"]).toBe(path === "/webhooks/wallester" ? "<ekko>" : "<tjener>");
     });
   }
 
-  it("den interne loggen skiller de to tilfellene med en fast årsakskode, og bærer aldri kropp eller header", async () => {
+  it("den interne loggen skiller de to tilfellene med en fast årsakskode, har nøyaktig fire felt, og bærer aldri kropp, header eller adresse", async () => {
     vi.spyOn(console, "error").mockImplementation((line: unknown) => { logged.push(String(line)); });
     const marker = "kropp-markoer-sf6-9f3a";
+    const everything: string[] = [];
     for (const { path, provider } of PROVIDERS) {
       mode = "bad";
       await fetch(`${srv.url}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Basic ${marker}`, "x-api-key": marker }, body: JSON.stringify({ marker }) });
@@ -86,9 +108,18 @@ describe("R6a: samme svar utad for ugyldig legitimasjon og manglende oppsett", (
       await fetch(`${srv.url}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Basic ${marker}`, "x-api-key": marker }, body: JSON.stringify({ marker }) });
       const records = logged.map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return undefined; } }).filter((r) => r?.["msg"] === "finance_webhook_refused" && r["provider"] === provider);
       expect(records.map((r) => r?.["reason"]), provider).toEqual(["credential_rejected", "not_configured"]);
+      // Nøyaktig nøkkelsettet: et ekstra felt (adresse, sti, header, kropp) ville vært et nytt sted for innhold å lekke gjennom loggen.
+      for (const record of records) {
+        expect(Object.keys(record!).sort(), `${provider}: ${JSON.stringify(record)}`).toEqual(["msg", "provider", "reason", "request_id"]);
+        expect(record!["request_id"], provider).toMatch(REQUEST_ID);
+      }
+      everything.push(...logged);
       logged.length = 0;
     }
-    expect(logged.join("\n")).not.toContain(marker);
+    expect(everything.length).toBeGreaterThanOrEqual(PROVIDERS.length * 2);
+    const text = everything.join("\n");
+    expect(text).not.toContain(marker);
+    expect(text).not.toMatch(/127\.0\.0\.1|::1|::ffff/);
   });
 
   it("kontroll: en vellykket mottakelse gir fortsatt 200 på alle fire", async () => {

@@ -207,6 +207,7 @@ describe("R4: /tasks/submit krever eier og step-up for kontrakter som kan gi eks
 describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", () => {
   const addEvidence = vi.fn(async (_t: string, _s: string, _id: string, input: Record<string, unknown>) => ({ evidence_id: "ev-1", ...input }));
   const createDiagnosis = vi.fn(async (_t: string, _s: string, _id: string, input: Record<string, unknown>) => ({ diagnosis_id: "dg-1", ...input }));
+  const transition = vi.fn(async (_t: string, _s: string, id: string, to: string, _actor: Record<string, unknown>, _input: Record<string, unknown>) => ({ incident_id: id, status: to }));
   const pool = poolSpy();
   const gateway = {
     get: (tool: string) => (tool === "docker" ? { capability_class: "D", step_up_required: true } : undefined),
@@ -214,12 +215,13 @@ describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", 
   };
   let rig: Rig;
   beforeEach(async () => {
-    addEvidence.mockClear(); createDiagnosis.mockClear(); pool.connect.mockClear(); pool.sql.length = 0;
-    rig ??= await track({ incidents: { service: { addEvidence }, deployments: {}, diagnosis: { createDiagnosis }, gateway, infraGate: {}, pool } });
+    addEvidence.mockClear(); createDiagnosis.mockClear(); transition.mockClear(); pool.connect.mockClear(); pool.sql.length = 0;
+    rig ??= await track({ incidents: { service: { addEvidence, transition }, deployments: {}, diagnosis: { createDiagnosis }, gateway, infraGate: {}, pool } });
   });
 
   const evidenceBody = (token: string): Record<string, unknown> => ({ grant_token: token, incident_id: "inc-1", source_type: "owner_observation", summary: "observert", observed_at: "2026-01-01T00:00:00.000Z" });
   const diagnosisBody = (token: string, source: string): Record<string, unknown> => ({ grant_token: token, incident_id: "inc-1", conclusion: "konklusjon", source });
+  const transitionBody = (token: string): Record<string, unknown> => ({ grant_token: token, incident_id: "inc-1", action: "acknowledge", reason: "tar saken" });
 
   it("bevis fra en annen person enn eieren avvises, og ingenting skrives", async () => {
     const r = await rig.post("/incidents/evidence/add", evidenceBody("member-signed"));
@@ -250,6 +252,45 @@ describe("R5: hendelsesjournalen utleder aktør og kilde fra hvem kalleren er", 
     const bad = await rig.post("/incidents/diagnosis/create", diagnosisBody("owner-signed", "deterministic"));
     expect(bad.status).toBe(400);
     expect(createDiagnosis).toHaveBeenCalledTimes(1);
+  });
+
+  it("aktøren kan aldri oppgis i kroppen: asserted_by og actor_kind avvises som ukjent felt på alle tre skriveveiene, også fra eieren, og ingenting skrives", async () => {
+    const writes: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ["/incidents/evidence/add", evidenceBody("owner-signed")],
+      ["/incidents/diagnosis/create", diagnosisBody("owner-signed", "owner")],
+      ["/incidents/transition", transitionBody("owner-signed")]
+    ];
+    for (const [path, body] of writes) {
+      for (const field of ["asserted_by", "actor_kind"]) {
+        for (const value of ["system", "owner"]) {
+          const r = await rig.post(path, { ...body, [field]: value });
+          expect({ path, field, value, status: r.status, error: r.body["error"], reason: r.body["reason"] })
+            .toEqual({ path, field, value, status: 400, error: "malformed_request", reason: "unknown_field" });
+        }
+      }
+    }
+    expect(addEvidence).not.toHaveBeenCalled();
+    expect(createDiagnosis).not.toHaveBeenCalled();
+    expect(transition).not.toHaveBeenCalled();
+  });
+
+  it("kontroll: uten det ukjente feltet når de samme kroppene tjenestene, og aktøren er alltid eieren fra grantet", async () => {
+    expect((await rig.post("/incidents/evidence/add", evidenceBody("owner-signed"))).status).toBe(200);
+    expect(addEvidence.mock.calls[0]?.[3]).toMatchObject({ asserted_by: "owner" });
+    expect((await rig.post("/incidents/diagnosis/create", diagnosisBody("owner-signed", "owner"))).status).toBe(200);
+    expect(createDiagnosis.mock.calls[0]?.[3]).not.toHaveProperty("asserted_by");
+    const moved = await rig.post("/incidents/transition", transitionBody("owner-signed"));
+    expect(moved.status).toBe(200);
+    expect(transition).toHaveBeenCalledTimes(1);
+    expect(transition.mock.calls[0]?.[4]).toEqual({ kind: "owner", person_id: SF6_OWNER_PERSON });
+  });
+
+  it("en livssyklus-handling fra en annen person enn eieren avvises før tilstandsmaskinen røres (porten er ikke ny, men er nå låst av en test)", async () => {
+    for (const token of ["member-signed", "elsewhere-signed"]) {
+      const r = await rig.post("/incidents/transition", transitionBody(token));
+      expect({ token, status: r.status, error: r.body["error"] }).toEqual({ token, status: 403, error: "owner_required" });
+    }
+    expect(transition).not.toHaveBeenCalled();
   });
 
   const recoveryBody = (token: string, tool: string): Record<string, unknown> => ({ grant_token: token, tool_id: tool, action: "stop_container", idempotency_key: "recovery-key-0001", parameters: { name: "svc" } });

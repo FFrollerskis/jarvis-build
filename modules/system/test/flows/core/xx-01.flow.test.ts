@@ -411,10 +411,23 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     // header eller hemmelighet). Linjene vises FØR tillatelsen (en tillatelse skal aldri skjule en tom detektor), og tillatelsen gjelder kun denne meldingen.
     const financeRefusals = (await system.startupFailures()).filter((line) => line.includes("finance_webhook_refused"));
     expect(financeRefusals.length).toBeGreaterThanOrEqual(4);
-    system.allowStderr({
-      msg: "finance_webhook_refused",
-      reason: "rutesweepen (XX-01) sonderer de fire finans-webhookene uten identitet, og hvert avslag logges med en fast årsakskode uten kropp eller hemmelighet"
-    });
+    // En tillatelse kan bare si «meldingen og disse feltene er like» (`match`), aldri «og ingen andre felt». Derfor pinnes selve linjene fra den ekte api-prosessen her: nøyaktig nøkkelsettet
+    // {msg, provider, reason, request_id} (et ekstra felt ville vært et nytt sted for innhold å lekke gjennom loggen), en kjent årsakskode og en forespørsels-id, og alle fire leverandørene sett.
+    const refusals = financeRefusals.map((line) => JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>);
+    for (const record of refusals) {
+      expect(Object.keys(record).sort(), JSON.stringify(record)).toEqual(["msg", "provider", "reason", "request_id"]);
+      expect(["credential_rejected", "not_configured"], JSON.stringify(record)).toContain(record["reason"]);
+      expect(String(record["request_id"]), JSON.stringify(record)).toMatch(/^req_[0-9a-f-]{36}$/);
+    }
+    const providers = ["neonomics", "stripe", "vipps", "wallester"];
+    expect([...new Set(refusals.map((record) => record["provider"]))].sort()).toEqual(providers);
+    for (const provider of providers) {
+      system.allowStderr({
+        msg: "finance_webhook_refused",
+        match: { provider },
+        reason: "rutesweepen (XX-01) sonderer de fire finans-webhookene uten identitet, og hvert avslag logges med en fast årsakskode uten kropp eller hemmelighet"
+      });
+    }
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
     console.log(`XX-01 timings ${JSON.stringify(system.timings)}`);

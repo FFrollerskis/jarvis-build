@@ -101,6 +101,21 @@ describe("R10: get leser kun egne jobber, og eieren leser alle i egen tenant", (
     expect((await service.get(identity(OWNER), "task-own")).ok).toBe(true);
   });
 
+  it("kun et svar som er nøyaktig `true` åpner for andres jobber: en sannhetsverdi som ikke er `true` er «nei», og en port som kaster er «nei»", async () => {
+    const answers: unknown[] = [1, "true", "yes", {}, [true], 1n, undefined, null, false, 0, ""];
+    for (const answer of answers) {
+      const { service } = rig({ owners, isOwner: (() => answer) as never });
+      const label = `${typeof answer}:${String(answer)}`;
+      expect(await service.get(identity(OWNER), "task-foreign"), label).toEqual({ ok: false, reason: "task_not_found" });
+    }
+    const throwing = rig({ owners, isOwner: () => { throw new Error("eierporten er nede"); } });
+    expect(await throwing.service.get(identity(OWNER), "task-foreign")).toEqual({ ok: false, reason: "task_not_found" });
+    expect((await throwing.service.get(identity(MEMBER), "task-own")).ok, "en port som kaster stenger ikke for egne jobber").toBe(true);
+    // kontroll: samme oppsett med nøyaktig `true` åpner
+    const open = rig({ owners, isOwner: () => true });
+    expect((await open.service.get(identity(OWNER), "task-foreign")).ok).toBe(true);
+  });
+
   it("policyavslaget kommer før noe leses", async () => {
     const { service, queue, policy } = rig({ owners });
     policy.authorize.mockResolvedValueOnce({ decision: "DENY" as never, reason: "action_not_permitted" });

@@ -10,7 +10,8 @@ import { CONTACT_PATH, SUBJECT_CHAT, recoveryWorldFactory, type RecoveryWorld, t
  * WP-SECFIX6 (R12): rategrunnlaget for den uautentiserte klassen av `RecoveryService.request` mot EKTE Postgres som runtime-rolle (RLS).
  * Subjektets døgnkvote og gulv-pause teller STARTEDE forsøk fra enhver kilde og alle utfall fra SAMME kilde som forsøket: et nektet forsøk fra en annen kilde
  * bruker aldri opp subjektets egen kvote og setter aldri dets pause (det telles mot den kildens egne grenser).
- *  A. nektede forsøk fra en annen kilde bruker ikke opp subjektets kvote · B. ... og forlenger ikke pausen · C. det som fortsatt teller: samme kilde (kvote og pause), startede forsøk fra alle kilder.
+ *  A. nektede forsøk fra en annen kilde bruker ikke opp subjektets kvote · B. ... og forlenger ikke pausen · C. det som fortsatt teller: samme kilde (kvote og pause), startede forsøk fra alle kilder ·
+ *  D. forsøk uten kjent kilde (ingen kilde-referanse lagret) regnes som SAMME ukjente kilde: de teller mot hverandre (kvote og pause) og aldri mot en navngitt kilde (sammenligningen er `IS NOT DISTINCT FROM`, ikke `=`).
  */
 let db: Mc3Db;
 let admin: pg.Pool;
@@ -40,6 +41,14 @@ const ask = (w: RecoveryWorld, atMs: number, source: string, via: RecoveryInitia
   w.clock.ms = atMs;
   return w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via, source });
 };
+/** Som `ask`, men uten kilde: tjenesten lagrer da ingen kilde-referanse (`null`) for forsøket. */
+const askAnon = (w: RecoveryWorld, atMs: number, via: RecoveryInitiationChannel = "unauthenticated_web") => {
+  w.clock.ms = atMs;
+  return w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via });
+};
+/** Antall lagrede tikk uten kilde-referanse for tenanten (beviser at testene faktisk går gjennom `null`-veien). */
+const tickCountWithoutSource = async (w: RecoveryWorld): Promise<number> =>
+  Number((await admin.query("SELECT count(*)::int AS n FROM recovery_attempts WHERE tenant_id = $1 AND source_ref IS NULL", [w.org.tenant])).rows[0]?.n ?? 0);
 const codeOf = (r: { ok: boolean; code?: string }): string => (r.ok ? "ok" : (r.code ?? "ukjent"));
 /** Avslutter en åpen recovery som operatør (admin), så neste forsøk ikke møter åpen-sperren. */
 const closeOpen = async (w: RecoveryWorld): Promise<void> => {
@@ -132,5 +141,37 @@ describe("C: det som fortsatt teller mot subjektet", () => {
     expect(codeOf(await ask(w, BASE + 599_999, "ip-b"))).toBe("recovery_pause");
     await closeOpen(w);
     expect(codeOf(await ask(w, BASE + 600_000, "ip-c"))).toBe("ok");
+  }, 120_000);
+});
+
+describe("D: et forsøk uten kjent kilde regnes som samme (ukjente) kilde: det teller mot andre forsøk uten kilde, og aldri mot en navngitt kilde", () => {
+  it("kvote: en start og to nektelser uten kilde bruker opp de tre per døgn, så det fjerde forsøket uten kilde nektes", async () => {
+    const w = await mk();
+    expect(codeOf(await askAnon(w, BASE))).toBe("ok");
+    expect(codeOf(await askAnon(w, BASE + STEP))).toBe("already_open");
+    expect(codeOf(await askAnon(w, BASE + 2 * STEP))).toBe("already_open");
+    expect(codeOf(await askAnon(w, BASE + 3 * STEP))).toBe("recovery_subject_rate_limited");
+    // alle tikkene er lagret uten kilde-referanse: testen går faktisk gjennom `null`-veien (start, to nektelser og det nektede fjerde forsøket)
+    expect(await tickCountWithoutSource(w)).toBe(4);
+  }, 120_000);
+
+  it("pause: et nektet forsøk uten kilde setter pausen for neste forsøk uten kilde, men ikke for et forsøk fra en navngitt kilde", async () => {
+    const w = await mk();
+    expect(codeOf(await ask(w, BASE, "ip-a"))).toBe("ok");
+    expect(codeOf(await askAnon(w, BASE + STEP))).toBe("already_open");
+    // 590 s etter forsøket uten kilde (og 1290 s etter starten): en navngitt kilde er ikke i pause, forsøket uten kilde er det
+    expect(codeOf(await ask(w, BASE + STEP + 590_000, "ip-b"))).toBe("already_open");
+    expect(codeOf(await askAnon(w, BASE + STEP + 590_000))).toBe("recovery_pause");
+    expect(await tickCountWithoutSource(w)).toBe(2);
+  }, 120_000);
+
+  it("kvote: nektede forsøk uten kilde bruker ikke opp subjektets kvote for en navngitt kilde (bare starten er brukt)", async () => {
+    const w = await mk();
+    expect(codeOf(await ask(w, BASE, "ip-a"))).toBe("ok");
+    expect(codeOf(await askAnon(w, BASE + STEP))).toBe("already_open");
+    expect(codeOf(await askAnon(w, BASE + 2 * STEP))).toBe("already_open");
+    await closeOpen(w);
+    expect(codeOf(await ask(w, BASE + 3 * STEP, "ip-eier"))).toBe("ok");
+    expect(await tickCountWithoutSource(w)).toBe(2);
   }, 120_000);
 });
