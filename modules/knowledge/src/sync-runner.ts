@@ -232,7 +232,11 @@ export class KnowledgeSyncRunner {
     const source = this.deps.sources.find((s) => s.id === sourceId && (memorySpace === undefined || s.memory_space === memorySpace));
     if (source === undefined) return Promise.resolve({ status: "skipped", reason: "unknown_source" });
     if (this.deps.shouldRun === undefined) return this.launch(source);
-    return this.permitted().then((allowed): Promise<SyncRunOutcome> | SyncRunOutcome => (allowed ? this.launch(source) : { status: "skipped", reason: "held_back" }));
+    return this.permitted().then(async (allowed): Promise<SyncRunOutcome> => {
+      if (!allowed) return { status: "skipped", reason: "held_back" };
+      if (this.heldPurge !== undefined) await this.heldPurge; // som i tick(): ikke synk mens utløpt innhold slettes
+      return this.launch(source);
+    });
   }
 
   status(): SyncRunnerStatusEntry[] {

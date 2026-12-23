@@ -218,6 +218,29 @@ describe("SECFIX4b oppbevaring og åpen port: som før, ingen dobbel sletting og
     expect(purge, "synken sletter selv etterpå").toHaveBeenCalledTimes(1);
   }, 30_000);
 
+  it("«kjør nå» venter også på en pågående sletting før den synker", async () => {
+    const r = await rig([{ id: "ret-race-now", retention_days: 30 }]);
+    await run(r);
+    ticks(r);
+    r.gate.fn = async () => false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(KnowledgeRetentionService.prototype, "purgeExpired").mockImplementationOnce(async () => {
+      await held;
+      return { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
+    });
+    await r.runner.tick();
+    r.gate.fn = async () => true;
+    const builtBefore = r.calls.build;
+    const manual = r.runner.runNow("ret-race-now");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(r.calls.build, "«kjør nå» har ikke startet synken mens slettingen pågår").toBe(builtBefore);
+    release();
+    expect((await manual).status).toBe("synced");
+    expect(r.calls.build).toBe(builtBefore + 1);
+    await r.runner.idle();
+  }, 30_000);
+
   it("åpner porten mens en sletting pågår, venter synken til slettingen er ferdig", async () => {
     const r = await rig([{ id: "ret-race", retention_days: 30 }]);
     await run(r);
