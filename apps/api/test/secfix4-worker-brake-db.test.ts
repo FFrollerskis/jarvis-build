@@ -80,7 +80,7 @@ function switchableReader(initial: BrakeReader): { reader: BrakeReader; use(next
   let current = initial;
   let reads = 0;
   return {
-    reader: { isActiveDurable: async () => { try { return await current.isActiveDurable(); } finally { reads += 1; } } },
+    reader: { isActiveDurable: async (bound) => { try { return await current.isActiveDurable(bound); } finally { reads += 1; } } },
     use: (next) => { current = next; },
     reads: () => reads
   };
@@ -208,6 +208,14 @@ describe("[worker-executive-drain] dreneringen av oppgavekøen står under brems
       await expect(queue.get(TENANT, ids[0]!), "en urelatert spørring virker mens låsen holdes").resolves.toMatchObject({ status: "created" });
       await until(() => skipLines(EXECUTIVE_DRAIN_JOB).length > 0, 10_000);
       expect(skipLines(EXECUTIVE_DRAIN_JOB).map((l) => l["reason"])).toEqual(["kill_switch_unreadable"]);
+      // utover flere levetider på lesingen: nye lesinger startes (ingen død lesing henger igjen), og verken poolen eller databaseserveren samler opp ventende
+      const lockWaiters = async (): Promise<number> => Number((await db.adminPool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%owner_control_state%'")).rows[0]!.n);
+      for (const until_ = Date.now() + 7_000; Date.now() < until_; ticks += 1) {
+        tick();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(db.appPool.totalCount - db.appPool.idleCount, "fortsatt høyst én tilkobling til bremselesingen").toBeLessThanOrEqual(1);
+        expect(await lockWaiters(), "høyst én spørring venter på låsen i databasen").toBeLessThanOrEqual(1);
+      }
     } finally {
       await locker.query("ROLLBACK");
       locker.release();

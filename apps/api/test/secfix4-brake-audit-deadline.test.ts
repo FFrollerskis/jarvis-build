@@ -164,7 +164,8 @@ describe("SECFIX4b F-LOW-1: en revisjon som lykkes innen fristen er uendret", ()
       registerBrakeRoute(res2, "POST", "/vision/capture/request");
       expect(await routeBrake({ killSwitch: BRAKE_ON, pool: neverAnswers() }, res2, undefined)).toEqual(REFUSED); // ingen identitet
       const delays = spy.mock.calls.map((call) => call[1]);
-      expect(delays.filter((d) => d === BRAKE_READ_TIMEOUT_MS), "lesefristen, en per forespørsel").toHaveLength(2);
+      // to frister per forespørsel: kallerens (BRAKE_READ_TIMEOUT_MS) og lesingens levetid (BRAKE_READ_ABORT_MS, samme lengde)
+      expect(delays.filter((d) => d === BRAKE_READ_TIMEOUT_MS), "lesefristene, et par per forespørsel").toHaveLength(4);
       expect(delays.filter((d) => d === BRAKE_AUDIT_DEADLINE_MS), "ingen revisjonsfrist uten pool eller identitet").toEqual([]);
       expect(missed()).toEqual([]);
     } finally {
@@ -193,7 +194,7 @@ describe("SECFIX4b F-LOW-1: tidtakeren ryddes og holder ikke prosessen i live", 
     try {
       await viaRoute(answersAfter(0, "ok"), "default");
       const ours = spy.mock.calls.flatMap((call, i) => (call[1] === BRAKE_READ_TIMEOUT_MS || call[1] === BRAKE_AUDIT_DEADLINE_MS ? [spy.mock.results[i]?.value as { hasRef?: () => boolean }] : []));
-      expect(ours.length, "lesefristen og revisjonsfristen").toBe(2);
+      expect(ours.length, "lesefristen, lesingens levetid og revisjonsfristen").toBe(3);
       expect(ours.every((t) => typeof t?.hasRef === "function" && t.hasRef() === false)).toBe(true);
     } finally {
       spy.mockRestore();

@@ -224,6 +224,15 @@ describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene b
     expect(rows()[1]![1], "§7: 2 s").toContain("2 s");
   });
 
+  it("§7 sier at en lesing av bryteren lever høyst lesefristen (avbrytes, tilkoblingen ødelegges, neste spørsmål leser på nytt), ikke at den kan bli stående ulesbar til omstart; tallene er kodens", () => {
+    const s7 = rows()[1]![1];
+    for (const phrase of ["`BRAKE_READ_ABORT_MS`", "`BRAKE_READ_SERVER_TIMEOUT_MS`", "ødelegges", "neste spørsmål starter en ny lesing", "3 sekunder", "2 sekunder"]) expect(s7, phrase).toContain(phrase);
+    expect(s7, "den gamle begrensningen er borte").not.toContain("til prosessen startes på nytt");
+    const source = read("apps/api/src/kill-switch-brake.ts");
+    expect(source).toContain("export const BRAKE_READ_ABORT_MS = BRAKE_READ_TIMEOUT_MS;");
+    expect(source).toContain("export const BRAKE_READ_SERVER_TIMEOUT_MS = 2000;");
+  });
+
   it("forbeholdet er sant i koden: avslaget venter fortsatt på auditRefusal før 503 sendes, men auditRefusal er avgrenset av en frist (Promise.race mot revisjonsfristen, tidtakeren ryddet og unref); endres dette, skal §1 og §7 rettes", () => {
     const source = read("apps/api/src/kill-switch-brake.ts");
     expect(source, "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);

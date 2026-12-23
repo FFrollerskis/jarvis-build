@@ -264,10 +264,10 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
 
   it("HVER setTimeout i api-prosessen er enten en registrert jobb eller en kjent frist: antall referanser per fil (alle filer under apps/api/src) er festet - en ny setTimeout, også i en NY fil, feller testen til den er klassifisert", () => {
     // main.ts: 1 = oppstartskicket (registrert jobb memory-reembed-boot-kick). Øvrige: I/O-frister (fetch/guard/avbrudd), første-tikk-forsinkelser INNE i allerede registrerte jobber, og stopp-frister.
-    // kill-switch-brake.ts: 2 = lesefristen for selve bremsen (F4, `BRAKE_READ_TIMEOUT_MS`) og revisjonsfristen for et avslag (SECFIX4b F-LOW-1, `BRAKE_AUDIT_DEADLINE_MS`): to frister, ingen jobber.
+    // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (F4, `BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b F-LOW-1, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
     const EXPECTED_TIMEOUTS: Record<string, number> = {
       "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
-      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 2, "apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
+      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
       "apps/api/src/server.ts": 1, "apps/api/src/vault-v2-wiring.ts": 1, "apps/api/src/watchdog-heartbeat.ts": 1, "apps/api/src/worker-registry-wiring.ts": 4
     };
     expect(perFile(/\bsetTimeout\b/g)).toEqual(EXPECTED_TIMEOUTS);

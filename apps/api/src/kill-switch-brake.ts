@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
+import type { ControlStateReadBound } from "@jarvis/policy";
 
 /**
  * WP-SECFIX4: nødbremsen (kill switch) på RUTENIVÅ og for PLANLAGTE KJØRINGER i api-prosessen.
@@ -20,7 +21,7 @@ import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
  * PRINSIPPER (alle låst av tester):
  *   1. Bremsen leses PER FORESPØRSEL/KJØRING fra den DELTE durable kilden (`KillSwitch.isActiveDurable`, samme som gatewayen) - ALDRI en prosess-cache. Bare `effect`, `config` og uregistrert leser den (minst mulig lesing, og én
  *      avgjørelse per forespørsel selv om hooken kalles to ganger). Samtidige kallere deler ÉN utestående lesing per leser (en hengende lesing kan dermed aldri tømme poolen), men hver får et svar fra en lesing som startet ETTER at den spurte, og
- *      ingenting huskes når lesingen er ferdig (se `readBrakeState`).
+ *      ingenting huskes når lesingen er ferdig. En lesing lever høyst `BRAKE_READ_ABORT_MS` (se `readBrakeState`).
  *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling, ELLER intet svar innen fristen `BRAKE_READ_TIMEOUT_MS`) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
  *      Hver kaller har sin egen frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
  *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen, og avslaget venter høyst `BRAKE_AUDIT_DEADLINE_MS` på revisjonsraden.
@@ -35,9 +36,9 @@ const ROUTE_KEY = /^(POST|PUT|PATCH|DELETE) \/[a-z][a-z0-9_-]*(\/[a-z0-9_-]+)*$/
 const REGISTER_SCHEMA = "jarvis.kill-switch-routes/1";
 const REGISTER_FILE = fileURLToPath(new URL("../../../config/security/kill-switch-routes.json", import.meta.url));
 
-/** Det bremsen trenger av kill switchen: den durable lesingen (samme metode som Policy Gateway og ToolGateway bruker). */
+/** Det bremsen trenger av kill switchen: den durable lesingen (samme metode som Policy Gateway og ToolGateway bruker). `bound` avgrenser den (se `BRAKE_READ_ABORT_MS`); en leser som ignorerer den blir forlatt ved samme frist. */
 export interface BrakeReader {
-  isActiveDurable(): Promise<boolean>;
+  isActiveDurable(bound?: ControlStateReadBound): Promise<boolean>;
 }
 export interface EmergencyBrakeDeps {
   killSwitch: BrakeReader;
@@ -144,6 +145,14 @@ export function decideBrake(cls: RouteClass | undefined, method: string, state: 
  */
 export const BRAKE_READ_TIMEOUT_MS = 3000;
 
+/**
+ * Høyeste levetid (ms) for ÉN lesing av bryteren (SECFIX4b). Er den ikke besvart innen fristen, forlates den: tilkoblingen ødelegges, ventende kallere får `unreadable`, og neste spørsmål starter en NY lesing. Uten grensen kunne en lesing
+ * som aldri kommer tilbake holde bryteren ulesbar til prosessen ble startet på nytt. Lik kallerens frist: en lesing lever aldri lenger enn fristen til kalleren som startet den.
+ */
+export const BRAKE_READ_ABORT_MS = BRAKE_READ_TIMEOUT_MS;
+/** Serverens egen frist (ms) for lesingen (`statement_timeout`/`lock_timeout`/`idle_in_transaction_session_timeout`): kortere enn `BRAKE_READ_ABORT_MS`, så serveren normalt gir opp først og ingen backend blir stående og vente på en lås. */
+export const BRAKE_READ_SERVER_TIMEOUT_MS = 2000;
+
 /** Kun en endelig, positiv frist godtas; alt annet (NaN, 0, negativ, uendelig, manglende) gir standarden, slik at fristen aldri kan skrus av. */
 const readDeadlineMs = (timeoutMs: number | undefined): number => (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRAKE_READ_TIMEOUT_MS);
 
@@ -167,9 +176,17 @@ interface Flight {
 }
 const flights = new WeakMap<BrakeReader, Flight>();
 
-/** Starter ÉN lesing for `flight.running`. Når den er ferdig, startes neste KUN hvis noen fortsatt venter på den; ellers glemmes alt om lesingen. */
+/**
+ * Starter ÉN lesing for `flight.running`, med levetid `BRAKE_READ_ABORT_MS`. Når den er ferdig (svar, feil eller utløpt), startes neste KUN hvis noen fortsatt venter på den; ellers glemmes alt om lesingen. En utløpt lesing avbrytes
+ * (tilkoblingen ødelegges) FØR neste startes, og et sent svar fra den gjelder aldri noen.
+ */
 function issueRead(reader: BrakeReader, flight: Flight): void {
+  const abort = new AbortController();
+  let open = true;
   const settle = (state: BrakeState): void => {
+    if (!open) return;
+    open = false;
+    clearTimeout(expiry);
     const served = flight.running;
     if (flight.later.size === 0) flights.delete(reader);
     else {
@@ -179,8 +196,13 @@ function issueRead(reader: BrakeReader, flight: Flight): void {
     }
     for (const waiter of served) waiter(state);
   };
+  const expiry = setTimeout(() => {
+    abort.abort();
+    settle("unreadable");
+  }, BRAKE_READ_ABORT_MS);
+  expiry.unref();
   // En synkron kast fra leseren blir en avvist lesing (fail closed), ikke en feil ut til kalleren.
-  void new Promise<unknown>((resolve) => resolve(reader.isActiveDurable())).then(
+  void new Promise<unknown>((resolve) => resolve(reader.isActiveDurable({ signal: abort.signal, serverTimeoutMs: BRAKE_READ_SERVER_TIMEOUT_MS }))).then(
     (active) => settle(active === true ? "active" : active === false ? "off" : "unreadable"),
     () => settle("unreadable")
   );
@@ -192,7 +214,8 @@ function issueRead(reader: BrakeReader, flight: Flight): void {
  *
  * SINGLE-FLIGHT (SECFIX4b): per leser er det høyst ÉN lesing ute om gangen, slik at en hengende lesing (lås, treg eller død database) aldri fyller poolen med ventende spørringer. Spørsmål stilt mens den pågår får IKKE dens svar; de venter
  * sammen på én ny lesing som startes når den er ferdig. Et `off` kommer derfor alltid fra en lesing som startet etter at kalleren spurte (som før), og ingen svar huskes. Fristen er kallerens egen: hver venter sin tid og får `unreadable`.
- * Kommer en lesing aldri tilbake (verken svar eller feil), står leseren som ulesbar (fail closed) til prosessen startes på nytt - kjent begrensning, poolens spørringer har ingen egen frist.
+ * Ingen lesing lever lenger enn `BRAKE_READ_ABORT_MS`: en som ikke er besvart da, avbrytes og tilkoblingen ødelegges, så en hengende lesing holder høyst én tilkobling og neste spørsmål leser på nytt (en lesing som aldri kommer
+ * tilbake, holder dermed aldri bryteren ulesbar til omstart). Serveren gir selv opp etter `BRAKE_READ_SERVER_TIMEOUT_MS`.
  */
 export function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
   if (reader === undefined) return Promise.resolve("unreadable");
