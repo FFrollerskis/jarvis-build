@@ -160,7 +160,7 @@ export function checkCompose(text, label = "docker-compose.yml") {
 }
 
 /**
- * WP-OPS2b (B5): kun baseimage-regelen (hver `FROM` mot en ekstern image er pinnet på @sha256). Brukes alene for Dockerfiler under `ops/`
+ * WP-OPS2b (B5): kun baseimage-regelen (hver `FROM` mot en ekstern image er pinnet på @sha256). Brukes alene for Dockerfilene under `ops/`
  * (`opsDockerfiles`), der en engangs-container uten USER er et dokumentert valg; `checkDockerfile` legger USER-regelen til for `infra/local`.
  */
 export function checkDockerfilePins(text, label) {
@@ -364,7 +364,7 @@ export function harnessSurface(repoRoot) {
 }
 
 /**
- * WP-OPS2b (B5): alle `*.Dockerfile` under `ops/` (rekursivt; repo-relative stier, sortert). I dag kun `ops/backup/age.Dockerfile`; en ny engangs-image under `ops/` er på flaten fra første dag.
+ * WP-OPS2b (B5): alle Dockerfiler under `ops/` (`Dockerfile`, `Dockerfile.*` og `*.Dockerfile`; rekursivt, repo-relative stier, sortert). I dag kun `ops/backup/age.Dockerfile`; en ny engangs-image under `ops/` er på flaten fra første dag.
  * Flaten under `infra/local` har sin egen, strengere regel (`checkDockerfile`: pin + USER).
  */
 export function opsDockerfiles(repoRoot) {
@@ -376,7 +376,7 @@ export function opsDockerfiles(repoRoot) {
       if (SURFACE_SKIP_DIRS.has(entry.name)) continue;
       const rel = `${dir}/${entry.name}`;
       if (entry.isDirectory()) walk(rel);
-      else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith(".Dockerfile")) found.push(rel);
+      else if ((entry.isFile() || entry.isSymbolicLink()) && /^Dockerfile(?:\..+)?$|\.Dockerfile$/.test(entry.name)) found.push(rel);
     }
   };
   walk("ops");

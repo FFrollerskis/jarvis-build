@@ -7,7 +7,7 @@ import { DOWNLOAD_KINDS, downloadKey, logicalLines, ratchetProblems, reconcileRa
 
 /**
  * WP-OPS2b (B5): nedlastinger i Dockerfiler. Skanneren er ren tekst; ratchetten (`config/ci/unverified-downloads.json`) krymper bare.
- * Alt som sies om «verifisert» betyr kun at en `sha256sum -c` står på samme logiske linje: skanneren kan ikke se om sjekksummen er oppstrøms eller selvberegnet.
+ * «Verifisert» betyr at HVER nedlasting har en egen `sha256sum -c` av sin målfil i samme logiske linje: skanneren kan ikke se om sjekksummen er oppstrøms eller selvberegnet.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const RATCHET = JSON.parse(readFileSync(join(ROOT, "config/ci/unverified-downloads.json"), "utf8"));
@@ -94,6 +94,91 @@ describe("scanDownloads", () => {
     expect(scanDownloads('RUN curl -o /x "https://h.example/a b" ; true\n')[0].url).toBe("https://h.example/a");
     expect(scanDownloads("RUN curl -o /x https://h.example/a; true\n")[0].url).toBe("https://h.example/a");
     expect(scanDownloads("RUN (curl -o /x https://h.example/a) || true\n")[0].url).toBe("https://h.example/a");
+  });
+});
+
+describe("hver nedlasting må ha sin egen sjekksum", () => {
+  const verified = (text) => scanDownloads(text).map((d) => [d.url.replace("https://h.example/", ""), d.verified]);
+  const sum = (file) => `echo "${HASH}  ${file}" | sha256sum -c -`;
+  const run = (command) => `RUN ${command}\n`;
+  const a = "curl -fL -o /a https://h.example/a";
+  const b = "curl -fL -o /b https://h.example/b";
+
+  it("én sjekksum for to nedlastinger dekker bare sin egen fil", () => {
+    expect(verified(run(`${a} && ${b} && ${sum("/a")}`))).toEqual([["a", true], ["b", false]]);
+    expect(verified(run(`${a} && ${b} && ${sum("/b")}`))).toEqual([["a", false], ["b", true]]);
+    expect(verified(run(`${a} && ${sum("/a")} && ${b} && ${sum("/b")}`))).toEqual([["a", true], ["b", true]]);
+    expect(verified(run(`${a} && ${b} && printf '${HASH}  /a\\n${HASH}  /b\\n' | sha256sum -c -`))).toEqual([["a", true], ["b", true]]);
+    expect(verified(run(`${a} && ${b} && echo -e "${HASH}  /a\\n${HASH}  /b" | sha256sum -c -`))).toEqual([["a", true], ["b", true]]);
+  });
+
+  it("kontroll av en annen fil, før nedlastingen eller av en overskrevet fil verifiserer ikke", () => {
+    expect(verified(run(`${a} && ${sum("/etc/hostname")}`))).toEqual([["a", false]]);
+    expect(verified(run(`${sum("/a")} && ${a}`))).toEqual([["a", false]]);
+    expect(verified(run(`${a} && curl -fL -o /a https://h.example/b && ${sum("/a")}`))).toEqual([["a", false], ["b", true]]);
+  });
+
+  it("en kontroll som ikke stopper linjen ved feil verifiserer ikke", () => {
+    for (const tail of [`(${sum("/a")} || echo warn)`, `${sum("/a")} || true`, `(${sum("/a")}) || true`, `${sum("/a")}; tar -xf /a`, `${sum("/a")} | tee /log`, `${sum("/a")} & wait`]) {
+      expect(verified(run(`${a} && ${tail}`)), tail).toEqual([["a", false]]);
+    }
+    for (const tail of [`${sum("/a")} && tar -xf /a`, `(${sum("/a")} && echo ok) && true`, `${sum("/a")} 2>&1 && true`, `${sum("/a")} && (rm -f /tmp/x || true)`]) {
+      expect(verified(run(`${a} && ${tail}`)), tail).toEqual([["a", true]]);
+    }
+  });
+
+  it("sjekksum fra en fil, fra et annet verktøy eller uten rør er ikke lesbar for skanneren", () => {
+    for (const tail of ["sha256sum -c sums.txt", `echo "${HASH}  /a" | md5sum -c -`, `echo "${HASH}  /a" | sha256sum -c sums.txt`, `echo "${HASH}  /a" | shasum -c -`, `echo "${HASH} /x" && sha256sum -c -`, `echo "abc  /a" | sha256sum -c -`]) {
+      expect(verified(run(`${a} && ${tail}`)), tail).toEqual([["a", false]]);
+    }
+    expect(verified(run(`${a} && echo "\${SHA_A}  /a" | sha256sum -c -`))).toEqual([["a", true]]);
+  });
+
+  it("målfilen finnes fra -o/-O, omdirigering, wget-navnet og -P; uten mål (stdout) er ingenting verifisert", () => {
+    expect(verified(run(`curl -fsSLo /a https://h.example/a && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(run(`curl -fsSLo/a https://h.example/a && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(run(`curl --output=/a https://h.example/a && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(run(`curl -fsSLO https://h.example/p/a.tgz && ${sum("a.tgz")}`))).toEqual([["p/a.tgz", true]]);
+    expect(verified(run(`curl -fsSL https://h.example/a > /a && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(run(`wget https://h.example/p/a.tgz && ${sum("a.tgz")}`))).toEqual([["p/a.tgz", true]]);
+    expect(verified(run(`wget -P /tmp https://h.example/p/a.tgz && ${sum("/tmp/a.tgz")}`))).toEqual([["p/a.tgz", true]]);
+    expect(verified(run(`wget -qO /a https://h.example/a && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(run(`curl -fsSL https://h.example/a && ${sum("/a")}`))).toEqual([["a", false]]);
+    expect(verified(run(`wget -qO- https://h.example/a | sh && ${sum("/a")}`))).toEqual([["a", false]]);
+    expect(verified(run(`curl -o /a https://h.example/a https://h.example/b && ${sum("/a")}`))).toEqual([["a", false], ["b", false]]);
+  });
+
+  it("et relativt filnavn gjelder ikke etter en cd, og kontrollen må stå i samme logiske linje", () => {
+    expect(verified(run(`curl -fsSLO https://h.example/a && cd /tmp && ${sum("a")}`))).toEqual([["a", false]]);
+    expect(verified(run(`${a} && cd /tmp && ${sum("/a")}`))).toEqual([["a", true]]);
+    expect(verified(`RUN ${a}\nRUN ${sum("/a")}\n`)).toEqual([["a", false]]);
+  });
+
+  it("URL-er ingen del av linjen gjør rede for, er uverifiserte nedlastinger", () => {
+    expect(verified(run(`${a} && ${sum("/a")} && echo se https://h.example/docs`))).toEqual([["a", true], ["docs", false]]);
+    expect(verified('RUN ["sh", "-c", "curl -o /a https://h.example/a"]\n')).toEqual([["a", false]]);
+  });
+});
+
+describe("hver klone må pinnes i sin egen mappe", () => {
+  const sha = "b".repeat(40);
+  const pinned = (command) => scanDownloads(`RUN ${command}\n`).map((d) => [d.url.replace("https://h.example/", ""), d.verified]);
+  const clone = (name) => `git clone https://h.example/${name}.git /${name}`;
+
+  it("to kloner i én linje gir to kilder, og en checkout dekker bare sin mappe", () => {
+    expect(pinned(`${clone("a")} && ${clone("b")}`)).toEqual([["a.git", false], ["b.git", false]]);
+    expect(pinned(`${clone("a")} && ${clone("b")} && git -C /a checkout ${sha}`)).toEqual([["a.git", true], ["b.git", false]]);
+    expect(pinned(`${clone("a")} && ${clone("b")} && git -C /a checkout ${sha} && git -C /b reset --hard ${sha}`)).toEqual([["a.git", true], ["b.git", true]]);
+    expect(pinned(`${clone("a")} && git -C /other checkout ${sha}`)).toEqual([["a.git", false]]);
+    expect(pinned(`git -C /a checkout ${sha} && ${clone("a")}`)).toEqual([["a.git", false]]);
+  });
+
+  it("cd inn i klonemappen teller, en feilet eller ignorert checkout teller ikke", () => {
+    expect(pinned("git clone https://h.example/r.git && cd r && git checkout " + sha)).toEqual([["r.git", true]]);
+    expect(pinned(`${clone("a")} && cd /a && git switch --detach ${sha}`)).toEqual([["a.git", true]]);
+    expect(pinned(`${clone("a")} && git -C /a checkout ${sha} || true`)).toEqual([["a.git", false]]);
+    expect(pinned(`${clone("a")} && git -C /a checkout main`)).toEqual([["a.git", false]]);
+    expect(pinned(`git -c core.x=y clone --branch v1 --depth 1 https://h.example/a.git /a && git -C /a checkout ${sha}`)).toEqual([["a.git", true]]);
   });
 });
 

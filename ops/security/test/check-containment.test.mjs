@@ -514,25 +514,31 @@ describe("WP-OPS2b B5: Dockerfiler under ops/ må være pinnet på digest", () =
     expect(v[1]).toContain("non-root USER");
   });
 
-  it("opsDockerfiles finner *.Dockerfile rekursivt (også via symlink), sortert; hopper over node_modules og andre filnavn", () => {
+  it("opsDockerfiles finner Dockerfile, Dockerfile.* og *.Dockerfile rekursivt (også via symlink), sortert; hopper over node_modules og andre filnavn", () => {
     tree({
       "ops/backup/a.Dockerfile": `FROM alpine:3.20${DIGEST}\n`,
       "ops/x/y/z/b.Dockerfile": `FROM alpine:3.20${DIGEST}\n`,
       "ops/c.dockerfile": "FROM alpine:3.20\n",
       "ops/d.Dockerfile.txt": "FROM alpine:3.20\n",
       "ops/node_modules/p/q.Dockerfile": "FROM alpine:3.20\n",
+      "ops/job/Dockerfile": `FROM alpine:3.20${DIGEST}\n`,
+      "ops/job/Dockerfile.test": `FROM alpine:3.20${DIGEST}\n`,
+      "ops/job/NotDockerfile": "FROM alpine:3.20\n",
       "infra/local/e.Dockerfile": "FROM alpine:3.20\n"
     }, (root) => {
       symlinkSync(join(root, "ops/backup/a.Dockerfile"), join(root, "ops/link.Dockerfile"));
-      expect(opsDockerfiles(root)).toEqual(["ops/backup/a.Dockerfile", "ops/link.Dockerfile", "ops/x/y/z/b.Dockerfile"]);
+      expect(opsDockerfiles(root)).toEqual(["ops/backup/a.Dockerfile", "ops/job/Dockerfile", "ops/job/Dockerfile.test", "ops/link.Dockerfile", "ops/x/y/z/b.Dockerfile"]);
     });
     expect(tree({ "apps/x.txt": "x\n" }, (root) => opsDockerfiles(root))).toEqual([]);
   });
 
   it("runChecks avviser en ny, upinnet Dockerfile under ops/ men krever ikke USER der", () => {
-    const violations = (files) => tree(files, (root) => runChecks(root).filter((v) => v.includes(".Dockerfile")));
+    const violations = (files) => tree(files, (root) => runChecks(root).filter((v) => v.startsWith("ops/new/")));
     expect(violations({ "ops/new/thing.Dockerfile": "FROM alpine:3.20\nRUN true\n" })).toEqual(["ops/new/thing.Dockerfile: FROM alpine:3.20 is not pinned to a @sha256 digest"]);
     expect(violations({ "ops/new/thing.Dockerfile": `FROM alpine:3.20${DIGEST}\nRUN true\n` })).toEqual([]);
+    for (const name of ["Dockerfile", "Dockerfile.job"]) {
+      expect(violations({ [`ops/new/${name}`]: "FROM alpine:3.20\nRUN true\n" }), name).toEqual([`ops/new/${name}: FROM alpine:3.20 is not pinned to a @sha256 digest`]);
+    }
   });
 
   it("repoet: ops/backup/age.Dockerfile er på flaten og er pinnet på den slåtte opp indeks-digesten", () => {
