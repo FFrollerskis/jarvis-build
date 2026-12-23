@@ -1,7 +1,7 @@
 import { classifyContentSensitivity, type CompleteInput } from "@jarvis/model-gateway";
 import type { IdentityContext, MemorySpace, TrustLevel } from "@jarvis/contracts";
 import { z } from "zod";
-import { ownerTextSupports } from "./owner-support.ts";
+import { ownerNumbersSupport, ownerTextSupports } from "./owner-support.ts";
 
 export type MemoryType =
   | "semantic" | "episodic" | "preference" | "procedure" | "relation"
@@ -365,14 +365,18 @@ export function normalizeKeywords(raw: ReadonlyArray<string> | undefined): strin
  * ANDEL av kandidatens betydningsbærende ord må stå i eierens ord. Før holdt ETT delt ord (f.eks. «leverandør»), så en kandidat med et kontonummer
  * ingen hadde sagt ble betrodd. Fyllordene under (uttrekkets «brukeren»/«samtalen»-formuleringer) teller ikke som betydningsbærende. En kandidat som
  * ikke består, forkastes IKKE: uttrekket merker den (`quarantine_reason`) og skrivelaget lagrer den som karantene-forslag.
+ *
+ * Uttrekket har ingen turtaint å lene seg på (det kjører før turens verktøy), så tallene er alltid strenge: hvert tall i innholdet og i et
+ * NYTT emne må være skrevet av eieren i denne ytringen. Et emne som alt finnes (kalleren utelater det) er skrevet før og kontrolleres ikke.
  */
 const TRACE_STOPWORDS: ReadonlySet<string> = new Set([
   "dette", "deres", "hadde", "være", "blir", "skal", "ikke", "fordi", "hvor", "hvis", "uten", "gjøre", "faktisk", "også", "veldig",
   "noen", "disse", "denne", "alle", "andre", "mellom", "etter", "eller", "siden",
   "brukeren", "brukerens", "eieren", "eierens", "tobias", "jarvis", "charlie", "personen", "samtalen", "assistenten", "sier", "snakker"
 ]);
-export function tracesToOwnerText(candidate: { content: string; subject?: string; keywords?: ReadonlyArray<string> | undefined }, ownerText: string): boolean {
-  return ownerTextSupports(candidate.content, ownerText, TRACE_STOPWORDS);
+export function tracesToOwnerText(candidate: { content: string; subject?: string | undefined }, ownerText: string): boolean {
+  if (candidate.subject !== undefined && !ownerNumbersSupport(candidate.subject, ownerText)) return false;
+  return ownerTextSupports(candidate.content, ownerText, TRACE_STOPWORDS, { strictNumbers: true });
 }
 
 /** D-402: enkel FIFO-port som begrenser samtidige kall (ingen avhengigheter). */
@@ -454,23 +458,27 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       if (c.op === "INVALIDATE" && !existingKeys.has(`${type}\u0000${subject}`)) return [];
       // D-428: ADD-kandidater må kunne spores til eierens egne ord i den siste ytringen (ikke assistentens tidligere svar).
       // WP-SECFIX5 (P4b): en kandidat som ikke kan det, forkastes ikke stille og blir ikke aktivt minne: den merkes og går til karantene (forslag eieren kan godkjenne).
-      const untraced = c.op !== "INVALIDATE" && !tracesToOwnerText({ content: c.content, subject: c.subject, keywords: c.keywords }, text);
+      const newSubject = existingKeys.has(`${type}\u0000${subject}`) ? undefined : subject;
+      const untraced = c.op !== "INVALIDATE" && !tracesToOwnerText({ content: c.content, subject: newSubject }, text);
+      // WP-SECFIX5: tilleggsfeltene lagres og vises sammen med minnet, så de bærer heller ikke tall eieren ikke skrev.
+      const written = (value: string): boolean => ownerNumbersSupport(value, text);
       const eventTime = typeof c.event_time === "string" && ISO_DATE.test(c.event_time.trim()) ? c.event_time.trim() : undefined;
       const importance = typeof c.importance === "number" && c.importance >= 1 ? Math.min(10, Math.round(c.importance)) : undefined;
       const rawTime = typeof c.event_time_raw === "string" && c.event_time_raw.trim().length > 0 ? c.event_time_raw.trim().slice(0, 120) : undefined;
+      const entities = (c.entities ?? []).map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) })).filter((e) => written(`${e.kind} ${e.name}`));
       return [{
         space: identity.memory_space_id,
         type,
         subject,
         content: c.content,
         confidence: c.confidence,
-        keywords: normalizeKeywords(c.keywords),
+        keywords: normalizeKeywords(c.keywords).filter(written),
         ...(importance !== undefined ? { importance } : {}),
         ...(eventTime !== undefined ? { event_time: eventTime } : {}),
-        ...(rawTime !== undefined ? { event_time_raw: rawTime } : {}),
+        ...(rawTime !== undefined && written(rawTime) ? { event_time_raw: rawTime } : {}),
         op: c.op ?? "ADD",
         ...(typeof c.contradicts === "boolean" ? { contradicts_existing: c.contradicts } : {}),
-        ...(c.entities && c.entities.length > 0 ? { entities: c.entities.map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) })) } : {}),
+        ...(entities.length > 0 ? { entities } : {}),
         ...(untraced ? { quarantine_reason: "untraced_to_owner_text" as const } : {})
       }];
     });

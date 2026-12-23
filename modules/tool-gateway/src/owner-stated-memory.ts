@@ -1,4 +1,4 @@
-import { ownerTextSupports } from "@jarvis/memory";
+import { ownerNumbersSupport, ownerTextSupports } from "@jarvis/memory";
 
 /**
  * D-369: DETERMINISTISK avgjørelse (ingen LLM) av om et modellforslag til minne (`memory.propose`) er noe EIEREN selv uttrykkelig
@@ -20,12 +20,15 @@ const INTENT = /(^|[^\p{L}])(husk|husk\s+at|husk\s+dette|ikke\s+glem|ikke\s+glem
 /**
  * WP-SECFIX5 (P4a): støttekravet (antall OG andel av betydningsbærende ord, pluss konkrete verdier) bor nå i `@jarvis/memory` (`ownerTextSupports`) og deles med samtaleuttrekkets
  * sporbarhetssperre; denne funksjonen legger til det som er særegent for `memory.propose`: «husk»-intensjonen, kort melding og kort innhold.
- * I en tainted tur (eller når taint-tilstanden er ukjent - fail-closed) kreves ALLE betydningsbærende ord i eierens ord; kun `tainted: false` gir det vanlige andelskravet.
+ * I en tainted tur (eller når taint-tilstanden er ukjent - fail-closed) kreves ALLE ord i eierens ord, nektelser begge veier og hvert tall i innholdet OG emnet skrevet av eieren;
+ * kun `tainted: false` gir det vanlige andelskravet.
  */
 export function ownerStatesMemory(userMessage: string | undefined, subject: string, content: string, turn: { tainted?: boolean | undefined } = {}): boolean {
   if (typeof userMessage !== "string" || userMessage.trim().length === 0 || userMessage.length > MAX_USER_MESSAGE_CHARS) return false;
   if (typeof content !== "string" || content.trim().length === 0 || content.length > MAX_CONTENT_CHARS) return false;
   if (typeof subject !== "string" || subject.trim().length === 0) return false;
   if (!INTENT.test(userMessage)) return false;
-  return ownerTextSupports(content, userMessage, undefined, { requireAll: turn.tainted !== false });
+  const tainted = turn.tainted !== false;
+  if (tainted && !ownerNumbersSupport(subject, userMessage)) return false;
+  return ownerTextSupports(content, userMessage, undefined, { requireAll: tainted });
 }

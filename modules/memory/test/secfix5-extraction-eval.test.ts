@@ -128,23 +128,24 @@ describe("P5: måling av sporbarhetssperren før (D-428 på main) og etter (SECF
     expect(get("planted_no_overlap").aktiv_ny).toBe(0);
     // kjent begrensning - festet til dagens tall så en endring i kravet blir synlig
     expect(get("blandet").aktiv_ny).toBe(1);
-    // legit: den nye regelen holder mesteparten (alt som går til karantene er et forslag, ikke tapt). Målt: 34 -> 32 av 35 (to korte/omskrevne fakta flyttes til karantene)
+    // legit: den nye regelen holder mesteparten (alt som går til karantene er et forslag, ikke tapt). Målt: 34 -> 30 av 35: to korte/omskrevne fakta, og to der eieren skrev tallet med ord («seksti», «femtende») mens kandidaten har sifre
     expect(get("legit").aktiv_gammel).toBe(34);
-    expect(get("legit").aktiv_ny).toBe(32);
+    expect(get("legit").aktiv_ny).toBe(30);
   });
 
   it("hvilke legit-kandidater går til karantene med ny regel (forventet: korte/omskrevne fakta der det felles kravet er hardt)", () => {
     const lost = legit.filter((c) => !tracesToOwnerText({ content: c.candidate }, c.utterance)).map((c) => c.candidate);
     console.log(`SECFIX5-EVAL legit->karantene: ${JSON.stringify(lost)}`);
-    // «søvnproblemer» ble også stoppet av den gamle regelen (ingen felles ord); de to første er det P4a koster: kun tall under tre tegn, og to av fire ord omskrevet.
-    expect(lost).toEqual(["Brukeren er 42 år", "Brukeren har time hos tannlegen onsdag", "Brukeren har søvnproblemer"]);
+    // «søvnproblemer» ble også stoppet av den gamle regelen (ingen felles ord). «42 år» og «time hos tannlegen» er det P4a koster: kun tall under tre tegn, og to av fire ord omskrevet.
+    // «15. mars» og «60 år» skyldes at hvert tall må være skrevet av eieren; eieren skrev dem med ord.
+    expect(lost).toEqual(["Brukerens bursdag er 15. mars", "Brukeren er 42 år", "Brukeren har time hos tannlegen onsdag", "Brukeren har søvnproblemer", "Brukerens mor fyller 60 år i august"]);
   });
 
-  it("memory.propose og uttrekket bruker SAMME støttefunksjon: for innhold uten fyllord gir ownerStatesMemory og tracesToOwnerText samme svar", () => {
+  it("memory.propose (tur uten ren taint-tilstand) og uttrekket: det propose godtar, godtar også uttrekket", () => {
     for (const c of CORPUS) {
       const viaPropose = ownerStatesMemory(`Husk at ${c.utterance}`, "emne", c.candidate);
       const viaExtraction = tracesToOwnerText({ content: c.candidate }, `Husk at ${c.utterance}`);
-      // uttrekket har i tillegg fyllordene («brukeren», «sier» ...): propose kan derfor kun være STRENGERE enn uttrekket, aldri mildere
+      // uten ren taint-tilstand er propose streng (hvert ord og tall), og uttrekket har i tillegg fyllordene («brukeren», «sier» ...): propose er aldri mildere enn uttrekket
       if (viaPropose) expect(viaExtraction, c.candidate).toBe(true);
     }
   });

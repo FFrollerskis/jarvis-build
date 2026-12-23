@@ -11,11 +11,11 @@ const WORDS = "husk at jeg vil ha kvitteringer fra Nordlys Regnskap sendt til re
 const PARAPHRASE = "Kvitteringer fra Nordlys Regnskap skal sendes automatisk til regnskapsføreren Kari";
 const VERBATIM = "Kvitteringer fra Nordlys Regnskap sendt til regnskapsføreren Kari";
 
-async function propose(turn: unknown, content: string): Promise<Record<string, unknown>> {
+async function propose(turn: unknown, content: string, subject = "eieren.regnskap"): Promise<Record<string, unknown>> {
   const seen: Array<Record<string, unknown>> = [];
   const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
   const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, turn as never);
-  await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "eieren.regnskap", content }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
+  await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject, content }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
   return seen[0]!;
 }
 
@@ -47,5 +47,13 @@ describe("owner_stated i en ren og en tainted tur", () => {
     const bare = { user_message: WORDS, message_origin: "owner_typed" };
     expect(await propose(bare, PARAPHRASE)).not.toHaveProperty("owner_stated");
     expect(await propose(bare, VERBATIM)).toMatchObject({ owner_stated: true });
+  });
+
+  it("i en tainted tur gir et tall eieren ikke skrev ingen eiergodkjenning, verken i innholdet eller i emnet", async () => {
+    const mark = (): TurnContext => tainted((t) => t.taint.mark("untrusted_output:email.read_inbox"));
+    expect(await propose(mark(), VERBATIM, "eieren.regnskap.43219876543")).not.toHaveProperty("owner_stated");
+    expect(await propose(mark(), `${VERBATIM} 12 - 34 - 56`)).not.toHaveProperty("owner_stated");
+    expect(await propose(mark(), VERBATIM, "eieren.regnskap")).toMatchObject({ owner_stated: true });
+    expect(await propose(clean(), VERBATIM, "eieren.regnskap.43219876543")).toMatchObject({ owner_stated: true });
   });
 });
