@@ -119,6 +119,9 @@ describe("tak på åpne forslag", () => {
     const extracted: SourceRef = { kind: "conversation", ref: `${id.session_id}:quarantine`, trust: "untrusted" };
     expect((await w.apply(id, extracted, item("tak.uttrekk", "Fakta fra uttrekket"))).op).toBe("DROPPED");
     expect((await w.propose({ ...id, memory_space_id: "business" }, { subject: "tak.jobb", content: "forslag i et annet rom" }))).toMatchObject({ op: "ADD", status: "quarantined" });
+    // rom-filteret står i spørringen selv, ikke bare i radsikkerheten: en skriver uten RLS teller heller ikke det andre rommet
+    const unrestricted = new MemoryWriter(admin, new LocalHashEmbedding(), new LlmExtractionAdapter(new ScriptedCompleter([])), policy());
+    expect((await unrestricted.propose({ ...id, memory_space_id: "business" }, { subject: "tak.jobb.to", content: "enda et forslag i et annet rom" })).op).toBe("ADD");
 
     // det eieren selv sa (betrodd, aktivt) rammes ikke av taket
     const trusted = await w.apply(id, { kind: "conversation", ref: id.session_id, trust: "trusted" }, item("tak.betrodd", "Brukeren liker svart kaffe"));
