@@ -19,14 +19,14 @@ Statusord: `BUILT` / `DORMANT` / `PARTIAL` / `DEFERRED` / `NOT VERIFIED` (ADR-00
 | B5 JARVIS-089-rester | `BUILT`/`PARTIAL` (§8) | `ops/backup/age.Dockerfile`, `ops/security/check-containment.mjs`, `ops/ci/lib/downloads.mjs`, `config/ci/unverified-downloads.json` | `ops/security/test/check-containment.test.mjs` (112), `ops/ci/test/downloads.test.mjs` (28) |
 | Ingen HTTP-flate | `BUILT` (vakt) | - | `ops/ci/test/no-http-surface.test.mjs` (28) |
 
-Sammenlagt `ops/ci/test` + `ops/evolution/test`: 16 filer, 577 tester, 576 bestått og 1 som bevisst hoppes over før adopsjon (kjørt som OS-bruker `postgres`, `--maxWorkers=2`). Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
+Sammenlagt `ops/ci/test` + `ops/evolution/test`: 16 filer, 578 tester, 577 bestått og 1 som bevisst hoppes over før adopsjon (kjørt som OS-bruker `postgres`, `--maxWorkers=2`). Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
 
 ## 2. Slik kjører du portene lokalt (`pnpm ci:gates`)
 
 ```
 pnpm ci:gates --list                       # id | jobb | status | blokkerende | forutsetninger | frist(min) | hendelser
 pnpm ci:gates --only lint,typecheck        # kun disse portene
-pnpm ci:gates --job build-test             # alle portene i en jobb (full `test` tar 40-60 min: kjør den under `flock /tmp/fullsuite.lock`)
+pnpm ci:gates --job build-test             # alle portene i en jobb (full `test` tok ca. 3 timer på den belastede sandkassen, 40-60 min er anslaget for en lett belastet maskin: kjør den under `flock /tmp/fullsuite.lock`; `pnpm test` tar med `embedded-postgres-ipv4-contention`, som er sandkassefiendtlig)
 pnpm ci:gates --only containment --json    # maskinlesbart sammendrag på stdout
 pnpm ci:gates --only lint --evidence-dir /tmp/ev   # bevisfil et annet sted enn ops/ci/out/
 pnpm ci:gates --only lint --no-evidence    # ingen bevisfil
@@ -53,7 +53,7 @@ Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den b
 | `schema-classes` | `build-test` | blokkerende | `non_root` (reserve `--static`) | 20 min | full kjøring, 0 brudd, ca. 5 s |
 | `lint` | `build-test` | blokkerende | - | 20 min | exit 0 (1 advarsel), ca. 95 s |
 | `typecheck` | `build-test` | blokkerende | - | 30 min | exit 0, ca. 570 s |
-| `test` | `build-test` | blokkerende | `non_root`, `git_history`, `git_base_ref`, `age`, `age-keygen`, `pg_dump`, `pg_restore`, `pg_dumpall`, `psql` | 180 min | (måles på grenens tipp, se under) |
+| `test` | `build-test` | blokkerende | `non_root`, `git_history`, `git_base_ref`, `age`, `age-keygen`, `pg_dump`, `pg_restore`, `pg_dumpall`, `psql` | 240 min | ca. 181 min i en full klone på den belastede sandkassen, 5 røde filer utenfor pakken (§10) |
 | `windows-git-auth` | `windows-git-auth` | blokkerende | - | 15 min | 31 tester, ca. 8 s (Linux; selve Windows-kjøringen er `NOT VERIFIED`) |
 | `gitleaks` | `gitleaks` | **`report_only`**, ratchet «leaks» = 2 | `git_history`, `gitleaks` | 20 min | full klone med alle grener: **2 funn** (begge på andre grener enn `main`); `main` alene: 0 funn (ca. 60 s) |
 | `test-system` | ingen (kun lokalt) | blokkerende lokalt | `non_root` | 30 min | 4 filer / 40 tester, ca. 113 s |
@@ -85,7 +85,7 @@ node ops/ci/propose-ci.mjs             # forslaget på stdout
 
 | Endring | Hvorfor |
 |---|---|
-| `timeout-minutes` på hver jobb (210 / 30 / 40, fra manifestet) | standard er 360 min (se «Bekreftet mot dokumentasjonen» under); en hengt port skal ikke brenne hele kvoten |
+| `timeout-minutes` på hver jobb (270 / 30 / 40, fra manifestet) | standard er 360 min (se «Bekreftet mot dokumentasjonen» under); en hengt port skal ikke brenne hele kvoten |
 | hver `uses:` festet til full 40-hex commit-SHA med versjonskommentar (`# v4.4.0`) | JARVIS-144; tagger kan flyttes |
 | `persist-credentials: false` på hver utsjekking | tokenet blir ikke liggende i `.git/config` for senere steg |
 | hvert legacy-steg en port erstatter byttet mot `pnpm ci:gates --only <id>` i manifestets rekkefølge | samme kodevei lokalt og i CI |
@@ -164,9 +164,10 @@ I tillegg rapporteres mengden `navn@versjon` som er lagt til og fjernet (informa
 
 - **Utelåsing:** `dependency-check` er blokkerende på PR (et funn er per definisjon eierens oppmerksomhet). Regelsett-utkastet har `bypass_actors: []`, og en enkelt eier kan ikke godkjenne sin egen PR. Settes regelsettet til `active` med en påkrevd jobb som kan bli rød av en bevisst avhengighetsendring, kan eieren måtte bruke en bypass-aktør. Eierbeslutning (forslag til lead: `Q`).
 - **`report_only` er ikke «aldri rød»:** innenfor ratchet er den tolerert, over er den `FAILED`. Taket 2 for `gitleaks` er målt 2026-12-23 i en full klone (alle grener) av `126b34c0` pluss denne grenen; en senere gren med et nytt (falskt eller ekte) funn hever tallet og gjør porten rød.
-- **Tidsfristene (fra 2 til 210 minutter) er estimater** fra sandkassemålinger (§3); `test` var først satt til 120 min, men en kjøring i den delte sandkassen (4 CPU delt mellom flere økter, load 8-17) lå an til ca. 130 min og ble derfor avbrutt og kjørt på nytt med 180 min (jobben 210 min); juster dem i manifestet når første ekte Actions-kjøring finnes, og kjør `node ops/ci/propose-ci.mjs --write`.
+- **Tidsfristene (fra 2 til 270 minutter) er estimater** fra sandkassemålinger (§3); juster dem i manifestet når første ekte Actions-kjøring finnes, og kjør `node ops/ci/propose-ci.mjs --write`. `test` var først satt til 120 min; en første kjøring i den delte sandkassen (4 CPU delt mellom flere økter, load 8-17) lå an til ca. 130 min og ble avbrutt. Kjøringen på nytt med 180 min nådde fristen med 48 små filer igjen (de tok 43 s for seg): hele suiten tok ca. 181 min, inkludert 15 min i `embedded-postgres-ipv4-contention`, som er sandkassefiendtlig og feilet. Fristene er derfor hevet til `test` 240 og jobben 270 min. Tallet sier ingenting om en vanlig Actions-runner (ikke målt), og full `test` er uansett den dominerende kostnaden i `build-test`, ikke portene rundt den.
 - **`--redact` og `--no-color`** er lagt til i `gitleaks`-porten (dagens `ci.yml` kjører `-v` uten `--redact`): en loggfil skal ikke inneholde selve hemmeligheten.
 - **Bare én lockfilversjon** forstås (v9.x); alt annet gir exit 2. Nøstede lockfiler og `.yarnrc` leses ikke (repoet bruker kun rotens `pnpm-lock.yaml`).
+- **Full `test` i sandkassen er ikke grønn, og grunnen er ikke denne pakken.** `pnpm ci:gates --job build-test` i en full klone på tippen `d383a158` (som `postgres`, under `flock`): de sju øvrige portene PASSED (typecheck 868 s, lint 129 s); `test` nådde fristen (180 min den gang) med 1826 av 1874 filer ferdige, og de resterende 48 filene (171 tester) ble kjørt for seg og var grønne. Fem filer hadde hver én rød test: `embedded-postgres-ipv4-contention` (sandkassefiendtlig; byggereglene sier at den ikke skal kjøres her, men `pnpm test` tar den med: 927 s og rød), `embedded-postgres-port-lease` (lastfølsom, rød også på `126b34c0`), `stop-start-order` (tidsbombe på `main`, rød også på `126b34c0`), `task-admission` i `ops/claude-worker` (løpstest med ti prosesser, svingende: 2 av 4 kjøringer røde på `126b34c0`) og `wpv2-main-process` (grønn alene). `nas-jx-baseline` var rød i en avbrutt kjøring, men grønn alene og i kjøringen over. Ingen av dem berører `ops/ci`, `config/ci` eller `ops/evolution`. Bevisfilene ligger ikke i repoet (`ops/ci/out/` er git-ignorert).
 
 ## 11. Vakter som må være grønne, og hva som er utvidet
 
