@@ -230,7 +230,8 @@ describe("pakkens exports-kart", () => {
 
 /**
  * WP-I2a (vakt 3c): former for modulinnlasting som statisk analyse IKKE kan avgjøre. En beregnet spesifikator kan peke hvor som helst (også til test-inngangen), og et alias for `require`, et lagret `createRequire`-resultat,
- * `eval` og `new Function` skjuler selve innlastingen. Før var slike former ikke-funn (de passerte skanningen stille); nå er de funn som må begrunnes en for en (`REVIEWED_OPAQUE_LOADS`).
+ * `eval` og `new Function` skjuler selve innlastingen - også når de brukes som VERDI (`const e = eval`, `Reflect.construct(Function, ...)`) eller hentes med en literal nøkkel (`obj["require"]`, `globalThis["eval"]`).
+ * Før var slike former ikke-funn (de passerte skanningen stille); nå er de funn som må begrunnes en for en (`REVIEWED_OPAQUE_LOADS`).
  */
 export type OpaqueForm = "computed_specifier" | "require_alias" | "stored_require_factory" | "dynamic_code";
 
@@ -258,6 +259,15 @@ const isDeclaredName = (id: ts.Identifier): boolean => {
 /** `createRequire(...)` eller `x.createRequire(...)`. */
 const isCreateRequireCall = (n: ts.Node): n is ts.CallExpression =>
   ts.isCallExpression(n) && ((ts.isIdentifier(n.expression) && n.expression.text === "createRequire") || (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "createRequire"));
+
+/** `eval` eller `Function` brukt som VERDI (alias `const e = eval`, `(0, eval)(c)`, `Reflect.construct(Function, ...)`, `{ eval }`) - ikke som kall eller `new` (egne grener), deklarert navn, medlem (`signals.eval` er data) eller type (`f: Function`, `typeof eval`). */
+const isDynamicCodeValue = (id: ts.Identifier): boolean => {
+  const p = id.parent;
+  if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === id) return false;
+  if (ts.isPropertyAccessExpression(p) && p.name === id) return false;
+  if (ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p)) return false;
+  return !isDeclaredName(id);
+};
 
 /** Alle modulreferanser en kildefil har, funnet med TypeScript-parseren (ikke regex). Literale: `import`, `export ... from`, `import x = require()`, `import()`, `require()`, `require.resolve()`, `createRequire(...)()`, `import.meta.resolve()`, `import("x").T`. Uavgjørbare: se `OpaqueForm`. */
 export function scanModuleReferences(fileName: string, text: string): ModuleScan {
@@ -308,6 +318,13 @@ export function scanModuleReferences(fileName: string, text: string): ModuleScan
     else if (ts.isIdentifier(n)) {
       if (n.text === "require" && isRequireValue(n)) note(n.parent, "require_alias");
       else if (n.text === "createRequire" && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isImportSpecifier(n.parent) && n.parent.propertyName === undefined) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !isDeclaredName(n)) note(n.parent, "stored_require_factory");
+      else if ((n.text === "eval" || n.text === "Function") && isDynamicCodeValue(n)) note(n.parent, "dynamic_code");
+    } else if (ts.isElementAccessExpression(n) && isLiteral(n.argumentExpression)) {
+      // `obj["require"]`, `obj["createRequire"]`, `globalThis["eval"]`: samme verdier som over, hentet med en literal nøkkel (en beregnet nøkkel er en kjent grense).
+      const key = n.argumentExpression.text;
+      if (key === "require") note(n, "require_alias");
+      else if (key === "createRequire") note(n, "stored_require_factory");
+      else if (key === "eval" || key === "Function") note(n, "dynamic_code");
     }
     ts.forEachChild(n, visit);
   };
@@ -432,7 +449,7 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
 
   const asScan = (code: string, file = join(ROOT, "apps", "api", "src", "x.ts")): OpaqueLoad[] => opaqueModuleLoads(file, code);
 
-  it("vakten avviser hver konstruert uavgjørbar form (beregnet mal, variabel, sammenslåing, spread, manglende argument, alias, lagret createRequire, eval, new Function)", () => {
+  it("vakten avviser hver konstruert uavgjørbar form (beregnet mal, variabel, sammenslåing, spread, manglende argument, alias, lagret createRequire, eval, new Function, eval/Function som verdi, element-tilgang med literal nøkkel)", () => {
     const violations: Array<[string, string, OpaqueForm]> = [
       ["mal med innsetting", "await import(`@jarvis/connector-sdk/${n}`);", "computed_specifier"],
       ["variabel", "const spec = pick(); await import(spec);", "computed_specifier"],
@@ -455,15 +472,28 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["eval", 'eval("1 + 1");', "dynamic_code"],
       ["globalThis.eval", 'globalThis.eval("1 + 1");', "dynamic_code"],
       ["new Function", 'const f = new Function("return 1");', "dynamic_code"],
-      ["Function uten new", 'const f = Function("return 1");', "dynamic_code"]
+      ["Function uten new", 'const f = Function("return 1");', "dynamic_code"],
+      ["eval som verdi: alias", 'const e = eval; e("1 + 1");', "dynamic_code"],
+      ["eval som verdi: kommaoperator", '(0, eval)("1 + 1");', "dynamic_code"],
+      ["eval som verdi: sendt videre", "run(eval);", "dynamic_code"],
+      ["eval som verdi: kortform i objekt", "const o = { eval };", "dynamic_code"],
+      ["Function som verdi: alias", 'const F = Function; F("return 1")();', "dynamic_code"],
+      ["Function som verdi: Reflect.construct", 'Reflect.construct(Function, ["return 1"]);', "dynamic_code"],
+      ["element-tilgang: eval", 'globalThis["eval"]("1 + 1");', "dynamic_code"],
+      ["element-tilgang: Function", 'globalThis["Function"]("return 1")();', "dynamic_code"],
+      ["element-tilgang: mal-literal uten innsetting", 'globalThis[`eval`]("1 + 1");', "dynamic_code"],
+      ["element-tilgang: require", 'module["require"]("node:fs");', "require_alias"],
+      ["element-tilgang: createRequire", 'mod["createRequire"](import.meta.url)("node:fs");', "stored_require_factory"]
     ];
     for (const [label, code, form] of violations) {
       const forms = asScan(code).map((l) => l.form);
       expect(forms, label).toContain(form);
     }
+    // Ett funn per konstruksjon: kall-, new- og verdigrenene teller aldri samme uttrykk to ganger.
+    for (const code of ['eval("1");', 'Function("return 1");', 'new Function("return 1");', 'globalThis.eval("1");', 'globalThis["eval"];', 'const e = eval;']) expect(asScan(code), code).toHaveLength(1);
   });
 
-  it("vakten flagger IKKE det som er analyserbart: literale spesifikatorer, `const require = createRequire(...)`, createRequire(...)(literal), og navn som bare ligner (require som felt/parameter/metode, evaluate, Function som type)", () => {
+  it("vakten flagger IKKE det som er analyserbart: literale spesifikatorer, `const require = createRequire(...)`, createRequire(...)(literal), og navn som bare ligner (require som felt/parameter/metode, evaluate, Function som type, eval som datafelt)", () => {
     const fine: Array<[string, string]> = [
       ["literal import()", 'await import("node:fs");'], ["literal mal uten innsetting", "await import(`node:fs`);"], ["literal require", 'const m = require("node:fs");'],
       ["require.resolve literal", 'require.resolve("node:fs");'], ["import.meta.resolve literal", 'import.meta.resolve("node:fs");'], ["createRequire(...)(literal)", 'createRequire(import.meta.url)("node:fs");'],
@@ -474,7 +504,10 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
       ["createRequire som egen funksjon (deklarasjon, ikke bruk)", "function createRequire(x: number) { return x; }"], ["createRequire som feltnavn", "const o = { createRequire: 1 };"],
       ["createRequire som parameternavn", "function f(createRequire: number) { return 1; }"], ["createRequire som metodenavn", "class B { createRequire() { return 1; } }"],
       ["evaluate er ikke eval", "evaluate(x); const evalResult = 1;"], ["Function som type", "const f: Function = () => 1; type G = Function;"], ["import type", 'import type { X } from "node:fs";'],
-      ["export uten kilde", "export { a };\nexport const b = 1;"], ["import.meta.url (ikke et kall)", "const u = import.meta.url;"]
+      ["export uten kilde", "export { a };\nexport const b = 1;"], ["import.meta.url (ikke et kall)", "const u = import.meta.url;"],
+      ["eval som datafelt (medlem, ikke det globale eval)", "const o = { eval: 1 }; o.eval; signals.eval = 2;"],
+      ["eval og Function i typeposisjon", "type A = typeof eval; type B = typeof Function; const f: Function = () => 1;"],
+      ["element-tilgang med andre literaler og tall", 'const v = o["evaluate"] + o["requires"] + o["create"] + arr[0];']
     ];
     for (const [label, code] of fine) expect(asScan(code), label).toEqual([]);
   });
@@ -491,9 +524,10 @@ describe("review N7: ingen produksjonskilde importerer @jarvis/connector-sdk/tes
     expect(auditOpaqueLoads([clean[0]!, at("b.ts:1", "dynamic_code", b.code)]).length, "samme tekst, annen form").toBe(2);
   });
 
-  it("kjente grenser (ærlig): det statisk analyse fortsatt ikke ser - en `Function`/`eval` bak et alias, `globalThis[...]`, `process.binding`, barnprosesser - dekkes ikke; vakten er en regresjonssperre, ikke et sandkassebevis", () => {
-    expect(asScan("const F = Function; const f = new F('return 1');")).toEqual([]);
+  it("kjente grenser (ærlig): det statisk analyse fortsatt ikke ser - en beregnet nøkkel (`globalThis[...]` med et sammensatt navn), `process.binding`, `vm`, barnprosesser - dekkes ikke; vakten er en regresjonssperre, ikke et sandkassebevis", () => {
     expect(asScan("const e = globalThis['ev' + 'al']; e('1');")).toEqual([]);
+    // Et alias av et allerede flagget uttrykk er flagget ved opphavet (verdien `Function`), ikke ved hvert senere kall:
+    expect(asScan("const F = Function; const f = new F('return 1');").map((l) => l.code)).toEqual(["F = Function"]);
   });
 });
 
