@@ -38,6 +38,10 @@ export interface MemoryCandidate {
    * lagrer den da som KARANTENE-forslag eieren kan godkjenne (aldri som aktivt, betrodd minne og aldri stille forkastet). Finnes bare på slike kandidater.
    */
   quarantine_reason?: "untraced_to_owner_text";
+  /** Nivået skrivelaget aldri lagrer kandidaten lavere enn. Settes bare av betrodd kode, aldri av en modell. */
+  sensitivity_floor?: "normal" | "sensitive" | "special";
+  /** Emnet modellen foreslo når uttrekket byttet det ut: nivået regnes også av det. Lagres ikke. */
+  original_subject?: string;
 }
 
 /** D-386: kontekst for uttrekket - observasjonsdato (for relative tidsuttrykk) og de siste turene (for pronomen/svar på spørsmål). */
@@ -487,7 +491,8 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
         op: c.op ?? "ADD",
         ...(typeof c.contradicts === "boolean" ? { contradicts_existing: c.contradicts } : {}),
         ...(entities.length > 0 ? { entities } : {}),
-        ...(untraced ? { quarantine_reason: "untraced_to_owner_text" as const } : {})
+        ...(untraced ? { quarantine_reason: "untraced_to_owner_text" as const } : {}),
+        ...(storedSubject !== subject ? { original_subject: c.subject } : {})
       }];
     });
   }

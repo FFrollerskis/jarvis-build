@@ -1,8 +1,8 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
-import { ownerStatedSubject, ownerStatesMemory } from "./owner-stated-memory.ts";
-import type { JobContract, JsonValue } from "@jarvis/contracts";
+import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import type { TurnContext } from "./turn-context.ts";
@@ -518,20 +518,20 @@ export class MeshToolExecutor {
     }
     let parameters = (mapped.parameters ? mapped.parameters(call.arguments) : call.arguments) as Record<string, unknown>;
     if (mapped.tool_id === "memory" && mapped.action === "propose") {
-      // D-369: `owner_stated` settes HER i trusted lag (mappingen over kopierer aldri et slikt felt fra modell-args), og kun når
+      // D-369: `owner_stated` (og følsomhetsgulvet) settes HER i trusted lag (mappingen over kopierer aldri slike felt fra modell-args), og kun når
       // eierens egen melding uttrykkelig ba om det og dekker innholdet. Ellers (og alltid for modellens egne forslag): karantene.
-      const { owner_stated: _ignored, ...rest } = parameters;
+      const { owner_stated: _ignored, sensitivity_floor: _floor, ...rest } = parameters;
       void _ignored;
+      void _floor;
       // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
       // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
-      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og emnet byttes når det bærer noe eieren ikke skrev.
+      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og da lagres eierens egen
+      // melding i stedet for modellens tekst. Emnet byttes når det bærer noe eieren ikke skrev.
       const state = { tainted: this.turn?.taint?.tainted !== false };
-      const subject = String(rest["subject"] ?? "");
-      const content = String(rest["content"] ?? "");
-      parameters = ownerStatesMemory(ownerWords, subject, content, state)
-        ? { ...rest, subject: ownerStatedSubject(ownerWords!, subject, content, state), owner_stated: true }
-        : rest;
+      const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
+      const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
+      parameters = stated ? { ...rest, ...stated, owner_stated: true } : rest;
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);

@@ -70,6 +70,15 @@ export function itemSensitivity(space: MemorySpace, candidate: Pick<MemoryCandid
   return "normal";
 }
 
+/**
+ * Gulvet for en kandidat: det betrodd kode har satt (`sensitivity_floor`) og nivået til emnet uttrekket byttet ut (`original_subject`). Et element lagres aldri lavere
+ * enn dette, selv om den lagrede teksten alene ville gitt et lavere nivå - et nytt emne eller en ny tekst senker altså aldri følsomheten (D-378).
+ */
+function candidateFloor(space: MemorySpace, candidate: MemoryCandidate): ItemSensitivity {
+  const replaced = candidate.original_subject === undefined ? "normal" : itemSensitivity(space, { subject: candidate.original_subject, content: candidate.content });
+  return stricterItemSensitivity(candidate.sensitivity_floor ?? "normal", replaced);
+}
+
 /** D-386: viktighet når uttrekket ikke oppgir en (forpliktelser/beslutninger høyt, hendelser lavt). */
 export const DEFAULT_IMPORTANCE: Readonly<Record<MemoryType, number>> = {
   commitment: 8, decision: 8, relation: 7, preference: 7, project: 6, semantic: 5, operational: 5, procedure: 5, episodic: 3
@@ -360,6 +369,7 @@ export class MemoryWriter {
           (r) => r.content.trim().toLowerCase() === wantedContent
         );
         if (dup) {
+          await this.raiseToFloor(client, identity.tenant_id, space, dup.memory_item_id, candidate);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: dup.memory_item_id, reason: "duplicate_content" } });
           return { op: "NOOP", memory_item_id: dup.memory_item_id } as const;
         }
@@ -393,6 +403,7 @@ export class MemoryWriter {
       const trustedOverride = row.status === "quarantined" && source.trust === "trusted" && candidate.confidence >= CONFIDENCE_MIN_ACTIVE;
       const sameContent = normalized(row.content) === normalized(candidate.content);
       if (row.status !== "invalidated" && sameContent && !trustedOverride) {
+        await this.raiseToFloor(client, identity.tenant_id, space, row.memory_item_id, candidate);
         await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: row.memory_item_id } });
         return { op: "NOOP", memory_item_id: row.memory_item_id } as const;
       }
@@ -427,6 +438,7 @@ export class MemoryWriter {
         // Samme innhold ligger allerede som søsken (åpent eller godkjent) - ingen ny rad.
         const sibling = siblingRows.find((r) => normalized(r.content) === normalized(candidate.content));
         if (sibling) {
+          await this.raiseToFloor(client, identity.tenant_id, space, sibling.memory_item_id, candidate);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: sibling.memory_item_id, reason: "duplicate_proposal" } });
           return { op: "NOOP", memory_item_id: sibling.memory_item_id } as const;
         }
@@ -487,7 +499,7 @@ export class MemoryWriter {
           row.memory_item_id, candidate.content, newVersion, observedAt, source.trust, candidate.confidence, newStatus,
           candidate.event_time ?? null, conflict, candidate.importance ?? null,
           normalizeKeywords(candidate.keywords), candidate.event_time_raw ?? null, meta.evidenceEpisodeId ?? null,
-          itemSensitivity(space, { subject: row.subject, content: candidate.content }), sourceId
+          stricterItemSensitivity(itemSensitivity(space, { subject: row.subject, content: candidate.content }), candidateFloor(space, candidate)), sourceId
         ]
       );
       if (candidate.entities && candidate.entities.length > 0 && newStatus === "active") {
@@ -543,7 +555,7 @@ export class MemoryWriter {
    */
   async propose(
     identity: IdentityContext,
-    input: { subject: string; content: string; type?: MemoryType; owner_stated?: boolean }
+    input: { subject: string; content: string; type?: MemoryType; owner_stated?: boolean; sensitivity_floor?: ItemSensitivity }
   ): Promise<ApplyOutcome & { auto_approved?: boolean }> {
     const subject = typeof input.subject === "string" ? input.subject.trim() : "";
     const content = typeof input.content === "string" ? input.content.trim() : "";
@@ -554,9 +566,12 @@ export class MemoryWriter {
     if (content.length < 1 || content.length > PROPOSAL_MAX_CONTENT || CONTROL.test(content)) throw new Error("invalid_proposal_content");
     if (!PROPOSAL_TYPES.includes(type)) throw new Error("invalid_proposal_type");
     if (containsSecret(subject) || containsSecret(content)) throw new Error("invalid_proposal_secret");
+    // Bare et kjent nivå over `normal` settes som gulv (det kan bare heve).
+    const floor = input.sensitivity_floor === "sensitive" || input.sensitivity_floor === "special" ? input.sensitivity_floor : undefined;
     const candidate: MemoryCandidate = {
       space: identity.memory_space_id as MemorySpace,
-      type, subject, content, confidence: 0.5
+      type, subject, content, confidence: 0.5,
+      ...(floor !== undefined ? { sensitivity_floor: floor } : {})
     };
     // D-369 (revidert): eieren ba UTTRYKKELIG om dette i samme tur (avgjort deterministisk av kalleren, `ownerStatesMemory`). Da regnes
     // innholdet som eierens egne ord - SAMME tillitsnivå og versjonering som D-283 sin automatiske lagring av eierens meldinger
@@ -691,12 +706,22 @@ export class MemoryWriter {
       [
         id, identity.tenant_id, space, identity.person_id, candidate.type, candidate.subject,
         candidate.content, sourceId, observedAt,
-        itemSensitivity(space, candidate), trust, candidate.confidence, status,
+        stricterItemSensitivity(itemSensitivity(space, candidate), candidateFloor(space, candidate)), trust, candidate.confidence, status,
         candidate.event_time ?? null, candidate.importance ?? DEFAULT_IMPORTANCE[candidate.type],
         normalizeKeywords(candidate.keywords), candidate.event_time_raw ?? null, evidenceEpisodeId ?? null
       ]
     );
     return id;
+  }
+
+  /** En gjentakelse (ingen ny rad) hever den eksisterende raden til kandidatens gulv. Aldri senking. */
+  private async raiseToFloor(client: pg.PoolClient, tenantId: string, space: MemorySpace, itemId: string, candidate: MemoryCandidate): Promise<void> {
+    const floor = candidateFloor(space, candidate);
+    if (floor === "normal") return;
+    await client.query(
+      "UPDATE memory_items SET sensitivity = $2 WHERE memory_item_id = $1 AND tenant_id = $3 AND sensitivity <> 'special' AND sensitivity <> $2",
+      [itemId, floor, tenantId]
+    );
   }
 
   /**

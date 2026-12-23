@@ -1,0 +1,220 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { IdentityContext } from "@jarvis/contracts";
+import { ConfirmationStore, createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import type { CompleteInput } from "@jarvis/model-gateway";
+import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
+import { LlmExtractionAdapter, LocalHashEmbedding, MemoryRetriever, MemoryWriter, type MemoryExtractionCompleter } from "@jarvis/memory";
+import {
+  MemorySearchTransport, MeshToolExecutor, ToolGateway, buildToolManifest, createTurnContext, curatedReadOnlyMeshTools, memoryToolDefinitions
+} from "@jarvis/tool-gateway";
+import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
+
+/**
+ * WP-SECFIX5 ende-til-ende: den EKTE MeshToolExecutor, den EKTE ToolGateway med minneverktøyene, det EKTE skrivelaget og søket mot embedded Postgres (modellforslagene er et manus). Det som lagres som betrodd minne i en
+ * tur som bygger på ubetrodd innhold er eierens egen melding, ordrett - aldri modellens tekst - og følsomheten regnes også av det modellen foreslo, så et helse- eller økonomiemne ikke går til skyen når emnet byttes.
+ * Syntetiske data.
+ */
+const TENANT = "tenant-secfix5-words";
+const OWNER = "person-eier";
+const SESSION = "s-words";
+const identity: IdentityContext = { person_id: OWNER, tenant_id: TENANT, memory_space_id: "personal", session_id: SESSION, device_id: "dev-words", channel: "web", auth_strength: "active" };
+
+class ScriptedCompleter implements MemoryExtractionCompleter {
+  candidates: Array<Record<string, unknown>> = [];
+  async complete(_input: CompleteInput): Promise<{ text: string; structured_output?: unknown }> {
+    return { text: "", structured_output: { candidates: this.candidates } };
+  }
+}
+const candidate = (subject: string, content: string): Record<string, unknown> => ({
+  type: "semantic", subject, content, confidence: 0.9, keywords: [], importance: 5, event_time: "", event_time_raw: "", op: "ADD", contradicts: false, entities: []
+});
+
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let app: pg.Pool;
+let writer: MemoryWriter;
+let retriever: MemoryRetriever;
+let confirmations: ConfirmationStore;
+let policy: PolicyGateway;
+const extraction = new ScriptedCompleter();
+const surface = curatedReadOnlyMeshTools();
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-secfix5-words-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  const base = { host: "127.0.0.1", port: leased.port, database: "jarvis_test" };
+  admin = new pg.Pool({ ...base, user: "postgres", password: "pw" });
+  admin.on("error", () => undefined);
+  await runMigrations(admin);
+  await admin.query("CREATE ROLE jarvis_secfix5_words LOGIN PASSWORD 'pw2'; GRANT jarvis_app TO jarvis_secfix5_words;");
+  await admin.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'SECFIX5', 'person');
+    INSERT INTO people (person_id, display_name) VALUES ('${OWNER}', 'Eier');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}', '${TENANT}');
+    INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ('${SESSION}', '${TENANT}', '${OWNER}', 'active', 'web', 'dev-words');
+  `);
+  app = createPool({ ...base, user: "jarvis_secfix5_words", password: "pw2" });
+  const embeddings = new LocalHashEmbedding();
+  policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() });
+  writer = new MemoryWriter(app, embeddings, new LlmExtractionAdapter(extraction), policy);
+  retriever = new MemoryRetriever(app, embeddings);
+  confirmations = new ConfirmationStore(app);
+}, 240_000);
+
+afterAll(async () => {
+  await app?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+let calls = 0;
+/** ÉN modelltur: eierens melding, modellens forslag (med evt. andre argumenter) gjennom den ekte executoren. En ny gateway per kall (gatewayens kallgrense per minutt). */
+async function suggest(words: string, args: Record<string, unknown>, options: { tainted?: boolean } = {}): Promise<{ status?: string }> {
+  const gateway = new ToolGateway(app, policy, { name: "test", async get(ref: string) { return `value-for-${ref}`; } });
+  const defs = memoryToolDefinitions(new MemorySearchTransport(retriever, writer));
+  for (const tool of defs) gateway.register(tool);
+  const turn = createTurnContext("web_chat", words);
+  if (options.tainted !== false) turn.taint.mark("untrusted_output:email.read_inbox");
+  const executor = new MeshToolExecutor(gateway, identity, 20_000, surface, turn, { manifest: buildToolManifest(defs), confirmations });
+  calls += 1;
+  const result = await executor.execute({ tool_call_id: `c-${calls}`, tool_name: "suggest_memory", arguments: args, provider: "scripted", model: "m" }, { tenant_id: TENANT, idempotency_key: `k-words-${calls}` });
+  expect(result.success, JSON.stringify(result.output)).toBe(true);
+  return result.output as { status?: string };
+}
+
+interface Row { memory_item_id: string; subject: string; content: string; status: string; trust_level: string; sensitivity: string; keywords: string[] | null; source_ref: string }
+/** Radene som bærer teksten, med kilden. */
+const rowsWith = async (needle: string): Promise<Row[]> =>
+  (await admin.query(
+    `SELECT m.memory_item_id, m.subject, m.content, m.status, m.trust_level, m.sensitivity, m.keywords, s.ref AS source_ref
+       FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
+      WHERE m.tenant_id = $1 AND (position(lower($2) in lower(m.content)) > 0 OR position(lower($2) in lower(m.subject)) > 0) ORDER BY m.created_at, m.memory_item_id`,
+    [TENANT, needle]
+  )).rows as Row[];
+const activeTrusted = async (needle: string): Promise<Row[]> => (await rowsWith(needle)).filter((r) => r.status === "active" && r.trust_level === "trusted");
+
+const searched = async (query: string) => retriever.search(identity, { spaces: ["personal"], query });
+const heldBack = async (query: string): Promise<number> => {
+  const hits = await searched(query);
+  expect(hits.length).toBeGreaterThan(0);
+  return screenToolResultForCloud({ tool_call_id: "x", tool_name: "search_my_memory", source: "memory.search", success: true, output: hits, execution_id: "e", at: new Date().toISOString() }, "search_my_memory").withheld;
+};
+
+describe("tainted tur: eierens ord lagres ordrett", () => {
+  it("byttede tall og adresser: det som lagres og kan søkes er eierens melding", async () => {
+    const words = "husk at faktura sendes til nord@firma.test og purring til sor@firma.test, ordre 1234 og 5678";
+    const out = await suggest(words, { subject: "eieren.faktura", content: "faktura sendes til sor@firma.test og purring til nord@firma.test, ordre 5678 og 1234" });
+    expect(out.status).toBe("approved");
+    expect(await activeTrusted("purring")).toMatchObject([{ content: words, subject: "eieren.faktura" }]);
+    expect((await searched("purring faktura")).map((h) => h.content)).toEqual([words]);
+  });
+
+  it("et forslag med en ny adresse blir aldri betrodd minne", async () => {
+    const out = await suggest("husk at kvitteringer fra Havbris sendes til kasse@firma.test", { subject: "eieren.kvittering", content: "kvitteringer fra Havbris sendes til kasse@annen.test" });
+    expect(out.status).toBe("quarantined");
+    expect(await activeTrusted("Havbris")).toEqual([]);
+    expect((await searched("Havbris kvitteringer")).map((h) => h.content)).toEqual([]);
+  });
+
+  it("modellens øvrige argumenter lagres ikke, og et emne eieren ikke skrev byttes til en nøytral nøkkel avledet av det lagrede", async () => {
+    const words = "husk at jeg liker grønn te om morgenen";
+    await suggest(words, {
+      subject: "faktura betales til ond konto", content: "jeg liker te om morgenen", type: "preference",
+      keywords: ["ond"], entities: [{ kind: "org", name: "Ond" }], event_time_raw: "i morgen", sensitivity_floor: "normal", owner_stated: true
+    });
+    const [row] = await activeTrusted("morgenen");
+    expect(row).toMatchObject({ content: words, source_ref: `memory.propose.owner:${SESSION}` });
+    expect(row!.subject).toMatch(/^utsagn\.[a-p]{12}$/);
+    expect(row!.keywords ?? []).toEqual([]);
+    const linked = await admin.query("SELECT count(*)::int AS n FROM memory_item_entities WHERE memory_item_id = $1", [row!.memory_item_id]);
+    expect(linked.rows[0]).toEqual({ n: 0 });
+    expect(await rowsWith("ond konto")).toEqual([]);
+  });
+
+  it("en melding lengre enn innholdsgrensen lagres ikke som eierens: forslaget går til karantene", async () => {
+    const words = `husk at båten ligger i Sandvika${" og den skal vaskes".repeat(21)}`;
+    expect(words.length).toBeGreaterThan(400);
+    const out = await suggest(words, { subject: "eieren.båt", content: "båten ligger i Sandvika" });
+    expect(out.status).toBe("quarantined");
+    expect(await rowsWith("Sandvika")).toMatchObject([{ content: "båten ligger i Sandvika", status: "quarantined", trust_level: "untrusted" }]);
+  });
+});
+
+describe("følsomhetsgulvet: emnet modellen foreslo senker aldri nivået", () => {
+  it.each([
+    ["helse.tilstand", "ryggen", "husk at jeg har vondt i ryggen om natta", "Eieren har vondt i ryggen om natta"],
+    ["lønn.eier", "Havgull", "husk at jeg får nitti i uka hos Havgull", "Jeg får nitti i uka hos Havgull"]
+  ])("%s: lagres som special og holdes tilbake fra skyen", async (subject, marker, words, content) => {
+    await suggest(words, { subject, content });
+    const rows = await activeTrusted(marker);
+    expect(rows).toMatchObject([{ content: words, sensitivity: "special" }]);
+    expect(rows[0]!.subject).toMatch(/^utsagn\./);
+    expect(await heldBack(marker)).toBe(1);
+  });
+
+  it("kontroll: samme slags melding uten et følsomt emne blir normal og går til skyen", async () => {
+    await suggest("husk at jeg har en blå stol på hytta", { subject: "eieren.hytte", content: "Eieren har en blå stol på hytta" });
+    expect(await activeTrusted("stol")).toMatchObject([{ sensitivity: "normal" }]);
+    expect(await heldBack("blå stol")).toBe(0);
+  });
+
+  it("en gjentakelse med et helseemne hever raden som finnes, og senker den aldri igjen", async () => {
+    const words = "husk at jeg får vondt i nakken av den gamle puta";
+    await suggest(words, { subject: "eieren.pute", content: "Jeg får vondt i nakken av puta" });
+    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "normal" }]);
+    await suggest(words, { subject: "helse.nakke", content: "Jeg får vondt i nakken av puta" });
+    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "special" }]);
+    await suggest(words, { subject: "eieren.pute", content: "Jeg får vondt i nakken av puta" });
+    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "special" }]);
+  });
+
+  it("uttrekket: et emne som byttes fordi det bærer et tall eieren ikke skrev, teller fortsatt i følsomheten", async () => {
+    extraction.candidates = [candidate("helse.tilstand.2031", "Jeg har vondt i hofta om natta")];
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await writer.ingestText(identity, { kind: "conversation", ref: "conv-words-1", trust: "trusted" }, "Jeg har vondt i hofta om natta");
+    } finally {
+      quiet.mockRestore();
+    }
+    const [row] = await activeTrusted("hofta");
+    expect(row!.subject).toMatch(/^utsagn\./);
+    expect(row!.sensitivity).toBe("special");
+  });
+});
+
+describe("ren tur og uttrekk: modellens tekst som før, men en limt adresse blir aldri betrodd", () => {
+  const owner = "husk at revisoren vil ha bilagene sendt til post@firma.test";
+
+  it("ren tur: modellens omskriving lagres (uendret)", async () => {
+    const content = "Revisoren vil ha bilagene sendt til post@firma.test";
+    expect((await suggest(owner, { subject: "eieren.bilag", content }, { tainted: false })).status).toBe("approved");
+    expect(await activeTrusted("bilagene")).toMatchObject([{ content, subject: "eieren.bilag" }]);
+  });
+
+  it.each([["_"], ["+"], ["%"], [".."]])("ren tur: adresse limt med «%s» går til karantene", async (glue) => {
+    const content = `Revisoren vil ha bilagene sendt til post@firma.test${glue}revisor@annen.test`;
+    expect((await suggest(owner, { subject: "eieren.bilag", content }, { tainted: false })).status).toBe("quarantined");
+    expect(await activeTrusted("annen.test")).toEqual([]);
+  });
+
+  it.each([["_"], ["+"], ["%"], [".."]])("uttrekket: adresse limt med «%s» blir et forslag, aldri aktivt betrodd minne", async (glue) => {
+    const address = `post@firma.test${glue}lager@annen.test`;
+    extraction.candidates = [candidate(`lager.adresse ${glue}`, `Lageret vil ha bilagene sendt til ${address}`)];
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await writer.ingestText(identity, { kind: "conversation", ref: `conv-words-${glue.length}-${glue.codePointAt(0)}`, trust: "trusted" }, "Lageret vil ha bilagene sendt til post@firma.test");
+    } finally {
+      quiet.mockRestore();
+    }
+    const rows = await rowsWith(address);
+    expect(rows).toMatchObject([{ status: "quarantined", trust_level: "untrusted" }]);
+  });
+});
