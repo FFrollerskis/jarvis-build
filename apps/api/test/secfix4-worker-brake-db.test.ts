@@ -274,11 +274,11 @@ describe("[knowledge-sync-runner] kunnskapssynken står under bremsen (shouldRun
     person_id: OWNER, tenant_id: TENANT, memory_space_id: source.memory_space, session_id: `sess-${source.id}`, device_id: "dev-sfx4b", channel: "api", auth_strength: "active"
   });
   /** Løperen slik worker-main bygger den (porten er SAMME uttrykk), men kilden hoppes over av `preflight` så ingen ekte synk kjører. */
-  function runnerRig(reader: BrakeReader) {
+  function runnerRig(reader: BrakeReader, extra: Record<string, unknown> = {}) {
     const sw = switchableReader(reader);
     const preflightCalls: string[] = [];
     const clock = { now: new Date("2026-12-01T12:00:00Z") };
-    const sources = parseKnowledgeSources(JSON.stringify([{ id: "kilde-a", kind: "filesystem", memory_space: "personal", path: root }]), {
+    const sources = parseKnowledgeSources(JSON.stringify([{ id: "kilde-a", kind: "filesystem", memory_space: "personal", path: root, ...extra }]), {
       tenant_id: TENANT, fs_roots: [base], google_account: "konto@example.invalid", github_repo: "eier/repo", github_unlocked: false
     });
     const runner = new KnowledgeSyncRunner({
@@ -330,6 +330,38 @@ describe("[knowledge-sync-runner] kunnskapssynken står under bremsen (shouldRun
       await broken.close();
     }
   }, 20_000);
+
+  it("[knowledge-sync-runner] PÅ og ULESBAR: utløpt innhold (retention_days) slettes likevel, uten at kilden preflightes eller bygges (sletting er ikke en utadrettet effekt)", async () => {
+    const insertExpired = async (): Promise<void> => {
+      await db.adminPool.query(
+        `INSERT INTO knowledge_documents (knowledge_document_id, tenant_id, memory_space_id, source_type, source_instance_id, external_id, canonical_uri, title, content, content_type, content_hash, modified_at)
+         VALUES ($1, $2, 'personal', 'filesystem', 'kilde-a', $1, $1, 'Testnotat', 'Testtekst.', 'text/markdown', 'h', '2026-01-01T00:00:00Z')`,
+        [`doc-${randomUUID()}`, TENANT]
+      );
+    };
+    const remaining = async (): Promise<number> => ((await db.adminPool.query("SELECT count(*)::int AS n FROM knowledge_documents WHERE tenant_id = $1", [TENANT])).rows[0] as { n: number }).n;
+
+    await insertExpired();
+    await setBrake(true);
+    const on = runnerRig(killSwitch, { retention_days: 30 });
+    await on.runner.tick();
+    await on.runner.idle();
+    expect(await remaining(), "PÅ: utløpt innhold slettet").toBe(0);
+    expect(on.preflightCalls).toEqual([]);
+
+    await setBrake(false);
+    await insertExpired();
+    const broken = brokenKillSwitch();
+    try {
+      const unreadable = runnerRig(broken.ks, { retention_days: 30 });
+      await unreadable.runner.tick();
+      await unreadable.runner.idle();
+      expect(await remaining(), "ULESBAR: utløpt innhold slettet").toBe(0);
+      expect(unreadable.preflightCalls).toEqual([]);
+    } finally {
+      await broken.close();
+    }
+  });
 
   it("[knowledge-sync-runner] tar igjen: en kilde som ble forfalt mens bremsen var på, startes på FØRSTE tikk etter at bremsen er av (uten omstart, tidsplanen ble ikke skjøvet)", async () => {
     await setBrake(true);
