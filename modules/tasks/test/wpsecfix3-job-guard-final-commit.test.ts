@@ -218,6 +218,13 @@ describe("F1 e: det som skannes er SHA-en som pushes, og en skanning som ikke ka
     expect(dangling).toMatch(/^[0-9a-f]{40}$/);
   }, 60_000);
 
+  it("SHA-en er utgangspunktet (ingen commit å skanne): jobben stopper lukket, ingenting pushes", async () => {
+    const harness = setup({ origin });
+    const base = git(origin, "rev-parse", "main");
+    harness.runner.answer = (call, earlier) => (call.args.includes("rev-parse") && call.args.includes("HEAD") && earlier.some((c) => isHandlerCommit(c.args)) ? { code: 0, stdout: `${base}\n`, stderr: "" } : undefined);
+    await expectStopped(harness, origin, claimed(), [], /^secret_scan_incomplete$/);
+  }, 60_000);
+
   const failing: Array<{ id: string; fails: (args: string[]) => boolean }> = [
     { id: "lesing av meldinger og identitet", fails: (args) => args[0] === "log" && args[1] === COMMIT_TEXT_FORMAT },
     { id: "lesing av endringene", fails: (args) => args[0] === "log" && args.includes("-p") },
@@ -340,7 +347,7 @@ describe("F1 g: skanningen av en endelig commit mot ekte git (differensial mot H
 
   it("leser verken indeksen eller HEAD-referansen: en staget nøkkel og en branch som ikke er HEAD påvirker ikke svaret om en ren commit", async () => {
     const r = await repo();
-    const clean = r.baseSha;
+    const clean = await r.must("sh", ["-c", 'git commit-tree "HEAD^{tree}" -p HEAD -m ren']); // en ren commit uten branch: området base..clean har én commit
     await r.must("sh", ["-c", 'printf %s "$ANTHROPIC_API_KEY" > STAGED.txt && git add -f STAGED.txt']);
     expect(await scanJobChanges(r.input)).toEqual({ file: "STAGED.txt", rule: `jobenv:${NAME}` }); // skanning før commit leser indeksen
     expect(await scanJobChanges({ ...r.input, commitSha: clean })).toBeNull();
@@ -358,6 +365,12 @@ describe("F1 g: skanningen av en endelig commit mot ekte git (differensial mot H
       await expect(scanJobChanges({ ...r.input, git: neverGit, commitSha: bad }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
       await expect(scanJobEnvInSandbox({ exec: neverExec, jobEnv: r.jobEnv, baseSha: r.baseSha, commitSha: bad }), JSON.stringify(bad)).rejects.toThrow(/^secret_scan_incomplete$/);
     }
+  }, 60_000);
+
+  it("et tomt område (SHA-en er utgangspunktet) er aldri rent i den endelige skanningen: begge skanninger stopper lukket", async () => {
+    const r = await repo();
+    await expect(scanJobChanges({ ...r.input, commitSha: r.baseSha })).rejects.toThrow(/^secret_scan_incomplete$/);
+    await expect(scanJobEnvInSandbox({ exec: r.exec, jobEnv: r.jobEnv, baseSha: r.baseSha, commitSha: r.baseSha })).rejects.toThrow(/^secret_scan_incomplete$/);
   }, 60_000);
 
   it("en SHA som ikke finnes i repoet stopper lukket i begge skanninger", async () => {
@@ -398,9 +411,9 @@ describe("F1 h: objektskanningen (enhetstester mot en fiktiv git)", () => {
     expect(f.seen).toEqual([["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${BASE}..${TIP}`], ["cat-file", "commit", id(1)], ["cat-file", "commit", id(2)]]);
   });
 
-  it("ingen commits i området: ingenting å lese, ren", async () => {
+  it("ingen commits i området er ikke «ren»: commiten er nettopp laget, så en tom liste stopper lukket uten at noe objekt leses", async () => {
     const f = fake([]);
-    expect(await scan(f.git)).toBeNull();
+    await expect(scan(f.git)).rejects.toThrow(/^secret_scan_incomplete$/);
     expect(f.seen).toHaveLength(1);
   });
 

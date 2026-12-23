@@ -128,14 +128,15 @@ export interface CommitObjectScanInput {
 /**
  * Leser hvert commit-objekt i `baseSha..tip` som rå tekst (`git cat-file commit <id>`: tree-, forelder-, forfatter- og committer-linjer, alle andre hoder med fortsettelseslinjer, f.eks. signatur, og meldingen) og sammenligner den med vakten
  * (`checkText`, felt `commit-object`). Vanlig utskrift (`git log`) viser ikke slike hoder, så dette dekker innhold i en commit som ingen av de andre lesingene når.
- * Tak på antall commits (`MAX_COMMIT_OBJECTS`) og samlet tekst (`MAX_COMMIT_OBJECT_CHARS`): over taket, git-feil, avkortet utskrift eller noe som ikke er en objekt-id gir `secret_scan_incomplete`. Returnerer første lekkasje, ellers `null`.
+ * Tak på antall commits (`MAX_COMMIT_OBJECTS`) og samlet tekst (`MAX_COMMIT_OBJECT_CHARS`): over taket, et tomt område, git-feil, avkortet utskrift eller noe som ikke er en objekt-id gir `secret_scan_incomplete`. Returnerer første lekkasje, ellers `null`.
  */
 export async function scanCommitObjects(input: CommitObjectScanInput): Promise<JobOutputLeak | null> {
   const { git, guard, baseSha, tip } = input;
   if (!OBJECT_ID_PATTERN.test(baseSha) || !OBJECT_ID_PATTERN.test(tip)) throw new Error("secret_scan_incomplete");
   const listed = await readGit(git, ["rev-list", `--max-count=${MAX_COMMIT_OBJECTS + 1}`, `${baseSha}..${tip}`]);
   const ids = listed.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-  if (ids.length > MAX_COMMIT_OBJECTS || ids.some((id) => !OBJECT_ID_PATTERN.test(id))) throw new Error("secret_scan_incomplete");
+  // Et tomt område er ikke «ren»: skanningen kjøres rett etter at kodejobbens commit er laget, så uten noen commit er det ikke den commiten som ble lest.
+  if (ids.length === 0 || ids.length > MAX_COMMIT_OBJECTS || ids.some((id) => !OBJECT_ID_PATTERN.test(id))) throw new Error("secret_scan_incomplete");
   let total = 0;
   for (const id of ids) {
     const text = await readGit(git, ["cat-file", "commit", id]);

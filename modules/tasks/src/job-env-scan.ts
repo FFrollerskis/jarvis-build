@@ -29,7 +29,7 @@ import type { ExecResult } from "./sandbox.ts";
 export const JOB_ENV_SCAN_TIMEOUT_MS = 120_000;
 
 /**
- * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, env, fmt, patch, base, names }`, og `tip` (en objekt-id) når den endelige commiten skannes: da leses `base..tip` og verken HEAD eller indeksen).
+ * Selve skriptet (kjøres som `node -e <skript> <json>`; `process.argv[1]` er JSON-konfigen `{ min, git, env, fmt, patch, base, names }`, og `tip` (en objekt-id) når den endelige commiten skannes: da leses `base..tip` og verken HEAD eller indeksen; et tomt område er der `INCOMPLETE:empty`, aldri «ren»).
  * `env` (`GIT_GRAPH_ENV`) legges over `process.env` for hvert git-kall i skriptet, så foreldrene leses fra commit-objektene også her.
  * Kun ASCII, under 8192 tegn (grensen for ett argv-element hos runneren), uten mal-strenger.
  * `\x00`/`\x01` skrives som escape-sekvenser i selve skriptet (String.raw bevarer skråstrekene).
@@ -97,7 +97,9 @@ try {
   if (head.error || (head.status !== 0 && head.status !== 1)) throw new Error("git");
   if (head.status === 0) {
     const range = cfg.base + ".." + (cfg.tip || "HEAD");
-    for (const record of read(["log", cfg.fmt, range]).split("\x00")) {
+    const messages = read(["log", cfg.fmt, range]);
+    if (cfg.tip && messages === "") throw new Error("empty");
+    for (const record of messages.split("\x00")) {
       const text = record.startsWith("\n") ? record.slice(1) : record;
       if (text === "") continue;
       const sep = text.indexOf("\x01");
@@ -109,7 +111,7 @@ try {
   if (!cfg.tip) scanPatch(read(["diff", "--cached"].concat(cfg.patch, [cfg.base])));
   out.push("DONE");
 } catch (error) {
-  out.push("INCOMPLETE:" + (error instanceof Error && /^(git|encoding)$/.test(error.message) ? error.message : "internal"));
+  out.push("INCOMPLETE:" + (error instanceof Error && /^(git|encoding|empty)$/.test(error.message) ? error.message : "internal"));
 }
 process.stdout.write(out.join("\n") + "\n");
 `;
