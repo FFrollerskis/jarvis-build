@@ -195,6 +195,16 @@ function targetName(name: string, value: string): string {
   return at > 0 ? core.slice(0, at) : core;
 }
 
+/** En snapshot-verdi med protokoll (`link:`, `file:`, URL) er en mappe eller URL: bare arbeidsområdepakker er vanlige (stien leses fra lockfilens mappe). */
+function outsideWorkspace(value: string, isWorkspaceDir: (dir: string) => boolean): boolean {
+  const core = withoutPeers(value);
+  const protocol = /^([a-z][a-z0-9+.-]*):/i.exec(core);
+  if (protocol === null) return false;
+  if (protocol[1] !== "link" && protocol[1] !== "file") return true;
+  const target = core.slice(protocol[0].length);
+  return target.startsWith("/") || !isWorkspaceDir(trimSlash(posix.normalize(target)));
+}
+
 export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLockfile | null, path: string, isWorkspaceDir: (dir: string) => boolean): { findings: SupplyFinding[]; added: string[]; removed: string[] } {
   const b = before?.packages ?? new Map<string, LockEntry>();
   const a = after?.packages ?? new Map<string, LockEntry>();
@@ -232,10 +242,12 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
 
   for (const [key, deps] of after?.snapshots ?? []) {
     const old = before?.snapshots.get(key);
-    if (old === undefined) continue;
     for (const [name, value] of deps) {
-      const previous = old.get(name);
-      if (previous !== value && targetName(name, value) !== (previous === undefined ? name : targetName(name, previous))) review(`lockfile_snapshot_redirect:${key}:${name}`, `${key} peker nå på en annen pakke for ${name}`);
+      const previous = old?.get(name);
+      if (previous === value) continue;
+      const redirected = old !== undefined && targetName(name, value) !== (previous === undefined ? name : targetName(name, previous));
+      if (redirected) review(`lockfile_snapshot_redirect:${key}:${name}`, `${key} peker nå på en annen pakke for ${name}`);
+      else if (outsideWorkspace(value, isWorkspaceDir)) review(`lockfile_snapshot_redirect:${key}:${name}`, `${key} peker for ${name} på en mappe eller URL utenfor registeret og arbeidsområdet`);
     }
   }
   return { findings, added, removed };

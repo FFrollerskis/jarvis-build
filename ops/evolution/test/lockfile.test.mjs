@@ -283,6 +283,15 @@ describe("sammenligning: pakker og snapshots", () => {
     expect(codes(compare(snapshotLock("x@1.0.0"), snapshotLock("y@1.0.0")))).toEqual(["lockfile_snapshot_redirect:a@1.0.0:dep"]);
     expect(codes(compare(snapshotLock("1.0.0"), snapshotLock("other@1.0.0", "new-one")))).toEqual(["lockfile_snapshot_redirect:a@1.0.0:new-one"]);
   });
+  it("også en NY snapshot-oppføring flagges når den peker på en mappe eller URL utenfor arbeidsområdet", () => {
+    const fresh = (value) => snapshotLock("1.0.0", "dep", { "b@1.0.0": res({ integrity: INTEGRITY(3) }) }).replace("  b@1.0.0: {}\n", `  b@1.0.0:\n    dependencies:\n      dep: ${value}\n`);
+    for (const value of ["link:../evil", "link:/etc/x", "link:vendor/x", "file:vendor/x", "'https://host.invalid/x.tgz'", "git+https://host.invalid/x.git"]) {
+      expect(codes(compare(snapshotLock("1.0.0"), fresh(value))), value).toEqual(["lockfile_snapshot_redirect:b@1.0.0:dep"]);
+      expect(codes(compare(null, fresh(value))), `ny lockfil: ${value}`).toContain("lockfile_snapshot_redirect:b@1.0.0:dep");
+    }
+    for (const value of ["link:packages/contracts", "1.2.3", "other@1.0.0"]) expect(codes(compare(snapshotLock("1.0.0"), fresh(value))), value).toEqual([]);
+    expect(codes(compare(fresh("link:vendor/x"), fresh("link:vendor/x")))).toEqual([]);
+  });
 });
 
 describe("workspaceMatcher", () => {
