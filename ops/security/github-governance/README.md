@@ -23,6 +23,22 @@ at plassholderen er den eneste eieren, og at regelsettet krever nøyaktig CI-job
    deretter `active`.
 4. Ta stilling til punktene under FØR du setter regelsettet til `active`.
 
+## CI-porter og forslaget til `ci.yml` (WP-OPS2b; UTKAST, ikke aktivt)
+
+Den ekte `.github/workflows/ci.yml` er **uendret** (`BLOCKED_EXTERNAL`: beskyttet sti, og Actions er av). Forslaget ligger i `ops/ci/ci.yml.proposed` og er `NOT VERIFIED` mot en ekte GitHub-konto. De tre jobbnavnene
+(`build-test`, `windows-git-auth`, `gitleaks`) er de samme, så `ruleset-main.draft.json` er uendret, og `enforcement: disabled` står. Portene, tabellen over dem og rollback står i `docs/runbooks/WPOPS2B_CI_GATES.md`.
+Rekkefølgen for eieren (alt er eier-handlinger; Jarvis gjør ingenting av dette):
+
+1. `node ops/ci/propose-ci.mjs --check` skal si `current`. Se over forskjellen: `git diff --no-index .github/workflows/ci.yml ops/ci/ci.yml.proposed`.
+2. Ta stilling til Actions-budsjettet (anslått tillegg per kjøring står i runbooken, §5; det er en estimert verdi, ikke målt) og til at `dependency-check` er blokkerende på PR.
+3. Eier-PR med to-forelder merge-commit: kopier forslaget til `.github/workflows/ci.yml`. Etter det sier `--check` `adopted`, og kontraktvakten validerer selve `ci.yml`.
+4. Slå på Actions for repoet. Hvor og hva det heter i innstillingene er `unverified`: kontroller mot GitHubs gjeldende dokumentasjon. Se at `build-test`, `windows-git-auth` og `gitleaks` rapporterer.
+5. FØRST DERETTER: kodeeier og regelsett etter «Slik aktiverer du» over, med `enforcement: disabled` først.
+
+Forbehold som hører til denne endringen: (a) `dependency-check` er en blokkerende port på PR, og en bevisst avhengighetsendring gjør jobben rød. Med `bypass_actors: []` og én eier kan du låse seg ute: velg en bypass-aktør FØR
+regelsettet settes til `active`. (b) `gitleaks`-porten tolererer 154 historiske funn (ratchet) til `.gitleaksignore` er ført; den kan ikke strammes før det. (c) Å kopiere forslaget til `.github/` er en endring av en
+beskyttet sti; Evolution-motoren kan aldri gjøre den (E3).
+
 ## Fallgruver og forbehold (les før aktivering)
 
 - **En enkelt eier kan låse seg ute.** GitHub lar ikke forfatteren godkjenne sin egen PR. Med `require_code_owner_review` og én eneste kodeeier må en ANNEN godkjenner finnes, eller du
