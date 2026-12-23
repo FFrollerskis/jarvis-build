@@ -2,6 +2,7 @@ import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/cha
 import { RunRateTransport, runRateToolDefinitions } from "../src/run-rate.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
@@ -221,14 +222,38 @@ describe("worker-oppstart: delvis register (uten memory/executive) skal ikke kra
   it("med ignoreUnregisteredGrants (workeren) består den - øvrige invarianter gjelder fortsatt", () => {
     expect(() => assertManifestInvariants(partial, { ignoreUnregisteredGrants: true })).not.toThrow();
   });
-  /** Kildevakten teller bare et ekte kall: blokkommentarer (på egne linjer) fjernes, og kallet må stå først på sin linje, så verken `//`- eller `/* ... *\/`-utkommentert kode regnes. */
-  const codeOf = (file: string): string => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8").replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "");
+  /**
+   * Kildevakten teller KALL i syntakstreet (TypeScript-parseren), ikke tekst: kommentarer og strenger er ikke noder, så utkommentert kode teller aldri, uansett kommentarform. For hvert kall gis argumentene og om kallet står
+   * som egen setning (ikke `void ...` eller `betingelse && ...`). Vakten beviser formen i kilden, ikke at linjen faktisk nås ved oppstart.
+   */
+  const manifestCalls = (source: string): Array<{ args: string[]; statement: boolean }> => {
+    const file = ts.createSourceFile("entry.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const calls: Array<{ args: string[]; statement: boolean }> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "assertManifestInvariants") {
+        calls.push({ args: node.arguments.map((a) => a.getText(file).replace(/\s+/g, " ")), statement: ts.isExpressionStatement(node.parent) });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return calls;
+  };
+  const entryCalls = (file: string) => manifestCalls(readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8"));
+
+  it("vakten teller bare ekte kall: kommentarer og strenger teller ikke, og andre former enn en egen setning merkes", () => {
+    const call = "assertManifestInvariants(toolManifest);";
+    for (const dead of [`// ${call}`, `/* ${call} */`, `void 0; /*\n  ${call}\n*/`, `/**\n * ${call}\n */`, `const s = "${call}";`, `const t = \`${call}\`;`]) {
+      expect(manifestCalls(dead), dead).toEqual([]);
+    }
+    expect(manifestCalls(`if (x) {\n  ${call}\n}`)).toEqual([{ args: ["toolManifest"], statement: true }]);
+    for (const hidden of [`void ${call}`, `off && ${call}`]) expect(manifestCalls(hidden), hidden).toEqual([{ args: ["toolManifest"], statement: false }]);
+    expect(manifestCalls("assertManifestInvariants(toolManifest, { ignoreUnregisteredGrants: true });")[0]!.args).toHaveLength(2);
+  });
   it("worker-main.ts bruker flagget", () => {
-    expect(codeOf("../src/worker-main.ts")).toMatch(/^[ \t]*assertManifestInvariants\(toolManifest, \{ ignoreUnregisteredGrants: true \}\);/m);
+    expect(entryCalls("../src/worker-main.ts")).toEqual([{ args: ["toolManifest", "{ ignoreUnregisteredGrants: true }"], statement: true }]);
   });
   it("main.ts (API) kjører manifest-vakten uten unntak: oppstarten feiler på en ugyldig invariant, også bindbarhet til autonom ACT", () => {
-    const mainSrc = codeOf("../src/main.ts");
-    expect(mainSrc).toMatch(/^[ \t]*assertManifestInvariants\(toolManifest\);/m);
-    expect(mainSrc).not.toMatch(/assertManifestInvariants\(toolManifest, \{[^}]*ignoreUnregisteredGrants/);
+    // nøyaktig ETT kall, med bare manifestet: ingen `ignoreUnregisteredGrants` i API-oppstarten
+    expect(entryCalls("../src/main.ts")).toEqual([{ args: ["toolManifest"], statement: true }]);
   });
 });
