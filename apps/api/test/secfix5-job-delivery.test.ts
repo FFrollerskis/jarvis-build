@@ -265,3 +265,67 @@ describe("sveipet: en levering som ikke kan lykkes står aldri i veien", () => {
     expect(await jobs.sweepDeliveries(base)).toBe(2);
   });
 });
+
+describe("ærlig leveringsstatus", () => {
+  const marked = async (id: string): Promise<boolean> =>
+    (await admin.query("SELECT delivered_at IS NOT NULL AS m FROM tasks WHERE task_id = $1", [id])).rows[0].m as boolean;
+  const undeliverable = async (id: string): Promise<number> =>
+    (await admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND task_id = $2 AND type = 'chat_job.delivery_undeliverable'", [TENANT, id])).rows[0].n as number;
+
+  it("en udeliverbar levering vises ikke som levert (verken i oppslaget eller i listen); en vanlig levering gjør det", async () => {
+    await quiet();
+    const lost = contract(OWNER, "Udeliverbar", "s-finnes-ikke");
+    await finish(lost, "ok");
+    const ok = contract(OWNER, "Levert", "s-own-1");
+    await finish(ok, "ok");
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(await jobs.get(base, lost.task_id)).toMatchObject({ delivered: false, delivery_failed: true, result_text: "Resultatet er klart." });
+    expect((await jobs.list(base, 25)).find((v) => v.task_id === lost.task_id)).toMatchObject({ delivered: false, delivery_failed: true });
+    const delivered = await jobs.get(base, ok.task_id);
+    expect(delivered).toMatchObject({ delivered: true });
+    expect(delivered).not.toHaveProperty("delivery_failed");
+  });
+
+  it("det tilbakeholdte skyviewet av en låst jobb har samme ærlige status", async () => {
+    await quiet();
+    const lost = contract(OWNER, "Låst udeliverbar", "s-finnes-ikke", { restricted_origin: true });
+    await finish(lost, "ok");
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    await jobs.sweepDeliveries(base);
+    expect(await jobs.get(base, lost.task_id, { withholdRestricted: true })).toMatchObject({ delivered: false, delivery_failed: true, withheld: true, result_text: null });
+  });
+
+  it("kan revisjonsraden ikke skrives, fjernes merket så neste sveip prøver og reviderer på nytt", async () => {
+    await quiet();
+    const lost = contract(OWNER, "Uten revisjon", "s-finnes-ikke");
+    await finish(lost, "ok");
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    await admin.query(`CREATE FUNCTION secfix5_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+      CREATE TRIGGER secfix5_refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.type = 'chat_job.delivery_undeliverable') EXECUTE FUNCTION secfix5_refuse_audit();`);
+    try {
+      expect(await jobs.sweepDeliveries(base)).toBe(0);
+      expect(await marked(lost.task_id)).toBe(false);
+    } finally {
+      await admin.query("DROP TRIGGER secfix5_refuse_audit ON audit_events; DROP FUNCTION secfix5_refuse_audit();");
+    }
+    expect(await jobs.sweepDeliveries(base)).toBe(0);
+    expect(await marked(lost.task_id)).toBe(true);
+    expect(await undeliverable(lost.task_id)).toBe(1);
+  });
+
+  it("feiler visningen av en jobb etter at den er tatt, går leveringen ikke tapt: de andre leveres, og den prøves igjen", async () => {
+    await quiet();
+    const odd = contract(OWNER, "Rar tid", "s-own-1");
+    await finish(odd, "ok");
+    await admin.query("UPDATE tasks SET finished_at = 'infinity' WHERE task_id = $1", [odd.task_id]);
+    await finish(contract(OWNER, "Frisk", "s-own-2"), "ok");
+    const seen: string[] = [];
+    const jobs = new ChatJobs(app, { saveMessage: async (_id, _role, text) => { seen.push(text); } });
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(await marked(odd.task_id)).toBe(false);
+    await admin.query("UPDATE tasks SET finished_at = now() WHERE task_id = $1", [odd.task_id]);
+    expect(await jobs.sweepDeliveries(base)).toBe(1);
+    expect(seen.map((t) => t.includes("Rar tid"))).toEqual([false, true]);
+  });
+});
