@@ -21,6 +21,7 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *    oppdateres/starter flere ganger skal ikke skanne hele Drive på nytt hver gang (API-kvoten). `runNow` kjører alltid.
  *  - En feil i én kilde (eller i oppbevarings-/modellpasset) stopper aldri de andre eller løkka; ved feil prøves kilden igjen etter høyst 30 minutter.
  *  - Loggene bærer kun kilde-id, kildetype, rom, tall og en kort (avkortet) feilmelding fra koden/databasen - aldri filnavn, tittel eller innhold fra dokumentene.
+ *  - WP-SECFIX4b: `shouldRun` er en valgfri port (utelatt = alltid) som worker-main kobler til nødbremsen: stengt port = ingen kilde starter i den runden, og kildene tas igjen på første tikk etter at porten åpner. En synk som allerede kjører stoppes ikke.
  */
 export type SyncRunOutcome =
   | { status: "skipped"; reason: string }
@@ -54,6 +55,12 @@ export interface KnowledgeSyncRunnerDeps {
    * samtidige plassene til workeren restartes. Den hengende kjøringen kan ikke avbrytes, men regnes som feilet (`source_sync_timeout`) og prøves igjen om høyst 30 min.
    */
   sourceTimeoutMs?: number | undefined;
+  /**
+   * WP-SECFIX4b: valgfri port for «kjør denne runden?» (worker-main kobler den til nødbremsen via `underBrake`). Spørres ÉN gang ved starten av hvert `tick()` og før `runNow`; utelatt = alltid (uendret atferd for alle andre bruk).
+   * Svarer porten ikke nøyaktig `true` (`false`, et annet svar, en feil eller en synkron kast), starter INGEN kilde i denne runden (fail closed): tidsplanen røres ikke, så kildene er fortsatt forfalt og tas igjen på første tikk etter at
+   * porten åpner (uten omstart). Porten må selv ha en frist (`underBrake` har det). Den avbryter ikke en synk som allerede kjører. Modulen kjenner ikke bremsen: den får bare en funksjon.
+   */
+  shouldRun?: (() => Promise<boolean>) | undefined;
 }
 
 const FAILURE_RETRY_MS = 30 * 60_000;
@@ -122,6 +129,7 @@ export class KnowledgeSyncRunner {
 
   /** Starter alle forfalte kilder (opp til samtidighetsgrensen) uten å vente på dem. Bruk `idle()` for å vente. */
   async tick(): Promise<void> {
+    if (this.deps.shouldRun !== undefined && !(await this.permitted())) return; // porten er stengt: ingen kilde starter, tidsplanen er urørt (tas igjen når porten åpner)
     const now = this.clock().getTime();
     for (const source of this.deps.sources) {
       if (this.inFlight.size >= this.maxConcurrent) break;
@@ -132,6 +140,17 @@ export class KnowledgeSyncRunner {
       await this.deferIfRecentlySynced(source);
       if ((this.nextDue.get(key) ?? Number.POSITIVE_INFINITY) > now) continue;
       void this.launch(source);
+    }
+  }
+
+  /** Porten `shouldRun`: kun et nøyaktig `true` slipper runden gjennom; `false`, annet svar, feil og synkron kast holder den tilbake (fail closed). Ingenting fra porten logges her (porten eier sin egen logg). */
+  private async permitted(): Promise<boolean> {
+    const gate = this.deps.shouldRun;
+    if (gate === undefined) return true;
+    try {
+      return (await gate()) === true;
+    } catch {
+      return false;
     }
   }
 
@@ -172,7 +191,8 @@ export class KnowledgeSyncRunner {
   runNow(sourceId: string, memorySpace?: string): Promise<SyncRunOutcome> {
     const source = this.deps.sources.find((s) => s.id === sourceId && (memorySpace === undefined || s.memory_space === memorySpace));
     if (source === undefined) return Promise.resolve({ status: "skipped", reason: "unknown_source" });
-    return this.launch(source);
+    if (this.deps.shouldRun === undefined) return this.launch(source);
+    return this.permitted().then((allowed): Promise<SyncRunOutcome> | SyncRunOutcome => (allowed ? this.launch(source) : { status: "skipped", reason: "held_back" }));
   }
 
   status(): SyncRunnerStatusEntry[] {
