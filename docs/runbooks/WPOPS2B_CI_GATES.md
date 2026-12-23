@@ -41,7 +41,7 @@ pnpm ci:gates --only lint --no-evidence    # ingen bevisfil
 
 ## 3. Portene (`config/ci/gates.json`)
 
-Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den ble koblet inn. Tidene er målt på en delt, belastet sandkassemaskin og er kun retningsgivende.
+Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den ble koblet inn; `gitleaks` er målt i en full klone av GitHub (alle grener), fordi sandkassens delte repo er grunt og gir falske funn (se under tabellen). Tidene er målt på en delt, belastet sandkassemaskin og er kun retningsgivende.
 
 | Port | Jobb | Status | Forutsetninger | Frist | Ren `main` før innkobling |
 |---|---|---|---|---|---|
@@ -54,10 +54,11 @@ Hver port er kjørt på **ren `origin/main`** (en egen kopi av treet) før den b
 | `typecheck` | `build-test` | blokkerende | - | 30 min | exit 0, ca. 570 s |
 | `test` | `build-test` | blokkerende | `non_root`, `git_history`, `git_base_ref`, `age`, `age-keygen`, `pg_dump`, `pg_restore`, `pg_dumpall`, `psql` | 120 min | ikke kjørt på ren `main` (40-60 min); kjørt via `ci:gates --job build-test` på grenens tipp |
 | `windows-git-auth` | `windows-git-auth` | blokkerende | - | 15 min | 31 tester, ca. 8 s (Linux; selve Windows-kjøringen er `NOT VERIFIED`) |
-| `gitleaks` | `gitleaks` | **`report_only`**, ratchet «leaks» = 154 | `git_history`, `gitleaks` | 20 min | **exit 1: 154 funn**, ingen dekket av `.gitleaksignore` (ca. 185 s) |
+| `gitleaks` | `gitleaks` | **`report_only`**, ratchet «leaks» = 2 | `git_history`, `gitleaks` | 20 min | full klone med alle grener: **2 funn** (begge på andre grener enn `main`); `main` alene: 0 funn (ca. 60 s) |
 | `test-system` | ingen (kun lokalt) | blokkerende lokalt | `non_root` | 30 min | 4 filer / 40 tester, ca. 113 s |
 
-- **`gitleaks` er `report_only` med ratchet 154**, fordi ren `main` har 154 historiske funn (152 i åtte commits fra 2026-10-07 til 2026-10-09, to senere) som ingen fingeravtrykk i `.gitleaksignore` dekker. Jobben er derfor grønn med opptil 154 funn og rød ved det 155. Filen `.gitleaksignore` er lead sin; bygger leverer fingeravtrykkene (format `<commit>:<fil>:<regel>:<linje>`, ingen hemmelig verdi) til lead utenfor repoet. Når de er ført: sett `status` til `active`, `blocking` til `true`, fjern ratchet og begrunnelse i manifestet, og kjør `node ops/ci/propose-ci.mjs --write`.
+- **`gitleaks` er `report_only` med ratchet 2**: en klone med alle grener (slik `actions/checkout` med `fetch-depth: 0` lager den) gir 2 funn som ingen fingeravtrykk i `.gitleaksignore` dekker. Begge er falske positiver på andre grener enn `main`: en `idempotency_key`-literal i en test (`claude/wp-secfix6-legacy-routes`) og en lead-notatlinje som gjengir en syntetisk testfixtur (`claude/lead-notes-2026-11`). `main` alene har 0 funn (målt 2026-12-23 i en full klone av GitHub: `gitleaks detect --log-opts=origin/main`, 3080 commits skannet, ingen funn). Jobben er grønn med opptil 2 funn og rød ved det 3. Taket teller funn, ikke identiteter: forsvinner ett av de to (en gren slettes), må taket senkes samtidig, ellers kan ett nytt funn gli inn. Filen `.gitleaksignore` er lead sin; bygger leverer de to fingeravtrykkene (format `<commit>:<fil>:<regel>:<linje>`, ingen hemmelig verdi) til lead utenfor repoet. Når de er ført: sett `status` til `active`, `blocking` til `true`, fjern ratchet og begrunnelse i manifestet, og kjør `node ops/ci/propose-ci.mjs --write`.
+- **En grunn klone gir FALSKE gitleaks-funn, og porten kjøres da ikke.** I en grunn klone (som sandkassens delte repo: `git rev-parse --is-shallow-repository` er `true`) ser gitleaks hver skyggekommit-grense som en rotcommit som «legger til» hele treet. Første måling her ga 154 funn; 152 av dem lå i de åtte grensecommitene (2026-10-07 til 2026-10-09) og forsvant i en full klone. Forutsetningen `git_history` hindrer dette: i en grunn klone er `gitleaks` og `test` `SKIPPED_UNMET` (totalen `INCOMPLETE`, exit 3), aldri et falskt tall og aldri en falsk grønn.
 - **`test-system` har ingen CI-kobling** (`job: null`, hendelse kun `local`): SYS1a har «Ingen CI-kobling» som uttrykt avgrensning. Porten er kjørbar lokalt (`pnpm ci:gates --only test-system`); å koble den til en jobb er SYS1b.
 - Kjører du `pnpm ci:gates --job build-test` som `root`, blir `schema-classes` `PASSED_DEGRADED` og `test` `SKIPPED_UNMET`; totalen er `INCOMPLETE` (exit 3). Det er meningen: en root-kjøring skal aldri se grønn ut.
 
@@ -110,7 +111,7 @@ Alt annet om GitHubs oppførsel (Actions på/av, påkrevde statussjekker, regels
 
 1. Kontroller at forslaget er ferskt: `node ops/ci/propose-ci.mjs --check` skal si `current`. Se over forskjellen: `git diff --no-index .github/workflows/ci.yml ops/ci/ci.yml.proposed`.
 2. Bestem Actions-budsjettet (§5: anslått tillegg) og om `dependency-check` skal være blokkerende fra første dag (§10 «utelåsing»).
-3. Be lead føre fingeravtrykkene i `.gitleaksignore` først (§3), ellers tolererer `gitleaks`-porten 154 historiske funn.
+3. Be lead føre de to fingeravtrykkene i `.gitleaksignore` først (§3), ellers tolererer `gitleaks`-porten to kjente funn (ratchet 2).
 4. Eier-PR: kopier `ops/ci/ci.yml.proposed` til `.github/workflows/ci.yml` (beskyttet sti, E3) og merge med to-forelder merge-commit. Etter det sier `--check` `adopted` (hvis forslagsfila står igjen), og kontraktvakten validerer selve `ci.yml`. Testene består i begge tilstander (§5).
 5. Slå på Actions for repoet (innstillingsnavn og -plassering er `unverified`; kontroller mot GitHubs gjeldende dokumentasjon). Se at de tre jobbene rapporterer under de tre navnene.
 6. Først da: regelsett og kodeeier, i den rekkefølgen og med forbeholdene i `ops/security/github-governance/README.md` (`enforcement: disabled` står i utkastet; en enkelt eier kan låse seg ute).
@@ -161,7 +162,7 @@ I tillegg rapporteres mengden `navn@versjon` som er lagt til og fjernet (informa
 ## 10. Kjente grenser og bivirkninger (meldt, ikke skjult)
 
 - **Utelåsing:** `dependency-check` er blokkerende på PR (et funn er per definisjon eierens oppmerksomhet). Regelsett-utkastet har `bypass_actors: []`, og en enkelt eier kan ikke godkjenne sin egen PR. Settes regelsettet til `active` med en påkrevd jobb som kan bli rød av en bevisst avhengighetsendring, kan eieren måtte bruke en bypass-aktør. Eierbeslutning (forslag til lead: `Q`).
-- **`report_only` er ikke «aldri rød»:** innenfor ratchet er den tolerert, over er den `FAILED`. Taket 154 for `gitleaks` er målt 2026-12-17 på `126b34c0`.
+- **`report_only` er ikke «aldri rød»:** innenfor ratchet er den tolerert, over er den `FAILED`. Taket 2 for `gitleaks` er målt 2026-12-23 i en full klone (alle grener) av `126b34c0` pluss denne grenen; en senere gren med et nytt (falskt eller ekte) funn hever tallet og gjør porten rød.
 - **Tidsfristene (fra 2 til 150 minutter) er estimater** fra sandkassemålinger (§3); juster dem i manifestet når første ekte Actions-kjøring finnes, og kjør `node ops/ci/propose-ci.mjs --write`.
 - **`--redact` og `--no-color`** er lagt til i `gitleaks`-porten (dagens `ci.yml` kjører `-v` uten `--redact`): en loggfil skal ikke inneholde selve hemmeligheten.
 - **Bare én lockfilversjon** forstås (v9.x); alt annet gir exit 2. Nøstede lockfiler og `.yarnrc` leses ikke (repoet bruker kun rotens `pnpm-lock.yaml`).

@@ -27,7 +27,7 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
       if (g.id === "gitleaks") {
         expect(g).toMatchObject({ status: "report_only", blocking: false });
         expect(g.reason.length).toBeGreaterThan(20);
-        expect(g.ratchet).toEqual({ metric: "leaks", max: 154 });
+        expect(g.ratchet).toEqual({ metric: "leaks", max: 2 });
       } else expect(g, g.id).toMatchObject({ status: "active", blocking: true });
     }
   });
@@ -47,6 +47,10 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
   it("test-porten krever alt som ellers gir en stille lokal grønn (ikke-rot, historikk, base, backup-verktøy)", () => {
     const need = REAL.gates.find((g) => g.id === "test").needs;
     for (const n of ["non_root", "git_history", "git_base_ref", "tool:age", "tool:age-keygen", "tool:pg_dump", "tool:pg_restore", "tool:pg_dumpall", "tool:psql"]) expect(need).toContain(n);
+  });
+
+  it("gitleaks krever git_history: en grunn klone gir falske funn (første måling ga 154 mot 2 i en full klone) og skal gi SKIPPED_UNMET, aldri et tall", () => {
+    expect(REAL.gates.find((g) => g.id === "gitleaks").needs).toContain("git_history");
   });
 
   it("jobbfrister er minst 5 min over hver ports frist (testet av validatoren)", () => {

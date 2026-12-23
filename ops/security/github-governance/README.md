@@ -36,7 +36,7 @@ Rekkefølgen for eieren (alt er eier-handlinger; Jarvis gjør ingenting av dette
 5. FØRST DERETTER: kodeeier og regelsett etter «Slik aktiverer du» over, med `enforcement: disabled` først.
 
 Forbehold som hører til denne endringen: (a) `dependency-check` er en blokkerende port på PR, og en bevisst avhengighetsendring gjør jobben rød. Med `bypass_actors: []` og én eier kan du låse seg ute: velg en bypass-aktør FØR
-regelsettet settes til `active`. (b) `gitleaks`-porten tolererer 154 historiske funn (ratchet) til `.gitleaksignore` er ført; den kan ikke strammes før det. (c) Å kopiere forslaget til `.github/` er en endring av en
+regelsettet settes til `active`. (b) `gitleaks`-porten tolererer to kjente funn på andre grener enn `main` (ratchet 2) til `.gitleaksignore` er ført; den kan ikke strammes før det. (c) Å kopiere forslaget til `.github/` er en endring av en
 beskyttet sti; Evolution-motoren kan aldri gjøre den (E3).
 
 ## Fallgruver og forbehold (les før aktivering)
