@@ -1156,6 +1156,92 @@ describe("FERSK NØDBREMS FØR HVER BEKREFTELSE: lockdown leses på nytt fra ser
   });
 });
 
+describe("BANNERET FØLGER DEN NYESTE OPPLYSNINGEN: et forsinket svar fra en eldre forespørsel slår aldri et ferskere på av, eller omvendt", () => {
+  const catalogAnswer = (lockdown: boolean): FetchAnswer => ({ body: { ok: true, data: realCatalog({ lockdown }) } });
+  /** Katalogkall nr. `n` (1 = første lasting) besvares fra `script` (uten rad: av). `"hold"` holder svaret igjen til `release(n, svar)`. */
+  function scripted(script: Record<number, FetchAnswer | "hold">): { override: NonNullable<ScriptedOwnerOptions["override"]>; release: (n: number, answer: FetchAnswer) => void; held: (n: number) => boolean } {
+    let calls = 0;
+    const resolvers: Record<number, (answer: FetchAnswer) => void> = {};
+    return {
+      override: (call) => {
+        if (call.path !== "/owner/surfaces") return undefined;
+        const n = (calls += 1);
+        const step = script[n] ?? catalogAnswer(false);
+        return step === "hold" ? new Promise<FetchAnswer>((resolve) => { resolvers[n] = resolve; }) : step;
+      },
+      release: (n, answer) => { need(resolvers[n], `svar ${n} holdes igjen`)(answer); },
+      held: (n) => resolvers[n] !== undefined
+    };
+  }
+  const quietForm = (page: PageHarness): void => { setField(page, ID.quiet, "enabled", "true"); submitForm(page, ID.quiet); };
+
+  it("en oppfriskning startet FØR bremsen, som svarer etter den ferske avlesningen, slår ikke banneret av; en senere oppfriskning gjør det", async () => {
+    const s = scripted({ 2: "hold", 3: catalogAnswer(true) });
+    const b = await ready({ override: s.override });
+    b.page.byId("refresh").dispatch("click"); // kall 2 henger: startet før bremsen
+    await b.page.waitFor(() => s.held(2), "oppfriskningen er på vei");
+    quietForm(b.page);
+    await waitDialog(b.page);
+    expect(bannerShown(b.page)).toBe(true);
+    s.release(2, catalogAnswer(false));
+    await b.page.waitFor(() => !b.page.byId("refresh").disabled, "oppfriskningen er ferdig");
+    expect(bannerShown(b.page)).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => !bannerShown(b.page), "en ny oppfriskning slår banneret av");
+  });
+
+  it("en avlesning startet FØR en oppfriskning, som svarer etter den, slår ikke banneret på igjen - men bekreftelsen er fortsatt skrevet", async () => {
+    const s = scripted({ 2: "hold", 3: catalogAnswer(false) });
+    const b = await ready({ override: s.override });
+    quietForm(b.page); // avlesningen (kall 2) henger
+    await b.page.waitFor(() => s.held(2), "bremsen leses");
+    b.page.byId("refresh").dispatch("click"); // startet etter avlesningen (kall 3: av)
+    await b.page.waitFor(() => !b.page.byId("refresh").disabled, "oppfriskningen er ferdig");
+    s.release(2, catalogAnswer(true));
+    await waitDialog(b.page);
+    expect(dialogState(b.page).typedShown).toBe(true);
+    expect(dialogState(b.page).lockdownShown).toBe(true);
+    expect(bannerShown(b.page)).toBe(false);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+  });
+
+  it("markøren på et skrivesvar er nyere enn en oppfriskning som fortsatt er på vei: den kan ikke slå banneret av igjen", async () => {
+    const s = scripted({ 2: "hold" });
+    const b = await ready({ override: (call, server) => (call.path === P("quiet-bypass") ? { body: { ok: true, data: { critical_bypass_quiet: true }, kill_switch: "active" } } : s.override(call, server)) });
+    b.page.byId("refresh").dispatch("click"); // kall 2 henger
+    await b.page.waitFor(() => s.held(2), "oppfriskningen er på vei");
+    quietForm(b.page); // avlesningen (kall 3) sier av: vanlig dialog
+    await confirmWrite(b.page, "ok");
+    await b.page.waitFor(() => bannerShown(b.page), "markøren slår banneret på");
+    s.release(2, catalogAnswer(false));
+    await b.page.waitFor(() => !b.page.byId("refresh").disabled, "oppfriskningen er ferdig");
+    expect(bannerShown(b.page)).toBe(true);
+  });
+
+  it.each([
+    ["sier at bremsen er på", catalogAnswer(true)],
+    ["mislykkes", { networkError: true } as FetchAnswer]
+  ] as Array<[string, FetchAnswer]>)("en eldre oppfriskning som %s mens den ferske avlesningen ennå leses, og avlesningen så sier av: banneret står på og bekreftelsen er skrevet (fail closed)", async (_name, answer) => {
+    const s = scripted({ 2: "hold", 3: "hold" });
+    const b = await ready({ override: s.override });
+    b.page.byId("refresh").dispatch("click"); // kall 2 henger
+    await b.page.waitFor(() => s.held(2), "oppfriskningen er på vei");
+    quietForm(b.page); // kall 3 (avlesningen) henger
+    await b.page.waitFor(() => s.held(3), "bremsen leses");
+    s.release(2, answer);
+    await b.page.waitFor(() => bannerShown(b.page), "banneret slås på");
+    s.release(3, catalogAnswer(false));
+    await waitDialog(b.page);
+    expect(dialogState(b.page).typedShown).toBe(true);
+    expect(bannerShown(b.page)).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+  });
+});
+
 describe("FANEN BLIR SYNLIG IGJEN: flatene lastes på nytt med en gang, men aldri under en dialog eller en pågående handling", () => {
   const visibility = (page: PageHarness, state: "visible" | "hidden"): void => { page.document.visibilityState = state; page.document.dispatch("visibilitychange"); };
 

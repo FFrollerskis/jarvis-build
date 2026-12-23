@@ -545,6 +545,8 @@
   let catalogKey = "";
   let currentSurfaceId = null;
   let lockdown = false;
+  let brakeSeq = 0; // løpenummer for forespørsler som kan si noe om nødbremsen, gitt når de STARTER
+  let bannerSeq = 0; // løpenummeret til forespørselen banneret sist ble satt etter
   let loading = false;
   let rerun = false;
   let actionBusy = false;
@@ -577,26 +579,30 @@
   function isLocked(action) { return locked[action.id] !== undefined; }
 
   // Kill switch: katalogen (`lockdown`), et svar med markøren `kill_switch`, eller en avvisning med årsaken `kill_switch_active`/`kill_switch_unreadable` slår banneret PÅ. Banneret slås kun AV av en FULL oppfriskning der katalogen sier `false`.
+  // Rekkefølge: banneret settes bare av den NYESTE opplysningen (etter når forespørselen startet; en markør er alltid nyest), så et forsinket svar fra en eldre forespørsel aldri slår et ferskere PÅ av, eller omvendt.
   function noteKillSwitch(body) {
     if (!isPlainObject(body)) return;
     const marker = body.kill_switch;
     const reason = typeof body.reason === "string" ? body.reason : "";
-    if (marker === "active" || marker === "unreadable" || reason === "kill_switch_active" || reason === "kill_switch_unreadable") setLockdown(true);
+    if (marker === "active" || marker === "unreadable" || reason === "kill_switch_active" || reason === "kill_switch_unreadable") setLockdown(true, ++brakeSeq);
   }
-  function setLockdown(on) {
+  function setLockdown(on, seq) {
+    if (seq < bannerSeq) return;
+    bannerSeq = seq;
     lockdown = on === true;
     lockdownEl.classList.toggle("hidden", !lockdown);
   }
   // FERSK avlesning av nødbremsen FØR hver bekreftelse: katalogen på siden kan være gammel (bremsen kan være slått på et annet sted etter lastingen). FAIL-CLOSED: alt annet enn et tydelig `false` (nettverksfeil,
-  // tidsavbrudd, avslag, ukjent form) regnes som aktiv brems. Avlesningen kan bare HEVE nivået: en eldre eller forsinket lasting kan aldri senke det, og banneret slås av kun av en full oppfriskning.
+  // tidsavbrudd, avslag, ukjent form) regnes som aktiv brems. Avlesningen kan bare HEVE nivået: den gir aldri et lavere nivå enn banneret allerede har, og banneret slås av kun av en full oppfriskning.
   async function readBrakeNow() {
+    const seq = ++brakeSeq;
     let on = true;
     try {
       const { res, body } = await post(CATALOG_ENDPOINT, {}, DEFAULT_SPACE);
       noteKillSwitch(body);
       on = !(res.ok && body.ok === true && isPlainObject(body.data) && body.data.lockdown === false);
     } catch (err) { /* ukjent tilstand: regnes som lockdown */ }
-    if (on) setLockdown(true);
+    if (on) setLockdown(true, seq);
     return on || lockdown;
   }
 
@@ -1217,9 +1223,9 @@
   }
   window.addEventListener("hashchange", onHash);
 
-  function applyCatalog(clean) {
+  function applyCatalog(clean, seq) {
     catalog = clean;
-    setLockdown(clean.lockdown);
+    setLockdown(clean.lockdown, seq);
     const key = JSON.stringify([clean.surfaces, clean.inactive, clean.dropped]);
     const changed = key !== catalogKey;
     catalogKey = key;
@@ -1242,10 +1248,10 @@
     noticesEl.appendChild(el("div", { class: "notice warn", text }));
   }
   // Et TYDELIG avslag (401, 403 eller ikke innrullert enhet) river flaten. Alt annet (nettverk, tidsavbrudd, 5xx, 429, uleselig svar) lar den stå med skjemaverdier, meldinger og «utfall ukjent» med opplåsingsknappen: tilstanden merkes som mulig utdatert.
-  function renderOutdated(text) {
+  function renderOutdated(text, seq) {
     if (catalog === null) { renderNotActivated(text); return; }
     outdated = true;
-    setLockdown(true); // bremsen kan ikke leses: fail closed
+    setLockdown(true, seq); // bremsen kan ikke leses: fail closed
     renderNotices();
     noticesEl.appendChild(el("div", { class: "notice warn", text: "Kunne ikke oppdatere flatene: " + text + " Det du ser kan være utdatert." }));
   }
@@ -1258,24 +1264,26 @@
     loading = true;
     refreshEl.disabled = true;
     say("Henter flater …");
+    let seq = 0;
     try {
       do {
         rerun = false;
+        seq = ++brakeSeq;
         const { res, body } = await post(CATALOG_ENDPOINT, {}, DEFAULT_SPACE);
         if (res.status === 404) { renderNotActivated("Eierflaten er ikke aktivert på serveren (JARVIS_OWNER_UI)."); say("Eierflaten er ikke aktivert."); continue; }
         if (!res.ok || body.ok !== true) {
           if (res.status === 401 || res.status === 403) renderNotActivated(failureMessage(res, body));
-          else renderOutdated(failureMessage(res, body));
+          else renderOutdated(failureMessage(res, body), seq);
           say("Feil: " + failureMessage(res, body));
           continue;
         }
-        applyCatalog(cleanCatalog(body.data));
+        applyCatalog(cleanCatalog(body.data), seq);
         updatedEl.textContent = "Oppdatert " + new Date().toLocaleTimeString("no-NO");
         say(catalog.surfaces.length > 0 ? "Flater lastet: " + catalog.surfaces.map((s) => s.title_no).join(", ") + "." : "Ingen flater aktivert.");
       } while (rerun);
     } catch (err) {
       if (isRefusal(err)) renderNotActivated(explainThrown(err));
-      else renderOutdated(explainThrown(err));
+      else renderOutdated(explainThrown(err), seq);
       say("Feil: " + explainThrown(err));
     } finally {
       loading = false;
