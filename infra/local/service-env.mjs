@@ -562,6 +562,8 @@ export const SERVICE_ENV = {
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
     "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE",
+    // WP-SECFIX7: modellreléet for kodejobber (kun worker; AV uten `JARVIS_JOB_MODEL_RELAY=enforce`). Porten publiseres kun av override-filen infra/job-runner/docker-compose.model-relay.yml. Ingen hemmeligheter.
+    "JARVIS_JOB_MODEL_RELAY", "JARVIS_JOB_MODEL_RELAY_MODEL", "JARVIS_JOB_MODEL_RELAY_PORT", "JARVIS_JOB_MODEL_RELAY_BIND", "JARVIS_JOB_MODEL_RELAY_MAX_CALLS",
     // WP-D1 (UA-2): konfigurerte kunnskapskilder (dvale uten), allowlistede basemapper for filsystemkilder og det valgfrie modellassisterte entitetspasset (AV som standard).
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
     // WP-UA2a: synk-tilstand for kunnskapskilder (kun worker). `JARVIS_KNOWLEDGE_SYNC_STATE` er bryteren (AV som standard; kun eksakt `on` slår på; alt annet = AV og synken er byte-lik før pakken); `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` er hvor ofte

@@ -8,6 +8,7 @@ import { createCleanRepo, readShallowBoundary } from "./job-clean-repo.ts";
 import { GIT_GRAPH_ENV } from "./job-container-spec.mjs";
 import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
 import { scanJobEnvInSandbox } from "./job-env-scan.ts";
+import { assertModelRelayReady, type CodingModelRelay, type CodingModelRelaySession } from "./job-model-relay.ts";
 import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
@@ -29,6 +30,8 @@ export interface CodingAgentContext {
    * og resten gjenkjennes ikke lenger som verdien.
    */
   redact(text: string): string;
+  /** WP-SECFIX7: modellen jobben skal bruke (billetten gjelder kun den). Utelatt = agentens eget valg. */
+  model?: string;
 }
 
 /** Kodeagent bak adapter: skriptet i test; Claude Code headless når binær/nøkkel finnes. */
@@ -95,7 +98,8 @@ export class ClaudeCodeAgent implements CodingAgentAdapter {
       "--bare",
       "--output-format", "json",
       "--permission-mode", "acceptEdits",
-      "--allowedTools", "Read,Edit"
+      "--allowedTools", "Read,Edit",
+      ...(context?.model !== undefined ? ["--model", context.model] : [])
     ];
     const result = await exec(this.bin, args, this.timeoutMs);
     if (result.code !== 0) {
@@ -242,6 +246,11 @@ export function createCodingHandler(deps: {
    * eksakt `https://github.com/<owner>/<repo>`; credentialen utleveres kun til github.com + dette ene repoet.
    */
   allowedRepos?: readonly string[];
+  /**
+   * WP-SECFIX7 (M1): satt (worker med `JARVIS_JOB_MODEL_RELAY=enforce`) = modellnøkkelen når ALDRI sandboxen. Jobben får en kortlevd billett KUN i env på agentens egne kall (og skanningen av det agenten etterlot),
+   * `claudeCodeCredential.secretProvider` leses ikke, sandboxen må bevise at reléet er eneste vei til modellen FØR agenten kjører, og billetten trekkes tilbake når agenten er ferdig. Uten feltet er oppførselen uendret.
+   */
+  modelRelay?: CodingModelRelay;
 }): TaskHandler {
   return async (task, ctx) => {
     // WP-SECFIX7 (M6, F5 I-2): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
@@ -326,15 +335,15 @@ export function createCodingHandler(deps: {
       if (revoked) throw new Error("claude_code_credential_revoked");
     };
     await assertModelKeyNotRevoked();
+    // WP-SECFIX7 (M3): uten modellbudsjett er det ingenting å kjøre agenten på - stopp før credential og sandbox.
+    if (deps.modelRelay && !(task.contract.model_budget_ore > 0)) throw new Error("coding_job_model_budget_zero");
 
     const jobEnv: Record<string, string> = {};
-    if (deps.claudeCodeCredential) {
+    if (deps.claudeCodeCredential && !deps.modelRelay) {
       const ref = deps.claudeCodeCredential.ref ?? "ANTHROPIC_API_KEY";
       const value = await deps.claudeCodeCredential.secretProvider.get(ref);
       if (value) jobEnv[ref] = value;
     }
-    // WP-SECFIX3: det som agenten skriver blir branch, PR og resultat - vakten kjenner jobb-env-verdiene og stopper en lekkasje FØR commit/push.
-    const outputGuard = createJobOutputGuard(jobEnv);
 
     // D-103 (Blokker B): løses FØR sandboxen opprettes - en jobb som ikke kan
     // autentisere git-transport skal ALDRI komme så langt som å klone noe.
@@ -385,7 +394,15 @@ export function createCodingHandler(deps: {
     /** Env med et NYTT token for ÉN git-nettverksoperasjon (clone eller push) - `undefined` uten gitAuth (lokale repoer, uendret). */
     const networkEnv = async (): Promise<Readonly<Record<string, string>> | undefined> => (gitAuth ? gitAuth.envFor(await issueGitToken()) : undefined);
 
+    let relay: CodingModelRelaySession | undefined;
     try {
+      // WP-SECFIX7: billetten utstedes FØR sandboxen (en stengt port stopper jobben før noe klones). Den står aldri i jobb-env: kun i env på agentens egne kall (`ticketEnv`).
+      relay = await deps.modelRelay?.open({ task_id: task.task_id, identity: deps.identityFor(task), budget_ore: task.contract.model_budget_ore });
+      const ticketEnv: Record<string, string> | undefined = relay ? { ANTHROPIC_API_KEY: relay.ticket } : undefined;
+      // Verdiene utdatavakten og skanningen kjenner: jobb-env og, med relé, billetten.
+      const guardedEnv: Record<string, string> = { ...jobEnv, ...ticketEnv };
+      // WP-SECFIX3: det som agenten skriver blir branch, PR og resultat - vakten kjenner verdiene og stopper en lekkasje FØR commit/push.
+      const outputGuard = createJobOutputGuard(guardedEnv);
       const sandbox = await deps.sandbox.create(jobEnv, { task_id: task.task_id, tenant_id: task.tenant_id });
       try {
       // `run` brukes for agent.modify(), og `localGit` (under) for kodejobbens egne LOKALE git-operasjoner (branch/
@@ -436,15 +453,21 @@ export function createCodingHandler(deps: {
       const shallow = await readShallowBoundary((command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs));
       must("branch", await localGit(["checkout", "-b", branch]));
       await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
+      // WP-SECFIX7 (M2): fra selve sandkassen - reléet må svare med billetten OG direkte tunnel til leverandøren må være stengt. Ellers kjøres agenten ikke.
+      if (relay) await assertModelRelayReady((command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv));
+      const agentRun: CodingAgentExec = relay ? (cmd, args, timeoutMs) => sandbox.exec(cmd, cmd === "git" ? [...GIT_LOCAL_HARDENING_ARGS, ...args] : args, timeoutMs, ticketEnv) : run;
       let description: string;
       try {
-        description = await deps.agent.modify(run, task.contract.goal, { redact: outputGuard.redact });
+        description = await deps.agent.modify(agentRun, task.contract.goal, { redact: outputGuard.redact, ...(relay ? { model: relay.model } : {}) });
       } catch (err) {
         // En agentfeil bærer ofte tekst fra sandboxen. Er noe av den en jobb-env-verdi, kastes en ny feil med redigert tekst (uten `cause`, som ville båret originalen); ellers kastes originalen urørt (klasse og felt beholdes).
         const original = err instanceof Error ? err.message : String(err);
         const redacted = outputGuard.redact(original);
         if (redacted === original) throw err;
         throw new Error(redacted);
+      } finally {
+        // WP-SECFIX7: billetten er agentens alene - den trekkes tilbake straks agenten er ferdig (også ved feil), FØR testkommandoen kjører.
+        await relay?.close();
       }
       const descriptionLeak = outputGuard.checkText("description", description);
       if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
@@ -469,7 +492,7 @@ export function createCodingHandler(deps: {
       const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
       if (changeLeak) throw jobOutputLeakError(changeLeak);
       // Runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
-      const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha });
+      const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv), jobEnv: guardedEnv, baseSha });
       if (envLeak) throw jobOutputLeakError(envLeak);
       // Commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
       must("commit", await localGit(["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
@@ -485,7 +508,7 @@ export function createCodingHandler(deps: {
       try {
         const finalChangeLeak = await scanJobChanges({ git: clean.git, guard: outputGuard, baseSha, branch, commitSha });
         if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
-        const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs), jobEnv, baseSha, commitSha, git: clean.gitArgs, env: clean.env });
+        const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv), jobEnv: guardedEnv, baseSha, commitSha, git: clean.gitArgs, env: clean.env });
         if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
         // Oppsummeringen bygges av den skannede commiten i det rene repoet (aldri HEAD), og redigeres som annen jobbutdata.
         const diff = await clean.git(["show", "--stat", commitSha]);
@@ -539,6 +562,8 @@ export function createCodingHandler(deps: {
         await sandbox.dispose();
       }
     } finally {
+      // WP-SECFIX7: også når noe feilet før agenten (idempotent; `close` kaster aldri).
+      await relay?.close();
       // D-103 (Blokker B): ephemert credential-helper-materiale fjernes
       // UAVHENGIG av om sandboxen selv noensinne ble opprettet (dekker det
       // sjeldne tilfellet der `deps.sandbox.create()` feiler ETTER at

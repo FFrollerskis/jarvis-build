@@ -23,7 +23,7 @@ import { financeIntentOptions } from "./control-center/shared.ts";
  * `jobContractAllows`. En drift-test låser at oppføringen er nøyaktig bakgrunnsflatens executive-tildeling.
  */
 const DELEGATED_JOB_TOOLS = ["email", "calendar", "github", "memory", "executive.get_capability_status"] as const;
-/** Øre. Settes i kontraktens `model_budget_ore`, men INGEN kode leser den i dag (eksisterende forhold) - den reelle kostnadsgrensen er dagstaket (D-432/D-449), ikke dette tallet. */
+/** Øre. Settes i kontraktens `model_budget_ore`, men ingen kode leser den for delegerte chat-jobber (kun kodejobbreléet, WP-SECFIX7, håndhever feltet) - den reelle kostnadsgrensen her er dagstaket (D-432/D-449). */
 export const DELEGATED_JOB_BUDGET_ORE = 300;
 /** Maks samtidige delegerte bakgrunnsjobber per eier (eksportert: AI Center viser taket i parallell-delegasjonsoverheaden og må aldri ha en egen kopi). */
 export const MAX_ACTIVE_JOBS = 5;

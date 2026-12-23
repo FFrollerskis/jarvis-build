@@ -489,7 +489,7 @@ describe("de virkelige filene: ingen læringsflagg, ikke-tomme gulv, og den FINE
   it("kildene som leses er compose-filene under infra/, service-env.mjs og .env.example, og hver yml/yaml under infra/ er med (en compose-fil med et annet navn slipper ikke unna)", () => {
     expect(sources.map((s) => s.kind).sort()).toEqual(expect.arrayContaining(["compose", "env-example", "service-env"]));
     const compose = sources.filter((s) => s.kind === "compose").map((s) => s.label).sort();
-    expect(compose).toEqual(["infra/backup/docker-compose.backup-status.yml", "infra/job-runner/docker-compose.job-runner.yml", "infra/local/docker-compose.yml"]);
+    expect(compose).toEqual(["infra/backup/docker-compose.backup-status.yml", "infra/job-runner/docker-compose.job-runner.yml", "infra/job-runner/docker-compose.model-relay.yml", "infra/local/docker-compose.yml"]);
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const name of readdirSync(dir)) {

@@ -393,7 +393,8 @@ export class JobRelay {
     const reader = response.body.getReader();
     const settle = (): Promise<JobRelaySettlement> => {
       const report = meter.report();
-      const complete = report.complete && report.usage !== null && abortReason === null;
+      // Leverandørens sluttregnskap sett = kostnaden er kjent, også om jobben går fra forespørselen (eller bremsen slår inn) etter siste hendelse.
+      const complete = report.complete && report.usage !== null;
       if (!complete) {
         abort.abort();
         void reader.cancel().catch(() => undefined);

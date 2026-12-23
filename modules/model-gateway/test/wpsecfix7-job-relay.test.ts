@@ -377,6 +377,25 @@ describe("call: avbrudd og ukjent bruk bokfører reservasjonen", () => {
     expect(settlement).toMatchObject({ complete: false, abort_reason: "vendor_timeout" });
   });
 
+  it("jobben går etter at sluttregnskapet er mottatt: den faktiske bruken bokføres, ikke reservasjonen", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 20_000 });
+    respond = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(frame(START(1_000)) + frame(DELTA(200)) + frame(STOP));
+      // Leverandøren holder strømmen åpen; jobben legger på.
+    };
+    const client = new AbortController();
+    const reply = await send(r, j, {}, client.signal);
+    if (reply.kind !== "response") throw new Error(reply.reason);
+    const iterator = reply.body[Symbol.asyncIterator]();
+    let text = "";
+    while (!text.includes("message_stop")) text += Buffer.from((await iterator.next()).value as Uint8Array).toString("utf8");
+    client.abort();
+    expect(await reply.settle()).toEqual({ cost_ore: 5, complete: true, abort_reason: "client_gone" });
+    expect((await rows(j.task_id))[0]).toMatchObject({ amount_ore: 5, success: true });
+  });
+
   it("strømmen ender uten message_stop: reservasjonen bokføres", async () => {
     const r = rig();
     const j = job({ budget_ore: 20_000 });

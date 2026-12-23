@@ -1,0 +1,343 @@
+import { mkdtemp } from "node:fs/promises";
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { connect, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { IdentityContext } from "@jarvis/contracts";
+import { createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type GatewayOptions } from "@jarvis/model-gateway";
+import { AnthropicAdapter } from "@jarvis/provider-adapters";
+import { JobModelRelay, createJobModelRelayFromEnv, jobModelRelayConfigFromEnv, type JobModelRelayConfig, type JobModelRelayDeps } from "../src/job-model-relay.ts";
+
+/**
+ * WP-SECFIX7 (M1-M4): reléets HTTP-lytter med ekte ModelGateway, ekte Postgres og en falsk leverandør på loopback. Ingen ekte nøkkel: verdien settes sammen ved kjøring og sjekkes kun mot den falske leverandøren.
+ */
+const KEY = ["fake", "vendor", "key", "for", "relay", "test"].join("-");
+const TENANT = "tenant-relay";
+let stopPostgres: (() => Promise<void>) | undefined;
+let adminPool: pg.Pool;
+let appPool: pg.Pool;
+let vendor: Server;
+let vendorUrl = "";
+interface Seen { headers: IncomingMessage["headers"]; body: Record<string, unknown> }
+let seen: Seen[] = [];
+let respond: (res: ServerResponse) => void;
+
+const frame = (event: Record<string, unknown> & { type: string }) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+const START = frame({ type: "message_start", message: { usage: { input_tokens: 1_000, output_tokens: 1 } } });
+const DELTA = frame({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 200 } });
+const STOP = frame({ type: "message_stop" });
+const sse = (res: ServerResponse): void => {
+  res.writeHead(200, { "content-type": "text/event-stream", "request-id": "req_1" });
+  res.end(START + DELTA + STOP);
+};
+const hanging = (res: ServerResponse): void => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.write(START);
+};
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-secfix7-relay-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stopPostgres = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  adminPool = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  adminPool.on("error", () => undefined);
+  await runMigrations(adminPool);
+  await adminPool.query("CREATE ROLE jarvis_test LOGIN PASSWORD 'pw2'");
+  await adminPool.query("GRANT jarvis_app TO jarvis_test");
+  await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}','Tenant','person')`);
+  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_test", password: "pw2" });
+  vendor = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      seen.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown> });
+      respond(res);
+    });
+  });
+  await new Promise<void>((resolve) => vendor.listen(0, "127.0.0.1", resolve));
+  vendorUrl = `http://127.0.0.1:${(vendor.address() as AddressInfo).port}`;
+}, 240_000);
+
+afterAll(async () => {
+  vendor?.closeAllConnections();
+  await new Promise<void>((resolve) => vendor.close(() => resolve()));
+  await appPool?.end();
+  await adminPool?.end();
+  await stopPostgres?.();
+}, 120_000);
+
+const relays: JobModelRelay[] = [];
+beforeEach(async () => {
+  seen = [];
+  respond = sse;
+  await adminPool.query("DELETE FROM cost_events");
+});
+afterEach(async () => {
+  for (const relay of relays.splice(0)) await relay.shutdown();
+});
+
+const CONFIG: JobModelRelayConfig = { model: "claude-sonnet-5-5", port: 0, bind: "127.0.0.1", maxCalls: 40, dailyCapOre: 0 };
+const identity = { person_id: "person-owner", tenant_id: TENANT, memory_space_id: "personal", session_id: "worker-coding", device_id: "jarvis-core", channel: "api", auth_strength: "active" } as unknown as IdentityContext;
+
+interface Rig { relay: JobModelRelay; port: number; brake: { on: boolean; isActiveDurable(): Promise<boolean> }; clock: { now: number }; gateway: ModelGateway }
+async function rig(over: Partial<JobModelRelayDeps> = {}, gatewayOver: Partial<GatewayOptions> = {}): Promise<Rig> {
+  const gateway = new ModelGateway({
+    pool: appPool, trace: new MemoryTraceSink(), providers: [new AnthropicAdapter(KEY, "claude-sonnet-5-5", vendorUrl)],
+    jobRelayTimings: { watch_ms: 20, headers_ms: 60_000, idle_ms: 60_000, total_ms: 60_000 }, ...gatewayOver
+  });
+  const brake = { on: false, isActiveDurable: async () => brake.on };
+  const clock = { now: 1_000_000 };
+  const relay = new JobModelRelay({ gateway, brake, pool: appPool, config: CONFIG, owner: { tenant_id: TENANT, person_id: "person-owner" }, now: () => clock.now, ...over });
+  relays.push(relay);
+  const port = await relay.listen();
+  return { relay, port, brake, clock, gateway };
+}
+const openTicket = (r: Rig, budget = 1_000, task = `task-${Math.random().toString(36).slice(2, 10)}`) => r.relay.open({ task_id: task, identity, budget_ore: budget }).then((s) => ({ ...s, task }));
+
+interface Answer { status: number; headers: IncomingMessage["headers"]; text: string; aborted: boolean }
+function call(port: number, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string | Buffer; signal?: AbortSignal }): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: options.method ?? "POST", path: options.path ?? "/v1/messages?beta=true", headers: options.headers ?? {}, agent: false, ...(options.signal ? { signal: options.signal } : {}) }, (res) => {
+      const chunks: Buffer[] = [];
+      let aborted = false;
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("aborted", () => { aborted = true; });
+      res.on("error", () => { aborted = true; });
+      res.on("close", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString("utf8"), aborted: aborted || !res.complete }));
+    });
+    req.on("error", reject);
+    req.end(options.body);
+  });
+}
+const messages = (ticket: string, over: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+  const body = JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 128_000, stream: true, messages: [{ role: "user", content: "hei" }], metadata: { user_id: "u" }, ...over });
+  return { headers: { "content-type": "application/json", "x-api-key": ticket, "content-length": String(Buffer.byteLength(body)), "anthropic-version": "2023-06-01", ...headers }, body };
+};
+const errorOf = (a: Answer) => (JSON.parse(a.text) as { error: { type: string; message: string } }).error;
+const costRows = async (task: string) => (await adminPool.query("SELECT amount_ore, purpose, success, task_id, session_id, tenant_id FROM cost_events WHERE task_id = $1", [task])).rows;
+const audits = async (task: string) => (await adminPool.query("SELECT type, person_id, tenant_id, session_id, task_id, payload FROM audit_events WHERE task_id = $1 AND type = 'coding.model_relay'", [task])).rows;
+
+describe("konfigurasjon", () => {
+  it("tom/usatt/off = av; enforce = standardverdiene", () => {
+    for (const value of [undefined, "", "  ", "off"]) expect(jobModelRelayConfigFromEnv({ JARVIS_JOB_MODEL_RELAY: value }, DEFAULT_PRICING)).toBeNull();
+    expect(jobModelRelayConfigFromEnv({ JARVIS_JOB_MODEL_RELAY: "enforce" }, DEFAULT_PRICING)).toEqual({ model: "claude-sonnet-5-5", port: 8790, bind: "127.0.0.1", maxCalls: 40, dailyCapOre: 3_000 });
+  });
+
+  it.each([
+    [{ JARVIS_JOB_MODEL_RELAY: "on" }, "job_model_relay_mode_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "true" }, "job_model_relay_mode_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "Enforce" }, "job_model_relay_mode_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_MODEL: "claude-unknown-9" }, "job_model_relay_model_unpriced"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_MODEL: "claude sonnet" }, "job_model_relay_model_unpriced"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_PORT: "0" }, "job_model_relay_port_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_PORT: "70000" }, "job_model_relay_port_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_BIND: "192.168.1.2" }, "job_model_relay_bind_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_MAX_CALLS: "0" }, "job_model_relay_max_calls_invalid"],
+    [{ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_MAX_CALLS: "501" }, "job_model_relay_max_calls_invalid"]
+  ])("%o stopper oppstarten", (env, code) => {
+    expect(() => jobModelRelayConfigFromEnv(env, DEFAULT_PRICING)).toThrow(code);
+  });
+
+  it("av: ingenting startes; opptatt port: oppstarten stopper med kode", async () => {
+    const r = await rig();
+    const deps = { gateway: r.gateway, brake: r.brake, pool: appPool, owner: { tenant_id: TENANT, person_id: "p" }, pricing: DEFAULT_PRICING };
+    expect(await createJobModelRelayFromEnv({}, deps)).toBeUndefined();
+    await expect(createJobModelRelayFromEnv({ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_PORT: String(r.port) }, deps)).rejects.toThrow("job_model_relay_listen_failed:EADDRINUSE");
+  });
+});
+
+describe("billetten", () => {
+  it("utstedes i riktig form og er jobb-bundet; en port stengt ved utstedelsen kaster en fast kode", async () => {
+    const r = await rig();
+    const a = await openTicket(r);
+    const b = await openTicket(r);
+    for (const t of [a, b]) expect(t.ticket).toMatch(/^jrt_[A-Za-z0-9_-]{43}$/);
+    expect(a.ticket).not.toBe(b.ticket);
+    expect(a.model).toBe("claude-sonnet-5-5");
+    r.brake.on = true;
+    await expect(openTicket(r)).rejects.toThrow("job_model_relay_refused:kill_switch_active");
+    r.brake.on = false;
+    await expect(openTicket(r, 1)).rejects.toThrow("job_model_relay_refused:job_budget_exhausted");
+  });
+
+  it("helse: kun med en gyldig billett (204); feil, gammel, tilbakekalt og utløpt gir 401; `authorization` teller aldri", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    const health = (headers: Record<string, string>) => call(r.port, { path: "/relay/health", headers: { "content-length": "0", ...headers } });
+    expect((await health({ "x-api-key": t.ticket })).status).toBe(204);
+    for (const headers of [{}, { authorization: `Bearer ${t.ticket}` }, { "x-api-key": `jrt_${"a".repeat(43)}` }, { "x-api-key": KEY }] as Array<Record<string, string>>) {
+      expect((await health(headers)).status).toBe(401);
+    }
+    r.clock.now += 30 * 60_000;
+    expect((await health({ "x-api-key": t.ticket })).status).toBe(401);
+    r.clock.now -= 30 * 60_000;
+    await t.close();
+    await t.close();
+    expect((await health({ "x-api-key": t.ticket })).status).toBe(401);
+    expect(seen).toHaveLength(0);
+  });
+});
+
+describe("POST /v1/messages", () => {
+  it("leverandøren får EKTE nøkkelen (aldri billetten eller klientens authorization), strømmen går tilbake, og forbruket bokføres på jobben", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    const answer = await call(r.port, messages(t.ticket, {}, { authorization: "Bearer klient-verdi", "anthropic-beta": "context-management-2025-06-27" }));
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-type"]).toBe("text/event-stream");
+    expect(answer.text).toBe(START + DELTA + STOP);
+    expect(answer.aborted).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.headers["x-api-key"]).toBe(KEY);
+    expect(seen[0]!.headers["authorization"]).toBeUndefined();
+    expect(seen[0]!.headers["anthropic-beta"]).toBe("context-management-2025-06-27");
+    expect(JSON.stringify(seen[0]!.headers) + JSON.stringify(seen[0]!.body)).not.toContain(t.ticket);
+    expect(seen[0]!.body["metadata"]).toBeUndefined();
+    expect(seen[0]!.body["max_tokens"]).toBe(32_000);
+    expect(await costRows(t.task)).toEqual([{ amount_ore: 5, purpose: "CODE", success: true, task_id: t.task, session_id: "worker-coding", tenant_id: TENANT }]);
+    await t.close();
+    expect(await audits(t.task)).toEqual([{
+      type: "coding.model_relay", person_id: "person-owner", tenant_id: TENANT, session_id: "worker-coding", task_id: t.task,
+      payload: { model: "claude-sonnet-5-5", budget_ore: 20_000, calls: 1, cost_ore: 5, refused: {}, aborted: {} }
+    }]);
+  });
+
+  it("billetten avgjør jobben: kall fra to jobber bokføres hver for seg", async () => {
+    const r = await rig();
+    const a = await openTicket(r);
+    const b = await openTicket(r);
+    await call(r.port, messages(a.ticket));
+    await call(r.port, messages(b.ticket));
+    await call(r.port, messages(b.ticket));
+    expect((await costRows(a.task)).length).toBe(1);
+    expect((await costRows(b.task)).length).toBe(2);
+  });
+
+  const refusals: Array<[string, (ticket: string) => Parameters<typeof call>[1], number, string]> = [
+    ["GET", () => ({ method: "GET" }), 405, "method_not_allowed"],
+    ["annen sti", (ticket) => ({ ...messages(ticket), path: "/v1/messages/count_tokens" }), 404, "path_not_allowed"],
+    ["sti med annen spørring", (ticket) => ({ ...messages(ticket), path: "/v1/messages?beta=false" }), 404, "path_not_allowed"],
+    ["chunked", (ticket) => ({ headers: { "content-type": "application/json", "x-api-key": ticket, "transfer-encoding": "chunked" }, body: "{}" }), 400, "transfer_encoding_refused"],
+    ["feil innholdstype", (ticket) => ({ headers: { "content-type": "text/plain", "x-api-key": ticket, "content-length": "2" }, body: "{}" }), 415, "content_type_refused"],
+    ["ugyldig JSON", (ticket) => ({ headers: { "content-type": "application/json", "x-api-key": ticket, "content-length": "4" }, body: "{ikk" }), 400, "body_invalid_json"],
+    ["leverandørverktøy", (ticket) => messages(ticket, { tools: [{ type: "web_search_20250305", name: "web_search" }] }), 400, "body_tool_type_not_allowed"],
+    ["fjernkilde", (ticket) => messages(ticket, { messages: [{ role: "user", content: [{ type: "image", source: { type: "url", url: "https://example.invalid/x" } }] }] }), 400, "body_source_not_allowed"],
+    ["MCP-servere", (ticket) => messages(ticket, { mcp_servers: [] }), 400, "body_key_not_allowed"],
+    ["annen modell", (ticket) => messages(ticket, { model: "claude-haiku-4-5-20251001" }), 400, "model_not_allowed"]
+  ];
+  it.each(refusals)("%s nektes uten kontakt med leverandøren", async (_name, make, status, reason) => {
+    const r = await rig();
+    const t = await openTicket(r);
+    const answer = await call(r.port, make(t.ticket));
+    expect(answer.status).toBe(status);
+    expect(errorOf(answer).message).toBe(`jarvis_relay:${reason}`);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("en for stor kropp nektes på erklæringen (413) uten å leses inn", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    const answer = await new Promise<string>((resolve) => {
+      const socket = connect(r.port, "127.0.0.1", () => socket.write(`POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nx-api-key: ${t.ticket}\r\nContent-Length: ${8 * 1024 * 1024 + 1}\r\n\r\n{`));
+      let text = "";
+      socket.on("data", (c) => { text += c.toString("utf8"); });
+      socket.on("close", () => resolve(text));
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 413 /);
+    expect(answer).toContain("jarvis_relay:body_too_large");
+  });
+
+  it("brems og pause gir en feil i leverandørens form (403), så CLI-en gir opp i stedet for å vente", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    r.brake.on = true;
+    const answer = await call(r.port, messages(t.ticket));
+    expect(answer.status).toBe(403);
+    expect(errorOf(answer)).toEqual({ type: "permission_error", message: "jarvis_relay:kill_switch_active" });
+    await t.close();
+    expect((await audits(t.task))[0].payload.refused).toEqual({ kill_switch_active: 1 });
+  });
+
+  it("leverandørens 429 beholder status og retry-after; 400 bærer den rensede teksten", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    respond = (res) => { res.writeHead(429, { "content-type": "application/json", "retry-after": "9" }); res.end(JSON.stringify({ error: { type: "rate_limit_error", message: "x" } })); };
+    const limited = await call(r.port, messages(t.ticket));
+    expect([limited.status, limited.headers["retry-after"], errorOf(limited).type]).toEqual([429, "9", "rate_limit_error"]);
+    respond = (res) => { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { type: "invalid_request_error", message: `prompt is too long ${KEY}` } })); };
+    const rejected = await call(r.port, messages(t.ticket));
+    expect(errorOf(rejected)).toEqual({ type: "invalid_request_error", message: "jarvis_relay:vendor_rejected_request prompt is too long [REDACTED]" });
+  });
+
+  it("strømmen bryter før slutten: svaret ser aldri ferdig ut, og reservasjonen bokføres", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = (res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(START); };
+    const answer = await call(r.port, messages(t.ticket));
+    expect(answer.status).toBe(200);
+    expect(answer.aborted).toBe(true);
+    const [row] = await costRows(t.task);
+    expect(row.success).toBe(false);
+    expect(row.amount_ore).toBeGreaterThan(300);
+  });
+
+  it("nødbremsen midt i strømmen kutter svaret", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = (res) => { hanging(res); setTimeout(() => { r.brake.on = true; }, 30); };
+    const answer = await call(r.port, messages(t.ticket));
+    expect(answer.aborted).toBe(true);
+    await t.close();
+    expect((await audits(t.task))[0].payload.aborted).toEqual({ kill_switch_active: 1 });
+  });
+
+  it("close() avbryter pågående kall og reviderer først når det er bokført", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = hanging;
+    const pending = call(r.port, messages(t.ticket));
+    await waitFor(() => seen.length === 1);
+    await t.close();
+    expect((await pending).aborted).toBe(true);
+    expect((await costRows(t.task)).length).toBe(1);
+    expect((await audits(t.task))[0].payload).toMatchObject({ calls: 1, aborted: { client_gone: 1 } });
+  });
+
+  it("klienten går: leverandørkallet avbrytes", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    let vendorClosed = false;
+    respond = (res) => { hanging(res); res.on("close", () => { vendorClosed = true; }); };
+    const controller = new AbortController();
+    const pending = call(r.port, { ...messages(t.ticket), signal: controller.signal }).catch(() => undefined);
+    await waitFor(() => seen.length === 1);
+    controller.abort();
+    await pending;
+    await waitFor(() => vendorClosed);
+    await t.close();
+    expect((await costRows(t.task)).length).toBe(1);
+  });
+
+  it("høyst 4 samtidige kall per billett", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = hanging;
+    const pending = [0, 1, 2, 3].map(() => call(r.port, messages(t.ticket)));
+    await waitFor(() => seen.length === 4);
+    const fifth = await call(r.port, messages(t.ticket));
+    expect([fifth.status, errorOf(fifth).message]).toEqual([429, "jarvis_relay:too_many_in_flight"]);
+    await t.close();
+    await Promise.all(pending);
+  });
+});
+
+const waitFor = async (condition: () => boolean): Promise<void> => {
+  for (let i = 0; i < 500 && !condition(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(condition()).toBe(true);
+};
