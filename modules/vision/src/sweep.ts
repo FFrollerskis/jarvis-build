@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listAllTenantIds, listTenantMemorySpaces } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { VisionService } from "./service.ts";
 import type { VisionCaptureService } from "./capture.ts";
@@ -40,38 +40,48 @@ export interface VisionRetentionSweepSummary {
  * av PR #79 etablerte for AKKURAT denne feilklassen).
  */
 export async function runVisionRetentionSweepForAllTenants(pool: pg.Pool, vision: VisionService): Promise<VisionRetentionSweepSummary> {
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONSSVEIP: en policy-ekskludert org (IKKE en feil) får ingen sletting etter policy i dette sveipet.
+  const tenantIds = await sweepTargets("vision-retention-sweep", () => listAllTenantIds(pool, 200));
   let succeeded = 0;
   const failed: VisionRetentionSweepFailure[] = [];
 
   for (const tenantId of tenantIds) {
-    let spaces: string[];
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
+      await inOrgRuntime("vision-retention-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          const failure: VisionRetentionSweepFailure = {
+            tenant_id: tenantId,
+            memory_space_id: "*",
+            error: (err as Error).message.slice(0, 200)
+          };
+          failed.push(failure);
+          console.error(JSON.stringify({ msg: "vision_retention_purge_failed", ...failure }));
+          return;
+        }
+
+        for (const space of spaces) {
+          try {
+            await vision.purgeExpiredObservations(tenantId, space as MemorySpace);
+            succeeded += 1;
+          } catch (err) {
+            const failure: VisionRetentionSweepFailure = {
+              tenant_id: tenantId,
+              memory_space_id: space,
+              error: (err as Error).message.slice(0, 200)
+            };
+            failed.push(failure);
+            console.error(JSON.stringify({ msg: "vision_retention_purge_failed", ...failure }));
+          }
+        }
+      });
     } catch (err) {
-      const failure: VisionRetentionSweepFailure = {
-        tenant_id: tenantId,
-        memory_space_id: "*",
-        error: (err as Error).message.slice(0, 200)
-      };
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
       failed.push(failure);
       console.error(JSON.stringify({ msg: "vision_retention_purge_failed", ...failure }));
-      continue;
-    }
-
-    for (const space of spaces) {
-      try {
-        await vision.purgeExpiredObservations(tenantId, space as MemorySpace);
-        succeeded += 1;
-      } catch (err) {
-        const failure: VisionRetentionSweepFailure = {
-          tenant_id: tenantId,
-          memory_space_id: space,
-          error: (err as Error).message.slice(0, 200)
-        };
-        failed.push(failure);
-        console.error(JSON.stringify({ msg: "vision_retention_purge_failed", ...failure }));
-      }
     }
   }
 
@@ -122,52 +132,64 @@ export async function runVisionMaintenanceSweepForAllTenants(pool: pg.Pool, deps
     spaces: 0, snapshots_purged: 0, pending_reaped: 0, tombstones_deleted: 0, tombstones_failed: 0, tombstones_stuck: 0, temp_files_purged: 0, temp_files_truncated: false,
     inventory_purged: 0, captures_expired: 0, captures_deleted: 0, vectors_backfilled: 0, failed: []
   };
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONS- og vedlikeholdssveip (utløp, gravsteiner, vektorfylling) og er `uses_model: false` i registeret (fiksrunde 1, F3): vektorfyllingen i den FULLE
+  // kjøringen går kun gjennom en lokal-kun embedding-leverandør (`VisionEmbeddingService` kaller `assertLocalEmbedding`), og den LETTE kjøringen rører ingen embedding. En ekstern org tas derfor med i `enforce`; en org som policy ekskluderer (A6, IKKE en feil)
+  // får ikke dette vedlikeholdet i dette sveipet. Skriverestene etter løkka (`purgeStaleTempFiles`) er IKKE org-scopet (lagringen er ikke tenant-delt) og berøres ikke.
+  const tenantIds = await sweepTargets("vision-maintenance-sweep", () => listAllTenantIds(pool, 200));
   for (const tenantId of tenantIds) {
-    let spaces: string[];
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
-    } catch (err) {
-      const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) };
-      summary.failed.push(failure);
-      console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
-      continue;
-    }
-    for (const spaceName of spaces) {
-      const space = spaceName as MemorySpace;
-      try {
-        summary.spaces += 1;
-        if (deps.snapshots !== undefined) {
-          if (!options.light) summary.snapshots_purged += await deps.snapshots.purgeExpiredSnapshots(tenantId, space);
-          summary.pending_reaped += await deps.snapshots.reapPending(tenantId, space);
+      await inOrgRuntime("vision-maintenance-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) };
+          summary.failed.push(failure);
+          console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
+          return;
         }
-        if (deps.captures !== undefined) {
-          const result = await deps.captures.maintain(tenantId, space);
-          summary.captures_expired += result.expired;
-          summary.captures_deleted += result.deleted;
-        }
-        if (!options.light) {
-          if (deps.inventory !== undefined) summary.inventory_purged += await deps.inventory.purgeExpired(tenantId, space);
-          if (deps.embeddings !== undefined) summary.vectors_backfilled += (await deps.embeddings.backfillMissing(tenantId, space)).embedded;
-        }
-        // Sist: gravsteinene (inkludert de denne kjøringen nettopp skapte).
-        if (deps.snapshots !== undefined) {
-          const reaped = await deps.snapshots.reapTombstones(tenantId, space);
-          summary.tombstones_deleted += reaped.deleted;
-          summary.tombstones_failed += reaped.failed;
-          summary.tombstones_stuck += reaped.stuck;
-          // Review B-L8: «stuck» (gravsteiner som gjentatte ganger ikke lar seg slette - ofte et volum uten skrivetilgang) er en sveipefeil: den når `assertNoSweepFailures`/loggen i stedet for å ligge stille i en teller.
-          if (reaped.stuck > 0) {
-            const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: spaceName, error: `tombstones_stuck:${reaped.stuck}` };
+        for (const spaceName of spaces) {
+          const space = spaceName as MemorySpace;
+          try {
+            summary.spaces += 1;
+            if (deps.snapshots !== undefined) {
+              if (!options.light) summary.snapshots_purged += await deps.snapshots.purgeExpiredSnapshots(tenantId, space);
+              summary.pending_reaped += await deps.snapshots.reapPending(tenantId, space);
+            }
+            if (deps.captures !== undefined) {
+              const result = await deps.captures.maintain(tenantId, space);
+              summary.captures_expired += result.expired;
+              summary.captures_deleted += result.deleted;
+            }
+            if (!options.light) {
+              if (deps.inventory !== undefined) summary.inventory_purged += await deps.inventory.purgeExpired(tenantId, space);
+              if (deps.embeddings !== undefined) summary.vectors_backfilled += (await deps.embeddings.backfillMissing(tenantId, space)).embedded;
+            }
+            // Sist: gravsteinene (inkludert de denne kjøringen nettopp skapte).
+            if (deps.snapshots !== undefined) {
+              const reaped = await deps.snapshots.reapTombstones(tenantId, space);
+              summary.tombstones_deleted += reaped.deleted;
+              summary.tombstones_failed += reaped.failed;
+              summary.tombstones_stuck += reaped.stuck;
+              // Review B-L8: «stuck» (gravsteiner som gjentatte ganger ikke lar seg slette - ofte et volum uten skrivetilgang) er en sveipefeil: den når `assertNoSweepFailures`/loggen i stedet for å ligge stille i en teller.
+              if (reaped.stuck > 0) {
+                const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: spaceName, error: `tombstones_stuck:${reaped.stuck}` };
+                summary.failed.push(failure);
+                console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
+              }
+            }
+          } catch (err) {
+            const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: spaceName, error: (err as Error).message.slice(0, 200) };
             summary.failed.push(failure);
             console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
           }
         }
-      } catch (err) {
-        const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: spaceName, error: (err as Error).message.slice(0, 200) };
-        summary.failed.push(failure);
-        console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
-      }
+      });
+    } catch (err) {
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
+      summary.failed.push(failure);
+      console.error(JSON.stringify({ msg: "vision_maintenance_failed", ...failure }));
     }
   }
   // Review delta B LOW-D4: skriverester (krasj midt i en `put`) har verken rad eller gravstein og ryddes derfor av INGEN annen mekanisme. Lagringen er ikke tenant-delt, så dette skjer ÉN gang per FULL kjøring (daglig),

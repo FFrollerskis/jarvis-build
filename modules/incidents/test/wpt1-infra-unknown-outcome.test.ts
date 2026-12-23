@@ -22,7 +22,8 @@ let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
 const T = "tenant-t1k6";
-const identity: IdentityContext = { person_id: "person-owner-k6", tenant_id: T, memory_space_id: "business", session_id: "sess-k6", device_id: "dev-k6", channel: "api", auth_strength: "active" };
+// WP-SECFIX6 (R2): docker-mutasjonene krever step-up i definisjonen, så utfallsbanen prøves med en enhetssignert økt (ellers stopper step-up først og utfallet er FAILED).
+const identity: IdentityContext = { person_id: "person-owner-k6", tenant_id: T, memory_space_id: "business", session_id: "sess-k6", device_id: "dev-k6", channel: "api", auth_strength: "signed" };
 
 interface FakeContainer { id: string; image: string; status: string }
 class K6Docker implements ToolTransport {

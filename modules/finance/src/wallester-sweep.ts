@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds, redactForLog } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, sweepTargets } from "@jarvis/core";
 import type { CardService } from "./card-service.ts";
 
 export interface WallesterSweepResult {
@@ -32,50 +32,60 @@ const EMPTY_RESULT: WallesterSweepResult = {
  * integritet er aldri credential-gated (§11/§19).
  */
 export async function runWallesterSweepForAllTenants(pool: pg.Pool, cards: CardService, failures?: SweepFailureCollector): Promise<Record<string, WallesterSweepResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("wallester-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, WallesterSweepResult> = {};
   for (const tenantId of tenantIds) {
     const result: WallesterSweepResult = structuredClone(EMPTY_RESULT);
     try {
-      const cardRows = await cards.listCards(tenantId, "business", false, 200);
-      for (const card of cardRows.filter((c) => c.provider_card_id !== null)) {
+      const run = await inOrgRuntime("wallester-sweep", tenantId, async () => {
         try {
-          await cards.syncCardState(tenantId, "business", card.card_id);
-          result.cards_state_synced++;
-          const auths = await cards.syncAuthorizations(tenantId, "business", card.card_id);
-          result.authorizations.inserted += auths.inserted;
-          result.authorizations.updated += auths.updated;
-          const txs = await cards.syncTransactions(tenantId, "business", card.card_id);
-          result.transactions.inserted += txs.inserted;
-          result.transactions.corrections_flagged += txs.corrections_flagged;
+          const cardRows = await cards.listCards(tenantId, "business", false, 200);
+          for (const card of cardRows.filter((c) => c.provider_card_id !== null)) {
+            try {
+              await cards.syncCardState(tenantId, "business", card.card_id);
+              result.cards_state_synced++;
+              const auths = await cards.syncAuthorizations(tenantId, "business", card.card_id);
+              result.authorizations.inserted += auths.inserted;
+              result.authorizations.updated += auths.updated;
+              const txs = await cards.syncTransactions(tenantId, "business", card.card_id);
+              result.transactions.inserted += txs.inserted;
+              result.transactions.corrections_flagged += txs.corrections_flagged;
+            } catch (err) {
+              // Ett korts provider-/synkfeil isoleres - resten fortsetter. Isolasjonen er UENDRET,
+              // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
+              console.error(JSON.stringify({
+                msg: "wallester_sweep_card_sync_failed", tenant_id: tenantId, card_id: card.card_id,
+                error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+              }));
+              failures?.record(tenantId, err, `card:${card.card_id}`);
+            }
+          }
         } catch (err) {
-          // Ett korts provider-/synkfeil isoleres - resten fortsetter. Isolasjonen er UENDRET,
-          // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
+          // Credential-/listefeil - fortsett til de lokale stegene. Isolasjonen er UENDRET (D-227).
           console.error(JSON.stringify({
-            msg: "wallester_sweep_card_sync_failed", tenant_id: tenantId, card_id: card.card_id,
+            msg: "wallester_sweep_card_list_failed", tenant_id: tenantId,
             error: redactForLog(err instanceof Error ? err.message : String(err), 300)
           }));
-          failures?.record(tenantId, err, `card:${card.card_id}`);
+          failures?.record(tenantId, err, "card_list");
         }
-      }
+        try {
+          result.reconciliation = await cards.reconcileCardTransactions(tenantId, "business");
+          result.anomalies = await cards.runCardAnomalyDetection(tenantId, "business");
+        } catch (err) {
+          // Én tenants sveipfeil velter aldri de andre - isolasjonen er UENDRET (D-227).
+          console.error(JSON.stringify({
+            msg: "wallester_sweep_reconciliation_failed", tenant_id: tenantId,
+            error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+          }));
+          failures?.record(tenantId, err, "reconciliation");
+        }
+      });
+      if (!run.ran) continue;
     } catch (err) {
-      // Credential-/listefeil - fortsett til de lokale stegene. Isolasjonen er UENDRET (D-227).
-      console.error(JSON.stringify({
-        msg: "wallester_sweep_card_list_failed", tenant_id: tenantId,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
-      }));
-      failures?.record(tenantId, err, "card_list");
-    }
-    try {
-      result.reconciliation = await cards.reconcileCardTransactions(tenantId, "business");
-      result.anomalies = await cards.runCardAnomalyDetection(tenantId, "business");
-    } catch (err) {
-      // Én tenants sveipfeil velter aldri de andre - isolasjonen er UENDRET (D-227).
-      console.error(JSON.stringify({
-        msg: "wallester_sweep_reconciliation_failed", tenant_id: tenantId,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
-      }));
-      failures?.record(tenantId, err, "reconciliation");
+      // WP-MC9: kroppen over har egne try-blokker per steg, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): den bokføres som en FEIL (D-442) og tenanten får et tomt resultat. Alt annet kastes videre som før.
+      console.error(JSON.stringify({ msg: "wallester_sweep_org_runtime_failed", tenant_id: tenantId, error: redactForLog(orgRuntimeFailure(err).message, 300) }));
+      failures?.record(tenantId, err, "org_runtime");
     }
     results[tenantId] = result;
   }

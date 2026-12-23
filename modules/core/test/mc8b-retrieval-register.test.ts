@@ -21,7 +21,8 @@ const PINNED = {
   /** Øvre grense for antall hvitelistede symboler (lesinger som ikke er retrieval). */
   // 149 etter fiksrunde 1 (F9): 12 skrivestier (RETURNING) i eksisterende røtter + 76 symboler i apps/api/src og modules/erasure/src (drift, aggregater, operatør-CLI, oppstartskobling).
   // 151 etter flettingen av WP-EV11: to nye lesinger som ikke er retrieval: `readGrowthSources` (innlesing til den nattlige føringen inn i utfallslageret, kun strukturelle kolonner) og `outcomeLedgerDecisionIdsOfPerson` (id-liste i slettplanen).
-  allowlistSymbolCeiling: 151,
+  // 154 etter WP-UA2a: tre nye interne lesinger i synk-stien (tilstandsrader: `PgKnowledgeSyncStateStore.selectState`; versjonskartet: `KnowledgeSyncService.loadKnownVersions`; verifisering av et uendret-svar: `KnowledgeSyncService.loadStoredForAnswer`).
+  allowlistSymbolCeiling: 154,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

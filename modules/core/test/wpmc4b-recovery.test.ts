@@ -467,24 +467,24 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
     expect(await attemptCount(db, w.org.tenant, { outcome: "started" })).toBe(1);
   });
 
-  it("subjekt (uautentisert klasse): 3 forsøk per døgn, ALLE utfall teller (også already_open); det 4. nektes, og vinduet er ekskluderende ved likhet (nøyaktig ett døgn gammelt teller ikke)", async () => {
+  it("subjekt (uautentisert klasse): 3 forsøk per døgn fra SAMME kilde (startede fra enhver kilde og alle utfall fra forsøkets egen kilde teller, også already_open; WP-SECFIX6, R12); det 4. nektes, og vinduet er ekskluderende ved likhet (nøyaktig ett døgn gammelt teller ikke)", async () => {
     const seed = async (): Promise<World> => {
       const w = await world();
       expect(await attempt(w, BASE, { via: "unauthenticated_web", source: "ip-1" })).toMatchObject({ ok: true });
       for (const [i, outcome] of [[1, "already_open"], [2, "already_open"]] as const) {
-        expect(await attempt(w, BASE + i * 700_000, { via: "unauthenticated_web", source: `ip-${i + 1}` }), outcome).toEqual({ ok: false, code: "already_open" });
+        expect(await attempt(w, BASE + i * 700_000, { via: "unauthenticated_web", source: "ip-1" }), outcome).toEqual({ ok: false, code: "already_open" });
       }
       return w;
     };
     const w = await seed();
     expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(3);
-    expect(await attempt(w, BASE + 3 * 700_000, { via: "unauthenticated_web", source: "ip-4" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    expect(await attempt(w, BASE + 3 * 700_000, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
     // 1 ms før det eldste faller ut: fortsatt nådd; nøyaktig ved utløpet: to igjen i vinduet, så det er plass (egen verden: det nektede forsøket over er selv et tikk som starter pausen på nytt)
     const edge = await seed();
-    expect(await attempt(edge, BASE + DAY - 1, { via: "unauthenticated_web", source: "ip-5" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    expect(await attempt(edge, BASE + DAY - 1, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
     const free = await seed();
-    expect(await attempt(free, BASE + DAY, { via: "unauthenticated_web", source: "ip-6" })).toEqual({ ok: false, code: "already_open" });
-    // kvoten er KUN for den uautentiserte klassen: tre uautentiserte forsøk fra en angriper stopper aldri en autentisert start (eller operatøren) for samme subjekt
+    expect(await attempt(free, BASE + DAY, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "already_open" });
+    // kvoten er KUN for den uautentiserte klassen: tre uautentiserte forsøk stopper aldri en autentisert start (eller operatøren) for samme subjekt
     const victim = await seed();
     await closeOpen(victim);
     expect(await attempt(victim, BASE + 4 * 700_000, { via: "authenticated_session", source: "sess-legit" })).toMatchObject({ ok: true });
@@ -553,11 +553,11 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
 
   it("operatør (operator_cli) er UNNTATT subjekt-, kilde- og pausegrensene (en angriper kan aldri sperre en nødstart) og telles ikke; revisjon beholdes", async () => {
     const w = await world();
-    // tre uautentiserte forsøk (alle utfall) fyller subjektkvoten og pausen
+    // tre uautentiserte forsøk fra samme kilde (alle utfall fra forsøkets egen kilde teller; WP-SECFIX6, R12) fyller subjektkvoten og pausen
     expect(await attempt(w, BASE, { via: "unauthenticated_web", source: "ip-1" })).toMatchObject({ ok: true });
-    expect(await attempt(w, BASE + 700_000, { via: "unauthenticated_web", source: "ip-2" })).toEqual({ ok: false, code: "already_open" });
-    expect(await attempt(w, BASE + 1_400_000, { via: "unauthenticated_web", source: "ip-3" })).toEqual({ ok: false, code: "already_open" });
-    expect(await attempt(w, BASE + 1_400_001, { via: "unauthenticated_web", source: "ip-4" })).toEqual({ ok: false, code: "recovery_pause" });
+    expect(await attempt(w, BASE + 700_000, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "already_open" });
+    expect(await attempt(w, BASE + 1_400_000, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "already_open" });
+    expect(await attempt(w, BASE + 1_400_001, { via: "unauthenticated_web", source: "ip-1" })).toEqual({ ok: false, code: "recovery_pause" });
     const before = await attemptCount(db, w.org.tenant);
     // operatøren avløser den ubekreftede forespørselen og går rett gjennom
     const out = await attempt(w, BASE + 1_400_002, { via: "operator_cli", source: "" });
@@ -582,7 +582,7 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
     ]);
   };
 
-  it("(fiks-runde 1, RL10/RL15) klassene er isolert: autentiserte forsøk for subjektet teller verken mot den uautentiserte subjektkvoten eller pausen, og et uautentisert forsøk starter ingen pause for en autentisert start; samme klasse gir pause", async () => {
+  it("(fiks-runde 1, RL10/RL15) klassene er isolert: autentiserte forsøk for subjektet teller verken mot den uautentiserte subjektkvoten eller pausen, og et uautentisert forsøk starter ingen pause for en autentisert start; samme klasse og kilde gir pause, en annen kilde gjør ikke (WP-SECFIX6, R12)", async () => {
     // (1) tre AUTENTISERTE tikk (eldre enn pausen, innenfor døgnet) fyller ikke den uautentiserte subjektkvoten på 3
     const quota = await world();
     for (let i = 0; i < 3; i += 1) await seedTick(quota, "authenticated_session", 3 * HOUR + i);
@@ -595,13 +595,16 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
     const pauseB = await world();
     await seedTick(pauseB, "unauthenticated_web", 60_000);
     expect(await attempt(pauseB, BASE, { via: "authenticated_session", source: "sess-iso-3" })).toMatchObject({ ok: true });
-    // kontroll: SAMME klasse gir pause (ellers viste testen over ingenting)
+    // kontroll: SAMME klasse OG samme kilde gir pause (ellers viste testen over ingenting); et nektet tikk fra en ANNEN kilde gir ingen pause (WP-SECFIX6, R12)
     const same = await world();
-    await seedTick(same, "unauthenticated_web", 60_000);
+    await seedTick(same, "unauthenticated_web", 60_000, { sourceTag: "ip-iso-4" });
     expect(await attempt(same, BASE, { via: "unauthenticated_web", source: "ip-iso-4" })).toEqual({ ok: false, code: "recovery_pause" });
     const sameAuth = await world();
-    await seedTick(sameAuth, "authenticated_session", 60_000);
+    await seedTick(sameAuth, "authenticated_session", 60_000, { sourceTag: "sess-iso-5" });
     expect(await attempt(sameAuth, BASE, { via: "authenticated_session", source: "sess-iso-5" })).toEqual({ ok: false, code: "recovery_pause" });
+    const foreign = await world();
+    await seedTick(foreign, "unauthenticated_web", 60_000);
+    expect(await attempt(foreign, BASE, { via: "unauthenticated_web", source: "ip-iso-6" })).toMatchObject({ ok: true });
   });
 
   it("(fiks-runde 1, RL13) tenantvinduet er ekskluderende ved likhet: tre uautentiserte tikk som er NØYAKTIG én time gamle teller ikke (taket er 3), ett ms yngre teller", async () => {

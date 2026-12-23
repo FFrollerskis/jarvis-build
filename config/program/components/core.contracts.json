@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.18.0",
+    "version": "0.20.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -37,6 +37,7 @@
       "packages/contracts/src/job.ts",
       "packages/contracts/src/mobility.ts",
       "packages/contracts/src/model.ts",
+      "packages/contracts/src/org-runtime.ts",
       "packages/contracts/src/org-session.ts",
       "packages/contracts/src/organization.ts",
       "packages/contracts/src/owner-config.ts",
@@ -52,8 +53,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:5e314ee4f2f3a3e30e3cea9c55631281cec8159d67f43d0ce0e273cfb5d0b279",
-    "changed_at": "2026-12-17T08:48:06.057Z"
+    "fingerprint": "sha256:70ca4b8ea04a985f63921c51eec7eb3d7e0e6404d617a772d1223909dbb4160a",
+    "changed_at": "2026-12-23T21:22:30.428Z"
   },
   "code_paths": [
     "packages/contracts"

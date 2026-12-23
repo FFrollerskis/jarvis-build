@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { listAllTenantIds, listTenantMemorySpaces } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import { withMemoryTransaction } from "./spaces.ts";
 
 /**
@@ -80,24 +80,34 @@ export interface ProfileSweepSummary {
 /** Nattlig rekompilering for alle tenanter/spaces (samme mønster som de andre sveipene). Fail-soft per space. */
 export async function runMemoryProfileSweepForAllTenants(pool: pg.Pool): Promise<ProfileSweepSummary> {
   const summary: ProfileSweepSummary = { compiled: 0, changed: 0, failed: [] };
-  for (const tenantId of await listAllTenantIds(pool, 200)) {
-    let spaces: string[];
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Regelbasert rekompilering uten modell og uten credential: org-internt vedlikehold som også en ekstern org får.
+  for (const tenantId of await sweepTargets("memory-profile-sweep", () => listAllTenantIds(pool, 200))) {
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
+      await inOrgRuntime("memory-profile-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
+          return;
+        }
+        for (const space of spaces) {
+          try {
+            const result = await compileMemoryProfile(pool, tenantId, space as MemorySpace);
+            summary.compiled += 1;
+            if (result.changed) summary.changed += 1;
+          } catch (err) {
+            const failure = { tenant_id: tenantId, memory_space_id: space, error: (err as Error).message.slice(0, 200) };
+            summary.failed.push(failure);
+            console.error(JSON.stringify({ msg: "memory_profile_sweep_failed", ...failure }));
+          }
+        }
+      });
     } catch (err) {
-      summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
-      continue;
-    }
-    for (const space of spaces) {
-      try {
-        const result = await compileMemoryProfile(pool, tenantId, space as MemorySpace);
-        summary.compiled += 1;
-        if (result.changed) summary.changed += 1;
-      } catch (err) {
-        const failure = { tenant_id: tenantId, memory_space_id: space, error: (err as Error).message.slice(0, 200) };
-        summary.failed.push(failure);
-        console.error(JSON.stringify({ msg: "memory_profile_sweep_failed", ...failure }));
-      }
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
+      summary.failed.push(failure);
+      console.error(JSON.stringify({ msg: "memory_profile_sweep_failed", ...failure }));
     }
   }
   console.log(JSON.stringify({ msg: "memory_profile_sweep_done", ...summary, failed: summary.failed.length }));
