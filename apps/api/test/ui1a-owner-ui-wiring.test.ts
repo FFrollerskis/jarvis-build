@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { applyStepUpBindingGate } from "@jarvis/contracts";
 import { SituationSignalsTransport, situationSignalsToolDefinitions } from "@jarvis/situations";
-import { OWNER_UI_SURFACE_IDS } from "../src/owner-ui/contract.ts";
+import { OWNER_UI_SURFACE_IDS, confirmLevel, type OwnerUiCapabilityClass } from "../src/owner-ui/contract.ts";
 import { buildSituationsSurface } from "../src/owner-ui/surfaces/situations.ts";
 import { createOwnerUiWiring } from "../src/owner-ui/wiring.ts";
 import { ROUTES, type RouteSpec } from "../src/situation-signal-routes.ts";
@@ -73,6 +73,24 @@ describe("createOwnerUiWiring: flagg PÅ", () => {
     for (const id of OWNER_UI_SURFACE_IDS) {
       const wiring = createOwnerUiWiring({ env: { JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: id }, situations: situations() });
       expect([...(wiring.api?.surfaces ?? []).map((s) => s.id), ...(wiring.api?.inactive ?? []).map((i) => i.id)], id).toEqual([id]);
+    }
+  });
+});
+
+describe("kontrakten: bekreftelsesnivået er en ren tabell (L7), også for klasse D som ingen situasjonshandling har i dag", () => {
+  const CLASSES: readonly OwnerUiCapabilityClass[] = ["A", "B", "C", "D"];
+
+  it("lesing: ingen bekreftelse uansett klasse; destruktiv lesing finnes ikke som unntak", () => {
+    for (const cls of CLASSES) {
+      expect(confirmLevel("read", cls, false), cls).toBe("none");
+      expect(confirmLevel("read", cls, true), cls).toBe("none");
+    }
+  });
+
+  it("skriving: minst dialog for A, B og C; skrevet for klasse D og for ALL destruktiv endring (også klasse A)", () => {
+    for (const cls of CLASSES) {
+      expect(confirmLevel("write", cls, true), `${cls} destruktiv`).toBe("typed");
+      expect(confirmLevel("write", cls, false), `${cls} ikke destruktiv`).toBe(cls === "D" ? "typed" : "dialog");
     }
   });
 });

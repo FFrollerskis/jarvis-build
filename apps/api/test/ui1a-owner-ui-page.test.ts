@@ -731,6 +731,31 @@ describe("KATALOGEN ER KONTRAKTEN: alt utenfor allowlisten og alt som bærer ide
     expect(b.page.byId("surface-panel").children.length).toBe(0);
   });
 
+  it("et ukjent bekreftelsesnivå i katalogen regnes som SKREVET bekreftelse (fail closed), også for en vanlig skriving; ingenting sendes", async () => {
+    const catalog = mutated((c) => { actionIn(c, ID.quiet)["confirm"] = "bogus"; });
+    const b = await ready({ catalog });
+    setField(b.page, ID.quiet, "enabled", "true");
+    submitForm(b.page, ID.quiet);
+    await waitDialog(b.page);
+    const d = dialogState(b.page);
+    expect(d.typedShown).toBe(true);
+    expect(d.okDisabled).toBe(true);
+    answerDialog(b.page, "cancel");
+    await idle(b.page);
+    expect(b.server.writes.length).toBe(0);
+  });
+
+  it.each([["en ukjent verdi", "bogus"], ["en manglende verdi", undefined]])("tillit i katalogen: %s regnes som ubetrodd (fail closed), og «ubetrodd data» står på handlingen", async (_name, value) => {
+    const catalog = mutated((c) => {
+      const action = actionIn(c, ID.status);
+      if (value === undefined) delete action["output_trust"];
+      else action["output_trust"] = value;
+    });
+    const b = await ready({ catalog });
+    const container = need(b.page.document.getElementById(`block-${domId(ID.status)}`) ?? b.page.document.getElementById(`form-${domId(ID.status)}`), "blokken for status");
+    expect(container.textContent).toContain("ubetrodd data");
+  });
+
   it("uten feedback-flagget på serveren finnes ingen tilbakemelding/tilbakestilling i siden", async () => {
     const b = await ready({ catalog: realCatalog({}, false) });
     expect(buttonsFor(b.page, ID.feedback).length).toBe(0);

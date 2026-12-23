@@ -64,16 +64,52 @@ Katalogen bærer `lockdown` (kill switch på ELLER ikke lesbar). Under lockdown 
 
 ## 7. Kill switch-tabellen (målt)
 
-Fylles ved avslutning av økten (se rapporten); ingen rute i flaten har effekt utenfor Jarvis.
+Målt med kill switch PÅ og med kill switch som ikke kan leses (`apps/api/test/ui1a-owner-ui-killswitch.test.ts`, mot den ekte serveren og embedded Postgres; tabellen skrives til testens konsoll). Hver rute får en gyldig kropp mot en ekte rad (abonnementet opprettes før bremsen slås på), og testen låser at svaret verken er `503` eller `effect_blocked`. Statuskoden er ruten sitt EGET svar på den syntetiske kroppen (`simulate` gir `404` og `feedback` gir `400` fordi situasjonen `sit-ukjent` ikke finnes), aldri en brems.
+
+| Rute (alle `POST`) | Kill switch-klasse (register) | Kill switch PÅ | Kill switch uleselig |
+|---|---|---|---|
+| `/owner/surfaces` (katalogen) | `read` | ikke stoppet; `lockdown: true` i svaret | ikke stoppet; `lockdown: true` (fail closed) |
+| `/situations/signals/subscriptions/list`, `status`, `log`, `assessments`, `simulate`, `rule-tuning` | `read` | ikke stoppet, ingen markør | ikke stoppet, ingen markør |
+| `/situations/signals/subscriptions/subscribe`, `set-enabled`, `quiet-bypass`, `feedback`, `rule-tuning/reset` | `config` | ikke stoppet; svaret bærer `kill_switch: "active"` | ikke stoppet; `kill_switch: "unreadable"` |
+| `/situations/signals/subscriptions/remove` | `stop` | ikke stoppet (virker alltid), ingen markør | ikke stoppet, ingen markør |
+
+**Bevisste unntak: ingen.** Alle rutene endrer kun Jarvis' egen konfigurasjon/tilstand i databasen, så ingen er `DEFERRED` etter regel 3c (skrivinger med effekt utenfor Jarvis). Det er derfor siden gjør det motsatte av å stole på bremsen: `lockdown` (kill switch på ELLER uleselig, `lockdown !== false` i siden) gir et banner og typet bekreftelse for HVER skriving (§6), og markøren settes kun for eieren (en annen person får `403 owner_required` uten markør, så bremsetilstanden lekker ikke).
 
 ## 8. `DEFERRED` / `PARTIAL` / `NOT VERIFIED`
 
 - `DEFERRED` (UI1b og senere, ikke i UI1a): flatene for øvrige domener (MC11, EV22, EX8, JX2a og resten av del C), lenke INN til `/owner` fra HUD og `/control`, preview-/readback-visning for klasse D (det finnes ingen klasse D-handling i `situations`).
 - `PARTIAL`: rom utenom `personal` krever `memory_spaces`-rader som ingen kode oppretter i dag (§2). Situasjonsrutene tar ingen `idempotency_key`; mekanismen (ny nøkkel per eierhandling, aldri gjenbrukt, aldri automatisk nytt forsøk) er bygget i siden og testet mot en syntetisk katalog.
-- `PARTIAL`: rutedekningsfilen `config/owner-ui/route-coverage.json` og ratchet-vakten (se rapporten for status).
+- Rutedekning (L11) er bygget og kjører i vaktsuiten (§10); `DEFERRED` er 86 oppføringer (85 ruter og én rutefamilie) som UI1b-UI1h og MC11 tar ned, tre av dem (`/brief`, `/tasks/submit`, `/finance/actions`) uten eier-økt (`UNASSIGNED`, se rapporten).
 - `NOT VERIFIED`: alt mot en ekte NAS, en ekte enhet og en ekte brukers nettleser; real-Chromium-testen kjører lokalt i byggemiljøet (ikke i CI uten Chromium); innrulling av en `web_browser`-enhet med en ekte billett; at `enforce` er rullet ut etter WPS1-runbooken; at situasjonskildene (HA, kamera, helse, hendelser) leverer ekte data.
 - Sikkerhetsmodell: siden bærer grantet kun i minnet (aldri `localStorage`/`sessionStorage`), fornyer det ved utløp, og viser `step_up_required` med innrullingsveiledning i stedet for å prøve en annen vei. Alt tekstinnhold fra svar settes med `textContent`, avkortes, og merkes «ubetrodd» der svaret sier det; ingenting tolkes som HTML, lenke eller instruks.
 
 ## 9. Tester og bevis
 
-Fylles ved avslutning av økten (kommandoer og antall står i rapporten `/tmp/lead/UI1a-report.md` og i commit-meldingene).
+Alt kjøres som OS-bruker `postgres` (embedded Postgres nekter å starte som root): `pnpm exec vitest run --maxWorkers=2 <filer>`. Tall fra byggeøkten (ikke kjørt på NAS-en):
+
+| Fil | Tester | Hva den låser |
+|---|---|---|
+| `apps/api/test/ui1a-owner-ui-flags.test.ts` | 10 | `on` er eneste PÅ-verdi, flateliste uten jokertegn, ukjente id-er meldt avkortet, ren parser (leser aldri prosessmiljøet) |
+| `apps/api/test/ui1a-owner-ui-wiring.test.ts` | 21 | flagg AV gir ingenting, `invalid_flag`, `domain_disabled`/`catalog_build_failed`, bygger-vaktene (rute uten presentasjon, nøkkel uten felt, felt uten nøkkel, avkortet byggefeil), tabellen for bekreftelsesnivå (inkl. klasse D), binding `owner_ui`, ETT kall i `main.ts` med `stepUpGate.env` |
+| `apps/api/test/ui1a-owner-ui-catalog.test.ts` | 22 | katalogruten mot ekte server og database: eier-port (ikke-eier, delegat, annen tenant, med `tool.denied`), `no-store`, 404-paritet med flagg AV, «katalog = ruter» for hver flaggkombinasjon, avledning av klasse/step-up/angrebarhet/tillit, ingen uhåndtert feil bak et avslag |
+| `apps/api/test/ui1a-owner-ui-killswitch.test.ts` | 7 | tabellen i §7 (målt), `lockdown` fail closed, katalogen lesbar under nødbrems |
+| `apps/api/test/ui1a-owner-ui-source.test.ts` | 20 | siden: ingen `innerHTML`/`eval`/ekstern ressurs, nøyaktig tre `fetch`, den lukkede allowlisten er lik serverens, samme hemmelighetsvask og enhetsbevis som `/control`, nonce-CSP over ekte HTTP |
+| `apps/api/test/ui1a-owner-ui-page.test.ts` | 110 | siden i fake-DOM: innlogging og kropper, dialog for ALL skriving, skrevet bekreftelse (destruktivt, klasse D, kill switch), en ny idempotensnøkkel per handling og aldri nytt forsøk, «utfall ukjent», katalogen som kontrakt (fail closed), innrulleringskappløpet, motstridende innhold (XSS, retningstegn, token-lignende tekst) |
+| `apps/api/test/ui1a-owner-ui-flow.test.ts` | 11 | den EKTE siden mot den EKTE serveren og embedded Postgres (grant, eier, step-up, revisjon, tenant-isolasjon) |
+| `modules/system/test/flows/control/ui-04.flow.test.ts` | 10 | samme flyt i EKTE Chromium (SYS1a-harnessen): innrulling med billett fra adressen, abonnement, av/på, fjerning med skrevet id, feil enhet, flagg AV; hoppes over uten Chromium-binær (`JARVIS_TEST_CHROMIUM_PATH`), og kjører da `10 skipped`, ikke grønt |
+| `modules/system/test/guard/owner-ui-route-coverage.guard.test.ts` | 15 | rutedekningen (§10) med negative kontroller |
+| `packages/contracts/test/stepup-binding.test.ts` | 33 | gruppen `owner_ui` i step-up-bindingen |
+
+Mutasjonskjøring (`/tmp/lead/scratch/mutpg.py`, én mutant om gangen mot disse filene): 73 mutanter over flagg, wiring, katalog, katalogrute, `server.ts`/`main.ts`, flatebygger, bekreftelsesnivå, binding, kill switch-register, siden og rutedekningsvakten. Første kjøring drepte 67; de seks som overlevde var ekte hull i testene (ekstra kroppsfelt på katalogruten, manglende retur etter avvist grant, handling som hevder `idempotency_key`, klasse D uten skrevet bekreftelse, ukjent bekreftelsesnivå og ukjent tillit i siden) og fikk hver en test; omkjøringen av de seks drepte alle. Totalt 73 av 73 drept etter forbedringene; ingen mutant er stående som «likeverdig».
+
+Programindeksen: ny komponent `ua.owner-ui` og nytt fingeravtrykk for `core.contracts` (`fingerprint --write`, aldri `--bump`: versjonen står uendret); `program-index.ts report` gir `Funn: 0 ... Dom: OK`.
+
+## 10. Rutedekning (L11)
+
+`config/owner-ui/route-coverage.json` klassifiserer HVER rute i `server.ts` og i de delegerte rutemodulene (vision, situasjonssignaler, OIDC, verktøy-ledger, personlig og minnedata): `owner_ui` (en flate kaller den; flate-id står i raden), `client` (en eksisterende klientside kaller den; filene står som bevis), `webhook`, `edge_agent` (enhetsagent), `idp` (innlogging via ekstern identitetsleverandør), `dev` (helse-, drifts- og demoruter) eller `deferred` (ingen flate ennå; økt-id `UI1b`-`UI1h`, `MC<n>` eller `UNASSIGNED`, og en begrunnelse). Én rad per `METHOD /sti`, pluss rutefamilier som ikke kan listes (`/personal/dav/`).
+
+Vakten `owner-ui-route-coverage.guard.test.ts` (kjører i guard-suiten og bruker harnessens `extractRouteLiterals`) feller (a) en ny rute uten rad, (b) en rad uten rute, (c) et økt `deferred`-tall (og et LAVERE tall til pinnen `DEFERRED_MAX` er senket i samme commit), (d) en `owner_ui`-rad som ikke står i `OWNER_UI_ENDPOINTS` (og motsatt: en kontraktrute som ikke er `owner_ui`), samt en `client`-rad uten bevis (filen finnes ikke eller kaller ikke stien), en ukjent delegert håndterer og et nytt prefiks uten dekning. Hver regel har en negativ kontroll mot en bevisst brutt kopi.
+
+Slik legger en flate-økt til sin flate: legg rutene i `OWNER_UI_ENDPOINTS` (kontrakten) og i `ENDPOINT_ALLOWLIST` i siden, flytt radene fra `deferred` til `owner_ui` (med `surface`, uten `session` og `reason`), og SENK `DEFERRED_MAX` i vakten med nøyaktig det antallet; `owner.html`, `contract.ts` og dekningsfilen er kun-tillegg mellom øktene.
+
+Tall ved UI1a: 141 ruter og 1 rutefamilie. Før UI1a fantes ingen dekningsfil (0 av 141 klassifisert). Nå: `owner_ui` 14 (de 12 situasjonsrutene, siden `GET /owner` og katalogen), `client` 23, `webhook` 9, `edge_agent` 3, `idp` 2, `dev` 5 og `deferred` 86 (85 ruter og familien): UI1b 12, UI1c 4, UI1d 2, UI1e 7, UI1f 26, UI1g 1, UI1h 23, MC11 8 og `UNASSIGNED` 3 (`/brief`, `/tasks/submit`, `/finance/actions`: ingen økt eier dem ennå).

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SituationSignalsTransport, situationSignalsToolDefinitions } from "@jarvis/situations";
 import { FORBIDDEN_IDENTITY_BODY_KEYS } from "../src/http-guard.ts";
 import { OWNER_UI_CONTRACT_VERSION, OWNER_UI_ENDPOINTS, confirmLevel, type OwnerSurface, type OwnerSurfaceAction, type OwnerUiCatalog } from "../src/owner-ui/contract.ts";
@@ -71,6 +71,29 @@ describe("katalogruten: eier, grant og kropp", () => {
     }
     const unknown = await world.call(on.base, "/owner/surfaces", "owner-signed", { surprise: 1 });
     expect(unknown.status).toBe(400);
+    // Katalogruten tar KUN grant_token: ingen av søsterrutenes nøkler (og ingen idempotensnøkkel) slipper gjennom som et «kjent» felt.
+    const siblingKeys = [...new Set([...Object.values(ROUTES).flatMap((spec) => [...spec.keys]), "idempotency_key"])];
+    expect(siblingKeys.length).toBeGreaterThan(8);
+    for (const key of siblingKeys) {
+      const res = await world.call(on.base, "/owner/surfaces", "owner-signed", { [key]: "x" });
+      expect(res.status, key).toBe(400);
+      expect(res.body["reason"], key).toBe("unknown_field");
+    }
+  });
+
+  it("avvisninger (ingen grant, ukjent grant, ugyldig kropp, ikke-eier) gir ingen uhåndtert feil i serverloggen: aldri et unntak bak et avslag", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")); });
+    try {
+      expect((await world.post(on.base, "/owner/surfaces", {})).status).toBe(401);
+      expect((await world.call(on.base, "/owner/surfaces", "bogus")).status).toBe(403);
+      expect((await world.call(on.base, "/owner/surfaces", "owner-signed", { surprise: 1 })).status).toBe(400);
+      expect((await world.call(on.base, "/owner/surfaces", "other-signed")).status).toBe(403);
+      await new Promise((resolve) => setTimeout(resolve, 100)); // et unntak etter svaret logges i neste runde
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.filter((line) => line.includes("route_unhandled_error"))).toEqual([]);
   });
 
   it("ikke-eier (annen person), delegat og eierens grant i en ANNEN tenant får 403 owner_required uten flateinformasjon, og hvert avslag revideres (`tool.denied`)", async () => {
@@ -257,6 +280,8 @@ describe("avledning: klasse, step-up, angrebarhet, tillit og bekreftelsesnivå f
     const forbidden = new Set<string>([...FORBIDDEN_IDENTITY_BODY_KEYS, "grant_token"]);
     for (const action of surface.actions) {
       const keys = ROUTES[action.endpoint]?.keys ?? [];
+      // En handling hevder en idempotensnøkkel BARE når ruten selv tar imot den (ellers ville siden sendt et felt ruten avviser som `unknown_field`).
+      expect(action.idempotency_key, action.id).toBe(keys.includes("idempotency_key"));
       for (const field of action.fields) {
         expect(forbidden.has(field.name), `${action.id}.${field.name}`).toBe(false);
         expect(keys, `${action.id}.${field.name}`).toContain(field.name);
