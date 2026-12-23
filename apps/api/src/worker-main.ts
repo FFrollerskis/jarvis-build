@@ -65,6 +65,7 @@ import {
 import {
   ArtifactStore,
   ClaudeCodeAgent,
+  FailClosedSandboxRunner,
   InProcessWorker,
   PgTaskQueue,
   allowedReposFromEnv,
@@ -733,8 +734,8 @@ if (claudeBudgetConfig !== null) {
 
 // REMEDIERING DEL 2 (JARVIS-010): kodejobber kjører KUN i en per-jobb-container med eksplisitt policy
 // (ikke-root, read-only rootfs, ressursgrenser, egress via allowlistet proxy, ingen arvede secrets) -
-// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=container` +
-// digest-pinnet `JARVIS_JOB_IMAGE`/`JARVIS_JOB_NETWORK`/`JARVIS_JOB_EGRESS_PROXY`), feiler HVER kodejobb
+// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=host` +
+// socket og tokenfil; `container`-modusen er stengt, WP-SECFIX7 M5), feiler HVER kodejobb
 // lukket (`job_container_runner_not_configured`). `ProcessSandboxRunner`/`DockerSandboxRunner` er IKKE
 // lenger koblet til produksjon; det gamle `JARVIS_SANDBOX`-valget finnes ikke.
 const runner = resolveJobSandboxRunner(process.env);
@@ -926,7 +927,7 @@ console.log(JSON.stringify({
 if (workerRegistryConfig !== null) {
   installWorkerRegistryDrain(startWorkerRegistry({ registry: new PgWorkerRegistry(pool), role: "worker", workerId: worker.workerId, tenants: ownerTenants, config: workerRegistryConfig }));
 }
-console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name }));
+console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name, ...(runner instanceof FailClosedSandboxRunner ? { sandbox_closed_reason: runner.reason } : {}) }));
 setInterval(
   () =>
     void worker

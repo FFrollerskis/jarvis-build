@@ -470,10 +470,11 @@ med runnerens credential. Ingenting av dette er kjørt mot ekte GitHub (J11).
 * **Avinstaller:** stopp og deaktiver enhetene, fjern `/etc/systemd/system/jarvis-*.service`, `/opt/jarvis-job-runner`, `/var/lib/jarvis-job-runner` (jobbkataloger og socket-katalogen), `docker network rm jarvis-jobs`, `sudo iptables -D INPUT -i br-jarvis-jobs -j JARVIS-JOBS-IN` (og `-F`/`-X JARVIS-JOBS-IN`),
   og slett PAT-filene. Fjern `-f infra/job-runner/docker-compose.job-runner.yml` fra worker-kallet.
 
-## 13. `container`-modus (`JARVIS_JOB_RUNNER=container`) - ikke anbefalt
+## 13. `container`-modus (`JARVIS_JOB_RUNNER=container`) - STENGT (WP-SECFIX7)
 
-Den eldre veien kjører `docker` i **samme prosess** som worker og krever dermed en docker-klient og -socket i worker-containeren, som bevisst ikke finnes (Del 2). I tillegg skrives git-credential-helperen til workerens `tmpdir()`,
-mens git kjøres via `docker exec` i en annen container (Q-46 punkt 5: «latent brukket»). Modusen er beholdt uendret for en worker som kjører direkte på en vert, men den er ikke verifisert og ikke anbefalt. Bruk `host`.
+Den eldre veien kjørte `docker` i **samme prosess** som worker (krever docker-klient og -socket i worker-containeren, som bevisst ikke finnes), la modellnøkkelen rett i jobb-containerens miljø og hadde ingen vertsside runner
+som kunne skille nøkkel og agent. Den er stengt: verdien feiler lukket med `job_container_runner_not_configured:container_mode_disabled_model_key_exposure:use_JARVIS_JOB_RUNNER=host` (samme grunn står i workerens oppstartslogg),
+og ingen kodejobb starter. Bruk `host`. `DockerJobSandboxRunner` finnes fortsatt i koden kun som testharness for container-flaggene.
 
 ## 14. Åpne punkter (ingenting av dette er bygget)
 

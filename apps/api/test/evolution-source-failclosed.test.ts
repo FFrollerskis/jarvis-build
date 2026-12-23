@@ -345,19 +345,21 @@ describe("L2: rapporten lekker ikke rå feilmelding", () => {
  * og eieren erklærer det med `JOB_RUNNER_CONFIGURED` etter å ha verifisert det på verten.
  */
 describe("L6: jobb-runner-faktumet når API-et ikke ser worker-oppsettet", () => {
-  const RUNNER = { JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: "jarvis-job@sha256:abc", JARVIS_JOB_NETWORK: "jarvis-jobs", JARVIS_JOB_EGRESS_PROXY: "http://egress:3128" };
+  const RUNNER = { JARVIS_JOB_RUNNER: "host", JARVIS_JOB_RUNNER_SOCKET: "/run/jarvis-job-runner/runner.sock", JARVIS_JOB_RUNNER_TOKEN_FILE: "/run/secrets/jarvis-job-runner-token" };
   const factFor = async (env: Record<string, string>): Promise<boolean | null> => {
     const w = await healthyWorld();
     return (await readinessFacts(ctxOf(w.deps({ env })))).job_runner_configured;
   };
 
-  it("ikke synlig (normalt i produksjon) → ukjent; delvis synlig → ukjent; synlig og komplett → ja; synlig men ikke container/ufullstendig → nei", async () => {
+  it("ikke synlig (normalt i produksjon) → ukjent; delvis synlig → ukjent; synlig og komplett → ja; synlig men ikke host/ufullstendig → nei", async () => {
     expect(await factFor({})).toBeNull();
-    expect(await factFor({ JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: "x" })).toBeNull();
+    expect(await factFor({ JARVIS_JOB_RUNNER: "host", JARVIS_JOB_RUNNER_SOCKET: "/x" })).toBeNull();
     expect(await factFor(RUNNER)).toBe(true);
     expect(await factFor({ ...RUNNER, JARVIS_JOB_RUNNER: "" })).toBe(false);
     expect(await factFor({ ...RUNNER, JARVIS_JOB_RUNNER: "process" })).toBe(false);
-    expect(await factFor({ ...RUNNER, JARVIS_JOB_EGRESS_PROXY: "  " })).toBe(false);
+    // WP-SECFIX7 (M5): den stengte container-modusen regnes aldri som konfigurert, heller ikke med alle stier satt.
+    expect(await factFor({ ...RUNNER, JARVIS_JOB_RUNNER: "container" })).toBe(false);
+    expect(await factFor({ ...RUNNER, JARVIS_JOB_RUNNER_TOKEN_FILE: "  " })).toBe(false);
   });
 
   it("EV-6 uten synlig oppsett: «mangler … (ukjent: jobb-runneren)» - og kun eierens erklæring JOB_RUNNER_CONFIGURED (i tillegg til D-32) gjør den klar", async () => {

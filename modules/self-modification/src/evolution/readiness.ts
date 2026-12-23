@@ -26,7 +26,7 @@ export interface ReadinessFacts {
   /** Antall tilkoblinger som er konfigurert, har live-test og siste helse «healthy» (beviste connectorer). `null` = ukjent (registeret kunne ikke leses). */
   proven_connectors: number | null;
   /**
-   * Er jobb-container-runneren konfigurert (`JARVIS_JOB_RUNNER=container` + image/nettverk/proxy)? Konfigurert er ikke det samme som verifisert (D-32). Variablene går kun til worker-containeren (L6, gjennomgang av PR #313),
+   * Er jobb-container-runneren konfigurert (`JARVIS_JOB_RUNNER=host` + socket og tokenfil; `container` er stengt, WP-SECFIX7)? Konfigurert er ikke det samme som verifisert (D-32). Variablene går kun til worker-containeren (L6, gjennomgang av PR #313),
    * så API-et ser dem normalt ikke: da er faktumet `null` (UKJENT) og kravet oppfylles i stedet av eierens erklæring `JOB_RUNNER_CONFIGURED`.
    */
   job_runner_configured: boolean | null;
@@ -59,7 +59,7 @@ export const READINESS: Readonly<Record<DormantEv, { title_no: string; why_dorma
       ...BASE,
       gate("D-32", "Worker-isolasjon er verifisert på ekte vert (D-32: ressurs-/nettverksisolasjon, ekte branch/PR)"),
       {
-        id: "job_runner_configured", label_no: "Jobb-container-runneren er konfigurert (JARVIS_JOB_RUNNER=container; API-et ser ikke worker-oppsettet - erklær JOB_RUNNER_CONFIGURED når du har verifisert det på verten)",
+        id: "job_runner_configured", label_no: "Jobb-container-runneren er konfigurert (JARVIS_JOB_RUNNER=host; API-et ser ikke worker-oppsettet - erklær JOB_RUNNER_CONFIGURED når du har verifisert det på verten)",
         met: (f) => f.job_runner_configured === true || f.declared_gates.has("JOB_RUNNER_CONFIGURED"), needs: ["job_runner_configured"]
       }
     ]

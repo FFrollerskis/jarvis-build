@@ -220,8 +220,8 @@ describe("C: konfigurasjon og resolveJobSandboxRunner (fail-closed)", () => {
     expect(() => new HostJobSandboxRunner({ socketPath: "/run/x.sock", tokenFile: "relativ" })).toThrow(HostJobRunnerConfigError);
   });
 
-  it("eksisterende container-modus er uendret (gyldig konfig gir DockerJobSandboxRunner)", () => {
+  it("WP-SECFIX7 (M5): container-modusen er stengt (fail-closed), host er eneste vei", () => {
     const image = `node:22-bookworm-slim@sha256:${"a".repeat(64)}`;
-    expect(resolveJobSandboxRunner({ JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: image, JARVIS_JOB_NETWORK: "jarvis-jobs", JARVIS_JOB_EGRESS_PROXY: "http://job-egress:3128" }).name).toBe("docker-job-container");
+    expect(resolveJobSandboxRunner({ JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: image, JARVIS_JOB_NETWORK: "jarvis-jobs", JARVIS_JOB_EGRESS_PROXY: "http://job-egress:3128" })).toBeInstanceOf(FailClosedSandboxRunner);
   });
 });

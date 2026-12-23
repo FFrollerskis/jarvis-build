@@ -244,6 +244,12 @@ export function createCodingHandler(deps: {
   allowedRepos?: readonly string[];
 }): TaskHandler {
   return async (task, ctx) => {
+    // WP-SECFIX7 (M6, F5 I-2): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
+    // ekstra forsøket ville bare kjørt agenten (og brukt modellbudsjettet) en gang til. Det nektes her, FØR credential, sandbox og agent. Samme regel for manglende/ugyldig verdi som i SQL: 1.
+    const declared = task.contract.retry_policy?.max_attempts;
+    if (ctx.attempts > (typeof declared === "number" && declared >= 1 ? declared : 1)) {
+      throw new Error("coding_job_attempts_exhausted");
+    }
     const input = task.contract.input.data as { repo_url?: string; test_command?: string[] };
     if (!input.repo_url) {
       throw new Error("coding_job_missing_repo_url");
@@ -442,7 +448,6 @@ export function createCodingHandler(deps: {
       }
       const descriptionLeak = outputGuard.checkText("description", description);
       if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
-      await ctx.saveCheckpoint({ step: "modified", branch });
       await ctx.assertNotCancelled();
 
       const testResult = await sandbox.exec(testCmd[0] as string, testCmd.slice(1));
