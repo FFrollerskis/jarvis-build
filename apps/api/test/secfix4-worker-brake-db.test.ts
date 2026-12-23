@@ -19,7 +19,7 @@ import { startWorkerRegistry } from "../src/worker-registry-wiring.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
- * WP-SECFIX4b (R-MED): nødbremsen i worker-containeren mot en EKTE Postgres (app-rolle, RLS) og den EKTE, durable `KillSwitch` (leser `owner_control_state` ved hvert kall, akkurat som PolicyGateway). Bremsen slås på/av ved å skrive/slette
+ * WP-SECFIX4b: nødbremsen i worker-containeren mot en EKTE Postgres (app-rolle, RLS) og den EKTE, durable `KillSwitch` (leser `owner_control_state` ved hvert kall, akkurat som PolicyGateway). Bremsen slås på/av ved å skrive/slette
  * raden som admin (= en annen prosess eller eierruten), aldri via en prosess-lokal speiling. Sammensetningen er den SAMME som `worker-main.ts` bygger (teksten i worker-main er låst av `secfix4-worker-register-guard`):
  *  - dreneringen: `setInterval(executiveDrainTick(killSwitch, (mayContinue) => worker.drain(undefined, mayContinue), onError), 2_000)` - her kalles tikket direkte (uten å vente 2 sekunder) mot den ekte køen og den ekte `InProcessWorker`,
  *  - kunnskapssynken: `new KnowledgeSyncRunner({ ..., shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner", async () => undefined, { logEveryMs }) })`.

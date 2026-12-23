@@ -5,7 +5,7 @@ import { DailyScheduler, SKIPPED_KILL_SWITCH_MARKER, SKIPPED_KILL_SWITCH_MARKERS
 /**
  * WP-SECFIX4 fiksrunde 1 (F5): en daglig sveip som nødbremsen hopper over skal IKKE se ut som en vanlig fullføring i `scheduler_state`. `deliver` kan returnere `{ skipped: "kill_switch" }`; scheduleren avslutter da dagen
  * (ingen nytt forsøk, ingen automatisk catch-up) men skriver en fast markør (`last_error = 'skipped_kill_switch'`) sammen med `completed_at`. Ingen database: en fake pool fanger SQL-en og parametrene.
- * WP-SECFIX4b (F-LOW-2): `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør (`skipped_kill_switch_unreadable`); begge betyr «hoppet over, ikke innhentet».
+ * WP-SECFIX4b: `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør (`skipped_kill_switch_unreadable`); begge betyr «hoppet over, ikke innhentet».
  * Tilstanden i databasen og helse-leseren testes mot ekte Postgres i `secfix4-scheduler-skip-db.test.ts`.
  */
 afterEach(() => vi.restoreAllMocks());
@@ -69,7 +69,7 @@ describe("SECFIX4 F5: DailyScheduler bokfører en hoppet kjøring som hoppet, ik
     expect(seen.some((q) => q.kind === "skipped")).toBe(false);
   });
 
-  it("F-LOW-2: deliver gir { skipped: 'kill_switch_unreadable' }: dagen avsluttes på samme måte (completed_at, retry_after tømt, ingen vanlig fullføring, ingen feil), men med den EGNE markøren", async () => {
+  it("deliver gir { skipped: 'kill_switch_unreadable' }: dagen avsluttes på samme måte (completed_at, retry_after tømt, ingen vanlig fullføring, ingen feil), men med den EGNE markøren", async () => {
     const seen = await oneTick(async () => ({ skipped: "kill_switch_unreadable" }));
     const last = seen[seen.length - 1]!;
     expect(last.kind).toBe("skipped");
@@ -110,7 +110,7 @@ describe("SECFIX4 F5: DailyScheduler bokfører en hoppet kjøring som hoppet, ik
     expect(queries[0]!.params[2]).toBe(SKIPPED_KILL_SWITCH_MARKER);
   });
 
-  it("F-LOW-2: markSkipped velger markøren etter årsaken (standard = bremsen var PÅ), og begge skriver det samme SQL-utsagnet ellers", async () => {
+  it("markSkipped velger markøren etter årsaken (standard = bremsen var PÅ), og begge skriver det samme SQL-utsagnet ellers", async () => {
     const { pool, queries } = fakePool();
     const scheduler = new DailyScheduler(pool, "skip-job", 0);
     await scheduler.markSkipped("kill_switch");

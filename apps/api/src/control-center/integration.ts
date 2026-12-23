@@ -196,9 +196,9 @@ export interface JobRow {
   last_open: boolean | null;
   last_had_error: boolean | null;
   last_attempts: number | null;
-  /** WP-SECFIX4 (F5): siste rad er en daglig kjøring nødbremsen hoppet over (en av `SKIPPED_KILL_SWITCH_MARKERS` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
+  /** WP-SECFIX4: siste rad er en daglig kjøring nødbremsen hoppet over (en av `SKIPPED_KILL_SWITCH_MARKERS` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
   last_skipped?: boolean | null;
-  /** WP-SECFIX4b (F-LOW-2): den hoppede raden har markøren for «bremsen kunne ikke leses» (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`), ikke «bremsen var på». Kun meningsfull når `last_skipped` er sann; mangler = ikke ulesbar. */
+  /** WP-SECFIX4b: den hoppede raden har markøren for «bremsen kunne ikke leses» (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`), ikke «bremsen var på». Kun meningsfull når `last_skipped` er sann; mangler = ikke ulesbar. */
   last_skipped_unreadable?: boolean | null;
 }
 
@@ -212,7 +212,7 @@ export function jobState(row: JobRow | undefined, nowMs: number): JobState {
   if (row.last_skipped === true) {
     const skippedAge = ageMs(completed, nowMs);
     const since = completed === null ? `ingen fullført kjøring siste ${JOB_WINDOW_DAYS} døgn` : `sist fullført ${relativeNo(completed, nowMs)}`;
-    // WP-SECFIX4b (F-LOW-2): «bremsen kunne ikke leses» er ikke det samme som «bremsen er på»: eieren skal ikke tro at bremsen står på når den kan være AV.
+    // WP-SECFIX4b: «bremsen kunne ikke leses» er ikke det samme som «bremsen er på»: eieren skal ikke tro at bremsen står på når den kan være AV.
     const why = row.last_skipped_unreadable === true ? "hoppet over fordi nødbremsen ikke kunne leses" : "hoppet over av nødbremsen";
     return {
       status: "WARN", detail_no: `siste planlagte kjøring ble ${why} (ikke en feil, og tas ikke igjen automatisk); ${since}`,

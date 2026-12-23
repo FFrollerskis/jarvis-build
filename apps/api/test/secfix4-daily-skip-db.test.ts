@@ -10,7 +10,7 @@ import { buildSelfModelReaders } from "../src/self-model-readers.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
- * WP-SECFIX4b (F-LOW-2) mot EKTE Postgres (app-rolle) og den EKTE, durable `KillSwitch`: en daglig effekt-jobb som nødbremsen hopper over bokføres i `scheduler_state` med riktig markør. Sammensetningen er den SAMME som `main.ts`
+ * WP-SECFIX4b mot EKTE Postgres (app-rolle) og den EKTE, durable `KillSwitch`: en daglig effekt-jobb som nødbremsen hopper over bokføres i `scheduler_state` med riktig markør. Sammensetningen er den SAMME som `main.ts`
  * bygger for de åtte daglige jobbene: `new DailyScheduler(pool, job, hour).start(() => underBrakeDaily(killSwitch, job, run))` (teksten i main.ts er låst av `secfix4-register-guard`).
  *  - bremsen PÅ -> markøren `skipped_kill_switch`; bremsen kan ikke leses (ødelagt tilkobling, intet svar innen fristen) -> den EGNE markøren `skipped_kill_switch_unreadable`;
  *  - begge: jobben kjørte ikke, ett forsøk, ingen nytt forsøk og ingen innhenting når bremsen senere er AV eller lesbar (dagen er avsluttet);
@@ -88,7 +88,7 @@ afterEach(async () => {
   await setBrake(false);
 });
 
-describe("F-LOW-2: en daglig jobb som nødbremsen hopper over får riktig markør i scheduler_state (ekte KillSwitch, ekte DailyScheduler, ekte Postgres)", () => {
+describe("SECFIX4b:en daglig jobb som nødbremsen hopper over får riktig markør i scheduler_state (ekte KillSwitch, ekte DailyScheduler, ekte Postgres)", () => {
   it("bremsen PÅ: markøren `skipped_kill_switch`, jobben kjørte ikke, ett forsøk uten nytt forsøk, logglinjen sier kill_switch_active, og ingen innhenting når bremsen senere slås AV", async () => {
     await setBrake(true);
     const first = startDaily("stripe-payment-sync", killSwitch);
@@ -161,7 +161,7 @@ describe("F-LOW-2: en daglig jobb som nødbremsen hopper over får riktig markø
   });
 });
 
-describe("F-LOW-2: leserne skiller årsakene og behandler begge som «hoppet over, ikke innhentet» (rader skrevet av den ekte kjeden over)", () => {
+describe("SECFIX4b:leserne skiller årsakene og behandler begge som «hoppet over, ikke innhentet» (rader skrevet av den ekte kjeden over)", () => {
   /** Tre jobber, tre utfall, alle skrevet av den ekte kjeden: PÅ, ulesbar og kjørt. */
   async function seedThree(): Promise<void> {
     await setBrake(true);

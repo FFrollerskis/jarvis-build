@@ -1990,7 +1990,7 @@ porter: se docs/RUNTIME_GATES.md`;
   // ingen `provider_acknowledged`-Stripe-rader å synke før noen faktisk
   // sender en Stripe-betaling.
   // WP-SECFIX4: leverandørsynkene (Stripe/Vipps/Neonomics/Wallester) og avstemmingen under går IKKE gjennom ToolGateway og så aldri nødbremsen; `underBrakeDaily` hopper over kjøringen (logger `sweep_skipped_kill_switch`) mens bremsen er på eller ikke kan leses.
-  // Fiksrunde 1 (F5) + SECFIX4b (F-LOW-2): `underBrakeDaily` på hver daglige effekt-jobb gjør at en hoppet dag står som HOPPET OVER i `scheduler_state` (fast markør + `completed_at`; egen markør for «bremsen kunne ikke leses»), ikke som en vanlig fullføring; ingen automatisk innhenting.
+  // WP-SECFIX4 og SECFIX4b: `underBrakeDaily` på hver daglige effekt-jobb gjør at en hoppet dag står som HOPPET OVER i `scheduler_state` (fast markør + `completed_at`; egen markør for «bremsen kunne ikke leses»), ikke som en vanlig fullføring; ingen automatisk innhenting.
   new DailyScheduler(
     pool, "stripe-payment-sync", envHour("JARVIS_STRIPE_SYNC_HOUR", 3)
   ).start(() => underBrakeDaily(killSwitch, "stripe-payment-sync", () => failOnSweepFailures("stripe-payment-sync", (failures) => runStripePaymentSyncForAllTenants(pool, financeService, failures))));

@@ -7,7 +7,7 @@ import { brakeExpandingAction, registerBrakeRoute, routeBrake } from "../src/kil
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
- * WP-SECFIX4b (F-LOW-1) mot EKTE Postgres (app-rolle, RLS) og en EKTE pg.Pool: revisjonsraden til et avslag ligger i en pool der den ENESTE tilkoblingen er opptatt, så `pool.connect()` venter. Før fristen holdt dette avslaget
+ * WP-SECFIX4b mot EKTE Postgres (app-rolle, RLS) og en EKTE pg.Pool: revisjonsraden til et avslag ligger i en pool der den ENESTE tilkoblingen er opptatt, så `pool.connect()` venter. Før fristen holdt dette avslaget
  * (503 `effect_blocked`) helt til poolens tilkoblingsfrist; nå kommer avslaget etter revisjonsfristen, og raden skrives i bakgrunnen når tilkoblingen frigjøres. Bremsen leses fra en frisk pool (avslaget skal skyldes revisjonen, ikke lesingen).
  */
 let db: H0Db;
@@ -62,7 +62,7 @@ afterEach(async () => {
   await db.adminPool.query(`DELETE FROM owner_control_state WHERE control_kind = 'kill_switch' AND control_target = 'GLOBAL'`);
 });
 
-describe("SECFIX4b F-LOW-1: revisjonsraden i en mettet pool (ekte Postgres, ekte pg.Pool)", () => {
+describe("SECFIX4b: revisjonsraden i en mettet pool (ekte Postgres, ekte pg.Pool)", () => {
   it("kontroll: en ledig pool skriver raden (tool.denied/DENY) FØR avslaget kommer, og ingen logglinje om tapt frist", async () => {
     const pool = smallPool(1);
     expect(await refuse(pool, "/vision/capture/request", "req-ok", 2000)).toEqual(REFUSED("req-ok"));

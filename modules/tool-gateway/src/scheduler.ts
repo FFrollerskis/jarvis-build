@@ -21,7 +21,7 @@ export const DAILY_SCHEDULER_CLAIM_LEASE_MINUTES = 15;
 export const DAILY_BRIEF_JOB_NAME = "daily-brief";
 
 /**
- * WP-SECFIX4 (fiksrunde 1, F5): fast markør i `scheduler_state.last_error` for en daglig kjøring som nødbremsen hoppet over fordi bremsen var PÅ. Raden har OGSÅ `completed_at` (dagen er avsluttet: ingen nytt forsøk, ingen automatisk
+ * WP-SECFIX4: fast markør i `scheduler_state.last_error` for en daglig kjøring som nødbremsen hoppet over fordi bremsen var PÅ. Raden har OGSÅ `completed_at` (dagen er avsluttet: ingen nytt forsøk, ingen automatisk
  * innhenting når bremsen frigjøres), så den leses aldri som en feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`), men heller ikke som en vanlig fullføring: `scheduler-health.ts` viser den som `skipped`.
  * Markøren finnes aldri på en jobb som kjørte, men en jobb som kjørte kan ha en GAMMEL `last_error` fra et forsøk som feilet først (`markCompleted` tømmer den ikke): `last_error` er altså ikke alltid NULL for en jobb som kjørte,
  * og leserne sammenligner mot markørene i stedet for å forutsette tom `last_error`.
@@ -29,7 +29,7 @@ export const DAILY_BRIEF_JOB_NAME = "daily-brief";
 export const SKIPPED_KILL_SWITCH_MARKER = "skipped_kill_switch";
 
 /**
- * WP-SECFIX4b (F-LOW-2): markøren for en daglig kjøring som nødbremsen hoppet over fordi bremsen IKKE KUNNE LESES (feil, ugyldig svar eller intet svar innen fristen; fail closed). Samme bokføring som `SKIPPED_KILL_SWITCH_MARKER`:
+ * WP-SECFIX4b: markøren for en daglig kjøring som nødbremsen hoppet over fordi bremsen IKKE KUNNE LESES (feil, ugyldig svar eller intet svar innen fristen; fail closed). Samme bokføring som `SKIPPED_KILL_SWITCH_MARKER`:
  * `completed_at` satt, ingen nytt forsøk, ingen innhenting. Forskjellen er kun hva eieren ser: bremsen var ikke nødvendigvis PÅ, og tilstanden bør undersøkes.
  */
 export const SKIPPED_KILL_SWITCH_UNREADABLE_MARKER = "skipped_kill_switch_unreadable";
@@ -129,7 +129,7 @@ export class DailyScheduler {
 
   /**
    * WP-SECFIX4 (F5): dagens kjøring ble hoppet over av nødbremsen. Avslutter dagen (`completed_at`, `retry_after` tømmes: ingen nytt forsøk) og skriver markøren i `last_error`, slik at raden ikke ser ut som en vanlig fullføring.
-   * WP-SECFIX4b (F-LOW-2): `reason` velger markøren: `kill_switch` (standard; bremsen var PÅ) gir `SKIPPED_KILL_SWITCH_MARKER`, `kill_switch_unreadable` (bremsen kunne ikke leses) gir `SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`.
+   * WP-SECFIX4b: `reason` velger markøren: `kill_switch` (standard; bremsen var PÅ) gir `SKIPPED_KILL_SWITCH_MARKER`, `kill_switch_unreadable` (bremsen kunne ikke leses) gir `SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`.
    * Bokføringen er den samme for begge. En rad som allerede er fullført (en annen instans rakk å kjøre jobben) overskrives aldri med en hoppet-markør.
    */
   async markSkipped(reason: ScheduledSkip["skipped"] = "kill_switch"): Promise<void> {
@@ -171,7 +171,7 @@ export class DailyScheduler {
    * Kjoer i intervall: leverer maks en gang per dag, reboot-/multi-instans-trygt. `heartbeatMs` (D-442) styrer hvor ofte claimet fornyes mens `deliver()` kjorer.
    * WP-K (JARVIS-054): `deliver` får kjøringens `ScheduledRun` (oppgave-/spor-ID) - en jobb som ikke trenger den kan fortsatt deklareres uten parameter.
    * WP-SECFIX4 (F5): `deliver` kan returnere `{ skipped: "kill_switch" }` (nødbremsen hoppet over kjøringen): dagen avsluttes da som hoppet over (`markSkipped`), ikke som en vanlig fullføring. Alt annet `deliver` returnerer er en vanlig fullføring.
-   * WP-SECFIX4b (F-LOW-2): `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør.
+   * WP-SECFIX4b: `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør.
    */
   start(deliver: (run: ScheduledRun) => Promise<void | ScheduledSkip>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
     const timer = setInterval(() => void (async () => {

@@ -157,7 +157,7 @@ export const BRAKE_READ_SERVER_TIMEOUT_MS = 2000;
 const readDeadlineMs = (timeoutMs: number | undefined): number => (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRAKE_READ_TIMEOUT_MS);
 
 /**
- * Fristen (ms) for REVISJONSRADEN til et avslag (SECFIX4b, F-LOW-1). Avslaget (503) venter høyst så lenge på revisjonsskrivingen, uansett om poolen er mettet: total ventetid for et avslag er dermed høyst `BRAKE_READ_TIMEOUT_MS` +
+ * Fristen (ms) for REVISJONSRADEN til et avslag (SECFIX4b). Avslaget (503) venter høyst så lenge på revisjonsskrivingen, uansett om poolen er mettet: total ventetid for et avslag er dermed høyst `BRAKE_READ_TIMEOUT_MS` +
  * denne fristen. En revisjonsrad som ikke er skrevet innen fristen er best-effort-tapt for avslaget (logglinjen `effect_route_audit_deadline_missed`); skrivingen får gå ferdig i bakgrunnen. Som lesefristen er den en NAVNGITT konstant som
  * IKKE kan settes med en miljøvariabel; tester kan sende en kortere frist i `EmergencyBrakeDeps.auditDeadlineMs`.
  */
@@ -273,7 +273,7 @@ function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Pr
 }
 
 /**
- * Beste innsats: en revisjonsfeil skal aldri endre avslaget, og avslaget venter HØYST `auditDeadlineMs` (standard `BRAKE_AUDIT_DEADLINE_MS`) på revisjonsraden (SECFIX4b, F-LOW-1): en pool der alle tilkoblinger er opptatt (eller en
+ * Beste innsats: en revisjonsfeil skal aldri endre avslaget, og avslaget venter HØYST `auditDeadlineMs` (standard `BRAKE_AUDIT_DEADLINE_MS`) på revisjonsraden (SECFIX4b): en pool der alle tilkoblinger er opptatt (eller en
  * database som ikke svarer) kan ellers holde avslaget helt til poolens tilkoblingsfrist. Utløper fristen, sendes avslaget uten raden og én logglinje (`effect_route_audit_deadline_missed`) forteller det; skrivingen går videre i
  * bakgrunnen og kan fullføre (raden kommer sent) eller feile (den vanlige feillinjen). `write` avviser ALDRI (feilen logges og svelges inni), så en sen fullføring gir ingen ubehandlet avvisning. Tidtakeren ryddes alltid og holder ikke prosessen i live.
  */
@@ -415,7 +415,7 @@ export async function underBrake(brake: BrakeReader | undefined, job: string, ru
 
 /**
  * Utfallene en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`), ikke som en vanlig fullføring og ikke som en feil; en jobb som
- * kjørte gir `undefined` som før. `SKIPPED_BY_BRAKE`: bremsen var PÅ (`SKIPPED_KILL_SWITCH_MARKER`). `SKIPPED_BY_UNREADABLE_BRAKE` (WP-SECFIX4b, F-LOW-2): bremsen kunne ikke leses (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`).
+ * kjørte gir `undefined` som før. `SKIPPED_BY_BRAKE`: bremsen var PÅ (`SKIPPED_KILL_SWITCH_MARKER`). `SKIPPED_BY_UNREADABLE_BRAKE` (WP-SECFIX4b): bremsen kunne ikke leses (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`).
  * Begge betyr det samme for driften: hoppet over og IKKE innhentet (neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet); forskjellen er kun hva eieren får se.
  */
 export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const });

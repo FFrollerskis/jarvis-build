@@ -264,7 +264,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
 
   it("HVER setTimeout i api-prosessen er enten en registrert jobb eller en kjent frist: antall referanser per fil (alle filer under apps/api/src) er festet - en ny setTimeout, også i en NY fil, feller testen til den er klassifisert", () => {
     // main.ts: 1 = oppstartskicket (registrert jobb memory-reembed-boot-kick). Øvrige: I/O-frister (fetch/guard/avbrudd), første-tikk-forsinkelser INNE i allerede registrerte jobber, og stopp-frister.
-    // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (F4, `BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b F-LOW-1, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
+    // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (`BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
     const EXPECTED_TIMEOUTS: Record<string, number> = {
       "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
       "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
@@ -340,7 +340,7 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     const jobs = REGISTER.jobs.filter((j) => j.class === "effect" && j.file === "apps/api/src/main.ts").map((j) => j.job);
     expect(jobs.length).toBe(10);
     // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp).
-    // F-LOW-2: de daglige jobbene går gjennom `underBrakeDaily` (samme kjerne, men svaret sier HVORFOR en dag ble hoppet over); alle andre effekt-jobber gjennom `underBrake`.
+    // SECFIX4b: de daglige jobbene går gjennom `underBrakeDaily` (samme kjerne, men svaret sier HVORFOR en dag ble hoppet over); alle andre effekt-jobber gjennom `underBrake`.
     const dailyJobs = new Set(REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job));
     for (const job of jobs.filter((j) => j !== "executive-drain")) {
       const fn = dailyJobs.has(job) ? "underBrakeDaily" : "underBrake";
@@ -354,7 +354,7 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
-  it("F5 + F-LOW-2: HVER daglig effekt-jobb i main.ts er hele tilbakekallet i `.start(() => underBrakeDaily(<bremse>, «<jobb>», ...))` til SIN DailyScheduler, og svaret fra underBrakeDaily returneres uendret (utfallet sier om bremsen var PÅ eller ulesbar; en hoppet dag ser aldri ut som en vanlig fullføring)", () => {
+  it("HVER daglig effekt-jobb i main.ts er hele tilbakekallet i `.start(() => underBrakeDaily(<bremse>, «<jobb>», ...))` til SIN DailyScheduler, og svaret fra underBrakeDaily returneres uendret (utfallet sier om bremsen var PÅ eller ulesbar; en hoppet dag ser aldri ut som en vanlig fullføring)", () => {
     const main = code("apps/api/src/main.ts");
     const daily = REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job).sort();
     expect(daily).toEqual([

@@ -19,7 +19,7 @@ import { EXECUTIVE_DRAIN_JOB, EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, 
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
- * WP-SECFIX4b (R-MED): hva nødbremsen faktisk stanser i worker-containeren for oppgaver som ALLEREDE kjører, og hva `costExplosionCheck` (nødstoppen som slår den durable bryteren på) stanser etter denne pakken. Alt mot EKTE Postgres (app-rolle, RLS),
+ * WP-SECFIX4b: hva nødbremsen faktisk stanser i worker-containeren for oppgaver som ALLEREDE kjører, og hva `costExplosionCheck` (nødstoppen som slår den durable bryteren på) stanser etter denne pakken. Alt mot EKTE Postgres (app-rolle, RLS),
  * den EKTE durable `KillSwitch`, EKTE `PolicyGateway`/`TaskService`/`ToolGateway`/`MeshToolExecutor`, den EKTE executive-handleren og en EKTE `ModelGateway` (kun leverandøren er en teller). Bremsen slås på/av som en annen prosess (rad i `owner_control_state`).
  * Funnene som testene fastslår (og som runbook §7 og registerets `deferred` gjengir med status PARTIAL):
  *  - verktøykall fra en kjørende oppgave nektes av Policy Gateway (`kill_switch_active`), og oppgavetjenesten (opprett/send inn/les/avbryt) nekter også, så en kjørende oppgave kan ikke avbrytes via den veien mens bryteren er på,

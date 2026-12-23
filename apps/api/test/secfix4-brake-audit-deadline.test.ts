@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BRAKE_AUDIT_DEADLINE_MS, BRAKE_READ_TIMEOUT_MS, brakeExpandingAction, registerBrakeRoute, routeBrake, type BrakeReader } from "../src/kill-switch-brake.ts";
 
 /**
- * WP-SECFIX4b (F-LOW-1): FRIST på revisjonsraden til et avslag (enhetstest, ingen database; mot en ekte pool er det `secfix4-brake-audit-deadline-db.test.ts`). Avslaget (503 `effect_blocked`) ventet før uten grense på revisjonsskrivingen,
+ * WP-SECFIX4b: FRIST på revisjonsraden til et avslag (enhetstest, ingen database; mot en ekte pool er det `secfix4-brake-audit-deadline-db.test.ts`). Avslaget (503 `effect_blocked`) ventet før uten grense på revisjonsskrivingen,
  * så en pool der alle tilkoblinger var opptatt (eller en database som ikke svarte) kunne holde avslaget helt til poolens tilkoblingsfrist. Nå venter avslaget høyst `BRAKE_AUDIT_DEADLINE_MS`; en revisjonsrad som ikke er skrevet innen
  * fristen er best-effort-tapt (én logglinje, aldri en klientfeil), og en sen fullføring gir aldri en ubehandlet avvisning. Fristen er en NAVNGITT konstant og kan KUN settes via `EmergencyBrakeDeps.auditDeadlineMs` i tester.
  */
@@ -68,7 +68,7 @@ const viaAction = async (pool: pg.Pool) => {
   return brakeExpandingAction({ killSwitch: BRAKE_ON, pool, auditDeadlineMs: DEADLINE_MS }, res, IDENTITY, "link");
 };
 
-describe("SECFIX4b F-LOW-1: fristen er en navngitt konstant, aldri en miljøvariabel", () => {
+describe("SECFIX4b:fristen er en navngitt konstant, aldri en miljøvariabel", () => {
   it("BRAKE_AUDIT_DEADLINE_MS er 2000 ms og kortere enn lesefristen, og kilden leser ingen miljøvariabel", () => {
     expect(BRAKE_AUDIT_DEADLINE_MS).toBe(2000);
     expect(BRAKE_AUDIT_DEADLINE_MS).toBeLessThan(BRAKE_READ_TIMEOUT_MS);
@@ -76,7 +76,7 @@ describe("SECFIX4b F-LOW-1: fristen er en navngitt konstant, aldri en miljøvari
   });
 });
 
-describe("SECFIX4b F-LOW-1: et avslag venter ikke for alltid på revisjonsraden", () => {
+describe("SECFIX4b:et avslag venter ikke for alltid på revisjonsraden", () => {
   for (const [navn, refuse] of [["rutekroken", (pool: pg.Pool) => viaRoute(pool)], ["håndterer-bremsen", viaAction]] as const) {
     it(`${navn}: en pool som aldri svarer gir fortsatt avslaget (503 effect_blocked) etter fristen, uten revisjonsrad, med nøyaktig ÉN logglinje om tapt revisjon`, async () => {
       const refused = await within(1000, refuse(neverAnswers()));
@@ -131,7 +131,7 @@ describe("SECFIX4b F-LOW-1: et avslag venter ikke for alltid på revisjonsraden"
   });
 });
 
-describe("SECFIX4b F-LOW-1: en revisjon som lykkes innen fristen er uendret", () => {
+describe("SECFIX4b:en revisjon som lykkes innen fristen er uendret", () => {
   it("rask revisjon: raden skrives (tool.denied/DENY, api_route, metode + sti), avslaget er uendret, og ingen logglinje om tapt frist", async () => {
     const recorder: Recorder = { inserts: [], released: 0 };
     expect(await viaRoute(answersAfter(0, "ok", recorder))).toEqual(REFUSED);
@@ -174,7 +174,7 @@ describe("SECFIX4b F-LOW-1: en revisjon som lykkes innen fristen er uendret", ()
   });
 });
 
-describe("SECFIX4b F-LOW-1: tidtakeren ryddes og holder ikke prosessen i live", () => {
+describe("SECFIX4b:tidtakeren ryddes og holder ikke prosessen i live", () => {
   it("etter en rask revisjon og etter en utløpt frist er det ingen ventende tidtakere", async () => {
     vi.useFakeTimers();
     await viaRoute(answersAfter(0, "ok"), 1000);

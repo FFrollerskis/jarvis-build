@@ -14,7 +14,7 @@ import { classifySchedulerRow, describeSchedulerSkip, readSchedulerHealth, sched
  * WP-SECFIX4 fiksrunde 1 (F5), MOT EKTE POSTGRES: en daglig sveip som nødbremsen hoppet over (1) står i `scheduler_state` med `completed_at` OG markøren `skipped_kill_switch` (dagen avsluttes, ingen nytt forsøk), og (2) helse-leseren
  * viser den som `skipped` - aldri som feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`) og aldri som en vanlig fullføring. En jobb som kjørte uten tidligere feil har `last_error` NULL; en jobb som kjørte ETTER et
  * feilet forsøk beholder den gamle feilteksten (`markCompleted` tømmer den ikke) og er fortsatt en vanlig fullføring (aldri en markør).
- * WP-SECFIX4b (F-LOW-2): bremsen som ikke kunne leses gir en EGEN markør (`skipped_kill_switch_unreadable`) med samme bokføring (`completed_at`, ingen nytt forsøk, ingen innhenting); helse-leseren viser årsaken.
+ * WP-SECFIX4b: bremsen som ikke kunne leses gir en EGEN markør (`skipped_kill_switch_unreadable`) med samme bokføring (`completed_at`, ingen nytt forsøk, ingen innhenting); helse-leseren viser årsaken.
  */
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
 let pool: pg.Pool;
@@ -118,7 +118,7 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     expect(await new DailyScheduler(pool, "claimed-skip-job", 0).claimTodayRun()).toBeNull();
   });
 
-  it("F-LOW-2 hoppet fordi bremsen ikke kunne leses: completed_at satt, EGEN markør, ett forsøk, ingen retry_after, og jobben kalles aldri på nytt samme dag (samme bokføring som «bremsen PÅ»)", async () => {
+  it("hoppet fordi bremsen ikke kunne leses: completed_at satt, EGEN markør, ett forsøk, ingen retry_after, og jobben kalles aldri på nytt samme dag (samme bokføring som «bremsen PÅ»)", async () => {
     const { calls } = await runUntilDone("unreadable-skip-job", async () => ({ skipped: "kill_switch_unreadable" }));
     expect(calls).toBe(1);
     const r = await rowOf("unreadable-skip-job");
@@ -129,7 +129,7 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     expect(await new DailyScheduler(pool, "unreadable-skip-job", 0).claimTodayRun(), "ingen innhenting").toBeNull();
   });
 
-  it("F-LOW-2: en rad som allerede er vanlig fullført overskrives aldri av en sen hoppet-skriving, heller ikke med markøren for ulesbar; og en åpen rad får akkurat den markøren årsaken sier", async () => {
+  it("en rad som allerede er vanlig fullført overskrives aldri av en sen hoppet-skriving, heller ikke med markøren for ulesbar; og en åpen rad får akkurat den markøren årsaken sier", async () => {
     const done = new DailyScheduler(pool, "late-unreadable-job", 0);
     expect(await done.claimTodayRun()).not.toBeNull();
     await done.markCompleted();
@@ -149,7 +149,7 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     expect(await rowOf("open-active-job")).toMatchObject({ last_error: SKIPPED_KILL_SWITCH_MARKER, retry_after: null });
   });
 
-  it("F-LOW-2: hoppet-skrivingen tømmer selv en ventende retry_after (kolonnen er ren for begge markørene, uavhengig av at et claim nullstiller den), og dagen kan ikke claimes etterpå", async () => {
+  it("hoppet-skrivingen tømmer selv en ventende retry_after (kolonnen er ren for begge markørene, uavhengig av at et claim nullstiller den), og dagen kan ikke claimes etterpå", async () => {
     for (const [job, reason, marker] of [
       ["pending-retry-active-job", "kill_switch", SKIPPED_KILL_SWITCH_MARKER],
       ["pending-retry-unreadable-job", "kill_switch_unreadable", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER]
@@ -235,14 +235,14 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(text).toContain("ikke en feil");
   });
 
-  it("F-LOW-2: en rad hoppet fordi bremsen ikke kunne leses gir `skipped` med årsaken «kill_switch_unreadable»; den er aldri et problem og telles ikke som fullført", async () => {
+  it("en rad hoppet fordi bremsen ikke kunne leses gir `skipped` med årsaken «kill_switch_unreadable»; den er aldri et problem og telles ikke som fullført", async () => {
     await insert("stripe-payment-sync", { completed: true, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
     expect(await readSchedulerHealth(pool)).toEqual({
       jobs_seen: 1, completed: 0, problems: [], skipped: [{ job_name: "stripe-payment-sync", run_date: await today(), reason: "kill_switch_unreadable" }]
     });
   });
 
-  it("F-LOW-2: begge markørene side om side med en kjørt og en feilet jobb: hver i sin kategori, årsaken følger jobben, og listen er sortert på jobbnavn", async () => {
+  it("begge markørene side om side med en kjørt og en feilet jobb: hver i sin kategori, årsaken følger jobben, og listen er sortert på jobbnavn", async () => {
     await insert("wallester-sweep", { completed: true, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
     await insert("neonomics-sweep", { completed: true, lastError: SKIPPED_KILL_SWITCH_MARKER });
     await insert("memory-profile-sweep", { completed: true, lastError: null });
@@ -254,7 +254,7 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(health.skipped?.map((s) => [s.job_name, s.reason])).toEqual([["neonomics-sweep", "kill_switch"], ["wallester-sweep", "kill_switch_unreadable"]]);
   });
 
-  it("F-LOW-2: `skipped` sorteres på jobbnavn av leseren selv, også når radene kommer i en annen rekkefølge enn spørringen gir (fake pool)", async () => {
+  it("`skipped` sorteres på jobbnavn av leseren selv, også når radene kommer i en annen rekkefølge enn spørringen gir (fake pool)", async () => {
     const row = (job_name: string, last_error: string | null, completed = true): Record<string, unknown> =>
       ({ job_name, run_date: "2026-12-16", attempts: 1, completed_at: completed ? new Date() : null, retry_after: null, last_error, past_day: false, claim_stale: false });
     const fake = { query: async () => ({ rows: [row("wallester-sweep", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER), row("neonomics-sweep", SKIPPED_KILL_SWITCH_MARKER), row("evolution-radar-sweep", SKIPPED_KILL_SWITCH_UNREADABLE_MARKER), row("memory-profile-sweep", null)] }) };
@@ -265,7 +265,7 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(health).toMatchObject({ jobs_seen: 4, completed: 1, problems: [] });
   });
 
-  it("F-LOW-2: kun completed_at + markør er en hoppet dag: en rad som ikke er fullført (kjører nå) med markørteksten i last_error vises hverken som hoppet, fullført eller problem", async () => {
+  it("kun completed_at + markør er en hoppet dag: en rad som ikke er fullført (kjører nå) med markørteksten i last_error vises hverken som hoppet, fullført eller problem", async () => {
     await insert("daily-brief", { completed: false, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
     await insert("memory-profile-sweep", { completed: false, lastError: SKIPPED_KILL_SWITCH_MARKER });
     const health = await readSchedulerHealth(pool);
@@ -273,7 +273,7 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect("skipped" in health).toBe(false);
   });
 
-  it("F-LOW-2: markøren for ulesbar leses aldri som feil: en fullført rad med den klassifiseres ikke (null, heller ikke fra en tidligere dag), og morgenbriefen tar den ikke med", async () => {
+  it("markøren for ulesbar leses aldri som feil: en fullført rad med den klassifiseres ikke (null, heller ikke fra en tidligere dag), og morgenbriefen tar den ikke med", async () => {
     const row = { job_name: "x", run_date: "2026-01-01", attempts: 1, completed_at: new Date(), retry_after: null, last_error: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, past_day: false, claim_stale: true };
     expect(classifySchedulerRow(row)).toBeNull();
     expect(classifySchedulerRow({ ...row, past_day: true })).toBeNull();
@@ -283,7 +283,7 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(items.map((i) => i.ref.split(":")[0])).toEqual(["vipps-payment-sync"]);
   });
 
-  it("F-LOW-2 describeSchedulerSkip: «bremsen kunne ikke leses» har egen tekst (jobb, dato, ikke en feil, ikke innhentet) og påstår IKKE at bremsen var på; teksten for «PÅ» er uendret og sier ikke «ikke kunne leses»", () => {
+  it("describeSchedulerSkip: «bremsen kunne ikke leses» har egen tekst (jobb, dato, ikke en feil, ikke innhentet) og påstår IKKE at bremsen var på; teksten for «PÅ» er uendret og sier ikke «ikke kunne leses»", () => {
     const unreadable = describeSchedulerSkip({ job_name: "stripe-payment-sync", run_date: "2026-12-16", reason: "kill_switch_unreadable" });
     for (const part of ["stripe-payment-sync", "2026-12-16", "nødbremsen ikke kunne leses", "ikke en feil", "kjøres ikke igjen automatisk"]) expect(unreadable, part).toContain(part);
     expect(unreadable).not.toContain("av nødbremsen");

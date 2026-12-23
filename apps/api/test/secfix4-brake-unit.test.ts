@@ -503,7 +503,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(logged().map((l) => [l["job"], l["reason"]])).toEqual([["t-unreadable", "kill_switch_unreadable"], ["t-undefined", "kill_switch_unreadable"]]);
   });
 
-  it("F5 underBrakeDaily: en jobb som kjørte gir `undefined` (vanlig fullføring), og feil fra jobben forplanter seg uendret (scheduleren bokfører et feilet forsøk som før)", async () => {
+  it("underBrakeDaily:en jobb som kjørte gir `undefined` (vanlig fullføring), og feil fra jobben forplanter seg uendret (scheduleren bokfører et feilet forsøk som før)", async () => {
     let ran = 0;
     await expect(underBrakeDaily(reader("off"), "t-d-off", async () => { ran += 1; })).resolves.toBeUndefined();
     expect(ran).toBe(1);
@@ -511,7 +511,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(logged()).toEqual([]);
   });
 
-  it("F5 utfallene en hoppet daglig jobb gir scheduleren er faste, frosne objekter med nøyaktig disse verdiene (ingen deling mellom «PÅ» og «ulesbar»)", () => {
+  it("utfalleneen hoppet daglig jobb gir scheduleren er faste, frosne objekter med nøyaktig disse verdiene (ingen deling mellom «PÅ» og «ulesbar»)", () => {
     expect(SKIPPED_BY_BRAKE).toEqual({ skipped: "kill_switch" });
     expect(SKIPPED_BY_UNREADABLE_BRAKE).toEqual({ skipped: "kill_switch_unreadable" });
     expect(Object.isFrozen(SKIPPED_BY_BRAKE)).toBe(true);
@@ -519,7 +519,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(SKIPPED_BY_BRAKE).not.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
   });
 
-  it("F-LOW-2 underBrakeDaily: bremsen PÅ gir utfallet «kill_switch»; en bryter som ikke kan leses (kaster, mangler, ugyldig svar, intet svar innen fristen) gir «kill_switch_unreadable»; jobben kjører aldri, og loggen sier samme årsak", async () => {
+  it("underBrakeDaily: bremsen PÅ gir utfallet «kill_switch»; en bryter som ikke kan leses (kaster, mangler, ugyldig svar, intet svar innen fristen) gir «kill_switch_unreadable»; jobben kjører aldri, og loggen sier samme årsak", async () => {
     let ran = 0;
     const run = async (): Promise<void> => { ran += 1; };
     await expect(underBrakeDaily(reader("on"), "t-d-on", run)).resolves.toBe(SKIPPED_BY_BRAKE);
@@ -533,7 +533,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     ]);
   });
 
-  it("F-LOW-2 underBrakeDaily og underBrake er ÉN kjerne: samme logglinje, samme demper (også et dempet hopp gir riktig utfall), og samme nullstilling når jobben kjører", async () => {
+  it("underBrakeDaily og underBrake er ÉN kjerne: samme logglinje, samme demper (også et dempet hopp gir riktig utfall), og samme nullstilling når jobben kjører", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const opts = { logEveryMs: 60_000 };

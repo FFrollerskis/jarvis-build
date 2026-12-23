@@ -79,7 +79,7 @@ describe("SECFIX4 runbook og register er enige", () => {
 });
 
 /**
- * ORDLYDSVAKT (fiksrunde 1, F3; omskrevet i SECFIX4b): bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
+ * ORDLYDSVAKT (omskrevet i SECFIX4b):bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
  * (`PARTIAL`). Teksten i registeret og runbooken skal aldri gi inntrykk av at «køen er frosset» generelt, aldri at en kjørende oppgave stoppes, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
  */
 interface RegisterText {
@@ -177,7 +177,7 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
 });
 
 /**
- * FRISTVAKT (fiksrunde 2, F1; omskrevet i SECFIX4b F-LOW-1): lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
+ * FRISTVAKT (omskrevet i SECFIX4b):lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
  * og kan utebli (logglinjen `effect_route_audit_deadline_missed`); den utsatte skrivingen blir stående i poolens kø til en tilkobling frigjøres eller poolens tilkoblingsfrist (standard 30 s) utløper. §1 og §7 skal si det, og teksten
  * skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
  */
@@ -208,7 +208,7 @@ describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene b
       expect(text, `${name}: ikke DEFERRED`).not.toContain("**DEFERRED**");
     }
     const s7 = rows()[1]![1];
-    for (const phrase of ["**fikset**", "F-LOW-1", "poolens kø", "`effect_route_audit_write_failed`", "volum fra avvisninger", "30 s"]) expect(s7, phrase).toContain(phrase);
+    for (const phrase of ["**fikset**", "`SECFIX4b`", "poolens kø", "`effect_route_audit_write_failed`", "volum fra avvisninger", "30 s"]) expect(s7, phrase).toContain(phrase);
   });
 
   it("runbooken lover ingen steder en hengende forespørsel «i stedet» for avslaget", () => {
@@ -248,7 +248,7 @@ describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene b
 });
 
 /**
- * MARKØRVAKT (fiksrunde 2, F2; SECFIX4b F-LOW-2): TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
+ * MARKØRVAKT (SECFIX4b):TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
  * som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted` tømmer den ikke; leserne sammenligner mot LISTEN med begge markørene). §4, §6, §7 og §9 skal si det. Ren filanalyse.
  */
 describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med samme betydning, og at last_error ikke er tom for enhver jobb som kjørte", () => {
@@ -270,21 +270,21 @@ describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med sam
     expect(RUNBOOK.match(/kjørt dag har tom `last_error`/g) ?? [], "§9").toEqual([]);
   });
 
-  it("§4 sier at det er to markører (bremsen PÅ / bremsen ikke lesbar), at begge betyr hoppet over uten innhenting og uten nytt forsøk, at de to får hver sin tekst, og at den gamle svakheten er fikset i SECFIX4b (F-LOW-2), ikke lenger DEFERRED", () => {
+  it("§4 sier at det er to markører (bremsen PÅ / bremsen ikke lesbar), at begge betyr hoppet over uten innhenting og uten nytt forsøk, at de to får hver sin tekst, og at den gamle svakheten er fikset i SECFIX4b, ikke lenger DEFERRED", () => {
     const text = limitation();
     for (const phrase of [
       "`skipped_kill_switch`", "`skipped_kill_switch_unreadable`", "Begge markørene betyr det samme for driften: hoppet over, IKKE innhentet", "ingen nytt forsøk", "ingen automatisk innhenting",
-      "hoppet over av nødbremsen", "hoppet over fordi nødbremsen ikke kunne leses", "SECFIX4b", "F-LOW-2", "fikset med to markører"
+      "hoppet over av nødbremsen", "hoppet over fordi nødbremsen ikke kunne leses", "SECFIX4b", "fikset med to markører"
     ]) expect(text, phrase).toContain(phrase);
     expect(text, "svakheten står ikke lenger som åpen").not.toContain("**DEFERRED**");
     expect(text, "den gamle påstanden er borte").not.toContain("skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»");
     expect(text, "den gamle påstanden er borte").not.toContain("merkelappen kan villede: «hoppet over av nødbremsen» står også");
   });
 
-  it("§7 har en rad som sier at markørene nå er to (fikset i SECFIX4b, F-LOW-2), at begge betyr hoppet over uten innhenting, og at å kaste ved ulesbar ikke er gjort; raden er ikke lenger DEFERRED", () => {
+  it("§7 har en rad som sier at markørene nå er to (fikset i SECFIX4b), at begge betyr hoppet over uten innhenting, og at å kaste ved ulesbar ikke er gjort; raden er ikke lenger DEFERRED", () => {
     const text = s7row();
     expect(text, "raden finnes").not.toBe("");
-    for (const phrase of ["**fikset**", "SECFIX4b", "F-LOW-2", "`skipped_kill_switch_unreadable`", "Begge betyr hoppet over uten innhenting og uten nytt forsøk", "IKKE gjort"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of ["**fikset**", "SECFIX4b", "`skipped_kill_switch_unreadable`", "Begge betyr hoppet over uten innhenting og uten nytt forsøk", "IKKE gjort"]) expect(text, phrase).toContain(phrase);
     expect(text).not.toContain("**DEFERRED**");
     expect(text).not.toContain("hygienepakken");
   });

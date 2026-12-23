@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildSelfModelReaders } from "../src/self-model-readers.ts";
 
 /**
- * WP-SECFIX4 fiksrunde 1 (F5): selvdiagnosens `scheduled_jobs`-leser viser en daglig sveip som nødbremsen hoppet over som HOPPET OVER (ikke feil, ikke «alt OK»). Raden har `completed_at` og `last_error = 'skipped_kill_switch'`
- * (WP-SECFIX4b, F-LOW-2: `skipped_kill_switch_unreadable` når bremsen ikke kunne leses; samme bokføring, egen tekst).
+ * WP-SECFIX4: selvdiagnosens `scheduled_jobs`-leser viser en daglig sveip som nødbremsen hoppet over som HOPPET OVER (ikke feil, ikke «alt OK»). Raden har `completed_at` og `last_error = 'skipped_kill_switch'`
+ * (WP-SECFIX4b: `skipped_kill_switch_unreadable` når bremsen ikke kunne leses; samme bokføring, egen tekst).
  * SQL-en og klassifiseringen testes mot ekte Postgres i `modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts`; her testes hvordan leseren bruker svaret (fake pool, ingen database).
  */
 const NOW = new Date("2026-12-16T05:00:00.000Z");
@@ -67,7 +67,7 @@ describe("SECFIX4 F5: scheduled_jobs viser en hoppet kjøring som hoppet over", 
     expect(detailOf(obs)).not.toContain(MARKER);
   });
 
-  it("F-LOW-2: en dag hoppet fordi bremsen ikke kunne leses er DEGRADED (ikke OK, ikke DOWN) og jobben navngis med «ikke kunne leses» i stedet for å påstå at bremsen var på; markørene vises aldri som tekst", async () => {
+  it("en dag hoppet fordi bremsen ikke kunne leses er DEGRADED (ikke OK, ikke DOWN) og jobben navngis med «ikke kunne leses» i stedet for å påstå at bremsen var på; markørene vises aldri som tekst", async () => {
     const obs = await readersFor([
       rowOf({ job_name: "daily-brief", completed_at: done }),
       rowOf({ job_name: "wallester-sweep", completed_at: done, last_error: UNREADABLE })
@@ -80,7 +80,7 @@ describe("SECFIX4 F5: scheduled_jobs viser en hoppet kjøring som hoppet over", 
     expect(detailOf(obs)).not.toMatch(/ga opp|problemer|står fast/);
   });
 
-  it("F-LOW-2: begge årsakene i samme svar får hver sin tekst, og de telles begge som hoppet; en ikke fullført rad med markørteksten er ingen hoppet dag", async () => {
+  it("begge årsakene i samme svar får hver sin tekst, og de telles begge som hoppet; en ikke fullført rad med markørteksten er ingen hoppet dag", async () => {
     const obs = await readersFor([
       rowOf({ job_name: "stripe-payment-sync", completed_at: done, last_error: MARKER }),
       rowOf({ job_name: "wallester-sweep", completed_at: done, last_error: UNREADABLE }),

@@ -3,7 +3,7 @@ import { schedulerProducer } from "../src/producers/index.ts";
 
 /**
  * WP-SECFIX4 fiksrunde 1 (F5): scheduler-produsenten løser en åpen hendelse («jobben ga opp / ble ikke fullført») KUN når siste rad er positivt fullført. En rad som nødbremsen hoppet over har `completed_at`, men jobben KJØRTE ikke:
- * den skal aldri løse hendelsen (markøren `skipped_kill_switch`; WP-SECFIX4b F-LOW-2: også `skipped_kill_switch_unreadable`, når bremsen ikke kunne leses). En vanlig fullført rad, også en med en gammel feiltekst fra et forsøk som senere lyktes,
+ * den skal aldri løse hendelsen (markøren `skipped_kill_switch`; WP-SECFIX4b: også `skipped_kill_switch_unreadable`, når bremsen ikke kunne leses). En vanlig fullført rad, også en med en gammel feiltekst fra et forsøk som senere lyktes,
  * løser som før. Ingen database: en fake pool svarer på de to spørringene.
  */
 const NOW = new Date("2026-12-16T05:00:00.000Z");
@@ -31,12 +31,12 @@ describe("SECFIX4 F5: en hoppet kjøring løser aldri en åpen hendelse om en jo
     expect(out.cleared).toEqual([]);
   });
 
-  it("F-LOW-2: siste rad er hoppet fordi bremsen ikke kunne leses (egen markør + completed_at): hendelsen er heller IKKE bekreftet borte", async () => {
+  it("siste rad er hoppet fordi bremsen ikke kunne leses (egen markør + completed_at): hendelsen er heller IKKE bekreftet borte", async () => {
     const out = await observe({ run_date: "2026-12-16", completed_at: NOW, last_error: "skipped_kill_switch_unreadable" });
     expect(out.cleared).toEqual([]);
   });
 
-  it("F-LOW-2: kun de to eksakte markørene hindrer løsning; en tekst som bare ligner (annen skrivemåte, forlenget, bare en del) er en vanlig gammel feiltekst og løser som før", async () => {
+  it("kun de to eksakte markørene hindrer løsning; en tekst som bare ligner (annen skrivemåte, forlenget, bare en del) er en vanlig gammel feiltekst og løser som før", async () => {
     for (const lastError of ["skipped_kill_switch_unreadable_x", "Skipped_Kill_Switch", "skipped_kill_switch ", "skipped", "unreadable"]) {
       const out = await observe({ run_date: "2026-12-16", completed_at: NOW, last_error: lastError });
       expect(out.cleared, lastError).toHaveLength(1);

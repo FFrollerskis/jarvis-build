@@ -16,9 +16,9 @@ import { DAILY_SCHEDULER_CLAIM_LEASE_MINUTES, DAILY_SCHEDULER_MAX_ATTEMPTS, SKIP
  * En rad som er claimet nylig uten feil er en jobb som KJØRER og regnes ikke som problem. Jobber uten rad (planlagt klokkeslett ikke nådd) er ikke kjent og
  * telles ikke - «ingen problemer» betyr «ingen kjente problemer», ikke «alle jobber har kjørt».
  *
- * WP-SECFIX4 (F5): en daglig kjøring som nødbremsen hoppet over (en av hoppmarkørene i `last_error` OG `completed_at` satt) er verken et problem eller en vanlig fullføring: den vises som `skipped` (se `SchedulerHealth`),
+ * WP-SECFIX4: en daglig kjøring som nødbremsen hoppet over (en av hoppmarkørene i `last_error` OG `completed_at` satt) er verken et problem eller en vanlig fullføring: den vises som `skipped` (se `SchedulerHealth`),
  * telles ikke som fullført, og kommer aldri i morgenbriefen (jobben feilet ikke; eieren valgte pausen). `classifySchedulerRow` gir `null` for den som for enhver fullført rad.
- * WP-SECFIX4b (F-LOW-2): to markører (`SKIPPED_KILL_SWITCH_MARKERS`): bremsen var PÅ (`reason: "kill_switch"`) eller bremsen kunne ikke leses (`reason: "kill_switch_unreadable"`). Begge betyr «hoppet over, ikke innhentet»;
+ * WP-SECFIX4b: to markører (`SKIPPED_KILL_SWITCH_MARKERS`): bremsen var PÅ (`reason: "kill_switch"`) eller bremsen kunne ikke leses (`reason: "kill_switch_unreadable"`). Begge betyr «hoppet over, ikke innhentet»;
  * årsaken er kun hva eieren får se.
  */
 export type SchedulerProblemKind = "lost_previous_day" | "gave_up" | "retry_pending" | "stalled";
@@ -48,7 +48,7 @@ export interface SchedulerJobSkip {
   job_name: string;
   /** `YYYY-MM-DD` (Europe/Oslo). */
   run_date: string;
-  /** WP-SECFIX4b (F-LOW-2): `kill_switch` = bremsen var PÅ; `kill_switch_unreadable` = bremsen kunne ikke leses (fail closed). Begge er hoppet over uten innhenting. */
+  /** WP-SECFIX4b: `kill_switch` = bremsen var PÅ; `kill_switch_unreadable` = bremsen kunne ikke leses (fail closed). Begge er hoppet over uten innhenting. */
   reason: "kill_switch" | "kill_switch_unreadable";
 }
 
@@ -130,7 +130,7 @@ export async function readSchedulerHealth(pool: Pick<pg.Pool, "query">): Promise
 }
 
 /**
- * Kort norsk beskrivelse av en hoppet kjøring (selvdiagnosen bruker den): ikke en feil, og ingen automatisk innhenting. WP-SECFIX4b (F-LOW-2): står bremsen PÅ er det en bevisst pause; kunne bremsen ikke leses sier teksten det,
+ * Kort norsk beskrivelse av en hoppet kjøring (selvdiagnosen bruker den): ikke en feil, og ingen automatisk innhenting. WP-SECFIX4b: står bremsen PÅ er det en bevisst pause; kunne bremsen ikke leses sier teksten det,
  * slik at eieren ikke tror at bremsen er slått på (den kan være AV, og tilstanden bør undersøkes).
  */
 export function describeSchedulerSkip(s: SchedulerJobSkip): string {
