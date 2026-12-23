@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  EXECUTIVE_DRAIN_JOB, EXECUTIVE_DRAIN_LOG_EVERY_MS, ROUTE_CLASSES, SKIPPED_BY_BRAKE, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, executiveDrainTick, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, skippedUnlessRan, underBrake, withBrakeMarker,
+  EXECUTIVE_DRAIN_JOB, EXECUTIVE_DRAIN_LOG_EVERY_MS, ROUTE_CLASSES, SKIPPED_BY_BRAKE, SKIPPED_BY_UNREADABLE_BRAKE, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, executiveDrainTick, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, underBrake, underBrakeDaily, withBrakeMarker,
   type BrakeReader, type BrakeState, type RouteClass
 } from "../src/kill-switch-brake.ts";
 
@@ -503,11 +503,51 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(logged().map((l) => [l["job"], l["reason"]])).toEqual([["t-unreadable", "kill_switch_unreadable"], ["t-undefined", "kill_switch_unreadable"]]);
   });
 
-  it("F5 skippedUnlessRan: en jobb som kjørte gir `undefined` (vanlig fullføring), en hoppet jobb gir utfallet scheduleren bokfører som hoppet (aldri som en vanlig fullføring)", () => {
-    expect(skippedUnlessRan(true)).toBeUndefined();
-    expect(skippedUnlessRan(false)).toEqual({ skipped: "kill_switch" });
+  it("F5 underBrakeDaily: en jobb som kjørte gir `undefined` (vanlig fullføring), og feil fra jobben forplanter seg uendret (scheduleren bokfører et feilet forsøk som før)", async () => {
+    let ran = 0;
+    await expect(underBrakeDaily(reader("off"), "t-d-off", async () => { ran += 1; })).resolves.toBeUndefined();
+    expect(ran).toBe(1);
+    await expect(underBrakeDaily(reader("off"), "t-d-off-err", async () => { throw new Error("jobb feilet"); })).rejects.toThrow("jobb feilet");
+    expect(logged()).toEqual([]);
+  });
+
+  it("F5 utfallene en hoppet daglig jobb gir scheduleren er faste, frosne objekter med nøyaktig disse verdiene (ingen deling mellom «PÅ» og «ulesbar»)", () => {
     expect(SKIPPED_BY_BRAKE).toEqual({ skipped: "kill_switch" });
+    expect(SKIPPED_BY_UNREADABLE_BRAKE).toEqual({ skipped: "kill_switch_unreadable" });
     expect(Object.isFrozen(SKIPPED_BY_BRAKE)).toBe(true);
+    expect(Object.isFrozen(SKIPPED_BY_UNREADABLE_BRAKE)).toBe(true);
+    expect(SKIPPED_BY_BRAKE).not.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
+  });
+
+  it("F-LOW-2 underBrakeDaily: bremsen PÅ gir utfallet «kill_switch»; en bryter som ikke kan leses (kaster, mangler, ugyldig svar, intet svar innen fristen) gir «kill_switch_unreadable»; jobben kjører aldri, og loggen sier samme årsak", async () => {
+    let ran = 0;
+    const run = async (): Promise<void> => { ran += 1; };
+    await expect(underBrakeDaily(reader("on"), "t-d-on", run)).resolves.toBe(SKIPPED_BY_BRAKE);
+    await expect(underBrakeDaily(reader("throws"), "t-d-throws", run)).resolves.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
+    await expect(underBrakeDaily(undefined, "t-d-undefined", run)).resolves.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
+    await expect(underBrakeDaily({ isActiveDurable: async () => "ja" as unknown as boolean }, "t-d-invalid", run)).resolves.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
+    await expect(underBrakeDaily({ isActiveDurable: () => new Promise<boolean>(() => undefined) }, "t-d-hung", run, { readTimeoutMs: 20 })).resolves.toBe(SKIPPED_BY_UNREADABLE_BRAKE);
+    expect(ran).toBe(0);
+    expect(logged().map((l) => [l["job"], l["reason"]])).toEqual([
+      ["t-d-on", "kill_switch_active"], ["t-d-throws", "kill_switch_unreadable"], ["t-d-undefined", "kill_switch_unreadable"], ["t-d-invalid", "kill_switch_unreadable"], ["t-d-hung", "kill_switch_unreadable"]
+    ]);
+  });
+
+  it("F-LOW-2 underBrakeDaily og underBrake er ÉN kjerne: samme logglinje, samme demper (også et dempet hopp gir riktig utfall), og samme nullstilling når jobben kjører", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const opts = { logEveryMs: 60_000 };
+    const outcomes = [
+      await underBrakeDaily(reader("on"), "t-d-core", async () => undefined, opts), // logges
+      await underBrakeDaily(reader("on"), "t-d-core", async () => undefined, opts), // dempet, men fortsatt riktig utfall
+      await underBrake(reader("on"), "t-d-core", async () => undefined, opts), // dempet av den DELTE demperen (samme jobb)
+      await underBrakeDaily(reader("throws"), "t-d-core", async () => undefined, opts) // dempet, og årsaken er likevel «ulesbar»
+    ];
+    expect(outcomes).toEqual([SKIPPED_BY_BRAKE, SKIPPED_BY_BRAKE, false, SKIPPED_BY_UNREADABLE_BRAKE]);
+    expect(logged().filter((l) => l["job"] === "t-d-core")).toEqual([{ msg: "sweep_skipped_kill_switch", job: "t-d-core", reason: "kill_switch_active" }]);
+    await expect(underBrakeDaily(reader("off"), "t-d-core", async () => undefined, opts)).resolves.toBeUndefined(); // kjører: nullstiller demperen
+    await underBrakeDaily(reader("throws"), "t-d-core", async () => undefined, opts);
+    expect(logged().filter((l) => l["job"] === "t-d-core").map((l) => l["reason"])).toEqual(["kill_switch_active", "kill_switch_unreadable"]);
   });
 
   it("hver kjøring leser bremsen på nytt: AV -> PÅ -> AV gir kjør, hopp over, kjør (ingen cache; frigjøring virker på neste tikk)", async () => {

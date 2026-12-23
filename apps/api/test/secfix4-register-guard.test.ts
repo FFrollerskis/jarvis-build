@@ -339,8 +339,13 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     const main = code("apps/api/src/main.ts");
     const jobs = REGISTER.jobs.filter((j) => j.class === "effect" && j.file === "apps/api/src/main.ts").map((j) => j.job);
     expect(jobs.length).toBe(10);
-    // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp)
-    for (const job of jobs.filter((j) => j !== "executive-drain")) expect(has(main, new RegExp(`underBrake\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: underBrake(killSwitch, "${job}", ...)`).toBe(true);
+    // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp).
+    // F-LOW-2: de daglige jobbene går gjennom `underBrakeDaily` (samme kjerne, men svaret sier HVORFOR en dag ble hoppet over); alle andre effekt-jobber gjennom `underBrake`.
+    const dailyJobs = new Set(REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job));
+    for (const job of jobs.filter((j) => j !== "executive-drain")) {
+      const fn = dailyJobs.has(job) ? "underBrakeDaily" : "underBrake";
+      expect(has(main, new RegExp(`${fn}\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: ${fn}(killSwitch, "${job}", ...)`).toBe(true);
+    }
     // F8: executive-drain-tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), DET ENE stedet underBrake kalles for den jobben (demperen og feilhåndteringen er testet direkte); main.ts må gi tikket den DELTE bryteren og bruke det som intervallfunksjon.
     expect(jobs, "executive-drain er en effekt-jobb i main.ts").toContain("executive-drain");
     expect(has(main, /setInterval\(\s*executiveDrainTick\(\s*killSwitch\s*,/), "main.ts: setInterval(executiveDrainTick(killSwitch, ...), 2_000)").toBe(true);
@@ -349,18 +354,38 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
-  it("F5: HVER daglig effekt-jobb i main.ts oversetter «hoppet» til utfallet scheduleren bokfører som hoppet (`.then(skippedUnlessRan)` som siste ledd), slik at en hoppet dag aldri ser ut som en vanlig fullføring", () => {
+  it("F5 + F-LOW-2: HVER daglig effekt-jobb i main.ts er hele tilbakekallet i `.start(() => underBrakeDaily(<bremse>, «<jobb>», ...))` til SIN DailyScheduler, og svaret fra underBrakeDaily returneres uendret (utfallet sier om bremsen var PÅ eller ulesbar; en hoppet dag ser aldri ut som en vanlig fullføring)", () => {
     const main = code("apps/api/src/main.ts");
     const daily = REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job).sort();
     expect(daily).toEqual([
       "evolution-radar-sweep", "finance-reconcile-sweep", "memory-reembed-sweep", "memory-retention-sweep", "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep"
     ]);
-    expect(has(main, /import\s*\{[^}]*\bskippedUnlessRan\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/), "main.ts importerer skippedUnlessRan fra kill-switch-brake.ts").toBe(true);
+    expect(has(main, /import\s*\{[^}]*\bunderBrakeDaily\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/), "main.ts importerer underBrakeDaily fra kill-switch-brake.ts").toBe(true);
+    expect(main.includes("skippedUnlessRan"), "den gamle boolske oversettelsen (som mistet årsaken) er ikke i bruk").toBe(false);
+    /** Indeksen til `)` som lukker `(` på `open` (naiv tellning; de åtte utsagnene har ingen strenger med parenteser). */
+    const closingParen = (src: string, open: number): number => {
+      let depth = 0;
+      for (let i = open; i < src.length; i += 1) {
+        if (src[i] === "(") depth += 1;
+        else if (src[i] === ")") { depth -= 1; if (depth === 0) return i; }
+      }
+      return -1;
+    };
     for (const job of daily) {
-      const at = main.indexOf(`underBrake(killSwitch, "${job}"`);
-      expect(at, `${job}: underBrake-kallet finnes`).toBeGreaterThan(0);
-      const statement = main.slice(at, main.indexOf(";\n", at));
-      expect(statement.endsWith(".then(skippedUnlessRan))"), `${job}: .start(() => underBrake(...).then(skippedUnlessRan))`).toBe(true);
+      const call = `underBrakeDaily(killSwitch, "${job}"`;
+      const at = main.indexOf(call);
+      expect(at, `${job}: underBrakeDaily-kallet finnes`).toBeGreaterThan(0);
+      expect(main.indexOf(call, at + 1), `${job}: kallet står kun ÉN gang`).toBe(-1);
+      expect(main.includes(`underBrake(killSwitch, "${job}"`), `${job}: ikke også den rene underBrake (den ville gitt en hoppet dag som vanlig fullføring)`).toBe(false);
+      // kallet står som hele tilbakekallet til DailyScheduleren for SAMME jobb
+      const scheduler = main.lastIndexOf("new DailyScheduler(", at);
+      expect(scheduler, `${job}: en DailyScheduler rett foran kallet`).toBeGreaterThan(0);
+      const before = main.slice(scheduler, at);
+      expect(before.includes(`"${job}"`), `${job}: DailyScheduler og underBrakeDaily har samme jobbnavn`).toBe(true);
+      expect(/\.start\(\(\)\s*=>\s*$/.test(before), `${job}: .start(() => underBrakeDaily(...))`).toBe(true);
+      // svaret returneres uendret: rett etter parentesen som lukker underBrakeDaily kommer parentesen som lukker `.start(` og semikolon (ingen `.then(...)` som kan sluke utfallet)
+      const close = closingParen(main, at + "underBrakeDaily".length);
+      expect(main.slice(close + 1, close + 3), `${job}: ingenting etter underBrakeDaily(...) før .start(...) lukkes`).toBe(");");
     }
   });
 

@@ -238,21 +238,21 @@ describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene b
 });
 
 /**
- * MARKØRVAKT (fiksrunde 2, F2): hoppemarkøren (`last_error = 'skipped_kill_switch'`) skiller ikke «bremsen er PÅ» fra «bremsen kunne ikke leses», og en jobb som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted`
- * tømmer den ikke; leserne sammenligner mot den faste markøren). §4, §7 og §9 skal si det. Ren filanalyse.
+ * MARKØRVAKT (fiksrunde 2, F2; SECFIX4b F-LOW-2): TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
+ * som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted` tømmer den ikke; leserne sammenligner mot LISTEN med begge markørene). §4, §6, §7 og §9 skal si det. Ren filanalyse.
  */
-describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og at last_error ikke er tom for enhver jobb som kjørte", () => {
+describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med samme betydning, og at last_error ikke er tom for enhver jobb som kjørte", () => {
   const limitation = (): string => {
     const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
     const at = s4.indexOf("**Kjent begrensning (bevisst)");
     expect(at, "«Kjent begrensning» står i §4").toBeGreaterThanOrEqual(0);
     return s4.slice(at);
   };
-  const s7row = (): string => tableRow(section("## 7. Kjente hull og tvil"), "markøren for en hoppet daglig sveip skiller ikke");
+  const s7row = (): string => tableRow(section("## 7. Kjente hull og tvil"), "markøren for en hoppet daglig sveip");
 
-  it("§4 sier at leserne sammenligner last_error mot den faste markøren, og at en jobb som kjørte etter et feilet forsøk kan ha en gammel last_error", () => {
+  it("§4 sier at leserne sammenligner last_error mot LISTEN med begge markørene, og at en jobb som kjørte etter et feilet forsøk kan ha en gammel last_error", () => {
     const text = limitation();
-    for (const phrase of ["sammenligner `last_error` mot den faste markøren", "en gammel `last_error`", "`markCompleted` tømmer den ikke"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of ["sammenligner `last_error` mot LISTEN med begge markørene", "`SKIPPED_KILL_SWITCH_MARKERS`", "aldri mot én av dem", "en gammel `last_error`", "`markCompleted` tømmer den ikke"]) expect(text, phrase).toContain(phrase);
   });
 
   it("verken §4 eller testtabellen i §9 påstår at en jobb som kjørte har tom last_error", () => {
@@ -260,25 +260,56 @@ describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og 
     expect(RUNBOOK.match(/kjørt dag har tom `last_error`/g) ?? [], "§9").toEqual([]);
   });
 
-  it("§4 sier at markøren IKKE skiller «bremsen er PÅ» fra «bremsen kunne ikke leses», at begge gir en hoppet dag uten nytt forsøk, at merkelappen kan villede, og at fiksen er DEFERRED", () => {
+  it("§4 sier at det er to markører (bremsen PÅ / bremsen ikke lesbar), at begge betyr hoppet over uten innhenting og uten nytt forsøk, at de to får hver sin tekst, og at den gamle svakheten er fikset i SECFIX4b (F-LOW-2), ikke lenger DEFERRED", () => {
     const text = limitation();
-    for (const phrase of ["skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»", "uten nytt forsøk", "merkelappen kan villede", "**DEFERRED**", "SECFIX4b"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of [
+      "`skipped_kill_switch`", "`skipped_kill_switch_unreadable`", "Begge markørene betyr det samme for driften: hoppet over, IKKE innhentet", "ingen nytt forsøk", "ingen automatisk innhenting",
+      "hoppet over av nødbremsen", "hoppet over fordi nødbremsen ikke kunne leses", "SECFIX4b", "F-LOW-2", "fikset med to markører"
+    ]) expect(text, phrase).toContain(phrase);
+    expect(text, "svakheten står ikke lenger som åpen").not.toContain("**DEFERRED**");
+    expect(text, "den gamle påstanden er borte").not.toContain("skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»");
+    expect(text, "den gamle påstanden er borte").not.toContain("merkelappen kan villede: «hoppet over av nødbremsen» står også");
   });
 
-  it("§7 har en egen DEFERRED-rad for det samme punktet", () => {
+  it("§7 har en rad som sier at markørene nå er to (fikset i SECFIX4b, F-LOW-2), at begge betyr hoppet over uten innhenting, og at å kaste ved ulesbar ikke er gjort; raden er ikke lenger DEFERRED", () => {
     const text = s7row();
     expect(text, "raden finnes").not.toBe("");
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "uten nytt forsøk", "merkelappen kan villede"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of ["**fikset**", "SECFIX4b", "F-LOW-2", "`skipped_kill_switch_unreadable`", "Begge betyr hoppet over uten innhenting og uten nytt forsøk", "IKKE gjort"]) expect(text, phrase).toContain(phrase);
+    expect(text).not.toContain("**DEFERRED**");
+    expect(text).not.toContain("hygienepakken");
   });
 
-  it("påstandene er sanne i koden: markCompleted tømmer ikke last_error, og det finnes ÉN hoppmarkør (ingen egen for ulesbar); endres det, skal §4 og §7 rettes", () => {
+  it("§6 (eierens verifisering) nevner begge markørene i `last_error`, og testtabellen i §9 har radene for markørtestene", () => {
+    expect(section("## 6. Slik verifiserer eieren")).toContain("`skipped_kill_switch_unreadable`");
+    const s9 = section("## 9. Tester og kommandoer");
+    for (const file of ["apps/api/test/secfix4-daily-skip-db.test.ts", "modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts", "modules/tool-gateway/test/secfix4-scheduler-skip.test.ts"]) {
+      const row = tableRow(s9, file);
+      expect(row, `${file}: rad`).not.toBe("");
+      expect(row, `${file}: nevner den egne markøren`).toMatch(/unreadable|ikke kunne leses|ikke kan leses/);
+    }
+  });
+
+  it("påstandene er sanne i koden: markCompleted tømmer ikke last_error, og det finnes NØYAKTIG to hoppmarkører (PÅ og ulesbar) som begge står i den frosne listen; endres det, skal §4, §6 og §7 rettes", () => {
     const scheduler = read("modules/tool-gateway/src/scheduler.ts");
     const start = scheduler.indexOf("async markCompleted()");
     expect(start, "markCompleted finnes").toBeGreaterThanOrEqual(0);
     const completed = scheduler.slice(start, scheduler.indexOf("\n  }\n", start)); // selve metodekroppen (ikke kommentaren til neste metode)
     expect(completed, "utsnittet er metoden").toContain("UPDATE scheduler_state SET completed_at = now()");
     expect(completed, "markCompleted rører ikke last_error").not.toContain("last_error");
-    expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun én markørtekst").toEqual(['"skipped_kill_switch"']);
+    expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun to markørtekster").toEqual(['"skipped_kill_switch"', '"skipped_kill_switch_unreadable"']);
+    expect(scheduler, "begge markørene står i den frosne listen").toContain("Object.freeze([SKIPPED_KILL_SWITCH_MARKER, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER])");
+  });
+
+  it("påstanden «leserne sammenligner mot listen» er sann i koden: ingen leser av last_error i produksjonskoden sammenligner mot den ENE markøren (en leser som bare kjenner «bremsen PÅ» ville tatt en ulesbar dag for en vanlig fullføring)", () => {
+    for (const file of [
+      "modules/tool-gateway/src/scheduler-health.ts", "modules/incidents/src/producers/scheduler.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/integration.ts", "apps/api/src/self-model-readers.ts"
+    ]) {
+      expect(read(file), `${file}: kjenner ikke den enkelte markørkonstanten`).not.toMatch(/\bSKIPPED_KILL_SWITCH_MARKER\b/);
+      expect(read(file), `${file}: kjenner ikke markørteksten`).not.toMatch(/skipped_kill_switch(?!_unreadable)/);
+    }
+    for (const file of ["modules/tool-gateway/src/scheduler-health.ts", "modules/incidents/src/producers/scheduler.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/integration.ts"]) {
+      expect(read(file), `${file}: bruker listen eller vakten`).toMatch(/SKIPPED_KILL_SWITCH_MARKERS|isSkippedKillSwitchMarker/);
+    }
   });
 });
 

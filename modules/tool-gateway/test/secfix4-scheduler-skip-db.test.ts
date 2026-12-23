@@ -7,12 +7,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { DailyScheduler, SKIPPED_KILL_SWITCH_MARKER } from "../src/scheduler.ts";
+import { DailyScheduler, SKIPPED_KILL_SWITCH_MARKER, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER } from "../src/scheduler.ts";
 import { classifySchedulerRow, describeSchedulerSkip, readSchedulerHealth, schedulerSource } from "../src/scheduler-health.ts";
 
 /**
  * WP-SECFIX4 fiksrunde 1 (F5), MOT EKTE POSTGRES: en daglig sveip som nødbremsen hoppet over (1) står i `scheduler_state` med `completed_at` OG markøren `skipped_kill_switch` (dagen avsluttes, ingen nytt forsøk), og (2) helse-leseren
- * viser den som `skipped` - aldri som feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`) og aldri som en vanlig fullføring. En vanlig kjørt jobb har `last_error` NULL.
+ * viser den som `skipped` - aldri som feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`) og aldri som en vanlig fullføring. En jobb som kjørte uten tidligere feil har `last_error` NULL; en jobb som kjørte ETTER et
+ * feilet forsøk beholder den gamle feilteksten (`markCompleted` tømmer den ikke) og er fortsatt en vanlig fullføring (aldri en markør).
+ * WP-SECFIX4b (F-LOW-2): bremsen som ikke kunne leses gir en EGEN markør (`skipped_kill_switch_unreadable`) med samme bokføring (`completed_at`, ingen nytt forsøk, ingen innhenting); helse-leseren viser årsaken.
  */
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
 let pool: pg.Pool;
@@ -60,10 +62,27 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     expect(r).toMatchObject({ attempts: 1, retry_after: null });
   });
 
-  it("kjørt: completed_at satt og last_error er NULL (markøren finnes aldri for en jobb som kjørte)", async () => {
+  it("kjørt uten tidligere feil: completed_at satt og last_error er NULL (en markør finnes aldri for en jobb som kjørte)", async () => {
     const { calls } = await runUntilDone("ran-job", async () => undefined);
     expect(calls).toBe(1);
     expect(await rowOf("ran-job")).toMatchObject({ last_error: null, attempts: 1, retry_after: null });
+  });
+
+  it("kjørt ETTER et feilet forsøk: den gamle feilteksten blir stående (markCompleted tømmer last_error ikke), dagen er fullført, og feilteksten er aldri en markør", async () => {
+    const scheduler = new DailyScheduler(pool, "retried-job", 0);
+    expect(await scheduler.claimTodayRun()).not.toBeNull();
+    await scheduler.markFailed("retried-job: 1 tenant-feil (nett)");
+    await pool.query("UPDATE scheduler_state SET retry_after = now() - interval '1 second' WHERE job_name = 'retried-job'"); // backoff-ventetiden er over
+    expect(await scheduler.claimTodayRun(), "nytt forsøk er mulig etter en feil").not.toBeNull();
+    await scheduler.markCompleted();
+    const r = await rowOf("retried-job");
+    expect(r.completed_at).toBeInstanceOf(Date);
+    expect(r.last_error).toContain("1 tenant-feil (nett)");
+    expect(r.attempts).toBe(2);
+    expect(r.last_error).not.toBe(SKIPPED_KILL_SWITCH_MARKER);
+    expect(r.last_error).not.toBe(SKIPPED_KILL_SWITCH_UNREADABLE_MARKER);
+    // og leseren ser en vanlig fullføring (ikke en hoppet dag, ikke et problem)
+    expect(await readSchedulerHealth(pool)).toEqual({ jobs_seen: 1, completed: 1, problems: [] });
   });
 
   it("feilet: last_error er feilteksten og completed_at er NULL (uendret feilhåndtering, aldri markøren)", async () => {
@@ -97,6 +116,37 @@ describe("SECFIX4 F5: scheduler_state etter en hoppet og en vanlig kjøring", ()
     await scheduler.markSkipped();
     expect(await rowOf("claimed-skip-job")).toMatchObject({ last_error: SKIPPED_KILL_SWITCH_MARKER, retry_after: null });
     expect(await new DailyScheduler(pool, "claimed-skip-job", 0).claimTodayRun()).toBeNull();
+  });
+
+  it("F-LOW-2 hoppet fordi bremsen ikke kunne leses: completed_at satt, EGEN markør, ett forsøk, ingen retry_after, og jobben kalles aldri på nytt samme dag (samme bokføring som «bremsen PÅ»)", async () => {
+    const { calls } = await runUntilDone("unreadable-skip-job", async () => ({ skipped: "kill_switch_unreadable" }));
+    expect(calls).toBe(1);
+    const r = await rowOf("unreadable-skip-job");
+    expect(r.completed_at).not.toBeNull();
+    expect(r.last_error).toBe(SKIPPED_KILL_SWITCH_UNREADABLE_MARKER);
+    expect(r.last_error).not.toBe(SKIPPED_KILL_SWITCH_MARKER);
+    expect(r).toMatchObject({ attempts: 1, retry_after: null });
+    expect(await new DailyScheduler(pool, "unreadable-skip-job", 0).claimTodayRun(), "ingen innhenting").toBeNull();
+  });
+
+  it("F-LOW-2: en rad som allerede er vanlig fullført overskrives aldri av en sen hoppet-skriving, heller ikke med markøren for ulesbar; og en åpen rad får akkurat den markøren årsaken sier", async () => {
+    const done = new DailyScheduler(pool, "late-unreadable-job", 0);
+    expect(await done.claimTodayRun()).not.toBeNull();
+    await done.markCompleted();
+    const before = await rowOf("late-unreadable-job");
+    await done.markSkipped("kill_switch_unreadable");
+    const after = await rowOf("late-unreadable-job");
+    expect(after.last_error).toBeNull();
+    expect(after.completed_at?.getTime()).toBe(before.completed_at?.getTime());
+
+    const open = new DailyScheduler(pool, "open-unreadable-job", 0);
+    expect(await open.claimTodayRun()).not.toBeNull();
+    await open.markSkipped("kill_switch_unreadable");
+    expect(await rowOf("open-unreadable-job")).toMatchObject({ last_error: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, retry_after: null });
+    const active = new DailyScheduler(pool, "open-active-job", 0);
+    expect(await active.claimTodayRun()).not.toBeNull();
+    await active.markSkipped("kill_switch");
+    expect(await rowOf("open-active-job")).toMatchObject({ last_error: SKIPPED_KILL_SWITCH_MARKER, retry_after: null });
   });
 });
 
@@ -164,5 +214,51 @@ describe("SECFIX4 F5: helse-leseren viser en hoppet kjøring som hoppet, aldri s
     expect(text).toContain("2026-12-16");
     expect(text).toContain("nødbrems");
     expect(text).toContain("ikke en feil");
+  });
+
+  it("F-LOW-2: en rad hoppet fordi bremsen ikke kunne leses gir `skipped` med årsaken «kill_switch_unreadable»; den er aldri et problem og telles ikke som fullført", async () => {
+    await insert("stripe-payment-sync", { completed: true, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
+    expect(await readSchedulerHealth(pool)).toEqual({
+      jobs_seen: 1, completed: 0, problems: [], skipped: [{ job_name: "stripe-payment-sync", run_date: await today(), reason: "kill_switch_unreadable" }]
+    });
+  });
+
+  it("F-LOW-2: begge markørene side om side med en kjørt og en feilet jobb: hver i sin kategori, årsaken følger jobben, og listen er sortert på jobbnavn", async () => {
+    await insert("wallester-sweep", { completed: true, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
+    await insert("neonomics-sweep", { completed: true, lastError: SKIPPED_KILL_SWITCH_MARKER });
+    await insert("memory-profile-sweep", { completed: true, lastError: null });
+    await insert("vipps-payment-sync", { completed: false, lastError: "vipps nede", attempts: 4, retryInMinutes: -5 });
+    const health = await readSchedulerHealth(pool);
+    expect(health.jobs_seen).toBe(4);
+    expect(health.completed).toBe(1);
+    expect(health.problems.map((p) => [p.job_name, p.kind])).toEqual([["vipps-payment-sync", "gave_up"]]);
+    expect(health.skipped?.map((s) => [s.job_name, s.reason])).toEqual([["neonomics-sweep", "kill_switch"], ["wallester-sweep", "kill_switch_unreadable"]]);
+  });
+
+  it("F-LOW-2: kun completed_at + markør er en hoppet dag: en rad som ikke er fullført (kjører nå) med markørteksten i last_error vises hverken som hoppet, fullført eller problem", async () => {
+    await insert("daily-brief", { completed: false, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
+    await insert("memory-profile-sweep", { completed: false, lastError: SKIPPED_KILL_SWITCH_MARKER });
+    const health = await readSchedulerHealth(pool);
+    expect(health).toEqual({ jobs_seen: 2, completed: 0, problems: [] });
+    expect("skipped" in health).toBe(false);
+  });
+
+  it("F-LOW-2: markøren for ulesbar leses aldri som feil: en fullført rad med den klassifiseres ikke (null, heller ikke fra en tidligere dag), og morgenbriefen tar den ikke med", async () => {
+    const row = { job_name: "x", run_date: "2026-01-01", attempts: 1, completed_at: new Date(), retry_after: null, last_error: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, past_day: false, claim_stale: true };
+    expect(classifySchedulerRow(row)).toBeNull();
+    expect(classifySchedulerRow({ ...row, past_day: true })).toBeNull();
+    await insert("memory-reembed-sweep", { completed: true, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER });
+    await insert("vipps-payment-sync", { completed: false, lastError: "vipps nede", attempts: 4, retryInMinutes: -5 });
+    const items = await schedulerSource(pool, () => true).collect({ tenant_id: "t", person_id: "p" } as unknown as IdentityContext);
+    expect(items.map((i) => i.ref.split(":")[0])).toEqual(["vipps-payment-sync"]);
+  });
+
+  it("F-LOW-2 describeSchedulerSkip: «bremsen kunne ikke leses» har egen tekst (jobb, dato, ikke en feil, ikke innhentet) og påstår IKKE at bremsen var på; teksten for «PÅ» er uendret og sier ikke «ikke kunne leses»", () => {
+    const unreadable = describeSchedulerSkip({ job_name: "stripe-payment-sync", run_date: "2026-12-16", reason: "kill_switch_unreadable" });
+    for (const part of ["stripe-payment-sync", "2026-12-16", "nødbremsen ikke kunne leses", "ikke en feil", "kjøres ikke igjen automatisk"]) expect(unreadable, part).toContain(part);
+    expect(unreadable).not.toContain("av nødbremsen");
+    const on = describeSchedulerSkip({ job_name: "stripe-payment-sync", run_date: "2026-12-16", reason: "kill_switch" });
+    expect(on).toContain("av nødbremsen");
+    expect(on).not.toContain("ikke kunne leses");
   });
 });

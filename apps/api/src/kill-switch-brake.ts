@@ -24,8 +24,8 @@ import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
  *      Lesingen har alltid en frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
  *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen, og avslaget venter høyst `BRAKE_AUDIT_DEADLINE_MS` på revisjonsraden.
  *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
- *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen bokføres som utført og får aldri nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). Kjøringen tas ikke igjen
- *      før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
+ *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen avsluttes uten nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). En DAGLIG sveip (`underBrakeDaily`) bokføres som HOPPET OVER
+ *      med en fast markør i `scheduler_state` (bremsen PÅ eller bremsen ulesbar, to markører), ikke som en vanlig fullføring. Kjøringen tas ikke igjen før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
  */
 export const ROUTE_CLASSES = ["effect", "config", "stop", "read", "guarded", "inbound", "exempt"] as const;
 export type RouteClass = (typeof ROUTE_CLASSES)[number];
@@ -317,36 +317,52 @@ export function withBrakeMarker<T>(res: ServerResponse, body: T): T {
 
 const lastSkipLog = new Map<string, number>();
 
-/**
- * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
- * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid; en kjøring som faktisk kjører nullstiller demperen, så en ny pause logges på nytt). Feil fra `run` forplanter seg uendret.
- * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`): en daglig sveip som ble hoppet over skal ikke se ut som en vanlig fullføring (`skippedUnlessRan`, `DailyScheduler.start`). Intervall- og kick-jobbene ignorerer svaret.
- */
-export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
+/** Hvorfor en planlagt kjøring ble hoppet over: bremsen var PÅ, eller den kunne ikke leses (fail closed). Samme to årsaker som avslaget på en rute og `reason` i hopp-loggen. */
+export type BrakeSkipReason = BrakeRefusalReason;
+
+/** Felles kjerne for `underBrake` og `underBrakeDaily`: `undefined` = jobben KJØRTE, ellers årsaken til hoppet. Loggen og demperen er de samme for begge. */
+async function runUnderBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number }): Promise<BrakeSkipReason | undefined> {
   const state = await readBrakeState(brake, options.readTimeoutMs);
   if (state === "off") {
     lastSkipLog.delete(job); // en jobb som kjører avslutter pausen: en NY pause innenfor demperens vindu skal logges på nytt, ikke ties
     await run();
-    return true;
+    return undefined;
   }
+  const reason: BrakeSkipReason = state === "active" ? "kill_switch_active" : "kill_switch_unreadable";
   const now = Date.now();
   const every = options.logEveryMs ?? 0;
   const last = lastSkipLog.get(job);
-  if (every > 0 && last !== undefined && now - last < every) return false;
+  if (every > 0 && last !== undefined && now - last < every) return reason;
   lastSkipLog.set(job, now);
-  console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" }));
-  return false;
+  console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason }));
+  return reason;
 }
 
 /**
- * Utfallet en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`, se `SKIPPED_KILL_SWITCH_MARKER`), ikke som en vanlig fullføring og ikke
- * som en feil; en jobb som kjørte gir `undefined` som før. Ingen automatisk innhenting: neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet.
+ * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
+ * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid; en kjøring som faktisk kjører nullstiller demperen, så en ny pause logges på nytt). Feil fra `run` forplanter seg uendret.
+ * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`). De daglige sveipene bruker `underBrakeDaily` i stedet, som også sier HVORFOR (en hoppet dag skal ikke se ut som en vanlig fullføring). Intervall- og kick-jobbene ignorerer svaret.
+ */
+export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
+  return (await runUnderBrake(brake, job, run, options)) === undefined;
+}
+
+/**
+ * Utfallene en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`), ikke som en vanlig fullføring og ikke som en feil; en jobb som
+ * kjørte gir `undefined` som før. `SKIPPED_BY_BRAKE`: bremsen var PÅ (`SKIPPED_KILL_SWITCH_MARKER`). `SKIPPED_BY_UNREADABLE_BRAKE` (WP-SECFIX4b, F-LOW-2): bremsen kunne ikke leses (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`).
+ * Begge betyr det samme for driften: hoppet over og IKKE innhentet (neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet); forskjellen er kun hva eieren får se.
  */
 export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const });
+export const SKIPPED_BY_UNREADABLE_BRAKE = Object.freeze({ skipped: "kill_switch_unreadable" as const });
 
-/** `underBrake(...).then(skippedUnlessRan)`: oversetter «kjørte» til vanlig fullføring og «hoppet» til `SKIPPED_BY_BRAKE`. */
-export function skippedUnlessRan(ran: boolean): typeof SKIPPED_BY_BRAKE | undefined {
-  return ran ? undefined : SKIPPED_BY_BRAKE;
+/**
+ * Den daglige sveipens utgave av `underBrake`: `DailyScheduler.start(() => underBrakeDaily(killSwitch, "<jobb>", () => ...))`. Samme lesing, samme fail closed, samme logg og samme demper som `underBrake` (felles kjerne), men svaret er
+ * utfallet scheduleren forstår: `undefined` når jobben KJØRTE, `SKIPPED_BY_BRAKE` når bremsen var PÅ, `SKIPPED_BY_UNREADABLE_BRAKE` når den ikke kunne leses. Feil fra `run` forplanter seg uendret (da bokfører scheduleren et feilet forsøk som før).
+ */
+export async function underBrakeDaily(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<typeof SKIPPED_BY_BRAKE | typeof SKIPPED_BY_UNREADABLE_BRAKE | undefined> {
+  const skipped = await runUnderBrake(brake, job, run, options);
+  if (skipped === undefined) return undefined;
+  return skipped === "kill_switch_active" ? SKIPPED_BY_BRAKE : SKIPPED_BY_UNREADABLE_BRAKE;
 }
 
 /** Dreneringen av oppgavekøen (`setInterval` hvert 2. sekund i `main.ts` kun med `JARVIS_API_DRAINS_EXECUTIVE=true`, og alltid i `worker-main.ts`): jobbnavnet i hopp-loggen og demperen for den (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). Registeret har én oppføring per prosess (`executive-drain` i api, `worker-executive-drain` i worker); loggen bruker samme navn. */
