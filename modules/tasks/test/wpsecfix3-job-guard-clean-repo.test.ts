@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -213,31 +213,50 @@ function observed(inner: SandboxRunner, before: (command: string, args: string[]
 }
 const isFetch = (args: readonly string[]): boolean => args.includes("fetch");
 
+/** Sletter et objekt i arbeidskopien og gjør den til en promisor-kopi der adressen er et program (`marker` skrives hver gang det kjøres). */
+const promisorSabotage = (marker: string): string => [
+  "set -e",
+  "blob=$(git rev-parse HEAD:README.md)",
+  "obj=.git/objects/$(echo \"$blob\" | cut -c1-2)/$(echo \"$blob\" | cut -c3-)",
+  "test -f \"$obj\"",
+  "rm -f \"$obj\"",
+  "git config core.repositoryformatversion 1",
+  "git config extensions.partialClone evil",
+  `printf '#!/bin/sh\\necho ran >> ${marker}\\nexit 1\\n' > .git/evil.sh`,
+  "chmod +x .git/evil.sh",
+  "git config remote.evil.url \"ext::$PWD/.git/evil.sh\"", // `ext::` deler kommandoen på mellomrom og tolker ikke hermetegn: programmet må være en fil
+  "git config remote.evil.promisor true",
+  "git config protocol.ext.allow always"
+].join("\n");
+/** Sandboxens miljø slår på henting av manglende objekter igjen (`GIT_NO_LAZY_FETCH=0`), slik en git uten den innebygde sperren i `upload-pack` oppfører seg: da må uthentingens egne verdier stoppe den. */
+const lazyFetchAllowed = (inner: SandboxRunner): SandboxRunner => ({ name: "lazy-fetch-allowed", create: (env, meta) => inner.create({ ...env, GIT_NO_LAZY_FETCH: "0" }, meta) });
+
+describe("kontroll: en uherdet git kjører programmet i promisor-oppsettet", () => {
+  it("uten uthentingens verdier kjøres programmet når objektet mangler", () => {
+    const work = tempDir("lazy-control");
+    const marker = join(tempDir("lazy-control-marker"), "ran");
+    const env = { PATH: process.env["PATH"] ?? "", HOME: work, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "0", ...IDENTITY };
+    const script = ["git init -q .", "echo x > README.md", "git add -A", "git commit -qm base", promisorSabotage(marker), "git init -q --bare ../kopi.git", "git --git-dir=../kopi.git fetch -q \"$PWD\" HEAD:refs/heads/x || true"].join("\n");
+    mkdirSync(join(work, "repo"));
+    const r = spawnSync("sh", ["-c", script], { cwd: join(work, "repo"), env, encoding: "utf8", timeout: 30_000 });
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  }, 60_000);
+});
+
 describe.each(LOCAL_MODES)("kjøremodus $mode: mangler et objekt i arbeidskopien, hentes det aldri over nettet - jobben stopper lukket", ({ inner }) => {
-  it("promisor-oppsett med et program som adresse: programmet kjøres ikke, og ingenting pushes", async () => {
+  it("promisor-oppsett med et program som adresse (også når git ellers ville hentet): programmet kjøres ikke, og ingenting pushes", async () => {
     const origin = makeOrigin(true);
     const marker = join(tempDir("lazy"), "ran");
     let sabotaged = false;
-    const sabotage = [
-      "set -e",
-      "blob=$(git rev-parse HEAD:README.md)",
-      "obj=.git/objects/$(echo \"$blob\" | cut -c1-2)/$(echo \"$blob\" | cut -c3-)",
-      "test -f \"$obj\"",
-      "rm -f \"$obj\"",
-      "git config core.repositoryformatversion 1",
-      "git config extensions.partialClone evil",
-      `git config remote.evil.url "ext::sh -c 'echo ran >> ${marker}; exit 1'"`,
-      "git config remote.evil.promisor true",
-      "git config protocol.ext.allow always"
-    ].join("\n");
     const harness = setup({
       agent: new ScriptAgent(), origin, credential: { value: makeKey() },
-      inner: observed(inner(), (_command, args, workdir) => {
+      inner: lazyFetchAllowed(observed(inner(), (_command, args, workdir) => {
         if (!isFetch(args) || sabotaged) return;
         sabotaged = true;
-        const r = spawnSync("sh", ["-c", sabotage], { cwd: workdir, encoding: "utf8" });
+        const r = spawnSync("sh", ["-c", promisorSabotage(marker)], { cwd: workdir, encoding: "utf8" });
         expect(r.status, r.stderr).toBe(0);
-      })
+      }))
     });
     await expectStopped(harness, origin, claimed(), [], /^secret_scan_incomplete$/);
     expect(sabotaged).toBe(true);

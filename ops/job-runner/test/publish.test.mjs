@@ -526,6 +526,15 @@ describe("H: bundle-trinnene (A-F10: mutanter M10, M46)", () => {
     expect(pub.json).toMatchObject({ error: "bundle_create_failed", detail: "fatal: noe gikk galt" });
   });
 
+  it("bare linjer som BEGYNNER med `hint:` fjernes: en feillinje som inneholder teksten midt i beholdes hel", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    const stderr = "hint: et råd\nfatal: ukjent nøkkel hint: i konfigurasjonen\n";
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") ? { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) } : undefined);
+    const pub = await publish(h, job.job_id);
+    expect(pub.json).toMatchObject({ error: "bundle_create_failed", detail: "fatal: ukjent nøkkel hint: i konfigurasjonen" });
+  });
+
   it("M10: SHA-en som faktisk ble hentet MÅ være den headeren lovet - avviker den, avvises bundlen (head_does_not_match_header) selv om fetch og fsck gikk bra", async () => {
     const h = await harness();
     const job = await h.createJob();
