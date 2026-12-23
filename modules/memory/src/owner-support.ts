@@ -40,7 +40,7 @@ export interface SupportOptions {
 export interface FieldOptions {
   /** Hvert tall og tallord, uansett lengde, må være eierens (som i innholdet med strenge tall). */
   strictNumbers?: boolean;
-  /** Hvert ledd (delt på ikke-bokstaver) må stå i eierens tekst: fire tegn eller mer som delstreng, kortere ledd som helt ord. */
+  /** Hvert ledd (delt på ikke-bokstaver) må være et helt ord i eierens tekst, eller en bøyd form av det. */
   words?: boolean;
 }
 
@@ -83,7 +83,11 @@ const NORWEGIAN_NUMBERS: readonly string[] = [
   "første", "fyrste", "tredje", "fjerde", "femte", "sjette", "sjuende", "syvende", "åttende", "niende", "tiende", "ellevte", "tolvte",
   "trettende", "fjortende", "femtende", "sekstende", "syttende", "attende", "nittende", "tjuende", "tyvende", "trettiende", "tredevte",
   "førtiende", "femtiende", "sekstiende", "syttiende", "åttiende", "nittiende", "hundrede", "tusende", "hundreder", "tusener",
-  "hundrevis", "tusenvis"
+  "hundrevis", "tusenvis",
+  // nynorsk
+  "tridje", "trettan", "fjortan", "femtan", "sekstan", "syttan", "attan", "nittan", "tjuge", "hundrad", "hundrar", "tusund", "millionar", "milliardar",
+  "sjuande", "åttande", "niande", "tiande", "trettande", "fjortande", "femtande", "sekstande", "syttande", "attande", "nittande", "tjuande",
+  "tjugande", "trettiande", "førtiande", "femtiande", "sekstiande", "syttiande", "åttiande", "nittiande", "hundrade", "tusande"
 ];
 const ENGLISH_NUMBERS: readonly string[] = [
   "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
@@ -93,13 +97,17 @@ const ENGLISH_NUMBERS: readonly string[] = [
   "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth", "hundredth", "thousandth"
 ];
 
-/** Sant når ordet er satt sammen av leddene (lineær gjennomgang: et regulært uttrykk med alternativer ville vært eksponentielt). */
+/** Sant når ordet er satt sammen av leddene, også med «og» mellom to ledd (lineær gjennomgang: et regulært uttrykk med alternativer ville vært eksponentielt). */
 function spelledBy(word: string, parts: readonly string[]): boolean {
   const reached = new Array<boolean>(word.length + 1).fill(false);
   reached[0] = true;
   for (let i = 0; i < word.length; i += 1) {
     if (!reached[i]) continue;
-    for (const part of parts) if (word.startsWith(part, i)) reached[i + part.length] = true;
+    const joined = i > 0 && word.startsWith("og", i) ? i + 2 : -1;
+    for (const part of parts) {
+      if (word.startsWith(part, i)) reached[i + part.length] = true;
+      if (joined >= 0 && word.startsWith(part, joined)) reached[joined + part.length] = true;
+    }
   }
   return reached[word.length] === true;
 }
@@ -126,7 +134,15 @@ const FOREIGN_NUMERAL = /(?![0-9])\p{N}/u;
 
 const canonical = (text: string): string => text.normalize("NFKC").replace(EVERY_INVISIBLE, "");
 
+/**
+ * NFKC sorterer kombinerende tegn og blir kvadratisk på lange løp. Mer enn 30 på rad (Unicodes grense for strømsikker tekst) avvises før
+ * normalisering; U+FF9E og U+FF9F blir kombinerende i NFKC, og usynlige tegn bryter ikke løpet.
+ */
+const FLOOD = /[\p{M}\uFF9E\uFF9F]{31}/u;
+const flooded = (text: string): boolean => FLOOD.test(text.replace(EVERY_INVISIBLE, ""));
+
 function conceals(text: string): boolean {
+  if (flooded(text)) return true;
   const normalized = text.normalize("NFKC");
   return INVISIBLE.test(normalized) || FOREIGN_NUMERAL.test(normalized);
 }
@@ -352,23 +368,45 @@ function valueOf(run: string): string {
 /** Et tall slik det står, med tusengrupper og desimaltegn. */
 const NUMBER_TOKEN = /\d{1,3}(?:[ .]\d{3})+(?!\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?/g;
 
-/** Minus rett foran tallet: «minus 5», «−5» eller en strek som ikke er en bindestrek eller et intervall («9-15», «12.–14.», «10 %-15 %»). */
-const isNegated = (head: string): boolean =>
-  /(?<![\p{L}\p{N}])minus ?$/iu.test(head) || /(?<!\d ?)\u2212 ?$/u.test(head) || /(?<![\p{L}\p{N}%]|\d[ .])[-‐‑‒–]$/u.test(head);
+/** Minus rett foran tallet: «minus 5», «−5», «➖5» eller en strek som ikke er en bindestrek eller et intervall («9-15», «12.–14.», «10 %-15 %»). */
+const TIGHT_MINUS: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])minus ?$/iu,
+  /(?<!\d ?)[\u2212\u2796] ?$/u,
+  /(?<![\p{L}\p{N}%‰‱]|\d[ .])[-‐‑‒–—―]$/u
+];
+/**
+ * «- 5» kan være et fortegn eller en tankestrek: i innholdet må fortegnet stå hos eieren, men i eierens tekst regnes det ikke som at tallet bare
+ * er skrevet med minus. Lange tankestreker med mellomrom («– 5») er vanlig tegnsetting og teller ikke.
+ */
+const SPACED_MINUS = /(?<![\p{N}%‰‱] ?)(?<!\p{L})[-‐‑] $/u;
 
-/** Hvert tall i teksten med minus, prosent (tegn eller ord) og valutategn rett ved. */
-function markedNumbers(text: string): Array<{ value: string; marks: string[] }> {
+/** Prosenttegn (også de arabiske variantene, som NFKC beholder). */
+const PERCENT_SIGNS: Readonly<Record<string, string>> = { "%": "%", "‰": "‰", "‱": "‱", "\u066a": "%", "\u0609": "‰", "\u060a": "‱" };
+
+/** Prosent etter tallet (tegn eller ord) eller tegnet foran («%50», men ikke prosenten som hører til tallet før). */
+function percentOf(head: string, tail: string): string | undefined {
+  const sign = /^ ?([%‰‱\u066a\u0609\u060a])/u.exec(tail)?.[1] ?? /(?<![\p{N}] ?)([%‰‱\u066a\u0609\u060a]) ?$/u.exec(head)?.[1];
+  if (sign !== undefined) return PERCENT_SIGNS[sign];
+  if (/^ ?(?:prosent|percent|pct|pst)(?!\p{L})/iu.test(tail)) return "%";
+  return /^ ?promille(?!\p{L})/iu.test(tail) ? "‰" : undefined;
+}
+
+/** Hvert tall i teksten med minus, prosent (tegn eller ord) og valutategn rett ved. `spaced`: minuset er bare en strek med mellomrom. */
+function markedNumbers(text: string): Array<{ value: string; marks: string[]; spaced: boolean }> {
   return [...text.matchAll(NUMBER_TOKEN)].map((match) => {
-    const head = text.slice(Math.max(0, match.index - 8), match.index);
+    const head = text.slice(Math.max(0, match.index - 10), match.index);
     const tail = text.slice(match.index + match[0].length, match.index + match[0].length + 10);
     const marks: string[] = [];
-    if (isNegated(head)) marks.push("-");
-    const percent = /^ ?([%‰‱])/u.exec(tail)?.[1]
-      ?? (/^ ?(?:prosent|percent|pct)(?!\p{L})/iu.test(tail) ? "%" : /^ ?promille(?!\p{L})/iu.test(tail) ? "‰" : undefined);
+    // Et valutategn kan stå mellom fortegnet og tallet («-€100») og foran fortegnet («€-100»).
+    const sign = head.replace(/\p{Sc} ?$/u, "");
+    const tight = TIGHT_MINUS.some((pattern) => pattern.test(sign));
+    const spaced = !tight && SPACED_MINUS.test(sign);
+    if (tight || spaced) marks.push("-");
+    const percent = percentOf(head, tail);
     if (percent !== undefined) marks.push(percent);
-    const currency = /(\p{Sc}) ?$/u.exec(head)?.[1] ?? /^ ?(\p{Sc})/u.exec(tail)?.[1];
+    const currency = /(\p{Sc}) ?(?:[-‐‑‒–—―\u2212\u2796] ?)?$/u.exec(head)?.[1] ?? /^ ?(\p{Sc})/u.exec(tail)?.[1];
     if (currency !== undefined) marks.push(currency);
-    return { value: valueOf(match[0]), marks };
+    return { value: valueOf(match[0]), marks, spaced };
   });
 }
 
@@ -436,15 +474,20 @@ function numberFacts(text: string): Pick<Evidence, "values" | "times" | "dates">
   return { values, times, dates };
 }
 
+/** Hevet eller senket tegn rett etter en bokstav (m², CO₂): en enhet eller formel, ikke et selvstendig tall-tegn. */
+const ATTACHED_SCRIPT = /^\p{L}[\u00b2\u00b3\u00b9\u2070\u2074-\u2079\u2080-\u2089]+$/u;
+
 function readOwner(ownerText: string): Evidence {
   const visible = ownerText.replace(EVERY_INVISIBLE, "");
   const text = canonical(ownerText);
   const lower = text.toLowerCase();
   const words = allWords(text);
-  const numberText = collapse(canonical(separateCompat(visible)));
+  const compat = compatRuns(visible);
+  // Et selvstendig tall-tegn eller en brøk eieren skrev («½», «2½», «10²») er ingen av sifrene 1, 2 eller 10: det tas ut før tallene leses.
+  const numberText = collapse(canonical(separateCompat(withoutRuns(visible, compat.filter((run) => !ATTACHED_SCRIPT.test(run.key))))));
   const signed = markedNumbers(withoutEmails(numberText).replace(LINK, " x "));
   const marked = new Set(signed.flatMap((n) => n.marks.map((mark) => `${mark}${n.value}`)));
-  const unsigned = new Set(signed.filter((n) => !n.marks.includes("-")).map((n) => n.value));
+  const unsigned = new Set(signed.filter((n) => !n.marks.includes("-") || n.spaced).map((n) => n.value));
   return {
     lower,
     words: new Set(words),
@@ -453,7 +496,7 @@ function readOwner(ownerText: string): Evidence {
     negations: negationsIn(text),
     emails: new Set(emailsIn(text).map((mail) => mail.address.toLowerCase())),
     links: new Set((withoutEmails(text).match(LINK) ?? []).map(canonicalLink)),
-    compat: new Set(compatRuns(visible).map((run) => run.key)),
+    compat: new Set(compat.map((run) => run.key)),
     runs: new Set([...(numberText.match(DIGIT_RUN) ?? []), ...(numberText.match(SEPARATED_RUN) ?? [])].map(literalKey)),
     marked,
     onlyNegated: new Set(signed.filter((n) => n.marks.includes("-") && !unsigned.has(n.value)).map((n) => n.value)),
@@ -511,6 +554,24 @@ function literalsSupported(content: string, owner: Evidence, strict: boolean): b
   return numbersSupported(rest, owner, strict);
 }
 
+/** Endelser som gjør et ord til en annen form av det samme (bøyning); et ord med en annen rest («bankkortet») er et annet ord. */
+const INFLECTIONS: readonly string[] = ["a", "e", "n", "r", "s", "t", "en", "et", "er", "ar", "es", "ne", "na", "ns", "ts", "ene", "ane", "ens", "ets", "ers", "ars", "enes", "anes"];
+
+/**
+ * Leddet er et ord eieren skrev, eller en bøyd form: det ene er det andre pluss en kjent endelse (stamme på minst tre tegn), eller begge er
+ * samme stamme (minst fire tegn, så «bare» aldri blir «barn») med hver sin endelse («fakturaer», «fakturaene»).
+ */
+function hasForm(words: ReadonlySet<string>, segment: string): boolean {
+  if (words.has(segment)) return true;
+  if (segment.length < 3) return false;
+  if (INFLECTIONS.some((end) => words.has(segment + end))) return true;
+  return INFLECTIONS.some((end) => {
+    if (!segment.endsWith(end)) return false;
+    const stem = segment.slice(0, -end.length);
+    return (stem.length >= 3 && words.has(stem)) || (stem.length >= 4 && INFLECTIONS.some((other) => words.has(stem + other)));
+  });
+}
+
 /** Hvert ledd i et emne eller tidsuttrykk står i eierens tekst (se `FieldOptions.words`). */
 const segmentsSupported = (value: string, owner: Evidence): boolean =>
   value
@@ -518,10 +579,10 @@ const segmentsSupported = (value: string, owner: Evidence): boolean =>
     .toLowerCase()
     .split(/[^\p{L}]+/u)
     .filter((s) => s.length > 0)
-    .every((s) => SUBJECT_NAMESPACE.has(s) || (s.length >= 4 ? owner.lower.includes(s) : owner.words.has(s)));
+    .every((s) => SUBJECT_NAMESPACE.has(s) || hasForm(owner.words, s));
 
 export function ownerSupport(ownerText: string): OwnerSupport {
-  if (typeof ownerText !== "string") return { supports: () => false, field: () => false };
+  if (typeof ownerText !== "string" || flooded(ownerText)) return { supports: () => false, field: () => false };
   const owner = readOwner(ownerText);
   return {
     /**

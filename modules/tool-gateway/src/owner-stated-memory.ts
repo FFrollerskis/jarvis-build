@@ -82,6 +82,7 @@ export function ownerStatedMemory(
   return {
     subject: ownerStatedSubject(userMessage!, subject, stored, turn),
     content: stored,
-    sensitivity_floor: itemSensitivity(space, { subject, content })
+    // Emnet er ikke begrenset før gatewayens skjema: klipp det, så klassifiseringen (NFKC) har en fast øvre grense.
+    sensitivity_floor: itemSensitivity(space, { subject: subject.slice(0, 400), content })
   };
 }

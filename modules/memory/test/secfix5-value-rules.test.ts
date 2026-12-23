@@ -66,6 +66,25 @@ describe("tall-tegn NFKC gjør om til sifre (hevet, senket, ringet, matematisk, 
     expect(missed).toEqual([]);
   });
 
+  it.each([
+    ["halv liter er ikke to", `${cp(0xbd)} liter melk`, "2 liter melk"], ["halv liter er ikke én", `${cp(0xbd)} liter melk`, "1 liter melk"],
+    ["to og en halv er ikke to", `2${cp(0xbd)} liter melk`, "2 liter melk"], ["10 i annen er ikke 10", `10${cp(0xb2)} liter melk`, "10 liter melk"],
+    ["10 i sjette er ikke 10", `10${sup6} liter melk`, "10 liter melk"]
+  ])("et tall-tegn eieren skrev gir ikke sifrene i det (%s)", (_name, said, proposed) => {
+    const owner = `husk at vi trenger ${said}`;
+    for (const check of [strict, numbers]) {
+      expect(check(`Vi trenger ${proposed}`, owner)).toBe(false);
+      expect(check(`Vi trenger ${said}`, owner)).toBe(true);
+    }
+  });
+
+  it("et hevet tegn rett etter en bokstav er fortsatt en enhet", () => {
+    for (const check of [strict, numbers]) {
+      expect(check("Hytta er på 50 m2", `husk at hytta er på 50 m${cp(0xb2)}`)).toBe(true);
+      expect(check("Vi måler CO2 i stua", `husk at vi måler CO${cp(0x2082)} i stua`)).toBe(true);
+    }
+  });
+
   it("eierens «10 opphøyd i 6» blir aldri tallet 106", () => {
     const written = `husk at verdien er 10${sup6}`;
     expect(numbers("Verdien er 106", written)).toBe(false);
@@ -92,9 +111,19 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
     expect(neutralSubject("Noe annet")).not.toBe(neutralSubject(content));
   });
 
-  it("ledd eieren skrev står: fire tegn eller mer som delstreng, kortere som helt ord; ordene for eieren selv trenger ikke stå", () => {
-    for (const subject of ["eieren.fakturaer.nordlys", "tobias.regnskap", "bruker.betales", "nordlys.fra"]) expect(stored(subject, true), subject).toBe(subject);
+  it("ledd eieren skrev står: hele ord eller en bøyning; ordene for eieren selv trenger ikke stå", () => {
+    for (const subject of ["eieren.fakturaer.nordlys", "bruker.betales", "nordlys.fra", "faktura.regnskapet", "fakturaene.nordlys"]) expect(stored(subject, true), subject).toBe(subject);
     for (const subject of ["nordlys.ond", "fakturaer.ny", "nordlys.betaling"]) expect(stored(subject, true), subject).toBe(neutralSubject(content));
+  });
+
+  it("en del av et lengre ord er ikke ordet: et annet faktums emne kan ikke tas over med en delstreng", () => {
+    const owner = "husk at bankkortet ligger hos husmoren";
+    const content = "Bankkortet ligger hos husmoren";
+    const subjectOf = (subject: string): string => ownerStatedSubject(owner, subject, content, { tainted: true });
+    for (const subject of ["bankkortet", "bankkort", "bankkortene", "husmor.bankkort", "ligger"]) expect(subjectOf(subject), subject).toBe(subject);
+    for (const subject of ["bank", "kort", "kortet", "hus", "ban.kortet", "lig", "moren"]) expect(subjectOf(subject), subject).toBe(neutralSubject(content));
+    // en kort stamme deles ikke: «bare» er ikke «barn»
+    expect(ownerStatedSubject("husk at det bare er kaffe", "barn", "Det bare er kaffe", { tainted: true })).toBe(neutralSubject("Det bare er kaffe"));
   });
 
   it("ren tur: ordene kontrolleres ikke, men verdiene gjør det", () => {
@@ -199,7 +228,9 @@ describe("streng modus: ordene for eieren selv teller ikke i andelen", () => {
 describe("tallord sammenlignes bare eksakt", () => {
   it.each([
     ["femti", "femtifem"], ["hundrefem", "hundre"], ["eight", "eighty"], ["eight", "eighteen"], ["seven", "seventy"], ["femte", "femten"],
-    ["tre", "tretti"], ["tusen", "tusener"], ["seksti", "sekstito"], ["femtiår", "femti"]
+    ["tre", "tretti"], ["tusen", "tusener"], ["seksti", "sekstito"], ["femtiår", "femti"],
+    ["hundreogfemti", "hundreogfem"], ["tusenogfemti", "tusenogfem"], ["femogtretti", "femogtre"], ["hundreogtjuefem", "hundreogtjue"],
+    ["tjugefem", "tjuge"], ["tjugandefem", "tjuge"], ["tusundogfemti", "tusundogfem"], ["hundradogfemti", "hundradogfem"], ["sjuande", "sju"]
   ])("«%s» dekker ikke «%s»", (said, proposed) => {
     const owner = `husk at antallet er ${said} stoler`;
     const content = `Antallet er ${proposed} stoler`;
@@ -270,7 +301,18 @@ describe("fortegn, prosent- og valutategn må stå hos eieren", () => {
     ["minus som ord etter tallet", "det er 18 grader i fryseren", "Det er 18 grader minus i fryseren"],
     ["minus som ord foran et tallord", "det er atten grader i fryseren", "Det er minus atten grader i fryseren"],
     ["valutategn lagt til", "prisen er 100", `Prisen er ${dollar}100`],
-    ["valutategn byttet", `prisen er ${dollar}100`, `Prisen er ${cp(0x20ac)}100`]
+    ["valutategn byttet", `prisen er ${dollar}100`, `Prisen er ${cp(0x20ac)}100`],
+    ["minus foran valutategnet", `prisen er ${cp(0x20ac)}100`, `Prisen er -${cp(0x20ac)}100`],
+    ["minustegn foran valutategnet", `prisen er ${dollar}100`, `Prisen er ${cp(0x2212)}${dollar}100`],
+    ["valutategn foran minus", "prisen er -100", `Prisen er ${cp(0x20ac)}-100`],
+    ["strek med mellomrom lagt til", "det er 18 grader", "Det er - 18 grader"],
+    ["lang strek lagt til", "det er 18 grader", `Det er ${cp(0x2014)}18 grader`],
+    ["tungt minustegn lagt til", "det er 18 grader", `Det er ${cp(0x2796)}18 grader`],
+    ["prosent foran tallet", "rabatten er 50", "Rabatten er %50"],
+    ["prosent foran tallet med mellomrom", "rabatten er 50", "Rabatten er % 50"],
+    ["arabisk prosenttegn", "rabatten er 50", `Rabatten er 50${cp(0x66a)}`],
+    ["arabisk promilletegn", "rabatten er 50", `Rabatten er 50${cp(0x609)}`],
+    ["forkortelsen pst", "rabatten er 50", "Rabatten er 50 pst"]
   ])("%s: avvist", (_name, said, content) => {
     expect(strict(content, `husk at ${said}`)).toBe(false);
     expect(numbers(content, `husk at ${said}`)).toBe(false);
@@ -288,8 +330,54 @@ describe("fortegn, prosent- og valutategn må stå hos eieren", () => {
     expect(numbers("Rabatten er 10 til 15 %", "husk at rabatten er 10 %-15 %")).toBe(true);
   });
 
+  it("tegnet eieren selv skrev godtas, og en tankestrek med mellomrom er tegnsetting", () => {
+    expect(numbers("Det er - 18 grader", "husk at det er - 18 grader")).toBe(true);
+    // en strek med mellomrom hos eieren kan også være tegnsetting: tallet uten fortegn er dekket
+    expect(numbers("Det er 18 grader", "husk at det er - 18 grader")).toBe(true);
+    expect(numbers("Rabatten er 50 %", "husk at rabatten er 50 pst")).toBe(true);
+    expect(numbers("Rabatten er %50", "husk at rabatten er %50")).toBe(true);
+    expect(numbers("Rabatten er 50 %", `husk at rabatten er 50${cp(0x66a)}`)).toBe(true);
+    expect(numbers(`Møtet ${cp(0x2013)} 3 personer`, "husk at møtet har 3 personer")).toBe(true);
+    expect(numbers(`Møtet har 3 personer ${cp(0x2014)} 4 stoler`, "husk at møtet har 3 personer og 4 stoler")).toBe(true);
+  });
+
+  it("prosenten til tallet før blir ikke fortegnet til tallet etter", () => {
+    for (const said of ["rabatten er 50% 60 dager", "rabatten er 50 % 60 dager"]) expect(numbers("Rabatten er %60 i dager", `husk at ${said}`)).toBe(false);
+    expect(numbers("Rabatten er %60 i dager", "husk at rabatten er %60 i dager")).toBe(true);
+  });
+
   it("ren tur er uendret", () => {
     expect(clean("Det er -18 grader", "husk at det er 18 grader")).toBe(true);
+  });
+});
+
+describe("lange løp av kombinerende tegn avvises før normalisering", () => {
+  const mark = cp(0x301);
+  const owner = (tail: string): string => `husk at kaffen er god ${tail}`;
+
+  it("30 på rad går gjennom, 31 gjør ikke det, verken i eierens tekst eller i innholdet", () => {
+    expect(strict("Kaffen er god", owner(`x${mark.repeat(30)}`))).toBe(true);
+    expect(strict("Kaffen er god", owner(`x${mark.repeat(31)}`))).toBe(false);
+    expect(strict(`Kaffen er god x${mark.repeat(31)}`, owner(""))).toBe(false);
+    expect(ownerStatedSubject("husk at kaffen er god", `kaffen${mark.repeat(31)}`, "Kaffen er god", { tainted: true })).toBe(neutralSubject("Kaffen er god"));
+  });
+
+  it.each([["halvbredde stemmemerker", cp(0xff9e)], ["med usynlige tegn mellom", `${mark}${cp(0x200b)}`], ["med skjøteforbyder mellom", `${mark}${cp(0x34f)}`]])(
+    "%s teller også", (_name, unit) => {
+      expect(strict("Kaffen er god", owner(`x${unit.repeat(31)}`))).toBe(false);
+    }
+  );
+
+  it("hvert tegn utenom kombinerende tegn som bare blir kombinerende tegn etter NFKD teller også", () => {
+    const found: number[] = [];
+    for (let code = 0x80; code <= 0x10ffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      const ch = cp(code);
+      if (/\p{M}/u.test(ch) || !/^\p{M}+$/u.test(ch.normalize("NFKD"))) continue;
+      found.push(code);
+      expect(strict("Kaffen er god", owner(`x${ch.repeat(31)}`)), code.toString(16)).toBe(false);
+    }
+    expect(found.length).toBeGreaterThan(0);
   });
 });
 

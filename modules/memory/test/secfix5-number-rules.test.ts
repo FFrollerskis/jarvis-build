@@ -140,8 +140,8 @@ describe("memory.propose: tall i emnet", () => {
 
   it("i en tainted tur (og uten taint-tilstand) byttes et emne med tall eieren ikke skrev; minnet avvises ikke av den grunn", () => {
     for (const tainted of [true, undefined]) {
-      expect(stored("nordlys.konto", tainted), String(tainted)).toBe("nordlys.konto");
-      for (const subject of ["nordlys.konto.43219876543", "nordlys.konto.12.34", `nordlys.konto${cp(0x200b)}`]) {
+      expect(stored("nordlys.kontonummer", tainted), String(tainted)).toBe("nordlys.kontonummer");
+      for (const subject of ["nordlys.kontonummer.43219876543", "nordlys.kontonummer.12.34", `nordlys.kontonummer${cp(0x200b)}`]) {
         expect(states(subject, tainted), subject).toBe(true);
         expect(stored(subject, tainted), subject).toMatch(/^utsagn\.[a-p]{12}$/);
       }
