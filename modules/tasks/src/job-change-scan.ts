@@ -12,7 +12,8 @@ import type { ExecResult } from "./sandbox.ts";
  *  - HEAD må stå på jobb-branchen: det er den som skannes og den som committes og pushes.
  *
  * Skanningen kjøres to ganger: før kodejobbens egen commit (indeksen og det agenten har committet, så en lekkasje stopper før commiten finnes) og etter den, mot den ENDELIGE commiten (`commitSha`). Den siste
- * leser området `baseSha..<commitSha>` på SHA, aldri HEAD eller indeksen: commit-objekter er uforanderlige, så det som skannes er nøyaktig det som pushes (kodejobben pusher `<sha>:refs/heads/<branch>`). Den ser også det
+ * leser området `baseSha..<commitSha>` på SHA, aldri HEAD eller indeksen. Selve commit-objektet kan ikke endres, og kodejobbens git-kall leser foreldrene fra objektene (`GIT_GRAPH_ENV`, `core.commitGraph=false`), så området som
+ * leses er det pushen sender (kodejobben pusher `<sha>:refs/heads/<branch>`; hva skanningen forutsetter om sandboxen står i runbooken WPSECFIX3, §4). Den ser også det
  * kodejobbens egen commit fikk med seg som skanningen før commit ikke leste (indeksen endret mellom skanning og commit, en ekstra forelder eller en annen forfatter fra en pågående sammenslåing eller cherry-pick).
  * I tillegg leses hvert commit-objekt i området som rå tekst (`scanCommitObjects`): hoder som vanlig utskrift ikke viser (signatur, ekstra hoder, koding) blir tekst vakten sammenligner med.
  *

@@ -20,7 +20,7 @@ const run = async (exec: CodingAgentExec, script: string): Promise<ExecResult> =
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F1 a: signering og kodingshode i kodejobbens egen commit", () => {
+describe("F1 a: kodejobbens egen commit er usignert og i UTF-8, uansett hva repoets konfig sier", () => {
   const origin = makeOrigin(true);
   /** Et signeringsprogram som skriver jobb-env-verdien som signatur, og repokonfig som ber om signering med det. */
   const SIGN_PROGRAM = [
@@ -83,7 +83,7 @@ describe("F1 a: signering og kodingshode i kodejobbens egen commit", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F1 b: indeksen endres etter skanningen og før kodejobbens commit", () => {
+describe("F1 b: det som pushes er skannet også etter at kodejobbens egen commit er laget", () => {
   const origin = makeOrigin(true);
   const states: Array<{ id: string; file: string; script: string }> = [
     { id: "en ny fil legges til", file: "LATE.txt", script: 'printf %s "$ANTHROPIC_API_KEY" > LATE.txt && git add -f LATE.txt' },
@@ -108,7 +108,7 @@ describe("F1 b: indeksen endres etter skanningen og før kodejobbens commit", ()
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-describe("F1 c: en pågående sammenslåing eller cherry-pick i .git: forelderen og forfatteren i den endelige commiten er skannet", () => {
+describe("F1 c: hver forelder og forfatteren i den endelige commiten er skannet", () => {
   const origin = makeOrigin(true);
   /** En commit uten branch (barn av HEAD) med `content` i en fil, og en pågående sammenslåing som peker på den; filen fjernes fra indeks og arbeidstre igjen. */
   const pendingMerge = (content: string): string => [
