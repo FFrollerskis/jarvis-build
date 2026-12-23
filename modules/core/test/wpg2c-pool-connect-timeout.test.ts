@@ -219,6 +219,8 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/connections-main.ts": "migrate",
     // WP-MC5b (K7): eier-CLI-en for det sanitert eksport-gatet (`ops/nas/sanitized-export.sh` -> `docker compose run migrate`; eksport i prod-stacken, innlasting i staging-stacken) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/sanitized-export-main.ts": "migrate",
+    // WP-EX0b: eier-CLI-en for ekspertregisteret (`ops/nas/expert-registry.sh` -> `docker compose run migrate`) lager en pool som RUNTIME-rollen (aldri admin: importen behandler ubetrodd pakketekst, så RLS og sperrene skal gjelde); den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/expert-registry-main.ts": "migrate",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
     "modules/core/src/db/migrator.ts": "migrate",

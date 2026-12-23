@@ -11,7 +11,7 @@ import { OUTCOME_LEDGER_FLAG, OUTCOME_LEDGER_JOB, OUTCOME_LEDGER_SWEEP_HOUR } fr
  * WP-EV11 punkt 8: KOBLINGEN er flagget og er minst mulig. Kildevakter (filene leses som tekst) som låser at:
  *  - `JARVIS_EV_OUTCOME_LEDGER` og `JARVIS_EV_OUTCOME_RETENTION_DAYS` står kun i api sitt manifest, i compose og i `.env.example` (kommentert, AV), og at flagget leses KUN i koblingen (aldri i `main.ts`, aldri i en annen kildefil);
  *  - `main.ts` har nøyaktig de tre tilleggene (bygging av koblingen, ÉN betinget spredning av seksjonen i `evolutionSourceDeps`, ÉN betinget jobb) og aldri importerer pakken direkte;
- *  - jobben er klassifisert (`MAINTENANCE_JOBS`) og ligger utenfor d442-mønsteret `run…ForAllTenants` (en metode på koblingen);
+ *  - jobben er klassifisert (`MAINTENANCE_JOBS`) og er fra WP-MC9a et ordinært `run…ForAllTenants`-sveip (`runOutcomeLedgerSweepForAllTenants`, sveipregisterets rad 24: d442-mønsteret og dens liste gjelder den);
  *  - `apps/worker`, `evolution-source.ts` og Evolusjon-senteret kjenner ikke lageret (seksjonen kommer inn kun via den eksisterende `extraSections`-kroken).
  * Kjøretidsbeviset (ekte Postgres, ekte komposisjon) er `wpev11-flow-db.test.ts`.
  */
@@ -96,13 +96,13 @@ describe("main.ts: nøyaktig tre tillegg, og AV er identisk med main", () => {
   it("koblingen bygges ÉN gang, rett etter tilkoblingsregisteret, med `pool`, `\"api\"` og `process.env` (samme form som de andre `…OrExit`)", () => {
     expect(MAIN.match(/outcomeLedgerOrExit\(/g)).toHaveLength(1);
     expect(MAIN).toMatch(/const connections = await connectionsOrExit\(pool, "api", process\.env\);\s*const outcomeLedger = await outcomeLedgerOrExit\(pool, "api", process\.env\);/);
-    expect(MAIN.match(/import \{ outcomeLedgerOrExit \} from "\.\/outcome-ledger-wiring\.ts";/g)).toHaveLength(1);
+    expect(MAIN.match(/import \{ outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants \} from "\.\/outcome-ledger-wiring\.ts";/g)).toHaveLength(1);
   });
 
   it("`main.ts` importerer aldri pakken (verken lese- eller skrive-flaten) og bruker kun disse fem forekomstene av `outcomeLedger`", () => {
     expect(MAIN).not.toMatch(/@jarvis\/outcome-ledger/);
     expect(MAIN).not.toMatch(/OutcomeRecorder|PgOutcomeLedgerReader|runOutcomeRetention|projectTenant/);
-    // const + (betingelse og verdi i spredningen) + `enabled` + `runSweep`
+    // const + (betingelse og verdi i spredningen) + `enabled` + `sweep` (fra WP-MC9a: jobben får `outcomeLedger.sweep`, ikke metoden `runSweep`)
     expect(MAIN.match(/\boutcomeLedger\b/g)).toHaveLength(5);
   });
 
@@ -114,12 +114,12 @@ describe("main.ts: nøyaktig tre tillegg, og AV er identisk med main", () => {
     expect(block.match(/\.\.\.\(/g)?.length).toBeGreaterThanOrEqual(4);
   });
 
-  it("jobben registreres KUN med flagget PÅ, fast kl. 05, og kalles som en metode (ikke et `run…ForAllTenants`-sveip: d442-mønsteret og dens liste er urørt)", () => {
+  it("jobben registreres KUN med flagget PÅ, fast kl. 05, og kalles som sveipet `runOutcomeLedgerSweepForAllTenants` (WP-MC9a: et ordinært `run…ForAllTenants` med registerrad 24; d442-mønsteret og dens liste gjelder den, og metoden `runSweep` kalles ikke fra `main.ts`)", () => {
     const registrations = MAIN.match(/new DailyScheduler\(pool, "evolution-outcome-ledger-sweep", 5\)/g);
     expect(registrations).toHaveLength(1);
-    expect(MAIN).toMatch(/if \(outcomeLedger\.enabled\) \{\s*new DailyScheduler\(pool, "evolution-outcome-ledger-sweep", 5\)\.start\(\(run\) => failOnSweepFailures\("evolution-outcome-ledger-sweep", \(failures\) => outcomeLedger\.runSweep\(failures, run\)\)\);\s*\}/);
-    expect(MAIN).not.toMatch(/runOutcomeLedger\w*\(/);
-    expect(MAIN).not.toMatch(/failOnSweepFailures\("evolution-outcome-ledger-sweep", \(failures\) => run\w+\(/);
+    expect(MAIN).toMatch(/if \(outcomeLedger\.enabled\) \{\s*new DailyScheduler\(pool, "evolution-outcome-ledger-sweep", 5\)\.start\(\(run\) => failOnSweepFailures\("evolution-outcome-ledger-sweep", \(failures\) => runOutcomeLedgerSweepForAllTenants\(outcomeLedger\.sweep, failures, run\)\)\);\s*\}/);
+    expect(MAIN.match(/runOutcomeLedger\w*\(/g)).toEqual(["runOutcomeLedgerSweepForAllTenants("]);
+    expect(MAIN).not.toMatch(/outcomeLedger\.runSweep/);
   });
 
   it("jobbnavn og klokkeslett i koblingen er de samme som i main.ts, og jobben er klassifisert som vedlikeholdsjobb (ny jobb krever bevisst klassifisering)", () => {

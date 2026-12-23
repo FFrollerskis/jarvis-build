@@ -80,7 +80,8 @@
         "modules/core/test/mc8b-retrieval-guard.test.ts",
         "modules/core/test/mc8b-retrieval-register.test.ts",
         "modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts",
-        "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"
+        "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts",
+        "modules/knowledge/test/ua2a-sync-state-rls.test.ts"
       ],
       "registers": ["config/security/retrieval-register.json"],
       "retrieval": {
@@ -88,7 +89,7 @@
         "scan_paths": ["modules/knowledge/src"]
       },
       "tables": {
-        "names": ["claim_evidence", "claim_verifications", "entities", "knowledge_documents", "knowledge_embeddings", "knowledge_entities", "knowledge_links"]
+        "names": ["claim_evidence", "claim_verifications", "entities", "knowledge_documents", "knowledge_embeddings", "knowledge_entities", "knowledge_links", "knowledge_sync_state"]
       },
       "gaps": [
         { "ref": "knowledge:ClaimVerificationService.getClaim", "text": "Påstandsraden og evidensen leses med eksplisitt tenant- og romfilter, men valideres ikke før retur.", "followup": "Koble RetrievalGuard på getClaim." },
@@ -96,7 +97,8 @@
       ],
       "limits": [
         "Validatoren kan bare sjekke feltene raden bærer (tenant, rom, person).",
-        "Tabellkoblingen leses fra SQL-literaler i kilden og er en snubletråd for en ny tabell, ikke et bevis."
+        "Tabellkoblingen leses fra SQL-literaler i kilden og er en snubletråd for en ny tabell, ikke et bevis.",
+        "knowledge_sync_state (UA2a) er avledet synk-tilstand (versjonsmerker, listemarkør, sjekkpunkt), ikke innhold som returneres til noen: RetrievalGuard gjelder ikke, isolasjonen er tenant-RLS og en restriktiv romregel (ua2a-sync-state-rls.test.ts)."
       ],
       "not_verified": [
         "Ikke kjørt mot produksjonsdatabasen eller mot en ekte kunnskapskilde (kun hermetisk embedded Postgres med syntetiske dokumenter)."

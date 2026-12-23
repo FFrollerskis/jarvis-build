@@ -15,6 +15,7 @@ import type pg from "pg";
 import { AccessTokenCache, bearerFor, type RefreshedToken, dropboxRefreshExchange, microsoftRefreshExchange, spotifyRefreshExchange } from "./oauth-refresh.ts";
 import { CANONICAL_GITHUB_REPO, parseGithubRepoSlug, type JsonValue } from "@jarvis/contracts";
 import type { ToolInvocationContext, ToolTransport } from "./gateway.ts";
+import type { CredentialSource } from "./per-org-credentials.ts";
 import { createVaultFirstConfigReader, readEnvConfig, type ConfigReader, type VaultFirstConfigReader } from "./oauth-client-config.ts";
 import { GithubRateLimitedError, GithubRateLimitController } from "./github-rate-limit-controller.ts";
 import { abortableSleep, throwIfAborted } from "./call-signal.ts";
@@ -2895,27 +2896,29 @@ export class DropboxTransport implements ToolTransport {
       : undefined;
   }
 
-  private async token(credential: string): Promise<string> {
-    return (await bearerFor(credential, this.options.refreshToken, this.cache)).token;
+  // WP-SECFIX3 (L4): `source` er gatewayens kilde-markør; en `org`-verdi brukes som den er (aldri via den globale refresh-konfigen).
+  private async token(credential: string, source: CredentialSource | undefined): Promise<string> {
+    return (await bearerFor(credential, this.options.refreshToken, this.cache, source)).token;
   }
 
-  private async call(path: string, body: Record<string, JsonValue>, credential: string): Promise<JsonValue> {
+  private async call(path: string, body: Record<string, JsonValue>, credential: string, source: CredentialSource | undefined): Promise<JsonValue> {
     const response = await guardedFetch(`https://api.dropboxapi.com/2/files/${path}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${await this.token(credential)}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${await this.token(credential, source)}`, "content-type": "application/json" },
       body: JSON.stringify(body)
     });
     if (!response.ok) throw new Error(`dropbox_error_${response.status}`);
     return (await response.json()) as JsonValue;
   }
 
-  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
+  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, context?: ToolInvocationContext) {
+    const source = context?.credential_source;
     if (action === "list_folder") {
-      const body = await this.call("list_folder", { path: String(parameters["path"] ?? "") }, credential);
+      const body = await this.call("list_folder", { path: String(parameters["path"] ?? "") }, credential, source);
       return { data: body };
     }
     if (action === "create_folder") {
-      const body = await this.call("create_folder_v2", { path: String(parameters["path"]) }, credential);
+      const body = await this.call("create_folder_v2", { path: String(parameters["path"]) }, credential, source);
       return { data: body };
     }
     if (action === "upload_file") {
@@ -2927,7 +2930,7 @@ export class DropboxTransport implements ToolTransport {
       const response = await guardedFetch("https://content.dropboxapi.com/2/files/upload", {
         method: "POST",
         headers: {
-          authorization: `Bearer ${await this.token(credential)}`,
+          authorization: `Bearer ${await this.token(credential, source)}`,
           "content-type": "application/octet-stream",
           "Dropbox-API-Arg": JSON.stringify({ path, mode, autorename: mode === "add", mute: false })
         },
@@ -2941,7 +2944,7 @@ export class DropboxTransport implements ToolTransport {
       const path = String(parameters["path"]);
       const response = await guardedFetch("https://content.dropboxapi.com/2/files/download", {
         method: "POST",
-        headers: { authorization: `Bearer ${await this.token(credential)}`, "Dropbox-API-Arg": JSON.stringify({ path }) }
+        headers: { authorization: `Bearer ${await this.token(credential, source)}`, "Dropbox-API-Arg": JSON.stringify({ path }) }
       });
       if (!response.ok) throw new Error(`dropbox_error_${response.status}`);
       const buffer = Buffer.from(await response.arrayBuffer());
@@ -3020,19 +3023,19 @@ export class MicrosoftGraphAuth {
         )
       : undefined;
   }
-  async token(credential: string): Promise<string> {
-    return (await bearerFor(credential, this.options.refreshToken, this.cache)).token;
+  async token(credential: string, source?: CredentialSource): Promise<string> {
+    return (await bearerFor(credential, this.options.refreshToken, this.cache, source)).token;
   }
 }
 
 export class OneDriveTransport implements ToolTransport {
   constructor(private readonly auth: MicrosoftGraphAuth = new MicrosoftGraphAuth()) {}
 
-  private async call(method: "GET" | "POST", path: string, body: Record<string, JsonValue> | undefined, credential: string): Promise<JsonValue> {
+  private async call(method: "GET" | "POST", path: string, body: Record<string, JsonValue> | undefined, credential: string, source: CredentialSource | undefined): Promise<JsonValue> {
     const response = await guardedFetch(`https://graph.microsoft.com/v1.0${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${await this.auth.token(credential)}`,
+        authorization: `Bearer ${await this.auth.token(credential, source)}`,
         "content-type": "application/json"
       },
       ...(body ? { body: JSON.stringify(body) } : {})
@@ -3041,12 +3044,13 @@ export class OneDriveTransport implements ToolTransport {
     return (await response.json()) as JsonValue;
   }
 
-  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
+  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, context?: ToolInvocationContext) {
+    const source = context?.credential_source;
     if (action === "list_folder") {
       const path = typeof parameters["path"] === "string" && parameters["path"] !== ""
         ? `/me/drive/root:/${encodeURIComponent(parameters["path"] as string)}:/children`
         : "/me/drive/root/children";
-      const result = await this.call("GET", path, undefined, credential);
+      const result = await this.call("GET", path, undefined, credential, source);
       return { data: result };
     }
     if (action === "create_folder") {
@@ -3054,7 +3058,7 @@ export class OneDriveTransport implements ToolTransport {
         name: parameters["name"] as JsonValue,
         folder: {},
         "@microsoft.graph.conflictBehavior": "fail"
-      }, credential);
+      }, credential, source);
       return { data: result };
     }
     throw new Error(`onedrive_unsupported_action_${action}`);
@@ -3064,11 +3068,11 @@ export class OneDriveTransport implements ToolTransport {
 export class MicrosoftOutlookTransport implements ToolTransport {
   constructor(private readonly auth: MicrosoftGraphAuth = new MicrosoftGraphAuth()) {}
 
-  private async call(method: "GET" | "POST", path: string, body: Record<string, JsonValue> | undefined, credential: string): Promise<JsonValue | null> {
+  private async call(method: "GET" | "POST", path: string, body: Record<string, JsonValue> | undefined, credential: string, source: CredentialSource | undefined): Promise<JsonValue | null> {
     const response = await guardedFetch(`https://graph.microsoft.com/v1.0${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${await this.auth.token(credential)}`,
+        authorization: `Bearer ${await this.auth.token(credential, source)}`,
         "content-type": "application/json"
       },
       ...(body ? { body: JSON.stringify(body) } : {})
@@ -3078,10 +3082,11 @@ export class MicrosoftOutlookTransport implements ToolTransport {
     return (await response.json()) as JsonValue;
   }
 
-  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
+  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, context?: ToolInvocationContext) {
+    const source = context?.credential_source;
     if (action === "list_messages") {
       const max = typeof parameters["max"] === "number" ? parameters["max"] : 10;
-      const result = await this.call("GET", `/me/messages?$top=${max}`, undefined, credential);
+      const result = await this.call("GET", `/me/messages?$top=${max}`, undefined, credential, source);
       return { data: result };
     }
     if (action === "send_mail") {
@@ -3091,7 +3096,7 @@ export class MicrosoftOutlookTransport implements ToolTransport {
           body: { contentType: "Text", content: parameters["body"] as JsonValue },
           toRecipients: [{ emailAddress: { address: assertSingleEmailAddress(parameters["to"], "to") } }]
         }
-      }, credential);
+      }, credential, source);
       return { data: null };
     }
     throw new Error(`microsoft_outlook_unsupported_action_${action}`);
@@ -3154,8 +3159,9 @@ export class SpotifyTransport implements ToolTransport {
     this.cache = new AccessTokenCache(spotifyRefreshExchange(clientId, clientSecret), { label: "spotify", ...(options.persist ? { persist: options.persist } : {}) });
   }
 
-  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
-    const token = await this.cache.get(credential);
+  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, context?: ToolInvocationContext) {
+    // WP-SECFIX3 (L4): credentialen ER refresh-tokenet; kommer det fra en org-ref skrives en rotasjon aldri tilbake til det globale navnet.
+    const token = await this.cache.get(credential, { source: context?.credential_source });
     if (action === "get_currently_playing") {
       const response = await guardedFetch("https://api.spotify.com/v1/me/player/currently-playing", {
         headers: { authorization: `Bearer ${token}` }

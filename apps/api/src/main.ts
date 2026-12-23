@@ -20,7 +20,7 @@ import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
-import { outcomeLedgerOrExit } from "./outcome-ledger-wiring.ts";
+import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -112,7 +112,7 @@ import {
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets
 } from "@jarvis/tool-gateway";
 import {
   BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
@@ -186,6 +186,7 @@ import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, 
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
+import { ownerControlTargetResolvers } from "./owner-control-targets.ts";
 import { createPersonalWiring } from "./personal-wiring.ts";
 import { createApiServer, makeReadiness, type ApiDeps } from "./server.ts";
 import { executiveDrainTick, skippedUnlessRan, underBrake } from "./kill-switch-brake.ts";
@@ -538,7 +539,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // JARVIS_GITHUB_APP_ID/_INSTALLATION_ID i miljøet returnerer `secretProvider()` `baseSecretProvider` UENDRET (PAT som før). Med dem
   // leverer dekoratøren installasjonstokenet under SAMME ref (`JARVIS_GITHUB_TOKEN`); privatnøkkelen leses fra vaulten ved hver signering.
   const githubAuth = createGitHubAuth({ secrets: baseSecretProvider, env: process.env });
-  const readSecretProvider = githubAuth.secretProvider(baseSecretProvider);
+  // WP-SECFIX3 (L1 b): alle direkte lesinger (webhook-hemmeligheter, varslingsnøkkel, OIDC, transportenes sekundære refs) ser eierens tilbakekall live: en tilbakekalt ref leser som fraværende (fail-closed). Den interne forretnings-tokenen er unntatt (selvgjenoppretting, D-166).
+  const readSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
   // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent under).
   const toolGateway = new ToolGateway(pool, policy, readSecretProvider, ownerControls, infisicalSecretProvider, {
     // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før).
@@ -1371,7 +1373,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         grants: grantService,
         devices: new DeviceService(pool),
         authority: ownerControlAuthority
-      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
+      }, ownerControlTargetResolvers({ tools: () => toolGateway.list(), env: process.env })), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
       // UA-11 Executive Mode "K2" (D-64): decision log/scenarios/risk register/
       // goals-OKRs - RENE journalposter over DEN SAMME `pool`-instansen som
       // resten av denne filen (`withMemoryTransaction`, se `GovernanceService`
@@ -2206,7 +2208,7 @@ porter: se docs/RUNTIME_GATES.md`;
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret - fører avgjorte vekst-eksperimenter (første produsent; kun lesing av vekst-tabellene) og sletter beslutningstrær eldre enn oppbevaringsgrensen. Idempotent (nøklene er utledet av kilde-id: en ny kjøring gir 0 nye rader), så et nytt forsøk (D-442) er trygt.
   // KUN registrert med JARVIS_EV_OUTCOME_LEDGER=on (AV = ingen jobb og ingen rad i scheduler_state). Fast klokkeslett (kl. 05, Europe/Oslo): ingen ny variabel.
   if (outcomeLedger.enabled) {
-    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => outcomeLedger.runSweep(failures, run)));
+    new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5).start((run) => failOnSweepFailures("evolution-outcome-ledger-sweep", (failures) => runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run)));
   }
   // D-386: nattlig rekompilering av den alltid-tilstede eierprofilen per space (deterministisk, ingen LLM).
   new DailyScheduler(

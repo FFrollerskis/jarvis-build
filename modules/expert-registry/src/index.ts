@@ -1,0 +1,30 @@
+/**
+ * `@jarvis/expert-registry` (WP-EX0b, HF4 EX-0 del b): ekspertregisteret, LESEFLATEN. Registeret er kunnskapens endringsregister (PCF-4-05): `experts`, `expert_versions`, `expert_claims`, `expert_sources`, `expert_evals`, `expert_recall_events`,
+ * `expert_usage_events` og den hash-kjedede `expert_version_transitions` (migrasjon 190). Kjerne = Jarvis (`JARVIS_CANONICAL`); ingen leverandør, ingen ny avhengighet.
+ *
+ * Flatene er delt som i kapabilitetsregisteret (EV18): denne filen har ALDRI skrivefunksjoner. Skrivesti (`registerVersion`) ligger i `./writer` og kan kun importeres av filene importgrafvakten lister. Pakken importerer
+ * `@jarvis/expertise` KUN i `expertise-adapter.ts`. Ingen HTTP-rute, ingen modellverktøy, ingen jobb: inngangen er eier-CLI-en (`apps/api/src/expert-registry-main.ts`).
+ */
+export { EXPERTISE_FLAG_NAME, parseExpertiseFlag } from "./flag.ts";
+export type { ExpertiseFlag } from "./flag.ts";
+
+export { REGISTRY_ERROR_CODES, RegistryError, isRegistryError } from "./errors.ts";
+export type { RegistryErrorCode } from "./errors.ts";
+
+export { systemClock } from "./ports.ts";
+export type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationAuthorityPort, PublicationAuthorityResult, PublicationProof, PublicationRequest, RegistryClock, ScopeCheck, ScopeResolver } from "./ports.ts";
+
+export { PgScopeResolver, companyRefOf } from "./scope-resolver.ts";
+
+export { TRANSITION_CHAIN_DOMAIN, GENESIS_HASH, firstBrokenSeq, stateOf, transitionEntryHash } from "./chain.ts";
+export type { TransitionKind, VersionState } from "./chain.ts";
+
+export { buildCatalog, exportVersion, freshnessSnapshotOf, listExperts, onlyTenant, registryStatus, showVersion, tenantKnown, verifyRegistry } from "./reader.ts";
+export type {
+  CatalogResult, ExpertSummary, ExpertVerification, ExportOptions, ExportResult, IntegrityProblem, RegistryReadDeps, RegistryStatus, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
+} from "./reader.ts";
+
+export { PACK_SCOPES, isPackScope } from "./expertise-adapter.ts";
+export type { AudienceRefsInput, CatalogEntry, ExcludedItem, ExpertPack, PackScope } from "./expertise-adapter.ts";
+
+export type { ActorInput } from "./validate.ts";

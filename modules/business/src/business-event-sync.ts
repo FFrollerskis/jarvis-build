@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import type { BusinessService } from "./service.ts";
 import type { OpenLoopService } from "./open-loop-service.ts";
@@ -399,7 +399,8 @@ export async function runBusinessEventSyncForAllTenants(
   /** WP-K (JARVIS-054): kjøringens oppgave-/spor-ID (`ScheduledRun` fra `DailyScheduler.start`) - ender i revisjonsradene og policy-journalen til hvert `person_id: "system"`-kall. */
   correlation?: Partial<RunCorrelation>
 ): Promise<Record<string, BusinessEventSyncResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("business-events-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, BusinessEventSyncResult> = {};
   for (const tenantId of tenantIds) {
     const identity: IdentityContext = {
@@ -408,12 +409,14 @@ export async function runBusinessEventSyncForAllTenants(
       channel: "api", auth_strength: "active"
     };
     try {
-      const synced = await syncService.syncTenant(tenantId, "business", identity, correlation);
-      results[tenantId] = synced;
-      // `syncTenant()` fanger provider-feil per provider og returnerer dem som `error` på stats-objektet (Gmail og Calendar skjuler ikke hverandre).
-      // Det er fortsatt arbeid som ikke ble gjort - registrer det, ellers ser en nede Gmail-synk ut som en fullført dag (D-442).
-      if (synced.gmail.error !== undefined) failures?.record(tenantId, synced.gmail.error, "gmail");
-      if (synced.calendar.error !== undefined) failures?.record(tenantId, synced.calendar.error, "calendar");
+      await inOrgRuntime("business-events-sync", tenantId, async () => {
+        const synced = await syncService.syncTenant(tenantId, "business", identity, correlation);
+        results[tenantId] = synced;
+        // `syncTenant()` fanger provider-feil per provider og returnerer dem som `error` på stats-objektet (Gmail og Calendar skjuler ikke hverandre).
+        // Det er fortsatt arbeid som ikke ble gjort - registrer det, ellers ser en nede Gmail-synk ut som en fullført dag (D-442).
+        if (synced.gmail.error !== undefined) failures?.record(tenantId, synced.gmail.error, "gmail");
+        if (synced.calendar.error !== undefined) failures?.record(tenantId, synced.calendar.error, "calendar");
+      });
     } catch (err) {
       // Én tenant sin synk-feil skal aldri velte hele sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).

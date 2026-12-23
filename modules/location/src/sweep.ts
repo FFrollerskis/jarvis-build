@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listAllTenantIds, listTenantMemorySpaces } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { LocationService } from "./service.ts";
 
@@ -44,42 +44,52 @@ export async function runLocationRetentionSweepForAllTenants(
   pool: pg.Pool,
   location: LocationService
 ): Promise<LocationRetentionSweepSummary> {
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONSSVEIP: en policy-ekskludert org (IKKE en feil) får ingen sletting etter policy i dette sveipet.
+  const tenantIds = await sweepTargets("location-retention-sweep", () => listAllTenantIds(pool, 200));
   let succeeded = 0;
   const failed: LocationRetentionSweepFailure[] = [];
 
   for (const tenantId of tenantIds) {
-    let spaces: string[];
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
+      await inOrgRuntime("location-retention-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          // Én tenant sin feil (f.eks. space-oppslag) skal aldri velte hele
+          // sveipet for andre tenants - men den skal heller ALDRI forsvinne stille.
+          const failure: LocationRetentionSweepFailure = {
+            tenant_id: tenantId,
+            memory_space_id: "*",
+            error: (err as Error).message.slice(0, 200)
+          };
+          failed.push(failure);
+          console.error(JSON.stringify({ msg: "location_retention_purge_failed", ...failure }));
+          return;
+        }
+
+        for (const space of spaces) {
+          try {
+            await location.purgeExpiredObservations(tenantId, space as MemorySpace);
+            succeeded += 1;
+          } catch (err) {
+            // Én space sin purge-feil skal aldri velte resten av tenantens
+            // spaces (isolasjon beholdt) - men skal ALDRI svelges stille lenger.
+            const failure: LocationRetentionSweepFailure = {
+              tenant_id: tenantId,
+              memory_space_id: space,
+              error: (err as Error).message.slice(0, 200)
+            };
+            failed.push(failure);
+            console.error(JSON.stringify({ msg: "location_retention_purge_failed", ...failure }));
+          }
+        }
+      });
     } catch (err) {
-      // Én tenant sin feil (f.eks. space-oppslag) skal aldri velte hele
-      // sveipet for andre tenants - men den skal heller ALDRI forsvinne stille.
-      const failure: LocationRetentionSweepFailure = {
-        tenant_id: tenantId,
-        memory_space_id: "*",
-        error: (err as Error).message.slice(0, 200)
-      };
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure: LocationRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
       failed.push(failure);
       console.error(JSON.stringify({ msg: "location_retention_purge_failed", ...failure }));
-      continue;
-    }
-
-    for (const space of spaces) {
-      try {
-        await location.purgeExpiredObservations(tenantId, space as MemorySpace);
-        succeeded += 1;
-      } catch (err) {
-        // Én space sin purge-feil skal aldri velte resten av tenantens
-        // spaces (isolasjon beholdt) - men skal ALDRI svelges stille lenger.
-        const failure: LocationRetentionSweepFailure = {
-          tenant_id: tenantId,
-          memory_space_id: space,
-          error: (err as Error).message.slice(0, 200)
-        };
-        failed.push(failure);
-        console.error(JSON.stringify({ msg: "location_retention_purge_failed", ...failure }));
-      }
     }
   }
 
