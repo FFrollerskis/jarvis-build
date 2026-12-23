@@ -176,46 +176,64 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
 });
 
 /**
- * FRISTVAKT (fiksrunde 2, F1): lesefristen på bremsen (3 s) binder avslaget bare når poolen har ledige tilkoblinger. Avslaget venter også på revisjonsskrivingen (best-effort), og når alle poolens tilkoblinger er opptatt av ventende
- * lesinger kan den ventetiden vare til databasens tilkoblingsfrist (standard 30 s). §1 og §7 skal si det, og teksten skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
+ * FRISTVAKT (fiksrunde 2, F1; omskrevet i SECFIX4b F-LOW-1): lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
+ * og kan utebli (logglinjen `effect_route_audit_deadline_missed`); den utsatte skrivingen blir stående i poolens kø til en tilkobling frigjøres eller poolens tilkoblingsfrist (standard 30 s) utløper. §1 og §7 skal si det, og teksten
+ * skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
  */
-describe("SECFIX4 lesefristen: runbooken sier hva fristen binder og hva den ikke binder", () => {
-  const POOL_PHRASE = "først når databasens tilkoblingsfrist utløper";
+describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene binder og hva de ikke binder", () => {
   const rows = (): Array<[string, string]> => [
     ["§1 «Fail closed»", tableRow(section("## 1. Hva var hullet, og hva er bygget"), "| Fail closed |")],
-    ["§7 «lesefristen på bremsen»", tableRow(section("## 7. Kjente hull og tvil"), "| lesefristen på bremsen (3 sekunder) |")]
+    ["§7 «lesefristen på bremsen»", tableRow(section("## 7. Kjente hull og tvil"), "| lesefristen på bremsen (3 sekunder) og revisjonsfristen (2 sekunder) |")]
   ];
 
-  it("både §1-raden «Fail closed» og §7-raden om lesefristen finnes", () => {
+  it("både §1-raden «Fail closed» og §7-raden om fristene finnes", () => {
     for (const [name, text] of rows()) expect(text, name).not.toBe("");
   });
 
-  it("begge radene sier at avslaget følger fristen når poolen har ledige tilkoblinger, at det under en mettet pool kan komme først når databasens tilkoblingsfrist utløper, og at revisjonsraden kan utebli", () => {
+  it("begge radene sier at avslaget kommer høyst lesefristen pluss revisjonsfristen (ca. 5 s) uansett om poolen er mettet, at revisjonsraden er best-effort og kan utebli med en navngitt logglinje, og at fail closed gjelder uansett", () => {
     for (const [name, text] of rows()) {
-      expect(text, `${name}: ledige tilkoblinger`).toContain("når poolen har ledige tilkoblinger");
-      expect(text, `${name}: mettet pool`).toContain(POOL_PHRASE);
-      expect(text, `${name}: revisjonsraden`).toContain("revisjonsraden for avslaget kan utebli");
+      expect(text, `${name}: revisjonsfristen`).toContain("`BRAKE_AUDIT_DEADLINE_MS`");
+      expect(text, `${name}: høyst ca. 5 s`).toContain("høyst ca. 5 s");
+      expect(text, `${name}: mettet pool`).toMatch(/uansett om poolen er mettet|også når alle poolens tilkoblinger er opptatt/);
+      expect(text, `${name}: logglinjen`).toContain("`effect_route_audit_deadline_missed`");
       expect(text, `${name}: fail closed gjelder uansett`).toContain("fail closed gjelder uansett");
     }
   });
 
-  it("§7-raden sier at det å avgrense ventetiden på revisjonsskrivingen er DEFERRED (SECFIX4b/hygienepakken)", () => {
-    const text = rows()[1]![1];
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "revisjonsskrivingen"]) expect(text, phrase).toContain(phrase);
+  it("verken §1 eller §7 sier lenger at ventetiden på revisjonsskrivingen er DEFERRED eller at avslaget kan vare til poolens tilkoblingsfrist; §7 sier at revisjonsfristen er fikset og hva som blir igjen (køen)", () => {
+    for (const [name, text] of rows()) {
+      expect(text, `${name}: ingen rest av forbeholdet`).not.toContain("først når databasens tilkoblingsfrist utløper");
+      expect(text, `${name}: ingen rest av forbeholdet`).not.toContain("Å avgrense ventetiden på revisjonsskrivingen");
+      expect(text, `${name}: ikke DEFERRED`).not.toContain("**DEFERRED**");
+    }
+    const s7 = rows()[1]![1];
+    for (const phrase of ["**fikset**", "F-LOW-1", "poolens kø", "`effect_route_audit_write_failed`", "volum fra avvisninger", "30 s"]) expect(s7, phrase).toContain(phrase);
   });
 
   it("runbooken lover ingen steder en hengende forespørsel «i stedet» for avslaget", () => {
     expect(RUNBOOK.match(/i stedet for en hengende forespørsel/g) ?? []).toEqual([]);
   });
 
-  it("tallene i teksten er koden: fristen er 3 s (BRAKE_READ_TIMEOUT_MS), poolens standard tilkoblingsfrist er 30 s", () => {
+  it("tallene i teksten er koden: lesefristen er 3 s (BRAKE_READ_TIMEOUT_MS), revisjonsfristen er 2 s (BRAKE_AUDIT_DEADLINE_MS), poolens standard tilkoblingsfrist er 30 s", () => {
     expect(read("apps/api/src/kill-switch-brake.ts")).toContain("export const BRAKE_READ_TIMEOUT_MS = 3000;");
+    expect(read("apps/api/src/kill-switch-brake.ts")).toContain("export const BRAKE_AUDIT_DEADLINE_MS = 2000;");
     expect(read("modules/core/src/db/pool.ts")).toContain("export const DB_CONNECT_TIMEOUT_DEFAULT_MS = 30_000;");
-    for (const [name, text] of rows()) expect(text, `${name}: 30 s`).toContain("30 s");
+    for (const [name, text] of rows()) expect(text, `${name}: 3 s og 2 s`).toMatch(/3 s/);
+    expect(rows()[0]![1], "§1: 2 s").toContain("2 s");
+    expect(rows()[1]![1], "§7: 2 s").toContain("2 s");
   });
 
-  it("forbeholdet er sant i koden: avslaget venter på revisjonsskrivingen før 503 sendes (fjernes ventingen, skal §1 og §7 rettes)", () => {
-    expect(read("apps/api/src/kill-switch-brake.ts"), "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
+  it("forbeholdet er sant i koden: avslaget venter fortsatt på auditRefusal før 503 sendes, men auditRefusal er avgrenset av en frist (Promise.race mot revisjonsfristen, tidtakeren ryddet og unref); endres dette, skal §1 og §7 rettes", () => {
+    const source = read("apps/api/src/kill-switch-brake.ts");
+    expect(source, "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
+    const at = source.indexOf("async function auditRefusal(");
+    expect(at, "auditRefusal finnes").toBeGreaterThanOrEqual(0);
+    const body = source.slice(at, source.indexOf("\n}\n", at));
+    expect(body, "frist-løp").toMatch(/Promise\.race\(\[write, deadline\]\)/);
+    expect(body, "fristen leses fra deps eller standarden").toContain("auditDeadlineMs(brake?.auditDeadlineMs)");
+    expect(body, "tidtakeren er unref").toContain("timer.unref()");
+    expect(body, "tidtakeren ryddes").toContain("clearTimeout(timer)");
+    expect(body, "logglinjen").toContain("effect_route_audit_deadline_missed");
   });
 });
 

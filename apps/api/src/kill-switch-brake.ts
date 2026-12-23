@@ -22,7 +22,7 @@ import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
  *      lesing per forespørsel selv om hooken kalles to ganger).
  *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling, ELLER intet svar innen fristen `BRAKE_READ_TIMEOUT_MS`) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
  *      Lesingen har alltid en frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
- *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen.
+ *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen, og avslaget venter høyst `BRAKE_AUDIT_DEADLINE_MS` på revisjonsraden.
  *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
  *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen bokføres som utført og får aldri nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). Kjøringen tas ikke igjen
  *      før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
@@ -44,6 +44,8 @@ export interface EmergencyBrakeDeps {
   pool?: pg.Pool;
   /** KUN for tester: fristen for lesingen i ms (standard `BRAKE_READ_TIMEOUT_MS`). Aldri en miljøvariabel; en ugyldig verdi (NaN, 0, negativ, uendelig) faller tilbake til standarden. */
   readTimeoutMs?: number;
+  /** KUN for tester: fristen for revisjonsskrivingen til et avslag i ms (standard `BRAKE_AUDIT_DEADLINE_MS`). Aldri en miljøvariabel; en ugyldig verdi (NaN, 0, negativ, uendelig) faller tilbake til standarden. */
+  auditDeadlineMs?: number;
 }
 export type BrakeState = "off" | "active" | "unreadable";
 export type BrakeRefusalReason = "kill_switch_active" | "kill_switch_unreadable";
@@ -145,6 +147,15 @@ export const BRAKE_READ_TIMEOUT_MS = 3000;
 const readDeadlineMs = (timeoutMs: number | undefined): number => (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRAKE_READ_TIMEOUT_MS);
 
 /**
+ * Fristen (ms) for REVISJONSRADEN til et avslag (SECFIX4b, F-LOW-1). Avslaget (503) venter høyst så lenge på revisjonsskrivingen, uansett om poolen er mettet: total ventetid for et avslag er dermed høyst `BRAKE_READ_TIMEOUT_MS` +
+ * denne fristen. En revisjonsrad som ikke er skrevet innen fristen er best-effort-tapt for avslaget (logglinjen `effect_route_audit_deadline_missed`); skrivingen får gå ferdig i bakgrunnen. Som lesefristen er den en NAVNGITT konstant som
+ * IKKE kan settes med en miljøvariabel; tester kan sende en kortere frist i `EmergencyBrakeDeps.auditDeadlineMs`.
+ */
+export const BRAKE_AUDIT_DEADLINE_MS = 2000;
+
+const auditDeadlineMs = (ms: number | undefined): number => (typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : BRAKE_AUDIT_DEADLINE_MS);
+
+/**
  * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen fristen er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt), tidtakeren
  * ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
  */
@@ -195,16 +206,36 @@ function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Pr
   return state;
 }
 
-/** Beste innsats: en revisjonsfeil skal aldri endre avslaget (og avslaget skal aldri vente på noe annet enn databasen vi allerede leser fra). */
+/**
+ * Beste innsats: en revisjonsfeil skal aldri endre avslaget, og avslaget venter HØYST `auditDeadlineMs` (standard `BRAKE_AUDIT_DEADLINE_MS`) på revisjonsraden (SECFIX4b, F-LOW-1): en pool der alle tilkoblinger er opptatt (eller en
+ * database som ikke svarer) kan ellers holde avslaget helt til poolens tilkoblingsfrist. Utløper fristen, sendes avslaget uten raden og én logglinje (`effect_route_audit_deadline_missed`) forteller det; skrivingen går videre i
+ * bakgrunnen og kan fullføre (raden kommer sent) eller feile (den vanlige feillinjen). `write` avviser ALDRI (feilen logges og svelges inni), så en sen fullføring gir ingen ubehandlet avvisning. Tidtakeren ryddes alltid og holder ikke prosessen i live.
+ */
 async function auditRefusal(brake: EmergencyBrakeDeps | undefined, identity: IdentityContext | undefined, reason: BrakeRefusalReason, action: string): Promise<void> {
   const pool = brake?.pool;
   if (pool === undefined || identity === undefined) return;
+  const write = (async (): Promise<"settled"> => {
+    try {
+      await withTenantTransaction(pool, identity.tenant_id, (client) =>
+        writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? redactForLog(err, 80) : "unknown" }));
+    }
+    return "settled";
+  })();
+  const limitMs = auditDeadlineMs(brake?.auditDeadlineMs);
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await withTenantTransaction(pool, identity.tenant_id, (client) =>
-      writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
-    );
-  } catch (err) {
-    console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? redactForLog(err, 80) : "unknown" }));
+    const deadline = new Promise<"deadline">((resolve) => {
+      timer = setTimeout(() => resolve("deadline"), limitMs);
+      timer.unref();
+    });
+    if ((await Promise.race([write, deadline])) === "deadline") {
+      console.error(JSON.stringify({ msg: "effect_route_audit_deadline_missed", reason, deadline_ms: limitMs }));
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
