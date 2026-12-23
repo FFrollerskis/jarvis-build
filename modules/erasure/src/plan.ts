@@ -524,6 +524,12 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "business_churn_assessments", await run(client, mode, "business_churn_assessments", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_events", await run(client, mode, "product_usage_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_accounts", await run(client, mode, "product_usage_accounts", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-EX0b (migrasjon 190): ekspertregisteret. Alle åtte tabellene er tenant+space-skopet (private pakker i `personal`, øvrige i `business`) og har en RESTRICTIVE memory-space-policy; DELETE er kun tillatt i en slettetransaksjon
+  // (`jarvis.erasure_in_progress`). BARN FØR FORELDRE: overgangene peker på tilbakekallingene og versjonene, bruks-/eval-/tilbakekallingsradene og projeksjonene på versjonene, versjonene på eksperten. Én eksperts kjede ligger helt i ett rom, så
+  // en romsletting fjerner hele kjeder og aldri deler av en (andre eksperters kjeder verifiserer uendret).
+  for (const table of ["expert_version_transitions", "expert_usage_events", "expert_recall_events", "expert_evals", "expert_claims", "expert_sources", "expert_versions", "experts"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", tv));
+  }
   // WP-EV11 (migrasjon 285): utfalls- og evidenslageret (eksperiment, beslutning, handling, observasjon). Fire ORG_OWNED-tabeller med sammensatte FK-er UTEN kaskade (beslutning -> eksperiment, handling/observasjon -> beslutning, observasjon -> forrige
   // observasjon i samme beslutningstre), så barna MÅ slettes FØR foreldrene: observasjoner, handlinger, beslutninger, eksperimenter. Alle fire har en RESTRICTIVE memory-space-RLS-policy og slettes derfor HER, INNENFOR rommets RLS-kontekst (etter
   // `setTenantOnlyContext` ville de stille gitt 0 rader, ikke en feil: samme RLS-blind-spørrings-feilklasse som `context_observations` under person-scope). Lageret er kun i rom som kan læres av (aldri `health`/`guest`), og det er en ren
@@ -786,6 +792,14 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     add(result, "situation_assessments", await run(client, mode, "situation_assessments", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "situation_feedback", await run(client, mode, "situation_feedback", "tenant_id = $1 AND actor_person_id = $2", ownedValues));
     add(result, "situation_subscriptions", await run(client, mode, "situation_subscriptions", "tenant_id = $1 AND created_by_person_id = $2", ownedValues));
+    // WP-EX0b (migrasjon 190): personens PRIVATE ekspertpakker (`owner_person_id`, kun satt for scope `private`) ligger i `personal`-rommet bak en RESTRICTIVE memory-space-policy: slettes derfor HER, innenfor `forEachSpaceGroup` (utenfor riktig
+    // romkontekst ville spørringen stille funnet 0 rader). Barn før foreldre, hver tabell bundet til personens eksperter; hele kjeder fjernes, aldri deler av en. Selskapets pakker (som personen bare har registrert) slettes ikke her: de er selskapets
+    // kunnskap og forsvinner med rom-/tenant-sletting (kjent gap, se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md: `actor_ref` på dem er en pseudonym referanse som ikke omskrives).
+    const ownedExperts = "SELECT expert_id FROM experts WHERE tenant_id = $1 AND owner_person_id = $2";
+    for (const table of ["expert_version_transitions", "expert_usage_events", "expert_recall_events", "expert_evals", "expert_claims", "expert_sources", "expert_versions"]) {
+      add(result, table, await run(client, mode, table, `tenant_id = $1 AND expert_id IN (${ownedExperts})`, ownedValues));
+    }
+    add(result, "experts", await run(client, mode, "experts", "tenant_id = $1 AND owner_person_id = $2", ownedValues));
     // WP-EV11 (migrasjon 285): utfallslageret er person-merket via `actor_person_id` (RESTRICTIVE memory-space-RLS, derfor HER innenfor `forEachSpaceGroup`). Beslutningstrær slettes som en enhet (se `outcomeLedgerDecisionIdsOfPerson`): observasjoner,
     // handlinger og beslutninger i mengden (hvilken som helst aktør i treet), og deretter personens egne eksperimenter. Eksperimentene sist: alle beslutninger som peker på dem er allerede i mengden (FK uten kaskade). `health`-gruppen har aldri
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.

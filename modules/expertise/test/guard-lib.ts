@@ -311,8 +311,14 @@ export const analyzeExportedNames = (code: string): string[] => exportedNamesOf(
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------- SQL (K10b)
 
-/** Tabellene (og visningene) planen kap. 19 navngir for ekspertlaget. Enhver ANNEN `expert*`-tabell maa vurderes bevisst. */
-export const PLANNED_EXPERT_TABLES: ReadonlySet<string> = new Set(["experts", "expert_versions", "expert_claims", "expert_sources", "expert_evals", "expert_jobs", "expert_job_costs", "expert_recall_events", "expert_usage_events"]);
+/**
+ * Tabellene (og visningene) planen kap. 19 navngir for ekspertlaget. Enhver ANNEN `expert*`-tabell maa vurderes bevisst.
+ * `expert_version_transitions` (EX-0b, migrasjon 190, LB3) er den ENE bevisste tilleggstabellen: versjonstilstanden er aldri en kolonne, den utledes av en hash-kjedet, kun-tillegg overgangslogg per (tenant, ekspert). Det er kunnskapsendringsregisteret
+ * (PCF-4-05) og den eneste kilden til `registered/published/recalled/freshness_checked`. Den har ingen ACL-, credential- eller identitetsmodell (kun tenant og en opak aktoerreferanse); vakten for parallell identitetsmodell gjelder den uendret.
+ */
+export const PLANNED_EXPERT_TABLES: ReadonlySet<string> = new Set([
+  "experts", "expert_versions", "expert_claims", "expert_sources", "expert_evals", "expert_jobs", "expert_job_costs", "expert_recall_events", "expert_usage_events", "expert_version_transitions"
+]);
 
 const ACL_TOKENS: ReadonlySet<string> = new Set(["acl", "acls", "grant", "grants", "credential", "credentials", "secret", "secrets", "role", "roles", "permission", "permissions"]);
 const EXPERT_TOKENS: ReadonlySet<string> = new Set(["expert", "experts", "expertise", "pack", "packs", "ex"]);
@@ -323,18 +329,45 @@ const stripSqlComments = (sql: string): string => sql.replace(/\/\*[\s\S]*?\*\//
 /** Navnet `sqlRelations` gir naar tabell-/visningsnavnet ikke star som tekst i SQL-en (format-plassholder `%I`/`%s`/`%L` eller sammenkjedning): navnet kan ikke vurderes, og er alltid et funn (A-D6/H08). */
 export const DYNAMIC_RELATION = "<dynamisk>";
 
-/** Alle tabell-/visningsnavn en SQL-tekst oppretter eller gir nytt navn (ogsaa inne i dynamisk SQL: strenger og DO-blokker skannes som tekst). */
+/**
+ * Slaar sammen strengliteraler som er satt sammen med `||` (ogsaa med kommentar eller linjeskift mellom) eller delt over linjeskift (standard-SQL), saa en kommando som er delt midt i et ord (`'CRE' || 'ATE TABLE ...'`) leses som EN tekst (A-E3).
+ * Enkle og dollar-siterte literaler. Et navn eller en kommando satt sammen av variabler eller funksjonskall (`concat(...)`, `format(...)` med navn som argument) kan fortsatt ikke vurderes statisk: kun den delen som ender rett etter TABLE/INTO felles som `DYNAMIC_RELATION`.
+ */
+export function joinSqlLiterals(sql: string): string {
+  let text = sql;
+  for (let round = 0; round < 32; round += 1) {
+    const next = text
+      .replace(/'\s*\|\|\s*(?:[eE])?'/g, "")
+      .replace(/'\s*\n\s*'/g, "")
+      .replace(/(\$[A-Za-z0-9_]*\$)\s*\|\|\s*\$[A-Za-z0-9_]*\$/g, "");
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+/**
+ * Alle tabell-/visningsnavn en SQL-tekst oppretter eller gir nytt navn (ogsaa inne i dynamisk SQL: strenger og DO-blokker skannes som tekst, og strengliteraler satt sammen med `||` slaas sammen foerst).
+ * Dekker `CREATE [GLOBAL|LOCAL] [TEMP|UNLOGGED|FOREIGN|MATERIALIZED|RECURSIVE] TABLE|VIEW`, `ALTER [FOREIGN] TABLE|[MATERIALIZED] VIEW ... RENAME TO` og `SELECT ... INTO [TEMP|UNLOGGED] [TABLE] navn` (A-E3).
+ */
 export function sqlRelations(sql: string): string[] {
-  const text = stripSqlComments(sql);
+  const text = joinSqlLiterals(stripSqlComments(sql));
   const out: string[] = [];
   // Skjemaprefiks med valgfritt mellomrom rundt punktum (`public . expert_acl`; A-D6/H05).
   const ident = `(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?([a-z_][a-z0-9_]*)"?`;
-  const create = "\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:UNLOGGED\\s+|TEMP(?:ORARY)?\\s+|MATERIALIZED\\s+)?(?:TABLE|VIEW)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?";
+  const schemaPrefix = `(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?`;
+  // Modifikatorene mellom CREATE og TABLE/VIEW i vilkaarlig rekkefoelge og antall (`GLOBAL TEMPORARY`, `FOREIGN`, `OR REPLACE RECURSIVE`; A-E3).
+  const create = "\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:(?:GLOBAL|LOCAL|UNLOGGED|TEMP(?:ORARY)?|MATERIALIZED|FOREIGN|RECURSIVE)\\s+)*(?:TABLE|VIEW)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?";
   for (const m of text.matchAll(new RegExp(`${create}${ident}`, "gi"))) out.push(m[1]!.toLowerCase());
   // Navnet staar IKKE som tekst: `format('CREATE TABLE %I', ...)` (plassholder) eller `'CREATE TABLE ' || navn` (strengen slutter rett etter TABLE).
-  if (new RegExp(`${create}(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?(?:%(?:\\d+\\$)?[IsL]|')`, "i").test(text)) out.push(DYNAMIC_RELATION);
-  for (const m of text.matchAll(new RegExp(`\\bALTER\\s+(?:TABLE|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${ident}\\s+RENAME\\s+TO\\s+${ident}`, "gi"))) out.push(m[2]!.toLowerCase());
-  for (const m of text.matchAll(new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${ident}\\s+RENAME\\s+TO\\s+${ident}`, "gi"))) out.push(m[2]!.toLowerCase());
+  const dynamicName = `${schemaPrefix}(?:%(?:\\d+\\$)?[IsL]|')`;
+  if (new RegExp(`${create}${dynamicName}`, "i").test(text)) out.push(DYNAMIC_RELATION);
+  for (const m of text.matchAll(new RegExp(`\\bALTER\\s+(?:FOREIGN\\s+TABLE|MATERIALIZED\\s+VIEW|TABLE|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${ident}\\s+RENAME\\s+TO\\s+${ident}`, "gi"))) out.push(m[2]!.toLowerCase());
+  // `SELECT ... INTO [TEMP|UNLOGGED] [TABLE] navn` oppretter en tabell. `INSERT INTO` og `MERGE INTO` oppretter ingenting, og `INTO STRICT` er alltid en PL/pgSQL-variabel. Uten TABLE-ordet kan `INTO navn` inne i en PL/pgSQL-kropp ogsaa vaere en
+  // variabel: kun et navn vakten uansett ville felt som tabellnavn gir et funn (et variabelnavn som ser ut som en ekspert-/ACL-tabell maa gis et annet navn).
+  const into = "(?<!\\b(?:INSERT|MERGE)\\s+)\\bINTO\\s+(?!STRICT\\b)(?:(?:GLOBAL|LOCAL)\\s+)?(?:(?:TEMP(?:ORARY)?|UNLOGGED)\\s+)?(?:TABLE\\s+)?";
+  for (const m of text.matchAll(new RegExp(`\\bSELECT\\b[^;]*?${into}${ident}`, "gi"))) out.push(m[1]!.toLowerCase());
+  if (new RegExp(`\\bSELECT\\b[^;]*?${into}${dynamicName}`, "i").test(text)) out.push(DYNAMIC_RELATION);
   return [...new Set(out)];
 }
 
