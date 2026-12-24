@@ -132,6 +132,7 @@ export class InProcessWorker {
       let count = 0;
       while (!this.claimingStopped && count < limit) {
         if (count > 0 && mayContinue !== undefined && !(await gateAllows(mayContinue))) break;
+        if (this.claimingStopped) break; // SIGTERM kan ha kommet mens porten ble lest
         if ((await this.tick()) === null) break;
         count += 1;
       }

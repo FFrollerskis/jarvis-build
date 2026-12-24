@@ -37,8 +37,9 @@ const IMAGE_TOKENS = 4_800;
  * Står i stedet for et base64-dokument (PDF). Leverandøren tar betalt per side, og sidetallet kan ikke utledes av størrelsen, så en liten fil kunne kostet mange ganger reservasjonen: innholdet sendes aldri videre.
  */
 const PDF_PLACEHOLDER = "[PDF utelatt: PDF-innhold sendes ikke gjennom modellreléet.]";
+const MISLABELLED_IMAGE_PLACEHOLDER = "[Bilde utelatt: innholdet stemmer ikke med oppgitt type.]";
 /**
- * Bildetypene leverandøren godtar, med base64-starten filformatet alltid har. Alt annet (f.eks. en PDF merket som bilde) nektes, så ingen annen fil går videre som «bilde».
+ * Bildetypene leverandøren godtar, med base64-starten filformatet alltid har. En annen type (f.eks. PDF merket som «bilde») nektes; en tillatt type med annet innhold byttes med en kort tekst, så ingen annen fil går videre som «bilde».
  */
 const IMAGE_PREFIXES: ReadonlyMap<string, string> = new Map([["image/jpeg", "/9j/"], ["image/png", "iVBORw0KGgo"], ["image/gif", "R0lGOD"], ["image/webp", "UklGR"]]);
 
@@ -85,6 +86,13 @@ function source(value: unknown, kind: "image" | "document", tally: Tally, depth:
   return refuse("source_not_allowed");
 }
 
+/** Base64-bilde av en tillatt type hvis innhold ikke begynner slik formatet gjør. */
+function isMislabelledImage(source: unknown): boolean {
+  if (!isObj(source) || source["type"] !== "base64" || typeof source["media_type"] !== "string" || typeof source["data"] !== "string") return false;
+  const prefix = IMAGE_PREFIXES.get(source["media_type"]);
+  return prefix !== undefined && !source["data"].startsWith(prefix);
+}
+
 function block(value: unknown, allowed: readonly string[], tally: Tally, depth: number): Obj {
   if (depth > MAX_DEPTH) return refuse("body_too_deep");
   if (!isObj(value)) return refuse("messages_invalid");
@@ -94,6 +102,8 @@ function block(value: unknown, allowed: readonly string[], tally: Tally, depth: 
     case "text":
       return { type, text: str(value["text"], "messages_invalid"), ...(Array.isArray(value["citations"]) ? { citations: value["citations"] } : {}), ...cacheControl(value) };
     case "image":
+      // Bilde merket som en tillatt type, men med annet innhold (f.eks. en JPEG merket PNG i en notatbok): byttes med en kort tekst, som PDF. Innholdet går aldri videre, og kjøringen stopper ikke.
+      if (isMislabelledImage(value["source"])) return { type: "text", text: MISLABELLED_IMAGE_PLACEHOLDER, ...cacheControl(value) };
       return { type, source: source(value["source"], "image", tally, depth), ...cacheControl(value) };
     case "document":
       // PDF (base64): blokken byttes med en kort tekst, i meldingsinnhold og i verktøyresultater. `text`- og `content`-kilder går videre; `url`/`file` nektes under.
