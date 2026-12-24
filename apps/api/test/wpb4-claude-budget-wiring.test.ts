@@ -91,7 +91,9 @@ describe("api og worker lager samme enforcer fra samme miljø - kun når flagget
 
   it("worker: samme parsing (ugyldig verdi stopper oppstarten via failStartup), samme sporsink til enforceren og gatewayen, samme betingede spread", () => {
     expect(worker).toMatch(/claudeBudgetConfig = claudeBudgetConfigFromEnv\(process\.env\);\s*\} catch \(err\) \{\s*failStartup\(err\);\s*\}/);
-    expect(worker).toMatch(/const workerTrace = traceSinkFromEnv\("var\/worker-traces\.jsonl"\);/);
+    // PCFIX1: workeren må følge JARVIS_TRACE_FILE som api-et (compose setter den til tmpfs; containerens rotfs er skrivebeskyttet), ellers egen fil i var/
+    expect(worker).toMatch(/const workerTrace = traceSinkFromEnv\(process\.env\["JARVIS_TRACE_FILE"\] \?\? "var\/worker-traces\.jsonl"\);/);
+    expect(main).toMatch(/const trace = traceSinkFromEnv\(process\.env\["JARVIS_TRACE_FILE"\] \?\? "var\/traces\.jsonl"\);/);
     expect(worker).toMatch(/new ClaudeBudgetEnforcer\(\{ config: claudeBudgetConfig, pool, trace: workerTrace, actor_person_id: owner\.owner_person_id, owner_tenant_id: owner\.tenant_id \}\)/);
     const gatewayCall = worker.slice(worker.indexOf("const gateway = new ModelGateway({"), worker.indexOf("assertProvidersHaveExplicitPricing(pricingFromEnv(), gateway.listProviderNames());"));
     expect(gatewayCall).toContain("trace: workerTrace,");
