@@ -122,6 +122,26 @@ async function cloudView(identity: IdentityContext, marker: string) {
   return { hits: hits.length, withheld: screened.withheld, contextToCloud, searchToCloud: JSON.stringify(screened.result.output).includes(marker) };
 }
 
+/** En pool der transaksjonen som har kjørt en spørring med `marker` venter ved COMMIT til porten åpnes (for å tvinge en bestemt rekkefølge mellom to skrivinger). */
+function pausingPool(marker: string, reached: () => void, gate: Promise<void>): pg.Pool {
+  const connect = async () => {
+    const client = await app.connect();
+    let marked = false;
+    return {
+      query: async (text: string, values?: unknown[]) => {
+        if (text.includes(marker)) marked = true;
+        if (text === "COMMIT" && marked) {
+          reached();
+          await gate;
+        }
+        return client.query(text, values);
+      },
+      release: () => client.release()
+    };
+  };
+  return { connect, query: (text: string, values?: unknown[]) => app.query(text, values) } as unknown as pg.Pool;
+}
+
 const forget = async (identity: IdentityContext, needle: string): Promise<void> => {
   const rows = (await admin.query("SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND status = 'active' AND position($2 in content) > 0", [TENANT, needle])).rows as Array<{ memory_item_id: string }>;
   expect(rows.length).toBeGreaterThan(0);
@@ -207,6 +227,29 @@ describe("episoden får minst faktumets nivå", () => {
     await ingest(identity, words);
     expect(await episodeLevel(identity, words)).toBe("special");
     await writer.propose(identity, { subject: "eieren.te", content: "Jeg drikker kamillete", owner_stated: true, sensitivity_floor: "sensitive" });
+    expect(await episodeLevel(identity, words)).toBe("special");
+  });
+
+  // Samtidighet: uttrekket (episoden) og modellens forslag skrives parallelt. Uten en felles lås kan begge lese før den andre har skrevet ferdig, og ordene blir stående som «normal».
+  it.each([
+    ["faktumet holdes igjen etter at det har lett etter episoder", "ORDER BY observed_at DESC LIMIT 50", "Blåtablett", "propose"],
+    ["episoden holdes igjen etter at den har lett etter fakta", "s.ref = ANY", "Gultablett", "ingest"]
+  ])("samtidig: %s", async (_name, marker, medicine, first) => {
+    const identity = await sessionFor(`samtidig-${first}`);
+    const words = `husk at jeg tar ${medicine} om morgenen`;
+    let reached = (): void => undefined;
+    let release = (): void => undefined;
+    const atCommit = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const held = new MemoryWriter(pausingPool(marker, reached, gate), new LocalHashEmbedding(), new LlmExtractionAdapter(extraction), policy);
+    const propose = (by: MemoryWriter) => by.propose(identity, { subject: "helse.medisin", content: words, owner_stated: true });
+    const hear = (by: MemoryWriter) => by.ingestText(identity, { kind: "conversation", ref: identity.session_id, trust: "trusted" }, words);
+    const one = first === "propose" ? propose(held) : hear(held);
+    await atCommit;
+    const two = first === "propose" ? hear(writer) : propose(writer);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    release();
+    await Promise.all([one, two]);
     expect(await episodeLevel(identity, words)).toBe("special");
   });
 
