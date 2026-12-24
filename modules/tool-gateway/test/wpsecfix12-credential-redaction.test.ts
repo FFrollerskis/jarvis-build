@@ -220,6 +220,21 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
       .toEqual({ note: `postgres://other.example.test/x og app_production og ${MARKER}` });
   });
 
+  it("en credential på JWT-form: en klippet start teller først når den når inn i signaturen (søskentokener deler hode og ofte starten på innholdet)", async () => {
+    const segment = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const header = segment({ alg: "HS256", typ: "JWT" });
+    const payload = (role: string): string => segment({ iss: "example-issuer", ref: "projectref1234", role });
+    const signature = ["sf12r4sig", "Kq7x9k2m4p8z1wXyZaBcD"].join("-");
+    const token = [header, payload("service"), signature].join(".");
+    const sibling = [header, payload("anon"), "annenSignatur-1234567890abcdef"].join(".");
+    const cut = async (text: string): Promise<unknown> =>
+      (await guardTransport({ invoke: async () => ({ data: { note: text } }) }, credentialLiterals("SF12R4_TOKEN", token)).invoke("a", {}, "c", {} as never)).data;
+    expect(await cut(`annet token ${sibling}`)).toEqual({ note: `annet token ${sibling}` });
+    expect(await cut(`klippet ${token.slice(0, -10)}…`)).toEqual({ note: `klippet ${MARKER}…` });
+    expect(await cut(`slutten …${signature.slice(-14)}`)).toEqual({ note: `slutten …${MARKER}` });
+    expect(await cut(`helt ${token}`)).toEqual({ note: `helt ${MARKER}` });
+  });
+
   it("avkortede treff letes opp i lineær tid (stor tekst full av prefikset)", async () => {
     const note = CANARY.slice(0, 12).repeat(100_000);
     const started = Date.now();

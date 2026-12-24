@@ -67,8 +67,12 @@ const URL_START = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 const isUrlForm = (literal: string): boolean =>
   URL_START.test(literal) || URL_START.test(lenient(() => decodeURIComponent(literal))) || URL_START.test(Buffer.from(literal, "base64").toString("utf8"));
 
+/** En verdi på JWT-form deler hode (og ofte starten av innholdet) med søskentokener: en klippet start teller først når den når inn i signaturen. */
+const JWT = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+$/;
+const minHeadChars = (literal: string): number => (JWT.test(literal) ? literal.lastIndexOf(".") + 1 + MIN_PARTIAL_CHARS : MIN_PARTIAL_CHARS);
+
 function withoutCutStart(text: string, literal: string): string {
-  const head = literal.slice(0, MIN_PARTIAL_CHARS);
+  const head = literal.slice(0, minHeadChars(literal));
   let out = "";
   let last = 0;
   for (let at = text.indexOf(head); at !== -1; at = text.indexOf(head, last)) {
