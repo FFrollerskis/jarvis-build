@@ -40,7 +40,7 @@ export const PINNED_HEALTH: readonly string[] = [
   "His depressions are back",
   ...note("hjerteinfarkt, hjertesvikt, hjerteflimmer, hjerteproblemer, hjertesykdom, hjerneslag, hjernesvulst, hjernerystelse, svulsten, epilepsi, epileptisk, epilepsy, autisme, autismen, autisten, autist, autism, autistisk, autistiske, autistic"),
   ...note("schizofreni, schizophrenia, spiseforstyrrelse, anoreksi, anorexia, bulimi, selvskading, selvmordstanker, selvmordsforsøk, suicidal, demens, demensen, demenssyk, alzheimer, fibromyalgi, endometriose, psoriasis, eksemet, leddgikt, slitasjegikt, artrose, artritt"),
-  ...note("lungebetennelse, influensa, omgangssyke, magesmerter, ryggsmerter, brystsmerter, nervesmerter, høyt stoffskifte, lavt stoffskifte, spontanabort, ivf, prøverørsbehandling, menstruasjon, overgangsalder, eggløsning"),
+  ...note("lungebetennelse, influensa, omgangssyke, magesmerter, ryggsmerter, brystsmerter, nervesmerter, høyt stoffskifte, lavt stoffskifte, spontanabort, ivf, IVF-behandling, prøverørsbehandling, menstruasjon, overgangsalder, eggløsning"),
   ...note("rusavhengighet, rusmisbruk, rusproblem, alkoholisme, alkoholproblem, prøvesvar, innleggelse, biopsi, biopsy, biopsies, koloskopi, gastroskopi"),
   ...note("hepatitis, tumor, tumours, miscarriage, asthma, migraines, pregnancy, pregnant, chemo, chemotherapy, anxiety, psychiatrist, psychiatry, psychiatric, psychologist, psychotherapy, physiotherapist, surgeon, diabetic, cholesterol, blood pressure, blood test, mental health, sick leave, sick note, allergy, allergies, back pain, chest ache, stomach pain"),
 
@@ -221,6 +221,8 @@ export const PINNED_OPEN: readonly string[] = [
   "Møtet er på Aker Brygge", "Time på Aker Solutions", "Pasient fra Aker ASA", "Time på Aker BP", "Time på Aker Biomarine", "Time på Aker Horizons", "Time på Aker Carbon",
   // langt unna (utenfor vinduet)
   "Time, sa hun, og så snakket vi lenge og vel om alle mulige andre ting som skjedde der forleden på Lovisenberg",
+  // «IVF» er også en indekstype i vektorsøk
+  "Vi bruker IVF-flat i vektorsøket", "Bytt til IVF pq", "The IVF index is built", "Sett opp IVF-indeks",
   // gjeld
   "Vi skylder ham hjelp i 2025", "Jeg skylder deg en forklaring fra 2019", "Vi skylder dem svar før 2027", "Vi skylder dem et møte etter 2027", "We owe them a reply in 2026", "We owe them a fix since 2025", "We owe them a sequel from 2025",
   "Vi skylder deg tusen takk", "Vi skylder dem en million takk", "Du skylder meg 2 øl", "You owe me 5 minutes", "We owe it to the team", "We owe it to the 2024 team", "Vi skylder på nettverket siden 2023", "Kunden skylder oss en tilbakemelding",

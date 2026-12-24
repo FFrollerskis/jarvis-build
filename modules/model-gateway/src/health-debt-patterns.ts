@@ -57,7 +57,7 @@ const CONDITION_WORDS = words([
   "schizofreni[a-zæøå]*", "schizophren[a-z]*", "spiseforstyrr[a-zæøå]*", "anore(?:ksi|xi)[a-zæøå]*", "bulimi[a-zæøå]*", "selvskad[a-zæøå]*", "selvmords(?:tank|forsøk)[a-zæøå]*", "suicidal",
   "demens(?:en|syk[a-zæøå]*)?", "alzheimer[a-z]*", "fibromyalgi[a-z]*", "endometriose[a-z]*", "psoriasis", "eksem(?:et)?", "(?:ledd|slitasje)gikt[a-zæøå]*", "artros[a-zæøå]*", "artritt[a-zæøå]*",
   "[a-zæøå]*betennelse[a-zæøå]*", "influensa[a-z]*", "omgangssyke[a-zæøå]*", "(?:mage|rygg|bryst|nerve)smerte[a-zæøå]*", "(?:høyt|lavt)\\s+stoffskifte",
-  "spontanabort[a-zæøå]*", "ivf", "prøverørs[a-zæøå]*", "menstruasjon[a-zæøå]*", "overgangsalder[a-zæøå]*", "eggløsning[a-zæøå]*", "(?:rus|alkohol)(?:avheng|misbruk|problem|isme)[a-zæøå]*",
+  "spontanabort[a-zæøå]*", "ivf(?![-\\s]?(?:flat|pq|index|indeks))", "prøverørs[a-zæøå]*", "menstruasjon[a-zæøå]*", "overgangsalder[a-zæøå]*", "eggløsning[a-zæøå]*", "(?:rus|alkohol)(?:avheng|misbruk|problem|isme)[a-zæøå]*",
   // prøver, undersøkelser og innleggelse
   "prøvesvar[a-zæøå]*", "innleggelse[a-zæøå]*", "biopsi[a-zæøå]*", "biopsy", "(?:kolo|gastro)skopi[a-zæøå]*",
   // engelsk
