@@ -1,9 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setImmediate } from "node:timers";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { INTEGRITY, WORKSPACE, baseFiles, commitAll, gitRepo, lockText, pkg, res, write } from "./supply-fixtures.mjs";
+
+// Hvilepunkt mellom testene: vitest sender testoppdateringer til hovedprosessen over RPC med en frist på 60 s. Denne filen kjører synkrone `spawnSync`-kall back-til-back (72 s under last); over 60 s i ett strekk får
+// event-loopen aldri svaret, og vitest melder «Timeout calling "onTaskUpdate"» som uhåndtert feil (exit 1 selv om alle testene består). Ett løkke-tikk før hver test bryter kjeden (samme grep som i `ops/acceptance/test`).
+beforeEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+});
 
 /**
  * WP-OPS2b (B4): hver funnklasse for lockfil, workspace-fil, .npmrc og pnpmfile kjørt gjennom selve kommandolinjen mot et midlertidig git-repo (basis = grenen `base`).
