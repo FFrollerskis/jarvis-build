@@ -26,6 +26,8 @@ function context(over: Partial<VaultRefsCliContext>, io: { out: string[]; err: s
   return {
     owner: { owner_person_id: OWNER }, pool: db.admin, env: { JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" }, now: () => NOW, signals,
     knownConnectorIds: new Set(["stripe", "vipps", "fiken"]), connectorCredentialRefs: new Map([["fiken", new Set(["FIKEN_TOKEN", "FIKEN_COMPANY"])]]), reservedCredentialRefs: new Set(["RESERVED_INTERNAL_REF"]),
+    // WP-SECFIX3 (L4): disse testene bruker stripe/fiken som KJENTE navn i en syntetisk katalog. Per-org-sperren (standard: den kanoniske listen, FAIL CLOSED) er dekket av `wpsecfix3-per-org-cli.test.ts`.
+    perOrgUnsupported: new Map(),
     io: { out: (l) => io.out.push(l), err: (l) => io.err.push(l) }, ...over
   };
 }

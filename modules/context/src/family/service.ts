@@ -92,6 +92,8 @@ export class FamilyService {
 
   private async tx<T>(actor: FamilyActor, fn: (client: Client) => Promise<T>): Promise<T> {
     if (actor.memory_space_id !== "shared") throw new FamilyError("shared_space_required");
+    // WP-SECFIX6 (R13): en delegert identitet (en agent som handler på vegne av en person) er aldri personen selv: sirkelens operasjoner (medlemskap, deling, delegering, lesing) er personlige og avvises før databasen røres.
+    if (actor.delegation_id !== undefined) throw new FamilyError("role_not_allowed", "delegated_identity");
     return withMemoryTransaction(this.pool, actor.tenant_id, ["shared"], fn);
   }
 
@@ -139,9 +141,14 @@ export class FamilyService {
     if (names.length === 0 || names.some((s) => s !== "shared")) throw new FamilyError("circle_not_dedicated");
   }
 
-  private async requireMember(client: Client, actor: FamilyActor): Promise<FamilyMember> {
+  /**
+   * WP-SECFIX6 (R14): «dedikert sirkel» håndheves løpende for ikke-eier-medlemmer, ikke bare ved invitasjon og aksept: har sirkel-tenanten andre rom enn `shared`, avvises medlemmenes handlinger lukket med `circle_not_dedicated`
+   * til tilstanden er rettet. Eieren er unntatt (eieren må kunne se og rydde opp), og utmelding (`allowNonDedicated`) virker alltid.
+   */
+  private async requireMember(client: Client, actor: FamilyActor, options: { allowNonDedicated?: boolean } = {}): Promise<FamilyMember> {
     const m = await this.activeMember(client, actor.tenant_id, actor.person_id);
     if (!m) throw new FamilyError("not_a_member");
+    if (m.role !== "owner" && options.allowNonDedicated !== true) await this.requireDedicated(client, actor.tenant_id);
     return m;
   }
 
@@ -167,7 +174,7 @@ export class FamilyService {
 
   /** Oppretter eierens medlemskap (idempotent). KUN den suverene eieren (`ownerPersonId`, fra eierkonfigurasjonen - aldri fra en kropp) kan gjøre det. */
   async bootstrapOwner(actor: FamilyActor, ownerPersonId: string, options: { data_tenant_id?: string } = {}): Promise<FamilyMember> {
-    if (actor.person_id !== ownerPersonId) throw new FamilyError("owner_required");
+    if (actor.person_id !== ownerPersonId || actor.delegation_id !== undefined) throw new FamilyError("owner_required");
     const dataTenant = await this.verifiedDataTenant(actor, options.data_tenant_id);
     return this.tx(actor, async (client) => {
       const space = await client.query(`SELECT 1 FROM memory_spaces WHERE tenant_id = $1 AND space = 'shared'`, [actor.tenant_id]);
@@ -363,7 +370,7 @@ export class FamilyService {
 
   async leave(actor: FamilyActor): Promise<void> {
     return this.tx(actor, async (client) => {
-      const me = await this.requireMember(client, actor);
+      const me = await this.requireMember(client, actor, { allowNonDedicated: true });
       if (me.role === "owner") throw new FamilyError("owner_cannot_leave");
       const cut = await this.endMembership(client, actor, actor.person_id, "left");
       await this.audit(client, actor, "family.member_left", { person_id: actor.person_id, ...cut });
@@ -467,6 +474,7 @@ export class FamilyService {
       };
       const viewer = await this.activeMember(client, actor.tenant_id, actor.person_id);
       if (!viewer) return refuse("viewer_not_member");
+      if (viewer.role !== "owner") await this.requireDedicated(client, actor.tenant_id); // WP-SECFIX6 (R14): se `requireMember`
       const target = await this.activeMember(client, actor.tenant_id, subjectPersonId);
       if (!target) return refuse("subject_not_member");
       if (subjectPersonId === actor.person_id) return target; // eget medlem: alltid lov

@@ -678,23 +678,26 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     expect((await postLinks({ grant_token: "owner-active", action: "list" })).status).toBe(400);
   });
 
-  it("REVOKERING: typet bekreftelse (REVOKE <link_id>) kreves; passiv økt avvises; aktiv økt kan revokere (risikoreduserende); deretter er innlogging avvist, og ny revokering gir 404", async () => {
+  it("REVOKERING: typet bekreftelse (REVOKE <link_id>) kreves; økter uten enhetssignatur (aktiv, passiv, tale) avvises med step_up_required (WP-SECFIX6 R7); en signert eier-økt kan revokere; deretter er innlogging avvist, og ny revokering gir 404", async () => {
     const linkId = (await q<{ link_id: string }>("SELECT link_id FROM identity_provider_links WHERE subject = $1", [T]))[0]!.link_id;
     for (const confirm of [undefined, "REVOKE", `REVOKE ${linkId}x`, `revoke ${linkId}`]) {
-      const res = await postLinks({ grant_token: "owner-active", action: "revoke", link_id: linkId, reason: "lost device", ...(confirm ? { confirm } : {}) });
+      const res = await postLinks({ grant_token: "owner-signed", action: "revoke", link_id: linkId, reason: "lost device", ...(confirm ? { confirm } : {}) });
       expect(res.status, String(confirm)).toBe(400);
       expect(res.body).toMatchObject({ error: "confirmation_required", confirm_phrase: `REVOKE ${linkId}` });
     }
-    expect((await postLinks({ grant_token: "owner-active", action: "revoke", link_id: linkId })).status).toBe(400);
-    const passive = await postLinks({ grant_token: "owner-passive", action: "revoke", link_id: linkId, reason: "lost device", confirm: `REVOKE ${linkId}` });
-    expect(passive.status).toBe(403);
-    expect((await q<{ status: string }>("SELECT status FROM identity_provider_links WHERE link_id = $1", [linkId]))[0]!.status).toBe("active");
-    const done = await postLinks({ grant_token: "owner-active", action: "revoke", link_id: linkId, reason: "lost device", confirm: `REVOKE ${linkId}` });
+    expect((await postLinks({ grant_token: "owner-signed", action: "revoke", link_id: linkId })).status).toBe(400);
+    for (const token of ["owner-active", "owner-passive", "owner-voice"]) {
+      const weak = await postLinks({ grant_token: token, action: "revoke", link_id: linkId, reason: "lost device", confirm: `REVOKE ${linkId}` });
+      expect(weak.status, token).toBe(403);
+      expect(weak.body["error"], token).toBe("step_up_required");
+      expect((await q<{ status: string }>("SELECT status FROM identity_provider_links WHERE link_id = $1", [linkId]))[0]!.status, token).toBe("active");
+    }
+    const done = await postLinks({ grant_token: "owner-signed", action: "revoke", link_id: linkId, reason: "lost device", confirm: `REVOKE ${linkId}` });
     expect(done.status).toBe(200);
     expect(done.body["data"]).toMatchObject({ link_id: linkId, status: "revoked" });
     resetIdp();
     expect((await login({ sub: T, acr: "phr", amr: ["hwk"] })).reply.status).toBe(403);
-    const twice = await postLinks({ grant_token: "owner-active", action: "revoke", link_id: linkId, reason: "again", confirm: `REVOKE ${linkId}` });
+    const twice = await postLinks({ grant_token: "owner-signed", action: "revoke", link_id: linkId, reason: "again", confirm: `REVOKE ${linkId}` });
     expect(twice.status).toBe(404);
     // eieren kan koble på nytt (reaktivering), og innlogging virker igjen
     const relink = await postLinks(base({ action: "link", confirm: phrase(P_OWNER) }));

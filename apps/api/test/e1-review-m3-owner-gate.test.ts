@@ -48,14 +48,15 @@ function routeBlock(source: string, path: string): string {
 }
 
 describe("A: kildevakt - eier-porten kan ikke glippe ut av rutene eller ut av main.ts", () => {
-  it("main.ts bygger `ownerGate` KUN fra `ownerPredicate(ownerAuthority)` (samme AuthorityConfig som Policy Gateway) - ingen egen eier-sammenligning; to `ownerGate` (server-rutene og OIDC-koblingsadministrasjonen) og samme predikat for «ny samtale»", () => {
+  it("main.ts bygger `ownerGate` KUN fra `ownerPredicate(ownerAuthority)` (samme AuthorityConfig som Policy Gateway) - ingen egen eier-sammenligning; to `ownerGate` (server-rutene og OIDC-koblingsadministrasjonen) og samme predikat for jobblesingen og «ny samtale»", () => {
     // WP-MC1a: `buildOidcWiring({ ..., ownerGate: ownerPredicate(ownerAuthority), ... })` er den ANDRE `ownerGate`-forbrukeren: kun eieren kan opprette/revokere IdP-koblinger. Begge bruker NØYAKTIG samme predikat og samme authority.
-    // WP-SECFIX5b: samtalemotorens `newConversationAllowed` er den tredje (og siste) bruken: kun eieren kan sette kontekstgrensen. En fjerde forekomst, eller en `ownerGate` som ikke er `ownerPredicate(ownerAuthority)`, feller vakten.
+    // WP-SECFIX6 (R10) og WP-SECFIX5b: de to andre bruksstedene er `TaskService`-lesingen (`mayReadAllTasks`) og samtalemotorens `newConversationAllowed` (kun eieren kan sette kontekstgrensen). En femte forekomst, eller en `ownerGate` som ikke er `ownerPredicate(ownerAuthority)`, feller vakten.
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
     expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
     expect(MAIN).toMatch(/ownerGate: ownerPredicate\(ownerAuthority\),/);
     expect(MAIN).toMatch(/import \{ createControlCenterRegistry, ownerPredicate, registerControlCenters \} from "\.\/control-center\/register\.ts";/);
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(3);
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
+    expect(MAIN).toMatch(/new TaskService\(pool, queue, policy, \{[^\n]*mayReadAllTasks: ownerPredicate\(ownerAuthority\) \}\)/);
     expect(MAIN.match(/newConversationAllowed: ownerPredicate\(ownerAuthority\),/g)).toHaveLength(1);
     expect(MAIN).toMatch(/buildOidcWiring\(\{[^}]*ownerGate: ownerPredicate\(ownerAuthority\)/);
   });

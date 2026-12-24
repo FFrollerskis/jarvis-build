@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
+import type { ControlStateReadBound } from "@jarvis/policy";
 
 /**
  * WP-SECFIX4: nødbremsen (kill switch) på RUTENIVÅ og for PLANLAGTE KJØRINGER i api-prosessen.
@@ -19,13 +20,14 @@ import { redactForLog, withTenantTransaction, writeAudit } from "@jarvis/core";
  *
  * PRINSIPPER (alle låst av tester):
  *   1. Bremsen leses PER FORESPØRSEL/KJØRING fra den DELTE durable kilden (`KillSwitch.isActiveDurable`, samme som gatewayen) - ALDRI en prosess-cache. Bare `effect`, `config` og uregistrert leser den (minst mulig lesing, og én
- *      lesing per forespørsel selv om hooken kalles to ganger).
+ *      avgjørelse per forespørsel selv om hooken kalles to ganger). Samtidige kallere deler ÉN utestående lesing per leser (en hengende lesing kan dermed aldri tømme poolen), men hver får et svar fra en lesing som startet ETTER at den spurte, og
+ *      ingenting huskes når lesingen er ferdig. En lesing lever høyst `BRAKE_READ_ABORT_MS` (se `readBrakeState`).
  *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling, ELLER intet svar innen fristen `BRAKE_READ_TIMEOUT_MS`) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
- *      Lesingen har alltid en frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
- *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen.
+ *      Hver kaller har sin egen frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
+ *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen, og avslaget venter høyst `BRAKE_AUDIT_DEADLINE_MS` på revisjonsraden.
  *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
- *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen bokføres som utført og får aldri nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). Kjøringen tas ikke igjen
- *      før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
+ *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen avsluttes uten nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). En DAGLIG sveip (`underBrakeDaily`) bokføres som HOPPET OVER
+ *      med en fast markør i `scheduler_state` (bremsen PÅ eller bremsen ulesbar, to markører), ikke som en vanlig fullføring. Kjøringen tas ikke igjen før neste planlagte dag - kjent og dokumentert begrensning (runbooken).
  */
 export const ROUTE_CLASSES = ["effect", "config", "stop", "read", "guarded", "inbound", "exempt"] as const;
 export type RouteClass = (typeof ROUTE_CLASSES)[number];
@@ -34,9 +36,9 @@ const ROUTE_KEY = /^(POST|PUT|PATCH|DELETE) \/[a-z][a-z0-9_-]*(\/[a-z0-9_-]+)*$/
 const REGISTER_SCHEMA = "jarvis.kill-switch-routes/1";
 const REGISTER_FILE = fileURLToPath(new URL("../../../config/security/kill-switch-routes.json", import.meta.url));
 
-/** Det bremsen trenger av kill switchen: den durable lesingen (samme metode som Policy Gateway og ToolGateway bruker). */
+/** Det bremsen trenger av kill switchen: den durable lesingen (samme metode som Policy Gateway og ToolGateway bruker). `bound` avgrenser den (se `BRAKE_READ_ABORT_MS`); en leser som ignorerer den blir forlatt ved samme frist. */
 export interface BrakeReader {
-  isActiveDurable(): Promise<boolean>;
+  isActiveDurable(bound?: ControlStateReadBound): Promise<boolean>;
 }
 export interface EmergencyBrakeDeps {
   killSwitch: BrakeReader;
@@ -44,6 +46,8 @@ export interface EmergencyBrakeDeps {
   pool?: pg.Pool;
   /** KUN for tester: fristen for lesingen i ms (standard `BRAKE_READ_TIMEOUT_MS`). Aldri en miljøvariabel; en ugyldig verdi (NaN, 0, negativ, uendelig) faller tilbake til standarden. */
   readTimeoutMs?: number;
+  /** KUN for tester: fristen for revisjonsskrivingen til et avslag i ms (standard `BRAKE_AUDIT_DEADLINE_MS`). Aldri en miljøvariabel; en ugyldig verdi (NaN, 0, negativ, uendelig) faller tilbake til standarden. */
+  auditDeadlineMs?: number;
 }
 export type BrakeState = "off" | "active" | "unreadable";
 export type BrakeRefusalReason = "kill_switch_active" | "kill_switch_unreadable";
@@ -141,30 +145,103 @@ export function decideBrake(cls: RouteClass | undefined, method: string, state: 
  */
 export const BRAKE_READ_TIMEOUT_MS = 3000;
 
+/**
+ * Høyeste levetid (ms) for ÉN lesing av bryteren (SECFIX4b). Er den ikke besvart innen fristen, forlates den: en oppkoblet tilkobling ødelegges, ventende kallere får `unreadable`, og neste spørsmål starter en NY lesing. Uten grensen kunne en lesing
+ * som aldri kommer tilbake holde bryteren ulesbar til prosessen ble startet på nytt. Lik kallerens frist: en lesing lever aldri lenger enn fristen til kalleren som startet den.
+ */
+export const BRAKE_READ_ABORT_MS = BRAKE_READ_TIMEOUT_MS;
+/** Serverens egen frist (ms) for lesingen (`statement_timeout`/`lock_timeout`/`idle_in_transaction_session_timeout`): kortere enn `BRAKE_READ_ABORT_MS`, så serveren normalt gir opp først og ingen backend blir stående og vente på en lås. */
+export const BRAKE_READ_SERVER_TIMEOUT_MS = 2000;
+
 /** Kun en endelig, positiv frist godtas; alt annet (NaN, 0, negativ, uendelig, manglende) gir standarden, slik at fristen aldri kan skrus av. */
 const readDeadlineMs = (timeoutMs: number | undefined): number => (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRAKE_READ_TIMEOUT_MS);
 
 /**
- * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen fristen er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt), tidtakeren
- * ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
+ * Fristen (ms) for REVISJONSRADEN til et avslag (SECFIX4b). Avslaget (503) venter høyst så lenge på revisjonsskrivingen, uansett om poolen er mettet: total ventetid for et avslag er dermed høyst `BRAKE_READ_TIMEOUT_MS` +
+ * denne fristen. En revisjonsrad som ikke er skrevet innen fristen er best-effort-tapt for avslaget (logglinjen `effect_route_audit_deadline_missed`); skrivingen får gå ferdig i bakgrunnen. Som lesefristen er den en NAVNGITT konstant som
+ * IKKE kan settes med en miljøvariabel; tester kan sende en kortere frist i `EmergencyBrakeDeps.auditDeadlineMs`.
  */
-export async function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
-  if (reader === undefined) return "unreadable";
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const deadline = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), readDeadlineMs(timeoutMs));
-      timer.unref();
-    });
-    const active = await Promise.race([reader.isActiveDurable(), deadline]);
-    if (active === true) return "active";
-    if (active === false) return "off";
-    return "unreadable";
-  } catch {
-    return "unreadable";
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+export const BRAKE_AUDIT_DEADLINE_MS = 2000;
+
+const auditDeadlineMs = (ms: number | undefined): number => (typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : BRAKE_AUDIT_DEADLINE_MS);
+
+/** En kaller som venter på bryterens tilstand. */
+type Waiter = (state: BrakeState) => void;
+/** Mens en lesing pågår for en leser: hvem den svarer, og hvem som må vente på neste. */
+interface Flight {
+  /** De som spurte FØR (eller idet) den pågående lesingen startet: dens svar er deres. */
+  running: Set<Waiter>;
+  /** De som spurte ETTER at den startet: de får svaret fra NESTE lesing, aldri fra en som kan ha sett bryteren før spørsmålet ble stilt. */
+  later: Set<Waiter>;
+}
+const flights = new WeakMap<BrakeReader, Flight>();
+
+/**
+ * Starter ÉN lesing for `flight.running`, med levetid `BRAKE_READ_ABORT_MS`. Når den er ferdig (svar, feil eller utløpt), startes neste KUN hvis noen fortsatt venter på den; ellers glemmes alt om lesingen. En utløpt lesing avbrytes
+ * (tilkoblingen ødelegges) FØR neste startes, og et sent svar fra den gjelder aldri noen.
+ */
+function issueRead(reader: BrakeReader, flight: Flight): void {
+  const abort = new AbortController();
+  let open = true;
+  const settle = (state: BrakeState): void => {
+    if (!open) return;
+    open = false;
+    clearTimeout(expiry);
+    const served = flight.running;
+    if (flight.later.size === 0) flights.delete(reader);
+    else {
+      flight.running = flight.later;
+      flight.later = new Set();
+      issueRead(reader, flight);
+    }
+    for (const waiter of served) waiter(state);
+  };
+  const expiry = setTimeout(() => {
+    abort.abort();
+    settle("unreadable");
+  }, BRAKE_READ_ABORT_MS);
+  expiry.unref();
+  // En synkron kast fra leseren blir en avvist lesing (fail closed), ikke en feil ut til kalleren.
+  void new Promise<unknown>((resolve) => resolve(reader.isActiveDurable({ signal: abort.signal, serverTimeoutMs: BRAKE_READ_SERVER_TIMEOUT_MS }))).then(
+    (active) => settle(active === true ? "active" : active === false ? "off" : "unreadable"),
+    () => settle("unreadable")
+  );
+}
+
+/**
+ * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen kallerens frist er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt),
+ * tidtakeren ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
+ *
+ * SINGLE-FLIGHT (SECFIX4b): per leser er det høyst ÉN lesing ute om gangen, slik at en hengende lesing (lås, treg eller død database) aldri fyller poolen med ventende spørringer (tilkoblinger som henger under oppkobling er unntaket, se under). Spørsmål stilt mens den pågår får IKKE dens svar; de venter
+ * sammen på én ny lesing som startes når den er ferdig. Et `off` kommer derfor alltid fra en lesing som startet etter at kalleren spurte (som før), og ingen svar huskes. Fristen er kallerens egen: hver venter sin tid og får `unreadable`.
+ * Ingen lesing lever lenger enn `BRAKE_READ_ABORT_MS`: en som ikke er besvart da, avbrytes og neste spørsmål leser på nytt (en lesing som aldri kommer tilbake, holder dermed aldri bryteren ulesbar til omstart). Står spørringen på en OPPKOBLET
+ * tilkobling, ødelegges den, så en hengende spørring holder høyst én tilkobling. En tilkobling som henger under selve oppkoblingen (`pool.connect()`) avbrytes IKKE av fristen: den begrenses av poolens tilkoblingsfrist og maks antall
+ * tilkoblinger. Serveren gir selv opp en ventende spørring etter `BRAKE_READ_SERVER_TIMEOUT_MS`.
+ */
+export function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
+  if (reader === undefined) return Promise.resolve("unreadable");
+  return new Promise<BrakeState>((resolve) => {
+    const pending = flights.get(reader);
+    const flight: Flight = pending ?? { running: new Set(), later: new Set() };
+    const timer = setTimeout(() => {
+      // Fristen er gått: glem denne kalleren (ingen opphopning av ventere bak en hengende lesing). Tidtakeren utløses først etter at `answer` er satt under.
+      flight.running.delete(answer);
+      flight.later.delete(answer);
+      resolve("unreadable");
+    }, readDeadlineMs(timeoutMs));
+    timer.unref();
+    const answer: Waiter = (state) => {
+      clearTimeout(timer);
+      resolve(state);
+    };
+    if (pending === undefined) {
+      flight.running.add(answer);
+      flights.set(reader, flight);
+      issueRead(reader, flight);
+    } else {
+      flight.later.add(answer);
+    }
+  });
 }
 
 interface RequestRoute {
@@ -185,7 +262,7 @@ function requestIdOf(res: ServerResponse): string {
   return typeof header === "string" && header.length > 0 ? header : "unknown";
 }
 
-/** Lesingen deles av alle kall for SAMME forespørsel (én lesing, én avgjørelse), men gjenbrukes aldri mellom forespørsler. */
+/** Svaret deles av alle kall for SAMME forespørsel (én lesing, én avgjørelse) og gjenbrukes aldri mellom forespørsler. Samtidige forespørsler kan dele én databaselesing (se `readBrakeState`), men aldri en lesing som startet før de spurte. */
 function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Promise<BrakeState> {
   let state = requestStates.get(res);
   if (state === undefined) {
@@ -195,16 +272,36 @@ function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Pr
   return state;
 }
 
-/** Beste innsats: en revisjonsfeil skal aldri endre avslaget (og avslaget skal aldri vente på noe annet enn databasen vi allerede leser fra). */
+/**
+ * Beste innsats: en revisjonsfeil skal aldri endre avslaget, og avslaget venter HØYST `auditDeadlineMs` (standard `BRAKE_AUDIT_DEADLINE_MS`) på revisjonsraden (SECFIX4b): en pool der alle tilkoblinger er opptatt (eller en
+ * database som ikke svarer) kan ellers holde avslaget helt til poolens tilkoblingsfrist. Utløper fristen, sendes avslaget uten raden og én logglinje (`effect_route_audit_deadline_missed`) forteller det; skrivingen går videre i
+ * bakgrunnen og kan fullføre (raden kommer sent) eller feile (den vanlige feillinjen). `write` avviser ALDRI (feilen logges og svelges inni), så en sen fullføring gir ingen ubehandlet avvisning. Tidtakeren ryddes alltid og holder ikke prosessen i live.
+ */
 async function auditRefusal(brake: EmergencyBrakeDeps | undefined, identity: IdentityContext | undefined, reason: BrakeRefusalReason, action: string): Promise<void> {
   const pool = brake?.pool;
   if (pool === undefined || identity === undefined) return;
+  const write = (async (): Promise<"settled"> => {
+    try {
+      await withTenantTransaction(pool, identity.tenant_id, (client) =>
+        writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? redactForLog(err, 80) : "unknown" }));
+    }
+    return "settled";
+  })();
+  const limitMs = auditDeadlineMs(brake?.auditDeadlineMs);
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await withTenantTransaction(pool, identity.tenant_id, (client) =>
-      writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: "api_route", action })
-    );
-  } catch (err) {
-    console.error(JSON.stringify({ msg: "effect_route_audit_write_failed", reason, error: err instanceof Error ? redactForLog(err, 80) : "unknown" }));
+    const deadline = new Promise<"deadline">((resolve) => {
+      timer = setTimeout(() => resolve("deadline"), limitMs);
+      timer.unref();
+    });
+    if ((await Promise.race([write, deadline])) === "deadline") {
+      console.error(JSON.stringify({ msg: "effect_route_audit_deadline_missed", reason, deadline_ms: limitMs }));
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -286,48 +383,68 @@ export function withBrakeMarker<T>(res: ServerResponse, body: T): T {
 
 const lastSkipLog = new Map<string, number>();
 
-/**
- * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
- * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid; en kjøring som faktisk kjører nullstiller demperen, så en ny pause logges på nytt). Feil fra `run` forplanter seg uendret.
- * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`): en daglig sveip som ble hoppet over skal ikke se ut som en vanlig fullføring (`skippedUnlessRan`, `DailyScheduler.start`). Intervall- og kick-jobbene ignorerer svaret.
- */
-export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
+/** Hvorfor en planlagt kjøring ble hoppet over: bremsen var PÅ, eller den kunne ikke leses (fail closed). Samme to årsaker som avslaget på en rute og `reason` i hopp-loggen. */
+export type BrakeSkipReason = BrakeRefusalReason;
+
+/** Felles kjerne for `underBrake` og `underBrakeDaily`: `undefined` = jobben KJØRTE, ellers årsaken til hoppet. Loggen og demperen er de samme for begge. */
+async function runUnderBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number }): Promise<BrakeSkipReason | undefined> {
   const state = await readBrakeState(brake, options.readTimeoutMs);
   if (state === "off") {
     lastSkipLog.delete(job); // en jobb som kjører avslutter pausen: en NY pause innenfor demperens vindu skal logges på nytt, ikke ties
     await run();
-    return true;
+    return undefined;
   }
+  const reason: BrakeSkipReason = state === "active" ? "kill_switch_active" : "kill_switch_unreadable";
   const now = Date.now();
   const every = options.logEveryMs ?? 0;
   const last = lastSkipLog.get(job);
-  if (every > 0 && last !== undefined && now - last < every) return false;
+  if (every > 0 && last !== undefined && now - last < every) return reason;
   lastSkipLog.set(job, now);
-  console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" }));
-  return false;
+  console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason }));
+  return reason;
 }
 
 /**
- * Utfallet en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`, se `SKIPPED_KILL_SWITCH_MARKER`), ikke som en vanlig fullføring og ikke
- * som en feil; en jobb som kjørte gir `undefined` som før. Ingen automatisk innhenting: neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet.
+ * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
+ * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid; en kjøring som faktisk kjører nullstiller demperen, så en ny pause logges på nytt). Feil fra `run` forplanter seg uendret.
+ * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`). De daglige sveipene bruker `underBrakeDaily` i stedet, som også sier HVORFOR (en hoppet dag skal ikke se ut som en vanlig fullføring). Intervall- og kick-jobbene ignorerer svaret.
  */
-export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const });
-
-/** `underBrake(...).then(skippedUnlessRan)`: oversetter «kjørte» til vanlig fullføring og «hoppet» til `SKIPPED_BY_BRAKE`. */
-export function skippedUnlessRan(ran: boolean): typeof SKIPPED_BY_BRAKE | undefined {
-  return ran ? undefined : SKIPPED_BY_BRAKE;
+export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
+  return (await runUnderBrake(brake, job, run, options)) === undefined;
 }
 
-/** api-prosessens egen executive-drain (`setInterval` i `main.ts`, hvert 2. sekund): jobbnavnet i registeret og demperen for hopp-loggen (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). */
+/**
+ * Utfallene en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`), ikke som en vanlig fullføring og ikke som en feil; en jobb som
+ * kjørte gir `undefined` som før. `SKIPPED_BY_BRAKE`: bremsen var PÅ (`SKIPPED_KILL_SWITCH_MARKER`). `SKIPPED_BY_UNREADABLE_BRAKE` (WP-SECFIX4b): bremsen kunne ikke leses (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`).
+ * Begge betyr det samme for driften: hoppet over og IKKE innhentet (neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet); forskjellen er kun hva eieren får se.
+ */
+export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const });
+export const SKIPPED_BY_UNREADABLE_BRAKE = Object.freeze({ skipped: "kill_switch_unreadable" as const });
+
+/**
+ * Den daglige sveipens utgave av `underBrake`: `DailyScheduler.start(() => underBrakeDaily(killSwitch, "<jobb>", () => ...))`. Samme lesing, samme fail closed, samme logg og samme demper som `underBrake` (felles kjerne), men svaret er
+ * utfallet scheduleren forstår: `undefined` når jobben KJØRTE, `SKIPPED_BY_BRAKE` når bremsen var PÅ, `SKIPPED_BY_UNREADABLE_BRAKE` når den ikke kunne leses. Feil fra `run` forplanter seg uendret (da bokfører scheduleren et feilet forsøk som før).
+ */
+export async function underBrakeDaily(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<typeof SKIPPED_BY_BRAKE | typeof SKIPPED_BY_UNREADABLE_BRAKE | undefined> {
+  const skipped = await runUnderBrake(brake, job, run, options);
+  if (skipped === undefined) return undefined;
+  return skipped === "kill_switch_active" ? SKIPPED_BY_BRAKE : SKIPPED_BY_UNREADABLE_BRAKE;
+}
+
+/** Dreneringen av oppgavekøen (`setInterval` hvert 2. sekund i `main.ts` kun med `JARVIS_API_DRAINS_EXECUTIVE=true`, og alltid i `worker-main.ts`): jobbnavnet i hopp-loggen og demperen for den (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). Registeret har én oppføring per prosess (`executive-drain` i api, `worker-executive-drain` i worker); loggen bruker samme navn. */
 export const EXECUTIVE_DRAIN_JOB = "executive-drain";
 export const EXECUTIVE_DRAIN_LOG_EVERY_MS = 900_000;
 
 /**
- * Tikket (`setInterval`-funksjonen) for api-prosessens executive-drain: `underBrake` rundt `drain` med den demte hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan
- * velte prosessen. Trukket ut av `main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke. Gjelder KUN api-prosessen: worker-containeren har sin egen drenering (utenfor omfang, `SECFIX4b`).
+ * Tikket (`setInterval`-funksjonen) for dreneringen av den utførende oppgavekøen, i api-prosessen (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`) og i worker-containeren (standard-dreneren, `worker-main.ts`): `underBrake` rundt `drain` med den demte
+ * hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan velte prosessen. Trukket ut av `main.ts`/`worker-main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke.
+ *
+ * WP-SECFIX4b: `drain` får `mayContinue`, en NY lesing av bremsen (samme jobb og samme demper) som en drenering som tar flere oppgaver i ÉN runde spør før hvert nytt claim (`InProcessWorker.drain(limit, mayContinue)`): en bryter som slås på midt i
+ * runden stanser dermed de neste claimene i stedet for først ved neste tikk. Lesingen ved starten av tikket er uendret. Både api-prosessen og worker-containeren gir porten videre til `worker.drain`.
  */
-export function executiveDrainTick(brake: BrakeReader | undefined, drain: () => Promise<unknown>, onError: (err: unknown) => void): () => void {
+export function executiveDrainTick(brake: BrakeReader | undefined, drain: (mayContinue: () => Promise<boolean>) => Promise<unknown>, onError: (err: unknown) => void): () => void {
+  const mayContinue = (): Promise<boolean> => underBrake(brake, EXECUTIVE_DRAIN_JOB, async () => undefined, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS });
   return () => {
-    void underBrake(brake, EXECUTIVE_DRAIN_JOB, drain, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }).catch(onError);
+    void underBrake(brake, EXECUTIVE_DRAIN_JOB, () => drain(mayContinue), { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }).catch(onError);
   };
 }

@@ -160,15 +160,19 @@ describe("C: DockerJobSandboxRunner - livssyklus og kill", () => {
   });
 
   it("konstruksjon med ugyldig policy kaster (ingen runner uten gyldig grense)", () => {
-    expect(() => new DockerJobSandboxRunner({ ...policy, image: "node:latest" })).toThrow(JobContainerConfigError);
+    for (const bad of [{ image: "node:latest" }, { network: "host" }, { egressProxyUrl: "" }]) {
+      expect(() => new DockerJobSandboxRunner({ ...policy, ...bad }), JSON.stringify(bad)).toThrow(JobContainerConfigError);
+    }
   });
 });
 
 describe("D: resolveJobSandboxRunner - fail-closed, aldri prosess-sandbox", () => {
   const valid = { JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: DIGEST, JARVIS_JOB_NETWORK: "jarvis-jobs", JARVIS_JOB_EGRESS_PROXY: "http://job-egress:3128" };
 
-  it("gyldig konfig gir container-runner", () => {
-    expect(resolveJobSandboxRunner(valid).name).toBe("docker-job-container");
+  it("WP-SECFIX7 (M5): container-modusen er stengt - også en ellers gyldig konfig feiler lukket med tydelig grunn", async () => {
+    const runner = resolveJobSandboxRunner(valid);
+    expect(runner).toBeInstanceOf(FailClosedSandboxRunner);
+    await expect(runner.create()).rejects.toThrow("job_container_runner_not_configured:container_mode_disabled_model_key_exposure:use_JARVIS_JOB_RUNNER=host");
   });
 
   it("alt annet gir FailClosedSandboxRunner - også det gamle JARVIS_SANDBOX=process|docker", async () => {

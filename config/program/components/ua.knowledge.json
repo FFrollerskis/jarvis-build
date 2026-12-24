@@ -19,8 +19,8 @@
     "files": [
       "modules/knowledge/src/index.ts"
     ],
-    "fingerprint": "sha256:c796705af3361ca0c99289a62e287e9f9185be5987247dcc04d670c14a28e56e",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:035a8330bf303f672dacf2b93a4dc955a6d8df6f72c3fb30b7a53419b5bdbff9",
+    "changed_at": "2026-12-17T09:42:33.559Z"
   },
   "code_paths": [
     "modules/knowledge"
@@ -32,7 +32,8 @@
       "knowledge_documents",
       "knowledge_embeddings",
       "knowledge_entities",
-      "knowledge_links"
+      "knowledge_links",
+      "knowledge_sync_state"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -40,7 +41,8 @@
       "017_knowledge.sql",
       "086_knowledge_space_aware.sql",
       "087_knowledge_entity_graph.sql",
-      "088_claim_verifications.sql"
+      "088_claim_verifications.sql",
+      "310_knowledge_sync_state.sql"
     ],
     "services": [],
     "files": []

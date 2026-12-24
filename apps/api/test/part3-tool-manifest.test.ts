@@ -2,6 +2,7 @@ import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/cha
 import { RunRateTransport, runRateToolDefinitions } from "../src/run-rate.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
@@ -221,8 +222,56 @@ describe("worker-oppstart: delvis register (uten memory/executive) skal ikke kra
   it("med ignoreUnregisteredGrants (workeren) består den - øvrige invarianter gjelder fortsatt", () => {
     expect(() => assertManifestInvariants(partial, { ignoreUnregisteredGrants: true })).not.toThrow();
   });
+  /**
+   * Kildevakten teller KALL i syntakstreet (TypeScript-parseren), ikke tekst: kommentarer og strenger er ikke noder, så utkommentert kode teller aldri, uansett kommentarform. For hvert kall gis argumentene og HVOR det står (`host`):
+   * `modul` (egen setning direkte i filen), `funksjon:<navn>` (egen setning direkte i kroppen til en funksjon), `nestet` (i `if`, `try`, løkke, blokk o.l., også på én linje) eller `uttrykk` (`void ...`, `betingelse && ...`, pil uten blokk).
+   * Kun `modul` og `funksjon:<navn>` er uten omslag. Vakten beviser formen i kilden, ikke at linjen faktisk nås ved oppstart (et tidligere `return` eller en funksjon ingen kaller ser den ikke).
+   */
+  const manifestCalls = (source: string): Array<{ args: string[]; host: string }> => {
+    const file = ts.createSourceFile("entry.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const calls: Array<{ args: string[]; host: string }> = [];
+    const hostOf = (call: ts.CallExpression): string => {
+      const statement = call.parent;
+      if (!ts.isExpressionStatement(statement)) return "uttrykk";
+      const container = statement.parent;
+      if (ts.isSourceFile(container)) return "modul";
+      if (ts.isBlock(container) && ts.isFunctionLike(container.parent)) return `funksjon:${container.parent.name?.getText(file) ?? "(anonym)"}`;
+      return "nestet";
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "assertManifestInvariants") {
+        calls.push({ args: node.arguments.map((a) => a.getText(file).replace(/\s+/g, " ")), host: hostOf(node) });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return calls;
+  };
+  const entryCalls = (file: string) => manifestCalls(readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8"));
+
+  it("vakten teller bare ekte kall: kommentarer og strenger teller ikke, og bare en setning direkte i filen eller i en funksjonskropp er uten omslag", () => {
+    const call = "assertManifestInvariants(toolManifest);";
+    const bare = call.slice(0, -1);
+    const hosts = (source: string): string[] => manifestCalls(source).map((c) => c.host);
+    for (const dead of [`// ${call}`, `/* ${call} */`, `void 0; /*\n  ${call}\n*/`, `/**\n * ${call}\n */`, `const s = "${call}";`, `const t = \`${call}\`;`]) {
+      expect(manifestCalls(dead), dead).toEqual([]);
+    }
+    expect(hosts(call)).toEqual(["modul"]);
+    expect(hosts(`async function buildDeps() {\n  await x;\n  ${call}\n}`)).toEqual(["funksjon:buildDeps"]);
+    const nested = [
+      `if (x) ${call}`, `if (x) {\n  ${call}\n}`, `if (x) {} else ${call}`, `try {\n  ${call}\n} catch {}`, `{\n  ${call}\n}`, `for (;x;) ${call}`, `label: ${call}`,
+      `function buildDeps() {\n  if (x) ${call}\n}`, `function buildDeps() {\n  try { ${call} } catch {}\n}`
+    ];
+    for (const source of nested) expect(hosts(source), source).toEqual(["nestet"]);
+    for (const source of [`void ${call}`, `off && ${call}`, `(${bare});`, `const later = () => ${bare};`, `x ? ${bare} : 0;`]) expect(hosts(source), source).toEqual(["uttrykk"]);
+    expect(hosts(`const later = () => {\n  ${call}\n};`)).toEqual(["funksjon:(anonym)"]);
+    expect(manifestCalls("assertManifestInvariants(toolManifest, { ignoreUnregisteredGrants: true });")[0]!.args).toHaveLength(2);
+  });
   it("worker-main.ts bruker flagget", () => {
-    const src = readFileSync(fileURLToPath(new URL("../src/worker-main.ts", import.meta.url)), "utf8");
-    expect(src).toMatch(/assertManifestInvariants\(toolManifest, \{ ignoreUnregisteredGrants: true \}\)/);
+    expect(entryCalls("../src/worker-main.ts")).toEqual([{ args: ["toolManifest", "{ ignoreUnregisteredGrants: true }"], host: "modul" }]);
+  });
+  it("main.ts (API) kjører manifest-vakten uten unntak: oppstarten feiler på en ugyldig invariant, også bindbarhet til autonom ACT", () => {
+    // nøyaktig ETT kall, med bare manifestet (ingen `ignoreUnregisteredGrants`), direkte i `buildDeps`: ikke i `if`, `try` eller et annet omslag
+    expect(entryCalls("../src/main.ts")).toEqual([{ args: ["toolManifest"], host: "funksjon:buildDeps" }]);
   });
 });

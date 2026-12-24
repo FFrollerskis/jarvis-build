@@ -355,7 +355,7 @@ describe("dokumentet følger koden", () => {
   it("fiks-runde 2: dokumentet sier det delta-reviewene ba om, og tallene er kodens (minstekrav til autentisert start, ærlig note om uautentisert selvbetjening, SOURCE_KEY som utrullingstrinn, låsrekkefølgen i 168 med forhåndsbygging, døde rader, prompt-vernet også for standard, same_slot, IdP-fristen, struping)", () => {
     const recovery = section(6);
     for (const t of [
-      "operatør-, succession- og autentisert (>= `active`, `trusted` enhet) start nedgraderer ved start", "`403 {\"error\": \"step_up_required\"}`", "**Hva kvotene IKKE kan (fiks-runde 2, A-M1, ærlig):**", "kan likevel nektes av en tredjepart som kjenner (tenant, person)",
+      "operatør-, succession- og autentisert (enhetssignert økt, `trusted` enhet) start nedgraderer ved start", "`403 {\"error\": \"step_up_required\"}`", "**Hva kvotene IKKE kan (fiks-runde 2, A-M1, ærlig):**", "kan likevel nektes av en tredjepart som kjenner (tenant, person)",
       "Offerets egen start mens en ubekreftet rad fra en angriper er åpen", "STILLE `already_open`", "`same_slot`", "ALL varsling går i bakgrunnen", "en SUSPENDERT, ikke startet eller utløpt eier", "`expired`", "FRIST på 10 s"
     ]) expect(recovery, t).toContain(t);
     expect(RECOVERY_IDP_TIMEOUT_MS).toBe(10_000);
@@ -429,17 +429,18 @@ describe("dokumentet følger koden", () => {
     expect(lockMigration).toContain("CREATE INDEX IF NOT EXISTS audit_events_class_d_deny_idx");
 
     // D5 og D6: grensene i 6.1/6.2 og 12 er kodens tall (kvotene og `record_cap`)
-    const members = limits.per_tenant.max / limits.per_subject.max;
+    // WP-SECFIX6 (R12): subjektkvoten gjelder nå per (subjekt, kilde) for nektede forsøk: et medlem tåler `per_subject.max` forsøk per kilde, så en kilde (`per_source.max` per time) trenger `ceil(per_source.max / per_subject.max)` medlemmer
+    const members = Math.ceil(limits.per_source.max / limits.per_subject.max);
     const sources = limits.per_tenant.max / limits.per_source.max;
     const perDay = (limits.per_tenant.max * 24) / limits.per_subject.max;
-    expect([members, sources, perDay]).toEqual([20, 12, 480]);
+    expect([members, sources, perDay]).toEqual([2, 12, 480]);
     expect(recovery).toContain(`**Mettet ikke-tellende kategori (fiks-runde 3, A2-L1; \`DEFERRED\`, LOW, ingen kodeendring):** når kategorien for \`membership_unusable\` og \`rate_limited\` er mettet (${limits.per_tenant.record_cap} per time) lagres verken tikk eller revisjonsraden \`recovery.rate_limited\` for nektede forsøk resten av timen`);
     expect(recovery).toContain(`Kvotene (subjekt ${limits.per_subject.max} per døgn, pause, kilde) hviler på de TELLENDE tikkene, som alltid lagres, og signalet \`recovery_rate_limited\` gis likevel`);
     expect(recovery).toContain("unntak: er den ikke-tellende kategorien mettet, lagres det ingen tikk for et nektet forsøk resten av timen, se 6.1, A2-L1");
-    const fill = `${members} brukbare medlemmer x ${limits.per_subject.max} forsøk (subjektkvoten) fra ${sources} kilder`;
-    expect(recovery).toContain(`**Regnestykket (fiks-runde 3, A2-L2; \`PARTIAL\`, LOW, ingen kodeendring):** tenant-taket kan fortsatt fylles med GYLDIGE subjekter: ${fill} (${limits.per_source.max} per time hver) = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time`);
-    expect(recovery).toContain(`En VARIG sperre krever ca. ${perDay} gyldige id-er i døgnet`);
-    expect(known).toContain(`**Tenant-taket kan fylles med GYLDIGE subjekter (\`PARTIAL\`, LOW, fiks-runde 3, A2-L2):** ${fill} = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time; en varig sperre krever ca. ${perDay} gyldige id-er i døgnet`);
+    const fill = `${members} brukbare medlemmer (${limits.per_subject.max} + ${limits.per_source.max - limits.per_subject.max} forsøk per kilde og time, pause ${limits.floor_pause_s} s) fra ${sources} kilder`;
+    expect(recovery).toContain(`**Regnestykket (WP-SECFIX6, R12; \`PARTIAL\`, LOW):** nektede forsøk telles nå per (subjekt, kilde) og ikke mot subjektet alene, så det trengs færre gyldige subjekter enn før for å fylle tenant-taket: ${fill} (${limits.per_source.max} per time hver) = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time (før R12: 20 medlemmer)`);
+    expect(recovery).toContain(`En VARIG sperre krever ca. ${perDay} (subjekt, kilde)-par i døgnet (${limits.per_tenant.max} per time i 24 timer, ${limits.per_subject.max} per par), f.eks. ${members} gyldige id-er fra ca. ${perDay / members} ulike kilder (før R12: ca. 480 gyldige id-er)`);
+    expect(known).toContain(`**Tenant-taket kan fylles med GYLDIGE subjekter (\`PARTIAL\`, LOW, fiks-runde 3, A2-L2; tallene endret av WP-SECFIX6, R12):** ${members} brukbare medlemmer (${limits.per_subject.max} + ${limits.per_source.max - limits.per_subject.max} forsøk per kilde og time) fra ${sources} kilder = ${limits.per_tenant.max} tellende \`no_contact\`-tikk nekter ALL uautentisert start i tenanten i én time (før R12: 20 medlemmer); en varig sperre krever ca. ${perDay} (subjekt, kilde)-par i døgnet (før R12: ca. 480 gyldige id-er)`);
     expect(known).toContain(`(A2-L1, \`DEFERRED\`) er den ikke-tellende kategorien mettet (${limits.per_tenant.record_cap} per time)`);
 
     // D7: best effort-varsler, tomt mottakersett, ikke et orakel, høyst 20 eiere (kodens `LIMIT 20`), og NOT VERIFIED (13)

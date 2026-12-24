@@ -17,6 +17,7 @@ import {
 } from "@jarvis/tasks";
 import type { ToolExecutionResult } from "@jarvis/tasks";
 import { createApiServer } from "../src/server.ts";
+import { ownerPredicate } from "../src/control-center/register.ts";
 import { generateDeviceKey, mintGrant } from "./support/grant-client.ts";
 import { ConversationEngine } from "../src/conversation.ts";
 import { MessageStore, ContextBuilder } from "@jarvis/core";
@@ -194,6 +195,8 @@ beforeAll(async () => {
     policy,
     worker,
     tasks: taskService,
+    // WP-SECFIX6 (R4): en kodejobb via /tasks/submit krever den suverene eieren (og step-up); testens grant er eierens signerte enhetsøkt.
+    ownerGate: ownerPredicate({ owner_person_id: ownerIdentity.person_id, owner_tenants: [ownerIdentity.tenant_id] }),
     conversation: new ConversationEngine({
       messages: new MessageStore(appPool), context: new ContextBuilder(appPool), gateway,
       tasks: taskService, worker, trace,

@@ -113,7 +113,7 @@ describe("flatene (brief, varsler, kontrollsenter) lages kun når flagget er på
   const aiCenter = read("apps/api/src/control-center/ai.ts");
 
   it("daglig brief: kilden legges til via betinget spread bak samme konfig - uten flagget er kildelisten uendret, og kilden finnes kun ett sted", () => {
-    expect(main).toContain("...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig })] : [])");
+    expect(main).toContain("...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id })] : [])");
     expect((main.match(/claudeBudgetBriefSource\(/g) ?? []).length).toBe(1);
     const brief = main.slice(main.indexOf("const dailyBrief = new DailyBrief(["), main.indexOf("], pool);", main.indexOf("const dailyBrief = new DailyBrief([")));
     // de eksisterende fem kildene står først og uendret
@@ -129,7 +129,9 @@ describe("flatene (brief, varsler, kontrollsenter) lages kun når flagget er på
     expect((worker.match(/startClaudeBudgetAlerts\(/g) ?? []).length).toBe(1);
     expect(main).not.toContain("startClaudeBudgetAlerts");
     expect(main).not.toContain("ClaudeBudgetAlerter");
-    expect((worker.match(/new WatchdogEmergencyAlertSink\(/g) ?? []).length).toBe(1);
+    // WP-SECFIX3: vakthundens sink bygges nå av fabrikken (egen leser som åpner ved databasefeil); fortsatt NØYAKTIG ÉN sink i worker, som budsjettvarslene bruker.
+    expect((worker.match(/createWatchdogAlertSink\(/g) ?? []).length).toBe(1);
+    expect((worker.match(/new WatchdogEmergencyAlertSink\(/g) ?? []).length).toBe(0);
   });
 
   it("kontrollsenteret: konfigen kommer fra miljøet via den ene parseren, gis til AI-senteret kun når den finnes, og elementene bygges bare uten `restrictFinance`", () => {

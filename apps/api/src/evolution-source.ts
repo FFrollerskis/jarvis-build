@@ -794,14 +794,15 @@ export async function readinessFacts(ctx: EvolutionContext): Promise<ReadinessFa
   // Frys: KJENT på hvis en målt årsak finnes; ellers ukjent hvis noe ikke kunne måles; kun «av» når alle innsignal er målt og friske.
   const frozenForKnownReason = freeze.reasons.some((r) => !FREEZE_UNKNOWN_REASONS.includes(r));
   // Jobb-runner-variablene går kun til worker-containeren (L6): synlige her (lokal kjøring) gir et kjent svar, ellers er faktumet UKJENT og eieren erklærer `JOB_RUNNER_CONFIGURED`.
-  const runnerVars = ["JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY"] as const;
+  // WP-SECFIX7 (M5): `host` er eneste vei (`container` er stengt), så «konfigurert» måles mot den: modus, socket og tokenfil (stier, aldri token).
+  const runnerVars = ["JARVIS_JOB_RUNNER", "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE"] as const;
   const runnerVisible = runnerVars.every((k) => env[k] !== undefined);
   return {
     constitution_verified: ev0 === null ? null : ev0.constitution.status === "verified",
     ledger_ok: ev0 === null ? null : ev0.ledger.status === "ok",
     change_freeze_off: frozenForKnownReason ? false : freeze.frozen ? null : true,
     proven_connectors: connectors === null ? null : connectors.filter((c) => c.configured && c.test_method === "live" && c.health?.state === "healthy").length,
-    job_runner_configured: runnerVisible ? env["JARVIS_JOB_RUNNER"] === "container" && runnerVars.slice(1).every((k) => (env[k] ?? "").trim() !== "") : null,
+    job_runner_configured: runnerVisible ? env["JARVIS_JOB_RUNNER"] === "host" && runnerVars.slice(1).every((k) => (env[k] ?? "").trim() !== "") : null,
     declared_gates: parseDeclaredGates(env["JARVIS_EV_VERIFIED_GATES"])
   };
 }

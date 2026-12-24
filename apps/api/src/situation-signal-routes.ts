@@ -38,7 +38,7 @@ export interface SituationSignalRouteHelpers {
   requestId(): string;
 }
 
-interface RouteSpec {
+export interface RouteSpec {
   access: "owner_read" | "owner_write";
   action: string;
   keys: readonly string[];
@@ -46,7 +46,7 @@ interface RouteSpec {
   feedback?: true;
 }
 
-const ROUTES: Readonly<Record<string, RouteSpec>> = {
+export const ROUTES: Readonly<Record<string, RouteSpec>> = {
   "/situations/signals/subscriptions/list": { access: "owner_read", action: "list_subscriptions", keys: [] },
   "/situations/signals/status": { access: "owner_read", action: "get_signal_status", keys: [] },
   "/situations/signals/log": { access: "owner_read", action: "list_signals", keys: ["situation_id", "source", "limit"] },

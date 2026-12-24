@@ -40,6 +40,25 @@ describe("connector-gjeld: ren lesemodell over vedlikeholdsjournal, auth-helse, 
     expect(DEFAULT_DEBT_THRESHOLDS.maintenance_hours_watch * 60).toBe(180);
   });
 
+  it("vedlikeholdstid: terskelen settes på de urundede minuttene og bare visningen rundes (179 min er ikke varsel, 180 er; 479 er ikke høy, 480 er)", () => {
+    const at = (minutes: number, events = 1, kind: "manual_fix" | "incident" = "manual_fix") => computeConnectorDebt(base({ ledger: [{ event_kind: kind, events, minutes }] }));
+    // Integrasjonssenterets vedlikeholdsseksjon varsler først ved 180 min: gjelden sier det samme, selv om tallet vises som «3 timer» fra 177 min
+    for (const m of [177, 178, 179]) {
+      expect(factor(at(m), "maintenance_hours"), `${m} min`).toMatchObject({ value: 3, level: "ok" });
+      expect(at(m).level, `${m} min`).toBe("low");
+    }
+    expect(factor(at(180), "maintenance_hours")).toMatchObject({ value: 3, level: "watch" });
+    expect(at(180).level).toBe("moderate");
+    for (const m of [477, 478, 479]) expect(factor(at(m), "maintenance_hours"), `${m} min`).toMatchObject({ value: 8, level: "watch" });
+    expect(factor(at(480), "maintenance_hours")).toMatchObject({ value: 8, level: "high" });
+    // «se på connectoren» følger det urundede høy-nivået
+    expect(at(479, 2, "incident").review_for_retirement).toBe(false);
+    expect(at(480, 2, "incident").review_for_retirement).toBe(true);
+    // en overstyrt terskel (i timer) gjelder også de urundede minuttene
+    const strict = (minutes: number) => factor(computeConnectorDebt(base({ ledger: [{ event_kind: "manual_fix", events: 1, minutes }] }), { maintenance_hours_watch: 1, maintenance_hours_high: 2 }), "maintenance_hours").level;
+    expect([strict(59), strict(60), strict(119), strict(120)]).toEqual(["ok", "watch", "watch", "high"]);
+  });
+
   it("auth: feil i vinduet teller; en pågående auth-feil er alltid høy", () => {
     expect(factor(computeConnectorDebt(base({ auth: { failures_in_window: 1, current_health: "healthy" } })), "auth_failures").level).toBe("watch");
     expect(factor(computeConnectorDebt(base({ auth: { failures_in_window: 3, current_health: "healthy" } })), "auth_failures").level).toBe("high");
@@ -48,12 +67,37 @@ describe("connector-gjeld: ren lesemodell over vedlikeholdsjournal, auth-helse, 
     expect(factor(now, "auth_failures").detail_no).toContain("akkurat nå");
   });
 
+  it("WP-I2a: auth-feilene kan være talt over et kortere vindu enn journalen, og teksten sier det (aldri et lengre vindu enn det som ble målt)", () => {
+    const same = computeConnectorDebt(base({ window_days: 30, auth: { failures_in_window: 2, current_health: "healthy" } }));
+    expect(factor(same, "auth_failures").detail_no).toBe("2 auth-feil siste 30 døgn");
+    expect(factor(same, "maintenance_hours").detail_no).toContain("siste 30 døgn");
+    const shorter = computeConnectorDebt(base({ window_days: 30, auth_window_days: 7, auth: { failures_in_window: 2, current_health: "healthy" } }));
+    expect(factor(shorter, "auth_failures").detail_no).toBe("2 auth-feil siste 7 døgn");
+    expect(factor(shorter, "auth_failures").level).toBe("watch");
+    // vedlikeholdsfaktorene beholder journalens vindu
+    expect(factor(shorter, "maintenance_hours").detail_no).toContain("siste 30 døgn");
+    expect(factor(shorter, "incident_count").detail_no).toContain("siste 30 døgn");
+  });
+
   it("synk-forsinkelse som multiplum av forventet intervall; ingen synk-jobb og ikke-målt forsinkelse er ukjent", () => {
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: 30, expected_interval_hours: 24 } })), "sync_lag").level).toBe("ok");
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: 40, expected_interval_hours: 24 } })), "sync_lag").level).toBe("watch");
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: 80, expected_interval_hours: 24 } })), "sync_lag").level).toBe("high");
     expect(factor(computeConnectorDebt(base({ sync: null })), "sync_lag").level).toBe("unknown");
     expect(factor(computeConnectorDebt(base({ sync: { lag_hours: null, expected_interval_hours: 24 } })), "sync_lag").level).toBe("unknown");
+  });
+
+  it("grensene er inklusive: nøyaktig 1,5 og 3 ganger forventet intervall er varsel og høy; rett under er lavere", () => {
+    const level = (lag: number): string => factor(computeConnectorDebt(base({ sync: { lag_hours: lag, expected_interval_hours: 24 } })), "sync_lag").level;
+    expect([level(35.9), level(36), level(71.9), level(72)]).toEqual(["ok", "watch", "watch", "high"]);
+    expect([DEFAULT_DEBT_THRESHOLDS.sync_lag_watch_x, DEFAULT_DEBT_THRESHOLDS.sync_lag_high_x]).toEqual([1.5, 3]);
+  });
+
+  it("«se på connectoren» krever høy vedlikeholdstid OG minst to hendelser (incident/outage): grensen er nøyaktig to", () => {
+    const review = (events: number): boolean => computeConnectorDebt(base({ ledger: [{ event_kind: "incident", events, minutes: 600 }] })).review_for_retirement;
+    expect([review(0), review(1), review(2), review(3)]).toEqual([false, false, true, true]);
+    // ...og hendelsene må være incident/outage, ikke en annen art
+    expect(computeConnectorDebt(base({ ledger: [{ event_kind: "manual_fix", events: 5, minutes: 600 }] })).review_for_retirement).toBe(false);
   });
 
   it("review LOW: ugyldige målinger (NaN, 0 eller negativt intervall, NaN/negativ/uendelig forsinkelse) er UKJENT - aldri stille «ok» (fail-open)", () => {

@@ -41,7 +41,7 @@ Merking er fail-closed: oppgir en kaller taint uten gyldige kilder, merkes raden
 
 - **Bekreftelseskortet** (en handling som krever bekreftelse i en tainted tur) har feltet `taint_note`: «Bygger på ubetrodd innhold fra <kilde>». Kommer taint fra en merket rad i historikken, står det « (tidligere i samtalen)» (alle kilder gamle) eller « (delvis tidligere i samtalen)». En talt tur nevner «taletranskripsjon».
 - **Karantene-forslag** fra samtaleuttrekket (§4) ligger sammen med alle andre forslag i dashbordets minneliste (`POST /memory/proposals`, handlingene `list_proposals`, `approve_proposal`, `reject_proposal`; D-367). Modellen har ikke disse handlingene på sin verktøyflate: den kan aldri godkjenne sine egne forslag. Listen viser de 50 nyeste og oppgir totalt antall åpne (`total_open`; dashbordet skriver «Viser de N nyeste av M forslag»).
-- **Jobbstatus og avbryt** («jobbstatus <id>», «avbryt jobb <id>») gjelder bare eierens egne jobber; en annen persons jobb i samme tenant svares med «fant ikke».
+- **Jobbstatus og avbryt** («jobbstatus <id>», «avbryt jobb <id>») gjelder bare avsenderens egne jobber, også når avsenderen er eieren; en annen persons jobb i samme tenant svares med «fant ikke».
 - Det kommer INGEN melding i chatten om at et faktum gikk til karantene (`PARTIAL`: eieren må åpne forslagslisten).
 
 ## 4. Karantene-forslag: slik godkjennes de
@@ -126,10 +126,10 @@ Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» e
 | Innlimt innhold i eierens egen skrevne melding | PARTIAL | Innlimt tekst (`pasted`) går fortsatt via den eksisterende ubetrodde-kilde-regelen, ikke via radmerket. |
 | `INVALIDATE`-kandidater fra uttrekket | uendret | De er kun gyldige mot et eksisterende minne med samme emne og behandles som før; de får ikke ordsporingskravet. |
 | Verbatim-episoder for talt tekst | NOT_BUILT | En talt tur gir ingen episode og ingen hint; bare karantene-forslag. |
-| Ekko-beskyttelse i voice-gateway (en enhet er ikke en taler) | utenfor dette arbeidet | Eget arbeid (`SECFIX10`). Her er bare radmerket og uttrekksreglene bygget. |
+| Ekko-beskyttelse i voice-gateway (en enhet er ikke en taler) | utenfor dette arbeidet | Bygget separat (`SECFIX10`): tekstbasert ekko-vern i voice-gateway, `PARTIAL`. Her er bare radmerket og uttrekksreglene bygget. |
 | Sky-variant av ruting | PARTIAL | Bruker det samme (overmengde-)vinduet for historikktaint; ikke egen måling. |
 | Modellturer og LLM-uttrekk gjennom den EKTE `main.ts` | PARTIAL | Flyttesten (`secfix5-flow-composition`) har ingen modell: den viser at leveringen, radmerkene og `spoken` er koblet i `main.ts`, men taint-fastholdelsen i modellturer og karantene-uttrekket er bare bevist med den EKTE motoren og det EKTE skrivelaget mot et manusert uttrekk/modell (`secfix5-provenance-flow`). |
-| Bekreftelse før en talt bakgrunnsbestilling (lokal jobb) | DEFERRED | Jobben starter uten kort, som for skrevet tekst; talerbevis/ekko er eget arbeid (`SECFIX10`). |
+| Bekreftelse før en talt bakgrunnsbestilling (lokal jobb) | DEFERRED | Jobben starter uten kort, som for skrevet tekst; talerbevis er ikke bygget (ekko-vernet ligger i `SECFIX10`). |
 | Kontekstgrensen for langtidsminne, ventende kort og delegerte jobber | uendret med vilje | Se §7a: grensen gjelder samtalehistorikken og øktens episoder, ikke minnet eller låsene. |
 | «Ny samtale» som knapp i web/dashbord eller talekommando | NOT_BUILT | Bare den skrevne kommandoen. |
 | Live embedding-/uttrekkseval mot ekte modell | BLOCKED_EXTERNAL | Kun det syntetiske korpuset er kjørt. |

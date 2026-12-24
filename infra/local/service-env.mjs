@@ -515,6 +515,8 @@ export const SERVICE_ENV = {
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
     // WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`). AV som standard; kun eksakt «on»; api-only; ingen hemmeligheter. Vakt: `wph3-memory-data-env.test.ts`.
     "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
+    // WP-I2a (D-472, connector-SDK): den SISTE seksjonen `debt` (connector-gjeld) i Integrasjonssenteret. AV som standard (kun eksakt «on»; uten flagget er senteret uendret fra WP-H0); api-only; ingen hemmeligheter. Vakt: `wpi2a-connector-debt-section.test.ts`.
+    "JARVIS_CONNECTOR_DEBT_SECTION",
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.
     // `JARVIS_EV_OUTCOME_RETENTION_DAYS` er oppbevaringsgrensen (tom = 365; heltall 30-3650; kontrolleres kun når bryteren er PÅ). Api-only (worker bruker dem ikke); ingen hemmeligheter. Vakt: `wpev11-env.test.ts`.
     "JARVIS_EV_OUTCOME_LEDGER", "JARVIS_EV_OUTCOME_RETENTION_DAYS",
@@ -549,6 +551,9 @@ export const SERVICE_ENV = {
     "JARVIS_OIDC", "JARVIS_OIDC_ISSUER", "JARVIS_OIDC_CLIENT_ID", "JARVIS_OIDC_CLIENT_SECRET_REF", "JARVIS_OIDC_REDIRECT_URIS", "JARVIS_OIDC_SCOPES", "JARVIS_OIDC_ALGS", "JARVIS_OIDC_CLOCK_SKEW_SECONDS",
     "JARVIS_OIDC_MAX_TOKEN_LIFETIME_SECONDS", "JARVIS_OIDC_MAX_AUTH_AGE_SECONDS", "JARVIS_OIDC_ACR_VALUES", "JARVIS_OIDC_AUTH_STRENGTH_MAP", "JARVIS_OIDC_MIN_AUTH_STRENGTH", "JARVIS_OIDC_ATTEMPT_TTL_SECONDS",
     "JARVIS_OIDC_MAX_PENDING_ATTEMPTS", "JARVIS_OIDC_ENDPOINT_HOSTS", "JARVIS_OIDC_AUDIT_TENANT_ID",
+    // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`). DORMANT: `JARVIS_OWNER_UI` er hovedbryter (AV som standard; kun eksakt `on`), `JARVIS_OWNER_UI_SURFACES` er flatelisten (kommaseparerte id-er; tom = ingen flate, ingen `*`).
+    // Begge er bundet til step-up-kanalbindingen (gruppen `owner_ui`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Uten disse linjene når en verdi i `.env` aldri containeren (vakt: `ui1a-owner-ui-wiring.test.ts`).
+    "JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES",
     // WP-MC13a (HF3 MC-13 del a, DV7): Security Event Plane + UAVHENGIG varslingskanal. api-only (workeren er uendret). DORMANT: `JARVIS_MC_SECEVENTS` er bryteren (kun eksakt `true` slår på; tom/usatt/`false` = AV, identisk med main; alt annet
     // nekter oppstart). De fem `JARVIS_SECEVENTS_*` er kanalens kontakt og nøkkel (mottaker, avsender, konto, nøkkel): de ligger BEVISST utenfor tilkoblingsregisteret og leses fra miljøet (eller hemmelighetsleverandøren) ved hver sending, aldri
     // fra databasen. NØKKELEN (`JARVIS_SECEVENTS_CREDENTIAL`) er en hemmelighet og står kun i api (vakt: `wpmc13a-startup-wiring.test.ts`); den gjengis aldri i logg, revisjon eller feilmelding.
@@ -556,12 +561,17 @@ export const SERVICE_ENV = {
     // WP-MC4b (fiks-runde 1, A-HIGH-1/B-H1, A-L6): HMAC-nøkkelen (minst 32 tegn; valgfri) forsøkslageret avleder kilde-/subjektreferansene med, så ingen rå IP eller id lagres. Api-only (workeren har ingen recovery-rute): en hemmelighet som aldri
     // gjengis i logg, revisjon eller feilmelding. Usatt = en tilfeldig nøkkel per prosess (tellerne nullstilles ved omstart).
     "JARVIS_RECOVERY_SOURCE_KEY"],
-  worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
+  worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
     "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE",
+    // WP-SECFIX7: modellreléet for kodejobber (kun worker; AV uten `JARVIS_JOB_MODEL_RELAY=enforce`). Porten publiseres kun av override-filen infra/job-runner/docker-compose.model-relay.yml. Ingen hemmeligheter.
+    "JARVIS_JOB_MODEL_RELAY", "JARVIS_JOB_MODEL_RELAY_MODEL", "JARVIS_JOB_MODEL_RELAY_PORT", "JARVIS_JOB_MODEL_RELAY_BIND", "JARVIS_JOB_MODEL_RELAY_MAX_CALLS",
     // WP-D1 (UA-2): konfigurerte kunnskapskilder (dvale uten), allowlistede basemapper for filsystemkilder og det valgfrie modellassisterte entitetspasset (AV som standard).
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
+    // WP-UA2a: synk-tilstand for kunnskapskilder (kun worker). `JARVIS_KNOWLEDGE_SYNC_STATE` er bryteren (AV som standard; kun eksakt `on` slår på; alt annet = AV og synken er byte-lik før pakken); `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` er hvor ofte
+    // en FULL innholdslesing tvinges mens tilstanden er på (heltall 1..8784, standard 168). Ingen hemmeligheter. Se docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md.
+    "JARVIS_KNOWLEDGE_SYNC_STATE", "JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS",
     // WP-OPS2a (K3): ekstern dead man's switch for VAKTHUNDEN - worker pinger eierens EGEN monitor kun mens siste fullførte vakthund-tikk er ferskt og databasen svarer (stillhet = alarm). AV uten URL. Worker-only
     // (vakthunden kjører kun i worker; api har sin egen JARVIS_UPTIME_HEARTBEAT_URL). URL-en er en kapabilitet (nøkkelen står ofte i stien) og logges aldri. Se docs/runbooks/WPOPS2A_WATCHDOG.md.
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC",
@@ -579,6 +589,9 @@ export const SERVICE_ENV = {
     // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
     // WP-MC6a: connections-CLI-en (ops/nas/connections.sh) kjører her; flagget leses kun for å vise modusen og konfigurasjonskontrollen i `status` (registeret kan forberedes også med flagget AV). `JARVIS_ENV` er allerede med. Ingen hemmeligheter.
     "JARVIS_MC_CONNECTIONS",
+    // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
+    // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    "JARVIS_EXPERTISE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

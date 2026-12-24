@@ -53,6 +53,13 @@ const HOST_RUNNER_FORBIDDEN_ENV = new RegExp(`^(?:${[
   "BASH_ENV", "ENV", "SHELL", "IFS", "CDPATH", "PS4", "SHELLOPTS", "BASHOPTS", "PROMPT_COMMAND"
 ].join("|")})$`, "i");
 
+/**
+ * WP-SECFIX3: git leser også hvilke foreldre en commit har fra to filer i `.git` som agenten kan skrive (grafinfo `info/grafts` og avgrensningsfilen `shallow`). Med `/dev/null` leses foreldrene fra commit-objektene
+ * selv. Brukes av kodejobbens egne git-kall, skanningene og publiseringen (worker og vertsrunner); commit-graph-filen lukkes i tillegg med `-c core.commitGraph=false`. Agentens egne git-kall får dem IKKE: i en grunn
+ * arbeidskopi må avgrensningsfilen leses.
+ */
+const GIT_GRAPH_ENV = Object.freeze({ GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" });
+
 const MEMORY = /^[1-9][0-9]{0,5}[kKmMgG]?$/;
 const TMPFS_SIZE = /^[1-9][0-9]{0,5}[kKmMgG]$/;
 const CPUS = /^[0-9]+(?:\.[0-9]{1,2})?$/;
@@ -175,7 +182,18 @@ function buildJobContainerCreateArgs(policy, job) {
   ];
 }
 
+/**
+ * WP-SECFIX7: modellreléet for kodejobber. Én kilde til navnene worker (utsteder billetten og preflighter), runner (setter `ANTHROPIC_BASE_URL`) og egress-proxy (videresender) deler. Vertsnavnet finnes
+ * bevisst ikke i DNS: bare egress-proxyen kjenner det. Billetten er `jrt_` + 32 tilfeldige byte (base64url); en ekte leverandørnøkkel kan aldri ha den formen.
+ */
+const MODEL_RELAY_HOST = "jarvis-model-relay.internal";
+const MODEL_RELAY_BASE_URL = `http://${MODEL_RELAY_HOST}`;
+const MODEL_RELAY_TICKET_PATTERN = /^jrt_[A-Za-z0-9_-]{43}$/;
+/** Leverandørdomenet (med underdomener) en jobb-container aldri får direkte tunnel til når reléet er satt opp. */
+const MODEL_VENDOR_DOMAIN = "anthropic.com";
+
 export {
-  DIGEST_PINNED_IMAGE, ENV_NAME, FORBIDDEN_ENV, FORBIDDEN_NETWORKS, HOST_RUNNER_FORBIDDEN_ENV, IMAGE_ID, JobContainerConfigError,
+  DIGEST_PINNED_IMAGE, ENV_NAME, FORBIDDEN_ENV, FORBIDDEN_NETWORKS, GIT_GRAPH_ENV, HOST_RUNNER_FORBIDDEN_ENV, IMAGE_ID, JobContainerConfigError,
+  MODEL_RELAY_BASE_URL, MODEL_RELAY_HOST, MODEL_RELAY_TICKET_PATTERN, MODEL_VENDOR_DOMAIN,
   NETWORK_NAME, SAFE_PATH, buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed, validateJobContainerPolicy
 };

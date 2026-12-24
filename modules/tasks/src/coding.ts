@@ -4,6 +4,12 @@ import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
+import { createCleanRepo, readShallowBoundary } from "./job-clean-repo.ts";
+import { GIT_GRAPH_ENV } from "./job-container-spec.mjs";
+import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-scan.ts";
+import { scanJobEnvInSandbox } from "./job-env-scan.ts";
+import { assertModelRelayReady, type CodingModelRelay, type CodingModelRelaySession } from "./job-model-relay.ts";
+import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
 } from "./git-policy.ts";
@@ -11,14 +17,28 @@ import { publishPullRequestForCodingJob, type PrPublishingGateway } from "./pr-p
 import type { ExecResult, SandboxRunner } from "./sandbox.ts";
 import type { TaskHandler } from "./worker.ts";
 
+/** `GIT_GRAPH_ENV` som `NAVN=verdi`-argumenter til `env` (host-modus, der env per kall ikke kan settes gjennom runneren). */
+const GIT_GRAPH_ENV_ARGV: readonly string[] = Object.entries(GIT_GRAPH_ENV).map(([name, value]) => `${name}=${value}`);
+
 /** Kodejobb-eksekutør slik sandboxen faktisk eksponerer den (samme signatur som `Sandbox.exec`). */
 export type CodingAgentExec = (cmd: string, args: string[], timeoutMs?: number) => ExecResult | Promise<ExecResult>;
+
+/** Det handleren gir agenten ved siden av `exec`. */
+export interface CodingAgentContext {
+  /**
+   * Fjerner jobbens hemmelige verdier (eksakte env-verdier) fra en tekst. En feilmelding som bærer tekst fra sandboxen (stderr/stdout) skal gå gjennom denne FØR den kuttes til lengde: ellers kan snittet dele en verdi i to,
+   * og resten gjenkjennes ikke lenger som verdien.
+   */
+  redact(text: string): string;
+  /** WP-SECFIX7: modellen jobben skal bruke (billetten gjelder kun den). Utelatt = agentens eget valg. */
+  model?: string;
+}
 
 /** Kodeagent bak adapter: skriptet i test; Claude Code headless når binær/nøkkel finnes. */
 export interface CodingAgentAdapter {
   readonly name: string;
-  /** Gjør endringen i workdir; returnerer beskrivelse av hva som ble gjort. */
-  modify(workdirExec: CodingAgentExec, goal: string): Promise<string>;
+  /** Gjør endringen i workdir; returnerer beskrivelse av hva som ble gjort. `context` er valgfri: en agent som ikke bruker den er uendret. */
+  modify(workdirExec: CodingAgentExec, goal: string, context?: CodingAgentContext): Promise<string>;
 }
 
 export class ScriptedCodingAgent implements CodingAgentAdapter {
@@ -67,24 +87,27 @@ export class ClaudeCodeAgent implements CodingAgentAdapter {
     private readonly timeoutMs = 300_000
   ) {}
 
-  async modify(exec: CodingAgentExec, goal: string): Promise<string> {
+  async modify(exec: CodingAgentExec, goal: string, context?: CodingAgentContext): Promise<string> {
     if (!this.bin) {
       throw new Error("claude_code_not_configured");
     }
+    // CLI-ens utskrift kan ekko jobbens hemmelige verdier; feilteksten redigeres FØR den kuttes til 300 tegn.
+    const redact = context?.redact ?? ((text: string): string => text);
     const args = [
       "-p", goal,
       "--bare",
       "--output-format", "json",
       "--permission-mode", "acceptEdits",
-      "--allowedTools", "Read,Edit"
+      "--allowedTools", "Read,Edit",
+      ...(context?.model !== undefined ? ["--model", context.model] : [])
     ];
     const result = await exec(this.bin, args, this.timeoutMs);
     if (result.code !== 0) {
-      throw new Error(`claude_code_cli_failed:${(result.stderr || result.stdout || "").slice(0, 300)}`);
+      throw new Error(`claude_code_cli_failed:${redact(result.stderr || result.stdout || "").slice(0, 300)}`);
     }
     const description = parseClaudeCodeCliResult(result.stdout);
     if (!description) {
-      throw new Error(`claude_code_cli_invalid_output:${result.stdout.slice(0, 300)}`);
+      throw new Error(`claude_code_cli_invalid_output:${redact(result.stdout).slice(0, 300)}`);
     }
     return description;
   }
@@ -179,7 +202,16 @@ export function createCodingHandler(deps: {
    * pakkeavhengighet til `@jarvis/tool-gateway`). Uten dette feltet er
    * sandbox-oppførselen 100% uendret (tom jobEnv, som før D-96).
    */
-  claudeCodeCredential?: { secretProvider: { get(ref: string): Promise<string | null> }; ref?: string };
+  claudeCodeCredential?: {
+    secretProvider: { get(ref: string): Promise<string | null> };
+    ref?: string;
+    /**
+     * WP-SECFIX3 (L3): «er modellnøkkelen tilbakekalt, eller leverandøren pauset?» - samme mønster som `gitAuth.isRevoked`. `true` stopper jobben FØR nøkkelen leses og FØR sandboxen opprettes (`claude_code_credential_revoked`); en sjekk som
+     * selv feiler stopper også (`claude_code_credential_revocation_check_failed`). Sjekkes på nytt rett før agenten kjører, så en tilbakekalling under clone stopper agenten. Uten feltet er oppførselen uendret (lokale tester, eval).
+     * Merk: en nøkkel som allerede ligger i en kjørende sandbox kan ikke trekkes tilbake herfra - kun neste jobb og agentstart stoppes. Med `modelRelay` (WP-SECFIX7) går nøkkelen aldri dit, og reléet sjekker bremsene på hvert kall.
+     */
+    isRevoked?: (ref: string) => Promise<boolean>;
+  };
   /**
    * D-103 (Blokker B, valgfritt): eksplisitt git-transport-credential for
    * `git clone`/`git push` mot en ekte `https://github.com/...`-remote - HELT
@@ -214,8 +246,19 @@ export function createCodingHandler(deps: {
    * eksakt `https://github.com/<owner>/<repo>`; credentialen utleveres kun til github.com + dette ene repoet.
    */
   allowedRepos?: readonly string[];
+  /**
+   * WP-SECFIX7 (M1): satt (worker med `JARVIS_JOB_MODEL_RELAY=enforce`) = modellnøkkelen når ALDRI sandboxen. Jobben får en kortlevd billett KUN i env på agentens egne kall (og skanningen av det agenten etterlot),
+   * `claudeCodeCredential.secretProvider` leses ikke, sandboxen må bevise at reléet er eneste vei til modellen FØR agenten kjører, og billetten trekkes tilbake når agenten er ferdig. Uten feltet er oppførselen uendret.
+   */
+  modelRelay?: CodingModelRelay;
 }): TaskHandler {
   return async (task, ctx) => {
+    // WP-SECFIX7 (M6): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
+    // ekstra forsøket ville bare kjørt agenten (og brukt modellbudsjettet) en gang til. Det nektes her, FØR credential, sandbox og agent. Samme regel for manglende/ugyldig verdi som i SQL: 1.
+    const declared = task.contract.retry_policy?.max_attempts;
+    if (ctx.attempts > (typeof declared === "number" && declared >= 1 ? declared : 1)) {
+      throw new Error("coding_job_attempts_exhausted");
+    }
     const input = task.contract.input.data as { repo_url?: string; test_command?: string[] };
     if (!input.repo_url) {
       throw new Error("coding_job_missing_repo_url");
@@ -279,8 +322,24 @@ export function createCodingHandler(deps: {
     };
     await authorizePush();
 
+    // WP-SECFIX3 (L3): modellnøkkelen legges i sandbox-env; en tilbakekalt nøkkel/pauset leverandør stopper jobben FØR den leses og før sandboxen finnes. Fail-closed: en sjekk som feiler regnes som «ikke bevist ikke-tilbakekalt».
+    const assertModelKeyNotRevoked = async (): Promise<void> => {
+      const credential = deps.claudeCodeCredential;
+      if (!credential?.isRevoked) return;
+      let revoked: boolean;
+      try {
+        revoked = await credential.isRevoked(credential.ref ?? "ANTHROPIC_API_KEY");
+      } catch {
+        throw new Error("claude_code_credential_revocation_check_failed");
+      }
+      if (revoked) throw new Error("claude_code_credential_revoked");
+    };
+    await assertModelKeyNotRevoked();
+    // WP-SECFIX7 (M3): uten modellbudsjett er det ingenting å kjøre agenten på - stopp før credential og sandbox.
+    if (deps.modelRelay && !(task.contract.model_budget_ore > 0)) throw new Error("coding_job_model_budget_zero");
+
     const jobEnv: Record<string, string> = {};
-    if (deps.claudeCodeCredential) {
+    if (deps.claudeCodeCredential && !deps.modelRelay) {
       const ref = deps.claudeCodeCredential.ref ?? "ANTHROPIC_API_KEY";
       const value = await deps.claudeCodeCredential.secretProvider.get(ref);
       if (value) jobEnv[ref] = value;
@@ -335,21 +394,34 @@ export function createCodingHandler(deps: {
     /** Env med et NYTT token for ÉN git-nettverksoperasjon (clone eller push) - `undefined` uten gitAuth (lokale repoer, uendret). */
     const networkEnv = async (): Promise<Readonly<Record<string, string>> | undefined> => (gitAuth ? gitAuth.envFor(await issueGitToken()) : undefined);
 
+    let relay: CodingModelRelaySession | undefined;
     try {
+      // WP-SECFIX7: billetten utstedes FØR sandboxen (en stengt port stopper jobben før noe klones). Den står aldri i jobb-env: kun i env på agentens egne kall (`ticketEnv`).
+      relay = await deps.modelRelay?.open({ task_id: task.task_id, identity: deps.identityFor(task), budget_ore: task.contract.model_budget_ore });
+      const ticketEnv: Record<string, string> | undefined = relay ? { ANTHROPIC_API_KEY: relay.ticket } : undefined;
+      // Verdiene utdatavakten og skanningen kjenner: jobb-env og, med relé, billetten.
+      const guardedEnv: Record<string, string> = { ...jobEnv, ...ticketEnv };
+      // WP-SECFIX3: det som agenten skriver blir branch, PR og resultat - vakten kjenner verdiene og stopper en lekkasje FØR commit/push.
+      const outputGuard = createJobOutputGuard(guardedEnv);
       const sandbox = await deps.sandbox.create(jobEnv, { task_id: task.task_id, tenant_id: task.tenant_id });
       try {
-      // `run` brukes for agent.modify() OG alle LOKALE git-operasjoner (branch/
-      // add/commit/status/show/rev-parse) - ALDRI gitAuth.env. Kun de to
-      // faktiske nettverkskallene (clone/push, under) kaller sandbox.exec()
-      // direkte med gitAuth?.env som fjerde argument - dette er den ENESTE
-      // veien token-verdien noensinne når et git-underprosess-env, og den når
-      // ALDRI `run` (og dermed ALDRI `ClaudeCodeAgent`s eget exec-kall).
+      // `run` brukes for agent.modify(), og `localGit` (under) for kodejobbens egne LOKALE git-operasjoner (branch/
+      // add/commit/status/show/rev-parse) - ALDRI gitAuth.env i noen av dem. Kun de to faktiske nettverkskallene
+      // (clone/push, under) kaller sandbox.exec() direkte med gitAuth?.env i fjerde argument - dette er den ENESTE
+      // veien token-verdien noensinne når et git-underprosess-env, og den når ALDRI `run` (og dermed ALDRI
+      // `ClaudeCodeAgent`s eget exec-kall).
       const run: CodingAgentExec = (cmd, args, timeoutMs) =>
         sandbox.exec(cmd, cmd === "git" ? [...GIT_LOCAL_HARDENING_ARGS, ...args] : args, timeoutMs);
-      const localGit = (args: string[]) => sandbox.exec("git", [...GIT_LOCAL_HARDENING_ARGS, ...args]);
+      // WP-SECFIX3: kodejobbens EGNE lokale git-kall (utsjekk, lesing, commit) går i tillegg uten grafinfo og avgrensningsfil (`GIT_GRAPH_ENV`), så foreldrene som leses er de commit-objektene selv oppgir.
+      // Agentens `run` får det ikke: agentens kall må virke i en grunn arbeidskopi. I host-modus settes variablene i argv (`env NAVN=verdi git ...`), for runneren tar kun imot env per kall for navnene i allow-listen, som ikke utvides.
+      const localGit = (args: string[]) => {
+        const git = [...GIT_LOCAL_HARDENING_ARGS, ...args];
+        return hostGit ? sandbox.exec("env", [...GIT_GRAPH_ENV_ARGV, "git", ...git]) : sandbox.exec("git", git, undefined, { ...GIT_GRAPH_ENV });
+      };
       const must = (label: string, result: { code: number; stderr?: string }) => {
         if (result.code !== 0) {
-          throw new Error(`${label}_failed: ${result.stderr ?? ""}`.slice(0, 300));
+          // stderr kan bære jobbens env-verdier (f.eks. en test som skriver ut miljøet); redigeres FØR den kuttes til 300 tegn, ellers kan snittet dele en verdi.
+          throw new Error(`${label}_failed: ${outputGuard.redact(result.stderr ?? "")}`.slice(0, 300));
         }
       };
       // D-103 HOST-FIX v1+v2: `-c credential.helper=` (kun når gitAuth er
@@ -375,14 +447,35 @@ export function createCodingHandler(deps: {
         must("clone", await sandbox.exec("git", netArgs(["clone", "--", cloneUrl, "."]), undefined, await networkEnv()));
       }
       await ctx.assertNotCancelled();
-      must("branch", await run("git", ["checkout", "-b", branch]));
-      const description = await deps.agent.modify(run, task.contract.goal);
-      await ctx.saveCheckpoint({ step: "modified", branch });
+      // WP-SECFIX3: utgangspunktet jobb-branchen måles mot (alt agenten legger til etter dette skannes før commit/push). Et tomt repo har ingen HEAD ennå: da er utgangspunktet det tomme treet.
+      const baseSha = await resolveBaseSha(localGit);
+      // Klonens avgrensningsfil slik den står FØR agenten kan skrive i `.git`: det rene repoet (under) leser arbeidskopien med akkurat den.
+      const shallow = await readShallowBoundary((command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs));
+      must("branch", await localGit(["checkout", "-b", branch]));
+      await assertModelKeyNotRevoked(); // WP-SECFIX3 (L3): en tilbakekalling under clone stopper agenten (nøkkelen ligger allerede i sandboxen, men brukes ikke)
+      // WP-SECFIX7 (M2): fra selve sandkassen - reléet må svare med billetten OG direkte tunnel til leverandøren må være stengt. Ellers kjøres agenten ikke.
+      if (relay) await assertModelRelayReady((command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv));
+      const agentRun: CodingAgentExec = relay ? (cmd, args, timeoutMs) => sandbox.exec(cmd, cmd === "git" ? [...GIT_LOCAL_HARDENING_ARGS, ...args] : args, timeoutMs, ticketEnv) : run;
+      let description: string;
+      try {
+        description = await deps.agent.modify(agentRun, task.contract.goal, { redact: outputGuard.redact, ...(relay ? { model: relay.model } : {}) });
+      } catch (err) {
+        // En agentfeil bærer ofte tekst fra sandboxen. Er noe av den en jobb-env-verdi, kastes en ny feil med redigert tekst (uten `cause`, som ville båret originalen); ellers kastes originalen urørt (klasse og felt beholdes).
+        const original = err instanceof Error ? err.message : String(err);
+        const redacted = outputGuard.redact(original);
+        if (redacted === original) throw err;
+        throw new Error(redacted);
+      } finally {
+        // WP-SECFIX7: billetten er agentens alene - den trekkes tilbake straks agenten er ferdig (også ved feil), FØR testkommandoen kjører.
+        await relay?.close();
+      }
+      const descriptionLeak = outputGuard.checkText("description", description);
+      if (descriptionLeak) throw jobOutputLeakError(descriptionLeak); // beskrivelsen blir PR-tekst, pr-forslag og jobbresultat
       await ctx.assertNotCancelled();
 
       const testResult = await sandbox.exec(testCmd[0] as string, testCmd.slice(1));
       await deps.artifacts.save(task.tenant_id, task.task_id, "test-log", "tests.txt",
-        `exit=${testResult.code}\n${testResult.stdout}\n${testResult.stderr}`);
+        outputGuard.redact(`exit=${testResult.code}\n${testResult.stdout}\n${testResult.stderr}`));
       must("tests", testResult);
 
       // D-101: sjekk FØR noen `git add`/`commit` forsøkes - en agent som
@@ -393,28 +486,54 @@ export function createCodingHandler(deps: {
       if (status.stdout.trim().length === 0) {
         throw new Error(NO_CHANGES_TO_COMMIT_LABEL);
       }
-      must("add", await run("git", ["add", "-A"]));
-      must("commit", await run("git", ["commit", "-m", `jarvis: ${task.contract.goal}`]));
-      let commitSha = (await run("git", ["rev-parse", "HEAD"])).stdout.trim();
-      const diff = await localGit(["show", "--stat", "HEAD"]);
-      await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", diff.stdout);
-      // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
-      // sideeffekten (en ekte branch synlig på GitHub) skal ALDRI skje etter
-      // en allerede innkommet kanselleringsforespørsel.
-      await ctx.assertNotCancelled();
-      // WP-C3 (review F3): policy (kill switch, frys) vurderes på nytt rett før den eksterne bivirkningen - den første vurderingen er mange minutter gammel.
-      await authorizePush();
-      // Guard i runneren: kun jobb-branchen pushes; aldri beskyttede brancher.
-      if (hostGit) {
-        // Publish via verifisert git-bundle: runneren lager bundlen i containeren (uten credential), verifiserer den i et ferskt bare-repo
-        // på verten og pusher KUN den verifiserte committen til denne jobb-branchen. SHA-en runneren faktisk pushet er autoritativ.
-        await assertNotRevoked(); // B-M2: en credential som er tilbakekalt MIDT i jobben stopper publiseringen (samme sjekk som før klonen)
-        // B-L6: runneren avviser FØR pushen hvis den verifiserte committen ikke er den vi leste i containeren (`expectedSha`). Sjekken under er beholdt som siste skanse (eldre runner uten feltet).
-        const published = await (sandbox.gitPublish as NonNullable<typeof sandbox.gitPublish>)({ branch, expectedSha: commitSha });
-        if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
-        commitSha = published.commitSha;
-      } else {
-        must("push", await sandbox.exec("git", netArgs(["push", "origin", `${branch}:${branch}`]), undefined, await networkEnv()));
+      must("add", await localGit(["add", "-A"]));
+      // WP-SECFIX3: alt som er i ferd med å bli en commit/branch skannes FØR commit - både det som er lagt til (også nye og binære filer, lest som tekst) og commits agenten selv har laget. Verdien nevnes aldri.
+      // Commit-melding og identitet leses som ren tekst (aldri gjennom diff-tolkeren), diffene med tomt format, og HEAD må stå på jobb-branchen - se `job-change-scan.ts`.
+      const changeLeak = await scanJobChanges({ git: localGit, guard: outputGuard, baseSha, branch });
+      if (changeLeak) throw jobOutputLeakError(changeLeak);
+      // Runneren i host-modus redigerer env-verdiene ut av utdata FØR workeren ser den, så sammenligningen over kan ikke treffe der. Den eksakte verdien testes derfor også der verdien ligger (i sandboxen), og kun en indeks kommer tilbake (workeren kartlegger den til navnet) - se `job-env-scan.ts`.
+      const envLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv), jobEnv: guardedEnv, baseSha });
+      if (envLeak) throw jobOutputLeakError(envLeak);
+      // Commit-koding låses til UTF-8 kun her (ikke i `GIT_LOCAL_HARDENING_ARGS`): repoets `i18n.commitEncoding` ville gitt commiten et `encoding`-hode med agentens tekst, mens en commit agenten selv skriver i en annen koding fortsatt skal stoppe skanningen lukket. Usignert kommer fra de felles faste verdiene.
+      must("commit", await localGit(["-c", "i18n.commitEncoding=UTF-8", "commit", "-m", `jarvis: ${task.contract.goal}`]));
+      const revParsed = await localGit(["rev-parse", "HEAD"]);
+      let commitSha = revParsed.stdout.trim();
+      // Det som pushes er NØYAKTIG denne commiten (ikke «det branch-navnet peker på når pushen kjører»), så den må være en ekte objekt-id.
+      if (revParsed.code !== 0 || !OBJECT_ID_PATTERN.test(commitSha)) throw new Error("commit_sha_unreadable");
+      // Den NYE commiten er ikke lest ennå (skanningene over leste indeksen og det agenten committet, FØR commit-steget, i arbeidskopien). Det autoritative leses nå fra et RENT, ferskt bare-repo utenfor arbeidskopien, der NØYAKTIG denne commiten er hentet inn:
+      // arbeidskopiens konfig, attributter, referanser og grafinfo påvirker verken hva vakten leser eller hva som pushes, og pushen skjer derfra (`job-clean-repo.ts`). Feiler noe av dette, er jobben `secret_scan_incomplete` og ingenting pushes.
+      const clean = await createCleanRepo({
+        exec: (command, args, timeoutMs, env) => sandbox.exec(command, args, timeoutMs, env), argvEnv: hostGit, commitSha, baseSha, shallow
+      });
+      try {
+        const finalChangeLeak = await scanJobChanges({ git: clean.git, guard: outputGuard, baseSha, branch, commitSha });
+        if (finalChangeLeak) throw jobOutputLeakError(finalChangeLeak);
+        const finalEnvLeak = await scanJobEnvInSandbox({ exec: (command, args, timeoutMs) => sandbox.exec(command, args, timeoutMs, ticketEnv), jobEnv: guardedEnv, baseSha, commitSha, git: clean.gitArgs, env: clean.env });
+        if (finalEnvLeak) throw jobOutputLeakError(finalEnvLeak);
+        // Oppsummeringen bygges av den skannede commiten i det rene repoet (aldri HEAD), og redigeres som annen jobbutdata.
+        const diff = await clean.git(["show", "--stat", commitSha]);
+        await deps.artifacts.save(task.tenant_id, task.task_id, "patch", "change.txt", outputGuard.redact(diff.stdout));
+        // D-103 §13: kansellering FØR push - den nyeste, første EKSTERNE
+        // sideeffekten (en ekte branch synlig på GitHub) skal ALDRI skje etter
+        // en allerede innkommet kanselleringsforespørsel.
+        await ctx.assertNotCancelled();
+        // WP-C3 (review F3): policy (kill switch, frys) vurderes på nytt rett før den eksterne bivirkningen - den første vurderingen er mange minutter gammel.
+        await authorizePush();
+        // Guard i runneren: kun jobb-branchen pushes; aldri beskyttede brancher.
+        if (hostGit) {
+          // Publish via verifisert git-bundle: runneren lager bundlen i containeren (uten credential), verifiserer den i et ferskt bare-repo
+          // på verten og pusher KUN den verifiserte committen til denne jobb-branchen. SHA-en runneren faktisk pushet er autoritativ.
+          await assertNotRevoked(); // B-M2: en credential som er tilbakekalt MIDT i jobben stopper publiseringen (samme sjekk som før klonen)
+          // B-L6: runneren avviser FØR pushen hvis den verifiserte committen ikke er den vi leste i containeren (`expectedSha`). Sjekken under er beholdt som siste skanse (eldre runner uten feltet).
+          const published = await (sandbox.gitPublish as NonNullable<typeof sandbox.gitPublish>)({ branch, expectedSha: commitSha });
+          if (published.commitSha !== commitSha) throw new Error("published_commit_mismatch");
+          commitSha = published.commitSha;
+        } else {
+          // Pusher den skannede commiten på SHA fra det rene repoet, til den samme adressen som ble klonet (aldri `origin` i arbeidskopien), uten system- og global konfig; ingen tagger følger med.
+          must("push", await sandbox.exec("git", netArgs([`--git-dir=${clean.dir}`, "-c", "push.followTags=false", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false", "push", cloneUrl, `${commitSha}:refs/heads/${branch}`]), undefined, { ...(await networkEnv()), ...clean.env }));
+        }
+      } finally {
+        await clean.remove();
       }
       await deps.artifacts.save(task.tenant_id, task.task_id, "pr-proposal", "pr.json",
         JSON.stringify({ branch, title: `jarvis: ${task.contract.goal}`, body: description, merge: "KREVER MENNESKELIG GODKJENNING" }));
@@ -443,6 +562,8 @@ export function createCodingHandler(deps: {
         await sandbox.dispose();
       }
     } finally {
+      // WP-SECFIX7: også når noe feilet før agenten (idempotent; `close` kaster aldri).
+      await relay?.close();
       // D-103 (Blokker B): ephemert credential-helper-materiale fjernes
       // UAVHENGIG av om sandboxen selv noensinne ble opprettet (dekker det
       // sjeldne tilfellet der `deps.sandbox.create()` feiler ETTER at

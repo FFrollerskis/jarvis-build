@@ -125,7 +125,8 @@ export function apiRequest(socketPath, req = {}) {
  *   testOverrides?: Record<string, unknown>,
  *   beforeStart?: (ctx: { root: string, baseDir: string, fake: ReturnType<typeof createFakeDocker> }) => Promise<void> | void,
  *   autoStart?: boolean,
- *   writeGuard?: boolean
+ *   writeGuard?: boolean,
+ *   modelRelay?: Record<string, unknown>
  * }} [options]
  */
 export async function createHarness(options = {}) {
@@ -168,7 +169,8 @@ export async function createHarness(options = {}) {
       // Testene bruker noen ekstra, ufarlige navn; standarden i produksjon er KUN ANTHROPIC_API_KEY (testet eksplisitt i config.test.mjs og adversarial.test.mjs).
       env_allow: ["ANTHROPIC_API_KEY", "PER_CALL_SECRET", "CALL_VAR", "EXTRA_VAR", "MY_SETTING", "SOMETHING", "A", "CI", "TZ", "FOO"],
       ...(options.runner ?? {})
-    }
+    },
+    ...(options.modelRelay !== undefined ? { model_relay: options.modelRelay } : {})
   }, { require: ["runner"] });
   const fake = createFakeDocker();
   const remote = options.remote === undefined

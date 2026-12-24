@@ -16,6 +16,7 @@ const CLIENTS: readonly Client[] = [
   { file: "apps/web/dashboard.html", kinds: WEB, channels: ["web"], minHints: 1 },
   { file: "apps/web/index.html", kinds: WEB, channels: ["web"], minHints: 2 }, // kodeblokken i siden og kommentaren over innrullingsfunksjonen
   { file: "apps/web/control.html", kinds: WEB, channels: ["web"], minHints: 1 },
+  { file: "apps/web/owner.html", kinds: WEB, channels: ["web"], minHints: 1 }, // WP-UI1: eierflaten (samme nettleserenhet og kanal som kontrollsentrene)
   { file: "apps/web/voice.html", kinds: WEB, channels: ["voice"], minHints: 1 },
   { file: "apps/mobile/Sources/JarvisiOS/JarvisApp.swift", kinds: ["iphone"], channels: ["mobile"], minHints: 2 }, // doc-kommentaren og feilteksten brukeren ser
   { file: "apps/mobile/Sources/JarvisWatch/WatchApp.swift", kinds: ["watch"], channels: ["watch"], minHints: 1 },
@@ -82,7 +83,7 @@ describe("B-L4: kanalen klienten ber om hører til typen hintet utsteder (samme 
 
 describe("B-L4: en nektet kanal vises for brukeren", () => {
   it("dashbord, chat og kontrollsenter viser årsakskoden fra serveren (`session/authorize: <reason>`), så `channel_not_allowed_for_device_kind` ikke forsvinner stille", () => {
-    for (const file of ["apps/web/dashboard.html", "apps/web/index.html", "apps/web/control.html"]) {
+    for (const file of ["apps/web/dashboard.html", "apps/web/index.html", "apps/web/control.html", "apps/web/owner.html"]) {
       expect(read(file), file).toContain('throw new Error("session/authorize: " + (body.reason || res.status));');
     }
   });

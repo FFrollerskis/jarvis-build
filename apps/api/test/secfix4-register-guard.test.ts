@@ -88,8 +88,8 @@ describe("SECFIX4 register: form og innhold", () => {
     ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
-      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
-      "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep"
+      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
+      "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
     ]);
   });
 
@@ -118,7 +118,8 @@ const ROUTE_FILES = [
   "apps/api/src/server.ts", "apps/api/src/vision-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
   "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts"
 ];
-const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
+// WP-UI1 (UI1a): `/owner` er eier-flatens side (GET); katalogen `POST /owner/surfaces` står i registeret (klasse read).
+const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/owner", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
 /** Literaler som er suffikstester (`pathname.endsWith("/preview")` i personal-routes.ts), ikke ruter; de ekte rutene er /personal/actions/preview og /personal/actions/read. */
 const SUFFIX_ONLY = new Set(["/preview"]);
 /** Ruter hvis sti er en navngitt konstant definert i en annen fil enn håndtereren (MEMORY_DATA_PATH i memory-data.ts, brukt av memory-data-routes.ts). */
@@ -225,7 +226,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
   });
 
   /**
-   * ALLE .ts-filer under apps/api/src (rekursivt, ikke bare main.ts) unntatt worker-main.ts (egen prosess, DEFERRED i registeret). Jobber som startes INNE i moduler (modules/**) er bare synlige her gjennom api-prosessens egne
+   * ALLE .ts-filer under apps/api/src (rekursivt, ikke bare main.ts) unntatt worker-main.ts (egen prosess; den skannes like strengt av `secfix4-worker-register-guard`). Jobber som startes INNE i moduler (modules/**) er bare synlige her gjennom api-prosessens egne
    * start-kall (f.eks. `startVisionPoller` i vision-runtime.ts); modulene skannes ikke (runbook §5).
    */
   const apiSources = (): string[] => {
@@ -264,10 +265,10 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
 
   it("HVER setTimeout i api-prosessen er enten en registrert jobb eller en kjent frist: antall referanser per fil (alle filer under apps/api/src) er festet - en ny setTimeout, også i en NY fil, feller testen til den er klassifisert", () => {
     // main.ts: 1 = oppstartskicket (registrert jobb memory-reembed-boot-kick). Øvrige: I/O-frister (fetch/guard/avbrudd), første-tikk-forsinkelser INNE i allerede registrerte jobber, og stopp-frister.
-    // kill-switch-brake.ts: 1 = lesefristen for selve bremsen (F4, `BRAKE_READ_TIMEOUT_MS`): en frist, ingen jobb.
+    // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (`BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
     const EXPECTED_TIMEOUTS: Record<string, number> = {
       "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
-      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 1, "apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
+      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
       "apps/api/src/server.ts": 1, "apps/api/src/vault-v2-wiring.ts": 1, "apps/api/src/watchdog-heartbeat.ts": 1, "apps/api/src/worker-registry-wiring.ts": 4
     };
     expect(perFile(/\bsetTimeout\b/g)).toEqual(EXPECTED_TIMEOUTS);
@@ -312,8 +313,10 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     expect(runtime).toMatch(/killSwitch\.isActiveDurable\(\)[\s\S]{0,200}isFrozenDurable\("home-assistant"\)[\s\S]{0,200}isRevokedDurable\("JARVIS_HA_TOKEN"\)/);
   });
 
-  it("worker-main.ts er eksplisitt utenfor omfang og står som DEFERRED i registeret", () => {
-    expect(REGISTER.deferred.some((d) => d.item.includes("worker-main.ts") && d.status === "DEFERRED")).toBe(true);
+  it("worker-main.ts er utenfor denne skanningen fordi den har sin egen vakt (secfix4-worker-register-guard); den står ikke lenger som DEFERRED, og registeret har oppføringer for den", () => {
+    expect(REGISTER.deferred.some((d) => d.item.includes("worker-main.ts") && d.status === "DEFERRED")).toBe(false);
+    expect(REGISTER.jobs.filter((j) => j.file === "apps/api/src/worker-main.ts").length).toBeGreaterThanOrEqual(4);
+    expect(existsSync(join(ROOT, "apps/api/test/secfix4-worker-register-guard.test.ts"))).toBe(true);
   });
 });
 
@@ -337,27 +340,53 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     const main = code("apps/api/src/main.ts");
     const jobs = REGISTER.jobs.filter((j) => j.class === "effect" && j.file === "apps/api/src/main.ts").map((j) => j.job);
     expect(jobs.length).toBe(10);
-    // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp)
-    for (const job of jobs.filter((j) => j !== "executive-drain")) expect(has(main, new RegExp(`underBrake\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: underBrake(killSwitch, "${job}", ...)`).toBe(true);
+    // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp).
+    // SECFIX4b: de daglige jobbene går gjennom `underBrakeDaily` (samme kjerne, men svaret sier HVORFOR en dag ble hoppet over); alle andre effekt-jobber gjennom `underBrake`.
+    const dailyJobs = new Set(REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job));
+    for (const job of jobs.filter((j) => j !== "executive-drain")) {
+      const fn = dailyJobs.has(job) ? "underBrakeDaily" : "underBrake";
+      expect(has(main, new RegExp(`${fn}\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: ${fn}(killSwitch, "${job}", ...)`).toBe(true);
+    }
     // F8: executive-drain-tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), DET ENE stedet underBrake kalles for den jobben (demperen og feilhåndteringen er testet direkte); main.ts må gi tikket den DELTE bryteren og bruke det som intervallfunksjon.
     expect(jobs, "executive-drain er en effekt-jobb i main.ts").toContain("executive-drain");
     expect(has(main, /setInterval\(\s*executiveDrainTick\(\s*killSwitch\s*,/), "main.ts: setInterval(executiveDrainTick(killSwitch, ...), 2_000)").toBe(true);
-    expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*drain\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
+    expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*\(\)\s*=>\s*drain\(\s*mayContinue\s*\)\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
+    expect(has(code("apps/api/src/kill-switch-brake.ts"), /const mayContinue\s*=\s*\(\)\s*:\s*Promise<boolean>\s*=>\s*underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*async\s*\(\)\s*=>\s*undefined\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)/), "kill-switch-brake.ts: mayContinue er en ny lesing av bremsen (samme jobb, samme demper)").toBe(true);
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
-  it("F5: HVER daglig effekt-jobb i main.ts oversetter «hoppet» til utfallet scheduleren bokfører som hoppet (`.then(skippedUnlessRan)` som siste ledd), slik at en hoppet dag aldri ser ut som en vanlig fullføring", () => {
+  it("HVER daglig effekt-jobb i main.ts er hele tilbakekallet i `.start(() => underBrakeDaily(<bremse>, «<jobb>», ...))` til SIN DailyScheduler, og svaret fra underBrakeDaily returneres uendret (utfallet sier om bremsen var PÅ eller ulesbar; en hoppet dag ser aldri ut som en vanlig fullføring)", () => {
     const main = code("apps/api/src/main.ts");
     const daily = REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job).sort();
     expect(daily).toEqual([
       "evolution-radar-sweep", "finance-reconcile-sweep", "memory-reembed-sweep", "memory-retention-sweep", "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep"
     ]);
-    expect(has(main, /import\s*\{[^}]*\bskippedUnlessRan\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/), "main.ts importerer skippedUnlessRan fra kill-switch-brake.ts").toBe(true);
+    expect(has(main, /import\s*\{[^}]*\bunderBrakeDaily\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/), "main.ts importerer underBrakeDaily fra kill-switch-brake.ts").toBe(true);
+    expect(main.includes("skippedUnlessRan"), "den gamle boolske oversettelsen (som mistet årsaken) er ikke i bruk").toBe(false);
+    /** Indeksen til `)` som lukker `(` på `open` (naiv tellning; de åtte utsagnene har ingen strenger med parenteser). */
+    const closingParen = (src: string, open: number): number => {
+      let depth = 0;
+      for (let i = open; i < src.length; i += 1) {
+        if (src[i] === "(") depth += 1;
+        else if (src[i] === ")") { depth -= 1; if (depth === 0) return i; }
+      }
+      return -1;
+    };
     for (const job of daily) {
-      const at = main.indexOf(`underBrake(killSwitch, "${job}"`);
-      expect(at, `${job}: underBrake-kallet finnes`).toBeGreaterThan(0);
-      const statement = main.slice(at, main.indexOf(";\n", at));
-      expect(statement.endsWith(".then(skippedUnlessRan))"), `${job}: .start(() => underBrake(...).then(skippedUnlessRan))`).toBe(true);
+      const call = `underBrakeDaily(killSwitch, "${job}"`;
+      const at = main.indexOf(call);
+      expect(at, `${job}: underBrakeDaily-kallet finnes`).toBeGreaterThan(0);
+      expect(main.indexOf(call, at + 1), `${job}: kallet står kun ÉN gang`).toBe(-1);
+      expect(main.includes(`underBrake(killSwitch, "${job}"`), `${job}: ikke også den rene underBrake (den ville gitt en hoppet dag som vanlig fullføring)`).toBe(false);
+      // kallet står som hele tilbakekallet til DailyScheduleren for SAMME jobb
+      const scheduler = main.lastIndexOf("new DailyScheduler(", at);
+      expect(scheduler, `${job}: en DailyScheduler rett foran kallet`).toBeGreaterThan(0);
+      const before = main.slice(scheduler, at);
+      expect(before.includes(`"${job}"`), `${job}: DailyScheduler og underBrakeDaily har samme jobbnavn`).toBe(true);
+      expect(/\.start\(\(\)\s*=>\s*$/.test(before), `${job}: .start(() => underBrakeDaily(...))`).toBe(true);
+      // svaret returneres uendret: rett etter parentesen som lukker underBrakeDaily kommer parentesen som lukker `.start(` og semikolon (ingen `.then(...)` som kan sluke utfallet)
+      const close = closingParen(main, at + "underBrakeDaily".length);
+      expect(main.slice(close + 1, close + 3), `${job}: ingenting etter underBrakeDaily(...) før .start(...) lukkes`).toBe(");");
     }
   });
 

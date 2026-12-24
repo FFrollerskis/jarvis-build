@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { SweepFailureCollector, correlationFields, type IdentityContext, type RunCorrelation } from "@jarvis/contracts";
-import { clipRedacted, listAllTenantIds, scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { clipRedacted, inOrgRuntime, listAllTenantIds, scanForSecrets, sweepTargets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { ownerStepUpDenial } from "./class-d-pipeline.ts";
 import type { ToolGateway } from "./gateway.ts";
 import { idempotencyKeyProblem, shortFingerprint } from "./request-digest-gate.ts";
@@ -139,15 +139,19 @@ export interface LedgerReconcileSummary extends LedgerSweepResult {
  */
 export async function runLedgerReconcileForAllTenants(
   pool: pg.Pool, config: Pick<LedgerReconcileConfig, "reservedTtlMinutes" | "unverifiedTtlHours">, failures?: SweepFailureCollector, correlation?: RunCorrelation,
-  listTenants: (pool: pg.Pool) => Promise<string[]> = (p) => listAllTenantIds(p, 200)
+  listTenants?: (pool: pg.Pool) => Promise<string[]>
 ): Promise<LedgerReconcileSummary> {
-  const tenants = await listTenants(pool);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp; standardlisten er den ENE alle-katalogen, en injisert `listTenants` er for tester). En policy-ekskludert org er IKKE en feil
+  // (ledgeren er org-internt vedlikehold uten modell og credential, så også en ekstern org får den).
+  const tenants = await sweepTargets("tool-ledger-reconcile", () => (listTenants === undefined ? listAllTenantIds(pool, 200) : listTenants(pool)));
   const summary: LedgerReconcileSummary = { tenants: tenants.length, failed_tenants: 0, reserved_to_unknown: 0, unverified_to_needs_resolution: 0 };
   for (const tenantId of tenants) {
     try {
-      const result = await sweepLedgerTenant(pool, tenantId, config, LEDGER_SWEEP_BATCH, LEDGER_SWEEP_MAX_BATCHES, correlation);
-      summary.reserved_to_unknown += result.reserved_to_unknown;
-      summary.unverified_to_needs_resolution += result.unverified_to_needs_resolution;
+      await inOrgRuntime("tool-ledger-reconcile", tenantId, async () => {
+        const result = await sweepLedgerTenant(pool, tenantId, config, LEDGER_SWEEP_BATCH, LEDGER_SWEEP_MAX_BATCHES, correlation);
+        summary.reserved_to_unknown += result.reserved_to_unknown;
+        summary.unverified_to_needs_resolution += result.unverified_to_needs_resolution;
+      });
     } catch (err) {
       summary.failed_tenants += 1;
       // review B (L6): `SweepFailure.error` går videre til `scheduler_state.last_error`; `describeSweepError` kutter uten skann, så sinken får den SKANNEDE og kuttede teksten (samme som loggen under), aldri en rå feil.

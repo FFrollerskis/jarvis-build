@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { GrowthService } from "./service.ts";
 
 /**
@@ -26,11 +26,14 @@ export async function runActionRecommendationSweepForAllTenants(
   growth: GrowthService,
   failures?: SweepFailureCollector
 ): Promise<Record<string, ActionRecommendationSweepResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("growth-action-recommendation-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, ActionRecommendationSweepResult> = {};
   for (const tenantId of tenantIds) {
     try {
-      results[tenantId] = await growth.detectAndRecommendSpendAnomalies(tenantId, "business");
+      await inOrgRuntime("growth-action-recommendation-sweep", tenantId, async () => {
+        results[tenantId] = await growth.detectAndRecommendSpendAnomalies(tenantId, "business");
+      });
     } catch (err) {
       // Én tenant sin sveipfeil skal aldri velte sveipet for andre tenants -
       // isolasjonen er UENDRET, kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
