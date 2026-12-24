@@ -159,7 +159,11 @@ export function checkCompose(text, label = "docker-compose.yml") {
   return violations;
 }
 
-export function checkDockerfile(text, label) {
+/**
+ * WP-OPS2b (B5): kun baseimage-regelen (hver `FROM` mot en ekstern image er pinnet på @sha256). Brukes alene for Dockerfilene under `ops/`
+ * (`opsDockerfiles`), der en engangs-container uten USER er et dokumentert valg; `checkDockerfile` legger USER-regelen til for `infra/local`.
+ */
+export function checkDockerfilePins(text, label) {
   const violations = [];
   const stages = new Set();
   for (const line of stripYamlComments(text)) {
@@ -169,6 +173,11 @@ export function checkDockerfile(text, label) {
     if (ref !== "scratch" && !stages.has(ref) && !pinned(ref)) violations.push(`${label}: FROM ${ref} is not pinned to a @sha256 digest`);
     if (m[2]) stages.add(m[2]);
   }
+  return violations;
+}
+
+export function checkDockerfile(text, label) {
+  const violations = checkDockerfilePins(text, label);
   // Del 2: den SISTE (kjørende) stage skal ha en ikke-root USER.
   const users = stripYamlComments(text).filter((l) => /^USER\s+/i.test(l.trim())).map((l) => l.trim().split(/\s+/)[1]);
   const last = users[users.length - 1];
@@ -357,6 +366,26 @@ export function harnessSurface(repoRoot) {
   return out;
 }
 
+/**
+ * WP-OPS2b (B5): alle Dockerfiler under `ops/` (`Dockerfile`/`Containerfile` med eller uten `.*`, og `*.Dockerfile`/`*.containerfile`; rekursivt, repo-relative stier, sortert). I dag kun `ops/backup/age.Dockerfile`; en ny engangs-image under `ops/` er på flaten fra første dag.
+ * Flaten under `infra/local` har sin egen, strengere regel (`checkDockerfile`: pin + USER).
+ */
+export function opsDockerfiles(repoRoot) {
+  const found = [];
+  const walk = (dir) => {
+    const abs = join(repoRoot, dir);
+    if (!existsSync(abs)) return;
+    for (const entry of readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (SURFACE_SKIP_DIRS.has(entry.name)) continue;
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(rel);
+      else if ((entry.isFile() || entry.isSymbolicLink()) && /^(?:Docker|Container)file(?:\..+)?$|\.(?:[Dd]ocker|[Cc]ontainer)file$/.test(entry.name)) found.push(rel);
+    }
+  };
+  walk("ops");
+  return found;
+}
+
 export function checkScratchImageMatchesCompose(composeText, scriptText) {
   const compose = /image:\s*(pgvector\/pgvector:\S+)/.exec(composeText)?.[1];
   const script = /^IMAGE="([^"]+)"/m.exec(scriptText)?.[1];
@@ -376,6 +405,7 @@ export function runChecks(repoRoot) {
       violations.push(...checkDockerfile(read(`infra/local/${f}`), `infra/local/${f}`));
     }
   }
+  for (const rel of opsDockerfiles(repoRoot)) violations.push(...checkDockerfilePins(read(rel), rel));
   const files = Object.fromEntries(
     ["apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/server.ts", "apps/api/src/executive.ts"].map((p) => [p, read(p)])
   );

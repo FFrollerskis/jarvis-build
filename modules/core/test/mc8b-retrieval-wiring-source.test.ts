@@ -74,7 +74,7 @@ describe("SELVTEST: kontrollen feller når koblingen svekkes (reviewernes mutant
       const withImport = checkRetrievalWiring(register, mutated(root, (t) => `import { RetrievalGuard } from "@jarvis/core";\n${t}`));
       expect(withImport.some((p) => p.startsWith("W6") && p.includes(root)), withImport.join("\n")).toBe(true);
     }
-    const withOption = checkRetrievalWiring(register, mutated("apps/api/src/main.ts", (t) => t.replace("new MemoryRetriever(pool, memoryEmbedding)", "new MemoryRetriever(pool, memoryEmbedding, { guard: sharedGuard })")));
+    const withOption = checkRetrievalWiring(register, mutated("apps/api/src/main.ts", (t) => t.replace("new MemoryRetriever(pool, memoryEmbedding, {", "new MemoryRetriever(pool, memoryEmbedding, { guard: sharedGuard,")));
     expect(withOption.some((p) => p.startsWith("W7") && p.includes("MemoryRetriever")), withOption.join("\n")).toBe(true);
     const withKnowledge = checkRetrievalWiring(register, mutated("apps/api/src/main.ts", (t) => t.replace("new KnowledgeRetriever(pool, memoryEmbedding)", "new KnowledgeRetriever(pool, memoryEmbedding, { guard })")));
     expect(withKnowledge.some((p) => p.startsWith("W7") && p.includes("KnowledgeRetriever")), withKnowledge.join("\n")).toBe(true);

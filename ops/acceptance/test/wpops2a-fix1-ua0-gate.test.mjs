@@ -15,6 +15,12 @@ const SCRIPT = join(ROOT, "ops/acceptance/nas-ua0-gate.sh");
 const HF_GATE = join(ROOT, "ops/acceptance/nas-hf1-hf2-gate.sh");
 const DOC = join(ROOT, "docs/runbooks/UA0_NAS_ACCEPTANCE.md");
 const MIGS = readdirSync(join(ROOT, "modules/core/src/db/migrations")).filter((n) => /^\d{3}_.*\.sql$/.test(n)).sort();
+// C11: fixturen leses fra SAMME RLS_EXEMPT-blokk som skjema-testen holder gatens liste lik med, så den ikke kan drive.
+const EXEMPT = (() => {
+  const src = readFileSync(join(ROOT, "modules/core/test/remediation-2-schema-invariants.test.ts"), "utf8");
+  const block = src.slice(src.indexOf("const RLS_EXEMPT"));
+  return [...block.slice(0, block.indexOf("\n  };")).matchAll(/^ {4}([a-z_0-9]+):/gm)].map((m) => m[1]).sort().join(",");
+})();
 
 function fakeDocker(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fix1-fake-docker-"));
@@ -24,7 +30,7 @@ function fakeDocker(overrides = {}) {
     vector: "vector", hnsw: "2", regclass: "t", delivered: "1", select1: "1",
     health: "200", models: "llama3.1:8b,bge-m3",
     cost: "gemma_local:12 kall/0 øre", cloudOre: "0", fails: "", ev0: '{"msg":"ev0_constitution_boot","status":"verified"} {"msg":"ev0_change_ledger_boot","status":"ok"}',
-    norls: "capabilities,evolution_change_ledger,github_rate_limit_state,owner_control_state,scheduler_state,schema_migrations,self_modification_requests,situation_domain_pauses,telegram_poll_state",
+    norls: EXEMPT,
     inspect: 'jarvis|true|["ALL"]', wdAge: "30", ...overrides
   };
   writeFileSync(join(dir, "cfg.json"), JSON.stringify(cfg));

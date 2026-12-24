@@ -1,10 +1,10 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { DataSensitivitySchema, ModelPurposeSchema } from "@jarvis/contracts";
-import { NoEligibleProviderError, claudeBudgetClosureOf, classifyContentSensitivity, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
+import { NoEligibleProviderError, claudeBudgetClosureOf, classifyContentSensitivity, maxSensitivity, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import { ProviderError } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import { filterMeshToolsForJob, financeToolIntent, type MeshToolMapping } from "@jarvis/tool-gateway";
-import { cloudScreenedExecutor, jobWithheldNote } from "./cloud-tool-screen.ts";
+import { cloudScreenedExecutor, jobWithheldNote, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, jobDayCapNote } from "./tool-turn-route.ts";
 
@@ -67,6 +67,17 @@ export class ExecutiveCommandDisabledError extends Error {
   }
 }
 
+/** Teksten en modell kan lese i kontraktens prompt/tittel: strengen selv, eller strengene i hver del (base64-data i en bildedel er ikke tekst). Kontraktsdata er vilkårlig JSON. */
+function promptTexts(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const item of value) promptTexts(item, out);
+  else if (typeof value === "object" && value !== null) {
+    const image = (value as { type?: unknown }).type === "image";
+    for (const [key, child] of Object.entries(value)) if (!(image && key === "data")) promptTexts(child, out);
+  }
+  return out;
+}
+
 /**
  * BO-11.1 §9: ÉN delt executive-handler for api-workeren og worker-containeren.
  * Begge drenerer samme durable kø og MÅ ha identisk kontrakt (BO-10-læringen):
@@ -94,10 +105,21 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
     if (input.prompt) {
       await ctx.assertNotCancelled();
       const purpose = ModelPurposeSchema.safeParse(input.purpose);
-      // D-416: delegerte chat-jobber setter sensitivitet og «ingen betalte modeller» i kontrakten (lokal først). Andre jobber uendret.
-      const sensitivity = DataSensitivitySchema.safeParse(input.sensitivity);
+      // D-416: delegerte chat-jobber setter sensitivitet og «ingen betalte modeller» i kontrakten (lokal først).
+      // WP-SECFIX5b: nivået er det HØYESTE av kontraktens og innholdets klassifisering (prompt, tittel, minnerom) og gjelder alle ruter og modellvalg - et oppgitt nivå senkes aldri, og en jobb uten nivå er ikke
+      // dermed fri til sky og betalte modeller. Et nivå som står der, men ikke kan leses, regnes som det strengeste (fail-closed). Ufarlig innhold uten oppgitt nivå forblir udefinert (ikke «PUBLIC»: gratis,
+      // delte skymodeller krever et uttrykkelig nivå).
+      const stated = DataSensitivitySchema.safeParse(input.sensitivity);
+      const unreadable = !stated.success && input.sensitivity !== undefined && input.sensitivity !== null;
+      const texts = [...promptTexts(task.contract.goal), ...promptTexts(input.prompt)];
+      const sensitivity = maxSensitivity(
+        stated.success ? stated.data : unreadable ? "SECRET_RESTRICTED" : undefined,
+        classifyContentSensitivity({ texts, memory_spaces: task.contract.allowed_memory_spaces }).sensitivity
+      );
+      // Svaret bygger på data med dette nivået: det merkes i jobbresultatet, så leveringen i chatten lagres begrenset (`chat-jobs.ts`), også når modellen bare gjentar innholdet uten ord klassifisereren kjenner.
+      let restrictedData = sensitivity === "SECRET_RESTRICTED";
       const meshInput = {
-        ...(sensitivity.success ? { sensitivity: sensitivity.data } : {}),
+        ...(stated.success || sensitivity !== "PUBLIC_OR_LOW_SENSITIVITY" ? { sensitivity } : {}),
         ...(typeof input.paid_models_allowed === "boolean" ? { paid_models_allowed: input.paid_models_allowed } : {}),
         tenant_id: task.tenant_id,
         task_id: task.task_id,
@@ -120,19 +142,27 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         if (allowed.length === 0) throw new ExecutiveToolsDeniedError("job_tools_none_permitted");
         const tools = allowed.map((m) => m.def);
         const executor = opts.tools.executorFor(task, allowed);
+        let withheldFromCloud = 0;
+        const onWithheld = ({ tool, withheld }: { tool: string; withheld: number }): void => {
+          withheldFromCloud += withheld;
+          console.log(JSON.stringify({ msg: "d449_job_cloud_tool_output_withheld", task_id: task.task_id, tool, withheld }));
+        };
+        // WP-SECFIX5b: også en kjøring UTEN skyruten kan betjenes av en skymodell (en innsendt kontrakt kan mangle betalingsnekten). Samme port som chatten: skjermen gjelder kallene en skymodell betjener, og en
+        // løkke som har vært innom en lokal modell blir værende lokal.
+        // Det en LOKAL runde leser og som skyen ikke ville fått (samme skjerm) gjør svaret like begrenset som dataene.
+        const onLocalRead = (): void => { restrictedData = true; };
+        const defaultLoop = { tools, executor: cloudScreenedExecutor(executor, onWithheld, servedByCloudModel, onLocalRead), localStickiness: true };
         // D-449 (Q-50): skyrute for verktøykjøring kun når ALT dette stemmer - konfigurert rute, delegert fra chat, kontrakten tillater det (trusted kode satte flagget fordi oppgaveteksten og minnerommet
-        // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
+        // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og det effektive nivået ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
         const toolRoute = opts.toolTurnRoute ?? null;
         const cloudWanted =
           toolRoute !== null &&
           input.delegated_from_chat === true &&
           input.cloud_tool_turns_allowed === true &&
-          sensitivity.success &&
-          sensitivity.data !== "SECRET_RESTRICTED" &&
-          // Forsvar i dybden: oppgaveteksten, tittelen (`goal`) og minnerommene jobben får lese klassifiseres OGSÅ her, uavhengig av hvordan kontrakten ble sendt inn (en kontrakt kan i prinsippet bygges av andre enn chatten).
-          classifyContentSensitivity({ texts: [input.prompt, task.contract.goal], memory_spaces: task.contract.allowed_memory_spaces }).sensitivity !== "SECRET_RESTRICTED" &&
+          stated.success &&
+          sensitivity !== "SECRET_RESTRICTED" &&
           // D-381-paritet (gjennomgang nr. 3): ord som får chatten til å velge et finansverktøy holder jobben lokal.
-          !financeToolIntent(`${task.contract.goal}\n${input.prompt}`, financeIntentOptions());
+          !financeToolIntent(texts.join("\n"), financeIntentOptions());
         if (toolRoute !== null && cloudWanted) {
           // Dagstaket sjekkes kun når jobben faktisk ville gått til sky. Kan kostnaden ikke leses, feiler vi lukket (lokalt), som chatten (D-432).
           const dayCap = opts.toolTurnDayCap ?? null;
@@ -148,7 +178,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           if (capped && dayCap !== null) {
             route = "local_cap";
             notes.push(jobDayCapNote(dayCap.cap_ore));
-            result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+            result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
           } else {
             // Samme inputform som chatten: ingen `paid_models_allowed`-nekt (kontraktens `false` gjelder lokal-først-ruten), men en HARD preferanse for skyleverandøren og modellen.
             const { paid_models_allowed: omittedPaidFlag, ...cloudBase } = meshInput;
@@ -159,12 +189,8 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               request: { ...cloudBase.request, ...(toolRoute.model ? { model: toolRoute.model } : {}) }
             };
             let toolsExecuted = false;
-            let withheldFromCloud = 0;
             // Verktøyresultatene sendes videre til skymodellen: minnetreff merket særlig sensitive holdes tilbake (revisjonsfunn, se cloud-tool-screen.ts).
-            const screened = cloudScreenedExecutor(executor, ({ tool, withheld }) => {
-              withheldFromCloud += withheld;
-              console.log(JSON.stringify({ msg: "d449_job_cloud_tool_output_withheld", task_id: task.task_id, tool, withheld }));
-            });
+            const screened = cloudScreenedExecutor(executor, onWithheld);
             const trackedExecutor: ToolExecutor = {
               execute: async (call, callCtx) => {
                 toolsExecuted = true;
@@ -174,7 +200,6 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
             try {
               result = await opts.gateway.completeWithTools(cloudInput, { tools, executor: trackedExecutor });
               route = "cloud";
-              if (withheldFromCloud > 0) notes.push(jobWithheldNote());
             } catch (err) {
               // Skyen er nede (tidsavbrudd, nett, kvote, ikke konfigurert, ubrukelig svar) FØR noe verktøy er utført → kjør på lokal modell (samme sensitivitetsregler, ingen stille skylekkasje) i stedet
               // for en feil. Etter et utført verktøy gjentas aldri jobben (verktøykall kan ha hatt virkning/kost): feilen går videre og jobben feiler ærlig.
@@ -189,13 +214,14 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               // WP-B4 (N1): var det Claude-kreditten som stengte skyruten (gatewayen merker rutefeilen), sier jobben det: omkjøringen under har `paid_models_allowed: false`, tar ingen kredittbeslutning og bærer derfor ingen
               // `claude_budget` selv - uten dette svarte jobben lokalt uten en eneste merknad. Lukkingen er kun kategorier fra gatewayen (aldri fra kontrakten), og den påføres kun når omkjøringen ikke har sin egen.
               const closure = claudeBudgetClosureOf(err);
-              result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+              result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
               if (closure !== undefined && result.metadata?.["claude_budget"] === undefined) result = { ...result, metadata: { ...result.metadata, claude_budget: closure } };
             }
           }
         } else {
-          result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+          result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
         }
+        if (withheldFromCloud > 0) notes.push(jobWithheldNote());
         // Observerbarhet: workeren logget tidligere ingenting om en jobbs modellrute (NAS-test 4 kunne ikke se hvilken modell som kjørte).
         console.log(JSON.stringify({ msg: "d449_job_tool_route", task_id: task.task_id, route, provider: result.provider, model: result.model }));
       } else {
@@ -211,7 +237,8 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         model: result.model,
         tool_rounds: (result.metadata?.["tool_rounds"] as number | undefined) ?? 0,
         tokens: { in: result.usage.input_tokens, out: result.usage.output_tokens },
-        ...(route !== "default" ? { route } : {})
+        ...(route !== "default" ? { route } : {}),
+        ...(restrictedData ? { restricted: true as const } : {})
       };
     }
     throw new ExecutiveNoExecutableInputError();

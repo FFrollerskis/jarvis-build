@@ -57,6 +57,11 @@ export function recomputedItemSensitivity(row: Pick<ItemRow, "subject" | "conten
   return stricterItemSensitivity(row.sensitivity, computed);
 }
 
+/** WP-SECFIX5b: raden hører verken til i et dagssammendrag (modellkall og lagret tekst uten nivå) eller i konsolideringen: helse-rommet og alt sveipet ville merket `special`, også før det har kjørt. */
+export function excludedFromSummaries(space: MemorySpace, row: Parameters<typeof recomputedItemSensitivity>[0]): boolean {
+  return space === "health" || recomputedItemSensitivity(row) === "special";
+}
+
 export async function runMemoryResensitizeSweepForAllTenants(
   pool: pg.Pool,
   options: { mode?: ResensitizeMode; maxRows?: number } = {}

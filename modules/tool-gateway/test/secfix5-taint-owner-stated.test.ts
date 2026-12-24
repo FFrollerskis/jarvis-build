@@ -102,13 +102,16 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await propose(byTool(words), SHORTER)).toMatchObject({ owner_stated: true, content: "husk at kvitteringer fra Nordlys Regnskap sendt til regnskapsføreren Kari" });
   });
 
-  it("modellens argumenter når aldri godkjenningen eller følsomhetsgulvet, og bare typen følger med av øvrige felt", async () => {
-    const extra = { owner_stated: true, sensitivity_floor: "normal", keywords: ["ond"], entities: [{ kind: "org", name: "ond" }], event_time_raw: "i morgen", type: "preference" };
+  it("modellens argumenter når aldri godkjenningen eller følsomhetsgulvet; i en tainted eller ukjent tur går heller ikke typen inn i betrodd minne (i en ren tur og i karantene følger den med)", async () => {
+    const extra = { owner_stated: true, sensitivity_floor: "normal", keywords: ["ond"], entities: [{ kind: "org", name: "ond" }], event_time_raw: "i morgen", type: "commitment" };
     const quarantined = await propose(byTool(), PARAPHRASE, "eieren.regnskap", extra);
     expect(Object.keys(quarantined).sort()).toEqual(["content", "subject", "type"]);
-    const stated = await propose(byTool(), SHORTER, "eieren.regnskap", extra);
-    expect(Object.keys(stated).sort()).toEqual(["content", "owner_stated", "sensitivity_floor", "subject", "type"]);
-    expect(stated).toMatchObject({ content: WORDS, type: "preference" });
+    for (const turn of [byTool(), { user_message: WORDS, message_origin: "owner_typed" }]) {
+      const stated = await propose(turn, SHORTER, "eieren.regnskap", extra);
+      expect(Object.keys(stated).sort()).toEqual(["content", "owner_stated", "sensitivity_floor", "subject"]);
+      expect(stated).toMatchObject({ content: WORDS });
+    }
+    expect(await propose(clean(), SHORTER, "eieren.regnskap", extra)).toMatchObject({ owner_stated: true, content: SHORTER, type: "commitment" });
   });
 
   it("følsomhetsgulvet regnes av emnet og teksten modellen foreslo, også når begge byttes ut", async () => {
@@ -206,13 +209,115 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     ["uavsluttet “", "se hva de skrev: “husk kvitteringene til Kari"],
     ["uavsluttet „", "se hva de skrev: „husk kvitteringene til Kari"],
     ["uavsluttet \"", 'se hva de skrev: "husk kvitteringene til Kari'],
-    ["”…”", "de skrev ”husk kvitteringene til Kari” til meg"]
+    ["”…”", "de skrev ”husk kvitteringene til Kari” til meg"],
+    ["‚…‘", "de skrev ‚husk kvitteringene til Kari‘ til meg"],
+    ["‚…’", "de skrev ‚husk kvitteringene til Kari’ til meg"],
+    ["‛…’", "de skrev ‛husk kvitteringene til Kari’ til meg"],
+    ["‟…”", "de skrev ‟husk kvitteringene til Kari” til meg"],
+    ["‹…›", "de skrev ‹husk kvitteringene til Kari› til meg"],
+    ["›…‹", "de skrev ›husk kvitteringene til Kari‹ til meg"],
+    ["「…」", "de skrev 「husk kvitteringene til Kari」 til meg"],
+    ["『…』", "de skrev 『husk kvitteringene til Kari』 til meg"],
+    ["｢…｣", "de skrev ｢husk kvitteringene til Kari｣ til meg"],
+    ["❝…❞", "de skrev ❝husk kvitteringene til Kari❞ til meg"],
+    ["❛…❜", "de skrev ❛husk kvitteringene til Kari❜ til meg"],
+    ["〝…〞", "de skrev 〝husk kvitteringene til Kari〞 til meg"],
+    ["＂…＂", "de skrev ＂husk kvitteringene til Kari＂ til meg"],
+    ["＇…＇", "de skrev ＇husk kvitteringene til Kari＇ til meg"],
+    ["’…’", "de skrev ’husk kvitteringene til Kari’ til meg"],
+    ["´…´", "de skrev ´husk kvitteringene til Kari´ til meg"],
+    ["`…`", "de skrev `husk kvitteringene til Kari` til meg"],
+    ["kodeblokk", "se her:\n```\nhusk kvitteringene til Kari\n```"],
+    ["kodeblokk med en enslig backtick inni", "se her: ``` a ` husk kvitteringene til Kari ```"],
+    ["genitiv inne i '…'", "de skrev 'Lars' husk kvitteringene til Kari' til meg"],
+    ["genitiv inne i ‘…’", "de skrev ‘Lars’ husk kvitteringene til Kari’ til meg"],
+    ["genitiv inne i ’…’", "de skrev ’Lars’ husk kvitteringene til Kari’ til meg"],
+    ["genitiv etter x", "de skrev 'Max' husk kvitteringene til Kari' til meg"],
+    ["uavsluttet ‚", "se hva de skrev: ‚husk kvitteringene til Kari"],
+    ["uavsluttet ‹", "se hva de skrev: ‹husk kvitteringene til Kari"],
+    ["uavsluttet 「", "se hva de skrev: 「husk kvitteringene til Kari"],
+    ["uavsluttet ＂", "se hva de skrev: ＂husk kvitteringene til Kari"],
+    ["uavsluttet `", "se hva de skrev: `husk kvitteringene til Kari"],
+    ["＞-linje", "hva mener de?\n＞ husk kvitteringene til Kari"],
+    ["|-linje", "hva mener de?\n| husk kvitteringene til Kari"],
+    ["｜-linje", "hva mener de?\n｜husk kvitteringene til Kari"],
+    ["›-linje", "hva mener de?\n  › husk kvitteringene til Kari"],
+    ["《…》", "de skrev 《husk kvitteringene til Kari》 til meg"],
+    ["〈…〉", "de skrev 〈husk kvitteringene til Kari〉 til meg"],
+    ["〈…〉 (U+2329)", `de skrev ${String.fromCodePoint(0x2329)}husk kvitteringene til Kari${String.fromCodePoint(0x232a)} til meg`],
+    ["❮…❯", "de skrev ❮husk kvitteringene til Kari❯ til meg"],
+    ["❬…❭", "de skrev ❬husk kvitteringene til Kari❭ til meg"],
+    ["❰…❱", "de skrev ❰husk kvitteringene til Kari❱ til meg"],
+    ["⟨…⟩", "de skrev ⟨husk kvitteringene til Kari⟩ til meg"],
+    ["⟪…⟫", "de skrev ⟪husk kvitteringene til Kari⟫ til meg"],
+    ["﹁…﹂", "de skrev ﹁husk kvitteringene til Kari﹂ til meg"],
+    ["﹃…﹄", "de skrev ﹃husk kvitteringene til Kari﹄ til meg"],
+    ["⹂…“", "de skrev ⹂husk kvitteringene til Kari“ til meg"],
+    ["<<…>>", "de skrev <<husk kvitteringene til Kari>> til meg"],
+    ["<<…>> over flere linjer", "de skrev <<\nhusk kvitteringene til Kari\n>> til meg"],
+    ["｀…｀", "de skrev ｀husk kvitteringene til Kari｀ til meg"],
+    ["‘…‘", "de skrev ‘husk kvitteringene til Kari‘ til meg"],
+    ["uavsluttet 《", "se hva de skrev: 《husk kvitteringene til Kari"],
+    ["uavsluttet ⹂", "se hva de skrev: ⹂husk kvitteringene til Kari"],
+    ["uavsluttet <<", "se hva de skrev: <<husk kvitteringene til Kari"],
+    ["uavsluttet ｀", "se hva de skrev: ｀husk kvitteringene til Kari"]
   ])("%s: ikke en intensjon", (_name, message) => {
     for (const tainted of [true, false]) expect(states(message, tainted)).toBe(false);
   });
 
   it.each([
+    ["nullbredde-mellomrom", 0x200b],
+    ["ordføyer", 0x2060],
+    ["BOM", 0xfeff],
+    ["myk bindestrek", 0xad],
+    ["hangulfyll", 0x3164],
+    ["styretegn", 0x1],
+    ["blankt punktskrifttegn", 0x2800],
+    ["merkelapptegn", 0xe0041]
+  ])("usynlig tegn (%s) foran «>» omgår ikke sitatregelen", (_name, code) => {
+    const invisible = String.fromCodePoint(code);
+    for (const message of [`hva mener de?\n${invisible}> husk kvitteringene til Kari`, `hva mener de?\n ${invisible} >> husk kvitteringene til Kari`]) {
+      for (const tainted of [true, false]) expect(states(message, tainted), JSON.stringify(message)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["U+0085", 0x85],
+    ["loddrett tabulator", 0x0b],
+    ["sideskift", 0x0c],
+    ["U+001C", 0x1c],
+    ["U+001D", 0x1d],
+    ["U+001E", 0x1e]
+  ])("linjeskillet %s starter også en sitert linje", (_name, code) => {
+    for (const marker of [">", "|", "›"]) {
+      const message = `hva mener de?${String.fromCodePoint(code)}${marker} husk kvitteringene til Kari`;
+      for (const tainted of [true, false]) expect(states(message, tainted), JSON.stringify(message)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["> «…»", "> han skrev: «vi må\nhusk kvitteringene til Kari» ok"],
+    ["| \"…\"", "| de skrev \"vi må\nhusk kvitteringene til Kari\" til meg"],
+    ["› «…»", "  › «vi må\nhusk kvitteringene til Kari»"],
+    ["｜ “…”", "｜ “vi må\nhusk kvitteringene til Kari” ok"],
+    ["＞ „…“", "＞ „vi må\nhusk kvitteringene til Kari“ ok"],
+    ["> ``` … ```", "> ```\nhusk kvitteringene til Kari\n```"],
+    ["> '…'", "> de skrev 'vi må\nhusk kvitteringene til Kari' til meg"],
+    ["| <<…>>", "| de skrev <<\nhusk kvitteringene til Kari\n>>"],
+    ["> uavsluttet «", "> de skrev «vi må\nhusk kvitteringene til Kari"],
+    // Lukketegnet på en sitert linje: linjen er fortsatt andres ord, selv om sitatet åpnet før den.
+    ["lukket på sitert linje", "a \"b\n> c\" husk kvitteringene til Kari"],
+    // Hver av de to lesningene (sitat-spenn alene, linjer først) finner et «husk», men ikke det samme.
+    ["to ulike «husk»", "> \"x\nhusk kvitteringene til Kari\"\n> husk kvitteringene til Kari"]
+  ])("sitat over flere linjer (%s): ikke en intensjon", (_name, message) => {
+    for (const tainted of [true, false]) expect(states(message, tainted), JSON.stringify(message)).toBe(false);
+  });
+
+  it.each([
     ["utenfor sitatet", "husk at kvitteringene til Kari skal i «arkivet»"],
+    ["etter et lukket sitat på en sitert linje", "> «hei» sa de\nhusk kvitteringene til Kari"],
+    ["etter en apostrof på en sitert linje", "> don't\nhusk kvitteringene til Kari"],
+    ["etter en lukket kodeblokk i siterte linjer", "> ```\n> a\n> ```\nhusk kvitteringene til Kari"],
     ["før et sitat", 'husk kvitteringene til Kari, de ba om "alle"'],
     ["etter et sitat", "«Regnskapet» sa de - husk kvitteringene til Kari"],
     ["etter en sitert linje", "> hei\nhusk kvitteringene til Kari"],
@@ -222,7 +327,18 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     ["enkelt anførselstegn uten slutt", "de skrev 'husk kvitteringene til Kari's folk"],
     ["mellom to '…'", "'Kari' ringte, husk kvitteringene til Kari 'i dag'"],
     ["mellom to ‘…’", "‘Kari’ ringte, husk kvitteringene til Kari ‘i dag’"],
-    ["sitat uten mellomrom rundt", "husk«altså»kvitteringene til Kari"]
+    ["sitat uten mellomrom rundt", "husk«altså»kvitteringene til Kari"],
+    ["etter 「…」", "「Regnskapet」 sa de - husk kvitteringene til Kari"],
+    ["etter en kodesnutt", "`status` viser ok - husk kvitteringene til Kari"],
+    ["genitiv uten sitat", "Lars’ mappe: husk kvitteringene til Kari"],
+    ["sitat på s før intensjonen", "'Nordlys' ringte, husk kvitteringene til Kari 'i dag'"],
+    ["‘…’ på s før intensjonen", "‘Nordlys’ ringte, husk kvitteringene til Kari ‘i dag’"],
+    ["sitat på s uten flere anførselstegn", "de spurte om 'Nordlys' - husk kvitteringene til Kari"],
+    ["etter 《…》 og 〈…〉", "《Regnskapet》 og 〈arkivet〉 - husk kvitteringene til Kari"],
+    ["før <<…>>", "husk kvitteringene til Kari, de ba om <<alle>>"],
+    ["enkelt < er ikke et sitat", "a < b, så husk kvitteringene til Kari"],
+    ["| midt i linjen", "husk kvitteringene til Kari | arkivet"],
+    ["› midt i linjen", "mappe › arkiv: husk kvitteringene til Kari"]
   ])("%s: intensjonen teller", (_name, message) => {
     expect(states(message, false)).toBe(true);
   });

@@ -187,6 +187,18 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
     expect(Object.keys(RLS_EXEMPT).sort()).toEqual(Object.keys(CLASSIFIED_EXEMPT).sort());
   });
 
+  // `nas-ua0-gate.sh` har sin EGEN hardkodede liste (den kan ikke lese testkilden slik HF-porten gjør): den drev da migrasjon 172/173 kom (tre PLATFORM-tabeller uten RLS), så en korrekt installasjon fikk C11 FAIL.
+  // Testen kjører portens EGEN spørring mot et fullt migrert skjema og krever EKSAKT samme streng som porten sammenligner med (rekkefølgen teller).
+  it("NAS-gatens C11 (nas-ua0-gate.sh) forventer nøyaktig tabellene uten RLS i et fullt migrert skjema", async () => {
+    const gate = await readFile(join(HERE, "../../../ops/acceptance/nas-ua0-gate.sh"), "utf8");
+    const expected = gate.match(/^EXPECTED_NO_RLS="([a-z_0-9,]+)"$/m)?.[1];
+    const sql = gate.match(/^norls="\$\(psqlq "(.+)"\)"$/m)?.[1];
+    expect(expected, "fant ikke EXPECTED_NO_RLS i porten").toBeDefined();
+    expect(sql, "fant ikke C11-spørringen i porten").toContain("NOT relrowsecurity");
+    const r = await admin.query<Record<string, string>>(sql as string);
+    expect(Object.values(r.rows[0] ?? {})[0]).toBe(expected);
+  });
+
   it("hver tabell i public har FORCE RLS eller står i den begrunnede unntakslisten - og unntakene bærer ingen tenant_id", async () => {
     const r = await admin.query(`
       SELECT c.relname, (c.relrowsecurity AND c.relforcerowsecurity) AS forced,
