@@ -36,10 +36,10 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
    sudo docker compose --env-file .env -f infra/local/docker-compose.yml -f infra/job-runner/docker-compose.job-runner.yml -f infra/job-runner/docker-compose.model-relay.yml up -d --build worker
    sudo docker compose --env-file .env -f infra/local/docker-compose.yml -f infra/job-runner/docker-compose.job-runner.yml -f infra/job-runner/docker-compose.model-relay.yml logs worker | grep job_model_relay_listening
    ```
-   Den siste override-filen publiserer porten KUN på vertens `127.0.0.1` (andre containere i compose-nettet kan nå porten; uten billett får de 401). Uten linjen `job_model_relay_listening` (port og modell) er reléet IKKE på.
+   `docker-compose.model-relay.yml` publiserer porten KUN på vertens `127.0.0.1` (andre containere i compose-nettet kan nå porten; uten billett får de 401). Uten linjen `job_model_relay_listening` (port og modell) er reléet IKKE på.
 6. Kjør én kodejobb og se at den fullføres, at `coding.model_relay` står i revisjonsloggen og at `cost_events` har rader med jobb-id-en.
 
-**Senere oppdateringer:** bruk alle override-filene du ellers bruker, pluss disse to (`docker-compose.job-runner.yml` og `docker-compose.model-relay.yml`), i hver `up`-kommando, også i oppdateringsprosedyrene for NAS-en (f.eks. `NAS_UPDATE_HF1_HF2.md`, som bare nevner grunnfilen). Ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
+**Senere oppdateringer:** bruk alle override-filene du ellers bruker, pluss disse to (`docker-compose.job-runner.yml` og `docker-compose.model-relay.yml`), i hver `up`-kommando, også i oppdateringsprosedyrene for NAS-en (f.eks. `NAS_UPDATE_HF1_HF2.md`, som ikke nevner disse to). Ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
 
 **Halvveis-tilstander:**
 
