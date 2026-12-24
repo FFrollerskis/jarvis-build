@@ -20,11 +20,11 @@ Ukjente utfall avstemmes som før (se `WPK_LEDGER_REMNANTS.md`): se hos leverand
 
 ### R2: connector-helsen degraderes bare av feil som sier noe om connectoren
 
-Degraderer: 401/403, 429, nettverksfeil/tidsavbrudd, 5xx og uleselige/ukjente feil. Andre 4xx (404, 409, 422 ...) lar helsen stå. Klassifiseringen går på strukturert status, ikke på ord i feilteksten.
+Degraderer: 401/403, 429, nettverksfeil/tidsavbrudd, 5xx og uleselige/ukjente feil. Andre 4xx (404, 409, 422 ...) lar helsen stå. Klassifiseringen går på strukturert status der feilen bærer den; bare uten status brukes hele ord i teksten («author» er ikke «auth»).
 
 ### R3: gjentatt nøkkel etter en sletting
 
-Et replay av `delete_branch`, `delete_dns_record` eller `delete_waf_rule` besvares fra ledgeren når det finnes en rad for **nøyaktig samme** organisasjon, verktøy, nøkkel og forespørsel (avtrykk). Policy og kill switch kjører først. Ingen ny utførelse uten forhåndssjekk: reservert, mislykket eller manglende rad behandles som før. Rader skrevet før pakken har ikke avtrykk og får ikke unntaket (avslag, som før).
+Gjelder alle klasse D-verktøy med målkontroll (bl.a. `delete_branch`, `delete_dns_record`, `delete_waf_rule`, comms sin sletting av kontakt/møte, angring av reservasjon og `postgres_ops.terminate_backend`). Finner forhåndssjekken ikke målet (tomt svar, målsjekk som ikke holder, eller «ikke funnet»/404), svarer ledgeren når den har en rad for **nøyaktig samme** organisasjon, verktøy, nøkkel og forespørsel (avtrykk): et slikt replay gir nå `deduplicated` i stedet for avslag. Andre lesefeil avviser som før. Policy og kill switch kjører først. Ingen ny utførelse uten forhåndssjekk: mislykket eller manglende rad gir avslag som før, og reservert rad svarer «pågår». Rader skrevet før pakken har ikke avtrykk og får ikke unntaket.
 
 ### R4: credential-verdier og hemmelighetsformer i leverandørsvar
 
@@ -60,5 +60,6 @@ Reverter fletten; ingen skjema- eller datamigrasjon. `unverified`-rader og avtry
 ## 6. Bevis
 
 * Gateway-flyt mot ekte `ToolGateway`/`PolicyGateway` og embedded Postgres (app-rolle, RLS): `modules/tool-gateway/test/wpsecfix12-5xx-outcome-unknown.test.ts`, `…-connector-health.test.ts`, `…-replay-deleted-target.test.ts`, `…-credential-redaction.test.ts`.
+* Transportkartet (hver ekte transport mot en leverandør som svarer 503 på mutasjonen): `modules/tool-gateway/test/wpsecfix12-5xx-transport-map.test.ts`.
 * Gjenoppretting: `modules/incidents/test/wpsecfix12-recovery-markers.test.ts`.
 * Connector-kontrakten gjennom broen: `modules/connector-sdk/test/real-transport/{github,cloudflare}.real.contract.test.ts` (festede avvik bare redusert).
