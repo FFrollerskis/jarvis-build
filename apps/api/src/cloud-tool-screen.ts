@@ -149,16 +149,21 @@ export function setCloudScreenObserver(observer: CloudScreenObserver | undefined
 /**
  * Pakker en executor slik at hvert resultat skjermes før modellen ser det. `onWithheld` kalles kun når noe ble holdt tilbake (aldri med innhold).
  * `appliesTo` (valgfri) begrenser skjermingen til kall der svaret faktisk går til en skymodell: chatten (#228) bruker `servedByCloudModel`, slik at den lokale modellen - som har lov til å se alt - ikke mister minnetreff.
+ * `onUnscreenedRead` (valgfri, WP-SECFIX5b): et kall som IKKE skjermes (lokal modell) får resultatet urørt, men kalleren får beskjed når skjermen ville holdt noe tilbake - svaret bygger da på data skyen ikke får se.
  */
 export function cloudScreenedExecutor(
   inner: ToolExecutor,
   onWithheld?: (info: { tool: string; withheld: number }) => void,
-  appliesTo?: (call: ToolCallRequest) => boolean
+  appliesTo?: (call: ToolCallRequest) => boolean,
+  onUnscreenedRead?: () => void
 ): ToolExecutor {
   return {
     execute: async (call, ctx) => {
       const out = await inner.execute(call, ctx);
-      if (appliesTo !== undefined && !appliesTo(call)) return out;
+      if (appliesTo !== undefined && !appliesTo(call)) {
+        if (onUnscreenedRead !== undefined && screenToolResultForCloud(out, call.tool_name).withheld > 0) onUnscreenedRead();
+        return out;
+      }
       const screened = screenToolResultForCloud(out, call.tool_name);
       if (screened.withheld > 0) {
         if (cloudScreenObserver !== undefined) {

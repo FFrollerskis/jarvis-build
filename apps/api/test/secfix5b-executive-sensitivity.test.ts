@@ -49,7 +49,7 @@ function job(data: Record<string, unknown>, extra: { goal?: string; spaces?: str
   return {
     task_id: "task-sens-1", tenant_id: "tenant-personal", attempts: 1, checkpoint: null,
     contract: {
-      goal: extra.goal ?? "Rapport", owner_person_id: "person-tobias", tenant_id: "tenant-personal", allowed_memory_spaces: extra.spaces ?? [], allowed_tools: ["calendar"],
+      goal: extra.goal ?? "Rapport", owner_person_id: "person-owner", tenant_id: "tenant-personal", allowed_memory_spaces: extra.spaces ?? [], allowed_tools: ["calendar"],
       input: { data: { purpose: "REASON", ...data }, trust_level: "internal", provenance: "api" }
     } as unknown as JobContract
   };
@@ -170,7 +170,7 @@ describe("WP-SECFIX5b: en jobb klassifiseres - ingen rute går forbi klassifiser
 /** Et minnesøk-resultat (formen `MemoryRetriever.search()` gir) med ett treff på det oppgitte nivået. */
 const memoryResult = (sensitivity: "normal" | "special"): ToolExecutor => ({
   async execute(c): Promise<ToolResultMessage> {
-    const item = { memory_item_id: "m1", kind: "item", subject: "tobias.noe", content: "Liker å gå på ski", type: "semantic", space: "personal", sensitivity };
+    const item = { memory_item_id: "m1", kind: "item", subject: "eier.noe", content: "Liker å gå på ski", type: "semantic", space: "personal", sensitivity };
     return { tool_call_id: c.tool_call_id, tool_name: c.tool_name, execution_id: "e", success: true, output: [item], at: new Date().toISOString(), source: "memory.search", trust: "internal" };
   }
 });

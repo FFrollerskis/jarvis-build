@@ -4,7 +4,7 @@ import { NoEligibleProviderError, claudeBudgetClosureOf, classifyContentSensitiv
 import { ProviderError } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import { filterMeshToolsForJob, financeToolIntent, type MeshToolMapping } from "@jarvis/tool-gateway";
-import { cloudScreenedExecutor, jobWithheldNote, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
+import { cloudScreenedExecutor, jobWithheldNote, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, jobDayCapNote } from "./tool-turn-route.ts";
 
@@ -149,15 +149,9 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         };
         // WP-SECFIX5b: også en kjøring UTEN skyruten kan betjenes av en skymodell (en innsendt kontrakt kan mangle betalingsnekten). Samme port som chatten: skjermen gjelder kallene en skymodell betjener, og en
         // løkke som har vært innom en lokal modell blir værende lokal.
-        // Det en LOKAL runde leser og som skyen ikke ville fått (samme skjerm som over) gjør svaret like begrenset som dataene.
-        const localData: ToolExecutor = {
-          execute: async (call, callCtx) => {
-            const out = await executor.execute(call, callCtx);
-            if (!servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) restrictedData = true;
-            return out;
-          }
-        };
-        const defaultLoop = { tools, executor: cloudScreenedExecutor(localData, onWithheld, servedByCloudModel), localStickiness: true };
+        // Det en LOKAL runde leser og som skyen ikke ville fått (samme skjerm) gjør svaret like begrenset som dataene.
+        const onLocalRead = (): void => { restrictedData = true; };
+        const defaultLoop = { tools, executor: cloudScreenedExecutor(executor, onWithheld, servedByCloudModel, onLocalRead), localStickiness: true };
         // D-449 (Q-50): skyrute for verktøykjøring kun når ALT dette stemmer - konfigurert rute, delegert fra chat, kontrakten tillater det (trusted kode satte flagget fordi oppgaveteksten og minnerommet
         // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og det effektive nivået ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
         const toolRoute = opts.toolTurnRoute ?? null;
