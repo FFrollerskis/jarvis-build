@@ -80,30 +80,31 @@ const CONDITION_WORDS = words([
   "hepatitis", "tumou?rs?", "miscarriage", "asthma", "migraines?", "pregnan(?:t|cy)", "chemo(?:therapy)?", "anxiety", "panic\\s+attacks?", "psychiatr(?:ist|y|ic)", "psychologist", "psychotherap[a-z]*", "physiotherap[a-z]*",
   "surgeon", "diabetic", "cholesterol", "blood\\s+pressure", "blood\\s+tests?", "mental\\s+health", "sick\\s+(?:leave|note)", "allergy", "(?:back|chest|stomach)\\s+(?:pain|ache)",
   "insomnia", "sleep\\s+apn(?:ea|oea)", "(?:hip|knee)\\s+(?:replacement|surgery)", "fertilit(?:y|et)[a-zæøå]*", "cpap", "(?:colono|gastro|endo)scopy", "(?<!(?:social|political|career|commercial)\\s)suicide(?!\\s+(?:squad|mission|bomb|door|king))",
-  "bipolar(?![-\\s]?(?:transistor|junction|stepper|power|supply|psu|motor|driver|op-?amp|amp(?:lifier)?|electrode|plate|cell|rail|signal|encoding|logic|capacitor|output|input|forsyning|strømforsyning|spenningsforsyning|spenning|koding|kondensator|mosfet|forsterker|logikk))",
+  "bipolar(?![-\\s]?(?:transistor|junction|stepper|power|supply|psu|motor|op-?amp|amplifier|electrode|strømforsyning|spenningsforsyning))",
   "(?:sinus|urinary|chest|ear|yeast|bladder|kidney)\\s+infection", "prescribed\\s+(?:me|him|her)"
 ]);
 
 // ---- Faste uttrykk og programnavn med helseord ----------------------------------------------------------------------------------------------------------
 
-/** Faste uttrykk som bruker helseord uten å handle om helse: fjernes før helsemønstrene prøves (aldri fra gjelds- eller hemmelighetsdeteksjonen). Ved reell tvil fjernes ingenting. */
 /** Det som kan være kjedelig («møtet var en sovepille»). Uten et slikt subjekt kan «var en sovepille» være et ekte utsagn om medisin. */
-const BORING_SUBJECT = "(?:møtet|filmen|foredraget|boka|boken|talen|presentasjonen|forestillingen|kampen|episoden|serien|konserten|kurset|seminaret|rapporten|dokumentet|opplegget|gjennomgangen|timen)";
+const BORING_SUBJECT = "(?:møtet|filmen|foredraget|boka|boken|talen|presentasjonen|serien|kurset|dokumentet)";
+const ENGLISH_BORING = "(?:meeting|movie|film|lecture|talk|demo|presentation)";
+/** Faste uttrykk som bruker helseord uten å handle om helse: fjernes før helsemønstrene prøves (aldri fra gjelds- eller hemmelighetsdeteksjonen). Ved reell tvil fjernes ingenting. */
 const NOT_ABOUT_HEALTH: readonly RegExp[] = [
   // «det er ikke noe beinbrudd» = ingen stor sak, men bare når setningen slutter der eller fortsetter med «om/at/å/hvis». Fortid («det var ikke …»), «… på røntgen» og «…, bare en forstuing» beholdes.
   /(?<![a-zæøå])(?:det|dette)\s{1,3}(?:er|blir)\s{1,3}(?:(?:jo|vel|da|heller)\s{1,3})?(?:ikke|ikkje)\s{1,3}(?:(?:noe|noko|akkurat)\s{1,3}){1,2}beinbrudd(?=\s{0,3}(?:[.!?;…]|$)|\s{0,3},?\s{0,3}(?:om|at|å|da|altså|hvis|dersom|viss)(?![a-zæøå]))/gi,
   /(?<![a-zæøå])(?:ikke|ikkje)\s{1,3}(?:noe|noko|akkurat)\s{1,3}beinbrudd(?=\s{1,3}(?:om|at|å)(?![a-zæøå]))/gi,
   // «sovepille» om noe kjedelig: et kjedelig subjekt, «rene sovepillen», «skikkelig sovepille» eller «sovepille av et møte» («jeg tok en sovepille» og «det var en sovepille» beholdes)
-  rx(`(?<![a-zæøå])${BORING_SUBJECT}(?:\\s{1,3}(?:i\\s{1,3}(?:går|dag|formiddag|ettermiddag|kveld)|på\\s{1,3}(?:jobben|skolen|mandag|tirsdag|onsdag|torsdag|fredag)))?\\s{1,3}(?:var|ble|blei|vart)\\s{1,3}(?:(?:en|ei|ein|ren|rein|rene|reine|skikkelig|ordentlig|real|total|komplett)\\s{1,3}){0,3}sovepillen?(?=\\s{0,3}(?:[.!?,;…]|$))`, "gi"),
-  rx(`(?<![a-zæøå])(?:${BORING_SUBJECT}|det|den|dette)\\s{1,3}(?:virker|virket|fungerer|fungerte)\\s{1,3}som\\s{1,3}(?:(?:en|ei|ein)\\s{1,3})?(?:(?:ren|rein|skikkelig)\\s{1,3})?sovepillen?(?=\\s{0,3}(?:[.!?,;…]|$))`, "gi"),
+  rx(`(?<![a-zæøå])${BORING_SUBJECT}(?:\\s{1,3}i\\s{1,3}(?:går|dag))?\\s{1,3}(?:var|ble|blei|vart)\\s{1,3}(?:(?:en|ei|ein)\\s{1,3})?(?:(?:skikkelig|ordentlig|real|total|komplett)\\s{1,3})?sovepillen?(?=\\s{0,3}(?:[.!?,;…]|$))`, "gi"),
+  rx(`(?<![a-zæøå])(?:${BORING_SUBJECT}|det)\\s{1,3}(?:virker|virket|fungerer|fungerte)\\s{1,3}som\\s{1,3}(?:(?:en|ei|ein)\\s{1,3})?sovepillen?(?=\\s{0,3}(?:[.!?,;…]|$))`, "gi"),
   /(?<![a-zæøå])(?:er|blir)\s{1,3}(?:(?:en|ei|ein)\s{1,3})?(?:skikkelig|ordentlig|real|total|komplett)\s{1,3}sovepillen?(?![a-zæøå])/gi,
   /(?<![a-zæøå])(?:ren|rein|rene|reine)\s{1,3}sovepillen?(?![a-zæøå])/gi,
   /(?<![a-zæøå])sovepille\s{1,3}av\s{1,3}(?:et|en|ei|eit)(?![a-zæøå])/gi,
-  /(?<![a-z])(?:(?:meeting|movie|film|lecture|talk|demo|presentation|episode|show|book|game|match|session|seminar)\s{1,3}was\s{1,3}a|(?:meeting|movie|film|lecture|talk|demo|presentation|episode|show|book|game|match|session|seminar|it)\s{1,3}(?:was|is)\s{1,3}(?:such\s{1,3}a|a\s{1,3}total))\s{1,3}sleeping\s{1,3}pill(?=\s{0,3}(?:[.!?,;]|$))/gi
+  rx(`(?<![a-z])(?:${ENGLISH_BORING}\\s{1,3}was\\s{1,3}a|(?:${ENGLISH_BORING}|it)\\s{1,3}(?:was|is)\\s{1,3}(?:such\\s{1,3}a|a\\s{1,3}total))\\s{1,3}sleeping\\s{1,3}pill(?=\\s{0,3}(?:[.!?,;]|$))`, "gi")
 ];
 /** «Insomnia» (REST-klienten) har stor I; vanlig «insomnia» (søvnløshet) beholdes. Kun når ordene rundt viser at det er programmet. */
 const INSOMNIA_APP =
-  /(?<![a-zæøå])(?:(?:bruker|brukar|using|use|uses|åpne|åpner|åpnet|opne|opnar|open|opens|opened|installer|installere|installerer|installert|install|installed|oppdater|oppdatere|update|launch)\s{1,3}insomnia|insomnia(?=[-\s]{1,2}(?:collection|requests?|workspace|environment|client|klient|rest|api|plugin|export|eksport|import|miljø|forespørsel|samling|mappe|yaml|json))|insomnia\s{1,3}(?:og|and|eller|or|\/)\s{0,3}postman|postman\s{1,3}(?:og|and|eller|or|\/)\s{0,3}insomnia)(?![a-zæøå])/gi;
+  /(?<![a-zæøå])(?:(?:bruker|brukar|using|use|åpne|open|install|installer|installere)\s{1,3}insomnia|insomnia(?=[-\s]{1,2}(?:collection|requests?|workspace|client|klient|api|plugin|miljø|forespørsel|samling|mappe))|insomnia\s{1,3}(?:og|and|eller|or|\/)\s{0,3}postman|postman\s{1,3}(?:og|and|eller|or|\/)\s{0,3}insomnia)(?![a-zæøå])/gi;
 
 function withoutIdioms(text: string): string {
   let cleaned = text.replace(INSOMNIA_APP, (match) => (match.includes("Insomnia") ? " " : match));
@@ -133,12 +134,17 @@ const NOT_A_DOSE_OF = "(?!\\s+(?:of|av|med)\\s)";
 const NOT_SOFTWARE = "(?![-\\s]?(?:teams|office|word|excel|windows|sql|365|paint|azure|graph|access|outlook|exchange|konto|lisens|nummer|account|licen[cs]e|number|dos|defender|entra|visio|project|edge|store))";
 
 /** «fikk påvist» brukes også om feil i kode og skader på bygg: slike funn er ikke helse. Beskrivende ord foran funnet («mye fukt», «store byggfeil») hoppes over; et funn «i/på» en kroppsdel er fortsatt helse. */
-const FINDING_MODIFIER = "(?:en|et|ei|eit|noen|nokre|flere|fleire|noe|noko|mye|mykje|masse|litt|del|store?|små|mindre|større|alvorlige?|omfattende|omfattande|betydelige?|dårlige?|dårlege?|manglende|manglande|gamle?|skjulte?|elektriske?|ulovlige?|mengder?|spor\\s+av|tegn\\s+(?:til|på))";
-const DEFECT = "(?:feil|bug|avvik|mangel|mangl|sårbarhet|svakhet|problem|lekkasje|fukt|mugg|råte|asbest|radon|skadedyr|veggdyr|kakerlakk|sprekk|drener|isolasjon|setningsskad|setningssprekk|kondens|korrosjon|rustskad|svertesopp|råtesopp|hussopp|muggsopp|oversvømmelse|sopp(?=\\s+i\\s+(?:kjelleren|veggen|taket|huset|bygget|badet|loftet|gulvet|grunnmuren|boligen|leiligheten)))";
+const FINDING_MODIFIER = "(?:en|et|ei|eit|noen|nokre|flere|fleire|noe|noko|mye|mykje|masse|litt|del|store?|små|mindre|større|alvorlige?|omfattende|omfattande|betydelige?|dårlige?|dårlege?|manglende|manglande|mangelfulle?|gamle?|skjulte?|elektriske?|ulovlige?|mengder?|spor\\s+av|tegn\\s+(?:til|på))";
+/** Funnord som også inngår i medisinske sammensetninger («muskelsvakhet», «tannråte», «kromosomavvik»): teller bare alene eller med et bygg-/teknikkforledd, og kun med vanlig bøyning («feilernæring» er ikke en «feil»). «mangel på …» kan være en mangeltilstand. */
+const GENERIC_DEFECT =
+  "(?:(?:bygg?e?|konstruksjons|monterings|installasjons|produksjons|utførelses|program(?:merings|vare)?|software|kode|system|server|nettverks|data|konfigurasjons|sikkerhets|el|vann|tak|rør|drens?|mur|fukt|ventilasjons|isolasjons|skrive|taste|trykk|stave|regne|syntaks|logikk|maskin|motor)-?)?(?:feil(?:en|a|ene|ane)?|mangel(?:en)?(?!\\s+(?:på|av)(?![a-zæøå]))|mang(?:ler|lene|lar|lane)|avvik(?:et|a|ene|ane)?|svakhe(?:t|it)(?:en|a|er|ar|ene|ane)?|sårbarhe(?:t|it)(?:en|a|er|ar|ene|ane)?|problem(?:et|a|er|ar|ene|ane)?|lekkasj(?:e[nr]?|ene|ar|ane)|råte(?:n|skade[a-zæøå]{0,6})?|sprekk(?:en|er|ar|ene|ane|dannelse[a-zæøå]{0,4})?)(?![a-zæøå])";
+/** Funnord som bare gjelder bygg og teknikk: forleddet er fritt, men fortsettelsen må være en bøyning eller en byggfaglig sammensetning («asbestose», «fukteksem» og «mugginfeksjon» er helse). Begrenset, så tiden er lineær. */
+const BUILDING_DEFECT =
+  "[a-zæøå-]*(?:bug(?:s|gen|ger|gene)?|(?:fukt|mugg|asbest|radon|skadedyr|veggdyr|kakerlakk|drener|isolasjon|setningsskad|kondens|korrosjon|rustskad|svertesopp|råtesopp|hussopp|oversvømmelse)(?:(?:skade|problem|sopp|merke|vekst|måling|nivå|angrep|gass)[a-zæøå]{0,8}|ig(?:het(?:en)?)?|ing(?:en|a)?|e(?:r|n|ne)?|ene|en|ar|ane|a|ne|n|r)?)(?![a-zæøå])";
+const DEFECT = `(?:${GENERIC_DEFECT}|${BUILDING_DEFECT}|sopp(?=\\s+i\\s+(?:kjelleren|veggen|taket|huset|bygget|badet|loftet|gulvet|grunnmuren|boligen|leiligheten)))`;
 const HEALTH_SITE = `(?:${SURGERY_BODY}|hjerte[a-zæøå]*|lunge[a-zæøå]*|levra|nyre[a-zæøå]*|tarm[a-zæøå]*|blodet|blodåre[a-zæøå]*|ribbein[a-zæøå]*|kragebein[a-zæøå]*|skallen|tanna|tannen|tennene|leggen|lårbein[a-zæøå]*)`;
-/** Endelsen etter funnordet («-en», «-er») er begrenset, så tiden forblir lineær på lange bokstavrekker. */
-const NOT_IN_THE_BODY = `(?![a-zæøå]{0,12}\\s+(?:i|på|med|ved)\\s+(?:(?:begge|venstre|høyre|det\\s+ene|den\\s+ene)\\s+)?${HEALTH_SITE}(?![a-zæøå])(?!\\s+av\\s))`;
-const NOT_A_HEALTH_FINDING = `(?!\\s+(?:${FINDING_MODIFIER}\\s+){0,3}(?:at(?![a-zæøå])|[a-zæøå-]*${DEFECT}${NOT_IN_THE_BODY}|skade[a-zæøå]*\\s+på\\s+(?:bil|tak|hus|vegg|bygg|leilighet|telefon|skjerm|båt|disk|utstyr)))`;
+const NOT_IN_THE_BODY = `(?!\\s+(?:i|på|med|ved)\\s+(?:(?:begge|venstre|høyre|det\\s+ene|den\\s+ene)\\s+)?${HEALTH_SITE}(?![a-zæøå])(?!\\s+av\\s))`;
+const NOT_A_HEALTH_FINDING = `(?!\\s+(?:${FINDING_MODIFIER}\\s+){0,3}(?:at(?![a-zæøå])|${DEFECT}${NOT_IN_THE_BODY}|skade[a-zæøå]*\\s+på\\s+(?:bil|tak|hus|vegg|bygg|leilighet|telefon|skjerm|båt|disk|utstyr)))`;
 
 /** Personlighetsforstyrrelse låses bare når det er sagt om en person («jeg har …»), ikke i omtale («filmen handler om …»). */
 const PERSONALITY = "(?:personlighets(?:forstyrr|-?lidels)|personlegdomsforstyrr)";
@@ -149,7 +155,7 @@ const HEALTH_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:diagnostisert\\s+med|tested\\s+positive\\s+for|testet\\s+positivt?\\s+(?:på|for))${E}`),
   rx(`${B}${PERSON}\\s+(?:har\\s+)?(?:er|ble|blei|vart|var|blitt|vorte|vært|vore)\\s+diagnostisert${E}`),
   // positiv prøve
-  rx(`${B}${PERSON}\\s+(?:fikk|får|fekk|har\\s+fått|hadde)\\s+(?:(?:en|ein)\\s+)?positiv\\s+(?:(?:hurtig|korona|covid|graviditets|grav|klamydia|hiv|blod|urin|antigen|pcr|selv|doping|narkotika)-?)?(?:test|prøve)(?:en|svar(?:et)?)?(?![a-zæøå-])`),
+  rx(`${B}${PERSON}\\s+(?:fikk|får|fekk|har\\s+fått|hadde)\\s+(?:(?:en|ein|et|eit)\\s+)?positivt?\\s+(?:(?:hurtig|korona|covid|graviditets|grav|klamydia|hiv|blod|urin|antigen|pcr|selv|doping|narkotika)-?)?(?:test|prøve)(?:en|svar(?:et)?)?(?![a-zæøå-])`),
   rx(`${B}(?:testen|prøven)\\s+(?:min|mi|hans|hennes)\\s+(?:var|er|kom(?:\\s+tilbake)?(?:\\s+som)?)\\s+positiv${E}`),
   rx(`${B}${PERSON}\\s+(?:(?:har|ble|blei)\\s+)?(?:testet|testa)\\s+positive?t?${E}(?!\\s+(?:scenario|case|tilfelle|løp|flyt|flow|path|utfall|test|sak))`),
   rx(`${B}(?:my|his|her)\\s+(?:(?:covid|pregnancy|sti|std|hiv|drug|blood|antigen|pcr|swab|rapid)\\s+)?test\\s+(?:was|is|came\\s+back)\\s+positive${E}`),
@@ -193,11 +199,11 @@ const HEALTH_PHRASES: readonly RegExp[] = [
   rx(`${B}operasjon(?:en|er|ene|ar|ane)?\\s+(?:på|i)\\s+(?:(?:begge|venstre|høyre|det\\s+ene|den\\s+ene|min|mi|mitt)\\s+)?${SURGERY_BODY}${E}(?!\\s+av\\s)`),
   rx(`${B}operation\\s+on\\s+(?:my|his|her)\\s+(?:knee|hip|back|heart|shoulder|eye|hand|foot|ankle|spine|stomach|brain)${E}`),
   // svangerskapstap og abort («abort-signalet» og «AbortController» er programvare)
-  rx(`${B}(?:mistet|mista|mistar)\\s+(?:barnet|babyen|ungen|fosteret|(?:et|eit|eitt)\\s+barn)${E}(?!(?:\\s+(?:mitt|mine|vårt|hennes|hans|sitt))?\\s+(?:av\\s+syne|i\\s+(?:butikken|mengden|folkemengden|køen|parken|skogen)|ut\\s+av))`),
-  rx(`${B}lost\\s+(?:the|our|my|a)\\s+baby(?![a-z])(?!\\s+(?:monitor|photos?|pictures?|carrier|seat|clothes|shower|blanket|bottle|book|bags?|shoes?|name|tooth|teeth|registry|gate|wipes|formula|food))`),
+  rx(`${B}(?:mistet|mista|mistar)\\s+(?:barnet|babyen|ungen|fosteret|(?:et|eit|eitt)\\s+barn)${E}(?!(?:\\s+(?:mitt|vårt|hennes|hans|sitt))?\\s+(?:av\\s+syne|i\\s+(?:butikken|mengden|folkemengden|køen|parken|skogen)|ut\\s+av))`),
+  rx(`${B}lost\\s+(?:the|our|my|a)\\s+baby(?![a-z])(?!\\s+(?:monitor|photos?|pictures?|seat|clothes|shower|blanket|bottle|tooth|teeth))`),
   // «hadde/har hatt abort» krever en person («jobben har hatt abort» er programvare)
   rx(
-    `${B}(?:tok|tar|tek|tatt|ta|gjennomgikk|gjennomgått|${PERSON}\\s+(?:hadde|har\\s+hatt))\\s+(?:(?:en|ei|ein|selvbestemt|sjølvbestemt|medisinsk|kirurgisk)\\s+){0,2}abort(?:en)?${E}(?!\\s*[-_]?(?:signal|controller|kontroller|handler|event|håndter|flagg|knapp|kommando|funksjon|metode|request|forespørsel|feil|error|kode|code|logikk|mekanisme))(?!\\s+(?:ut|bort|vekk)(?![a-zæøå]))`
+    `${B}(?:tok|tar|tek|tatt|ta|gjennomgikk|gjennomgått|${PERSON}\\s+(?:hadde|har\\s+hatt))\\s+(?:(?:en|ei|ein|selvbestemt|sjølvbestemt|medisinsk|kirurgisk)\\s+){0,2}abort(?:en)?${E}(?!\\s*[-_]?(?:signal|controller|kontroller|handler|flagg|knapp|kommando|funksjon|metode|request|error|kode|code))(?!\\s+(?:ut|bort|vekk)(?![a-zæøå]))`
   ),
   rx(`${B}(?:(?:had|have|having|has|got|getting|needs?|needed|wants?|wanted)\\s+an|my|her)\\s+abortion${E}`),
   // syk, smerter, feber
@@ -213,13 +219,13 @@ const HEALTH_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:(?:my|the|a)\\s+doctor(?!\\s+(?:strike|who))|doctor['’]s\\s+(?:appointment|note)|gp\\s+appointment)${E}`),
   rx(`${B}(?:my|his|her)\\s+health${E}(?!\\s+(?:check|endpoint|probe|status|monitor|dashboard))`),
   // egen kropp og psyke
-  rx(`${B}${PERSON}\\s+(?:er|var|ble|blei|vart|blir|har\\s+blitt|har\\s+vorte|har\\s+vært|har\\s+vore|(?:føler|kjenner|har\\s+følt)\\s+(?:meg|seg))\\s+(?:(?:helt|heilt|så|litt|ganske|veldig)\\s+)?utbren[td]${E}`),
+  rx(`${B}${PERSON}\\s+(?:er|var|ble|blei|vart|blir|har\\s+blitt|har\\s+vorte|har\\s+vært|har\\s+vore|(?:føler|kjenner|har\\s+følt)\\s+(?:meg|seg))\\s+(?:(?:helt|heilt|så|litt|ganske|veldig)\\s+)?utbren[td]e?${E}`),
   rx(`${B}${HAVE}\\s+(?:(?:litt|så|mye|veldig)\\s+){0,2}kvalme${E}`),
   rx(`${B}${PERSON}\\s+(?:har\\s+(?:brukket|brote|brotna|brutt)|brakk|braut)\\s+(?:(?:begge|min|mi)\\s+)?(?:armen|beinet|foten|håndleddet|handleddet|ankelen|ribbeinet|ribbeina|kragebeinet|nesen|nasen|fingeren|tåa|nakken|hånda|handa)${E}`),
   rx(`${B}(?:har|hadde|kjent|kjente|kjenner|kjende|fant|fann|oppdaget|oppdaga|fått|hatt)\\s+(?:(?:en|ei|ein)\\s+)?kul\\s+(?:i|på)\\s+(?:brystet|brystene|halsen|magen|armhulen|testikkelen|lysken|nakken)${E}`),
   rx(`${B}${PERSON}\\s+${HAVE}\\s+(?:(?:en|ei|ein)\\s+)?infeksjon${E}`),
-  rx(`${B}${SINGLE_PERSON}\\s+${HAVE}\\s+ms(?![a-zæøå0-9-])${NOT_SOFTWARE}(?!\\s+(?:latens|latency|ping|delay|forsinkelse|responstid|som\\s+enhet|i\\s+(?:ping|latens|forsinkelse)|(?:i|på)\\s+(?:loggen|skjermen|displayet|grafen|dashbordet|y-aksen|x-aksen|aksen)))`),
-  rx(`${B}${PERSON}\\s+(?:${HAVE}|sliter\\s+med|slit\\s+med|slet\\s+med)\\s+(?:(?:en|ein|ei)\\s+)?(?:[a-zæøå-]+\\s+){0,3}${PERSONALITY}`),
+  rx(`${B}${SINGLE_PERSON}\\s+${HAVE}\\s+ms(?![a-zæøå0-9-])${NOT_SOFTWARE}(?!\\s+(?:latens|latency|ping|delay|forsinkelse|responstid|som\\s+enhet|(?:i|på)\\s+(?:ping|loggen|skjermen|grafen|dashbordet|[xy]-aksen)))`),
+  rx(`${B}${PERSON}\\s+(?:${HAVE}|sliter\\s+med|slit\\s+med|slet\\s+med)\\s+(?:[a-zæøå-]+\\s+){0,4}${PERSONALITY}`),
   rx(`${B}(?:min|mi|mine)\\s+${PERSONALITY}`),
   rx(`${B}${PERSONALITY}[a-zæøå]*\\s+(?:min|mi|mine)${E}`),
   rx(`${B}(?:my\\s+|i\\s+have\\s+(?:a\\s+)?(?:[a-z-]+\\s+){0,2})personality\\s+disorder`),
@@ -303,15 +309,15 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:(?:my|our|his|her|car|home|bank)\\s+loans?|(?:took|take|taken|taking)\\s+(?:out\\s+)?a\\s+loan)${E}`),
   // etterslep og manglende betaling («behind on the payments API» og «betalingsløsningen» er programvare)
   rx(
-    `${B}(?:behind\\s+(?:on|with)|can(?:not|'t|’t)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)${E}(?![\\s-]{0,3}(?:api|service|integration|gateway|module|system|page|screen|flow|feature|branch|processing|processor|platform|library|sdk|endpoint|docs?|code|repo|pipeline|project|team|form|refactor|migration|story|view|component))`
+    `${B}(?:behind\\s+(?:on|with)|can(?:not|'t|’t)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)${E}(?![\\s-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
   ),
   rx(`${B}(?:jeg|eg|vi|me)\\s+(?:klarer|greier|klarar|klarte|greide|greidde)\\s+(?:ikke|ikkje)\\s+(?:å\\s+)?betal[ea]`),
   rx(
-    `${B}(?:jeg|eg|vi|me)\\s+(?:kan|får)\\s+(?:ikke|ikkje)\\s+betal[ea]\\s+(?:(?:for|inn)\\s+)?(?:(?:alle|noen)\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)(?:en|ene|a|er|ar|ane)?|strøm(?:men|regning[a-zæøå]*)?|termin(?:en|ar|ane|ene)?|skatten?)${E}`
+    `${B}(?:jeg|eg|vi|me)\\s+(?:kan|får)\\s+(?:ikke|ikkje)\\s+betal[eat]\\s+(?:(?:for|inn)\\s+)?(?:(?:alle|noen)\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)(?:en|ene|a|er|ar|ane)?|strøm(?:men|regning[a-zæøå]*)?|termin(?:en|ar|ane|ene)?|skatt(?:en)?)${E}`
   ),
   rx(`${B}(?:ikke|ikkje)\\s+råd\\s+til\\s+(?:å\\s+betal[ea]\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)[a-zæøå]*|strøm(?:men|regning[a-zæøå]*)?|mat(?:en)?)${E}`),
-  rx(`${B}ligg(?:er)?\\s+(?:etter|på\\s+etterskudd)\\s+med\\s+(?:(?:alle|noen|de)\\s+)?(?:${RENT}(?:a|n|en)?|(?:betaling|regning|rekning)(?:en|a|ane|ene|er|ar)?|betalings(?:plan|frist|avtale)[a-zæøå]*)${E}`),
-  rx(`${B}${RENT}(?:a|n|en)?\\s+(?:er\\s+)?(?:ikke|ikkje)\\s+(?:betalt|betala)${E}`),
+  rx(`${B}ligg(?:er)?\\s+(?:etter|på\\s+etterskudd)\\s+med\\s+(?:(?:alle|noen|de)\\s+)?(?:${RENT}n?|(?:betaling|regning|rekning)(?:en|a|ane|ene|er|ar)?|betalings(?:plan|frist|avtale)[a-zæøå]*)${E}`),
+  rx(`${B}${RENT}n?\\s+(?:er\\s+)?(?:ikke|ikkje)\\s+(?:betalt|betala)${E}`),
   // økonomiske problemer
   rx(`${B}${PERSON}\\s+(?:er|var|blir|ble|blei|vart|har\\s+vært|har\\s+blitt|har\\s+vore|har\\s+vorte)\\s+(?:(?:helt|så|litt|ganske|skikkelig)\\s+)?blakk(?:e)?${E}(?!\\s+i\\s+(?:hodet|toppen))`),
   rx(`${B}${PERSON}\\s+(?:har|hadde|har\\s+hatt|har\\s+fått)\\s+(?:(?:så|veldig)\\s+)?(?:kjempe)?dårl(?:ig|eg)\\s+råd(?!\\s+til\\s+å(?!\\s+betal[ea]))${E}(?!\\s+fra\\s)`),
@@ -319,13 +325,13 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:endene\\s+til\\s+å\\s+møtes|(?:make|making)\\s+ends\\s+meet|paycheck\\s+to\\s+paycheck)${E}`),
   rx(`${B}(?:overtrukket\\s+(?:(?:min|mi|mitt)\\s+)?(?:konto|brukskonto)(?:en)?|overtrekk\\s+på\\s+konto(?:en)?)${E}`),
   rx(`${B}(?:regningene|regningane|rekningane|rekningar)\\s+(?:hoper|hauger|hopar|haugar)\\s+seg\\s+opp${E}`),
-  rx(`${B}(?:i'm|i’m|i\\s+am|we're|we’re|we\\s+are|i\\s+was|we\\s+were|i've\\s+been|i’ve\\s+been|we've\\s+been|we’ve\\s+been)\\s+(?:(?:so|really|completely|totally|flat|dead|still|pretty|almost|basically)\\s+){0,2}(?:broke|skint)(?![a-z])(?!\\s+(?:up|down|into|the|a|it|out|off|with|my|our|your|that|this|in\\s+(?:as|to|by))(?![a-z]))`),
+  rx(`${B}(?:i'm|i’m|i\\s+am|we're|we’re|we\\s+are|i\\s+was|we\\s+were|i've\\s+been|i’ve\\s+been|we've\\s+been|we’ve\\s+been)\\s+(?:(?:so|really|completely|totally|flat|dead|still|pretty|almost|basically)\\s+){0,2}(?:broke|skint)(?![a-z])(?!\\s+(?:up|down|into|in\\s+(?:as|to|by))(?![a-z]))`),
   rx(`${B}(?:i\\s+(?:went|am\\s+going)|we\\s+(?:went|are\\s+going)|(?:i'm|i’m|we're|we’re)\\s+going)\\s+broke(?![a-z])`),
   // konkurs (egen) og avslag på kreditt
   rx(`${B}(?:personlig|privat)\\s+konkurs`),
   rx(`${B}konkurs\\s+(?:personlig|privat)${E}`),
   rx(`${B}(?:jeg|eg)\\s+(?:(?:har|er|vart)\\s+)?(?:gått|gikk|går|blitt\\s+slått|slått|vorte\\s+slått)\\s+konkurs`),
-  rx(`${B}(?:slå|slått)\\s+(?:meg|oss)\\s+(?:(?:personlig|privat)\\s+)?konkurs`),
+  rx(`${B}(?:slå|slått)\\s+(?:meg|oss)\\s+konkurs`),
   rx(`${B}begjær(?:t|te|e|er)?\\s+(?:meg|oss)\\s+konkurs`),
   rx(`${B}(?:my|our)\\s+(?:personal\\s+)?bankruptcy${E}`),
   rx(`${B}(?:i'm|i’m|i\\s+am|we're|we’re|we\\s+are)\\s+(?:(?:now|basically|almost)\\s+)?bankrupt(?![a-z])`),
@@ -338,7 +344,7 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}avslag\\s+på\\s+(?:søknaden\\s+(?:(?:min|mi|vår)\\s+)?om\\s+)?(?:kreditt|refinansiering)${E}`),
   rx(`${B}(?:ble|blei|vart|blir|er\\s+blitt|har\\s+blitt)\\s+nektet\\s+(?:kreditt|refinansiering)${E}`),
   rx(`${B}(?:fikk|får|fekk)\\s+(?:ikke|ikkje)\\s+(?:(?:innvilget|godkjent)\\s+)?(?:kreditt|refinansiering)${E}(?!\\s+for\\s)`),
-  rx(`${B}(?:bank|lender)\\s+(?:has\\s+)?(?:declined|denied|refused|rejected|turned\\s+down)\\s+(?:(?:me|us|my|our|him|her)\\s+)?(?:(?:a|an|the|for)\\s+){0,2}(?:credit|loan|mortgage)${E}`),
+  rx(`${B}(?:bank|lender)\\s+(?:has\\s+)?(?:declined|denied|refused|rejected|turned(?:\\s+(?:me|us|him|her))?\\s+down)\\s+(?:(?:me|us|my|our|him|her)\\s+)?(?:(?:a|an|the|for)\\s+){0,2}(?:credit|loan|mortgage)${E}`),
   rx(`${B}(?:i|we)\\s+(?:was|got|were|have\\s+been)\\s+(?:denied|refused|declined|turned\\s+down\\s+for)\\s+(?:(?:a|an)\\s+)?(?:credit|loan|mortgage)${E}`),
   rx(`${B}(?:my|his|her)\\s+credit\\s+(?:application\\s+)?(?:(?:was|got|has\\s+been)\\s+)?(?:declined|denied|rejected|refused)${E}`),
   // lønnstrekk (engelsk; norsk «utleggstrekk» står i ordlisten)

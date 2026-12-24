@@ -181,4 +181,15 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
       }
     }
   });
+
+  it("WP-SENS1 fiksrunde 1: lange løp av funnord etter «fikk påvist», med og uten kroppsdel til slutt, er lineære", () => {
+    const stems = ["fukt", "fuktskade", "skadedyr", "muggsopp", "svakhet", "mangel", "sprekkdannelse", "feil-", "bygg", "el", "sopp "];
+    for (const length of [100_000, 400_000]) {
+      for (const stem of stems) {
+        const run = stem.repeat(Math.ceil(length / stem.length));
+        timed(`fikk påvist ${run}`, `${stem}×${length}`);
+        timed(`fikk påvist ${run} i hjertet`, `${stem}×${length} i hjertet`);
+      }
+    }
+  });
 });
