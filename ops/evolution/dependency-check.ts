@@ -30,7 +30,8 @@ import { comparePackageManagers, compareSupplyFiles, shortList, type SupplyFiles
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
  *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*` eller `package.json5`/`package.yaml`;
  *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` (AVVIST); `packageManager` utenfor formen `pnpm@X.Y.Z` (AVVIST) eller endret.
- *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
+ *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses (eller en lest fil som er symlenke på en head-ref), ugyldig package.json,
+ *       en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
  * Ærlig om hva som IKKE dekkes (DEFERRED/PARTIAL): SBOM, CodeQL, `pnpm audit`, attestering og malware-/registerdata for nye pakker (EV-7-oppfølgingen; krever nettverk eller plattform). Nøstede lockfiler
@@ -146,6 +147,15 @@ function nulList(args: string[], cwd: string): string[] {
 
 /** Filnavnet i små bokstaver: pnpm finner manifest og oppsett også der filsystemet ikke skiller store og små. */
 const baseName = (path: string): string => posix.basename(path).toLowerCase();
+
+/** Filnavnene porten leser (små bokstaver). */
+const READ_NAMES = /^(?:package\.json|package\.json5|package\.yaml|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|\.pnpmfile\.(?:cjs|mjs)|\.yarnrc.*)$/;
+
+/** `git show ref:sti` gir LENKEMÅLET for en symlenke, ikke innholdet som leses i et utsjekket tre: er en lest fil en symlenke på head-refen, kan den ikke vurderes (exit 2). Arbeidstreet følger lenken. */
+function assertNoLinkedInputs(ref: string, cwd: string): void {
+  const linked = nulList(["ls-tree", "-r", "-z", ref], cwd).filter((entry) => entry.startsWith("120000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)).find((path) => READ_NAMES.test(baseName(path)));
+  if (linked !== undefined) throw new Error(`${JSON.stringify(linked)}: symlenke på head kan ikke analyseres fra en ref (kjør mot arbeidstreet)`);
+}
 
 /** Finnes selve oppføringen (også en symlenke uten mål)? */
 function entryExists(path: string): boolean {
@@ -295,6 +305,7 @@ export function run(argv: string[]): number {
     if (opts.help) { console.log(USAGE); return 0; }
     const base = remoteRef(opts.base);
     const headRef = opts.head === "WORKTREE" ? "WORKTREE" : remoteRef(opts.head);
+    if (headRef !== "WORKTREE") assertNoLinkedInputs(headRef, opts.cwd);
     const result = checkDependencyChanges(packageFilesAt(base, opts.cwd), packageFilesAt(headRef, opts.cwd), { before: supplyFilesAt(base, opts.cwd), after: supplyFilesAt(headRef, opts.cwd) });
     console.log(renderDependencyCheckNo(result));
     if (opts.json) console.log(JSON.stringify(result));

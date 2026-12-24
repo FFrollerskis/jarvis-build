@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, symlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { INTEGRITY, WORKSPACE, baseFiles, commitAll, gitRepo, lockText, pkg, res, write } from "./supply-fixtures.mjs";
@@ -487,6 +487,47 @@ describe("dependency-check: packageManager må være eksakt pnpm@X.Y.Z, og enhve
     expect(codesOf(r)).toEqual(["npmrc_added:.npmrc", "package_manager_changed:package.json"]);
     expect(r.out).toContain(`KREVER EIERENS OPPMERKSOMHET ${SUPPLY_LINE}: .npmrc\n`);
     expect(r.out).toContain(`${CHANGED}package.json`);
+  });
+});
+
+describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres", () => {
+  const linkAt = (path, target) => (dir) => {
+    rmSync(join(dir, path), { force: true });
+    write(dir, { [join(dirname(path), "vendor-file")]: "x\n" });
+    symlinkSync(target, join(dir, path));
+  };
+
+  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml"])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
+    const r = scenario((dir) => {
+      write(dir, { "apps/web/keep": "x" });
+      linkAt(path, "vendor-file")(dir);
+    }, { committed: true });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain(`${JSON.stringify(path)}: symlenke på head`);
+  });
+
+  it("et lenkemål som selv er gyldig JSON gir verken stille exit 0 på ref eller i arbeidstreet", () => {
+    const target = JSON.stringify({ name: "x", dependencies: { zod: "^3.25.0" }, packageManager: "pnpm@9.15.9" });
+    const plant = (dir) => {
+      write(dir, { [target]: { name: "x", dependencies: { zod: "^3.25.0" }, packageManager: "pnpm@npm:zz-not-pnpm@1.0.0" } });
+      rmSync(join(dir, "package.json"));
+      symlinkSync(target, join(dir, "package.json"));
+    };
+    const base = baseFiles({ "package.json": JSON.parse(target) });
+    const byRef = scenario(plant, { base, committed: true });
+    expect(byRef.code).toBe(2);
+    expect(byRef.err).toContain('"package.json": symlenke på head');
+    const byTree = scenario(plant, { base });
+    expect([byTree.code, codesOf(byTree)]).toEqual([1, ["package_manager_invalid:package.json", "package_manager_changed:package.json"]]);
+  });
+
+  it("en symlenke porten ikke leser gir ingen funn", () => {
+    const r = scenario((dir) => {
+      write(dir, { "docs/vendor-file": "x" });
+      symlinkSync("vendor-file", join(dir, "docs/package.json.md"));
+      symlinkSync("vendor-file", join(dir, "docs/team.npmrc"));
+    }, { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([0, []]);
   });
 });
 
