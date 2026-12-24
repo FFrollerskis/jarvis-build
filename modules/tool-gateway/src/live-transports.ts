@@ -303,6 +303,9 @@ function encodeMimeHeaderValue(value: string): string {
 }
 
 /** D-396 (JARVIS-047): øvre tak for én handling - kalleren styrer fortsatt `max`, men ingen handling skanner en ubegrenset postkasse/kalender. */
+/** En feilkode uten statustall bærer likevel leverandørens status (`failure-health.ts` leser den): meldingen er uendret. */
+const vendorFailure = (message: string, httpStatus: number): Error => Object.assign(new Error(message), { httpStatus });
+
 const GOOGLE_LIST_HARD_MAX = 200;
 function boundedMax(raw: JsonValue | undefined, fallback: number): number {
   const n = Number(raw ?? fallback);
@@ -470,7 +473,7 @@ export class GmailTransport implements ToolTransport {
       `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodePathSegment(messageId, "message_id")}/attachments/${encodePathSegment(attachmentId, "attachment_id")}`,
       { headers: auth }
     );
-    if (response.status === 404) throw new Error(`gmail_attachment_not_found_${attachmentId}`);
+    if (response.status === 404) throw vendorFailure(`gmail_attachment_not_found_${attachmentId}`, 404);
     if (!response.ok) throw new Error(`gmail_error_${response.status}`);
     const body = (await response.json()) as { size?: number; data?: string };
     return {
@@ -713,9 +716,9 @@ export class GoogleDriveTransport implements ToolTransport {
 
   /** Felles status→typet-feil-mapping - IDENTISK klassifisering på tvers av alle Drive-endepunkt. */
   private async assertOk(response: Response, notFoundId?: string): Promise<void> {
-    if (response.status === 404) throw new Error(`drive_not_found_${notFoundId ?? "unknown"}`);
+    if (response.status === 404) throw vendorFailure(`drive_not_found_${notFoundId ?? "unknown"}`, 404);
     if (response.status === 401 || response.status === 403) throw new Error(`drive_auth_error_${response.status}`);
-    if (response.status === 429) throw new Error("drive_rate_limited");
+    if (response.status === 429) throw vendorFailure("drive_rate_limited", 429);
     if (!response.ok) throw new Error(`drive_error_${response.status}`);
   }
 

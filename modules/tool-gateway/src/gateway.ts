@@ -9,6 +9,7 @@ import { currentJobScope, runWithJobScope } from "./job-scope.ts";
 import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
+import { failureHealth } from "./failure-health.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
 import { errorText, NON_ERROR_THROWN, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
@@ -1565,10 +1566,11 @@ export class ToolGateway {
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;
       failure = { message, timedOut: isOutcomeUnknownMessage(message) };
-      // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke. ALT annet er klassifisert som før.
-      if (!settle(() => isPolicyDenied(err), false)) {
-        this.setHealth(request.tool_id,
-          /401|403|auth/.test(raw) ? "auth_failed" : /429|rate/.test(raw) ? "rate_limited" : "unavailable",
+      // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke.
+      // WP-SECFIX12 (R2): en 4xx-avvisning av selve forespørselen rører den heller ikke (`failureHealth` gir `null`); en klassifiserer som selv kaster regnes som utilgjengelig.
+      const state = settle(() => isPolicyDenied(err), false) ? null : settle(() => failureHealth(err, raw), "unavailable" as const);
+      if (state !== null) {
+        this.setHealth(request.tool_id, state,
           clipRedacted(raw, 60)); // (review B, M1: rå leverandørfeil kuttet FØR skann lå igjen i `health[tool].detail`, som vises av /infra/status og executive-status)
       }
     }
