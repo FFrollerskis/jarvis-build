@@ -1,19 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
-  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, until,
+  OwnerDevice, SETTLED_BY, System, defineFlow, schedulerRows, settleDailySchedulers, sleep, unsettledSchedulerRows, until,
   type ApiHandle, type HttpResult, type ManagedProcess, type ModelCall, type ModelMessage, type Row, type TenantSeed
 } from "../../../src/index.ts";
 
 /**
  * PO-05: bremsene på tvers av api OG worker: kill switch virker i api og worker, infra-modus er bevist i api. To lag, to ekte prosesser mot samme database, ingen leverandørnett utenom modell- og Telegram-fakene:
- *  1. Kill switch (den globale bremsen, `owner_control_state`): ALLE verktøykall nektes (`kill_switch_active`) i api (chat, ruter, Telegram-svar) og i worker (en jobb som
- *     allerede kjører og en som allerede ligger i køen). Å stanse virker fra alle eierflater, å åpne igjen krever step-up (klasse D). Resultatet står i policy- og revisjonsradene.
+ *  1. Kill switch (den globale bremsen, `owner_control_state`): ALLE verktøykall nektes (`kill_switch_active`) i api (chat, ruter, Telegram-svar) og i worker (jobben som allerede kjører nektes ved
+ *     neste verktøykall). En jobb som ligger i køen tas IKKE mens bremsen står (workeren leser bremsen før hvert claim), og utføres etter gjenåpningen. Å stanse virker fra alle eierflater, å åpne igjen
+ *     krever step-up (klasse D). Resultatet står i policy- og revisjonsradene.
  *  2. Infra-modus (`/infra/pause|degrade|resume`): en SNEVRERE bryter som kun stanser infra-verktøyenes mutasjoner (pause: B/C/D, degrade: D); lesing og alle andre verktøy går som før.
  *     Beviset er klasse D-handlingen `postgres_ops.terminate_backend` (eierens egen database, uten leverandørnett: uten oppsatt database nektes den uansett lenger ned) og policy-radene.
  *     BEVIST KUN I API (alle infra-radene har process=api): en executive-jobb tilbyr aldri infra-verktøy og en coding-jobb krever Docker, så workerens side av infra-modus lar seg ikke kjøre hermetisk.
  *     Ledningen i `worker-main.ts` er i stedet låst av kildevakten `apps/api/test/wpsys2a-worker-infra-wiring.test.ts` (formen i koden, ikke en kjøring).
  * Modellen er skriptet (verktøykallet er `check_my_capabilities`, en intern lesing uten leverandør), og Telegram-fakene eier en innkommende kommando (`/status`) og svaret på den.
+ * `check_my_capabilities` er eier-kun (`owner_only`): tenant b får derfor det nektet, og b sin egen verktøyjobb søker i b sitt eget minne (`search_my_memory`).
  */
 const flow = defineFlow("PO-05");
 
@@ -21,12 +23,16 @@ const WEB_ID = "dev-po05-web";
 const WATCH_ID = "dev-po05-watch";
 const B_WEB_ID = "dev-po05-b-web";
 const TOOL = "check_my_capabilities";
+/** Verktøyet tenant b bruker i jobben sin: en ren lesing av b sitt eget minne, uten leverandør (`TOOL` er eier-kun). */
+const MEMORY_TOOL = "search_my_memory";
 const ASK_CHAT = "Hvilke tilkoblinger har du akkurat nå?";
 const ANSWER = "Her er tilkoblingene (sys-fake).";
 const STOP = "activate_kill_switch";
 const REOPEN = "deactivate_kill_switch";
 /** Så lenge modellens svar til den første jobben holdes tilbake: jobben er «i flukt» (status running) mens eieren stanser. */
 const HOLD_MS = 8_000;
+/** Ventetiden etter at jobben i flukt er ferdig, før den køede sjekkes: workeren drenerer hvert 2. sekund, så dette er minst tre runder. */
+const DRAIN_WAIT_MS = 7_000;
 const hex = (bytes: number): string => randomBytes(bytes).toString("hex");
 // Komponert i kjøretid og ikke leverandørformet.
 const TELEGRAM_TOKEN = `sys-tg-${hex(10)}`;
@@ -84,6 +90,10 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
   let watchGrant = "";
   let bGrant = "";
   let jobSeq = 0;
+  /** Jobben som legges i køen mens bremsen står: den tas først etter at eieren åpner igjen. */
+  let queuedTaskId = "";
+  /** Antall modellkall rett før gjenåpningen, der den køede jobbens to modellsteg legges inn. */
+  let queuedCallsFrom = 0;
   /** Flaggene alle prosessene deler (modell-fakene, den lokale ruten, policy-journalen i databasen). */
   let commonFlags: Record<string, string> = {};
 
@@ -109,7 +119,7 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
   };
 
   /** En ren intern lesing som jobb: kontrakten bygges som chattens delegering gjør det (lokal modell, kun den ene lese-handlingen). `claim` er tenanten kontrakten PÅSTÅR å tilhøre. */
-  async function submitJob(name: string, options: { actor?: Actor; claim?: TenantSeed } = {}): Promise<{ taskId: string; res: HttpResult }> {
+  async function submitJob(name: string, options: { actor?: Actor; claim?: TenantSeed; tool?: string; memorySpace?: string } = {}): Promise<{ taskId: string; res: HttpResult }> {
     const actor = options.actor ?? ownerActor();
     const claim = options.claim ?? actor.tenant;
     jobSeq += 1;
@@ -127,8 +137,8 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
           trust_level: "internal",
           provenance: `owner_route:${taskId}`
         },
-        allowed_tools: ["executive.get_capability_status"],
-        allowed_memory_spaces: [claim.memorySpaceId],
+        allowed_tools: [options.tool ?? "executive.get_capability_status"],
+        allowed_memory_spaces: [options.memorySpace ?? claim.memorySpaceId],
         allowed_network_targets: [],
         agent_profile: "executive",
         model_budget_ore: 300,
@@ -144,6 +154,15 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
       return row !== undefined && ["completed", "failed", "cancelled"].includes(String(row["status"])) ? row : undefined;
     }, timeoutMs, 250);
   const resultText = (row: Row): string => String((row["result"] as { text?: string } | null)?.text);
+
+  /** Workerens dempede logglinje når dreneringen hopper over en runde fordi bremsen er på. */
+  const drainSkips = (): string[] => worker.allOutput().split("\n").filter((line) => line.includes('"sweep_skipped_kill_switch"') && line.includes('"executive-drain"'));
+  /** Jobben er ikke tatt: fortsatt `created` uten worker og forsøk, og uten en eneste policy- eller revisjonsrad. */
+  async function expectUntouched(taskId: string): Promise<void> {
+    expect(await task(taskId), "jobben ligger fortsatt i køen").toMatchObject({ status: "created", worker_id: null, attempts: 0 });
+    expect(await policyOf(owner, (r) => r["task_id"] === taskId)).toEqual([]);
+    expect((await system.rows.audit(owner.tenantId)).filter((r) => r["task_id"] === taskId)).toEqual([]);
+  }
 
   async function pollOffset(): Promise<number> {
     const res = await system.db.adminPool.query("SELECT COALESCE(max(next_offset), 0)::bigint AS next_offset FROM telegram_poll_state");
@@ -360,18 +379,15 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     await second.proc.stop();
   });
 
-  flow.step("kill switch (worker): en jobb som allerede kjører og en som ligger i køen nektes ved neste verktøykall når eieren stanser", async () => {
-    system.vendors.model.script(
-      { kind: "tool_calls", calls: [{ name: TOOL }], delayMs: HOLD_MS },
-      { kind: "reply", text: "Jobb i flukt ferdig (sys-fake)." },
-      { kind: "tool_calls", calls: [{ name: TOOL }] },
-      { kind: "reply", text: "Jobb fra køen ferdig (sys-fake)." }
-    );
+  flow.step("kill switch (worker): jobben som allerede kjører nektes ved neste verktøykall, og jobben i køen tas ikke mens bremsen står", async () => {
+    // Kun jobben i flukt får modellsteg her: den køede skal ikke tas, så dens to steg legges inn først rett før gjenåpningen (ingen steg blir liggende i fakens kø).
+    system.vendors.model.script({ kind: "tool_calls", calls: [{ name: TOOL }], delayMs: HOLD_MS }, { kind: "reply", text: "Jobb i flukt ferdig (sys-fake)." });
     const before = system.vendors.model.chatCalls.length;
     const running = await submitJob("in-flight");
     expect(running.res.status).toBe(200);
     await until("workeren har plukket jobben og venter på modellen", () => (system.vendors.model.chatCalls.length > before ? true : undefined), 30_000, 100);
     const queued = await submitJob("queued");
+    queuedTaskId = queued.taskId;
     expect(queued.res.status).toBe(200);
     expect((await task(running.taskId))?.["status"], "den første jobben kjører").toBe("running");
     expect((await task(queued.taskId))?.["status"], "den andre ligger i køen (workeren tar én om gangen)").toBe("created");
@@ -383,35 +399,30 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     const [stopRow] = await system.rows.controlState("kill_switch");
     expect(stopRow).toMatchObject({ control_target: "GLOBAL", reason: "sys-po05 stans", actor_person_id: owner.personId });
 
-    const jobs = [await finished(running.taskId), await finished(queued.taskId)];
-    for (const row of jobs) {
-      expect(row["status"]).toBe("completed");
-      expect(resultText(row), "jobben svarer ærlig at verktøyet ble nektet, ikke med modellens løse tekst").toContain("kill_switch_active");
-      expect(resultText(row)).not.toContain("sys-fake");
-      expect(String(row["worker_id"])).toMatch(/^worker-/);
-    }
-    // Modellen så nektelsen som et datasvar i begge jobbene (to kall per jobb: verktøykall, så svar).
-    const turn = system.vendors.model.chatCalls.slice(before) as ModelCall[];
-    expect(turn).toHaveLength(4);
-    const answers = turn.filter((call) => toolMessages(call).length > 0);
-    expect(answers).toHaveLength(2);
-    for (const call of answers) expect(envelopeOf(toolMessages(call).at(-1))).toMatchObject({ success: false, error_category: "kill_switch_active", trust: "internal", source: "executive.get_capability_status" });
+    const row = await finished(running.taskId);
+    expect(row["status"]).toBe("completed");
+    expect(resultText(row), "jobben svarer ærlig at verktøyet ble nektet, ikke med modellens løse tekst").toContain("kill_switch_active");
+    expect(resultText(row)).not.toContain("sys-fake");
+    expect(String(row["worker_id"])).toMatch(/^worker-/);
 
-    const ids = [running.taskId, queued.taskId];
-    const policy = await rowsWhen("worker-nektelser", () => policyOf(owner, (r) => ids.includes(String(r["task_id"]))), 2);
-    expect(policy).toHaveLength(2);
-    for (const row of policy) {
-      expect(row).toMatchObject({ decision: "DENY", reason: "kill_switch_active", tool_id: "executive", action: "get_capability_status", process: "worker", person_id: owner.personId });
-      expect(ms(row["decided_at"]), "nektelsen kom ETTER at eieren stanset").toBeGreaterThan(ms(stopRow?.["changed_at"]));
-    }
-    expect(policy.map((r) => r["session_id"]).sort()).toEqual(ids.map((id) => `job:${id}`).sort());
-    const audit = await rowsWhen("worker-revisjon", () => auditOf(owner, "tool.denied", (r) => ids.includes(String(r["task_id"]))), 2);
-    expect(audit).toHaveLength(2);
-    for (const row of audit) {
-      expect(row).toMatchObject({ decision: "DENY", reason: "kill_switch_active", device_id: "jarvis-core", process: "worker" });
-      expect(policy.map((p) => p["decision_id"])).toContain(payloadOf(row)["policy_decision_id"]);
-    }
-    expect(await auditOf(owner, "tool.executed", (r) => ids.includes(String(r["task_id"]))), "ingen av dem utførte noe").toEqual([]);
+    // Jobben i flukt er ferdig, så workeren er ledig: flere drain-runder går likevel uten at den køede jobben tas.
+    await sleep(DRAIN_WAIT_MS);
+    await expectUntouched(queued.taskId);
+    expect(drainSkips(), "workerens drenering leste bremsen og hoppet over runden").toHaveLength(1);
+    // To modellkall i alt, begge fra jobben i flukt (verktøykall, så svar): den køede har ingen. Modellen så nektelsen som et datasvar.
+    const turn = system.vendors.model.chatCalls.slice(before) as ModelCall[];
+    expect(turn).toHaveLength(2);
+    expect(lastToolEnvelope(turn)).toMatchObject({ success: false, error_category: "kill_switch_active", trust: "internal", source: "executive.get_capability_status" });
+
+    const policy = await rowsWhen("worker-nektelser", () => policyOf(owner, (r) => r["task_id"] === running.taskId), 1);
+    expect(policy).toHaveLength(1);
+    expect(policy[0]).toMatchObject({ decision: "DENY", reason: "kill_switch_active", tool_id: "executive", action: "get_capability_status", process: "worker", person_id: owner.personId, session_id: `job:${running.taskId}` });
+    expect(ms(policy[0]?.["decided_at"]), "nektelsen kom ETTER at eieren stanset").toBeGreaterThan(ms(stopRow?.["changed_at"]));
+    const audit = await rowsWhen("worker-revisjon", () => auditOf(owner, "tool.denied", (r) => r["task_id"] === running.taskId), 1);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ decision: "DENY", reason: "kill_switch_active", device_id: "jarvis-core", process: "worker" });
+    expect(payloadOf(audit[0])["policy_decision_id"]).toBe(policy[0]?.["decision_id"]);
+    expect(await auditOf(owner, "tool.executed", (r) => r["task_id"] === running.taskId), "den utførte ingenting").toEqual([]);
   });
 
   flow.negative("kill switch (api): chat-verktøy, ny jobb, infra-pause og Telegram-svar nektes mens bremsen er på", async () => {
@@ -472,18 +483,35 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(await system.rows.controlState("kill_switch"), "tilstanden er uendret").toEqual(before);
     expect(lastToolEnvelope((await chatTurn()).turn), "api er fortsatt bremset").toMatchObject({ success: false, error_category: "kill_switch_active" });
 
+    // Den køede jobben har stått urørt gjennom hele bremse-perioden. Dens to modellsteg legges inn først nå: workeren tar den i neste drain-runde etter gjenåpningen.
+    await expectUntouched(queuedTaskId);
+    system.vendors.model.script({ kind: "tool_calls", calls: [{ name: TOOL }] }, { kind: "reply", text: "Jobb fra køen ferdig (sys-fake)." });
+    queuedCallsFrom = system.vendors.model.chatCalls.length;
     const webOpen = await act(ownerActor(), REOPEN);
     expect(webOpen.status).toBe(200);
     expect(webOpen.body).toMatchObject({ ok: true, data: { kill_switch: { active: false, reason: null } } });
     expect(await killSwitchOn(), "bremsen er borte fra databasen").toBe(false);
   });
 
-  flow.step("åpnet igjen: chat-verktøyet, en ny jobb i workeren og Telegram-svaret virker som før, og nektelsene fra bremsen står urørt", async () => {
-    // Bremsen nektet i alt sju ganger: to jobber i worker, og i api to chat-turer (bremsen og step-up-forsøket), én jobb-innsending, infra-pausen og Telegram-svaret.
+  flow.step("åpnet igjen: den køede jobben tas og utføres, chat-verktøyet, en ny jobb i workeren og Telegram-svaret virker som før, og nektelsene fra bremsen står urørt", async () => {
+    // Den køede jobben (sendt inn mens bremsen ble slått på, og aldri tatt) utføres nå som normalt, med policy- og revisjonsrad fra workeren.
+    const queuedRow = await finished(queuedTaskId);
+    expect(queuedRow).toMatchObject({ status: "completed", attempts: 1 });
+    expect(queuedRow["result"]).toMatchObject({ text: "Jobb fra køen ferdig (sys-fake).", tool_rounds: 1, provider: "gemma_local" });
+    const queuedTurn = system.vendors.model.chatCalls.slice(queuedCallsFrom) as ModelCall[];
+    expect(queuedTurn).toHaveLength(2);
+    expect(lastToolEnvelope(queuedTurn)).toMatchObject({ success: true, trust: "untrusted", source: "executive.get_capability_status" });
+    const queuedPolicy = await rowsWhen("policy ALLOW (den køede jobben)", () => policyOf(owner, (r) => r["task_id"] === queuedTaskId), 1);
+    expect(queuedPolicy.map(label)).toEqual(["executive.get_capability_status ALLOW class_a_read worker"]);
+    const queuedExecuted = await rowsWhen("audit tool.executed (den køede jobben)", () => auditOf(owner, "tool.executed", (r) => r["task_id"] === queuedTaskId), 1);
+    expect(queuedExecuted).toHaveLength(1);
+    expect(queuedExecuted[0]).toMatchObject({ decision: "ALLOW", process: "worker", session_id: `job:${queuedTaskId}` });
+    expect(payloadOf(queuedExecuted[0])["policy_decision_id"]).toBe(queuedPolicy[0]?.["decision_id"]);
+
+    // Bremsen nektet i alt seks ganger: jobben i flukt i worker, og i api to chat-turer (bremsen og step-up-forsøket), én jobb-innsending, infra-pausen og Telegram-svaret.
     const brakeDenials = (): Promise<Row[]> => policyOf(owner, (r) => r["reason"] === "kill_switch_active");
-    expect((await rowsWhen("alle nektelser skrevet", brakeDenials, 7)).map(label).sort()).toEqual(
+    expect((await rowsWhen("alle nektelser skrevet", brakeDenials, 6)).map(label).sort()).toEqual(
       [
-        "executive.get_capability_status DENY kill_switch_active worker",
         "executive.get_capability_status DENY kill_switch_active worker",
         "executive.get_capability_status DENY kill_switch_active api",
         "executive.get_capability_status DENY kill_switch_active api",
@@ -510,7 +538,7 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     await until("status-svar etter åpning", () => (statusReplies().length > repliesBefore ? true : undefined), 20_000, 250);
     expect(statusReplies()).toHaveLength(repliesBefore + 1);
     await rowsWhen("policy ALLOW (telegram, etter åpning)", () => policyOf(owner, (r) => r["tool_id"] === "telegram" && r["decision"] === "ALLOW"), 2);
-    expect(await brakeDenials(), "ingen ny nektelse etter åpningen, og de gamle står urørt").toHaveLength(7);
+    expect(await brakeDenials(), "ingen ny nektelse etter åpningen, og de gamle står urørt").toHaveLength(6);
   });
 
   flow.tenantProbe("tenant b: kan verken stanse eller åpne eierens kill switch, pause infra, starte infra-mutasjoner eller sende jobber inn i eierens tenant, og b sine rader er isolert", async () => {
@@ -540,13 +568,37 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(forged.res.body).toMatchObject({ error: "task_rejected" });
     expect(await task(forged.taskId, owner)).toBeUndefined();
     expect(await task(forged.taskId, tenantB)).toBeUndefined();
-    system.vendors.model.script({ kind: "tool_calls", calls: [{ name: TOOL }] }, { kind: "reply", text: "Jobb for b ferdig (sys-fake)." });
-    const own = await submitJob("b-own", { actor: b });
+    system.vendors.model.script({ kind: "tool_calls", calls: [{ name: MEMORY_TOOL, arguments: { query: "tilkoblinger" } }] }, { kind: "reply", text: "Jobb for b ferdig (sys-fake)." });
+    const ownFrom = system.vendors.model.chatCalls.length;
+    // Rommet oppgis ved navn («personal»), som i b sitt grant: jobbidentiteten leser rommet etter art, ikke etter rad-id.
+    const own = await submitJob("b-own", { actor: b, tool: "memory.search", memorySpace: "personal" });
     expect(own.res.status).toBe(200);
     const ownRow = await finished(own.taskId, tenantB);
     expect(ownRow["status"]).toBe("completed");
     expect(ownRow["result"]).toMatchObject({ text: "Jobb for b ferdig (sys-fake).", tool_rounds: 1 });
+    const ownTurn = system.vendors.model.chatCalls.slice(ownFrom) as ModelCall[];
+    expect(ownTurn[0]?.tools, "kontrakten snevrer flaten til det ene verktøyet").toEqual([MEMORY_TOOL]);
+    expect(lastToolEnvelope(ownTurn)).toMatchObject({ success: true, source: "memory.search" });
     expect(await task(own.taskId, owner), "eieren ser ikke b sin jobb").toBeUndefined();
+
+    // Selv-bevisstheten (`executive.get_capability_status`) viser eierens opplysninger og er eier-kun: b får verktøyet tilbudt, men kallet nektes i gatewayen, og ingenting utføres.
+    system.vendors.model.script({ kind: "tool_calls", calls: [{ name: TOOL }] }, { kind: "reply", text: "Jobb for b med eierens verktøy ferdig (sys-fake)." });
+    const deniedFrom = system.vendors.model.chatCalls.length;
+    const ownerOnly = await submitJob("b-owner-only", { actor: b });
+    expect(ownerOnly.res.status).toBe(200);
+    const ownerOnlyRow = await finished(ownerOnly.taskId, tenantB);
+    expect(ownerOnlyRow["status"]).toBe("completed");
+    expect(resultText(ownerOnlyRow), "jobben svarer ærlig at verktøyet ble nektet").toContain("executive.get_capability_status: feilet (owner_only)");
+    expect(resultText(ownerOnlyRow)).not.toContain("sys-fake");
+    const deniedTurn = system.vendors.model.chatCalls.slice(deniedFrom) as ModelCall[];
+    expect(deniedTurn[0]?.tools).toContain(TOOL);
+    expect(lastToolEnvelope(deniedTurn)).toMatchObject({ success: false, error_category: "owner_only", trust: "internal", source: "executive.get_capability_status" });
+    const deniedAudit = await rowsWhen("b sin owner_only-nektelse", () => auditOf(tenantB, "tool.denied", (r) => r["task_id"] === ownerOnly.taskId), 1);
+    expect(deniedAudit).toHaveLength(1);
+    expect(deniedAudit[0]).toMatchObject({ decision: "DENY", reason: "owner_only", tool_id: "executive", action: "get_capability_status", process: "worker", person_id: tenantB.personId });
+    // Eier-porten står i gatewayen FØR policy-avgjørelsen: ingen policy-rad og ingen utførelse for jobben.
+    expect(await policyOf(tenantB, (r) => r["task_id"] === ownerOnly.taskId)).toEqual([]);
+    expect(await auditOf(tenantB, "tool.executed", (r) => r["task_id"] === ownerOnly.taskId)).toEqual([]);
 
     // Bremsen står: b kan ikke åpne den igjen (tilstanden er eierens), og den er global, så den nekter også b sine jobber.
     expect((await act(ownerActor(), STOP, { reason: "sys-po05 eier" })).status).toBe(200);
@@ -561,11 +613,12 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     expect(await killSwitchOn()).toBe(false);
 
     // Radene: b sine egne avgjørelser og jobber finnes (jobben kjørte i worker under b sin tenant), og ingen av eierens (og omvendt).
-    const policyB = await rowsWhen("b sine policy-rader", () => policyOf(tenantB), 6);
+    const policyB = await rowsWhen("b sine policy-rader", () => policyOf(tenantB), 7);
     expect(policyB.map(label).sort()).toEqual(
       [
         "tasks.submit_task ALLOW class_b_reversible_internal api",
-        "executive.get_capability_status ALLOW class_a_read worker",
+        "tasks.submit_task ALLOW class_b_reversible_internal api",
+        "memory.search ALLOW class_a_read worker",
         "infra.pause ALLOW class_b_reversible_internal api",
         "executive.activate_kill_switch DENY class_d_missing_approval api",
         "executive.deactivate_kill_switch DENY class_d_missing_approval api",
@@ -575,9 +628,9 @@ describe(`${flow.id} kill switch (api og worker) og infra-pause (api): verktøyk
     for (const row of policyB) expect(row["person_id"]).toBe(tenantB.personId);
     expect(policyB.find((r) => r["process"] === "worker")).toMatchObject({ task_id: own.taskId, session_id: `job:${own.taskId}` });
     expect((await auditOf(tenantB, "tool.denied")).map((r) => [r["tool_id"], r["action"], r["reason"]])).toEqual(
-      expect.arrayContaining([["executive", STOP, "class_d_missing_approval"], ["executive", REOPEN, "class_d_missing_approval"]])
+      expect.arrayContaining([["executive", STOP, "class_d_missing_approval"], ["executive", REOPEN, "class_d_missing_approval"], ["executive", "get_capability_status", "owner_only"]])
     );
-    expect((await auditOf(tenantB, "tool.executed")).map((r) => `${String(r["tool_id"])}.${String(r["action"])} ${String(r["process"])}`)).toEqual(["executive.get_capability_status worker"]);
+    expect((await auditOf(tenantB, "tool.executed")).map((r) => `${String(r["tool_id"])}.${String(r["action"])} ${String(r["process"])}`)).toEqual(["memory.search worker"]);
     expect((await system.rows.audit(owner.tenantId)).some((r) => r["person_id"] === tenantB.personId || r["device_id"] === B_WEB_ID)).toBe(false);
     expect(await policyOf(owner, (r) => r["person_id"] === tenantB.personId)).toEqual([]);
     expect(await auditOf(owner, "tool.denied", (r) => r["reason"] === "class_d_missing_approval"), "eierens revisjonsspor har ingen av b sine avslag").toEqual([]);
