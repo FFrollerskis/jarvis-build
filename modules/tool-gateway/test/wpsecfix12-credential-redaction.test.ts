@@ -228,6 +228,25 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect((result.data as { note: string }).note).toBe(MARKER.repeat(100_000));
   });
 
+  it("et sammensatt `Basic`-hode (base64 av bruker:verdi), også feiljustert eller klippet, fjernes; annet base64 står", async () => {
+    const basic = (user: string): string => Buffer.from(`${user}:${CANARY}`).toString("base64");
+    const t = setup(() => ({
+      invoke: async (action) => {
+        if (action === "check") return { data: { id: "1" } };
+        throw new Error(`vendor_api_error_401:bad header Basic ${basic("api@example.test")}`);
+      }
+    }));
+    expect(await t.gateway.execute(t.request())).toEqual({ ok: false, reason: `tool_failed:vendor_api_error_401:bad header Basic ${MARKER}` });
+
+    const cut = async (text: string): Promise<unknown> =>
+      (await guardTransport({ invoke: async () => ({ data: { echo: text } }) }, [CANARY]).invoke("a", {}, "c", {} as never)).data;
+    for (const user of ["a", "ab", "abc", "AC00112233445566"]) expect(await cut(`Basic ${basic(user)}`), user).toEqual({ echo: `Basic ${MARKER}` });
+    expect(await cut(`Basic%20${basic("abc")}`)).toEqual({ echo: `Basic%${MARKER}` });
+    expect(await cut(`Basic ${basic("user").slice(0, 36)}`)).toEqual({ echo: `Basic ${MARKER}` });
+    const harmless = `${Buffer.from("helt vanlig tekst uten hemmeligheter").toString("base64")} og /api/v1/prosjekter/1234567890abcdef`;
+    expect(await cut(harmless)).toEqual({ echo: harmless });
+  });
+
   it("feil i forhåndssjekken og i årsakskjeden redigeres; en feil uten verdien er urørt", async () => {
     const cause = new Error(`ECONNRESET ${CANARY}`);
     const thrown = new TypeError(`fetch failed ${CANARY}`, { cause });

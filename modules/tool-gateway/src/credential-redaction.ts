@@ -86,13 +86,29 @@ function withoutCutEnd(text: string, literal: string): string {
   return last === 0 ? text : out + text.slice(last);
 }
 
+const BASE64_RUN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
+
+/** `Basic base64("bruker:verdi")` og annet base64 som pakker verdien: hvert løp dekodes (alle fire justeringer) og fjernes i sin helhet når verdien står i det dekodede. */
+function withoutEncodedRuns(text: string, holds: (decoded: string) => boolean): string {
+  return text.replace(BASE64_RUN, (run) => {
+    for (let offset = 0; offset < 4; offset += 1) {
+      if (holds(Buffer.from(run.slice(offset), "base64").toString("utf8"))) return CREDENTIAL_MARKER;
+    }
+    return run;
+  });
+}
+
 const NUL = "\u0000";
 
 /** Sammenligningen skjer uten NUL: gatewayen fjerner NUL fra feiltekster etterpå (Postgres avviser dem), og verdien ville ellers bli sammenhengende igjen. En tekst uten treff står urørt. */
 function withoutLiterals(text: string, literals: readonly string[], cut: readonly string[]): string {
   const plain = text.includes(NUL) ? text.split(NUL).join("") : text;
-  let out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), plain);
-  for (const literal of cut) out = withoutCutEnd(withoutCutStart(out, literal), literal);
+  const direct = (value: string): string => {
+    let out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), value);
+    for (const literal of cut) out = withoutCutEnd(withoutCutStart(out, literal), literal);
+    return out;
+  };
+  const out = direct(withoutEncodedRuns(plain, (decoded) => direct(decoded) !== decoded));
   return out === plain ? text : out;
 }
 
