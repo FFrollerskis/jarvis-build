@@ -53,8 +53,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:bad4459026b90377c68a8080246d7147582d8bb317f9754d91cc5e2db5d10c46",
-    "changed_at": "2026-12-23T22:50:24.718Z"
+    "fingerprint": "sha256:808bf544e56890a752b1246fe8fd2b5f57eb32c791557e0d8c030178eacf205e",
+    "changed_at": "2026-12-24T06:11:28.939Z"
   },
   "code_paths": [
     "packages/contracts"

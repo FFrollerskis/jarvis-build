@@ -103,12 +103,12 @@ export class PgTaskQueue implements WorkflowAdapter {
     return (result.rowCount ?? 0) > 0;
   }
 
-  async get(tenantId: string, taskId: string): Promise<TaskView | null> {
+  async get(tenantId: string, taskId: string, ownerPersonId?: string): Promise<TaskView | null> {
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
       client.query(
         `SELECT task_id, goal, status, result, cancel_requested, attempts, last_error
-         FROM tasks WHERE task_id = $1`,
-        [taskId]
+         FROM tasks WHERE task_id = $1 AND ($2::text IS NULL OR owner_person_id = $2)`,
+        [taskId, ownerPersonId ?? null]
       )
     );
     return (result.rows[0] as TaskView | undefined) ?? null;
@@ -122,19 +122,19 @@ export class PgTaskQueue implements WorkflowAdapter {
     return typeof owner === "string" ? owner : null;
   }
 
-  async requestCancel(tenantId: string, taskId: string): Promise<"cancelled" | "requested" | "not_cancellable"> {
+  async requestCancel(tenantId: string, taskId: string, ownerPersonId?: string): Promise<"cancelled" | "requested" | "not_cancellable"> {
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const direct = await client.query(
         `UPDATE tasks SET status = 'cancelled', finished_at = now()
-         WHERE task_id = $1 AND status = 'created'`,
-        [taskId]
+         WHERE task_id = $1 AND status = 'created' AND ($2::text IS NULL OR owner_person_id = $2)`,
+        [taskId, ownerPersonId ?? null]
       );
       if ((direct.rowCount ?? 0) > 0) {
         return "cancelled";
       }
       const flagged = await client.query(
-        `UPDATE tasks SET cancel_requested = true WHERE task_id = $1 AND status = 'running'`,
-        [taskId]
+        `UPDATE tasks SET cancel_requested = true WHERE task_id = $1 AND status = 'running' AND ($2::text IS NULL OR owner_person_id = $2)`,
+        [taskId, ownerPersonId ?? null]
       );
       return (flagged.rowCount ?? 0) > 0 ? "requested" : "not_cancellable";
     });

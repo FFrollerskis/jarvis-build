@@ -89,11 +89,13 @@ export class FakeDocument {
     if (meta) this.owner = { content: meta.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
   }
 
-  /** Sidene som lytter på `visibilitychange` m.m. (kun lagring; testene utløser dem ikke). */
+  /** Sidene som lytter på `visibilitychange` m.m. (lagring; en test utløser dem med `dispatch`). */
   hidden = false;
   private readonly docListeners = new Map<string, Array<(event: unknown) => void>>();
   addEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, [...(this.docListeners.get(type) ?? []), fn]); }
   removeEventListener(type: string, fn: (event: unknown) => void): void { this.docListeners.set(type, (this.docListeners.get(type) ?? []).filter((f) => f !== fn)); }
+  /** WP-UI1 (tillegg): utløser lyttere siden har lagt på `document` (f.eks. `visibilitychange`). */
+  dispatch(type: string, event: Record<string, unknown> = {}): void { for (const fn of this.docListeners.get(type) ?? []) fn({ type, ...event }); }
   /** Ingen selektormotor: sidene som bruker `querySelectorAll` for tellere m.m. får en tom liste. */
   querySelectorAll(_selector: string): FakeElement[] { return []; }
 
@@ -213,8 +215,15 @@ export class FakeIndexedDb {
   }
 }
 
-export interface FetchCall { path: string; body: Record<string, unknown> }
+/** `signal` finnes bare når siden sendte et (vm-konteksten har `AbortController`/`AbortSignal` kun når en test gir dem i `globals`). */
+export interface FetchCall { path: string; body: Record<string, unknown>; signal?: AbortSignal }
 export type FetchRoute = (call: FetchCall) => { status?: number; body: unknown } | undefined;
+/** WP-UI1 (tillegg): et skriptet svar som i tillegg kan være `networkError` (får `fetch` til å avvises, som et brutt nett) eller `hang` (en forespørsel som aldri svarer: tidsavbrudd). `FetchRoute` er uendret; `runPage` tar imot begge former. */
+export type FetchAnswer = { status?: number; body: unknown } | { networkError: true } | { hang: true };
+export type ScriptedFetchRoute = (call: FetchCall) => FetchAnswer | undefined | Promise<FetchAnswer | undefined>;
+
+/** Adressen siden står på. Den er statisk (som før) med mindre `runPage` får `trackLocation`: da oppdaterer `history.replaceState` den, slik at en test kan se hva som står i adresselinjen etterpå. */
+export interface PageLocation { search: string; pathname: string; hash: string; origin: string; protocol: string; hostname: string; host: string }
 
 export interface PageHarness {
   document: FakeDocument;
@@ -225,6 +234,10 @@ export interface PageHarness {
   confirmations: string[];
   /** Adressene siden har satt med `history.replaceState` (url-argumentet), i rekkefølge. */
   replacedUrls: string[];
+  /** WP-UI1: sidens `location` (samme objekt siden leser). */
+  location: PageLocation;
+  /** WP-UI1: utløser lyttere siden har lagt på `window` (f.eks. `hashchange`). */
+  fireWindowEvent(type: string, event?: Record<string, unknown>): void;
   /** Venter til betingelsen er sann (poller på event-løkken). */
   waitFor(condition: () => boolean, message: string, timeoutMs?: number): Promise<void>;
   byId(id: string): FakeElement;
@@ -235,8 +248,14 @@ export interface PageHarness {
  * `route` svarer på alle fetch-kall. `options.storage`/`options.idb` lar en test starte med forhåndsfylt lagring (f.eks. en eldre nøkkel i localStorage).
  */
 export function runPage(
-  html: string, route: FetchRoute,
-  options: { search?: string; confirm?: (text: string) => boolean; storage?: Map<string, string>; idb?: FakeIndexedDb; globals?: Record<string, unknown> } = {}
+  html: string, route: ScriptedFetchRoute,
+  options: {
+    search?: string; confirm?: (text: string) => boolean; storage?: Map<string, string>; idb?: FakeIndexedDb; globals?: Record<string, unknown>;
+    /** WP-UI1 (tillegg, valgfri; standard uendret `/control` og tom hash): adressen siden starter på. */
+    pathname?: string; hash?: string;
+    /** WP-UI1 (tillegg): `history.replaceState` oppdaterer `location` (standard: kun registrert i `replacedUrls`, som før). */
+    trackLocation?: boolean;
+  } = {}
 ): PageHarness {
   const document = new FakeDocument(html);
   const fetchCalls: FetchCall[] = [];
@@ -246,20 +265,36 @@ export function runPage(
   const replacedUrls: string[] = [];
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] as string);
   if (scripts.length === 0) throw new Error("fant ikke script i siden");
-  const fakeFetch = async (path: string, init?: { body?: string }) => {
+  const fakeFetch = async (path: string, init?: { body?: string; signal?: AbortSignal }) => {
+    // Som i en nettleser: med et allerede avbrutt signal sendes forespørselen aldri (den registreres ikke), og en hengende forespørsel avvises når signalet avbrytes.
+    const signal = init?.signal;
+    if (signal?.aborted === true) throw signal.reason;
     const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    const call = { path, body };
+    const call: FetchCall = signal === undefined ? { path, body } : { path, body, signal };
     fetchCalls.push(call);
-    const answer = route(call) ?? { status: 404, body: { error: "no_route_in_test" } };
+    const answer = (await route(call)) ?? { status: 404, body: { error: "no_route_in_test" } };
+    if ("networkError" in answer) throw new TypeError("Failed to fetch");
+    if ("hang" in answer) return new Promise<never>((_resolve, reject) => { signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); });
     const status = answer.status ?? 200;
     return { ok: status >= 200 && status < 300, status, json: async () => answer.body, text: async () => JSON.stringify(answer.body) };
   };
   const session = new Map<string, string>();
+  const windowListeners = new Map<string, Array<(event: unknown) => void>>();
   const windowObject: Record<string, unknown> = {
     confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; },
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+    addEventListener: (type: string, fn: (event: unknown) => void) => { windowListeners.set(type, [...(windowListeners.get(type) ?? []), fn]); },
+    removeEventListener: (type: string, fn: (event: unknown) => void) => { windowListeners.set(type, (windowListeners.get(type) ?? []).filter((f) => f !== fn)); },
     scrollY: 0
+  };
+  const location: PageLocation = { search: options.search ?? "", pathname: options.pathname ?? "/control", hash: options.hash ?? "", origin: "http://localhost", protocol: "http:", hostname: "localhost", host: "localhost" };
+  const replaceState = (_state: unknown, _title: string, url?: string): void => {
+    replacedUrls.push(String(url));
+    if (options.trackLocation !== true || url === undefined) return;
+    const parts = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(String(url));
+    if (parts === null) return;
+    location.pathname = parts[1] === "" ? location.pathname : (parts[1] as string);
+    location.search = parts[2] ?? "";
+    location.hash = parts[3] ?? "";
   };
   // Siden kjører ikke i en ramme: `window.parent === window` (kommandoskallet er den eneste som ville sendt meldinger oppover).
   windowObject["parent"] = windowObject;
@@ -267,8 +302,8 @@ export function runPage(
     document, fetch: fakeFetch, crypto: webcrypto, TextEncoder, URLSearchParams, Date, JSON, Promise, Map, Set, Array, Object, String, Number, Error, Math, btoa, indexedDB: idb,
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); }, removeItem: (k: string) => { storage.delete(k); } },
     sessionStorage: { getItem: (k: string) => session.get(k) ?? null, setItem: (k: string, v: string) => { session.set(k, v); }, removeItem: (k: string) => { session.delete(k); } },
-    location: { search: options.search ?? "", pathname: "/control", hash: "", origin: "http://localhost", protocol: "http:", hostname: "localhost", host: "localhost" },
-    history: { replaceState: (_state: unknown, _title: string, url?: string) => { replacedUrls.push(String(url)); } },
+    location,
+    history: { replaceState },
     console,
     window: windowObject,
     navigator: {},
@@ -292,5 +327,6 @@ export function runPage(
     if (!el) throw new Error(`mangler element ${id}`);
     return el;
   };
-  return { document, fetchCalls, storage, idb, confirmations, replacedUrls, waitFor, byId };
+  const fireWindowEvent = (type: string, event: Record<string, unknown> = {}): void => { for (const fn of windowListeners.get(type) ?? []) fn({ type, ...event }); };
+  return { document, fetchCalls, storage, idb, confirmations, replacedUrls, location, fireWindowEvent, waitFor, byId };
 }

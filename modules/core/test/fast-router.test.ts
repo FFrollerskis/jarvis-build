@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FAST_ROUTE_MAX_CHARS, FAST_ROUTE_PATTERNS, delegationRequestVariants, fastRoute } from "@jarvis/core";
+import { FAST_ROUTE_MAX_CHARS, FAST_ROUTE_PATTERNS, delegationRequestVariants, fastRoute, spokenDelegationAtEdge } from "@jarvis/core";
 
 describe("Fast Router v1 (deterministisk, uten LLM)", () => {
   it("matcher kjente kommandoer", () => {
@@ -250,5 +250,26 @@ describe("fastRoute: fiendtlig inndata - tidsbudsjett og uendret atferd for norm
     const prompt = "undersøk   i bakgrunnen\n\nstatus på GitHub-sakene mine,   og gi meg en kort rapport";
     expect(fastRoute(prompt)).toEqual({ kind: "delegate_background", prompt });
     expect(fastRoute("deleger:   sjekk  kalenderen   min neste uke")).toEqual({ kind: "delegate_background", prompt: "sjekk  kalenderen   min neste uke" });
+  });
+});
+
+describe("talt bestilling til bakgrunnsjobb hurtigrutes bare når den står ytterst i setningen", () => {
+  it.each([
+    "undersøk sakene i prosjektene i bakgrunnen",
+    "undersøk sakene i prosjektene i bakgrunnen takk",
+    "ok Jarvis, kan du i bakgrunnen samle status",
+    "i bakgrunnen samle status fra prosjektene",
+    "Deleger: samle status fra prosjektene",
+    "bakgrunnsjobb: samle status fra prosjektene"
+  ])("ytterst (etter fyllord) eller med prefiks: «%s»", (text) => {
+    expect(spokenDelegationAtEdge(text)).toBe(true);
+  });
+
+  it.each([
+    "det går musikk i bakgrunnen mens vi spiser",
+    "vi hørte noe i bakgrunnen i går",
+    "takk for at den kjører i bakgrunnen hele tiden"
+  ])("midt i setningen: «%s»", (text) => {
+    expect(spokenDelegationAtEdge(text)).toBe(false);
   });
 });

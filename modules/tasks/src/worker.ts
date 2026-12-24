@@ -120,18 +120,33 @@ export class InProcessWorker {
   /**
    * D-393 (JARVIS-040): ingen overlappende drain-løkker (2 s-intervallet i worker-main kunne starte en ny `drain()` mens forrige fortsatt
    * kjørte en lang jobb, og samme worker claimet så sin egen kjørende jobb på nytt). Pågår en drain, returnerer et nytt kall umiddelbart 0.
+   *
+   * WP-SECFIX4b: `mayContinue` (valgfri; utelatt = som før) spørres FØR hvert nytt claim ETTER det første i runden: kalleren har selv avgjort at runden starter (worker-main: `executiveDrainTick` leste nødbremsen rett før). En runde tar opptil `limit` oppgaver
+   * etter hverandre og hver oppgave kan ta minutter; uten denne ville en nødbrems som slås på midt i runden latt de neste oppgavene bli tatt fra køen. Svarer porten ikke nøyaktig `true` (eller kaster den), avsluttes runden (fail closed): ingen nye oppgaver
+   * claimes. En oppgave som allerede kjører avbrytes IKKE herfra (den fullfører), og den første oppgaven i runden er kallerens avgjørelse.
    */
-  async drain(limit = 10): Promise<number> {
+  async drain(limit = 10, mayContinue?: () => Promise<boolean>): Promise<number> {
     if (this.draining) return 0;
     this.draining = true;
     try {
       let count = 0;
-      while (!this.claimingStopped && count < limit && (await this.tick()) !== null) {
+      while (!this.claimingStopped && count < limit) {
+        if (count > 0 && mayContinue !== undefined && !(await gateAllows(mayContinue))) break;
+        if ((await this.tick()) === null) break;
         count += 1;
       }
       return count;
     } finally {
       this.draining = false;
     }
+  }
+}
+
+/** Porten svarer nøyaktig `true`, ellers regnes det som «nei» (en feil, et ugyldig svar og en synkron kast er fail closed). */
+async function gateAllows(gate: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return (await gate()) === true;
+  } catch {
+    return false;
   }
 }

@@ -38,6 +38,8 @@ import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-rou
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
+import { handleOwnerUiCatalogRoute } from "./owner-ui/routes.ts";
+import type { OwnerUiApiDeps } from "./owner-ui/contract.ts";
 import { brakeExpandingAction, brakeRegister, registerBrakeRoute, routeBrake, withBrakeMarker, type EmergencyBrakeDeps } from "./kill-switch-brake.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
@@ -198,6 +200,11 @@ export interface ApiDeps {
    * DORMANT: uten verdien finnes ingen av rutene (404, identisk med main); `main.ts` setter den KUN med `JARVIS_SITUATION_SIGNALS=on`. Aldri et modellverktøy.
    */
   situationSignals?: SituationSignalApiDeps;
+  /**
+   * WP-UI1 (UI1a): eier-flaten (`GET /owner` og katalogruten `POST /owner/surfaces`, se `owner-ui/`). DORMANT: uten verdien finnes verken siden eller ruten (404, byte-identisk med en ukjent rute); `main.ts` setter den KUN med
+   * `JARVIS_OWNER_UI=on` (og `JARVIS_STEPUP_CHANNEL_BINDING=enforce`). Flaten er en ren klient mot eksisterende ruter; den har ingen egen skrivevei.
+   */
+  ownerUi?: OwnerUiApiDeps;
   /**
    * WP-T1 K5 (JARVIS-103, Q-63 pkt 7): eierens kø over verktøy-ledger-rader som venter på en avgjørelse, og avgjørelsen selv (`/tool-ledger/queue` og `/tool-ledger/resolve`, se `tool-ledger-routes.ts`).
    * DORMANT: uten verdien finnes ingen av rutene (404, identisk med main); `main.ts` setter den KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on`. Aldri et modellverktøy.
@@ -684,6 +691,8 @@ const WEB_COMMAND = fileURLToPath(new URL("../../web/command.html", import.meta.
  * `/session/authorize`) siden gjenbrukes for enhetsbeviset.
  */
 const WEB_VOICE = fileURLToPath(new URL("../../web/voice.html", import.meta.url));
+/** WP-UI1 (UI1a): eier-flaten, egen selvstendig side (ingen endring i de eksisterende sidene), samme statiske servering og nonce-CSP; serveres kun med `deps.ownerUi`. */
+const WEB_OWNER = fileURLToPath(new URL("../../web/owner.html", import.meta.url));
 
 /** Størrelsesbegrenset JSON-parsing (413 over grensen, 400 `malformed_json` ved ugyldig JSON). `maxBytes` (kun WP-G3 sin bildeopplasting) heves bare for ruten som eksplisitt ber om det. */
 async function readBody(req: IncomingMessage, maxBytes?: number): Promise<unknown> {
@@ -1156,6 +1165,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     return;
   }
 
+  // WP-UI1 (UI1a): `/owner` finnes KUN når `deps.ownerUi` er satt (JARVIS_OWNER_UI=on); ellers faller alt til den vanlige 404-en (byte-identisk med en ukjent rute).
+  if (deps?.ownerUi !== undefined && req.method === "GET" && url.pathname === "/owner") {
+    await sendStaticPage(res, WEB_OWNER, deps, true);
+    return;
+  }
+
   // D-395 (JARVIS-092): uten avhengigheter (helse-modus) er HVER API-rute utilgjengelig fordi API-et ikke er konfigurert - ikke bare en håndskrevet
   // liste som ble stale (~25 nyere ruter ga 404 i stedet for 503). ALLE API-ruter er ikke-GET (de eneste GET-rutene er sidene/helse over), så
   // enhver ikke-GET svarer 503 `not_configured`; en ukjent GET er fortsatt 404.
@@ -1555,6 +1570,17 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       requestId: () => requestIdOf(res)
     });
     if (handled) return;
+  }
+
+  // WP-UI1 (UI1a): `POST /owner/surfaces` (flatekatalogen) finnes KUN når `deps.ownerUi` er satt (JARVIS_OWNER_UI=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant og eier (ren lesing, ingen step-up); `lockdown` leses fra nødbremsen.
+  if (deps.ownerUi !== undefined && req.method === "POST" && url.pathname === "/owner/surfaces") {
+    await handleOwnerUiCatalogRoute(deps.ownerUi, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      json: (status, body, headers) => json(res, status, body, headers),
+      brake: deps.emergencyBrake
+    });
+    return;
   }
 
   // WP-T1 K5 (JARVIS-103): rutene under `/tool-ledger/` finnes KUN når `deps.toolLedger` er satt (JARVIS_TOOL_LEDGER_RECONCILE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up (tool-ledger-routes.ts).

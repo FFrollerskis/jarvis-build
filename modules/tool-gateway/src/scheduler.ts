@@ -21,18 +21,41 @@ export const DAILY_SCHEDULER_CLAIM_LEASE_MINUTES = 15;
 export const DAILY_BRIEF_JOB_NAME = "daily-brief";
 
 /**
- * WP-SECFIX4 (fiksrunde 1, F5): fast markør i `scheduler_state.last_error` for en daglig kjøring som nødbremsen hoppet over. Raden har OGSÅ `completed_at` (dagen er avsluttet: ingen nytt forsøk, ingen automatisk innhenting
- * når bremsen frigjøres), så den leses aldri som en feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`), men heller ikke som en vanlig fullføring: `scheduler-health.ts` viser den som `skipped`. En jobb som kjørte har `last_error` NULL.
+ * WP-SECFIX4: fast markør i `scheduler_state.last_error` for en daglig kjøring som nødbremsen hoppet over fordi bremsen var PÅ. Raden har OGSÅ `completed_at` (dagen er avsluttet: ingen nytt forsøk, ingen automatisk
+ * innhenting når bremsen frigjøres), så den leses aldri som en feil (`gave_up`/`retry_pending`/`stalled`/`lost_previous_day`), men heller ikke som en vanlig fullføring: `scheduler-health.ts` viser den som `skipped`.
+ * Markøren finnes aldri på en jobb som kjørte, men en jobb som kjørte kan ha en GAMMEL `last_error` fra et forsøk som feilet først (`markCompleted` tømmer den ikke): `last_error` er altså ikke alltid NULL for en jobb som kjørte,
+ * og leserne sammenligner mot markørene i stedet for å forutsette tom `last_error`.
  */
 export const SKIPPED_KILL_SWITCH_MARKER = "skipped_kill_switch";
 
-/** Utfallet `deliver` gir når nødbremsen hoppet over kjøringen (`skippedUnlessRan` i `apps/api/src/kill-switch-brake.ts` bygger det). Alt annet `deliver` returnerer er en vanlig fullføring. */
-export interface ScheduledSkip {
-  readonly skipped: "kill_switch";
+/**
+ * WP-SECFIX4b: markøren for en daglig kjøring som nødbremsen hoppet over fordi bremsen IKKE KUNNE LESES (feil, ugyldig svar eller intet svar innen fristen; fail closed). Samme bokføring som `SKIPPED_KILL_SWITCH_MARKER`:
+ * `completed_at` satt, ingen nytt forsøk, ingen innhenting. Forskjellen er kun hva eieren ser: bremsen var ikke nødvendigvis PÅ, og tilstanden bør undersøkes.
+ */
+export const SKIPPED_KILL_SWITCH_UNREADABLE_MARKER = "skipped_kill_switch_unreadable";
+
+/** Begge markørene betyr «hoppet over av nødbremsen, IKKE innhentet». Hver leser av `last_error` sammenligner mot denne listen (SQL: `= ANY(...)`), aldri mot én av dem. */
+export const SKIPPED_KILL_SWITCH_MARKERS: readonly string[] = Object.freeze([SKIPPED_KILL_SWITCH_MARKER, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER]);
+
+/** Er `lastError` en av hoppmarkørene? `null`/`undefined`/annen tekst (også en vanlig feiltekst) gir `false`. */
+export function isSkippedKillSwitchMarker(lastError: unknown): boolean {
+  return typeof lastError === "string" && SKIPPED_KILL_SWITCH_MARKERS.includes(lastError);
 }
 
+/** Utfallet `deliver` gir når nødbremsen hoppet over kjøringen (`underBrakeDaily` i `apps/api/src/kill-switch-brake.ts` bygger det): `kill_switch` = bremsen var PÅ, `kill_switch_unreadable` = bremsen kunne ikke leses. Alt annet `deliver` returnerer er en vanlig fullføring. */
+export interface ScheduledSkip {
+  readonly skipped: "kill_switch" | "kill_switch_unreadable";
+}
+
+const MARKER_BY_SKIP: Readonly<Record<ScheduledSkip["skipped"], string>> = Object.freeze({
+  kill_switch: SKIPPED_KILL_SWITCH_MARKER,
+  kill_switch_unreadable: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER
+});
+
 function isScheduledSkip(outcome: unknown): outcome is ScheduledSkip {
-  return typeof outcome === "object" && outcome !== null && (outcome as { skipped?: unknown }).skipped === "kill_switch";
+  if (typeof outcome !== "object" || outcome === null) return false;
+  const skipped = (outcome as { skipped?: unknown }).skipped;
+  return skipped === "kill_switch" || skipped === "kill_switch_unreadable";
 }
 
 /**
@@ -106,13 +129,14 @@ export class DailyScheduler {
 
   /**
    * WP-SECFIX4 (F5): dagens kjøring ble hoppet over av nødbremsen. Avslutter dagen (`completed_at`, `retry_after` tømmes: ingen nytt forsøk) og skriver markøren i `last_error`, slik at raden ikke ser ut som en vanlig fullføring.
-   * En rad som allerede er fullført (en annen instans rakk å kjøre jobben) overskrives aldri med en hoppet-markør.
+   * WP-SECFIX4b: `reason` velger markøren: `kill_switch` (standard; bremsen var PÅ) gir `SKIPPED_KILL_SWITCH_MARKER`, `kill_switch_unreadable` (bremsen kunne ikke leses) gir `SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`.
+   * Bokføringen er den samme for begge. En rad som allerede er fullført (en annen instans rakk å kjøre jobben) overskrives aldri med en hoppet-markør.
    */
-  async markSkipped(): Promise<void> {
+  async markSkipped(reason: ScheduledSkip["skipped"] = "kill_switch"): Promise<void> {
     const { date } = this.localNow();
     await this.pool.query(
       "UPDATE scheduler_state SET completed_at = now(), retry_after = NULL, last_error = $3 WHERE job_name = $1 AND run_date = $2 AND completed_at IS NULL",
-      [this.jobName, date, SKIPPED_KILL_SWITCH_MARKER]
+      [this.jobName, date, MARKER_BY_SKIP[reason]]
     );
   }
 
@@ -147,6 +171,7 @@ export class DailyScheduler {
    * Kjoer i intervall: leverer maks en gang per dag, reboot-/multi-instans-trygt. `heartbeatMs` (D-442) styrer hvor ofte claimet fornyes mens `deliver()` kjorer.
    * WP-K (JARVIS-054): `deliver` får kjøringens `ScheduledRun` (oppgave-/spor-ID) - en jobb som ikke trenger den kan fortsatt deklareres uten parameter.
    * WP-SECFIX4 (F5): `deliver` kan returnere `{ skipped: "kill_switch" }` (nødbremsen hoppet over kjøringen): dagen avsluttes da som hoppet over (`markSkipped`), ikke som en vanlig fullføring. Alt annet `deliver` returnerer er en vanlig fullføring.
+   * WP-SECFIX4b: `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør.
    */
   start(deliver: (run: ScheduledRun) => Promise<void | ScheduledSkip>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
     const timer = setInterval(() => void (async () => {
@@ -157,7 +182,7 @@ export class DailyScheduler {
         try {
           // WP-MC5b fiks-runde 1 (B-M1): med vault v2 PÅ (observe/enforce) kjører sveipet i `scheduled`-skopet (`job-scope.ts`), og alle verktøykall det gjør arver klassen; med flagget AV er dette en ren gjennomkjøring (identisk med main).
           const outcome = await runScheduledJob(this.jobName, () => deliver(run));
-          if (isScheduledSkip(outcome)) await this.markSkipped();
+          if (isScheduledSkip(outcome)) await this.markSkipped(outcome.skipped);
           else await this.markCompleted();
         } catch (err) {
           // D-393 (JARVIS-027): planlegg retry foer feilen logges av sikkerhetsnettet under (feil i selve markFailed maa ikke skjule originalfeilen).

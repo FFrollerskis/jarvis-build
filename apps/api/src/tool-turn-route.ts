@@ -110,6 +110,11 @@ export function jobLocalOnlyNote(reasons: readonly string[]): string {
   return `\n\n(Jobben kjører på den lokale modellen: ${why}.)`;
 }
 
+/** WP-SECFIX5: en talt bestilling kjører alltid lokalt (en stemme er ikke en bevist avsender); svaret sier hvordan en sky-jobb startes. */
+export function spokenJobNote(): string {
+  return "\n\n(Talte bestillinger kjører lokalt; sky-jobber starter du ved å skrive i chatten.)";
+}
+
 /**
  * D-404/D-431/D-444/D-449: leverandørfeil som får en flate til å svare via en ANNEN rute (lokal modell) i stedet for å vise en feil - kun FØR noe er sendt og FØR noe verktøy er
  * utført. `invalid_response` (D-444) er et tomt eller ubrukelig svar som gatewayen ikke kunne redde med retry/neste kandidat (D-441 gjør det til en ærlig feil
@@ -198,12 +203,13 @@ export function claudeBudgetRouteNote(metadata: Readonly<Record<string, unknown>
 }
 
 /**
- * Starten på hver rutemerknad Jarvis selv legger bak et svar (chatten: `localOnlyNote`, dagstaket, `cloudHistoryNote`, skjermet minnesøk; hurtigbanen: `jobLocalOnlyNote`). Listen og `stripSystemNotes` hører sammen og er låst av en test
+ * Starten på hver rutemerknad Jarvis selv legger bak et svar (chatten: `localOnlyNote`, dagstaket, `cloudHistoryNote`, skjermet minnesøk; hurtigbanen: `jobLocalOnlyNote`, `spokenJobNote`). Listen og `stripSystemNotes` hører sammen og er låst av en test
  * mot hver funksjon som lager en merknad.
  */
 const SYSTEM_NOTE_PREFIXES: readonly string[] = [
   "Svart på den lokale modellen:",
   "Jobben kjører på den lokale modellen:",
+  "Talte bestillinger kjører lokalt",
   "Dagstaket for sky på",
   "Svart på skymodellen uten",
   "Deler av minnesøket ble holdt tilbake",

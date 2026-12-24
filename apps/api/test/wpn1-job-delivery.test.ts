@@ -18,6 +18,10 @@ import { MeshToolExecutor, SURFACE_LIMITS, ToolGateway, allMeshTools } from "@ja
 import { ChatJobs, TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
 import { ConversationEngine } from "../src/conversation.ts";
 import { createDeliverySaver } from "../src/restricted-context-guard.ts";
+import { JOB_DELIVERY_TAINT_SOURCE } from "../src/chat-jobs.ts";
+
+/** WP-SECFIX5 (P1): en levering lagres ALLTID med taint-opsjonen (jobbresultatet er data), uavhengig av begrenset-vakten. `restricted` kommer i tillegg KUN fra en låst start med vakten på. */
+const DELIVERY = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 
 /**
  * WP-N1 (fiks-runde 1, F-A2): bakgrunnsjobb-leveringen fra en LÅST tur lagres BEGRENSET. Reviewer A reproduserte på ekte Postgres: en låst jobbstart ble merket, to skyturer skjøv merkene ut av vinduet av de fire siste, og `sweepDeliveries`
@@ -173,7 +177,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       await e.handle(id("s-lock"), "list åpne PR-er på github");
       await e.handle(id("s-lock"), "list åpne PR-er på tsworkflow/jarvisbuild");
       const saved = await completeAndSweep(submitted[0]!.task_id, "s-lock", true);
-      expect(saved).toEqual([{ argc: 4, opts: { restricted: true } }]);
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const delivery = (await rows("s-lock")).find((r) => r.content.includes("45 000"))!;
       expect(delivery.role).toBe("assistant");
       expect(delivery.restricted).toBe(true); // F-A2: tidligere false
@@ -185,7 +189,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
     } finally { restore(); }
   });
 
-  it("kontroll: en IKKE-låst jobbstart gir en kontrakt uten restricted_origin og en umerket levering - lagringskallet har TRE argumenter (som main)", async () => {
+  it("kontroll: en IKKE-låst jobbstart gir en kontrakt uten restricted_origin og en levering uten restricted-merke - lagringskallet bærer KUN taint-opsjonen (SECFIX5 P1; tre argumenter i main)", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = buildChain();
@@ -194,20 +198,20 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       expect((await rows("s-ctrl")).map((r) => r.restricted)).toEqual([false, false]);
       expect(Object.keys(data(await contractOf(submitted[0]!.task_id)))).not.toContain("restricted_origin");
       const saved = await completeAndSweep(submitted[0]!.task_id, "s-ctrl", true);
-      expect(saved).toEqual([{ argc: 3, opts: undefined }]);
+      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]); // ingen restricted-merke, men alltid taint-merket (SECFIX5 P1)
       expect((await rows("s-ctrl")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
     } finally { restore(); }
   });
 
-  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir tre argumenter", async () => {
+  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir kun taint-opsjonen (ingen restricted-merke)", async () => {
     const restore = silence();
     try {
       const failed = await startTerminateAndSweep("s-fail", LOCKED_REQUEST, "failed");
-      expect(failed).toEqual([{ argc: 4, opts: { restricted: true } }]);
+      expect(failed).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const cancelled = await startTerminateAndSweep("s-cancel", LOCKED_REQUEST, "cancelled");
-      expect(cancelled).toEqual([{ argc: 4, opts: { restricted: true } }]);
+      expect(cancelled).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const control = await startTerminateAndSweep("s-failctl", "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", "failed");
-      expect(control).toEqual([{ argc: 3, opts: undefined }]);
+      expect(control).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
       // radene: bruker + jobbstart-svar + levering. Låst start: alle tre begrenset; kontroll: ingen.
       const failedRows = await rows("s-fail");
       expect(failedRows.map((r) => r.restricted)).toEqual([true, true, true]);
@@ -221,7 +225,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
 });
 
 describe("C: flagg AV - kontrakten og lagringskallet er identiske med main", () => {
-  it("uten vakten (motoren uten restrictedContextGuard): samme låste forespørsel gir INGEN restricted_origin i kontrakten, ingen merking, og leveringen lagres med tre argumenter", async () => {
+  it("uten vakten (motoren uten restrictedContextGuard): samme låste forespørsel gir INGEN restricted_origin i kontrakten, ingen merking, og leveringen lagres kun med taint-opsjonen (kolonnen `restricted` settes aldri)", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = buildChain();
@@ -231,7 +235,7 @@ describe("C: flagg AV - kontrakten og lagringskallet er identiske med main", () 
       const contract = await contractOf(submitted[0]!.task_id);
       expect(Object.keys(data(contract)).sort()).toEqual(["delegated_from_chat", "paid_models_allowed", "prompt", "purpose", "sensitivity", "tools"]);
       const saved = await completeAndSweep(submitted[0]!.task_id, "s-off", false);
-      expect(saved).toEqual([{ argc: 3, opts: undefined }]);
+      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]); // vakten AV: kolonnen `restricted` settes aldri; taint-merket er ikke bak flagget (SECFIX5 P1)
       expect((await rows("s-off")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
     } finally { restore(); }
   });

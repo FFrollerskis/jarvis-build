@@ -35,7 +35,8 @@
     "migrations": [
       "002_sessions_events.sql",
       "073_operational_retention.sql",
-      "140_messages_restricted.sql"
+      "140_messages_restricted.sql",
+      "304_messages_provenance.sql"
     ],
     "services": [],
     "files": []
