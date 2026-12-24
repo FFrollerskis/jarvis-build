@@ -498,12 +498,28 @@ describe("nedstenging (SIGTERM)", () => {
     const booking = holdFirstBooking(r);
     const closing = t.close();
     await waitFor(booking.holding);
+    // Billetten er død så snart lukkingen har begynt, også mens den venter på bokføringen.
+    expect((await call(r.port, { path: "/relay/health", headers: { "x-api-key": t.ticket } })).status).toBe(401);
     const shutdown = r.relay.shutdown();
     expect(await settledWithin(shutdown, 200)).toBe(false);
     booking.release();
     await Promise.all([closing, shutdown, pending]);
     expect((await audits(t.task)).map((row) => row.payload.calls)).toEqual([1]);
     expect((await costRows(t.task)).length).toBe(1);
+  });
+
+  it("en tilkobling som har sendt halve hodet holder ikke nedstengingen igjen", async () => {
+    const r = await rig();
+    const socket = connect(r.port, "127.0.0.1");
+    socket.on("error", () => undefined);
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    socket.write("POST /v1/messages HTTP/1.1\r\n");
+    await pause(50);
+    try {
+      expect(await settledWithin(r.relay.shutdown(), 2_000)).toBe(true);
+    } finally {
+      socket.destroy();
+    }
   });
 
   it("en billett som holdt på å bli utstedt da nedstengingen begynte utstedes aldri", async () => {

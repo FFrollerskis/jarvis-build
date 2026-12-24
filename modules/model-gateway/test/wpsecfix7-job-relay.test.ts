@@ -215,6 +215,13 @@ describe("call: videresending", () => {
     }]);
   });
 
+  it("adapteren filtrerer anthropic-beta selv: ukjente navn går aldri til leverandøren", async () => {
+    const r = rig();
+    const anthropicBeta = "context-1m-2025-08-07,context-management-2025-06-27";
+    await drain(await r.gateway.relayJobCall(job(), "claude-sonnet-5-5", { request: request(), signal: new AbortController().signal, anthropicBeta }, r.guards));
+    expect(seen[0]!.headers["anthropic-beta"]).toBe("context-management-2025-06-27");
+  });
+
   it("ikke-strømmet svar bokføres fra usage i JSON", async () => {
     const r = rig();
     respond = (_req, res) => {
