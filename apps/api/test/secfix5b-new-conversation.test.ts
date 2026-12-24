@@ -42,7 +42,7 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
-  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed"];
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -564,6 +564,14 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     await runTurn(moved, FOLLOW, [], { memory: pushed.memory });
     expect((await pushed.extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
   }, 90_000);
+
+  it("en lønnsmelding fire rader bak (lønn, svar, ufarlig melding, svar) holder fortsatt oppfølgingen etter grensen lokalt", async () => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-extract-window");
+    for (const text of [PAY, "vi ses på torsdag", "ny samtale"]) await runTurn(id, text, [], { memory });
+    await runTurn(id, FOLLOW, [], { memory });
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
+  }, 60_000);
 
   it.each([
     ["vakten på: en merket rad bak grensen (uten stikkord) gir samme nivå", "s-extract-guard", true, "SECRET_RESTRICTED"],
