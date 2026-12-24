@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, request, type IncomingMessage, type Server } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -289,6 +289,7 @@ afterAll(async () => {
   await rtPool?.end();
   await admin?.end();
   await stopPostgres?.();
+  if (workDir !== "") await rm(workDir, { recursive: true, force: true });
 }, 120_000);
 
 describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-proxy og vertstjeneste, falsk leverandør", () => {
