@@ -1,8 +1,9 @@
 /**
  * WP-SECFIX7 (M3): jobbreléet som ModelGateway-kunde. En kodejobb i sandboxen har verken modellnøkkelen eller en direkte vei til leverandøren; hvert modellkall går hit og får de SAMME portene som ethvert annet
  * gateway-kall, i denne rekkefølgen - alle fail closed:
- *  1. rate limit per tenant (delt med resten av gatewayen), 2. nødbremsen, 3. eierens pause/tilbakekall av Anthropic, 4. nøkkel/adapter, 5. månedsvakten, 6. Claude-kreditten (stengt = nektet),
- *  7. jobbens tak: antall kall og kostnad (`model_budget_ore`, aldri over 20 000 øre) og dagstaket, med en verstefallsreservasjon så parallelle kall ikke kan overskride.
+ *  1. nødbremsen, 2. eierens pause/tilbakekall av Anthropic, 3. nøkkel/adapter, 4. månedsvakten, 5. Claude-kreditten (stengt = nektet),
+ *  6. jobbens tak: antall kall og kostnad (`model_budget_ore`, aldri over 20 000 øre) og dagstaket, med en verstefallsreservasjon så parallelle kall ikke kan overskride,
+ *  7. rate limit per tenant (delt med resten av gatewayen): telles sist, så kun kall som faktisk sendes videre bruker av kvoten.
  * Forbruket bokføres i `cost_events` (samme rader som gatewayen ellers skriver) og telles derfra, så et nytt forsøk på samme jobb deler budsjettet. Ukjent eller avbrutt bruk bokfører reservasjonen.
  * En pågående strøm avbrytes når bremsen slås på eller leverandøren pauses/tilbakekalles. Ingen kropper eller headerverdier logges noe sted.
  */
@@ -239,11 +240,6 @@ export class JobRelay {
 
   /** Ett kall fra jobben. `model` er billettens modell: ingen annen godtas. */
   async call(job: JobRelayJob, model: string, call: JobRelayCall, guards: JobRelayGuards): Promise<JobRelayReply> {
-    try {
-      this.host.rateLimit(job.tenant_id);
-    } catch {
-      return refused(429, "rate_limited", { retryAfterSeconds: 10 });
-    }
     const gate = await this.gate(job.tenant_id, guards);
     if (!gate.ok) return refused(403, gate.reason);
     const request = call.request;
@@ -274,12 +270,21 @@ export class JobRelay {
         const affordable = perThousandOut > 0 ? Math.floor(((room.ore - inputCost) * 1000) / perThousandOut) : JOB_RELAY_MAX_OUTPUT_TOKENS;
         const tokens = Math.min(requested, affordable);
         if (room.ore < inputCost || tokens < Math.min(requested, JOB_RELAY_MIN_OUTPUT_TOKENS)) return { ok: false as const, reason: room.reason };
+        // Jobben kan ha gått mens portene ble sjekket: da sendes ingenting, ingenting reserveres og rate-plassen brukes ikke.
+        if (call.signal.aborted) return { ok: false as const, reason: "client_gone" };
+        // Gatewayens rate limit per tenant (delt med resten): telles ETTER portene, så avslåtte relékall aldri bruker opp kvoten.
+        try {
+          this.host.rateLimit(job.tenant_id);
+        } catch {
+          return { ok: false as const, reason: "rate_limited" };
+        }
         const ore = costOre(this.host.pricing, JOB_RELAY_PROVIDER, model, { ...inputOnly, output_tokens: tokens });
         this.reserved.set(key, { calls: mine.calls + 1, ore: mine.ore + ore });
         return { ok: true as const, tokens, ore };
       });
       if (!decision.ok) {
         ticket?.release();
+        if (decision.reason === "rate_limited") return refused(429, decision.reason, { retryAfterSeconds: 10 });
         return refused(403, decision.reason);
       }
       reservation = decision.ore;
@@ -289,12 +294,7 @@ export class JobRelay {
       return refused(403, "spend_unreadable");
     }
 
-    // Jobben kan ha gått mens portene ble sjekket: da sendes ingenting, ingenting bokføres og reservasjonen frigis.
-    if (call.signal.aborted) {
-      this.unreserve(key, reservation);
-      ticket?.release();
-      return refused(403, "client_gone");
-    }
+    // Ingen I/O mellom signalsjekken over og sendingen, så signalet kan ikke ha endret seg.
     return this.forward(gate.adapter, job, model, call, guards, { key, reservation, maxTokens, ticket });
   }
 
@@ -329,7 +329,7 @@ export class JobRelay {
       abort.abort(new Error(reason));
     };
     const clientGone = (): void => stop("client_gone");
-    // `call` har nettopp sjekket at signalet ikke er avbrutt, og det finnes ingen `await` imellom.
+    // `call` har nettopp sjekket at signalet ikke er avbrutt, uten I/O imellom.
     call.signal.addEventListener("abort", clientGone, { once: true });
 
     let done = false;

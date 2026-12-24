@@ -326,6 +326,32 @@ describe("call: videresending", () => {
     const reply = await send(r, job());
     expect(reply).toMatchObject({ kind: "refused", status: 429, reason: "rate_limited", retryAfterSeconds: 10 });
   });
+
+  it("avslåtte kall bruker ikke opp rate-grensen: bare kall som sendes videre teller", async () => {
+    const r = rig({ maxCallsPerMinute: 1 });
+    r.guards.on = true;
+    for (let i = 0; i < 3; i += 1) expect(refusal(await send(r, job()))).toEqual({ status: 403, reason: "kill_switch_active" });
+    r.guards.on = false;
+    expect(refusal(await send(r, job({ budget_ore: 5 })))).toEqual({ status: 403, reason: "job_budget_exhausted" });
+    expect(refusal(await send(r, job(), { model: "claude-haiku-4-5-20251001" }))).toEqual({ status: 400, reason: "model_not_allowed" });
+    const gone = new AbortController();
+    gone.abort();
+    expect(refusal(await send(r, job(), {}, gone.signal))).toEqual({ status: 403, reason: "client_gone" });
+    await drain(await send(r, job()));
+    expect(refusal(await send(r, job()))).toEqual({ status: 429, reason: "rate_limited" });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("et kall som nektes av rate-grensen reserverer ingenting", async () => {
+    const r = rig({ maxCallsPerMinute: 1 });
+    await drain(await send(r, job()));
+    const j = job({ max_calls: 1 });
+    expect(refusal(await send(r, j))).toEqual({ status: 429, reason: "rate_limited" });
+    // Rate-vinduet tømmes. Hadde reservasjonen ligget igjen, ville kalltaket (1) stoppet neste forsøk.
+    r.gateway["callTimestamps"].clear();
+    await drain(await send(r, j));
+    expect(seen).toHaveLength(2);
+  });
 });
 
 describe("call: input reserveres konservativt (tekstdokument og verktøy-input er tekst, ikke media)", () => {
