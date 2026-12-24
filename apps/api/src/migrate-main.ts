@@ -9,13 +9,15 @@
 // de aldri trenger/kan falle tilbake til admin-tilkoblingen.
 import "./normalize-env.ts";
 import { adminConfigFromEnv, configFromEnv, createPool, ensureRuntimeRole, planMigrations, runMigrations } from "@jarvis/core";
-import { MIGRATE_GUARD_SWITCHES, guardSwitchesOrExit } from "./guard-switches.ts";
+import { MIGRATE_GUARD_SWITCHES, guardSwitchesOrExit, migrateGuardModes } from "./guard-switches.ts";
 import { ownerConfigOrExit } from "./owner.ts";
 import { bootstrapPlatformRole } from "./platform-vault-wiring.ts";
 import { seedOwner } from "./seed.ts";
 
 // WP-SECFIX8 (H2): en skrivefeil i en boolsk vernebryter stopper jobben FØR database og migreringer (f.eks. `JARVIS_MIGRATE_PLAN_ONLY=True` skal aldri kjøre den ekte migreringen).
 guardSwitchesOrExit(process.env, MIGRATE_GUARD_SWITCHES, 1);
+// WP-SECFIX8 (H3): oppstartslinjen for bryterne migrate får.
+console.log(JSON.stringify({ msg: "guard_switch_modes", process: "migrate", modes: migrateGuardModes(process.env) }));
 // Remediering del 2 (JARVIS-065): eier-identiteten seedes fra validert konfig (fail closed uten) - ingen defaults.
 const owner = ownerConfigOrExit();
 

@@ -1,9 +1,12 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
-import { GuardSwitchInvalidError, MC_MEMBERSHIP_V2_SWITCH, assertGuardSwitches, type GuardSwitchSpec } from "@jarvis/contracts";
+import {
+  GuardSwitchInvalidError, MC_CONNECTIONS_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_VAULT_V2_ENV, assertGuardSwitches, connectionsMode, guardSwitchState, vaultV2Mode, type GuardSwitchSpec
+} from "@jarvis/contracts";
 import { PLATFORM_VAULT_SWITCH } from "./platform-vault-wiring.ts";
+import { isProductionEnv } from "./seed.ts";
 
 /**
- * WP-SECFIX8 (H2): LETT fil (kun `@jarvis/contracts` og plattformvakten) med de boolske bryterne som ikke eies av en annen fil, og kontrollen for `migrate` og eier-CLI-ene. api og worker bruker `guard-modes.ts`,
+ * WP-SECFIX8 (H2/H3): LETT fil (`@jarvis/contracts`, plattformvakten og seed) med de boolske bryterne som ikke eies av en annen fil, og alt `migrate` og eier-CLI-ene trenger. api og worker bruker `guard-modes.ts`,
  * som har hele lista. Ingen leverandør og ingen Tool Gateway: `migrate` får ingen ny avhengighet.
  *
  *  - `JARVIS_MEMORY_AUTO_APPROVE` (standard PÅ; `false` slår den av - INFO-5: `False` skal aldri stille bety «behold auto-godkjenning»).
@@ -15,8 +18,33 @@ export const MIGRATE_PLAN_ONLY_SWITCH: GuardSwitchSpec = Object.freeze({ name: "
 /** De boolske bryterne `migrate` faktisk leser. */
 export const MIGRATE_GUARD_SWITCHES: readonly GuardSwitchSpec[] = Object.freeze([MIGRATE_PLAN_ONLY_SWITCH, PLATFORM_VAULT_SWITCH, MC_MEMBERSHIP_V2_SWITCH]);
 
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Tre-nivå-modusene (`off`/`observe`/`enforce` og `off`/`on`): leserne tolker en ukjent verdi som `off`, mens oppstarten nekter den - oversikten viser `invalid` i stedet for et falskt `off`. */
+export function modeOrInvalid(env: Env, name: string, mode: string): string {
+  const raw = env[name];
+  return mode === "off" && raw !== undefined && raw !== "" && raw !== "off" ? "invalid" : mode;
+}
+
+/** `JARVIS_ENV`: kun `production`/`prod` er produksjon; alt annet (også usatt) seeder demo-data (`seed.ts`, H5). */
+export function environmentMode(env: Env): string {
+  return isProductionEnv(env["JARVIS_ENV"]) ? "production" : "not_production";
+}
+
+/** H3: effektiv modus for bryterne `migrate` får (kun navn og modus, aldri verdier). */
+export function migrateGuardModes(env: Env): Record<string, string> {
+  return {
+    [PLATFORM_VAULT_SWITCH.name]: guardSwitchState(env, PLATFORM_VAULT_SWITCH),
+    [MC_MEMBERSHIP_V2_SWITCH.name]: guardSwitchState(env, MC_MEMBERSHIP_V2_SWITCH),
+    [MC_VAULT_V2_ENV]: modeOrInvalid(env, MC_VAULT_V2_ENV, vaultV2Mode(env)),
+    [MC_CONNECTIONS_ENV]: modeOrInvalid(env, MC_CONNECTIONS_ENV, connectionsMode(env)),
+    JARVIS_ENV: environmentMode(env),
+    [MIGRATE_PLAN_ONLY_SWITCH.name]: guardSwitchState(env, MIGRATE_PLAN_ONLY_SWITCH)
+  };
+}
+
 /** Engangsjobber og CLI-er: avslutter prosessen med en ren melding (bryternavn og gyldige verdier, aldri den mottatte verdien) FØR noe annet skjer. */
-export function guardSwitchesOrExit(env: Readonly<Record<string, string | undefined>>, specs: readonly GuardSwitchSpec[], exitCode: number): void {
+export function guardSwitchesOrExit(env: Env, specs: readonly GuardSwitchSpec[], exitCode: number): void {
   try {
     assertGuardSwitches(env, specs);
   } catch (err) {

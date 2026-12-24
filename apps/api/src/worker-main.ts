@@ -51,7 +51,7 @@ import { GoogleAdsTransport, GrowthService, GrowthTransport, MetaAdsTransport, m
 import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
-import { assertRuntimeGuardSwitches } from "./guard-modes.ts";
+import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
@@ -101,6 +101,8 @@ try {
 } catch (err) {
   failStartup(err);
 }
+// WP-SECFIX8 (H3): samme oppstartslinje som api (navn og effektiv modus, aldri verdier).
+console.log(JSON.stringify({ msg: "guard_switch_modes", process: "worker", modes: effectiveGuardModes(process.env, "worker") }));
 try {
   assertRuntimeCredentialsConfigured();
 } catch (err) {

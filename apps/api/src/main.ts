@@ -186,7 +186,8 @@ import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./contro
 import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
-import { assertRuntimeGuardSwitches } from "./guard-modes.ts";
+import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { securityEventsGuardMode } from "./mc-security-events.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
@@ -200,6 +201,9 @@ const port = envPort("JARVIS_API_PORT", 3010);
 async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-SECFIX8 (H2): en skrivefeil i en boolsk vernebryter stopper oppstarten FØR noe annet (også helse-modus uten database).
   assertRuntimeGuardSwitches(process.env);
+  // WP-SECFIX8 (H3): ÉN oppstartslinje med navn og effektiv modus for alle vernebrytere; det samme øyeblikksbildet går til eierens `/infra/status`.
+  const guardSwitches = effectiveGuardModes(process.env, "api", [securityEventsGuardMode(process.env)]);
+  console.log(JSON.stringify({ msg: "guard_switch_modes", process: "api", modes: guardSwitches }));
   if (!process.env["JARVIS_DB_PASSWORD"] && !process.env["JARVIS_DB_HOST"]) {
     console.log(JSON.stringify({ msg: "ingen databasekonfig - starter i helse-modus" }));
     return undefined;
@@ -1721,6 +1725,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     emergencyBrake: { killSwitch, pool },
     // WP-S1: modusen og blokkerte flagg vises (kun for eieren) i `/infra/status`.
     stepUpBinding: describeStepUpBinding(stepUpGate),
+    guardSwitches,
     identity: identityService,
     devices: deviceService,
     grants: grantService,

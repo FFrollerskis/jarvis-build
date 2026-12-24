@@ -257,6 +257,8 @@ export interface ApiDeps {
    * (nøkkelen `stepup_binding`); utelatt = nøkkelen finnes ikke i svaret (identisk med main).
    */
   stepUpBinding?: StepUpBindingStatus;
+  /** WP-SECFIX8 (H3): navn og EFFEKTIV modus for alle vernebrytere (aldri verdier). Vises i `/infra/status` KUN for den suverene eieren; utelatt = ingen nøkkel. */
+  guardSwitches?: Readonly<Record<string, string>>;
   /**
    * WP-D3 (UA-4 Growth, D-459): eier-rutene for SKRIVING mot annonse-/analyseplattformene (`POST /growth/mutate`), lesing (`/growth/read`), journal (`/growth/writes/list`) og eksperimentregisteret
    * (`/growth/experiments`). DORMANT: uten verdien svarer rutene 404; `main.ts` setter den KUN når `JARVIS_GROWTH_WRITE_PLATFORMS` er ikke-tom (skriving) eller `JARVIS_GROWTH_EXPERIMENTS=on` (eksperimenter).
@@ -2901,7 +2903,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         frozen_connectors: frozen,
         frozen_connectors_readable: frozenReadable,
         // WP-S1: modus og blokkerte flagg er en eier-opplysning (de røper hvilke høyrisiko-kapabiliteter som er forsøkt slått på): kun for den suverene eieren, og kun når `main.ts` har gitt den (aldri for en annen grant).
-        ...(isOwner && deps.stepUpBinding !== undefined ? { stepup_binding: { ...deps.stepUpBinding, legacy_label_step_up_devices: unreviewedStepUpDevices } satisfies StepUpBindingLiveStatus } : {})
+        ...(isOwner && deps.stepUpBinding !== undefined ? { stepup_binding: { ...deps.stepUpBinding, legacy_label_step_up_devices: unreviewedStepUpDevices } satisfies StepUpBindingLiveStatus } : {}),
+        // WP-SECFIX8 (H3): hvilke vern som faktisk er på (eier-opplysning, som stepup_binding over).
+        ...(isOwner && deps.guardSwitches !== undefined ? { guard_switches: deps.guardSwitches } : {})
       });
     }
   }
