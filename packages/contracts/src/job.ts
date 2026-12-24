@@ -37,7 +37,7 @@ export const JobContractSchema = z
     /**
      * Budsjett i NOK-øre for modellkall knyttet til jobben.
      * WP-SECFIX6 (R10): øvre grense 20 000 øre (= serverens eget tak for reparasjonsjobber, `REPAIR_MODEL_BUDGET_CAP_ORE`; ingen annen kaller bruker mer).
-     * HÅNDHEVELSE: DEFERRED - ingen kode leser tallet i dag (kodeagenten gir ingen kostnadsgrense videre); dette er kun en øvre grense på hva en kontrakt kan love.
+     * HÅNDHEVELSE (WP-SECFIX7): for kodejobber med modellreléet på (`JARVIS_JOB_MODEL_RELAY=enforce`) er dette kostnadstaket for jobbens modellkall (0 = jobben kjøres ikke). Ellers leses tallet ikke: kun en øvre grense på hva en kontrakt kan love.
      */
     model_budget_ore: z.number().int().nonnegative().max(20_000),
     deadline: z.string().datetime().optional(),

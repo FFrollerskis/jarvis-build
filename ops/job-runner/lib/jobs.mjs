@@ -5,7 +5,10 @@ import { assertRequestToken, assertWellFormedToken, TOKEN_SOURCE_TIMEOUT_MS } fr
 import { CancelToken, ConfigError, RunnerError, redactedDetail } from "./errors.mjs";
 import { ensurePrivateDir, forceRemoveTree } from "./fsutil.mjs";
 import { UUID_V4 } from "./schemas.mjs";
-import { GIT_GRAPH_ENV, buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
+import { GIT_GRAPH_ENV, MODEL_RELAY_BASE_URL, MODEL_RELAY_TICKET_PATTERN, buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
+
+/** WP-SECFIX7: navn som styrer hvor og hvordan CLI-en kaller leverandøren; på en vert med modellrelé eies de av tjenesten. */
+const RELAY_OWNED_ENV = Object.freeze(["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]);
 
 /**
  * WP-C1: jobbens livssyklus. En jobb = (runner-eid katalog, én container). Tilstand holdes KUN i minnet: etter krasj/omstart finnes
@@ -102,6 +105,11 @@ export class JobManager {
     for (const name of Object.keys(env)) {
       if (!this.config.envAllow.includes(name) || !isHostRunnerEnvNameAllowed(name)) throw new RunnerError("env_name_forbidden", 400, name.slice(0, 60));
     }
+    if (this.config.modelRelay === undefined) return;
+    // WP-SECFIX7 (M1): på en vert med modellrelé når en ekte modellnøkkel ALDRI en jobb-container (kun en kortlevd billett), og jobben kan ikke omdirigere CLI-en bort fra reléet.
+    for (const name of RELAY_OWNED_ENV) if (Object.hasOwn(env, name)) throw new RunnerError("env_name_forbidden", 400, name);
+    const key = env["ANTHROPIC_API_KEY"];
+    if (key !== undefined && !MODEL_RELAY_TICKET_PATTERN.test(key)) throw new RunnerError("model_relay_requires_ticket", 400);
   }
 
   /**
@@ -241,7 +249,9 @@ export class JobManager {
         containerName: job.containerName, workdir: job.workDir, envNames: Object.keys(req.env),
         fixedEnv: {
           GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email,
-          GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email
+          GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email,
+          // WP-SECFIX7: verdien settes av tjenesten (aldri av klienten); vertsnavnet finnes bare for egress-proxyen.
+          ...(this.config.modelRelay !== undefined ? { ANTHROPIC_BASE_URL: MODEL_RELAY_BASE_URL } : {})
         },
         ...(req.taskId !== undefined ? { taskId: req.taskId } : {})
       });

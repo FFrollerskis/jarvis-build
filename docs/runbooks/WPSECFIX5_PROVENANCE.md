@@ -99,10 +99,10 @@ Migrasjon `304_messages_provenance.sql` (additiv, forover-kun): `messages.tainte
 | Innlimt innhold i eierens egen skrevne melding | PARTIAL | Innlimt tekst (`pasted`) går fortsatt via den eksisterende ubetrodde-kilde-regelen, ikke via radmerket. |
 | `INVALIDATE`-kandidater fra uttrekket | uendret | De er kun gyldige mot et eksisterende minne med samme emne og behandles som før; de får ikke ordsporingskravet. |
 | Verbatim-episoder for talt tekst | NOT_BUILT | En talt tur gir ingen episode og ingen hint; bare karantene-forslag. |
-| Ekko-beskyttelse i voice-gateway (en enhet er ikke en taler) | utenfor dette arbeidet | Eget arbeid (`SECFIX10`). Her er bare radmerket og uttrekksreglene bygget. |
+| Ekko-beskyttelse i voice-gateway (en enhet er ikke en taler) | utenfor dette arbeidet | Bygget separat (`SECFIX10`): tekstbasert ekko-vern i voice-gateway, `PARTIAL`. Her er bare radmerket og uttrekksreglene bygget. |
 | Sky-variant av ruting | PARTIAL | Bruker det samme (overmengde-)vinduet for historikktaint; ikke egen måling. |
 | Modellturer og LLM-uttrekk gjennom den EKTE `main.ts` | PARTIAL | Flyttesten (`secfix5-flow-composition`) har ingen modell: den viser at leveringen, radmerkene og `spoken` er koblet i `main.ts`, men taint-fastholdelsen i modellturer og karantene-uttrekket er bare bevist med den EKTE motoren og det EKTE skrivelaget mot et manusert uttrekk/modell (`secfix5-provenance-flow`). |
-| Bekreftelse før en talt bakgrunnsbestilling (lokal jobb) | DEFERRED | Jobben starter uten kort, som for skrevet tekst; talerbevis/ekko er eget arbeid (`SECFIX10`). |
+| Bekreftelse før en talt bakgrunnsbestilling (lokal jobb) | DEFERRED | Jobben starter uten kort, som for skrevet tekst; talerbevis er ikke bygget (ekko-vernet ligger i `SECFIX10`). |
 | Eier-initiert kontekstgrense («ny samtale») | NOT_BUILT | Egen oppfølgingspakke (§7.1). |
 | Live embedding-/uttrekkseval mot ekte modell | BLOCKED_EXTERNAL | Kun det syntetiske korpuset er kjørt. |
 

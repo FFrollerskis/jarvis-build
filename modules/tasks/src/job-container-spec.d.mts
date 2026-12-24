@@ -43,6 +43,12 @@ export declare const FORBIDDEN_ENV: RegExp;
 export declare const HOST_RUNNER_FORBIDDEN_ENV: RegExp;
 export declare const GIT_GRAPH_ENV: Readonly<{ GIT_GRAFT_FILE: "/dev/null"; GIT_SHALLOW_FILE: "/dev/null" }>;
 
+/** WP-SECFIX7: modellreléets faste vertsnavn og base-URL, billettformatet og leverandørdomenet (se .mjs-filen). */
+export declare const MODEL_RELAY_HOST: "jarvis-model-relay.internal";
+export declare const MODEL_RELAY_BASE_URL: string;
+export declare const MODEL_RELAY_TICKET_PATTERN: RegExp;
+export declare const MODEL_VENDOR_DOMAIN: "anthropic.com";
+
 export declare class JobContainerConfigError extends Error {
   readonly reason: string;
   constructor(reason: string);

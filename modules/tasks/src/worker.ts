@@ -110,6 +110,12 @@ export class InProcessWorker {
   }
 
   private draining = false;
+  private claimingStopped = false;
+
+  /** WP-SECFIX7: prosessen avslutter (SIGTERM): `drain` claimer ingen flere jobber. Jobben som alt pågår får løpe til prosessen er ute (leasen gjør at den hentes på nytt). */
+  stopClaiming(): void {
+    this.claimingStopped = true;
+  }
 
   /**
    * D-393 (JARVIS-040): ingen overlappende drain-løkker (2 s-intervallet i worker-main kunne starte en ny `drain()` mens forrige fortsatt
@@ -124,8 +130,9 @@ export class InProcessWorker {
     this.draining = true;
     try {
       let count = 0;
-      while (count < limit) {
+      while (!this.claimingStopped && count < limit) {
         if (count > 0 && mayContinue !== undefined && !(await gateAllows(mayContinue))) break;
+        if (this.claimingStopped) break; // SIGTERM kan ha kommet mens porten ble lest
         if ((await this.tick()) === null) break;
         count += 1;
       }

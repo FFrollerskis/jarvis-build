@@ -54,6 +54,7 @@ import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
+import { createJobModelRelayFromEnv, installJobModelRelayDrain } from "./job-model-relay.ts";
 import {
   AnthropicAdapter,
   GemmaHostedAdapter,
@@ -67,6 +68,7 @@ import {
 import {
   ArtifactStore,
   ClaudeCodeAgent,
+  FailClosedSandboxRunner,
   InProcessWorker,
   PgTaskQueue,
   allowedReposFromEnv,
@@ -737,11 +739,22 @@ if (claudeBudgetConfig !== null) {
 
 // REMEDIERING DEL 2 (JARVIS-010): kodejobber kjører KUN i en per-jobb-container med eksplisitt policy
 // (ikke-root, read-only rootfs, ressursgrenser, egress via allowlistet proxy, ingen arvede secrets) -
-// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=container` +
-// digest-pinnet `JARVIS_JOB_IMAGE`/`JARVIS_JOB_NETWORK`/`JARVIS_JOB_EGRESS_PROXY`), feiler HVER kodejobb
+// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=host` +
+// socket og tokenfil; `container`-modusen er stengt, WP-SECFIX7 M5), feiler HVER kodejobb
 // lukket (`job_container_runner_not_configured`). `ProcessSandboxRunner`/`DockerSandboxRunner` er IKKE
 // lenger koblet til produksjon; det gamle `JARVIS_SANDBOX`-valget finnes ikke.
 const runner = resolveJobSandboxRunner(process.env);
+// WP-SECFIX7: modellreléet for kodejobber (`JARVIS_JOB_MODEL_RELAY=off|enforce`; ukjent verdi eller en port som ikke kan åpnes stopper oppstarten). AV = `undefined`: ingenting lytter og kodejobbene er uendret.
+let jobModelRelay: Awaited<ReturnType<typeof createJobModelRelayFromEnv>>;
+try {
+  jobModelRelay = await createJobModelRelayFromEnv(process.env, {
+    gateway, brake: killSwitch, pool, owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id }, pricing: pricingFromEnv()
+  });
+} catch (err) {
+  failStartup(err);
+}
+// SIGTERM (docker stop): pågående modellkall avbrytes og bokføres, og revisjonsradene skrives, før prosessen er ute.
+if (jobModelRelay) installJobModelRelayDrain(jobModelRelay, worker);
 
 // D-449 (Q-50, eierens ja 2026-10-08): delegerte bakgrunnsjobber med verktøy bruker SAMME skyrute og dagstak som chattens verktøyturer (D-431/D-432). NAS-test 4: en 8B-modell
 // bruker verktøy upålitelig (GitHub 404). Rute og tak leses fra samme miljøvariabler som api (`MODEL_ENV` gir dem også til worker-containeren). Økonomi/helse/hemmeligheter forblir lokale.
@@ -832,7 +845,9 @@ worker.register(
       // Remediering del 2 (JARVIS-064): credentialen gjelder KUN github.com + disse eksakte repoene
       // (JARVIS_GIT_ALLOWED_REPOS, ellers JARVIS_GITHUB_REPO). Tom allowlist = hver kodejobb feiler lukket.
       allowedRepos: allowedReposFromEnv(process.env),
-      github: { gateway: toolGateway }
+      github: { gateway: toolGateway },
+      // WP-SECFIX7 (M1-M3): med reléet på leses modellnøkkelen aldri inn i sandboxen (kun en kortlevd billett på agentens egne kall).
+      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {})
     }),
     // WP-C3: de to statiske nøklene + EN DYNAMISK kilde - kortlevde installasjonstokens (nye hver time) utstedes etter oppstart og må redigeres ut av feilmeldinger også. Review F12: kilden skjermes
     // for seg i `withSecretRedaction` (kaster `knownTokens()`, hoppes kun den over - de statiske nøklene redigeres likevel).
@@ -933,7 +948,7 @@ console.log(JSON.stringify({
 if (workerRegistryConfig !== null) {
   installWorkerRegistryDrain(startWorkerRegistry({ registry: new PgWorkerRegistry(pool), role: "worker", workerId: worker.workerId, tenants: ownerTenants, config: workerRegistryConfig }));
 }
-console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name }));
+console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name, ...(runner instanceof FailClosedSandboxRunner ? { sandbox_closed_reason: runner.reason } : {}) }));
 // SECFIX4b: dreneringen står under nødbremsen. `executiveDrainTick` leser den DELTE bryteren (samme `killSwitch` som vakthunden og policy-porten) før hver runde og hopper over runden med bremsen på eller ulesbar (fail closed; én dempet
 // logglinje sweep_skipped_kill_switch). `mayContinue` leser bremsen på nytt FØR hvert nytt claim i en pågående runde, så en bryter slått på midt i runden stanser de neste oppgavene. Oppgaver som allerede kjører avbrytes ikke
 // (registeret, deferred: kjørende oppgaver). Intervallet holder prosessen i live (ingen unref), som før.
