@@ -231,6 +231,8 @@ export function runRateToolDefinitions(transport: RunRateTransport): ToolDefinit
         connector_id: z.string().min(1).max(80), event_kind: z.enum(MAINTENANCE_KINDS), minutes: z.number().int().min(0).max(100000),
         reason: z.string().min(1).max(500), occurred_at: z.string().datetime().optional()
       }),
+      // WP-SECFIX6 (R15): en eier-handling (eierens vedlikeholdsregister); `owner_only` nekter alle andre enn den autentiserte eieren (med eier-bindingen aktiv), også via `/runrate/maintenance`.
+      owner_only: true,
       capability_class: "B", rollback_procedure: "append-only: registrer en korrigerende rad", rate_limit_per_minute: 20
     }
   ];

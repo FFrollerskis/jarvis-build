@@ -294,9 +294,12 @@ da2faa50d5c9bff33113ddb466f79e55ff2a6a22:modules/core/test/support/mc13a-fixture
 # Eksempelet er fjernet i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
 f78a96d10dc8d773cbae351cd8d3bef70e9e91a1:docs/runbooks/WPSECFIX10_GATEWAY_HARDENING.md:generic-api-key:72
 
-# WP-OPS2b: to VERIFISERTE falske positiver på andre grener enn main (regelen generic-api-key), målt i en full klone med alle grener. Verdiene er syntetiske.
-#  - apps/api/test/secfix6-route-gates.test.ts (grenen claude/wp-secfix6-legacy-routes): en idempotensnøkkel i en testkropp; feltnavnet utløser regelen.
+# WP-SECFIX6: en VERIFISERT falsk positiv i en rutetest (regelen generic-api-key). Verifisert manuelt: ingen nokkel, token eller passord her.
+#  - apps/api/test/secfix6-route-gates.test.ts (commit a0b340e3, linje 205): en idempotensnokkel i en testkropp med en tydelig syntetisk verdi («execution-key-0001»).
+# Verdien er byttet mot en nøytral i senere commit (4dca94a6; kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
+a0b340e34878ce47a1fb6d129a200774be87ca5b:apps/api/test/secfix6-route-gates.test.ts:generic-api-key:205
+
+# WP-OPS2b: en VERIFISERT falsk positiv på en annen gren enn main (regelen generic-api-key), målt i en full klone med alle grener. Verdien er syntetisk.
 #  - lead-notes/B4-review.md (grenen claude/lead-notes-2026-11): en notatlinje som gjengir en syntetisk testfixtur.
 # Historikken omskrives aldri, og gitleaks skanner alle grener, derfor fingeravtrykk.
-a0b340e34878ce47a1fb6d129a200774be87ca5b:apps/api/test/secfix6-route-gates.test.ts:generic-api-key:205
 f91cf4e8992ab32bc58cac78b2c26e8f5e030f18:lead-notes/B4-review.md:generic-api-key:18

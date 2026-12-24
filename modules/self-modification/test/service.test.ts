@@ -75,10 +75,12 @@ beforeEach(async () => {
  * er derfor "-c", ALDRI subkommandoen, for AKKURAT disse to kallene. Denne
  * hjelperen hopper over hvert `-c <verdi>`-par og returnerer den FAKTISKE
  * subkommandoen, uansett om kallet er nettverksautentisert eller ikke.
+ * De lokale herdingsargumentene (`GIT_LOCAL_HARDENING_ARGS`) starter med det
+ * enkelte globale flagget `--no-replace-objects`; det hoppes også over.
  */
 function gitSubcommand(args: string[]): string {
   let i = 0;
-  while (args[i] === "-c") i += 2;
+  while (args[i] === "-c" || args[i] === "--no-replace-objects") i += args[i] === "-c" ? 2 : 1;
   return args[i] ?? "";
 }
 

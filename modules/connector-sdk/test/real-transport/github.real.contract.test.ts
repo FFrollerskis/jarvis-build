@@ -1,0 +1,113 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ContractReport } from "../../src/testing.ts";
+import { githubRecipe } from "./github-recipe.ts";
+import {
+  GATEWAY_MODES, acceptanceOf, formatMatrix, leakFindings, runBridgeContract, startBridgeDatabase, summaryOf,
+  type BridgeDatabase, type BuiltBridge, type GatewayMode
+} from "./support.ts";
+
+/**
+ * WP-I2a: kontraktskittet (27 sjekker) kjørt gjennom `real_transport`-broen mot den EKTE `GithubTransport`, den EKTE `ToolGateway` (embedded Postgres) og en falsk GitHub-leverandør modellert slik transporten forutsetter.
+ * Gatewayen kjører i to moduser (gateway-OPTIONS, aldri miljø): `default` = produksjonsstandard med alle flagg AV, `strictest` = T1 `enforce` + klasse C-pipelinen `enforce` + klasse C-utvidelsene.
+ *
+ * RESULTATET ER FESTET (nøyaktig hvilke sjekker som feiler, med antall brudd). Feilene er FUNN i ekte kode eller i kontrakten, ikke svekkede sjekker: hver av dem er klassifisert i runbooken
+ * (`docs/runbooks/WPI2_CONNECTOR_SDK_COMPLETION.md` §4) og rapportert med fil:linje. Retter noen dem, går testen rød i riktig retning og tallet her skal ned (aldri opp uten at et funn er skrevet).
+ * `proven` betyr her: «den ekte transporten og den ekte gatewayen holder kontrakten mot en falsk leverandør modellert slik KODEN forutsetter, med flaggene i den oppgitte modusen». Det er ikke leverandørsannhet og aldri `VERIFIED`.
+ */
+
+/** Sjekker som feiler i begge moduser (id -> antall brudd). */
+const COMMON_FAILURES: Record<string, string> = {
+  "health.degrades_and_recovers": "2 brudd",
+  "redaction.no_secret_shapes": "10 brudd",
+  "audit.no_secret_values": "1 brudd",
+  "idempotency.same_key_one_effect": "1 brudd",
+  "timeout.before_effect_applies_nothing": "13 brudd",
+  "errors.write_5xx_is_outcome_unknown": "52 brudd",
+  "recovery.rollback_restores_state": "2 brudd"
+};
+
+const EXPECTED_FAILURES: Record<GatewayMode, Record<string, string>> = {
+  // Produksjonsstandard: T1 AV, så et nøkkelkrav i manifestet håndheves ikke og en gjenbrukt nøkkel med annen nyttelast gir det gamle resultatet som deduplisert.
+  default: { ...COMMON_FAILURES, "idempotency.required_key_enforced": "8 brudd", "idempotency.key_reuse_other_payload": "14 brudd" },
+  // T1 `enforce` retter nøkkelkravet og nøkkelgjenbruket; resten (replay av en klasse D-handling hvis mål er borte) er uavhengig av flagget.
+  strictest: { ...COMMON_FAILURES, "idempotency.key_reuse_other_payload": "1 brudd" }
+};
+
+const EXPECTED_ACCEPTANCE =
+  "R.docs_checked=gap R.minimal_scopes_vault_refs=declared R.data_schema_provenance_freshness_retention=declared R.fake_adapter_contract_tests=gap R.injection_classification=proven R.live_read_smoke=not_proven "
+  + "R.audit_without_secret_values=gap R.health_retry_breaker_runbook=gap R.delete_revoke_reauth=proven R.cost_maintenance_measurement=declared A.all_level_r=gap A.authority_target_resolution=proven "
+  + "A.risk_class_a_d=declared A.param_validation_state_readback=proven A.idempotency_replay=gap A.before_after_evidence=proven A.rollback_or_documented_recovery=gap A.classd_snapshot_notification=proven "
+  + "A.finance_reconciliation=not_applicable A.pause_revoke_kill_switch=proven A.live_reversible_action_smoke=not_proven";
+
+describe.each(GATEWAY_MODES)("github gjennom real_transport-broen (%s)", (mode: GatewayMode) => {
+  let db: BridgeDatabase;
+  let built: BuiltBridge;
+  let report: ContractReport;
+
+  beforeAll(async () => {
+    db = await startBridgeDatabase();
+    const run = await runBridgeContract(db, githubRecipe(), mode);
+    built = run.built;
+    report = run.report;
+    // Resultattabellen (27 sjekker) til loggen: den leses av runbooken og rapporten.
+    console.info(formatMatrix("github", mode, report));
+  }, 900_000);
+
+  afterAll(async () => { await db?.stop(); }, 120_000);
+
+  it("kittet kjørte mot en merket real_transport-adapter, 27 sjekker, ingen hoppet over", () => {
+    expect(report.adapter_kind).toBe("real_transport");
+    expect(report.checks).toHaveLength(27);
+    expect(report.skipped).toBe(0);
+  });
+
+  it("modusen er den som er oppgitt (gateway-options): T1 og klasse C-pipelinen", () => {
+    if (mode === "default") {
+      expect(built.options.requestDigestMode).toBe("off");
+      expect(built.options.classCPipeline).toBeUndefined();
+    } else {
+      expect(built.options.requestDigestMode).toBe("enforce");
+      expect(built.options.classCPipeline).toBeDefined();
+    }
+    expect(built.options.classDPipeline?.enforce).toBe(true);
+    expect(built.bridge.mode).toBe(mode);
+  });
+
+  it("de festede avvikene er nøyaktig de som feiler (id og antall brudd)", () => {
+    expect(summaryOf(report).failed).toEqual(EXPECTED_FAILURES[mode]);
+    expect(report.failed).toBe(Object.keys(EXPECTED_FAILURES[mode]).length);
+    expect(report.passed).toBe(27 - Object.keys(EXPECTED_FAILURES[mode]).length);
+  });
+
+  it("akseptansen (Appendiks B) er festet: det som er bevist mot den ekte transporten og det som er gap", () => {
+    expect(acceptanceOf(report)).toBe(EXPECTED_ACCEPTANCE);
+  });
+
+  it("ingenting forlot den falske leverandøren: kun registrert vert, credential kun i header, ingen uhåndterte ruter", () => {
+    const requests = built.bridge.requestLog();
+    expect(built.bridge.violations()).toEqual([]);
+    expect(requests.length).toBeGreaterThan(100);
+    expect(requests.every((r) => r.host === "api.github.com")).toBe(true);
+    expect(requests.every((r) => r.credential_in_header)).toBe(true);
+  });
+
+  it("credential-kanarifuglen er aldri i logg eller varsler, og antallet funn i revisjonen er festet (kjent avvik i gatewayen, utbedres i en egen pakke)", () => {
+    const leaks = leakFindings(built);
+    expect(leaks.filter((l) => !l.startsWith("audit["))).toEqual([]);
+    expect(leaks).toHaveLength(1);
+    expect(leaks[0]).toContain("canary");
+    expect(built.observations.audit.length).toBeGreaterThan(100);
+    expect(built.observations.notifications.length).toBeGreaterThan(0);
+  });
+
+  it("alle kjente avvik fra produksjon er oppgitt i bridge.deviations: skalert frist, hevet rate limit, verdenens Retry-After og oppskriftens økt-styrke", () => {
+    expect(built.bridge.deviations).toHaveLength(4);
+    expect(built.bridge.deviations[0]).toContain("timeout_ms skalert");
+    expect(built.bridge.deviations[1]).toContain("rate_limit_per_minute hevet");
+    expect(built.bridge.deviations[2]).toContain("verden (github)");
+    expect(built.bridge.deviations[2]).toContain("Retry-After: 0");
+    expect(built.bridge.deviations[3]).toContain("oppskrift (github)");
+    expect(built.bridge.deviations[3]).toContain("`signed`");
+    expect(built.bridge.deviations[3]).toContain("dekker ikke step-up");
+  });
+});

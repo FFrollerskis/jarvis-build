@@ -16,8 +16,9 @@ import { autonomyBindabilityOf } from "@jarvis/tool-gateway";
  *
  * WP-G4b K1 (D-484, Q-75 pkt 11): navnerom-vakten alene var for smal (kun `home-assistant`/`car`; `make.run_scenario`, `n8n.activate_workflow` og klasse D uten step-up kunne bindes og utløse fysiske effekter via et
  * scenario/en arbeidsflyt). `autonomyBindBlocker` legger DEFAULT-DENY oppå: alt utenfor de fysiske navnerommene er bindbart KUN hvis verktøydefinisjonen selv sier det (`autonomy_bindable` med begrunnelse,
- * `@jarvis/tool-gateway`). Navnerom-vakten er uendret og går først (ingen egenskap kan åpne et fysisk navnerom). D-160 (eierens valg om klasse D uten step-up) er uendret som BESLUTNING: en slik handling åpnes for binding
- * igjen med én eksplisitt, begrunnet linje på definisjonen.
+ * `@jarvis/tool-gateway`). Navnerom-vakten er uendret og går først (ingen egenskap kan åpne et fysisk navnerom). WP-SECFIX9 (T3) har snevret inn D-160 (eierens valg om klasse D uten step-up): `autonomy_bindable` er kun tillatt på
+ * risikoklasse A og B (manifest-invarianten `assertManifestInvariants` feller oppstarten ellers), så en klasse C/D-handling kan aldri bindes, heller ikke med en eksplisitt, begrunnet linje på definisjonen. Denne vakten leser egenskapen som
+ * før; invarianten ligger i `@jarvis/tool-gateway`.
  */
 export const PHYSICAL_NAMESPACES: ReadonlySet<string> = new Set(["home-assistant", "car"]);
 

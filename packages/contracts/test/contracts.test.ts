@@ -115,12 +115,31 @@ describe("JobContract", () => {
       allowed_network_targets: [], agent_profile: "verifier", model_budget_ore: 0, max_steps: 5
     };
     const withPolicy = (retry_policy: { max_attempts: number; backoff_seconds: number }) => ({ ...base, retry_policy });
-    expect(JobContractSchema.parse(withPolicy({ max_attempts: 1000, backoff_seconds: 86_400 })).retry_policy.max_attempts).toBe(1000);
+    // WP-SECFIX6 (R10): taket for `max_attempts` er 3 (var 1000); backoff-taket er uendret.
+    expect(JobContractSchema.parse(withPolicy({ max_attempts: 3, backoff_seconds: 86_400 })).retry_policy.max_attempts).toBe(3);
     for (const bad of [
-      { max_attempts: 1001, backoff_seconds: 0 }, { max_attempts: 9_007_199_254_740_991, backoff_seconds: 0 }, { max_attempts: 0, backoff_seconds: 0 },
+      { max_attempts: 4, backoff_seconds: 0 }, { max_attempts: 1000, backoff_seconds: 0 }, { max_attempts: 1001, backoff_seconds: 0 },
+      { max_attempts: 9_007_199_254_740_991, backoff_seconds: 0 }, { max_attempts: 0, backoff_seconds: 0 },
       { max_attempts: 1, backoff_seconds: 86_401 }, { max_attempts: 1, backoff_seconds: -1 }
     ]) {
       expect(() => JobContractSchema.parse(withPolicy(bad)), JSON.stringify(bad)).toThrow();
+    }
+  });
+
+  it("WP-SECFIX6: modellbudsjettet har et øvre tak (20 000 øre), og grensene er presise", () => {
+    const base = {
+      task_id: "task-1", owner_person_id: "person-a", tenant_id: "tenant-a", goal: "Testjobb", acceptance_criteria: ["ok"],
+      input: { data: {}, trust_level: "internal", provenance: "test" }, allowed_tools: [], allowed_memory_spaces: ["project"],
+      allowed_network_targets: [], agent_profile: "verifier", retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 5
+    };
+    const withBudget = (model_budget_ore: number) => ({ ...base, model_budget_ore });
+    for (const ok of [0, 1, 300, 20_000]) expect(JobContractSchema.parse(withBudget(ok)).model_budget_ore).toBe(ok);
+    for (const bad of [20_001, 999_999, Number.MAX_SAFE_INTEGER, -1, 1.5]) {
+      expect(() => JobContractSchema.parse(withBudget(bad)), String(bad)).toThrow();
+    }
+    // forsøkstallet: 1, 2 og 3 er gyldige (kallerne bruker 1; retry-testene 2 og 3), grensene på begge sider avvises
+    for (const attempts of [1, 2, 3]) {
+      expect(JobContractSchema.parse({ ...withBudget(0), retry_policy: { max_attempts: attempts, backoff_seconds: 0 } }).retry_policy.max_attempts).toBe(attempts);
     }
   });
 });

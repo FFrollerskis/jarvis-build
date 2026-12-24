@@ -28,6 +28,7 @@ import {
   ToolGateway, type SecretProvider, type ToolDefinition, type ToolInvocationContext, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { ConversationEngine } from "../src/conversation.ts";
+import { ownerPredicate } from "../src/control-center/register.ts";
 import { createApiServer } from "../src/server.ts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/grant-client.ts";
 
@@ -198,6 +199,8 @@ beforeAll(async () => {
     policy,
     worker,
     tasks: taskService,
+    // WP-SECFIX6 (R5): å føre bevis i hendelsesjournalen krever den suverene eieren (samme autoritet som policyen over).
+    ownerGate: ownerPredicate({ owner_person_id: identityA.person_id, owner_tenants: [TENANT_A, TENANT_B] }),
     conversation: new ConversationEngine({
       messages: new MessageStore(appPool), context: new ContextBuilder(appPool), gateway: modelGateway,
       tasks: taskService, worker, trace

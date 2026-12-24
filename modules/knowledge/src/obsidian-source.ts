@@ -1,6 +1,6 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { FilesystemKnowledgeSource, type WalkLimits } from "./filesystem-source.ts";
-import type { KnowledgeListResult, KnowledgeRecord, KnowledgeSource } from "./source.ts";
+import type { KnowledgeListOptions, KnowledgeListResult, KnowledgeRecord, KnowledgeSource } from "./source.ts";
 
 const OBSIDIAN_INTERNAL_PREFIX = ".obsidian/";
 const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set([".md"]);
@@ -83,14 +83,22 @@ export class ObsidianVaultKnowledgeSource implements KnowledgeSource {
   readonly source_instance_id: string;
   private readonly inner: FilesystemKnowledgeSource;
 
-  constructor(vaultRoot: string, sourceInstanceId?: string, limits?: Partial<WalkLimits>) {
+  constructor(vaultRoot: string, sourceInstanceId?: string, limits?: Partial<WalkLimits>, racyWindowMs?: number) {
     const instanceId = sourceInstanceId ?? `obsidian:${vaultRoot}`;
     this.source_instance_id = instanceId;
-    this.inner = new FilesystemKnowledgeSource(vaultRoot, instanceId, { allowedExtensions: MARKDOWN_EXTENSIONS, ...(limits ? { limits } : {}) });
+    this.inner = new FilesystemKnowledgeSource(vaultRoot, instanceId, {
+      allowedExtensions: MARKDOWN_EXTENSIONS,
+      ...(limits ? { limits } : {}),
+      ...(racyWindowMs !== undefined ? { racy_window_ms: racyWindowMs } : {})
+    });
   }
 
-  async list(): Promise<KnowledgeListResult> {
-    const { records, skipped, listing, protected_prefixes } = await this.inner.list();
+  /**
+   * WP-UA2a (pkt 4): `options.known` går uendret til filsystemkilden (størrelse + mtime). Et «uendret»-svar bærer ikke frontmatter/wiki-lenker (de er utledet av innholdet kilden ikke leste): synk-tjenesten beholder de lagrede nøklene `frontmatter`/`wiki_links`
+   * og legger svarets nøkler over (innholdet er uendret per markøren, så de kan ikke være utdaterte). Selve vault-regelen (`.obsidian/` er aldri notat-innhold) gjelder også svar.
+   */
+  async list(options: KnowledgeListOptions = {}): Promise<KnowledgeListResult> {
+    const { records, skipped, listing, protected_prefixes, unchanged } = await this.inner.list(options);
     const filtered: KnowledgeRecord[] = [];
     for (const record of records) {
       if (record.external_id === ".obsidian" || record.external_id.startsWith(OBSIDIAN_INTERNAL_PREFIX)) {
@@ -110,6 +118,12 @@ export class ObsidianVaultKnowledgeSource implements KnowledgeSource {
         }
       });
     }
-    return { records: filtered, skipped, ...(listing ? { listing } : {}), ...(protected_prefixes ? { protected_prefixes } : {}) };
+    const answers = (unchanged ?? []).filter((answer) => answer.external_id !== ".obsidian" && !answer.external_id.startsWith(OBSIDIAN_INTERNAL_PREFIX));
+    return {
+      records: filtered, skipped,
+      ...(listing ? { listing } : {}),
+      ...(protected_prefixes ? { protected_prefixes } : {}),
+      ...(answers.length > 0 ? { unchanged: answers } : {})
+    };
   }
 }

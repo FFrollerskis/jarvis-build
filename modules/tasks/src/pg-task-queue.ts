@@ -114,6 +114,14 @@ export class PgTaskQueue implements WorkflowAdapter {
     return (result.rows[0] as TaskView | undefined) ?? null;
   }
 
+  async ownerOf(tenantId: string, taskId: string): Promise<string | null> {
+    const result = await withTenantTransaction(this.pool, tenantId, (client) =>
+      client.query("SELECT owner_person_id FROM tasks WHERE task_id = $1", [taskId])
+    );
+    const owner = (result.rows[0] as { owner_person_id?: unknown } | undefined)?.owner_person_id;
+    return typeof owner === "string" ? owner : null;
+  }
+
   async requestCancel(tenantId: string, taskId: string): Promise<"cancelled" | "requested" | "not_cancellable"> {
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const direct = await client.query(

@@ -515,6 +515,8 @@ export const SERVICE_ENV = {
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
     // WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`). AV som standard; kun eksakt «on»; api-only; ingen hemmeligheter. Vakt: `wph3-memory-data-env.test.ts`.
     "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
+    // WP-I2a (D-472, connector-SDK): den SISTE seksjonen `debt` (connector-gjeld) i Integrasjonssenteret. AV som standard (kun eksakt «on»; uten flagget er senteret uendret fra WP-H0); api-only; ingen hemmeligheter. Vakt: `wpi2a-connector-debt-section.test.ts`.
+    "JARVIS_CONNECTOR_DEBT_SECTION",
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.
     // `JARVIS_EV_OUTCOME_RETENTION_DAYS` er oppbevaringsgrensen (tom = 365; heltall 30-3650; kontrolleres kun når bryteren er PÅ). Api-only (worker bruker dem ikke); ingen hemmeligheter. Vakt: `wpev11-env.test.ts`.
     "JARVIS_EV_OUTCOME_LEDGER", "JARVIS_EV_OUTCOME_RETENTION_DAYS",
@@ -562,6 +564,9 @@ export const SERVICE_ENV = {
     "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE",
     // WP-D1 (UA-2): konfigurerte kunnskapskilder (dvale uten), allowlistede basemapper for filsystemkilder og det valgfrie modellassisterte entitetspasset (AV som standard).
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
+    // WP-UA2a: synk-tilstand for kunnskapskilder (kun worker). `JARVIS_KNOWLEDGE_SYNC_STATE` er bryteren (AV som standard; kun eksakt `on` slår på; alt annet = AV og synken er byte-lik før pakken); `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` er hvor ofte
+    // en FULL innholdslesing tvinges mens tilstanden er på (heltall 1..8784, standard 168). Ingen hemmeligheter. Se docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md.
+    "JARVIS_KNOWLEDGE_SYNC_STATE", "JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS",
     // WP-OPS2a (K3): ekstern dead man's switch for VAKTHUNDEN - worker pinger eierens EGEN monitor kun mens siste fullførte vakthund-tikk er ferskt og databasen svarer (stillhet = alarm). AV uten URL. Worker-only
     // (vakthunden kjører kun i worker; api har sin egen JARVIS_UPTIME_HEARTBEAT_URL). URL-en er en kapabilitet (nøkkelen står ofte i stien) og logges aldri. Se docs/runbooks/WPOPS2A_WATCHDOG.md.
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC",
@@ -579,6 +584,9 @@ export const SERVICE_ENV = {
     // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
     // WP-MC6a: connections-CLI-en (ops/nas/connections.sh) kjører her; flagget leses kun for å vise modusen og konfigurasjonskontrollen i `status` (registeret kan forberedes også med flagget AV). `JARVIS_ENV` er allerede med. Ingen hemmeligheter.
     "JARVIS_MC_CONNECTIONS",
+    // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
+    // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    "JARVIS_EXPERTISE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

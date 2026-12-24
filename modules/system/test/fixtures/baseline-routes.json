@@ -77,10 +77,10 @@
     { "method": "POST", "path": "/webhooks/comms/slack", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },
     { "method": "POST", "path": "/webhooks/comms/telnyx", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },
     { "method": "POST", "path": "/webhooks/comms/twilio", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },
-    { "method": "POST", "path": "/webhooks/neonomics", "status": 503, "error": "not_configured" },
+    { "method": "POST", "path": "/webhooks/neonomics", "status": 401, "error": "invalid_api_key" },
     { "method": "POST", "path": "/webhooks/product-usage", "status": 404, "error": "not_found", "gate": "JARVIS_PRODUCT_USAGE_TENANT_ID" },
-    { "method": "POST", "path": "/webhooks/stripe", "status": 503, "error": "not_configured" },
-    { "method": "POST", "path": "/webhooks/vipps", "status": 503, "error": "not_configured" },
+    { "method": "POST", "path": "/webhooks/stripe", "status": 400, "error": "invalid_signature" },
+    { "method": "POST", "path": "/webhooks/vipps", "status": 401, "error": "invalid_signature" },
     { "method": "POST", "path": "/webhooks/wallester", "status": 401, "error": "invalid_basic_auth" },
     { "method": "POST", "path": "/worker/tick", "status": 404, "error": "not_found", "gate": "dev_only" }
   ]

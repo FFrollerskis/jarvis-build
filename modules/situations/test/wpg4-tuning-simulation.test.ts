@@ -215,7 +215,9 @@ describe("B: simulateCounterfactual - ren, ingen sideeffekt, eksplisitte antakel
     const classDNoStepUp = simulateCounterfactual(input({ similar: four, binding: bound("D", false) }));
     expect(classDNoStepUp.scenarios[0]!.blocked_by).toEqual([]);
     expect(classDNoStepUp.scenarios[0]!.requires_owner_approval).toBe(false);
-    expect(classDNoStepUp.caveats.join(" ")).toMatch(/klasse D uten step-up/);
+    // Definisjonen er ukjent for kalleren (ingen `bindable`-påstand), så ingenting hindrer ACT her. Det gamle forbeholdet «klasse D uten step-up: kan utføres autonomt» er fjernet: klasse C/D kan aldri bindes (manifest-invarianten),
+    // så simuleringen skal aldri påstå autonom utførelse av en klasse D-handling. En kjent, ikke-bindbar klasse C/D-handling dekkes av testen under.
+    expect(classDNoStepUp.caveats.join(" ")).not.toMatch(/klasse D uten step-up|kan utføres autonomt/);
     // ukjent definisjon (`null`/utelatt): ingen påstand om step-up
     expect(simulateCounterfactual(input({ similar: four, binding: { ...bound("D"), step_up_required: null } })).scenarios[0]!.blocked_by).toEqual([]);
     // fysisk/kritisk handling (lås, alarm, ...): aldri utført av motoren, uavhengig av klasse og step-up
@@ -232,6 +234,41 @@ describe("B: simulateCounterfactual - ren, ingen sideeffekt, eksplisitte antakel
     const wrongStage = simulateCounterfactual(input({ similar: four, binding: bound("B"), situation: situation({ stage: "inform" }) }));
     expect(wrongStage.scenarios[0]!.blocked_by).toEqual(["stage_not_suggest"]);
     expect(simulateCounterfactual(input({ binding: bound("B"), situation: situation({ stage: "act_notify" }) })).scenarios[0]!.blocked_by).toEqual([]);
+  });
+
+  it("en binding til en ikke-bindbar handling er `action_not_bindable` med ÉN forklaring: klasse C/D sier at de aldri utføres autonomt, ellers gjelder default-deny-teksten; ingen av dem påstår autonom utførelse", () => {
+    const notBindable = (risk_class: "A" | "B" | "C" | "D" | null, step_up_required: boolean | null = false) => ({ ...bound(risk_class, step_up_required), bindable: false });
+    const classCDText = (risk: "C" | "D") =>
+      `Handlingen er klasse ${risk}: klasse C/D utføres aldri autonomt (kun klasse A/B kan bindes), uansett binding. Bindingen er ikke slettet; eieren må fjerne eller erstatte den og utføre handlingen selv med godkjenning.`;
+    const defaultDenyText =
+      "Handlingens definisjon erklærer ikke `autonomy_bindable` (default-deny): motoren utfører den aldri autonomt, uansett binding. Bindingen er ikke slettet; eieren må fjerne eller erstatte den, eller en eksplisitt, begrunnet erklæring må legges på definisjonen.";
+    const fixed = simulateCounterfactual(input({ similar: four, binding: bound("B") })).caveats; // de to faste forbeholdene, uten hinder
+    expect(fixed).toHaveLength(2);
+
+    for (const risk of ["C", "D"] as const) {
+      const out = simulateCounterfactual(input({ similar: four, binding: notBindable(risk) }));
+      expect(out.scenarios[0]!.blocked_by, risk).toEqual(["action_not_bindable"]);
+      expect(out.scenarios[0]!.requires_owner_approval, risk).toBe(true);
+      expect(out.caveats, risk).toEqual([...fixed, classCDText(risk)]);
+      expect(out.caveats.join(" "), risk).not.toMatch(/kan utføres autonomt|klasse D uten step-up|D-160|default-deny/);
+      expect(out.caveats.filter((c) => c.includes("Bindingen er ikke slettet")), risk).toHaveLength(1);
+    }
+    for (const risk of ["A", "B", null] as const) {
+      const out = simulateCounterfactual(input({ similar: four, binding: notBindable(risk) }));
+      expect(out.scenarios[0]!.blocked_by, String(risk)).toEqual(["action_not_bindable"]);
+      expect(out.scenarios[0]!.requires_owner_approval, String(risk)).toBe(true);
+      expect(out.caveats, String(risk)).toEqual([...fixed, defaultDenyText]);
+      expect(out.caveats.join(" "), String(risk)).not.toMatch(/D-160|klasse C\/D/);
+    }
+    // en klasse D med step-up er to hindringer og får ett forbehold per hinder (step-up og klassen), aldri to forklaringer på det samme
+    const both = simulateCounterfactual(input({ similar: four, binding: notBindable("D", true) }));
+    expect(both.scenarios[0]!.blocked_by).toEqual(["action_not_bindable", "step_up_required"]);
+    expect(both.caveats).toHaveLength(fixed.length + 2);
+    expect(both.caveats).toContain(classCDText("D"));
+    expect(both.caveats.filter((c) => /step-up/.test(c))).toHaveLength(1);
+    // en kjent, bindbar handling (klasse A/B) gir ingen av forbeholdene, og en ukjent definisjon gir ingen påstand
+    expect(simulateCounterfactual(input({ similar: four, binding: { ...bound("B"), bindable: true } })).caveats).toEqual(fixed);
+    expect(simulateCounterfactual(input({ similar: four, binding: { ...bound("D"), bindable: null } })).caveats).toEqual(fixed);
   });
 
   it("helse og kamera: ACT er forbudt - kun `domain_never_act`, alltid `keep_inform_only`, uansett hvor «nyttig» eieren har svart", () => {

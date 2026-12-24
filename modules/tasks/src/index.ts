@@ -8,6 +8,7 @@ export * from "./host-job-runner.ts";
 export * from "./git-auth.ts";
 export * from "./git-policy.ts";
 export * from "./coding.ts";
+export * from "./job-output-guard.ts";
 export * from "./coding-agent-eval.ts";
 export * from "./eval-fixture-repo.ts";
 // D-102: `pr-publisher.ts` var (siden D-95) IKKE re-eksportert fra denne barrelen -
