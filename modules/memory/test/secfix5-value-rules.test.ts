@@ -478,6 +478,8 @@ describe("tegn og adresser: enkeltreglene", () => {
     expect(numbers("Adressen er fil.firma.test@annen.test", "husk at adressen er fil.firma.test@annen.test")).toBe(true);
     expect(numbers("Adressen er fil.firma.test", "husk at adressen er fil.firma.test@annen.test")).toBe(false);
     expect(strict("Adressen er rabatt-50%@firma.test", "husk at adressen er rabatt-50%@firma.test")).toBe(true);
+    // et ledd midt i en kjede er ikke en egen lenke
+    expect(numbers("Adressen er firma.no", "husk at adressen er @ledd.firma.no")).toBe(false);
   });
 
   it("felt sammenlignes på NFKC-form, og en eiertekst med tegnflom dekker ingenting", () => {
