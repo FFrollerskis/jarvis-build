@@ -866,6 +866,7 @@ describe("INNRULLERING: panelet, billetten fra adressen, og kappløpet mellom f�
     const { short, globals } = shortLogin();
     const b = boot({ registered: false, override: (call, server) => (server.state.registered && call.path === "/session/authorize" ? { hang: true } : undefined) }, { globals });
     await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panel");
+    await b.page.waitFor(() => b.page.byId("notices").textContent.includes("Enheten er ikke innrullert."), "forklaring");
     short.on = true;
     b.page.byId("enroll-ticket").value = "BILLETT-SYNTETISK-5";
     b.page.byId("enroll-form").dispatch("submit");
@@ -873,6 +874,9 @@ describe("INNRULLERING: panelet, billetten fra adressen, og kappløpet mellom f�
     expect(b.page.byId("status").textContent).toContain("Innloggingen svarte ikke innen 15 sekunder");
     expect(b.page.byId("status").textContent).not.toContain("login_timeout");
     expect(b.page.byId("status").history.some((s) => s.startsWith("Innrullering feilet"))).toBe(false);
+    // Verken panelet eller det gamle varselet «ikke innrullert» står sammen med meldingen om at enheten er innrullert.
+    expect(b.page.byId("enroll").classList.contains("open")).toBe(false);
+    expect(b.page.byId("notices").textContent).not.toContain("ikke innrullert");
   });
 
   it("avvises enhetsbeviset etter en vellykket registrering, sier meldingen det uten å påstå at enheten ikke er innrullert", async () => {
@@ -884,6 +888,34 @@ describe("INNRULLERING: panelet, billetten fra adressen, og kappløpet mellom f�
     expect(b.page.byId("status").textContent).toContain("serveren godtok ikke enhetsbeviset");
     expect(b.page.byId("status").textContent).not.toContain("ikke innrullert");
     expect(b.page.byId("status").history.some((s) => s.startsWith("Innrullering feilet"))).toBe(false);
+    // Det avviste beviset åpner panelet underveis, men det står ikke igjen sammen med meldingen.
+    expect(b.page.byId("enroll").classList.contains("open")).toBe(false);
+    expect(b.page.byId("notices").textContent).not.toContain("ikke innrullert");
+    // «Oppdater» viser panelet og forklaringen igjen, og da sier statuslinjen ikke lenger at enheten er innrullert.
+    b.page.byId("refresh").dispatch("click");
+    await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panelet tilbake");
+    await b.page.waitFor(() => b.page.byId("status").textContent.startsWith("Feil: Enheten er ikke innrullert."), "forklaringen i statuslinjen");
+    expect(b.page.byId("notices").textContent).toContain("Enheten er ikke innrullert.");
+  });
+
+  it("panelet åpnet av et annet rom mens standardrommet har et gyldig grant: en innrullering lukker det straks, og varslene fra den lastede katalogen står", async () => {
+    let registeredNow = false;
+    const b = boot({
+      catalog: mutated((c) => { c.inactive.push({ id: "finance", reason: "domain_disabled" }); }),
+      override: (call) => {
+        if (call.path === "/devices/register") registeredNow = true;
+        if (call.path !== "/session/authorize" || call.body["memory_space"] !== "home") return undefined;
+        // Før innrulleringen avvises rommet; etterpå svarer det aldri, så ingenting annet lukker panelet.
+        return registeredNow ? { hang: true } : { status: 403, body: { ok: false, reason: "device_proof_invalid" } };
+      }
+    });
+    await loaded(b.page);
+    await b.page.waitFor(() => b.page.byId("enroll").classList.contains("open"), "panel");
+    b.page.byId("enroll-ticket").value = "BILLETT-SYNTETISK-7";
+    b.page.byId("enroll-form").dispatch("submit");
+    await b.page.waitFor(() => b.page.byId("status").history.includes("Enheten er innrullert."), "meldingen");
+    expect(b.page.byId("enroll").classList.contains("open")).toBe(false);
+    expect(b.page.byId("notices").textContent).toContain("Flaten «finance» er aktivert, men ikke tilgjengelig");
   });
 
   it("tom billett sender ingenting", async () => {
@@ -1729,6 +1761,85 @@ describe("USYNLIGE TEGN: hele klassen fjernes fra alt som vises, mens vanlig tek
     const b = await ready({ subs: [subRow(1, { source })] });
     expect(cellText(b)).toContain("[skjult]@vert.eksempel");
     expect(cellText(b).includes("HALE")).toBe(false);
+  });
+
+  const LS = String.fromCodePoint(0x2028);
+  const PS = String.fromCodePoint(0x2029);
+  const NEL = String.fromCodePoint(0x85);
+  const BEARER = `Bea${"rer"}`;
+  const SHY = String.fromCodePoint(0xad);
+  const WJ = String.fromCodePoint(0x2060);
+  /** En syntetisk verdi med en myk bindestrek midt i: den første vasken ser den ikke, og delingen må derfor finnes etter at tegnet er fjernet. */
+  const cut = (value: string): string => `${value.slice(0, value.length / 2)}${SHY}${value.slice(value.length / 2)}`;
+  const hidden2 = (b: Boot, ...secrets: string[]): void => {
+    expect(cellText(b)).toContain("[skjult]");
+    for (const secret of secrets) expect(cellText(b).includes(secret), secret).toBe(false);
+  };
+
+  it.each([["U+2028", LS], ["U+2029", PS], ["enslig CR", "\r"], ["U+0085", NEL]])("to delte Bearer-verdier skilt av %s skjules begge: det første treffet spiser aldri det neste forleddet", async (_name, separator) => {
+    const source = `${BEARER}\r\n${cut("Q7".repeat(8))}${separator}${BEARER}\r\n${cut("Z9".repeat(8))}`;
+    hidden2(await ready({ subs: [subRow(1, { source })] }), "Q7Q7", "Z9Z9");
+  });
+
+  it("et grådig treff over U+2028 spiser ikke forleddet til neste verdi, heller ikke når den første er for kort til å treffes alene", async () => {
+    const source = `${BEARER}\r\n${"Q7".repeat(6)}${LS}xxxxxxxxBea${SHY}rer\r\n${"Z9".repeat(10)}`;
+    hidden2(await ready({ subs: [subRow(1, { source })] }), "Q7Q7", "Z9Z9");
+  });
+
+  it.each([["store bokstaver", BEARER], ["små bokstaver", BEARER.toLowerCase()]])("en verdi som slutter på «Bearer» spiser ikke forleddet til neste, i noen av søkene (%s)", async (_name, second) => {
+    const split = (pair: string): string => `${pair.repeat(4)}${WJ}${pair.repeat(4)}`;
+    const source = `${BEARER}\r${split("Q7")}.${second}${LS}${split("Z9")}`;
+    hidden2(await ready({ subs: [subRow(1, { source })] }), "Q7Q7", "Z9Z9");
+  });
+
+  it("det den avsluttende vasken ville skjult etter det første søket alene, skjules fortsatt: URL-passordet bak et delt token, selv om et annet søk går tvers over til skjemaet", async () => {
+    // «Bearer»-treffet med CRLF beholdt spiser skjemaet, og i teksten slik den vises står tokenet rett inntil «https»: bare vasken etter det første søket alene finner URL-en.
+    const token = `AI${"za"}x7${WJ}${"x7".repeat(16)}x`;
+    const source = `${BEARER}\r\n${"q7".repeat(5)}${LS}${token}https://bruker:passord@vert.eksempel`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain("[skjult]@vert.eksempel");
+    expect(cellText(b).includes("passord")).toBe(false);
+  });
+
+  it("et nytt treff som bare delvis dekker en heks-streng, viser aldri resten: det den avsluttende vasken ville skjult, skjules fortsatt", async () => {
+    // To «AIza»-token rett etter hverandre: det andre (på egen linje) tar de fjorten første heks-tegnene, og det som står igjen er for kort til å treffes for seg.
+    const hex = `${HEX}${HEX.slice(0, 10)}`;
+    const source = `AI${"za"}${"x7".repeat(5)}${LS}AI${WJ}za${"z".repeat(21)}${hex}${BEARER}\r\n${"Q7".repeat(4)}${LS}${"Q7".repeat(8)}`;
+    hidden2(await ready({ subs: [subRow(1, { source })] }), hex.slice(14, 30), hex.slice(-10), "Q7Q7");
+  });
+
+  it("skjemaet i en URL som står på en egen linje, spises ikke av et delt token foran: passordet skjules", async () => {
+    const source = `gh${"p"}_${"A1".repeat(8)}${WJ}${"A1".repeat(12)}${NEL}https://bruker:pass${String.fromCodePoint(0xfeff)}ord@vert.eksempel`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain("[skjult]@vert.eksempel");
+    expect(cellText(b).includes("passord")).toBe(false);
+  });
+
+  it("et nytt treff spiser aldri skjemaet den avsluttende vasken trenger: URL-passordet etter et token uten skille skjules fortsatt", async () => {
+    // Tokenet (35 tegn etter forleddet, delt av et usynlig tegn) står rett inntil «https»: bare rekkefølgen i den siste vasken gir URL-en en ordgrense.
+    const source = `${BEARER}\rAI${"za"}${"x7".repeat(3)}x${WJ}${"x7".repeat(14)}https://bruker:passord@vert.eksempel`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain("[skjult]@vert.eksempel");
+    expect(cellText(b).includes("passord")).toBe(false);
+  });
+
+  it("et treff fra det linjeskiftbevisste søket spiser aldri skjemaet: URL-passordet bak et delt token skjules, selv når bare det første søket finner det", async () => {
+    // Med CRLF beholdt og U+2028 fjernet går «Bearer»-treffet tvers over til skjemaet. Uten skille i det hele tatt finnes det ikke noe «Bearer»-treff, så den avsluttende vasken ser URL-en.
+    const source = `${BEARER}\r\n${"q7".repeat(5)}${LS}${"q7".repeat(10)}${LS}https:${WJ}//bruker:passord@vert.eksempel`;
+    const b = await ready({ subs: [subRow(1, { source })] });
+    expect(cellText(b)).toContain("[skjult]@vert.eksempel");
+    expect(cellText(b).includes("passord")).toBe(false);
+  });
+
+  it.each([["U+2028", LS], ["U+2029", PS], ["enslig CR", "\r"]])("en Bearer-verdi delt av %s etter en CRLF-linje skjules fortsatt", async (_name, separator) => {
+    const source = `${BEARER}\r\n${"Q7".repeat(4)}${separator}${"Q7".repeat(4)}`;
+    hidden2(await ready({ subs: [subRow(1, { source })] }), "Q7Q7");
+  });
+
+  it.each([["U+2028", LS], ["U+2029", PS], ["enslig CR", "\r"]])("i det linjeskiftbevisste søket teller %s som linjeskift: en heks-streng delt av U+0085 finnes selv med et ord etter skilletegnet", async (_name, separator) => {
+    const b = await ready({ subs: [subRow(1, { source: `${HEX.slice(0, 20)}${NEL}${HEX.slice(20)}${separator}Xyz` })] });
+    expect(cellText(b)).toContain("[skjult]\nXyz");
+    expect(cellText(b).includes(HEX.slice(0, 20))).toBe(false);
   });
 
   it("en token delt opp med usynlige tegn settes ikke sammen igjen i visningen: hele tokenet skjules", async () => {

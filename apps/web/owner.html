@@ -281,12 +281,18 @@
     pending.then(clear, clear);
     return pending;
   }
+  // Enheten ER registrert: verken panelet «Enheten er ikke innrullert» eller varselet med samme beskjed skal stå sammen med en melding om innrulleringen. Avslår serveren beviset etterpå, kommer begge igjen ved neste oppfriskning.
+  function dropNotEnrolled() {
+    enrollPanel.classList.remove("open");
+    if (catalog === null) noticesEl.textContent = "";
+  }
   async function submitEnrollment(ticket) {
     let registered = false;
     try {
       const key = await loadOrCreateDeviceKey();
       await enrollDevice(key.privateKey, key.publicKey, ticket);
       registered = true;
+      dropNotEnrolled();
       // Et innloggingsforsøk som startet FØR innrulleringen (sidens første lasting) kan fortsatt være på vei og avvises som «ukjent enhet»: vent til det er ferdig, så det nye forsøket aldri deler et utdatert avslag.
       if (pendingGrants[DEFAULT_SPACE]) { try { await pendingGrants[DEFAULT_SPACE]; } catch (e) { /* utdatert forsøk fra før innrulleringen */ } }
       await ensureGrant(DEFAULT_SPACE);
@@ -294,8 +300,9 @@
       await refreshAll();
     } catch (err) {
       // Etter en vellykket registrering er det innloggingen som feilet, ikke innrulleringen. Avslår serveren da enhetsbeviset, sies det (ikke at enheten ikke er innrullert).
-      if (!registered) say("Innrullering feilet: " + explainThrown(err));
-      else say("Enheten er innrullert, men innloggingen feilet: " + (err && err.message === "enhet ikke innrullert" ? "serveren godtok ikke enhetsbeviset. Prøv «Oppdater»; virker det ikke, innrullér på nytt med en ny billett." : explainThrown(err)));
+      if (!registered) { say("Innrullering feilet: " + explainThrown(err)); return; }
+      dropNotEnrolled(); // et avvist enhetsbevis har nettopp åpnet panelet igjen
+      say("Enheten er innrullert, men innloggingen feilet: " + (err && err.message === "enhet ikke innrullert" ? "serveren godtok ikke enhetsbeviset. Prøv «Oppdater»; virker det ikke, innrullér på nytt med en ny billett." : explainThrown(err)));
     }
   }
   enrollForm.addEventListener("submit", (e) => {
@@ -325,19 +332,30 @@
   const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
   // Linjeskilletegn (CR, CRLF, U+0085, U+2028, U+2029) blir vanlige linjeskift før vasken, så ordene ikke klistres sammen når tegnet fjernes. Gruppen i mønsteret beholder selve skilletegnene i `split` (annenhver bit).
   const LINE_BREAKS = /(\r\n?|[\x85\p{Zl}\p{Zp}])/u;
+  // Ethvert «Bearer»-treff, også inne i et tidligere treff: et token som slutter på «Bearer», ville ellers «spise» forleddet til det neste.
+  const BEARER_ANYWHERE = new RegExp("(?=(" + SECRET_LIKE.find((re) => re.source.startsWith("Bearer")).source + "))", "gi");
   function stripHidden(text) { return text.replace(HIDDEN, ""); }
   function redact(text) {
     for (const re of SECRET_LIKE) text = text.replace(re, "[skjult]");
     return text;
   }
-  // Setter delene (teksten mellom linjeskilletegnene) sammen med linjeskift. En token delt av et slikt tegn skal fortsatt skjules: den letes etter i delene satt sammen på TO måter, og treffene slås sammen. Uten noe skille
-  // finnes den delte; med CRLF beholdt som linjeskift (teksten slik den er uten CR og de andre skjulte tegnene) finnes alt det et grådig treff tvers over en CRLF ellers ville «spise» starten av.
+  // Treffene i `found`, pluss det `redact` ville skjult ETTER dem: det funne overskrives med like mange tegn (posisjonene holder), og hvert mønster søker i resultatet, i samme rekkefølge som `redact`.
+  function withRedacted(text, found) {
+    const chars = text.split("");
+    const hits = [];
+    const hide = (range) => { chars.fill("]", range[0], range[1]); hits.push(range); };
+    found.forEach(hide);
+    for (const re of SECRET_LIKE) for (const match of chars.join("").matchAll(re)) hide([match.index, match.index + match[0].length]);
+    return hits;
+  }
+  // Setter delene (teksten mellom linjeskilletegnene) sammen med linjeskift. En token delt av et slikt tegn skal fortsatt skjules. Den letes etter i delene satt sammen på flere måter OG i teksten slik den vises (`lined`), og
+  // treffene slås sammen: uten noe skille finnes den delte, og med linjeskift beholdt finnes det et grådig treff tvers over et skille ellers ville «spise» starten av (et «Bearer»-forledd, skjemaet i en URL).
   function joinHidingSplit(pieces) {
     const parts = pieces.filter((_, i) => i % 2 === 0).map(stripHidden);
     const lined = parts.join("\n");
     if (parts.length < 2) return lined;
-    const hits = [];
-    for (const keepCrlf of [false, true]) {
+    // Leter i delene satt sammen, med linjeskift beholdt der `keep` kjenner skilletegnet (uten `keep`: ingen).
+    const searchJoined = (keep) => {
       const at = []; // tegnposisjon i den sammensatte teksten -> posisjon i `lined`
       let joined = "";
       let offset = 0;
@@ -345,10 +363,20 @@
         for (let i = 0; i < parts[n].length; i++) at.push(offset + i);
         joined += parts[n];
         offset += parts[n].length + 1;
-        if (keepCrlf && pieces[2 * n + 1] === "\r\n") { at.push(offset - 1); joined += "\n"; }
+        if (keep !== null && keep.test(pieces[2 * n + 1] || "")) { at.push(offset - 1); joined += "\n"; }
       }
-      for (const re of SECRET_LIKE) for (const match of joined.matchAll(re)) hits.push([at[match.index], at[match.index + match[0].length - 1] + 1]);
-    }
+      const found = [];
+      for (const re of SECRET_LIKE) for (const match of joined.matchAll(re)) found.push([at[match.index], at[match.index + match[0].length - 1] + 1]);
+      return found;
+    };
+    const plain = searchJoined(null);
+    const crlf = searchJoined(/^\r\n$/);
+    // Det den avsluttende vasken (`redact`) skjuler etter det første søket alene, og etter de to første sammen, noteres her: treffene under kan spise forleddet den trenger (f.eks. skjemaet i en URL), og de skal aldri gjøre at noe
+    // som ellers ble skjult, vises.
+    const hits = withRedacted(lined, plain).concat(withRedacted(lined, plain.concat(crlf)));
+    hits.push(...searchJoined(/^(\r\n?|[\p{Zl}\p{Zp}])$/u)); // alle linjeskilletegn unntatt U+0085
+    for (const re of SECRET_LIKE) for (const match of lined.matchAll(re)) hits.push([match.index, match.index + match[0].length]);
+    for (const match of lined.matchAll(BEARER_ANYWHERE)) hits.push([match.index, match.index + match[1].length]);
     hits.sort((a, b) => a[0] - b[0]);
     let out = "";
     let done = 0;
