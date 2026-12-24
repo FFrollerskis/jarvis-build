@@ -64,7 +64,7 @@ export function parsePackageJson(raw: unknown): PackageJsonLike {
   return raw as PackageJsonLike;
 }
 
-/** Skript som kjøres ved installasjon (pnpm 9.15.9 kjører alle disse unntatt `prepublish`, som npm/yarn har hatt ved installasjon): ny eller endret = eierens oppmerksomhet. */
+/** Skript pnpm 9.15.9 kjører av seg selv: ved `pnpm install` alle utenom `prepublish`, ved `pnpm -r rebuild` preinstall, install, postinstall, prepublish og prepare. Ny eller endret = eierens oppmerksomhet. */
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare", "preprepare", "postprepare", "prepublish", "pnpm:devPreinstall"] as const;
 
 /** Populære pakker en typosquat ofte etterligner (kort, bevisst liste - ikke et register). */
