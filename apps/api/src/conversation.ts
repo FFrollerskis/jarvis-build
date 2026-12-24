@@ -345,6 +345,11 @@ export class ConversationEngine {
     this.councilAutoLimiter = deps.councilAutoLimiter ?? new CouncilAutoTriggerLimiter(envInt("JARVIS_COUNCIL_AUTO_MAX_PER_HOUR", 3, { min: 1, max: 100 }));
   }
 
+  /** Har noen modelleverandør nøkkel/URL i det hele tatt (eierens pause teller ikke)? `/chat` skiller slik «ikke satt opp» fra en intern feil. Ingen nettverkskall. */
+  hasConfiguredModel(): boolean {
+    return this.deps.gateway.providerOverview().some((p) => p.configured);
+  }
+
   private loadPersonality(): PersonalityConfig {
     if (!this.deps.personality) return DEFAULT_PERSONALITY_CONFIG;
     try {
