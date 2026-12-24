@@ -113,7 +113,8 @@ describe("fra hvert startpunkt", () => {
     ["fullbredde skråstrek", `${TIME_TRAP} 17${char(0xff0f)}45`],
     ["fullbredde kolon", `${TIME_TRAP} 17${char(0xff1a)}45`],
     ["nullbredde foran skilletegnet", `${TIME_TRAP} 17${char(0x200b)}:45`],
-    ["nullbredde etter skilletegnet", `${TIME_TRAP} 17:${char(0x200b)}45`]
+    ["nullbredde etter skilletegnet", `${TIME_TRAP} 17:${char(0x200b)}45`],
+    ["to nullbredder på hver side", `${TIME_TRAP} 17${char(0x200b)}${char(0x200b)}:${char(0x200b)}45`]
   ])("tallrekken fortsetter også etter %s", (_name, text) => {
     expect(found(text)).toEqual([text.slice(0, 19)]);
   });
