@@ -46,7 +46,7 @@ function constantValue(name: string, read: ModuleReader): string {
 }
 
 /** Metoden en delegert modul godtar for en sti (`path === NAVN && req.method === "X"`); POST når modulen velger metode på annen måte (tabellrutene). */
-function moduleMethod(source: string, samplePath: string): RouteMethod {
+export function moduleMethod(source: string, samplePath: string): RouteMethod {
   const constName = new RegExp(`export const (\\w+)\\s*=\\s*"${escapeRegExp(samplePath)}"`).exec(source)?.[1];
   const ref = constName ?? `"${samplePath}"`;
   const match = new RegExp(`path === ${escapeRegExp(ref)} && req\\.method === "(GET|POST)"`).exec(source);

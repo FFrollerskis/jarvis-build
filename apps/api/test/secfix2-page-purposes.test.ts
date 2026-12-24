@@ -36,7 +36,8 @@ const authorizeCalls = (page: ReturnType<typeof runPage>): FetchCall[] => page.f
 const PAGES = [
   { file: "index.html", name: "chat (index.html)" },
   { file: "dashboard.html", name: "oversikt (dashboard.html)" },
-  { file: "control.html", name: "kontrollsenter (control.html)" }
+  { file: "control.html", name: "kontrollsenter (control.html)" },
+  { file: "owner.html", name: "eierflaten (owner.html, WP-UI1)" }
 ] as const;
 
 describe("sidene som logger inn ber om formålet `session` og signerer akkurat den meldingen", () => {
@@ -116,8 +117,8 @@ describe("taleflaten (voice.html) ber om formålet `voice_session`, aldri `sessi
 
 describe("de servede sidene: hvem som har de delte nøkkelskriptene", () => {
   const HAS = (html: string): boolean => /const JarvisDeviceKey\s*=/.test(html) && /const JarvisDeviceProof\s*=/.test(html);
-  it("chat, oversikt, kontrollsenter og tale har begge skriptene nøyaktig én gang, og plassholderen er borte", () => {
-    for (const file of ["index.html", "dashboard.html", "control.html", "voice.html"]) {
+  it("chat, oversikt, kontrollsenter, tale og eierflaten har begge skriptene nøyaktig én gang, og plassholderen er borte", () => {
+    for (const file of ["index.html", "dashboard.html", "control.html", "voice.html", "owner.html"]) {
       const html = served(file);
       expect(HAS(html), file).toBe(true);
       expect((html.match(/const JarvisDeviceKey\s*=/g) ?? []).length, file).toBe(1);
@@ -132,8 +133,8 @@ describe("de servede sidene: hvem som har de delte nøkkelskriptene", () => {
     expect(html).not.toContain(PLACEHOLDER);
     expect(readFileSync(`${WEB_DIR}command.html`, "utf8")).not.toContain(PLACEHOLDER);
   });
-  it("kildefilene: plassholderen står i de fire sidene som bærer nøkkelen, nøyaktig én gang hver", () => {
-    for (const file of ["index.html", "dashboard.html", "control.html", "voice.html"]) {
+  it("kildefilene: plassholderen står i de fem sidene som bærer nøkkelen (WP-UI1: også owner.html), nøyaktig én gang hver", () => {
+    for (const file of ["index.html", "dashboard.html", "control.html", "voice.html", "owner.html"]) {
       expect((readFileSync(`${WEB_DIR}${file}`, "utf8").split(PLACEHOLDER).length - 1), file).toBe(1);
     }
   });

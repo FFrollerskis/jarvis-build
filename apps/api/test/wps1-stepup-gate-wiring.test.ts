@@ -283,6 +283,9 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
   const PERSONAL_WIRING = "apps/api/src/personal-wiring.ts";
   // WP-MC1a fiks-runde 1 (B-M2): OIDC-innloggingen er den femte gruppen (`oidc_identity_links`) og er koblet på nøyaktig samme måte som de fire eldre (`stepUpGate.env`, aldri rått prosessmiljø).
   const OIDC_WIRING = "apps/api/src/oidc-wiring.ts";
+  // WP-UI1 (UI1a): eier-flaten er den sjette gruppen (`owner_ui`) og er koblet på nøyaktig samme måte (`stepUpGate.env`, aldri rått prosessmiljø); parser og wiring nevner aldri `process`.
+  const OWNER_UI_WIRING = "apps/api/src/owner-ui/wiring.ts";
+  const OWNER_UI_FLAGS = "apps/api/src/owner-ui/flags.ts";
   const RULES: GateRules = {
     guardedCalls: {
       growthWriteConfigFromEnv: { [MAIN]: 1 },
@@ -294,7 +297,9 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       createSituationSignalsWiring: { [MAIN]: 1 },
       createPersonalWiring: { [MAIN]: 1 },
       personalFlagOn: { [PERSONAL_WIRING]: "some" },
-      buildOidcWiring: { [MAIN]: 1 }
+      buildOidcWiring: { [MAIN]: 1 },
+      createOwnerUiWiring: { [MAIN]: 1 },
+      parseOwnerUiFlags: { [OWNER_UI_WIRING]: 1 }
     },
     envArgs: [
       { fn: "growthWriteConfigFromEnv", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
@@ -302,13 +307,15 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       { fn: "createSituationSignalsWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
       { fn: "createPersonalWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
       { fn: "buildOidcWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
+      { fn: "createOwnerUiWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
+      { fn: "parseOwnerUiFlags", file: OWNER_UI_WIRING, position: "arg0", allowed: ["options.env"] },
       { fn: "parseCommsConfig", file: COMMS_WIRING, position: "arg0", allowed: ["input.env"] },
       { fn: "situationFlagsFromEnv", file: SITUATION_WIRING, position: "arg0", allowed: ["deps.env"] },
       { fn: "parseGrowthWritePlatforms", file: "modules/growth/src/write/config.ts", position: "arg0", allowed: ['env["JARVIS_GROWTH_WRITE_PLATFORMS"]'] },
       { fn: "situationFlagOn", file: "modules/situations/src/flags.ts", position: "arg0", allowed: ["env"] },
       { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] }
     ],
-    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING],
+    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING],
     gateFunction: "applyStepUpBindingGate",
     gateFile: MAIN,
     boundFlagNames: new Set(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)))
@@ -470,6 +477,35 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
     expect(scanSource(OIDC_WIRING, read(OIDC_WIRING), RULES).violations).toEqual([]);
   });
 
+  it("WP-UI1 (UI1a): `createOwnerUiWiring({ env: process.env, ... })` feller analysen både som rått miljø (L3) og som feil opprinnelse (L2); kun gatet miljø passerer, og et kall med annen kilde feller også", () => {
+    const found = withFile(MAIN, mutate(MAIN, "createOwnerUiWiring({ env: stepUpGate.env,", "createOwnerUiWiring({ env: process.env,"));
+    expect(found.some((v) => v.includes("[L3]") && v.includes("createOwnerUiWiring")), found.join("\n")).toBe(true);
+    expect(found.some((v) => v.includes("[L2]") && v.includes("createOwnerUiWiring"))).toBe(true);
+    expect(withFile(MAIN, mutate(MAIN, "createOwnerUiWiring({ env: stepUpGate.env,", "createOwnerUiWiring({ env: {},")).some((v) => v.includes("[L2]") && v.includes("createOwnerUiWiring"))).toBe(true);
+    // flaggparseren i wiringfilen får kun `options.env`
+    expect(withFile(OWNER_UI_WIRING, mutate(OWNER_UI_WIRING, "parseOwnerUiFlags(options.env)", "parseOwnerUiFlags({})")).some((v) => v.includes("[L2]") && v.includes("parseOwnerUiFlags"))).toBe(true);
+  });
+
+  it("WP-UI1 (UI1a, L5): createOwnerUiWiring og parseOwnerUiFlags har et OBLIGATORISK første parameter uten standardverdi, og begge filene er med i listen over filer som aldri nevner `process`", () => {
+    for (const replacement of [
+      "export function createOwnerUiWiring(options: OwnerUiWiringOptions = { env: process.env } as never): OwnerUiWiring {",
+      "export function createOwnerUiWiring(options: OwnerUiWiringOptions = {} as never): OwnerUiWiring {",
+      "export function createOwnerUiWiring(options?: OwnerUiWiringOptions): OwnerUiWiring {"
+    ]) {
+      expect(withFile(OWNER_UI_WIRING, mutate(OWNER_UI_WIRING, "export function createOwnerUiWiring(options: OwnerUiWiringOptions): OwnerUiWiring {", replacement)).some((v) => v.includes("[L5]")), replacement).toBe(true);
+    }
+    for (const replacement of [
+      "export function parseOwnerUiFlags(env: Readonly<Record<string, string | undefined>> = {}): OwnerUiFlags {",
+      "export function parseOwnerUiFlags(env?: Readonly<Record<string, string | undefined>>): OwnerUiFlags {"
+    ]) {
+      expect(withFile(OWNER_UI_FLAGS, mutate(OWNER_UI_FLAGS, "export function parseOwnerUiFlags(env: Readonly<Record<string, string | undefined>>): OwnerUiFlags {", replacement)).some((v) => v.includes("[L5]")), replacement).toBe(true);
+    }
+    for (const file of [OWNER_UI_FLAGS, OWNER_UI_WIRING]) {
+      expect(RULES.envFreeFiles).toContain(file);
+      expect(scanSource(file, read(file), RULES).violations, file).toEqual([]);
+    }
+  });
+
   it("L4: en `process`-referanse i en parser-/wiringfil er et brudd, også uten et kall (`const p = process.pid`)", () => {
     for (const file of RULES.envFreeFiles) expect(violations(file, "export const __x = process.pid;").some((v) => v.includes("[L4]")), file).toBe(true);
     expect(violations(PERSONAL_WIRING, 'import { env } from "node:process";\nexport const __x = 1;').some((v) => v.includes("[L4]"))).toBe(true);
@@ -519,14 +555,17 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       "const personal = createPersonalWiring({ env: stepUpGate.env, pool } as never);",
       "const situationSignals = createSituationSignalsWiring({ env: stepUpGate.env, pool } as never);",
       "const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool } as never);",
-      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring];"
+      "const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: null });",
+      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring, ownerUi];"
     ].join("\n");
     expect(violations(MAIN, clean)).toEqual([]);
   });
 
-  it("registeret og analysen deler flaggnavn: alle 15 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1) er under L7, og ingen annen konstant er med", () => {
+  it("registeret og analysen deler flaggnavn: alle 17 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1) er under L7, og ingen annen konstant er med", () => {
     expect([...RULES.boundFlagNames].sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)).sort());
-    expect(RULES.boundFlagNames.size).toBe(15);
+    expect(RULES.boundFlagNames.size).toBe(17);
     expect(RULES.boundFlagNames.has("JARVIS_OIDC")).toBe(true);
+    expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI")).toBe(true);
+    expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI_SURFACES")).toBe(true);
   });
 });

@@ -22,9 +22,9 @@ import { analyzeFlowFile } from "../support/flow-file-rules.ts";
  * (tunge), så vakten under leser dem som syntakstrær (`test/support/flow-file-rules.ts`).
  */
 const PINNED = {
-  totalRows: 78,
+  totalRows: 79,
   /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
-  rowsDigest: "e352effeb7c1dd7f7cc46298dec220064496df3bbb623eeca606e6467c04ff9a",
+  rowsDigest: "f09f35a4e29e22dfc85f0e92d4206df58a05ef55bb54e6a62ffd93ff2cc9c343",
   /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
   plannedMax: 68,
   /** P1-flyter som fortsatt er `planned` (nøyaktig). */
@@ -32,7 +32,7 @@ const PINNED = {
   /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
   /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
-  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "EV-02", "PO-02", "PO-05", "XX-01"],
+  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "EV-02", "PO-02", "PO-05", "UI-04", "XX-01"],
   /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
   noTenantProbeIds: ["EV-02", "EV-03", "EV-04", "MC-09", "OP-01", "OP-03", "OP-06", "OP-14", "OP-15", "UI-02", "VO-02", "XX-01", "XX-02", "XX-04"],
   noNegativeIds: ["BZ-01", "CO-03", "CO-07", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],
@@ -80,7 +80,7 @@ const byStatus = (status: FlowRow["status"]): FlowRow[] => rows.filter((r) => r.
 const idsOf = (list: readonly FlowRow[]): string[] => list.map((r) => r.id).sort();
 
 describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)", () => {
-  it("matrisen er lukket: 78 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
+  it("matrisen er lukket: 79 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
     expect(rows).toHaveLength(PINNED.totalRows);
     const lines = rows.map((r) => `${r.id}|${r.priority}|${r.classD ? "D" : "-"}|${r.negative ? "N" : "-"}|${r.tenantProbe ? "T" : "-"}`).sort();
     const digest = createHash("sha256").update(lines.join("\n")).digest("hex");

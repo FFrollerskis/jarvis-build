@@ -94,6 +94,7 @@
     { "route": "POST /vision/capture/pending", "class": "effect", "file": "apps/api/src/vision-routes.ts", "why": "Enhetens hentepunkt for opptaksoppdrag: med bremsen på leveres ingen oppdrag til enheten (opptakskøen i databasen står urørt og leveres når bremsen er av)." },
     { "route": "POST /vision/capture/upload", "class": "effect", "file": "apps/api/src/vision-routes.ts", "why": "Opplasting av bilde som lagres og sendes til modellen (klassifisering): lagring og modellkall er effekter utenfor databasen." },
 
+    { "route": "POST /owner/surfaces", "class": "read", "file": "apps/api/src/server.ts", "why": "Eier-flatens katalog (WP-UI1 UI1a): leser kun den bygde flatelisten og kill switch-tilstanden (lockdown); skriver ingenting. Bremses ikke: katalogen må kunne leses under nødbrems, det er skrivingene flaten viser som skjerpes." },
     { "route": "POST /situations/signals/subscriptions/list", "class": "read", "file": "apps/api/src/situation-signal-routes.ts", "why": "Lister abonnement." },
     { "route": "POST /situations/signals/status", "class": "read", "file": "apps/api/src/situation-signal-routes.ts", "why": "Leser status for situasjonssignaler (owner_read); skriver ingenting." },
     { "route": "POST /situations/signals/log", "class": "read", "file": "apps/api/src/situation-signal-routes.ts", "why": "Leser signalloggen (owner_read); skriver ingenting." },
@@ -272,6 +273,7 @@
     "POST /recovery/contact/cancel": "anonym",
     "POST /owner/memory-data": "eier+step-up",
     "POST /owner/identity-links": "eier+step-up",
+    "POST /owner/surfaces": "eier",
     "POST /vision/cameras/list": "eier",
     "POST /vision/status": "eier",
     "POST /vision/last-seen": "eier",
