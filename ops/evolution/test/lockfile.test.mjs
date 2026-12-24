@@ -357,6 +357,9 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
     const [finding] = compare(base(), more).findings;
     expect(finding.detail).toContain('"b", "c0", "c1", "c2", "c3" (og 2 til)');
     expect(finding.detail).not.toContain('"c4"');
+    const detailFor = (peers) => compare(base(), base({}, { "a@1.0.0": { peerDependencies: peers } })).findings[0].detail;
+    expect(detailFor(["b", "c0", "c1", "c2", "c3", "c4"])).toContain('"c3" (og 1 til)');
+    expect(detailFor(["b", "c0", "c1", "c2", "c3"])).not.toContain("(og");
     expect(codes(compare(base(), lockWith([...PKGS, "a@2.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "a@2.0.0": {}, "b@1.0.0": {} }, { "a@2.0.0": { peerDependencies: ["b"] } })))).toEqual([]);
   });
   it("en ny snapshot-nøkkel (oppdiktet peer-suffiks) for en uendret pakkeversjon får et nytt avhengighetsnavn", () => {

@@ -41,8 +41,13 @@ describe("parsePackageJson: samme avgjørelse som zod-skjemaet", () => {
       const text = JSON.stringify(doc) ?? "undefined";
       const input = doc === undefined ? undefined : JSON.parse(text);
       const want = accepts(() => Before.parse(input));
-      expect(accepts(() => parsePackageJson(input)), text).toBe(want);
-      if (!want) rejected++;
+      let error: unknown;
+      expect(accepts(() => { try { return parsePackageJson(input); } catch (err) { error = err; throw err; } }), text).toBe(want);
+      if (!want) {
+        rejected++;
+        // Avvisningen er alltid den navngitte feilen, aldri en tilfeldig TypeError fra en sjekk som er hoppet over.
+        expect(error, text).toBeInstanceOf(PackageJsonShapeError);
+      }
     }
     expect(documents.length).toBeGreaterThan(200);
     expect(rejected).toBeGreaterThan(50);
