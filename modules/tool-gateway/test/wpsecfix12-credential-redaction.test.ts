@@ -432,13 +432,25 @@ describe("R4: heuristiske funn i fritekst", () => {
     expect(redact(text)).toBe(text);
   });
 
-  // Et navnefunn som beholdes, stopper ved første blank: resten av det grupperte nummeret (eller en kode) hører med.
+  // Et funn som beholdes, stopper ved første blank: resten av det grupperte nummeret (eller en kode) hører med.
   it.each([
     [`password=Kundekort-${CARD.join(" ")}`, "password=[REDACTED:named_secret]"],
     [`password=Kundekort-${CARD.join(" ")} takk`, "password=[REDACTED:named_secret] takk"],
     [`passord er Kundekort-${CARD.join(" ")}.`, "passord er [REDACTED:spoken_password]."],
-    [`A_KEY=Kundekort-${CARD.join(" ")}`, "A_KEY=[REDACTED:named_secret]"]
+    [`A_KEY=Kundekort-${CARD.join(" ")}`, "A_KEY=[REDACTED:named_secret]"],
+    [`pin er ${CARD.join(" ")}`, "pin er [REDACTED:spoken_code]"],
+    [`bankid-kode er ${CARD.join(" ")} takk`, "bankid-kode er [REDACTED:spoken_code] takk"],
+    [`Authorization: Basic ${CARD.join(" ")}`, "Authorization: Basic [REDACTED:authorization_header]"],
+    [`AccountKey=${SECRET}-${CARD.join(" ")}`, "AccountKey=[REDACTED:azure_key]"]
   ])("et nummer som fortsetter etter en beholdt verdi tas med: %s", (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+
+  it.each([
+    [`pin er 4111 1111 1111 1112`, "pin er [REDACTED:spoken_code] 1111 1111 1112"],
+    [`pin er 4821 24.12.2026 kl 10`, "pin er [REDACTED:spoken_code] 24.12.2026 kl 10"],
+    [`Authorization: Basic ${SECRET} 1234 5678`, "Authorization: Basic [REDACTED:authorization_header] 1234 5678"]
+  ])("tall etter et annet beholdt funn står når de ikke er et funn: %s", (text, expected) => {
     expect(redact(text)).toBe(expected);
   });
 

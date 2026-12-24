@@ -216,11 +216,11 @@ function keptSpan(text: string, span: SecretSpan): boolean {
   return looksLikeSecret(text.slice(span.start, span.end));
 }
 
-/** Et kortnummer skrevet i grupper kan fortsette etter verdien navnefunnet tok: så langt leses det videre (19 sifre med skilletegn). */
+/** Et kortnummer skrevet i grupper kan fortsette etter verdien et funn tok: så langt leses det videre (19 sifre med skilletegn). */
 const FORM_SCAN_AHEAD = 40;
 
 /**
- * Funn som ikke er navnebaserte (kortnummer, koder …) og starter inne i et navnebasert funn. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av navnefunnet, så de søkes i verdien alene.
+ * Funn som ikke er navnebaserte (kortnummer, koder …) og starter inne i et annet funn. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av det første funnet, så de søkes fra verdiens start for seg.
  */
 function formFindings(text: string, span: SecretSpan): SecretSpan[] {
   const window = text.slice(span.start, span.end + FORM_SCAN_AHEAD);
@@ -231,11 +231,10 @@ function formFindings(text: string, span: SecretSpan): SecretSpan[] {
 }
 
 /**
- * Formbaserte funn som starter i et navnefunn tas alltid med: navnefunnet stopper ved første blank, så et gruppert kortnummer fortsetter etter det (overlapp slås sammen). Et navnefunn som ikke ser ut som en hemmelighet forkastes,
+ * Formbaserte funn som starter i et funn tas alltid med: funnet stopper ved første blank, så et gruppert kortnummer fortsetter etter det (overlapp slås sammen). Et navnefunn som ikke ser ut som en hemmelighet forkastes,
  * men ikke når det dekker et slikt funn: da beholdes hele verdien.
  */
 function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
-  if (!HEURISTIC_KINDS.includes(span.kind)) return [span];
   const forms = formFindings(text, span);
   return forms.length > 0 || keptSpan(text, span) ? [span, ...forms] : [];
 }
