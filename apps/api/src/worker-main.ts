@@ -275,6 +275,10 @@ const policy = new PolicyGateway({
   ...authorityV2.policy,
   ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
 });
+// WP-SECFIX8 (H4): samme finanslås som api - en bakgrunnsjobb som vinner kø-racet i workeren skal ikke nå finansverktøy mot en skymodell (samme flagg, samme parser, samme lokalitetsregel).
+// Leses her, før hemmelighetskjeden: kilde-vaktene krever at ingenting annet står mellom den og `ToolGateway`-konstruksjonen.
+const restrictedContextGuard = parseRestrictedContextGuard(process.env);
+console.log(JSON.stringify({ msg: "restricted_context_guard", enabled: restrictedContextGuard.enabled }));
 // D-181 (BLOCKER B1, D184): hoistet til en NAVNGITT konstant (var tidligere
 // inline i ToolGateway-konstruksjonen) slik at NØYAKTIG SAMME
 // `SecretProvider`-instans også kan injiseres i `WatchdogEmergencyAlertSink`
@@ -298,9 +302,6 @@ const baseToolSecretProvider = new FallbackSecretProvider(
 const githubAuth = createGitHubAuth({ secrets: baseToolSecretProvider, env: process.env });
 // WP-SECFIX3 (L1 b): samme revokasjonsbevisste leser som i api - en tilbakekalt ref leser som fraværende også her (fail-closed); den interne forretnings-tokenen er unntatt (selvgjenoppretting).
 const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
-// WP-SECFIX8 (H4): samme finanslås som api - en bakgrunnsjobb som vinner kø-racet i workeren skal ikke nå finansverktøy mot en skymodell (samme flagg, samme parser, samme lokalitetsregel).
-const restrictedContextGuard = parseRestrictedContextGuard(process.env);
-console.log(JSON.stringify({ msg: "restricted_context_guard", enabled: restrictedContextGuard.enabled }));
 // Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity); varsleren bindes rett under.
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
   // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
