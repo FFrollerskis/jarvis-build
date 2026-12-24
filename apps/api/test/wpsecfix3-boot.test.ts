@@ -18,7 +18,8 @@ import { PgTaskQueue } from "@jarvis/tasks";
  * flytest som gjenskaper koblingen med de samme fabrikkene; her feiler testene når koblingen fjernes. Eieren (enrollert enhet, signert grant) frys/tilbakekaller via den EKTE ruten `POST /executive/mutate` (executive -> nøstet
  * owner_controls -> `createOwnerControlsService(..., ownerControlTargetResolvers(...))` slik `main.ts` kobler det).
  *   1. api: målvurderingene (register-id oversettes, alias, ukjent mål og eierverktøyet avvises uten skriving, ukjent ref avvises), og tilbakekall av en SEKUNDÆR ref stopper et ekte verktøykall (`/infra/cloud/read`).
- *   2. direkte leser: en webhook-hemmelighet leses rått av en rute (`/webhooks/stripe`), ikke av gatewayen. Et tilbakekall gir 503 (leses som fraværende), gjenoppretting åpner igjen.
+ *   2. direkte leser: en webhook-hemmelighet leses rått av en rute (`/webhooks/stripe`), ikke av gatewayen. Finans-webhookenes avslag er ensartet utad (WP-SECFIX6: samme svar for alle årsaker), så beviset er årsakskoden i api-loggen, bundet til
+ *      forespørsels-id: `credential_rejected` før tilbakekallet (hemmeligheten leses, signaturen avvises), `not_configured` etter (leses som fraværende) og `credential_rejected` igjen etter gjenoppretting.
  *   3. worker: en ekte kodejobb i den KJØRENDE worker-prosessen stoppes av et tilbakekall eller en frys som api-prosessen skrev, uten omstart: modellnøkkelen, en SEKUNDÆR ref i GitHub-connectoren og frossen `github`. Sandboxen
  *      finnes ikke (ingen jobbrunner er konfigurert), så en jobb som slipper gjennom alle sjekkene ender i den lukkede feilen fra runneren: det er den positive kontrollen.
  * IKKE dekket her (ærlig): workerens egen ToolGateway og lesere har ingen HTTP-flate (omslaget der er kun festet av kildepinner), gatewayens egen leser i api (den egne gruppesjekken stopper først), bekreftelsesveien i gatewayen, en ekte
@@ -152,9 +153,18 @@ async function cloudRead(baseUrl: string): Promise<Reply> {
   return post(baseUrl, "/infra/cloud/read", { grant_token: await mintGrant(baseUrl), provider: "cloudflare", action: "check_token" });
 }
 
-/** Den ekte webhook-ruten. Hemmeligheten leses rått av ruten (ikke av gatewayen); en ugyldig signatur gir 400 når hemmeligheten finnes og 503 når den leses som fraværende. */
+/** Den ekte webhook-ruten. Hemmeligheten leses rått av ruten (ikke av gatewayen); en avvist forespørsel gir ALLTID 400 `invalid_signature` utad, og årsaken (avvist signatur eller hemmelighet som leses som fraværende) står kun i loggen. */
 async function stripeWebhook(baseUrl: string): Promise<Reply> {
   return post(baseUrl, "/webhooks/stripe", { id: "evt_boot", object: "event", type: "ping" }, { "stripe-signature": "t=1,v1=00" });
+}
+
+/** Årsakskoden api-prosessen logget for akkurat denne avviste forespørselen (`finance_webhook_refused`, funnet på forespørsels-id-en i svaret). Loggen kommer asynkront, så linjen ventes inn. */
+async function refusalReason(api: Proc, reply: Reply): Promise<string> {
+  const requestId = String(reply.body["request_id"]);
+  const find = (): string | undefined => api.getLog().split("\n").find((l) => l.includes('"msg":"finance_webhook_refused"') && l.includes(`"request_id":"${requestId}"`));
+  await waitFor(() => find() !== undefined, 15_000, `loggen for den avviste forespørselen ${requestId}`, api.getLog);
+  const entry = JSON.parse(find() ?? "{}") as { provider?: string; reason?: string };
+  return `${String(entry.provider)}:${String(entry.reason)}`;
 }
 
 async function stateRows(): Promise<string[]> {
@@ -286,24 +296,28 @@ describe("WP-SECFIX3 boot: ekte main.ts og worker-main.ts som egne prosesser mot
     expect(await stateRows()).toEqual([]);
   }, 400_000);
 
-  it("direkte leser: en webhook-hemmelighet som ruten leser rått leses som fraværende etter tilbakekall (503), og gjenoppretting åpner igjen", async () => {
-    // positiv kontroll: hemmeligheten finnes og leses (ugyldig signatur gir 400, ikke 503)
+  it("direkte leser: en webhook-hemmelighet som ruten leser rått leses som fraværende etter tilbakekall (loggens årsakskode, samme svar utad), og gjenoppretting åpner igjen", async () => {
+    // positiv kontroll: hemmeligheten finnes og leses, så den ugyldige signaturen er årsaken til avslaget
     const open = await stripeWebhook(baseUrl);
     expect(open.status).toBe(400);
     expect(open.body["error"]).toBe("invalid_signature");
+    expect(await refusalReason(api, open)).toBe("stripe:credential_rejected");
 
     const revoked = await mutate(baseUrl, "revoke_credential", { credential_ref: "JARVIS_STRIPE_WEBHOOK_SECRET", reason: "boot" });
     expect(revoked.status).toBe(200);
     expect(await stateRows()).toContain("credential_revocation/JARVIS_STRIPE_WEBHOOK_SECRET");
 
+    // samme forespørsel etter tilbakekallet: samme svar utad, men ruten leser hemmeligheten som fraværende (tilbakekallet virker)
     const closed = await stripeWebhook(baseUrl);
-    expect(closed.status).toBe(503);
-    expect(closed.body["error"]).toBe("not_configured");
+    expect(closed.status).toBe(open.status);
+    expect(closed.body["error"]).toBe(open.body["error"]);
+    expect(await refusalReason(api, closed)).toBe("stripe:not_configured");
 
     expect((await mutate(baseUrl, "restore_credential", { credential_ref: "JARVIS_STRIPE_WEBHOOK_SECRET" })).status).toBe(200);
     const reopened = await stripeWebhook(baseUrl);
     expect(reopened.status).toBe(400);
     expect(reopened.body["error"]).toBe("invalid_signature");
+    expect(await refusalReason(api, reopened)).toBe("stripe:credential_rejected");
     expect(await stateRows()).toEqual([]);
   }, 400_000);
 
