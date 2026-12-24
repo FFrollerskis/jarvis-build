@@ -106,7 +106,7 @@ Migrasjon `304_messages_provenance.sql` (additiv, forover-kun): `messages.tainte
 Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» etter grensen.
 
 **Hva grensen IKKE fjerner** (beslutning: bare taint-arven, ikke begrensning av data):
-- `restricted`-låsen (WP-N1) og følsomheten: de regnes «som om grensen ikke fantes» (rader bak grensen som ville låst turen, låser den fortsatt, og da brukes ingen sky-variant). Minneuttrekket (`EXTRACT`) får det samme minstenivået: radene bak grensen blant de fire siste før meldingen klassifiseres (merket teller med vakten på), men sendes aldri med; kan de ikke leses, går uttrekket til lokal modell,
+- `restricted`-låsen (WP-N1) og følsomheten: de regnes «som om grensen ikke fantes» (rader bak grensen som ville låst turen, låser den fortsatt, og da brukes ingen sky-variant). Minneuttrekket (`EXTRACT`) får det samme minstenivået: av de fire siste radene før meldingen (med eller uten grense) klassifiseres dem uttrekket ikke får se i sin helhet (bak grensen, merkede rader med vakten på, svar bygget på ubetrodd innhold, rader over 400 tegn); en merket rad med vakten på gir `SECRET_RESTRICTED`. Radene sendes aldri med; kan de ikke leses, går uttrekket til lokal modell. Med vakten på venter uttrekket dessuten til turen er ferdig og arver turens lås (en tur som feiler, regnes som låst),
 - langtidsminnet: fakta, profil, kommende forpliktelser, sammendrag, episoder fra andre økter og bevisst `memory.search`,
 - ventende bekreftelseskort og delegerte jobber (leveringen etter grensen er merket og gjør økten tainted igjen).
 

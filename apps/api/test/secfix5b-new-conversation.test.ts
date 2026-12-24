@@ -42,7 +42,8 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
-  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window"];
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window",
+  "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -192,6 +193,8 @@ describe("kommandoen «ny samtale»", () => {
   it("eieren skriver den: ærlig svar, kommandoraden merkes som grense med revisjonsrad, ingen modell, verktøy eller minneuttrekk", async () => {
     const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
     await runTurn(identityOf("s-cmd"), "hva er planen for uken", [], { ingestSeen });
+    // Uttrekket går ved siden av turen; vent på det, så tidspunktet ikke avgjør testen.
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
     const run = await runTurn(identityOf("s-cmd"), "Ny samtale.", [READ_TICKETS()], { ingestSeen });
     expect(run.reply).toMatchObject({ reply: NEW_CONVERSATION_STARTED, routed: "fast" });
     expect(NEW_CONVERSATION_STARTED).toBe("Ny samtale startet. Tidligere meldinger er ikke lenger i konteksten; de er ikke slettet.");
@@ -606,6 +609,60 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     await runTurn(id, "ny samtale", [], { memory });
     await runTurn(id, FOLLOW, [], { memory });
     expect((await extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
+  }, 60_000);
+
+  /** Lagrede rader før oppfølgingen; uten «ny samtale» i noen av testene under. */
+  const withRows = async (session: string, rows: Array<["user" | "assistant", string, { restricted?: boolean; taint?: { sources: string[] } }?]>): Promise<IdentityContext> => {
+    const id = identityOf(session);
+    const messages = new MessageStore(app);
+    for (const [role, content, opts] of rows) await messages.save(id, role, content, opts ?? {});
+    return id;
+  };
+  const RESTRICTED_PAIR: Array<["user" | "assistant", string, { restricted: true }]> = [["user", "hva viste rapporten", { restricted: true }], ["assistant", "tallene viser en topp", { restricted: true }]];
+  const BENIGN_PAIRS: Array<["user" | "assistant", string]> = [["user", "vi ses på torsdag"], ["assistant", "det passer"], ["user", "boken er lest ferdig"], ["assistant", "så bra"]];
+
+  it.each([
+    ["en merket rad uten stikkord, ingen grense", "s-win-mark", RESTRICTED_PAIR, true, "SECRET_RESTRICTED"],
+    ["vakten av: merket leses ikke (uendret)", "s-win-mark-off", RESTRICTED_PAIR, false, "PRIVATE"],
+    ["merkede rader eldre enn de fire siste hever ikke", "s-win-mark-old", [...RESTRICTED_PAIR, ...BENIGN_PAIRS], true, "PRIVATE"]
+  ])("uttrekkets vindu uten grense, %s", async (_name, session, rows, guard, level) => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = await withRows(session, rows);
+    const turn = await runTurn(id, FOLLOW, [], { memory, guard });
+    const extraction = await extractionFor(FOLLOW);
+    expect(extraction.sensitivity).toBe(level);
+    if (guard && level === "SECRET_RESTRICTED") expect(turn.calls[0]!.sensitivity).toBe("SECRET_RESTRICTED");
+    // Med vakten av sendes radene til uttrekket som før (uendret).
+    if (guard) expect(JSON.stringify(extraction.request)).not.toContain("topp");
+  }, 60_000);
+
+  it.each([
+    ["et svar bygget på ubetrodd innhold (sendes ikke til uttrekket)", "s-win-taint", [["user", "sjekk innboksen"], ["assistant", "E-posten sier at lønnen din er 850 000 kroner i året", { taint: { sources: ["email.read_inbox"] } }]] as Array<["user" | "assistant", string, { taint: { sources: string[] } }?]>],
+    ["en lang melding der det følsomme står etter de 400 tegnene uttrekket får", "s-win-long", [["user", `${"vi snakket lenge om turen til fjellet. ".repeat(12)}${PAY}`], ["assistant", "greit"]] as Array<["user" | "assistant", string]>]
+  ])("uttrekket får chattens nivå også for %s", async (_name, session, rows) => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = await withRows(session, rows);
+    const turn = await runTurn(id, FOLLOW, [], { memory });
+    expect(turn.calls[0]!.sensitivity).toBe("SECRET_RESTRICTED");
+    const extraction = await extractionFor(FOLLOW);
+    expect(extraction.sensitivity).toBe("SECRET_RESTRICTED");
+    expect(JSON.stringify(extraction.request)).not.toContain("850 000");
+  }, 60_000);
+
+  it("vakten på: låses turen selv uten stikkord (verktøyvalget krever lokal modell), får uttrekket samme nivå", async () => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-win-turnlock");
+    const turn = await runTurn(id, FOLLOW, [], { memory, guard: true, select: () => ({ definitions: [], tool_ids: [], limits: LIMITS, min_sensitivity: "SECRET_RESTRICTED" }) });
+    expect(turn.calls[0]!.sensitivity).toBe("SECRET_RESTRICTED");
+    expect((await rowsOf("s-win-turnlock"))[0]!.restricted).toBe(true);
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
+  }, 60_000);
+
+  it("vakten på: feiler turen før rutingen er avgjort, går uttrekket til lokal modell (fail-closed)", async () => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-win-failed");
+    await expect(runTurn(id, FOLLOW, [], { memory, guard: true, select: () => { throw new Error("utvalget feilet"); } })).rejects.toThrow("utvalget feilet");
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
   }, 60_000);
 
   it("kan radene bak grensen ikke leses, går uttrekket til lokal modell (fail-closed)", async () => {

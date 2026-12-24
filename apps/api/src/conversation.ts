@@ -198,7 +198,11 @@ export const NEW_CONVERSATION_STARTED = "Ny samtale startet. Tidligere meldinger
 export const NEW_CONVERSATION_REFUSED = "Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.";
 
 /** WP-SECFIX5b: en rad i vinduet «som om ny samtale ikke var gitt», kun til låseavgjørelsen. Radene bak grensen (`behind`) sendes aldri til en modell. */
-type LockRow = { id?: string; role: string; content: string; restricted?: boolean; behind: boolean };
+type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; behind: boolean };
+
+/** D-386: minneuttrekket får høyst så mange rader foran meldingen, og av hver høyst så mange tegn. */
+const RECENT_TURN_ROWS = 4;
+const RECENT_TURN_CHARS = 400;
 type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"]>["select"]>>;
 
 /**
@@ -395,7 +399,16 @@ export class ConversationEngine {
   ): Promise<ChatReply> {
     const scan = scanForSecrets(text);
     if (scan.findings.length === 0) {
-      return this.handleScanned(identity, text, { secretsFound: false }, onToken, signal, provider, onToolCall);
+      // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
+      let settle!: (completed: boolean) => void;
+      const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
+      try {
+        const reply = await this.handleScanned(identity, text, { secretsFound: false }, onToken, signal, provider, onToolCall, turnDone);
+        settle(true);
+        return reply;
+      } finally {
+        settle(false); // uten virkning når turen alt har meldt at den fullførte
+      }
     }
     const result = await this.handleScanned(identity, scan.text, { secretsFound: true }, onToken, signal, provider, onToolCall);
     const notice =
@@ -417,11 +430,11 @@ export class ConversationEngine {
       const withoutCurrent = at !== -1 ? rows.slice(0, at) : last && last.role === "user" && last.content === currentText ? rows.slice(0, -1) : rows;
       // Rutemerknadene Jarvis selv la bak svar (D-447, dagstak, Q-51 D) er til eieren og sendes aldri til en modell; uten stripping låste merknadene selv minneuttrekket lokalt (gjennomgang av WP-A, D-451).
       // WP-N1: med vakten på sendes ikke merkede rader (lokale svar fra låste turer) videre som kontekst til minneuttrekket. Uten vakten er listen uendret.
-      const recent = withoutCurrent.slice(-4);
+      const recent = withoutCurrent.slice(-RECENT_TURN_ROWS);
       // WP-SECFIX5 (P4c, F3-2): et assistentsvar fra en tur som bygde på ubetrodd innhold, og en jobblevering (alltid lagret merket), er DATA - aldri en kilde uttrekket kan hente «fakta om eieren» fra. De sendes aldri som siste turer.
       // (Kontroll uten flagg: den ubetrodde teksten kan ikke komme til uttrekket via historikken. Eierens egne rader følger fortsatt med.)
       const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true));
-      return (this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, 400) }));
+      return (this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, RECENT_TURN_CHARS) }));
     } catch {
       return [];
     }
@@ -440,7 +453,9 @@ export class ConversationEngine {
      * D-30: trusted verktøy-aktivitet for klienten (SSE `tool_call`/voice-status).
      * Får KUN tool_name - aldri raw arguments eller tool-result-JSON.
      */
-    onToolCall?: (toolName: string) => void
+    onToolCall?: (toolName: string) => void,
+    /** Løses når turen er over (`true` = fullført). Se `handle()`. */
+    turnDone: Promise<boolean> = Promise.resolve(true)
   ): Promise<ChatReply> {
     // Del 3: flaten (web/voice/telegram/background) styrer hvilke verktøy og skriveveier som finnes. Telegram er READ-ONLY inntil signert
     // godkjenning finnes (chat-id alene er ikke nok autoritet for skriving) - derfor ingen minneskriving fra Telegram.
@@ -469,10 +484,15 @@ export class ConversationEngine {
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
-      // WP-SECFIX5b: radene bak «ny samtale» sendes ikke til uttrekket, men nivået deres følger med (`boundaryFloor`).
-      Promise.all([recentTurns, this.boundaryFloor(identity, userMessageId)])
-        // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
-        .then(([recent_turns, min_sensitivity]) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}) }))
+      // WP-SECFIX5b: radene uttrekket ikke får se i sin helhet (bak «ny samtale», merkede, ubetrodde, avkortede) sendes ikke med, men nivået deres gjør det (`extractionFloor`).
+      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId)])
+        .then(async ([recent_turns, floor]) => {
+          // WP-N1: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata). Med vakten på venter uttrekket til turen er ferdig og får samme nivå; en tur som feilet, regnes som låst.
+          const locked = marker !== undefined && (!(await turnDone) || marker.locked);
+          const min_sensitivity = locked ? ("SECRET_RESTRICTED" as const) : floor;
+          // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
+          return this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}) });
+        })
         .catch((err: unknown) => {
           console.error(JSON.stringify({
             msg: "conversation_memory_ingest_failed",
@@ -1264,23 +1284,26 @@ export class ConversationEngine {
   private async lockRowsFor(identity: IdentityContext, contextRows: ReadonlyArray<{ message_id?: string }>): Promise<LockRow[]> {
     const all = await this.deps.messages.history(identity, 20, { acrossReset: true });
     const inContext = new Set(contextRows.map((row) => row.message_id));
-    return all.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(row.restricted === true ? { restricted: true } : {}), behind: !inContext.has(row.message_id) }));
+    return all.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(row.restricted === true ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), behind: !inContext.has(row.message_id) }));
   }
 
   /**
-   * WP-SECFIX5b: nivået minneuttrekket aldri skal klassifiseres lavere enn pga. rader bak en «ny samtale»-grense. `recent_turns` har bare rader etter grensen, så uten dette kunne en oppfølging som bygger på begrenset
-   * innhold gå til en skymodell mens chatten holder turen lokal. Vinduet er det uttrekket ville hatt uten grense (de fire siste radene før meldingen); radene bak grensen klassifiseres her og sendes ALDRI.
-   * Fail-closed: kan de ikke leses, er nivået strengest.
+   * WP-SECFIX5b: nivået minneuttrekket aldri skal klassifiseres lavere enn, av radene i vinduet foran meldingen (de samme fire som `recentTurnsBefore`, uansett om en «ny samtale»-grense ligger mellom) som uttrekket
+   * IKKE får se i sin helhet: radene bak grensen, merkede rader (vakten på), svar bygget på ubetrodd innhold og rader lengre enn utdraget. Uten dette kunne en oppfølging som bygger på slikt innhold gå til en skymodell
+   * mens chatten holder turen lokal. Det uttrekket får, klassifiserer det selv. Radene her sendes ALDRI. Fail-closed: kan de ikke leses, er nivået strengest.
    */
-  private async boundaryFloor(identity: IdentityContext, userMessageId: string): Promise<DataSensitivity | undefined> {
+  private async extractionFloor(identity: IdentityContext, userMessageId: string): Promise<DataSensitivity | undefined> {
     try {
       const rows = await this.lockRowsFor(identity, await this.deps.messages.history(identity, 20));
-      // Er meldingen ikke i vinduet, regnes bare radene bak grensen som foranliggende (strengest).
+      // Er meldingen ikke i vinduet, regnes alle radene (strengest).
       const at = rows.findIndex((row) => row.id === userMessageId);
-      const carried = (at === -1 ? rows.filter((row) => row.behind) : rows.slice(0, at)).slice(-4).filter((row) => row.behind);
-      if (carried.length === 0) return undefined;
-      const byText = classifyContentSensitivity({ texts: carried.map((row) => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content)) }).sensitivity;
-      return this.deps.restrictedContextGuard === true && carried.some((row) => row.restricted === true) ? maxSensitivity(byText, "SECRET_RESTRICTED") : byText;
+      const before = at === -1 ? rows : rows.slice(Math.max(0, at - RECENT_TURN_ROWS), at);
+      const guardOn = this.deps.restrictedContextGuard === true;
+      const textOf = (row: LockRow): string => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content);
+      const unseen = before.filter((row) => row.behind || (guardOn && row.restricted === true) || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      if (unseen.length === 0) return undefined;
+      if (guardOn && unseen.some((row) => row.restricted === true)) return "SECRET_RESTRICTED";
+      return classifyContentSensitivity({ texts: unseen.map(textOf) }).sensitivity;
     } catch {
       return "SECRET_RESTRICTED";
     }
