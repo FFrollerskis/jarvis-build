@@ -51,7 +51,7 @@ Produksjonsfabrikken finnes i to former. `productionConnectorDefinitions()` på 
 | `rate_limit_per_minute` per handling | 10 / 30 / 5 | 1 000 000 | kittet gjør hundrevis av kall mot samme handling |
 | Falsk GitHub: `Retry-After` på 429/500 | (leverandøren) | `0` | transporten leser headeren som sekunder x 1000 og venter da 0 ms; uten headeren ville dens egen reservetid (0,5 s + 1 s) overskredet den skalerte 1 s-fristen og gjort hver 429/500 til et tidsavbrudd - en artefakt av skaleringen, ikke av produksjonskoden. Ukjent hvordan en ekte leverandør formaterer headeren (`NOT VERIFIED`) |
 | Falsk Cloudflare: `Retry-After` på 429/5xx | (leverandøren) | `0.001` | samme grunn; transporten bruker reservetiden når headeren ikke er et positivt tall, så verdien er satt til 1 ms og ikke `0` |
-| Cloudflare-oppskriften: `auth_strength` for ALLE identiteter | følger den enkelte økten | `signed` | skrivehandlingene har `step_up_required`; med `signed` utøves step-up-sperren aldri, og `proven` for Cloudflare dekker derfor IKKE step-up (heller ikke nektelsen av en for svak økt). GitHub-oppskriften kjører med `active` |
+| GitHub- og Cloudflare-oppskriften: `auth_strength` for ALLE identiteter | følger den enkelte økten | `signed` | Cloudflares skrivehandlinger og `github.delete_branch` (siden WP-SECFIX6) har `step_up_required`; med `signed` utøves step-up-sperren aldri av kittet, og `proven` dekker derfor IKKE step-up for noen av de to (heller ikke nektelsen av en for svak økt). For GitHub viser en egen test (`bridge-safety.test.ts`) at en `active` økt nektes `delete_branch` uten leverandørkall |
 
 De to første radene beregnes av broen ved å sammenligne mot produksjonsfabrikken; de tre siste er SELVRAPPORTERT av verdenen (`ProviderWorld.deviations`) og oppskriften (`BridgeRecipe.deviations`) og settes inn i `bridge.deviations` i den rekkefølgen (skalert felt, verdenens, oppskriftens). Broen kan ikke oppdage et avvik en ny verden eller oppskrift utelater; nye verdener og oppskrifter må selv oppgi sine.
 
@@ -310,7 +310,7 @@ I2a bygger mekanismen og tabellen, aldri verdien. Alt under krever at eieren åp
 - Cloudflare-verdenen mangler e-postmaskering; workflow-handlingene i GitHub-verdenen har ingen tilstand (§3.3).
 - Gjeld: journalen føres manuelt, auth-vinduet er 7 døgn mens journalen er 30, tersklene er grove (§6.2).
 - `proven` gjelder to connectorer og to moduser, og ingen av dem har dom bedre enn `gaps` (§4).
-- Avvik fra produksjon (§2.3): de skalerte feltene beregnes av broen, men verdenens og oppskriftens avvik er selvrapportert; Cloudflare-`proven` dekker ikke step-up (alle identiteter kjører `signed`).
+- Avvik fra produksjon (§2.3): de skalerte feltene beregnes av broen, men verdenens og oppskriftens avvik er selvrapportert; GitHub- og Cloudflare-`proven` dekker ikke step-up (alle identiteter kjører `signed`).
 
 ## 9. Verifisering og rollback
 

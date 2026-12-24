@@ -69,7 +69,7 @@ export const identities = {
   delegated_approved: { tenant_id: TENANT_A, person_id: OWNER, delegated: true, approved: true }
 } as const satisfies Record<string, AdapterIdentity>;
 
-/** `authStrength` er `active` som standard; en connector med `step_up_required` (Cloudflare) kjører med `signed` (enhetssignert økt, kanal `api` = eier-kanal) for alle identitetene. */
+/** `authStrength` er `active` som standard; en connector med `step_up_required` på noen handlinger (GitHub, Cloudflare) kjører med `signed` (enhetssignert økt, kanal `api` = eier-kanal) for alle identitetene. */
 export function toIdentityContext(identity: AdapterIdentity, authStrength: "active" | "signed" = "active"): IdentityContext {
   return {
     person_id: identity.person_id, tenant_id: identity.tenant_id, memory_space_id: "personal", session_id: "sess-i2a", device_id: "dev-i2a", channel: "api", auth_strength: authStrength,
