@@ -215,9 +215,10 @@ describe("D-357: et invalidert faktum kan læres på nytt (gjenoppliving, ikke e
         add.memory_item_id
       ])
     );
+    // WP-SECFIX5: en trukket tekst erstattes aldri som «superseded» (den ville blitt vist som «tidligere»); begge radene står i historikken, merket trukket.
     expect(versions.rows).toEqual([
       { change_kind: "invalidated", content: "Original sannhet chi1." },
-      { change_kind: "superseded", content: "Original sannhet chi1." }
+      { change_kind: "invalidated", content: "Original sannhet chi1." }
     ]);
   });
 });

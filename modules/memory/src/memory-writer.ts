@@ -466,12 +466,17 @@ export class MemoryWriter {
       // (active/quarantined) beholder sin EKSISTERENDE status UENDRET her - en vanlig oppdatering av et quarantined faktum forfremmer det ALDRI stille til
       // active (§"aldri automatisk" i `promoteFromQuarantine()` sin klassekommentar gjelder identisk for denne grenen, ikke bare den eksplisitte godkjenningsveien).
       const newStatus = row.status === "invalidated" || trustedOverride ? "active" : row.status;
-      // Identisk innhold (eieren bekrefter) er ingen motstrid.
-      const conflict = sameContent ? false : (candidate.contradicts_existing ?? true);
+      // Bare en AKTIV rad er en gjeldende sannhet som kan motsies: å overstyre en karantenert, avvist eller trukket rad er ingen motstrid, og heller ikke identisk innhold.
+      const conflict = row.status !== "active" || sameContent ? false : (candidate.contradicts_existing ?? true);
 
-      // Versjoner den gamle sannheten (bitemporalt: gyldig til nå), oppdater itemet. En trukket verdi som ikke allerede står slik i historikken (eierens avvisning),
-      // skrives som `invalidated`, så den fortsatt er kjent som avvist etter at raden har fått ny verdi.
-      const changeKind = row.status === "invalidated" && !isWithdrawn(row.content) ? "invalidated" : "superseded";
+      // Versjoner den gamle teksten (bitemporalt: gyldig til nå). Gjenfinningen viser bare `superseded` («tidligere: …», tidssøk). Teksten i en avvist eller trukket rad, og en karantenert tekst eieren overstyrer, er
+      // `invalidated` (den kommer da heller ikke tilbake fra en usikker kilde). Et karantenert forslag som byttes ut av et annet var aldri eierens og er ikke avvist: `conflict`.
+      // Unntaket er en trukket tekst eieren selv sier på nytt: står den alt som trukket i historikken, er kopien `superseded`.
+      const changeKind = row.status === "active"
+        ? "superseded"
+        : row.status === "quarantined"
+          ? (!trustedOverride ? "conflict" : sameContent ? "superseded" : "invalidated")
+          : (sameContent && isWithdrawn(row.content) ? "superseded" : "invalidated");
       await client.query(
         `INSERT INTO memory_versions
            (memory_item_id, tenant_id, space, version, subject, content, valid_from, valid_to, change_kind)
