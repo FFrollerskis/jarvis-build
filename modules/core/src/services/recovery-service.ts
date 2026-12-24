@@ -132,12 +132,16 @@ const OPEN_SQL = `SELECT recovery_id, initiated_via, (contact_confirmed_at IS NO
  * person-id-er (en kjent tenant-slug er nok) eller med nektede forsøk, og dermed sperre ALL uautentisert selvbetjening i tenanten så lenge angrepet pågikk. Tikkene lagres likevel (kilde-, subjekt- og pausetellerne ser dem), men i en EGEN kategori for `record_cap` (se `RECORD_ATTEMPT_SQL`).
  */
 const TENANT_COUNTED_OUTCOMES_SQL = "('started', 'already_open', 'no_contact', 'signal_failed')";
-/** Rategrunnlaget fra teller-lageret, for KLASSEN (`via`) forsøket tilhører: subjekt, kilde og tid siden subjektets forrige forsøk teller ALLE utfall; tenanten kun de tellende utfallene (`TENANT_COUNTED_OUTCOMES_SQL`). */
+/**
+ * Rategrunnlaget fra teller-lageret, for KLASSEN (`via`) forsøket tilhører: kilde teller ALLE utfall fra kilden; tenanten kun de tellende utfallene (`TENANT_COUNTED_OUTCOMES_SQL`).
+ * WP-SECFIX6 (R12): SUBJEKT-kvoten og pausen teller (a) STARTEDE forsøk fra enhver kilde og (b) alle utfall fra SAMME kilde som dette forsøket (`$6`). Et nektet forsøk fra en ANNEN kilde bruker dermed aldri opp subjektets egen kvote eller setter dets pause;
+ * det telles kun mot den kildens egne grenser (kilde-grensen og kilde-andelen av subjektkvoten). `IS NOT DISTINCT FROM`: forsøk uten kjent kilde (`null`) regnes som samme (ukjente) kilde.
+ */
 const RATE_SQL = `WITH ref AS (SELECT COALESCE(to_timestamp($1::double precision / 1000.0), clock_timestamp()) AS at)
-SELECT (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 AND a.at > ref.at - make_interval(secs => $5::int)) AS subject_recent,
+SELECT (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 AND (a.outcome = 'started' OR a.source_ref IS NOT DISTINCT FROM $6) AND a.at > ref.at - make_interval(secs => $5::int)) AS subject_recent,
        (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.source_ref = $6 AND a.at > ref.at - make_interval(secs => $7::int)) AS source_recent,
        (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.outcome IN ${TENANT_COUNTED_OUTCOMES_SQL} AND a.at > ref.at - make_interval(secs => $8::int)) AS tenant_recent,
-       (SELECT EXTRACT(EPOCH FROM (ref.at - max(a.at)))::double precision FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 GROUP BY ref.at) AS since_last`;
+       (SELECT EXTRACT(EPOCH FROM (ref.at - max(a.at)))::double precision FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 AND (a.outcome = 'started' OR a.source_ref IS NOT DISTINCT FROM $6) GROUP BY ref.at) AS since_last`;
 /**
  * Et teller-tikk. Lagres kun for en KJENT tenant og kun så lenge tenantens rader for klassen OG KATEGORIEN i vinduet er under `record_cap` (lageret vokser aldri uten tak av angriperstyrt input). Kategoriene er de tellende utfallene (`TENANT_COUNTED_OUTCOMES_SQL`) og resten (`membership_unusable`, `rate_limited`):
  * hver har sitt eget tak, så en flom av ukjente person-id-er aldri kan fylle lageret slik at tikkene subjekt-, kilde-, tenant- og pausegrensene hviler på ikke lenger lagres (da ville en angriper først mettet lageret og så gått forbi kvotene). Et mettet tellende lager er alltid også tenant-taket (standard: `record_cap` 120 mot `per_tenant.max` 60).

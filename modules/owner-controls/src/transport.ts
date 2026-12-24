@@ -243,6 +243,8 @@ export function ownerControlsToolDefinitions(transport: OwnerControlsTransport, 
       tool_id: "owner_controls", action: "get_control_state",
       description: "Les samlet eier-kontroll-tilstand: kill switch, frosne connectorer, tilbakekalte credentials",
       input_schema: record({}), capability_class: "A", scopes: ["owner_controls.read"],
+      // WP-SECFIX6 (R1): kontrolltilstanden (frosne koblinger, tilbakekalte credentials) er eierens opplysning; gatewayen nekter alle andre enn den autentiserte eieren (med eier-bindingen aktiv), også for de nøstede kallene fra executive-lesingene.
+      owner_only: true,
       reversible: true, rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
     },
     {
@@ -309,6 +311,8 @@ export function ownerControlsToolDefinitions(transport: OwnerControlsTransport, 
       tool_id: "owner_controls", action: "test_connector",
       description: "Test at én navngitt connector faktisk fungerer (nøstet kall mot dens registrerte live_test-lesing) - presence_only-connectorer gir en strukturert 'kan ikke live-testes'-respons, aldri en feil",
       input_schema: record({ connector_id: z.string() }), capability_class: "A", scopes: ["owner_controls.connector_credentials"],
+      // WP-SECFIX6 (R15): svaret («virker», «kan ikke live-testes», feil) avslører hvilke koblinger eieren har satt opp; kun den autentiserte eieren (med eier-bindingen aktiv).
+      owner_only: true,
       reversible: true, rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
     }
   ];

@@ -8,6 +8,9 @@ import type { TaskView, WorkflowAdapter } from "./workflow-adapter.ts";
 
 export type TaskServiceResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 
+/** WP-SECFIX6 (R9): avvisningsårsaken for en delegert identitet (lukket kode som også står i revisjonssporet). */
+const DELEGATED_SUBMIT_DENIED = "delegated_submit_denied";
+
 /**
  * Task Service (fase 3): opprette/følge/avbryte jobber. Skriveoperasjoner går
  * gjennom Policy Gateway (klasse B) før de når køen - sikkerhetsflyt:
@@ -20,6 +23,11 @@ export interface TaskServiceOptions {
    * Uten verdien håndheves allowlisten kun av kodejobb-handleren ved kjøring (fail closed når git-credential er konfigurert).
    */
   readonly codingRepoAllowlist?: readonly string[];
+  /**
+   * WP-SECFIX6 (R10): hvem som leser ALLE jobber i egen tenant via `get` (den suverene eieren: SAMME predikat som kontrollsentrene, `ownerPredicate(authority)`, kablet i `main.ts`). Uten porten (eller når den
+   * svarer noe annet enn `true`, eller kaster) leser en identitet KUN jobber der den selv er kontraktens eier. En jobb som tilhører en annen gir samme svar som en jobb som ikke finnes.
+   */
+  readonly mayReadAllTasks?: (identity: IdentityContext) => boolean;
 }
 
 export class TaskService {
@@ -30,7 +38,19 @@ export class TaskService {
     private readonly options: TaskServiceOptions = {}
   ) {}
 
+  /**
+   * WP-SECFIX6 (R9): en jobb blir utført som kontraktens `owner_person_id` (eierens autoritet i workeren). En DELEGERT identitet (`delegation_id` satt) handler på vegne av noen andre og kan derfor aldri
+   * opprette eller sende inn en jobb; avvisningen kommer FØR policyen spørres og FØR noe køes, og står i revisjonssporet.
+   */
+  private async denyDelegated(identity: IdentityContext, taskId?: string): Promise<TaskServiceResult<never>> {
+    await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
+      writeAudit(client, identity, { type: "task.rejected", reason: DELEGATED_SUBMIT_DENIED, ...(taskId !== undefined ? { payload: { task_id: taskId } } : {}) })
+    );
+    return { ok: false, reason: DELEGATED_SUBMIT_DENIED };
+  }
+
   async create(identity: IdentityContext, rawGoal: string): Promise<TaskServiceResult<{ task_id: string }>> {
+    if (identity.delegation_id !== undefined) return this.denyDelegated(identity);
     // Del 3 (JARVIS-013): målet lagres i kontrakten OG audit i klartekst - hemmeligheter fjernes først.
     const goal = scanForSecrets(rawGoal).text;
     const decision = await this.policy.authorize({
@@ -71,7 +91,20 @@ export class TaskService {
       return { ok: false, reason: decision.reason };
     }
     const task = await this.queue.get(identity.tenant_id, taskId);
-    return task ? { ok: true, value: task } : { ok: false, reason: "task_not_found" };
+    if (!task) return { ok: false, reason: "task_not_found" };
+    // WP-SECFIX6 (R10): kun egne jobber (eieren: alle i egen tenant). Samme svar som for en jobb som ikke finnes, så det går ikke an å spørre om en annens jobb-id.
+    if (!(await this.mayRead(identity, taskId))) return { ok: false, reason: "task_not_found" };
+    return { ok: true, value: task };
+  }
+
+  private async mayRead(identity: IdentityContext, taskId: string): Promise<boolean> {
+    try {
+      if (this.options.mayReadAllTasks?.(identity) === true) return true;
+    } catch {
+      // en port som kaster teller som «ikke eier» (fail-closed)
+    }
+    if (typeof this.queue.ownerOf !== "function") return false;
+    return (await this.queue.ownerOf(identity.tenant_id, taskId)) === identity.person_id;
   }
 
   /**
@@ -99,6 +132,10 @@ export class TaskService {
    * en untrusted jobb får ALDRI både private minneområder og utgående nettverk.
    */
   async submit(identity: IdentityContext, contractInput: unknown): Promise<TaskServiceResult<{ task_id: string }>> {
+    if (identity.delegation_id !== undefined) {
+      const submittedId = (contractInput as { task_id?: unknown } | null | undefined)?.task_id;
+      return this.denyDelegated(identity, typeof submittedId === "string" ? submittedId.slice(0, 120) : undefined);
+    }
     const parsed = JobContractSchema.safeParse(contractInput);
     if (!parsed.success) {
       await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
@@ -132,7 +169,8 @@ export class TaskService {
       return { ok: false, reason: "executive_command_disabled" };
     }
     // Del 3 (JARVIS-005/012): `tools:true` krever en EKSPLISITT, ikke-tom `allowed_tools` og en ikke-ubetrodd kontrakt.
-    if (submittedData["tools"] === true) {
+    // WP-SECFIX6 (R4): `tools` leses som sannhetsverdi, likt kjøretiden (`apps/api/src/executive.ts`) og porten på `/tasks/submit` (`task-effect.ts`): enhver sann verdi er en verktøyjobb.
+    if (submittedData["tools"]) {
       const toolsReason =
         contract.allowed_tools.length === 0 ? "job_tools_require_allowlist"
         : contract.input.trust_level === "untrusted" ? "job_tools_untrusted_contract"

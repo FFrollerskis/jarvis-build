@@ -34,13 +34,18 @@ export const JobContractSchema = z
     /** Eksplisitte nettverksmål (allowlist) for sandboxen. */
     allowed_network_targets: z.array(z.string()),
     agent_profile: AgentProfileSchema,
-    /** Budsjett i NOK-øre for modellkall knyttet til jobben. */
-    model_budget_ore: z.number().int().nonnegative(),
+    /**
+     * Budsjett i NOK-øre for modellkall knyttet til jobben.
+     * WP-SECFIX6 (R10): øvre grense 20 000 øre (= serverens eget tak for reparasjonsjobber, `REPAIR_MODEL_BUDGET_CAP_ORE`; ingen annen kaller bruker mer).
+     * HÅNDHEVELSE: DEFERRED - ingen kode leser tallet i dag (kodeagenten gir ingen kostnadsgrense videre); dette er kun en øvre grense på hva en kontrakt kan love.
+     */
+    model_budget_ore: z.number().int().nonnegative().max(20_000),
     deadline: z.string().datetime().optional(),
     retry_policy: z
       .object({
         // D-446: øvre grenser - verdiene er brukerstyrt JSON og leses av køens SQL (`claim_next_task`) og `fail()`. En vilkårlig stor verdi har ingen reell bruk og er et driftsrisiko.
-        max_attempts: z.number().int().min(1).max(1000),
+        // WP-SECFIX6 (R10): `max_attempts` er strammet fra 1000 til 3. Alle produksjonskallere bruker 1; 3 er det høyeste noen test/kaller bruker (retry med backoff).
+        max_attempts: z.number().int().min(1).max(3),
         backoff_seconds: z.number().int().nonnegative().max(86_400)
       })
       .strict(),
