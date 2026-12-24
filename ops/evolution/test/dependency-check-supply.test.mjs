@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers";
 import { fileURLToPath } from "node:url";
@@ -58,7 +58,7 @@ describe("dependency-check: ingen endring og vanlige endringer", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ingen avhengighetsendringer.");
     expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml.");
-    expect(r.out).toContain("Nye eller endrede .yarnrc*, binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises.");
+    expect(r.out).toContain("Nye eller endrede .yarnrc*, .corepack.env, package-lock.json/npm-shrinkwrap.json (alle nivåer), binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises.");
     expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
   });
 
@@ -514,7 +514,7 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
     symlinkSync(target, join(dir, path));
   };
 
-  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp.", "apps/web/common.gypi", "apps/web/Config.GYPI."])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
+  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp.", "apps/web/common.gypi", "apps/web/Config.GYPI.", ".corepack.env", "apps/web/.Corepack.env.", "apps/web/package-lock.json", "npm-shrinkwrap.json"])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
     const r = scenario((dir) => {
       write(dir, { "apps/web/keep": "x" });
       linkAt(path, "vendor-file")(dir);
@@ -853,6 +853,199 @@ describe("dependency-check: en git-submodul AVVISES (innholdet ligger ikke i rep
   });
 });
 
+describe("dependency-check: .corepack.env (corepack leser den og bruker COREPACK_*-verdiene, bl.a. register og signaturnøkler)", () => {
+  const ENV = `COREPACK_NPM_REGISTRY=https://${HOST}/\n`;
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (.corepack.env, corepack bruker COREPACK_*-verdiene): ";
+
+  it.each([".corepack.env", "apps/web/.corepack.env", ".Corepack.ENV", ".corepack.env."])("ny %s: exit 1 med eget funn og egen sammendragslinje; innholdet skrives aldri", (path) => {
+    const r = scenario((dir) => write(dir, { [path]: ENV }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, [`corepack_env_added:${path}`]]);
+    expect(jsonOf(r)).toMatchObject({ owner_review: [path], change_class: "E2", supply_changed: true });
+    expect(r.out).toContain(`${SUMMARY}${path}\n`);
+    expect(r.out).not.toContain("(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)");
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it.each(MODES_ALL)("endret i %s: exit 1", (_label, committed) => {
+    const r = scenario((dir) => write(dir, { ".corepack.env": "COREPACK_INTEGRITY_KEYS=0\n" }), { base: baseFiles({ ".corepack.env": ENV }), committed });
+    expect([r.code, codesOf(r)]).toEqual([1, ["corepack_env_changed:.corepack.env"]]);
+  });
+
+  it("kun linjeskiftform eller mellomrom til slutt er ingen endring; fjernet er informasjon; en fil som bare ligner på navnet gir ingen funn", () => {
+    const base = baseFiles({ ".corepack.env": ENV });
+    const same = scenario((dir) => write(dir, { ".corepack.env": `${ENV.trimEnd()}  \r\n` }), { base });
+    expect([same.code, codesOf(same)]).toEqual([0, []]);
+    const removed = scenario((dir) => rmSync(join(dir, ".corepack.env")), { base });
+    expect([removed.code, codesOf(removed)]).toEqual([0, ["corepack_env_removed:.corepack.env"]]);
+    const alike = scenario((dir) => write(dir, { "corepack.env": ENV, "docs/.corepack.env.example": ENV }), { committed: true });
+    expect([alike.code, codesOf(alike)]).toEqual([0, []]);
+  });
+});
+
+describe("dependency-check: package-lock.json og npm-shrinkwrap.json (npm ci installerer nøyaktig det de sier)", () => {
+  const lock = (host) => `${JSON.stringify({ name: "t", lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.0", resolved: `https://${host}/a/-/a-1.0.0.tgz` } } }, null, 2)}\n`;
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (package-lock.json/npm-shrinkwrap.json, npm ci installerer det de sier): ";
+  const PATH = "infra/job-runner/tool/package-lock.json";
+
+  it.each(["package-lock.json", PATH, "npm-shrinkwrap.json", "apps/web/Npm-Shrinkwrap.JSON", "package-lock.json."])("ny %s: exit 1 med eget funn og egen sammendragslinje; innholdet skrives aldri", (path) => {
+    const r = scenario((dir) => write(dir, { [path]: lock(HOST) }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, [`npm_lockfile_added:${path}`]]);
+    expect(jsonOf(r)).toMatchObject({ owner_review: [path], change_class: "E2", supply_changed: true });
+    expect(r.out).toContain(`${SUMMARY}${path}\n`);
+    expect(r.out).not.toContain("(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)");
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it.each(MODES_ALL)("endret vert for samme pakke i %s: exit 1", (_label, committed) => {
+    const r = scenario((dir) => write(dir, { [PATH]: lock(HOST) }), { base: baseFiles({ [PATH]: lock("registry.npmjs.org") }), committed });
+    expect([r.code, codesOf(r)]).toEqual([1, [`npm_lockfile_changed:${PATH}`]]);
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it("kun CRLF og BOM er ingen endring; fjernet er informasjon; en fil som bare ligner på navnet gir ingen funn", () => {
+    const base = baseFiles({ [PATH]: lock("registry.npmjs.org") });
+    const same = scenario((dir) => write(dir, { [PATH]: `${String.fromCharCode(0xfeff)}${lock("registry.npmjs.org").replace(/\n/g, "\r\n")}` }), { base });
+    expect([same.code, codesOf(same)]).toEqual([0, []]);
+    const removed = scenario((dir) => rmSync(join(dir, PATH)), { base });
+    expect([removed.code, codesOf(removed)]).toEqual([0, [`npm_lockfile_removed:${PATH}`]]);
+    const alike = scenario((dir) => write(dir, { "my-package-lock.json": lock(HOST), "docs/package-lock.json.md": lock(HOST), "package-lock.yaml": "x\n" }), { committed: true });
+    expect([alike.code, codesOf(alike)]).toEqual([0, []]);
+  });
+});
+
+describe("dependency-check: en arbeidsområdepakke uten avhengigheter (tom importør) er ikke en lockfil endret alene", () => {
+  const PACKAGES = { "zod@3.25.76": res({ integrity: INTEGRITY(1) }) };
+  const ROOT_ONLY = lockText(PACKAGES);
+  const withImporters = (...dirs) => lockText(PACKAGES, { extra: dirs.map((d) => `\n  ${d}: {}`).join("\n") });
+  const PKG = { name: "@p/m", version: "0.0.0", private: true };
+  const withMember = () => baseFiles({ "modules/a/package.json": PKG, "pnpm-lock.yaml": withImporters("modules/a") });
+
+  it.each(MODES_ALL)("ny, fjernet og flyttet pakke i %s: exit 0 uten funn", (_label, committed) => {
+    const added = scenario((dir) => write(dir, { "modules/a/package.json": PKG, "pnpm-lock.yaml": withImporters("modules/a") }), { committed });
+    expect([added.code, codesOf(added)]).toEqual([0, []]);
+    expect(jsonOf(added)).toMatchObject({ change_class: "E2", supply_changed: true });
+    const removed = scenario((dir) => {
+      rmSync(join(dir, "modules/a/package.json"));
+      write(dir, { "pnpm-lock.yaml": ROOT_ONLY });
+    }, { base: withMember(), committed });
+    expect([removed.code, codesOf(removed)]).toEqual([0, []]);
+    const moved = scenario((dir) => {
+      rmSync(join(dir, "modules/a/package.json"));
+      write(dir, { "modules/b/package.json": PKG, "pnpm-lock.yaml": withImporters("modules/b") });
+    }, { base: withMember(), committed });
+    expect([moved.code, codesOf(moved)]).toEqual([0, []]);
+  });
+
+  it.each([
+    ["importøren har ingen package.json", { "pnpm-lock.yaml": withImporters("modules/a") }],
+    ["mappen er ikke med i arbeidsområdet", { "tools/a/package.json": PKG, "pnpm-lock.yaml": withImporters("tools/a") }],
+    ["en pakke kommer med i lockfilen samtidig", { "modules/a/package.json": PKG, "pnpm-lock.yaml": lockText({ ...PACKAGES, "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }, { extra: "\n  modules/a: {}" }) }],
+    ["importøren har en avhengighet package.json ikke har", { "modules/a/package.json": PKG, "pnpm-lock.yaml": lockText(PACKAGES, { extra: "\n  modules/a:\n    dependencies:\n      zod:\n        specifier: ^3.25.0\n        version: 3.25.76" }) }],
+    ["bare blanke linjer", { "pnpm-lock.yaml": ROOT_ONLY.replace("packages:", "\npackages:") }]
+  ])("%s: fortsatt lockfile_only_change", (_name, files) => {
+    const r = scenario((dir) => write(dir, files), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, ["lockfile_only_change"]]);
+  });
+
+  it("importøren er ny for en pakke som alt fantes, eller borte mens pakken består: fortsatt lockfile_only_change", () => {
+    const late = scenario((dir) => write(dir, { "pnpm-lock.yaml": withImporters("modules/a") }), { base: baseFiles({ "modules/a/package.json": PKG, "pnpm-lock.yaml": ROOT_ONLY }) });
+    expect([late.code, codesOf(late)]).toEqual([1, ["lockfile_only_change"]]);
+    const gone = scenario((dir) => write(dir, { "pnpm-lock.yaml": ROOT_ONLY }), { base: withMember() });
+    expect([gone.code, codesOf(gone)]).toEqual([1, ["lockfile_only_change"]]);
+  });
+});
+
+describe("dependency-check: et navn med kontrolltegn skrives med JSON.stringify (aldri en ny linje eller en ::-kommando fra et navn)", () => {
+  const ESC = String.fromCharCode(27);
+  const LS = String.fromCharCode(0x2028);
+  const quoted = (name) => JSON.stringify(name).split(LS).join("\\u2028");
+
+  it("lenker, mapper, avhengigheter og lockfilnavn med linjeskift, CR, ESC og U+2028 (hver linjetype i rapporten)", () => {
+    const weird = (name) => `v\n::error::${name}`;
+    const link = `docs/a\n::error::l${ESC}[2J`;
+    const npmrc = `apps/w\r::warning::n/.npmrc`;
+    const manifest = `modules/p${LS}::notice::q/package.json`;
+    const dep = "n\n::error::dep";
+    const locked = "x\n::error::y@1.0.0";
+    const files = [".corepack.env", "package-lock.json", "binding.gyp", "x.gypi", ".pnpmfile.cjs"].map((file) => `${weird(file)}/${file}`);
+    const dir = gitRepo(baseFiles());
+    write(dir, {
+      ...Object.fromEntries(files.map((path) => [path, "{}\n"])),
+      [npmrc]: `${KEY}=${SECRET}\n`,
+      [manifest]: { name: "p", dependencies: { [dep]: "git+https://git.example/p.git" } },
+      [`${weird("manager")}/package.json`]: { name: "m", packageManager: "pnpm@latest" },
+      [`${weird("nm")}/node_modules/a/i.js`]: "x\n",
+      "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }) })
+        .replace("packages:\n\n", `packages:\n\n  ${JSON.stringify(locked)}:\n    resolution: {integrity: ${INTEGRITY(4)}}\n\n`)
+        .replace("snapshots:\n\n", `snapshots:\n\n  ${JSON.stringify(locked)}: {}\n\n`)
+    });
+    mkdirSync(join(dir, dirname(link)), { recursive: true });
+    symlinkSync("x", join(dir, link));
+    mkdirSync(join(dir, weird("sub")), { recursive: true });
+    gitIn(dir, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},${weird("sub")}`);
+    commitAll(dir);
+    const r = cli(dir, "--head", "HEAD");
+    expect(r.code).toBe(1);
+    expect(r.all).not.toContain(SECRET);
+    expect(r.out.split(/\r\n|\r|\n|\u2028/).filter((line) => line.trimStart().startsWith("::"))).toEqual([]);
+    for (const forbidden of [ESC, LS, "\r"]) expect(r.out, JSON.stringify(forbidden)).not.toContain(forbidden);
+    for (const name of [...files, link, npmrc, manifest, locked, weird("sub"), `${weird("nm")}/node_modules`, `${weird("manager")}/package.json`]) expect(r.out, JSON.stringify(name)).toContain(quoted(name));
+    expect(r.out).toContain(quoted(`non_registry_source:${dep}`));
+  });
+
+  it("den eldre kommandoformen ##[…], som virker hvor som helst i en linje, skrives aldri (heller ikke i --json)", () => {
+    const npmrc = "docs/##[error]x/.npmrc";
+    const dir = gitRepo(baseFiles());
+    write(dir, { [npmrc]: "save-exact=true\n" });
+    commitAll(dir);
+    const r = cli(dir, "--head", "HEAD", "--json");
+    expect([r.code, r.all.includes("##[")]).toEqual([1, false]);
+    expect(r.out).toContain(quoted(npmrc).replace("##[", "##\\u005b"));
+    expect(JSON.parse(r.out.trim().split("\n").at(-1)).owner_review).toContain(npmrc);
+    const broken = scenario((d) => write(d, { "modules/##[error]y/package.json": "{" }), { committed: true });
+    expect([broken.code, broken.all.includes("##[")]).toEqual([2, false]);
+  });
+
+  it("også feilmeldingen på stderr (her: ugyldig JSON i en mappe med U+2028 i navnet)", () => {
+    const r = scenario((dir) => write(dir, { [`modules/e${LS}f/package.json`]: "{" }), { committed: true });
+    expect([r.code, r.err.includes(LS), r.err.includes("\\u2028")]).toEqual([2, false, true]);
+  });
+});
+
+describe("dependency-check: et stinavn som ikke er gyldig UTF-8 kan ikke analyseres (exit 2, aldri «slettet»)", () => {
+  const badDir = (dir) => Buffer.concat([Buffer.from(`${dir}/apps/`), Buffer.from([0xff])]);
+  const plant = (dir) => {
+    mkdirSync(join(dir, "apps"), { recursive: true });
+    mkdirSync(badDir(dir));
+    writeFileSync(Buffer.concat([badDir(dir), Buffer.from("/.npmrc")]), `registry=https://${HOST}/\n`);
+  };
+
+  it.each(MODES_ALL)("i %s: exit 2 og ingen rapport", (_label, committed) => {
+    const r = scenario(plant, { committed });
+    expect([r.code, r.out]).toEqual([2, ""]);
+    expect(r.err).toContain("stinavnet er ikke gyldig UTF-8");
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it("et gyldig navn som begynner med U+FEFF beholdes uendret (dekodingen fjerner ingen BOM)", () => {
+    const path = `${String.fromCharCode(0xfeff)}x/.npmrc`;
+    const r = scenario((dir) => write(dir, { [path]: "save-exact=true\n" }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, [`npmrc_added:${path}`]]);
+  });
+
+  it("også når navnet bare står i basen (head har ikke filen)", () => {
+    const dir = gitRepo(baseFiles());
+    plant(dir);
+    commitAll(dir, "bad");
+    gitIn(dir, "branch", "-f", "base");
+    rmSync(Buffer.concat([badDir(dir), Buffer.from("/.npmrc")]));
+    commitAll(dir);
+    const r = cli(dir, "--head", "HEAD", "--json");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("stinavnet er ikke gyldig UTF-8");
+  });
+});
+
 describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   const source = (path) => readFileSync(join(ROOT, path), "utf8");
   it("toppkommentaren og --help sier nøyaktig hva som er koblet (port i gates.json; Actions først når eieren slår det på), og ikke det gamle", () => {
@@ -870,6 +1063,7 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
     expect(help.stdout).toContain("git-submoduler");
     expect(help.stdout).toContain("*.gypi");
     expect(help.stdout).toContain("symlenker");
+    for (const name of [".corepack.env", "package-lock.json", "npm-shrinkwrap.json"]) expect(help.stdout, name).toContain(name);
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];

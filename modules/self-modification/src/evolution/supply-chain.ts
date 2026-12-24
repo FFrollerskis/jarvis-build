@@ -103,9 +103,9 @@ interface DepEntry {
 /** Felt med `navn → spesifikasjon` der navnet ER pakken (typosquat-sjekkes når oppføringen er ny). */
 const NAMED_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** pnpm-underfelt som endrer hva som installeres/kjøres. */
-const PNPM_FIELDS = ["overrides", "patchedDependencies", "packageExtensions", "onlyBuiltDependencies", "neverBuiltDependencies", "ignoredBuiltDependencies"] as const;
-/** Seksjoner der en NY eller ENDRET oppføring alltid krever eierens oppmerksomhet: de omskriver hva en pakke løses til (overrides/resolutions/utvidelser/patcher) eller utvider hvilke pakker som får kjøre install-skript. */
-const OWNER_ATTENTION_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides", "pnpm.patchedDependencies", "pnpm.packageExtensions", "pnpm.onlyBuiltDependencies"]);
+const PNPM_FIELDS = ["overrides", "patchedDependencies", "packageExtensions", "onlyBuiltDependencies", "neverBuiltDependencies", "ignoredBuiltDependencies", "configDependencies"] as const;
+/** Seksjoner der en NY eller ENDRET oppføring alltid krever eierens oppmerksomhet: de omskriver hva en pakke løses til (overrides/resolutions/utvidelser/patcher), utvider hvilke pakker som får kjøre install-skript, eller lastes før installasjonen (configDependencies kan hente en pnpmfile). */
+const OWNER_ATTENTION_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides", "pnpm.patchedDependencies", "pnpm.packageExtensions", "pnpm.onlyBuiltDependencies", "pnpm.configDependencies"]);
 /** Seksjoner der nøkkelen er en pakkeselektor (glob-prefiks, `a>b` eller `foo@1`) som overstyres. */
 const SELECTOR_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides"]);
 

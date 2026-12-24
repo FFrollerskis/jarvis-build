@@ -1,5 +1,5 @@
-// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `binding.gyp`, `*.gypi`, symbolske lenker og sporede stier mellom
-// to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
+// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `.corepack.env`, npm-lockfiler, `binding.gyp`, `*.gypi`, symbolske
+// lenker og sporede stier mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
 // INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
 // (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
@@ -7,7 +7,7 @@
 // Hemmelighetsregel: verdien av en linje i `.npmrc` skrives ALDRI ut (heller ikke delvis, heller ikke URL-en); et funn nevner kun filsti, linjenummer og nøkkelens siste ledd.
 
 import { posix } from "node:path";
-import { SupplyFilesError, compareLockfiles, parseLockfile } from "./lockfile.ts";
+import { SupplyFilesError, compareLockfiles, emptyImporterChanges, parseLockfile } from "./lockfile.ts";
 
 export { SupplyFilesError, classifyLockEntry, parseLockfile, type LockEntry, type ParsedLockfile } from "./lockfile.ts";
 
@@ -33,6 +33,10 @@ export interface SupplyFiles {
   pnpmfiles: Readonly<Record<string, string>>;
   /** Alle `.yarnrc*` på hvilket som helst nivå: sti → innhold (yarn kan kjøre et repo-skript derfra, `yarnPath`). */
   yarnrc?: Readonly<Record<string, string>>;
+  /** Alle `.corepack.env` på hvilket som helst nivå: sti → innhold. corepack leser den fra arbeidsmappen og oppover og bruker `COREPACK_*`-verdiene (bl.a. register og signaturnøkler) når den henter pnpm. */
+  corepackEnv?: Readonly<Record<string, string>>;
+  /** Alle `package-lock.json` og `npm-shrinkwrap.json` på hvilket som helst nivå: sti → innhold (`npm ci` installerer nøyaktig det de sier). */
+  npmLockfiles?: Readonly<Record<string, string>>;
   /** Alle `package.json5`/`package.yaml`: pnpm leser dem som manifest, men package.json-kontrollen gjør det ikke. */
   manifests?: Readonly<Record<string, string>>;
   /** Alle `binding.gyp` på hvilket som helst nivå: sti → innhold. pnpm kjører `node-gyp rebuild` for en pakke uten `install`/`preinstall` som har filen. */
@@ -60,7 +64,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -138,6 +142,9 @@ function workspacePatterns(workspace: string | null): { include: RegExp[]; exclu
   }
   return out;
 }
+
+/** Mappene med `package.json` blant stiene i `manifests` (roten er `.`). */
+export const packageDirsOf = (manifests: Readonly<Record<string, unknown>>): Set<string> => new Set(Object.keys(manifests).filter((p) => posix.basename(p) === "package.json").map((p) => posix.dirname(p)));
 
 /** Mappene `link:`/`file:` kan peke på: arbeidsområdepakker (globene i pnpm-workspace.yaml) som har en package.json, og roten. */
 export function workspaceMatcher(workspace: string | null, packageDirs: ReadonlySet<string>): (dir: string) => boolean {
@@ -246,7 +253,7 @@ function compareNpmrc(before: Readonly<Record<string, string>>, after: Readonly<
 }
 
 /** Filer som er kode (eller velger kode) ved installasjon: ny eller endret = eierens oppmerksomhet, fjernet = informasjon. Innholdet skrives aldri ut. `key` er formen innholdet sammenlignes i. */
-function compareCodeFiles(kind: "pnpmfile" | "yarnrc" | "gypi", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, key: (text: string) => string | null = normalized): SupplyFinding[] {
+function compareCodeFiles(kind: "pnpmfile" | "yarnrc" | "gypi" | "corepack_env" | "npm_lockfile", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, key: (text: string) => string | null = normalized): SupplyFinding[] {
   const findings: SupplyFinding[] = [];
   for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const b = before[path];
@@ -374,11 +381,28 @@ export function comparePackageManagers(before: Readonly<Record<string, unknown>>
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Tomme importører
+
+/**
+ * En ny eller fjernet arbeidsområdepakke uten avhengigheter gir en tom `{}`-importør i lockfilen uten at noen avhengighet endres. Lockfilen er da forklart av pakken selv: det er HELE forskjellen, hver ny
+ * importør har fått en ny `package.json` i en arbeidsområdemappe, og hver fjernet har mistet sin.
+ */
+function explainedByEmptyImporters(before: SupplyFiles, after: SupplyFiles, packageJson: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> } | undefined): boolean {
+  if (before.lockfile === null || after.lockfile === null || packageJson === undefined) return false;
+  const changes = emptyImporterChanges(before.lockfile, after.lockfile);
+  if (changes === null) return false;
+  const [was, is] = [packageDirsOf(packageJson.before), packageDirsOf(packageJson.after)];
+  const [wasMember, isMember] = [workspaceMatcher(before.workspace, was), workspaceMatcher(after.workspace, is)];
+  return changes.added.every((dir) => isMember(dir) && !was.has(dir)) && changes.removed.every((dir) => wasMember(dir) && !is.has(dir));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Samlet
 
 /**
  * Sammenligner filtypene. `dependencyChangeInPackageJson` = minst én package.json har en AVHENGIGHETSendring (det samme som `changed.length > 0` i dependency-check): en lockfil som endres uten det
- * (og uten en endring i workspace/.npmrc som forklarer den) er `lockfile_only_change`. `packageDirs` = mappene med package.json ved head (roten er `.`); uten den regnes ingen `link:`/`file:` som lovlig.
+ * (og uten en endring i workspace/.npmrc, eller en ny/fjernet pakke uten avhengigheter, som forklarer den) er `lockfile_only_change`. `packageDirs` = mappene med package.json ved head (roten er `.`); uten den
+ * regnes ingen `link:`/`file:` som lovlig.
  * `packageJson` = tolkede package.json på begge sider (sti → innhold), til å avgjøre om en uendret `binding.gyp` blir aktiv; uten dem regnes ingen som aktiv.
  */
 export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean; packageDirs?: ReadonlySet<string>; packageJson?: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> } }): SupplyReport {
@@ -402,6 +426,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const npmrcFindings = compareNpmrc(before.npmrc, after.npmrc);
   const pnpmfileFindings = compareCodeFiles("pnpmfile", "pnpmfile", "kode som kan skrive om avhengigheter ved installasjon", before.pnpmfiles, after.pnpmfiles);
   const yarnrcFindings = compareCodeFiles("yarnrc", ".yarnrc", "yarn kan kjøre et repo-skript derfra (yarnPath/plugins); repoet bruker pnpm", before.yarnrc ?? {}, after.yarnrc ?? {});
+  const corepackFindings = compareCodeFiles("corepack_env", ".corepack.env", "corepack bruker COREPACK_*-verdiene derfra (bl.a. register og signaturnøkler) når den henter pnpm", before.corepackEnv ?? {}, after.corepackEnv ?? {});
+  const npmLockFindings = compareCodeFiles("npm_lockfile", "npm-lockfil", "npm ci installerer nøyaktig det den sier, også fra en annen vert", before.npmLockfiles ?? {}, after.npmLockfiles ?? {}, lockText);
   const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
   const nodeModulesFindings = findTrackedNodeModules(after.tracked ?? []);
   const gypFindings = compareBindingGyp(before.bindingGyp ?? {}, after.bindingGyp ?? {}, ctx.packageJson ?? { before: {}, after: {} });
@@ -412,11 +438,11 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
   const pnpmfile_changed = pnpmfileFindings.length > 0;
-  if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed) {
+  if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed && !explainedByEmptyImporters(before, after, ctx.packageJson)) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
-  const otherChanged = [yarnrcFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
+  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

@@ -88,6 +88,10 @@ describe("dependency-check gjennom portkjøreren", () => {
     ["ny .pnpmfile.cjs", (dir) => write(dir, { ".pnpmfile.cjs": "module.exports = {};\n" })],
     ["ny binding.gyp", (dir) => write(dir, { "binding.gyp": "{}\n" })],
     ["ny common.gypi", (dir) => write(dir, { "common.gypi": "{}\n" })],
+    ["ny .corepack.env", (dir) => write(dir, { ".corepack.env": "COREPACK_INTEGRITY_KEYS=0\n" })],
+    ["ny nøstet package-lock.json", (dir) => write(dir, { "infra/x/package-lock.json": "{}\n" })],
+    ["ny npm-shrinkwrap.json", (dir) => write(dir, { "npm-shrinkwrap.json": "{}\n" })],
+    ["pnpm.configDependencies", (dir) => write(dir, { "package.json": JSON.stringify({ name: "x", dependencies: { zod: "^3.25.0" }, pnpm: { configDependencies: { "my-config": "1.0.0" } } }) })],
     ["ny symbolsk lenke", (dir) => symlinkSync("package.json", join(dir, "linked-package"))],
     ["ny git-submodul", (dir) => {
       // gitlink rett i indeksen; den tomme mappen gjør at `git add -A` i `gate()` beholder den.

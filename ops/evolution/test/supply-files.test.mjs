@@ -243,6 +243,56 @@ describe("compareSupplyFiles: .yarnrc", () => {
   });
 });
 
+describe("compareSupplyFiles: .corepack.env og npm-lockfiler", () => {
+  const ENV = "apps/web/.corepack.env";
+  const NPM = "infra/x/package-lock.json";
+  const set = (key, path, text) => ({ [key]: { [path]: text } });
+
+  it.each([["corepackEnv", ENV, "corepack_env"], ["npmLockfiles", NPM, "npm_lockfile"]])("%s: ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille", (key, path, kind) => {
+    const a = set(key, path, "x=1\n");
+    const added = compare({}, a);
+    expect([codes(added), added.findings[0].severity, added.findings[0].path, added.any_change]).toEqual([[`${kind}_added:${path}`], "owner_review", path, true]);
+    const changed = compare(a, set(key, path, "x=2\n"));
+    expect([codes(changed), changed.findings[0].severity]).toEqual([[`${kind}_changed:${path}`], "owner_review"]);
+    const removed = compare(a, {});
+    expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([[`${kind}_removed:${path}`], "info", true]);
+    for (const same of [compare(a, a), compare(a, set(key, path, `${String.fromCharCode(0xfeff)}x=1\r\n`))]) expect([codes(same), same.any_change]).toEqual([[], false]);
+  });
+
+  it("mellomrom til slutt: ingen endring i .corepack.env, men en endring i en npm-lockfil; endringen forklarer ikke en lockfil endret alene", () => {
+    expect(codes(compare(set("corepackEnv", ENV, "x=1\n"), set("corepackEnv", ENV, "x=1 \n")))).toEqual([]);
+    expect(codes(compare(set("npmLockfiles", NPM, "{}\n"), set("npmLockfiles", NPM, "{} \n")))).toEqual([`npm_lockfile_changed:${NPM}`]);
+    const lock = { lockfile: lockWith({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }) };
+    for (const [key, path, kind] of [["corepackEnv", ENV, "corepack_env"], ["npmLockfiles", NPM, "npm_lockfile"]]) {
+      expect(codes(compare({}, { ...lock, ...set(key, path, "x\n") }, false))).toEqual(["lockfile_only_change", `${kind}_added:${path}`]);
+    }
+  });
+});
+
+describe("compareSupplyFiles: tomme importører (arbeidsområdepakker uten avhengigheter)", () => {
+  const ROOT_LOCK = lockWith({});
+  const withImporter = lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }) }, { extra: "\n  modules/a: {}" });
+  const manifests = (...dirs) => Object.fromEntries(["package.json", ...dirs.map((d) => `${d}/package.json`)].map((p) => [p, { name: "m" }]));
+  const run = (before, after, packageJson) => compareSupplyFiles(files({ lockfile: before }), files({ lockfile: after }), { dependencyChangeInPackageJson: false, packageJson });
+
+  it("ny og fjernet tom importør forklares av sin egen package.json i arbeidsområdet, og bare da", () => {
+    expect(codes(run(ROOT_LOCK, withImporter, { before: manifests(), after: manifests("modules/a") }))).toEqual([]);
+    expect(codes(run(withImporter, ROOT_LOCK, { before: manifests("modules/a"), after: manifests() }))).toEqual([]);
+    for (const [before, after, packageJson] of [
+      [ROOT_LOCK, withImporter, undefined],
+      [ROOT_LOCK, withImporter, { before: manifests(), after: manifests() }],
+      [ROOT_LOCK, withImporter, { before: manifests("modules/a"), after: manifests("modules/a") }],
+      [withImporter, ROOT_LOCK, { before: manifests("modules/a"), after: manifests("modules/a") }],
+      [withImporter, ROOT_LOCK, { before: manifests(), after: manifests() }]
+    ]) expect(codes(run(before, after, packageJson))).toEqual(["lockfile_only_change"]);
+  });
+
+  it("ny eller fjernet lockfil er aldri forklart av tomme importører", () => {
+    expect(codes(run(null, withImporter, { before: manifests(), after: manifests("modules/a") }))).toEqual(["lockfile_added", "lockfile_only_change"]);
+    expect(codes(run(withImporter, null, { before: manifests("modules/a"), after: manifests() }))).toEqual(["lockfile_removed", "lockfile_only_change"]);
+  });
+});
+
 describe("compareSupplyFiles: innsjekket node_modules", () => {
   it("kun head-siden vurderes: én avvisning per node_modules-mappe, og det teller som en endring", () => {
     const tracked = ["node_modules/a/1.js", "node_modules/b/2.js", "apps/web/node_modules/c/3.js", "src/node_modules_like.js"];

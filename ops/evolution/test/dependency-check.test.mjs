@@ -169,7 +169,8 @@ describe("M3 b: alle felt som kan endre hva som installeres er avhengighetsendri
       "bundleDependencies: true": [base, { ...base, bundleDependencies: true }, "(alle) [bundledDependencies]"],
       "pnpm.patchedDependencies": [base, { ...base, pnpm: { ...base.pnpm, patchedDependencies: { "zod@3.25.0": "patches/zod.patch" } } }, "zod@3.25.0 [pnpm.patchedDependencies]"],
       "pnpm.onlyBuiltDependencies (utvidet)": [{ ...base, pnpm: { ...base.pnpm, onlyBuiltDependencies: ["esbuild"] } }, { ...base, pnpm: { ...base.pnpm, onlyBuiltDependencies: ["esbuild", "evil-postinstall"] } }, "evil-postinstall [pnpm.onlyBuiltDependencies]"],
-      "pnpm.packageExtensions": [base, { ...base, pnpm: { ...base.pnpm, packageExtensions: { "react-dom": { dependencies: { evil: "1.0.0" } } } } }, "react-dom>dependencies>evil [pnpm.packageExtensions]"]
+      "pnpm.packageExtensions": [base, { ...base, pnpm: { ...base.pnpm, packageExtensions: { "react-dom": { dependencies: { evil: "1.0.0" } } } } }, "react-dom>dependencies>evil [pnpm.packageExtensions]"],
+      "pnpm.configDependencies": [base, { ...base, pnpm: { ...base.pnpm, configDependencies: { "my-config": "1.0.0" } } }, "my-config [pnpm.configDependencies]"]
     };
     for (const [label, [before, after, expected]] of Object.entries(cases)) {
       const v = evaluateDependencyChange(before, after);
@@ -191,6 +192,13 @@ describe("M3 b: alle felt som kan endre hva som installeres er avhengighetsendri
     const r = checkDependencyChanges({ "package.json": base }, { "package.json": { ...base, pnpm: { overrides: { lodash: "4.17.22" } } } });
     expect(r).toMatchObject({ ok: true, exit_code: 1, owner_review: ["package.json"], rejected: [] });
     expect(renderDependencyCheckNo(r)).toContain("KREVER EIERENS OPPMERKSOMHET");
+  });
+
+  it("pnpm.configDependencies (lastes før installasjonen og kan hente en pnpmfile) krever alltid eierens oppmerksomhet", () => {
+    const after = { ...base, pnpm: { ...base.pnpm, configDependencies: { "my-config": "1.0.0" } } };
+    const r = checkDependencyChanges({ "package.json": base }, { "package.json": after });
+    expect(r).toMatchObject({ exit_code: 1, owner_review: ["package.json"], rejected: [] });
+    expect(r.changed[0].verdict.flags).toContain("override_changed:pnpm.configDependencies:my-config");
   });
 
   it("en ordinær registerendring (ingen flagg) er E2 med exit 0 - kontrakten er uendret", () => {

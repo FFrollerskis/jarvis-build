@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SupplyFilesError, parseLockYaml } from "../lockfile-yaml.ts";
-import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../lockfile.ts";
+import { classifyLockEntry, emptyImporterChanges, parseLockfile, removeDepSuffix } from "../lockfile.ts";
 import { EMPTY_SUPPLY_FILES, compareSupplyFiles, workspaceMatcher } from "../supply-files.ts";
 import { INTEGRITY, WORKSPACE, lockText, res } from "./supply-fixtures.mjs";
 
@@ -176,6 +176,26 @@ describe("parseLockfile: bare det pnpm skriver i hver del", () => {
     expect(removeDepSuffix("a@1.0.0(b@2.0.0(c@3.0.0))(d@4.0.0)")).toBe("a@1.0.0");
     expect(removeDepSuffix("a@1.0.0(patch_hash=abc)(d@4.0.0)")).toBe("a@1.0.0");
     expect(removeDepSuffix("a@1.0.0)")).toBe("a@1.0.0)");
+  });
+});
+
+describe("emptyImporterChanges: bare tomme importører lagt til eller fjernet", () => {
+  const lock = (extra) => lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }) }, { extra });
+  const DEP = "\n    dependencies:\n      zod:\n        specifier: ^3.25.0\n        version: 3.25.76";
+
+  it("returnerer de tilføyde og fjernede", () => {
+    expect(emptyImporterChanges(lock(""), lock("\n  m/a: {}"))).toEqual({ added: ["m/a"], removed: [] });
+    expect(emptyImporterChanges(lock("\n  m/a: {}"), lock("\n  m/b: {}"))).toEqual({ added: ["m/b"], removed: ["m/a"] });
+  });
+
+  it.each([
+    ["ingen forskjell", lock("\n  m/a: {}"), lock("\n  m/a: {}")],
+    ["ny importør med avhengigheter", lock(""), lock(`\n  m/a:${DEP}`)],
+    ["fjernet importør med avhengigheter", lock(`\n  m/a:${DEP}`), lock("")],
+    ["en eksisterende importør er endret", lock(`\n  m/a:${DEP}`), lock("\n  m/a: {}\n\n  m/b: {}")],
+    ["noe utenfor importørene er endret", lock(""), lock("\n  m/a: {}").replace("autoInstallPeers: true", "autoInstallPeers: false")]
+  ])("%s: null", (_name, before, after) => {
+    expect(emptyImporterChanges(before, after)).toBeNull();
   });
 });
 

@@ -150,6 +150,21 @@ export function parseLockfile(text: string): ParsedLockfile {
   return { version, packages, importers, snapshots };
 }
 
+/** Er den eneste forskjellen mellom to lockfiler at tomme importører (`{}`: en pakke uten avhengigheter) er lagt til eller fjernet? Da returneres de (minst én), ellers null. */
+export function emptyImporterChanges(before: string, after: string): { added: string[]; removed: string[] } | null {
+  const [b, a] = [parseLockYaml(before), parseLockYaml(after)];
+  const rest = (doc: Map<string, LockNode>): string => canonical(new Map([...doc].filter(([key]) => key !== "importers")));
+  if (rest(b) !== rest(a)) return null;
+  const importers = (doc: Map<string, LockNode>): Map<string, LockNode> => (doc.has("importers") ? mappingOf(doc.get("importers"), "importers") : new Map());
+  const [old, now] = [importers(b), importers(a)];
+  if ([...now].some(([name, node]) => old.has(name) && canonical(old.get(name) as LockNode) !== canonical(node))) return null;
+  const added = [...now.keys()].filter((name) => !old.has(name));
+  const removed = [...old.keys()].filter((name) => !now.has(name));
+  const empty = (node: LockNode | undefined): boolean => node instanceof Map && node.size === 0;
+  if (!added.every((name) => empty(now.get(name))) || !removed.every((name) => empty(old.get(name)))) return null;
+  return added.length + removed.length === 0 ? null : { added, removed };
+}
+
 const isPackageName = (name: string): boolean => PACKAGE_NAME.test(name) && !name.split("/").some((part) => part === "." || part === "..");
 
 /** Vanlig registerpakke: semver-nøkkel og en resolution med nøyaktig en ikke-tom `integrity`. `reason` er en kode, aldri en URL. */
