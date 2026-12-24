@@ -206,11 +206,15 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect(await cut(`{"t":"${escaped}"}`)).toEqual({ note: `{"t":"${MARKER}"}` });
     expect(await cut(`{"b":"${escapedB64}"}`)).toEqual({ note: `{"b":"${MARKER}"}` });
     expect(await cut(`klippet ${lowerHex.slice(0, 20)}…`)).toEqual({ note: `klippet ${MARKER}…` });
+    expect(await cut(`klippet ${encodeURIComponent(value).slice(0, 20)}…`)).toEqual({ note: `klippet ${MARKER}…` });
     expect(await cut(`klippet ${escaped.slice(0, 20)}…`)).toEqual({ note: `klippet ${MARKER}…` });
     // Et `Basic`-hode i en JSON-kodet tekst: hele løpet fjernes, og det escapede anførselstegnet etter det står.
-    const basic = Buffer.from(`bruker:${value}`).toString("base64").replaceAll("/", "\\/");
-    expect(basic).toContain("\\/");
+    const basic = Buffer.from(`bruker1:${value}`).toString("base64").replaceAll("/", "\\/");
+    // Uten utfylling (`=`) ligger den escapede skråstreken foran anførselstegnet helt inntil løpet.
+    expect([basic.includes("\\/"), basic.includes("=")]).toEqual([true, false]);
     expect(await cut(`{\\"auth\\":\\"Basic ${basic}\\"}`)).toEqual({ note: `{\\"auth\\":\\"Basic ${MARKER}\\"}` });
+    // Alle fire justeringer prøves også når en escapet skråstrek står blant de første tegnene i løpet.
+    expect(await cut(`x A\\/A${Buffer.from(`bruker:${value}`).toString("base64")} y`)).toEqual({ note: `x ${MARKER} y` });
   });
 
   it("en hel adresse escapet med skråstrek (JSON) klippes ikke bort del for del: bare hele verdien og de hemmelige delene fjernes", async () => {
@@ -237,6 +241,7 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect(await cut(`start ${long.slice(0, 12)}…`)).toEqual({ note: `start ${MARKER}…` });
     expect(await cut(`…${long.slice(-20)} slutt`)).toEqual({ note: `…${MARKER} slutt` });
     expect(await cut(`${CANARY.slice(0, 15)} og ${CANARY.slice(-13)}`)).toEqual({ note: `${MARKER} og ${MARKER}` });
+    expect(await cut(`${CANARY.slice(-13)} og ${CANARY.slice(0, 15)}`)).toEqual({ note: `${MARKER} og ${MARKER}` });
     // Under tolv tegn står (kjent rest).
     expect(await cut(`${long.slice(0, 11)} og ${long.slice(-11)}`)).toEqual({ note: `${long.slice(0, 11)} og ${long.slice(-11)}` });
   });
@@ -385,7 +390,12 @@ describe("R4: heuristiske funn i fritekst", () => {
     "PASSWORD=Ab1!x9 i dag",
     "token: 1500-000-000-000",
     "Authentication: configuration-managed.",
-    "Auth: (se-dokumentasjonen)"
+    "Auth: (se-dokumentasjonen)",
+    "Auth: [se-dokumentasjonen],",
+    "Auth: {se-dokumentasjonen};",
+    "Auth: <se-dokumentasjonen>:",
+    // Et kort navnefunn inne i en kort verdi er ikke noe formbasert funn.
+    "token: auth=none12"
   ])("vanlig tekst er uendret: %s", (text) => {
     expect(redact(text)).toBe(text);
   });
@@ -420,6 +430,10 @@ describe("R4: heuristiske funn i fritekst", () => {
 
   it.each(["Token: 1500000000000", "Password: 1234567890123456", "auth_card=9999-9999-9999-9999"])("et tall som ikke er et kortnummer står urørt: %s", (text) => {
     expect(redact(text)).toBe(text);
+  });
+
+  it("et funn etter verdien beholder ikke det navnebaserte funnet", () => {
+    expect(redact(`Password: required, kort ${CARD.join("")}`)).toBe("Password: required, kort [REDACTED:card_number]");
   });
 
   it("formbaserte funn er uendret, også når verdien er kort: JSON-par, tokenformat, adresse med passord, Authorization", () => {
