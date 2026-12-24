@@ -18,7 +18,7 @@ export interface SanitizedRelayBody {
   model: string;
   maxTokens: number;
   stream: boolean;
-  /** Konservativt anslag (ca. 3 tegn per token; bilder og dokumenter regnet for seg), til reservasjonen før kallet. */
+  /** Konservativt anslag til reservasjonen før kallet: tekst som UTF-8-byte/3, bilder med leverandørens tak, base64-dokumenter som lengde/4. */
   estimatedInputTokens: number;
 }
 
@@ -31,8 +31,8 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const MAX_MESSAGES = 10_000;
 const MAX_TOOLS = 256;
 const MAX_DEPTH = 8;
-/** Ca. tokens for et bilde (leverandørens tak ved full oppløsning); base64-teksten teller ikke som tekst. */
-const IMAGE_TOKENS = 1_600;
+/** Leverandørens tak for ett bilde i høy oppløsning (4 784 tokens), rundet opp: større bilder skaleres ned. */
+const IMAGE_TOKENS = 4_800;
 
 type Obj = Record<string, unknown>;
 class Refused extends Error {
@@ -42,8 +42,11 @@ const refuse = (reason: RelayBodyRefusal): never => { throw new Refused(reason);
 const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
 const str = (value: unknown, reason: RelayBodyRefusal): string => (typeof value === "string" ? value : refuse(reason));
 
-/** Ekstra tokens for bilder/dokumenter (fylles under gjennomgangen). */
-interface Tally { media: number }
+/**
+ * Fylles under gjennomgangen: `media` er tokens for bilder/dokumenter, `binaryChars` er base64-tegnene som ER talt der (og derfor trekkes fra teksten).
+ * Andre lange `data`-felt (verktøy-input, tekstdokumenter, redigerte tenkeblokker) er tekst og teller som tekst.
+ */
+interface Tally { media: number; binaryChars: number }
 
 /** `cache_control` bygges alltid på nytt: kun kortvarig cache (5 min), aldri `ttl`/`scope` (priser og deling vi ikke regner med). */
 function cacheControl(block: Obj): Obj {
@@ -55,7 +58,8 @@ function source(value: unknown, kind: "image" | "document", tally: Tally, depth:
   const type = value["type"];
   if (type === "base64") {
     const data = str(value["data"], "source_not_allowed");
-    tally.media += kind === "image" ? IMAGE_TOKENS : Math.ceil(data.length / 16);
+    tally.media += kind === "image" ? IMAGE_TOKENS : Math.ceil(data.length / 4);
+    tally.binaryChars += data.length;
     return { type, media_type: str(value["media_type"], "source_not_allowed"), data };
   }
   if (kind === "document" && type === "text") return { type, media_type: str(value["media_type"], "source_not_allowed"), data: str(value["data"], "source_not_allowed") };
@@ -191,7 +195,7 @@ function build(raw: Obj): SanitizedRelayBody {
   const maxTokens = raw["max_tokens"];
   if (!Number.isInteger(maxTokens) || (maxTokens as number) < 1 || (maxTokens as number) > 1_000_000) refuse("max_tokens_invalid");
   if (raw["stream"] !== undefined && typeof raw["stream"] !== "boolean") refuse("stream_invalid");
-  const tally: Tally = { media: 0 };
+  const tally: Tally = { media: 0, binaryChars: 0 };
   const out: Obj = { model, max_tokens: maxTokens, messages: messages(raw["messages"], tally) };
   if (raw["system"] !== undefined) out["system"] = system(raw["system"]);
   if (raw["tools"] !== undefined) out["tools"] = tools(raw["tools"]);
@@ -209,9 +213,9 @@ function build(raw: Obj): SanitizedRelayBody {
     out["stop_sequences"] = stops;
   }
   // `metadata` sendes aldri videre (CLI-en legger en bruker-id der; leverandøren trenger den ikke).
-  // Tekst-tokens: kroppen uten lange base64-felt (de er talt som bilder/dokumenter).
-  const text = JSON.stringify(out, (key, value: unknown) => (key === "data" && typeof value === "string" && value.length > 4_096 ? "" : value));
-  return { body: out, model: model as string, maxTokens: maxTokens as number, stream: raw["stream"] === true, estimatedInputTokens: Math.ceil(text.length / 3) + tally.media };
+  // Tekst-tokens: bytene av hele kroppen som sendes, minus base64-tegnene som er talt som media over (base64 er ASCII: ett tegn er minst én byte, så vi trekker aldri fra mer enn de fyller).
+  const textBytes = Buffer.byteLength(JSON.stringify(out), "utf8") - tally.binaryChars;
+  return { body: out, model: model as string, maxTokens: maxTokens as number, stream: raw["stream"] === true, estimatedInputTokens: Math.ceil(textBytes / 3) + tally.media };
 }
 
 /** Bygger kroppen som sendes videre, eller nekter med en årsakskode. Kaster aldri. */

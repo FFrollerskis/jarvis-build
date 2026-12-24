@@ -328,6 +328,65 @@ describe("call: videresending", () => {
   });
 });
 
+describe("call: input reserveres konservativt (tekstdokument og verktøy-input er tekst, ikke media)", () => {
+  /** ~100 000 tokens: ca. 262 øre inn (skrivepris på cachen) i tillegg til 336 øre for 32 000 tokens ut. */
+  const long = "a".repeat(300_000);
+  const textDocument = [{ role: "user", content: [{ type: "document", source: { type: "text", media_type: "text/plain", data: long } }] }];
+  const toolInput = [{ role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "Write", input: { data: long } }] }];
+
+  it.each([["et tekstdokument", textDocument], ["et verktøy-input med feltet data", toolInput]])(
+    "input alene over budsjettet nektes uten at leverandøren kontaktes: %s", async (_name, messages) => {
+      const r = rig();
+      expect(refusal(await send(r, job({ budget_ore: 200 }), { messages }))).toEqual({ status: 403, reason: "job_budget_exhausted" });
+      expect(seen).toHaveLength(0);
+    });
+
+  it("input trekkes fra før utdataene: max_tokens kappes til det som er igjen", async () => {
+    const r = rig();
+    respond = sseOk(100_000, 200);
+    await drain(await send(r, job({ budget_ore: 400 }), { messages: textDocument }));
+    const sent = seen[0]!.body["max_tokens"] as number;
+    expect(sent).toBeGreaterThanOrEqual(2_048);
+    expect(sent).toBeLessThan(14_000);
+  });
+
+  it("parallelle kall kan ikke overskride jobbtaket når inputen teller", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 800 });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    respond = async (_req, res) => {
+      await held;
+      sseOk(100_000, 200)(_req, res);
+    };
+    const first = send(r, j, { messages: textDocument });
+    await waitFor(() => seen.length === 1);
+    expect(refusal(await send(r, j, { messages: textDocument }))).toEqual({ status: 403, reason: "job_budget_exhausted" });
+    release();
+    await drain(await first);
+    expect(seen).toHaveLength(1);
+    expect((await rows(j.task_id))[0]!["amount_ore"]).toBeLessThanOrEqual(800);
+  });
+
+  it("parallelle kall fra TO jobber deler dagstaket: den andre nektes mens den første er underveis", async () => {
+    const r = rig();
+    const first = job({ budget_ore: 20_000, daily_cap_ore: 800 });
+    const second = job({ budget_ore: 20_000, daily_cap_ore: 800 });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    respond = async (_req, res) => {
+      await held;
+      sseOk(100_000, 200)(_req, res);
+    };
+    const running = send(r, first, { messages: textDocument });
+    await waitFor(() => seen.length === 1);
+    expect(refusal(await send(r, second, { messages: textDocument }))).toEqual({ status: 403, reason: "daily_cap_reached" });
+    release();
+    await drain(await running);
+    expect(seen).toHaveLength(1);
+  });
+});
+
 describe("call: avbrudd og ukjent bruk bokfører reservasjonen", () => {
   const hanging: Responder = (_req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream" });

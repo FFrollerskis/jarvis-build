@@ -55,14 +55,40 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
     expect(JSON.stringify(value.body)).not.toContain("global");
   });
 
+  const estimate = (content: unknown[]): number => clean(cliRequest({ messages: [{ role: "user", content }] })).estimatedInputTokens;
+  const plain = (): number => estimate([{ type: "text", text: "x" }]);
+
   it("anslaget teller bilder og dokumenter for seg, ikke som tekst", () => {
     const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
-    const plain = clean(cliRequest({ messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] })).estimatedInputTokens;
-    const withImage = clean(cliRequest({ messages: [{ role: "user", content: [{ type: "text", text: "x" }, image] }] })).estimatedInputTokens;
-    expect(withImage - plain).toBeGreaterThanOrEqual(1_600);
-    expect(withImage - plain).toBeLessThan(2_000);
+    const withImage = estimate([{ type: "text", text: "x" }, image]);
+    // Bilder regnes med leverandørens tak (4 784 tokens i høy oppløsning), uansett hvor stor base64-strengen er.
+    expect(withImage - plain()).toBeGreaterThanOrEqual(4_784);
+    expect(withImage - plain()).toBeLessThan(5_000);
     const doc = { type: "document", source: { type: "base64", media_type: "application/pdf", data: "A".repeat(160_000) } };
-    expect(clean(cliRequest({ messages: [{ role: "user", content: [doc] }] })).estimatedInputTokens).toBeGreaterThan(9_000);
+    expect(estimate([doc])).toBeGreaterThan(40_000);
+    expect(estimate([doc])).toBeLessThan(41_000);
+  });
+
+  it.each([
+    ["et tekstdokument", { type: "document", source: { type: "text", media_type: "text/plain", data: "a".repeat(90_000) } }],
+    ["et verktøy-input med et felt som heter data", { type: "tool_use", id: "toolu_9", name: "Write", input: { data: "a".repeat(90_000) } }],
+    ["et dokument med innhold", { type: "document", source: { type: "content", content: "a".repeat(90_000) } }],
+    ["en redigert tenkeblokk", { type: "redacted_thinking", data: "a".repeat(90_000) }]
+  ])("lange data-felt som ikke er bilder eller PDF telles som tekst: %s", (_name, block) => {
+    expect(estimate([block]) - plain()).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it("tekst regnes på UTF-8-bytes, ikke tegn: flerbytetegn gir høyere anslag enn samme antall ASCII-tegn", () => {
+    const ascii = estimate([{ type: "text", text: "a".repeat(30_000) }]);
+    const wide = estimate([{ type: "text", text: "€".repeat(30_000) }]);
+    expect(wide - ascii).toBeGreaterThanOrEqual(19_000);
+  });
+
+  it("base64-data trekkes fra bare én gang og bare når det er talt som media: et bilde pluss lang tekst teller begge", () => {
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
+    const text = { type: "text", text: "b".repeat(90_000) };
+    expect(estimate([image, text]) - estimate([image])).toBeGreaterThanOrEqual(30_000);
+    expect(estimate([image, text]) - estimate([text])).toBeLessThan(5_000);
   });
 
   it("uten stream er stream false og feltet utelates", () => {
