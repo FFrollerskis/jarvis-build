@@ -78,6 +78,9 @@ export function githubRecipe(world: GithubWorld = createGithubWorld()): BridgeRe
     definitions: (mode: GatewayMode) => productionConnectorDefinitionsWith({ transports: { github: new GithubTransport() }, classCExtensions: mode === "strictest" }).filter((d) => d.tool_id === "github"),
     credentialRef: "JARVIS_GITHUB_TOKEN",
     sampleParameters,
-    compensations
+    compensations,
+    // `github.delete_branch` har `step_up_required` (enhetssignert økt fra en eier-kanal): uten signerte identiteter nektes hver sletting før transporten. Nektelsen av en for svak økt vises i `bridge-safety.test.ts`.
+    authStrength: "signed",
+    deviations: ["oppskrift (github): alle identiteter kjører med auth_strength `signed` (enhetssignert økt), så step-up-sperren på `github.delete_branch` utøves aldri av kittet, og `proven` dekker ikke step-up for denne connectoren"]
   };
 }

@@ -351,6 +351,25 @@ describe("broen mot embedded Postgres: avlytting, gjenoppretting og at alt går 
     expect(bridge.callLog()[2]?.provider_requests).toBe(0);
   });
 
+  it("gatewayens step-up gjelder gjennom broen: en økt uten enhetssignatur får ikke slette en gren (ingen leverandørkall, ingen effekt), lesing virker, og en signert økt får slette", async () => {
+    // Listen er festet: får en ny handling step-up, må det vurderes bevisst (oppskriften kjører alle identiteter signert, så kontrakten alene ville ikke merke det).
+    for (const mode of ["default", "strictest"] as const) {
+      expect(githubRecipe().definitions(mode).filter((d) => d.step_up_required === true).map((d) => `${d.tool_id}.${d.action}`)).toEqual(["github.delete_branch"]);
+    }
+    const weak = await buildBridge(db, { ...githubRecipe(), authStrength: "active" }, "default");
+    const remove = { action: "github.delete_branch", parameters: weak.bridge.adapter.sampleParameters("github.delete_branch"), identity: identities.owner, idempotency_key: "safety-stepup-1" };
+    expect((await weak.bridge.adapter.invoke(READ)).ok).toBe(true);
+    const before = weak.bridge.adapter.snapshot();
+    expect(await weak.bridge.adapter.invoke(remove)).toMatchObject({ ok: false, error: { category: "authority", code: "step_up_required_signed_device_session" } });
+    expect(weak.bridge.callLog().at(-1)?.provider_requests).toBe(0);
+    expect(weak.bridge.adapter.effects("github.delete_branch")).toBe(0);
+    expect(weak.bridge.adapter.snapshot()).toEqual(before);
+
+    const signed = await buildBridge(db, githubRecipe(), "default");
+    expect((await signed.bridge.adapter.invoke({ ...remove, idempotency_key: "safety-stepup-2" })).ok).toBe(true);
+    expect(signed.bridge.adapter.effects("github.delete_branch")).toBe(1);
+  });
+
   it("gatewayens egne avslag oversettes uten å bli svekket: samme nøkkel to ganger gir ett leverandørkall og et deduplisert svar", async () => {
     const { bridge } = await buildBridge(db, githubRecipe(), "default");
     const call = { action: "github.comment_on_issue", parameters: { repo: createGithubWorld().fixtures.repo, issue_number: "3", body: "same key" }, identity: identities.owner, idempotency_key: "safety-key-2" };
