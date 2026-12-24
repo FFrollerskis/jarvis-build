@@ -32,7 +32,7 @@ import {
   COMMS_CONTACT_READ_ACTIONS, COMMS_KNOWN_ACTIONS, COMMS_MEETING_READ_ACTIONS, COMMS_READ_ACTIONS, COMMS_VENDOR_READ_ACTIONS, WEBHOOK_MAX_BYTES_BY_PROVIDER as COMMS_WEBHOOK_MAX_BYTES_BY_PROVIDER, executeCommsOwnerAction, previewCommsSend,
   type CommsWebhookProvider, type CommsWebhookService, type OutboundFunnel, type PreSignatureRejection
 } from "@jarvis/comms";
-import { LocalModelUnavailableError, NoEligibleProviderError } from "@jarvis/model-gateway";
+import { IncompleteCouncilError, LocalModelUnavailableError, NoEligibleProviderError } from "@jarvis/model-gateway";
 import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
@@ -390,7 +390,7 @@ const MODEL_NOT_CONFIGURED_MESSAGE = "Ingen språkmodell er satt opp ennå, så 
 
 /** Feilen er at ingen modelleverandør i det hele tatt er konfigurert; alt annet (også «satt opp, men ikke brukbar for denne turen») er uendret. */
 function isModelNotConfigured(err: unknown, conversation: ConversationEngine): boolean {
-  return (err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError) && !conversation.hasConfiguredModel();
+  return (err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || err instanceof IncompleteCouncilError) && !conversation.hasConfiguredModel();
 }
 
 /**

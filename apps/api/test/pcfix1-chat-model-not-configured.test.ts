@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { ContextBuilder, MessageStore, type ChannelSessionAuthority, type IdentityService, type SessionGrantService, type SessionService } from "@jarvis/core";
-import { LocalModelUnavailableError, MemoryTraceSink, ModelGateway, NoEligibleProviderError } from "@jarvis/model-gateway";
+import { IncompleteCouncilError, LocalModelUnavailableError, MemoryTraceSink, ModelGateway, NoEligibleProviderError } from "@jarvis/model-gateway";
 import type { PolicyGateway } from "@jarvis/policy";
 import { AnthropicAdapter, GeminiAdapter, GemmaHostedAdapter, LocalOpenAiCompatibleAdapter, OllamaAdapter, OpenAiAdapter, type ModelProviderAdapter } from "@jarvis/provider-adapters";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
@@ -102,6 +102,19 @@ describe("POST /chat uten konfigurert modell", () => {
     const res = await ask(await serve(conversation));
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ error: "model_not_configured" });
+  });
+
+  it("AI-rådet uten noen modell gir samme 503 (JSON og SSE); med en modell satt opp er svaret uendret 500", async () => {
+    const council = (configured: boolean): ConversationEngine =>
+      ({ handle: async () => { throw new IncompleteCouncilError([{ provider: "*", reason: "no_member_responded" }]); }, hasConfiguredModel: () => configured } as unknown as ConversationEngine);
+    const missing = await serve(council(false));
+    const json = await ask(missing);
+    const text = await json.text();
+    expect(json.status).toBe(503);
+    expect(JSON.parse(text)).toMatchObject({ error: "model_not_configured" });
+    expect(text).not.toMatch(INTERNAL);
+    expect(await (await ask(missing, "text/event-stream")).text()).toContain("model_not_configured");
+    expect((await ask(await serve(council(true)))).status).toBe(500);
   });
 
   it("en annen feil maskeres ikke selv om ingen modell er satt opp", async () => {
