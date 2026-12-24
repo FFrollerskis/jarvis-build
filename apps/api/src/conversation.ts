@@ -4,6 +4,7 @@ import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
   CouncilAutoTriggerLimiter,
+  IncompleteCouncilError,
   classifyContentSensitivity,
   partitionHistoryBySensitivity,
   withholdSensitiveMessages,
@@ -15,6 +16,7 @@ import {
   renderProposalNoteNo,
   type AiCouncil,
   type CouncilProposal,
+  type CouncilResult,
   type DecisionClassification,
   type ProposableAction,
   type ModelGateway,
@@ -188,6 +190,15 @@ type HistoryRow = {
 /** WP-N1: kun `role` og `content` går til modellen. Et `restricted`-merke er intern tilstand og skal aldri krysse grensen til en leverandør (verken som felt eller som innhold). */
 const wireMessages = (rows: ReadonlyArray<HistoryRow>): Array<{ role: HistoryRow["role"]; content: string }> => rows.map(({ role, content }) => ({ role, content }));
 type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"]>["select"]>>;
+
+/** PCFIX1: svaret når eieren ba om AI-rådet og ingen medlemmer kunne svare. Uten leverandørnavn og uten ord sensitivitetsklassifiseringen reagerer på (teksten lagres i samtalen). */
+const COUNCIL_NO_ANSWER_REPLY = "AI-rådet fikk ingen svar, så det er ikke laget noen vurdering. Ingen av rådets modeller kunne brukes for denne meldingen. Du kan stille spørsmålet uten å be om rådet.";
+
+/** PCFIX1: et automatisk utløst råd uten svarende medlemmer faller gjennom til vanlig samtale. `floor` bærer rådets strengeste nivå videre, så chatten aldri ruter lavere enn rådet krevde. */
+interface CouncilFallThrough {
+  fallThrough: true;
+  floor?: "SECRET_RESTRICTED";
+}
 
 /**
  * Q-51 D (D-450): skyvarianten av en tur som ellers ville vært låst til den lokale modellen KUN på grunn av enkeltmeldinger i historikken. `history` er historikken uten de følsomme meldingene og parene deres
@@ -515,6 +526,8 @@ export class ConversationEngine {
     //      Council") - Council trigges uansett, provider-override-feltene
     //      ignoreres KUN for denne ene meldingen (routing til Council, ikke
     //      til enkelt-provider-chat).
+    // PCFIX1: satt når et automatisk råd ikke fikk svar og turen fortsetter som vanlig samtale (se `runCouncil`).
+    let councilFloor: "SECRET_RESTRICTED" | undefined;
     if (override?.suppressCouncil) {
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
@@ -553,7 +566,9 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        return this.runCouncil(identity, text, triggerSource, classification, override, surface, onToken, marker, turn);
+        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, onToken, marker, turn);
+        if (!("fallThrough" in outcome)) return outcome;
+        councilFloor = outcome.floor;
       }
     }
 
@@ -561,7 +576,7 @@ export class ConversationEngine {
     try {
       const context = await this.deps.context.build(identity);
       // D-449: ruteavgjørelsen (historikk, minne, verktøyutvalg, sensitivitet) er ÉN delt beregning - hurtigbanen «… i bakgrunnen» bruker den samme.
-      const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, touchMemory: true });
+      const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, touchMemory: true, ...(councilFloor ? { floor: councilFloor } : {}) });
       // WP-SECFIX5 (P2, F3-3): en MERKET rad blant meldingene som kan sendes til modellen gjør turen tainted FØR første modellkall - en handling i denne turen krever da ny bekreftelse selv om det ubetrodde innholdet ble lest i en tidligere tur.
       if (routing.historyTaint !== undefined) markHistoryTaint(turn.taint, routing.historyTaint);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
@@ -956,15 +971,11 @@ export class ConversationEngine {
     onToken: ((t: string) => void) | undefined,
     marker: RestrictedTurnMarker | undefined,
     turn: TurnContext
-  ): Promise<ChatReply> {
+  ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
-      const reply = "AI-rådet er ikke konfigurert i denne kjøringen.";
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene) - fail-closed: da merkes både meldingen og denne beskjeden.
       if (marker && classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED") await marker.lock(["council:unconfigured"]);
-      await this.saveAssistant(identity, reply, marker, turn);
-      onToken?.(reply);
-      // D-395: ingen modell kjørte - `routed: "model"` var uriktig (samme semantikk som en blokkert tur).
-      return { reply, routed: "blocked" };
+      return this.blockedCouncilReply(identity, "AI-rådet er ikke konfigurert i denne kjøringen.", onToken, marker, turn);
     }
     // WP-D4 (JARVIS-078): forslagsveien. Uten `councilProposals` (standard) er alt under uendret: rådet gir kun en vurdering. Innlimt/ekstern tekst (e-post, dokumenter) er ikke eierens egne ord (JARVIS-013, taint): rådet kan
     // vurdere den, men legger aldri frem en handling som bygger på den. En feil i utvalget gir ingen forslagsvei (fail-closed), aldri en feilet rådskjøring.
@@ -986,21 +997,40 @@ export class ConversationEngine {
     // WP-N1: rådet er låst til lokale modeller når sensitiviteten er SECRET_RESTRICTED (meldingen eller handlingsutvalgets finanslås, D-381) - da merkes meldingen FØR rådet kjører, og vurderingen lagres begrenset.
     // (Rådet får aldri samtalehistorikken, kun meldingen, så en merket historikk løfter ikke rådet.)
     if (marker && councilSensitivity === "SECRET_RESTRICTED") await marker.lock(["council:SECRET_RESTRICTED"]);
-    const result = await this.deps.council.run({
-      tenant_id: identity.tenant_id,
-      session_id: identity.session_id,
-      decision_context: text,
-      sensitivity: councilSensitivity,
-      ...(override?.paid_models_allowed !== undefined ? { paid_models_allowed: override.paid_models_allowed } : {}),
-      ...(proposable.length > 0 ? { proposable_actions: proposable } : {}),
-      trigger: {
-        trigger_source: triggerSource,
-        decision_importance: classification.decision_importance,
-        trigger_reasons: classification.trigger_reasons,
-        matched_signals: classification.matched_signals,
-        classifier_version: classification.classifier_version
-      }
-    });
+    let result: CouncilResult;
+    try {
+      result = await this.deps.council.run({
+        tenant_id: identity.tenant_id,
+        session_id: identity.session_id,
+        decision_context: text,
+        sensitivity: councilSensitivity,
+        ...(override?.paid_models_allowed !== undefined ? { paid_models_allowed: override.paid_models_allowed } : {}),
+        ...(proposable.length > 0 ? { proposable_actions: proposable } : {}),
+        trigger: {
+          trigger_source: triggerSource,
+          decision_importance: classification.decision_importance,
+          trigger_reasons: classification.trigger_reasons,
+          matched_signals: classification.matched_signals,
+          classifier_version: classification.classifier_version
+        }
+      });
+    } catch (err) {
+      // PCFIX1: ingen medlemmer svarte (f.eks. bare en lokal modell, som ikke sitter i rådet). Uten NOEN konfigurert modell kastes feilen videre (server.ts gir 503 model_not_configured), og alle andre feil som før.
+      if (!(err instanceof IncompleteCouncilError) || !this.hasConfiguredModel()) throw err;
+      if (triggerSource === "explicit_user") return this.blockedCouncilReply(identity, COUNCIL_NO_ANSWER_REPLY, onToken, marker, turn);
+      // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil.
+      await this.deps.trace.record({
+        trace_id: `trace-${randomUUID()}`,
+        kind: "council_suppressed",
+        name: "no_member_responded",
+        tenant_id: identity.tenant_id,
+        session_id: identity.session_id,
+        at: new Date().toISOString(),
+        duration_ms: 0,
+        metadata: { decision_importance: classification.decision_importance, trigger_reasons: classification.trigger_reasons }
+      });
+      return { fallThrough: true, ...(councilSensitivity === "SECRET_RESTRICTED" ? { floor: councilSensitivity } : {}) };
+    }
     let reply =
       `${result.decision}\n\n(konsensus: ${result.consensus_status}, tillit: ${result.confidence}%` +
       `${result.dissenting_models.length > 0 ? `, uenig: ${result.dissenting_models.join(", ")}` : ""})`;
@@ -1027,6 +1057,13 @@ export class ConversationEngine {
     await this.saveAssistant(identity, reply, marker, turn);
     onToken?.(reply);
     return { reply, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
+  }
+
+  /** Rådet ga ingen vurdering (ikke konfigurert, eller ingen medlemmer svarte): fast tekst, lagret og merket som andre svar. Ingen modell kjørte, så turen er `blocked` (D-395). */
+  private async blockedCouncilReply(identity: IdentityContext, reply: string, onToken: ((t: string) => void) | undefined, marker: RestrictedTurnMarker | undefined, turn: TurnContext): Promise<ChatReply> {
+    await this.saveAssistant(identity, reply, marker, turn);
+    onToken?.(reply);
+    return { reply, routed: "blocked" };
   }
 
   /**
@@ -1056,6 +1093,8 @@ export class ConversationEngine {
     override: RoutingOverrideIntent | null;
     historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string>; spoken?: boolean }>;
     touchMemory: boolean;
+    /** PCFIX1: minste nivå for turen (rådet falt gjennom). Løfter beslutningen og utelukker skyvarianten, for selve meldingen er da ikke trygg å sende til skyen. */
+    floor?: "SECRET_RESTRICTED";
   }): Promise<TurnRouting> {
     const { identity, text, surface, provider, override } = input;
     const guardOn = this.deps.restrictedContextGuard === true;
@@ -1123,14 +1162,18 @@ export class ConversationEngine {
       : classifiedByText;
     // D-381: velger utvalget finans-verktøy, er turen SECRET_RESTRICTED allerede FØR første modellkall (kun lokal modell) - verktøyresultatet
     // skal aldri kunne nå en skymodell i en senere runde, uansett hvordan meldingen var formulert.
-    const sensitivityDecision = selection?.min_sensitivity
+    const decided = selection?.min_sensitivity
       ? {
           sensitivity: maxSensitivity(classified.sensitivity, selection.min_sensitivity),
           reasons: [...classified.reasons, `tool_selection:${selection.min_sensitivity}`]
         }
       : classified;
+    // PCFIX1: chatten ruter aldri lavere enn rådet krevde (f.eks. forslagsveiens finanslås, som chattens eget verktøyutvalg ikke trenger å se).
+    const sensitivityDecision = input.floor
+      ? { sensitivity: maxSensitivity(decided.sensitivity, input.floor), reasons: [...decided.reasons, "council:SECRET_RESTRICTED"] }
+      : decided;
     const cloudVariant =
-      sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools
+      sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools && input.floor === undefined
         ? this.cloudVariantFor({ surface, text, fullHistory, history, memoryMeta, ownerRowsOf })
         : undefined;
     return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [], ...(historyTaint !== undefined ? { historyTaint } : {}) };
