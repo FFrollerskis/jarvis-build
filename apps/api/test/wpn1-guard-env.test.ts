@@ -41,12 +41,18 @@ describe("flagget når api-containeren (og ingen andre)", () => {
 });
 
 describe("parseren: kun den EKSAKTE verdien «on» slår det på", () => {
-  it("on = på; alt annet er AV (også true/1/ON/On/mellomrom/tom/ukjent/usatt)", () => {
+  it("on = på; off, tom og usatt = AV", () => {
     expect(parseRestrictedContextGuard({ [FLAG]: "on" })).toEqual({ enabled: true });
-    for (const value of ["", " ", "off", "ON", "On", "true", "1", " on", "on ", "yes", "enabled", "on\n", undefined]) {
+    for (const value of ["", "off", undefined]) {
       expect(parseRestrictedContextGuard({ [FLAG]: value }), JSON.stringify(value)).toEqual({ enabled: false });
     }
     expect(parseRestrictedContextGuard({})).toEqual({ enabled: false });
+  });
+
+  it("alt annet (true/1/ON/On/mellomrom/ukjent) KASTER: en skrivefeil skal aldri stille slå av merkingen og finanslåsen (WP-SECFIX8)", () => {
+    for (const value of [" ", "ON", "On", "true", "false", "1", " on", "on ", "yes", "enabled", "on\n"]) {
+      expect(() => parseRestrictedContextGuard({ [FLAG]: value }), JSON.stringify(value)).toThrow("guard_switch_invalid");
+    }
   });
 
   it("standardmiljøet (process.env) uten flagget gir AV", () => {

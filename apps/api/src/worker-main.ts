@@ -51,6 +51,7 @@ import { GoogleAdsTransport, GrowthService, GrowthTransport, MetaAdsTransport, m
 import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
+import { assertRuntimeGuardSwitches } from "./guard-modes.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
@@ -94,6 +95,12 @@ function failStartup(err: unknown): never {
   console.error(JSON.stringify({ msg: "jarvis-worker startup_failed", error: (err as Error).message }));
   process.exit(1);
 }
+// WP-SECFIX8 (H2): samme kontroll som api - en skrivefeil i en boolsk vernebryter stopper workeren FØR noe annet.
+try {
+  assertRuntimeGuardSwitches(process.env);
+} catch (err) {
+  failStartup(err);
+}
 try {
   assertRuntimeCredentialsConfigured();
 } catch (err) {
@@ -120,6 +127,13 @@ const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
 // WP-T1 (JARVIS-102): samme oppstartsvakt som api - en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper workeren (tom/usatt = off).
 try {
   assertRequestDigestModeValid(process.env);
+} catch (err) {
+  failStartup(err);
+}
+// WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i main.ts (API/worker-parity). Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster og stopper workeren.
+let classCWiring: ReturnType<typeof createClassCWiring>;
+try {
+  classCWiring = createClassCWiring(process.env);
 } catch (err) {
   failStartup(err);
 }
@@ -258,8 +272,6 @@ const policy = new PolicyGateway({
   ...authorityV2.policy,
   ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
 });
-// WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling, samme kobling som i main.ts (API/worker-parity). Modus AV (standard) sender ingen option = gatewayen er identisk med main.
-const classCWiring = createClassCWiring(process.env);
 // D-181 (BLOCKER B1, D184): hoistet til en NAVNGITT konstant (var tidligere
 // inline i ToolGateway-konstruksjonen) slik at NØYAKTIG SAMME
 // `SecretProvider`-instans også kan injiseres i `WatchdogEmergencyAlertSink`
@@ -296,7 +308,7 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...connections.gateway,
   ...classCWiring.options
 });
-if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
 // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV; API/worker-parity).
 connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
 connections.start();

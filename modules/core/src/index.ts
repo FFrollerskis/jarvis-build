@@ -74,3 +74,5 @@ export * from "./services/event-outbox.ts";
 export * from "./security-events/index.ts";
 // WP-MC8b (HF3 MC-8 del b): isolasjonsbevis for retrieval (validering før retur), objektnøkkel-policy + tilgangskrav (DORMANT, ingen leverandør) og tenant-nøklede cachenøkler.
 export * from "./isolation/index.ts";
+// WP-SECFIX8: den felles parseren for boolske vernebrytere (`@jarvis/contracts`); re-eksportert fordi `apps/api/src/platform-vault-wiring.ts` kun importerer `@jarvis/core`.
+export { GuardSwitchInvalidError, assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type GuardSwitchState } from "@jarvis/contracts";

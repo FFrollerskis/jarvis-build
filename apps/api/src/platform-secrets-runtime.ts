@@ -1,8 +1,8 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { PlatformSecretRegistry, PlatformVault, assertPlatformRoleSafe, createPool, platformDbConfigFromEnv, type PlatformSecretProvider } from "@jarvis/core";
+import { PlatformSecretRegistry, PlatformVault, assertPlatformRoleSafe, createPool, guardSwitchState, platformDbConfigFromEnv, type PlatformSecretProvider } from "@jarvis/core";
 import { InfisicalPlatformSecretProvider, platformVaultConfigFromEnv } from "@jarvis/tool-gateway";
-import { platformVaultEnabled, type EnvLike } from "./platform-vault-wiring.ts";
+import { PLATFORM_VAULT_SWITCH, platformVaultEnabled, type EnvLike } from "./platform-vault-wiring.ts";
 
 /**
  * WP-MC5a (K4/K8): plattform-CLI-ens kjøring (`platform-secrets-main.ts`, i `migrate`-tjenesten via `ops/nas/platform-secrets.sh`) - ALDRI api/worker (de importerer ikke denne filen; en vakttest låser det). Åpner pool som
@@ -20,8 +20,9 @@ export interface PlatformRuntime {
 
 export type PlatformRuntimeResult = { ok: true; runtime: PlatformRuntime } | { ok: false; problems: string[] };
 
-/** Bryteren AV gir `JARVIS_PLATFORM_VAULT:off` uten å åpne noe. `now` injiseres kun av tester. */
+/** Bryteren AV gir `JARVIS_PLATFORM_VAULT:off` og en ugyldig verdi gir `JARVIS_PLATFORM_VAULT:invalid`, begge uten å åpne noe. `now` injiseres kun av tester. */
 export async function openPlatformRuntime(env: EnvLike = process.env, options: { now?: () => Date } = {}): Promise<PlatformRuntimeResult> {
+  if (guardSwitchState(env, PLATFORM_VAULT_SWITCH) === "invalid") return { ok: false, problems: ["JARVIS_PLATFORM_VAULT:invalid"] };
   if (!platformVaultEnabled(env)) return { ok: false, problems: ["JARVIS_PLATFORM_VAULT:off"] };
   const dbConfig = platformDbConfigFromEnv(env);
   if (!dbConfig.ok) return { ok: false, problems: dbConfig.problems };

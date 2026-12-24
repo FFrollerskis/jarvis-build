@@ -281,9 +281,9 @@ describe("B-L9/A-I5: kildevakt for verktøyfabrikker (en ny fabrikk må med i un
 // ---------------------------------------------------------------------------------------------------------------------
 
 describe("W06/W11: oppstartsloggen for klasse C-modus er pinnet i begge prosessene", () => {
-  const LOG_LINE = "if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));";
+  const LOG_LINE = "if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));";
   for (const file of ["apps/api/src/main.ts", "apps/api/src/worker-main.ts"]) {
-    it(`${file}: nøyaktig én loggslinje (error ved ugyldig verdi, ellers log), og den står etter fabrikkallet`, () => {
+    it(`${file}: nøyaktig én loggslinje (en ugyldig verdi kaster i fabrikken, WP-SECFIX8), og den står etter fabrikkallet`, () => {
       const lines = read(file).split("\n");
       expect(lines.filter((l) => l.trim() === LOG_LINE)).toHaveLength(1);
       const factory = lines.findIndex((l) => l.includes("createClassCWiring(process.env)"));
@@ -296,10 +296,20 @@ describe("W06/W11: oppstartsloggen for klasse C-modus er pinnet i begge prosesse
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// A-L2: modusflagget følger kodebasens konvensjon for flerverdige modus-flagg; en ukjent verdi meldes tydelig
+// A-L2: modusflagget følger kodebasens konvensjon for flerverdige modus-flagg; en ukjent verdi stopper oppstarten med en tydelig melding (WP-SECFIX8)
 // ---------------------------------------------------------------------------------------------------------------------
 
-describe("A-L2: modusverdien tolkes som øvrige flerverdige modus-flagg, og en ukjent verdi gir en tydelig advarsel", () => {
+/** Feilmeldingen fra fabrikken (kaster ved en ukjent verdi). */
+function rejection(raw: string): string {
+  try {
+    createClassCWiring({ JARVIS_CLASS_C_PIPELINE: raw });
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return "";
+}
+
+describe("A-L2: modusverdien tolkes som øvrige flerverdige modus-flagg, og en ukjent verdi stopper oppstarten med en tydelig melding", () => {
   const FLAG = "JARVIS_CLASS_C_PIPELINE";
 
   it("konvensjonen er kjent og pinnet: JARVIS_MODEL_ADVISOR (off/observe/active) leses med trim + små bokstaver, så det gjør også dette flagget - en BEVISST avgjørelse, ikke en glipp", () => {
@@ -309,30 +319,26 @@ describe("A-L2: modusverdien tolkes som øvrige flerverdige modus-flagg, og en u
     for (const raw of [undefined, "", "   ", "Off", " OFF "]) expect(parseClassCMode(raw), JSON.stringify(raw)).toEqual({ mode: "off", invalid: false });
   });
 
-  it("en ukjent verdi gir off, ingen option, og en advarsel som sier hva som ble lest, hva som er gyldig og hva som gjelder nå", () => {
+  it("en ukjent verdi kaster med en melding som sier hva som ble lest og hva som er gyldig", () => {
     for (const raw of ["enfroce", "on", "true", "1", "observer", "enforce,observe", "enforce observe"]) {
-      const w = createClassCWiring({ [FLAG]: raw });
-      expect(w.options, raw).toEqual({});
-      expect(w.invalid, raw).toBe(true);
-      expect(w.log, raw).toMatchObject({ msg: "class_c_pipeline_mode_invalid", flag: FLAG, received: raw, expected: ["off", "observe", "enforce"], effective_mode: "off" });
-      expect(String((w.log as Record<string, unknown>)["hint"])).toContain("Gyldige verdier er off, observe og enforce");
+      expect(rejection(raw), raw).toBe(`jarvis_class_c_pipeline_invalid:${raw} (forventet off, observe eller enforce; store/små bokstaver og omsluttende blanke er tillatt)`);
     }
   });
 
-  it("verdien i advarselen er aldri en lekkasjevei: kontrolltegn blir `?`, den kuttes til 24 tegn, og et hemmelighetslignende token (bygget ved kjøring) blir sladdet", () => {
-    const control = createClassCWiring({ [FLAG]: `ob\nserve${String.fromCharCode(7)}x` }).log as Record<string, unknown>;
-    expect(control["received"]).toBe("ob?serve?x");
-    const long = createClassCWiring({ [FLAG]: "x".repeat(200) }).log as Record<string, unknown>;
-    expect(String(long["received"]).length).toBeLessThanOrEqual(24);
+  it("verdien i meldingen er aldri en lekkasjevei: kontrolltegn blir `?`, den kuttes til 24 tegn, og et hemmelighetslignende token (bygget ved kjøring) blir sladdet", () => {
+    const received = (raw: string): string => rejection(raw).replace(/^jarvis_class_c_pipeline_invalid:/, "").replace(/ \(forventet .*$/s, "");
+    expect(received(`ob\nserve${String.fromCharCode(7)}x`)).toBe("ob?serve?x");
+    expect(received("x".repeat(200)).length).toBeLessThanOrEqual(24);
     const token = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
-    const secret = createClassCWiring({ [FLAG]: token }).log as Record<string, unknown>;
-    expect(JSON.stringify(secret)).not.toContain(token.slice(4));
-    expect(JSON.stringify(secret)).not.toContain("A1b2C3d4");
+    const secret = rejection(token);
+    expect(secret).toMatch(/^jarvis_class_c_pipeline_invalid:/);
+    expect(secret).not.toContain(token.slice(4));
+    expect(secret).not.toContain("A1b2C3d4");
   });
 
-  it("gyldige verdier gir INGEN advarsel (kun observe/enforce gir en vanlig modus-logg uten received/expected)", () => {
-    expect(createClassCWiring({ [FLAG]: " Enforce " })).toMatchObject({ invalid: false, log: { msg: "class_c_pipeline", mode: "enforce" } });
-    expect(createClassCWiring({ [FLAG]: "OFF" })).toEqual({ options: {}, log: null, invalid: false });
+  it("gyldige verdier gir ingen feil (kun observe/enforce gir en vanlig modus-logg uten received/expected)", () => {
+    expect(createClassCWiring({ [FLAG]: " Enforce " })).toMatchObject({ log: { msg: "class_c_pipeline", mode: "enforce" } });
+    expect(createClassCWiring({ [FLAG]: "OFF" })).toEqual({ options: {}, log: null });
     const log = createClassCWiring({ [FLAG]: "observe" }).log as Record<string, unknown>;
     expect(log["received"]).toBeUndefined();
     expect(log["expected"]).toBeUndefined();

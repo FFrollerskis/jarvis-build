@@ -17,11 +17,14 @@
 // WP-MC2: med JARVIS_MC_MEMBERSHIP_V2=true i miljøet (migrate-tjenesten) tas de valgfrie organisasjonsflaggene imot (--tenant-owner m.fl.) og vakten mot en ekstern tenant i owner_tenants kontrolleres mot prosessens
 // JARVIS_OWNER_EXTRA_TENANTS. Uten flagget er CLI-en nøyaktig som før.
 import "./normalize-env.ts";
-import { membershipV2Enabled } from "@jarvis/contracts";
+import { MC_MEMBERSHIP_V2_SWITCH, membershipV2Enabled } from "@jarvis/contracts";
 import { adminConfigFromEnv, createPool } from "@jarvis/core";
+import { guardSwitchesOrExit } from "./guard-switches.ts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { runProvisionBusinessTenantCli } from "./provision-business-tenant-cli.ts";
 
+// WP-SECFIX8: en skrivefeil i medlemskapsflagget stopper CLI-en (kode 2) FØR database - vakten mot eksterne tenanter skal ikke stille forsvinne.
+guardSwitchesOrExit(process.env, [MC_MEMBERSHIP_V2_SWITCH], 2);
 // Eier fra validert konfig (fail closed uten) - samme kilde som seed og enroll-ticket.
 const ownerConfig = ownerConfigOrExit();
 const mc = membershipV2Enabled(process.env);

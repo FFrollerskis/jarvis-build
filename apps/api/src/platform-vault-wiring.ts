@@ -1,11 +1,13 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { PLATFORM_ENV_KEYS, PLATFORM_GROUP_ROLE, PLATFORM_TABLES, ensurePlatformRole, platformDbConfigFromEnv } from "@jarvis/core";
+import {
+  PLATFORM_ENV_KEYS, PLATFORM_GROUP_ROLE, PLATFORM_TABLES, assertGuardSwitches, ensurePlatformRole, guardSwitchState, platformDbConfigFromEnv, type GuardSwitchSpec
+} from "@jarvis/core";
 
 /**
  * WP-MC5a (K6/K8, D-MC-33, HF3 §0.1/§6.1): ÉN fil for koblingen av plattformens hemmelighetsregister til de LANGLEVENDE prosessene (api, worker) og til `migrate`. Bryteren er `JARVIS_PLATFORM_VAULT`; KUN den eksakte
- * verdien `on` slår noe på. Alt annet (usatt, tom, `off`, `ON`, en skrivefeil) er AV, og AV betyr: INGEN oppstartsvakt, INGEN pool, INGEN lesing av plattformnøkler, INGEN logglinje, INGEN nye oppstartskrav -
- * atferden er identisk med før pakken (differensialtest).
+ * verdien `on` slår noe på. Usatt, tom og `off` er AV, og AV betyr: INGEN oppstartsvakt, INGEN pool, INGEN lesing av plattformnøkler, INGEN logglinje, INGEN nye oppstartskrav -
+ * atferden er identisk med før pakken (differensialtest). ALT annet (`ON`, `true`, en skrivefeil) stopper oppstarten (WP-SECFIX8).
  *
  * Filen importerer KUN `@jarvis/core` (ingen leverandør, ingen tool-gateway): migrate og de to runtime-prosessene får ingen ny avhengighet. Selve plattform-CLI-en bor i `platform-secrets-runtime.ts`.
  *   1. `guardTenantRuntimeFromPlatform` - kalles av api OG worker rett etter `assertRuntimeRoleSafe`. BEVISER (fail closed) at tenant-runtime (a) ingen plattformnøkler har i miljøet, (b) ikke kan nå plattformtabellene
@@ -14,9 +16,11 @@ import { PLATFORM_ENV_KEYS, PLATFORM_GROUP_ROLE, PLATFORM_TABLES, ensurePlatform
  */
 export type EnvLike = Record<string, string | undefined>;
 
-/** Kun den eksakte verdien `on`. Den ENESTE lesingen av bryteren i apps/api/src (vakttest). */
+/** Den ENESTE lesingen av bryteren i apps/api/src (vakttest): kun eksakt `on` slår på, `off`/tom/usatt er AV, alt annet er ugyldig. */
+export const PLATFORM_VAULT_SWITCH: GuardSwitchSpec = Object.freeze({ name: "JARVIS_PLATFORM_VAULT", on: Object.freeze(["on"]), off: Object.freeze(["off"]), fallback: "off" as const });
+
 export function platformVaultEnabled(env: EnvLike = process.env): boolean {
-  return env["JARVIS_PLATFORM_VAULT"] === "on";
+  return guardSwitchState(env, PLATFORM_VAULT_SWITCH) === "on";
 }
 
 /** Brudd på isolasjonen: en fast kode + kun NAVN (miljønøkler, tabeller, privilegier) - aldri en verdi. */
@@ -72,6 +76,7 @@ export async function assertTenantRuntimeIsolatedFromPlatform(pool: Pick<pg.Pool
 
 /** Inngangen api OG worker kaller. AV = returnerer `null` umiddelbart uten å røre pool eller miljø (utover bryteren). */
 export async function guardTenantRuntimeFromPlatform(pool: Pick<pg.Pool, "query">, env: EnvLike = process.env): Promise<TenantIsolationReport | null> {
+  assertGuardSwitches(env, [PLATFORM_VAULT_SWITCH]);
   if (!platformVaultEnabled(env)) return null;
   return assertTenantRuntimeIsolatedFromPlatform(pool, env);
 }
@@ -83,6 +88,7 @@ export async function guardTenantRuntimeFromPlatform(pool: Pick<pg.Pool, "query"
  * (aldri verdier) og migreringen fortsetter (api/worker avhenger ikke av plattformrollen; CLI-en feiler lukket senere). Returnerer logglinjen som skal skrives, aldri passordet.
  */
 export async function bootstrapPlatformRole(adminPool: pg.Pool, env: EnvLike = process.env): Promise<Record<string, unknown> | null> {
+  assertGuardSwitches(env, [PLATFORM_VAULT_SWITCH]);
   if (!platformVaultEnabled(env)) return null;
   const config = platformDbConfigFromEnv(env);
   if (!config.ok) return { msg: "platform_role_bootstrap_skipped", problems: config.problems, hint: "Sett JARVIS_PLATFORM_DB_USER/JARVIS_PLATFORM_DB_PASSWORD (se .env.example) eller slå av JARVIS_PLATFORM_VAULT." };
