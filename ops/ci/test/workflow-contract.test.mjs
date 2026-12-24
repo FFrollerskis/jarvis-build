@@ -341,7 +341,13 @@ describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye 
     ["et ekstra node-oppsett uten cache i byggjobben, ikke først", (t) => sub(t, "      - name: Install\n", `${NODE_ONLY}      - name: Install\n`), "steps_differ_from_real:build-test"],
     ["node-oppsettet først har cache (det er da ikke det tillagte)", (t) => sub(t, NODE_ONLY, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n          cache: pnpm\n\n`), "steps_differ_from_real:build-test"],
     ["node-oppsettet først, men porten står ikke rett etter utsjekkingen", (t) => sub(t, SUPPLY, `      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n${SUPPLY}`), "steps_differ_from_real:build-test"],
-    ["et ekstra node-oppsett uten cache i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", `${NODE_ONLY}      - name: Windows git credential-helper`), "steps_differ_from_real:windows-git-auth"],
+    ["node-oppsettet først, men et annet portsteg står mellom utsjekkingen og forsyningsporten", (t) => sub(t, SUPPLY, `${LINT}${SUPPLY}`), "steps_differ_from_real:build-test"],
+    ["node-oppsettet først, men utsjekkingen står etter porten", (t) => {
+      const checkoutAt = t.indexOf("      - uses: actions/checkout");
+      const supplyAt = t.indexOf(SUPPLY);
+      return `${t.slice(0, checkoutAt)}${LINT}${SUPPLY}${t.slice(checkoutAt, supplyAt)}${t.slice(supplyAt + SUPPLY.length)}`;
+    }, "steps_differ_from_real:build-test"],
+    ["et ekstra node-oppsett uten cache i en jobb uten forsyningsport",(t) => sub(t, "      - name: Windows git credential-helper", `${NODE_ONLY}      - name: Windows git credential-helper`), "steps_differ_from_real:windows-git-auth"],
     ["triggerne endret", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), "top_changed:on"],
     ["navnet endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), "top_changed:name"],
     ["concurrency endret", (t) => sub(t, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", "cancel-in-progress: true"), "top_changed:concurrency"],

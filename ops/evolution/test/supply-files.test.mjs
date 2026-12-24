@@ -234,7 +234,8 @@ describe("compareSupplyFiles: .yarnrc", () => {
     const a = { ".yarnrc.yml": "yarnPath: ./x.cjs\n" };
     const added = compare({}, { yarnrc: a });
     expect([codes(added), added.findings[0].severity, added.any_change]).toEqual([["yarnrc_added:.yarnrc.yml"], "owner_review", true]);
-    expect(codes(compare({ yarnrc: a }, { yarnrc: { ".yarnrc.yml": "yarnPath: ./y.cjs\n" } }))).toEqual(["yarnrc_changed:.yarnrc.yml"]);
+    const changed = compare({ yarnrc: a }, { yarnrc: { ".yarnrc.yml": "yarnPath: ./y.cjs\n" } });
+    expect([codes(changed), changed.findings[0].severity]).toEqual([["yarnrc_changed:.yarnrc.yml"], "owner_review"]);
     expect(compare({ yarnrc: a }, {}).findings).toEqual([expect.objectContaining({ code: "yarnrc_removed:.yarnrc.yml", severity: "info" })]);
     expect(codes(compare({ yarnrc: a }, { yarnrc: a }))).toEqual([]);
     const lockOnly = compare({}, { lockfile: lockWith({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }), yarnrc: a }, false);
