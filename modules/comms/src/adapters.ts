@@ -44,10 +44,29 @@ export interface ChannelAdapter {
 }
 
 /** Leverandøravslag (entydig: ingen bivirkning). `code` er en trygg, fast kode. */
+/** Slack svarer HTTP 200 med `{ok:false,error}`: koden sier hva slags avslag det er (innlogging, tillatelse, rate limit, leverandørfeil). Øvrige koder er et avslag av forespørselen. */
+const SLACK_CODE_STATUS: Readonly<Record<string, number>> = Object.freeze({
+  invalid_auth: 401, not_authed: 401, token_revoked: 401, token_expired: 401, account_inactive: 401, org_login_required: 401, ekm_access_denied: 401,
+  missing_scope: 403, no_permission: 403, not_allowed_token_type: 403,
+  ratelimited: 429, rate_limited: 429,
+  internal_error: 503, fatal_error: 503, service_unavailable: 503, request_timeout: 503
+});
+
+/** Statusen avslaget tilsvarer, for connector-helsen. Uten HTTP-status ble forespørselen avvist før sending (400). */
+function rejectionStatusOf(code: string, httpStatus: number | undefined): number | undefined {
+  if (httpStatus === undefined) return 400;
+  if (httpStatus >= 400) return httpStatus;
+  if (code === `http_${httpStatus}`) return undefined; // 2xx uten leverandørkode: svaret lot seg ikke tolke
+  return Object.hasOwn(SLACK_CODE_STATUS, code) ? SLACK_CODE_STATUS[code] : 400;
+}
+
 export class ProviderRejectedError extends Error {
-  constructor(readonly provider: string, readonly code: string) {
+  readonly rejectionStatus?: number;
+  constructor(readonly provider: string, readonly code: string, httpStatus?: number) {
     super(`comms_provider_rejected:${provider}:${code}`);
     this.name = "ProviderRejectedError";
+    const status = rejectionStatusOf(code, httpStatus);
+    if (status !== undefined) this.rejectionStatus = status;
   }
 }
 
@@ -106,7 +125,7 @@ function rejectFrom(provider: string, res: ProviderResponse, path: readonly stri
   for (const key of path) cursor = typeof cursor === "object" && cursor !== null && !Array.isArray(cursor) ? (cursor as Record<string, unknown>)[key] : undefined;
   // Telnyx svarer `errors: [{ code, ... }]`: koden til første feil.
   if (Array.isArray(cursor)) cursor = typeof cursor[0] === "object" && cursor[0] !== null ? (cursor[0] as Record<string, unknown>)["code"] : undefined;
-  throw new ProviderRejectedError(provider, cursor === undefined ? `http_${res.status}` : safeVendorCode(cursor));
+  throw new ProviderRejectedError(provider, cursor === undefined ? `http_${res.status}` : safeVendorCode(cursor), res.status);
 }
 
 const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}`, "content-type": "application/json" });
@@ -143,7 +162,7 @@ export class SlackAdapter implements ChannelAdapter {
     if (res.json === null) {
       // En lest, tom 2xx-mutasjon er UKJENT; et HTTP-avslag (f.eks. 429 uten kropp) er et entydig avslag.
       if (mutation && res.status < 400) throw new Error("outcome_unknown:comms_slack_unreadable_response");
-      throw new ProviderRejectedError("slack", `http_${res.status}`);
+      throw new ProviderRejectedError("slack", `http_${res.status}`, res.status);
     }
     if (res.json["ok"] !== true) {
       // WP-G1c (JARVIS-112 g3): Slack dokumenterer `fatal_error` og `internal_error` som feil der «noe av operasjonen kan ha lyktes før feilen oppsto» (UVERIFISERT mot Slacks egen referanse i denne økten: docs.slack.dev var ikke nåbar, kun

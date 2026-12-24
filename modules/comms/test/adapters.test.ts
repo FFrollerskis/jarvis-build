@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  DiscordAdapter, ProviderRejectedError, SlackAdapter, TelnyxSmsAdapter, TwilioSmsAdapter, WhatsAppAdapter, providerCall, safeVendorCode, connectorIdsForCredentialRef, PROVIDER_CREDENTIAL_REFS,
-  type AdapterSend
+  DiscordAdapter, GoogleContacts, MetaMessagingAdapter, ProviderRejectedError, SlackAdapter, TelnyxSmsAdapter, TwilioSmsAdapter, VendorReads, WhatsAppAdapter, providerCall, safeVendorCode, connectorIdsForCredentialRef,
+  PROVIDER_CREDENTIAL_REFS, type AdapterSend
 } from "../src/index.ts";
 
 /**
@@ -243,5 +243,53 @@ describe("E: SMS - Twilio og Telnyx", () => {
     await expect(new TelnyxSmsAdapter().send({ account_ref: "+4791000000", recipient: "+4790000000", text: "Hei", template: null, media: null, thread_ref: null }, "t")).rejects.toThrow("comms_provider_rejected:telnyx:40300");
     stub(() => jsonRes({ data: {} }, 200));
     await expectUnknown(new TelnyxSmsAdapter().send({ account_ref: "+4791000000", recipient: "+4790000000", text: "Hei", template: null, media: null, thread_ref: null }, "t"), "no_message_id");
+  });
+});
+
+describe("WP-SECFIX12: et avslag bærer statusen det tilsvarer (brukes kun til connector-helsen)", () => {
+  const rejection = async (p: Promise<unknown>): Promise<ProviderRejectedError> => {
+    const err = await p.then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderRejectedError);
+    return err as ProviderRejectedError;
+  };
+  const reads = new VendorReads({ graphVersion: "v25.0", accountSid: async () => "ACfaketestsid0000000000" });
+  const slackRead = () => reads.slackThread("fake-token-for-test", "C012AB3CD45", "1700000000.000100", 5);
+  const sms = { account_ref: "+4791000000", recipient: "+4790000000", text: "Hei", template: null, media: null, thread_ref: null };
+
+  // Slack svarer HTTP 200 med `{ok:false,error}`; «constructor» er en kode som ikke må treffe en egenskap arvet fra Object.
+  it.each([
+    ["channel_not_found", 200, 400],
+    ["invalid_auth", 200, 401],
+    ["token_revoked", 200, 401],
+    ["missing_scope", 200, 403],
+    ["ratelimited", 429, 429],
+    ["ratelimited", 200, 429],
+    ["internal_error", 200, 503],
+    ["service_unavailable", 200, 503],
+    ["constructor", 200, 400]
+  ])("Slack %s (HTTP %i) tilsvarer %i", async (code, http, expected) => {
+    stub(() => jsonRes({ ok: false, error: code }, http));
+    expect((await rejection(slackRead())).rejectionStatus).toBe(expected);
+  });
+
+  it("2xx uten leverandørkode (uleselig svar) har ingen status; 4xx/5xx uten kode bruker HTTP-statusen", async () => {
+    stub(() => new Response("<html>", { status: 200 }));
+    expect((await rejection(slackRead())).rejectionStatus).toBeUndefined();
+    stub(() => new Response("nede", { status: 503 }));
+    expect((await rejection(slackRead())).rejectionStatus).toBe(503);
+  });
+
+  it("øvrige leverandører: HTTP-statusen; avslag før sending = 400; kontaktkonflikt = 409 og manglende kontakt = 404", async () => {
+    stub(() => jsonRes({ code: 21211 }, 400));
+    expect((await rejection(new TwilioSmsAdapter(async () => "AC1234567890abcdef").send(sms, "t"))).rejectionStatus).toBe(400);
+    stub(() => jsonRes({ error: { code: 190 } }, 401));
+    expect((await rejection(new WhatsAppAdapter("v25.0").send({ ...sms, recipient: "4790000000" }, "t"))).rejectionStatus).toBe(401);
+    expect((await rejection(new MetaMessagingAdapter("meta_messenger", "v25.0").send({ ...sms, template: { name: "t", language: "nb", params: [] } }, "t"))).rejectionStatus).toBe(400);
+    const contacts = new GoogleContacts(async () => "tok", { warmupDelayMs: 0 });
+    const change = { resource_name: "people/c1234567", etag: "gammel", given_name: "Ola" };
+    stub(() => jsonRes({ error: { code: 404, status: "NOT_FOUND" } }, 404));
+    expect((await rejection(contacts.update("rt", change))).rejectionStatus).toBe(404);
+    stub(() => jsonRes({ resourceName: "people/c1234567", etag: "ny" }));
+    expect((await rejection(contacts.update("rt", change))).rejectionStatus).toBe(409);
   });
 });

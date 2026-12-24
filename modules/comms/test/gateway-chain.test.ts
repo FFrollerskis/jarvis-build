@@ -7,7 +7,7 @@ import {
   FORBIDDEN_MODEL_TOOL_IDS, OWNER_ONLY_NAMESPACES, SURFACE_TOOL_GRANTS, ToolGateway, assertManifestInvariants, assessClassDPipeline, buildToolManifest,
   type ClassDNotification, type SecretProvider, type ToolDefinition
 } from "@jarvis/tool-gateway";
-import { CommsStore, CommsTransport, OutboundFunnel, commsToolDefinitions, parseCommsConfig, type AdapterMap } from "../src/index.ts";
+import { CommsStore, CommsTransport, OutboundFunnel, ProviderRejectedError, commsToolDefinitions, parseCommsConfig, type AdapterMap } from "../src/index.ts";
 import { OWNER, TENANT_A, scriptedAdapter, startCommsDb, type CommsDb, testContentHasher } from "./support/harness.ts";
 
 /**
@@ -270,5 +270,31 @@ describe("C: redigering, sletting, reaksjon og administrasjon gjennom gatewayen"
     // innkommende meldinger er ubetrodd data
     const inbound = await gateway.execute({ identity: owner, tool_id: "comms", action: "list_inbound", parameters: {} as never });
     expect(inbound.ok && inbound.output_trust).toBe("untrusted");
+  });
+});
+
+describe("D: WP-SECFIX12 - leverandørens avslag og connector-helsen", () => {
+  it("avslag av forespørselen (400) lar helsen stå; avslag av innloggingen (401) degraderer til `auth_failed`", async () => {
+    let next: ProviderRejectedError | null = null;
+    const adapter = scriptedAdapter("twilio", (_op, n) => { if (next !== null) throw next; return { provider_message_id: `msg-h-${n}` }; });
+    const funnel = new OutboundFunnel({ contentHasher: testContentHasher, store, graph: new ConversationGraphService(db.app), adapters: { twilio: adapter }, config: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "sms" }), clock });
+    const gw = new ToolGateway(db.app, new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch, controls, authority: { owner_person_id: OWNER, owner_tenants: [TENANT_A] } }),
+      { name: "fake", get: async (ref) => (ref === BUSINESS_INTERNAL_CREDENTIAL_REF ? "internal-no-external-credential" : "fake-token-for-test") }, controls, undefined, {
+        classDPipeline: { enforce: true, notifier: { ready: () => true, notify: async () => undefined } },
+        credentialBinding: { owner_person_id: OWNER, owner_tenants: [TENANT_A], internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) }
+      });
+    for (const d of commsToolDefinitions({ transport: new CommsTransport({ funnel, store }), store, rateLimitPerMinute: 1000 })) gw.register(d);
+    const sendTo = async (recipient: string) => {
+      const params = sendParams({ recipient });
+      return gw.execute({ identity: owner, tool_id: "comms", action: "send", parameters: params as never, idempotency_key: params.request_id });
+    };
+    expect((await sendTo("+4790006001")).ok).toBe(true);
+    expect(gw.health.get("comms")?.state).toBe("healthy");
+    next = new ProviderRejectedError("twilio", "21211", 400);
+    expect((await sendTo("+4790006002")).ok).toBe(false);
+    expect(gw.health.get("comms")?.state).toBe("healthy");
+    next = new ProviderRejectedError("twilio", "20003", 401);
+    expect((await sendTo("+4790006003")).ok).toBe(false);
+    expect(gw.health.get("comms")?.state).toBe("auth_failed");
   });
 });

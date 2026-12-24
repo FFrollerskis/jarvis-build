@@ -26,6 +26,18 @@ function isGithubRateLimit(err: unknown): boolean {
   }
 }
 
+/**
+ * Status adapteren selv oppgir for et avslag (`rejectionStatus`): Slack svarer HTTP 200 med en feilkode, og noen avslag skjer uten HTTP-svar. Leses KUN her (helsen) - utfallsklassifiseringen ser bare `httpStatus`.
+ */
+function declaredRejectionStatus(err: unknown): number | null {
+  try {
+    const status = (err as { rejectionStatus?: unknown } | null | undefined)?.rejectionStatus;
+    return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  } catch {
+    return null;
+  }
+}
+
 function fromStatus(status: number, credentialStep: boolean): FailureHealth {
   if (status === 429) return "rate_limited";
   if (status === 401 || status === 403) return "auth_failed";
@@ -41,7 +53,7 @@ export function failureHealth(err: unknown, raw: string): FailureHealth {
   if (err instanceof UnsafeOutboundParameterError) return null;
   const code = raw.split(":", 1)[0]!;
   const credential = CREDENTIAL_STATUS.exec(code);
-  const status = vendorHttpStatus(err) ?? (credential === null ? null : Number(credential[1]));
+  const status = declaredRejectionStatus(err) ?? vendorHttpStatus(err) ?? (credential === null ? null : Number(credential[1]));
   if (status !== null) return fromStatus(status, CREDENTIAL_CODE.test(code));
   if (isIndeterminateTransportError(err) || isProvenPreSendTransportError(err)) return "unavailable";
   if (AUTH_WORDS.test(raw)) return "auth_failed";

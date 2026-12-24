@@ -9,9 +9,11 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  CloudflareApiError, ControlTargetHttpError, GithubApiError, PolicyDeniedError, ToolGateway, UnsafeOutboundParameterError, UnsafeVendorUrlError,
+  CloudflareApiError, ControlTargetHttpError, GithubApiError, HomeAssistantCriticalTransport, PolicyDeniedError, ToolGateway, UnsafeOutboundParameterError, UnsafeVendorUrlError,
   type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
+import { failureHealth } from "../src/failure-health.ts";
+import { FakeHomeAssistant } from "./support/fake-home-assistant.ts";
 
 /**
  * WP-SECFIX12 R2: connector-helsen skal degradere for auth (401/403), rate limit (429), nettverk/tidsavbrudd, 5xx og det som ikke lar seg lese. En 4xx-avvisning av selve forespørselen (ikke funnet, ugyldig, konflikt)
@@ -115,7 +117,12 @@ describe("R2: hva som degraderer connector-helsen", () => {
     ["slack not_authed", "auth_failed", () => new Error("slack_error_not_authed")],
     ["slack ratelimited", "rate_limited", () => new Error("slack_error_ratelimited")],
     ["«author» er ikke «auth»", "unavailable", () => new Error("commit_author_missing")],
-    ["«generate» er ikke «rate»", "unavailable", () => new Error("openai_images_generate_failed")]
+    ["«generate» er ikke «rate»", "unavailable", () => new Error("openai_images_generate_failed")],
+    // Adapteren oppgir selv hva avslaget tilsvarer (Slack svarer HTTP 200 med en feilkode): `rejectionStatus`.
+    ["oppgitt avslag 401", "auth_failed", () => Object.assign(new Error("comms_provider_rejected:slack:token_revoked"), { rejectionStatus: 401 })],
+    ["oppgitt avslag 429", "rate_limited", () => Object.assign(new Error("comms_provider_rejected:slack:x"), { rejectionStatus: 429 })],
+    ["oppgitt avslag 503", "unavailable", () => Object.assign(new Error("comms_provider_rejected:slack:x"), { rejectionStatus: 503 })],
+    ["oppgitt status utenfor 400-599 ses bort fra", "unavailable", () => Object.assign(new Error("comms_provider_rejected:slack:http_200"), { rejectionStatus: 200 })]
   ];
   it.each(degrades)("%s -> %s", async (_label, state, error) => {
     expect((await healthAfter(error)).state).toBe(state);
@@ -130,9 +137,33 @@ describe("R2: hva som degraderer connector-helsen", () => {
     ["404 der teksten nevner 401 og rate", () => new Error("github_api_error_404:see rate 401 docs")],
     ["ugyldig utgående parameter (avvist før sending)", () => new UnsafeOutboundParameterError("to_invalid_address")],
     // Jarvis' eget policy-avslag er ingen leverandørfeil, også når teksten nevner auth og en 5xx-status.
-    ["policy-avslag", () => new PolicyDeniedError("comms_policy_denied:auth_503")]
+    ["policy-avslag", () => new PolicyDeniedError("comms_policy_denied:auth_503")],
+    ["oppgitt avslag 400 (200 med feilkode)", () => Object.assign(new Error("comms_provider_rejected:slack:channel_not_found"), { rejectionStatus: 400 })]
   ];
   it.each(unchanged)("4xx-avvisning (%s) lar helsen stå uendret (`healthy`)", async (_label, error) => {
     expect((await healthAfter(error)).state).toBe("healthy");
+  });
+});
+
+/** Home Assistant: et avslag av tjenestekallet bærer HTTP-statusen (ekte transport mot en lokal fake). */
+describe("R2: avslag fra Home Assistant", () => {
+  const ha = new FakeHomeAssistant();
+  beforeAll(async () => { await ha.start(); });
+  afterAll(async () => { await ha.stop(); });
+
+  it.each([
+    [400, null],
+    [404, null],
+    [401, "auth_failed"],
+    [429, "rate_limited"]
+  ] as const)("tjenestekall avvist med %i -> helsevirkning %s", async (status, effect) => {
+    ha.reset();
+    ha.set("script.leaving", { state: "off", attributes: { last_triggered: null } });
+    ha.nextServiceStatus = status;
+    const transport = new HomeAssistantCriticalTransport({ baseUrl: async () => ha.baseUrl, settleMs: 100, pollMs: 50, now: () => 0, sleep: async () => undefined });
+    const err = await transport.invoke("critical_script", { entity: "script.leaving", expected_last_triggered: null }, ha.token).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(`home_assistant_rejected_${status}`);
+    expect(failureHealth(err, err!.message)).toBe(effect);
+    expect(ha.serviceCalls()).toHaveLength(1);
   });
 });

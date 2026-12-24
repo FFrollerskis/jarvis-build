@@ -93,7 +93,7 @@ export class HomeAssistantCriticalTransport implements ToolTransport {
     await response.body?.cancel().catch(() => undefined);
     if (response.ok) return;
     if (response.status >= 500) throw new Error(`${OUTCOME_UNKNOWN_PREFIX}:home_service_http_${response.status}`);
-    throw new Error(`home_assistant_rejected_${response.status}`);
+    throw Object.assign(new Error(`home_assistant_rejected_${response.status}`), { httpStatus: response.status });
   }
 
   private async dispatch(action: string, p: Params, credential: string): Promise<{ external_id?: string; data?: JsonValue }> {
