@@ -12,7 +12,7 @@ import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS } from "../src/control-cent
  *  - `main.ts` bygger tjenesten KUN under flagget og gir den til serveren og kontrollsentrene KUN via en betinget spredning (AV = ingen nøkkel = identisk med main);
  *  - `server.ts` har ÉN rutegren, bak `deps.memoryData`, kun for POST, og gir ruten de EKSISTERENDE portene (`authedRequest`, `requireOwner`, `stepUpDenial`) - ingen egen eier- eller step-up-logikk;
  *  - ruten er aldri et verktøy: ingen modul under `modules/` kjenner den, ingen verktøydefinisjon bruker den, og ingen av de nye filene skriver filer, starter prosesser eller kaller ut på nettet;
- *  - eier-porten i main.ts er uendret (to `ownerGate:` og to `ownerPredicate(`, låst av `e1-review-m3-owner-gate.test.ts`): H3 la ikke til en tredje.
+ *  - eier-porten i main.ts er uendret (to `ownerGate:`, låst av `e1-review-m3-owner-gate.test.ts`): H3 la ikke til en tredje. (Predikatet brukes i tillegg av «ny samtale», WP-SECFIX5b.)
  * Kjøretidsbeviset (ekte HTTP, ekte grants, ekte Postgres) er `wph3-memory-data-routes-db.test.ts`; hele sammensetningen (ekte main.ts) er flyttesten.
  */
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -72,9 +72,11 @@ describe("main.ts: tjenesten og koblingen bygges KUN under flagget, og AV er ide
     expect(MAIN).toContain('import { ErasureService } from "@jarvis/erasure";');
   });
 
-  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:` og to `ownerPredicate(`, og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
+  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:`, predikatet brukes ellers bare av «ny samtale», og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(2);
+    // WP-SECFIX5b: den tredje (og siste) bruken av det delte predikatet er kontekstgrensens `newConversationAllowed` (låst av `e1-review-m3-owner-gate.test.ts`).
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(3);
+    expect(MAIN.match(/newConversationAllowed: ownerPredicate\(ownerAuthority\),/g)).toHaveLength(1);
     for (const [name, source] of [["memory-data-routes.ts", ROUTES], ["memory-data.ts", SERVICE]] as const) {
       expect(source, name).not.toMatch(/ownerPredicate|resolveAuthorityMode|"SOVEREIGN"|owner_person_id|ownerGate/);
       expect(source, name).not.toMatch(/OWNER_STEP_UP_CHANNELS|auth_strength\s*[!=]==/);

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
-import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity, type IdentityContext } from "@jarvis/contracts";
+import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
@@ -829,8 +829,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   }));
   // WP-SECFIX5b: eierens «ny samtale» holder også episodene fra før grensen (i samme samtale) ute av kontekstblokken; lagrede fakta og andre samtaler er uendret.
   const boundaryStore = new MessageStore(pool);
-  const conversationBoundary = (identity: IdentityContext): Promise<string | null> => boundaryStore.lastContextReset(identity);
-  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding, { conversationBoundary });
+  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding, { conversationBoundary: (identity) => boundaryStore.lastContextReset(identity) });
   // WP-D1 (UA-2, JARVIS-060): kunnskapslaget (`KnowledgeRetriever`) er nå koblet til chatten som `knowledge.search` (chattens lese-nivå, klasse A, ubetrodd output). SAMME lokale
   // embedding-leverandør som minnet og kunnskaps-synken (en sky-provider er avvist ved oppstart av `MemoryWriter`/`MemoryRetriever`; vektorer fra en annen modell filtreres bort i søket).
   const knowledgeRetriever = new KnowledgeRetriever(pool, memoryEmbedding);
