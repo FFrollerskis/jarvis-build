@@ -195,10 +195,20 @@ describe("M3 c: typosquat-vakten", () => {
 
   it("et scopet navn hvis uscopede del er et populært navn er en lookalike, med mindre scopet er pakkens kjente (@evil/lodash avvises, @types/lodash ikke)", () => {
     expect(flagsFor({ "@evil/lodash": "^4.17.21" })).toEqual(["possible_typosquat:@evil/lodash~lodash"]);
-    expect(flagsFor({ "@evil/lodahs": "^4.17.21" })).toEqual(["possible_typosquat:@evil/lodahs~lodash"]);
     for (const ok of ["@types/lodash", "@types/react", "@types/node", "@types/pg", "@testing-library/react", "@emotion/react"]) expect(flagsFor({ [ok]: "^1.0.0" }), ok).toEqual([]);
-    // Et kjent scope unnskylder kun et EXAKT treff - en skrivefeil under @types er fortsatt en skrivefeil.
-    expect(flagsFor({ "@types/lodahs": "^1.0.0" })).toEqual(["possible_typosquat:@types/lodahs~lodash"]);
+    // Nær-treff gjelder kun navn UTEN scope (ellers flagges vanlige, ekte pakker). Prisen, sagt åpent: `@evil/lodahs` flagges ikke på navnet (det vises fortsatt som ny avhengighet i rapporten).
+    for (const scoped of ["@pinojs/redact", "@eslint/eslintrc", "@evil/lodahs", "@types/lodahs"]) expect(flagsFor({ [scoped]: "^1.0.0" }), scoped).toEqual([]);
+  });
+
+  it("alias `x-cjs -> x` er en vanlig form og gir intet alias-funn; alt annet gjør det fortsatt", () => {
+    for (const [name, spec] of [["string-width-cjs", "npm:string-width@^4.2.0"], ["strip-ansi-cjs", "npm:strip-ansi@^6.0.1"], ["@scope/x-cjs", "npm:@scope/x@1.0.0"]]) {
+      expect(evaluateDependencyChange({}, { dependencies: { [name]: spec } }).flags, name).toEqual([]);
+    }
+    for (const [name, spec, target] of [["string-width", "npm:string-width-cjs@1.0.0", "string-width-cjs"], ["lodash-cjs", "npm:evil@1.0.0", "evil"], ["x-cjs", "npm:y@1.0.0", "y"], ["x-esm", "npm:x@1.0.0", "x"]]) {
+      expect(evaluateDependencyChange({}, { dependencies: { [name]: spec } }).flags, name).toContain(`alias_to_other_package:${name}->${target}`);
+    }
+    // Målet sjekkes fortsatt for navnelikhet.
+    expect(evaluateDependencyChange({}, { dependencies: { "lodahs-cjs": "npm:lodahs@1.0.0" } }).flags).toEqual(["possible_typosquat:lodahs~lodash"]);
   });
 
   it("editeringsavstand 2 gjelder for navn på minst 6 tegn (lodahs), 1 for kortere (raect slipper, reakt avvises)", () => {

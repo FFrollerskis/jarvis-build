@@ -400,6 +400,19 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
     const otherTarget = reused.replace("  a@2.0.0:\n    dependencies:\n      helper: zod@3.25.76", "  a@2.0.0:\n    dependencies:\n      helper: b@1.0.0");
     expect(codes(compare(known, otherTarget))).toEqual([redirect("a@2.0.0", "helper")]);
   });
+  it("alias `x-cjs -> x` er ikke en omdirigering (vanlig i oppgraderinger), men et nytt navn i en uendret versjon er fortsatt en ny avhengighet; omvendt retning flagges", () => {
+    const names = [...PKGS, "a@2.0.0", "string-width@4.2.3"];
+    const snaps = (a2, a1 = {}) => ({ "zod@3.25.76": {}, "a@1.0.0": a1, "b@1.0.0": {}, "a@2.0.0": a2, "string-width@4.2.3": {} });
+    expect(codes(compare(base(), lockWith(names, snaps({ "string-width-cjs": "string-width@4.2.3" }))))).toEqual([]);
+    // Eksisterende snapshot-oppføring som får aliaset: ingen omdirigering, men ny avhengighet i en uendret versjon.
+    expect(codes(compare(base(), lockWith(names, snaps({}, { "string-width-cjs": "string-width@4.2.3" }))))).toEqual([added("a@1.0.0", "string-width-cjs")]);
+    // Navnet er ikke målet + `-cjs`: fortsatt en omdirigering.
+    expect(codes(compare(base(), lockWith(names, snaps({ "zod-cjs": "string-width@4.2.3" }))))).toEqual([redirect("a@2.0.0", "zod-cjs")]);
+    // En oppføring som fantes som egen pakke `x-cjs` og nå løses til `x` er en endring av hva som installeres, og flagges.
+    const real = lockWith([...names, "string-width-cjs@1.0.0"], { ...snaps({}, { "string-width-cjs": "1.0.0" }), "string-width-cjs@1.0.0": {} });
+    const swapped = lockWith([...names, "string-width-cjs@1.0.0"], { ...snaps({}, { "string-width-cjs": "string-width@4.2.3" }), "string-width-cjs@1.0.0": {} });
+    expect(codes(compare(real, swapped))).toEqual([redirect("a@1.0.0", "string-width-cjs")]);
+  });
   it("et kjent navn i en uendret pakkeversjon kan ikke få et nytt alias eller en ny arbeidsområdelenke i en ny nøkkel", () => {
     const before = base({ "a@1.0.0": { b: "1.0.0" } });
     for (const value of ["zod@3.25.76", "link:packages/contracts"]) {

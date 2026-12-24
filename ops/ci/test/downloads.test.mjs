@@ -140,6 +140,10 @@ describe("hver nedlasting må ha sin egen sjekksum", () => {
     expect(verified(`ADD ${sha} https://h.example/a /x\n`)).toEqual([["a", true]]);
     expect(verified(`ADD --chown=1:1 ${sha} ["https://h.example/a", "/x"]\n`)).toEqual([["a", true]]);
     expect(verified(`ADD ["https://h.example/a", "/x"]\n`)).toEqual([["a", false]]);
+    // `--checksum` er bare et flagg FORAN kildene (etter dem leser Docker det som en kilde): da verifiserer det ingenting.
+    expect(verified(`ADD https://h.example/a ${sha} /x\n`)).toEqual([["a", false]]);
+    expect(verified(`ADD ["https://h.example/a", "${sha}", "/x"]\n`)).toEqual([["a", false]]);
+    expect(verified(`ADD --link ${sha} --chown=1:1 https://h.example/a /x\n`)).toEqual([["a", true]]);
     expect(verified(`ONBUILD ADD https://h.example/a /x\n`)).toEqual([["a", false]]);
     expect(verified(`add https://h.example/a /x\n`)).toEqual([["a", false]]);
     expect(scanDownloads("ADD HTTPS://h.example/a /x\n").map((d) => d.url)).toEqual(["HTTPS://h.example/a"]);

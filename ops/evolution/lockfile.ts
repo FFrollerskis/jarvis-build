@@ -3,7 +3,7 @@
 // Viktig: pnpm slår sammen `snapshots:`-oppføringen med `packages:`-oppføringen (`Object.assign(snapshot, packages[base])`). Felt en snapshot har utover det pnpm selv skriver (f.eks. `resolution` eller `version`), eller en
 // snapshot uten `packages:`-oppføring, ville derfor styre hva som lastes ned. Slike filer avvises (kaster), ikke bare flagges.
 import { posix } from "node:path";
-import { lookalikes } from "../../modules/self-modification/src/evolution/supply-chain.ts";
+import { isCjsAlias, lookalikes } from "../../modules/self-modification/src/evolution/supply-chain.ts";
 import { SupplyFilesError, parseLockYaml, type LockNode } from "./lockfile-yaml.ts";
 import type { SupplyFinding } from "./supply-files.ts";
 
@@ -280,10 +280,12 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
       const previous = old?.get(name);
       if (previous === value) continue;
       const target = targetName(name, value);
-      if (old !== undefined && target !== (previous === undefined ? name : targetName(name, previous))) redirect(name, `${key} peker nå på en annen pakke for ${name}`);
+      // `x-cjs -> x` er en vanlig, ufarlig alias-form (se `isCjsAlias`): et NYTT slikt navn er ingen omdirigering, men fortsatt en ny avhengighet i en uendret versjon (grenen under).
+      const cjs = isCjsAlias(name, target);
+      if (old !== undefined && !(cjs && previous === undefined) && target !== (previous === undefined ? name : targetName(name, previous))) redirect(name, `${key} peker nå på en annen pakke for ${name}`);
       else if (outsideWorkspace(value, isWorkspaceDir)) redirect(name, `${key} peker for ${name} på en mappe eller URL utenfor registeret og arbeidsområdet`);
       else if (known !== undefined && !known.has(name) && !peers.includes(name)) review(`lockfile_snapshot_dependency_added:${key}:${name}`, `${key} får avhengigheten ${name} selv om pakkeversjonen ${version} er uendret (bare peers kan legges til)`);
-      else if (target !== name && !(known?.get(name)?.has(target) ?? false) && (PROTOCOL.test(target) ? (known?.has(name) ?? false) : !base.aliases.has(`${name}>${target}`))) redirect(name, `${key} får et alias eller en lenke for ${name} som ikke fantes før`);
+      else if (target !== name && !cjs && !(known?.get(name)?.has(target) ?? false) && (PROTOCOL.test(target) ? (known?.has(name) ?? false) : !base.aliases.has(`${name}>${target}`))) redirect(name, `${key} får et alias eller en lenke for ${name} som ikke fantes før`);
     }
   }
 

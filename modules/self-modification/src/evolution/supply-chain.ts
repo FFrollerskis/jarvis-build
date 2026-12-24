@@ -174,8 +174,14 @@ const splitScope = (name: string): { scope: string | null; bare: string } => {
 };
 
 /**
- * Populære pakker et navn ligner på. Sjekker BÅDE scopet og uscopet navn: den uscopede delen sammenlignes med listen, og et scopet navn hvis uscopede del ER et populært navn er en lookalike
- * (`@evil/lodash`) med mindre scopet er pakkens kjente scope (`@types/lodash`). Nær-treff (editeringsavstand ≤ 1, eller ≤ 2 når begge navn er ≥ 6 tegn - `lodahs`) flagges uansett scope.
+ * pnpm/npm-konvensjonen for CJS-utgaven av en pakke ved siden av ESM-utgaven (`string-width-cjs` → `npm:string-width@^4.2.0`, vanlig i transitive avhengigheter): navnet ER målet pluss `-cjs`, så aliaset kan
+ * ikke skjule en annen pakke enn den navnet sier. Målet selv sjekkes fortsatt for navnelikhet.
+ */
+export const isCjsAlias = (name: string, target: string): boolean => name === `${target}-cjs`;
+
+/**
+ * Populære pakker et navn ligner på. Et scopet navn hvis uscopede del ER et populært navn er en lookalike (`@evil/lodash`) med mindre scopet er pakkens kjente scope (`@types/lodash`). Nær-treff
+ * (editeringsavstand ≤ 1, eller ≤ 2 når begge navn er ≥ 6 tegn - `lodahs`) gjelder KUN navn uten scope: under et scope var det nesten bare ekte pakker (`@eslint/eslintrc`, `@pinojs/redact`).
  */
 export function lookalikes(name: string): string[] {
   const { scope, bare } = splitScope(name);
@@ -185,7 +191,7 @@ export function lookalikes(name: string): string[] {
       if (scope !== null && !(KNOWN_SCOPES[pop] ?? DEFAULT_KNOWN_SCOPES).includes(scope)) hits.push(pop);
       continue;
     }
-    if (bare.length < 4) continue;
+    if (scope !== null || bare.length < 4) continue;
     const limit = Math.min(bare.length, pop.length) >= 6 ? 2 : 1;
     // Lengdeforskjell > grensen betyr avstand > grensen: unngår hele DP-en for fiendtlig lange navn.
     if (Math.abs(bare.length - pop.length) <= limit && editDistance(bare, pop) <= limit) hits.push(pop);
@@ -257,7 +263,7 @@ export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, 
     const keyName = isNamed ? e.name : SELECTOR_SECTIONS.has(e.section) ? selectorPackage(e.name) : null;
     const target = kind === "alias" ? aliasTarget(e.spec) : null;
     if (kind === "alias" && target === null) flag(`non_registry_source:${label}`);
-    if (target !== null && keyName !== null && target !== keyName) {
+    if (target !== null && keyName !== null && target !== keyName && !isCjsAlias(keyName, target)) {
       flag(`alias_to_other_package:${keyName}->${target}`);
       // Et populært navn som i virkeligheten løses til en ANNEN pakke (`zod: npm:evil-zod@1`) er selve typosquat-angrepet, bare omvendt: navnet ser trygt ut, pakken er det ikke.
       if (splitScope(keyName).scope === null && POPULAR.includes(keyName)) flag(`possible_typosquat:${keyName}~alias:${target}`);
