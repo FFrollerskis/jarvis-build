@@ -115,8 +115,9 @@ export const MAX_OPEN_PROPOSALS = 100;
 const PROPOSAL_SOURCE_KINDS: ReadonlyArray<SourceRef["kind"]> = ["tool", "conversation"];
 /** Sammenligningsform for «samme innhold»: Unicode-normalisert, uten store bokstaver og overflødig luft. */
 const normalized = (text: string): string => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-/** WP-SECFIX5b: kolonnene et hint til uttrekket leses med (alias `m`). Nivå, nøkkelord og tidligere versjoner avgjør om hintet kan gå med til en skymodell. */
-const HINT_COLUMNS = "m.type, m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous";
+/** WP-SECFIX5b: teksten og nivået til et element (alias `m`), slik følsomheten regnes på nytt før det legges i en modellforespørsel: emne, innhold, lagret nivå, nøkkelord og alle tidligere versjoner. */
+export const ITEM_TEXT_COLUMNS = "m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous";
+const HINT_COLUMNS = `m.type, ${ITEM_TEXT_COLUMNS}`;
 /** WP-SECFIX5b: advisory-lås per (tenant, område, økt). Den serialiserer «lagre episoden» og «hev episoden til faktumets nivå», så den av de to som kommer sist alltid ser den andre. */
 const EPISODE_FLOOR_LOCK_SEED = 7340467;
 const PROPOSAL_MAX_CONTENT = 1000;

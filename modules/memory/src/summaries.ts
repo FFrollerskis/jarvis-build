@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { writeAudit } from "@jarvis/core";
-import { maxSensitivity, type CompleteInput } from "@jarvis/model-gateway";
+import { classifyContentSensitivity, maxSensitivity, type CompleteInput } from "@jarvis/model-gateway";
 import type { DataSensitivity } from "@jarvis/contracts";
 import type { EmbeddingProvider } from "./embedding.ts";
+import { ITEM_TEXT_COLUMNS, type ItemSensitivity } from "./memory-writer.ts";
+import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { upsertVector } from "./vectors.ts";
 
@@ -34,15 +36,17 @@ export class SummaryService {
   ) {}
 
   async generateDaily(identity: IdentityContext, space: MemorySpace, day: string): Promise<string> {
-    const items = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
-      (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: string }>(
-        `SELECT memory_item_id, subject, content, type, sensitivity FROM memory_items
-          WHERE status = 'active' AND observed_at::date = $1::date AND sensitivity <> 'special'
-            AND trust_level <> 'untrusted'
-          ORDER BY observed_at`,
+    const rows = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
+      (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
+        `SELECT m.memory_item_id, m.type, ${ITEM_TEXT_COLUMNS} FROM memory_items m
+          WHERE m.status = 'active' AND m.observed_at::date = $1::date AND m.trust_level <> 'untrusted'
+          ORDER BY m.observed_at`,
         [day]
       )).rows
     );
+    // WP-SECFIX5b: nivået regnes på nytt (det høyeste av lagret og klassifisert) før noe går til en modell, så en eldre, feilmerket rad holdes utenfor også før resensitize-sveipet har kjørt.
+    const excluded = new Set(rows.filter((r) => excludedFromSummaries(space, r)).map((r) => r.memory_item_id));
+    const items = rows.filter((r) => !excluded.has(r.memory_item_id));
     const template =
       items.length === 0
         ? `Ingen nye minner ${day}.`
@@ -50,11 +54,10 @@ export class SummaryService {
     let content = template;
     let generatedBy = "template";
     if (this.options.completer && items.length > 0) {
-      // Sensitivitet: det strengeste av det som finnes i dagens items (uten special, så dette er PRIVATE/BUSINESS på det meste);
-      // `memory_sensitivities` + rom gjør at ruteren velger riktig behandler.
+      // Sensitivitet: det strengeste av rommets nivå og tekstens (special-rader er holdt utenfor over, så dette er PRIVATE/BUSINESS på det meste).
       const sensitivity: DataSensitivity = maxSensitivity(
         space === "business" || space === "project" ? "BUSINESS_CONFIDENTIAL" : "PRIVATE",
-        items.some((i) => i.sensitivity === "sensitive") ? "PRIVATE" : undefined
+        classifyContentSensitivity({ texts: items.map((i) => i.content) }).sensitivity
       );
       try {
         const result = await this.options.completer.complete({
@@ -83,8 +86,8 @@ export class SummaryService {
         [identity.tenant_id, space, day]
       );
       const prev = existing.rows[0];
-      // Aldri krymp: et eksisterende sammendrag bygget på FLERE minner beholdes (delvis feil i sveipet skal ikke miste innhold).
-      if (prev && prev.evidence_item_ids.length > items.length) return prev.content;
+      // Aldri krymp: et eksisterende sammendrag bygget på FLERE minner beholdes (delvis feil i sveipet skal ikke miste innhold). Rader som nå holdes utenfor, teller ikke med, så et sammendrag fra før de ble det, erstattes.
+      if (prev && prev.evidence_item_ids.filter((id) => !excluded.has(id)).length > items.length) return prev.content;
       const summaryId = prev?.summary_id ?? `sum-${randomUUID()}`;
       await client.query(
         `INSERT INTO summaries (summary_id, tenant_id, space, scope, scope_key, content, evidence_item_ids, generated_by)

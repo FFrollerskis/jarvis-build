@@ -2,7 +2,8 @@ import type pg from "pg";
 import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "./spaces.ts";
-import type { MemoryWriter } from "./memory-writer.ts";
+import { ITEM_TEXT_COLUMNS, type ItemSensitivity, type MemoryWriter } from "./memory-writer.ts";
+import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import type { SummaryService } from "./summaries.ts";
 
 /** Automatisk, tenant-uavhengig jobb - ALDRI en eierhandling. En dedikert,
@@ -49,19 +50,19 @@ async function findEpisodicCandidates(
   retentionDays: number
 ): Promise<EpisodicCandidate[]> {
   return withMemoryTransaction(pool, tenantId, [space], async (client) => {
-    const result = await client.query<{ memory_item_id: string; day: string }>(
-      `SELECT mi.memory_item_id, mi.observed_at::date::text AS day
-       FROM memory_items mi
-       JOIN memory_sources ms ON ms.source_id = mi.source_id
-       WHERE mi.tenant_id = $1 AND mi.space = $2 AND mi.status = 'active'
-         AND mi.type = 'episodic' AND ms.kind = 'conversation'
-         -- D-386: special (helse/finans) konsolideres ALDRI inn i et sammendrag (som ikke bærer sensitivitet) - de forblir egne items.
-         AND mi.sensitivity <> 'special'
-         AND mi.observed_at < now() - ($3 || ' days')::interval
+    const result = await client.query<{ memory_item_id: string; day: string; subject: string; content: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
+      `SELECT m.memory_item_id, m.observed_at::date::text AS day, ${ITEM_TEXT_COLUMNS}
+       FROM memory_items m
+       JOIN memory_sources ms ON ms.source_id = m.source_id
+       WHERE m.tenant_id = $1 AND m.space = $2 AND m.status = 'active'
+         AND m.type = 'episodic' AND ms.kind = 'conversation'
+         AND m.observed_at < now() - ($3 || ' days')::interval
        ORDER BY day`,
       [tenantId, space, retentionDays]
     );
-    return result.rows;
+    // D-386: special (helse/finans) konsolideres ALDRI inn i et sammendrag (som ikke bærer sensitivitet) - de forblir egne items. WP-SECFIX5b: det gjelder også en eldre rad teksten viser er special, ellers ville den
+    // blitt tatt bort uten å stå i sammendraget.
+    return result.rows.filter((row) => !excludedFromSummaries(space, row)).map((row) => ({ memory_item_id: row.memory_item_id, day: row.day }));
   });
 }
 
