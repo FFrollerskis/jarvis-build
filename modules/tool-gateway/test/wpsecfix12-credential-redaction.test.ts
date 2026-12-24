@@ -11,6 +11,7 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
   ToolGateway, type ClassDNotification, type ClassDNotifier, type ToolDefinition, type ToolGatewayOptions, type ToolTransport
 } from "../src/index.ts";
+import { guardTransport } from "../src/credential-redaction.ts";
 
 /**
  * WP-SECFIX12 R4: verdien av connectorens egen credential hører aldri hjemme i noe som lagres, logges, varsles eller returneres, heller ikke når den ikke har en gjenkjennelig form. Fritekstfelter fra leverandøren i `data` redigeres
@@ -186,6 +187,22 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     const u = setup(() => ({ invoke: async () => { throw plain; } }));
     expect(await u.gateway.execute(u.request())).toEqual({ ok: false, reason: "preflight_failed:vendor_api_error_404:Not Found" });
     expect(plain.message).toBe("vendor_api_error_404:Not Found");
+  });
+
+  it("en kastet verdi uten lesbar tekst bæres uendret; et lest felt som ikke kan byttes gir et ukjent utfall (verdien følger aldri med)", async () => {
+    // Svaret pakkes i `{ err }` helt ut til kallstedet: en Proxy returnert fra en async-funksjon ville ellers bli lest som en «thenable».
+    const rejectionOf = (thrown: unknown): Promise<{ err: unknown }> => {
+      const guarded = guardTransport({ invoke: async () => { throw thrown; } }, [CANARY]);
+      return guarded.invoke("a", {}, "c", {} as never).then(() => ({ err: "resolved" }), (err: unknown) => ({ err }));
+    };
+    const hostile = new Proxy({}, { get() { throw new Error("trap"); }, ownKeys() { throw new Error("trap"); } });
+    expect((await rejectionOf(hostile)).err === hostile).toBe(true);
+    const noCause = Object.defineProperty(new Error(`boom ${CANARY}`), "cause", { get(): never { throw new Error("cause"); } });
+    expect((await rejectionOf(noCause)).err === noCause).toBe(true);
+    expect(noCause.message).toBe(`boom ${MARKER}`);
+    const { err: replaced } = await rejectionOf(Object.freeze(new Error(`frozen ${CANARY}`)));
+    expect((replaced as Error).message).toBe("outcome_unknown:redaction_failed");
+    expect(JSON.stringify(replaced, Object.getOwnPropertyNames(replaced as object))).not.toContain(CANARY);
   });
 
   it("klasse A-lesing og det deduplisert-svaret: samme regler, ingen ledger", async () => {

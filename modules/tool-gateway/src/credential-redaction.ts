@@ -1,6 +1,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { scanForSecrets } from "@jarvis/core";
 import type { ToolTransport } from "./gateway.ts";
+import { settle } from "./thrown-text.ts";
 
 /**
  * WP-SECFIX12 (R4): to redigeringer av det leverandøren sender tilbake.
@@ -93,24 +94,25 @@ export function containsRedactionMarker(value: unknown): boolean {
   }
 }
 
-/** Fjerner tekstene fra en kastet feil og dens årsaker, på stedet (type, koder og egne felt bevares, så klassifiseringen er uendret). */
+/**
+ * Fjerner tekstene fra en kastet feil og dens årsaker, på stedet (type, koder og egne felt bevares, så klassifiseringen er uendret). Et felt som ikke kan LESES bærer ingen tekst videre og får stå (gatewayen håndterer
+ * slike verdier selv, se `thrown-text.ts`). Bare når en LEST tekst med credential-verdien ikke kan byttes (f.eks. et frosset objekt) erstattes hele feilen, og utfallet er da ukjent (aldri et nytt forsøk på en mutasjon).
+ */
 function redactThrown(thrown: unknown, literals: readonly string[]): unknown {
-  try {
-    let node: unknown = thrown;
-    for (let depth = 0; depth < 8 && typeof node === "object" && node !== null; depth += 1) {
-      for (const name of new Set(["message", "stack", ...Object.keys(node)])) {
-        const current = (node as Record<string, unknown>)[name];
-        if (typeof current !== "string") continue;
-        const clean = withoutLiterals(current, literals);
-        if (clean !== current) Object.defineProperty(node, name, { value: clean, writable: true, configurable: true });
-      }
-      node = (node as { cause?: unknown }).cause;
+  let node: unknown = thrown;
+  for (let depth = 0; depth < 8 && typeof node === "object" && node !== null; depth += 1) {
+    const current = node as Record<string, unknown>;
+    for (const name of new Set(["message", "stack", ...settle(() => Object.keys(current), [])])) {
+      const text = settle<unknown>(() => current[name], undefined);
+      if (typeof text !== "string") continue;
+      const clean = withoutLiterals(text, literals);
+      if (clean === text) continue;
+      const replaced = settle(() => Object.defineProperty(current, name, { value: clean, writable: true, configurable: true })[name] === clean, false);
+      if (!replaced) return new Error("outcome_unknown:redaction_failed");
     }
-    return thrown;
-  } catch {
-    // Kan feilen ikke renses, bæres den ikke videre; utfallet er da ukjent (`outcome_unknown`, aldri et nytt forsøk på en mutasjon).
-    return new Error("outcome_unknown:redaction_failed");
+    node = settle(() => current["cause"], undefined);
   }
+  return thrown;
 }
 
 /** Transporten med credential-verdien fjernet fra både svaret og en kastet feil. */
