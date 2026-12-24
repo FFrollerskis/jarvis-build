@@ -19,6 +19,15 @@ describe("checkDependencyChanges", () => {
     expect(renderDependencyCheckNo(r)).toBe("Ingen avhengighetsendringer.");
   });
 
+  it("packageManager vurderes også uten supply-filene: ugyldig verdi avvises og endring er E2", () => {
+    const at = (value) => ({ "package.json": { ...pkg({ zod: "^3.25.76" }), packageManager: value } });
+    const invalid = checkDependencyChanges(at("pnpm@9.15.9"), at("pnpm@npm:zz@1.0.0"));
+    expect(invalid).toMatchObject({ ok: false, change_class: "E2", exit_code: 1, rejected: ["package.json"], owner_review: [], supply_analyzed: false, supply_changed: false });
+    expect(renderDependencyCheckNo(invalid)).toContain("AVVIST (ugyldig packageManager): package.json");
+    const changed = checkDependencyChanges(at("pnpm@9.15.9"), at("pnpm@9.15.8"));
+    expect(changed).toMatchObject({ ok: true, change_class: "E2", exit_code: 1, rejected: [], owner_review: ["package.json"] });
+  });
+
   it("enhver avhengighetsendring er E2 (eier-godkjenning), men ikke avvist uten mistanke", () => {
     const r = checkDependencyChanges({ "modules/a/package.json": pkg({ zod: "^3.0.0" }) }, { "modules/a/package.json": pkg({ zod: "^3.25.0", pg: "^8.16.3" }) });
     expect(r.change_class).toBe("E2");

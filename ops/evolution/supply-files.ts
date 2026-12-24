@@ -277,6 +277,30 @@ function findTrackedNodeModules(tracked: readonly string[]): SupplyFinding[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// `packageManager` i package.json
+
+/** Eneste godtatte verdi: eksakt `pnpm@X.Y.Z`, eventuelt med `+sha<bits>.<hex>`. Alias, URL og andre former avvises (hva verktøyene som leser feltet gjør med dem er NOT VERIFIED). */
+const PINNED_PNPM = /^pnpm@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+sha(?:1|224|256|384|512)\.[0-9a-f]+)?$/;
+
+/** Feltet slik det står, eller null når package.json ikke er et objekt eller mangler feltet. */
+function managerField(manifest: unknown): { value: unknown } | null {
+  if (typeof manifest !== "object" || manifest === null || !Object.hasOwn(manifest, "packageManager")) return null;
+  return { value: (manifest as Record<string, unknown>)["packageManager"] };
+}
+
+/** Alle `package.json` (sti → tolket innhold): en verdi på head som ikke er eksakt pnpm-versjon AVVISES (også uendret), og enhver endring mot basen krever eierens oppmerksomhet. Verdien skrives aldri ut. */
+export function comparePackageManagers(before: Readonly<Record<string, unknown>>, after: Readonly<Record<string, unknown>>): SupplyFinding[] {
+  const findings: SupplyFinding[] = [];
+  for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const b = managerField(before[path]);
+    const a = managerField(after[path]);
+    if (a !== null && !(typeof a.value === "string" && PINNED_PNPM.test(a.value))) findings.push({ code: `package_manager_invalid:${path}`, path, severity: "rejected", detail: "packageManager må være eksakt pnpm@X.Y.Z (eventuelt med +sha<bits>.<hex>)" });
+    if (JSON.stringify(a) !== JSON.stringify(b)) findings.push({ code: `package_manager_changed:${path}`, path, severity: "owner_review", detail: `packageManager er ${b === null ? "lagt til" : a === null ? "fjernet" : "endret"}` });
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Samlet
 
 /**

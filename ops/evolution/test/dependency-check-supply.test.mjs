@@ -385,6 +385,98 @@ describe("dependency-check: en innsjekket node_modules AVVISES (pnpm gjenbruker 
   });
 });
 
+describe("dependency-check: packageManager må være eksakt pnpm@X.Y.Z, og enhver endring flagges", () => {
+  const PINNED = "pnpm@9.15.9";
+  const SHA = `${PINNED}+sha512.${"ab".repeat(64)}`;
+  const manifest = (value, deps = { zod: "^3.25.0" }) => ({ ...pkg(deps), packageManager: value });
+  const base = (value = PINNED) => baseFiles({ "package.json": manifest(value) });
+  const set = (value, path = "package.json") => (dir) => write(dir, { [path]: manifest(value) });
+  const INVALID = "AVVIST (ugyldig packageManager): ";
+  const CHANGED = "KREVER EIERENS OPPMERKSOMHET (packageManager endret): ";
+  const SUPPLY_LINE = "(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)";
+  const PKG_LINE = "(ikke-registerkilde, install-skript, override/resolution/patch eller alias)";
+
+  it.each([
+    ["et alias", "pnpm@npm:zz-not-pnpm@1.0.0"],
+    ["en URL", `pnpm@https://${HOST}/pnpm.tgz`]
+  ])("%s: AVVIST og flagget som endret (exit 1), og verdien skrives aldri", (_label, value) => {
+    const r = scenario(set(value), { base: base(), committed: true });
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual(["package_manager_invalid:package.json", "package_manager_changed:package.json"]);
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: false, change_class: "E2", rejected: ["package.json"], owner_review: [] });
+    expect(r.out).toContain(`${INVALID}package.json`);
+    expect(r.out).toContain(`${CHANGED}package.json`);
+    expect(r.out).not.toContain(SUPPLY_LINE);
+    expect(r.out).not.toContain("typosquat");
+    expect(r.all).not.toContain(HOST);
+    expect(r.all).not.toContain("zz-not-pnpm");
+  });
+
+  it("dagens form godtas uendret, med og uten +sha", () => {
+    for (const value of [PINNED, SHA]) {
+      const r = scenario(() => {}, { base: base(value), committed: true });
+      expect([r.code, codesOf(r), jsonOf(r).change_class]).toEqual([0, [], "E0"]);
+    }
+  });
+
+  it("en ugyldig verdi som alt ligger i basen AVVISES fortsatt", () => {
+    const r = scenario(() => {}, { base: base("pnpm@latest") });
+    expect([r.code, codesOf(r)]).toEqual([1, ["package_manager_invalid:package.json"]]);
+    expect(r.out).toContain(`${INVALID}package.json`);
+    expect(r.out).not.toContain(CHANGED);
+  });
+
+  it.each([
+    ["en annen versjon", set("pnpm@9.15.8")],
+    ["et +sha legges til", set(SHA)],
+    ["feltet fjernes", (dir) => write(dir, { "package.json": pkg({ zod: "^3.25.0" }) })]
+  ])("endring mot basen (%s): eierens oppmerksomhet på egen linje (exit 1)", (_label, change) => {
+    const r = scenario(change, { base: base() });
+    expect(r.code).toBe(1);
+    expect(codesOf(r)).toEqual(["package_manager_changed:package.json"]);
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: true, change_class: "E2", rejected: [], owner_review: ["package.json"] });
+    expect(r.out).toContain(`${CHANGED}package.json`);
+    expect(r.out).not.toContain(SUPPLY_LINE);
+    expect(r.out).not.toContain(PKG_LINE);
+    expect(r.out).not.toContain(INVALID);
+  });
+
+  it("gjelder alle sporede package.json, ikke bare roten", () => {
+    const r = scenario(set("pnpm@npm:zz@1.0.0", "apps/web/package.json"), { base: base(), committed: true });
+    expect(codesOf(r)).toEqual(["package_manager_invalid:apps/web/package.json", "package_manager_changed:apps/web/package.json"]);
+    expect(r.out).toContain(`${INVALID}apps/web/package.json`);
+  });
+
+  it("sammen med avhengighetsendring: ingen feilmerking som typosquat eller pakkeflagg", () => {
+    const added = { zod: "^3.25.0", "left-pad": "^1.3.0" };
+    const withLock = (dir) => {
+      write(dir, { "package.json": manifest("pnpm@latest", added) });
+      lockAs({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) })(dir);
+    };
+    const r = scenario(withLock, { base: base() });
+    expect(jsonOf(r)).toMatchObject({ ok: false, rejected: ["package.json"], owner_review: [] });
+    expect(r.out).toContain(`${INVALID}package.json`);
+    expect(r.out).not.toContain("AVVIST (typosquat");
+    expect(r.out).not.toContain(PKG_LINE);
+    const valid = scenario((dir) => {
+      write(dir, { "package.json": manifest("pnpm@9.15.8", added) });
+      lockAs({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) })(dir);
+    }, { base: base() });
+    expect([valid.code, codesOf(valid)]).toEqual([1, ["package_manager_changed:package.json"]]);
+    expect(valid.out).not.toContain(PKG_LINE);
+  });
+
+  it("pakkeflagg og packageManager-funn på samme fil står begge i sammendraget", () => {
+    const r = scenario((dir) => write(dir, { "package.json": manifest("pnpm@latest", { zod: "^3.25.0", p: "github:someone/p" }) }), { base: base() });
+    expect(jsonOf(r)).toMatchObject({ rejected: ["package.json"], owner_review: [] });
+    expect(r.out).toContain(`${PKG_LINE}: package.json`);
+    expect(r.out).toContain(`${INVALID}package.json`);
+    const typo = scenario((dir) => write(dir, { "package.json": manifest("pnpm@latest", { zod: "^3.25.0", lodsh: "^4.17.21" }) }), { base: base() });
+    expect(typo.out).toContain("AVVIST (typosquat-mistanke): package.json");
+    expect(typo.out).toContain(`${INVALID}package.json`);
+  });
+});
+
 describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   const source = (path) => readFileSync(join(ROOT, path), "utf8");
   it("toppkommentaren og --help sier nøyaktig hva som er koblet (port i gates.json; Actions først når eieren slår det på), og ikke det gamle", () => {

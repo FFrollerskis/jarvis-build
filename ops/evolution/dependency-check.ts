@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
-import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } from "./supply-files.ts";
+import { comparePackageManagers, compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } from "./supply-files.ts";
 
 /**
  * WP-B (D-452), EV-7: avhengighetsporten som skript. ENHVER avhengighetsendring er klasse E2 (eier-godkjenning); mistenkelige endringer flagges. Skriptet sammenligner alle `package.json`-filer mellom to
@@ -16,6 +16,7 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  * `link:`/`file:` utenfor arbeidsområdet eller en URL), `pnpm-workspace.yaml` (pakkeglober, `catalog`, `overrides`, `onlyBuiltDependencies` og alle andre toppnivåseksjoner), `.npmrc` på ALLE nivåer (ny eller
  * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs` og alternative manifester (`package.json5`/`package.yaml`). En SPORET sti under
  * `node_modules` (på head) er AVVIST uansett innhold: pnpm gjenbruker det som alt ligger der. INGEN registeroppslag og ingen nettverk.
+ * `packageManager` i hver `package.json` må være eksakt `pnpm@X.Y.Z` (eventuelt `+sha<bits>.<hex>`), ellers AVVIST på head; enhver endring av feltet mot basen krever eierens oppmerksomhet.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
@@ -28,7 +29,7 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
  *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*` eller `package.json5`/`package.yaml`;
- *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` (AVVIST).
+ *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` (AVVIST); `packageManager` utenfor formen `pnpm@X.Y.Z` (AVVIST) eller endret.
  *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
@@ -96,16 +97,20 @@ export function checkDependencyChanges(before: Readonly<Record<string, unknown>>
     packages_added = report.packages_added;
     packages_removed = report.packages_removed;
     supply_changed = report.any_change;
-    for (const f of findings) if (f.severity === "rejected" && !rejected.includes(f.path)) rejected.push(f.path);
-    for (const f of findings) if (f.severity === "owner_review" && !rejected.includes(f.path) && !owner_review.includes(f.path)) owner_review.push(f.path);
   }
+  // `packageManager` står i package.json og vurderes derfor alltid, også uten supply-filene.
+  const managers = comparePackageManagers(before, after);
+  findings = [...findings, ...managers];
+  for (const f of findings) if (f.severity === "rejected" && !rejected.includes(f.path)) rejected.push(f.path);
+  for (const f of findings) if (f.severity === "owner_review" && !owner_review.includes(f.path)) owner_review.push(f.path);
+  const review = owner_review.filter((p) => !rejected.includes(p));
   return {
     changed,
     ok: rejected.length === 0,
-    change_class: changed.length > 0 || supply_changed ? "E2" : "E0",
+    change_class: changed.length > 0 || supply_changed || managers.length > 0 ? "E2" : "E0",
     rejected,
-    owner_review,
-    exit_code: rejected.length > 0 || owner_review.length > 0 ? 1 : 0,
+    owner_review: review,
+    exit_code: rejected.length > 0 || review.length > 0 ? 1 : 0,
     findings,
     packages_added,
     packages_removed,
@@ -182,7 +187,7 @@ export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<st
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc* flagges og sporede node_modules-stier avvises. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc* flagges og sporede node_modules-stier avvises. packageManager må være eksakt pnpm@X.Y.Z (+sha valgfritt) og endring flagges. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
 
 /**
  * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs` og `package.json5`/`package.yaml`. Samme listing- og
@@ -213,7 +218,7 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   if (r.changed.length === 0 && !r.supply_changed && r.findings.length === 0) return r.supply_analyzed ? `Ingen avhengighetsendringer.\n${ANALYZED_LINE}` : "Ingen avhengighetsendringer.";
   const lines: string[] = [];
   if (r.changed.length > 0) lines.push(`Avhengighetsendringer i ${r.changed.length} fil(er) - klasse ${r.change_class} (eier-godkjenning kreves for hver):`);
-  else lines.push(`Ingen avhengighetsendringer i package.json, men lås-/arbeidsområde-/register-filer er endret eller har funn - klasse ${r.change_class} (eier-godkjenning kreves):`);
+  else lines.push(`Ingen avhengighetsendringer i package.json, men lås-/arbeidsområde-/register-filer eller packageManager er endret eller har funn - klasse ${r.change_class} (eier-godkjenning kreves):`);
   for (const c of r.changed) {
     const v = c.verdict;
     lines.push(`- ${c.path}: +${v.added.length} -${v.removed.length} endret ${v.version_changed.length}${v.flags.length > 0 ? ` | flagg: ${v.flags.join(", ")}` : ""}${v.proceed_to_owner ? "" : " | AVVIST"}`);
@@ -225,17 +230,22 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   }
   for (const f of r.findings) lines.push(`- ${SEVERITY_LABEL[f.severity]} ${f.code} (${f.path}): ${f.detail}`);
   const pkgPaths = new Set(r.changed.map((c) => c.path));
-  const pkgRejected = r.rejected.filter((p) => pkgPaths.has(p));
+  // Pakkelinjene kommer fra avhengighetsvurderingen selv (ikke fra fillistene), så et annet funn på samme package.json ikke feilmerker den.
+  const pkgRejected = r.changed.filter((c) => !c.verdict.proceed_to_owner).map((c) => c.path);
   const rejectedFor = (code: string): string[] => [...new Set(r.findings.filter((f) => f.severity === "rejected" && f.code.startsWith(code)).map((f) => f.path))];
   const npmrcRejected = rejectedFor("npmrc_credential:");
   const nodeModules = rejectedFor("tracked_node_modules:");
-  const pkgReview = r.owner_review.filter((p) => pkgPaths.has(p));
-  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p));
+  const managerInvalid = rejectedFor("package_manager_invalid:");
+  const managerChanged = r.findings.filter((f) => f.code.startsWith("package_manager_changed:")).map((f) => f.path);
+  const pkgReview = r.changed.filter((c) => c.verdict.proceed_to_owner && c.verdict.needs_owner_review).map((c) => c.path);
+  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !f.code.startsWith("package_manager_")));
   if (pkgRejected.length > 0) lines.push(`AVVIST (typosquat-mistanke): ${pkgRejected.join(", ")}`);
   if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${npmrcRejected.join(", ")}`);
   if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${shortList(nodeModules)}`);
+  if (managerInvalid.length > 0) lines.push(`AVVIST (ugyldig packageManager): ${shortList(managerInvalid)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${pkgReview.join(", ")}`);
   if (supplyReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): ${supplyReview.join(", ")}`);
+  if (managerChanged.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (packageManager endret): ${shortList(managerChanged)}`);
   lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc, .pnpmfile og .yarnrc - se dem i diffen.");
   return lines.join("\n");
 }
@@ -245,6 +255,7 @@ const USAGE = [
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
   "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
   "Nye eller endrede .yarnrc* flagges; innsjekkede node_modules-stier på head er AVVIST (begge exit 1).",
+  "packageManager i en package.json som ikke er eksakt pnpm@X.Y.Z (eventuelt +sha<bits>.<hex>) er AVVIST; enhver endring av feltet flagges (begge exit 1).",
   "Port i config/ci/gates.json (lokalt: pnpm ci:gates --only dependency-check; i CI: node ops/ci/run-gates.mjs --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");
 

@@ -146,6 +146,22 @@ describe("dependency-check gjennom portkjøreren", () => {
     expect(missing.gate).toMatchObject({ status: "FAILED", exit_code: 2 });
   });
 
+  it("packageManager: alias eller URL i stedet for eksakt pnpm@X.Y.Z gjør porten rød; dagens form er grønn", () => {
+    const pinned = (value) => JSON.stringify({ name: "x", packageManager: value, dependencies: { zod: "^3.25.0" } });
+    const dir = repo();
+    write(dir, { "package.json": pinned("pnpm@9.15.9") });
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "pin");
+    git(dir, "branch", "-f", "base");
+    expect(gate(dir).gate.status).toBe("PASSED");
+    for (const value of ["pnpm@npm:zz-not-pnpm@1.0.0", "pnpm@https://example.invalid/pnpm.tgz"]) {
+      write(dir, { "package.json": pinned(value) });
+      const r = gate(dir);
+      expect(r.code).toBe(1);
+      expect(r.gate).toMatchObject({ status: "FAILED", exit_code: 1 });
+    }
+  });
+
   it("porten gjelder kun pull_request og lokalt: ved push er den NOT_APPLICABLE og totalen INCOMPLETE (exit 3)", () => {
     const r = gate(repo(), { event: "push" });
     expect(r.code).toBe(3);

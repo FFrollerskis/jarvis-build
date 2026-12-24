@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SUPPLY_FILES, NPMRC_CREDENTIAL_KEYS, SupplyFilesError, compareSupplyFiles, npmrcLines, shortList, workspaceSections } from "../supply-files.ts";
+import { EMPTY_SUPPLY_FILES, NPMRC_CREDENTIAL_KEYS, SupplyFilesError, comparePackageManagers, compareSupplyFiles, npmrcLines, shortList, workspaceSections } from "../supply-files.ts";
 import { INTEGRITY, WORKSPACE, baseFiles, lockText, res } from "./supply-fixtures.mjs";
 
 /** WP-OPS2b (B4): de rene sammenligningene bak dependency-check. Hver funnklasse har positiv og negativ kontroll; ingen registeroppslag. */
@@ -252,6 +252,54 @@ describe("compareSupplyFiles: innsjekket node_modules", () => {
     expect(r.any_change).toBe(true);
     const onBaseOnly = compare({ tracked }, {});
     expect([codes(onBaseOnly), onBaseOnly.any_change]).toEqual([[], false]);
+  });
+});
+
+describe("comparePackageManagers: packageManager i package.json", () => {
+  const manifest = (value) => ({ name: "x", packageManager: value });
+  const run = (before, after) => comparePackageManagers({ "package.json": before }, { "package.json": after });
+  const codesFor = (before, after) => run(before, after).map((f) => f.code);
+  const hash = (bits, bytes) => `pnpm@9.15.9+sha${bits}.${"ab".repeat(bytes)}`;
+
+  it.each(["pnpm@9.15.9", "pnpm@10.0.0", "pnpm@0.0.1", hash(1, 20), hash(224, 28), hash(256, 32), hash(384, 48), hash(512, 64)])("godtar %s (uendret: ingen funn)", (value) => {
+    expect(codesFor(manifest(value), manifest(value))).toEqual([]);
+  });
+
+  it.each([
+    "pnpm@npm:zz-not-pnpm@1.0.0", "pnpm@https://example.invalid/pnpm.tgz", "pnpm@file:./x.tgz", "pnpm@latest", "pnpm@9", "pnpm@9.15", "pnpm@9.15.9.1", "pnpm@^9.15.9", "pnpm@9.15.9-rc.1", "pnpm@09.15.9",
+    "yarn@4.0.0", "npm@10.9.0", "PNPM@9.15.9", "xpnpm@9.15.9", " pnpm@9.15.9", "pnpm@9.15.9 ", "pnpm@9.15.9\n", "pnpm@9.15.9\nyarn@1.0.0", "pnpm@9.15.9+sha512.", "pnpm@9.15.9+sha512.xyz", "pnpm@9.15.9+md5.abcd",
+    "pnpm@9.15.9+sha512.abcd#x", "pnpm@9.15.9+https://example.invalid", "", null, 9, true, [["pnpm@9.15.9"]], { name: "pnpm", version: "9.15.9" }
+  ])("avviser %j, også når den er uendret", (value) => {
+    expect(run(manifest(value), manifest(value)).map((f) => [f.code, f.severity, f.path])).toEqual([["package_manager_invalid:package.json", "rejected", "package.json"]]);
+  });
+
+  it("flagger enhver endring mot basen (ny verdi, lagt til, fjernet), i alle package.json; en fil uten feltet gir ingen funn", () => {
+    const changed = run(manifest("pnpm@9.15.9"), manifest("pnpm@9.15.8"));
+    expect(changed.map((f) => [f.code, f.severity, f.path])).toEqual([["package_manager_changed:package.json", "owner_review", "package.json"]]);
+    expect(codesFor({ name: "x" }, manifest("pnpm@9.15.9"))).toEqual(["package_manager_changed:package.json"]);
+    expect(codesFor(manifest("pnpm@9.15.9"), { name: "x" })).toEqual(["package_manager_changed:package.json"]);
+    expect(codesFor(manifest("pnpm@9.15.9"), manifest(hash(512, 64)))).toEqual(["package_manager_changed:package.json"]);
+    expect(codesFor({ name: "x" }, { name: "y" })).toEqual([]);
+    expect(codesFor(manifest(null), { name: "x" })).toEqual(["package_manager_changed:package.json"]);
+    // en ny eller slettet pakkefil: samme regler, og stien følger med
+    const nested = "modules/a/package.json";
+    expect(comparePackageManagers({}, { [nested]: manifest("pnpm@9.15.9") }).map((f) => f.code)).toEqual([`package_manager_changed:${nested}`]);
+    expect(comparePackageManagers({ [nested]: manifest("pnpm@9.15.9") }, {}).map((f) => f.code)).toEqual([`package_manager_changed:${nested}`]);
+    expect(comparePackageManagers({}, { [nested]: manifest("pnpm@latest") }).map((f) => f.code)).toEqual([`package_manager_invalid:${nested}`, `package_manager_changed:${nested}`]);
+  });
+
+  it("detaljen sier hva som skjedde og gjengir aldri verdien (en URL kan inneholde legitimasjon)", () => {
+    const url = ["pnpm@https://", "user:not-a-secret", "@", "example.invalid/p.tgz"].join("");
+    const findings = run(manifest("pnpm@9.15.9"), manifest(url));
+    expect(findings.map((f) => f.detail)).toEqual([expect.stringContaining("pnpm@X.Y.Z"), "packageManager er endret"]);
+    expect(run({ name: "x" }, manifest("pnpm@9.15.9")).map((f) => f.detail)).toEqual(["packageManager er lagt til"]);
+    expect(run(manifest("pnpm@9.15.9"), { name: "x" }).map((f) => f.detail)).toEqual(["packageManager er fjernet"]);
+    expect(JSON.stringify(findings)).not.toContain("example.invalid");
+  });
+
+  it("et package.json som ikke er et objekt gir ingen funn her (package.json-kontrollen avviser formen)", () => {
+    expect(codesFor(null, "pnpm@latest")).toEqual([]);
+    expect(codesFor([], 5)).toEqual([]);
   });
 });
 
