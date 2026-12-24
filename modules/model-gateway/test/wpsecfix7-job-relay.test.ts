@@ -168,7 +168,8 @@ describe("plan: portene før jobben får en modell", () => {
     ["kalltaket er nådd", "job_call_limit", async () => { await seed(1, "task-full"); await seed(1, "task-full"); return { over: { task_id: "task-full", max_calls: 2 } }; }],
     ["dagstaket er nådd", "daily_cap_reached", async () => { await seed(995); return { over: { daily_cap_ore: 1_000 } }; }],
     ["månedsgrensen (hard)", "budget_hard_blocked", async () => { await seed(400_000); return {}; }],
-    ["godkjenningsgrensen", "budget_needs_approval", async () => { await seed(250_000); return {}; }]
+    ["godkjenningsgrensen", "budget_needs_approval", async () => { await seed(250_000); return {}; }],
+    ["månedssummen kan ikke leses", "spend_unreadable", async (r) => { r.gateway["guard"].evaluate = async () => { throw new Error("db"); }; return {}; }]
   ];
   it.each(cases)("%s: %s", async (_name, reason, arrange) => {
     const r = rig();
@@ -448,6 +449,22 @@ describe("call: avbrudd og ukjent bruk bokfører reservasjonen", () => {
     expect(settlement).toMatchObject({ abort_reason: "provider_paused" });
   });
 
+  it("pausetilstanden blir uleselig (og siste kjente for gammel) mens svaret strømmer", async () => {
+    // Gatewayen bruker siste kjente tilstand en kort stund; klokken hoppes forbi den grensen.
+    let skew = 0;
+    const r = rig({ now: () => Date.now() + skew });
+    respond = hanging;
+    const reply = await send(r, job({ budget_ore: 20_000 }));
+    r.pause.fail = true;
+    skew = 3_600_000;
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect((await drain(reply)).settlement).toMatchObject({ complete: false, abort_reason: "pause_state_unavailable" });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("jobben går fra forespørselen", async () => {
     const settlement = await abortCase((_r, client) => { setTimeout(() => client.abort(), 30); });
     expect(settlement).toMatchObject({ abort_reason: "client_gone" });
@@ -619,6 +636,106 @@ describe("neverSent: bare feil som beviselig skjedde før en byte gikk ut gir 0 
     ["ingenting", null, false]
   ])("%s", (_name, err, expected) => {
     expect(neverSent(err)).toBe(expected);
+  });
+});
+
+describe("call: forbruket leses og bokføres aldri samtidig", () => {
+  it("en lesing fra før bokføringen kan aldri møte en reservasjon som alt er frigitt", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 350 });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    respond = async (_req, res) => {
+      await held;
+      sseOk()(_req, res);
+    };
+    const first = send(r, j);
+    await waitFor(() => seen.length === 1);
+    // Det andre kallet leser tellerne nå, men får svaret først når det første er bokført (eller etter 300 ms, når bokføringen må vente på oss).
+    const core = r.gateway["jobRelay"]!;
+    const counters = core["counters"].bind(core);
+    let read = false;
+    let booked!: () => void;
+    const bookedSignal = new Promise<void>((resolve) => { booked = resolve; });
+    core["counters"] = async (entry: JobRelayJob) => {
+      const result = await counters(entry);
+      read = true;
+      await Promise.race([bookedSignal, new Promise((resolve) => setTimeout(resolve, 300))]);
+      return result;
+    };
+    const second = send(r, j);
+    await waitFor(() => read);
+    release();
+    await drain(await first);
+    booked();
+    expect(refusal(await second)).toEqual({ status: 403, reason: "job_budget_exhausted" });
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe("Claude-kreditten: hver billett frigis, bokført beløp meldes, og modellen byttes kun i planen", () => {
+  function pacing(ticket: { constraint?: "open" | "cheaper_model" | "closed"; downgrade_model?: string } = {}) {
+    const events: string[] = [];
+    const claudeBudget = {
+      begin: async () => {
+        events.push("begin");
+        return { constraint: ticket.constraint ?? "open", downgrade_model: ticket.downgrade_model, noteBooked: (ore: number) => { events.push(`booked:${ore}`); }, release: () => { events.push("release"); } };
+      }
+    } as unknown as ClaudeBudgetEnforcer;
+    return { events, r: rig({ claudeBudget }) };
+  }
+
+  it("et kall som går gjennom: det bokførte beløpet meldes, så frigis billetten", async () => {
+    const { events, r } = pacing();
+    await drain(await send(r, job()));
+    expect(events).toEqual(["begin", "booked:5", "release"]);
+  });
+
+  it.each([
+    ["stengt kreditt", { constraint: "closed" as const }, {}, "claude_budget_closed"],
+    ["jobbens tak", {}, { budget_ore: 5 }, "job_budget_exhausted"]
+  ])("et avslag (%s): billetten frigis uten bokføring", async (_name, ticket, over, reason) => {
+    const { events, r } = pacing(ticket);
+    expect(refusal(await send(r, job(over)))).toEqual({ status: 403, reason });
+    expect(events).toEqual(["begin", "release"]);
+  });
+
+  it("jobbens forbruk kan ikke leses: nektet, ingenting sendes, billetten frigis", async () => {
+    const { events, r } = pacing();
+    await drain(await send(r, job()));
+    events.length = 0;
+    r.gateway["jobRelay"]!["counters"] = async () => { throw new Error("db"); };
+    expect(refusal(await send(r, job()))).toEqual({ status: 403, reason: "spend_unreadable" });
+    expect(await r.gateway.planJobModel(job(), "claude-sonnet-5-5", r.guards)).toEqual({ ok: false, reason: "spend_unreadable" });
+    expect(events).toEqual(["begin", "release", "begin", "release"]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("mislykket bokføring: billetten frigis, men beløpet meldes ikke som bokført", async () => {
+    const { events, r } = pacing();
+    r.gateway["recordCost"] = async () => { throw new Error("db"); };
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await drain(await send(r, job()));
+    } finally {
+      log.mockRestore();
+    }
+    expect(events).toEqual(["begin", "release"]);
+  });
+
+  it.each([
+    ["priset", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"],
+    ["uten prisrad", "claude-unknown-9", "claude-sonnet-5-5"]
+  ])("planen: en billigere modell som er %s", async (_name, downgrade, model) => {
+    const { events, r } = pacing({ constraint: "cheaper_model", downgrade_model: downgrade });
+    expect(await r.gateway.planJobModel(job(), "claude-sonnet-5-5", r.guards)).toEqual({ ok: true, model });
+    expect(events).toEqual(["begin", "release"]);
+  });
+
+  it("midt i jobben byttes aldri modell: kallet sendes med billettens modell", async () => {
+    const { r } = pacing({ constraint: "cheaper_model", downgrade_model: "claude-haiku-4-5-20251001" });
+    await drain(await send(r, job()));
+    expect(seen[0]!.body["model"]).toBe("claude-sonnet-5-5");
   });
 });
 

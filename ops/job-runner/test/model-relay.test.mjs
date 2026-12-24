@@ -200,6 +200,14 @@ const REFUSED = [
 ];
 
 describe("alt annet nektes og når aldri reléet", () => {
+  it("størrelsesgrensen går på byten: nøyaktig taket kommer gjennom, én byte over gir 413 uten å nå reléet", async () => {
+    await startProxy();
+    expect((await rawExchange(request({ body: "x".repeat(4_096) }))).status).toBe(200);
+    expect(received.map((entry) => entry.body.length)).toEqual([4_096]);
+    expect((await rawExchange(request({ body: "x".repeat(4_097) }), { timeoutMs: 2_000 })).status).toBe(413);
+    expect(received).toHaveLength(1);
+  });
+
   it.each(REFUSED)("$name", async ({ req, status }) => {
     await startProxy();
     const r = await rawExchange(request(req), { timeoutMs: 2_000 });

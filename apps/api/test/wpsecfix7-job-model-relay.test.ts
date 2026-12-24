@@ -316,6 +316,31 @@ describe("POST /v1/messages", () => {
     });
     expect(answer).toMatch(/^HTTP\/1\.1 413 /);
     expect(answer).toContain("jarvis_relay:body_too_large");
+    // Nøyaktig taket er lov: kroppen leses inn og avgjøres av budsjettet (inputen er langt større enn jobben har råd til).
+    const sized = (content: string) => JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 1, stream: true, messages: [{ role: "user", content }] });
+    const body = sized("a".repeat(8 * 1024 * 1024 - sized("").length));
+    expect(Buffer.byteLength(body)).toBe(8 * 1024 * 1024);
+    const exact = await call(r.port, { headers: { "content-type": "application/json", "x-api-key": t.ticket, "content-length": String(body.length) }, body });
+    expect([exact.status, errorOf(exact).message]).toEqual([403, "jarvis_relay:job_budget_exhausted"]);
+  });
+
+  it("jobben lukker billetten i det kroppen er lest: kallet verken telles eller sendes", async () => {
+    const r = await rig();
+    const t = await openTicket(r);
+    // Lytteren kommer etter reléets egen, så `close()` kjører mellom «kroppen er lest» og fortsettelsen i reléet.
+    r.relay.server.once("request", (req: IncomingMessage) => { req.once("end", () => void t.close()); });
+    await call(r.port, messages(t.ticket)).catch(() => undefined);
+    await t.close();
+    expect(seen).toHaveLength(0);
+    expect((await audits(t.task))[0].payload).toMatchObject({ calls: 0, refused: {} });
+  });
+
+  it("dagstaket fra JARVIS_TOOL_TURN_DAILY_CAP_ORE gjelder jobbens billett", async () => {
+    const config = jobModelRelayConfigFromEnv({ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_TOOL_TURN_DAILY_CAP_ORE: "50" }, DEFAULT_PRICING)!;
+    expect(config.dailyCapOre).toBe(50);
+    const r = await rig({ config: { ...config, port: 0 } });
+    await adminPool.query("INSERT INTO cost_events (tenant_id, kind, amount_ore) VALUES ($1, 'model:test', 40)", [TENANT]);
+    await expect(openTicket(r)).rejects.toThrow("job_model_relay_refused:daily_cap_reached");
   });
 
   it("brems og pause gir en feil i leverandørens form (403), så CLI-en gir opp i stedet for å vente", async () => {

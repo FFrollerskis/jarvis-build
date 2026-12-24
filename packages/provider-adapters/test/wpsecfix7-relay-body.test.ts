@@ -55,6 +55,21 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
     expect(JSON.stringify(value.body)).not.toContain("global");
   });
 
+  it("output_config, tenkning og tool_choice bygges på nytt: bare kjente felter sendes videre, også per melding", () => {
+    const schema = { type: "object" };
+    const value = clean(cliRequest({
+      output_config: { effort: "high", task_budget: { type: "tokens", total: 9 }, format: { type: "json_schema", schema, name: "x" } },
+      thinking: { type: "enabled", budget_tokens: 2_048, extra: 1 },
+      tool_choice: { type: "auto", extra: true },
+      messages: [{ role: "user", content: "x", output_config: { effort: "low", task_budget: 1 } }]
+    }));
+    expect(value.body["output_config"]).toStrictEqual({ effort: "high", format: { type: "json_schema", schema } });
+    expect(value.body["thinking"]).toStrictEqual({ type: "enabled", budget_tokens: 2_048 });
+    expect(value.body["tool_choice"]).toStrictEqual({ type: "auto" });
+    expect((value.body["messages"] as Array<Record<string, unknown>>)[0]!["output_config"]).toStrictEqual({ effort: "low" });
+    expect(reason(cliRequest({ output_config: { effort: 1 } }))).toBe("output_config_invalid");
+  });
+
   const estimate = (content: unknown[]): number => clean(cliRequest({ messages: [{ role: "user", content }] })).estimatedInputTokens;
   const plain = (): number => estimate([{ type: "text", text: "x" }]);
 
