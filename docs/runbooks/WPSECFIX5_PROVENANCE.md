@@ -106,7 +106,7 @@ Migrasjon `304_messages_provenance.sql` (additiv, forover-kun): `messages.tainte
 Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» etter grensen.
 
 **Hva grensen IKKE fjerner** (beslutning: bare taint-arven, ikke begrensning av data):
-- `restricted`-låsen (WP-N1) og følsomheten: de regnes «som om grensen ikke fantes» (rader bak grensen som ville låst turen, låser den fortsatt, og da brukes ingen sky-variant),
+- `restricted`-låsen (WP-N1) og følsomheten: de regnes «som om grensen ikke fantes» (rader bak grensen som ville låst turen, låser den fortsatt, og da brukes ingen sky-variant). Minneuttrekket (`EXTRACT`) får det samme minstenivået: radene bak grensen blant de fire siste før meldingen klassifiseres (merket teller med vakten på), men sendes aldri med; kan de ikke leses, går uttrekket til lokal modell,
 - langtidsminnet: fakta, profil, kommende forpliktelser, sammendrag, episoder fra andre økter og bevisst `memory.search`,
 - ventende bekreftelseskort og delegerte jobber (leveringen etter grensen er merket og gjør økten tainted igjen).
 
@@ -114,7 +114,7 @@ Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» e
 - En tur som allerede kjører når grensen settes, lagres etter den med sine egne merker (fail-closed).
 - Sier eieren nøyaktig samme setning igjen etter grensen, lages ingen ny episode (dedupe per økt), så den holdes fortsatt ute av minneblokken.
 - Med `restricted`-vakten på kan de første turene etter grensen fortsatt kjøres lokalt når nylige rader var følsomme.
-- Én ekstra historikkspørring (40 rader) per modelltur.
+- Ekstra historikkspørringer: én (40 rader) per modelltur, og to (20 og 40 rader) per minneuttrekk.
 
 ## 8. Ikke dekket (`DEFERRED`/`PARTIAL`)
 

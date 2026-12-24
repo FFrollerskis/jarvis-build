@@ -146,7 +146,7 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     text: string,
-    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string } = {}
+    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string; min_sensitivity?: ExtractionContext["min_sensitivity"] } = {}
   ): Promise<ApplyOutcome[]> {
     // Del 3 (JARVIS-013): tekst med en kjent hemmelighet lagres ALDRI i minnet (kallere redigerer først; dette er siste forsvar).
     if (containsSecret(text)) return [];
@@ -160,7 +160,8 @@ export class MemoryWriter {
     const hints = source.trust === "untrusted" ? [] : await this.relatedHints(identity, text);
     const candidates = await this.extractor.extract(text, identity, source.trust, hints, {
       observed_at: observedAt,
-      ...(opts.recent_turns ? { recent_turns: opts.recent_turns } : {})
+      ...(opts.recent_turns ? { recent_turns: opts.recent_turns } : {}),
+      ...(opts.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {})
     });
     const outcomes: ApplyOutcome[] = [];
     for (const candidate of candidates) {

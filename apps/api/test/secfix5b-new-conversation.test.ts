@@ -40,7 +40,8 @@ const identityOf = (session: string, overrides: Partial<IdentityContext> = {}): 
 const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
-  "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec"];
+  "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -128,6 +129,8 @@ interface Options {
   select?: NonNullable<ConversationDeps["tools"]>["select"];
   selectSeen?: Array<{ text: string; recent_owner_messages: string[] }>;
   reply?: string;
+  /** Eget meldingslager (standard: et ekte `MessageStore`). */
+  messages?: MessageStore;
 }
 
 /** Én tur gjennom den ekte motoren; modellen er et manus som kaller verktøyene gjennom den ekte utføreren. */
@@ -150,7 +153,7 @@ async function runTurn(identity: IdentityContext, text: string, script: Array<{ 
   } as unknown as ModelGateway;
   const check = options.ownerCheck === undefined ? ownerPredicate(AUTHORITY) : options.ownerCheck;
   const engine = new ConversationEngine({
-    messages: new MessageStore(app), context: new ContextBuilder(app), gateway,
+    messages: options.messages ?? new MessageStore(app), context: new ContextBuilder(app), gateway,
     tasks: (options.tasks ?? {}) as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
     memory: options.memory ?? { contextFor: async () => "", contextWithMeta: async () => ({ text: "", spaces: ["personal"], sensitivities: [] }), ingest: async (_i, t, o) => { options.ingestSeen?.push({ text: t, opts: o }); } },
     ...(check === null ? {} : { newConversationAllowed: check }),
@@ -475,5 +478,78 @@ describe("grensen løfter ingen lås", () => {
     expect(next.calls[0]!.providerPreference).toEqual(["anthropic"]);
     expect(wireText(next.calls)).not.toContain("45 000");
     expect(wireText(next.calls)).not.toContain("topp");
+  }, 60_000);
+});
+
+describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes aldri)", () => {
+  const PAY = "Lønnen min er 850 000 kroner i året";
+  const FOLLOW = "Det er 45 000 mer enn i fjor";
+
+  /** Ekte skrivelag og uttrekksadapter; fullføreren noterer hvert uttrekkskall (det som ville gått til en modell, med sensitiviteten ruteren får). */
+  const recordingMemory = () => {
+    const calls: CompleteInput[] = [];
+    const completer: MemoryExtractionCompleter = { complete: async (input) => { calls.push(JSON.parse(JSON.stringify(input)) as CompleteInput); return { text: "", structured_output: { candidates: [] } }; } };
+    const writer = new MemoryWriter(app, new LocalHashEmbedding(), new LlmExtractionAdapter(completer), new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() }));
+    const memory: NonNullable<ConversationDeps["memory"]> = { contextFor: async () => "", contextWithMeta: async () => ({ text: "", spaces: ["personal"], sensitivities: [] }), ingest: createMemoryIngest(writer) };
+    const extractionFor = async (text: string): Promise<CompleteInput> => {
+      const find = (): CompleteInput | undefined => calls.find((c) => c.request.messages[0]!.content === text);
+      await vi.waitFor(() => expect(find()).toBeDefined(), { timeout: 10_000 });
+      return find()!;
+    };
+    return { memory, extractionFor };
+  };
+
+  it("en lønnsmelding rett før grensen holder uttrekket for oppfølgingen lokalt (SECRET_RESTRICTED) uten at teksten er med; chatturen det samme", async () => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-extract");
+    await runTurn(id, PAY, [], { memory });
+    await runTurn(id, "ny samtale", [], { memory });
+    const next = await runTurn(id, FOLLOW, [], { memory });
+    expect(next.calls[0]!.sensitivity).toBe("SECRET_RESTRICTED");
+    const extraction = await extractionFor(FOLLOW);
+    expect(extraction.purpose).toBe("EXTRACT");
+    expect(extraction.sensitivity).toBe("SECRET_RESTRICTED");
+    expect(JSON.stringify(extraction.request)).not.toContain("850 000");
+  }, 60_000);
+
+  it("kontroll: en lønnsmelding eldre enn vinduet (fire rader) og ufarlig innhold rett før grensen hever ikke uttrekket", async () => {
+    const old = recordingMemory();
+    const id = identityOf("s-extract-old");
+    for (const text of [PAY, "vi ses på torsdag", "boken er lest ferdig", "ny samtale"]) await runTurn(id, text, [], { memory: old.memory });
+    await runTurn(id, FOLLOW, [], { memory: old.memory });
+    expect((await old.extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
+
+    const benign = recordingMemory();
+    const other = identityOf("s-extract-benign");
+    for (const text of ["vi ses på torsdag", "ny samtale"]) await runTurn(other, text, [], { memory: benign.memory });
+    await runTurn(other, FOLLOW, [], { memory: benign.memory });
+    expect((await benign.extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
+  }, 90_000);
+
+  it.each([
+    ["vakten på: en merket rad bak grensen (uten stikkord) gir samme nivå", "s-extract-guard", true, "SECRET_RESTRICTED"],
+    ["vakten av: et gammelt merke leses ikke (uendret)", "s-extract-guard-off", false, "PRIVATE"]
+  ])("%s", async (_name, session, guard, level) => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf(session);
+    const messages = new MessageStore(app);
+    await messages.save(id, "user", "hva viste rapporten", { restricted: true });
+    await messages.save(id, "assistant", "tallene viser en topp", { restricted: true });
+    await runTurn(id, "ny samtale", [], { memory, guard });
+    await runTurn(id, FOLLOW, [], { memory, guard });
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe(level);
+  }, 60_000);
+
+  it("kan radene bak grensen ikke leses, går uttrekket til lokal modell (fail-closed)", async () => {
+    class NoAcross extends MessageStore {
+      override async history(identity: IdentityContext, limit = 20, opts: { acrossReset?: boolean } = {}) {
+        if (opts.acrossReset) throw new Error("db nede");
+        return super.history(identity, limit, opts);
+      }
+    }
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-extract-broken");
+    await expect(runTurn(id, FOLLOW, [], { memory, messages: new NoAcross(app) })).rejects.toThrow("db nede");
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
   }, 60_000);
 });

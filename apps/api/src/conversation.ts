@@ -89,7 +89,7 @@ export interface ConversationDeps {
     ingest?(
       identity: IdentityContext,
       text: string,
-      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }> }
+      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity }
     ): Promise<unknown>;
   };
   /**
@@ -198,7 +198,7 @@ export const NEW_CONVERSATION_STARTED = "Ny samtale startet. Tidligere meldinger
 export const NEW_CONVERSATION_REFUSED = "Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.";
 
 /** WP-SECFIX5b: en rad i vinduet «som om ny samtale ikke var gitt», kun til låseavgjørelsen. Radene bak grensen (`behind`) sendes aldri til en modell. */
-type LockRow = { role: string; content: string; restricted?: boolean; behind: boolean };
+type LockRow = { id?: string; role: string; content: string; restricted?: boolean; behind: boolean };
 type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"]>["select"]>>;
 
 /**
@@ -467,9 +467,10 @@ export class ConversationEngine {
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text);
-      recentTurns
+      // WP-SECFIX5b: radene bak «ny samtale» sendes ikke til uttrekket, men nivået deres følger med (`boundaryFloor`).
+      Promise.all([recentTurns, this.boundaryFloor(identity, userMessageId)])
         // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
-        .then((recent_turns) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}) }))
+        .then(([recent_turns, min_sensitivity]) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}) }))
         .catch((err: unknown) => {
           console.error(JSON.stringify({
             msg: "conversation_memory_ingest_failed",
@@ -1261,7 +1262,26 @@ export class ConversationEngine {
   private async lockRowsFor(identity: IdentityContext, contextRows: ReadonlyArray<{ message_id?: string }>): Promise<LockRow[]> {
     const all = await this.deps.messages.history(identity, 20, { acrossReset: true });
     const inContext = new Set(contextRows.map((row) => row.message_id));
-    return all.map((row) => ({ role: row.role, content: row.content, ...(row.restricted === true ? { restricted: true } : {}), behind: !inContext.has(row.message_id) }));
+    return all.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(row.restricted === true ? { restricted: true } : {}), behind: !inContext.has(row.message_id) }));
+  }
+
+  /**
+   * WP-SECFIX5b: nivået minneuttrekket aldri skal klassifiseres lavere enn pga. rader bak en «ny samtale»-grense. `recent_turns` har bare rader etter grensen, så uten dette kunne en oppfølging som bygger på begrenset
+   * innhold gå til en skymodell mens chatten holder turen lokal. Vinduet er det uttrekket ville hatt uten grense (de fire siste radene før meldingen); radene bak grensen klassifiseres her og sendes ALDRI.
+   * Fail-closed: kan de ikke leses, er nivået strengest.
+   */
+  private async boundaryFloor(identity: IdentityContext, userMessageId: string): Promise<DataSensitivity | undefined> {
+    try {
+      const rows = await this.lockRowsFor(identity, await this.deps.messages.history(identity, 20));
+      // Er meldingen ikke i vinduet, regnes bare radene bak grensen som foranliggende (strengest).
+      const at = rows.findIndex((row) => row.id === userMessageId);
+      const carried = (at === -1 ? rows.filter((row) => row.behind) : rows.slice(0, at)).slice(-4).filter((row) => row.behind);
+      if (carried.length === 0) return undefined;
+      const byText = classifyContentSensitivity({ texts: carried.map((row) => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content)) }).sensitivity;
+      return this.deps.restrictedContextGuard === true && carried.some((row) => row.restricted === true) ? maxSensitivity(byText, "SECRET_RESTRICTED") : byText;
+    } catch {
+      return "SECRET_RESTRICTED";
+    }
   }
 
   private async handleFastIntent(
