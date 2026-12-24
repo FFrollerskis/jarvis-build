@@ -31,6 +31,7 @@ export function copyHitsIn(text: string): string[] {
 
 const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   ".github/workflows/ci.yml": "KOMMENTAR: sikkerhetskopitestene (ops/backup) kjøres i CI mot to ekte Postgres-klynger (pg_dump/pg_restore/psql + age); ingen kopi mot dev eller staging",
+  "config/ci/gates.json": "OPS2b: navngir verktøyene (pg_dump/pg_restore/pg_dumpall/psql/age) som porten backup-tooling-present KUN sjekker finnes på PATH og som test-porten krever; kjører ingenting og kopierer ingen data",
   "modules/core/src/db/migrations/164_security_event_plane.sql": "KOMMENTAR i en migrasjon: en `pg_restore --disable-triggers` setter triggere tilbake til origin (se runbooken); migrasjonen kopierer ingenting",
   "modules/core/src/db/migrations/250_event_envelope_outbox.sql": "KOMMENTAR i en migrasjon: restore-fare for xid-telleren ved en FULL restore (ops/backup) i en ny klynge; migrasjonen kopierer ingenting",
   "modules/core/src/services/event-outbox.ts": "KOMMENTAR: samme restore-fare for xid-telleren; ingen kopi",

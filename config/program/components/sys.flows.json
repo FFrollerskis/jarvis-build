@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "sys.flows",
   "title": "Systemflyter (ekte prosesser mot FakeWorld)",
-  "summary": "Delt testharness som booter de ekte api- og worker-inngangene som OS-prosesser mot embedded Postgres, med en lokal FakeWorld for alle ytre grenser, et register over 76 systemflyter, bevisflytene XX-01, CH-01 og CH-02 (SYS1a) og kjerneflytene CH-03, CH-07, PO-02, PO-05 og EV-02 (SYS2a). Kun testmiljø.",
+  "summary": "Delt testharness som booter de ekte api- og worker-inngangene som OS-prosesser mot embedded Postgres, med en lokal FakeWorld for alle ytre grenser, et register over 78 systemflyter, bevisflytene XX-01, CH-01 og CH-02 (SYS1a) og kjerneflytene CH-03, CH-07, PO-02, PO-05 og EV-02 (SYS2a). Kun testmiljø.",
   "kind": "tool",
   "canonical_owner": {
     "plan": "HF6",
@@ -65,7 +65,7 @@
   "pending_work": [
     {
       "wp": "WP-SYS1b",
-      "note": "Flere leverandør-fakes, voice og browser, profiler med flagg PÅ og full klokkeakselerasjon er planlagt; 66 av 76 flyter er ikke bygget ennå (PO-01 venter på en produksjonsinngang for signerte godkjenninger).",
+      "note": "Flere leverandør-fakes, voice og browser, profiler med flagg PÅ og full klokkeakselerasjon er planlagt; 68 av 78 flyter er ikke bygget ennå (PO-01 venter på en produksjonsinngang for signerte godkjenninger).",
       "reserved_migrations": []
     }
   ],
