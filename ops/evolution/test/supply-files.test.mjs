@@ -229,6 +229,18 @@ describe("compareSupplyFiles: .pnpmfile", () => {
   });
 });
 
+describe("compareSupplyFiles: innsjekket node_modules", () => {
+  it("kun head-siden vurderes: én avvisning per node_modules-mappe, og det teller som en endring", () => {
+    const tracked = ["node_modules/a/1.js", "node_modules/b/2.js", "apps/web/node_modules/c/3.js", "src/node_modules_like.js"];
+    const r = compare({}, { tracked });
+    expect(codes(r)).toEqual(["tracked_node_modules:apps/web/node_modules", "tracked_node_modules:node_modules"]);
+    expect(r.findings.map((f) => [f.path, f.severity])).toEqual([["apps/web/node_modules", "rejected"], ["node_modules", "rejected"]]);
+    expect(r.any_change).toBe(true);
+    const onBaseOnly = compare({ tracked }, {});
+    expect([codes(onBaseOnly), onBaseOnly.any_change]).toEqual([[], false]);
+  });
+});
+
 describe("shortList", () => {
   it("avkorter lange lister", () => {
     expect(shortList(["a", "b"])).toBe("a, b");

@@ -14,8 +14,8 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  * WP-OPS2b (B4) leser i tillegg, med rene, deterministiske sammenligninger (se `supply-files.ts` og `lockfile.ts`): `pnpm-lock.yaml` (lest med en streng grammatikk; lockfil endret uten package.json-endring =
  * `lockfile_only_change`; mengden `navn@versjon` som er lagt til/fjernet; oppløsning som ikke er en vanlig registerpakke (tarball/git/katalog m.m.); fjernet eller endret integritet; importører som får en
  * `link:`/`file:` utenfor arbeidsområdet eller en URL), `pnpm-workspace.yaml` (pakkeglober, `catalog`, `overrides`, `onlyBuiltDependencies` og alle andre toppnivåseksjoner), `.npmrc` på ALLE nivåer (ny eller
- * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs` og alternative manifester (`package.json5`/`package.yaml`).
- * INGEN registeroppslag og ingen nettverk.
+ * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs` og alternative manifester (`package.json5`/`package.yaml`). En SPORET sti under
+ * `node_modules` (på head) er AVVIST uansett innhold: pnpm gjenbruker det som alt ligger der. INGEN registeroppslag og ingen nettverk.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
@@ -28,7 +28,7 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
  *       ny/endret `.npmrc`, `.pnpmfile` eller `package.json5`/`package.yaml`;
- *       legitimasjonsnøkkel i en `.npmrc` (AVVIST).
+ *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` (AVVIST).
  *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
@@ -126,10 +126,17 @@ const MAX_FILE_CHARS = 16 * 1024 * 1024;
  * linjeskift i stinavn er også trygge, siden ingenting splittes på linjeskift. `node_modules` utelates kun når et helt stiledd heter det.
  */
 function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
-  const list = ref === "WORKTREE"
-    ? git(["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd)
-    : git(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", ref], cwd);
-  return list.split("\0").filter((p) => p !== "" && !p.split("/").includes("node_modules"));
+  const list = ref === "WORKTREE" ? nulList(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd) : trackedFiles(ref, cwd);
+  return list.filter((p) => !p.split("/").includes("node_modules"));
+}
+
+/** Sporede stier: indeksen (arbeidstreet) eller treet (en ref). Dette er det som faktisk er SJEKKET INN; uversjonerte filer er ikke med, og ingenting utelates. */
+function trackedFiles(ref: string | "WORKTREE", cwd: string): string[] {
+  return nulList(ref === "WORKTREE" ? ["ls-files", "-z", "--cached"] : ["ls-tree", "-r", "-z", "--name-only", ref], cwd);
+}
+
+function nulList(args: string[], cwd: string): string[] {
+  return git(["-c", "core.quotePath=false", ...args], cwd).split("\0").filter((p) => p !== "");
 }
 
 /** Filnavnet i små bokstaver: pnpm finner manifest og oppsett også der filsystemet ikke skiller store og små. */
@@ -175,7 +182,7 @@ export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<st
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Sporede node_modules-stier avvises. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
 
 /**
  * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs` og `package.json5`/`package.yaml`. Samme listing- og
@@ -196,7 +203,8 @@ export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFile
     workspace: files.includes("pnpm-workspace.yaml") ? readAt(ref, "pnpm-workspace.yaml", cwd) : null,
     npmrc: collect((name) => name === ".npmrc"),
     pnpmfiles: collect((name) => name === ".pnpmfile.cjs" || name === ".pnpmfile.mjs"),
-    manifests: collect((name) => name === "package.json5" || name === "package.yaml")
+    manifests: collect((name) => name === "package.json5" || name === "package.yaml"),
+    tracked: trackedFiles(ref, cwd)
   };
 }
 
@@ -217,11 +225,14 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   for (const f of r.findings) lines.push(`- ${SEVERITY_LABEL[f.severity]} ${f.code} (${f.path}): ${f.detail}`);
   const pkgPaths = new Set(r.changed.map((c) => c.path));
   const pkgRejected = r.rejected.filter((p) => pkgPaths.has(p));
-  const supplyRejected = [...new Set(r.findings.filter((f) => f.severity === "rejected").map((f) => f.path))];
+  const rejectedFor = (code: string): string[] => [...new Set(r.findings.filter((f) => f.severity === "rejected" && f.code.startsWith(code)).map((f) => f.path))];
+  const npmrcRejected = rejectedFor("npmrc_credential:");
+  const nodeModules = rejectedFor("tracked_node_modules:");
   const pkgReview = r.owner_review.filter((p) => pkgPaths.has(p));
   const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p));
   if (pkgRejected.length > 0) lines.push(`AVVIST (typosquat-mistanke): ${pkgRejected.join(", ")}`);
-  if (supplyRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${supplyRejected.join(", ")}`);
+  if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${npmrcRejected.join(", ")}`);
+  if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${shortList(nodeModules)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${pkgReview.join(", ")}`);
   if (supplyReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc eller pnpmfile): ${supplyReview.join(", ")}`);
   lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc og .pnpmfile - se dem i diffen.");
@@ -232,6 +243,7 @@ const USAGE = [
   "Bruk: node --experimental-transform-types ops/evolution/dependency-check.ts [--base <ref>] [--head <ref>|WORKTREE] [--cwd <mappe>] [--json]",
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
   "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
+  "Innsjekkede node_modules-stier på head er AVVIST (exit 1).",
   "Port i config/ci/gates.json (lokalt: pnpm ci:gates --only dependency-check; i CI: node ops/ci/run-gates.mjs --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");
 

@@ -31,6 +31,8 @@ export interface SupplyFiles {
   pnpmfiles: Readonly<Record<string, string>>;
   /** Alle `package.json5`/`package.yaml`: pnpm leser dem som manifest, men package.json-kontrollen gjør det ikke. */
   manifests?: Readonly<Record<string, string>>;
+  /** Alle SPOREDE stier (indeksen eller treet; uversjonerte filer teller ikke). Kun head-siden brukes, til kontrollen av innsjekket `node_modules`. */
+  tracked?: readonly string[];
 }
 
 export interface SupplyReport {
@@ -46,7 +48,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), manifests: Object.freeze({}) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), manifests: Object.freeze({}), tracked: Object.freeze([]) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -256,6 +258,22 @@ function compareManifests(before: Readonly<Record<string, string>>, after: Reado
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Innsjekket node_modules
+
+/** `node_modules`-mappen en sporet sti ligger i (til og med det første slike leddet), ellers null. Store og små bokstaver skiller ikke (macOS/Windows), og Windows kutter punktum/mellomrom bak et navn. */
+function nodeModulesDir(path: string): string | null {
+  const parts = path.split("/");
+  const at = parts.findIndex((part) => part.replace(/[. ]+$/, "").toLowerCase() === "node_modules");
+  return at === -1 ? null : parts.slice(0, at + 1).join("/");
+}
+
+/** Innsjekket `node_modules` AVVISES uansett hva den inneholder: pnpm gjenbruker det som alt ligger der (lockfilens integritet sjekkes ikke mot en ferdig mappe) og kjører skriptene ved `pnpm -r rebuild`. */
+function findTrackedNodeModules(tracked: readonly string[]): SupplyFinding[] {
+  const dirs = [...new Set(tracked.map(nodeModulesDir).filter((dir): dir is string => dir !== null))].sort();
+  return dirs.map((dir) => ({ code: `tracked_node_modules:${dir}`, path: dir, severity: "rejected", detail: "innsjekket node_modules: pnpm kan gjenbruke og kjøre det som allerede ligger der, forbi lockfilens integritet (skal aldri sjekkes inn)" }));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Samlet
 
 /**
@@ -283,6 +301,7 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const npmrcFindings = compareNpmrc(before.npmrc, after.npmrc);
   const pnpmfileFindings = comparePnpmfiles(before.pnpmfiles, after.pnpmfiles);
   const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
+  const nodeModulesFindings = findTrackedNodeModules(after.tracked ?? []);
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
@@ -290,8 +309,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...manifestFindings);
-  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || manifestFindings.length > 0 };
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...manifestFindings, ...nodeModulesFindings);
+  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || manifestFindings.length > 0 || nodeModulesFindings.length > 0 };
 }
 
 /** Kort, avkortet liste til rapporten. */

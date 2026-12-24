@@ -305,6 +305,63 @@ describe("dependency-check: stifiltre", () => {
   });
 });
 
+describe("dependency-check: en innsjekket node_modules AVVISES (pnpm gjenbruker det som alt ligger der)", () => {
+  const plant = (paths) => (dir) => write(dir, Object.fromEntries(paths.map((p) => [p, "x\n"])));
+  const stage = (dir, ...paths) => spawnSync("git", ["add", "-f", ...paths], { cwd: dir, encoding: "utf8" });
+  const SUMMARY = "AVVIST (innsjekket node_modules): ";
+
+  it.each([
+    ["rotens mappe", ["node_modules/good/index.js", "node_modules/.pnpm/lock.yaml"], ["node_modules"]],
+    ["en mappe inne i en arbeidsområdepakke", ["apps/web/node_modules/x/index.js"], ["apps/web/node_modules"]],
+    ["andre store og små bokstaver", ["Node_Modules/x/a.js", "apps/NODE_MODULES/b.js"], ["Node_Modules", "apps/NODE_MODULES"]],
+    ["punktum eller mellomrom bak navnet (Windows fjerner det)", ["node_modules./a.js", "x/node_modules /b.js"], ["node_modules.", "x/node_modules "]],
+    ["en fil med det navnet", ["docs/node_modules"], ["docs/node_modules"]]
+  ])("%s", (_label, paths, dirs) => {
+    const r = scenario(plant(paths), { committed: true });
+    expect(r.code).toBe(1);
+    expect(codesOf(r).sort()).toEqual(dirs.map((d) => `tracked_node_modules:${d}`).sort());
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: false, change_class: "E2", supply_changed: true });
+    expect(jsonOf(r).rejected.sort()).toEqual([...dirs].sort());
+    expect(r.out).toContain(`${SUMMARY}${[...dirs].sort().join(", ")}`);
+    expect(r.out).not.toContain("legitimasjon i .npmrc");
+  });
+
+  it("en symlenke med navnet node_modules avvises", () => {
+    const r = scenario((dir) => symlinkSync("vendor", join(dir, "node_modules")), { committed: true });
+    expect(codesOf(r)).toEqual(["tracked_node_modules:node_modules"]);
+  });
+
+  it("også det som bare er lagt i indeksen (arbeidstre-modus) teller; uversjonerte filer gjør ikke", () => {
+    const staged = scenario((dir) => {
+      plant(["node_modules/x/index.js"])(dir);
+      stage(dir, "node_modules/x/index.js");
+    });
+    expect([staged.code, codesOf(staged)]).toEqual([1, ["tracked_node_modules:node_modules"]]);
+    const untracked = scenario(plant(["node_modules/x/index.js", "apps/web/node_modules/y/index.js"]));
+    expect([untracked.code, codesOf(untracked)]).toEqual([0, []]);
+  });
+
+  it("en mappe som alt ligger i basen avvises fortsatt; en PR som fjerner den er ren", () => {
+    const base = baseFiles({ "node_modules/x/index.js": "x\n" });
+    const same = scenario(() => {}, { base });
+    expect([same.code, codesOf(same)]).toEqual([1, ["tracked_node_modules:node_modules"]]);
+    const removed = scenario((dir) => spawnSync("git", ["rm", "-r", "-q", "--", "node_modules"], { cwd: dir, encoding: "utf8" }), { base, committed: true });
+    expect([removed.code, codesOf(removed)]).toEqual([0, []]);
+  });
+
+  it("navn som bare ligner, gir ingen funn", () => {
+    const r = scenario(plant(["not_node_modules/a.js", "node_modules_x/a.js", "apps/node_modules.d/a.js", "docs/node_modules.md"]), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([0, []]);
+  });
+
+  it("den står på egen linje ved siden av legitimasjon i .npmrc", () => {
+    const r = scenario((dir) => write(dir, { "node_modules/x/index.js": "x\n", ".npmrc": `${KEY}=${SECRET}\n` }), { committed: true });
+    expect(r.out).toContain("AVVIST (legitimasjon i .npmrc): .npmrc");
+    expect(r.out).toContain(`${SUMMARY}node_modules`);
+    expect(r.all).not.toContain(SECRET);
+  });
+});
+
 describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   const source = (path) => readFileSync(join(ROOT, path), "utf8");
   it("toppkommentaren og --help sier nøyaktig hva som er koblet (port i gates.json; Actions først når eieren slår det på), og ikke det gamle", () => {
