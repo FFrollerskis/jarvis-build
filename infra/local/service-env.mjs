@@ -515,6 +515,8 @@ export const SERVICE_ENV = {
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
     // WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`). AV som standard; kun eksakt «on»; api-only; ingen hemmeligheter. Vakt: `wph3-memory-data-env.test.ts`.
     "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
+    // WP-I2a (D-472, connector-SDK): den SISTE seksjonen `debt` (connector-gjeld) i Integrasjonssenteret. AV som standard (kun eksakt «on»; uten flagget er senteret uendret fra WP-H0); api-only; ingen hemmeligheter. Vakt: `wpi2a-connector-debt-section.test.ts`.
+    "JARVIS_CONNECTOR_DEBT_SECTION",
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.
     // `JARVIS_EV_OUTCOME_RETENTION_DAYS` er oppbevaringsgrensen (tom = 365; heltall 30-3650; kontrolleres kun når bryteren er PÅ). Api-only (worker bruker dem ikke); ingen hemmeligheter. Vakt: `wpev11-env.test.ts`.
     "JARVIS_EV_OUTCOME_LEDGER", "JARVIS_EV_OUTCOME_RETENTION_DAYS",

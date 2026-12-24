@@ -1,7 +1,4 @@
-import {
-  cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
-  type ToolDefinition
-} from "@jarvis/tool-gateway";
+import { cloudControlToolDefinitions, firstWaveTools, homeAssistantTools, type ToolDefinition } from "@jarvis/tool-gateway";
 
 /**
  * WP-I (D-472): de registrerte CONNECTOR-verktøydefinisjonene slik produksjonen registrerer dem (`apps/api/src/main.ts`, den ENE `toolGateway.register(tool)`-løkken), men uten transporter:
@@ -15,7 +12,10 @@ import {
  * connector-bundet verktøyfamilie som ikke er med her, fordi begge sider får denne listen. Delvis dekning som finnes: `derive.test.ts` feller en NY BYGD registeroppføring som ikke får en eneste handling herfra
  * («bygde connectorer har handlinger»). IKKE dekket: en ny verktøyfamilie bundet til en EKSISTERENDE connectors credential. Lukkes først når main.ts og SDK-et deler ÉN liste (en delt fabrikkfunksjon i
  * @jarvis/tool-gateway som begge kaller) - en endring i kjøretidskoden som WP-I bevisst ikke gjør. Se runbook §11.
+ *
+ * WP-I2a: funksjonen har INGEN argumenter, så en produksjonskaller kan ikke legge en transport (eller et flagg) inn i definisjonene. Varianten som bygger de samme definisjonene med ekte transporter (for `real_transport`-broen) finnes
+ * kun på `./testing` (`productionConnectorDefinitionsWith`), og en test holder de to listene like.
  */
 export function productionConnectorDefinitions(): ToolDefinition[] {
-  return [...firstWaveTools({}), ...homeAssistantTools(), ...cloudControlToolDefinitions({}, {})];
+  return [...firstWaveTools({}, {}), ...homeAssistantTools(), ...cloudControlToolDefinitions({}, {})];
 }

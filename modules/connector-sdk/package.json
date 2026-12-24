@@ -16,5 +16,11 @@
     "@jarvis/core": "workspace:*",
     "@jarvis/tool-gateway": "workspace:*",
     "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@jarvis/policy": "workspace:*",
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17",
+    "pg": "^8.16.3"
   }
 }

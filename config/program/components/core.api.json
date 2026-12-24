@@ -41,6 +41,11 @@
   "events_in": [],
   "dependencies": [
     {
+      "component_id": "core.connector-sdk",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.contracts",
       "min": "0.1.0",
       "max": "0.x"
