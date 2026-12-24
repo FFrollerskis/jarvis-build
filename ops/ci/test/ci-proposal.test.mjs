@@ -47,7 +47,7 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
     expect(stepsAgainstReal(REAL, out, manifest)).toEqual([]);
   });
 
-  it("hver kommentar i den ekte filen er bevart i samme rekkefølge; kun én ny kommentar er lagt til", () => {
+  it("hver kommentar i den ekte filen er bevart i samme rekkefølge, og ingen nye kommentarer legges til", () => {
     const comments = (text) => text.split("\n").filter((l) => l.trim().startsWith("#"));
     const before = comments(REAL);
     const after = comments(out);
@@ -58,7 +58,7 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
       else extra.push(line);
     }
     expect(at).toBe(before.length);
-    expect(extra).toEqual(["        # Versjon leses fra packageManager-feltet i package.json"]);
+    expect(extra).toEqual([]);
   });
 
   it("uten kommentarer foran stegene gir generatoren fortsatt en gyldig fil (innsetting og erstatning på samme linje)", () => {
@@ -76,15 +76,28 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
     expect(out).toContain("sudo apt-get update && sudo apt-get install -y age postgresql-client");
   });
 
-  it("byggjobben installerer uten skript og pnpmfile, kjører forsyningsporten FØRST av portene og pnpm -r rebuild rett etter; de andre jobbene installerer som før", () => {
+  it("byggjobben kjører forsyningsporten rett etter utsjekkingen og node-oppsettet uten cache, FØR pnpm-oppsettet; så installasjon uten skript og pnpmfile, pnpm -r rebuild og de øvrige portene; de andre installerer som før", () => {
     const build = out.slice(out.indexOf("  build-test:"), out.indexOf("  windows-git-auth:"));
     const at = (needle) => build.indexOf(needle);
-    const order = ["run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n", "run: pnpm ci:gates --only dependency-check\n", "run: pnpm -r rebuild\n", "run: pnpm ci:gates --only backup-tooling-present\n", "run: pnpm ci:gates --only test\n"].map(at);
+    const gate = "run: node ops/ci/run-gates.mjs --only";
+    const order = [
+      "- uses: actions/checkout@",
+      '- uses: actions/setup-node@',
+      `${gate} dependency-check\n`,
+      "- uses: pnpm/action-setup@",
+      "cache: pnpm\n",
+      "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n",
+      "run: pnpm -r rebuild\n",
+      `${gate} backup-tooling-present\n`,
+      `${gate} test\n`
+    ].map(at);
     expect(order.every((n) => n > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(build.indexOf("run: pnpm ci:gates --only ")).toBe(at("run: pnpm ci:gates --only dependency-check\n"));
+    expect(build.indexOf(`${gate} `)).toBe(at(`${gate} dependency-check\n`));
+    expect(build.slice(0, at(`${gate} dependency-check\n`))).not.toMatch(/pnpm|cache/);
     expect(out.match(/run: pnpm -r rebuild$/gm)).toHaveLength(1);
     expect(out.slice(out.indexOf("  windows-git-auth:"))).toContain("run: pnpm install --frozen-lockfile\n");
+    expect(out).not.toContain("ci:gates");
   });
 
   it("de tre jobbnavnene og runs-on er uendret", () => {
@@ -127,7 +140,8 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["manifestet har en jobb som ikke finnes i ci.yml", { real: REAL, manifest: manifestWith((m) => { m.jobs.extra = { timeout_minutes: 5 }; }), pins }, /manifestets jobb extra finnes ikke i ci\.yml/],
     ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/],
     ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/],
-    ["forsyningsporten står ikke først av portene i jobben", { real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
+    ["første steg i forsyningsjobben er ikke utsjekkingen (porten settes rett etter den)", real(sub(REAL, "      - uses: actions/checkout@v4\n", "      - name: Pre\n        run: echo x\n\n      - uses: actions/checkout@v4\n")), /første steg må være actions\/checkout/],
+    ["forsyningsporten står ikke først av portene i jobben",{ real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
     ["manifestet har ingen forsyningsport i en jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "dependency-check").job = null; delete gateOf(m, "dependency-check").ci; }), pins }, /ingen jobb med porten dependency-check/],
     ["installasjonssteget i forsyningsjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
     ["to installasjonssteg i forsyningsjobben", real(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      - name: Install again\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
@@ -175,13 +189,13 @@ describe("renderProposal: alt kommer fra manifestet og pinnene", () => {
   });
 
   it("renderGateStep: en vanlig port er to linjer, dependency-check har if og env i samme rekkefølge som kontrakten krever", () => {
-    expect(renderGateStep(manifest.gates.find((g) => g.id === "lint"))).toEqual(["      - name: Lint", "        run: pnpm ci:gates --only lint"]);
+    expect(renderGateStep(manifest.gates.find((g) => g.id === "lint"))).toEqual(["      - name: Lint", "        run: node ops/ci/run-gates.mjs --only lint"]);
     expect(renderGateStep(manifest.gates.find((g) => g.id === "dependency-check"))).toEqual([
       "      - name: Dependency check (EV-7)",
       "        if: github.event_name == 'pull_request'",
       "        env:",
       "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}",
-      "        run: pnpm ci:gates --only dependency-check"
+      "        run: node ops/ci/run-gates.mjs --only dependency-check"
     ]);
   });
 });

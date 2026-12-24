@@ -3,8 +3,9 @@ import { GATE_CALL, PNPM_INSTALL_RUN, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPP
 /**
  * WP-OPS2b (B2): genererer `ops/ci/ci.yml.proposed` av den EKTE `.github/workflows/ci.yml` (som aldri røres: den er en beskyttet sti og Actions er av, D-407/JARVIS-144). Forslaget er dagens fil pluss:
  * `timeout-minutes` på hver jobb (fra manifestet), hver `uses:` pinnet til commit med versjonskommentar (fra `config/ci/pins.json`), `persist-credentials: false` på hver utsjekking, hvert legacy-steg som en port
- * erstatter (`ci.replaces`) byttet mot portstegene `pnpm ci:gates --only <id>` i manifestets rekkefølge, og i gitleaks-jobben pnpm-/node-oppsett (kjøreren trenger det) og en nedlasting som verifiseres med `sha256sum -c`.
- * I jobben med forsyningsporten (`dependency-check`, først av portene) installeres det uten skript og pnpmfile, og `pnpm -r rebuild` kommer rett etter porten: ingen avhengighetsskript kjører før den har lest arbeidstreet.
+ * erstatter (`ci.replaces`) byttet mot portstegene `node ops/ci/run-gates.mjs --only <id>` i manifestets rekkefølge, og i gitleaks-jobben et `setup-node` (kjøreren trenger det; ingen pnpm) og en nedlasting som verifiseres med `sha256sum -c`.
+ * I jobben med forsyningsporten (`dependency-check`) kommer porten rett etter utsjekkingen og et `setup-node` uten cache, FØR `pnpm/action-setup` og enhver pnpm-kommando (porten har ingen avhengigheter): pnpm laster PR-ens
+ * `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. Deretter installeres det uten skript og pnpmfile, og `pnpm -r rebuild` kommer før de øvrige portene.
  * Linjebasert og deterministisk: samme inndata gir samme tekst. Alt generatoren ikke forstår gir `ProposalError` (aldri en gjetning), og en vakt-test krever at den innsjekkede fila er nøyaktig det generatoren gir.
  */
 export class ProposalError extends Error {}
@@ -40,7 +41,6 @@ function pinnedUsesLine(line, pins) {
   return `${m[1]}${m[2]}@${pin.sha} # ${pin.version}`;
 }
 
-const pnpmSetupLines = (pins) => [`      - uses: pnpm/action-setup@${pinOf(pins, "pnpm/action-setup").sha} # ${pinOf(pins, "pnpm/action-setup").version}`, "        # Versjon leses fra packageManager-feltet i package.json"];
 const nodeSetupLines = (pins) => [`      - uses: actions/setup-node@${pinOf(pins, "actions/setup-node").sha} # ${pinOf(pins, "actions/setup-node").version}`, "        with:", '          node-version: "22"'];
 const gitleaksInstallLines = (pins) => ["      - name: Install gitleaks", "        run: |", ...gitleaksInstallRun(pins).split("\n").map((l) => `          ${l}`)];
 
@@ -85,6 +85,7 @@ export function renderProposal(realText, manifest, pins) {
       edit(installs[0].runLine, 1, [`        run: ${SCRIPT_FREE_INSTALL_RUN}`]);
     }
 
+    const supplyGate = supply === 0 ? gates[0] : null;
     let setupInserted = false;
     for (const step of job.steps) {
       if (step.uses !== null) {
@@ -101,7 +102,7 @@ export function renderProposal(realText, manifest, pins) {
       if (job.id === "gitleaks" && step.name === "Install gitleaks") {
         if (step.run === null) throw new ProposalError("gitleaks-jobbens installasjonssteg har ingen run");
         if (!setupInserted) {
-          edit(step.leadStart, 0, ["", ...pnpmSetupLines(pins), "", ...nodeSetupLines(pins), ""]);
+          edit(step.leadStart, 0, ["", ...nodeSetupLines(pins), ""]);
           setupInserted = true;
         }
         edit(step.start, step.end - step.start, gitleaksInstallLines(pins));
@@ -109,13 +110,19 @@ export function renderProposal(realText, manifest, pins) {
     }
     if (job.id === "gitleaks" && !setupInserted) throw new ProposalError("gitleaks-jobben har ikke steget «Install gitleaks»");
 
+    // Forsyningsporten står rett etter utsjekkingen, etter et node-oppsett uten cache og før pnpm. Settes inn etter utsjekkingens egne endringer (samme posisjon: lavest rekkefølgenummer først).
+    if (supplyGate !== null) {
+      const checkout = job.steps[0];
+      if (checkout?.uses?.action !== "actions/checkout") throw new ProposalError(`jobben ${job.id}: første steg må være actions/checkout (forsyningsporten settes rett etter det)`);
+      edit(checkout.end, 0, ["", ...nodeSetupLines(pins), "", ...renderGateStep(supplyGate)]);
+    }
+
     if (gates.length > 0) {
-      const block = [];
-      gates.forEach((g, k) => {
-        if (k > 0) block.push("");
+      const block = supplyGate === null ? [] : ["      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`];
+      for (const g of supplyGate === null ? gates : gates.slice(1)) {
+        if (block.length > 0) block.push("");
         block.push(...renderGateStep(g));
-        if (g.id === SUPPLY_GATE_ID) block.push("", "      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`);
-      });
+      }
       const first = legacy[0];
       const last = legacy[legacy.length - 1];
       edit(first.start, last.end - first.start, block);

@@ -35,12 +35,17 @@ const BT = manifest.jobs["build-test"].timeout_minutes;
 const BT_LINE = `    timeout-minutes: ${BT}\n`;
 
 const flipLast = (hex) => hex.slice(0, -1) + (hex.endsWith("c") ? "d" : "c");
-const LINT = "      - name: Lint\n        run: pnpm ci:gates --only lint\n\n";
-const TYPECHECK = "      - name: Typecheck\n        run: pnpm ci:gates --only typecheck\n\n";
+/** Portkallet: Node direkte, aldri gjennom pnpm. */
+const GATE = "node ops/ci/run-gates.mjs --only";
+const LINT = `      - name: Lint\n        run: ${GATE} lint\n\n`;
+const TYPECHECK = `      - name: Typecheck\n        run: ${GATE} typecheck\n\n`;
 /** Byggjobbens installasjon (uten skript og pnpmfile) og stegene rundt forsyningsporten. */
 const INSTALL = "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n";
-const SUPPLY = "      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n        run: pnpm ci:gates --only dependency-check\n\n";
+const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: origin/\${{ github.base_ref }}\n        run: ${GATE} dependency-check\n\n`;
 const REBUILD = "      - name: Run install scripts (after dependency check)\n        run: pnpm -r rebuild\n\n";
+/** Node-oppsett uten cache (foran forsyningsporten i byggjobben, og i gitleaks-jobben) og pnpm-oppsettet. */
+const NODE_ONLY = `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n\n`;
+const PNPM_SETUP = `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon leses fra packageManager-feltet i package.json\n\n`;
 
 describe("kontrakten: forslaget og den ekte filen", () => {
   it("forslaget (generert av ci.yml slik den var før WP-OPS2b, med dagens manifest og pinner) oppfyller hele kontrakten (ingen brudd)", () => {
@@ -89,9 +94,9 @@ describe("kontrakten: forslaget og den ekte filen", () => {
 });
 
 describe("kontrakten: paritet mot config/ci/gates.json", () => {
-  const callsIn = (text) => [...text.matchAll(/^ {8}run: pnpm ci:gates --only ([a-z0-9-]+)$/gm)].map((m) => m[1]);
+  const callsIn = (text) => [...text.matchAll(/^ {8}run: node ops\/ci\/run-gates\.mjs --only ([a-z0-9-]+)$/gm)].map((m) => m[1]);
 
-  it("hver port med jobb står nøyaktig én gang som `pnpm ci:gates --only <id>`, og ingen port uten jobb står der", () => {
+  it("hver port med jobb står nøyaktig én gang som `node ops/ci/run-gates.mjs --only <id>`, og ingen port uten jobb står der", () => {
     const wanted = manifest.gates.filter((g) => g.job !== null).map((g) => g.id).sort();
     expect(callsIn(PROPOSAL).sort()).toEqual(wanted);
     expect(wanted).toHaveLength(10);
@@ -105,6 +110,23 @@ describe("kontrakten: paritet mot config/ci/gates.json", () => {
     const build = manifest.gates.filter((g) => g.job === "build-test").map((g) => at(g.id));
     expect([...build].sort((a, b) => a - b)).toEqual(build);
     expect(build.every((n) => n > 0)).toBe(true);
+  });
+
+  it("ingen port startes gjennom pnpm; forsyningsporten står rett etter utsjekkingen og node-oppsettet uten cache, før pnpm-oppsettet; gitleaks-jobben har verken pnpm-oppsett eller cache", () => {
+    expect(PROPOSAL).not.toContain("ci:gates");
+    const jobText = (id, next) => PROPOSAL.slice(PROPOSAL.indexOf(`  ${id}:\n`), next === undefined ? undefined : PROPOSAL.indexOf(`  ${next}:\n`));
+    const uses = (text) => [...text.matchAll(/^ {6}- uses: ([^@\s]+)@/gm)].map((m) => m[1]);
+    const build = jobText("build-test", "windows-git-auth");
+    const at = (needle) => build.indexOf(needle);
+    expect(uses(build)).toEqual(["actions/checkout", "actions/setup-node", "pnpm/action-setup", "actions/setup-node"]);
+    expect(at(SUPPLY)).toBeGreaterThan(at(NODE_ONLY));
+    expect(at(SUPPLY)).toBeLessThan(at("pnpm/action-setup"));
+    expect(build.slice(0, at(SUPPLY))).not.toContain("pnpm");
+    expect(build.slice(0, at(SUPPLY))).not.toContain("cache");
+    const gitleaks = jobText("gitleaks");
+    expect(uses(gitleaks)).toEqual(["actions/checkout", "actions/setup-node"]);
+    expect(gitleaks).not.toContain("pnpm");
+    expect(gitleaks).not.toContain("cache");
   });
 
   it("de tre jobbnavnene er uendret, slik at ruleset-main.draft.json ikke må endres", () => {
@@ -168,7 +190,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["ny tredjepartshandling (gitleaks-action)", (t) => sub(t, "      - name: Install\n", `      - uses: gitleaks/gitleaks-action@${"b".repeat(40)} # v2.0.0\n\n      - name: Install\n`), ["uses_unknown_action:gitleaks/gitleaks-action"]],
     ["lokal handling", (t) => sub(t, "      - name: Install\n", "      - uses: ./.github/actions/x\n\n      - name: Install\n"), ["uses_unknown_action:./.github/actions/x"]],
     ["docker-handling", (t) => sub(t, "      - name: Install\n", "      - uses: docker://alpine:3.20\n\n      - name: Install\n"), ["uses_unknown_action"]],
-    ["persist-credentials mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "          fetch-depth: 0\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:build-test"]],
+    ["persist-credentials mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: actions/setup-node", "          fetch-depth: 0\n\n      - uses: actions/setup-node"), ["checkout_persist_credentials:build-test"]],
     ["persist-credentials: true", (t) => sub(t, "persist-credentials: false", "persist-credentials: true"), ["checkout_persist_credentials:build-test", "with_not_allowed:actions/checkout:persist-credentials"]],
     ["persist-credentials mangler (windows)", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]],
     ["fetch-depth mangler (gitleaks)", (t) => sub(t, "          fetch-depth: 0\n", "", 1), ["checkout_fetch_depth:gitleaks"]],
@@ -176,23 +198,35 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["secrets i if", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", "        if: github.event_name == 'pull_request' && secrets.TOKEN != ''\n"), ["forbidden_secrets", "gate_if:dependency-check"]],
     ["secrets med hakeparentes i if (ingen ${{ som avslører den)", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", "        if: github.event_name == 'pull_request' && secrets['TOKEN'] != ''\n"), ["forbidden_secrets", "gate_if:dependency-check"]],
     ["secrets i env", (t) => sub(t, "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n          TOKEN: ${{ secrets.TOKEN }}\n"), ["forbidden_secrets", "gate_env:dependency-check", "expression_not_allowed"]],
-    ["hendelsesnyttelast i run", (t) => sub(t, "        run: pnpm ci:gates --only lint", '        run: echo "${{ github.event.pull_request.title }}"'), ["run_expression:build-test", "forbidden_event_payload", "run_not_allowed:build-test", "gate_missing:lint"]],
-    ["uttrykk i run", (t) => sub(t, "        run: pnpm ci:gates --only typecheck", "        run: pnpm ci:gates --only ${{ matrix.x }}"), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:typecheck"]],
-    ["base-referansen interpolert i run i stedet for env", (t) => sub(t, "        run: pnpm ci:gates --only dependency-check", "        run: JARVIS_CI_BASE_REF=origin/${{ github.base_ref }} pnpm ci:gates --only dependency-check"), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:dependency-check"]],
+    ["hendelsesnyttelast i run", (t) => sub(t, `        run: ${GATE} lint`, '        run: echo "${{ github.event.pull_request.title }}"'), ["run_expression:build-test", "forbidden_event_payload", "run_not_allowed:build-test", "gate_missing:lint"]],
+    ["uttrykk i run", (t) => sub(t, `        run: ${GATE} typecheck`, `        run: ${GATE} \${{ matrix.x }}`), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:typecheck"]],
+    ["base-referansen interpolert i run i stedet for env", (t) => sub(t, `        run: ${GATE} dependency-check`, `        run: JARVIS_CI_BASE_REF=origin/\${{ github.base_ref }} ${GATE} dependency-check`), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:dependency-check"]],
     ["env mangler på dependency-check", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", ""), ["gate_env:dependency-check"]],
     ["if mangler på dependency-check", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", ""), ["gate_if:dependency-check"]],
     ["port fjernet", (t) => sub(t, LINT, ""), ["gate_missing:lint"]],
     ["port duplisert", (t) => sub(t, LINT, LINT + LINT), ["gate_duplicate:lint"]],
-    ["port i feil jobb", (t) => sub(t, "        run: pnpm ci:gates --only windows-git-auth", "        run: pnpm ci:gates --only containment"), ["gate_wrong_job:containment", "gate_missing:windows-git-auth"]],
-    ["ukjent port", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates --only nonexistent"), ["gate_unknown:nonexistent", "gate_missing:lint"]],
-    ["feilformet portkall (ekstra flagg)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates --only lint --json"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
-    ["feilformet portkall (uten --only)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm ci:gates"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
-    ["test-system (kun lokal) i CI", (t) => sub(t, "      - name: Test\n        run: pnpm ci:gates --only test\n", "      - name: Test\n        run: pnpm ci:gates --only test\n\n      - name: System\n        run: pnpm ci:gates --only test-system\n"), ["gate_not_in_ci:test-system"]],
+    ["port i feil jobb", (t) => sub(t, `        run: ${GATE} windows-git-auth`, `        run: ${GATE} containment`), ["gate_wrong_job:containment", "gate_missing:windows-git-auth"]],
+    ["ukjent port", (t) => sub(t, `        run: ${GATE} lint`, `        run: ${GATE} nonexistent`), ["gate_unknown:nonexistent", "gate_missing:lint"]],
+    ["feilformet portkall (ekstra flagg)", (t) => sub(t, `        run: ${GATE} lint`, `        run: ${GATE} lint --json`), ["gate_call_malformed:build-test", "gate_missing:lint"]],
+    ["feilformet portkall (uten --only)", (t) => sub(t, `        run: ${GATE} lint`, "        run: node ops/ci/run-gates.mjs"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
+    ["test-system (kun lokal) i CI", (t) => sub(t, `      - name: Test\n        run: ${GATE} test\n`, `      - name: Test\n        run: ${GATE} test\n\n      - name: System\n        run: ${GATE} test-system\n`), ["gate_not_in_ci:test-system"]],
+    ["forsyningsporten startet gjennom pnpm (laster PR-ens pnpmfile/.npmrc, og node_modules/.bin går først)", (t) => sub(t, `run: ${GATE} dependency-check`, "run: pnpm ci:gates --only dependency-check"), ["gate_call_malformed:build-test", "gate_missing:dependency-check"]],
+    ["forsyningsporten startet med pnpm exec", (t) => sub(t, `run: ${GATE} dependency-check`, `run: pnpm exec ${GATE} dependency-check`), ["gate_call_malformed:build-test", "gate_missing:dependency-check"]],
+    ["en annen port startet gjennom pnpm (etter installasjonen)", (t) => sub(t, `run: ${GATE} lint`, "run: pnpm ci:gates --only lint"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
+    ["forsyningsporten flyttet etter pnpm-oppsettet", (t) => sub(sub(t, SUPPLY, ""), PNPM_SETUP, PNPM_SETUP + SUPPLY), ["supply_gate_not_first:build-test"]],
+    ["pnpm-oppsett foran forsyningsporten", (t) => sub(t, SUPPLY, PNPM_SETUP + SUPPLY), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet foran porten har cache (cachen kjører `pnpm store path`)", (t) => sub(t, '          node-version: "22"\n\n      - name: Dependency check', '          node-version: "22"\n          cache: pnpm\n\n      - name: Dependency check'), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet foran porten mangler", (t) => sub(t, NODE_ONLY, ""), ["supply_gate_not_first:build-test"]],
+    ["et annet steg foran forsyningsporten", (t) => sub(t, SUPPLY, `      - name: Backup tooling\n        run: sudo apt-get update && sudo apt-get install -y age postgresql-client\n\n${SUPPLY}`), ["supply_gate_not_first:build-test"]],
+    ["installasjonen flyttet foran forsyningsporten", (t) => sub(sub(t, `${INSTALL}\n`, ""), SUPPLY, `${INSTALL}\n${SUPPLY}`), ["supply_order:build-test", "supply_gate_not_first:build-test"]],
+    ["pnpm -r rebuild før installasjonen", (t) => sub(sub(t, REBUILD, ""), INSTALL, REBUILD + INSTALL), ["supply_order:build-test"]],
+    ["pnpm-oppsett i gitleaks-jobben (ingen pakker installeres der)", (t) => sub(t, "      - name: Install gitleaks\n", `${PNPM_SETUP}      - name: Install gitleaks\n`), ["pnpm_setup_not_allowed:gitleaks"]],
+    ["gitleaks-jobbens node-oppsett med cache", (t) => sub(t, '          node-version: "22"\n\n      # `gitleaks/gitleaks-action', '          node-version: "22"\n          cache: pnpm\n\n      # `gitleaks/gitleaks-action'), ["with_not_allowed:actions/setup-node:cache"]],
     ["rekkefølgen avviker fra manifestet", (t) => sub(sub(t, LINT + TYPECHECK, "@@"), "@@", TYPECHECK + LINT), ["gate_order:build-test"]],
     ["portnavn avviker", (t) => sub(t, "      - name: Lint\n", "      - name: Linting\n"), ["gate_step_name:lint"]],
-    ["legacy-kommando utenfor manifestet (pnpm lint)", (t) => sub(t, "        run: pnpm ci:gates --only lint", "        run: pnpm lint"), ["run_not_allowed:build-test", "gate_missing:lint"]],
-    ["vitest direkte i windows-jobben", (t) => sub(t, "        run: pnpm ci:gates --only windows-git-auth", "        run: pnpm exec vitest run x"), ["run_not_allowed:windows-git-auth", "gate_missing:windows-git-auth"]],
-    ["node direkte", (t) => sub(t, "        run: pnpm ci:gates --only typecheck", "        run: node scripts/x.mjs"), ["run_not_allowed:build-test", "gate_missing:typecheck"]],
+    ["legacy-kommando utenfor manifestet (pnpm lint)", (t) => sub(t, `        run: ${GATE} lint`, "        run: pnpm lint"), ["run_not_allowed:build-test", "gate_missing:lint"]],
+    ["vitest direkte i windows-jobben", (t) => sub(t, `        run: ${GATE} windows-git-auth`, "        run: pnpm exec vitest run x"), ["run_not_allowed:windows-git-auth", "gate_missing:windows-git-auth"]],
+    ["node direkte", (t) => sub(t, `        run: ${GATE} typecheck`, "        run: node scripts/x.mjs"), ["run_not_allowed:build-test", "gate_missing:typecheck"]],
     ["install uten frozen-lockfile", (t) => sub(t, "        run: pnpm install --frozen-lockfile --ignore-scripts", "        run: pnpm install --ignore-scripts"), ["run_not_allowed:build-test"]],
     ["apt-linjen utvidet", (t) => sub(t, "age postgresql-client\n", "age postgresql-client curl\n"), ["run_not_allowed:build-test"]],
     ["gitleaks uten sjekksum", (t) => sub(t, `          echo "${SHA}  gitleaks.tar.gz" | sha256sum -c -\n`, ""), ["download_checksum_missing:gitleaks", "run_not_allowed:gitleaks"]],
@@ -214,7 +248,10 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["pnpm-oppsett med versjon", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n\n      - uses: actions/setup-node`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          version: 8\n\n      - uses: actions/setup-node`), ["with_not_allowed:pnpm/action-setup:version"]],
     ["tab-tegn", (t) => sub(t, "    runs-on: windows-latest", "\truns-on: windows-latest"), ["parse_error"]],
     ["CRLF", (t) => t.replace(/\n/g, "\r\n"), ["parse_error"]],
-    ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]],
+    ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["parse_error"]],
+    ["flyt-syntaks i with skjuler run_install fra tillatelseslisten", (t) => sub(t, PNPM_SETUP, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        with: {run_install: true}\n        # Versjon leses fra packageManager-feltet i package.json\n\n`), ["parse_error"]],
+    ["flyt-syntaks i env (NODE_OPTIONS på installasjonen)", (t) => sub(t, INSTALL, "      - name: Install\n        env: {NODE_OPTIONS: --require=./x.cjs}\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["parse_error"]],
+    ["flyt-syntaks i env på portsteget", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "        env: {JARVIS_CI_BASE_REF: HEAD}\n"), ["parse_error"]],
     ["if på en jobb (hele jobben kan hoppes over)", (t) => sub(t, BT_LINE, `${BT_LINE}    if: github.ref == 'refs/heads/main'\n`), ["job_key_not_allowed:build-test:if"]],
     ["env på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    env:\n      NODE_OPTIONS: --no-warnings\n`), ["job_key_not_allowed:build-test:env"]],
     ["continue-on-error på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    continue-on-error: true\n`), ["job_key_not_allowed:build-test:continue-on-error"]],
@@ -233,11 +270,10 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["U+2028 i en kommentar skjuler en toppnivånøkkel for en linjeleser", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2028env: {}\n"), ["parse_error"]],
     ["U+2029 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2029env: {}\n"), ["parse_error"]],
     ["U+0085 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u0085env: {}\n"), ["parse_error"]],
-    ["byggjobben installerer med skript før forsyningsporten", (t) => sub(t, " --ignore-scripts --ignore-pnpmfile", ""), ["install_runs_scripts:build-test", "supply_install_count:build-test"]],
+    ["byggjobben installerer med skript", (t) => sub(t, " --ignore-scripts --ignore-pnpmfile", ""), ["install_runs_scripts:build-test", "supply_install_count:build-test"]],
     ["installasjonen mangler --ignore-pnpmfile", (t) => sub(t, " --ignore-pnpmfile", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],
     ["installasjonen mangler --ignore-scripts", (t) => sub(t, " --ignore-scripts", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],
     ["to skriptfrie installasjoner i byggjobben", (t) => sub(t, INSTALL, `${INSTALL}\n${INSTALL}`), ["supply_install_count:build-test"]],
-    ["installasjonen flyttet etter forsyningsporten", (t) => sub(sub(t, `${INSTALL}\n`, ""), REBUILD, `${INSTALL}\n${REBUILD}`), ["supply_order:build-test"]],
     ["pnpm -r rebuild mangler", (t) => sub(t, REBUILD, ""), ["supply_rebuild_count:build-test"]],
     ["pnpm -r rebuild to ganger", (t) => sub(t, REBUILD, REBUILD + REBUILD), ["supply_rebuild_count:build-test"]],
     ["pnpm -r rebuild før forsyningsporten", (t) => sub(sub(t, REBUILD, ""), SUPPLY, REBUILD + SUPPLY), ["supply_order:build-test"]],
@@ -284,10 +320,13 @@ describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye 
     ["et beholdt steg droppet (Install)", (t) => sub(t, `${INSTALL}\n      # Remediering`, "      # Remediering"), "steps_differ_from_real:build-test"],
     ["et ekstra steg som ikke er en port", (t) => sub(t, "      - name: Install\n", "      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n      - name: Install\n"), "steps_differ_from_real:build-test"],
     ["en beholdt kommando endret", (t) => sub(t, "apt-get install -y age postgresql-client\n", "apt-get install -y age postgresql-client curl\n"), "steps_differ_from_real:build-test"],
-    ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`), "steps_differ_from_real:gitleaks"],
+    ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: actions/setup-node`, "      - uses: actions/setup-node"), "steps_differ_from_real:gitleaks"],
     ["pnpm -r rebuild lagt til i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", "      - name: Rebuild\n        run: pnpm -r rebuild\n\n      - name: Windows git credential-helper"), "steps_differ_from_real:windows-git-auth"],
     ["skriptfri installasjon i en jobb uten forsyningsport er en endret kommando", (t) => sub(t, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --frozen-lockfile --ignore-scripts\n"), "steps_differ_from_real:windows-git-auth"],
-    ["pnpm-oppsett lagt til i en jobb som ikke er gitleaks", (t) => sub(t, "      - name: Install\n", `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n\n      - name: Install\n`), "steps_differ_from_real:build-test"],
+    ["pnpm-oppsett lagt til i byggjobben", (t) => sub(t, "      - name: Install\n", `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n\n      - name: Install\n`), "steps_differ_from_real:build-test"],
+    ["pnpm-oppsett lagt til i gitleaks-jobben (mangler i dagens fil og skal ikke legges til)", (t) => sub(t, "      - name: Install gitleaks\n", `${PNPM_SETUP}      - name: Install gitleaks\n`), "steps_differ_from_real:gitleaks"],
+    ["et ekstra node-oppsett uten cache i byggjobben, ikke foran porten", (t) => sub(t, "      - name: Install\n", `${NODE_ONLY}      - name: Install\n`), "steps_differ_from_real:build-test"],
+    ["et ekstra node-oppsett uten cache i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", `${NODE_ONLY}      - name: Windows git credential-helper`), "steps_differ_from_real:windows-git-auth"],
     ["triggerne endret", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), "top_changed:on"],
     ["navnet endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), "top_changed:name"],
     ["concurrency endret", (t) => sub(t, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", "cancel-in-progress: true"), "top_changed:concurrency"],

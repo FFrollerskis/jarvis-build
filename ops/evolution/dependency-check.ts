@@ -17,8 +17,11 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs` og alternative manifester (`package.json5`/`package.yaml`).
  * INGEN registeroppslag og ingen nettverk.
  *
- * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (`pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
+ * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
+ *
+ * INGEN avhengigheter (porten og alt den importerer: kun Node og filer i repoet). I forslaget startes den med `node ops/ci/run-gates.mjs --only dependency-check` før noen pakke er installert og før enhver
+ * pnpm-kommando: pnpm laster PR-ens `.pnpmfile.cjs`/`.npmrc` ved hver kommando, og en avhengighet kan legge programmer i `node_modules/.bin`.
  *
  * EXIT-KONTRAKT:
  *   0 = ingen funn: ingen avhengighetsendring, eller kun ordinære registerendringer (klasse E2 - rapporten sier det, eieren godkjenner i PR-en).
@@ -229,7 +232,7 @@ const USAGE = [
   "Bruk: node --experimental-transform-types ops/evolution/dependency-check.ts [--base <ref>] [--head <ref>|WORKTREE] [--cwd <mappe>] [--json]",
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
   "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
-  "Port i config/ci/gates.json (pnpm ci:gates --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
+  "Port i config/ci/gates.json (lokalt: pnpm ci:gates --only dependency-check; i CI: node ops/ci/run-gates.mjs --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");
 
 class UsageError extends Error {}

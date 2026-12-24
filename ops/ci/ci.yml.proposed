@@ -25,6 +25,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Dependency check (EV-7)
+        if: github.event_name == 'pull_request'
+        env:
+          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}
+        run: node ops/ci/run-gates.mjs --only dependency-check
+
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         # Versjon leses fra packageManager-feltet i package.json
 
@@ -41,35 +51,29 @@ jobs:
       - name: Install backup tooling (age + PostgreSQL client)
         run: sudo apt-get update && sudo apt-get install -y age postgresql-client
 
-      - name: Dependency check (EV-7)
-        if: github.event_name == 'pull_request'
-        env:
-          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}
-        run: pnpm ci:gates --only dependency-check
-
       - name: Run install scripts (after dependency check)
         run: pnpm -r rebuild
 
       - name: Backup tooling present (age + PostgreSQL client)
-        run: pnpm ci:gates --only backup-tooling-present
+        run: node ops/ci/run-gates.mjs --only backup-tooling-present
 
       - name: Containment invariants (JARVIS-001/002/008/009/080/089)
-        run: pnpm ci:gates --only containment
+        run: node ops/ci/run-gates.mjs --only containment
 
       - name: Program index report (0 findings)
-        run: pnpm ci:gates --only program-index-report
+        run: node ops/ci/run-gates.mjs --only program-index-report
 
       - name: Schema classes
-        run: pnpm ci:gates --only schema-classes
+        run: node ops/ci/run-gates.mjs --only schema-classes
 
       - name: Lint
-        run: pnpm ci:gates --only lint
+        run: node ops/ci/run-gates.mjs --only lint
 
       - name: Typecheck
-        run: pnpm ci:gates --only typecheck
+        run: node ops/ci/run-gates.mjs --only typecheck
 
       - name: Test
-        run: pnpm ci:gates --only test
+        run: node ops/ci/run-gates.mjs --only test
 
   windows-git-auth:
     # D-103 HOST-FIX v2 (2026-08-21, "d103-git-credential-helper-windows-repair"):
@@ -107,7 +111,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Windows git credential-helper autentiseringsregresjon (D-103 HOST-FIX v2)
-        run: pnpm ci:gates --only windows-git-auth
+        run: node ops/ci/run-gates.mjs --only windows-git-auth
 
   gitleaks:
     runs-on: ubuntu-24.04
@@ -119,9 +123,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        # Versjon leses fra packageManager-feltet i package.json
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -145,4 +146,4 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/gitleaks"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Gitleaks (secret-skanning av hele historikken)
-        run: pnpm ci:gates --only gitleaks
+        run: node ops/ci/run-gates.mjs --only gitleaks

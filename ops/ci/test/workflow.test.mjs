@@ -45,7 +45,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
 
   it("antall steg per jobb", () => {
     expect(real.jobs.map((j) => j.steps.length)).toEqual([9, 5, 3]);
-    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([14, 5, 5]);
+    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([15, 5, 4]);
   });
 
   it("uses/with/ref/kommentar: den ekte filen bruker flytende @v4, forslaget commit-pinner med versjonskommentar", () => {
@@ -70,7 +70,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
     const dep = proposal.jobs[0].steps.find((s) => s.name === "Dependency check (EV-7)");
     expect(dep.ifExpr).toBe("github.event_name == 'pull_request'");
     expect(dep.env).toEqual({ JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" });
-    expect(dep.run).toBe("pnpm ci:gates --only dependency-check");
+    expect(dep.run).toBe("node ops/ci/run-gates.mjs --only dependency-check");
     expect(dep.runBlock).toBe(false);
     expect(dep.keys).toEqual(["name", "if", "env", "run"]);
     expect(proposal.lines[dep.ifLine]).toContain("if:");
@@ -147,10 +147,10 @@ describe("parseWorkflow: små former", () => {
     expect(step.keys).toEqual(["uses", "with", "if"]);
   });
 
-  it("with: {flyt} regnes ikke som tabell (with forblir null, nøkkelen er likevel registrert)", () => {
-    const step = parseWorkflow(mini(["      - uses: a/b@abc # v1", "        with: {x: 1}"])).jobs[0].steps[0];
-    expect(step.with).toBeNull();
-    expect(step.keys).toEqual(["uses", "with"]);
+  it("with:/env: med en kommentar på samme linje leses som blokk (verdiene må stå på linjene under)", () => {
+    const step = parseWorkflow(mini(["      - uses: a/b@abc # v1", "        with: # kommentar", "          x: 1", "        env: #", "          Y: 2"])).jobs[0].steps[0];
+    expect(step.with).toEqual({ x: "1" });
+    expect(step.env).toEqual({ Y: "2" });
   });
 
   it("tomme jobber/steg og tom fil gir tomme lister (kontrakten melder dem som manglende, leseren kaster ikke)", () => {
@@ -182,6 +182,12 @@ describe("parseWorkflow: feiler lukket på alt utenfor den støttede formen", ()
     ["uventet steg-linje", mini(["      - name: x", "        run echo"]), /uventet steg-linje/],
     ["uventet with-linje", mini(["      - uses: a/b@abc # v1", "        with:", "          - a"]), /uventet with-linje/],
     ["uventet env-linje", mini(["      - run: echo", "        env:", "          bad line"]), /uventet env-linje/],
+    ["with: {flyt} på samme linje", mini(["      - uses: a/b@abc # v1", "        with: {run_install: true}"]), /with må stå som blokk/],
+    ["env: {flyt} på samme linje", mini(["      - run: echo", "        env: {NODE_OPTIONS: --require=./x.cjs}"]), /env må stå som blokk/],
+    ["with: {flyt} med blokklinjer under (hele verdien må uansett stå som blokk)", mini(["      - uses: a/b@abc # v1", "        with: {", "          x: 1}"]), /with må stå som blokk/],
+    ["with: *alias", mini(["      - uses: a/b@abc # v1", "        with: *x"]), /with må stå som blokk/],
+    ["env: &anker", mini(["      - run: echo", "        env: &a", "          X: 1"]), /env må stå som blokk/],
+    ["with: | (blokktekst)", mini(["      - uses: a/b@abc # v1", "        with: |", "          x: 1"]), /with må stå som blokk/],
     ["run: > (brettet blokk)", mini(["      - run: >", "          echo one"]), /run-formen støttes ikke/],
     ["run: uten verdi", mini(["      - run:", "          echo one"]), /run-formen støttes ikke/]
   ])("%s", (_name, text, pattern) => {
@@ -196,10 +202,14 @@ describe("parseWorkflow: feiler lukket på alt utenfor den støttede formen", ()
 });
 
 describe("konstanter og hjelpere", () => {
-  it("GATE_CALL godtar kun `pnpm ci:gates --only <id>` uten noe mer", () => {
-    expect(GATE_CALL.exec("pnpm ci:gates --only lint")?.[1]).toBe("lint");
-    expect(GATE_CALL.exec("pnpm ci:gates --only windows-git-auth")?.[1]).toBe("windows-git-auth");
-    for (const text of ["pnpm ci:gates --only lint ", "pnpm ci:gates --only lint --json", "pnpm ci:gates --only", "pnpm ci:gates --only Lint", "pnpm ci:gates --only 1lint", "pnpm ci:gates", "pnpm  ci:gates --only lint", "npx pnpm ci:gates --only lint", "pnpm ci:gates --only lint; echo x", "pnpm ci:gates --only lint\npnpm lint"]) {
+  it("GATE_CALL godtar kun `node ops/ci/run-gates.mjs --only <id>` uten noe mer (aldri gjennom pnpm)", () => {
+    const call = "node ops/ci/run-gates.mjs --only";
+    expect(GATE_CALL.exec(`${call} lint`)?.[1]).toBe("lint");
+    expect(GATE_CALL.exec(`${call} windows-git-auth`)?.[1]).toBe("windows-git-auth");
+    for (const text of [
+      `${call} lint `, `${call} lint --json`, call, `${call} Lint`, `${call} 1lint`, "node ops/ci/run-gates.mjs", "node  ops/ci/run-gates.mjs --only lint", "node ops/ci/run-gatesXmjs --only lint", "node ./ops/ci/run-gates.mjs --only lint",
+      "node --require ./x.cjs ops/ci/run-gates.mjs --only lint", "pnpm ci:gates --only lint", `pnpm exec ${call} lint`, `npx ${call} lint`, `${call} lint; echo x`, `${call} lint\npnpm lint`
+    ]) {
       expect(GATE_CALL.test(text), text).toBe(false);
     }
   });
