@@ -40,7 +40,7 @@ const identityOf = (session: string, overrides: Partial<IdentityContext> = {}): 
 const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
-  "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-memory", "s-memory-b", "s-memory-fail"];
+  "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -385,6 +385,23 @@ describe("minneepisoder (eierens egne tidligere setninger) i kontekstblokken", (
     expect(system).not.toContain("starter mandag");
     expect(system).toContain("har fått ny leder");
   }, 90_000);
+
+  it("også det vektorbaserte treffet (nesten lik tekst) holder samtalens gamle episoder ute", async () => {
+    const stored = "Lindmo-avtalen har frist i mars med vedlegg B";
+    const query = "Lindmo-avtalen har frist i mars";
+    const similarity = (a: number[], b: number[]): number => a.reduce((sum, x, i) => sum + x * (b[i] ?? 0), 0);
+    // forutsetningen for testen: spørsmålet når episoden også uten fulltekst (vektorleddet har egen grense)
+    expect(similarity(await embedding.embed(query), await embedding.embed(stored))).toBeGreaterThanOrEqual(embedding.minSimilarity);
+    const memory = memoryOf(boundary);
+    const here = identityOf("s-memory-vec");
+    await runTurn(here, stored, [], { memory });
+    await vi.waitFor(async () => expect(await episodes("s-memory-vec")).toBe(1), { timeout: 10_000 });
+    await runTurn(here, "ny samtale", [], { memory });
+    const behind = await new MemoryRetriever(app, embedding, { conversationBoundary: boundary }).contextWithMeta(here, query, { budgetTokens: 1200 });
+    expect(behind.text).not.toContain("vedlegg B");
+    // kontroll: uten grense ligger episoden i blokken
+    expect((await new MemoryRetriever(app, embedding).contextWithMeta(here, query, { budgetTokens: 1200 })).text).toContain("vedlegg B");
+  }, 90_000);
 });
 
 describe("grensen løfter ingen lås", () => {
@@ -445,5 +462,18 @@ describe("grensen løfter ingen lås", () => {
     const next = await runTurn(id, "sjekk kalenderen i morgen", [], { toolTurnRoute: { provider: "anthropic", model: "sky-modell" }, select: () => ({ definitions: [mappings.find((m) => m.tool_id === "tasks" && m.action === "delegate_background_task")!.def], tool_ids: ["tasks"], limits: LIMITS }) });
     expect(next.calls[0]!.sensitivity).toBe("SECRET_RESTRICTED");
     expect(next.calls[0]!.providerPreference).not.toEqual(["anthropic"]);
+  }, 60_000);
+
+  it("vakten av: et gammelt «begrenset»-merke bak grensen leses ikke (flagg av er uendret), så skyvarianten tilbys uten de følsomme radene", async () => {
+    const id = identityOf("s-variant-off");
+    const messages = new MessageStore(app);
+    await messages.save(id, "user", "hva viste rapporten", { restricted: true });
+    await messages.save(id, "assistant", "tallene viser en topp", { restricted: true });
+    await runTurn(id, "ny samtale");
+    await messages.save(id, "assistant", "Bakgrunnsjobben er ferdig: saldoen på kontoen er 45 000 kr");
+    const next = await runTurn(id, "sjekk kalenderen i morgen", [], { toolTurnRoute: { provider: "anthropic", model: "sky-modell" }, select: () => ({ definitions: [mappings.find((m) => m.tool_id === "tasks" && m.action === "delegate_background_task")!.def], tool_ids: ["tasks"], limits: LIMITS }) });
+    expect(next.calls[0]!.providerPreference).toEqual(["anthropic"]);
+    expect(wireText(next.calls)).not.toContain("45 000");
+    expect(wireText(next.calls)).not.toContain("topp");
   }, 60_000);
 });
