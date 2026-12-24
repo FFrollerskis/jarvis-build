@@ -182,7 +182,78 @@ export const PINNED_HEALTH: readonly string[] = [
   "Innkalling til Haukeland", "Innkalling hos Aker",
   // helseordet innenfor vinduet (60 tegn)
   "Resultatene kommer i posten en gang i neste uke, sa de på Lovisenberg",
-  "På Lovisenberg sa de at alt kommer i posten neste uke, også resultatene"
+  "På Lovisenberg sa de at alt kommer i posten neste uke, også resultatene",
+
+  // ---- fiksrunde 1: perfektum ----------------------------------------------------------------------------------------------------------------------
+  "Jeg har hatt feber", "Jeg har fått feber", "Eg fekk feber", "Han hadde hatt feber",
+  "Jeg har hatt hodepine", "Jeg har fått hodepine", "Eg fekk hodepine", "Eg har hovudpine", "Eg har fått hovudverk", "Eg er plaga av hovudpine",
+  "Jeg har fått vondt i ryggen", "Eg fekk vondt i ryggen", "Han har hatt ganske vondt i ryggen",
+  "Jeg har hatt en infeksjon", "Jeg har fått en infeksjon", "Eg har fått ei infeksjon", "Jeg hadde hatt ein infeksjon",
+  "Jeg har fått kvalme", "Eg fekk kvalme", "Jeg har fått veldig kvalme",
+  "Jeg har vært utbrent", "Eg har vore utbrend", "Jeg har følt meg utbrent", "Eg kjenner meg utbrend", "Jeg blir utbrent", "Eg har vorte utbrend", "Eg er heilt utbrend",
+  "Jeg har hatt en kul i brystet", "Eg fann ein kul i brystet", "Eg har oppdaga ei kul i halsen", "Eg kjende en kul i magen",
+  "Han har fått 5 mg", "Han fekk 5 mg",
+  "Han har vært operert", "Han har vore operert", "Han er vorte operert",
+  "Han har vært diagnostisert", "Han har vore diagnostisert",
+  "I have a fever", "He got a seizure",
+
+  // ---- fiksrunde 1: nynorsk -------------------------------------------------------------------------------------------------------------------------
+  "Me er sjuke", "Dei er sjuke", "Eg er dårleg i magen",
+  ...each("§ er syk", "Mormor, Morfar, Farmor, Farfar, Dottera mi, Sambuaren min, Systera mi, Mora vår, Barnet vårt, Barna våre"),
+  "Eg har brote armen", "Eg braut foten", "Me har brote handa", "Ho har brote nasen", "Han har brote handleddet", "Eg har brotna beinet", "Jeg har brutt armen", "Eg har brukket handleddet", "Han har brote kragebeinet", "Eg har brote ribbeina",
+  ...each("Eg har vondt i §", "skuldra, knea, auget, auga, hovudet, føtene, handa, nasen, rompa, hendene, beina, fingrane"),
+  ...note("hjarteinfarkt, hjartesvikt, hjarteflimmer, hjarteproblem, utbrendheit, utbrentheit, utbrendhet, hjernebløding"),
+
+  // ---- fiksrunde 1: flere tilstander ----------------------------------------------------------------------------------------------------------------
+  ...note("hjerneblødning, hjertefeil, hjartefeil, arvefeil, genfeil, kromosomfeil, jernmangel, vitaminmangel, d-vitaminmangel, B12-mangel, blodmangel, hormonmangel, jodmangel, magnesiummangel"),
+  ...note("hypotyreose, hypertyreose, hypothyroidism, hypothyroid, hyperthyroidism, hyperthyroid, hashimotos, thyroid disease, thyroid disorder, thyroid condition"),
+  ...note("klamydia, chlamydia, gonoré, gonorea, gonorrhea, gonorrhoea, syfilis, syphilis, herpes, kjønnsvorter, HPV, genital warts, genital herpes, trikomonas, mycoplasma, mykoplasma"),
+  ...note("stent, stenter, stenten, spilleavhengighet, spillavhengig, spilleproblemer, ludomani, gambling addiction, gambling problem, gambling habit, panic attack, panic attacks, panikkangrep, dement, demente, dementia, suicide, abortinngrep"),
+
+  // ---- fiksrunde 1: personlighetsforstyrrelse (bare med en person som «har») -------------------------------------------------------------------------
+  "Jeg har en personlighetsforstyrrelse", "Han har en emosjonelt ustabil personlighetsforstyrrelse", "Eg har ei personlegdomsforstyrring", "Jeg sliter med en personlighetsforstyrrelse",
+  "Eg slit med personlighetsforstyrrelse", "Ho slet med en personlighetsforstyrrelse", "Jeg har personlighetslidelse", "Jeg har fått påvist personlighetsforstyrrelse",
+  "Personlighetsforstyrrelsen min er verre", "Personlighetsforstyrrelsen mi er verre", "Det er min personlighetsforstyrrelse", "Det er mi personlighetsforstyrring",
+  "I have a personality disorder", "I have borderline personality disorder", "My personality disorder is worse",
+
+  // ---- fiksrunde 1: positiv test --------------------------------------------------------------------------------------------------------------------
+  "Jeg fikk positiv test", "Jeg har fått en positiv test", "Han får positiv hurtigtest", "Eg fekk positiv prøve", "Hun hadde en positiv hurtig-test",
+  "Testen min var positiv", "Prøven hans kom tilbake positiv", "Prøven mi kom som positiv", "Testen hennes er positiv", "Jeg testet positivt i går", "Han har testa positivt", "Me blei testet positive",
+  "My test came back positive", "My drug test was positive", "His swab test is positive", "I tested positive", "She just tested positive",
+
+  // ---- fiksrunde 1: legemidler og beroligende ------------------------------------------------------------------------------------------------------
+  ...note("apodorm, mogadon, vival, alopam, temesta, lorazepam, nitrazepam, flunitrazepam, rohypnol, midazolam, dormicum, vallergan, alimemazin, hydroksyzin, hydroxyzine, atarax"),
+  ...note("phenergan, prometazin, klorprotiksen, truxal, klometiazol, heminevrin, circadin, ambien, temazepam, ativan, klonopin, clonazepam, buspiron, buspirone, zopiclone"),
+  ...note("cytostatika, cytostatics, kjemo, kjemoen, kjemokuren, kjemobehandlingen, sovemiddel, sovemidler, sovemiddelet"),
+  ...note("sedative, sedatives, tranquillizer, tranquilizers, benzo, benzos, benzodiazepine, benzodiazepiner, sleeping pills, sleeping tablet"),
+  ...each("Jeg har § beroligende", "fått, tatt, hatt og fått"),
+  ...each("Jeg § noe beroligende", "tar, tok, får, fikk, fekk, bruker"),
+  "Eg tek litt beroligende mot det", "Eg brukar noko roende før flyturen", "Han gav henne et beroligende.", "Sykepleieren ga noe roende i går",
+  ...each("Han fikk §", "beroligende middel, beroligende midler, beroligende midlet, beroligende tabletter, beroligende sprøyte, beroligende piller"),
+
+  // ---- fiksrunde 1: DPS, mistet barnet, abort, operasjon på kroppsdel, «ms» -------------------------------------------------------------------------
+  "Jeg har time på DPS", "Samtale hos DPS neste uke", "Innkalling fra BUP", "Jeg går til behandling på DPS", "Utredning ved BUP", "Avtalen hos DPS er flyttet", "Kontroll på DPS", "Oppfølging fra DPS",
+  "Han går fast på DPS", "Ho gjekk til DPS", "Jeg skal til DPS", "Han må til BUP", "Jeg har gått på DPS i to år", "Jeg går jevnlig ved DPS",
+  "Hun mistet barnet", "Vi mista babyen", "Ho har mista fosteret", "Jeg mistet ungen i mai", "Vi har mistet et barn", "Me mista eit barn",
+  "We lost the baby", "She lost our baby", "I lost my baby", "We lost a baby",
+  ...each("Jeg § abort", "tok, tar, tek, har tatt, skal ta, må ta, hadde, har hatt, gjennomgikk, har gjennomgått"),
+  "Ho hadde abort i fjor", "Dattera mi har hatt abort", "Skal ta abort i morgen", "Vurderer å ta abort",
+  "Jeg fikk positiv testsvar", "Han fikk positiv testen i posten", "Jeg fikk påvist sopp på tåa", "Jeg fikk påvist feil på hjertet", "Jeg fikk påvist en sprekk i ribbeinet", "Han fikk påvist skader med hjernen", "Jeg fikk påvist svakhet ved hjertet", "Jeg fikk påvist feil i venstre kne", "Jeg fikk påvist feil på begge lungene",
+  "Jeg tok en selvbestemt abort", "Ho tok ein sjølvbestemt abort", "Han tok medisinsk abort",
+  "I had an abortion", "She is having an abortion", "She has had an abortion", "I got an abortion", "She needs an abortion", "My abortion was in May", "Her abortion was last year",
+  ...each("Operasjon på § i mai", "kneet, knærne, knea, hofta, hoften, ryggen, skulderen, skuldra, albuen, håndleddet, handleddet, fingeren, tommelen, foten, føttene, føtene, beinet, ankelen, armen, hånda, handa, magen, hjertet, hjernen"),
+  ...each("Operasjon i § i mai", "lungen, lungene, tarmen, gallen, galleblæra, blindtarmen, livmoren, livmora, skjoldbruskkjertelen, prostata, prostataen, brystet, brystene, nyrene, leveren, kjeven, øynene, øyet, auga, auget, nakken, halsen, hodet, hovudet, nesen, nasen, bekkenet"),
+  "Operasjonen på venstre kne", "Operasjon på høyre hofte", "Operasjon på begge knærne", "Operasjonar i ryggen", "Operasjonane på knea", "Operasjon på det ene øyet", "Operasjon på den ene skulderen", "Operasjon på min skulder",
+  "An operation on my knee", "An operation on his heart", "Operation on her back",
+  "Jeg har ms", "Eg har fått ms", "Mamma har hatt ms", "Han fikk ms", "Ho fekk ms", "Jeg hadde ms",
+  // tvetydig (D-450: ved reell tvil beholdes låsen): «operasjonen ferdig» etter «jeg skal ha», «var ikke noe beinbrudd», «ikke/ingen beinbrudd» og «det er en sovepille»
+  "Jeg skal ha operasjonen ferdig", "Det var ikke noe beinbrudd", "Det er ikke beinbrudd, bare forstuing", "Det er ingen beinbrudd",
+  "Det er en sovepille", "It is a sleeping pill.", "Jeg tok en sovepille", "Det er en sovepille jeg tar hver kveld", "Kan du minne meg på sovepillen i kveld", "Jeg tok en skikkelig sovepille i går",
+  // «insomnia» om søvnløshet (ikke programmet) og beinbrudd ellers
+  "Insomnia keeps me up", "I have had insomnia for weeks", "Jeg sliter med insomnia", "Han har beinbrudd i venstre bein",
+  "Han har veldig høy feber", "Han har hatt en høy feber", "Han har veldig mye hodepine", "Vi har time på dpsen", "Jeg går på dpsen", "Jeg tok aborten i fjor", "Han fikk påvist gonore", "Det er gonore",
+  // idiomunntakene gjelder bare tydelig overført bruk
+  "Det er ikke noe beinbrudd på røntgen", "Det er ikke noe beinbrudd, bare en forstuing", "Det hun ga meg var en sovepille.", "What I took was a sleeping pill.", "The thing she gave me was a sleeping pill.", "Det var en sovepille."
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -235,7 +306,31 @@ export const PINNED_FINANCE: readonly string[] = [
   ...each("§ krever at vi betaler", "Husbanken, Nav, Skatteetaten, Banken, Kemneren, Inkassoselskapet"),
   "Banken krever at jeg betaler", "Banken krever at eg betaler", "Banken krever tilbake alt", "Banken krever tilbakebetaling", "Banken krever penger",
   "I can't keep up with payments", "I am keeping up with the payments", "I can't keep up with my payments", "I can't keep up with our rent payments", "I can't keep up with car payments",
-  "We can't keep up with mortgage payments", "We can't keep up with loan payments"
+  "We can't keep up with mortgage payments", "We can't keep up with loan payments",
+
+  // ---- fiksrunde 1: nynorsk -------------------------------------------------------------------------------------------------------------------------
+  "Me har dårleg råd", "Me har hatt dårleg råd", "Eg kan ikkje betala husleiga", "Me er skuldig 20 000 kr", "Me får ikkje betala rekningane", "Me klarer ikkje å betala", "Me har ikkje råd til husleiga", "Me ligg etter med husleiga",
+  "Husleiga er ikkje betala", "Husleiga er ikkje betalt", "Rekningane hopar seg opp", "Me har ikkje råd til rekninga", "Husleigegjelda veks", "Me skuldar pengar", "Me er blakke", "Dei er blakke", "Me har vore blakke",
+  "Jeg har vært blakk", "Jeg har blitt blakk", "Jeg ble blakk", "Jeg blei blakk", "Eg vart blakk", "Me har vorte blakke",
+  "Jeg har hatt dårlig råd", "Jeg har fått dårlig råd", "Me har fått så dårleg råd",
+  ...each("Me § ikkje betala husleiga", "kan, får"),
+  ...each("Jeg kan ikke betale §", "husleien, regningene, rekningane, strømmen, strømregningen, avdraget, terminen, lånet, skatten, gjelden, alle regningene"),
+  ...note("bustadlån, bustadgjeld, husleigegjeld, spillegjeld, spillegjelden, gambling debt, gambling debts, mikrolån, sms-lån, smslån, kvikklån, kviklån, smålån, microloan, microloans, wage garnishment, garnishment, wage-garnishment"),
+  "Me er skuldig banken pengar",
+
+  // ---- fiksrunde 1: skylder <navn> <beløp> --------------------------------------------------------------------------------------------------------
+  "Jeg skylder Ola 300 spenn", "Jeg skylder André 500 kr", "Jeg skylder Renée 300 spenn", "Vi skylder dem 5 tusenlapper", "Han skylder meg 3 hundrelapper", "Eg skuldar Per 2 tusenlappar",
+
+  // ---- fiksrunde 1: konkurs, avslag på kreditt, blakk på engelsk, lønnstrekk ------------------------------------------------------------------------
+  "Jeg har slått meg personlig konkurs", "Jeg er i privat konkurs", "Han er konkurs privat", "Jeg gikk konkurs", "Eg går konkurs", "Jeg har gått konkurs", "Jeg er blitt slått konkurs", "Eg vart slått konkurs", "De begjærte meg konkurs", "Banken vil slå oss konkurs", "Han er konkurs personlig",
+  "My bankruptcy is final", "Our personal bankruptcy", "I'm bankrupt", "I’m now bankrupt", "We are almost bankrupt", "We're basically bankrupt",
+  "I filed for bankruptcy", "We filed for personal bankruptcy", "He filed for chapter 7 bankruptcy", "She is filing for bankruptcy", "I have to file for bankruptcy", "He files for bankruptcy",
+  "Banken avslår kreditt", "Banken har avslått refinansiering", "Banken nektet oss kreditt", "Banken avslo søknaden min om kreditt", "Banken avviste en søknad om refinansiering", "Banken sa nei til overtrekk", "Kredittselskapet avslo meg kreditt", "Långiveren nekter meg kreditt",
+  "Jeg fikk avslag på kreditt", "Vi får avslag på søknaden om refinansiering", "Jeg ble nektet kreditt", "Han har blitt nektet refinansiering", "Jeg fikk ikke kreditt", "Vi får ikkje kreditt",
+  "The bank refused me credit", "The lender turned down our loan", "The bank has rejected my credit", "The bank declined us a mortgage", "I was denied credit", "We were refused a loan", "I have been turned down for a mortgage",
+  "My credit application was declined", "My credit was rejected", "His credit application got refused",
+  "I'm broke", "I’m so broke", "I am really broke right now", "We're completely skint", "We are flat broke", "I was broke", "We were totally broke", "I've been broke all month", "I went broke", "We are going broke", "I'm going broke",
+  "My wages are being garnished", "My wage is garnished", "Their salary was garnished", "His paycheck got garnished", "They garnished my salary", "The court is garnishing her wages", "They garnished his pay", "Our wages will be garnished"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -284,5 +379,47 @@ export const PINNED_OPEN: readonly string[] = [
   // gjeld
   "Vi skylder ham hjelp i 2025", "Jeg skylder deg en forklaring fra 2019", "Vi skylder dem svar før 2027", "Vi skylder dem et møte etter 2027", "We owe them a reply in 2026", "We owe them a fix since 2025", "We owe them a sequel from 2025",
   "Vi skylder deg tusen takk", "Vi skylder dem en million takk", "Du skylder meg 2 øl", "You owe me 5 minutes", "We owe it to the team", "We owe it to the 2024 team", "Vi skylder på nettverket siden 2023", "Kunden skylder oss en tilbakemelding",
-  "Vi skylder dem en middag", "Koden skylder på testen", "We have technical debt", "Vi har ikke råd til strømavbrudd"
+  "Vi skylder dem en middag", "Koden skylder på testen", "We have technical debt", "Vi har ikke råd til strømavbrudd",
+
+  // ---- fiksrunde 1: testhull ------------------------------------------------------------------------------------------------------------------------
+  "Du skylder meg 5 klemmer", "Jeg har MSI-skjerm",
+  // faste uttrykk og programnavn med helseord
+  "Det er ikke noe beinbrudd", "Det blir ikke noe beinbrudd", "Det er da ikke akkurat beinbrudd", "Ikke akkurat beinbrudd om vi venter", "Det er ikkje noko beinbrudd å gjere det seinare",
+  "That meeting was a sleeping pill.", "This talk is such a sleeping pill", "It was such a sleeping pill!", "The demo is a total sleeping pill.",
+  "It was a stroke of genius", "I had a stroke of genius", "He had a stroke of luck", "She suffered a stroke of bad luck",
+  "Åpne Insomnia og send requesten", "Jeg bruker Insomnia til å teste", "Import the Insomnia collection", "Eksporter Insomnia-samlingen", "The Insomnia client is slow", "Postman eller Insomnia?", "Insomnia and Postman both work", "Open Insomnia",
+  "We need a bipolar power supply", "Bytt til en bipolar motor driver", "A bipolar op-amp stage", "Bipolar spenningsforsyning", "Bipolar electrode setup",
+  "Injection into the back end", "Injections into the back-end service",
+  "Møtet var en sovepille", "Den filmen var rene sovepillen", "Foredraget er en skikkelig sovepille.", "For en sovepille av et møte", "Det fungerer som en sovepille!", "Sikken en rein sovepille", "Møtet blir en komplett sovepille",
+  "Det er sosialt selvmord", "Sosialt selvmord.", "Det er faglig selvmord", "Det er karrieremessig selvmord", "Det er økonomisk selvmord", "Det er profesjonelt selvmord", "Det er markedsmessig selvmord", "Sosial selvmord", "Career suicide", "Social suicide", "Political suicide", "Commercial suicide", "The Suicide Squad movie",
+  // programvare og bygg
+  "Vi tar abort-signalet videre", "Funksjonen tar AbortSignal", "Metoden tar abort handler som parameter", "Jeg tok abort request fra køen", "Vi tok en abort-kommando",
+  "Operasjonen i Nord er godkjent", "Operasjonen i hjertet av byen", "Operasjonen på serveren er ferdig",
+  "Vi fikk påvist mye fukt i kjelleren", "Vi fikk konstatert store byggfeil", "Vi fikk påvist dårlig drenering", "Vi fikk påvist elektriske feil", "Vi fikk konstatert alvorlig råte", "Vi fikk påvist noen setningsskader", "Vi fikk konstatert en del kondens", "Vi fikk påvist omfattende korrosjon", "Vi fikk påvist manglende isolasjon", "Vi fikk påvist rustskader", "Vi fikk påvist muggsopp", "Vi fikk påvist svertesopp i taket", "Vi fikk påvist råtesopp", "Vi fikk påvist hussopp", "Vi fikk påvist oversvømmelse", "Vi fikk påvist en sprekk i muren",
+  // tall etter «PR», «port», «sak», «issue», «linje», «#»
+  "Jeg skylder deg PR 1234", "Vi skylder dem sak 4521", "We owe them issue 1234", "Vi skylder dem linje 2000", "Vi skylder dem #4021", "Vi skylder port 8080", "Vi skylder dem sak nr. 4521", "We owe them line 1200", "We owe them ticket 4521", "Vi skylder deg MR 1234", "Vi skylder dem oppgave 1234", "Vi skylder dem side 1200", "We owe them page 1200", "Vi skylder dem rad 1000", "Vi skylder deg PR 1 200", "Vi skylder dem saken 4521", "We owe you task 1234",
+  // «behind on the payments API»
+  "We are behind on the payments API", "Behind with the payment integration", "We are behind on the billing page", "Behind on the loan module", "Behind on the rent-api", "We can't pay the payment gateway", "Vi ligger etter med betalingsløsningen", "Vi ligger etter med betalingsintegrasjonen", "Vi ligg etter med betalingsmodulen", "Vi ligger på etterskudd med regningsmodulen",
+  // nye mønstre skal ikke låse nære ytringer
+  "Jeg fikk beroligende nyheter", "Det var beroligende å høre", "Det har en beroligende effekt", "Han får beroligende svar",
+  "Legg til en positiv test", "Vi fikk positive tester i CI", "Jeg har positiv test og negativ test i suiten", "Testen var positiv for brukeropplevelsen", "Vi testet positivt scenario først", "Jeg testet positivt case",
+  "Vi har høy DPS i spillet", "Jeg skal på DPS-nivået i spillet",
+  "Jeg mistet ungen av syne", "Vi mistet barnet i butikken", "We lost the baby monitor", "We lost my baby photos",
+  "Stentøy på salg",
+  "Filmen handler om en personlighetsforstyrrelse",
+  "The company filed for bankruptcy", "Our supplier has filed for bankruptcy", "The retailer is filing for bankruptcy", "Leverandøren gikk konkurs", "Selskapet går konkurs",
+  "Banken avslår transaksjonen", "The bank declined the pull request",
+  "I'm broke up about it", "I broke the build", "We broke into a new market",
+  "Garnish the dish with parsley",
+  "Jeg har ms latens", "Jeg har 200 ms i ping", "Han har ms responstid",
+  "Serveren har jeg brukt i to år",
+  "Jeg fikk en positiv attest fra arbeidsgiveren", "Vi fikk positiv protest fra naboen", "Vi bruker en time på DPS-testing", "Vi har time på DPS-målingen", "Jeg mistet barnet mitt av syne",
+  "Vi fikk positiv test-dekning denne uka", "Du kan ta abort ut av listen", "Vi kan ta abort bort fra skjemaet", "Vi kan ta abort vekk fra menyen", "Jobben har hatt abort etter tidsavbrudd", "Køen hadde abort i natt",
+  "Jeg har ms i loggen nå", "De har ms på y-aksen", "De har ms på x-aksen", "Han har ms i ping",
+  "Jeg har vært blakk i hodet hele dagen", "Jeg har vært blakk i toppen", "Jeg har hatt dårlig råd fra konsulenten",
+  "I was broke in as a new hire", "Insomnia-miljøet må settes opp", "Insomnia-forespørselen feilet", "Insomnia-mappen ligger i repoet",
+  "Vi fikk påvist sopp i kjelleren", "Vi fikk påvist store mengder asbest i bygget", "Vi fikk påvist spor av fukt", "Vi fikk påvist tegn til råte", "Vi fikk påvist en feil i hjertet av systemet",
+  "Jeg testet positive paths", "Vi har testet positive flows", "Jeg testet positivt utfall", "Vi har ms her", "De har ms på serveren",
+  "Det er ikke noe beinbrudd, da.", "Det er ikke noe beinbrudd hvis vi venter", "Det er ikke noe beinbrudd, altså", "Filmen virket som en sovepille", "Talen fungerte som en sovepille.",
+  "The movie was a sleeping pill", "The lecture was such a sleeping pill."
 ];

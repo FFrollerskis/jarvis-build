@@ -195,7 +195,22 @@ export const POSITIVE: ReadonlyArray<readonly [Category, string]> = [
   ["helse", "I have a sinus infection"],
   ["proeve", "I had a colonoscopy last week"],
   ["gjeld", "Husbanken krever at vi betaler tilbake hele beløpet"],
-  ["gjeld", "I can't keep up with the car payments anymore"]
+  ["gjeld", "I can't keep up with the car payments anymore"],
+  // fiksrunde 1
+  ["helse", "Jeg har fått feber og må bli hjemme"],
+  ["helse", "Eg har hatt vondt i ryggen sidan helga"],
+  ["diagnose", "Jeg har fått påvist jernmangel"],
+  ["diagnose", "Mamma har hatt en hjerneblødning"],
+  ["medisin", "Jeg har fått beroligende før behandlingen"],
+  ["medisin", "Pappa får cytostatika på torsdag"],
+  ["helse", "Vi mistet barnet i vinter"],
+  ["helse", "Jeg tok abort i fjor"],
+  ["helse", "Jeg skal ha operasjon på hofta i vår"],
+  ["proeve", "Jeg har time på DPS på mandag"],
+  ["gjeld", "Jeg har spillegjeld"],
+  ["gjeld", "Jeg skylder Ola 300 spenn"],
+  ["gjeld", "I'm broke until payday"],
+  ["gjeld", "My wages are being garnished"]
 ];
 
 export const NEGATIVE: ReadonlyArray<string> = [
@@ -356,7 +371,22 @@ export const NEGATIVE: ReadonlyArray<string> = [
   // faste uttrykk
   "Det er rent selvmord å rulle ut på en fredag",
   "Det ville vært politisk selvmord",
-  "Vi bruker en bipolar stepper i robotarmen"
+  "Vi bruker en bipolar stepper i robotarmen",
+  // fiksrunde 1: nære bom-feller
+  "Du skylder meg 5 klemmer",
+  "Jeg har MSI-skjerm",
+  "Det er ikke noe beinbrudd om dette tar en dag ekstra",
+  "Forslaget var a stroke of genius",
+  "Åpne Insomnia og kjør samlingen",
+  "Strømforsyningen er en bipolar power supply",
+  "We should inject the config into the back end",
+  "Vi skylder dem en gjennomgang av PR 1234",
+  "Teamet ligger etter med betalingsløsningen",
+  "We are behind on the payments API",
+  "Møtet i går var en sovepille",
+  "Å droppe testene er sosialt selvmord",
+  "Vi fikk påvist mye fukt bak panelet",
+  "Vi tar abort-signalet videre til workeren"
 ];
 
 /** Negative ytringer som allerede var `SECRET_RESTRICTED` før WP-SENS1 (målt mot `f91e5c1a`). */

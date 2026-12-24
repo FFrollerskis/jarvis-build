@@ -161,4 +161,24 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
     timed(`på ${"a".repeat(500_000)}`, "langt ord etter på");
     timed(`owe ${"x ".repeat(250_000)}`, "mange ord etter owe");
   });
+
+  it("WP-SENS1 fiksrunde 1: gjentatte innganger til de nye mønstrene er lineære ved både 100 000 og 400 000 tegn", () => {
+    const units = [
+      "Jeg har hatt ", "fikk påvist mye ", "Jeg fikk positiv ", "testen min var ", "operasjon på ", "mistet barnet ", "lost the ", "tok abort ", "tar noe ", "det er ikke ", "sovepille ", "møtet var en ",
+      "bruker insomnia ", "Insomnia ", "Jeg har ms ", "Jeg går på dps ", "skylder Ola ", "behind on ", "ligger etter med ", "Jeg kan ikke betale ", "I am so broke ", "filed for ", "banken avslo ", "wages are ", "feil "
+    ];
+    for (const length of [100_000, 400_000]) {
+      for (const unit of units) timed(unit.repeat(Math.ceil(length / unit.length)), `${unit}×${length}`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 1: et langt sammenhengende løp rett etter en inngang er lineært ved både 100 000 og 400 000 tegn", () => {
+    const heads = ["Jeg har time på ", "Jeg går på ", "Jeg har en ", "tok ", "behind on ", "fikk påvist ", "fikk påvist spor av ", "skylder Ola ", "my i have a ", "filed for ", "var en ", "rene "];
+    for (const length of [100_000, 400_000]) {
+      for (const head of heads) {
+        timed(head + "a".repeat(length), `${head}+a×${length}`);
+        timed(head + "feil".repeat(length / 4), `${head}+feil×${length}`);
+      }
+    }
+  });
 });
