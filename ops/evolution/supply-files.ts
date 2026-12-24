@@ -1,5 +1,5 @@
-// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `binding.gyp` og sporede stier mellom to git-referanser. Brukes av
-// `ops/evolution/dependency-check.ts`.
+// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `binding.gyp`, `*.gypi`, symbolske lenker og sporede stier mellom
+// to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
 // INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
 // (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
@@ -37,6 +37,10 @@ export interface SupplyFiles {
   manifests?: Readonly<Record<string, string>>;
   /** Alle `binding.gyp` på hvilket som helst nivå: sti → innhold. pnpm kjører `node-gyp rebuild` for en pakke uten `install`/`preinstall` som har filen. */
   bindingGyp?: Readonly<Record<string, string>>;
+  /** Alle `*.gypi` på hvilket som helst nivå: sti → innhold. node-gyp tar `config.gypi` og `common.gypi` med av seg selv, og `binding.gyp` kan inkludere andre. */
+  gypi?: Readonly<Record<string, string>>;
+  /** Alle SPOREDE symbolske lenker: sti → lenkemålet (kun for sammenligning; skrives aldri ut). */
+  symlinks?: Readonly<Record<string, string>>;
   /** Alle SPOREDE stier (indeksen eller treet; uversjonerte filer teller ikke). Kun head-siden brukes, til kontrollen av innsjekket `node_modules`. */
   tracked?: readonly string[];
   /** Alle git-submoduler (modus 160000 i indeksen eller treet). Kun head-siden brukes. */
@@ -56,7 +60,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -241,14 +245,14 @@ function compareNpmrc(before: Readonly<Record<string, string>>, after: Readonly<
   return findings;
 }
 
-/** Filer som er kode (eller velger kode) ved installasjon: ny eller endret = eierens oppmerksomhet, fjernet = informasjon. Innholdet skrives aldri ut. */
-function compareCodeFiles(kind: "pnpmfile" | "yarnrc", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): SupplyFinding[] {
+/** Filer som er kode (eller velger kode) ved installasjon: ny eller endret = eierens oppmerksomhet, fjernet = informasjon. Innholdet skrives aldri ut. `key` er formen innholdet sammenlignes i. */
+function compareCodeFiles(kind: "pnpmfile" | "yarnrc" | "gypi", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, key: (text: string) => string | null = normalized): SupplyFinding[] {
   const findings: SupplyFinding[] = [];
   for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const b = before[path];
     const a = after[path];
     if (b === undefined && a !== undefined) findings.push({ code: `${kind}_added:${path}`, path, severity: "owner_review", detail: `ny ${label}: ${why}` });
-    else if (b !== undefined && a !== undefined && normalized(b) !== normalized(a)) findings.push({ code: `${kind}_changed:${path}`, path, severity: "owner_review", detail: `${label} er endret: ${why}` });
+    else if (b !== undefined && a !== undefined && key(b) !== key(a)) findings.push({ code: `${kind}_changed:${path}`, path, severity: "owner_review", detail: `${label} er endret: ${why}` });
     else if (b !== undefined && a === undefined) findings.push({ code: `${kind}_removed:${path}`, path, severity: "info", detail: `${label} er fjernet` });
   }
   return findings;
@@ -280,8 +284,8 @@ function implicitGypBuild(manifests: Readonly<Record<string, unknown>>, dir: str
 
 /**
  * En `binding.gyp` gir et implisitt install-skript som `package.json`-kontrollen ikke ser. En ny, endret (alt annet enn linjeskiftform og BOM) eller nylig aktiv fil (uendret, men pakken har mistet `install`/
- * `preinstall`, eller mappen har fått sin første `package.json`) får samme dom som et nytt livssyklusskript. Fjernet er bare informasjon. Endringer i `*.gypi` og i kildefiler gyp-filen peker på fanges ikke
- * (PARTIAL).
+ * `preinstall`, eller mappen har fått sin første `package.json`) får samme dom som et nytt livssyklusskript. Fjernet er bare informasjon. `*.gypi` har egne funn (ny eller endret på samme måte). Andre
+ * `.gyp`-filer og kildefiler gyp-filen peker på fanges ikke (PARTIAL).
  */
 function compareBindingGyp(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, packageJson: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> }): SupplyFinding[] {
   const why = "pnpm kjører selv node-gyp rebuild for en pakke uten install/preinstall, og filen kan kjøre kommandoer";
@@ -297,6 +301,26 @@ function compareBindingGyp(before: Readonly<Record<string, string>>, after: Read
     if (b === undefined) findings.push({ code: `binding_gyp_added:${path}`, path, severity: "owner_review", detail: `ny binding.gyp: ${why}` });
     else if (lockText(b) !== lockText(a)) findings.push({ code: `binding_gyp_changed:${path}`, path, severity: "owner_review", detail: `binding.gyp er endret: ${why}` });
     else if (!implicitGypBuild(packageJson.before, dir) && implicitGypBuild(packageJson.after, dir)) findings.push({ code: `binding_gyp_activated:${path}`, path, severity: "owner_review", detail: `binding.gyp er uendret, men bygges nå: ${why}` });
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Symbolske lenker
+
+/**
+ * En symbolsk lenke kan gjøre en mappe til noe annet enn den er (f.eks. en arbeidsområdepakke) uten at noen fil porten leser endres. Ny eller omdirigert = eierens oppmerksomhet; fjernet er bare informasjon.
+ * Lenker under `node_modules` dekkes av node_modules-avvisningen. Lenkemålet skrives aldri ut.
+ */
+function compareSymlinks(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): SupplyFinding[] {
+  const findings: SupplyFinding[] = [];
+  for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    if (nodeModulesDir(path) !== null) continue;
+    const b = Object.hasOwn(before, path) ? before[path] : undefined;
+    const a = Object.hasOwn(after, path) ? after[path] : undefined;
+    if (a === b) continue;
+    if (a === undefined) findings.push({ code: `symlink_removed:${path}`, path, severity: "info", detail: "symbolsk lenke er fjernet" });
+    else findings.push({ code: `symlink_${b === undefined ? "added" : "changed"}:${path}`, path, severity: "owner_review", detail: `symbolsk lenke er ${b === undefined ? "ny" : "omdirigert"}: den kan gjøre en mappe til noe annet enn den er (f.eks. en arbeidsområdepakke), se hvor den peker` });
   }
   return findings;
 }
@@ -381,6 +405,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
   const nodeModulesFindings = findTrackedNodeModules(after.tracked ?? []);
   const gypFindings = compareBindingGyp(before.bindingGyp ?? {}, after.bindingGyp ?? {}, ctx.packageJson ?? { before: {}, after: {} });
+  const gypiFindings = compareCodeFiles("gypi", "*.gypi", "node-gyp tar config.gypi og common.gypi med av seg selv, binding.gyp kan inkludere andre, og de kan kjøre kommandoer", before.gypi ?? {}, after.gypi ?? {}, lockText);
+  const symlinkFindings = compareSymlinks(before.symlinks ?? {}, after.symlinks ?? {});
   const submoduleFindings = findSubmodules(after.gitlinks ?? []);
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
@@ -389,8 +415,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...submoduleFindings);
-  const otherChanged = [yarnrcFindings, manifestFindings, nodeModulesFindings, gypFindings, submoduleFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
+  const otherChanged = [yarnrcFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

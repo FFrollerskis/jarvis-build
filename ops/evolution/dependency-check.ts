@@ -1,6 +1,6 @@
 // Kjøres direkte med Nodes type-stripping: `node --experimental-transform-types ops/evolution/dependency-check.ts --base origin/main`
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
@@ -15,8 +15,8 @@ import { comparePackageManagers, compareSupplyFiles, shortList, type SupplyFiles
  * `lockfile_only_change`; mengden `navn@versjon` som er lagt til/fjernet; oppløsning som ikke er en vanlig registerpakke (tarball/git/katalog m.m.); fjernet eller endret integritet; importører som får en
  * `link:`/`file:` utenfor arbeidsområdet eller en URL), `pnpm-workspace.yaml` (pakkeglober, `catalog`, `overrides`, `onlyBuiltDependencies` og alle andre toppnivåseksjoner), `.npmrc` på ALLE nivåer (ny eller
  * endret = eierens oppmerksomhet; en linje med legitimasjonsnøkkel = AVVIST, og verdien skrives ALDRI ut), `.pnpmfile.cjs|mjs`, alternative manifester (`package.json5`/`package.yaml`) og `binding.gyp` på alle
- * nivåer (pnpm kjører selv `node-gyp rebuild` for en pakke uten `install`/`preinstall`: ny, endret eller nylig aktiv = eierens oppmerksomhet). En SPORET sti under `node_modules` og en git-submodul (på head) er
- * AVVIST uansett innhold. INGEN registeroppslag og ingen nettverk.
+ * nivåer (pnpm kjører selv `node-gyp rebuild` for en pakke uten `install`/`preinstall`: ny, endret eller nylig aktiv = eierens oppmerksomhet), `*.gypi` (ny eller endret = eierens oppmerksomhet) og sporede
+ * symbolske lenker (ny eller omdirigert = eierens oppmerksomhet). En SPORET sti under `node_modules` og en git-submodul (på head) er AVVIST uansett innhold. INGEN registeroppslag og ingen nettverk.
  * `packageManager` i hver `package.json` må være eksakt `pnpm@X.Y.Z` (eventuelt `+sha<bits>.<hex>`), ellers AVVIST på head; enhver endring av feltet mot basen krever eierens oppmerksomhet.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
@@ -29,14 +29,15 @@ import { comparePackageManagers, compareSupplyFiles, shortList, type SupplyFiles
  *   0 = ingen funn: ingen avhengighetsendring, eller kun ordinære registerendringer (klasse E2 - rapporten sier det, eieren godkjenner i PR-en).
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
- *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*`, `package.json5`/`package.yaml` eller `binding.gyp` (også en uendret `binding.gyp` som blir aktiv);
+ *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*`, `package.json5`/`package.yaml`, `binding.gyp` (også en uendret `binding.gyp` som blir aktiv), `*.gypi` eller ny/omdirigert sporet symlenke;
  *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` og git-submodul (AVVIST); `packageManager` utenfor formen `pnpm@X.Y.Z` (AVVIST) eller endret.
  *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses (eller en lest fil som er symlenke på en head-ref), ugyldig package.json,
  *       en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
  * Ærlig om hva som IKKE dekkes (DEFERRED/PARTIAL): SBOM, CodeQL, `pnpm audit`, attestering og malware-/registerdata for nye pakker (EV-7-oppfølgingen; krever nettverk eller plattform). Nøstede lockfiler
- * (`package-lock.json`, `yarn.lock`) leses ikke; repoet bruker kun rotens `pnpm-lock.yaml`. `.yarnrc*` flagges likevel (yarn kan kjøre et repo-skript derfra).
+ * (`package-lock.json`, `yarn.lock`) leses ikke; repoet bruker kun rotens `pnpm-lock.yaml`. `.yarnrc*` flagges likevel (yarn kan kjøre et repo-skript derfra). Symlenker følges ikke (en ny eller omdirigert lenke
+ * flagges, det bak den vurderes ikke), og andre `.gyp`-filer og kildefiler som en gyp-fil peker på, leses ikke.
  */
 export interface FileChange {
   path: string;
@@ -61,7 +62,7 @@ export interface DependencyCheckResult {
   packages_removed: string[];
   /** true når lås-/arbeidsområde-/register-filene ble sammenlignet i dette kallet (ellers er de IKKE analysert). */
   supply_analyzed: boolean;
-  /** true når lockfil, workspace-fil, .npmrc, .pnpmfile, .yarnrc, alternativt manifest eller binding.gyp er endret, eller en innsjekket node_modules/submodul finnes. */
+  /** true når lockfil, workspace-fil, .npmrc, .pnpmfile, .yarnrc, alternativt manifest, binding.gyp, *.gypi eller en symlenke er endret, eller en innsjekket node_modules/submodul finnes. */
   supply_changed: boolean;
 }
 
@@ -149,20 +150,58 @@ function nulList(args: string[], cwd: string): string[] {
 /** Filnavnet i små bokstaver: pnpm finner manifest og oppsett også der filsystemet ikke skiller store og små. */
 const baseName = (path: string): string => posix.basename(path).toLowerCase();
 
-/** Filnavnene porten leser (små bokstaver). */
+/** Filnavnene porten leser (små bokstaver), se `isReadName`. */
 const READ_NAMES = /^(?:package\.json|package\.json5|package\.yaml|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|\.pnpmfile\.(?:cjs|mjs)|\.yarnrc.*|binding\.gyp[. ]*)$/;
 /** `binding.gyp` (små bokstaver fra `baseName`), også med punktum/mellomrom bak (Windows fjerner dem): pnpm kjører selv `node-gyp rebuild` for en pakke som har filen. */
 const BINDING_GYP = /^binding\.gyp[. ]*$/;
+/** `*.gypi` (små bokstaver fra `baseName`), også med punktum/mellomrom bak: node-gyp tar `config.gypi` og `common.gypi` i pakkemappen med av seg selv, og en `binding.gyp` kan inkludere andre. */
+const GYPI = /\.gypi[. ]*$/;
+const isReadName = (name: string): boolean => READ_NAMES.test(name) || GYPI.test(name);
 
-/** Stiene med oppgitt git-modus, fra indeksen (arbeidstreet) eller treet (en ref): `120000` = symlenke, `160000` = submodul (gitlink). */
-function pathsWithMode(ref: string | "WORKTREE", mode: "120000" | "160000", cwd: string): string[] {
-  const entries = nulList(ref === "WORKTREE" ? ["ls-files", "-z", "--stage"] : ["ls-tree", "-r", "-z", ref], cwd);
-  return [...new Set(entries.filter((entry) => entry.startsWith(`${mode} `)).map((entry) => entry.slice(entry.indexOf("\t") + 1)))];
+interface Entry {
+  mode: string;
+  sha: string;
+  path: string;
+}
+
+/** Oppføringene i indeksen (arbeidstreet) eller treet (en ref): modus, blob-SHA og sti. `120000` = symlenke, `160000` = submodul (gitlink). */
+function entriesAt(ref: string | "WORKTREE", cwd: string): Entry[] {
+  return nulList(ref === "WORKTREE" ? ["ls-files", "-z", "--stage"] : ["ls-tree", "-r", "-z", ref], cwd).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const meta = entry.slice(0, tab).split(" ");
+    // `ls-files --stage`: «modus sha nivå»; `ls-tree`: «modus type sha».
+    return { mode: meta[0] as string, sha: (ref === "WORKTREE" ? meta[1] : meta[2]) as string, path: entry.slice(tab + 1) };
+  });
+}
+
+/** Stiene med oppgitt git-modus. */
+const pathsWithMode = (entries: readonly Entry[], mode: "120000" | "160000"): string[] => [...new Set(entries.filter((entry) => entry.mode === mode).map((entry) => entry.path))];
+
+/** Er selve oppføringen på disken en symlenke? */
+function isLinkOnDisk(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sporede symbolske lenker: sti → lenkemålet (bytene, base64, så ingen to mål blir like ved dekoding). Indeksen eller treet (modus 120000); i arbeidstreet gjelder målet på disken for en sporet sti som nå er en
+ * lenke (ustaget endring eller filtype byttet).
+ */
+function symlinksAt(ref: string | "WORKTREE", entries: readonly Entry[], cwd: string): Record<string, string> {
+  const links: [string, string][] = [];
+  for (const { mode, sha, path } of entries) {
+    if (ref === "WORKTREE" && isLinkOnDisk(`${cwd}/${path}`)) links.push([path, readlinkSync(`${cwd}/${path}`, { encoding: "buffer" }).toString("base64")]);
+    else if (mode === "120000") links.push([path, execFileSync("git", ["cat-file", "blob", sha], { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString("base64")]);
+  }
+  return Object.fromEntries(links);
 }
 
 /** `git show ref:sti` gir LENKEMÅLET for en symlenke, ikke innholdet som leses i et utsjekket tre: er en lest fil en symlenke på head-refen, kan den ikke vurderes (exit 2). Arbeidstreet følger lenken. */
 function assertNoLinkedInputs(ref: string, cwd: string): void {
-  const linked = pathsWithMode(ref, "120000", cwd).find((path) => READ_NAMES.test(baseName(path)));
+  const linked = pathsWithMode(entriesAt(ref, cwd), "120000").find((path) => isReadName(baseName(path)));
   if (linked !== undefined) throw new Error(`${JSON.stringify(linked)}: symlenke på head kan ikke analyseres fra en ref (kjør mot arbeidstreet)`);
 }
 
@@ -206,14 +245,15 @@ export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<st
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc* og binding.gyp flagges; sporede node_modules-stier og git-submoduler avvises. packageManager må være eksakt pnpm@X.Y.Z (+sha valgfritt) og endring flagges. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc*, binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises. packageManager må være eksakt pnpm@X.Y.Z (+sha valgfritt) og endring flagges. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
 
 /**
- * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `package.json5`/`package.yaml` og `binding.gyp`,
- * pluss sporede stier og submoduler. Samme listing- og leseregler som `packageFilesAt`.
+ * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `package.json5`/`package.yaml`, `binding.gyp` og
+ * `*.gypi`, pluss sporede stier, symlenker og submoduler. Samme listing- og leseregler som `packageFilesAt`.
  */
 export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFiles {
   const files = listFiles(ref, cwd);
+  const entries = entriesAt(ref, cwd);
   const collect = (matches: (name: string) => boolean): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const path of files.filter((p) => matches(baseName(p)))) {
@@ -230,8 +270,10 @@ export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFile
     yarnrc: collect((name) => name.startsWith(".yarnrc")),
     manifests: collect((name) => name === "package.json5" || name === "package.yaml"),
     bindingGyp: collect((name) => BINDING_GYP.test(name)),
+    gypi: collect((name) => GYPI.test(name)),
+    symlinks: symlinksAt(ref, entries, cwd),
     tracked: trackedFiles(ref, cwd),
-    gitlinks: pathsWithMode(ref, "160000", cwd)
+    gitlinks: pathsWithMode(entries, "160000")
   };
 }
 
@@ -260,8 +302,11 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   const submodules = rejectedFor("tracked_submodule:");
   const managerChanged = r.findings.filter((f) => f.code.startsWith("package_manager_changed:")).map((f) => f.path);
   const pkgReview = r.changed.filter((c) => c.verdict.proceed_to_owner && c.verdict.needs_owner_review).map((c) => c.path);
-  const gypReview = r.findings.filter((f) => f.severity === "owner_review" && f.code.startsWith("binding_gyp_")).map((f) => f.path);
-  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp)_/.test(f.code)));
+  const reviewedFor = (code: string): string[] => r.findings.filter((f) => f.severity === "owner_review" && f.code.startsWith(code)).map((f) => f.path);
+  const gypReview = reviewedFor("binding_gyp_");
+  const gypiReview = reviewedFor("gypi_");
+  const linkReview = reviewedFor("symlink_");
+  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp|gypi|symlink)_/.test(f.code)));
   if (pkgRejected.length > 0) lines.push(`AVVIST (typosquat-mistanke): ${pkgRejected.join(", ")}`);
   if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${npmrcRejected.join(", ")}`);
   if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${shortList(nodeModules)}`);
@@ -269,9 +314,11 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   if (managerInvalid.length > 0) lines.push(`AVVIST (ugyldig packageManager): ${shortList(managerInvalid)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${pkgReview.join(", ")}`);
   if (gypReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (binding.gyp, implisitt install-skript): ${shortList(gypReview)}`);
+  if (gypiReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (*.gypi, byggeoppsett for node-gyp): ${shortList(gypiReview)}`);
+  if (linkReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (symbolsk lenke): ${shortList(linkReview)}`);
   if (supplyReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): ${supplyReview.join(", ")}`);
   if (managerChanged.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (packageManager endret): ${shortList(managerChanged)}`);
-  lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc, .pnpmfile, .yarnrc, binding.gyp og submoduler - se dem i diffen.");
+  lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc, .pnpmfile, .yarnrc, binding.gyp, *.gypi, symlenker og submoduler - se dem i diffen.");
   return lines.join("\n");
 }
 
@@ -279,7 +326,7 @@ const USAGE = [
   "Bruk: node --experimental-transform-types ops/evolution/dependency-check.ts [--base <ref>] [--head <ref>|WORKTREE] [--cwd <mappe>] [--json]",
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
   "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
-  "Nye eller endrede .yarnrc* og binding.gyp (også en uendret binding.gyp som blir aktiv) flagges; innsjekkede node_modules-stier og git-submoduler på head er AVVIST (alle exit 1).",
+  "Nye eller endrede .yarnrc*, binding.gyp (også en uendret binding.gyp som blir aktiv) og *.gypi flagges, og nye eller omdirigerte sporede symlenker; innsjekkede node_modules-stier og git-submoduler på head er AVVIST (alle exit 1).",
   "packageManager i en package.json som ikke er eksakt pnpm@X.Y.Z (eventuelt +sha<bits>.<hex>) er AVVIST; enhver endring av feltet flagges (begge exit 1).",
   "Port i config/ci/gates.json (lokalt: pnpm ci:gates --only dependency-check; i CI: node ops/ci/run-gates.mjs --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");

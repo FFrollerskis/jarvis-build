@@ -38,6 +38,15 @@ function scenario(change, { base = baseFiles(), committed = false } = {}) {
   return cli(dir, "--head", "HEAD", "--json");
 }
 const lockAs = (packages) => (dir) => write(dir, { "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), ...packages }) });
+/** Git i testrepoet uten brukerens globale/system-oppsett (symlenker og indeks styres av testen). */
+const gitIn = (dir, ...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+const MODES_ALL = [["arbeidstreet", false], ["en head-ref", true]];
+/** Lager (eller erstatter) en symlenke; mappen over opprettes. */
+const link = (path, target) => (dir) => {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  rmSync(join(dir, path), { recursive: true, force: true });
+  symlinkSync(target, join(dir, path));
+};
 const withDep = (name, version, spec) => (dir) => {
   write(dir, { "package.json": pkg({ zod: "^3.25.0", [name]: spec }) });
   lockAs({ [`${name}@${version}`]: res({ integrity: INTEGRITY(4) }) })(dir);
@@ -49,7 +58,7 @@ describe("dependency-check: ingen endring og vanlige endringer", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ingen avhengighetsendringer.");
     expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml.");
-    expect(r.out).toContain("Nye eller endrede .yarnrc* og binding.gyp flagges; sporede node_modules-stier og git-submoduler avvises.");
+    expect(r.out).toContain("Nye eller endrede .yarnrc*, binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises.");
     expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
   });
 
@@ -275,7 +284,7 @@ describe("dependency-check: filer som ikke kan leses regnes aldri som fraværend
     }
   });
 
-  it.each(["package.json", "apps/web/package.json", ".npmrc", "apps/web/.pnpmfile.cjs", "apps/web/binding.gyp"])("en %s som ikke kan leses (symlenke til en mappe eller uten mål) gir exit 2", (path) => {
+  it.each(["package.json", "apps/web/package.json", ".npmrc", "apps/web/.pnpmfile.cjs", "apps/web/binding.gyp", "apps/web/common.gypi"])("en %s som ikke kan leses (symlenke til en mappe eller uten mål) gir exit 2", (path) => {
     for (const target of ["..", "finnes-ikke"]) {
       const r = scenario((dir) => {
         write(dir, { "apps/web/x": "x" });
@@ -505,7 +514,7 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
     symlinkSync(target, join(dir, path));
   };
 
-  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp."])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
+  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp.", "apps/web/common.gypi", "apps/web/Config.GYPI."])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
     const r = scenario((dir) => {
       write(dir, { "apps/web/keep": "x" });
       linkAt(path, "vendor-file")(dir);
@@ -525,16 +534,168 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
     const byRef = scenario(plant, { base, committed: true });
     expect(byRef.code).toBe(2);
     expect(byRef.err).toContain('"package.json": symlenke på head');
-    const byTree = scenario(plant, { base });
-    expect([byTree.code, codesOf(byTree)]).toEqual([1, ["package_manager_invalid:package.json", "package_manager_changed:package.json"]]);
+    const byTree = scenario((dir) => {
+      plant(dir);
+      gitIn(dir, "add", "-A");
+    }, { base });
+    expect([byTree.code, codesOf(byTree)]).toEqual([1, ["symlink_added:package.json", "package_manager_invalid:package.json", "package_manager_changed:package.json"]]);
   });
 
-  it("en symlenke porten ikke leser gir ingen funn", () => {
+  it("en symlenke porten ikke leser gir ikke exit 2 fra ref, men er et funn for eieren", () => {
     const r = scenario((dir) => {
       write(dir, { "docs/vendor-file": "x" });
       symlinkSync("vendor-file", join(dir, "docs/package.json.md"));
       symlinkSync("vendor-file", join(dir, "docs/team.npmrc"));
     }, { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_added:docs/package.json.md", "symlink_added:docs/team.npmrc"]]);
+  });
+});
+
+describe("dependency-check: en ny eller omdirigert sporet symlenke krever eierens oppmerksomhet", () => {
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (symbolsk lenke): ";
+  const VENDOR = () => baseFiles({ "vendor/p/package.json": { name: "p", scripts: { postinstall: "node x.js" } } });
+  /** Endrer arbeidstreet og legger alt i indeksen (arbeidstre-modus) eller committer (head-ref). */
+  const run = (dir, change, committed) => {
+    change(dir);
+    if (!committed) {
+      gitIn(dir, "add", "-A");
+      return cli(dir, "--json");
+    }
+    commitAll(dir);
+    return cli(dir, "--head", "HEAD", "--json");
+  };
+  /** Et repo der basen alt har lenkene `setup` lager. */
+  const linked = (files, setup) => {
+    const dir = gitRepo(files);
+    setup(dir);
+    commitAll(dir, "basis med lenker");
+    gitIn(dir, "branch", "-f", "base");
+    return dir;
+  };
+
+  it.each(MODES_ALL)("en ny lenke til en mappe i repoet, i %s: exit 1 og egen linje, lenkemålet skrives aldri", (_label, committed) => {
+    const r = run(gitRepo(VENDOR()), link("modules/p", "../vendor/p"), committed);
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_added:modules/p"]]);
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: true, change_class: "E2", supply_changed: true, rejected: [], owner_review: ["modules/p"] });
+    expect(jsonOf(r).findings[0]).toMatchObject({ severity: "owner_review", path: "modules/p" });
+    expect(r.out).toContain(`${SUMMARY}modules/p\n`);
+    expect(r.out).not.toContain("(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)");
+    expect(r.all).not.toContain("../vendor/p");
+  });
+
+  it.each([["en fil", "../package.json"], ["utenfor repoet", "../../outside"], ["en absolutt sti", "/nonexistent-target"], ["ingenting", "missing"]])("en ny lenke til %s flagges også", (_label, target) => {
+    for (const [, committed] of MODES_ALL) {
+      const r = run(gitRepo(baseFiles()), link("docs/l", target), committed);
+      expect([r.code, codesOf(r)], String(committed)).toEqual([1, ["symlink_added:docs/l"]]);
+    }
+  });
+
+  it("uendrede lenker er uendret: ingen funn (arbeidstre og head-ref)", () => {
+    for (const [, committed] of MODES_ALL) {
+      const r = run(linked(VENDOR(), link("modules/p", "../vendor/p")), () => {}, committed);
+      expect([r.code, codesOf(r), jsonOf(r).change_class], String(committed)).toEqual([0, [], "E0"]);
+    }
+  });
+
+  it.each(MODES_ALL)("en omdirigert lenke i %s: exit 1 med symlink_changed", (_label, committed) => {
+    const r = run(linked(baseFiles(), link("docs/l", "a")), link("docs/l", "b"), committed);
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_changed:docs/l"]]);
+    expect(r.out).toContain(`${SUMMARY}docs/l\n`);
+  });
+
+  it("ustaget i arbeidstreet: en omdirigert lenke og en sporet fil byttet mot en lenke teller", () => {
+    const dir = linked(baseFiles({ "docs/f": "x\n" }), link("docs/l", "a"));
+    link("docs/l", "b")(dir);
+    link("docs/f", "l")(dir);
+    const r = cli(dir, "--json");
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_added:docs/f", "symlink_changed:docs/l"]]);
+  });
+
+  it("det som er lagt i indeksen teller også når filen på disk etterpå er byttet mot en vanlig fil", () => {
+    const dir = gitRepo(baseFiles());
+    link("docs/l", "a")(dir);
+    gitIn(dir, "add", "-A");
+    rmSync(join(dir, "docs/l"));
+    write(dir, { "docs/l": "vanlig\n" });
+    const r = cli(dir, "--json");
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_added:docs/l"]]);
+  });
+
+  it("uten symlenkestøtte på disken (core.symlinks=false) leses lenken fra indeksen", () => {
+    const dir = gitRepo(baseFiles());
+    gitIn(dir, "config", "core.symlinks", "false");
+    const sha = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: "../vendor/p", encoding: "utf8" }).stdout.trim();
+    write(dir, { "modules/p": "../vendor/p" });
+    gitIn(dir, "update-index", "--add", "--cacheinfo", `120000,${sha},modules/p`);
+    const r = cli(dir, "--json");
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_added:modules/p"]]);
+  });
+
+  it("fjernet lenke, og lenke byttet mot en vanlig fil, er bare informasjon", () => {
+    const dir = linked(baseFiles(), (d) => {
+      link("docs/l", "a")(d);
+      link("docs/m", "a")(d);
+    });
+    const r = run(dir, (d) => {
+      rmSync(join(d, "docs/l"));
+      rmSync(join(d, "docs/m"));
+      write(d, { "docs/m": "vanlig\n" });
+    }, true);
+    expect([r.code, codesOf(r)]).toEqual([0, ["symlink_removed:docs/l", "symlink_removed:docs/m"]]);
+    expect(jsonOf(r).findings.map((f) => f.severity)).toEqual(["info", "info"]);
+    expect(r.out).not.toContain(SUMMARY);
+  });
+
+  it("en uversjonert lenke teller ikke (porten ser på sporede lenker)", () => {
+    const r = scenario(link("docs/u", "x"));
+    expect([r.code, codesOf(r)]).toEqual([0, []]);
+  });
+
+  it("lenker under node_modules meldes av node_modules-avvisningen alene", () => {
+    const r = run(gitRepo(baseFiles()), link("apps/web/node_modules/y", "x"), true);
+    expect([r.code, codesOf(r)]).toEqual([1, ["tracked_node_modules:apps/web/node_modules"]]);
+  });
+
+  it("en lenke med et spesielt navn (__proto__) går ikke tapt", () => {
+    for (const [, committed] of MODES_ALL) {
+      const r = run(gitRepo(baseFiles()), link("__proto__", "x"), committed);
+      expect([r.code, codesOf(r)], String(committed)).toEqual([1, ["symlink_added:__proto__"]]);
+    }
+  });
+});
+
+describe("dependency-check: en ny eller endret *.gypi krever eierens oppmerksomhet", () => {
+  const GYPI = '{"variables": {"x": "<!(node -e 0)"}}\n';
+  const FILE = "apps/web/common.gypi";
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (*.gypi, byggeoppsett for node-gyp): ";
+
+  it.each(["apps/web/common.gypi", "apps/web/config.gypi", "common.gypi", "deps/x/Include.GYPI", "apps/web/x.gypi.", "apps/web/x.gypi "])("ny %s: exit 1 med eget funn og egen sammendragslinje; innholdet skrives aldri", (path) => {
+    for (const [, committed] of MODES_ALL) {
+      const r = scenario((dir) => write(dir, { [path]: GYPI }), { committed });
+      expect([r.code, codesOf(r)], String(committed)).toEqual([1, [`gypi_added:${path}`]]);
+      expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: true, change_class: "E2", supply_changed: true, rejected: [], owner_review: [path] });
+      expect(r.out).toContain(`${SUMMARY}${path}\n`);
+      expect(r.out).not.toContain("(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)");
+      expect(r.all).not.toContain("<!(node");
+    }
+  });
+
+  it("endret: exit 1; CRLF og BOM alene er ingen endring; uendret er stille; fjernet er bare informasjon", () => {
+    const base = baseFiles({ [FILE]: GYPI });
+    const changed = scenario((dir) => write(dir, { [FILE]: GYPI.replace("0", "1") }), { base, committed: true });
+    expect([changed.code, codesOf(changed)]).toEqual([1, [`gypi_changed:${FILE}`]]);
+    const reformatted = scenario((dir) => write(dir, { [FILE]: `\uFEFF${GYPI.replace(/\n/g, "\r\n")}` }), { base });
+    expect([reformatted.code, codesOf(reformatted)]).toEqual([0, []]);
+    const untouched = scenario(() => {}, { base, committed: true });
+    expect([untouched.code, codesOf(untouched)]).toEqual([0, []]);
+    const removed = scenario((dir) => rmSync(join(dir, FILE)), { base, committed: true });
+    expect([removed.code, codesOf(removed), jsonOf(removed).findings[0].severity]).toEqual([0, [`gypi_removed:${FILE}`], "info"]);
+    expect(removed.out).not.toContain(SUMMARY);
+  });
+
+  it("navn som bare ligner, gir ingen funn", () => {
+    const names = ["docs/gypi", "docs/x.gypix", "docs/x.gypi.md", "docs/x_gypi"];
+    const r = scenario((dir) => write(dir, Object.fromEntries(names.map((p) => [p, GYPI]))), { committed: true });
     expect([r.code, codesOf(r)]).toEqual([0, []]);
   });
 });
@@ -566,7 +727,7 @@ describe("dependency-check: binding.gyp (pnpm kjører node-gyp rebuild av seg se
   });
 
   it("navn som bare ligner, gir ingen funn", () => {
-    const names = ["apps/web/binding.gypi", "apps/web/my.binding.gyp", "apps/web/binding.gyp.md", "docs/binding_gyp", "apps/web/binding.gyp2", "apps/web/x.gyp"];
+    const names = ["apps/web/my.binding.gyp", "apps/web/binding.gyp.md", "docs/binding_gyp", "apps/web/binding.gyp2", "apps/web/x.gyp"];
     const r = scenario((dir) => write(dir, Object.fromEntries(names.map((p) => [p, GYP]))), { base: withApp(), committed: true });
     expect([r.code, codesOf(r)]).toEqual([0, []]);
   });
@@ -681,7 +842,8 @@ describe("dependency-check: en git-submodul AVVISES (innholdet ligger ikke i rep
       write(d, { "vendor/y/file": "x\n" });
       symlinkSync("y", join(d, "vendor/z"));
     }, { committed: true });
-    expect([plain.code, codesOf(plain)]).toEqual([0, []]);
+    // Symlenken har sitt eget funn; verken den eller den vanlige mappen regnes som submodul.
+    expect([plain.code, codesOf(plain)]).toEqual([1, ["symlink_added:vendor/z"]]);
   });
 });
 
@@ -700,6 +862,8 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
     expect(help.stdout).not.toMatch(/ikke koblet til ci/i);
     expect(help.stdout).toContain("binding.gyp");
     expect(help.stdout).toContain("git-submoduler");
+    expect(help.stdout).toContain("*.gypi");
+    expect(help.stdout).toContain("symlenker");
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];

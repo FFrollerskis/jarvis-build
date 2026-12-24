@@ -286,6 +286,46 @@ describe("compareSupplyFiles: binding.gyp", () => {
   });
 });
 
+describe("compareSupplyFiles: *.gypi", () => {
+  const FILE = "apps/web/common.gypi";
+  const gypi = (text = "{}\n") => ({ gypi: { [FILE]: text } });
+
+  it("ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret (også bare CRLF/BOM) er stille", () => {
+    const added = compare({}, gypi());
+    expect([codes(added), added.findings[0].severity, added.findings[0].path, added.any_change]).toEqual([[`gypi_added:${FILE}`], "owner_review", FILE, true]);
+    const changed = compare(gypi(), gypi("{ }\n"));
+    expect([codes(changed), changed.findings[0].severity]).toEqual([[`gypi_changed:${FILE}`], "owner_review"]);
+    const removed = compare(gypi(), {});
+    expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([[`gypi_removed:${FILE}`], "info", true]);
+    for (const same of [compare(gypi(), gypi()), compare(gypi("{}\n"), gypi("\uFEFF{}\r\n"))]) expect([codes(same), same.any_change]).toEqual([[], false]);
+  });
+});
+
+describe("compareSupplyFiles: symlenker", () => {
+  const at = (map) => ({ symlinks: map });
+
+  it("ny og omdirigert krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille; lenkemålet gjengis ikke", () => {
+    const added = compare({}, at({ "modules/p": "../vendor/p" }));
+    expect([codes(added), added.findings[0].severity, added.findings[0].path, added.any_change]).toEqual([["symlink_added:modules/p"], "owner_review", "modules/p", true]);
+    const changed = compare(at({ "modules/p": "../vendor/p" }), at({ "modules/p": "../vendor/q" }));
+    expect([codes(changed), changed.findings[0].severity]).toEqual([["symlink_changed:modules/p"], "owner_review"]);
+    const removed = compare(at({ "modules/p": "../vendor/p" }), {});
+    expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([["symlink_removed:modules/p"], "info", true]);
+    const same = compare(at({ "modules/p": "../vendor/p" }), at({ "modules/p": "../vendor/p" }));
+    expect([codes(same), same.any_change]).toEqual([[], false]);
+    expect(JSON.stringify([added, changed])).not.toContain("vendor");
+  });
+
+  it("stier som ligner prototype-egenskaper og rekkefølge: hver lenke får sitt funn, sortert", () => {
+    const after = Object.fromEntries([["z/l", "a"], ["__proto__", "a"], ["constructor", "a"]]);
+    expect(codes(compare({}, at(after)))).toEqual(["symlink_added:__proto__", "symlink_added:constructor", "symlink_added:z/l"]);
+  });
+
+  it("lenker under node_modules dekkes av node_modules-avvisningen", () => {
+    expect(codes(compare({}, at({ "apps/web/node_modules/y": "x" })))).toEqual([]);
+  });
+});
+
 describe("compareSupplyFiles: git-submoduler", () => {
   it("kun head-siden vurderes: hver submodul er en avvisning, og det teller som en endring", () => {
     const r = compare({}, { gitlinks: ["b/y", "a/x"] });

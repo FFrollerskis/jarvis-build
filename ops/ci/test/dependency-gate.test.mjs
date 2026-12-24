@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,6 +87,8 @@ describe("dependency-check gjennom portkjøreren", () => {
     ["nøstet .npmrc", (dir) => write(dir, { "apps/web/.npmrc": "save-exact=true\n" })],
     ["ny .pnpmfile.cjs", (dir) => write(dir, { ".pnpmfile.cjs": "module.exports = {};\n" })],
     ["ny binding.gyp", (dir) => write(dir, { "binding.gyp": "{}\n" })],
+    ["ny common.gypi", (dir) => write(dir, { "common.gypi": "{}\n" })],
+    ["ny symbolsk lenke", (dir) => symlinkSync("package.json", join(dir, "linked-package"))],
     ["ny git-submodul", (dir) => {
       // gitlink rett i indeksen; den tomme mappen gjør at `git add -A` i `gate()` beholder den.
       mkdirSync(join(dir, "modules/x"), { recursive: true });
