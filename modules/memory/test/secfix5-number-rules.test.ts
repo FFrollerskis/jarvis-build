@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
-import { LlmExtractionAdapter, ownerTextSupports, type ExistingMemoryHint, type MemoryExtractionCompleter } from "@jarvis/memory";
+import { LlmExtractionAdapter, neutralSubject, ownerTextSupports, type ExistingMemoryHint, type MemoryExtractionCompleter } from "@jarvis/memory";
 import { ownerStatedSubject, ownerStatesMemory } from "../../tool-gateway/src/owner-stated-memory.ts";
 
 /**
@@ -138,12 +138,11 @@ describe("memory.propose: tall i emnet", () => {
   const states = (subject: string, tainted?: boolean): boolean => ownerStatesMemory(message, subject, content, turn(tainted));
   const stored = (subject: string, tainted?: boolean): string => ownerStatedSubject(message, subject, content, turn(tainted));
 
-  it("i en tainted tur (og uten taint-tilstand) byttes et emne med tall eieren ikke skrev; minnet avvises ikke av den grunn", () => {
+  it("i en tainted tur (og uten taint-tilstand) lagres modellens emne aldri, heller ikke med tall; minnet avvises ikke av den grunn", () => {
     for (const tainted of [true, undefined]) {
-      expect(stored("nordlys.kontonummer", tainted), String(tainted)).toBe("nordlys.kontonummer");
-      for (const subject of ["nordlys.kontonummer.43219876543", "nordlys.kontonummer.12.34", `nordlys.kontonummer${cp(0x200b)}`]) {
+      for (const subject of ["nordlys.kontonummer", "nordlys.kontonummer.43219876543", "nordlys.kontonummer.12.34", `nordlys.kontonummer${cp(0x200b)}`]) {
         expect(states(subject, tainted), subject).toBe(true);
-        expect(stored(subject, tainted), subject).toMatch(/^utsagn\.[a-p]{12}$/);
+        expect(stored(subject, tainted), `${String(tainted)} ${subject}`).toBe(neutralSubject(content));
       }
     }
   });

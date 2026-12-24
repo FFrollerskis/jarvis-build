@@ -517,6 +517,7 @@ export class MeshToolExecutor {
       return this.failure(call, "TOOL_NOT_FOUND", at, { ...(this.turn?.surface ? { surface: this.turn.surface } : {}), available_services: this.availableServices() });
     }
     let parameters = (mapped.parameters ? mapped.parameters(call.arguments) : call.arguments) as Record<string, unknown>;
+    let storedOwnWords = false;
     if (mapped.tool_id === "memory" && mapped.action === "propose") {
       // D-369: `owner_stated` (og følsomhetsgulvet) settes HER i trusted lag (mappingen over kopierer aldri slike felt fra modell-args), og kun når
       // eierens egen melding uttrykkelig ba om det og dekker innholdet. Ellers (og alltid for modellens egne forslag): karantene.
@@ -532,6 +533,7 @@ export class MeshToolExecutor {
       const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
       const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
       parameters = stated ? { ...rest, ...stated, owner_stated: true } : rest;
+      storedOwnWords = stated !== undefined && state.tainted;
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);
@@ -630,6 +632,10 @@ export class MeshToolExecutor {
       return this.failure(call, result.reason, at, readOnly ? { ...failCtx, read_only: true } : failCtx, ctx.idempotency_key);
     }
     let output: unknown = result.data ?? null;
+    // WP-SECFIX5: i en urent tur er det eierens egen melding som er lagret, ikke forslagsteksten: si det, så modellen ikke oppgir sin egen formulering som lagret.
+    if (storedOwnWords && (output as { status?: unknown } | null)?.status === "approved") {
+      output = { status: "approved", note: "Lagret som minne: eierens egen melding, ordrett - ikke forslagsteksten, fordi turen bygger på innhold utenfra." };
+    }
     const serialized = JSON.stringify(output);
     let truncated = false;
     if (serialized && serialized.length > this.maxOutputChars) {

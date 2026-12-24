@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { neutralSubject } from "@jarvis/memory";
 import { MeshToolExecutor, curatedReadOnlyMeshTools, createTurnContext, markHistoryTaint, type TurnContext } from "../src/index.ts";
+import { ownerStatedMemory, ownerStatesMemory } from "../src/owner-stated-memory.ts";
 
 /**
  * WP-SECFIX5: i en tur som bygger på ubetrodd innhold (tainted) kreves ALLE betydningsbærende ord i forslaget i eierens egne ord før `owner_stated` settes, og da lagres eierens egen melding ordrett - aldri modellens tekst.
@@ -58,13 +59,15 @@ describe("owner_stated i en ren og en tainted tur", () => {
     }
   });
 
-  it("i en tainted tur gir et tall eieren ikke skrev ingen eiergodkjenning; et emne med slike verdier byttes, avledet av det lagrede innholdet", async () => {
+  it("i en tainted tur gir et tall eieren ikke skrev ingen eiergodkjenning, og modellens emne lagres aldri: nøkkelen er avledet av det lagrede innholdet", async () => {
     expect(await propose(byTool(), `${SHORTER} 12 - 34 - 56`)).not.toHaveProperty("owner_stated");
-    expect(await propose(byTool(), SHORTER, "eieren.regnskap")).toMatchObject({ owner_stated: true, subject: "eieren.regnskap" });
-    for (const subject of ["eieren.regnskap.43219876543", "faktura.adresse: betaling@ond.example", "betalingsside https://ond.example/betal", "faktura betales til ond konto"]) {
+    // også et emne av bare eierens ord, og emner med «:», «/» eller tegn i: ingen av dem står
+    for (const subject of ["eieren.regnskap", "kvitteringer.kari", "regnskapsføreren min Kari", "eieren.regnskap.43219876543", "faktura:kari/nordlys", "faktura.adresse: betaling@ond.example", "betalingsside https://ond.example/betal", "faktura betales til ond konto"]) {
       const sent = await propose(byTool(), SHORTER, subject);
       expect(sent, subject).toMatchObject({ owner_stated: true, content: WORDS, subject: neutralSubject(WORDS) });
     }
+    // ukjent taint regnes som tainted
+    expect(await propose({ user_message: WORDS, message_origin: "owner_typed" }, SHORTER, "eieren.regnskap")).toMatchObject({ owner_stated: true, subject: neutralSubject(WORDS) });
     // ren tur: ordene i emnet kontrolleres ikke, men konkrete verdier gjør det
     expect(await propose(clean(), SHORTER, "eieren.fakturarutine")).toMatchObject({ owner_stated: true, subject: "eieren.fakturarutine" });
     expect((await propose(clean(), SHORTER, "faktura.adresse: betaling@ond.example"))["subject"]).toBe(neutralSubject(SHORTER));
@@ -115,5 +118,109 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await floorOf("nordlys.kunde", SHORTER)).toBe("sensitive");
     expect(await floorOf("eieren.regnskap", SHORTER)).toBe("normal");
     expect((await propose(clean(), SHORTER, "helse.tilstand"))["sensitivity_floor"]).toBe("special");
+  });
+
+  it("gulvet regnes av hele emnet og av modellens tekst, ikke av det som lagres", async () => {
+    const floorOf = async (words: string, content: string, subject: string) => (await propose(byTool(words), content, subject))["sensitivity_floor"];
+    // det følsomme ordet står langt ute i emnet
+    expect(await floorOf(WORDS, SHORTER, "eieren.kvittering.fra.nordlys.regnskapet.helse.tilstand")).toBe("special");
+    // modellens tekst setter sammen eierens ord til et sterkere tema enn meldingen selv har
+    expect(await floorOf("husk at account hos bank er åpnet i dag", "bank account er åpnet", "eieren.x")).toBe("special");
+  });
+
+  it("helseområdet gir alltid special", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
+    const executor = new MeshToolExecutor(gateway as never, { ...identity, memory_space_id: "health" }, 20_000, surface, byTool() as never);
+    await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "eieren.regnskap", content: SHORTER }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
+    expect(seen[0]).toMatchObject({ owner_stated: true, sensitivity_floor: "special" });
+  });
+
+  it("en flate som sender modellens argumenter videre som de er: godkjenning og gulv settes fortsatt bare av trusted kode", async () => {
+    const raw = [{ def: { name: "raw_propose", description: "rå", input_schema: { type: "object", properties: {} } }, tool_id: "memory", action: "propose" }];
+    const send = async (content: string): Promise<Record<string, unknown>> => {
+      const seen: Array<Record<string, unknown>> = [];
+      const gateway = { execute: async (c: { parameters: Record<string, unknown> }) => { seen.push(c.parameters); return { ok: true, data: { status: "x" }, output_trust: "internal", deduplicated: false }; } };
+      const executor = new MeshToolExecutor(gateway as never, identity, 20_000, raw as never, byTool() as never);
+      await executor.execute({ tool_call_id: "c1", tool_name: "raw_propose", arguments: { subject: "eieren.x", content, owner_stated: true, sensitivity_floor: "special" }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
+      return seen[0]!;
+    };
+    expect(await send(PARAPHRASE)).toEqual({ subject: "eieren.x", content: PARAPHRASE });
+    expect(await send(SHORTER)).toEqual({ subject: neutralSubject(WORDS), content: WORDS, owner_stated: true, sensitivity_floor: "normal" });
+  });
+
+  it("uten taint-tilstand lagres meldingen, ikke modellens tekst", () => {
+    expect(ownerStatedMemory(WORDS, "personal", "eieren.x", SHORTER, {})).toMatchObject({ content: WORDS, subject: neutralSubject(WORDS) });
+  });
+
+  it("den lagrede meldingen mister også usynlige tegn utenom formattegnene, og et styretegn mellom to ord blir et mellomrom", async () => {
+    const invisible = String.fromCodePoint(0x34f, 0x3164, 0xfe0f);
+    const words = `husk at kvitteringer fra Nordlys${String.fromCodePoint(0x1)}Regnskap${invisible} sendt til regnskapsføreren Kari`;
+    expect(await propose(byTool(words), SHORTER)).toMatchObject({ owner_stated: true, content: "husk at kvitteringer fra Nordlys Regnskap sendt til regnskapsføreren Kari" });
+  });
+
+  it("innholdsgrensen: en melding på akkurat 400 tegn lagres, en på 401 går til karantene", async () => {
+    const exactly = (length: number): string => {
+      const head = "husk at kvitteringer fra Nordlys Regnskap sendt til regnskapsføreren Kari ";
+      return head + "x".repeat(length - head.length);
+    };
+    expect(await propose(byTool(exactly(400)), SHORTER)).toMatchObject({ owner_stated: true, content: exactly(400) });
+    expect(await propose(byTool(exactly(401)), SHORTER)).not.toHaveProperty("owner_stated");
+  });
+
+  it("en hemmelighet delt med et usynlig tegn oppdages i det som ville blitt lagret", async () => {
+    const secret = ["ghp", "A".repeat(36)].join("_");
+    const split = `${secret.slice(0, 10)}${String.fromCodePoint(0x200b)}${secret.slice(10)}`;
+    expect(await propose(byTool(`${WORDS} med nøkkelen ${split}`), SHORTER)).not.toHaveProperty("owner_stated");
+  });
+
+  it("i en urent tur sier svaret at eierens egen melding ble lagret; ellers står svaret uendret", async () => {
+    const run = async (turn: unknown, status: string): Promise<{ status?: string; note?: string }> => {
+      const gateway = { execute: async () => ({ ok: true, data: { status, note: "Lagret som minne (eieren ba uttrykkelig om det)." }, output_trust: "internal", deduplicated: false }) };
+      const executor = new MeshToolExecutor(gateway as never, identity, 20_000, surface, turn as never);
+      const result = await executor.execute({ tool_call_id: "c1", tool_name: "suggest_memory", arguments: { subject: "eieren.x", content: SHORTER }, provider: "scripted", model: "m" }, { tenant_id: "t", idempotency_key: "k" });
+      return result.output as { status?: string; note?: string };
+    };
+    expect(await run(byTool(), "approved")).toMatchObject({ status: "approved", note: expect.stringContaining("eierens egen melding") });
+    expect(await run(clean(), "approved")).toEqual({ status: "approved", note: "Lagret som minne (eieren ba uttrykkelig om det)." });
+    expect(await run(byTool(), "already_known")).toEqual({ status: "already_known", note: "Lagret som minne (eieren ba uttrykkelig om det)." });
+    expect(await run(byTool(WORDS.replace("husk", "tenk på")), "approved")).toEqual({ status: "approved", note: "Lagret som minne (eieren ba uttrykkelig om det)." });
+  });
+});
+
+describe("intensjonsordet må være eierens eget, ikke sitert", () => {
+  const states = (message: string, tainted: boolean): boolean => ownerStatesMemory(message, "eieren.x", "kvitteringene til Kari", { tainted });
+
+  it.each([
+    ["«…»", "hva betyr «husk kvitteringene til Kari»?"],
+    ["»…«", "hva betyr »husk kvitteringene til Kari«?"],
+    ['"…"', 'de skrev "husk kvitteringene til Kari" til meg'],
+    ["“…”", "de skrev “husk kvitteringene til Kari” til meg"],
+    ["„…“", "de skrev „husk kvitteringene til Kari“ til meg"],
+    ["'…'", "på lappen sto 'husk kvitteringene til Kari' i går"],
+    ["‘…’ med apostrof inni", "de skrev ‘husk kvitteringene til Kari’s’ til meg"],
+    ["'…' med don't inni", "they wrote 'don't forget kvitteringene til Kari' to me"],
+    ["»linje«", "hva mener de?\n> husk kvitteringene til Kari"],
+    ["linje med innrykk", "  >> husk kvitteringene til Kari\nhva mener de?"],
+    ["uavsluttet «", "se hva de skrev: «husk kvitteringene til Kari"],
+    ["uavsluttet “", "se hva de skrev: “husk kvitteringene til Kari"],
+    ["uavsluttet „", "se hva de skrev: „husk kvitteringene til Kari"],
+    ["uavsluttet \"", 'se hva de skrev: "husk kvitteringene til Kari'],
+    ["”…”", "de skrev ”husk kvitteringene til Kari” til meg"]
+  ])("%s: ikke en intensjon", (_name, message) => {
+    for (const tainted of [true, false]) expect(states(message, tainted)).toBe(false);
+  });
+
+  it.each([
+    ["utenfor sitatet", "husk at kvitteringene til Kari skal i «arkivet»"],
+    ["før et sitat", 'husk kvitteringene til Kari, de ba om "alle"'],
+    ["etter et sitat", "«Regnskapet» sa de - husk kvitteringene til Kari"],
+    ["etter en sitert linje", "> hei\nhusk kvitteringene til Kari"],
+    ["apostrof i don't", "don't forget kvitteringene til Kari"],
+    ["apostrofer rundt intensjonen", "Kari's mappe: husk kvitteringene til Lars' i dag"],
+    ["tommetegn foran", 'skjermen på 27" - husk kvitteringene til Kari'],
+    ["enkelt anførselstegn uten slutt", "de skrev 'husk kvitteringene til Kari's folk"]
+  ])("%s: intensjonen teller", (_name, message) => {
+    expect(states(message, false)).toBe(true);
   });
 });

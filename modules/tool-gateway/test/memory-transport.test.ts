@@ -117,6 +117,15 @@ describe("B: memoryToolDefinitions() - klasse A (lesing), strict() skjema uten i
     expect(seen[1]).not.toHaveProperty("owner_stated");
   });
 
+  it("WP-SECFIX5: følsomhetsgulvet fra executoren når skrivelaget; en ukjent verdi sendes ikke", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const writer = { propose: async (_i: unknown, input: Record<string, unknown>) => { seen.push(input); return { op: "ADD", memory_item_id: "mem-9", status: "quarantined" }; }, listProposals: async () => [], promoteFromQuarantine: async () => true, rejectFromQuarantine: async () => true };
+    const transport = new MemorySearchTransport(fakeRetriever().retriever, writer as never);
+    const ctx = { identity: { tenant_id: "t", person_id: "p", memory_space_id: "personal", session_id: "s", device_id: "d" } } as never;
+    for (const sensitivity_floor of ["sensitive", "special", "normal", "hemmelig"]) await transport.invoke("propose", { subject: "a", content: "b", sensitivity_floor }, "x", ctx);
+    expect(seen.map((input) => input["sensitivity_floor"])).toEqual(["sensitive", "special", undefined, undefined]);
+  });
+
   it("WP-SECFIX5: full kø og tidligere avvisning får egne statuser (aldri «quarantined» for noe som ikke ble lagret)", async () => {
     const outcomes = [
       { op: "DROPPED", memory_item_id: "", reason: "proposal_queue_full" },

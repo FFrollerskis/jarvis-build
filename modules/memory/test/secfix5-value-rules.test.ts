@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
-import { LlmExtractionAdapter, neutralSubject, ownerTextSupports, type MemoryCandidate, type MemoryExtractionCompleter } from "@jarvis/memory";
+import { LlmExtractionAdapter, neutralSubject, ownerSupport, ownerTextSupports, type MemoryCandidate, type MemoryExtractionCompleter } from "@jarvis/memory";
 import { ownerStatedSubject, ownerStatesMemory } from "../../tool-gateway/src/owner-stated-memory.ts";
 
 /**
@@ -12,6 +12,8 @@ const cp = (...codes: number[]): string => String.fromCodePoint(...codes);
 const strict = (content: string, owner: string): boolean => ownerTextSupports(content, owner, undefined, { requireAll: true });
 const numbers = (content: string, owner: string): boolean => ownerTextSupports(content, owner, undefined, { strictNumbers: true });
 const clean = (content: string, owner: string): boolean => ownerTextSupports(content, owner);
+/** Regelen for felt der hvert ledd må være eierens (uttrekkets tidsuttrykk). */
+const segments = (value: string, owner: string): boolean => ownerSupport(owner).field(value, { words: true, strictNumbers: true });
 
 class Completer implements MemoryExtractionCompleter {
   constructor(private readonly candidate: Record<string, unknown>) {}
@@ -69,7 +71,7 @@ describe("tall-tegn NFKC gjør om til sifre (hevet, senket, ringet, matematisk, 
   it.each([
     ["halv liter er ikke to", `${cp(0xbd)} liter melk`, "2 liter melk"], ["halv liter er ikke én", `${cp(0xbd)} liter melk`, "1 liter melk"],
     ["to og en halv er ikke to", `2${cp(0xbd)} liter melk`, "2 liter melk"], ["10 i annen er ikke 10", `10${cp(0xb2)} liter melk`, "10 liter melk"],
-    ["10 i sjette er ikke 10", `10${sup6} liter melk`, "10 liter melk"]
+    ["10 i sjette er ikke 10", `10${sup6} liter melk`, "10 liter melk"], ["5 i annen er ikke 5", `5${cp(0xb2)} liter melk`, "5 liter melk"]
   ])("et tall-tegn eieren skrev gir ikke sifrene i det (%s)", (_name, said, proposed) => {
     const owner = `husk at vi trenger ${said}`;
     for (const check of [strict, numbers]) {
@@ -98,10 +100,13 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
   const content = "Fakturaer fra Nordlys Regnskap betales fortløpende";
   const stored = (subject: string, tainted: boolean): string => ownerStatedSubject(owner, subject, content, { tainted });
 
-  it("byttes til en nøytral nøkkel i en tainted tur, og minnet avvises ikke av den grunn", () => {
-    for (const subject of ["faktura.adresse: betaling@ond.example", "betalingsside https://ond.example/betal", "nordlys.konto.43219876543", "faktura betales til ond konto"]) {
+  it("i en tainted tur brukes modellens emne aldri: nøkkelen er nøytral, og minnet avvises ikke av den grunn", () => {
+    const fromOwnerWords = ["eieren.fakturaer.nordlys", "nordlys.fra", "faktura.regnskapet", "fakturaene nordlys", "betales.fortløpende"];
+    const other = ["faktura.adresse: betaling@ond.example", "betalingsside https://ond.example/betal", "nordlys.konto.43219876543", "faktura betales til ond konto", "faktura:nordlys/regnskap", "eieren.hjemmeadresse"];
+    for (const subject of [...fromOwnerWords, ...other]) {
       expect(ownerStatesMemory(owner, subject, content, { tainted: true }), subject).toBe(true);
       expect(stored(subject, true), subject).toBe(neutralSubject(content));
+      expect(ownerStatedSubject(owner, subject, content), subject).toBe(neutralSubject(content));
     }
   });
 
@@ -111,45 +116,29 @@ describe("emnet: e-post, lenker, tall og ord eieren ikke skrev", () => {
     expect(neutralSubject("Noe annet")).not.toBe(neutralSubject(content));
   });
 
-  it("ledd eieren skrev står: hele ord eller en bøyning; ordene for eieren selv trenger ikke stå", () => {
-    for (const subject of ["eieren.fakturaer.nordlys", "bruker.betales", "nordlys.fra", "faktura.regnskapet", "fakturaene.nordlys"]) expect(stored(subject, true), subject).toBe(subject);
-    for (const subject of ["nordlys.ond", "fakturaer.ny", "nordlys.betaling"]) expect(stored(subject, true), subject).toBe(neutralSubject(content));
+  it("felt der hvert ledd må være eierens: hele ord eller en bøyning; ordene for eieren selv trenger ikke stå", () => {
+    for (const value of ["eieren.fakturaer.nordlys", "bruker.betales", "nordlys.fra", "faktura.regnskapet", "fakturaene.nordlys"]) expect(segments(value, owner), value).toBe(true);
+    for (const value of ["nordlys.ond", "fakturaer.ny", "nordlys.betaling"]) expect(segments(value, owner), value).toBe(false);
   });
 
-  it("en del av et lengre ord er ikke ordet: et annet faktums emne kan ikke tas over med en delstreng", () => {
+  it("en del av et lengre ord er ikke ordet: en delstreng dekker ikke et ledd", () => {
     const owner = "husk at bankkortet ligger hos husmoren";
-    const content = "Bankkortet ligger hos husmoren";
-    const subjectOf = (subject: string): string => ownerStatedSubject(owner, subject, content, { tainted: true });
-    for (const subject of ["bankkortet", "bankkort", "bankkortene", "husmor.bankkort", "ligger"]) expect(subjectOf(subject), subject).toBe(subject);
-    for (const subject of ["bank", "kort", "kortet", "hus", "ban.kortet", "lig", "moren"]) expect(subjectOf(subject), subject).toBe(neutralSubject(content));
+    for (const value of ["bankkortet", "bankkort", "bankkortene", "husmor.bankkort", "ligger"]) expect(segments(value, owner), value).toBe(true);
+    for (const value of ["bank", "kort", "kortet", "hus", "ban.kortet", "lig", "moren"]) expect(segments(value, owner), value).toBe(false);
     // en kort stamme deles ikke: «bare» er ikke «barn»
-    expect(ownerStatedSubject("husk at det bare er kaffe", "barn", "Det bare er kaffe", { tainted: true })).toBe(neutralSubject("Det bare er kaffe"));
-  });
-
-  it("i en tainted tur må emnet også være en vanlig merkelapp: tegn og symboler modellen legger til gir en nøytral nøkkel", () => {
-    const owner = "husk at bankkortet ligger hos husmoren";
-    const content = "Bankkortet ligger hos husmoren";
-    for (const subject of ["bankkortet.husmoren", "bankkortet_husmoren", "bankkortet husmoren", "bankkortet-husmoren"]) {
-      expect(ownerStatedSubject(owner, subject, content, { tainted: true }), subject).toBe(subject);
-    }
-    for (const subject of ["bankkortet!", "bankkortet.husmoren?", `bankkortet ${cp(0x26a0)}`, `bankkortet ${cp(0x2192)} husmoren`, "bankkortet\nhusmoren", "<bankkortet>"]) {
-      expect(ownerStatedSubject(owner, subject, content, { tainted: true }), subject).toBe(neutralSubject(content));
-    }
-    // ren tur: uendret, bare verdiene kontrolleres
-    expect(ownerStatedSubject(owner, "bankkortet!", content, { tainted: false })).toBe("bankkortet!");
+    expect(segments("barn", "husk at det bare er kaffe")).toBe(false);
   });
 
   it.each([
     ["bar", "barn"], ["barn", "bar"], ["bar", "barna"], ["hav", "havn"], ["sal", "salt"], ["bar", "bare"]
-  ])("eierens «%s» er ikke emnet «%s»: en endelse på én konsonant krever en lengre stamme", (written, subject) => {
-    const content = `Vi liker ${written}`;
-    expect(ownerStatedSubject(`husk at vi liker ${written}`, subject, content, { tainted: true })).toBe(neutralSubject(content));
+  ])("eierens «%s» dekker ikke leddet «%s»: en endelse på én konsonant krever en lengre stamme", (written, value) => {
+    expect(segments(value, `husk at vi liker ${written}`)).toBe(false);
   });
 
   it.each([
     ["baren", "bar"], ["bar", "baren"], ["barn", "barna"], ["boka", "bok"], ["time", "timen"], ["timene", "time"], ["katten", "katt"], ["banken", "banks"]
-  ])("bøyningen godtas: eierens «%s» gir emnet «%s»", (written, subject) => {
-    expect(ownerStatedSubject(`husk at vi liker ${written}`, subject, `Vi liker ${written}`, { tainted: true })).toBe(subject);
+  ])("bøyningen godtas: eierens «%s» dekker leddet «%s»", (written, value) => {
+    expect(segments(value, `husk at vi liker ${written}`)).toBe(true);
   });
 
   it("ren tur: ordene kontrolleres ikke, men verdiene gjør det", () => {
@@ -180,9 +169,12 @@ describe("e-postadresser limt til hverandre: den andre adressen ses også", () =
 
   it("emnet med en limt adresse byttes til en nøytral nøkkel", () => {
     const plain = content("post@firma.test");
-    for (const tainted of [true, false]) {
-      expect(ownerStatedSubject(owner, "faktura post@firma.test", plain, { tainted })).toBe("faktura post@firma.test");
-      for (const address of GLUED) expect(ownerStatedSubject(owner, `faktura ${address}`, plain, { tainted }), address).toBe(neutralSubject(plain));
+    expect(ownerStatedSubject(owner, "faktura post@firma.test", plain, { tainted: false })).toBe("faktura post@firma.test");
+    expect(ownerStatedSubject(owner, "faktura post@firma.test", plain, { tainted: true })).toBe(neutralSubject(plain));
+    expect(segments("faktura post@firma.test", owner)).toBe(true);
+    for (const address of GLUED) {
+      expect(ownerStatedSubject(owner, `faktura ${address}`, plain, { tainted: false }), address).toBe(neutralSubject(plain));
+      expect(segments(`faktura ${address}`, owner), address).toBe(false);
     }
   });
 
@@ -387,8 +379,8 @@ describe("lange løp av kombinerende tegn avvises før normalisering", () => {
     // merkene står utenfor ordene, så uten sperren ville innholdet og emnet vært dekket
     expect(strict(`Kaffen er god ${mark.repeat(30)}`, owner(""))).toBe(true);
     expect(strict(`Kaffen er god ${mark.repeat(31)}`, owner(""))).toBe(false);
-    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(30)}`, "Kaffen er god", { tainted: true })).toBe(`kaffen.${mark.repeat(30)}`);
-    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(31)}`, "Kaffen er god", { tainted: true })).toBe(neutralSubject("Kaffen er god"));
+    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(30)}`, "Kaffen er god", { tainted: false })).toBe(`kaffen.${mark.repeat(30)}`);
+    expect(ownerStatedSubject("husk at kaffen er god", `kaffen.${mark.repeat(31)}`, "Kaffen er god", { tainted: false })).toBe(neutralSubject("Kaffen er god"));
   });
 
   it.each([["halvbredde stemmemerker", cp(0xff9e)], ["med usynlige tegn mellom", `${mark}${cp(0x200b)}`], ["med skjøteforbyder mellom", `${mark}${cp(0x34f)}`]])(
@@ -448,15 +440,51 @@ describe("grensene i hver regel: ett tilfelle like utenfor", () => {
     const owner = "husk at Nordlys flytter fredag";
     const long = Array.from({ length: 40 }, () => "nordlys").join(".");
     expect(long.length).toBeGreaterThan(200);
-    expect(ownerStatedSubject(owner, long, "Nordlys flytter fredag", { tainted: true })).toBe(neutralSubject("Nordlys flytter fredag"));
-    expect(ownerStatedSubject(owner, "nordlys.flytter", "Nordlys flytter fredag", { tainted: true })).toBe("nordlys.flytter");
-    expect(ownerStatedSubject("husk at mobilen ligger i gangen", "bil", "Mobilen ligger i gangen", { tainted: true })).toBe(neutralSubject("Mobilen ligger i gangen"));
+    expect(ownerStatedSubject(owner, long, "Nordlys flytter fredag", { tainted: false })).toBe(neutralSubject("Nordlys flytter fredag"));
+    expect(ownerStatedSubject(owner, "nordlys.flytter", "Nordlys flytter fredag", { tainted: false })).toBe("nordlys.flytter");
+    expect(segments(long, owner)).toBe(false);
+    expect(segments("nordlys.flytter", owner)).toBe(true);
+    expect(segments("bil", "husk at mobilen ligger i gangen")).toBe(false);
   });
 
   it("uttrekkets felt har strenge tall: et kort tall eieren ikke skrev tas bort", async () => {
     const result = await extract("husk at Nordlys Regnskap flytter fredag", { keywords: ["nordlys", "99"], entities: [{ kind: "org", name: "Nordlys 99" }] });
     expect(result.keywords).toEqual(["nordlys"]);
     expect(result).not.toHaveProperty("entities");
+  });
+});
+
+describe("tegn og adresser: enkeltreglene", () => {
+  it("et ord som begynner med «og» leses ikke som et sammensatt tallord", () => {
+    expect(numbers("Vi har ogfemten stoler", "husk at vi har ogfemte stoler")).toBe(true);
+  });
+
+  it("minus med en annen bindestrek enn den på tastaturet er også et fortegn", () => {
+    expect(strict(`Det er ${cp(0x2010)} 18 grader`, "husk at det er 18 grader")).toBe(false);
+  });
+
+  it("promille er et eget tegn", () => {
+    expect(numbers("Han hadde 50 promille i blodet", "husk at han hadde 50 i blodet")).toBe(false);
+  });
+
+  it("et minustegn mellom valutategn og tall, og en strek foran et valutategn med mellomrom", () => {
+    expect(strict(`Prisen er ${cp(0x20ac, 0x2796)}100`, `husk at prisen er ${cp(0x2796)}100`)).toBe(false);
+    expect(strict(`Prisen er - ${cp(0x20ac)} 100`, `husk at prisen er ${cp(0x20ac)} 100`)).toBe(false);
+  });
+
+  it("adresser teller ikke som tall eller lenker, og en adresse skiller tallene rundt seg", () => {
+    expect(numbers("Adressene er a@firma.test og firma.test_c@annen.test", "husk at adressene er a@firma.test_c@annen.test")).toBe(true);
+    expect(numbers("Vi har rom 7 a@firma.test 34 stoler", "husk at vi har rom 7 a@firma.test 34 stoler")).toBe(true);
+    expect(numbers("Adressen er fil.firma.test@annen.test", "husk at adressen er fil.firma.test@annen.test")).toBe(true);
+    expect(numbers("Adressen er fil.firma.test", "husk at adressen er fil.firma.test@annen.test")).toBe(false);
+    expect(strict("Adressen er rabatt-50%@firma.test", "husk at adressen er rabatt-50%@firma.test")).toBe(true);
+  });
+
+  it("felt sammenlignes på NFKC-form, og en eiertekst med tegnflom dekker ingenting", () => {
+    expect(segments(cp(0xff46, 0xff52, 0xff45, 0xff44, 0xff41, 0xff47), "husk at det er fredag")).toBe(true);
+    const flooded = `husk at kaffen er god x${cp(0x301).repeat(31)}`;
+    expect(segments("kaffen", flooded)).toBe(false);
+    expect(ownerSupport(flooded).supports("Kaffen er god")).toBe(false);
   });
 });
 

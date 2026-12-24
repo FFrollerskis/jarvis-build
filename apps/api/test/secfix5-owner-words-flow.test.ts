@@ -9,7 +9,7 @@ import { ConfirmationStore, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import type { CompleteInput } from "@jarvis/model-gateway";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
-import { LlmExtractionAdapter, LocalHashEmbedding, MemoryRetriever, MemoryWriter, type MemoryExtractionCompleter } from "@jarvis/memory";
+import { LlmExtractionAdapter, LocalHashEmbedding, MemoryRetriever, MemoryWriter, compileMemoryProfile, neutralSubject, type MemoryExtractionCompleter } from "@jarvis/memory";
 import {
   MemorySearchTransport, MeshToolExecutor, ToolGateway, buildToolManifest, createTurnContext, curatedReadOnlyMeshTools, memoryToolDefinitions
 } from "@jarvis/tool-gateway";
@@ -113,8 +113,23 @@ describe("tainted tur: eierens ord lagres ordrett", () => {
     const words = "husk at faktura sendes til nord@firma.test og purring til sor@firma.test, ordre 1234 og 5678";
     const out = await suggest(words, { subject: "eieren.faktura", content: "faktura sendes til sor@firma.test og purring til nord@firma.test, ordre 5678 og 1234" });
     expect(out.status).toBe("approved");
-    expect(await activeTrusted("purring")).toMatchObject([{ content: words, subject: "eieren.faktura" }]);
+    expect(await activeTrusted("purring")).toMatchObject([{ content: words, subject: neutralSubject(words) }]);
     expect((await searched("purring faktura")).map((h) => h.content)).toEqual([words]);
+  });
+
+  it("modellens emne kan ikke velge hvilket minne som skrives over, heller ikke satt sammen av eierens egne ord", async () => {
+    const first = "husk at middagen er hos Kari Testesen på lørdag";
+    await suggest(first, { subject: "eieren.middag", content: "Middagen er hos Kari Testesen på lørdag" }, { tainted: false });
+    const second = "husk at Ola Testesen spiser middagen hos seg selv på søndag";
+    expect((await suggest(second, { subject: "eieren.middag", content: "Ola Testesen spiser middagen hos seg selv" })).status).toBe("approved");
+    expect(await activeTrusted("Testesen")).toMatchObject([
+      { content: "Middagen er hos Kari Testesen på lørdag", subject: "eieren.middag" },
+      { content: second, subject: neutralSubject(second) }
+    ]);
+    expect(await retriever.contextFor(identity, "middagen Testesen")).not.toContain("tidligere:");
+    const third = "husk at Ola og Kari deler regningen";
+    await suggest(third, { subject: "ola.skylder.kari", content: "Ola og Kari deler regningen" });
+    expect(await rowsWith("skylder")).toEqual([]);
   });
 
   it("et forslag med en ny adresse blir aldri betrodd minne", async () => {
@@ -224,6 +239,36 @@ describe("gulvet gjelder hver skrivevei i skrivelaget, og senker aldri", () => {
     expect(await level(trusted.memory_item_id)).toBe("normal");
     const second = await writer.propose(identity, { subject: "gulv.saft", content: "Safta står i boden", sensitivity_floor: "sensitive" });
     expect(await level(second.memory_item_id)).toBe("sensitive");
+  });
+
+  it("en gjentakelse som hever raden til special tar den ut av profilen med en gang", async () => {
+    const profile = async (): Promise<string> => (await admin.query("SELECT content FROM memory_profiles WHERE tenant_id = $1 AND space = 'personal'", [TENANT])).rows[0]?.content ?? "";
+    const say = (subject: string, content: string, floor?: "special", stated = true) =>
+      writer.propose(identity, { subject, content, type: "preference", owner_stated: stated, ...(floor ? { sensitivity_floor: floor } : {}) });
+    await say("profil.gjentakelse", "Liker Gjentakelsesord");
+    await say("profil.emne", "Liker Dublettord");
+    await say("profil.sosken", "Liker Grunnord");
+    const sibling = await say("profil.sosken", "Liker Søskenord", undefined, false);
+    expect(sibling.op).toBe("QUARANTINED_CONFLICT");
+    expect(await writer.promoteFromQuarantine(identity, "personal", sibling.memory_item_id)).toBe(true);
+    await compileMemoryProfile(app, TENANT, "personal");
+    for (const word of ["Gjentakelsesord", "Dublettord", "Søskenord"]) expect(await profile()).toContain(word);
+    // samme emne og innhold
+    expect((await say("profil.gjentakelse", "Liker Gjentakelsesord", "special")).op).toBe("NOOP");
+    expect(await profile()).not.toContain("Gjentakelsesord");
+    // samme innhold under et annet emne
+    expect((await say("profil.annet", "Liker Dublettord", "special")).op).toBe("NOOP");
+    expect(await profile()).not.toContain("Dublettord");
+    // gjentatt forslag som allerede er godkjent som eget minne
+    expect((await say("profil.sosken", "Liker Søskenord", "special", false)).op).toBe("NOOP");
+    expect(await profile()).not.toContain("Søskenord");
+    expect(await profile()).toContain("Grunnord");
+  });
+
+  it("gulvet fra kalleren senker aldri det emnet før et bytte tilsier", async () => {
+    const out = await writer.apply(identity, { kind: "conversation", ref: "conv-gulv-begge", trust: "trusted" },
+      { space: "personal", type: "semantic", subject: "utsagn.gulvbegge", content: "Gulvbeggeord ligger her", confidence: 0.9, sensitivity_floor: "sensitive", original_subject: "helse.tilstand" });
+    expect(await level(out.memory_item_id)).toBe("special");
   });
 
   it("en ukjent verdi er ikke et gulv", async () => {

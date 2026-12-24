@@ -9,7 +9,7 @@ import { itemSensitivity, neutralSubject, ownerSupport, ownerTextSupports, type 
  * fra et verktøyresultat/e-post/web), forblir det i karantene og krever manuell godkjenning i dashbordet (regel 7).
  *
  * Alle tre må holde (fail closed ved tvil):
- *   1. eierens melding inneholder en eksplisitt «husk»-intensjon,
+ *   1. eierens melding inneholder en eksplisitt «husk»-intensjon utenfor sitater (sitert tekst og linjer som starter med «>» er andres ord),
  *   2. meldingen er kort (en innlimt e-post/dokument kan ikke «bære» et forslag gjennom automatikken),
  *   3. forslagets innhold er dekket av eierens egne ord (de fleste betydningsbærende ord finnes i meldingen) og er kort.
  * Innhold som modellen har hentet fra en ubetrodd kilde finnes per definisjon ikke i eierens melding og feiler dermed (3).
@@ -25,6 +25,16 @@ const INTENT = /(^|[^\p{L}])(husk|husk\s+at|husk\s+dette|ikke\s+glem|ikke\s+glem
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 /** Styretegn utenom tabulator og linjeskift (skrivelaget avviser dem). */
 const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
+/** Linjer som starter med «>» (sitert tekst i e-post og chat). */
+const QUOTED_LINE = /^[^\S\r\n\u2028\u2029]*>.*$/gmu;
+/**
+ * Tekst i anførselstegn: «…», »…«, “…”, „…“, "…", '…' og ‘…’. Et anførselstegn rett etter en bokstav eller et tall er en apostrof eller et tommetegn, ikke en åpning.
+ * Et uavsluttet «, “ eller " regnes til slutten av meldingen (tvil gir karantene); et enkelt, uavsluttet ' er en apostrof.
+ */
+const QUOTED_SPAN = /«[^»]*(?:»|$)|»[^»«]*«|“[^”]*(?:”|$)|„[^“”]*(?:[“”]|$)|(?<![\p{L}\p{N}])["”][^"”]*(?:["”]|$)|(?<![\p{L}\p{N}])'(?:[^']|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])‘(?:[^’]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}])/gu;
+
+/** Det av meldingen som er eierens egne ord: intensjonen må stå her. */
+const unquoted = (message: string): string => message.replace(UNSEEN, "").replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
 
 /**
  * WP-SECFIX5 (P4a): støttekravet (antall OG andel av betydningsbærende ord, pluss konkrete verdier) bor nå i `@jarvis/memory` (`ownerTextSupports`) og deles med samtaleuttrekkets
@@ -36,21 +46,18 @@ export function ownerStatesMemory(userMessage: string | undefined, subject: stri
   if (typeof userMessage !== "string" || userMessage.trim().length === 0 || userMessage.length > MAX_USER_MESSAGE_CHARS) return false;
   if (typeof content !== "string" || content.trim().length === 0 || content.length > MAX_CONTENT_CHARS) return false;
   if (typeof subject !== "string" || subject.trim().length === 0) return false;
-  if (!INTENT.test(userMessage)) return false;
+  if (!INTENT.test(unquoted(userMessage))) return false;
   return ownerTextSupports(content, userMessage, undefined, { requireAll: turn.tainted !== false });
 }
 
-/** En vanlig merkelapp: bokstaver, sifre, punktum, understrek, bindestrek og mellomrom, pluss tegnene i en e-postadresse eller prosent. */
-const PLAIN_LABEL = /^[\p{L}\p{M}\p{N}._ @+%-]+$/u;
-
 /**
- * Emnet et godkjent forslag lagres under: modellens emne når verdiene i det er eierens (og i en tainted tur også hvert ledd, og emnet er en vanlig
- * merkelapp), ellers en nøytral nøkkel avledet av det LAGREDE innholdet. Et emne lagres og vises sammen med minnet, så det kan ikke bære noe eieren ikke skrev.
+ * Emnet et godkjent forslag lagres under. I en tainted tur (eller med ukjent taint) brukes modellens emne ALDRI: det er en nøytral nøkkel avledet av det
+ * LAGREDE innholdet, så modellen verken kan velge hvilket faktum som overskrives eller sette sammen eierens ord til noe eieren ikke sa. I en ren tur
+ * beholdes modellens emne når verdiene i det er eierens. Emnet lagres og vises sammen med minnet.
  */
 export function ownerStatedSubject(userMessage: string, subject: string, content: string, turn: { tainted?: boolean | undefined } = {}): string {
-  const tainted = turn.tainted !== false;
-  if (tainted && !PLAIN_LABEL.test(subject)) return neutralSubject(content);
-  return ownerSupport(userMessage).field(subject, { words: tainted, strictNumbers: tainted }) ? subject : neutralSubject(content);
+  if (turn.tainted !== false) return neutralSubject(content);
+  return ownerSupport(userMessage).field(subject) ? subject : neutralSubject(content);
 }
 
 /** Eierens melding slik den lagres ordrett: `undefined` når den er tom, lengre enn innholdsgrensen eller bærer en kjent hemmelighet. */
@@ -69,9 +76,9 @@ export interface OwnerStatedMemory {
 /**
  * Det som lagres som betrodd minne, eller `undefined` (da går modellens forslag til karantene, som ethvert annet).
  *
- * I en tainted tur (eller med ukjent taint) lagres ALDRI modellens tekst som betrodd minne: innholdet er eierens egen melding, ordrett. En ren tur
- * lagrer modellens tekst. Av modellens øvrige felt beholdes bare emnet (etter kontrollen over) og typen (et fast sett verdier). Følsomheten regnes
- * også av modellens opprinnelige emne og innhold, så et helse- eller økonomiemne ikke forsvinner når teksten eller emnet byttes.
+ * I en tainted tur (eller med ukjent taint) lagres ALDRI modellens tekst eller emne som betrodd minne: innholdet er eierens egen melding, ordrett, og emnet
+ * avledes av den. En ren tur lagrer modellens tekst og emne (etter kontrollen over). Av modellens øvrige felt beholdes bare typen (et fast sett verdier).
+ * Følsomheten regnes også av modellens opprinnelige emne og innhold, så et helse- eller økonomiemne ikke forsvinner når teksten eller emnet byttes.
  */
 export function ownerStatedMemory(
   userMessage: string | undefined,

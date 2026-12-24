@@ -182,6 +182,14 @@ describe("overstyrt karantene eller avvisning: den gamle teksten er ikke histori
     await expectHidden("kontoret ligger", "Nybygget", "Gamlebygget");
   });
 
+  it("et trukket faktum eieren sier på nytt, ordrett: det er gjeldende igjen, og trukket-merket står fra før", async () => {
+    const first = await stated("verksted.sted", "Verkstedet ligger i Smia");
+    await writer.invalidate(ID, "personal", first.memory_item_id, "owner_negation");
+    expect(await stated("verksted.sted", "Verkstedet ligger i Smia")).toMatchObject({ op: "UPDATE", conflict: false });
+    expect(await rowOf("verksted.sted")).toMatchObject({ status: "active", has_conflict: false });
+    expect((await versionsOf(first.memory_item_id)).map((v) => v.change_kind)).toEqual(["invalidated", "superseded"]);
+  });
+
   it("en senere konflikt på raden henter ikke fram den overstyrte teksten", async () => {
     await suggested("bil.verksted", "Bilen repareres hos Lureri Verksted");
     const before = await rowOf("bil.verksted");

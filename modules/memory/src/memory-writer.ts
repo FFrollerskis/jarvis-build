@@ -193,16 +193,18 @@ export class MemoryWriter {
         console.error(JSON.stringify({ msg: "memory_candidate_apply_failed", subject: candidate.subject, type: candidate.type, error: (failure as Error).message.slice(0, 200) }));
       }
     }
-    // D-386: profilen (alltid-tilstede blokk) rekompileres når et varig faktum ble lagt til/oppdatert/invalidert - billig og
-    // deterministisk; feil her skal aldri velte selve lagringen (nattlig sveip tar det uansett).
-    if (outcomes.some((o) => o.op !== "NOOP" && o.op !== "DROPPED")) {
-      try {
-        await compileMemoryProfile(this.pool, identity.tenant_id, space);
-      } catch (err) {
-        console.error(JSON.stringify({ msg: "memory_profile_compile_failed", error: (err as Error).message.slice(0, 200) }));
-      }
-    }
+    // D-386: profilen (alltid-tilstede blokk) rekompileres når et varig faktum ble lagt til/oppdatert/invalidert.
+    if (outcomes.some((o) => o.op !== "NOOP" && o.op !== "DROPPED")) await this.recompileProfile(identity.tenant_id, space);
     return outcomes;
+  }
+
+  /** Billig og deterministisk; en feil her skal aldri velte selve lagringen (nattlig sveip tar det uansett). */
+  private async recompileProfile(tenantId: string, space: MemorySpace): Promise<void> {
+    try {
+      await compileMemoryProfile(this.pool, tenantId, space);
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "memory_profile_compile_failed", error: (err as Error).message.slice(0, 200) }));
+    }
   }
 
   /** D-386: verbatim ytring som episode (dedupe per sesjon på innholdshash). Vektor skrives forsøksvis; feil velter ikke lagringen. */
@@ -311,7 +313,8 @@ export class MemoryWriter {
     meta: { observedAt?: string; evidenceEpisodeId?: string; reason?: string } = {}
   ): Promise<ApplyOutcome> {
     const space = candidate.space;
-    return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+    let raisedToSpecial = false;
+    const outcome = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client): Promise<ApplyOutcome> => {
       const sourceId = await this.ensureSource(client, identity.tenant_id, source);
       const observedAt = candidate.observed_at ?? meta.observedAt ?? new Date().toISOString();
 
@@ -369,7 +372,7 @@ export class MemoryWriter {
           (r) => r.content.trim().toLowerCase() === wantedContent
         );
         if (dup) {
-          await this.raiseToFloor(client, identity.tenant_id, space, dup.memory_item_id, candidate);
+          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, dup.memory_item_id, candidate);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: dup.memory_item_id, reason: "duplicate_content" } });
           return { op: "NOOP", memory_item_id: dup.memory_item_id } as const;
         }
@@ -403,7 +406,7 @@ export class MemoryWriter {
       const trustedOverride = row.status === "quarantined" && source.trust === "trusted" && candidate.confidence >= CONFIDENCE_MIN_ACTIVE;
       const sameContent = normalized(row.content) === normalized(candidate.content);
       if (row.status !== "invalidated" && sameContent && !trustedOverride) {
-        await this.raiseToFloor(client, identity.tenant_id, space, row.memory_item_id, candidate);
+        raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, row.memory_item_id, candidate);
         await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: row.memory_item_id } });
         return { op: "NOOP", memory_item_id: row.memory_item_id } as const;
       }
@@ -438,7 +441,7 @@ export class MemoryWriter {
         // Samme innhold ligger allerede som søsken (åpent eller godkjent) - ingen ny rad.
         const sibling = siblingRows.find((r) => normalized(r.content) === normalized(candidate.content));
         if (sibling) {
-          await this.raiseToFloor(client, identity.tenant_id, space, sibling.memory_item_id, candidate);
+          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, sibling.memory_item_id, candidate);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: sibling.memory_item_id, reason: "duplicate_proposal" } });
           return { op: "NOOP", memory_item_id: sibling.memory_item_id } as const;
         }
@@ -523,6 +526,9 @@ export class MemoryWriter {
       });
       return { op: "UPDATE", memory_item_id: row.memory_item_id, version: newVersion, conflict } as const;
     });
+    // En gjentakelse som hever raden til `special` tar den ut av profilen; uten dette står teksten der til neste kompilering (NOOP utløser ingen).
+    if (raisedToSpecial) await this.recompileProfile(identity.tenant_id, space);
+    return outcome;
   }
 
   async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string): Promise<ApplyOutcome> {
@@ -719,14 +725,15 @@ export class MemoryWriter {
     return id;
   }
 
-  /** En gjentakelse (ingen ny rad) hever den eksisterende raden til kandidatens gulv. Aldri senking. */
-  private async raiseToFloor(client: pg.PoolClient, tenantId: string, space: MemorySpace, itemId: string, candidate: MemoryCandidate): Promise<void> {
+  /** En gjentakelse (ingen ny rad) hever den eksisterende raden til kandidatens gulv. Aldri senking. `true` når raden nå ble `special`. */
+  private async raiseToFloor(client: pg.PoolClient, tenantId: string, space: MemorySpace, itemId: string, candidate: MemoryCandidate): Promise<boolean> {
     const floor = candidateFloor(space, candidate);
-    if (floor === "normal") return;
-    await client.query(
+    if (floor === "normal") return false;
+    const raised = await client.query(
       "UPDATE memory_items SET sensitivity = $2 WHERE memory_item_id = $1 AND tenant_id = $3 AND sensitivity <> 'special' AND sensitivity <> $2",
       [itemId, floor, tenantId]
     );
+    return floor === "special" && (raised.rowCount ?? 0) > 0;
   }
 
   /**
