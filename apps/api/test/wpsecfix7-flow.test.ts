@@ -428,7 +428,9 @@ describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-pr
     expect(costs[0]!.amount_ore).toBeGreaterThanOrEqual(10);
     const rows = await audit(contract.task_id);
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.payload).toMatchObject({ calls: 1, cost_ore: costs[0]!.amount_ore, aborted: { client_gone: 1 } });
+    expect(rows[0]?.payload).toMatchObject({ calls: 1, cost_ore: costs[0]!.amount_ore });
+    // Kom signalet før reléet hadde fått svarhodene, står avbruddet som avslag i stedet for brutt strøm. Bokført og revidert er det uansett.
+    expect({ ...(rows[0]?.payload as { aborted: object }).aborted, ...(rows[0]?.payload as { refused: object }).refused }).toEqual({ client_gone: 1 });
   }, 200_000);
 
   // SIST i filen: den bytter ut worker, vertstjeneste og proxy.

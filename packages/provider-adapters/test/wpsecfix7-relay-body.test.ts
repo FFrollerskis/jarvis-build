@@ -32,6 +32,7 @@ const reason = (body: unknown): string => {
   const result = sanitizeRelayBody(body);
   return result.ok ? "ok" : result.reason;
 };
+const estimate = (content: unknown[]): number => clean(cliRequest({ messages: [{ role: "user", content }] })).estimatedInputTokens;
 
 describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
   it("beholder modell, meldinger, verktøy (også verktøy-input med ordet source), tenkning, effekt og clear_*", () => {
@@ -70,18 +71,14 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
     expect(reason(cliRequest({ output_config: { effort: 1 } }))).toBe("output_config_invalid");
   });
 
-  const estimate = (content: unknown[]): number => clean(cliRequest({ messages: [{ role: "user", content }] })).estimatedInputTokens;
   const plain = (): number => estimate([{ type: "text", text: "x" }]);
 
-  it("anslaget teller bilder og dokumenter for seg, ikke som tekst", () => {
+  it("anslaget teller bilder for seg, ikke som tekst", () => {
     const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
     const withImage = estimate([{ type: "text", text: "x" }, image]);
     // Bilder regnes med leverandørens tak (4 784 tokens i høy oppløsning), uansett hvor stor base64-strengen er.
     expect(withImage - plain()).toBeGreaterThanOrEqual(4_784);
     expect(withImage - plain()).toBeLessThan(5_000);
-    const doc = { type: "document", source: { type: "base64", media_type: "application/pdf", data: "A".repeat(160_000) } };
-    expect(estimate([doc])).toBeGreaterThan(40_000);
-    expect(estimate([doc])).toBeLessThan(41_000);
   });
 
   it.each([
@@ -110,6 +107,37 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
     const value = clean(cliRequest({ stream: undefined }));
     expect(value.stream).toBe(false);
     expect("stream" in value.body).toBe(false);
+  });
+});
+
+describe("sanitizeRelayBody: PDF (base64-dokument) sendes aldri videre (leverandøren tar betalt per side)", () => {
+  const PDF_DATA = `JVBERi0x${"A".repeat(5_000)}`;
+  const pdf = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: PDF_DATA }, title: "rapport.pdf", ...over });
+  const read = { type: "text", text: "PDF file read: /work/rapport.pdf" };
+  /** Slik den pinnede CLI-en sender en lest PDF: `document` inne i `tool_result`, ved siden av en kort tekst. */
+  const result = (content: unknown[], over: Record<string, unknown> = {}): Record<string, unknown> => ({ type: "tool_result", tool_use_id: "toolu_1", content, ...over });
+  const sent = (content: unknown[]): unknown[] => (clean(cliRequest({ messages: [{ role: "user", content }] })).body["messages"] as Array<{ content: unknown[] }>)[0]!.content;
+  const placeholder = { type: "text", text: expect.stringContaining("PDF utelatt") };
+
+  it("i meldingsinnholdet byttes blokken med en kort tekst, og cache_control beholdes (bygget på nytt)", () => {
+    const [first, second] = sent([pdf({ cache_control: { type: "ephemeral", ttl: "1h" } }), pdf()]);
+    expect(first).toStrictEqual({ ...placeholder, cache_control: { type: "ephemeral" } });
+    expect(second).toStrictEqual(placeholder);
+  });
+
+  it("i tool_result (slik CLI-en sender den) byttes blokken, og resten av resultatet går uendret videre", () => {
+    const [block] = sent([result([read, pdf()], { cache_control: { type: "ephemeral" } })]);
+    expect(block).toStrictEqual({ ...result([read, placeholder]), cache_control: { type: "ephemeral" } });
+  });
+
+  it("ingenting av innholdet finnes i det som sendes, og anslaget avhenger ikke av PDF-ens størrelse", () => {
+    const content = (data: string) => [result([read, pdf({ source: { type: "base64", media_type: "application/pdf", data } })]), pdf({ source: { type: "base64", media_type: "application/pdf", data } })];
+    const body = clean(cliRequest({ messages: [{ role: "user", content: content(PDF_DATA) }] }));
+    expect(JSON.stringify(body.body)).not.toContain("JVBERi0");
+    expect(JSON.stringify(body.body)).not.toContain("base64");
+    const huge = estimate(content("A".repeat(4_000_000)));
+    expect(huge).toBe(estimate(content("A")));
+    expect(huge).toBeLessThan(1_000);
   });
 });
 

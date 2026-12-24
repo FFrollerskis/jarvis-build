@@ -290,6 +290,28 @@ describe("call: videresending", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("et bokført kall frigir reservasjonen sin også mens et annet kall fra samme jobb pågår", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 500 });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    respond = async (req, res) => {
+      if (seen.length === 2) await held;
+      sseOk()(req, res);
+    };
+    // Det første reserverer full utdata (ca. 336 øre), det andre resten; det andre holdes hos leverandøren.
+    const first = await send(r, j);
+    const second = send(r, j);
+    await waitFor(() => seen.length === 2);
+    await drain(first);
+    // Kun 5 øre ble bokført for det første, så det tredje får nesten full utdata igjen mens det andre fortsatt er reservert.
+    await drain(await send(r, j));
+    expect(seen[2]!.body["max_tokens"]).toBeGreaterThan(30_000);
+    release();
+    await drain(await second);
+    expect(seen).toHaveLength(3);
+  });
+
   it("samtidige kall kan ikke passere kalltaket", async () => {
     const r = rig();
     const j = job({ max_calls: 1, budget_ore: 20_000 });
@@ -407,6 +429,21 @@ describe("call: input reserveres konservativt (tekstdokument og verktøy-input e
     await drain(await first);
     expect(seen).toHaveLength(1);
     expect((await rows(j.task_id))[0]!["amount_ore"]).toBeLessThanOrEqual(800);
+  });
+
+  it("en PDF kan ikke passere jobb- eller dagstaket: den sendes aldri, så leverandøren får ingen sider å regne", async () => {
+    // Falsk leverandør som tar betalt per side: får den et PDF-dokument, melder den sidenes tokens (600 sider).
+    respond = (req, res) => sseOk(req.raw.includes("application/pdf") ? 900_000 : 1_000, 100)(req, res);
+    const r = rig();
+    const pdf = { type: "document", source: { type: "base64", media_type: "application/pdf", data: `JVBERi0x${"A".repeat(7_000)}` } };
+    const messages = [{ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [pdf] }, pdf] }];
+    const j = job({ budget_ore: 100, daily_cap_ore: 150 });
+    const replies = await Promise.all([1, 2, 3, 4].map(() => send(r, j, { messages })));
+    for (const reply of replies) if (reply.kind === "response") await drain(reply);
+    const booked = (await rows(j.task_id)).reduce((sum, row) => sum + Number(row["amount_ore"]), 0);
+    expect(booked).toBeGreaterThan(0);
+    expect(booked).toBeLessThanOrEqual(100);
+    expect(seen.every((call) => !call.raw.includes("JVBERi0"))).toBe(true);
   });
 
   it("parallelle kall fra TO jobber deler dagstaket: den andre nektes mens den første er underveis", async () => {

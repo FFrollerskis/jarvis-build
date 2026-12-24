@@ -103,9 +103,11 @@ async function rig(over: Partial<JobModelRelayDeps> = {}, gatewayOver: Partial<G
 const openTicket = (r: Rig, budget = 1_000, task = `task-${Math.random().toString(36).slice(2, 10)}`) => r.relay.open({ task_id: task, identity, budget_ore: budget }).then((s) => ({ ...s, task }));
 
 interface Answer { status: number; headers: IncomingMessage["headers"]; text: string; aborted: boolean }
-function call(port: number, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string | Buffer; signal?: AbortSignal }): Promise<Answer> {
+function call(port: number, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string | Buffer; signal?: AbortSignal; onResponse?: () => void }): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, method: options.method ?? "POST", path: options.path ?? "/v1/messages?beta=true", headers: options.headers ?? {}, agent: false, ...(options.signal ? { signal: options.signal } : {}) }, (res) => {
+      // Svarhodene er mottatt: reléet strømmer (en lukking eller brems fra nå av bryter en strøm, ikke et kall uten svar).
+      options.onResponse?.();
       const chunks: Buffer[] = [];
       let aborted = false;
       res.on("data", (c: Buffer) => chunks.push(c));
@@ -258,6 +260,19 @@ describe("POST /v1/messages", () => {
     }]);
   });
 
+  it("en lest PDF (formen CLI-en sender) går aldri til leverandøren, verken fra meldingsinnholdet eller et verktøyresultat", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    const pdf = { type: "document", source: { type: "base64", media_type: "application/pdf", data: `JVBERi0x${"A".repeat(7_000)}` } };
+    const content = [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "PDF file read" }, pdf], cache_control: { type: "ephemeral" } }, pdf];
+    const answer = await call(r.port, messages(t.ticket, { messages: [{ role: "user", content }] }));
+    expect(answer.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    const sent = JSON.stringify(seen[0]!.body);
+    expect(sent).not.toContain("JVBERi0");
+    expect(sent.match(/PDF utelatt/g)).toHaveLength(2);
+  });
+
   it("ukjente anthropic-beta-navn droppes stille og telles i revisjonen (kun antallet, aldri navnene)", async () => {
     const r = await rig();
     const t = await openTicket(r, 20_000);
@@ -392,8 +407,8 @@ describe("POST /v1/messages", () => {
   it("nødbremsen midt i strømmen kutter svaret", async () => {
     const r = await rig();
     const t = await openTicket(r, 20_000);
-    respond = (res) => { hanging(res); setTimeout(() => { r.brake.on = true; }, 30); };
-    const answer = await call(r.port, messages(t.ticket));
+    respond = hanging;
+    const answer = await call(r.port, { ...messages(t.ticket), onResponse: () => { r.brake.on = true; } });
     expect(answer.aborted).toBe(true);
     await t.close();
     expect((await audits(t.task))[0].payload.aborted).toEqual({ kill_switch_active: 1 });
@@ -403,8 +418,9 @@ describe("POST /v1/messages", () => {
     const r = await rig();
     const t = await openTicket(r, 20_000);
     respond = hanging;
-    const pending = call(r.port, messages(t.ticket));
-    await waitFor(() => seen.length === 1);
+    let streaming = false;
+    const pending = call(r.port, { ...messages(t.ticket), onResponse: () => { streaming = true; } });
+    await waitFor(() => streaming);
     await t.close();
     expect((await pending).aborted).toBe(true);
     expect((await costRows(t.task)).length).toBe(1);
@@ -465,8 +481,9 @@ describe("nedstenging (SIGTERM)", () => {
     const r = await rig();
     const a = await openTicket(r);
     const b = await openTicket(r);
-    const answers = [a, b].map((t) => call(r.port, messages(t.ticket)).catch(() => undefined));
-    await waitFor(() => seen.length === 2);
+    let streaming = 0;
+    const answers = [a, b].map((t) => call(r.port, { ...messages(t.ticket), onResponse: () => { streaming += 1; } }).catch(() => undefined));
+    await waitFor(() => streaming === 2);
     // En jobb som erklærer en kropp den aldri sender ferdig.
     const stuck = connect(r.port, "127.0.0.1", () => stuck.write(`POST /v1/messages HTTP/1.1\r\nhost: x\r\nx-api-key: ${a.ticket}\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{"model"`));
     stuck.on("error", () => undefined);
@@ -507,6 +524,25 @@ describe("nedstenging (SIGTERM)", () => {
     expect((await audits(t.task)).map((row) => row.payload.calls)).toEqual([1]);
     expect((await costRows(t.task)).length).toBe(1);
   });
+
+  it("en bokføring som henger holder ikke nedstengingen til fristen: revisjonen skrives, og shutdown() er ferdig før", async () => {
+    respond = hanging;
+    const r = await rig();
+    const t = await openTicket(r);
+    const pending = call(r.port, messages(t.ticket)).catch(() => undefined);
+    await waitFor(() => seen.length === 1);
+    const booking = holdFirstBooking(r);
+    try {
+      // Ventetiden på pågående kall må være kortere enn fristen i koordinatoren, ellers skrives revisjonsraden aldri før prosessen drepes.
+      expect(await settledWithin(r.relay.shutdown(), JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS)).toBe(true);
+      expect((await audits(t.task)).map((row) => row.payload.calls)).toEqual([1]);
+    } finally {
+      booking.release();
+    }
+    await pending;
+    for (let i = 0; i < 100 && (await costRows(t.task)).length === 0; i += 1) await pause(20);
+    expect((await costRows(t.task)).length).toBe(1);
+  }, 30_000);
 
   it("en tilkobling som har sendt halve hodet holder ikke nedstengingen igjen", async () => {
     const r = await rig();
@@ -552,7 +588,7 @@ describe("nedstenging (SIGTERM)", () => {
     const proc = fakeProcess(order);
     let release!: () => void;
     const closing = new Promise<void>((resolve) => { release = resolve; });
-    installJobModelRelayDrain({ shutdown: async () => { order.push("shutdown"); await closing; order.push("closed"); } }, { proc, stopClaiming: () => order.push("stopClaiming") });
+    installJobModelRelayDrain({ shutdown: async () => { order.push("shutdown"); await closing; order.push("closed"); } }, { stopClaiming: () => { order.push("stopClaiming"); } }, { proc });
     proc.emit("SIGTERM");
     await pause(50);
     expect(order).toEqual(["stopClaiming", "shutdown"]);
@@ -566,7 +602,7 @@ describe("nedstenging (SIGTERM)", () => {
     expect(JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS + 1_500).toBeLessThan(10_000);
     const order: string[] = [];
     const proc = fakeProcess(order);
-    installJobModelRelayDrain({ shutdown: () => new Promise<void>(() => undefined) }, { proc, deadlineMs: 50 });
+    installJobModelRelayDrain({ shutdown: () => new Promise<void>(() => undefined) }, { stopClaiming: () => undefined }, { proc, deadlineMs: 50 });
     proc.emit("SIGTERM");
     await waitFor(() => order.length === 1);
     expect(order).toEqual(["kill:SIGTERM"]);

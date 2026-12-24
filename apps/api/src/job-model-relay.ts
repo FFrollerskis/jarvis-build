@@ -14,7 +14,7 @@ import {
   JOB_RELAY_DEFAULT_MAX_CALLS, JOB_RELAY_DEFAULT_MODEL, JOB_RELAY_PROVIDER, type JobRelayGuards, type JobRelayJob, type ModelGateway, type PricingTable
 } from "@jarvis/model-gateway";
 import { filterRelayBetas, sanitizeRelayBody } from "@jarvis/provider-adapters";
-import { MODEL_RELAY_TICKET_PATTERN, type CodingModelRelay, type CodingModelRelaySession } from "@jarvis/tasks";
+import { MODEL_RELAY_TICKET_PATTERN, type CodingModelRelay, type CodingModelRelaySession, type InProcessWorker } from "@jarvis/tasks";
 import { readBrakeState, type BrakeReader } from "./kill-switch-brake.ts";
 import { parseDailyCapOre } from "./tool-turn-route.ts";
 
@@ -368,15 +368,17 @@ export class JobModelRelay implements CodingModelRelay {
 }
 
 /**
- * SIGTERM/SIGINT (docker stop, ny utrulling): reléet lukkes i den DELTE nedstengingskoordinatoren før prosessen avsluttes. `stopClaiming` kalles først: en ny jobb ville bare blitt avvist (og brukt et forsøk).
- * Returnerer en funksjon som melder det av igjen (tester).
+ * SIGTERM/SIGINT (docker stop, ny utrulling): reléet lukkes i den DELTE nedstengingskoordinatoren før prosessen avsluttes. Jobbkøen (`worker`) slutter å claime først: en ny jobb ville bare blitt avvist
+ * (og brukt et forsøk). Returnerer en funksjon som melder det av igjen (tester).
  */
-export function installJobModelRelayDrain(relay: Pick<JobModelRelay, "shutdown">, options: { stopClaiming?: () => void; proc?: SignalDrainProc; deadlineMs?: number } = {}): () => void {
+export function installJobModelRelayDrain(
+  relay: Pick<JobModelRelay, "shutdown">, worker: Pick<InProcessWorker, "stopClaiming">, options: { proc?: SignalDrainProc; deadlineMs?: number } = {}
+): () => void {
   return registerSignalDrain(
     {
       name: "job_model_relay",
       drain: () => {
-        options.stopClaiming?.();
+        worker.stopClaiming();
         return relay.shutdown();
       },
       deadlineMs: options.deadlineMs ?? JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS

@@ -18,7 +18,7 @@ export interface SanitizedRelayBody {
   model: string;
   maxTokens: number;
   stream: boolean;
-  /** Konservativt anslag til reservasjonen før kallet: tekst som UTF-8-byte/3, bilder med leverandørens tak, base64-dokumenter som lengde/4. */
+  /** Konservativt anslag til reservasjonen før kallet: tekst som UTF-8-byte/3 og bilder med leverandørens tak. Base64-dokumenter (PDF) sendes ikke videre og koster derfor bare teksten som står i stedet. */
   estimatedInputTokens: number;
 }
 
@@ -33,6 +33,10 @@ const MAX_TOOLS = 256;
 const MAX_DEPTH = 8;
 /** Leverandørens tak for ett bilde i høy oppløsning (4 784 tokens), rundet opp: større bilder skaleres ned. */
 const IMAGE_TOKENS = 4_800;
+/**
+ * Står i stedet for et base64-dokument (PDF). Leverandøren tar betalt per side, og sidetallet kan ikke utledes av størrelsen, så en liten fil kunne kostet mange ganger reservasjonen: innholdet sendes aldri videre.
+ */
+const PDF_PLACEHOLDER = "[PDF utelatt: PDF-innhold sendes ikke gjennom modellreléet.]";
 
 type Obj = Record<string, unknown>;
 class Refused extends Error {
@@ -43,7 +47,7 @@ const isObj = (value: unknown): value is Obj => typeof value === "object" && val
 const str = (value: unknown, reason: RelayBodyRefusal): string => (typeof value === "string" ? value : refuse(reason));
 
 /**
- * Fylles under gjennomgangen: `media` er tokens for bilder/dokumenter, `binaryChars` er base64-tegnene som ER talt der (og derfor trekkes fra teksten).
+ * Fylles under gjennomgangen: `media` er tokens for bilder, `binaryChars` er base64-tegnene som ER talt der (og derfor trekkes fra teksten).
  * Andre lange `data`-felt (verktøy-input, tekstdokumenter, redigerte tenkeblokker) er tekst og teller som tekst.
  */
 interface Tally { media: number; binaryChars: number }
@@ -56,9 +60,9 @@ function cacheControl(block: Obj): Obj {
 function source(value: unknown, kind: "image" | "document", tally: Tally, depth: number): Obj {
   if (!isObj(value)) return refuse("source_not_allowed");
   const type = value["type"];
-  if (type === "base64") {
+  if (kind === "image" && type === "base64") {
     const data = str(value["data"], "source_not_allowed");
-    tally.media += kind === "image" ? IMAGE_TOKENS : Math.ceil(data.length / 4);
+    tally.media += IMAGE_TOKENS;
     tally.binaryChars += data.length;
     return { type, media_type: str(value["media_type"], "source_not_allowed"), data };
   }
@@ -82,6 +86,8 @@ function block(value: unknown, allowed: readonly string[], tally: Tally, depth: 
     case "image":
       return { type, source: source(value["source"], "image", tally, depth), ...cacheControl(value) };
     case "document":
+      // PDF (base64): blokken byttes med en kort tekst, i meldingsinnhold og i verktøyresultater. `text`- og `content`-kilder går videre; `url`/`file` nektes under.
+      if (isObj(value["source"]) && value["source"]["type"] === "base64") return { type: "text", text: PDF_PLACEHOLDER, ...cacheControl(value) };
       return {
         type, source: source(value["source"], "document", tally, depth),
         ...(typeof value["title"] === "string" ? { title: value["title"] } : {}), ...(typeof value["context"] === "string" ? { context: value["context"] } : {}),

@@ -31,7 +31,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
    systemctl is-active jarvis-egress-proxy jarvis-job-runner
    sudo journalctl -u jarvis-egress-proxy -n 20 --no-pager     # forventet: «egress_proxy_started» med model_relay true
    ```
-5. Bygg og start worker med BEGGE override-filene (`--build` er nødvendig: et gammelt image kjenner ikke bryteren og overser den stille):
+5. Bygg og start worker med alle override-filene du ellers bruker (legg dem til i begge kommandoene), pluss disse to. `--build` er nødvendig: et gammelt image kjenner ikke bryteren og overser den stille:
    ```
    sudo docker compose --env-file .env -f infra/local/docker-compose.yml -f infra/job-runner/docker-compose.job-runner.yml -f infra/job-runner/docker-compose.model-relay.yml up -d --build worker
    sudo docker compose --env-file .env -f infra/local/docker-compose.yml -f infra/job-runner/docker-compose.job-runner.yml -f infra/job-runner/docker-compose.model-relay.yml logs worker | grep job_model_relay_listening
@@ -39,7 +39,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
    Den siste override-filen publiserer porten KUN på vertens `127.0.0.1` (andre containere i compose-nettet kan nå porten; uten billett får de 401). Uten linjen `job_model_relay_listening` (port og modell) er reléet IKKE på.
 6. Kjør én kodejobb og se at den fullføres, at `coding.model_relay` står i revisjonsloggen og at `cost_events` har rader med jobb-id-en.
 
-**Senere oppdateringer:** bruk ALLE tre compose-filene i hver `up`-kommando (også i oppdateringsprosedyrene for NAS-en, f.eks. `NAS_UPDATE_HF1_HF2.md`), ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
+**Senere oppdateringer:** bruk alle override-filene du ellers bruker, pluss disse to (`docker-compose.job-runner.yml` og `docker-compose.model-relay.yml`), i hver `up`-kommando, også i oppdateringsprosedyrene for NAS-en (f.eks. `NAS_UPDATE_HF1_HF2.md`, som bare nevner grunnfilen). Ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
 
 **Halvveis-tilstander:**
 
@@ -68,7 +68,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 | Maks kall per jobb (standard 40) og maks 4 samtidige | `job_call_limit`, `too_many_in_flight` | |
 | Månedsnivå, Claude-kreditten (`JARVIS_CLAUDE_BUDGET_USD`), ratebegrensning 60/min (DELT med resten av gatewayen; kun kall som sendes videre teller) | `budget_hard_blocked`, `budget_needs_approval`, `claude_budget_closed`, `rate_limited` | |
 | Stopp av worker (`docker stop`, ny utrulling) | pågående kall avbrytes og bokføres med reservasjonen, revisjonsraden skrives, ingen nye jobber claimes, og prosessen er ute innen dockers frist. Kodejobben som ble avbrutt ender som feilet (kodejobber gjenopptas ikke) | hardt drap (SIGKILL, strømbrudd): pågående kall blir ikke bokført |
-| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
+| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
 
 ## 4. Feilkoder
 
@@ -85,7 +85,8 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 
 - **Selvmodifiseringens kodejobber** (`self_modification.propose_code_change`) har i dag `model_budget_ore: 0` og feiler derfor `coding_job_model_budget_zero` så lenge `enforce` er på. Selvendring er frosset i dag (D-397), så det stopper ingenting som kjører; jobbene må få et budsjett i kode før frysen oppheves sammen med reléet (beslutning, ikke gjort i denne pakken). Reparasjonsjobber har budsjett (standard 20 000); delegerte chat-jobber er ikke kodejobber.
 - **Reservasjonene ligger i worker-prosessen** og takene forutsetter ÉN worker: en andre worker-instans ville hatt egne reservasjoner (bokført forbruk deles via `cost_events`), og en omstart midt i et kall uten ryddig nedstenging mister reservasjonen.
-- **Kostnadsanslaget før sending** er konservativt, ikke eksakt: tekst regnes som UTF-8-byte/3, PDF som base64-tegn/4 og hvert bilde som 4 800 tokens. Svært tett tekst (lange hex- eller base64-strenger som tekst) kan bli underestimert; det bokførte tallet kommer uansett fra leverandørens tokenregnskap.
+- **PDF i kodejobber er slått av (`PARTIAL`):** leverandøren tar betalt per side, og sidetallet kan ikke utledes av filstørrelsen, så en liten fil kunne kostet mange ganger reservasjonen. Reléet sender derfor ikke base64-dokumenter: blokken (også inne i et verktøyresultat) byttes med teksten «[PDF utelatt: PDF-innhold sendes ikke gjennom modellreléet.]», og agenten får ikke innholdet. Tekst- og innholdsdokumenter og bilder går som før. Slås på igjen først når reservasjonen regner per side. Gjelder kun med `enforce`.
+- **Kostnadsanslaget før sending** er konservativt, ikke eksakt: tekst regnes som UTF-8-byte/3 og hvert bilde som 4 800 tokens. Svært tett tekst (lange hex- eller base64-strenger som tekst) kan bli underestimert; det bokførte tallet kommer uansett fra leverandørens tokenregnskap.
 - **Bokføring ved brudd:** kun feil som beviselig kom før noe ble sendt (navneoppslag, tilkobling, TLS-håndtrykk) gir 0 øre; brudd, frist eller ugyldig svar etter det bokfører reservasjonen (aldri for lite). Går jobben før videresending, sendes og bokføres ingenting; etter komplett svar bokføres det faktiske forbruket.
 - **`anthropic-beta`:** kun betaene den pinnede CLI-en sender videresendes (`RELAY_BETA_ALLOWLIST` i `packages/provider-adapters/src/anthropic.ts`); ukjente droppes stille og telles i revisjonen (`betas_dropped`). Noen betaer endrer pris, så listen utvides kun etter vurdering.
 - `NOT VERIFIED`: ekte leverandør (også prisradene), ekte Docker, brannmur og systemd på NAS, override-filens portpublisering, om en ny Claude Code-versjon holder seg innenfor tillatelseslistene. Etter en oppgradering av jobb-imaget: kjør én jobb; `body_*`-avslag i worker-loggen betyr at et nytt felt må vurderes (`packages/provider-adapters/src/anthropic-relay.ts`), og `betas_dropped` over 0 i revisjonen at CLI-en sender en ny beta.
