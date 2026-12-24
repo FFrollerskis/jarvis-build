@@ -69,7 +69,8 @@ function harness(options: { cloud?: boolean; local?: boolean; guard?: boolean; c
       if (row) row.restricted = true;
       return row !== undefined;
     },
-    history: async () => rows
+    // Samme form som den ekte historikken (med message_id), ellers regnes hver rad som «bak grensen» og testene av skyvarianten sier ingenting.
+    history: async () => rows.map((r) => ({ message_id: r.id, role: r.role, content: r.content, restricted: r.restricted }))
   } as unknown as ConversationDeps["messages"];
   const context = { build: async () => ({ history: rows.map((r) => ({ message_id: r.id, role: r.role, content: r.content, restricted: r.restricted })), open_tasks: [] }) } as unknown as ConversationDeps["context"];
   const engine = new ConversationEngine({
@@ -83,6 +84,7 @@ function harness(options: { cloud?: boolean; local?: boolean; guard?: boolean; c
   return {
     engine, rows, trace,
     cloudCalls: () => callsTo(CLOUD),
+    cloudToolCalls: () => adapters.filter((a) => CLOUD.includes(a.adapter.name)).reduce((n, a) => n + a.calls.filter((c) => c.tools !== undefined).length, 0),
     localCalls: () => callsTo(["local_llm"]),
     suppressed: () => trace.spans.filter((s) => s.kind === "council_suppressed").map((s) => s.name)
   };
@@ -217,7 +219,8 @@ describe("automatisk utløst råd uten svarende medlemmer: vanlig samtale, aldri
     // Kontroll: uten låsen går verktøyturen til skyen uten den følsomme historikken (Q-51 D).
     const open = harness({ cloud: true, prior, deps });
     await open.engine.handle(identity, HIGH_IMPACT_PR);
-    expect(open.cloudCalls()).toBeGreaterThan(0);
+    // Verktøykall til skyen, ikke bare rådsrunden: den alene oppfyller ikke kontrollen.
+    expect(open.cloudToolCalls()).toBeGreaterThan(0);
     const h = harness({ cloud: true, prior, deps: { ...deps, councilProposals: proposals } });
     const reply = await h.engine.handle(identity, HIGH_IMPACT_PR);
     expect(reply.routed).toBe("model");
