@@ -230,11 +230,14 @@ function formFindings(text: string, span: SecretSpan): SecretSpan[] {
     .map((found) => ({ ...found, start: span.start + found.start, end: span.start + window.slice(0, found.end).trimEnd().length }));
 }
 
-/** Et navnefunn som ikke ser ut som en hemmelighet forkastes, men ikke når det dekker et formbasert funn: da beholdes hele verdien. */
+/**
+ * Formbaserte funn som starter i et navnefunn tas alltid med: navnefunnet stopper ved første blank, så et gruppert kortnummer fortsetter etter det (overlapp slås sammen). Et navnefunn som ikke ser ut som en hemmelighet forkastes,
+ * men ikke når det dekker et slikt funn: da beholdes hele verdien.
+ */
 function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
-  if (keptSpan(text, span)) return [span];
+  if (!HEURISTIC_KINDS.includes(span.kind)) return [span];
   const forms = formFindings(text, span);
-  return forms.length === 0 ? [] : [span, ...forms];
+  return forms.length > 0 || keptSpan(text, span) ? [span, ...forms] : [];
 }
 
 function redactText(text: string): string {

@@ -35,9 +35,13 @@ Gjelder alle klasse D-verktøy med målkontroll (bl.a. `delete_branch`, `delete_
 * Verdien av verktøyets egen credential (også URL- og base64-kodet, med små heksadesimaler i URL-kodingen og med escapet skråstrek, og delene av sammensatte verdier) fjernes ved transportgrensen: svar, forhåndssjekk, ledger, revisjon, varsel, helse og feiltekst. Markør: `[REDACTED:connector_credential]`. Verdien brukes kun i minnet.
 * Verdien finnes også når leverandøren har lagt inn NUL-tegn, klippet den (minst 12 tegn av starten eller slutten) eller pakket den i base64 sammen med annet (f.eks. `Basic`-headeren). For en verdi på JWT-form teller en klippet start først når den når inn i signaturen, fordi søskentokener deler hode og ofte starten av innholdet.
 * For en databaseadresse (`postgres://`/`postgresql://`) fjernes bare passordet (også som `password`/`sslpassword` i spørrestrengen) og hele adressen; databasenavn og øvrige spørreverdier står, så `terminate_backend` får riktig navn.
-* Fritekstfelter (tittel, tekst, kommentar, beskrivelse, navn ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres **og** før de returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det, fordi de sammenlignes og skrives tilbake eksakt. De rent navnebaserte funnene (`NAVN: verdi`, uttalt passord) gjelder her bare verdier som ser ut som en hemmelighet (minst 12 tegn, bokstaver og sifre/symboler, ikke e-post, ord eller tidspunkt), så vanlig tekst som «Author: …» står urørt. Inneholder en slik verdi et formbasert funn (f.eks. et kortnummer), redigeres den likevel. Skanneren som logger og minne bruker, er uendret.
+* Fritekstfelter (tittel, tekst, kommentar, beskrivelse, navn ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres **og** før de returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det, fordi de sammenlignes og skrives tilbake eksakt. De rent navnebaserte funnene (`NAVN: verdi`, uttalt passord) gjelder her bare verdier som ser ut som en hemmelighet (minst 12 tegn, bokstaver og sifre/symboler, ikke e-post, ord eller tidspunkt), så vanlig tekst som «Author: …» står urørt. Begynner et formbasert funn (f.eks. et kortnummer) i en slik verdi, redigeres verdien likevel, og funnet tas med i sin helhet også når det fortsetter etter verdien (grupper med mellomrom). Treffene i skanneren som logger og minne bruker, er uendret.
 * Gjenoppretting skriver **aldri** en markør tilbake: Cloudflare-strategiene, `github:delete_branch` og `docker:redeploy_container` svarer `FAILED` med `snapshot_contains_redaction_marker`, og en klasse C-rollbackplan med markør merkes `complete: false`. Rett da for hånd hos leverandøren.
 * En handling som **overskriver** innhold (`update`, `edit`, `patch`, `replace`, `set`, `upsert`, `rename` i navnet, `growth_gbp.reply_to_review`, og `dropbox.upload_file` med `overwrite: true`) avslås med `redaction_marker_in_overwrite` når parametrene inneholder `[REDACTED:`. Avslaget kommer etter policy og før forhåndssjekk, ledger og mutasjon; eier/modell får en norsk forklaring og skal ikke prøve igjen. Send, opprett og varsel berøres ikke. En test i `apps/api` feiler når en ny handling med et slikt verb ikke er dekket eller begrunnet unntatt.
+
+### R5: skanneren bruker lineær tid på lange tekster
+
+Gatewayen kjører den felles skanneren på leverandørenes fritekst, så kjøretiden må vokse lineært med lengden. Fire eldre regler gjorde ikke det (printf-plassholder i en autorisasjonsverdi, miljøvariabel med KEY i navnet, uttalt kode og søket etter nøkkelslutt i sammenslåtte søskenfelter). De er skrevet om uten å endre hva som treffes (gammel og ny kode sammenlignet på tilfeldige og realistiske inndata uten avvik). Målt CPU-tid ved 240 000 tegn gikk fra 1–68 sekunder til under 0,1 sekund.
 
 ## 2. Eierhandlinger
 
@@ -56,6 +60,8 @@ Ingen nye. Pakken følger den vanlige oppdateringen (ingen migrasjon). `JARVIS_T
 9. Klasse B-skrivinger uten idempotens (f.eks. `github.create_issue`, varsler) kan fortsatt prøves på nytt etter 5xx. Slack `ok:false` med `internal_error`/`fatal_error` og MCP-feil i et 200-svar står fortsatt som mislykket. Det gamle `slack.notify` (`slack_error_<kode>`) degraderer helsen også ved avslag som `channel_not_found`.
 10. Avbrudd **før** virkning står bevisst som ukjent utfall (D-392). To nøkler med identisk innhold i Cloudflare gir én virkning (innholds-idempotens). Kompensasjon for `create_issue`/`create_pr` lukker, den sletter ikke.
 11. Hele leverandørobjekter i før-/etter-tilstand er ikke slanket.
+12. Resten av et gruppert nummer etter en navnebasert verdi tas bare med av gatewayens redigering; den felles skanneren (logger, minne, revisjon) er uendret på dette punktet.
+13. Kjøretiden i skanneren er målt (empirisk for de prøvde formene), ikke bevist for alle inndata.
 
 ## 4. NOT VERIFIED
 
@@ -74,4 +80,5 @@ Reverter fletten; ingen skjema- eller datamigrasjon. `unverified`-rader og avtry
 * Transportkartet (hver ekte transport mot en leverandør som svarer 503 på mutasjonen): `modules/tool-gateway/test/wpsecfix12-5xx-transport-map.test.ts`.
 * Gjenoppretting: `modules/incidents/test/wpsecfix12-recovery-markers.test.ts`.
 * Lineær tid på lange verdier og store vedlegg (uten database): `modules/tool-gateway/test/wpsecfix12-redaction-scale.test.ts`.
+* Lineær tid i den felles skanneren og uendrede treff i de omskrevne reglene: `modules/core/test/wpsecfix12-scan-scaling.test.ts`.
 * Connector-kontrakten gjennom broen: `modules/connector-sdk/test/real-transport/{github,cloudflare}.real.contract.test.ts` (festede avvik bare redusert).

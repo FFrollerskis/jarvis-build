@@ -432,6 +432,25 @@ describe("R4: heuristiske funn i fritekst", () => {
     expect(redact(text)).toBe(text);
   });
 
+  // Et navnefunn som beholdes, stopper ved første blank: resten av det grupperte nummeret (eller en kode) hører med.
+  it.each([
+    [`password=Kundekort-${CARD.join(" ")}`, "password=[REDACTED:named_secret]"],
+    [`password=Kundekort-${CARD.join(" ")} takk`, "password=[REDACTED:named_secret] takk"],
+    [`passord er Kundekort-${CARD.join(" ")}.`, "passord er [REDACTED:spoken_password]."],
+    [`A_KEY=Kundekort-${CARD.join(" ")}`, "A_KEY=[REDACTED:named_secret]"]
+  ])("et nummer som fortsetter etter en beholdt verdi tas med: %s", (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+
+  it.each([
+    [`password=Kundekort-4111 1111 1111 1112`, "password=[REDACTED:named_secret] 1111 1111 1112"],
+    [`password=${SECRET} 1234 5678`, "password=[REDACTED:named_secret] 1234 5678"],
+    [`password=${SECRET} ${CARD.join(" ")}`, "password=[REDACTED:named_secret] [REDACTED:card_number]"],
+    [`password=${SECRET} 24.12.2026 kl 10`, "password=[REDACTED:named_secret] 24.12.2026 kl 10"]
+  ])("tall etter en beholdt verdi som ikke er et funn i den, står: %s", (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+
   it("et funn etter verdien beholder ikke det navnebaserte funnet", () => {
     expect(redact(`Password: required, kort ${CARD.join("")}`)).toBe("Password: required, kort [REDACTED:card_number]");
   });
