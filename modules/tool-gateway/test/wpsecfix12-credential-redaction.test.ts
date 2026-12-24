@@ -173,6 +173,26 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect(leaked(await auditRows(t.tool))).toEqual([]);
   });
 
+  it("NUL-tegn inne i verdien omgår ikke redigeringen, verken i en feil (NUL fjernes senere) eller i `data`", async () => {
+    const split = `${CANARY.slice(0, 7)}\u0000${CANARY.slice(7)}`;
+    const t = setup(() => ({
+      invoke: async (action) => {
+        if (action === "check") return { data: vendorRecord() };
+        throw new Error(`vendor_api_error_403:denied for ${split}`);
+      }
+    }));
+    expect(await t.gateway.execute(t.request())).toEqual({ ok: false, reason: `tool_failed:vendor_api_error_403:denied for ${MARKER}` });
+    expect(leaked(t.gateway.health.get(t.tool))).toEqual([]);
+    expect(leaked(await ledger(t.tool))).toEqual([]);
+    expect(leaked(await auditRows(t.tool))).toEqual([]);
+
+    const u = setup(() => ({ invoke: async (action) => (action === "check" ? { data: { id: "1" } } : { data: { id: "1", content: split } }) }), { notification_summary: () => "ok" });
+    expect(await u.gateway.execute(u.request())).toMatchObject({ ok: true, data: { content: MARKER } });
+    // En tekst uten verdien endres ikke (NUL-en står).
+    const guarded = guardTransport({ invoke: async () => ({ data: { keep: "a\u0000b", [`n\u0000${CANARY}`]: 1 } }) }, [CANARY]);
+    expect((await guarded.invoke("a", {}, "c", {} as never)).data).toEqual({ keep: "a\u0000b", [`n${MARKER}`]: 1 });
+  });
+
   it("feil i forhåndssjekken og i årsakskjeden redigeres; en feil uten verdien er urørt", async () => {
     const cause = new Error(`ECONNRESET ${CANARY}`);
     const thrown = new TypeError(`fetch failed ${CANARY}`, { cause });

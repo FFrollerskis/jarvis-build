@@ -50,8 +50,14 @@ export function credentialLiterals(ref: string, value: string, internalRefs?: Re
   return [...new Set(forms)].filter((form) => form.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
 }
 
-const withoutLiterals = (text: string, literals: readonly string[]): string =>
-  literals.reduce((out, literal) => (out.includes(literal) ? out.split(literal).join(CREDENTIAL_MARKER) : out), text);
+const NUL = "\u0000";
+
+/** Sammenligningen skjer uten NUL: gatewayen fjerner NUL fra feiltekster etterpå (Postgres avviser dem), og verdien ville ellers bli sammenhengende igjen. En tekst uten treff står urørt. */
+function withoutLiterals(text: string, literals: readonly string[]): string {
+  const plain = text.includes(NUL) ? text.split(NUL).join("") : text;
+  const out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), plain);
+  return out === plain ? text : out;
+}
 
 /** Går gjennom JSON og bytter tekster; det samme objektet tilbake når ingenting er endret. */
 function mapText(value: JsonValue, leaf: (text: string, freeText: boolean) => string, key: (name: string) => string, freeText: boolean, depth: number): JsonValue {
