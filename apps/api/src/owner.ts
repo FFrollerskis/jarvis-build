@@ -1,4 +1,4 @@
-import { type OwnerConfig, describeOwnerConfigError, loadOwnerConfig, ownerTenantsFromEnv } from "@jarvis/contracts";
+import { type IdentityContext, type OwnerConfig, describeOwnerConfigError, loadOwnerConfig, ownerTenantsFromEnv } from "@jarvis/contracts";
 
 /**
  * Remediering del 2 (JARVIS-065): prosess-inngang for den ENE eier-identiteten. Ugyldig/manglende konfig
@@ -11,6 +11,11 @@ export function ownerConfigOrExit(env: Record<string, string | undefined> = proc
     console.error(JSON.stringify({ msg: "owner_config_invalid_refusing_to_start", detail: describeOwnerConfigError(err) }));
     process.exit(1);
   }
+}
+
+/** Driftslinjene i den daglige briefen (planleggeren og Claude-kreditten) er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant. */
+export function ownerBriefReader(owner: OwnerConfig): (identity: IdentityContext) => boolean {
+  return (identity) => identity.person_id === owner.owner_person_id && identity.tenant_id === owner.tenant_id && identity.delegation_id === undefined;
 }
 
 /**
