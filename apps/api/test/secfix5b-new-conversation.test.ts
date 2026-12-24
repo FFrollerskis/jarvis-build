@@ -41,7 +41,7 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
-  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart"];
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -326,12 +326,35 @@ describe("veiene gammelt innhold kunne nå modellen: kontekst, uttrekk og verkt�
     const id = identityOf("s-recent");
     const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
     await runTurn(id, "prosjektet Granholt har frist fredag", [], { ingestSeen });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
     await runTurn(id, "ny samtale", [], { ingestSeen });
     await runTurn(id, "hva gjør vi med den?", [], { ingestSeen });
     await vi.waitFor(() => expect(ingestSeen).toHaveLength(2));
     const turns = JSON.stringify(ingestSeen[1]!.opts?.recent_turns ?? []);
     expect(turns).not.toContain("Granholt");
     expect((ingestSeen[1]!.opts?.recent_turns ?? []).map((t) => t.content)).toEqual([NEW_CONVERSATION_STARTED]);
+  }, 60_000);
+
+  it("recent_turns er turene FØR meldingen, også når svaret er lagret før historikken leses", async () => {
+    const id = identityOf("s-recent-late");
+    await runTurn(id, "prosjektet Granholt har frist fredag");
+    let replySaved!: () => void;
+    const replied = new Promise<void>((resolve) => { replySaved = resolve; });
+    class LateRecentTurns extends MessageStore {
+      override async save(...args: Parameters<MessageStore["save"]>) {
+        const saved = await super.save(...args);
+        if (args[1] === "assistant") replySaved();
+        return saved;
+      }
+      override async history(identity: IdentityContext, limit = 20, opts: { acrossReset?: boolean } = {}) {
+        if (limit < 20) await replied; // bare uttrekkets «siste turer» ber om færre enn 20
+        return super.history(identity, limit, opts);
+      }
+    }
+    const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
+    await runTurn(id, "hva gjør vi med den?", [], { ingestSeen, messages: new LateRecentTurns(app) });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
+    expect((ingestSeen[0]!.opts?.recent_turns ?? []).map((t) => t.content)).toEqual(["prosjektet Granholt har frist fredag", "ferdig"]);
   }, 60_000);
 
   it("verktøyutvalgets «tidligere eiermeldinger» er kun fra etter grensen (kontroll: uten grense følger de med)", async () => {

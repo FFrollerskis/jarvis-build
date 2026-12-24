@@ -407,12 +407,14 @@ export class ConversationEngine {
   }
 
   /** D-386: de siste turene FØR meldingen som nettopp ble lagret (ekskluderer selve meldingen). Fail-soft: tom liste ved feil. */
-  private async recentTurnsBefore(identity: IdentityContext, currentText: string): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
+  private async recentTurnsBefore(identity: IdentityContext, currentText: string, userMessageId: string): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
     try {
       const history = await this.deps.messages.history(identity, 6);
       const rows = history.filter((m) => m.role === "user" || m.role === "assistant");
       const last = rows[rows.length - 1];
-      const withoutCurrent = last && last.role === "user" && last.content === currentText ? rows.slice(0, -1) : rows;
+      // Lesingen går parallelt med modellkallet og kan komme etter at svaret er lagret: kutt ved meldingens egen id. Uten treff (lager uten id) droppes en siste rad med samme tekst.
+      const at = rows.findIndex((m) => m.message_id === userMessageId);
+      const withoutCurrent = at !== -1 ? rows.slice(0, at) : last && last.role === "user" && last.content === currentText ? rows.slice(0, -1) : rows;
       // Rutemerknadene Jarvis selv la bak svar (D-447, dagstak, Q-51 D) er til eieren og sendes aldri til en modell; uten stripping låste merknadene selv minneuttrekket lokalt (gjennomgang av WP-A, D-451).
       // WP-N1: med vakten på sendes ikke merkede rader (lokale svar fra låste turer) videre som kontekst til minneuttrekket. Uten vakten er listen uendret.
       const recent = withoutCurrent.slice(-4);
@@ -466,7 +468,7 @@ export class ConversationEngine {
     // De siste turene FØR denne meldingen sendes med som DATA, så «han»/«det»/svar på Charlies spørsmål kan tolkes.
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
       const pasted = looksLikePastedContent(text);
-      const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text);
+      const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
       // WP-SECFIX5b: radene bak «ny samtale» sendes ikke til uttrekket, men nivået deres følger med (`boundaryFloor`).
       Promise.all([recentTurns, this.boundaryFloor(identity, userMessageId)])
         // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
