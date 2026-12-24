@@ -19,6 +19,7 @@ import type { CredentialSource } from "./per-org-credentials.ts";
 import { createVaultFirstConfigReader, readEnvConfig, type ConfigReader, type VaultFirstConfigReader } from "./oauth-client-config.ts";
 import { GithubRateLimitedError, GithubRateLimitController } from "./github-rate-limit-controller.ts";
 import { abortableSleep, throwIfAborted } from "./call-signal.ts";
+import { withoutMutationEffect } from "./transport-errors.ts";
 
 import { redactForLog } from "@jarvis/core";
 /**
@@ -2170,7 +2171,8 @@ export class GithubTransport implements ToolTransport {
           // "verifiser ekte tilstand, ikke gjett fra feiltekst"-prinsipp som
           // create_branch/create_pr sin 422-håndtering over.
           if (err instanceof GithubApiError && err.httpStatus === 405) {
-            const recheck = await githubFetch(`${base}/pulls/${encodeURIComponent(prNumber)}`, { headers });
+            // WP-SECFIX12: PUT-en er AVVIST (405), så en feil i den nye lesingen er ikke et ukjent utfall.
+            const recheck = await withoutMutationEffect(() => githubFetch(`${base}/pulls/${encodeURIComponent(prNumber)}`, { headers }));
             const pr = (await recheck.json()) as { merged?: boolean; merge_commit_sha?: string | null };
             if (pr.merged === true && pr.merge_commit_sha) {
               return { external_id: pr.merge_commit_sha, data: { sha: pr.merge_commit_sha, merged: true, message: "already_merged_verified_on_reread" } };

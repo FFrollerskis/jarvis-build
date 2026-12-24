@@ -15,7 +15,10 @@ import { UnsafeVendorUrlError } from "./url-safety.ts";
  *    Alle ANDRE `UnsafeVendorUrlError` (ugyldig/utrygg URL) kastes FØR sending og er fortsatt «aldri sendt».
  *  - en feil som BÆRER en 2xx-`httpStatus` (`ControlTargetHttpError`/`CloudflareApiError`: «200, men kroppen var ikke JSON / ikke `success`»): leverandøren sa ja, transporten godtok ikke svaret.
  *  - en `SyntaxError` fra JSON-parsing (`await response.json()` på et 2xx-svar med uparserbar kropp).
- * Ikke dekket (se runbook §3): en transport som selv omskriver en nettverksfeil til en ny `Error` UTEN `cause`/`code` (feilformen er da usynlig her), HTTP 5xx-svar, og en `SyntaxError` som
+ *
+ * WP-SECFIX12: en HTTP 5xx på SELVE mutasjonen er også ukjent utfall (leverandøren kan ha utført den før den svarte feil) - se `mutationServerErrorStatus`. En 5xx fra en forlesing (`withoutMutationEffect`) eller fra
+ * innlogging/token-henting er det ikke: mutasjonen ble aldri sendt.
+ * Ikke dekket (se runbook §3): en transport som selv omskriver en nettverksfeil til en ny `Error` UTEN `cause`/`code` (feilformen er da usynlig her), og en `SyntaxError` som
  * kastes av en transport som JSON-parser modellstyrt inndata FØR sending (gir `unverified` i stedet for `failed` - konservativ retning, krever avstemming/ny nøkkel).
  */
 const PRE_SEND_CODES: ReadonlySet<string> = new Set([
@@ -34,7 +37,10 @@ const UNEXPECTED_REDIRECT_MESSAGE = /^unsafe_vendor_url:unexpected_redirect_/;
 const JSON_SYNTAX_MESSAGE = /JSON/i;
 const MAX_DEPTH = 5;
 
-interface ErrorNode { name?: unknown; code?: unknown; message?: unknown; cause?: unknown; errors?: unknown; httpStatus?: unknown }
+/** Merke på en feil fra et kall som ikke har utført mutasjonen. Modulprivat: kun `withoutMutationEffect` setter det. */
+const NO_MUTATION_EFFECT = Symbol("jarvis.tool_gateway.no_mutation_effect");
+
+interface ErrorNode { name?: unknown; code?: unknown; message?: unknown; cause?: unknown; errors?: unknown; httpStatus?: unknown; noMutationEffect?: boolean; [NO_MUTATION_EFFECT]?: boolean }
 
 /** Feilen og dens `cause`-kjede (og `AggregateError.errors`), begrenset i dybde. Kaster aldri (en getter som kaster gir en tom node). */
 function nodesOf(err: unknown): ErrorNode[] {
@@ -44,7 +50,7 @@ function nodesOf(err: unknown): ErrorNode[] {
     const node: ErrorNode = {};
     try {
       const raw = value as ErrorNode;
-      node.name = raw.name; node.code = raw.code; node.message = raw.message; node.httpStatus = raw.httpStatus;
+      node.name = raw.name; node.code = raw.code; node.message = raw.message; node.httpStatus = raw.httpStatus; node.noMutationEffect = raw[NO_MUTATION_EFFECT] === true;
     } catch { /* en kastende getter gir en tom node */ }
     out.push(node);
     try {
@@ -110,6 +116,45 @@ export function isProvenPreSendTransportError(err: unknown): boolean {
     const code = codeOf(node);
     return code !== undefined && (PRE_SEND_CODES.has(code) || PRE_SEND_CODE_PREFIXES.some((prefix) => code.startsWith(prefix)));
   });
+}
+
+/**
+ * Kjører et kall som IKKE er selve mutasjonen (en forlesing før skrivingen, eller en ny lesing etter at leverandøren har avvist den) og merker en feil derfra, så en 5xx herfra ikke leses som «mutasjonen kan ha skjedd».
+ * Feilen kastes videre uendret ellers. Lar den seg ikke merke (frosset objekt), er den umerket = konservativt (ukjent utfall).
+ */
+export async function withoutMutationEffect<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (typeof err === "object" && err !== null) {
+      try { Object.defineProperty(err, NO_MUTATION_EFFECT, { value: true }); } catch { /* frosset: forblir umerket */ }
+    }
+    throw err;
+  }
+}
+
+/** `<leverandør>_error_<status>` i meldingens kodedel (før første `:`). */
+const ERROR_STATUS_CODE = /_error_(\d{3})$/;
+/** Innlogging/token-henting feilet: selve kallet ble aldri sendt (`google_auth_failed_503`, `infisical_login_failed_503`, `..._token_failed_503`). */
+const CREDENTIAL_STEP_CODE = /_(?:auth|login|token)_failed_\d{3}$/;
+const codeSegment = (node: ErrorNode): string => (messageOf(node) ?? "").split(":", 1)[0]!;
+
+/** Statusen leverandøren svarte med, når feilen bærer den: strukturert `httpStatus` (langs `cause`-kjeden) går foran koden i meldingen. `null` = feilen sier ingen status. */
+export function vendorHttpStatus(err: unknown): number | null {
+  const nodes = nodesOf(err);
+  for (const node of nodes) if (typeof node.httpStatus === "number") return node.httpStatus;
+  for (const node of nodes) {
+    const match = ERROR_STATUS_CODE.exec(codeSegment(node));
+    if (match !== null) return Number(match[1]);
+  }
+  return null;
+}
+
+/** 5xx på SELVE mutasjonen: leverandøren svarte, men kan ha utført den. `null` for forlesinger (`withoutMutationEffect`), innlogging/token (før sending) og alt utenfor 500-599. */
+export function mutationServerErrorStatus(err: unknown): number | null {
+  if (nodesOf(err).some((node) => node.noMutationEffect === true || CREDENTIAL_STEP_CODE.test(codeSegment(node)))) return null;
+  const status = vendorHttpStatus(err);
+  return status !== null && status >= 500 && status <= 599 ? status : null;
 }
 
 /** Kort, fast etikett for hvilken type transportfeil det var (aldri feilteksten): brukes i årsakskoden `outcome_unknown:transport_<kind>`. `redirect`/`response` = leverandøren SVARTE (3xx / uforståelig 2xx). */

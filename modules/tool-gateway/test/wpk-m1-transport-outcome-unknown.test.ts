@@ -460,8 +460,10 @@ describe("LOW 1: KJENT GRENSE (runbook §3 «ikke dekket») - festet så en sene
     expect(r.row.status).toBe("failed");
     expect(vendor.requests).toHaveLength(2);
   }, 30_000);
+});
 
-  it("HTTP 5xx-svar på en mutasjon forblir `failed` (leverandøren svarte; en 5xx kan bety både «utført» og «ikke behandlet»): replayet sender på nytt (2 POST)", async () => {
+describe("WP-SECFIX12: HTTP 5xx-svar på en ikke-idempotent klasse C/D-mutasjon er ukjent utfall (tidligere en dokumentert grense)", () => {
+  it("leverandøren svarer 502 på POST-en: én POST, `unverified`, replay blokkert (en 5xx kan bety «utført»)", async () => {
     const vendor = await startVendor((_req, res) => { res.writeHead(502); res.end(); });
     const r = await runTwiceReal({
       cls: "C",
@@ -470,7 +472,9 @@ describe("LOW 1: KJENT GRENSE (runbook §3 «ikke dekket») - festet så en sene
         if (!res.ok) throw new Error(`vendor_error_${res.status}`);
       }
     });
-    expect(r.row.status).toBe("failed");
-    expect(vendor.requests).toHaveLength(2);
+    expect(r.first).toEqual({ ok: false, reason: "tool_failed:outcome_unknown:http_502" });
+    expect(r.row.status).toBe("unverified");
+    expect(r.replay).toEqual(UNKNOWN_REPLAY);
+    expect(vendor.requests).toHaveLength(1);
   }, 30_000);
 });
