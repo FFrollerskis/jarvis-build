@@ -336,7 +336,12 @@ describe("R4: heuristiske funn i fritekst", () => {
     "Password: required",
     "Husk passord er viktig",
     "Authorized by: Kari-Anne Johansen",
-    "Set password: process.env.DB_PASSWORD"
+    "Set password: process.env.DB_PASSWORD",
+    // Kort blandet verdi (under 12 tegn), tall med skilletegn, og ord der skilletegnet etterpå ikke hører til verdien.
+    "PASSWORD=Ab1!x9 i dag",
+    "token: 1500-000-000-000",
+    "Authentication: configuration-managed.",
+    "Auth: (se-dokumentasjonen)"
   ])("vanlig tekst er uendret: %s", (text) => {
     expect(redact(text)).toBe(text);
   });

@@ -162,7 +162,8 @@ const TIMESTAMPLIKE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:
 function looksLikeSecret(found: string): boolean {
   // Setningstegn etter verdien («… er X.») hører ikke til den.
   const value = found.replace(/^[([{<]+/, "").replace(/[.,;:)\]}>]+$/, "");
-  return value.length >= MIN_HEURISTIC_CHARS && /\p{L}/u.test(value) && /[^\p{L}\s]/u.test(value) && !EMAIL.test(value) && !WORDLIKE.test(value) && !TIMESTAMPLIKE.test(value);
+  // Kun bokstaver (med skilletegn) fanges av `WORDLIKE`; skannerens verdier har aldri blanktegn.
+  return value.length >= MIN_HEURISTIC_CHARS && /\p{L}/u.test(value) && !EMAIL.test(value) && !WORDLIKE.test(value) && !TIMESTAMPLIKE.test(value);
 }
 
 function keptSpan(text: string, span: SecretSpan): boolean {

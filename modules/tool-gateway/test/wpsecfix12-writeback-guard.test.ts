@@ -110,7 +110,7 @@ describe("avslaget skjer før forhåndssjekk, reservasjon og mutasjon", () => {
       return action === "check" ? { data: { id: "1" } } : { external_id: "x", data: { id: "1" } };
     }
   });
-  const register = (action: string, capability: "B" | "C", calls: string[], extra: Partial<ToolDefinition> = {}) => {
+  const register = (action: string, capability: "A" | "B" | "C", calls: string[], extra: Partial<ToolDefinition> = {}) => {
     const tool = `sf12w-${action}`;
     const gateway = newGateway();
     gateway.register({
@@ -129,12 +129,19 @@ describe("avslaget skjer før forhåndssjekk, reservasjon og mutasjon", () => {
     expect(await ledgerRows(t.tool, "update_record")).toBe(0);
   });
 
-  it("markøren i en nøkkel eller i nestede verdier avslår også; en markør i en leselengde (klasse A) gjør ikke det", async () => {
+  it("markøren i en nøkkel eller i nestede verdier avslår også", async () => {
     const calls: string[] = [];
     const t = register("set_labels", "B", calls);
     expect(await t.run({ id: "1", labels: { nested: [{ [MARKER]: 1 }] } })).toEqual({ ok: false, reason: REASON });
     expect(await t.run({ id: "1", labels: ["ren"] })).toMatchObject({ ok: true });
     expect(calls).toEqual(["set_labels"]);
+  });
+
+  it("en lesing (klasse A) med et slikt verb i navnet berøres ikke: den skriver ingenting", async () => {
+    const calls: string[] = [];
+    const t = register("set_view", "A", calls);
+    expect(await t.run({ query: `finn ${MARKER}` })).toMatchObject({ ok: true });
+    expect(calls).toEqual(["set_view"]);
   });
 
   it("send og opprett berøres ikke", async () => {
