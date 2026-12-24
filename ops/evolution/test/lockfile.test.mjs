@@ -183,7 +183,7 @@ describe("classifyLockEntry: bare `integrity` og en semver-nøkkel er en vanlig 
   const entry = (over = {}) => ({ name: "a", version: "1.0.0", resolution: { integrity: "x" }, nameField: null, versionField: null, ...over });
   it("vanlig registerpakke, også med name/version lik nøkkelen", () => {
     expect(classifyLockEntry(entry())).toEqual({ registry: true, reason: "registry" });
-    expect(classifyLockEntry(entry({ version: "1.2.3-rc.1+b.5" })).registry).toBe(true);
+    expect(classifyLockEntry(entry({ version: "1.2.3-rc.1" })).registry).toBe(true);
     expect(classifyLockEntry(entry({ nameField: "a", versionField: "1.0.0" })).registry).toBe(true);
   });
   it.each([
@@ -199,6 +199,8 @@ describe("classifyLockEntry: bare `integrity` og en semver-nøkkel er en vanlig 
     ["uten integritet", { resolution: {} }, "no_integrity"],
     ["tom integritet", { resolution: { integrity: "" } }, "no_integrity"],
     ["URL-versjon", { version: "https://x.example/a.tgz" }, "non_semver_version"],
+    ["build-metadata (pnpm henter samme innhold som uten, men nøkkelen er ny)", { version: "1.0.0+b" }, "build_metadata_version"],
+    ["build-metadata etter en prerelease", { version: "1.2.3-rc.1+b.5" }, "build_metadata_version"],
     ["annen version i oppføringen", { versionField: "2.0.0" }, "identity_override"],
     ["version med sti i oppføringen", { versionField: "1.0.0/../../b/-/b-1.0.0" }, "identity_override"],
     ["annet name i oppføringen", { nameField: "b" }, "identity_override"],
@@ -334,6 +336,29 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
     expect(codes(compare(base(), after))).toEqual([added("a@1.0.0", "b")]);
     expect(codes(compare(base(), after.replace("  a@1.0.0:\n    dependencies:\n", "  a@1.0.0:\n    optionalDependencies:\n")))).toEqual([added("a@1.0.0", "b")]);
   });
+  it("en ny nøkkel `navn@versjon+metadata` (samme innhold i registeret, med en plantet avhengighet) flagges", () => {
+    const after = lockWith([...PKGS, "a@1.0.0+b", "c@1.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "a@1.0.0+b": { c: "1.0.0" }, "b@1.0.0": {}, "c@1.0.0": {} });
+    expect(codes(compare(base(), after))).toEqual(["lockfile_non_registry_resolution:a@1.0.0+b"]);
+    expect(compare(base(), after).findings[0].detail).toContain("build_metadata_version");
+    expect(codes(compare(after, `${after}\n`))).toEqual([]);
+  });
+  it("nye peers i en uendret pakkeversjon flagges (ellers: først et oppdiktet peer, så avhengigheten i neste PR); gamle, fjernede og nye versjoner gjør ikke", () => {
+    for (const field of ["peerDependencies", "peerDependenciesMeta"]) {
+      const forged = base({}, { "a@1.0.0": { [field]: ["b"] } });
+      expect(codes(compare(base(), forged)), field).toEqual(["lockfile_peers_added:a@1.0.0"]);
+      expect(compare(base(), forged).findings[0]).toMatchObject({ severity: "owner_review" });
+      expect(compare(base(), forged).findings[0].detail).toContain('"b"');
+      // steg 2 alene (peeret er alt i basen): ikke synlig her, men steg 1 krevde eierens oppmerksomhet
+      expect(codes(compare(forged, base({ "a@1.0.0": { b: "1.0.0" } }, { "a@1.0.0": { [field]: ["b"] } })))).toEqual([]);
+      expect(codes(compare(forged, forged)), field).toEqual([]);
+      expect(codes(compare(forged, base())), `fjernet: ${field}`).toEqual([]);
+    }
+    const more = base({}, { "a@1.0.0": { peerDependencies: ["b", "c0", "c1", "c2", "c3", "c4", "c5"], peerDependenciesMeta: ["b"] } });
+    const [finding] = compare(base(), more).findings;
+    expect(finding.detail).toContain('"b", "c0", "c1", "c2", "c3" (og 2 til)');
+    expect(finding.detail).not.toContain('"c4"');
+    expect(codes(compare(base(), lockWith([...PKGS, "a@2.0.0"], { "zod@3.25.76": {}, "a@1.0.0": {}, "a@2.0.0": {}, "b@1.0.0": {} }, { "a@2.0.0": { peerDependencies: ["b"] } })))).toEqual([]);
+  });
   it("en ny snapshot-nøkkel (oppdiktet peer-suffiks) for en uendret pakkeversjon får et nytt avhengighetsnavn", () => {
     const after = lockWith(PKGS, { "zod@3.25.76": {}, "a@1.0.0(b@1.0.0)": { b: "1.0.0" }, "b@1.0.0": {} });
     expect(codes(compare(base(), after))).toEqual([added("a@1.0.0(b@1.0.0)", "b")]);
@@ -350,7 +375,7 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
     for (const field of ["peerDependencies", "peerDependenciesMeta"]) {
       const peers = { "a@1.0.0": { [field]: ["b"] } };
       expect(codes(compare(base({}, peers), after(peers))), field).toEqual([]);
-      expect(codes(compare(base(), after(peers))), `kun i head: ${field}`).toEqual([added("a@1.0.0(b@1.0.0)", "b")]);
+      expect(codes(compare(base(), after(peers))), `kun i head: ${field}`).toEqual(["lockfile_peers_added:a@1.0.0", added("a@1.0.0(b@1.0.0)", "b")]);
     }
   });
   it("versjonsbytte av en avhengighet, og et navn en annen snapshot av samme versjon alt hadde, er ikke nye", () => {

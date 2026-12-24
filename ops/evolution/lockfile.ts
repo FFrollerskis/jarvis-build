@@ -163,6 +163,8 @@ export function classifyLockEntry(entry: Pick<LockEntry, "name" | "version" | "r
   if (r.tarball !== undefined) return no("tarball");
   if (Object.keys(r).some((k) => k !== "integrity")) return no("unknown_resolution_field");
   if (!SEMVER.test(entry.version)) return no("non_semver_version");
+  // pnpm fjerner build-metadata i nedlastings-URL-en: `navn@1.0.0+x` henter det samme innholdet som `1.0.0`, men er en NY nøkkel (egen snapshot) som ellers ville sett ut som en ny pakkeversjon.
+  if (entry.version.includes("+")) return no("build_metadata_version");
   if (r.integrity === undefined || r.integrity === "") return no("no_integrity");
   if ((entry.nameField != null && entry.nameField !== entry.name) || (entry.versionField != null && entry.versionField !== entry.version)) return no("identity_override");
   if (!isPackageName(entry.name)) return no("unusual_name");
@@ -244,6 +246,9 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
       if (!c.registry) review(`lockfile_non_registry_resolution:${key}`, `ny pakke ${key} er ikke en vanlig registerpakke med integritet (${c.reason})`);
       continue;
     }
+    // Peers er det eneste en snapshot av en uendret versjon kan få uten funn (se under): et navn pakken ikke oppga før, er derfor selv et funn (ellers: først et oppdiktet peer, så avhengigheten i neste PR).
+    const newPeers = [...new Set(now.peers)].filter((name) => !old.peers.includes(name)).sort();
+    if (newPeers.length > 0) review(`lockfile_peers_added:${key}`, `${key} oppgir nye peers selv om pakkeversjonen er uendret: ${newPeers.slice(0, 5).map(show).join(", ")}${newPeers.length > 5 ? ` (og ${newPeers.length - 5} til)` : ""}`);
     const oldIntegrity = old.resolution?.integrity;
     const newIntegrity = now.resolution?.integrity;
     if (oldIntegrity !== undefined && (newIntegrity === undefined || newIntegrity === "")) review(`lockfile_integrity_removed:${key}`, `integriteten er fjernet for ${key}`);
