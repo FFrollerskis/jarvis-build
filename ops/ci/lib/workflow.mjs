@@ -169,6 +169,9 @@ export function parseWorkflow(text) {
   if (text.includes("\r")) throw new WorkflowParseError("CR-tegn støttes ikke (bruk LF)");
   // YAML 1.1 regner disse som linjeskift; en linjebasert leser ville ikke se det en annen leser ser etter dem.
   if (/[\u0085\u2028\u2029]/.test(text)) throw new WorkflowParseError("linjeskilletegnene U+0085, U+2028 og U+2029 støttes ikke (bruk LF)");
+  // `trim()` og `\s` regner også U+00A0, U+2003, U+3000, U+FEFF m.fl. som blanke; YAML gjør ikke det (en «kommentar» med et slikt tegn foran er en fortsettelse av forrige verdi). Kun mellomrom og LF godtas.
+  const odd = /[^\S \n]/.exec(text);
+  if (odd !== null) throw new WorkflowParseError(`linje ${text.slice(0, odd.index).split("\n").length}: blanktegnet U+${odd[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")} støttes ikke (kun mellomrom og LF)`);
   const lines = text.split("\n");
   const top = [];
   lines.forEach((line, i) => {

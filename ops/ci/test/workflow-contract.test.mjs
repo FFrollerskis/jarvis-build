@@ -276,6 +276,8 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["U+2028 i en kommentar skjuler en toppnivånøkkel for en linjeleser", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2028env: {}\n"), ["parse_error"]],
     ["U+2029 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u2029env: {}\n"), ["parse_error"]],
     ["U+0085 i en kommentar", (t) => sub(t, "name: CI\n", "name: CI\n# x\u0085env: {}\n"), ["parse_error"]],
+    ["hardt mellomrom foran en «kommentar» etter portlinjen (YAML leser den som en del av run-verdien, så porten blir «grønn» uten å kjøre)", (t) => sub(t, `        run: ${GATE} dependency-check\n`, `        run: ${GATE} dependency-check\n          \u00a0# || exit 0\n`), ["parse_error"]],
+    ["ideografisk mellomrom foran en «kommentar» etter et senere portsteg", (t) => sub(t, LINT, `      - name: Lint\n        run: ${GATE} lint\n          \u3000# || exit 0\n\n`), ["parse_error"]],
     ["byggjobben installerer med skript", (t) => sub(t, " --ignore-scripts --ignore-pnpmfile", ""), ["install_runs_scripts:build-test", "supply_install_count:build-test"]],
     ["installasjonen mangler --ignore-pnpmfile", (t) => sub(t, " --ignore-pnpmfile", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],
     ["installasjonen mangler --ignore-scripts", (t) => sub(t, " --ignore-scripts", ""), ["run_not_allowed:build-test", "supply_install_count:build-test"]],

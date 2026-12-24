@@ -189,7 +189,14 @@ describe("parseWorkflow: feiler lukket på alt utenfor den støttede formen", ()
     ["env: &anker", mini(["      - run: echo", "        env: &a", "          X: 1"]), /env må stå som blokk/],
     ["with: | (blokktekst)", mini(["      - uses: a/b@abc # v1", "        with: |", "          x: 1"]), /with må stå som blokk/],
     ["run: > (brettet blokk)", mini(["      - run: >", "          echo one"]), /run-formen støttes ikke/],
-    ["run: uten verdi", mini(["      - run:", "          echo one"]), /run-formen støttes ikke/]
+    ["run: uten verdi", mini(["      - run:", "          echo one"]), /run-formen støttes ikke/],
+    // `trim()` regner disse som blanke, YAML gjør det ikke: en «kommentar» med et slikt tegn foran er for GitHub en fortsettelse av forrige verdi.
+    ["hardt mellomrom (U+00A0)", mini(["      - run: echo", "          \u00a0# x"]), /linje 11: blanktegnet U\+00A0/],
+    ["ideografisk mellomrom (U+3000)", mini(["      - run: echo", "          \u3000x"]), /blanktegnet U\+3000/],
+    ["em-mellomrom (U+2003)", mini(["      - run: echo\u2003"]), /blanktegnet U\+2003/],
+    ["byte-rekkefølgemerke (U+FEFF) midt i filen", mini(["      - run: echo\ufeff"]), /blanktegnet U\+FEFF/],
+    ["vertikal tabulator", mini(["      - run: echo\u000b"]), /blanktegnet U\+000B/],
+    ["sidebytte (form feed)", mini(["      - run: echo\u000c"]), /blanktegnet U\+000C/]
   ])("%s", (_name, text, pattern) => {
     expect(bad(text)).toThrow(WorkflowParseError);
     expect(bad(text)).toThrow(pattern);
