@@ -190,6 +190,16 @@ describe("overstyrt karantene eller avvisning: den gamle teksten er ikke histori
     expect((await versionsOf(first.memory_item_id)).map((v) => v.change_kind)).toEqual(["invalidated", "superseded"]);
   });
 
+  it("et avvist forslag eieren selv sier ordrett: gjeldende, og fortsatt avvist for en usikker kilde etter en ny verdi", async () => {
+    await suggested("port.apning", "Porten åpnes med den gule brikken");
+    const before = await rowOf("port.apning");
+    await writer.rejectFromQuarantine(ID, "personal", before.memory_item_id);
+    expect(await stated("port.apning", "Porten åpnes med den gule brikken")).toMatchObject({ op: "UPDATE", conflict: false });
+    expect((await versionsOf(before.memory_item_id)).map((v) => v.change_kind)).toEqual(["invalidated"]);
+    await stated("port.apning", "Porten åpnes med den blå brikken");
+    expect(await suggested("port.apning", "Porten åpnes med den gule brikken")).toMatchObject({ op: "NOOP", reason: "previously_rejected" });
+  });
+
   it("en senere konflikt på raden henter ikke fram den overstyrte teksten", async () => {
     await suggested("bil.verksted", "Bilen repareres hos Lureri Verksted");
     const before = await rowOf("bil.verksted");

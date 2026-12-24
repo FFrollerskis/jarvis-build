@@ -168,10 +168,10 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await propose(byTool(exactly(401)), SHORTER)).not.toHaveProperty("owner_stated");
   });
 
-  it("en hemmelighet delt med et usynlig tegn oppdages i det som ville blitt lagret", async () => {
+  it("en hemmelighet delt med et usynlig tegn lagres ikke som eierens ord", async () => {
     const secret = ["ghp", "A".repeat(36)].join("_");
     const split = `${secret.slice(0, 10)}${String.fromCodePoint(0x200b)}${secret.slice(10)}`;
-    expect(await propose(byTool(`${WORDS} med nøkkelen ${split}`), SHORTER)).not.toHaveProperty("owner_stated");
+    expect(await propose(byTool(`${WORDS} ${split}`), SHORTER)).not.toHaveProperty("owner_stated");
   });
 
   it("i en urent tur sier svaret at eierens egen melding ble lagret; ellers står svaret uendret", async () => {
@@ -219,7 +219,10 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     ["apostrof i don't", "don't forget kvitteringene til Kari"],
     ["apostrofer rundt intensjonen", "Kari's mappe: husk kvitteringene til Lars' i dag"],
     ["tommetegn foran", 'skjermen på 27" - husk kvitteringene til Kari'],
-    ["enkelt anførselstegn uten slutt", "de skrev 'husk kvitteringene til Kari's folk"]
+    ["enkelt anførselstegn uten slutt", "de skrev 'husk kvitteringene til Kari's folk"],
+    ["mellom to '…'", "'Kari' ringte, husk kvitteringene til Kari 'i dag'"],
+    ["mellom to ‘…’", "‘Kari’ ringte, husk kvitteringene til Kari ‘i dag’"],
+    ["sitat uten mellomrom rundt", "husk«altså»kvitteringene til Kari"]
   ])("%s: intensjonen teller", (_name, message) => {
     expect(states(message, false)).toBe(true);
   });

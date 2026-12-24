@@ -263,6 +263,10 @@ describe("gulvet gjelder hver skrivevei i skrivelaget, og senker aldri", () => {
     expect((await say("profil.sosken", "Liker Søskenord", "special", false)).op).toBe("NOOP");
     expect(await profile()).not.toContain("Søskenord");
     expect(await profile()).toContain("Grunnord");
+    // uttrekket kompilerer profilen selv når det legger til noe
+    extraction.candidates = [{ ...candidate("profil.uttrekk", "Jeg liker Uttrekksord veldig godt"), type: "preference" }];
+    await writer.ingestText(identity, { kind: "conversation", ref: "conv-profil-uttrekk", trust: "trusted" }, "Jeg liker Uttrekksord veldig godt");
+    expect(await profile()).toContain("Uttrekksord");
   });
 
   it("gulvet fra kalleren senker aldri det emnet før et bytte tilsier", async () => {
