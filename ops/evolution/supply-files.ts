@@ -1,5 +1,5 @@
-// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `.corepack.env`, npm-lockfiler, `binding.gyp`, `*.gypi`, symbolske
-// lenker og sporede stier mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
+// WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml` (også andre enn rotens), `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `.corepack.env`, npm-lockfiler,
+// `binding.gyp`, `*.gypi`, symbolske lenker og sporede stier mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
 // INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
 // (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
@@ -37,6 +37,8 @@ export interface SupplyFiles {
   corepackEnv?: Readonly<Record<string, string>>;
   /** Alle `package-lock.json` og `npm-shrinkwrap.json` på hvilket som helst nivå: sti → innhold (`npm ci` installerer nøyaktig det de sier). */
   npmLockfiles?: Readonly<Record<string, string>>;
+  /** Alle `pnpm-lock.yaml` og `pnpm-workspace.yaml` ANDRE enn de to i roten (undermappe, annen bokstavstørrelse, punktum/mellomrom bak): sti → innhold. De to i roten står i `lockfile`/`workspace`. */
+  pnpmElsewhere?: Readonly<Record<string, string>>;
   /** Alle `package.json5`/`package.yaml`: pnpm leser dem som manifest, men package.json-kontrollen gjør det ikke. */
   manifests?: Readonly<Record<string, string>>;
   /** Alle `binding.gyp` på hvilket som helst nivå: sti → innhold. pnpm kjører `node-gyp rebuild` for en pakke uten `install`/`preinstall` som har filen. */
@@ -64,7 +66,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -75,6 +77,8 @@ const lines = (text: string): string[] => text.replace(/\r\n?/g, "\n").replace(/
 const normalized = (text: string | null): string => (text === null ? "" : lines(text).map((l) => l.replace(/\s+$/, "")).join("\n").trimEnd());
 /** Lockfiltekst til sammenligning: kun ledende BOM og CRLF er uten betydning (alt annet er en endring, og leseren vurderer den). */
 const lockText = (text: string | null): string | null => (text === null ? null : text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
+/** `.corepack.env` leses av corepack med `util.parseEnv`, som fjerner CR (en ensom CR er derfor IKKE et linjeskift) og lar et ledende BOM bli en del av første nøkkel: bare uendret tekst er uendret innhold. */
+const rawText = (text: string): string => text;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // pnpm-workspace.yaml
@@ -253,7 +257,7 @@ function compareNpmrc(before: Readonly<Record<string, string>>, after: Readonly<
 }
 
 /** Filer som er kode (eller velger kode) ved installasjon: ny eller endret = eierens oppmerksomhet, fjernet = informasjon. Innholdet skrives aldri ut. `key` er formen innholdet sammenlignes i. */
-function compareCodeFiles(kind: "pnpmfile" | "yarnrc" | "gypi" | "corepack_env" | "npm_lockfile", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, key: (text: string) => string | null = normalized): SupplyFinding[] {
+function compareCodeFiles(kind: "pnpmfile" | "yarnrc" | "gypi" | "corepack_env" | "npm_lockfile" | "pnpm_file", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>, key: (text: string) => string | null = normalized): SupplyFinding[] {
   const findings: SupplyFinding[] = [];
   for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const b = before[path];
@@ -426,8 +430,9 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const npmrcFindings = compareNpmrc(before.npmrc, after.npmrc);
   const pnpmfileFindings = compareCodeFiles("pnpmfile", "pnpmfile", "kode som kan skrive om avhengigheter ved installasjon", before.pnpmfiles, after.pnpmfiles);
   const yarnrcFindings = compareCodeFiles("yarnrc", ".yarnrc", "yarn kan kjøre et repo-skript derfra (yarnPath/plugins); repoet bruker pnpm", before.yarnrc ?? {}, after.yarnrc ?? {});
-  const corepackFindings = compareCodeFiles("corepack_env", ".corepack.env", "corepack bruker COREPACK_*-verdiene derfra (bl.a. register og signaturnøkler) når den henter pnpm", before.corepackEnv ?? {}, after.corepackEnv ?? {});
+  const corepackFindings = compareCodeFiles("corepack_env", ".corepack.env", "corepack bruker COREPACK_*-verdiene derfra (bl.a. register og signaturnøkler) når den henter pnpm", before.corepackEnv ?? {}, after.corepackEnv ?? {}, rawText);
   const npmLockFindings = compareCodeFiles("npm_lockfile", "npm-lockfil", "npm ci installerer nøyaktig det den sier, også fra en annen vert", before.npmLockfiles ?? {}, after.npmLockfiles ?? {}, lockText);
+  const pnpmElsewhereFindings = compareCodeFiles("pnpm_file", "pnpm-fil utenfor rotens to", "pnpm kan lese den (fra sin egen mappe, eller der filsystemet ikke skiller store og små bokstaver), og porten tolker den ikke", before.pnpmElsewhere ?? {}, after.pnpmElsewhere ?? {}, lockText);
   const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
   const nodeModulesFindings = findTrackedNodeModules(after.tracked ?? []);
   const gypFindings = compareBindingGyp(before.bindingGyp ?? {}, after.bindingGyp ?? {}, ctx.packageJson ?? { before: {}, after: {} });
@@ -441,8 +446,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed && !explainedByEmptyImporters(before, after, ctx.packageJson)) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
-  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
+  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

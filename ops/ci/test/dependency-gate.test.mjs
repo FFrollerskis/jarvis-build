@@ -91,6 +91,17 @@ describe("dependency-check gjennom portkjøreren", () => {
     ["ny .corepack.env", (dir) => write(dir, { ".corepack.env": "COREPACK_INTEGRITY_KEYS=0\n" })],
     ["ny nøstet package-lock.json", (dir) => write(dir, { "infra/x/package-lock.json": "{}\n" })],
     ["ny npm-shrinkwrap.json", (dir) => write(dir, { "npm-shrinkwrap.json": "{}\n" })],
+    ["ny PNPM-LOCK.yaml i roten (annen bokstavstørrelse)", (dir) => write(dir, { "PNPM-LOCK.yaml": lock({}) })],
+    ["ny Pnpm-Workspace.yaml i roten (annen bokstavstørrelse)", (dir) => write(dir, { "Pnpm-Workspace.yaml": WORKSPACE })],
+    ["ny pnpm-lock.yaml i en undermappe", (dir) => write(dir, { "apps/web/pnpm-lock.yaml": lock({}) })],
+    ["ny pnpm-workspace.yaml i en undermappe", (dir) => write(dir, { "apps/web/pnpm-workspace.yaml": WORKSPACE })],
+    ["endret .corepack.env der en ensom CR blir linjeskift", (dir) => {
+      write(dir, { ".corepack.env": "# c\rCOREPACK_INTEGRITY_KEYS=0\n" });
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "env i basen");
+      git(dir, "branch", "-f", "base");
+      write(dir, { ".corepack.env": "# c\nCOREPACK_INTEGRITY_KEYS=0\n" });
+    }],
     ["pnpm.configDependencies", (dir) => write(dir, { "package.json": JSON.stringify({ name: "x", dependencies: { zod: "^3.25.0" }, pnpm: { configDependencies: { "my-config": "1.0.0" } } }) })],
     ["ny symbolsk lenke", (dir) => symlinkSync("package.json", join(dir, "linked-package"))],
     ["ny git-submodul", (dir) => {

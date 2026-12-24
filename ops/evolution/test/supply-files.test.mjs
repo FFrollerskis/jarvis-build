@@ -243,12 +243,15 @@ describe("compareSupplyFiles: .yarnrc", () => {
   });
 });
 
-describe("compareSupplyFiles: .corepack.env og npm-lockfiler", () => {
+describe("compareSupplyFiles: .corepack.env, npm-lockfiler og pnpm-filer utenfor roten", () => {
   const ENV = "apps/web/.corepack.env";
   const NPM = "infra/x/package-lock.json";
+  const PNPM = "apps/web/pnpm-lock.yaml";
+  const KINDS = [["corepackEnv", ENV, "corepack_env"], ["npmLockfiles", NPM, "npm_lockfile"], ["pnpmElsewhere", PNPM, "pnpm_file"]];
   const set = (key, path, text) => ({ [key]: { [path]: text } });
+  const BOM = String.fromCharCode(0xfeff);
 
-  it.each([["corepackEnv", ENV, "corepack_env"], ["npmLockfiles", NPM, "npm_lockfile"]])("%s: ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille", (key, path, kind) => {
+  it.each(KINDS)("%s: ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille", (key, path, kind) => {
     const a = set(key, path, "x=1\n");
     const added = compare({}, a);
     expect([codes(added), added.findings[0].severity, added.findings[0].path, added.any_change]).toEqual([[`${kind}_added:${path}`], "owner_review", path, true]);
@@ -256,15 +259,27 @@ describe("compareSupplyFiles: .corepack.env og npm-lockfiler", () => {
     expect([codes(changed), changed.findings[0].severity]).toEqual([[`${kind}_changed:${path}`], "owner_review"]);
     const removed = compare(a, {});
     expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([[`${kind}_removed:${path}`], "info", true]);
-    for (const same of [compare(a, a), compare(a, set(key, path, `${String.fromCharCode(0xfeff)}x=1\r\n`))]) expect([codes(same), same.any_change]).toEqual([[], false]);
+    expect([codes(compare(a, a)), compare(a, a).any_change]).toEqual([[], false]);
   });
 
-  it("mellomrom til slutt: ingen endring i .corepack.env, men en endring i en npm-lockfil; endringen forklarer ikke en lockfil endret alene", () => {
-    expect(codes(compare(set("corepackEnv", ENV, "x=1\n"), set("corepackEnv", ENV, "x=1 \n")))).toEqual([]);
-    expect(codes(compare(set("npmLockfiles", NPM, "{}\n"), set("npmLockfiles", NPM, "{} \n")))).toEqual([`npm_lockfile_changed:${NPM}`]);
+  it(".corepack.env sammenlignes som råtekst: CR, BOM og mellomrom til slutt er endringer (parseEnv leser dem annerledes enn en normalisert tekst)", () => {
+    for (const [before, after] of [["x=1\n", "x=1\r\n"], ["x=1\n", "x=1 \n"], ["x=1\n", `${BOM}x=1\n`], ["# c\rx=1\n", "# c\nx=1\n"]]) {
+      expect(codes(compare(set("corepackEnv", ENV, before), set("corepackEnv", ENV, after))), JSON.stringify(after)).toEqual([`corepack_env_changed:${ENV}`]);
+    }
+  });
+
+  it("npm-lockfiler og pnpm-filer: kun CRLF og et ledende BOM er ingen endring, et mellomrom til slutt er en", () => {
+    for (const [key, path, kind] of KINDS.slice(1)) {
+      const same = compare(set(key, path, "{}\n"), set(key, path, `${BOM}{}\r\n`));
+      expect([codes(same), same.any_change], kind).toEqual([[], false]);
+      expect(codes(compare(set(key, path, "{}\n"), set(key, path, "{} \n"))), kind).toEqual([`${kind}_changed:${path}`]);
+    }
+  });
+
+  it("ingen av dem forklarer en rot-lockfil endret alene", () => {
     const lock = { lockfile: lockWith({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }) };
-    for (const [key, path, kind] of [["corepackEnv", ENV, "corepack_env"], ["npmLockfiles", NPM, "npm_lockfile"]]) {
-      expect(codes(compare({}, { ...lock, ...set(key, path, "x\n") }, false))).toEqual(["lockfile_only_change", `${kind}_added:${path}`]);
+    for (const [key, path, kind] of KINDS) {
+      expect(codes(compare({}, { ...lock, ...set(key, path, "x\n") }, false)), kind).toEqual(["lockfile_only_change", `${kind}_added:${path}`]);
     }
   });
 });

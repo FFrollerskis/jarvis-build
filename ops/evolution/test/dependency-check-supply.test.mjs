@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import { beforeEach, describe, expect, it } from "vitest";
 import { INTEGRITY, WORKSPACE, baseFiles, commitAll, gitRepo, lockText, pkg, res, write } from "./supply-fixtures.mjs";
 
@@ -59,6 +60,7 @@ describe("dependency-check: ingen endring og vanlige endringer", () => {
     expect(r.out).toContain("Ingen avhengighetsendringer.");
     expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml.");
     expect(r.out).toContain("Nye eller endrede .yarnrc*, .corepack.env, package-lock.json/npm-shrinkwrap.json (alle nivåer), binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises.");
+    expect(r.out).toContain("Det samme gjelder pnpm-lock.yaml og pnpm-workspace.yaml andre steder enn de to i roten (undermappe eller annen bokstavstørrelse).");
     expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
   });
 
@@ -514,7 +516,7 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
     symlinkSync(target, join(dir, path));
   };
 
-  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp.", "apps/web/common.gypi", "apps/web/Config.GYPI.", ".corepack.env", "apps/web/.Corepack.env.", "apps/web/package-lock.json", "npm-shrinkwrap.json"])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
+  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp.", "apps/web/common.gypi", "apps/web/Config.GYPI.", ".corepack.env", "apps/web/.Corepack.env.", "apps/web/package-lock.json", "npm-shrinkwrap.json", "apps/web/pnpm-lock.yaml.", "PNPM-WORKSPACE.yaml "])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
     const r = scenario((dir) => {
       write(dir, { "apps/web/keep": "x" });
       linkAt(path, "vendor-file")(dir);
@@ -871,13 +873,79 @@ describe("dependency-check: .corepack.env (corepack leser den og bruker COREPACK
     expect([r.code, codesOf(r)]).toEqual([1, ["corepack_env_changed:.corepack.env"]]);
   });
 
-  it("kun linjeskiftform eller mellomrom til slutt er ingen endring; fjernet er informasjon; en fil som bare ligner på navnet gir ingen funn", () => {
+  it("fjernet er informasjon; en fil som bare ligner på navnet gir ingen funn", () => {
     const base = baseFiles({ ".corepack.env": ENV });
-    const same = scenario((dir) => write(dir, { ".corepack.env": `${ENV.trimEnd()}  \r\n` }), { base });
-    expect([same.code, codesOf(same)]).toEqual([0, []]);
     const removed = scenario((dir) => rmSync(join(dir, ".corepack.env")), { base });
     expect([removed.code, codesOf(removed)]).toEqual([0, ["corepack_env_removed:.corepack.env"]]);
     const alike = scenario((dir) => write(dir, { "corepack.env": ENV, "docs/.corepack.env.example": ENV }), { committed: true });
+    expect([alike.code, codesOf(alike)]).toEqual([0, []]);
+  });
+
+  // corepack leser filen med `util.parseEnv`. Den fjerner CR, så en ensom CR er IKKE et linjeskift, og et ledende BOM blir en del av første nøkkel: porten sammenligner derfor råteksten.
+  const BOM = String.fromCharCode(0xfeff);
+  it.each(MODES_ALL)("en endring parseEnv leser ulikt er en endring i %s (ensom CR, BOM, mellomrom i en flerlinjet sitert verdi)", (_label, committed) => {
+    const quoted = (spaces) => `COREPACK_NPM_REGISTRY="https://${HOST}/${spaces}\n"\n`;
+    for (const [name, before, after] of [
+      ["ensom CR blir linjeskift", `# c\r${ENV}`, `# c\n${ENV}`],
+      ["ledende BOM fjernes", `${BOM}${ENV}`, ENV],
+      ["mellomrom til slutt inne i sitatene", quoted(""), quoted("  ")]
+    ]) {
+      expect(parseEnv(before), name).not.toEqual(parseEnv(after));
+      const r = scenario((dir) => write(dir, { ".corepack.env": after }), { base: baseFiles({ ".corepack.env": before }), committed });
+      expect([r.code, codesOf(r)], name).toEqual([1, ["corepack_env_changed:.corepack.env"]]);
+      expect(r.all, name).not.toContain(HOST);
+    }
+  });
+
+  it.each([
+    ["CRLF i stedet for LF", `${ENV.trimEnd()}\r\n`],
+    ["mellomrom til slutt", `${ENV.trimEnd()}  \n`],
+    ["en ekstra tom linje", `${ENV}\n`],
+    ["et ledende BOM legges til", `${BOM}${ENV}`]
+  ])("også en endring uten eller med liten virkning er en endring (%s): porten sammenligner råteksten", (_label, after) => {
+    const r = scenario((dir) => write(dir, { ".corepack.env": after }), { base: baseFiles({ ".corepack.env": ENV }) });
+    expect([r.code, codesOf(r)]).toEqual([1, ["corepack_env_changed:.corepack.env"]]);
+  });
+});
+
+describe("dependency-check: pnpm-lock.yaml og pnpm-workspace.yaml andre steder enn de to i roten", () => {
+  // Gyldige filer med det som ville gitt funn i roten: porten tolker dem ikke, den ber eieren se på dem (samme behandling som npm-lockfilene).
+  const LOCK = lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), "p@1.0.0": res({ integrity: INTEGRITY(2), tarball: `https://${HOST}/p.tgz` }) });
+  const WS = 'packages:\n  - "x/*"\nonlyBuiltDependencies:\n  - p\n';
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): ";
+
+  it.each([
+    ["PNPM-LOCK.yaml", LOCK],
+    ["Pnpm-Workspace.yaml", WS],
+    ["apps/web/pnpm-lock.yaml", LOCK],
+    ["apps/web/pnpm-workspace.yaml", WS],
+    ["apps/web/Pnpm-Lock.YAML.", LOCK]
+  ])("ny %s: exit 1 med eget funn; innholdet tolkes og skrives aldri", (path, text) => {
+    const r = scenario((dir) => write(dir, { [path]: text }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, [`pnpm_file_added:${path}`]]);
+    expect(jsonOf(r)).toMatchObject({ owner_review: [path], change_class: "E2", supply_changed: true, packages_added: [] });
+    expect(r.out).toContain(`${SUMMARY}${path}\n`);
+    expect(r.all).not.toContain(HOST);
+  });
+
+  it.each(MODES_ALL)("endret i %s: exit 1; kun CRLF og BOM er ingen endring; fjernet er informasjon", (_label, committed) => {
+    const PATH = "apps/web/pnpm-lock.yaml";
+    const base = baseFiles({ [PATH]: LOCK });
+    const run = (change) => scenario(change, { base, committed });
+    const changed = run((dir) => write(dir, { [PATH]: `${LOCK}\n# x\n` }));
+    expect([changed.code, codesOf(changed)]).toEqual([1, [`pnpm_file_changed:${PATH}`]]);
+    const same = run((dir) => write(dir, { [PATH]: `${String.fromCharCode(0xfeff)}${LOCK.replace(/\n/g, "\r\n")}` }));
+    expect([same.code, codesOf(same)]).toEqual([0, []]);
+    const removed = run((dir) => rmSync(join(dir, PATH)));
+    expect([removed.code, codesOf(removed)]).toEqual([0, [`pnpm_file_removed:${PATH}`]]);
+  });
+
+  it("rotens to filer behandles som før, og filer som bare ligner på navnet gir ingen funn", () => {
+    const root = scenario(lockAs({ "x@1.0.0": res({ integrity: INTEGRITY(2) }) }), { committed: true });
+    expect(codesOf(root)).toEqual(["lockfile_only_change"]);
+    const ws = scenario((dir) => write(dir, { "pnpm-workspace.yaml": `${WORKSPACE}catalog:\n  zod: ^3.25.0\n` }), { committed: true });
+    expect(codesOf(ws)).toEqual(["workspace_section_changed:catalog"]);
+    const alike = scenario((dir) => write(dir, { "pnpm-lock.yml": LOCK, "docs/pnpm-lock.yaml.md": LOCK, "my-pnpm-workspace.yaml": WS }), { committed: true });
     expect([alike.code, codesOf(alike)]).toEqual([0, []]);
   });
 });
@@ -1009,6 +1077,27 @@ describe("dependency-check: et navn med kontrolltegn skrives med JSON.stringify 
   it("også feilmeldingen på stderr (her: ugyldig JSON i en mappe med U+2028 i navnet)", () => {
     const r = scenario((dir) => write(dir, { [`modules/e${LS}f/package.json`]: "{" }), { committed: true });
     expect([r.code, r.err.includes(LS), r.err.includes("\\u2028")]).toEqual([2, false, true]);
+  });
+
+  it("--json skriver også DEL, C1 og U+2028/U+2029 som escape, og tolkes til samme navn", () => {
+    const codes = [0x7f, 0x85, 0x9b, 0x2028, 0x2029];
+    const path = `docs/a${codes.map((c) => String.fromCharCode(c)).join("b")}c/.npmrc`;
+    const r = scenario((dir) => write(dir, { [path]: "save-exact=true\n" }), { committed: true });
+    expect(r.code).toBe(1);
+    for (const c of codes) expect(r.all.includes(String.fromCharCode(c)), c.toString(16)).toBe(false);
+    const json = r.out.trim().split("\n").at(-1);
+    for (const escaped of ["\\u007f", "\\u0085", "\\u009b", "\\u2028", "\\u2029"]) expect(json, escaped).toContain(escaped);
+    expect(jsonOf(r).owner_review).toEqual([path]);
+  });
+
+  it("et FJERNET pakkenavn i lockfilen skrives også trygt (ingen ny linje og ingen ::-kommando)", () => {
+    const gone = "x\n::error::gone@1.0.0";
+    const LOCK = lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }) });
+    const withGone = LOCK.replace("packages:\n\n", `packages:\n\n  ${JSON.stringify(gone)}:\n    resolution: {integrity: ${INTEGRITY(4)}}\n\n`).replace("snapshots:\n\n", `snapshots:\n\n  ${JSON.stringify(gone)}: {}\n\n`);
+    const r = scenario((dir) => write(dir, { "pnpm-lock.yaml": LOCK }), { base: baseFiles({ "pnpm-lock.yaml": withGone }), committed: true });
+    expect([r.code, jsonOf(r).packages_removed]).toEqual([1, [gone]]);
+    expect(r.out).toContain(`  fjernet: ${quoted(gone)}\n`);
+    expect(r.out.split(/\r\n|\r|\n/).filter((line) => line.trimStart().startsWith("::"))).toEqual([]);
   });
 });
 
