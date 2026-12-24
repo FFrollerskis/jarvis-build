@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ConfirmationStore, ContextBuilder, MessageStore, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -43,7 +43,8 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
   "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window",
-  "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed", "s-council-mark", "s-council-mark-off"];
+  "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed", "s-council-mark", "s-council-mark-off",
+  "s-tool-special", "s-tool-normal", "s-tool-off", "s-tool-cloud", "s-tool-preview"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -77,12 +78,14 @@ let admin: pg.Pool;
 let app: pg.Pool;
 let confirmations: ConfirmationStore;
 const executed: Array<{ tool_id: string; action: string }> = [];
+/** Treffene det falske minnesøket svarer med (listen `MemoryRetriever.search()` gir); tomt utenfor testene som setter det. */
+let memoryHits: unknown[] = [];
 
 const fakeToolGateway = {
   get: () => undefined,
   execute: async (req: { tool_id: string; action: string }) => {
     executed.push({ tool_id: req.tool_id, action: req.action });
-    const data = req.tool_id === "support" && req.action === "list_tickets" ? [{ ticket_id: "sup-1", subject: INJECTION, status: "open" }] : { done: true };
+    const data = req.tool_id === "support" && req.action === "list_tickets" ? [{ ticket_id: "sup-1", subject: INJECTION, status: "open" }] : req.tool_id === "memory" && req.action === "search" ? memoryHits : { done: true };
     return { ok: true as const, data, output_trust: trustOf.get(`${req.tool_id}.${req.action}`) ?? "untrusted", deduplicated: false };
   }
 } as unknown as ToolGateway;
@@ -134,6 +137,8 @@ interface Options {
   /** Eget meldingslager (standard: et ekte `MessageStore`). */
   messages?: MessageStore;
   council?: ConversationDeps["council"];
+  /** Leverandøren adapteren stempler på verktøykallene (standard «scripted», en lokal). */
+  servedBy?: string;
 }
 
 /** Én tur gjennom den ekte motoren; modellen er et manus som kaller verktøyene gjennom den ekte utføreren. */
@@ -148,7 +153,7 @@ async function runTurn(identity: IdentityContext, text: string, script: Array<{ 
     completeWithTools: async (input: CompleteInput, opts: { executor: ToolExecutor }) => {
       record(input);
       for (const step of script) {
-        const r = await opts.executor.execute({ tool_call_id: `c-${seen.length}`, tool_name: step.name, arguments: step.args, provider: "scripted", model: "s" }, { tenant_id: TENANT, idempotency_key: `k-${seen.length}-${Math.random()}` });
+        const r = await opts.executor.execute({ tool_call_id: `c-${seen.length}`, tool_name: step.name, arguments: step.args, provider: options.servedBy ?? "scripted", model: "s" }, { tenant_id: TENANT, idempotency_key: `k-${seen.length}-${Math.random()}` });
         seen.push({ name: step.name, success: r.success, error_category: r.error_category });
       }
       return answer;
@@ -702,5 +707,33 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     const id = identityOf("s-extract-broken");
     await expect(runTurn(id, FOLLOW, [], { memory, messages: new NoAcross(app) })).rejects.toThrow("db nede");
     expect((await extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
+  }, 60_000);
+});
+
+describe("en lokal runde som leser noe skyen ikke ville fått, merker turen (vakten på)", () => {
+  const ASK = "hva står det i notatet fra torsdag";
+  const REPLY = "Notatet sier at det ble mandag.";
+  const hit = (sensitivity: "normal" | "special", content = "Torsdagens notat") => [{ memory_item_id: "m1", kind: "item", subject: "eier.noe", content, type: "semantic", space: "personal", sensitivity }];
+  const SEARCH = () => ({ name: nameOf("memory", "search"), args: { query: "notatet" } });
+  afterEach(() => { memoryHits = []; });
+
+  it.each([
+    ["et særlig sensitivt treff: meldingen og svaret lagres begrenset", "s-tool-special", hit("special"), {}, [true, true]],
+    ["et treff som ikke kan kontrolleres (avkortet resultat): begrenset", "s-tool-preview", hit("normal", "lang tekst ".repeat(3_000)), {}, [true, true]],
+    ["et vanlig treff: ingen lås", "s-tool-normal", hit("normal"), {}, [false, false]],
+    ["vakten av: ingen markør, ingen lås (uendret)", "s-tool-off", hit("special"), { guard: false }, [false, false]],
+    ["en skymodell får treffet holdt tilbake, så svaret bygger ikke på det: ingen lås", "s-tool-cloud", hit("special"), { servedBy: "anthropic" }, [false, false]]
+  ] as const)("%s", async (_name, session, hits, overrides, restricted) => {
+    memoryHits = [...hits];
+    const id = identityOf(session);
+    const turn = await runTurn(id, ASK, [SEARCH()], { guard: true, reply: REPLY, ...(overrides as Options) });
+    expect(turn.seen).toEqual([expect.objectContaining({ success: true })]);
+    expect((await rowsOf(session)).map((r) => r.restricted)).toEqual([...restricted]);
+    if (session !== "s-tool-special") return;
+    // Neste skytur: svaret gjentar innholdet uten stikkord, men sendes likevel ikke til skyen.
+    const next = await runTurn(id, "list åpne PR-er på github", [], { guard: true, toolTurnRoute: { provider: "anthropic", model: "sky-modell" } });
+    const cloud = next.calls.filter((c) => c.providerPreference?.[0] === "anthropic");
+    expect(cloud.length).toBeGreaterThan(0);
+    expect(wireText(cloud)).not.toContain(REPLY);
   }, 60_000);
 });

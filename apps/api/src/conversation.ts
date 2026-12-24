@@ -29,7 +29,7 @@ import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
 import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
-import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
+import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { FAST_INTENT_RESTRICTED, RestrictedTurnMarker, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
@@ -782,6 +782,9 @@ export class ConversationEngine {
           // `restricted`, satt av `ChatJobs` fra kontrakten - aldri fra tekst, og kun fra denne kilden), låses turen NÅ: brukermeldingen merkes og alle svar som lagres for turen (som kan gjengi resultatet) lagres begrenset. En SKYmodell
           // får det tilbakeholdte viewet uten feltet og trenger ingen lås. Kaster merkingen, feiler turen (`restricted_marking_failed`) som ved lås før modellkallet. Kun med vakten på (`marker` finnes ellers ikke).
           if (marker && !servedByCloudModel(call) && toolOutputBearsRestrictedJob(out.source, out.output)) await marker.lock(["tool_output:tasks.get_task_status"]);
+          // WP-SECFIX5b: det samme gjelder det en lokal modell får se og skyen ikke ville fått (samme skjerm som skyruten: særlig sensitive eller ukontrollerbare minne- og kunnskapstreff). Svaret kan gjengi det uten
+          // et ord klassifisereren kjenner, så turen merkes her. Grunnen er kun verktøykilden fra executoren.
+          else if (marker && !servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) await marker.lock([`tool_output:${out.source ?? "screened"}`]);
           return shown;
         }
       });
