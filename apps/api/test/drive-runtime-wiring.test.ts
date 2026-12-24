@@ -323,12 +323,12 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
   // feil - de er allerede isolert inne i tick() selv) ville stanset main.ts
   // sin "executive"-oppgavekø stille, uten varsel.
   it("main.ts sin setInterval(...worker.drain()...) logger feilen via console.error, ikke .catch(() => undefined)", () => {
-    const callIdx = mainSource.indexOf("worker.drain()");
+    const callIdx = mainSource.indexOf("worker.drain(undefined, mayContinue)");
     expect(callIdx).toBeGreaterThan(-1);
     const block = mainSource.slice(mainSource.lastIndexOf("setInterval(", callIdx), mainSource.indexOf(").unref();", callIdx) + ").unref();".length);
     expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
     // WP-SECFIX4 (fiksrunde 1, F8): tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), som gir en feil fra drain videre til en `onError`; main.ts gir den en `onError` som logger via console.error, og feilen svelges aldri.
-    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(\)\s*=>\s*worker\.drain\(\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(mayContinue\)\s*=>\s*worker\.drain\(undefined,\s*mayContinue\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).toContain(".unref();");
   });
@@ -342,11 +342,12 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
     expect(body).toMatch(/\.catch\(onError\)/);
   });
 
-  it("worker-main.ts sin tilsvarende løkke er UENDRET (samme logging-mønster, ALDRI unref - egen dedikert prosess)", () => {
-    const callIdx = workerSource.indexOf("worker\n      .drain()");
+  it("worker-main.ts sin tilsvarende løkke har SAMME logging-mønster (ALDRI unref - egen dedikert prosess); fra SECFIX4b bygges tikket av executiveDrainTick, som gir en feil videre til en onError som logger via console.error", () => {
+    const callIdx = workerSource.indexOf("worker.drain(undefined, mayContinue)");
     expect(callIdx).toBeGreaterThan(-1);
-    const block = workerSource.slice(workerSource.lastIndexOf("setInterval(", callIdx), workerSource.indexOf(");", callIdx) + 2);
-    expect(block).toMatch(/\.catch\(\(err\)\s*=>\s*console\.error\(/);
+    const block = workerSource.slice(workerSource.lastIndexOf("setInterval(", callIdx), workerSource.indexOf("2_000", callIdx) + "2_000".length + 3);
+    expect(block).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
+    expect(block).toMatch(/executiveDrainTick\(\s*killSwitch\s*,\s*\(mayContinue\)\s*=>\s*worker\.drain\(undefined,\s*mayContinue\)\s*,\s*\(err\)\s*=>\s*console\.error\(/);
     expect(block).toContain("drain_error");
     expect(block).not.toContain(".unref()");
   });

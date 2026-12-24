@@ -8,7 +8,7 @@ import {
 } from "@jarvis/executive";
 import type { MeshStatus } from "@jarvis/model-gateway";
 import type { OwnerControls } from "@jarvis/policy";
-import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
+import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKERS, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
 import { modelFreezeTarget } from "../provider-pause.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { PresenceReader } from "./presence.ts";
@@ -219,8 +219,10 @@ export interface JobRow {
   last_open: boolean | null;
   last_had_error: boolean | null;
   last_attempts: number | null;
-  /** WP-SECFIX4 (F5): siste rad er en daglig kjøring nødbremsen hoppet over (`SKIPPED_KILL_SWITCH_MARKER` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
+  /** WP-SECFIX4: siste rad er en daglig kjøring nødbremsen hoppet over (en av `SKIPPED_KILL_SWITCH_MARKERS` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
   last_skipped?: boolean | null;
+  /** WP-SECFIX4b: den hoppede raden har markøren for «bremsen kunne ikke leses» (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`), ikke «bremsen var på». Kun meningsfull når `last_skipped` er sann; mangler = ikke ulesbar. */
+  last_skipped_unreadable?: boolean | null;
 }
 
 export interface JobState { status: ControlStatus; detail_no: string; last_completed_at: string | null; lag_hours: number | null }
@@ -233,8 +235,10 @@ export function jobState(row: JobRow | undefined, nowMs: number): JobState {
   if (row.last_skipped === true) {
     const skippedAge = ageMs(completed, nowMs);
     const since = completed === null ? `ingen fullført kjøring siste ${JOB_WINDOW_DAYS} døgn` : `sist fullført ${relativeNo(completed, nowMs)}`;
+    // WP-SECFIX4b: «bremsen kunne ikke leses» er ikke det samme som «bremsen er på»: eieren skal ikke tro at bremsen står på når den kan være AV.
+    const why = row.last_skipped_unreadable === true ? "hoppet over fordi nødbremsen ikke kunne leses" : "hoppet over av nødbremsen";
     return {
-      status: "WARN", detail_no: `siste planlagte kjøring ble hoppet over av nødbremsen (ikke en feil, og tas ikke igjen automatisk); ${since}`,
+      status: "WARN", detail_no: `siste planlagte kjøring ble ${why} (ikke en feil, og tas ikke igjen automatisk); ${since}`,
       last_completed_at: completed, lag_hours: skippedAge === null ? null : Math.round((skippedAge / HOUR_MS) * 10) / 10
     };
   }
@@ -412,15 +416,16 @@ export async function readProviderCalls(pool: ControlCenterPool, tenantId: strin
 export async function readJobs(pool: ControlCenterPool, jobNames: readonly string[]): Promise<JobRow[]> {
   const rows = await globalRows(pool,
     `SELECT job_name,
-            max(completed_at) FILTER (WHERE last_error IS DISTINCT FROM $2::text) AS last_completed_at,
+            max(completed_at) FILTER (WHERE NOT COALESCE(last_error = ANY($2::text[]), false)) AS last_completed_at,
             (array_agg(completed_at IS NULL ORDER BY run_date DESC))[1] AS last_open,
-            (array_agg((last_error IS NOT NULL AND last_error <> $2::text) ORDER BY run_date DESC))[1] AS last_had_error,
-            (array_agg((last_error IS NOT DISTINCT FROM $2::text) ORDER BY run_date DESC))[1] AS last_skipped,
+            (array_agg((last_error IS NOT NULL AND NOT (last_error = ANY($2::text[]))) ORDER BY run_date DESC))[1] AS last_had_error,
+            (array_agg(COALESCE(last_error = ANY($2::text[]), false) ORDER BY run_date DESC))[1] AS last_skipped,
+            (array_agg((last_error IS NOT DISTINCT FROM $3::text) ORDER BY run_date DESC))[1] AS last_skipped_unreadable,
             (array_agg(attempts ORDER BY run_date DESC))[1] AS last_attempts
        FROM scheduler_state
       WHERE job_name = ANY($1::text[]) AND run_date >= current_date - ${JOB_WINDOW_DAYS}
       GROUP BY job_name`,
-    [[...jobNames], SKIPPED_KILL_SWITCH_MARKER]
+    [[...jobNames], [...SKIPPED_KILL_SWITCH_MARKERS], SKIPPED_KILL_SWITCH_UNREADABLE_MARKER]
   );
   return rows.map((r) => ({
     job_name: String(r["job_name"]),
@@ -428,6 +433,7 @@ export async function readJobs(pool: ControlCenterPool, jobNames: readonly strin
     last_open: r["last_open"] === null || r["last_open"] === undefined ? null : Boolean(r["last_open"]),
     last_had_error: r["last_had_error"] === null || r["last_had_error"] === undefined ? null : Boolean(r["last_had_error"]),
     last_skipped: r["last_skipped"] === null || r["last_skipped"] === undefined ? null : Boolean(r["last_skipped"]),
+    last_skipped_unreadable: r["last_skipped_unreadable"] === null || r["last_skipped_unreadable"] === undefined ? null : Boolean(r["last_skipped_unreadable"]),
     last_attempts: r["last_attempts"] === null || r["last_attempts"] === undefined ? null : Number(r["last_attempts"])
   }));
 }

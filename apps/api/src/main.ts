@@ -190,7 +190,7 @@ import { createOwnerControlsService } from "./provider-pause.ts";
 import { ownerControlTargetResolvers } from "./owner-control-targets.ts";
 import { createPersonalWiring } from "./personal-wiring.ts";
 import { createApiServer, makeReadiness, type ApiDeps } from "./server.ts";
-import { executiveDrainTick, skippedUnlessRan, underBrake } from "./kill-switch-brake.ts";
+import { executiveDrainTick, underBrake, underBrakeDaily } from "./kill-switch-brake.ts";
 
 const port = envPort("JARVIS_API_PORT", 3010);
 
@@ -1821,9 +1821,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // "executive"-oppgavekø (ConversationEngine sin `tasks.create()`-vei) UTEN
   // noe varsel - samme leksjon som D-180 allerede fastslo for
   // `Watchdog.tick()`, aldri anvendt på DENNE identiske mekanismen.
-  // WP-SECFIX4: med nødbremsen på hopper denne prosessens drener over (`sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes; worker-containeren er IKKE bremset (`SECFIX4b`). Tikket bor i kill-switch-brake.ts (`executiveDrainTick`).
+  // WP-SECFIX4: med nødbremsen på hopper denne prosessens drener over (`sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes; worker-containerens egen drenering er bremset på samme måte (`SECFIX4b`, worker-main.ts) og begge leser bremsen på nytt FØR hvert nytt claim i en runde (`mayContinue`). Tikket bor i kill-switch-brake.ts (`executiveDrainTick`).
   if (apiDrainsExecutive) setInterval(
-    executiveDrainTick(killSwitch, () => worker.drain(), (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
+    executiveDrainTick(killSwitch, (mayContinue) => worker.drain(undefined, mayContinue), (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
     2_000
   ).unref();
 
@@ -1998,18 +1998,18 @@ porter: se docs/RUNTIME_GATES.md`;
   // JARVIS_STRIPE_SECRET_KEY konfigurert - `listBusinessTenantIds` finner
   // ingen `provider_acknowledged`-Stripe-rader å synke før noen faktisk
   // sender en Stripe-betaling.
-  // WP-SECFIX4: leverandørsynkene (Stripe/Vipps/Neonomics/Wallester) og avstemmingen under går IKKE gjennom ToolGateway og så aldri nødbremsen; `underBrake` hopper over kjøringen (logger `sweep_skipped_kill_switch`) mens bremsen er på eller ikke kan leses.
-  // Fiksrunde 1 (F5): `.then(skippedUnlessRan)` på hver daglige effekt-jobb gjør at en hoppet dag står som HOPPET OVER i `scheduler_state` (fast markør + `completed_at`), ikke som en vanlig fullføring; ingen automatisk innhenting.
+  // WP-SECFIX4: leverandørsynkene (Stripe/Vipps/Neonomics/Wallester) og avstemmingen under går IKKE gjennom ToolGateway og så aldri nødbremsen; `underBrakeDaily` hopper over kjøringen (logger `sweep_skipped_kill_switch`) mens bremsen er på eller ikke kan leses.
+  // WP-SECFIX4 og SECFIX4b: `underBrakeDaily` på hver daglige effekt-jobb gjør at en hoppet dag står som HOPPET OVER i `scheduler_state` (fast markør + `completed_at`; egen markør for «bremsen kunne ikke leses»), ikke som en vanlig fullføring; ingen automatisk innhenting.
   new DailyScheduler(
     pool, "stripe-payment-sync", envHour("JARVIS_STRIPE_SYNC_HOUR", 3)
-  ).start(() => underBrake(killSwitch, "stripe-payment-sync", () => failOnSweepFailures("stripe-payment-sync", (failures) => runStripePaymentSyncForAllTenants(pool, financeService, failures))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "stripe-payment-sync", () => failOnSweepFailures("stripe-payment-sync", (failures) => runStripePaymentSyncForAllTenants(pool, financeService, failures))));
   // D-110 (UA-6 Slice 4) §14: periodisk Vipps-utfallssynk + provider-
   // avviksdeteksjon - SAMME mekanisme/begrunnelse som stripe-payment-sync
   // over (eget job_name, egen klokkeslett-env, trygt å kjøre uten
   // JARVIS_VIPPS_*-credentials konfigurert).
   new DailyScheduler(
     pool, "vipps-payment-sync", envHour("JARVIS_VIPPS_SYNC_HOUR", 3)
-  ).start(() => underBrake(killSwitch, "vipps-payment-sync", () => failOnSweepFailures("vipps-payment-sync", (failures) => runVippsPaymentSyncForAllTenants(pool, financeService, failures))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "vipps-payment-sync", () => failOnSweepFailures("vipps-payment-sync", (failures) => runVippsPaymentSyncForAllTenants(pool, financeService, failures))));
   // D-111 (UA-6 Slice 5) §17: periodisk open-banking-sveip (samtykke-
   // verifisering/konto-/transaksjonssynk/betalingsstatus/avstemming/avvik)
   // - SAMME mekanisme/tidsvindu-klasse som Stripe-/Vipps-sveipene. Trygg
@@ -2017,18 +2017,18 @@ porter: se docs/RUNTIME_GATES.md`;
   // rent lokale avstemmings-/avviks-stegene kjører fortsatt).
   new DailyScheduler(
     pool, "neonomics-sweep", envHour("JARVIS_NEONOMICS_SYNC_HOUR", 3)
-  ).start(() => underBrake(killSwitch, "neonomics-sweep", () => failOnSweepFailures("neonomics-sweep", (failures) => runNeonomicsSweepForAllTenants(pool, bankingService, financeService, failures))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "neonomics-sweep", () => failOnSweepFailures("neonomics-sweep", (failures) => runNeonomicsSweepForAllTenants(pool, bankingService, financeService, failures))));
   // D-112 (UA-6 Slice 6): daglig Wallester-kortsveip (tilstands-/
   // autorisasjons-/transaksjonssynk -> avstemming -> avviksdeteksjon) -
   // SAMME reboot-durable DailyScheduler-mekanisme.
   new DailyScheduler(
     pool, "wallester-sweep", envHour("JARVIS_WALLESTER_SYNC_HOUR", 5)
-  ).start(() => underBrake(killSwitch, "wallester-sweep", () => failOnSweepFailures("wallester-sweep", (failures) => runWallesterSweepForAllTenants(pool, cardService, failures))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "wallester-sweep", () => failOnSweepFailures("wallester-sweep", (failures) => runWallesterSweepForAllTenants(pool, cardService, failures))));
   // WP-F1 (D-462, UA-6): daglig finansavstemming (kl. 5 - ETTER leverandørsynkene kl. 3 og utgiftssveipet kl. 4, FØR open-loop-sveipet kl. 6). Observasjon + varsel; dormant
   // uten credentials; trygg på en tenant uten betalinger (tom kjøring).
   new DailyScheduler(
     pool, "finance-reconcile-sweep", envHour("JARVIS_FINANCE_RECONCILE_HOUR", 5)
-  ).start(() => underBrake(killSwitch, "finance-reconcile-sweep", () => failOnSweepFailures("finance-reconcile-sweep", (failures) => runFinanceReconciliationForAllTenants(pool, financeReconciliation, failures))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "finance-reconcile-sweep", () => failOnSweepFailures("finance-reconcile-sweep", (failures) => runFinanceReconciliationForAllTenants(pool, financeReconciliation, failures))));
   // UA-3 next slice (D-53) §19/§20: periodisk open-loop-sveip - gjenbruker SAMME
   // reboot-durable DailyScheduler-mekanisme (eget job_name, egen klokkeslett-env),
   // uavhengig av om Telegram er konfigurert (deteksjon != levering).
@@ -2186,17 +2186,17 @@ porter: se docs/RUNTIME_GATES.md`;
   // relation/semantic-typer, KUN episodic samtale-minner).
   new DailyScheduler(
     pool, "memory-retention-sweep", envHour("JARVIS_MEMORY_RETENTION_SWEEP_HOUR", 2)
-  ).start(() => underBrake(killSwitch, "memory-retention-sweep", () =>
+  ).start(() => underBrakeDaily(killSwitch, "memory-retention-sweep", () =>
     runMemoryRetentionSweepForAllTenants(
       pool, memoryWriter, memorySummaries, envInt("JARVIS_MEMORY_RETENTION_DAYS", 60, { min: 1, max: 3650 })
     ).then((summary) => assertNoSweepFailures("memory-retention-sweep", summary.failed))
-  ).then(skippedUnlessRan));
+  ));
   // D-386: nattlig re-embedding av items/episoder/sammendrag som mangler vektor for GJELDENDE modell (modellbytte i
   // .env, eller vektorskriving som feilet fordi Ollama var nede). Samme reboot-durable DailyScheduler-mønster.
   // I tillegg ett kort, begrenset kick etter oppstart så et modellbytte virker samme dag - aldri i oppstartsstien.
   new DailyScheduler(
     pool, "memory-reembed-sweep", envHour("JARVIS_MEMORY_REEMBED_SWEEP_HOUR", 3)
-  ).start(() => underBrake(killSwitch, "memory-reembed-sweep", () => runMemoryReembedSweepForAllTenants(pool, memoryEmbedding).then((summary) => assertNoSweepFailures("memory-reembed-sweep", summary.failed))).then(skippedUnlessRan));
+  ).start(() => underBrakeDaily(killSwitch, "memory-reembed-sweep", () => runMemoryReembedSweepForAllTenants(pool, memoryEmbedding).then((summary) => assertNoSweepFailures("memory-reembed-sweep", summary.failed))));
   // Gjennomgang av WP-A (D-451): regn sensitiviteten på nytt for elementer lagret FØR ordforrådet ble utvidet (Q-52 A). Standard er `report` (kun tellinger i loggen); `JARVIS_MEMORY_RESENSITIZE=apply` hever
   // nivået (aldri senker) med revisjonsspor, `off` slår sveipet av. Kjører før profilsveipet, så profilen rekompileres uten nye `special`-elementer.
   new DailyScheduler(
@@ -2209,7 +2209,7 @@ porter: se docs/RUNTIME_GATES.md`;
   // et ubetinget sveip 60 s etter HVER oppstart = tung trafikk mot kildene). Prisen er ærlig: statusen holdes i minnet, så etter en omstart står EV-3 som «ikke kjørt ennå» til neste planlagte kjøring.
   // Feiler ALLE kilder (nett/DNS nede) kaster sveipet via assertNoSweepFailures (D-442): nytt forsøk med backoff, og synlig oppgitt til slutt. En delvis svikt er et funn i EV-3, ikke en feilet kjøring (et nytt forsøk ville hentet de friske kildene på nytt).
   if (evolutionRadar.configured > 0) {
-    new DailyScheduler(pool, "evolution-radar-sweep", envHour("JARVIS_RADAR_SWEEP_HOUR", 6)).start(() => underBrake(killSwitch, "evolution-radar-sweep", () => evolutionRadar.run().then((summary) => { console.log(JSON.stringify({ msg: "evolution_radar_sweep_done", configured: summary.configured, ok: summary.ok, quarantined: summary.quarantined, failed: summary.failed, security_events: summary.security_events })); return summary; }).then((summary) => assertNoSweepFailures("evolution-radar-sweep", radarSweepFailures(summary, owner.tenant_id)))).then(skippedUnlessRan));
+    new DailyScheduler(pool, "evolution-radar-sweep", envHour("JARVIS_RADAR_SWEEP_HOUR", 6)).start(() => underBrakeDaily(killSwitch, "evolution-radar-sweep", () => evolutionRadar.run().then((summary) => { console.log(JSON.stringify({ msg: "evolution_radar_sweep_done", configured: summary.configured, ok: summary.ok, quarantined: summary.quarantined, failed: summary.failed, security_events: summary.security_events })); return summary; }).then((summary) => assertNoSweepFailures("evolution-radar-sweep", radarSweepFailures(summary, owner.tenant_id)))));
   }
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret - fører avgjorte vekst-eksperimenter (første produsent; kun lesing av vekst-tabellene) og sletter beslutningstrær eldre enn oppbevaringsgrensen. Idempotent (nøklene er utledet av kilde-id: en ny kjøring gir 0 nye rader), så et nytt forsøk (D-442) er trygt.
   // KUN registrert med JARVIS_EV_OUTCOME_LEDGER=on (AV = ingen jobb og ingen rad i scheduler_state). Fast klokkeslett (kl. 05, Europe/Oslo): ingen ny variabel.

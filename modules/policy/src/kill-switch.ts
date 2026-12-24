@@ -4,6 +4,7 @@ import {
   deleteControlState,
   readControlState,
   writeControlState,
+  type ControlStateReadBound,
   type OwnerControlAuthority
 } from "./owner-control-store.ts";
 
@@ -66,10 +67,12 @@ export class KillSwitch {
    * ubetingede gaten som sjekkes for HVERT eneste verktøykall, uansett
    * capability-klasse - cross-prosess-konsistens er viktigere enn å spare
    * ett enkelt, billig, indeksert enrads-oppslag per kall.
+   *
+   * `bound` (kun nødbremsen) avgrenser lesingen: se `ControlStateReadBound`. Uten `bound` er oppførselen som før.
    */
-  async isActiveDurable(): Promise<boolean> {
+  async isActiveDurable(bound?: ControlStateReadBound): Promise<boolean> {
     if (!this.pool) return this.active;
-    const row = await readControlState(this.pool, KIND, TARGET);
+    const row = await readControlState(this.pool, KIND, TARGET, bound);
     return row !== null;
   }
 

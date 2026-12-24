@@ -294,7 +294,7 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   Den finner heller ikke: en spesifikator eller verktøy-id som ikke står som én enkel streng-literal (sammensatt, mal-streng, `const`, nøkkel i anførselstegn), konstruksjon via et namespace-medlem eller en omdøpt
   destrukturering etter en import som ikke er literal, en handlernøkkel som ikke er en enkel egenskap eller som står utenfor `apps/`, og filer i mapper som heter `test`, `build`, `dist`, `generated` eller `fixtures`
   eller med endelsene `.cjs`, `.cts` og `.jsx`. Det skanneren finner og ikke finner i dag er låst i `modules/system/test/guard/frozen.guard.test.ts` (14 former finnes, 10 finnes ikke); listen og skanneren endres sammen.
-- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobb i flukt og jobb i kø), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
+- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobben i flukt nektes; jobben i køen tas ikke før gjenåpningen), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
   aldri infra-verktøy, og en coding-jobb krever Docker, så worker-siden lar seg ikke kjøre hermetisk. Ledningen i `worker-main.ts` (lageret bygges fra den delte tabellen, og verktøyene gates mot det) er i stedet
   låst av en kildevakt, `apps/api/test/wpsys2a-worker-infra-wiring.test.ts`. Den beviser formen i koden, ikke at en kjørende worker faktisk nekter et infra-kall; raden har en `note` om det i `config/system/flows.json`.
 - **PO-02: tre forhold er `NOT_PROVEN_HERMETIC` (flytbeviset er `DEFERRED`).** Hvert av dem er likevel pinnet av en test utenfor flyten.
