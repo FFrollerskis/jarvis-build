@@ -221,6 +221,9 @@ describe("M3 c: typosquat-vakten", () => {
     // Samme alias i ny versjon eller flyttet mellom seksjoner er ingen utbytting.
     expect(flagsOf({ dependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.1.0" } })).toEqual([]);
     expect(flagsOf({ devDependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([]);
+    // `bundledDependencies` oppgir kun navnet, ikke et mål, og teller ikke som «noe annet».
+    const bundled = (version) => ({ dependencies: { "x-cjs": `npm:x@${version}` }, bundledDependencies: ["x-cjs"] });
+    expect(flagsOf(bundled("1.0.0"), bundled("1.1.0"))).toEqual([]);
   });
 
   it("editeringsavstand 2 gjelder for navn på minst 6 tegn (lodahs), 1 for kortere (raect slipper, reakt avvises)", () => {

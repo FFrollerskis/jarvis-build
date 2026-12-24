@@ -133,6 +133,12 @@ describe("dependency-check gjennom portkjøreren", () => {
       expect(r.code, baseRef).toBe(1);
       expect(r.gate, baseRef).toMatchObject({ status: "FAILED", exit_code: 1 });
     }
+    // Samme regel for `--head` (manuell bruk av skriptet): en tag skjuler ikke innholdet i fjerngrenen.
+    git(dir, "update-ref", "refs/remotes/origin/pr", "HEAD");
+    git(dir, "tag", "origin/pr", "base");
+    const direct = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", join(ROOT, "ops/evolution/dependency-check.ts"), "--cwd", dir, "--base", "base", "--head", "origin/pr"], { encoding: "utf8", env: localEnv() });
+    expect(direct.status).toBe(1);
+    expect(direct.stdout).toContain("possible_typosquat:lodahs~lodash");
     // Uten fjerngrenen brukes aldri taggen: porten kan ikke kjøre (exit 2 fra skriptet), aldri grønn.
     git(dir, "update-ref", "-d", "refs/remotes/origin/main");
     const missing = gate(dir, { baseRef: "origin/main" });
