@@ -25,8 +25,10 @@ const INTENT = /(^|[^\p{L}])(husk|husk\s+at|husk\s+dette|ikke\s+glem|ikke\s+glem
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 /** Styretegn utenom tabulator og linjeskift (skrivelaget avviser dem). */
 const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
-/** Linjer som starter med «>» (sitert tekst i e-post og chat); et blankt punktskrifttegn (U+2800) regnes som mellomrom. */
-const QUOTED_LINE = /^(?:[^\S\r\n\u2028\u2029]|\u2800)*[>＞].*$/gmu;
+/** Linjer som starter med «>», «|» eller «›» (sitert tekst i e-post og chat); et blankt punktskrifttegn (U+2800) regnes som mellomrom. */
+const QUOTED_LINE = /^(?:[^\S\r\n\u2028\u2029]|\u2800)*[>＞|｜›].*$/gmu;
+/** Styretegn som skiller linjer (loddrett tabulator, sideskift, U+001C-U+001E, U+0085): de blir linjeskift FØR styretegnene blankes, så en sitert linje etter dem fortsatt kjennes igjen. */
+const LINE_SEPARATORS = /[\u000B\u000C\u001C-\u001E\u0085]/g;
 /**
  * Et sitat som åpnes og lukkes med en apostrof. En apostrof rett etter en bokstav eller et tall er ingen åpning; rett foran en bokstav eller et tall er den inne i ordet («don't»), og en genitiv etter s, x eller z
  * («Lars' bil») er inne i sitatet når det lukkes senere uten en ny åpning imellom.
@@ -41,14 +43,16 @@ const QUOTED_SPAN = new RegExp([
   "«[^»]*(?:»|$)", "»[^»«]*«", "‹[^›]*(?:›|$)", "›[^›‹]*‹",
   "“[^”]*(?:”|$)", "„[^“”]*(?:[“”]|$)", "‟[^”‟]*(?:[”‟]|$)", "‚[^‘]*(?:‘|$)", "‛[^’‛]*(?:[’‛]|$)",
   "「[^」]*(?:」|$)", "『[^』]*(?:』|$)", "｢[^｣]*(?:｣|$)", "❛[^❜]*(?:❜|$)", "❝[^❞]*(?:❞|$)", "〝[^〞〟]*(?:[〞〟]|$)", "＂[^＂]*(?:＂|$)",
+  "《[^》]*(?:》|$)", "[〈\u2329][^〉\u232A]*(?:[〉\u232A]|$)", "❮[^❯]*(?:❯|$)", "❬[^❭]*(?:❭|$)", "❰[^❱]*(?:❱|$)", "⟨[^⟩]*(?:⟩|$)", "⟪[^⟫]*(?:⟫|$)", "﹁[^﹂]*(?:﹂|$)", "﹃[^﹄]*(?:﹄|$)",
+  "⹂[^“”‟]*(?:[“”‟]|$)", "<<[\\s\\S]*?(?:>>|$)", "｀[^｀]*(?:｀|$)",
   "(`+)(?:(?!\\1)[\\s\\S])*(?:\\1|$)",
   "(?<![\\p{L}\\p{N}])[\"”][^\"”]*(?:[\"”]|$)",
-  apostropheSpan("'", "'"), apostropheSpan("‘", "’"), apostropheSpan("’", "’"), apostropheSpan("＇", "＇"), apostropheSpan("´", "´")
+  apostropheSpan("'", "'"), apostropheSpan("‘", "’"), apostropheSpan("‘", "‘"), apostropheSpan("’", "’"), apostropheSpan("＇", "＇"), apostropheSpan("´", "´")
 ].join("|"), "gu");
 
 /** Det av meldingen som er eierens egne ord: intensjonen må stå her. Usynlige tegn og styretegn kan ikke flytte et «>» bort fra linjestarten. */
 const unquoted = (message: string): string =>
-  message.replace(UNSEEN, "").replace(/\u0085/g, "\n").replace(CONTROL_CHARS, " ").replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
+  message.replace(UNSEEN, "").replace(LINE_SEPARATORS, "\n").replace(CONTROL_CHARS, " ").replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
 
 /**
  * WP-SECFIX5 (P4a): støttekravet (antall OG andel av betydningsbærende ord, pluss konkrete verdier) bor nå i `@jarvis/memory` (`ownerTextSupports`) og deles med samtaleuttrekkets

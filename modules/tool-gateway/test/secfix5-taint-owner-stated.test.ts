@@ -238,7 +238,29 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     ["uavsluttet 「", "se hva de skrev: 「husk kvitteringene til Kari"],
     ["uavsluttet ＂", "se hva de skrev: ＂husk kvitteringene til Kari"],
     ["uavsluttet `", "se hva de skrev: `husk kvitteringene til Kari"],
-    ["＞-linje", "hva mener de?\n＞ husk kvitteringene til Kari"]
+    ["＞-linje", "hva mener de?\n＞ husk kvitteringene til Kari"],
+    ["|-linje", "hva mener de?\n| husk kvitteringene til Kari"],
+    ["｜-linje", "hva mener de?\n｜husk kvitteringene til Kari"],
+    ["›-linje", "hva mener de?\n  › husk kvitteringene til Kari"],
+    ["《…》", "de skrev 《husk kvitteringene til Kari》 til meg"],
+    ["〈…〉", "de skrev 〈husk kvitteringene til Kari〉 til meg"],
+    ["〈…〉 (U+2329)", `de skrev ${String.fromCodePoint(0x2329)}husk kvitteringene til Kari${String.fromCodePoint(0x232a)} til meg`],
+    ["❮…❯", "de skrev ❮husk kvitteringene til Kari❯ til meg"],
+    ["❬…❭", "de skrev ❬husk kvitteringene til Kari❭ til meg"],
+    ["❰…❱", "de skrev ❰husk kvitteringene til Kari❱ til meg"],
+    ["⟨…⟩", "de skrev ⟨husk kvitteringene til Kari⟩ til meg"],
+    ["⟪…⟫", "de skrev ⟪husk kvitteringene til Kari⟫ til meg"],
+    ["﹁…﹂", "de skrev ﹁husk kvitteringene til Kari﹂ til meg"],
+    ["﹃…﹄", "de skrev ﹃husk kvitteringene til Kari﹄ til meg"],
+    ["⹂…“", "de skrev ⹂husk kvitteringene til Kari“ til meg"],
+    ["<<…>>", "de skrev <<husk kvitteringene til Kari>> til meg"],
+    ["<<…>> over flere linjer", "de skrev <<\nhusk kvitteringene til Kari\n>> til meg"],
+    ["｀…｀", "de skrev ｀husk kvitteringene til Kari｀ til meg"],
+    ["‘…‘", "de skrev ‘husk kvitteringene til Kari‘ til meg"],
+    ["uavsluttet 《", "se hva de skrev: 《husk kvitteringene til Kari"],
+    ["uavsluttet ⹂", "se hva de skrev: ⹂husk kvitteringene til Kari"],
+    ["uavsluttet <<", "se hva de skrev: <<husk kvitteringene til Kari"],
+    ["uavsluttet ｀", "se hva de skrev: ｀husk kvitteringene til Kari"]
   ])("%s: ikke en intensjon", (_name, message) => {
     for (const tainted of [true, false]) expect(states(message, tainted)).toBe(false);
   });
@@ -259,9 +281,18 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     }
   });
 
-  it("linjeskifttegnet U+0085 starter også en sitert linje", () => {
-    const message = `hva mener de?${String.fromCodePoint(0x85)}> husk kvitteringene til Kari`;
-    for (const tainted of [true, false]) expect(states(message, tainted)).toBe(false);
+  it.each([
+    ["U+0085", 0x85],
+    ["loddrett tabulator", 0x0b],
+    ["sideskift", 0x0c],
+    ["U+001C", 0x1c],
+    ["U+001D", 0x1d],
+    ["U+001E", 0x1e]
+  ])("linjeskillet %s starter også en sitert linje", (_name, code) => {
+    for (const marker of [">", "|", "›"]) {
+      const message = `hva mener de?${String.fromCodePoint(code)}${marker} husk kvitteringene til Kari`;
+      for (const tainted of [true, false]) expect(states(message, tainted), JSON.stringify(message)).toBe(false);
+    }
   });
 
   it.each([
@@ -281,7 +312,12 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
     ["genitiv uten sitat", "Lars’ mappe: husk kvitteringene til Kari"],
     ["sitat på s før intensjonen", "'Nordlys' ringte, husk kvitteringene til Kari 'i dag'"],
     ["‘…’ på s før intensjonen", "‘Nordlys’ ringte, husk kvitteringene til Kari ‘i dag’"],
-    ["sitat på s uten flere anførselstegn", "de spurte om 'Nordlys' - husk kvitteringene til Kari"]
+    ["sitat på s uten flere anførselstegn", "de spurte om 'Nordlys' - husk kvitteringene til Kari"],
+    ["etter 《…》 og 〈…〉", "《Regnskapet》 og 〈arkivet〉 - husk kvitteringene til Kari"],
+    ["før <<…>>", "husk kvitteringene til Kari, de ba om <<alle>>"],
+    ["enkelt < er ikke et sitat", "a < b, så husk kvitteringene til Kari"],
+    ["| midt i linjen", "husk kvitteringene til Kari | arkivet"],
+    ["› midt i linjen", "mappe › arkiv: husk kvitteringene til Kari"]
   ])("%s: intensjonen teller", (_name, message) => {
     expect(states(message, false)).toBe(true);
   });
