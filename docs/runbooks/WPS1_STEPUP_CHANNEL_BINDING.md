@@ -75,6 +75,7 @@ Fail-closed: en type eller kanal som ikke står i de lukkede listene (f.eks. en 
 | `comms_outbound` | `JARVIS_COMMS_OUTBOUND`, `JARVIS_COMMS_VENDOR_READS`, `JARVIS_COMMS_CALLS`, `JARVIS_COMMS_CONTACTS`, `JARVIS_COMMS_MEETINGS` (de fire siste krever den første, ellers stopper oppstarten) | `modules/comms/src/config.ts` |
 | `situation_signals` | `JARVIS_SITUATION_SIGNALS` (hovedbryteren; underflaggene gjelder kun under den) | `modules/situations/src/flags.ts` |
 | `oidc_identity_links` | `JARVIS_OIDC` (hovedbryteren for OIDC-innloggingen og eierens IdP-koblinger; den øvrige OIDC-konfigurasjonen er ren konfigurasjon; lagt til av WP-MC1a fiks-runde 1, B-M2) | `apps/api/src/oidc-wiring.ts` (`docs/runbooks/WPMC1A_OIDC_ADAPTER.md` §8 pkt 0) |
+| `owner_ui` | `JARVIS_OWNER_UI` (hovedbryteren for eier-flaten `/owner`), `JARVIS_OWNER_UI_SURFACES` (flatelisten; tom = ingen flate; lagt til av WP-UI1 UI1a) | `apps/api/src/owner-ui/wiring.ts` (`docs/runbooks/WPUI1_OWNER_UI.md` §4) |
 
 Uten `enforce` fjernes disse fra den EFFEKTIVE miljø-kopien (`applyStepUpBindingGate`) FØR de fire flaggfamiliene og OIDC-wiringen (`buildOidcWiring`, lagt til av WP-MC1a fiks-runde 1) leser den (`apps/api/src/main.ts` gir aldri `process.env` til dem; en kildevakt låser det). Hvert flagg eieren faktisk hadde slått på meldes med årsaken **`stepup_binding_not_enforced`**:
 

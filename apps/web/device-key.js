@@ -296,6 +296,8 @@ const JarvisDeviceKey = (() => {
     if (purpose === "enroll" ? !JarvisDeviceProof.isDeviceProofKeyDigest(enrolledKeySha256) : enrolledKeySha256 !== undefined) throw new Error("device_proof_key_digest_invalid");
     const res = await fetch("/devices/challenge", {
       method: "POST",
+      // Frist på 15 s: et kall uten svar avbrytes, så det ikke holder en forbindelse til serveren åpen (nettleseren har få per origin, og mange slike stopper hele origin).
+      signal: typeof AbortSignal === "function" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15000) : undefined,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ device_id: deviceId, purpose })
     });

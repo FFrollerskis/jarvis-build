@@ -22,11 +22,13 @@ const FAMILY_RUNBOOKS: Readonly<Record<string, { file: string; flags: RegExp[] }
   comms_outbound: { file: "docs/runbooks/WPG1_COMMS.md", flags: ["OUTBOUND", "VENDOR_READS", "CALLS", "CONTACTS", "MEETINGS"].map((s) => new RegExp(`JARVIS_COMMS_${s}|_${s}`)) },
   situation_signals: { file: "docs/runbooks/WPG4_SITUATION_BRIDGES.md", flags: [/JARVIS_SITUATION_SIGNALS/] },
   // WP-MC1a fiks-runde 1 (B-M2): den femte gruppen, OIDC-innloggingen og eierens IdP-koblinger
-  oidc_identity_links: { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", flags: [/JARVIS_OIDC/] }
+  oidc_identity_links: { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", flags: [/JARVIS_OIDC/] },
+  // WP-UI1 (UI1a): den sjette gruppen, eier-flaten (hovedbryteren og flatelisten)
+  owner_ui: { file: "docs/runbooks/WPUI1_OWNER_UI.md", flags: [/JARVIS_OWNER_UI\b/, /JARVIS_OWNER_UI_SURFACES/] }
 };
 
 describe("A: hver familie-runbook sier at flaggene krever enforce, og hva eieren ser uten", () => {
-  it("registeret har akkurat de fem gruppene denne vakten dekker (de fire eldre familiene og OIDC-koblingene)", () => {
+  it("registeret har akkurat de seks gruppene denne vakten dekker (de fire eldre familiene, OIDC-koblingene og eier-flaten)", () => {
     expect(STEPUP_BOUND_FLAG_GROUPS.map((g) => g.id).sort()).toEqual(Object.keys(FAMILY_RUNBOOKS).sort());
   });
 
@@ -49,7 +51,9 @@ describe("B: trinnene som slår flagget på setter enforce FØRST", () => {
     { file: "docs/runbooks/WPD3_GROWTH_WRITES.md", line: /^2\. \*\*Slå på ÉN plattform:\*\*/m, flag: "JARVIS_GROWTH_WRITE_PLATFORMS=google_ads" },
     { file: "docs/runbooks/WPG4_SITUATION_BRIDGES.md", line: /^2\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_SITUATION_SIGNALS=on" },
     // WP-MC1a fiks-runde 1 (B-M2): pkt 0 i utrullingen setter enforce før flagget (flagget selv slås på i pkt 3, og pkt 0 viser til det)
-    { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", line: /^0\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OIDC=on" }
+    { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", line: /^0\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OIDC=on" },
+    // WP-UI1 (UI1a): aktiveringstrinn 1 i WPUI1_OWNER_UI.md §4 setter enforce før hovedbryteren
+    { file: "docs/runbooks/WPUI1_OWNER_UI.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OWNER_UI=on" }
   ];
   for (const { file, line, flag } of ORDERED) {
     it(`${file}: «${flag}» står etter «${ENFORCE}» i samme trinn`, () => {

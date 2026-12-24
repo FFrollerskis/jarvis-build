@@ -551,6 +551,9 @@ export const SERVICE_ENV = {
     "JARVIS_OIDC", "JARVIS_OIDC_ISSUER", "JARVIS_OIDC_CLIENT_ID", "JARVIS_OIDC_CLIENT_SECRET_REF", "JARVIS_OIDC_REDIRECT_URIS", "JARVIS_OIDC_SCOPES", "JARVIS_OIDC_ALGS", "JARVIS_OIDC_CLOCK_SKEW_SECONDS",
     "JARVIS_OIDC_MAX_TOKEN_LIFETIME_SECONDS", "JARVIS_OIDC_MAX_AUTH_AGE_SECONDS", "JARVIS_OIDC_ACR_VALUES", "JARVIS_OIDC_AUTH_STRENGTH_MAP", "JARVIS_OIDC_MIN_AUTH_STRENGTH", "JARVIS_OIDC_ATTEMPT_TTL_SECONDS",
     "JARVIS_OIDC_MAX_PENDING_ATTEMPTS", "JARVIS_OIDC_ENDPOINT_HOSTS", "JARVIS_OIDC_AUDIT_TENANT_ID",
+    // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`). DORMANT: `JARVIS_OWNER_UI` er hovedbryter (AV som standard; kun eksakt `on`), `JARVIS_OWNER_UI_SURFACES` er flatelisten (kommaseparerte id-er; tom = ingen flate, ingen `*`).
+    // Begge er bundet til step-up-kanalbindingen (gruppen `owner_ui`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Uten disse linjene når en verdi i `.env` aldri containeren (vakt: `ui1a-owner-ui-wiring.test.ts`).
+    "JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES",
     // WP-MC13a (HF3 MC-13 del a, DV7): Security Event Plane + UAVHENGIG varslingskanal. api-only (workeren er uendret). DORMANT: `JARVIS_MC_SECEVENTS` er bryteren (kun eksakt `true` slår på; tom/usatt/`false` = AV, identisk med main; alt annet
     // nekter oppstart). De fem `JARVIS_SECEVENTS_*` er kanalens kontakt og nøkkel (mottaker, avsender, konto, nøkkel): de ligger BEVISST utenfor tilkoblingsregisteret og leses fra miljøet (eller hemmelighetsleverandøren) ved hver sending, aldri
     // fra databasen. NØKKELEN (`JARVIS_SECEVENTS_CREDENTIAL`) er en hemmelighet og står kun i api (vakt: `wpmc13a-startup-wiring.test.ts`); den gjengis aldri i logg, revisjon eller feilmelding.

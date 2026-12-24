@@ -104,8 +104,8 @@ describe("L3: ingen klient signerer den rå challengen", () => {
     expect(signsRawChallenge(stripComments(`let message = try DeviceProof.message(purpose: purpose, challenge: c); try key.signature(for: Data(message.utf8))`))).toBe(false);
   });
 
-  it("de fire nettsidene har ingen egen nøkkelkode: ingen WebCrypto-nøkkelkall, ingen localStorage-nøkkel, ingen egen /devices/challenge", () => {
-    for (const page of ["index", "dashboard", "control", "voice"]) {
+  it("de fem nettsidene (WP-UI1: også eierflaten) har ingen egen nøkkelkode: ingen WebCrypto-nøkkelkall, ingen localStorage-nøkkel, ingen egen /devices/challenge", () => {
+    for (const page of ["index", "dashboard", "control", "voice", "owner"]) {
       const text = stripComments(readFileSync(join(ROOT, "apps", "web", `${page}.html`), "utf8"));
       expect(text, page).not.toMatch(/crypto\.subtle\.(sign|generateKey|importKey|exportKey)/);
       expect(text, page).not.toContain("jarvis.devicekey");
@@ -114,7 +114,7 @@ describe("L3: ingen klient signerer den rå challengen", () => {
   });
 
   it("hver side som bruker nøkkelen setter inn de delte skriptene ÉN gang, FØR sitt eget skript, og signerer for riktig formål", () => {
-    const expected: Record<string, string> = { index: "session", dashboard: "session", control: "session", voice: "voice_session" };
+    const expected: Record<string, string> = { index: "session", dashboard: "session", control: "session", voice: "voice_session", owner: "session" };
     for (const [page, purpose] of Object.entries(expected)) {
       const html = readFileSync(join(ROOT, "apps", "web", `${page}.html`), "utf8");
       const placeholder = "<!--JARVIS_DEVICE_KEY_SCRIPT-->";
@@ -128,8 +128,8 @@ describe("L3: ingen klient signerer den rå challengen", () => {
     }
   });
 
-  it("skallet (command.html) og ingen annen nettside enn de fire bruker nøkkelskriptet eller meldingsbyggeren", () => {
-    for (const page of readdirSync(join(ROOT, "apps", "web")).filter((f) => f.endsWith(".html") && !["index.html", "dashboard.html", "control.html", "voice.html"].includes(f))) {
+  it("skallet (command.html) og ingen annen nettside enn de fem (WP-UI1: også owner.html) bruker nøkkelskriptet eller meldingsbyggeren", () => {
+    for (const page of readdirSync(join(ROOT, "apps", "web")).filter((f) => f.endsWith(".html") && !["index.html", "dashboard.html", "control.html", "voice.html", "owner.html"].includes(f))) {
       const html = readFileSync(join(ROOT, "apps", "web", page), "utf8");
       expect(html, page).not.toContain("JARVIS_DEVICE_KEY_SCRIPT");
       expect(stripComments(html), page).not.toMatch(/JarvisDeviceKey|JarvisDeviceProof/);
