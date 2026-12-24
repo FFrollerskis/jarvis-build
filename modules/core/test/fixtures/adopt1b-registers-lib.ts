@@ -523,7 +523,7 @@ export function verifiedProblems(env: Env): string[] {
  * Q-radene vakten sjekker (ordnet, unik): de fire første er D-497-radene. En NY Q-rad med `[eier]`- eller `[lead-avgjort (D-497)]`-punkter legges til SIST her (se runbook §4 «Ny Q-rad»); vakten under feller en slik rad som mangler.
  * En rad tas bare ut av listen sammen med en D-henvisning: føre at eieren har svart gjøres med merket `[besvart (D-nnn)]` på punktet, ikke ved å fjerne raden fra listen (adopt1b-owner-points.test.ts låser de fire første).
  */
-export const OWNER_POINT_ROWS: readonly string[] = ["Q-114", "Q-115", "Q-117", "Q-118"];
+export const OWNER_POINT_ROWS: readonly string[] = ["Q-114", "Q-115", "Q-117", "Q-118", "Q-119"];
 /** Fra og med Q-114 (D-497-merkingen) skal en Q-rad med `[eier]`- eller `[lead-avgjort (D-497)]`-punkter stå i listen over; en ny slik rad som ikke gjør det ville aldri blitt sjekket. Eldre rader har andre merker og er ikke med. */
 export const OWNER_POINT_ROWS_FROM = 114;
 

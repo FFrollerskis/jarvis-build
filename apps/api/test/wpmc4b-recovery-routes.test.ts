@@ -28,7 +28,7 @@ import { RECOVERY_MIN_RESPONSE_MS, type RecoveryApiDeps } from "../src/recovery-
  *  D. bekreftelse og avbrudd med engangskode (feil kode, gjentakelse og riktig kode gir samme svar); en kode-rute bruker ALDRI Authorization; kontaktbyttets avbruddskode har sin egen rute.
  *  E. autentisert vei (kun `request`): identiteten kommer fra grantet, aldri fra kroppen; ugyldig header/grant avvises; det finnes INGEN autentisert avbruddsvei.
  *  F. den strenge per-IP-grensen (429) gjelder alle rutene når de finnes.
- *  G. (fiks-runde 2, A-M2) minstekrav til en autentisert start: sesjon over `passive` OG en `trusted` enhet, ellers `403 step_up_required` (samme svar for begge årsaker; reviewer A: N6 med snudd utfall).
+ *  G. (fiks-runde 2, A-M2; skjerpet av WP-SECFIX6, R11) minstekrav til en autentisert start: step-up (enhetssignert økt fra en eier-kanal) OG en `trusted` enhet, ellers `403 step_up_required` (samme svar for alle årsaker; reviewer A: N6 med snudd utfall).
  *  H. (fiks-runde 2, A-L1) varslene om en bekreftelse/avbrudd går i bakgrunnen: en treg transport (1,2 s per melding) gjør ikke svaret til en riktig kode målbart tregere enn svaret til en gal kode.
  * Hver forespørsel får en egen `X-Forwarded-For` (kun fra loopback; den siste verdien er nøkkelen) så kildekvoten (5 forsøk per time per kilde) ikke er en del av det som testes her; F bruker SAMME IP med vilje.
  */
@@ -502,15 +502,15 @@ describe("E: autentisert vei (identiteten fra grantet)", () => {
   });
 });
 
-describe("G: minstekrav til en autentisert start (A-M2): sesjon over `passive` OG en `trusted` enhet", () => {
+describe("G: minstekrav til en autentisert start (A-M2; WP-SECFIX6, R11): step-up (enhetssignert økt) OG en `trusted` enhet", () => {
   /** Et grant med gitt styrke for en NY person (aktiv kontakt, betrodd enhet, sesjon). Grantet utstedes direkte (`issueOn`: en annen styrke enn `signed` har ingen utstedelsesrute i denne harnessen) og verifiseres av den ekte serveren. */
-  async function grantFor(label: string, strength: "passive" | "active" | "signed", chat: string): Promise<{ person: string; device: string; token: string; chat: string }> {
+  async function grantFor(label: string, strength: "passive" | "active" | "signed", chat: string, channel: "web" | "telegram" = "web"): Promise<{ person: string; device: string; token: string; chat: string }> {
     const base = await personWithContact(label, chat);
     const session = `sess-mc4b-${label}`;
-    await adminPool.query("INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id) VALUES ($1, $2, $3, 'web', $4)", [session, T, base.person, base.device]);
+    await adminPool.query("INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id) VALUES ($1, $2, $3, $5, $4)", [session, T, base.person, base.device, channel]);
     const grants = new SessionGrantService(appPool);
     const issued = await withTenantTransaction(appPool, T, (client) =>
-      grants.issueOn(client, { tenant_id: T, person_id: base.person, device_id: base.device, session_id: session, memory_space: "business", channel: "web", auth_strength: strength, device_key_fingerprint: fingerprintPem(pem(keyPair)) })
+      grants.issueOn(client, { tenant_id: T, person_id: base.person, device_id: base.device, session_id: session, memory_space: "business", channel, auth_strength: strength, device_key_fingerprint: fingerprintPem(pem(keyPair)) })
     );
     return { ...base, token: issued.grant_token };
   }
@@ -547,18 +547,49 @@ describe("G: minstekrav til en autentisert start (A-M2): sesjon over `passive` O
     expect(await trustOf(weak.device)).toBe("trusted");
   });
 
-  it("et `active` og et `signed` grant på en `trusted` enhet starter recovery som før (202, rad, enhetene nedgraderes ved start)", async () => {
-    for (const [label, strength, chat] of [["g-active", "active", "920000802"], ["g-signed", "signed", "920000803"]] as const) {
-      const strong = await grantFor(label, strength, chat);
-      transport.sent.length = 0;
-      const reply = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${strong.token}` });
-      await settle();
-      expect(reply.status, label).toBe(202);
-      expect(reply.body, label).toEqual({ accepted: true });
-      expect((await rowsFor(strong.person)).map((r) => [r.kind, r.initiated_via]), label).toEqual([["lost_device", "authenticated_session"]]);
-      expect(await trustOf(strong.device), label).toBe("limited");
-      expect(transport.textsTo(chat), label).toHaveLength(1);
-    }
+  it("et `signed` grant (enhetssignert økt fra en eier-kanal) på en `trusted` enhet starter recovery (202, rad, enhetene nedgraderes ved start)", async () => {
+    const strong = await grantFor("g-signed", "signed", "920000803");
+    transport.sent.length = 0;
+    const reply = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${strong.token}` });
+    await settle();
+    expect(reply.status).toBe(202);
+    expect(reply.body).toEqual({ accepted: true });
+    expect((await rowsFor(strong.person)).map((r) => [r.kind, r.initiated_via])).toEqual([["lost_device", "authenticated_session"]]);
+    expect(await trustOf(strong.device)).toBe("limited");
+    expect(transport.textsTo("920000803")).toHaveLength(1);
+  });
+
+  it("WP-SECFIX6 (R11): et `active` grant på en `trusted` enhet har ikke step-up: samme 403 `step_up_required` som for et passivt grant, ingen rad, ingen nedgradering og ingen varsel", async () => {
+    const active = await grantFor("g-active", "active", "920000802");
+    const passive = await grantFor("g-passive3", "passive", "920000808");
+    transport.sent.length = 0;
+    const denied = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${active.token}` });
+    const weak = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${passive.token}` });
+    await settle();
+    expect(denied.status).toBe(403);
+    expect(denied.body["error"]).toBe("step_up_required");
+    expect(Object.keys(denied.body).sort()).toEqual(["error", "request_id"]);
+    expect(withoutRequestId(denied.body)).toEqual(withoutRequestId(weak.body));
+    expect(await rowsFor(active.person)).toEqual([]);
+    expect(await trustOf(active.device)).toBe("trusted");
+    expect(transport.sent).toEqual([]);
+    // en person uten signert enhetsøkt bruker den uautentiserte, kontaktbekreftede veien: den virker som før
+    expect((await request(on, { tenant_id: T, person_id: active.person, kind: "lost_device" })).status).toBe(202);
+    await settle();
+    expect((await rowsFor(active.person)).map((r) => r.initiated_via)).toEqual(["unauthenticated_web"]);
+    expect(await trustOf(active.device)).toBe("trusted");
+  });
+
+  it("WP-SECFIX6 (R11): et `signed` grant fra en kanal som ikke er en eier-kanal har heller ikke step-up: samme 403, ingenting rørt", async () => {
+    const offChannel = await grantFor("g-offchannel", "signed", "920000809", "telegram");
+    transport.sent.length = 0;
+    const reply = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${offChannel.token}` });
+    await settle();
+    expect(reply.status).toBe(403);
+    expect(reply.body["error"]).toBe("step_up_required");
+    expect(await rowsFor(offChannel.person)).toEqual([]);
+    expect(await trustOf(offChannel.device)).toBe("trusted");
+    expect(transport.sent).toEqual([]);
   });
 
   it("et sterkt grant på en enhet som IKKE er `trusted` (limited: tapt eller stjålet etter en tidligere recovery) kan heller ikke starte: samme 403, samme kropp som for et passivt grant, ingenting rørt", async () => {

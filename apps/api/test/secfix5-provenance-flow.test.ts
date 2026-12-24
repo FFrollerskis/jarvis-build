@@ -450,7 +450,8 @@ describe("hurtigbanen «jobbstatus»/«avbryt jobb» er person-avgrenset", () =>
     input: { data: { prompt: "noe", delegated_from_chat: true }, trust_level: "internal", provenance: "chat:s-jobs" },
     allowed_tools: [], allowed_memory_spaces: ["personal"], allowed_network_targets: [], agent_profile: "executive", model_budget_ore: 300, retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 6
   });
-  const tasks = () => new TaskService(app, new PgTaskQueue(app), new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() }));
+  const tasks = (options: ConstructorParameters<typeof TaskService>[3] = {}) =>
+    new TaskService(app, new PgTaskQueue(app), new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() }), options);
 
   it("en annen persons jobb i samme tenant kan verken leses eller avbrytes av eieren; eierens egen (også en vanlig «opprett jobb») kan", async () => {
     const queue = new PgTaskQueue(app);
@@ -474,8 +475,13 @@ describe("hurtigbanen «jobbstatus»/«avbryt jobb» er person-avgrenset", () =>
     expect((await admin.query("SELECT status, cancel_requested FROM tasks WHERE task_id = 'task-annen-venter'")).rows[0]).toEqual({ status: "created", cancel_requested: false });
     await runTurn(identityOf("s-jobs"), "avbryt jobb task-annen-kjorer", [], { tasks: service });
     expect((await admin.query("SELECT status, cancel_requested FROM tasks WHERE task_id = 'task-annen-kjorer'")).rows[0]).toEqual({ status: "running", cancel_requested: false });
-    // andre kallere av TaskService er uendret (hele tenanten)
-    expect((await service.get(identityOf("s-jobs"), "task-annen-ferdig")).ok).toBe(true);
+    // andre kallere av TaskService (uten `ownedOnly`): kun egne jobber (WP-SECFIX6 R10), hele tenanten bare når eierporten svarer nøyaktig `true`
+    expect((await service.get(identityOf("s-jobs"), "task-annen-ferdig")).ok).toBe(false);
+    const ownerPort = tasks({ mayReadAllTasks: () => true });
+    expect((await ownerPort.get(identityOf("s-jobs"), "task-annen-ferdig")).ok).toBe(true);
+    // hurtigbanen er person-avgrenset også når eierporten er satt
+    const viaOwnerPort = await runTurn(identityOf("s-jobs"), "jobbstatus task-annen-ferdig", [], { tasks: ownerPort });
+    expect(viaOwnerPort.reply.reply).toBe("Fant ikke jobben: task_not_found");
     expect(JSON.stringify(await rowsOf("s-jobs"))).not.toContain("andres resultat");
 
     const ownStatus = await runTurn(identityOf("s-jobs"), `jobbstatus ${ownId}`, [], { tasks: service });

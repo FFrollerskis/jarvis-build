@@ -71,6 +71,52 @@ export function domainForLoopType(loopType: OpenLoopType): BridgedSituationDomai
 }
 
 /**
+ * WP-SECFIX9 (305): avsender-bøtten for en løkke der en EKSTERN avsender styrer både teksten og HVOR MANGE løkker som oppstår (innkommende støttesaker: én sak per e-posttråd, emnet i `reason`), ellers `null` (ikke avsenderstyrt:
+ * oppfølginger, muligheter, kontrakter, drift, produkt, retensjon og alt som kommer fra eierens egne data). Bøtten er en intern identifikator, aldri avsendertekst: `contact:<id>` når løkken er koblet til en kjent kontakt,
+ * ellers `company:<id>`, ellers `support:unmatched` (ALLE ukjente avsendere deler én bøtte: en ukjent avsender kan ikke kjøpe seg flere varsler ved å variere adressen; kontakter opprettes aldri av innkommende e-post).
+ * Uttømmende (`never`-sjekk): en NY løkketype MÅ få en eksplisitt avgjørelse her. Finans-/bankløkker (motpartsnavn) er BEVISST ikke avsenderstyrte her (volumet styres av reelle pengestrømmer): rapportert som en avgrensning.
+ */
+export function originKeyForLoop(loop: Pick<BusinessOpenLoop, "loop_type" | "contact_id" | "company_id">): string | null {
+  switch (loop.loop_type) {
+    case "support_ticket_needs_reply":
+    case "support_ticket_overdue":
+    case "support_ticket_unassigned":
+    case "support_ticket_waiting_internal":
+      if (loop.contact_id !== null) return `contact:${loop.contact_id}`;
+      if (loop.company_id !== null) return `company:${loop.company_id}`;
+      return "support:unmatched";
+    case "overdue_followup":
+    case "stalled_opportunity":
+    case "contract_renewal_due":
+    case "contract_termination_deadline":
+    case "contract_obligation_due":
+    case "contract_review_required":
+    case "marketing_spend_anomaly":
+    case "payment_intent_anomaly":
+    case "payment_intent_reconciliation_mismatch":
+    case "finance_spend_unexpected":
+    case "finance_spend_amount_deviation":
+    case "finance_recurring_charge_missing":
+    case "finance_recurring_charge_duplicate":
+    case "finance_spend_correction_conflict":
+    case "bank_transaction_unmatched":
+    case "bank_consent_attention":
+    case "card_anomaly_attention":
+    case "finance_procurement_missing":
+    case "product_item_needs_triage":
+    case "product_item_high_priority_stalled":
+    case "operations_task_overdue":
+    case "operations_task_escalation_needed":
+    case "customer_churn_risk":
+      return null;
+    default: {
+      const exhaustive: never = loop.loop_type;
+      throw new Error(`unmapped_open_loop_type:${String(exhaustive)}`);
+    }
+  }
+}
+
+/**
  * Én open loop -> én situasjonskandidat. BEVISST:
  *  - `detection_key` = prefiks + loopens EGEN `detection_key` (SAMME
  *    idempotente identitet som loopen selv - en re-sveip av samme loop
@@ -96,12 +142,15 @@ export function mapOpenLoopToCandidate(loop: BusinessOpenLoop): SituationCandida
   // en gyldig loop stille. En uparsbar verdi utelates (=> `inform`, aldri
   // `suggest`) i stedet for å gjettes.
   const confidence = loop.confidence === null ? Number.NaN : Number(loop.confidence);
+  // WP-SECFIX9: avsender-bøtten settes KUN for avsenderstyrte løkketyper; alle andre kandidater er byte-like med før.
+  const originKey = originKeyForLoop(loop);
   return {
     domain: domainForLoopType(loop.loop_type),
     detection_key: `${OPEN_LOOP_DETECTION_KEY_PREFIX}${loop.detection_key}`,
     priority: loop.priority,
     ...(Number.isFinite(confidence) ? { confidence } : {}),
     reason,
-    source_open_loop_id: loop.open_loop_id
+    source_open_loop_id: loop.open_loop_id,
+    ...(originKey !== null ? { origin_key: originKey } : {})
   };
 }

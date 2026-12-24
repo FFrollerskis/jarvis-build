@@ -11,6 +11,7 @@ export * from "./pdf-extraction.ts";
 export * from "./email-attachment-source.ts";
 export * from "./email-ingest-handler.ts";
 export * from "./sync.ts";
+export * from "./sync-state.ts";
 export * from "./retention.ts";
 export * from "./sensitivity.ts";
 export * from "./source-policy.ts";

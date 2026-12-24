@@ -69,7 +69,7 @@ describe("control.html: 403 enrollment_ticket_required gir en handlingsrettet me
 
 describe("de andre sidene som innrullerer med billett viser samme melding (kildekontroll, sekundær: atferden er bevist for kontrollsenteret og i ekte Chromium)", () => {
   const MESSAGE = 'body.reason === "enrollment_ticket_required" ? "denne enheten trenger en billett fra eieren. Hent en innrullerings-billett fra eieren og åpne siden med ?enroll=billetten."';
-  for (const file of ["control.html", "index.html", "dashboard.html", "voice.html"]) {
+  for (const file of ["control.html", "index.html", "dashboard.html", "voice.html", "owner.html"]) {
     it(`${file}: avviser med den handlingsrettede teksten for enrollment_ticket_required`, () => {
       expect(readFileSync(`${WEB_DIR}${file}`, "utf8")).toContain(MESSAGE);
     });

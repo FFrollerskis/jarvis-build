@@ -80,6 +80,59 @@ describe("K10(b): ingen nye ACL-/credential-/identitetstabeller (regresjonsvakt 
     expect(analyzeTableName("expert_acl").length).toBeGreaterThan(0);
   });
 
+  it("A-E3 (lukket i EX-0b): SELECT ... INTO, CREATE FOREIGN TABLE og strengliteraler delt midt i en kommando felles; vanlig SQL med de samme ordene felles ikke", () => {
+    const forbidden: Array<[string, string]> = [
+      ["SELECT ... INTO oppretter en tabell", "SELECT 1 AS id INTO expert_acl;"],
+      ["SELECT ... INTO TEMP TABLE", "SELECT id INTO TEMP TABLE expert_secrets FROM t;"],
+      ["SELECT ... INTO UNLOGGED", "SELECT id, name INTO UNLOGGED expert_grants FROM t WHERE id > 0;"],
+      ["SELECT ... INTO over flere linjer", "SELECT a,\n       b\n  INTO expert_roles\n  FROM t;"],
+      ["SELECT ... INTO med skjemaprefiks og anførselstegn", 'SELECT 1 INTO public."expert_credentials";'],
+      ["SELECT ... INTO i dynamisk SQL", "DO $$ BEGIN EXECUTE 'SELECT 1 INTO expert_credentials'; END $$;"],
+      ["SELECT ... INTO store bokstaver", "SELECT 1 INTO EXPERT_ACL;"],
+      ["SELECT ... INTO en ukjent expert-tabell", "SELECT 1 INTO expert_widgets;"],
+      ["CREATE FOREIGN TABLE", "CREATE FOREIGN TABLE expert_acl (id int) SERVER s;"],
+      ["CREATE FOREIGN TABLE IF NOT EXISTS med skjemaprefiks", 'CREATE FOREIGN TABLE IF NOT EXISTS public."expert_secrets" (id int) SERVER s;'],
+      ["CREATE FOREIGN TABLE i dynamisk SQL", "DO $$ BEGIN EXECUTE 'CREATE FOREIGN TABLE ex_pack_grants (id int) SERVER s'; END $$;"],
+      ["ALTER FOREIGN TABLE ... RENAME TO", "ALTER FOREIGN TABLE zz_tmp RENAME TO expert_grants;"],
+      ["ALTER MATERIALIZED VIEW ... RENAME TO", "ALTER MATERIALIZED VIEW zz_tmp RENAME TO pack_permissions;"],
+      ["CREATE RECURSIVE VIEW", "CREATE OR REPLACE RECURSIVE VIEW expert_grants_view (n) AS SELECT 1;"],
+      ["CREATE GLOBAL TEMPORARY TABLE", "CREATE GLOBAL TEMPORARY TABLE expert_acl (id int);"],
+      ["strengliteral delt midt i CREATE", "DO $$ BEGIN EXECUTE 'CRE' || 'ATE TABLE expert_acl (id int)'; END $$;"],
+      ["strengliteral delt midt i TABLE", "DO $$ BEGIN EXECUTE 'CREATE TA' || 'BLE expert_acl (id int)'; END $$;"],
+      ["strengliteral delt midt i navnet", "DO $$ BEGIN EXECUTE 'CREATE TABLE expert_' || 'acl (id int)'; END $$;"],
+      ["strengliteral delt i mellomrommet", "DO $$ BEGIN EXECUTE 'CREATE' || ' TABLE expert_acl (id int)'; END $$;"],
+      ["strengliteral delt over linjeskift (standard-SQL)", "DO $$ BEGIN EXECUTE 'CREATE TABLE'\n' expert_acl (id int)'; END $$;"],
+      ["strengliteral delt med kommentar mellom delene", "DO $$ BEGIN EXECUTE 'CREATE TA' /* x */ || 'BLE expert_acl (id int)'; END $$;"],
+      ["strengliteral delt i mange deler", "DO $$ BEGIN EXECUTE 'C' || 'R' || 'E' || 'A' || 'T' || 'E' || ' ' || 'T' || 'ABLE expert_acl (id int)'; END $$;"],
+      ["dollar-sitert literal delt midt i CREATE", "DO $$ BEGIN EXECUTE $q$CREATE TA$q$ || $q$BLE expert_acl (id int)$q$; END $$;"],
+      ["SELECT ... INTO delt midt i INTO", "DO $$ BEGIN EXECUTE 'SELECT 1 IN' || 'TO expert_acl'; END $$;"],
+      ["SELECT ... INTO med navn fra format-plassholder (kan ikke vurderes)", "DO $$ BEGIN EXECUTE format('SELECT 1 INTO %I', n); END $$;"],
+      ["SELECT ... INTO med navn fra sammenkjedning (kan ikke vurderes)", "DO $$ BEGIN EXECUTE 'SELECT 1 INTO ' || quote_ident(n); END $$;"],
+      ["CREATE FOREIGN TABLE med navn fra sammenkjedning (kan ikke vurderes)", "DO $$ BEGIN EXECUTE 'CREATE FOREIGN TABLE ' || quote_ident(n) || ' (id int) SERVER s'; END $$;"]
+    ];
+    // Alle uoppdagede varianter i EN feilmelding (ikke bare den foerste): hele omgaaelsesflaten er synlig i hver kjoering.
+    expect(forbidden.filter(([, sql]) => analyzeSql(sql).length === 0).map(([name]) => name), "omgaaelser uten funn").toEqual([]);
+    const clean: Array<[string, string]> = [
+      ["INSERT INTO ... SELECT er ikke tabelloppretting (navnet er uplanlagt, opprettelsen felles der den skjer)", "INSERT INTO expert_widgets (id) SELECT 1;"],
+      ["WITH ... INSERT INTO ... SELECT", "WITH x AS (SELECT 1 AS id) INSERT INTO expert_widgets (id) SELECT id FROM x;"],
+      ["MERGE INTO er ikke tabelloppretting", "MERGE INTO expert_widgets t USING (SELECT 1 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);"],
+      ["INSERT INTO i dynamisk SQL", "DO $$ BEGIN EXECUTE 'WITH x AS (SELECT 1) INSERT INTO expert_widgets SELECT 1'; END $$;"],
+      ["INSERT INTO med navn fra format-plassholder er ikke tabelloppretting", "DO $$ BEGIN EXECUTE format('WITH x AS (SELECT 1) INSERT INTO %I SELECT 1', n); END $$;"],
+      ["PL/pgSQL SELECT ... INTO STRICT er en variabel", "DO $$ DECLARE expert_row record; BEGIN SELECT * INTO STRICT expert_row FROM experts; END $$;"],
+      ["PL/pgSQL SELECT ... INTO en vanlig variabel", "DO $$ DECLARE n int; BEGIN SELECT count(*) INTO n FROM experts; END $$;"],
+      ["SELECT ... INTO en vanlig tabell", "SELECT id INTO TEMP TABLE zz_scratch FROM t;"],
+      ["planlagt tabell via SELECT ... INTO", "SELECT 1 AS id INTO experts;"],
+      ["utenlandsk tabell uten ekspertord", "CREATE FOREIGN TABLE remote_orders (id int) SERVER s;"],
+      ["urelaterte literaler satt sammen", "SELECT 'abc' || 'def' AS x;"],
+      ["tekst som bare nevner ordene", "SELECT 'we create a foreign table later' AS note;"],
+      ["kommentar", "-- SELECT 1 INTO expert_acl;\n/* CREATE FOREIGN TABLE expert_secrets (id int) SERVER s; */\nSELECT 1;"]
+    ];
+    expect(clean.filter(([, sql]) => analyzeSql(sql).length > 0).map(([name, sql]) => `${name}: ${analyzeSql(sql).join("; ")}`), "falske alarmer").toEqual([]);
+    expect(sqlRelations("SELECT 1 AS id INTO expert_acl;")).toEqual(["expert_acl"]);
+    expect(sqlRelations("DO $$ BEGIN EXECUTE 'CREATE TA' || 'BLE expert_acl (id int)'; END $$;")).toEqual(["expert_acl"]);
+    expect(sqlRelations("CREATE FOREIGN TABLE public.expert_acl (id int) SERVER s;")).toEqual(["expert_acl"]);
+  });
+
   it("filutvalget er verifisert mot et syntetisk tre: nestede mapper, .sql under infra/ops og vilkaarlige undermapper tas med (og node_modules hoppes over)", () => {
     const root = tmpTree({ "a/b/c/deep.sql": "CREATE TABLE a (id int);", "infra/x.sql": "", "ops/y/z.sql": "", "node_modules/q/n.sql": "", "readme.md": "" });
     expect(sqlFilesUnder(root).map((f) => f.slice(root.length + 1))).toEqual(["a/b/c/deep.sql", "infra/x.sql", "ops/y/z.sql"]);
@@ -159,9 +212,10 @@ describe("K10(d): syklusvern og ingen runtime-kobling", () => {
     for (const name of ["@jarvis/tool-gateway", "@jarvis/policy", "@jarvis/core"]) expect(importersOfExpertise(packages.get(name)!.dir), name).toEqual([]);
   });
 
-  it("ingen pakke i repoet importerer @jarvis/expertise ennaa - verken ved navn eller via en sti som lander i pakken (baseline = tom; senere EX-pakker utvider den BEVISST naar de kobler inn)", () => {
-    const ALLOWED_IMPORTERS: readonly string[] = [];
-    const ALLOWED_DECLARERS: readonly string[] = [];
+  it("kun registerpakken (EX-0b) importerer @jarvis/expertise, og kun gjennom EN adapterfil - ingen annen pakke gjoer det, verken ved navn eller via en sti som lander i pakken (senere EX-pakker utvider listene BEVISST naar de kobler inn)", () => {
+    // EX-0b: `modules/expert-registry` er den eneste tillatte importoren (og deklarereren). Den importerer kun fra `src/expertise-adapter.ts`; alt annet i registeret og i `apps/api` gaar gjennom den adapteren eller registerpakken.
+    const ALLOWED_IMPORTERS: readonly string[] = ["modules/expert-registry/src/expertise-adapter.ts"];
+    const ALLOWED_DECLARERS: readonly string[] = ["@jarvis/expert-registry"];
     const importers: string[] = [];
     const declarers: string[] = [];
     for (const info of packages.values()) {

@@ -5,7 +5,7 @@ import { assertRequestToken, assertWellFormedToken, TOKEN_SOURCE_TIMEOUT_MS } fr
 import { CancelToken, ConfigError, RunnerError, redactedDetail } from "./errors.mjs";
 import { ensurePrivateDir, forceRemoveTree } from "./fsutil.mjs";
 import { UUID_V4 } from "./schemas.mjs";
-import { buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
+import { GIT_GRAPH_ENV, buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.mjs";
 
 /**
  * WP-C1: jobbens livssyklus. En jobb = (runner-eid katalog, én container). Tilstand holdes KUN i minnet: etter krasj/omstart finnes
@@ -355,12 +355,13 @@ export class JobManager {
    */
   async publishLocked(job, req) {
     const limits = this.config.publish;
+    // Foreldrene leses fra commit-objektene, ikke fra filer agenten kan skrive i `.git`: grafinfo og avgrensningsfilen (`GIT_GRAPH_ENV`, satt her av runneren selv; env-allow-listen gjelder kun API-et) og commit-graph-filen.
     const created = await this.docker.execIn(job.containerName, {
       argv: [
-        "git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
+        "git", "--no-replace-objects", "-c", "core.useReplaceRefs=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
         "bundle", "create", "-", `${job.baseSha}..HEAD`
       ],
-      env: {}, timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxBundleBytes + 1, cancel: job.cancel
+      env: { ...GIT_GRAPH_ENV }, timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxBundleBytes + 1, cancel: job.cancel
     });
     if (created.cancelled) throw new RunnerError("job_cancelled", 409);
     if (created.timedOut) {
@@ -369,7 +370,8 @@ export class JobManager {
     }
     if (created.truncated || created.stdout.length > limits.maxBundleBytes) throw new RunnerError("bundle_too_large", 422, `max=${limits.maxBundleBytes}`);
     if (created.status !== 0) {
-      const stderr = created.stderr.toString("utf8");
+      // git skriver et råd om grafinfo-filen (her `/dev/null`) til stderr, også med advice-nøkkelen satt: rådslinjene fjernes, ellers fyller de `detail` før selve feilen.
+      const stderr = created.stderr.toString("utf8").replace(/^hint:.*(?:\n|$)/gm, "");
       if (/empty bundle/i.test(stderr)) throw new RunnerError("no_changes", 422, "no_commits_beyond_the_base");
       // stderr er agentstyrt (UBETRODD, N6): den felles rekkefølgen (F3) rens -> rediger -> kutt (160) -> rens igjen.
       throw new RunnerError("bundle_create_failed", 422, redactedDetail(stderr, { registry: this.logger.registry, max: 160 }));

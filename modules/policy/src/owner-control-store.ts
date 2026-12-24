@@ -22,13 +22,73 @@ export interface OwnerControlStateRow {
   changed_at: string;
 }
 
-export async function readControlState(pool: pg.Pool, kind: string, target: string): Promise<OwnerControlStateRow | null> {
-  const { rows } = await pool.query<OwnerControlStateRow>(
-    `SELECT control_kind, control_target, reason, actor_person_id, changed_at::text
-     FROM owner_control_state WHERE control_kind = $1 AND control_target = $2`,
-    [kind, target]
-  );
+/**
+ * AVGRENSNING av ÉN lesing (nødbremsen bruker den, SECFIX4b). `signal` er kallerens egen frist: avbrytes den, ødelegges tilkoblingen med en gang (en spørring som henger holder ellers en plass i poolen for alltid), og en tilkobling som
+ * først blir ledig ETTER avbruddet leveres rett tilbake uten å brukes. `serverTimeoutMs` settes som `statement_timeout`/`lock_timeout`/`idle_in_transaction_session_timeout` for denne transaksjonen alene, så serveren selv gir opp en
+ * ventende spørring (en ødelagt tilkobling alene stopper ikke en backend som venter på en lås) og rydder en transaksjon klienten har forlatt.
+ */
+export interface ControlStateReadBound {
+  signal: AbortSignal;
+  serverTimeoutMs: number;
+}
+
+const SELECT_CONTROL_STATE = `SELECT control_kind, control_target, reason, actor_person_id, changed_at::text
+     FROM owner_control_state WHERE control_kind = $1 AND control_target = $2`;
+
+/** Tar imot 'error' fra en utlånt tilkobling: en ødelagt tilkobling melder feil, og uten lytter faller prosessen. */
+const ignoreClientError = (): void => undefined;
+
+async function readBounded(pool: pg.Pool, values: [string, string], bound: ControlStateReadBound): Promise<OwnerControlStateRow | null> {
+  const client = await pool.connect();
+  if (bound.signal.aborted) {
+    client.release(); // kom etter fristen: rett tilbake til poolen, ubrukt
+    throw bound.signal.reason;
+  }
+  let held = true;
+  // `release(feil)` FJERNER tilkoblingen (og ødelegger den om en spørring er aktiv); `release()` legger en frisk tilkobling tilbake.
+  const release = (broken?: Error): void => {
+    if (!held) return;
+    held = false;
+    client.release(broken);
+    client.removeListener("error", ignoreClientError);
+  };
+  const destroy = (): void => release(new Error("owner_control_state_read_aborted"));
+  client.on("error", ignoreClientError);
+  bound.signal.addEventListener("abort", destroy, { once: true });
+  try {
+    const timeout = String(Math.max(1, Math.floor(bound.serverTimeoutMs)));
+    await client.query("BEGIN");
+    // `idle_in_transaction_session_timeout`: mister nettet både svaret og avslutningen, rydder serveren selv transaksjonen (og den delte låsen på tabellen)
+    await client.query("SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $1, true)", [timeout]);
+    const { rows } = await client.query<OwnerControlStateRow>(SELECT_CONTROL_STATE, values);
+    await client.query("COMMIT");
+    release();
+    return rows[0] ?? null;
+  } catch (error) {
+    release(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  } finally {
+    bound.signal.removeEventListener("abort", destroy);
+  }
+}
+
+export async function readControlState(pool: pg.Pool, kind: string, target: string, bound?: ControlStateReadBound): Promise<OwnerControlStateRow | null> {
+  if (bound) return readBounded(pool, [kind, target], bound);
+  const { rows } = await pool.query<OwnerControlStateRow>(SELECT_CONTROL_STATE, [kind, target]);
   return rows[0] ?? null;
+}
+
+/**
+ * WP-SECFIX3: finnes det en rad av denne arten for NOEN av `targets`? EN spørring uansett hvor mange mål (`= ANY`), og ingen spørring i det hele tatt for en tom liste (ingenting å finne). Brukes av gruppesjekken for tilbakekalling:
+ * en konnektors ref-gruppe er opptil seks refs, og én spørring per ref per sjekk ga 14 lesinger for en lesing og 22 for en klasse D-handling. En databasefeil forplanter seg (kalleren feiler lukket, som for `readControlState`).
+ */
+export async function existsControlState(pool: pg.Pool, kind: string, targets: readonly string[]): Promise<boolean> {
+  if (targets.length === 0) return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM owner_control_state WHERE control_kind = $1 AND control_target = ANY($2::text[]) LIMIT 1`,
+    [kind, [...targets]]
+  );
+  return rows.length > 0;
 }
 
 export async function listControlState(pool: pg.Pool, kind: string): Promise<OwnerControlStateRow[]> {

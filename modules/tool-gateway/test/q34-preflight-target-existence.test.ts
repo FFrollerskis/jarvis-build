@@ -421,6 +421,9 @@ describe("A4: Q-34 P2-oppfølging (uavhengig arkitektkontroll av PR #82) - dedup
 });
 
 describe("C: konkret atferd per domene gjennom den EKTE ToolGateway.execute()-pipelinen", () => {
+  // WP-SECFIX6 (R2): docker-mutasjonene krever step-up (enhetssignert økt fra en eier-kanal); preflight-atferden prøves derfor med en signert økt, ellers stopper step-up først.
+  const signedIdentity: IdentityContext = { ...identity, auth_strength: "signed" };
+
   class FakeDockerTransport implements ToolTransport {
     calls: string[] = [];
     /** Del 3: stateful - etterbetingelsene (running/exited/image) leser faktisk tilstand via inspect_container. */
@@ -443,7 +446,7 @@ describe("C: konkret atferd per domene gjennom den EKTE ToolGateway.execute()-pi
     const gateway = new ToolGateway(appPool, policy, { name: "t", get: async () => "cred" });
     for (const tool of firstWaveTools({ docker: transport })) gateway.register(tool);
 
-    const result = await gateway.execute({ identity, tool_id: "docker", action: "stop_container", parameters: { name: "jarvis-sentinel-ghost" } });
+    const result = await gateway.execute({ identity: signedIdentity, tool_id: "docker", action: "stop_container", parameters: { name: "jarvis-sentinel-ghost" } });
 
     expect(result.ok).toBe(false);
     expect((result as { reason: string }).reason).toBe("preflight_target_not_found");
@@ -455,7 +458,7 @@ describe("C: konkret atferd per domene gjennom den EKTE ToolGateway.execute()-pi
     const gateway = new ToolGateway(appPool, policy, { name: "t", get: async () => "cred" });
     for (const tool of firstWaveTools({ docker: transport })) gateway.register(tool);
 
-    const result = await gateway.execute({ identity, tool_id: "docker", action: "start_container", parameters: { name: "jarvis-sentinel-ghost" } });
+    const result = await gateway.execute({ identity: signedIdentity, tool_id: "docker", action: "start_container", parameters: { name: "jarvis-sentinel-ghost" } });
 
     expect(result.ok).toBe(false);
     expect((result as { reason: string }).reason).toBe("preflight_target_not_found");
@@ -467,7 +470,7 @@ describe("C: konkret atferd per domene gjennom den EKTE ToolGateway.execute()-pi
     for (const tool of firstWaveTools({ docker: transport }, { dockerMutationTargets: new Set(["jarvis-sentinel-x"]) })) gateway.register(tool);
 
     const result = await gateway.execute({
-      identity, tool_id: "docker", action: "redeploy_container", parameters: { name: "jarvis-sentinel-x", image: "alpine:3.20" }
+      identity: signedIdentity, tool_id: "docker", action: "redeploy_container", parameters: { name: "jarvis-sentinel-x", image: "alpine:3.20" }
     });
 
     expect(result.ok).toBe(true);
@@ -478,7 +481,7 @@ describe("C: konkret atferd per domene gjennom den EKTE ToolGateway.execute()-pi
     const gateway = new ToolGateway(appPool, policy, { name: "t", get: async () => "cred" });
     for (const tool of firstWaveTools({ docker: transport })) gateway.register(tool);
 
-    const result = await gateway.execute({ identity, tool_id: "docker", action: "stop_container", parameters: { name: "jarvis-sentinel-x" } });
+    const result = await gateway.execute({ identity: signedIdentity, tool_id: "docker", action: "stop_container", parameters: { name: "jarvis-sentinel-x" } });
 
     expect(result.ok).toBe(true);
   });

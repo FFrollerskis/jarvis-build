@@ -61,5 +61,7 @@
       "reserved_migrations": []
     }
   ],
-  "notes": []
+  "notes": [
+    "WP-I2a: Integrasjonssenteret har en siste, syvende seksjon `debt` (connector-gjeld, kun lesing) bak JARVIS_CONNECTOR_DEBT_SECTION (AV, kun eksakt «on»); AV gir de seks seksjonene fra WP-H0 uendret."
+  ]
 }

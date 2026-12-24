@@ -287,10 +287,11 @@ export function recoveryLifetimeSeconds(kind: RecoveryKind, coolingOffS: number)
  *  - autentisert sesjon: kilde (5/t per sesjon) og gulv-pause; ingen subjektkvote (kvoten kan ikke brennes av en uautentisert part);
  *  - operatør (`operator_cli`) og succession: UNNTATT alle grenser (en angriper kan aldri sperre en nødstart; revisjon beholdes).
  * Fiks-runde 2 (A-M1): subjekt, kilde og pause teller ALLE utfall, men TENANT-taket kun utfall mot ekte, brukbare subjekter (`started`, `already_open`, `no_contact`, `signal_failed`): `membership_unusable` (ukjent person) og `rate_limited` teller ikke, så en tredjepart ikke kan tømme tenantens kvote med ukjente id-er.
+ * WP-SECFIX6 (R12): SUBJEKT-kvoten og pausen teller STARTEDE forsøk fra enhver kilde og alle utfall fra SAMME kilde som forsøket; et nektet forsøk fra en ANNEN kilde bruker aldri opp subjektets egen kvote eller setter dets pause (det telles mot den kildens egne grenser). Kilde-grensen og tenant-taket er uendret.
  * `record_cap` er det høyeste antallet rader lageret beholder per tenant, klasse og KATEGORI (de tellende utfallene, og resten) i `window_s`: når taket for en kategori er nådd lagres forsøket ikke lenger, så lageret aldri vokser uten tak av angriperstyrt input og en flom av ukjente id-er aldri kan mette lageret for de tellende tikkene.
  */
 export interface RecoveryRateLimits {
-  /** Uautentiserte forsøk per subjekt i vinduet (alle utfall teller: også `already_open`, avbrutt og avslått). */
+  /** Uautentiserte forsøk per subjekt i vinduet: startede forsøk fra enhver kilde og alle utfall (også `already_open` og avslått) fra SAMME kilde som forsøket (WP-SECFIX6, R12). */
   readonly per_subject: { readonly max: number; readonly window_s: number };
   /** Forsøk per kilde (HMAC av kildesesjon eller IP, sammen med tenanten), for hver klasse for seg. */
   readonly per_source: { readonly max: number; readonly window_s: number };
@@ -327,7 +328,7 @@ export function recoveryRateScope(via: RecoveryInitiationChannel, kind: Recovery
 }
 
 export interface RecoveryRateFacts {
-  /** Uautentiserte forsøk for subjektet i vinduet (alle utfall). */
+  /** Uautentiserte forsøk for subjektet i vinduet: startede fra enhver kilde og alle utfall fra forsøkets egen kilde (WP-SECFIX6, R12). */
   readonly subject_recent: number;
   /** Forsøk av SAMME klasse fra samme kilde i vinduet. */
   readonly source_recent: number;

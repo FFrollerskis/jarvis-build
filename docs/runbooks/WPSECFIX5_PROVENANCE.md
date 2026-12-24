@@ -41,7 +41,7 @@ Merking er fail-closed: oppgir en kaller taint uten gyldige kilder, merkes raden
 
 - **Bekreftelseskortet** (en handling som krever bekreftelse i en tainted tur) har feltet `taint_note`: «Bygger på ubetrodd innhold fra <kilde>». Kommer taint fra en merket rad i historikken, står det « (tidligere i samtalen)» (alle kilder gamle) eller « (delvis tidligere i samtalen)». En talt tur nevner «taletranskripsjon».
 - **Karantene-forslag** fra samtaleuttrekket (§4) ligger sammen med alle andre forslag i dashbordets minneliste (`POST /memory/proposals`, handlingene `list_proposals`, `approve_proposal`, `reject_proposal`; D-367). Modellen har ikke disse handlingene på sin verktøyflate: den kan aldri godkjenne sine egne forslag. Listen viser de 50 nyeste og oppgir totalt antall åpne (`total_open`; dashbordet skriver «Viser de N nyeste av M forslag»).
-- **Jobbstatus og avbryt** («jobbstatus <id>», «avbryt jobb <id>») gjelder bare eierens egne jobber; en annen persons jobb i samme tenant svares med «fant ikke».
+- **Jobbstatus og avbryt** («jobbstatus <id>», «avbryt jobb <id>») gjelder bare avsenderens egne jobber, også når avsenderen er eieren; en annen persons jobb i samme tenant svares med «fant ikke».
 - Det kommer INGEN melding i chatten om at et faktum gikk til karantene (`PARTIAL`: eieren må åpne forslagslisten).
 
 ## 4. Karantene-forslag: slik godkjennes de

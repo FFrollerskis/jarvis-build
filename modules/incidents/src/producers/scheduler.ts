@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { SKIPPED_KILL_SWITCH_MARKER, describeSchedulerProblem, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { describeSchedulerProblem, isSkippedKillSwitchMarker, readSchedulerHealth } from "@jarvis/tool-gateway";
 import type { IncidentFact } from "../types.ts";
 import { subjectOf, type IncidentProducer, type ProducerClearing } from "./types.ts";
 
@@ -9,7 +9,7 @@ import { subjectOf, type IncidentProducer, type ProducerClearing } from "./types
  * med forklaring, aldri «tapt arbeid»).
  *
  * Løsning kun når jobbens SISTE rad er fullført (re-målt i `scheduler_state`), aldri fordi problemet «ikke er sett». WP-SECFIX4 (F5): en rad nødbremsen hoppet over har `completed_at`, men jobben KJØRTE ikke
- * (`SKIPPED_KILL_SWITCH_MARKER`): den løser aldri en åpen hendelse.
+ * (en av hoppmarkørene, `SKIPPED_KILL_SWITCH_MARKERS`: bremsen var PÅ, eller den kunne ikke leses): den løser aldri en åpen hendelse.
  */
 export function schedulerProducer(deps: { pool: Pick<pg.Pool, "query"> }): IncidentProducer {
   return {
@@ -41,7 +41,7 @@ export function schedulerProducer(deps: { pool: Pick<pg.Pool, "query"> }): Incid
         );
         const latest = rows[0] as { run_date: string; completed_at: Date | string | null; last_error: string | null } | undefined;
         if (!latest || latest.completed_at === null) continue; // ingen rad, eller siste kjøring er ikke fullført: ikke bekreftet borte
-        if (latest.last_error === SKIPPED_KILL_SWITCH_MARKER) continue; // hoppet over av nødbremsen: jobben kjørte ikke, så problemet er ikke bekreftet borte
+        if (isSkippedKillSwitchMarker(latest.last_error)) continue; // hoppet over av nødbremsen (PÅ eller ulesbar): jobben kjørte ikke, så problemet er ikke bekreftet borte
         cleared.push({
           subject,
           check: {

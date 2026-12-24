@@ -1,12 +1,14 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
+// WP-I2a: KUN hovedinngangen (ren lesemodell); `@jarvis/connector-sdk/testing` (fake-harness, kontraktskitt, bro) importeres aldri fra produksjonskode (JARVIS-096).
+import { DEBT_EVENT_KINDS, computeConnectorDebt, summarizeConnectorDebt, type ConnectorDebt, type DebtEventKind, type DebtFactorId, type DebtInput, type DebtLedgerGroup } from "@jarvis/connector-sdk";
 import {
   controlAction, controlItem, controlSection, unknownControlSection, worstStatus,
   type ControlAction, type ControlCenterDefinition, type ControlCenterBuildContext, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
 } from "@jarvis/executive";
 import type { MeshStatus } from "@jarvis/model-gateway";
 import type { OwnerControls } from "@jarvis/policy";
-import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
+import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKERS, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
 import { modelFreezeTarget } from "../provider-pause.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { PresenceReader } from "./presence.ts";
@@ -27,6 +29,10 @@ import { HOUR_MS, ageMs, bySeverityThenLabel, countsNo, globalRows, joinFact, re
  *
  * PAUSE-REGELEN: en connector fryses på sitt `tool_id` (det er det `ToolGateway`/`PolicyGateway` sjekker). Inneholder det verktøyet også interne (`BUSINESS_INTERNAL`) handlinger - som `finance`, der finans-nødbryteren bor -
  * tilbys IKKE frys (det ville også stanset nødbryteren og interne lesinger); da tilbys tilbakekall av leverandør-credentialen i stedet, som kun stanser leverandørhandlingene.
+ *
+ * CONNECTOR-GJELD (WP-I2a, DORMANT bak `JARVIS_CONNECTOR_DEBT_SECTION=on`): med flagget får senteret en SISTE seksjon `debt` (ren lesemodell fra `@jarvis/connector-sdk`: `computeConnectorDebt`). Den leser vedlikeholdsjournalen gruppert per
+ * hendelsestype og auth-feil gruppert fra revisjonssporet (begge tenant-RLS, kun lesing), avbilder det senteret allerede måler til `DebtInput` (en faktor uten måling er ukjent, aldri 0) og viser connector-id, tall, minutter og statiske visningsnavn -
+ * aldri `recorded_by`, aldri feiltekst, aldri tekst fra databasen. Uten flagget er senteret byte-likt WP-H0: seks seksjoner og ingen ekstra spørring.
  */
 
 /** Eldre enn dette er en «i orden»-måling ikke lenger bevis (helsesveipen kjører daglig). */
@@ -37,6 +43,17 @@ export const JOB_STALE_MS = 36 * HOUR_MS;
 export const MAINTENANCE_WARN_MINUTES_30D = 180;
 const AUDIT_WINDOW_MS = 7 * 24 * HOUR_MS;
 export const JOB_WINDOW_DAYS = 14;
+/** Vedlikeholdsvinduet (journalen) i døgn: samme vindu for vedlikeholdsseksjonen og for connector-gjelden. */
+export const MAINTENANCE_WINDOW_DAYS = 30;
+
+/** WP-I2a: slår på seksjonen `debt` (connector-gjeld). AV som standard; kun den eksakte verdien «on» (`flagOn` i `register.ts`, aldri her). */
+export const CONNECTOR_DEBT_SECTION_FLAG = "JARVIS_CONNECTOR_DEBT_SECTION";
+/** Vinduet auth-feilene telles over (revisjonssporet, som resten av senteret): 7 døgn. Journalens vindu er `MAINTENANCE_WINDOW_DAYS`. */
+export const DEBT_AUTH_WINDOW_DAYS = AUDIT_WINDOW_MS / (24 * HOUR_MS);
+/** De daglige synk-jobbene (`DailyScheduler`) forventes å gå hvert døgn. */
+export const DEBT_SYNC_EXPECTED_INTERVAL_HOURS = 24;
+/** Over dette antall (tool, handling, årsak)-grupper i revisjonsvinduet er auth-tellingen IKKE målt (holder spørringen avgrenset; aldri en delvis telling). */
+export const AUTH_FAILURE_GROUP_LIMIT = 5000;
 
 /** Daglig helsesveip (`runConnectorHealthSweep`, `main.ts`): kjører live-testen mot hver konfigurert connector. */
 export const CONNECTOR_HEALTH_SWEEP_JOB = "connector-health-sweep";
@@ -59,6 +76,11 @@ export interface ConnectorApiFact {
   api_version: string;
   /** Utfasing KUN der repoet selv dokumenterer det. Utelatt = koden vet ikke - vises som ukjent, aldri som «ingen utfasing». */
   deprecation_no?: string;
+  /**
+   * WP-I2a: utfasingen i `deprecation_no` er allerede håndtert i koden (beviset under viser at koden bruker den nye veien). Teksten vises fortsatt, men utfasingen teller ikke som ÅPEN risiko i gjeldsmodellen
+   * (`connectorDebtInput`): ellers ville en for lengst utført migrering gi permanent «høy gjeld». Kun gyldig sammen med `deprecation_no`.
+   */
+  deprecation_resolved?: true;
   /** Beviset: filen (fra repo-roten) og teksten som må stå i den. Drift-testen leser filen, så en påstand aldri overlever koden. */
   evidence: { file: string; needle: string };
 }
@@ -90,6 +112,7 @@ export const CONNECTOR_API_FACTS: Readonly<Record<string, ConnectorApiFact>> = {
   todoist: {
     api_version: "API v1",
     deprecation_no: "Den eldre /rest/v2-veien er pensjonert hos Todoist; koden bruker /api/v1 (D-329).",
+    deprecation_resolved: true,
     evidence: { file: LT, needle: "api.todoist.com/api/v1${path}" }
   },
   trello: { api_version: "REST API 1", evidence: { file: LT, needle: "api.trello.com/1${path}" } },
@@ -196,8 +219,10 @@ export interface JobRow {
   last_open: boolean | null;
   last_had_error: boolean | null;
   last_attempts: number | null;
-  /** WP-SECFIX4 (F5): siste rad er en daglig kjøring nødbremsen hoppet over (`SKIPPED_KILL_SWITCH_MARKER` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
+  /** WP-SECFIX4: siste rad er en daglig kjøring nødbremsen hoppet over (en av `SKIPPED_KILL_SWITCH_MARKERS` + `completed_at`). `last_completed_at` og `last_had_error` ser bort fra slike rader. Mangler = ikke hoppet. */
   last_skipped?: boolean | null;
+  /** WP-SECFIX4b: den hoppede raden har markøren for «bremsen kunne ikke leses» (`SKIPPED_KILL_SWITCH_UNREADABLE_MARKER`), ikke «bremsen var på». Kun meningsfull når `last_skipped` er sann; mangler = ikke ulesbar. */
+  last_skipped_unreadable?: boolean | null;
 }
 
 export interface JobState { status: ControlStatus; detail_no: string; last_completed_at: string | null; lag_hours: number | null }
@@ -210,8 +235,10 @@ export function jobState(row: JobRow | undefined, nowMs: number): JobState {
   if (row.last_skipped === true) {
     const skippedAge = ageMs(completed, nowMs);
     const since = completed === null ? `ingen fullført kjøring siste ${JOB_WINDOW_DAYS} døgn` : `sist fullført ${relativeNo(completed, nowMs)}`;
+    // WP-SECFIX4b: «bremsen kunne ikke leses» er ikke det samme som «bremsen er på»: eieren skal ikke tro at bremsen står på når den kan være AV.
+    const why = row.last_skipped_unreadable === true ? "hoppet over fordi nødbremsen ikke kunne leses" : "hoppet over av nødbremsen";
     return {
-      status: "WARN", detail_no: `siste planlagte kjøring ble hoppet over av nødbremsen (ikke en feil, og tas ikke igjen automatisk); ${since}`,
+      status: "WARN", detail_no: `siste planlagte kjøring ble ${why} (ikke en feil, og tas ikke igjen automatisk); ${since}`,
       last_completed_at: completed, lag_hours: skippedAge === null ? null : Math.round((skippedAge / HOUR_MS) * 10) / 10
     };
   }
@@ -292,13 +319,36 @@ export function connectorViews(
 // Lesere (alle kilder er LESING; en kilde som feiler gjør kun de berørte tallene ukjente)
 // ---------------------------------------------------------------------------------------------------------------------
 
-export interface AuditToolRow { tool_id: string; action: string; last_ok_at: string | null; last_fail_at: string | null; ok_24h: number; fail_24h: number; fail_category: FailureCategory | null }
+export interface AuditToolRow {
+  tool_id: string; action: string; last_ok_at: string | null; last_fail_at: string | null; ok_24h: number; fail_24h: number; fail_category: FailureCategory | null;
+  /** WP-I2a: antall `tool.failed`-rader siste 7 døgn som `classifyFailureReason` kaller auth. KUN med `readToolAudit(..., { authFailures: true })`; utelatt = ikke målt (aldri 0). */
+  auth_failures_7d?: number;
+}
 
-export async function readToolAudit(pool: ControlCenterPool, tenantId: string, nowMs: number): Promise<AuditToolRow[]> {
+/** WP-I2a: tilleggsspørringene (auth-feil gruppert per årsak, journalen per hendelsestype) går i EGNE transaksjoner etter H0-lesingen, så en feil i dem aldri rammer H0-tallene. */
+export interface ExtraReadOptions {
+  /** Oppgitt: feiler tilleggsspørringen, kalles den med feilKATEGORIEN (aldri meldingen) og radene returneres uten tilleggsfeltet. Utelatt: feilen kastes videre. */
+  onExtraError?: (category: string) => void;
+}
+
+async function extraRead<T>(read: () => Promise<T>, onError: ExtraReadOptions["onExtraError"]): Promise<T | null> {
+  if (onError === undefined) return read();
+  const settled = await settle(read);
+  if (settled.ok) return settled.value;
+  onError(settled.category);
+  return null;
+}
+
+export interface ToolAuditOptions extends ExtraReadOptions {
+  /** WP-I2a: tell også auth-feil (en tredje, avgrenset spørring: gruppert per verktøy, handling og årsak - kun tallene forlater funksjonen). Standard AV: da kjører nøyaktig de to spørringene fra WP-H0. */
+  authFailures?: boolean;
+}
+
+export async function readToolAudit(pool: ControlCenterPool, tenantId: string, nowMs: number, options: ToolAuditOptions = {}): Promise<AuditToolRow[]> {
   const since = new Date(nowMs - AUDIT_WINDOW_MS);
   const day = new Date(nowMs - 24 * HOUR_MS);
-  return tenantRead(pool, tenantId, async (query) => {
-    const counts = await query(
+  const { counts, failures } = await tenantRead(pool, tenantId, async (query) => ({
+    counts: await query(
       `SELECT tool_id, action,
               max(at) FILTER (WHERE type = 'tool.executed') AS last_ok_at,
               max(at) FILTER (WHERE type = 'tool.failed')   AS last_fail_at,
@@ -308,26 +358,48 @@ export async function readToolAudit(pool: ControlCenterPool, tenantId: string, n
         WHERE tenant_id = $1 AND at >= $2 AND type IN ('tool.executed', 'tool.failed') AND tool_id IS NOT NULL
         GROUP BY tool_id, action`,
       [tenantId, since, day]
-    );
-    const failures = await query(
+    ),
+    failures: await query(
       `SELECT DISTINCT ON (tool_id, action) tool_id, action, reason
          FROM audit_events
         WHERE tenant_id = $1 AND at >= $2 AND type = 'tool.failed' AND tool_id IS NOT NULL
         ORDER BY tool_id, action, at DESC, audit_id DESC`,
       [tenantId, since]
-    );
-    const category = new Map<string, FailureCategory>();
-    for (const f of failures) category.set(`${String(f["tool_id"])}.${String(f["action"])}`, classifyFailureReason(f["reason"] as string | null));
-    return counts.map((r) => ({
-      tool_id: String(r["tool_id"]),
-      action: String(r["action"]),
-      last_ok_at: toIso(r["last_ok_at"]),
-      last_fail_at: toIso(r["last_fail_at"]),
-      ok_24h: Number(r["ok_24h"] ?? 0),
-      fail_24h: Number(r["fail_24h"] ?? 0),
-      fail_category: category.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? null
-    }));
-  });
+    )
+  }));
+  const category = new Map<string, FailureCategory>();
+  for (const f of failures) category.set(`${String(f["tool_id"])}.${String(f["action"])}`, classifyFailureReason(f["reason"] as string | null));
+  // WP-I2a (kun med `authFailures`, egen transaksjon): ALLE feil i vinduet gruppert per verktøy, handling og årsak, og klassifisert med SAMME `classifyFailureReason` som resten av senteret. Årsakene forlater aldri funksjonen (kun tallene).
+  // Over grensen er tellingen IKKE målt for noen rad (aldri en delvis telling som ser ut som en lav).
+  let authFailures: Map<string, number> | null = null;
+  if (options.authFailures === true) {
+    const grouped = await extraRead(() => tenantRead(pool, tenantId, (query) => query(
+      `SELECT tool_id, action, reason, (count(*))::int AS n
+         FROM audit_events
+        WHERE tenant_id = $1 AND at >= $2 AND type = 'tool.failed' AND tool_id IS NOT NULL
+        GROUP BY tool_id, action, reason
+        LIMIT $3`,
+      [tenantId, since, AUTH_FAILURE_GROUP_LIMIT + 1]
+    )), options.onExtraError);
+    if (grouped !== null && grouped.length <= AUTH_FAILURE_GROUP_LIMIT) {
+      authFailures = new Map<string, number>();
+      for (const g of grouped) {
+        if (classifyFailureReason(g["reason"] as string | null) !== "auth") continue;
+        const key = `${String(g["tool_id"])}.${String(g["action"])}`;
+        authFailures.set(key, (authFailures.get(key) ?? 0) + Number(g["n"] ?? 0));
+      }
+    }
+  }
+  return counts.map((r) => ({
+    tool_id: String(r["tool_id"]),
+    action: String(r["action"]),
+    last_ok_at: toIso(r["last_ok_at"]),
+    last_fail_at: toIso(r["last_fail_at"]),
+    ok_24h: Number(r["ok_24h"] ?? 0),
+    fail_24h: Number(r["fail_24h"] ?? 0),
+    fail_category: category.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? null,
+    ...(authFailures !== null ? { auth_failures_7d: authFailures.get(`${String(r["tool_id"])}.${String(r["action"])}`) ?? 0 } : {})
+  }));
 }
 
 export interface ProviderCostRow { provider: string; last_ok_at: string | null; last_fail_at: string | null }
@@ -344,15 +416,16 @@ export async function readProviderCalls(pool: ControlCenterPool, tenantId: strin
 export async function readJobs(pool: ControlCenterPool, jobNames: readonly string[]): Promise<JobRow[]> {
   const rows = await globalRows(pool,
     `SELECT job_name,
-            max(completed_at) FILTER (WHERE last_error IS DISTINCT FROM $2::text) AS last_completed_at,
+            max(completed_at) FILTER (WHERE NOT COALESCE(last_error = ANY($2::text[]), false)) AS last_completed_at,
             (array_agg(completed_at IS NULL ORDER BY run_date DESC))[1] AS last_open,
-            (array_agg((last_error IS NOT NULL AND last_error <> $2::text) ORDER BY run_date DESC))[1] AS last_had_error,
-            (array_agg((last_error IS NOT DISTINCT FROM $2::text) ORDER BY run_date DESC))[1] AS last_skipped,
+            (array_agg((last_error IS NOT NULL AND NOT (last_error = ANY($2::text[]))) ORDER BY run_date DESC))[1] AS last_had_error,
+            (array_agg(COALESCE(last_error = ANY($2::text[]), false) ORDER BY run_date DESC))[1] AS last_skipped,
+            (array_agg((last_error IS NOT DISTINCT FROM $3::text) ORDER BY run_date DESC))[1] AS last_skipped_unreadable,
             (array_agg(attempts ORDER BY run_date DESC))[1] AS last_attempts
        FROM scheduler_state
       WHERE job_name = ANY($1::text[]) AND run_date >= current_date - ${JOB_WINDOW_DAYS}
       GROUP BY job_name`,
-    [[...jobNames], SKIPPED_KILL_SWITCH_MARKER]
+    [[...jobNames], [...SKIPPED_KILL_SWITCH_MARKERS], SKIPPED_KILL_SWITCH_UNREADABLE_MARKER]
   );
   return rows.map((r) => ({
     job_name: String(r["job_name"]),
@@ -360,24 +433,55 @@ export async function readJobs(pool: ControlCenterPool, jobNames: readonly strin
     last_open: r["last_open"] === null || r["last_open"] === undefined ? null : Boolean(r["last_open"]),
     last_had_error: r["last_had_error"] === null || r["last_had_error"] === undefined ? null : Boolean(r["last_had_error"]),
     last_skipped: r["last_skipped"] === null || r["last_skipped"] === undefined ? null : Boolean(r["last_skipped"]),
+    last_skipped_unreadable: r["last_skipped_unreadable"] === null || r["last_skipped_unreadable"] === undefined ? null : Boolean(r["last_skipped_unreadable"]),
     last_attempts: r["last_attempts"] === null || r["last_attempts"] === undefined ? null : Number(r["last_attempts"])
   }));
 }
 
-export interface MaintenanceRow { connector_id: string; events: number; minutes: number; last_at: string | null; last_kind: string | null; last_by: string | null }
+/** Én hendelsestype for én connector i vinduet (`GROUP BY connector_id, event_kind`). Kun tall - aldri `reason` eller `recorded_by`. */
+export interface MaintenanceKindRow { event_kind: string; events: number; minutes: number }
 
-export async function readMaintenance(pool: ControlCenterPool, tenantId: string, nowMs: number): Promise<MaintenanceRow[]> {
+export interface MaintenanceRow {
+  connector_id: string; events: number; minutes: number; last_at: string | null; last_kind: string | null; last_by: string | null;
+  /** WP-I2a: journalen fordelt på hendelsestype. KUN med `readMaintenance(..., { byKind: true })`; utelatt = ikke lest (aldri en tom liste). */
+  kinds?: MaintenanceKindRow[];
+}
+
+export interface MaintenanceOptions extends ExtraReadOptions {
+  /** WP-I2a: les også journalen gruppert per hendelsestype (en ekstra, tenant-skopet `GROUP BY connector_id, event_kind` i egen transaksjon). Standard AV: da kjører nøyaktig den ene spørringen fra WP-H0. */
+  byKind?: boolean;
+}
+
+export async function readMaintenance(pool: ControlCenterPool, tenantId: string, nowMs: number, options: MaintenanceOptions = {}): Promise<MaintenanceRow[]> {
+  const since = new Date(nowMs - MAINTENANCE_WINDOW_DAYS * 24 * HOUR_MS);
   const rows = await tenantRead(pool, tenantId, (query) => query(
-    `SELECT connector_id, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes, max(occurred_at) AS last_at,
-            (array_agg(event_kind  ORDER BY occurred_at DESC, log_id DESC))[1] AS last_kind,
-            (array_agg(recorded_by ORDER BY occurred_at DESC, log_id DESC))[1] AS last_by
-       FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id`,
-    [tenantId, new Date(nowMs - 30 * 24 * HOUR_MS)]
+      `SELECT connector_id, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes, max(occurred_at) AS last_at,
+              (array_agg(event_kind  ORDER BY occurred_at DESC, log_id DESC))[1] AS last_kind,
+              (array_agg(recorded_by ORDER BY occurred_at DESC, log_id DESC))[1] AS last_by
+         FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id`,
+      [tenantId, since]
   ));
-  return rows.map((r) => ({
+  const base: MaintenanceRow[] = rows.map((r) => ({
     connector_id: String(r["connector_id"]), events: Number(r["events"] ?? 0), minutes: Number(r["minutes"] ?? 0),
     last_at: toIso(r["last_at"]), last_kind: r["last_kind"] === null ? null : String(r["last_kind"]), last_by: r["last_by"] === null ? null : String(r["last_by"])
   }));
+  if (options.byKind !== true) return base;
+  // WP-I2a: de to lesingene deler ikke øyeblikksbilde (READ COMMITTED: hver setning ser sitt eget, her i hver sin transaksjon). En rad som føres mellom dem teller i `debt` (fordelingen), men ikke i `maintenance`, når connectoren allerede
+  // har en rad i `base`; er det connectorens FØRSTE rad, er den ikke med i noen av dem (`base` bestemmer hvilke connectorer som finnes). Journalen er append-only, så ingen rad forsvinner mellom dem.
+  const kindRows = await extraRead(() => tenantRead(pool, tenantId, (query) => query(
+    `SELECT connector_id, event_kind, (count(*))::int AS events, (coalesce(sum(minutes), 0))::int AS minutes
+       FROM connector_maintenance_log WHERE tenant_id = $1 AND occurred_at >= $2 GROUP BY connector_id, event_kind`,
+    [tenantId, since]
+  )), options.onExtraError);
+  if (kindRows === null) return base;
+  const kindsById = new Map<string, MaintenanceKindRow[]>();
+  for (const k of kindRows) {
+    const id = String(k["connector_id"]);
+    const list = kindsById.get(id) ?? [];
+    list.push({ event_kind: String(k["event_kind"]), events: Number(k["events"] ?? 0), minutes: Number(k["minutes"] ?? 0) });
+    kindsById.set(id, list);
+  }
+  return base.map((r) => ({ ...r, kinds: kindsById.get(r.connector_id) ?? [] }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -396,9 +500,186 @@ export interface IntegrationCenterDeps {
   meshStatus?: () => Pick<MeshStatus, "providers">;
   /** Standard: `CONNECTOR_REGISTRY`. Injiserbar for tester. */
   registry?: readonly ConnectorDefinition[];
+  /**
+   * WP-I2a: ta med den SISTE seksjonen `debt` (connector-gjeld). Settes kun av `register.ts` når `JARVIS_CONNECTOR_DEBT_SECTION=on` (`CONNECTOR_DEBT_SECTION_FLAG`); utelatt = AV: da leser senteret nøyaktig det WP-H0 leste
+   * og gir nøyaktig de seks seksjonene fra WP-H0.
+   */
+  debtSection?: true;
 }
 
 const SOURCE_LIVE = "ToolGateway.health (minne) · audit_events (tool.executed/tool.failed, 7 d) · scheduler_state · owner_control_state · connector-registeret (credential-presence, aldri verdier)";
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WP-I2a: connector-gjeld. Ren avbildning fra det senteret ALLEREDE måler til `DebtInput` (ingen ny kilde, ingen skriving). En faktor uten måling er ukjent og teller aldri som null gjeld.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const DEBT_SECTION_ID = "debt";
+const DEBT_SECTION_TITLE = "Connector-gjeld (vedlikehold, auth-feil, synk og utfasing)";
+const DEBT_SECTION_SOURCE = "connector_maintenance_log per hendelsestype (30 d, tenant-RLS, ført manuelt) · audit_events (auth-feil, 7 d) · scheduler_state · CONNECTOR_API_FACTS · @jarvis/connector-sdk (computeConnectorDebt)";
+
+const DEBT_FACTOR_LABEL_NO: Readonly<Record<DebtFactorId, string>> = {
+  auth_failures: "auth-feil", api_changes: "API-endringer", maintenance_hours: "vedlikeholdstid", incident_count: "hendelser", sync_lag: "synk-forsinkelse", deprecation_risk: "utfasingsrisiko"
+};
+
+/**
+ * Navnene en journalrad kan bruke for en connector (små bokstaver): registerets id, og verktøyets `tool_id` (en handling føres ofte på verktøyet). Registerets id vinner alltid over et `tool_id` som tilfeldigvis er en annens id;
+ * ellers vinner den første connectoren som gjør krav på verktøyet. Brukes av BÅDE vedlikeholdsseksjonen og gjeldsseksjonen, så de to aldri knytter en rad til hver sin connector.
+ */
+export function connectorAliasNames(views: readonly ConnectorView[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const v of views) {
+    names.set(v.def.id.toLowerCase(), v.def.id);
+    for (const t of v.tool_ids) if (!names.has(t.toLowerCase())) names.set(t.toLowerCase(), v.def.id);
+  }
+  return names;
+}
+
+export interface DebtLedgerMatch {
+  /** Journalen per registrert connector-id (sammenslått når flere navn peker på samme connector). Mangler en id her, er journalen LEST og connectoren har ingen hendelser i vinduet: målt null. */
+  byId: Map<string, DebtLedgerGroup[]>;
+  /** Connectorer der en journalrad mangler fordelingen på hendelsestype (leseren ble ikke bedt om den): ukjent, aldri målt null. */
+  unmeasured: Set<string>;
+  /** Hendelser ført på navn som ikke finnes i registeret (kan ikke knyttes til en connector; vises kun som tall). */
+  unmatched: { events: number; minutes: number };
+}
+
+/** Journalen gruppert per hendelsestype -> `DebtLedgerGroup[]` per registrert connector. En hendelsestype utenfor `DEBT_EVENT_KINDS` (CHECK-regelen i migrasjon 077 forhindrer det) regnes som `other`, aldri forkastes. */
+export function debtLedgerByConnector(rows: readonly MaintenanceRow[], names: ReadonlyMap<string, string>): DebtLedgerMatch {
+  const merged = new Map<string, Map<DebtEventKind, DebtLedgerGroup>>();
+  const unmeasured = new Set<string>();
+  const unmatched = { events: 0, minutes: 0 };
+  for (const row of rows) {
+    const id = names.get(row.connector_id.toLowerCase());
+    if (id === undefined) {
+      unmatched.events += row.events;
+      unmatched.minutes += row.minutes;
+      continue;
+    }
+    if (row.kinds === undefined) {
+      unmeasured.add(id);
+      continue;
+    }
+    const groups = merged.get(id) ?? new Map<DebtEventKind, DebtLedgerGroup>();
+    for (const k of row.kinds) {
+      const kind: DebtEventKind = (DEBT_EVENT_KINDS as readonly string[]).includes(k.event_kind) ? (k.event_kind as DebtEventKind) : "other";
+      const g = groups.get(kind) ?? { event_kind: kind, events: 0, minutes: 0 };
+      g.events += k.events;
+      g.minutes += k.minutes;
+      groups.set(kind, g);
+    }
+    merged.set(id, groups);
+  }
+  return { byId: new Map([...merged].map(([id, groups]) => [id, [...groups.values()]] as [string, DebtLedgerGroup[]])), unmeasured, unmatched };
+}
+
+/** Det senteret har målt for ÉN bygd connector (alt er allerede lest i `build()`; ingenting her leser en kilde). */
+export interface ConnectorDebtMeasures {
+  connector_id: string;
+  built: boolean;
+  isModelProvider: boolean;
+  /** `null` = journalen kunne ikke leses (eller raden mangler fordelingen): ukjent. `[]` = lest, ingen hendelser i vinduet (målt null). */
+  ledger: readonly DebtLedgerGroup[] | null;
+  /** Revisjonsradene for connectorens handlinger (kun de som finnes); `null` = revisjonssporet kunne ikke leses. */
+  auditRows: readonly AuditToolRow[] | null;
+  health: HealthEvidence | null;
+  /** Tilstanden til connectorens daglige synk-jobber (tom = ingen synk-jobb). */
+  jobs: readonly JobState[];
+  apiFact: ConnectorApiFact | undefined;
+}
+
+/**
+ * Avbildningen til `DebtInput`. Regler (hver av dem er låst av en test):
+ *  - auth er MÅLT bare når revisjonssporet er lest, connectoren ikke er en modellleverandør (deres kall står i kostnadsradene), ALLE radene har en auth-telling (over grensen mangler den på alle), og det finnes enten kall eller en helsemåling;
+ *    ellers `null` (ukjent). Ingen rader og ingen helse = ukjent, aldri «0 feil».
+ *  - synk er `null` uten daglig synk-jobb; med jobb er forsinkelsen den STØRSTE målte (som senterets `sync_lag_hours`), eller `null` når ingen er målt.
+ *  - utfasing er kjent-høy KUN for en dokumentert, ikke-håndtert utfasing (`deprecation_no` uten `deprecation_resolved`); uten API-fakta er den ukjent.
+ *  - `maintenance_owner` sendes ALDRI videre (seksjonen viser ikke hvem som har ført hva).
+ */
+export function connectorDebtInput(m: ConnectorDebtMeasures): DebtInput {
+  let auth: DebtInput["auth"] = null;
+  const rows = m.auditRows;
+  if (rows !== null && !m.isModelProvider && rows.every((r) => r.auth_failures_7d !== undefined) && (rows.length > 0 || m.health !== null)) {
+    auth = { failures_in_window: rows.reduce((sum, r) => sum + (r.auth_failures_7d ?? 0), 0), current_health: m.health?.state ?? null };
+  }
+  const lags = m.jobs.map((j) => j.lag_hours).filter((x): x is number => x !== null);
+  return {
+    connector_id: m.connector_id,
+    built: m.built,
+    window_days: MAINTENANCE_WINDOW_DAYS,
+    ledger: m.ledger,
+    auth,
+    auth_window_days: DEBT_AUTH_WINDOW_DAYS,
+    sync: m.jobs.length === 0 ? null : { lag_hours: lags.length > 0 ? Math.max(...lags) : null, expected_interval_hours: DEBT_SYNC_EXPECTED_INTERVAL_HOURS },
+    api: m.apiFact === undefined ? null : { version_known: true, deprecation_documented: m.apiFact.deprecation_no !== undefined && m.apiFact.deprecation_resolved !== true }
+  };
+}
+
+function debtItem(d: ConnectorDebt, label: string): ControlItem {
+  const factor = (id: DebtFactorId): number | null => d.factors.find((f) => f.id === id)?.value ?? null;
+  const measuredText = d.factors.filter((f) => f.level !== "unknown").map((f) => f.detail_no).join(" · ");
+  const unmeasuredText = d.unmeasured_factors.map((id) => DEBT_FACTOR_LABEL_NO[id]).join(", ");
+  return controlItem({
+    id: d.connector_id,
+    label,
+    // Gjeld er rådgivende, aldri en driftsfeil: høy = WARN (aldri FAIL); for lite målt = UNKNOWN; resten OK.
+    status: d.level === "high" ? "WARN" : d.level === "unknown" ? "UNKNOWN" : "OK",
+    detail_no: `${d.recommendation_no}${measuredText !== "" ? ` Målt: ${measuredText}.` : ""}${unmeasuredText !== "" ? ` Ikke målt: ${unmeasuredText}.` : ""}`,
+    // KUN connector-id, nivå, tall og minutter/timer i faktaene (elementets navn er connectorens statiske visningsnavn): aldri `recorded_by`/`maintenance_owner`, aldri feiltekst eller journalens `reason`.
+    facts: {
+      debt_level: d.level,
+      debt_score: d.score,
+      measured_factors: d.measured_factors,
+      unmeasured_factors: d.unmeasured_factors.length > 0 ? d.unmeasured_factors.join(", ") : null,
+      maintenance_hours_30d: factor("maintenance_hours"),
+      incidents_30d: factor("incident_count"),
+      api_changes_30d: factor("api_changes"),
+      auth_failures_7d: factor("auth_failures"),
+      sync_lag_hours: factor("sync_lag"),
+      // Repoet kjenner ingen «ingen utfasing»-tilstand: kun kjent-høy (true) eller ukjent (null), aldri false.
+      deprecation_documented: factor("deprecation_risk") === 1 ? true : null,
+      review_for_retirement: d.review_for_retirement
+    }
+  });
+}
+
+export interface DebtSectionInput {
+  /** Vurderte connectorer (konfigurerte, delvis konfigurerte eller med hendelser i journalen) med visningsnavn. */
+  entries: ReadonlyArray<{ label: string; debt: ConnectorDebt }>;
+  /** Bygde connectorer som ikke er vurdert (ikke konfigurert eller ikke målt, og uten hendelser i journalen). Telles kun. */
+  notAssessed: number;
+  unmatched: { events: number; minutes: number };
+  /** Journalhendelser på connectorer som ikke er bygget (backlog): vedlikeholdsseksjonen viser dem, men det finnes ingen tilkobling å måle gjeld på. Telles kun, så tallene på siden går opp. Utelatt = ingen. */
+  notBuilt?: { events: number; minutes: number };
+  /** Kilder som ikke kunne leses (kategori, aldri feilmelding): seksjonen er da minst UNKNOWN. */
+  gaps: readonly string[];
+  nowIso: string;
+}
+
+/** Den SISTE seksjonen `debt`: rangert (høyest gjeld først, ukjent sist), med connector-id, tall, minutter/timer og statiske visningsnavn (aldri tekst fra databasen). Gjeld er et grovt sorteringsverktøy for vedlikeholdsbudsjettet, ikke en dom (se `debt.ts`). */
+export function buildDebtSection(input: DebtSectionInput): ControlSection {
+  const labelById = new Map(input.entries.map((e) => [e.debt.connector_id, e.label] as [string, string]));
+  const summary = summarizeConnectorDebt(input.entries.map((e) => e.debt));
+  const items = summary.ranked.map((d) => debtItem(d, labelById.get(d.connector_id) ?? d.connector_id));
+  const review = summary.review_for_retirement.map((id) => labelById.get(id) ?? id);
+  const by = summary.by_level;
+  const parts = [
+    input.entries.length === 0
+      ? "Ingen konfigurerte tilkoblinger å vurdere."
+      : `${input.entries.length} tilkoblinger vurdert: ${by.high} høy, ${by.moderate} moderat, ${by.low} lav, ${by.unknown} ikke nok målt.`,
+    // Sammendraget klippes på 600 tegn (`controlSection`): hva som ikke kunne leses står derfor rett etter opptellingen, så det aldri faller bort.
+    input.gaps.length > 0 ? `Kunne ikke leses: ${input.gaps.join(", ")} - berørte faktorer er ukjente.` : "",
+    review.length > 0 ? `Gjentatt vedlikeholdskostnad (se på; ingen beslutning): ${joinFact(review, 160)}.` : "",
+    input.notAssessed > 0 ? `${input.notAssessed} bygde tilkoblinger er ikke vurdert (ikke konfigurert eller ikke målt).` : "",
+    input.unmatched.events > 0 ? `${input.unmatched.events} journalhendelser (${input.unmatched.minutes} min) står på navn som ikke finnes i registeret og er ikke regnet med.` : "",
+    input.notBuilt !== undefined && input.notBuilt.events > 0 ? `${input.notBuilt.events} journalhendelser (${input.notBuilt.minutes} min) står på connectorer som ikke er bygget (backlog) og er ikke regnet med.` : "",
+    "Grovt sorteringsverktøy, ikke en dom."
+  ].filter((p) => p !== "");
+  return controlSection({
+    id: DEBT_SECTION_ID, title_no: DEBT_SECTION_TITLE, source: DEBT_SECTION_SOURCE, observed_at: input.nowIso,
+    status: input.gaps.length > 0 ? "UNKNOWN" : "OK",
+    summary_no: parts.join(" "), items
+  });
+}
 
 export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCenterDefinition {
   const registry = deps.registry ?? CONNECTOR_REGISTRY;
@@ -416,6 +697,10 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
       const nowIso = ctx.now.toISOString();
       const tenantId = ctx.identity.tenant_id;
       const defs = deps.toolGateway.list();
+      // WP-I2a: AV = nøyaktig WP-H0 (de samme tre lesningene med de samme spørringene, seks seksjoner). PÅ = auth-feil telt fra revisjonssporet, journalen fordelt på hendelsestype og en SISTE seksjon `debt`.
+      const debtOn = deps.debtSection === true;
+      // Feiler en av tilleggsspørringene (egne transaksjoner), rammes KUN `debt`: H0-radene returneres uansett, og kategorien meldes her.
+      const extraFailed: { auth?: string; kinds?: string } = {};
 
       // 1. Presence for unike credential-refs til BYGDE connectorer (backlog har ingen mottaker for en verdi). TRI-STATE og fail-soft: en ref kilden ikke kunne svare på er «ukjent» (null), aldri «mangler».
       const builtRefs = [...new Set(registry.filter((c) => c.category !== "backlog" && c.category !== "backlog_d64_gate").flatMap((c) => c.credential_refs))];
@@ -423,10 +708,10 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
       const [presenceR, controlsR, auditR, providerR, jobsR, maintR] = await Promise.all([
         settle(() => presenceReader.readAll(builtRefs, nowMs)),
         settle(async () => ({ frozen: await deps.ownerControls.listFrozenConnectorsDurable(), revoked: await deps.ownerControls.listRevokedCredentialsDurable() })),
-        settle(() => readToolAudit(deps.pool, tenantId, nowMs)),
+        settle(() => readToolAudit(deps.pool, tenantId, nowMs, debtOn ? { authFailures: true, onExtraError: (category) => { extraFailed.auth = category; } } : {})),
         settle(() => readProviderCalls(deps.pool, tenantId, nowMs)),
         settle(() => readJobs(deps.pool, jobNames)),
-        settle(() => readMaintenance(deps.pool, tenantId, nowMs))
+        settle(() => readMaintenance(deps.pool, tenantId, nowMs, debtOn ? { byKind: true, onExtraError: (category) => { extraFailed.kinds = category; } } : {}))
       ]);
 
       const presence = new Map<string, boolean | null>();
@@ -452,12 +737,8 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
 
       const maintById = new Map<string, MaintenanceRow>();
       const maintUnmatched: MaintenanceRow[] = [];
+      const names = connectorAliasNames(views);
       if (maintR.ok) {
-        const names = new Map<string, string>();
-        for (const v of views) {
-          names.set(v.def.id.toLowerCase(), v.def.id);
-          for (const t of v.tool_ids) if (!names.has(t.toLowerCase())) names.set(t.toLowerCase(), v.def.id);
-        }
         for (const row of maintR.value) {
           const id = names.get(row.connector_id.toLowerCase());
           if (id === undefined) maintUnmatched.push(row);
@@ -472,6 +753,11 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
           }
         }
       }
+      // WP-I2a: journalen per hendelsestype knyttet til registrerte connectorer med de SAMME navnene som vedlikeholdsseksjonen (null = AV, eller journalen kunne ikke leses).
+      const debtLedger = debtOn && maintR.ok && extraFailed.kinds === undefined ? debtLedgerByConnector(maintR.value, names) : null;
+      const debtEntries: Array<{ label: string; debt: ConnectorDebt }> = [];
+      let debtNotAssessed = 0;
+      const debtNotBuilt = { events: 0, minutes: 0 };
 
       const live: ControlItem[] = [];
       const other: ControlItem[] = [];
@@ -487,6 +773,12 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
             detail_no: "Ikke bygget (backlog) - ingen tilkobling å måle. Synlig her så den aldri utelates stille.",
             facts: { category: def.category, built: false, configured: false, credential_refs: def.credential_refs.length }
           }));
+          // WP-I2a: journalhendelser på en connector som ikke er bygget har ingen tilkobling å måle gjeld på, men vedlikeholdsseksjonen viser dem: gjeldsseksjonen teller dem for seg (aldri stille borte, og ikke «ukjent navn»).
+          const unbuiltMaint = maintById.get(def.id);
+          if (unbuiltMaint !== undefined) {
+            debtNotBuilt.events += unbuiltMaint.events;
+            debtNotBuilt.minutes += unbuiltMaint.minutes;
+          }
           continue;
         }
 
@@ -552,6 +844,20 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
 
         const maint = maintById.get(def.id);
         const lagJob = jobs.map((j) => j.state).filter((s) => s.lag_hours !== null).sort((a, b) => (b.lag_hours ?? 0) - (a.lag_hours ?? 0))[0];
+        // WP-I2a: gjeld vurderes for konfigurerte og delvis konfigurerte connectorer, og for enhver som har journalhendelser (en nå ukonfigurert connector kan ha kostet tid). Resten telles kun (aldri «lav gjeld» for noe som ikke er i bruk).
+        if (debtLedger !== null) {
+          const ledger = debtLedger.unmeasured.has(def.id) ? null : (debtLedger.byId.get(def.id) ?? []);
+          if (v.configured === "yes" || v.configured === "partial" || ledger === null || ledger.some((g) => g.events > 0)) {
+            debtEntries.push({
+              label: def.display_name,
+              debt: computeConnectorDebt(connectorDebtInput({
+                connector_id: def.id, built: v.built, isModelProvider, ledger,
+                auditRows: auditR.ok ? v.action_keys.flatMap((k) => { const a = auditByAction.get(k); return a === undefined ? [] : [a]; }) : null,
+                health, jobs: jobs.map((j) => j.state), apiFact
+              }))
+            });
+          } else debtNotAssessed += 1;
+        }
         const parts: string[] = [];
         if (v.configured === "yes") {
           parts.push(healthTextNo(health, nowMs, hasProbe || isModelProvider));
@@ -753,6 +1059,22 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
         summary_no: backlog.length === 0 ? "Ingen backlog-punkter." : `${backlog.length} planlagte tilkoblinger er ikke bygget ennå (ikke en feil): ${joinFact(backlog.map((i) => i.label), 400)}.`,
         items: backlog
       }));
+
+      // WP-I2a: gjeldsseksjonen er ALLTID SIST (de seks WP-H0-seksjonene beholder plass og rekkefølge). Kan journalen ikke leses, er seksjonen ukjent (aldri «lav gjeld» av en tom liste).
+      if (debtOn) {
+        const journalFailure = maintR.ok ? extraFailed.kinds : maintR.category;
+        if (journalFailure !== undefined) {
+          sections.push(unknownControlSection(DEBT_SECTION_ID, DEBT_SECTION_TITLE, DEBT_SECTION_SOURCE, `kunne ikke leses (${journalFailure})`));
+        } else {
+          const gaps: string[] = [];
+          if (!auditR.ok) gaps.push(`revisjonssporet (${auditR.category})`);
+          else if (extraFailed.auth !== undefined) gaps.push(`auth-feil i revisjonssporet (${extraFailed.auth})`);
+          else if (auditR.value.length > 0 && auditR.value.every((r) => r.auth_failures_7d === undefined)) gaps.push(`auth-feil (over ${AUTH_FAILURE_GROUP_LIMIT} ulike feilgrupper i revisjonssporet - ikke talt)`);
+          if (!jobsR.ok) gaps.push(`jobbtilstanden (${jobsR.category})`);
+          if (credentialSourceNote !== null) gaps.push(credentialSourceNote);
+          sections.push(buildDebtSection({ entries: debtEntries, notAssessed: debtNotAssessed, unmatched: debtLedger?.unmatched ?? { events: 0, minutes: 0 }, notBuilt: debtNotBuilt, gaps, nowIso }));
+        }
+      }
 
       return { sections, actions };
     }
