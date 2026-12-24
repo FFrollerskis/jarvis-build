@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.20.0",
+    "version": "0.21.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -31,6 +31,7 @@
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
       "packages/contracts/src/github-repo.ts",
+      "packages/contracts/src/guard-switch.ts",
       "packages/contracts/src/identity-provider.ts",
       "packages/contracts/src/identity.ts",
       "packages/contracts/src/index.ts",
@@ -53,8 +54,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:808bf544e56890a752b1246fe8fd2b5f57eb32c791557e0d8c030178eacf205e",
-    "changed_at": "2026-12-24T06:11:28.939Z"
+    "fingerprint": "sha256:8d0999816be07e46f9f4910e65dd9a74fe75888c836a85e8764130f4eacf86e9",
+    "changed_at": "2026-12-24T20:02:36.725Z"
   },
   "code_paths": [
     "packages/contracts"

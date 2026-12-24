@@ -66,7 +66,7 @@ describe("ren mini-repo", () => {
     expect(text).toContain("2/2 tabeller");
     expect(text).toContain("Modus: report");
     expect(text).toContain("Funn: 0");
-    expect(text).toContain("Dom: OK");
+    expect(text.split("\n")).toContain("Dom: OK"); // hele linjen: ingen nye funn, ingen tillegg
   });
 });
 

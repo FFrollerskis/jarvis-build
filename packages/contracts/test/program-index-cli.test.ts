@@ -24,7 +24,7 @@ describe("report", () => {
     const { root } = miniRepo();
     const text = cli(["report", "--root", root]);
     expect(text.code).toBe(0);
-    expect(text.out.join("\n")).toContain("Dom: OK");
+    expect(text.out.join("\n").split("\n")).toContain("Dom: OK"); // hele linjen: en ren dom har ingen tillegg
     expect(text.out.join("\n")).toContain("3 komponenter");
     const j = cli(["report", "--root", root, "--json"]);
     const parsed = JSON.parse(j.out.join("\n")) as { verdict: { ok: boolean }; counts: { components_total: number }; mode: { mode: string }; digest: string; findings: unknown[] };
@@ -42,6 +42,12 @@ describe("report", () => {
     expect(rep.code).toBe(0);
     expect(rep.out.join("\n")).toContain("table_orphan");
     expect(rep.out.join("\n")).toContain("report-modus");
+    // WP-SECFIX8 (INFO-9): aldri en ren «Dom: OK» når det finnes nye funn i report-modus (her to: eierløs tabell og ukrevd migrasjon).
+    expect(rep.out.join("\n").split("\n")).toContain("Dom: OK (rapportmodus, 2 nye funn)");
+    expect(rep.out.join("\n").split("\n")).not.toContain("Dom: OK");
+    const one = miniRepo();
+    put(one.root, "db/003_c.sql", "SELECT 1;\n"); // kun en ukrevd migrasjon
+    expect(cli(["report", "--root", one.root]).out.join("\n").split("\n")).toContain("Dom: OK (rapportmodus, 1 nytt funn)");
     const enf = cli(["report", "--root", root], { PROGRAM_INDEX_MODE: "enforce" });
     expect(enf.code).toBe(1);
     expect(enf.out.join("\n")).toContain("Dom: RØD");
