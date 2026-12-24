@@ -217,6 +217,19 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
     }
   });
 
+  it("WP-SENS1 fiksrunde 4: nivåbetegnelser, nynorske verb og kroppsord og etterslepsord er lineære", () => {
+    const heads = [
+      "fikk påvist skade på disk ", "fikk påvist skade på disken i ", "fikk påvist skade på disk L4", "fikk påvist problemer med disk ", "fikk påvist problemer med å ", "fikk påvist problemer med å svelg",
+      "fikk påvist problemer med høyrs", "fikk påvist avvik i lung", "fikk påvist at sonen ", "operasjon på det eine ", "ligger etter med regnings", "ligger etter med betalingsforplikt"
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "L4 ".repeat(130_000), `${head}+L4`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
   it("WP-SENS1 fiksrunde 1: lange løp av funnord etter «fikk påvist», med og uten kroppsdel til slutt, er lineære", () => {
     const stems = ["fukt", "fuktskade", "skadedyr", "muggsopp", "svakhet", "mangel", "sprekkdannelse", "feil-", "bygg", "el", "sopp "];
     for (const length of [100_000, 400_000]) {

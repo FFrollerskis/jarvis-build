@@ -358,7 +358,34 @@ export const PINNED_HEALTH: readonly string[] = [
   "Eg fekk påvist elektriske feil i hjartet", "Eg fekk påvist elektriske problem i hjarta", "Eg fekk påvist ein feil på hjartet", "Me fekk påvist ein lekkasje i hjarteklaffen", "Eg fekk påvist ein svakheit i beina",
 
   // ---- fiksrunde 3: vinduene i «at»-grenen: funksjonen står langt etter «at», og byggtingen i neste setning teller ikke ---------------------------------------
-  "Jeg fikk påvist at taket er tett, og at det etter lang tid med plager er synet som svikter", "Jeg fikk påvist at det er sånn. Taket lekker"
+  "Jeg fikk påvist at taket er tett, og at det etter lang tid med plager er synet som svikter", "Jeg fikk påvist at det er sånn. Taket lekker",
+
+  // ---- fiksrunde 4: nynorsk «ein» er ikke et forledd som fritar et funn, verken foran et byggord eller foran en kroppsdel --------------------------------------
+  ...each("Vi fikk påvist ein §", "feil, jordfeil, sprekk, feil i koden"),
+  ...each("Eg fekk påvist ein §", "feil, jordfeil, feil i kroppen, feil på høgre auge, svakheit i vinstre arm, lekkasje etter operasjonen"),
+
+  // ---- fiksrunde 4: nynorske sider, preposisjoner, kroppsord og personer -----------------------------------------------------------------------------------
+  ...each("Eg fekk påvist eit avvik på § side", "vinstre, høgre"),
+  "Eg fekk påvist eit problem med det eine beinet", "Eg fekk påvist eit problem med den eine handa",
+  ...each("Eg har operasjon på § kne", "vinstre, høgre, det eine, den eine"),
+  ...each("Eg fekk påvist eit avvik § hofta", "kring, attom"),
+  "Eg fekk påvist eit avvik frå ryggmargen", "Eg fekk påvist eit avvik innanfor skallen", "Eg fekk påvist eit avvik imellom ryggvirvlane",
+  ...each("Eg fekk påvist eit problem med §", "musklar, musklane, nervar, nervane, eggstokkane, testiklane, urinvegane, ledda, aksla, akslene, akslane, akslar"),
+  ...each("Eg fekk påvist eit problem med §", "høyrselen, høyrsla, øyra, øyret, augo, auge, tenner, kroppen"),
+  "Eg fekk påvist eit problem etter fødselen", "Eg fekk påvist eit avvik etter operasjonen", "Eg fekk påvist eit avvik etter slaget", "Jeg fikk påvist en sprekk i en tann",
+  ...each("Eg fekk påvist at § må halde seg unna taket", "ungane, borna"),
+
+  // ---- fiksrunde 4: «skade på» en disk med nivåbetegnelse ---------------------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist skade på §", "disk L4-L5, disken L4, disk C5-C6, disk S1, disk TH12, disk i L4, disken på C6, disk ved L5, disk mellom L4 og L5"),
+  "Jeg fikk påvist et avvik i disken L4", "Jeg fikk påvist problemer med disk C6",
+
+  // ---- fiksrunde 4: flere nynorske bøyningsformer av ord som alt er i kroppssjekken, og nynorske verb etter «med å» ------------------------------------------
+  ...each("Eg fekk påvist eit avvik i §", "lunga, lungane, nyra, nyrane, huda, mandlane, brysta, hoftane, tærna, øyro, hovudskallen, tannkjøtet, ryggrada"),
+  ...each("Eg fekk påvist eit problem med §", "svevnen, hugsen, fordøyinga"),
+  "Eg fekk påvist eit problem i båe auga", "Eg fekk påvist eit problem med eit øyre",
+  "Eg fekk påvist at sonen min må halde seg unna taket",
+  ...each("Eg fekk påvist eit problem med å §", "sova, huska, hugse, hugsa, snakka, svelgje, svelgja, svelga, sjå, høra, høyre, høyra"),
+  ...each("Eg fekk påvist eit problem med å §", "pusta, tissa, spisa, ete, eta, konsentrera, lesa, skriva, bevega, løfta, lyfte, lyfta")
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -484,7 +511,11 @@ export const PINNED_FINANCE: readonly string[] = [
   "Vi har dårlig råd fra neste måned", "Jeg har dårlig råd fra mandag", "Jeg har dårlig råd fra i morgen", "Jeg har dårlig råd fra 1. januar", "Vi har dårlig råd fra uke 32", "Jeg har dårlig råd fra påske", "Jeg har dårlig råd fra sommeren av",
   "Jeg skylder advokaten i denne saken 45 000 kroner", "Jeg skylder utleier etter 15 000 kroner", "Vi skylder dem fra side 1.200,-",
   "I owe my credit line 25,000 dollars", "Jeg skylder utleier etter 15\u00a0000 kroner", "Jeg skylder utleier etter 1.500.000 kroner", "I owe my credit line 1,500,000 dollars",
-  "I am behind on my rent\nProject update tomorrow", "I can't pay my bills\r\nCode review is at three"
+  "I am behind on my rent\nProject update tomorrow", "I can't pay my bills\r\nCode review is at three",
+
+  // ---- fiksrunde 4: etterslep med regningsbunke eller betalingsforpliktelser ---------------------------------------------------------------------------------
+  "Jeg ligger etter med regningsbunken", "Jeg ligger etter med regningshaugen", "Eg ligg etter med rekningsbunken", "Vi ligger etter med betalingsforpliktelsene", "Me ligg etter med betalingsforpliktingane",
+  "Me ligg etter med nokre rekningar"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -653,11 +684,14 @@ export const PINNED_OPEN: readonly string[] = [
   // «fugeleddet» og «synlige» er ikke ledd og syn
   "Vi fikk påvist at huset har råte i fugeleddet", "Vi fikk påvist at veggen har synlige sprekker",
 
-  // ---- fiksrunde 3: gjenstander i bestemt form, nynorsk «ein», kjente rådgivere etter «fra», programvaresammensetningen på samme linje og «at»-vinduet --------------------------------
+  // ---- fiksrunde 3: gjenstander i bestemt form, kjente rådgivere etter «fra», programvaresammensetningen på samme linje og «at»-vinduet --------------------------------
   ...each("Vi fikk påvist skade på §", "bilen i garasjen, vinduene og gulvet, gulvene, motorene, motorane, grunnmurene, grunnmurane, veggen under vinduet"),
-  ...each("Vi fikk påvist ein §", "feil, jordfeil, sprekk, feil i koden"),
   ...each("Jeg har fått dårlig råd fra §", "en konsulent, ei rådgiver, ein rådgjever, banken, advokaten, sjefen, kollegaen, en venninne, naboen"),
   "I am behind on my rent project", "I am behind on my rent\tproject",
+  // ---- fiksrunde 4: beløpet må slutte der enheten slutter, og programvareunntaket tåler to mellomrom -----------------------------------------------------------
+  "Jeg skylder utleier etter 12 000 kanskje", "I am behind on my rent  project",
+  // en «nyrapport» er ikke et nyre
+  "Vi fikk påvist eit avvik i nyrapporten",
   "Vi fikk påvist at det i mange år har vært en lekkasje fra taket",
   "Vi fikk påvist asbestholdig materiale i veggen"
 ];
