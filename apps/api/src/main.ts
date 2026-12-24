@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
-import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
+import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity, type IdentityContext } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
@@ -1822,13 +1822,16 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     2_000
   ).unref();
 
+  // Kredittlinjen i briefen er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant.
+  const claudeBudgetBriefVisibleTo = (id: IdentityContext): boolean => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id && id.delegation_id === undefined;
+
   const dailyBrief = new DailyBrief([
     tasksSource(pool),
     schedulerSource(pool, (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id),
     buildStatusSource(toolGateway),
     emailSource(toolGateway), calendarSource(toolGateway),
     // WP-B4 (D-476): ÉN linje om Claude-kreditten i den daglige briefen - kun med JARVIS_CLAUDE_BUDGET_USD (uten flagget er kildelisten uendret).
-    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id })] : [])
+    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: claudeBudgetBriefVisibleTo })] : [])
   ], pool);
   const aiMeshText = async () => {
     const mesh = gateway.meshStatus();
