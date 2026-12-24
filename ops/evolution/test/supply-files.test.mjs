@@ -268,7 +268,7 @@ describe("comparePackageManagers: packageManager i package.json", () => {
   it.each([
     "pnpm@npm:zz-not-pnpm@1.0.0", "pnpm@https://example.invalid/pnpm.tgz", "pnpm@file:./x.tgz", "pnpm@latest", "pnpm@9", "pnpm@9.15", "pnpm@9.15.9.1", "pnpm@^9.15.9", "pnpm@9.15.9-rc.1", "pnpm@09.15.9",
     "yarn@4.0.0", "npm@10.9.0", "PNPM@9.15.9", "xpnpm@9.15.9", " pnpm@9.15.9", "pnpm@9.15.9 ", "pnpm@9.15.9\n", "pnpm@9.15.9\nyarn@1.0.0", "pnpm@9.15.9+sha512.", "pnpm@9.15.9+sha512.xyz", "pnpm@9.15.9+md5.abcd",
-    "pnpm@9.15.9+sha512.abcd#x", "pnpm@9.15.9+https://example.invalid", "", null, 9, true, [["pnpm@9.15.9"]], { name: "pnpm", version: "9.15.9" }
+    "pnpm@9.15.9+sha512.abcd#x", "pnpm@9.15.9+sha999.abcd", "pnpm@9.15.9+sha.abcd", "pnpm@9.15.9+https://example.invalid", "", null, 9, true, [["pnpm@9.15.9"]], { name: "pnpm", version: "9.15.9" }
   ])("avviser %j, også når den er uendret", (value) => {
     expect(run(manifest(value), manifest(value)).map((f) => [f.code, f.severity, f.path])).toEqual([["package_manager_invalid:package.json", "rejected", "package.json"]]);
   });
@@ -281,6 +281,8 @@ describe("comparePackageManagers: packageManager i package.json", () => {
     expect(codesFor(manifest("pnpm@9.15.9"), manifest(hash(512, 64)))).toEqual(["package_manager_changed:package.json"]);
     expect(codesFor({ name: "x" }, { name: "y" })).toEqual([]);
     expect(codesFor(manifest(null), { name: "x" })).toEqual(["package_manager_changed:package.json"]);
+    // to like verdier hver for seg (slik JSON.parse gir dem) er ingen endring, bare en ugyldig verdi
+    expect(codesFor(manifest({ version: "9.15.9" }), manifest({ version: "9.15.9" }))).toEqual(["package_manager_invalid:package.json"]);
     // en ny eller slettet pakkefil: samme regler, og stien følger med
     const nested = "modules/a/package.json";
     expect(comparePackageManagers({}, { [nested]: manifest("pnpm@9.15.9") }).map((f) => f.code)).toEqual([`package_manager_changed:${nested}`]);

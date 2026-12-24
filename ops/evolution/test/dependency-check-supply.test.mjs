@@ -474,6 +474,19 @@ describe("dependency-check: packageManager må være eksakt pnpm@X.Y.Z, og enhve
     const typo = scenario((dir) => write(dir, { "package.json": manifest("pnpm@latest", { zod: "^3.25.0", lodsh: "^4.17.21" }) }), { base: base() });
     expect(typo.out).toContain("AVVIST (typosquat-mistanke): package.json");
     expect(typo.out).toContain(`${INVALID}package.json`);
+    expect(typo.out).not.toContain(PKG_LINE);
+    expect(jsonOf(typo).rejected).toEqual(["package.json"]);
+    const both = scenario((dir) => write(dir, { "package.json": manifest("pnpm@9.15.8", { zod: "^3.25.0", p: "github:someone/p" }) }), { base: base() });
+    expect(jsonOf(both)).toMatchObject({ rejected: [], owner_review: ["package.json"] });
+    expect(jsonOf(both).owner_review).toHaveLength(1);
+    expect(both.out).not.toContain(SUPPLY_LINE);
+  });
+
+  it("supply-linjen nevner bare supply-filene, aldri package.json med kun et packageManager-funn", () => {
+    const r = scenario((dir) => write(dir, { "package.json": manifest("pnpm@9.15.8"), ".npmrc": "save-exact=true\n" }), { base: base() });
+    expect(codesOf(r)).toEqual(["npmrc_added:.npmrc", "package_manager_changed:package.json"]);
+    expect(r.out).toContain(`KREVER EIERENS OPPMERKSOMHET ${SUPPLY_LINE}: .npmrc\n`);
+    expect(r.out).toContain(`${CHANGED}package.json`);
   });
 });
 
