@@ -1,5 +1,5 @@
 import type { IdentityContext } from "@jarvis/contracts";
-import type { FastIntent, MessageStore } from "@jarvis/core";
+import type { FastIntent, MessageStore, MessageTaint } from "@jarvis/core";
 import { RESTRICTED_TURN_REASON, type FinanceExecutionLock } from "@jarvis/tool-gateway";
 import { servedByCloudModel } from "./cloud-tool-screen.ts";
 
@@ -72,9 +72,13 @@ export function confirmationRestrictsOrigin(taken: { tool_id: string; action: st
 export function createDeliverySaver(
   store: Pick<MessageStore, "save">,
   guardEnabled: boolean
-): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted: true }) => Promise<unknown> {
-  return (identity, role, content, opts) =>
-    guardEnabled && opts?.restricted === true ? store.save(identity, role, content, { restricted: true }) : store.save(identity, role, content);
+): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }) => Promise<unknown> {
+  return (identity, role, content, opts) => {
+    const restricted = guardEnabled && opts?.restricted === true;
+    // WP-SECFIX5 (P1): taint-merket (en levering er alltid data fra jobben) gjelder UAVHENGIG av begrenset-vakten og sendes videre uendret; begrenset-merket følger fortsatt kun vakten.
+    if (opts?.taint !== undefined) return store.save(identity, role, content, { ...(restricted ? { restricted: true as const } : {}), taint: opts.taint });
+    return restricted ? store.save(identity, role, content, { restricted: true }) : store.save(identity, role, content);
+  };
 }
 
 /**

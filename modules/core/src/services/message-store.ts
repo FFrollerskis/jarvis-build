@@ -17,6 +17,28 @@ export interface StoredMessage {
    * Settes kun av samtalemotoren når begrenset-vakten (WP-N1-flagget, se `apps/api/src/restricted-context-guard.ts`) er på; eldre rader og alle rader med flagget AV er `false`. Kolonnen er enveis (migrasjon 140).
    */
   restricted: boolean;
+  /**
+   * WP-SECFIX5 (F3-3, P1/P2): raden ble til i en tur som var tainted av ubetrodd innhold (assistentsvar fra en tainted tur; jobbleveringer alltid, innholdet er verktøyoutput). Neste tur starter da tainted når raden er med i historikken
+   * som sendes til modellen. Kolonnen settes kun ved INSERT (migrasjon 304). Valgfri i typen så falske lagre i tester kan utelate den (utelatt = ikke merket).
+   */
+  tainted?: boolean;
+  /** WP-SECFIX5: kildene som taintet turen (verktøy-id-er `<tjeneste>.<handling>` eller `input:voice`), aldri rå tekst. Tom når raden ikke er merket. */
+  taint_sources?: string[];
+  /** WP-SECFIX5 (F9-1, P10): raden kommer fra talekanalen (`identity.channel === "voice"`) og er IKKE eier-skrevet tekst: en bevist enhet er ikke en bevist taler. */
+  spoken?: boolean;
+}
+
+/** WP-SECFIX5: proveniens ved lagring. `sources` er verktøy-id-ene som taintet turen (formen sjekkes i `save`; alt annet droppes - aldri rå tekst). Selve tilstedeværelsen av `taint` merker raden. */
+export interface MessageTaint { sources: ReadonlyArray<string> }
+
+const TAINT_SOURCE_SHAPE = /^(?:[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}|input:[a-z]{1,16})$/;
+const MAX_TAINT_SOURCES = 16;
+
+/** Kilde-id-er som får lagres på raden: verktøy-id-form eller `input:<flate>`; sortert, uten duplikater, avgrenset. */
+export function sanitizeTaintSources(sources: ReadonlyArray<unknown> | undefined): string[] {
+  const out = new Set<string>();
+  for (const source of Array.isArray(sources) ? sources : []) if (typeof source === "string" && TAINT_SOURCE_SHAPE.test(source)) out.add(source);
+  return [...out].sort().slice(0, MAX_TAINT_SOURCES);
 }
 
 /** Sesjonshistorikk i Postgres under tenant-RLS. */
@@ -26,16 +48,41 @@ export class MessageStore {
   /**
    * `opts.restricted` (WP-N1; alt unntatt `undefined`/`false` regnes som begrenset, fail-closed) lagrer meldingen som begrenset fra første stund (assistentsvar fra en låst tur). Uten valget er SQL-en og revisjonsraden NØYAKTIG som før N1 - kolonnen settes aldri
    * (standard `false`). Revisjonen bærer aldri innhold; en begrenset lagring har i tillegg `restricted: true` i nyttelasten.
+   *
+   * WP-SECFIX5 (P1, P10): `opts.taint` (alt unntatt `undefined`/`null`, fail-closed) merker raden `tainted` med kildene (verktøy-id-er, aldri rå tekst). `spoken` avledes IKKE av kalleren: raden er talt når `identity.channel` er `voice`
+   * (kanalen kommer fra den autentiserte økten, ikke fra et valg kalleren kan glemme). En umerket rad fra en ikke-talt kanal har SQL og revisjonsrad NØYAKTIG som før.
    */
-  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean } = {}): Promise<string> {
+  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint } = {}): Promise<string> {
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
     const restricted = opts?.restricted !== undefined && opts.restricted !== false;
+    // WP-SECFIX5: fail-closed på samme måte - ethvert `taint`-valg (også et uten gyldige kilder) merker raden; `spoken` kommer fra kanalen.
+    const tainted = opts?.taint !== undefined && opts.taint !== null;
+    const taintSources = tainted ? sanitizeTaintSources(opts.taint?.sources as ReadonlyArray<unknown> | undefined) : [];
+    const spoken = identity.channel === "voice";
     // WP-SEC2 (K7b, JARVIS-013): ALL meldingstekst (også assistent-/verktøy-/systemrader, ikke bare eierens) skannes før den lagres. Brukermeldingen er allerede redigert av samtalemotoren (idempotent); uten funn lagres teksten BYTE-IDENTISK.
     const scanned = scanForSecrets(content);
     const stored = scanned.text;
     const redactedKinds = scanned.findings.map((f) => f.kind);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const messageId = `msg-${randomUUID()}`;
+      if (tainted || spoken) {
+        // Kolonnelisten bygges av FASTE tekststykker (aldri av data); `restricted`-stykket er det samme som i den begrensede grenen under.
+        const columns = ["message_id", "tenant_id", "session_id", "role", "content"];
+        const values = ["$1", "$2", "$3", "$4", "$5"];
+        const params: unknown[] = [messageId, identity.tenant_id, identity.session_id, role, stored];
+        if (restricted) { columns.push("restricted"); values.push("true"); }
+        if (tainted) { columns.push("tainted", "taint_sources"); values.push("true", "$6"); params.push(taintSources); }
+        if (spoken) { columns.push("spoken"); values.push("true"); }
+        await client.query(`INSERT INTO messages (${columns.join(", ")}) VALUES (${values.join(", ")})`, params);
+        await writeAudit(client, identity, {
+          type: "message.saved",
+          payload: {
+            role, ...(restricted ? { restricted: true } : {}), ...(tainted ? { tainted: true, taint_sources: taintSources } : {}), ...(spoken ? { spoken: true } : {}),
+            ...(redactedKinds.length > 0 ? { secret_redacted: redactedKinds } : {})
+          }
+        });
+        return messageId;
+      }
       if (restricted) {
         await client.query(
           `INSERT INTO messages (message_id, tenant_id, session_id, role, content, restricted)
@@ -82,7 +129,7 @@ export class MessageStore {
   async history(identity: IdentityContext, limit = 20): Promise<StoredMessage[]> {
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );

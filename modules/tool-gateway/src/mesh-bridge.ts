@@ -1,8 +1,8 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
-import { ownerStatesMemory } from "./owner-stated-memory.ts";
-import type { JobContract, JsonValue } from "@jarvis/contracts";
+import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import type { TurnContext } from "./turn-context.ts";
@@ -417,16 +417,25 @@ export function isExecutorConfirmationCard(call: object): boolean { return EXECU
 // Taint-grunnen (F3-4): beskrivelsen står i kommentaren over F12-blokken. Formen til en verktøy-id (bindestrek tillatt i tjenestenavnet, F7) må være lik kopien i dashbordet.
 const TOOL_ID_SHAPE = /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/;
 export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note: string; untrusted_sources: string[] } | null {
-  const sources = new Set<string>();
+  const direct = new Set<string>();
+  const earlier = new Set<string>();
   for (const reason of reasons) {
     if (reason.startsWith("untrusted_output:")) {
       const tool = reason.replace(/^untrusted_output:/, "");
-      if (TOOL_ID_SHAPE.test(tool)) sources.add(tool);
-    } else if (reason === "untrusted_input:voice") sources.add("taletranskripsjon");
+      if (TOOL_ID_SHAPE.test(tool)) direct.add(tool);
+    } else if (reason === "untrusted_input:voice") direct.add("taletranskripsjon");
+    else if (reason.startsWith("history_taint:")) {
+      // WP-SECFIX5 (P2): taint som følger samtalen (en merket rad i historikken). Samme kilde-former som over; «ukjent» og alt annet utelates.
+      const source = reason.replace(/^history_taint:/, "");
+      if (TOOL_ID_SHAPE.test(source)) earlier.add(source);
+      else if (source === "input:voice") earlier.add("taletranskripsjon");
+    }
   }
+  const sources = new Set([...direct, ...earlier]);
   if (sources.size === 0) return null;
   const sorted = [...sources].sort();
-  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}`, untrusted_sources: sorted };
+  const suffix = [...earlier].every((s) => direct.has(s)) ? "" : [...direct].length === 0 ? " (tidligere i samtalen)" : " (delvis tidligere i samtalen)";
+  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}`, untrusted_sources: sorted };
 }
 const taintNoteFor = describeTaintNote;
 
@@ -508,14 +517,23 @@ export class MeshToolExecutor {
       return this.failure(call, "TOOL_NOT_FOUND", at, { ...(this.turn?.surface ? { surface: this.turn.surface } : {}), available_services: this.availableServices() });
     }
     let parameters = (mapped.parameters ? mapped.parameters(call.arguments) : call.arguments) as Record<string, unknown>;
+    let storedOwnWords = false;
     if (mapped.tool_id === "memory" && mapped.action === "propose") {
-      // D-369: `owner_stated` settes HER i trusted lag (mappingen over kopierer aldri et slikt felt fra modell-args), og kun når
+      // D-369: `owner_stated` (og følsomhetsgulvet) settes HER i trusted lag (mappingen over kopierer aldri slike felt fra modell-args), og kun når
       // eierens egen melding uttrykkelig ba om det og dekker innholdet. Ellers (og alltid for modellens egne forslag): karantene.
-      const { owner_stated: _ignored, ...rest } = parameters;
+      const { owner_stated: _ignored, sensitivity_floor: _floor, ...rest } = parameters;
       void _ignored;
-      parameters = ownerStatesMemory(this.turn?.user_message, String(rest["subject"] ?? ""), String(rest["content"] ?? ""))
-        ? { ...rest, owner_stated: true }
-        : rest;
+      void _floor;
+      // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
+      // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
+      const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
+      // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og da lagres eierens egen
+      // melding i stedet for modellens tekst. Emnet byttes når det bærer noe eieren ikke skrev.
+      const state = { tainted: this.turn?.taint?.tainted !== false };
+      const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
+      const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
+      parameters = stated ? { ...rest, ...stated, owner_stated: true } : rest;
+      storedOwnWords = stated !== undefined && state.tainted;
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);
@@ -614,6 +632,10 @@ export class MeshToolExecutor {
       return this.failure(call, result.reason, at, readOnly ? { ...failCtx, read_only: true } : failCtx, ctx.idempotency_key);
     }
     let output: unknown = result.data ?? null;
+    // WP-SECFIX5: i en urent tur er det eierens egen melding som er lagret, ikke forslagsteksten: si det, så modellen ikke oppgir sin egen formulering som lagret.
+    if (storedOwnWords && (output as { status?: unknown } | null)?.status === "approved") {
+      output = { status: "approved", note: "Lagret som minne: eierens egen melding, ordrett - ikke forslagsteksten, fordi turen bygger på innhold utenfra." };
+    }
     const serialized = JSON.stringify(output);
     let truncated = false;
     if (serialized && serialized.length > this.maxOutputChars) {
