@@ -5,12 +5,12 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { AnthropicAdapter, sanitizeRelayBody, type SanitizedRelayBody } from "@jarvis/provider-adapters";
 import {
-  ClaudeBudgetEnforcer, DEFAULT_JOB_RELAY_TIMINGS, MemoryTraceSink, ModelGateway, claudeBudgetConfigFromEnv,
+  ClaudeBudgetEnforcer, DEFAULT_JOB_RELAY_TIMINGS, MemoryTraceSink, ModelGateway, claudeBudgetConfigFromEnv, neverSent,
   type GatewayOptions, type JobRelayGuards, type JobRelayJob, type JobRelayReply, type JobRelayTimings, type ProviderPauseSource
 } from "../src/index.ts";
 
@@ -515,17 +515,118 @@ describe("call: leverandørfeil", () => {
     expect(reply).toMatchObject({ kind: "refused", status: 400, reason: "vendor_rejected_request", errorType: "invalid_request_error", vendorMessage: "prompt is too long [REDACTED]" });
   });
 
-  it("leverandøren nede: 529 uten kostnad", async () => {
-    const r = rig({}, { url: "http://127.0.0.1:1" });
+  /** En port ingen lytter på (port 1 er en «bad port» i fetch og oppfører seg ikke som en nede leverandør). */
+  const closedPort = async (): Promise<number> => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    return port;
+  };
+
+  it.each([
+    ["ingen lytter på porten", async () => `http://127.0.0.1:${await closedPort()}`],
+    ["navnet finnes ikke", async () => "http://nonexistent.invalid"],
+    ["TLS-håndtrykket feiler", async () => vendorUrl.replace("http://", "https://")]
+  ])("feil FØR noe er sendt: 529 og 0 øre (%s)", async (_name, url) => {
+    const r = rig({}, { url: await url() });
     const j = job();
-    expect(refusal(await send(r, j))).toEqual({ status: 529, reason: "vendor_unreachable" });
+    const reply = await send(r, j);
+    expect(refusal(reply)).toEqual({ status: 529, reason: "vendor_unreachable" });
+    expect(reply.kind === "refused" && reply.cost_ore).toBeFalsy();
     expect((await rows(j.task_id))[0]).toMatchObject({ amount_ore: 0, success: false });
+    expect(seen).toHaveLength(0);
   });
 
-  it("en omdirigering følges aldri (nøkkelen går ikke til en annen vert)", async () => {
+  it("forbindelsen brytes ETTER at forespørselen er mottatt: reservasjonen bokføres og beløpet følger avslaget", async () => {
     const r = rig();
-    respond = failing(302, "", { location: "http://127.0.0.1:1/elsewhere" });
-    expect(refusal(await send(r, job()))).toEqual({ status: 529, reason: "vendor_unreachable" });
+    const j = job({ budget_ore: 20_000 });
+    respond = (_req, res) => { res.destroy(); };
+    const reply = await send(r, j);
+    const booked = (await rows(j.task_id))[0]!;
+    expect(booked).toMatchObject({ success: false });
+    expect(booked["amount_ore"]).toBeGreaterThan(300);
+    expect(reply).toMatchObject({ kind: "refused", status: 529, reason: "vendor_unreachable", cost_ore: booked["amount_ore"] });
     expect(seen).toHaveLength(1);
+  });
+
+  it("frist uten svarhoder: avslaget bærer det bokførte beløpet", async () => {
+    const r = rig({}, { timings: { headers_ms: 100 } });
+    const j = job({ budget_ore: 20_000 });
+    respond = () => undefined;
+    const reply = await send(r, j);
+    expect(reply).toMatchObject({ kind: "refused", status: 504, reason: "vendor_timeout", cost_ore: (await rows(j.task_id))[0]!["amount_ore"] });
+  });
+
+  it("en omdirigering følges aldri (nøkkelen går aldri til en annen vert)", async () => {
+    const taken: Array<IncomingMessage["headers"]> = [];
+    const thief = createServer((req, res) => { taken.push(req.headers); res.end("{}"); });
+    await new Promise<void>((resolve) => thief.listen(0, "127.0.0.1", resolve));
+    try {
+      const r = rig();
+      respond = failing(307, "", { location: `http://127.0.0.1:${(thief.address() as AddressInfo).port}/v1/messages` });
+      expect(refusal(await send(r, job({ budget_ore: 20_000 })))).toEqual({ status: 529, reason: "vendor_unreachable" });
+      expect(seen).toHaveLength(1);
+      expect(taken).toEqual([]);
+    } finally {
+      thief.closeAllConnections();
+      await new Promise<void>((resolve) => thief.close(() => resolve()));
+    }
+  });
+});
+
+describe("neverSent: bare feil som beviselig skjedde før en byte gikk ut gir 0 øre", () => {
+  it.each([
+    ["tilkobling nektet", { cause: { code: "ECONNREFUSED", syscall: "connect" } }, true],
+    ["nettet er utilgjengelig", { cause: { code: "ENETUNREACH", syscall: "connect" } }, true],
+    ["navneoppslag", { cause: { code: "ENOTFOUND", syscall: "getaddrinfo" } }, true],
+    ["tilkoblingsfrist", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } }, true],
+    ["utløpt sertifikat", { cause: { code: "CERT_HAS_EXPIRED" } }, true],
+    ["feil vertsnavn i sertifikatet", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }, true],
+    ["alle adresser nektet", { cause: { errors: [{ syscall: "connect" }, { syscall: "connect" }] } }, true],
+    ["én adresse ble nådd", { cause: { errors: [{ syscall: "connect" }, { code: "UND_ERR_SOCKET" }] } }, false],
+    ["motparten lukket", { cause: { code: "UND_ERR_SOCKET" } }, false],
+    ["nullstilt under lesing", { cause: { code: "ECONNRESET", syscall: "read" } }, false],
+    ["omdirigering nektet", { cause: { message: "unexpected redirect" } }, false],
+    ["tom samlefeil", { cause: { errors: [] } }, false],
+    ["uten årsak", new Error("x"), false],
+    ["ingenting", null, false]
+  ])("%s", (_name, err, expected) => {
+    expect(neverSent(err)).toBe(expected);
+  });
+});
+
+describe("call: jobben går før videresending, og mislykket bokføring", () => {
+  it("borte FØR videresending: ingenting sendes eller bokføres, og reservasjonen frigis", async () => {
+    const r = rig();
+    const j = job({ budget_ore: 400, max_calls: 1 });
+    const client = new AbortController();
+    const brakeActive = r.guards.brakeActive.bind(r.guards);
+    r.guards.brakeActive = async () => { client.abort(); return brakeActive(); };
+    expect(refusal(await send(r, j, {}, client.signal))).toEqual({ status: 403, reason: "client_gone" });
+    expect(seen).toHaveLength(0);
+    expect(await rows(j.task_id)).toEqual([]);
+    r.guards.brakeActive = brakeActive;
+    // Kalltaket er 1 og budsjettet rommer bare ett kall: hadde reservasjonen ligget igjen, ville dette blitt nektet.
+    await drain(await send(r, j));
+    expect(seen).toHaveLength(1);
+  });
+
+  it("mislykket bokføring: loggen får beløp, modell og tokentall, og reservasjonen beholdes", async () => {
+    const r = rig();
+    // Reservasjonen for ett kall er ca. 337 øre: blir den liggende, er det ikke rom til et neste.
+    const j = job({ budget_ore: 350 });
+    r.gateway["recordCost"] = async () => { throw new Error("db"); };
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line: unknown) => { logged.push(String(line)); });
+    try {
+      respond = sseOk(1_000, 200);
+      await drain(await send(r, j));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logged.map((line) => JSON.parse(line))).toEqual([{ msg: "job_model_relay_booking_failed", task_id: j.task_id, model: "claude-sonnet-5-5", amount_ore: 5, input_tokens: 1_000, output_tokens: 200 }]);
+    expect(await rows(j.task_id)).toEqual([]);
+    expect(refusal(await send(r, j))).toEqual({ status: 403, reason: "job_budget_exhausted" });
   });
 });

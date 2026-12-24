@@ -70,7 +70,8 @@ export interface JobRelaySettlement {
 }
 
 export type JobRelayReply =
-  | { kind: "refused"; status: number; reason: string; retryAfterSeconds?: number; errorType?: string; vendorMessage?: string }
+  /** `cost_ore`: det som ble bokført på jobben for kallet, selv om det ble avslått (frist, brudd eller brems etter sending). */
+  | { kind: "refused"; status: number; reason: string; retryAfterSeconds?: number; errorType?: string; vendorMessage?: string; cost_ore?: number }
   | { kind: "response"; status: number; headers: Record<string, string>; body: AsyncIterable<Uint8Array>; settle(): Promise<JobRelaySettlement> };
 
 export interface JobRelayBooking {
@@ -104,8 +105,24 @@ type Gate = { ok: true; adapter: MessagesRelayAdapter } | { ok: false; reason: s
 const VENDOR_ERROR_TYPE = /^[a-z_]{1,60}$/;
 const RETRY_AFTER = /^\d{1,6}$/;
 const HEADER_VALUE = /^[\x20-\x7e]{1,200}$/;
+/** Feilkoder fra tilkobling og TLS-håndtrykk (før forespørselen sendes). */
+const UNSENT_CODE = /^(?:UND_ERR_CONNECT_TIMEOUT|ERR_TLS_CERT_ALTNAME_INVALID|ERR_SSL_WRONG_VERSION_NUMBER|(?:DEPTH_ZERO_)?SELF_SIGNED_CERT(?:_IN_CHAIN)?|CERT_(?:HAS_EXPIRED|NOT_YET_VALID|UNTRUSTED|SIGNATURE_FAILURE)|UNABLE_TO_(?:VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT(?:_LOCALLY)?))$/;
 
-function refused(status: number, reason: string, extra: { retryAfterSeconds?: number; errorType?: string; vendorMessage?: string } = {}): JobRelayReply {
+/**
+ * `true` kun når feilen fra `fetch` beviselig skjedde før en byte av forespørselen gikk ut (navneoppslag, tilkobling, TLS-håndtrykk). Alt annet (motparten lukket, nullstilt, ugyldig svar, omdirigering, ukjent)
+ * kan bety at leverandøren har mottatt og regnet på kallet, og da bokføres reservasjonen.
+ */
+export function neverSent(err: unknown): boolean {
+  const cause = (err as { cause?: unknown } | null)?.cause;
+  const many = (cause as { errors?: unknown } | null | undefined)?.errors;
+  const parts = Array.isArray(many) ? many : [cause];
+  return parts.length > 0 && parts.every((part) => {
+    const { code, syscall } = (part ?? {}) as { code?: unknown; syscall?: unknown };
+    return syscall === "connect" || syscall === "getaddrinfo" || (typeof code === "string" && UNSENT_CODE.test(code));
+  });
+}
+
+function refused(status: number, reason: string, extra: { retryAfterSeconds?: number; errorType?: string; vendorMessage?: string; cost_ore?: number } = {}): JobRelayReply {
   return { kind: "refused", status, reason, ...extra };
 }
 
@@ -272,7 +289,21 @@ export class JobRelay {
       return refused(403, "spend_unreadable");
     }
 
+    // Jobben kan ha gått mens portene ble sjekket: da sendes ingenting, ingenting bokføres og reservasjonen frigis.
+    if (call.signal.aborted) {
+      this.unreserve(key, reservation);
+      ticket?.release();
+      return refused(403, "client_gone");
+    }
     return this.forward(gate.adapter, job, model, call, guards, { key, reservation, maxTokens, ticket });
+  }
+
+  private unreserve(key: string, ore: number): void {
+    const mine = this.reserved.get(key);
+    if (mine === undefined) return;
+    const rest = { calls: mine.calls - 1, ore: mine.ore - ore };
+    if (rest.calls <= 0) this.reserved.delete(key);
+    else this.reserved.set(key, rest);
   }
 
   /** Kroppen som sendes: billettens modell, kappet `max_tokens` og en tenkekvote som alltid er lavere enn den. */
@@ -298,8 +329,8 @@ export class JobRelay {
       abort.abort(new Error(reason));
     };
     const clientGone = (): void => stop("client_gone");
-    if (call.signal.aborted) clientGone();
-    else call.signal.addEventListener("abort", clientGone, { once: true });
+    // `call` har nettopp sjekket at signalet ikke er avbrutt, og det finnes ingen `await` imellom.
+    call.signal.addEventListener("abort", clientGone, { once: true });
 
     let done = false;
     let watchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -341,17 +372,12 @@ export class JobRelay {
               stream: call.request.stream, latency_ms: Date.now() - started
             });
           } catch {
-            // Bokføringen feilet: reservasjonen beholdes (teller mot taket i denne prosessen) i stedet for å frigis.
-            console.error(JSON.stringify({ msg: "job_model_relay_booking_failed", task_id: job.task_id }));
+            // Bokføringen feilet: reservasjonen beholdes (teller mot taket i denne prosessen) i stedet for å frigis. Beløpet logges så det kan føres etter.
+            console.error(JSON.stringify({ msg: "job_model_relay_booking_failed", task_id: job.task_id, model, amount_ore: cost, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens }));
             held.ticket?.release();
             return;
           }
-          const mine = this.reserved.get(held.key);
-          if (mine !== undefined) {
-            const rest = { calls: mine.calls - 1, ore: mine.ore - held.reservation };
-            if (rest.calls <= 0) this.reserved.delete(held.key);
-            else this.reserved.set(held.key, rest);
-          }
+          this.unreserve(held.key, held.reservation);
           held.ticket?.noteBooked(cost);
           held.ticket?.release();
         });
@@ -370,12 +396,13 @@ export class JobRelay {
         ...(call.anthropicBeta !== undefined ? { anthropicBeta: call.anthropicBeta } : {}),
         ...(call.accept !== undefined ? { accept: call.accept } : {})
       });
-    } catch {
-      // Avbrutt etter sending: leverandøren kan ha regnet på kallet - reservasjonen bokføres. Ren nettverksfeil: 0 øre (men kallet teller).
+    } catch (err) {
+      // Leverandøren kan ha regnet på kallet med mindre feilen beviselig kom før noe ble sendt: reservasjonen bokføres (kallet teller uansett).
       const why = abortReason as string | null;
-      await finish(nothing, why === null ? 0 : held.reservation, false);
-      if (why === null) return refused(529, "vendor_unreachable");
-      return refused(why === "vendor_timeout" ? 504 : 403, why);
+      const { cost_ore } = await finish(nothing, why === null && neverSent(err) ? 0 : held.reservation, false);
+      const booked = cost_ore > 0 ? { cost_ore } : {};
+      if (why === null) return refused(529, "vendor_unreachable", booked);
+      return refused(why === "vendor_timeout" ? 504 : 403, why, booked);
     }
 
     if (!response.ok || response.body === null) {

@@ -313,6 +313,7 @@ export class JobModelRelay implements CodingModelRelay {
     }, this.guards);
     if (reply.kind === "refused") {
       const { status, reason, retryAfterSeconds, errorType, vendorMessage } = reply;
+      grant.counters.cost_ore += reply.cost_ore ?? 0;
       return this.refuse(res, grant, status, reason, {
         ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}), ...(errorType !== undefined ? { errorType } : {}), ...(vendorMessage !== undefined ? { vendorMessage } : {})
       });

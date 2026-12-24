@@ -351,6 +351,18 @@ describe("POST /v1/messages", () => {
     expect(row.amount_ore).toBeGreaterThan(300);
   });
 
+  it("forbindelsen til leverandøren brytes etter mottak: CLI-en får 529, og revisjonsraden tar med det som ble bokført", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = (res) => { res.destroy(); };
+    const answer = await call(r.port, messages(t.ticket));
+    expect([answer.status, errorOf(answer).message]).toEqual([529, "jarvis_relay:vendor_unreachable"]);
+    const [row] = await costRows(t.task);
+    expect(row.amount_ore).toBeGreaterThan(300);
+    await t.close();
+    expect((await audits(t.task))[0].payload).toMatchObject({ calls: 1, cost_ore: row.amount_ore, refused: { vendor_unreachable: 1 } });
+  });
+
   it("nødbremsen midt i strømmen kutter svaret", async () => {
     const r = await rig();
     const t = await openTicket(r, 20_000);
