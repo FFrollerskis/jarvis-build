@@ -211,6 +211,18 @@ describe("M3 c: typosquat-vakten", () => {
     expect(evaluateDependencyChange({}, { dependencies: { "lodahs-cjs": "npm:lodahs@1.0.0" } }).flags).toEqual(["possible_typosquat:lodahs~lodash"]);
   });
 
+  it("`x-cjs`-unntaket gjelder kun et NYTT navn: et navn som alt sto der som noe annet, byttes ikke ut stille", () => {
+    const flagsOf = (before, after) => evaluateDependencyChange(before, after).flags;
+    const flag = "alias_to_other_package:x-cjs->x";
+    expect(flagsOf({ dependencies: { "x-cjs": "1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ devDependencies: { "x-cjs": "1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ dependencies: { "x-cjs": "npm:y@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ peerDependencies: { "x-cjs": "1.0.0" } }, { peerDependencies: { "x-cjs": "1.0.0" }, dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    // Samme alias i ny versjon eller flyttet mellom seksjoner er ingen utbytting.
+    expect(flagsOf({ dependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.1.0" } })).toEqual([]);
+    expect(flagsOf({ devDependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([]);
+  });
+
   it("editeringsavstand 2 gjelder for navn på minst 6 tegn (lodahs), 1 for kortere (raect slipper, reakt avvises)", () => {
     expect(flagsFor({ lodahs: "^4.17.21" })).toEqual(["possible_typosquat:lodahs~lodash"]);
     expect(flagsFor({ expres: "^4.0.0" })).toEqual(["possible_typosquat:expres~express"]);

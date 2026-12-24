@@ -415,6 +415,16 @@ describe("sammenligning: en uendret pakkeversjon får ikke nye avhengigheter, og
     const real = lockWith([...names, "string-width-cjs@1.0.0"], { ...snaps({}, { "string-width-cjs": "1.0.0" }), "string-width-cjs@1.0.0": {} });
     const swapped = lockWith([...names, "string-width-cjs@1.0.0"], { ...snaps({}, { "string-width-cjs": "string-width@4.2.3" }), "string-width-cjs@1.0.0": {} });
     expect(codes(compare(real, swapped))).toEqual([redirect("a@1.0.0", "string-width-cjs")]);
+    // Samme utbytting gjemt i en NY snapshot-nøkkel (oppdiktet peer-suffiks) for en uendret versjon, eller i en ny versjon, flagges også.
+    const realPkgs = [...names, "string-width-cjs@1.0.0"];
+    const forged = lockWith(realPkgs, { ...snaps({}), "a@1.0.0(x@1.0.0)": { "string-width-cjs": "string-width@4.2.3" }, "string-width-cjs@1.0.0": {} });
+    expect(codes(compare(real, forged))).toEqual([redirect("a@1.0.0(x@1.0.0)", "string-width-cjs")]);
+    const upgraded = lockWith(realPkgs, { ...snaps({ "string-width-cjs": "string-width@4.2.3" }, { "string-width-cjs": "1.0.0" }), "string-width-cjs@1.0.0": {} });
+    expect(codes(compare(real, upgraded))).toEqual([redirect("a@2.0.0", "string-width-cjs")]);
+    // Et navn versjonen alt hadde som alias til noe ANNET, kan heller ikke stille byttes til `x`.
+    const otherAlias = lockWith(names, snaps({}, { "string-width-cjs": "zod@3.25.76" }));
+    const retargeted = lockWith(names, { ...snaps({}, { "string-width-cjs": "zod@3.25.76" }), "a@1.0.0(x@1.0.0)": { "string-width-cjs": "string-width@4.2.3" } });
+    expect(codes(compare(otherAlias, retargeted))).toEqual([redirect("a@1.0.0(x@1.0.0)", "string-width-cjs")]);
   });
   it("et kjent navn i en uendret pakkeversjon kan ikke få et nytt alias eller en ny arbeidsområdelenke i en ny nøkkel", () => {
     const before = base({ "a@1.0.0": { b: "1.0.0" } });

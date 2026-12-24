@@ -270,6 +270,8 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
   }
 
   const base = baseDependencies(before);
+  /** Pakkenavnene i basen (brukes både til `-cjs`-unntaket og til navnelikheten under). */
+  const knownNames = new Set([...b.values()].map((entry) => entry.name));
   for (const [key, deps] of after?.snapshots ?? []) {
     const old = before?.snapshots.get(key);
     const version = removeDepSuffix(key);
@@ -280,8 +282,9 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
       const previous = old?.get(name);
       if (previous === value) continue;
       const target = targetName(name, value);
-      // `x-cjs -> x` er en vanlig, ufarlig alias-form (se `isCjsAlias`): et NYTT slikt navn er ingen omdirigering, men fortsatt en ny avhengighet i en uendret versjon (grenen under).
-      const cjs = isCjsAlias(name, target);
+      // `x-cjs -> x` er en vanlig, ufarlig alias-form (se `isCjsAlias`): et NYTT slikt navn er ingen omdirigering, men fortsatt en ny avhengighet i en uendret versjon (grenen under). Unntaket gjelder kun et
+      // navn som verken er en pakke i basen eller alt var en avhengighet av denne versjonen: ellers byttes en ekte `x-cjs` (eller et annet mål) stille ut.
+      const cjs = isCjsAlias(name, target) && !knownNames.has(name) && !(known?.has(name) ?? false);
       if (old !== undefined && !(cjs && previous === undefined) && target !== (previous === undefined ? name : targetName(name, previous))) redirect(name, `${key} peker nå på en annen pakke for ${name}`);
       else if (outsideWorkspace(value, isWorkspaceDir)) redirect(name, `${key} peker for ${name} på en mappe eller URL utenfor registeret og arbeidsområdet`);
       else if (known !== undefined && !known.has(name) && !peers.includes(name)) review(`lockfile_snapshot_dependency_added:${key}:${name}`, `${key} får avhengigheten ${name} selv om pakkeversjonen ${version} er uendret (bare peers kan legges til)`);
@@ -290,7 +293,6 @@ export function compareLockfiles(before: ParsedLockfile | null, after: ParsedLoc
   }
 
   // Navnelikhet (samme sjekk som for package.json) på pakkenavn som er nye i lockfilen: også transitive pakker kan hete noe som ligner på en populær pakke.
-  const knownNames = new Set([...b.values()].map((entry) => entry.name));
   for (const name of new Set(added.map((key) => (a.get(key) as LockEntry).name))) {
     if (knownNames.has(name)) continue;
     const hits = lookalikes(name);

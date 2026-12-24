@@ -64,7 +64,8 @@ export function parsePackageJson(raw: unknown): PackageJsonLike {
   return raw as PackageJsonLike;
 }
 
-const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare"] as const;
+/** Skript som kjøres ved installasjon (pnpm 9.15.9 kjører alle disse unntatt `prepublish`, som npm/yarn har hatt ved installasjon): ny eller endret = eierens oppmerksomhet. */
+const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare", "preprepare", "postprepare", "prepublish", "pnpm:devPreinstall"] as const;
 
 /** Populære pakker en typosquat ofte etterligner (kort, bevisst liste - ikke et register). */
 const POPULAR = ["react", "express", "lodash", "axios", "zod", "typescript", "vitest", "eslint", "prettier", "pg", "dotenv", "chalk", "commander", "webpack", "next", "moment", "request", "uuid", "jsonwebtoken", "bcrypt"];
@@ -175,7 +176,7 @@ const splitScope = (name: string): { scope: string | null; bare: string } => {
 
 /**
  * pnpm/npm-konvensjonen for CJS-utgaven av en pakke ved siden av ESM-utgaven (`string-width-cjs` → `npm:string-width@^4.2.0`, vanlig i transitive avhengigheter): navnet ER målet pluss `-cjs`, så aliaset kan
- * ikke skjule en annen pakke enn den navnet sier. Målet selv sjekkes fortsatt for navnelikhet.
+ * ikke skjule en annen pakke enn den navnet sier. Målet selv sjekkes fortsatt for navnelikhet. Unntaket brukes kun for et navn som ikke alt fantes som noe annet (kallerne avgjør det).
  */
 export const isCjsAlias = (name: string, target: string): boolean => name === `${target}-cjs`;
 
@@ -249,6 +250,9 @@ export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, 
   const flags: string[] = [];
   const flag = (f: string): void => { if (!flags.includes(f)) flags.push(f); };
 
+  /** Sto navnet alt som avhengighet, men ikke som alias til `target`? Da byttes det ut, og `-cjs`-unntaket gjelder ikke (det er bare for et NYTT navn). */
+  const swapped = (name: string, target: string): boolean => [...b.values()].some((e) => (NAMED_SECTIONS as readonly string[]).includes(e.section) && e.name === name && aliasTarget(e.spec) !== target);
+
   // Alt som er NYTT eller ENDRET inspiseres (en fjernet oppføring er en endring, men aldri i seg selv mistenkelig).
   const inspect = (e: DepEntry, isNew: boolean): void => {
     const label = display(e);
@@ -263,7 +267,7 @@ export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, 
     const keyName = isNamed ? e.name : SELECTOR_SECTIONS.has(e.section) ? selectorPackage(e.name) : null;
     const target = kind === "alias" ? aliasTarget(e.spec) : null;
     if (kind === "alias" && target === null) flag(`non_registry_source:${label}`);
-    if (target !== null && keyName !== null && target !== keyName && !isCjsAlias(keyName, target)) {
+    if (target !== null && keyName !== null && target !== keyName && !(isCjsAlias(keyName, target) && !swapped(keyName, target))) {
       flag(`alias_to_other_package:${keyName}->${target}`);
       // Et populært navn som i virkeligheten løses til en ANNEN pakke (`zod: npm:evil-zod@1`) er selve typosquat-angrepet, bare omvendt: navnet ser trygt ut, pakken er det ikke.
       if (splitScope(keyName).scope === null && POPULAR.includes(keyName)) flag(`possible_typosquat:${keyName}~alias:${target}`);
