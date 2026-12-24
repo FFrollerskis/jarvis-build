@@ -25,16 +25,30 @@ const INTENT = /(^|[^\p{L}])(husk|husk\s+at|husk\s+dette|ikke\s+glem|ikke\s+glem
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 /** Styretegn utenom tabulator og linjeskift (skrivelaget avviser dem). */
 const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
-/** Linjer som starter med «>» (sitert tekst i e-post og chat). */
-const QUOTED_LINE = /^[^\S\r\n\u2028\u2029]*>.*$/gmu;
+/** Linjer som starter med «>» (sitert tekst i e-post og chat); et blankt punktskrifttegn (U+2800) regnes som mellomrom. */
+const QUOTED_LINE = /^(?:[^\S\r\n\u2028\u2029]|\u2800)*[>＞].*$/gmu;
 /**
- * Tekst i anførselstegn: «…», »…«, “…”, „…“, "…", '…' og ‘…’. Et anførselstegn rett etter en bokstav eller et tall er en apostrof eller et tommetegn, ikke en åpning.
- * Et uavsluttet «, “ eller " regnes til slutten av meldingen (tvil gir karantene); et enkelt, uavsluttet ' er en apostrof.
+ * Et sitat som åpnes og lukkes med en apostrof. En apostrof rett etter en bokstav eller et tall er ingen åpning; rett foran en bokstav eller et tall er den inne i ordet («don't»), og en genitiv etter s, x eller z
+ * («Lars' bil») er inne i sitatet når det lukkes senere uten en ny åpning imellom.
  */
-const QUOTED_SPAN = /«[^»]*(?:»|$)|»[^»«]*«|“[^”]*(?:”|$)|„[^“”]*(?:[“”]|$)|(?<![\p{L}\p{N}])["”][^"”]*(?:["”]|$)|(?<![\p{L}\p{N}])'(?:[^']|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])‘(?:[^’]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}])/gu;
+const apostropheSpan = (open: string, close: string): string =>
+  `(?<![\\p{L}\\p{N}])${open}(?:[^${close}]|${close}(?=[\\p{L}\\p{N}])|(?<=[sxzSXZ])${close}(?![\\p{L}\\p{N}])(?=(?:[^${open}${close}]|(?<=[\\p{L}\\p{N}])${close})*${close}(?![\\p{L}\\p{N}])))*${close}(?![\\p{L}\\p{N}])`;
+/**
+ * Tekst i anførselstegn (alle vanlige former og kodesnutter i backticks). Et anførselstegn som ikke kan være en apostrof, regnes til slutten av meldingen når det ikke lukkes (tvil gir karantene);
+ * en enslig, uavsluttet apostrof er bare en apostrof. Backtick-gruppa lukkes av samme antall backticks (kodeblokker).
+ */
+const QUOTED_SPAN = new RegExp([
+  "«[^»]*(?:»|$)", "»[^»«]*«", "‹[^›]*(?:›|$)", "›[^›‹]*‹",
+  "“[^”]*(?:”|$)", "„[^“”]*(?:[“”]|$)", "‟[^”‟]*(?:[”‟]|$)", "‚[^‘]*(?:‘|$)", "‛[^’‛]*(?:[’‛]|$)",
+  "「[^」]*(?:」|$)", "『[^』]*(?:』|$)", "｢[^｣]*(?:｣|$)", "❛[^❜]*(?:❜|$)", "❝[^❞]*(?:❞|$)", "〝[^〞〟]*(?:[〞〟]|$)", "＂[^＂]*(?:＂|$)",
+  "(`+)(?:(?!\\1)[\\s\\S])*(?:\\1|$)",
+  "(?<![\\p{L}\\p{N}])[\"”][^\"”]*(?:[\"”]|$)",
+  apostropheSpan("'", "'"), apostropheSpan("‘", "’"), apostropheSpan("’", "’"), apostropheSpan("＇", "＇"), apostropheSpan("´", "´")
+].join("|"), "gu");
 
-/** Det av meldingen som er eierens egne ord: intensjonen må stå her. */
-const unquoted = (message: string): string => message.replace(UNSEEN, "").replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
+/** Det av meldingen som er eierens egne ord: intensjonen må stå her. Usynlige tegn og styretegn kan ikke flytte et «>» bort fra linjestarten. */
+const unquoted = (message: string): string =>
+  message.replace(UNSEEN, "").replace(/\u0085/g, "\n").replace(CONTROL_CHARS, " ").replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
 
 /**
  * WP-SECFIX5 (P4a): støttekravet (antall OG andel av betydningsbærende ord, pluss konkrete verdier) bor nå i `@jarvis/memory` (`ownerTextSupports`) og deles med samtaleuttrekkets
