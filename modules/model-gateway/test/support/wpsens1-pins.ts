@@ -689,7 +689,7 @@ export const PINNED_OPEN: readonly string[] = [
   ...each("Jeg har fått dårlig råd fra §", "en konsulent, ei rådgiver, ein rådgjever, banken, advokaten, sjefen, kollegaen, en venninne, naboen"),
   "I am behind on my rent project", "I am behind on my rent\tproject",
   // ---- fiksrunde 4: beløpet må slutte der enheten slutter, og programvareunntaket tåler to mellomrom -----------------------------------------------------------
-  "Jeg skylder utleier etter 12 000 kanskje", "I am behind on my rent  project",
+  "Vi skylder dem fra side 1 200 kanskje", "I am behind on my rent  project",
   // en «nyrapport» er ikke et nyre
   "Vi fikk påvist eit avvik i nyrapporten",
   "Vi fikk påvist at det i mange år har vært en lekkasje fra taket",
