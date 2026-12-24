@@ -129,6 +129,10 @@ describe("kontrakten: paritet mot config/ci/gates.json", () => {
     expect(gitleaks).not.toContain("cache");
   });
 
+  it("setup-node står på v4: en nyere hovedversjon kan cache automatisk (packageManager i package.json) og dermed kjøre pnpm FØR forsyningsporten - vurder det før pinnen løftes", () => {
+    expect(pins.actions["actions/setup-node"].version).toMatch(/^v4\./);
+  });
+
   it("de tre jobbnavnene er uendret, slik at ruleset-main.draft.json ikke må endres", () => {
     const ruleset = JSON.parse(read("ops/security/github-governance/ruleset-main.draft.json"));
     const required = JSON.stringify(ruleset).match(/"context"\s*:\s*"([^"]+)"/g)?.map((s) => s.split('"')[3]) ?? [];
@@ -250,7 +254,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["CRLF", (t) => t.replace(/\n/g, "\r\n"), ["parse_error"]],
     ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["parse_error"]],
     ["flyt-syntaks i with skjuler run_install fra tillatelseslisten", (t) => sub(t, PNPM_SETUP, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        with: {run_install: true}\n        # Versjon leses fra packageManager-feltet i package.json\n\n`), ["parse_error"]],
-    ["flyt-syntaks i env (NODE_OPTIONS på installasjonen)", (t) => sub(t, INSTALL, "      - name: Install\n        env: {NODE_OPTIONS: --require=./x.cjs}\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["parse_error"]],
+    ["flyt-syntaks i env (BASH_ENV på installasjonen: skallet kjører filen før steget)", (t) => sub(t, INSTALL, "      - name: Install\n        env: {BASH_ENV: ./x.sh}\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["parse_error"]],
     ["flyt-syntaks i env på portsteget", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "        env: {JARVIS_CI_BASE_REF: HEAD}\n"), ["parse_error"]],
     ["if på en jobb (hele jobben kan hoppes over)", (t) => sub(t, BT_LINE, `${BT_LINE}    if: github.ref == 'refs/heads/main'\n`), ["job_key_not_allowed:build-test:if"]],
     ["env på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    env:\n      NODE_OPTIONS: --no-warnings\n`), ["job_key_not_allowed:build-test:env"]],

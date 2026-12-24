@@ -183,7 +183,7 @@ describe("parseWorkflow: feiler lukket på alt utenfor den støttede formen", ()
     ["uventet with-linje", mini(["      - uses: a/b@abc # v1", "        with:", "          - a"]), /uventet with-linje/],
     ["uventet env-linje", mini(["      - run: echo", "        env:", "          bad line"]), /uventet env-linje/],
     ["with: {flyt} på samme linje", mini(["      - uses: a/b@abc # v1", "        with: {run_install: true}"]), /with må stå som blokk/],
-    ["env: {flyt} på samme linje", mini(["      - run: echo", "        env: {NODE_OPTIONS: --require=./x.cjs}"]), /env må stå som blokk/],
+    ["env: {flyt} på samme linje", mini(["      - run: echo", "        env: {BASH_ENV: ./x.sh}"]), /env må stå som blokk/],
     ["with: {flyt} med blokklinjer under (hele verdien må uansett stå som blokk)", mini(["      - uses: a/b@abc # v1", "        with: {", "          x: 1}"]), /with må stå som blokk/],
     ["with: *alias", mini(["      - uses: a/b@abc # v1", "        with: *x"]), /with må stå som blokk/],
     ["env: &anker", mini(["      - run: echo", "        env: &a", "          X: 1"]), /env må stå som blokk/],
