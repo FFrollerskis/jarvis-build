@@ -50,12 +50,49 @@ export function credentialLiterals(ref: string, value: string, internalRefs?: Re
   return [...new Set(forms)].filter((form) => form.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
 }
 
+/**
+ * En transport eller leverandør kan klippe en lang verdi før vakten: et prefiks eller suffiks på minst 12 tegn fjernes til lengste treff. Gjelder ikke en HEL URL-verdi (skjema, vert og databasenavn ville blitt markører);
+ * de hemmelige delene av den (passord, spørreverdier, lange stiledd) er egne verdier og matches. Hvert treff hopper forbi det som er lest, så gjennomløpet er lineært.
+ */
+const MIN_PARTIAL_CHARS = 12;
+const URL_START = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const isUrlForm = (literal: string): boolean =>
+  URL_START.test(literal) || URL_START.test(lenient(() => decodeURIComponent(literal))) || URL_START.test(Buffer.from(literal, "base64").toString("utf8"));
+
+function withoutCutStart(text: string, literal: string): string {
+  const head = literal.slice(0, MIN_PARTIAL_CHARS);
+  let out = "";
+  let last = 0;
+  for (let at = text.indexOf(head); at !== -1; at = text.indexOf(head, last)) {
+    let end = at + head.length;
+    while (end - at < literal.length && text[end] === literal[end - at]) end += 1;
+    out += text.slice(last, at) + CREDENTIAL_MARKER;
+    last = end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
+function withoutCutEnd(text: string, literal: string): string {
+  const tail = literal.slice(-MIN_PARTIAL_CHARS);
+  let out = "";
+  let last = 0;
+  for (let at = text.indexOf(tail); at !== -1; at = text.indexOf(tail, last)) {
+    const end = at + tail.length;
+    let start = at;
+    while (start > last && end - start < literal.length && text[start - 1] === literal[literal.length - (end - start) - 1]) start -= 1;
+    out += text.slice(last, start) + CREDENTIAL_MARKER;
+    last = end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 const NUL = "\u0000";
 
 /** Sammenligningen skjer uten NUL: gatewayen fjerner NUL fra feiltekster etterpå (Postgres avviser dem), og verdien ville ellers bli sammenhengende igjen. En tekst uten treff står urørt. */
-function withoutLiterals(text: string, literals: readonly string[]): string {
+function withoutLiterals(text: string, literals: readonly string[], cut: readonly string[]): string {
   const plain = text.includes(NUL) ? text.split(NUL).join("") : text;
-  const out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), plain);
+  let out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), plain);
+  for (const literal of cut) out = withoutCutEnd(withoutCutStart(out, literal), literal);
   return out === plain ? text : out;
 }
 
@@ -134,16 +171,16 @@ export function containsRedactionMarker(value: unknown): boolean {
  * Fjerner tekstene fra en kastet feil og dens årsaker, på stedet (type, koder og egne felt bevares, så klassifiseringen er uendret). Et felt som ikke kan LESES bærer ingen tekst videre og får stå (gatewayen håndterer
  * slike verdier selv, se `thrown-text.ts`). Bare når en LEST tekst med credential-verdien ikke kan byttes (f.eks. et frosset objekt) erstattes hele feilen, og utfallet er da ukjent (aldri et nytt forsøk på en mutasjon).
  */
-function redactThrown(thrown: unknown, literals: readonly string[]): unknown {
+function redactThrown(thrown: unknown, clean: (text: string) => string): unknown {
   let node: unknown = thrown;
   for (let depth = 0; depth < 8 && typeof node === "object" && node !== null; depth += 1) {
     const current = node as Record<string, unknown>;
     for (const name of new Set(["message", "stack", ...settle(() => Object.keys(current), [])])) {
       const text = settle<unknown>(() => current[name], undefined);
       if (typeof text !== "string") continue;
-      const clean = withoutLiterals(text, literals);
-      if (clean === text) continue;
-      const replaced = settle(() => Object.defineProperty(current, name, { value: clean, writable: true, configurable: true })[name] === clean, false);
+      const redacted = clean(text);
+      if (redacted === text) continue;
+      const replaced = settle(() => Object.defineProperty(current, name, { value: redacted, writable: true, configurable: true })[name] === redacted, false);
       if (!replaced) return new Error("outcome_unknown:redaction_failed");
     }
     node = settle(() => current["cause"], undefined);
@@ -153,21 +190,23 @@ function redactThrown(thrown: unknown, literals: readonly string[]): unknown {
 
 /** Transporten med credential-verdien fjernet fra både svaret og en kastet feil. */
 export function guardTransport(transport: ToolTransport, literals: readonly string[]): ToolTransport {
+  const cut = literals.filter((literal) => literal.length > MIN_PARTIAL_CHARS && !isUrlForm(literal));
+  const redact = (text: string): string => withoutLiterals(text, literals, cut);
   return {
     invoke: async (...args) => {
       let result: Awaited<ReturnType<ToolTransport["invoke"]>>;
       try {
         result = await transport.invoke(...args);
       } catch (err) {
-        throw redactThrown(err, literals);
+        throw redactThrown(err, redact);
       }
       if (typeof result !== "object" || result === null) return result;
-      const clean = (value: JsonValue): JsonValue => mapText(value, (text) => withoutLiterals(text, literals), (name) => withoutLiterals(name, literals), false, 0);
+      const clean = (value: JsonValue): JsonValue => mapText(value, redact, redact, false, 0);
       try {
         const external = result.external_id === undefined ? {} : { external_id: clean(result.external_id) as string };
         return { ...result, ...external, ...(result.data === undefined ? {} : { data: clean(result.data) }) };
       } catch {
-        return { ...(result.external_id === undefined ? {} : { external_id: withoutLiterals(String(result.external_id), literals) }), data: "[REDACTED:unreadable]" };
+        return { ...(result.external_id === undefined ? {} : { external_id: redact(String(result.external_id)) }), data: "[REDACTED:unreadable]" };
       }
     }
   };

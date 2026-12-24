@@ -11,7 +11,7 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
   ToolGateway, type ClassDNotification, type ClassDNotifier, type ToolDefinition, type ToolGatewayOptions, type ToolTransport
 } from "../src/index.ts";
-import { guardTransport, redactFreeText } from "../src/credential-redaction.ts";
+import { credentialLiterals, guardTransport, redactFreeText } from "../src/credential-redaction.ts";
 
 /**
  * WP-SECFIX12 R4: verdien av connectorens egen credential hører aldri hjemme i noe som lagres, logges, varsles eller returneres, heller ikke når den ikke har en gjenkjennelig form. Fritekstfelter fra leverandøren i `data` redigeres
@@ -191,6 +191,41 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     // En tekst uten verdien endres ikke (NUL-en står).
     const guarded = guardTransport({ invoke: async () => ({ data: { keep: "a\u0000b", [`n\u0000${CANARY}`]: 1 } }) }, [CANARY]);
     expect((await guarded.invoke("a", {}, "c", {} as never)).data).toEqual({ keep: "a\u0000b", [`n${MARKER}`]: 1 });
+  });
+
+  it("en verdi som er klippet før vakten (prefiks eller suffiks på minst 12 tegn) fjernes også, til lengste treff", async () => {
+    const long = `${"Zq7!Kp2.".repeat(12)}slutt`;
+    const t = setup(() => ({
+      invoke: async (action) => {
+        if (action === "check") return { data: { id: "1" } };
+        throw new Error(`vendor_api_error_400:rejected ${long.slice(0, 40)}`);
+      }
+    }), {}, { values: { SF12R4_TOKEN: long } });
+    expect(await t.gateway.execute(t.request())).toEqual({ ok: false, reason: `tool_failed:vendor_api_error_400:rejected ${MARKER}` });
+
+    const cut = async (text: string): Promise<unknown> =>
+      (await guardTransport({ invoke: async () => ({ data: { note: text } }) }, [long, CANARY]).invoke("a", {}, "c", {} as never)).data;
+    expect(await cut(`start ${long.slice(0, 12)}…`)).toEqual({ note: `start ${MARKER}…` });
+    expect(await cut(`…${long.slice(-20)} slutt`)).toEqual({ note: `…${MARKER} slutt` });
+    expect(await cut(`${CANARY.slice(0, 15)} og ${CANARY.slice(-13)}`)).toEqual({ note: `${MARKER} og ${MARKER}` });
+    // Under tolv tegn står (kjent rest).
+    expect(await cut(`${long.slice(0, 11)} og ${long.slice(-11)}`)).toEqual({ note: `${long.slice(0, 11)} og ${long.slice(-11)}` });
+  });
+
+  it("avkortede treff matches ikke mot en hel URL-verdi (skjema, vert og navn ville blitt markører), bare mot de hemmelige delene", async () => {
+    const url = `postgres://jarvis:${CANARY}@db.example.test:5432/app_production`;
+    const literals = credentialLiterals("JARVIS_POSTGRES_OPS_URL", url);
+    const note = `postgres://other.example.test/x og app_production og ${CANARY.slice(0, 16)}`;
+    expect((await guardTransport({ invoke: async () => ({ data: { note } }) }, literals).invoke("a", {}, "c", {} as never)).data)
+      .toEqual({ note: `postgres://other.example.test/x og app_production og ${MARKER}` });
+  });
+
+  it("avkortede treff letes opp i lineær tid (stor tekst full av prefikset)", async () => {
+    const note = CANARY.slice(0, 12).repeat(100_000);
+    const started = Date.now();
+    const result = await guardTransport({ invoke: async () => ({ data: { note } }) }, [CANARY]).invoke("a", {}, "c", {} as never);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect((result.data as { note: string }).note).toBe(MARKER.repeat(100_000));
   });
 
   it("feil i forhåndssjekken og i årsakskjeden redigeres; en feil uten verdien er urørt", async () => {
