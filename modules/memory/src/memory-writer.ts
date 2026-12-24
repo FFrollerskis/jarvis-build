@@ -115,6 +115,8 @@ export const MAX_OPEN_PROPOSALS = 100;
 const PROPOSAL_SOURCE_KINDS: ReadonlyArray<SourceRef["kind"]> = ["tool", "conversation"];
 /** Sammenligningsform for «samme innhold»: Unicode-normalisert, uten store bokstaver og overflødig luft. */
 const normalized = (text: string): string => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+/** WP-SECFIX5b: kolonnene et hint til uttrekket leses med (alias `m`). Nivå, nøkkelord og tidligere versjoner avgjør om hintet kan gå med til en skymodell. */
+const HINT_COLUMNS = "m.type, m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous";
 /** WP-SECFIX5b: advisory-lås per (tenant, område, økt). Den serialiserer «lagre episoden» og «hev episoden til faktumets nivå», så den av de to som kommer sist alltid ser den andre. */
 const EPISODE_FLOOR_LOCK_SEED = 7340467;
 const PROPOSAL_MAX_CONTENT = 1000;
@@ -288,9 +290,9 @@ export class MemoryWriter {
       const space = identity.memory_space_id as MemorySpace;
       const rows = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
         const res = await client.query(
-          `SELECT type, subject, content FROM memory_items
-           WHERE tenant_id = $1 AND space = $2 AND status = 'active' AND trust_level <> 'untrusted'
-           ORDER BY updated_at DESC LIMIT 200`,
+          `SELECT ${HINT_COLUMNS} FROM memory_items m
+           WHERE m.tenant_id = $1 AND m.space = $2 AND m.status = 'active' AND m.trust_level <> 'untrusted'
+           ORDER BY m.updated_at DESC LIMIT 200`,
           [identity.tenant_id, space]
         );
         return res.rows as ExistingMemoryHint[];
@@ -324,7 +326,7 @@ export class MemoryWriter {
         const pgv = await hasPgVector(client, this.pool);
         const sim = similaritySql(this.embeddings, pgv, "$1");
         const res = await client.query(
-          `SELECT m.type, m.subject, m.content
+          `SELECT ${HINT_COLUMNS}
              FROM memory_vectors v JOIN memory_items m ON m.memory_item_id = v.ref_id
             WHERE v.ref_kind = 'item' AND v.model = $2 AND v.dim = $3 AND m.status = 'active' AND m.trust_level <> 'untrusted'
               AND ${sim} >= $4
