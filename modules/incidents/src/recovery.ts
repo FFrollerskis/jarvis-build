@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
-import type { ToolGateway } from "@jarvis/tool-gateway";
+import { containsRedactionMarker, type ToolGateway } from "@jarvis/tool-gateway";
 import { CLOUDFLARE_RECOVERY_STRATEGIES } from "./cloudflare-recovery.ts";
 import { findExecutionByKey, getInfraExecution } from "./infra-execution.ts";
 import type { InfraExecution, InfraRecoveryAction, RecoveryStatus } from "./types.ts";
@@ -101,6 +101,10 @@ const RECOVERY_STRATEGIES: Readonly<Record<string, (ctx: RecoveryStrategyContext
     if (!before || typeof before.name !== "string" || typeof before.sha !== "string") {
       return { status: "UNKNOWN", result: { reason: "no_before_state_captured" } };
     }
+    // WP-SECFIX12 (R4): en redigeringsmarkør er ikke det ekte navnet eller sha-en; den skrives aldri til leverandøren.
+    if (containsRedactionMarker([before.name, before.sha])) {
+      return { status: "FAILED", result: { reason: "snapshot_contains_redaction_marker" } };
+    }
     const repo = ctx.parameters["repo"];
     if (typeof repo !== "string") {
       return { status: "UNKNOWN", result: { reason: "missing_repo_parameter" } };
@@ -132,6 +136,9 @@ const RECOVERY_STRATEGIES: Readonly<Record<string, (ctx: RecoveryStrategyContext
     const before = ctx.beforeState as { image?: unknown } | null;
     if (!before || typeof before.image !== "string") {
       return { status: "UNKNOWN", result: { reason: "no_before_state_captured" } };
+    }
+    if (containsRedactionMarker(before.image)) {
+      return { status: "FAILED", result: { reason: "snapshot_contains_redaction_marker" } };
     }
     const name = ctx.parameters["name"];
     if (typeof name !== "string") {

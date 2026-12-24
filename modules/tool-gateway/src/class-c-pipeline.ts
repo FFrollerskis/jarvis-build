@@ -28,6 +28,7 @@ import type { JsonValue } from "@jarvis/contracts";
 import { isSelfRecoveryAction } from "@jarvis/policy";
 import { abortableSleep } from "./call-signal.ts";
 import { isClassDExempt, isNotFoundError } from "./class-d-pipeline.ts";
+import { containsRedactionMarker } from "./credential-redaction.ts";
 import type { ToolDefinition } from "./gateway.ts";
 import { redactVendorText } from "./vendor-text.ts";
 
@@ -739,7 +740,8 @@ export class ClassCRun {
         steps: (cleaned.value as unknown as { steps: ClassCRollbackStep[] }).steps,
         note: (cleaned.value as unknown as { note: string }).note,
         ref: `crb-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}`,
-        complete: invalid === null && cleaned.lossless,
+        // Et trinn med en redigeringsmarkør ville skrevet markøren tilbake i stedet for den gamle verdien: planen er da ikke komplett.
+        complete: invalid === null && cleaned.lossless && !containsRedactionMarker(draft.steps),
         registered: invalid === null ? draft.steps.map((step) => (isRegistered === undefined ? false : isRegistered(step.tool_id, step.action))) : [],
         invalid
       };

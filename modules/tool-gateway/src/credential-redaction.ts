@@ -1,0 +1,136 @@
+import type { JsonValue } from "@jarvis/contracts";
+import { scanForSecrets } from "@jarvis/core";
+import type { ToolTransport } from "./gateway.ts";
+
+/**
+ * WP-SECFIX12 (R4): to redigeringer av det leverandøren sender tilbake.
+ *  1. VERDIEN av connectorens egen credential (rå, URL- og base64-kodet, og delene av en sammensatt verdi) fjernes ved transportgrensen, så den aldri når forhåndssjekk, ledger, revisjon, varsel, helse, logg eller svar, heller
+ *     ikke når den ikke har en gjenkjennelig form. Verdien brukes bare i minnet: den lagres og logges aldri.
+ *  2. FRITEKSTFELTER (tittel, tekst, kommentar, beskrivelse ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres eller returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det:
+ *     de sammenlignes og skrives tilbake eksakt.
+ * Et øyeblikksbilde med en markør er ikke den ekte verdien og skrives derfor aldri tilbake til leverandøren (`containsRedactionMarker`).
+ */
+export const CREDENTIAL_MARKER = "[REDACTED:connector_credential]";
+
+/** Refs som holder konfigurasjon og ikke en hemmelighet (intern vaktpost, binærsti, intern adresse, eierbinding): verdien finnes naturlig i svar og fjernes ikke fra dem. */
+const NOT_SECRET_REFS: readonly string[] = ["JARVIS_BUSINESS_INTERNAL_TOKEN", "JARVIS_DOCKER_BIN", "JARVIS_BROWSER_GATEWAY_BASE_URL", "JARVIS_COMMS_OWNER_BINDING"];
+const MIN_SECRET_CHARS = 8;
+const MIN_PART_CHARS = 16;
+const MAX_DEPTH = 200;
+const FREE_TEXT_KEY = /^(?:title|body|body_text|message|description|comment|comments|name|summary|snippet|subject|text|note|notes|preview|detail|details)$/i;
+
+const lenient = (make: () => string): string => {
+  try {
+    return make();
+  } catch {
+    return "";
+  }
+};
+
+/** Delene av en sammensatt verdi som kan siteres alene: passord, spørreverdier og lange sti-ledd i en adresse, ellers lange ledd mellom kolon. */
+function secretParts(value: string): string[] {
+  let url: URL | null = null;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (url !== null && url.hostname !== "") {
+    return [url.password, lenient(() => decodeURIComponent(url.password)), ...url.searchParams.values(), ...url.pathname.split("/").filter((part) => part.length >= MIN_PART_CHARS)];
+  }
+  return value.split(":").filter((part) => part.length >= MIN_PART_CHARS);
+}
+
+/** Tekstene som skal fjernes for denne refen (lengste først). Tom liste = ingenting å fjerne. */
+export function credentialLiterals(ref: string, value: string, internalRefs?: ReadonlySet<string>): string[] {
+  if (NOT_SECRET_REFS.includes(ref) || internalRefs?.has(ref) === true) return [];
+  const bases = [value, value.trim(), ...secretParts(value)].filter((base) => base.length >= MIN_SECRET_CHARS);
+  const forms = bases.flatMap((base) => [base, lenient(() => encodeURIComponent(base)), Buffer.from(base).toString("base64"), Buffer.from(base).toString("base64url")]);
+  return [...new Set(forms)].filter((form) => form.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
+}
+
+const withoutLiterals = (text: string, literals: readonly string[]): string =>
+  literals.reduce((out, literal) => (out.includes(literal) ? out.split(literal).join(CREDENTIAL_MARKER) : out), text);
+
+/** Går gjennom JSON og bytter tekster; det samme objektet tilbake når ingenting er endret. */
+function mapText(value: JsonValue, leaf: (text: string, freeText: boolean) => string, key: (name: string) => string, freeText: boolean, depth: number): JsonValue {
+  if (typeof value === "string") return leaf(value, freeText);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DEPTH) return "[REDACTED:depth]";
+  if (Array.isArray(value)) {
+    const items = value.map((item) => mapText(item, leaf, key, freeText, depth + 1));
+    return items.some((item, i) => item !== value[i]) ? items : value;
+  }
+  const prototype = Object.getPrototypeOf(value) as unknown;
+  if (prototype !== Object.prototype && prototype !== null) {
+    // En verdi med egen klasse (f.eks. en dato) leses slik den ville blitt lagret.
+    const plain = JSON.parse(JSON.stringify(value)) as JsonValue;
+    const mapped = mapText(plain, leaf, key, freeText, depth + 1);
+    return mapped === plain ? value : mapped;
+  }
+  let changed = false;
+  const entries = Object.entries(value).map(([name, item]) => {
+    const nextName = key(name);
+    const next = mapText(item as JsonValue, leaf, key, FREE_TEXT_KEY.test(name), depth + 1);
+    if (nextName !== name || next !== item) changed = true;
+    return [nextName, next] as const;
+  });
+  return changed ? Object.fromEntries(entries) : value;
+}
+
+/** Fritekstfeltene gjennom den felles hemmelighetsskanneren (tekst uten funn er uendret). */
+export function redactFreeText<T extends JsonValue | undefined>(value: T): T {
+  if (value === undefined) return value;
+  return mapText(value, (text, freeText) => (freeText ? scanForSecrets(text).text : text), (name) => name, false, 0) as T;
+}
+
+/** Sann når verdien inneholder en redigeringsmarkør (eller ikke lar seg lese): da er den ikke den ekte verdien og skrives aldri tilbake. */
+export function containsRedactionMarker(value: unknown): boolean {
+  try {
+    return (JSON.stringify(value) ?? "").includes("[REDACTED");
+  } catch {
+    return true;
+  }
+}
+
+/** Fjerner tekstene fra en kastet feil og dens årsaker, på stedet (type, koder og egne felt bevares, så klassifiseringen er uendret). */
+function redactThrown(thrown: unknown, literals: readonly string[]): unknown {
+  try {
+    let node: unknown = thrown;
+    for (let depth = 0; depth < 8 && typeof node === "object" && node !== null; depth += 1) {
+      for (const name of new Set(["message", "stack", ...Object.keys(node)])) {
+        const current = (node as Record<string, unknown>)[name];
+        if (typeof current !== "string") continue;
+        const clean = withoutLiterals(current, literals);
+        if (clean !== current) Object.defineProperty(node, name, { value: clean, writable: true, configurable: true });
+      }
+      node = (node as { cause?: unknown }).cause;
+    }
+    return thrown;
+  } catch {
+    // Kan feilen ikke renses, bæres den ikke videre; utfallet er da ukjent (`outcome_unknown`, aldri et nytt forsøk på en mutasjon).
+    return new Error("outcome_unknown:redaction_failed");
+  }
+}
+
+/** Transporten med credential-verdien fjernet fra både svaret og en kastet feil. */
+export function guardTransport(transport: ToolTransport, literals: readonly string[]): ToolTransport {
+  return {
+    invoke: async (...args) => {
+      let result: Awaited<ReturnType<ToolTransport["invoke"]>>;
+      try {
+        result = await transport.invoke(...args);
+      } catch (err) {
+        throw redactThrown(err, literals);
+      }
+      if (typeof result !== "object" || result === null) return result;
+      const clean = (value: JsonValue): JsonValue => mapText(value, (text) => withoutLiterals(text, literals), (name) => withoutLiterals(name, literals), false, 0);
+      try {
+        const external = result.external_id === undefined ? {} : { external_id: clean(result.external_id) as string };
+        return { ...result, ...external, ...(result.data === undefined ? {} : { data: clean(result.data) }) };
+      } catch {
+        return { ...(result.external_id === undefined ? {} : { external_id: withoutLiterals(String(result.external_id), literals) }), data: "[REDACTED:unreadable]" };
+      }
+    }
+  };
+}

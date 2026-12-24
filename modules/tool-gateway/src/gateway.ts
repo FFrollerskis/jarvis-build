@@ -10,6 +10,7 @@ import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFound
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
 import { failureHealth } from "./failure-health.ts";
+import { credentialLiterals, guardTransport, redactFreeText } from "./credential-redaction.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
 import { errorText, NON_ERROR_THROWN, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
@@ -1216,6 +1217,13 @@ export class ToolGateway {
     if (!credential) {
       return deny("credential_unavailable");
     }
+    // WP-SECFIX12 (R4): herfra går hvert leverandørkall gjennom en transport som fjerner connectorens egen credential-verdi fra både svar og feil, før noe lagres, logges, varsles eller returneres.
+    const literals = credentialLiterals(credentialRef, credential, binding?.internalRefs);
+    const vendor: VendorCall = {
+      transport: literals.length === 0 ? definition.transport : guardTransport(definition.transport, literals),
+      preflight_action: definition.preflight_action,
+      timeout_ms: definition.timeout_ms
+    };
 
     // Del 3 (JARVIS-013/043): klasse D-pipelinen er en HARD port - uten hele kjeden er handlingen utilgjengelig (fail-closed).
     if (classDGoverned) {
@@ -1314,7 +1322,7 @@ export class ToolGateway {
     const classCReadAllowed = (action: string): boolean => isClassCReadAllowed(definition, action, (toolId, name) => this.get(toolId, name));
     const classCRead = (action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> =>
       classCReadAllowed(action)
-        ? invokeRead(definition, action, parameters, credential, invocationContext, this.classCPipeline?.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS)
+        ? invokeRead(vendor, action, parameters, credential, invocationContext, this.classCPipeline?.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS)
         : Promise.reject(new Error(`class_c_read_not_class_a:${action}`));
     const classCAudit = (): Record<string, unknown> => (classCRun === null ? {} : { class_c: classCRun.auditBlock() });
     // A-F1: sann når replay-peeken så en rad som ikke er `failed` og preflight derfor ble hoppet over. Den raden kan bli `failed` hos et samtidig kall og re-armes av OSS ved porten under - da MÅ preflight kjøres før noe utføres.
@@ -1328,7 +1336,7 @@ export class ToolGateway {
     }
     if (needsEvidence && classCRun === null) {
       try {
-        const pre = await invokePreflight(definition, request.parameters, credential, invocationContext);
+        const pre = await invokePreflight(vendor, request.parameters, credential, invocationContext);
         beforeState = pre.data ?? null;
         // Q-34: preflight-KALLET lyktes (kastet ikke), men for et revidert
         // klasse D-verktøy betyr et null/undefined resultat FAKTISK "mål
@@ -1403,12 +1411,12 @@ export class ToolGateway {
           ? await client.query(
             `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state)
            VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING${returning}`,
-            [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(beforeState)]
+            [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState))]
           )
           : await client.query(
             `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, request_digest)
            VALUES ($1, $2, $3, $4, 'reserved', $5, $6) ON CONFLICT DO NOTHING${returning}`,
-            [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(beforeState), requestDigestValue]
+            [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), requestDigestValue]
           );
         if (inserted.rowCount === 1) {
           reservation.at = reservedAtOf(inserted);
@@ -1454,12 +1462,12 @@ export class ToolGateway {
             ? await client.query(
               `UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL
               WHERE idempotency_key = $1 AND status = 'failed'${returning}`,
-              [ledgerKey, JSON.stringify(beforeState)]
+              [ledgerKey, JSON.stringify(redactFreeText(beforeState))]
             )
             : await client.query(
               `UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL, request_digest = $3
               WHERE idempotency_key = $1 AND status = 'failed'${returning}`,
-              [ledgerKey, JSON.stringify(beforeState), requestDigestValue]
+              [ledgerKey, JSON.stringify(redactFreeText(beforeState)), requestDigestValue]
             );
           // Review F6: validatoren ble hoppet over ved replay-peeken (raden var da `reserved` hos et samtidig kall som siden feilet) - signaliser at den må kjøres nå.
           // A-F1 (fiks-runde 1): det samme gjelder klasse C-pipelinens preflight (hoppet over ved replay-peeken).
@@ -1484,7 +1492,7 @@ export class ToolGateway {
       } else if (gate === "rearmed_unvalidated") {
         // WP-F1 (review F6): re-arm av en feilet rad uten at validatoren har kjørt. Kjør den på FERSK tilstand (utenfor transaksjonen) før noe utføres; feiler den,
         // frigis reservasjonen uten leverandørkall (raden tilbake til `failed`, ikke ukjent utfall).
-        const revalidated = await this.revalidateAfterRearm(definition, request, credential, invocationContext);
+        const revalidated = await this.revalidateAfterRearm(definition, vendor, request, credential, invocationContext);
         if (revalidated.reason !== null) {
           await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${revalidated.reason}`, reservation.at);
           return deny(revalidated.reason);
@@ -1542,7 +1550,7 @@ export class ToolGateway {
     try {
       // WP-K (D-471, JARVIS-018): tidsavbruddet AVBRYTER nå selve forespørselen (signal til transporten + ambient kontekst) - ikke bare løftet.
       external = await withTimeout(
-        (signal) => invokeWithCallSignal(definition.transport, request.action, request.parameters, credential, mutationContext, signal),
+        (signal) => invokeWithCallSignal(vendor.transport, request.action, request.parameters, credential, mutationContext, signal),
         definition.timeout_ms
       );
     } catch (err) {
@@ -1580,7 +1588,7 @@ export class ToolGateway {
       if (needsEvidence && classCRun === null) {
         try {
           const post = await withTimeout(
-            (signal) => invokeWithCallSignal(definition.transport, definition.preflight_action!, request.parameters, credential, invocationContext, signal),
+            (signal) => invokeWithCallSignal(vendor.transport, definition.preflight_action!, request.parameters, credential, invocationContext, signal),
             definition.timeout_ms
           );
           afterState = post.data ?? null;
@@ -1644,8 +1652,8 @@ export class ToolGateway {
             `UPDATE tool_executions SET status = $2, external_id = $3, after_state = $4, postcondition_reason = $5, executed_at = now()
               WHERE idempotency_key = $1 AND status = 'reserved'${bound ? reservedAtGuard(6) : ""}`,
             bound
-              ? [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason, reservation.at]
-              : [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason]
+              ? [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason, reservation.at]
+              : [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason]
           );
           if (updated.rowCount === 0) {
             const stored = (await client.query("SELECT status, external_id FROM tool_executions WHERE idempotency_key = $1", [ledgerKey])).rows[0] as { status: string; external_id: string | null } | undefined;
@@ -1685,7 +1693,7 @@ export class ToolGateway {
             external_id: external.external_id ?? null,
             scopes: definition.scopes,
             rollback: definition.rollback_procedure,
-            ...(needsEvidence ? { before_state: beforeState, after_state: afterState, recovery: { snapshot: beforeState, procedure: definition.rollback_procedure } } : {}),
+            ...(needsEvidence ? { before_state: redactFreeText(beforeState), after_state: redactFreeText(afterState), recovery: { snapshot: redactFreeText(beforeState), procedure: definition.rollback_procedure } } : {}),
             ...classCAudit()
           })
         });
@@ -1715,7 +1723,7 @@ export class ToolGateway {
       const unfinalized: ToolResult = failure
         ? { ok: false, reason: `tool_failed:${clipRedacted(failure.message, 80)}` }
         : { ok: false, reason: "postcondition_unverified:ledger_finalize_failed" };
-      if (classDGoverned && classDOutcome) return this.notifyClassD(request, definition, classDOutcome, unfinalized, beforeState, { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
+      if (classDGoverned && classDOutcome) return this.notifyClassD(request, definition, classDOutcome, unfinalized, redactFreeText(beforeState), { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
       return unfinalized;
     }
     let result: ToolResult;
@@ -1734,14 +1742,15 @@ export class ToolGateway {
         result = {
           ok: true,
           ...(external.external_id !== undefined ? { external_id: external.external_id } : {}),
-          ...(external.data !== undefined ? { data: external.data } : {}),
+          // WP-SECFIX12 (R4): fritekst fra leverandøren går gjennom hemmelighetsskanneren (credential-verdien er alt fjernet ved transportgrensen).
+          ...(external.data !== undefined ? { data: redactFreeText(external.data) } : {}),
           output_trust: definition.output_trust,
           deduplicated: false
         };
       }
     }
     if (classDGoverned && classDOutcome) {
-      return this.notifyClassD(request, definition, classDOutcome, result, beforeState, { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
+      return this.notifyClassD(request, definition, classDOutcome, result, redactFreeText(beforeState), { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
     }
     return result;
   }
@@ -1852,10 +1861,10 @@ export class ToolGateway {
    * finnes målet, målsjekken, så validatoren. Kastet feil er fail-closed. Returnerer avslagsårsaken (eller `null`) og den ferske før-tilstanden.
    */
   private async revalidateAfterRearm(
-    definition: ToolDefinition, request: { parameters: Record<string, JsonValue> }, credential: string, invocationContext: ToolInvocationContext
+    definition: ToolDefinition, vendor: VendorCall, request: { parameters: Record<string, JsonValue> }, credential: string, invocationContext: ToolInvocationContext
   ): Promise<{ reason: string | null; beforeState: JsonValue | null }> {
     try {
-      const pre = await invokePreflight(definition, request.parameters, credential, invocationContext);
+      const pre = await invokePreflight(vendor, request.parameters, credential, invocationContext);
       const state = pre.data ?? null;
       if (state === null) return { reason: "preflight_target_not_found", beforeState: null };
       if (definition.preflight_target_check && !definition.preflight_target_check(state, request.parameters)) return { reason: "preflight_target_not_found", beforeState: null };
@@ -1891,7 +1900,7 @@ export class ToolGateway {
       await withTenantTransaction<void>(this.pool, tenantId, async (client) => {
         await client.query(
           `UPDATE tool_executions SET before_state = $2 WHERE idempotency_key = $1 AND status = 'reserved'${reservedAt !== undefined ? reservedAtGuard(3) : ""}`,
-          reservedAt !== undefined ? [ledgerKey, JSON.stringify(beforeState), reservedAt] : [ledgerKey, JSON.stringify(beforeState)]
+          reservedAt !== undefined ? [ledgerKey, JSON.stringify(redactFreeText(beforeState)), reservedAt] : [ledgerKey, JSON.stringify(redactFreeText(beforeState))]
         );
       });
     } catch {
@@ -1991,7 +2000,7 @@ export class ToolGateway {
     );
     return rows.map((r) => ({
       idempotency_key: r.idempotency_key, tool_id: r.tool_id, action: r.action, external_id: r.external_id,
-      reason: r.postcondition_reason, before_state: r.before_state, after_state: r.after_state,
+      reason: r.postcondition_reason, before_state: redactFreeText(r.before_state), after_state: redactFreeText(r.after_state),
       status: r.status, executed_at: r.executed_at instanceof Date ? r.executed_at.toISOString() : String(r.executed_at),
       recovery: this.get(r.tool_id, r.action)?.rollback_procedure ?? "ukjent verktøy - manuell oppfølging"
     }));
@@ -2092,8 +2101,11 @@ async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, ms: numb
  * kallsignal som selve utførelsen. Tidsavbrudd gir det EKSISTERENDE utfallet av en kastet preflight (klasse D: avslag `preflight_failed:tool_timeout` før noe reserveres; klasse C: som en kastet preflight;
  * re-arm: avslag og frigitt reservasjon) - aldri en ny utfallstype. `JARVIS_TOOL_CALL_ABORT=off` = som før (ingen frist, intet signal).
  */
+/** Det et leverandørkall trenger fra definisjonen (WP-SECFIX12 R4: transporten kan være den redigerende). */
+interface VendorCall { transport: ToolTransport; preflight_action?: string | undefined; timeout_ms: number }
+
 function invokePreflight(
-  definition: ToolDefinition, parameters: Record<string, JsonValue>, credential: string, invocationContext: ToolInvocationContext
+  definition: VendorCall, parameters: Record<string, JsonValue>, credential: string, invocationContext: ToolInvocationContext
 ): Promise<{ external_id?: string; data?: JsonValue }> {
   const action = definition.preflight_action!;
   if (!toolCallAbortEnabled()) return definition.transport.invoke(action, parameters, credential, invocationContext);
@@ -2105,7 +2117,7 @@ function invokePreflight(
  * `JARVIS_TOOL_CALL_ABORT=off`, der kun selve avbruddet av forespørselen er av): en hengende lesing skal aldri holde en mutasjon for alltid. Kaster ved feil/tidsavbrudd (`tool_timeout`); pipelinen gjør det til fail-lukket utfall.
  */
 function invokeRead(
-  definition: ToolDefinition, action: string, parameters: Record<string, JsonValue>, credential: string, invocationContext: ToolInvocationContext, capMs: number
+  definition: VendorCall, action: string, parameters: Record<string, JsonValue>, credential: string, invocationContext: ToolInvocationContext, capMs: number
 ): Promise<{ external_id?: string; data?: JsonValue }> {
   return withTimeout(
     (signal) => invokeWithCallSignal(definition.transport, action, parameters, credential, invocationContext, signal),

@@ -1,0 +1,248 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, JsonValue } from "@jarvis/contracts";
+import { createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { KillSwitch, PolicyGateway } from "@jarvis/policy";
+import {
+  ToolGateway, type ClassDNotification, type ClassDNotifier, type ToolDefinition, type ToolGatewayOptions, type ToolTransport
+} from "../src/index.ts";
+
+/**
+ * WP-SECFIX12 R4: verdien av connectorens egen credential hører aldri hjemme i noe som lagres, logges, varsles eller returneres, heller ikke når den ikke har en gjenkjennelig form. Fritekstfelter fra leverandøren i `data` redigeres
+ * i tillegg med de felles hemmelighetsmønstrene. Konfigurasjonsfelter (`content`, `expression`) endres bare der credential-verdien faktisk står. Ekte gateway + policy + embedded Postgres (app-rolle, RLS).
+ */
+const identity: IdentityContext = {
+  person_id: "person-owner", tenant_id: "tenant-sf12v", memory_space_id: "personal", session_id: "sess-sf12v", device_id: "dev-pc", channel: "api", auth_strength: "signed"
+};
+/** Uten gjenkjennelig form (mønsterskanneren tar den ikke), satt sammen ved kjøring. */
+const CANARY = ["sf12r4", "kanari", "q7x9k2m4p8z1"].join("-");
+/** En gjenkjennelig form (ikke connectorens egen), satt sammen ved kjøring. */
+const SHAPE = `ghp_${"A1b2".repeat(9)}`;
+const MARKER = "[REDACTED:connector_credential]";
+const B64 = Buffer.from(CANARY).toString("base64");
+const WEB = "https://hooks.example.test/v1?token=";
+
+let stop: (() => Promise<void>) | undefined;
+let adminPool: pg.Pool;
+let appPool: pg.Pool;
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-sf12r4-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  adminPool = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  adminPool.on("error", () => undefined);
+  await runMigrations(adminPool);
+  await adminPool.query("CREATE ROLE jarvis_sf12r4 LOGIN PASSWORD 'pw2'");
+  await adminPool.query("GRANT jarvis_app TO jarvis_sf12r4");
+  await adminPool.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-sf12v','SF12V','person');
+    INSERT INTO people (person_id, display_name) VALUES ('person-owner','Owner');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-owner','tenant-sf12v');
+  `);
+  appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_sf12r4", password: "pw2" });
+}, 240_000);
+
+afterAll(async () => {
+  await appPool?.end();
+  await adminPool?.end();
+  await stop?.();
+}, 120_000);
+
+const anySchema = { safeParse: (v: unknown) => ({ success: true, data: v as Record<string, JsonValue> }) } as ToolDefinition["input_schema"];
+
+interface Options { values?: Record<string, string>; gateway?: ToolGatewayOptions }
+
+function newGateway(options: Options = {}): { gateway: ToolGateway; sent: ClassDNotification[]; seen: string[] } {
+  const values: Record<string, string> = { SF12R4_TOKEN: CANARY, ...options.values };
+  const seen: string[] = [];
+  const secrets = { name: "t", get: async (ref: string) => values[ref] ?? null };
+  const policy = new PolicyGateway({ devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(), authority: { owner_person_id: "person-owner", owner_tenants: ["tenant-sf12v"] } });
+  const sent: ClassDNotification[] = [];
+  const notifier: ClassDNotifier = { ready: () => true, notify: async (n) => { sent.push(n); } };
+  const gateway = new ToolGateway(appPool, policy, secrets, undefined, undefined, { classDPipeline: { enforce: true, notifier }, ...options.gateway });
+  return { gateway, sent, seen };
+}
+
+/** Fritekst og konfigurasjon slik en leverandør kan sende den tilbake: credential-verdien rå, base64, URL-kodet, og en gjenkjennelig annen hemmelighet. */
+function vendorRecord(extra: Record<string, JsonValue> = {}): Record<string, JsonValue> {
+  return {
+    id: "rec-1", name: "old.example.test",
+    content: `v=1 k=${CANARY}`,
+    expression: `(http.host eq "x" and http.cookie contains "${SHAPE}")`,
+    comment: `rotert ${CANARY} og ${SHAPE}`,
+    body: `Authorization-kopi ${B64} ${SHAPE}`,
+    description: WEB + encodeURIComponent(CANARY),
+    nested: { comments: [`${SHAPE}`], [CANARY]: "nøkkel" },
+    ...extra
+  };
+}
+
+const LEAKS = [CANARY, B64, encodeURIComponent(CANARY)];
+const leaked = (value: unknown): string[] => {
+  const text = JSON.stringify(value);
+  return LEAKS.filter((needle) => text.includes(needle));
+};
+
+let seq = 0;
+function setup(transport: (tool: string) => ToolTransport, extra: Partial<ToolDefinition> = {}, options: Options = {}) {
+  const tool = `sf12v-${(seq += 1)}`;
+  const t = newGateway(options);
+  t.gateway.register({
+    tool_id: tool, action: "change", description: "test", input_schema: anySchema, capability_class: "D", scopes: [], reversible: true,
+    rollback_procedure: "gjenopprett fra before_state", idempotent_external: false, timeout_ms: 5_000, rate_limit_per_minute: 600, credential_ref: "SF12R4_TOKEN", output_trust: "untrusted", transport: transport(tool),
+    preflight_action: "check", preflight_requires_target: true,
+    preflight_validator: () => null,
+    postcondition_predicate: () => true,
+    notification_summary: (state) => `post ${String((state as Record<string, JsonValue>)["comment"])}`,
+    ...extra
+  });
+  const request = (parameters: Record<string, JsonValue> = {}, key: string | undefined = `k-${tool}`) => ({ identity, tool_id: tool, action: "change", parameters, ...(key === undefined ? {} : { idempotency_key: key }) });
+  return { tool, request, ...t };
+}
+
+const ledger = async (tool: string): Promise<Record<string, unknown>> =>
+  (await adminPool.query("SELECT status, external_id, before_state, after_state, postcondition_reason FROM tool_executions WHERE tool_id = $1", [tool])).rows[0] as Record<string, unknown>;
+const auditRows = async (tool: string): Promise<unknown[]> =>
+  (await adminPool.query("SELECT type, reason, payload FROM audit_events WHERE tool_id = $1 ORDER BY audit_id", [tool])).rows;
+
+const working = (credentials: string[] = []): ToolTransport => ({
+  invoke: async (action, _parameters, credential) => {
+    credentials.push(credential);
+    if (action === "check") return { data: vendorRecord() };
+    return { external_id: `ext-${CANARY}`, data: vendorRecord({ changed: true }) };
+  }
+});
+
+describe("R4: credential-verdien forlater aldri gatewayen", () => {
+  it("vellykket klasse D: svar, ledger (før/etter/ekstern id), revisjon og varsel er uten verdien og kodede former av den; transporten får den ekte", async () => {
+    const credentials: string[] = [];
+    const t = setup(() => working(credentials));
+    const result = await t.gateway.execute(t.request());
+    expect(result).toMatchObject({ ok: true, external_id: `ext-${MARKER}` });
+    expect(leaked(result)).toEqual([]);
+    const row = await ledger(t.tool);
+    expect(row["status"]).toBe("succeeded");
+    expect(leaked(row)).toEqual([]);
+    expect(leaked(await auditRows(t.tool))).toEqual([]);
+    expect(t.sent).toHaveLength(1);
+    expect(leaked(t.sent)).toEqual([]);
+    expect(t.sent[0]!.summary).toContain(MARKER);
+    expect(credentials.every((c) => c === CANARY)).toBe(true);
+  });
+
+  it("fritekstfelter i `data`, ledger og varsel redigeres også for andre gjenkjennelige hemmeligheter; konfigurasjonsfelter (`content`, `expression`) står uendret bortsett fra credential-verdien", async () => {
+    const t = setup(() => working());
+    const result = await t.gateway.execute(t.request());
+    const data = (result.ok ? result.data : null) as Record<string, JsonValue>;
+    for (const field of ["comment", "body"]) expect(String(data[field])).not.toContain(SHAPE);
+    expect(String(data["comment"])).toContain("[REDACTED:");
+    expect((data["nested"] as { comments: string[] }).comments[0]).not.toContain(SHAPE);
+    expect(data["content"]).toBe(`v=1 k=${MARKER}`);
+    expect(data["expression"]).toContain(SHAPE);
+    expect(data["name"]).toBe("old.example.test");
+    const row = await ledger(t.tool);
+    for (const state of [row["before_state"], row["after_state"]] as Array<Record<string, JsonValue>>) {
+      expect(String(state["comment"])).not.toContain(SHAPE);
+      expect(state["content"]).toBe(`v=1 k=${MARKER}`);
+      expect(state["expression"]).toContain(SHAPE);
+    }
+    expect(t.sent[0]!.summary).not.toContain(SHAPE);
+  });
+
+  it("en leverandørfeil som siterer verdien: årsak, helse, ledger og revisjon er uten den", async () => {
+    const t = setup(() => ({
+      invoke: async (action) => {
+        if (action === "check") return { data: vendorRecord() };
+        throw new Error(`vendor_api_error_403:denied for ${CANARY}`);
+      }
+    }));
+    const result = await t.gateway.execute(t.request());
+    expect(result).toEqual({ ok: false, reason: `tool_failed:vendor_api_error_403:denied for ${MARKER}` });
+    expect(t.gateway.health.get(t.tool)?.detail).toContain("denied for [REDACTED:"); // kuttet til 60 tegn
+    expect(t.gateway.health.get(t.tool)?.detail).not.toContain("sf12r4");
+    expect(leaked(t.gateway.health.get(t.tool))).toEqual([]);
+    expect(leaked(await ledger(t.tool))).toEqual([]);
+    expect(leaked(await auditRows(t.tool))).toEqual([]);
+  });
+
+  it("feil i forhåndssjekken og i årsakskjeden redigeres; en feil uten verdien er urørt", async () => {
+    const cause = new Error(`ECONNRESET ${CANARY}`);
+    const thrown = new TypeError(`fetch failed ${CANARY}`, { cause });
+    const t = setup(() => ({ invoke: async () => { throw thrown; } }));
+    const result = await t.gateway.execute(t.request());
+    expect(result.ok === false && result.reason).toBe(`preflight_failed:fetch failed ${MARKER}`);
+    expect(thrown.message).toBe(`fetch failed ${MARKER}`);
+    expect(cause.message).toBe(`ECONNRESET ${MARKER}`);
+    expect(String(thrown.stack)).not.toContain(CANARY);
+
+    const plain = new Error("vendor_api_error_404:Not Found");
+    const u = setup(() => ({ invoke: async () => { throw plain; } }));
+    expect(await u.gateway.execute(u.request())).toEqual({ ok: false, reason: "preflight_failed:vendor_api_error_404:Not Found" });
+    expect(plain.message).toBe("vendor_api_error_404:Not Found");
+  });
+
+  it("klasse A-lesing og det deduplisert-svaret: samme regler, ingen ledger", async () => {
+    const t = setup(() => working(), { capability_class: "A", action: "read", preflight_action: undefined, preflight_requires_target: undefined } as unknown as Partial<ToolDefinition>);
+    const result = await t.gateway.execute({ identity, tool_id: t.tool, action: "read", parameters: {} });
+    expect(leaked(result)).toEqual([]);
+    expect(JSON.stringify(result.ok ? (result.data as Record<string, JsonValue>)["comment"] : "")).not.toContain(SHAPE);
+  });
+
+  it("revisjonsavstemmingen (`reconcile`) viser heller ikke verdien eller gjenkjennelige hemmeligheter i fritekst", async () => {
+    const t = setup(() => ({
+      invoke: async (action) => {
+        if (action === "check") return { data: vendorRecord() };
+        throw new Error("vendor_api_error_503:x");
+      }
+    }));
+    expect((await t.gateway.execute(t.request())).ok).toBe(false);
+    const rows = (await t.gateway.reconcile("tenant-sf12v")).filter((r) => r.tool_id === t.tool);
+    expect(rows).toHaveLength(1);
+    expect(leaked(rows)).toEqual([]);
+    expect(JSON.stringify((rows[0]!.before_state as Record<string, JsonValue>)["comment"])).not.toContain(SHAPE);
+  });
+});
+
+describe("R4: hva som IKKE redigeres", () => {
+  it("uten noe å redigere er svaret og det lagrede uendret", async () => {
+    const clean: Record<string, JsonValue> = { id: "1", name: "example.test", content: "192.0.2.1", comment: "vanlig kommentar", list: [1, true, null] };
+    const t = setup(() => ({ invoke: async () => ({ external_id: "e1", data: clean }) }), { notification_summary: () => "ok" });
+    const result = await t.gateway.execute(t.request());
+    expect(result).toMatchObject({ ok: true, external_id: "e1", data: clean });
+    expect((await ledger(t.tool))["before_state"]).toEqual(clean);
+    expect((await ledger(t.tool))["after_state"]).toEqual(clean);
+  });
+
+  it.each(["JARVIS_BUSINESS_INTERNAL_TOKEN", "JARVIS_DOCKER_BIN", "JARVIS_BROWSER_GATEWAY_BASE_URL", "JARVIS_COMMS_OWNER_BINDING"])("en ref som ikke er en hemmelighet (%s) redigeres ikke bort fra svaret", async (ref) => {
+    const t = setup(() => ({ invoke: async () => ({ data: { note: CANARY } }) }), { credential_ref: ref, capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { [ref]: CANARY } });
+    const result = await t.gateway.execute(t.request({}, undefined));
+    expect(result).toMatchObject({ ok: true, data: { note: CANARY } });
+  });
+
+  it("en ref i `credentialBinding.internalRefs` redigeres ikke", async () => {
+    const t = setup(() => ({ invoke: async () => ({ data: { note: CANARY } }) }), { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>,
+      { gateway: { credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-sf12v"], internalRefs: new Set(["SF12R4_TOKEN"]) } } });
+    expect(await t.gateway.execute(t.request({}, undefined))).toMatchObject({ ok: true, data: { note: CANARY } });
+  });
+
+  it("en kort verdi (under åtte tegn) brukes ikke til å redigere", async () => {
+    const t = setup(() => ({ invoke: async () => ({ data: { note: "abc abcabc" } }) }), { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { SF12R4_TOKEN: "abc" } });
+    expect(await t.gateway.execute(t.request({}, undefined))).toMatchObject({ ok: true, data: { note: "abc abcabc" } });
+  });
+
+  it("sammensatte verdier: passordet i en tilkoblingsstreng og delen etter kolon redigeres også alene", async () => {
+    const url = `postgres://jarvis:${CANARY}@db.example.test:5432/app`;
+    const t = setup(() => ({ invoke: async () => ({ data: { note: `kunne ikke koble til med ${CANARY}` } }) }), { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { SF12R4_TOKEN: url } });
+    expect(await t.gateway.execute(t.request({}, undefined))).toMatchObject({ ok: true, data: { note: `kunne ikke koble til med ${MARKER}` } });
+    const bot = `123456:${CANARY}`;
+    const u = setup(() => ({ invoke: async () => ({ data: { note: `delen ${CANARY}` } }) }), { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { SF12R4_TOKEN: bot } });
+    expect(await u.gateway.execute(u.request({}, undefined))).toMatchObject({ ok: true, data: { note: `delen ${MARKER}` } });
+  });
+});
