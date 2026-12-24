@@ -396,4 +396,20 @@ describe("R4: hva som IKKE redigeres", () => {
     const u = setup(() => ({ invoke: async () => ({ data: { note: `delen ${CANARY}` } }) }), { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { SF12R4_TOKEN: bot } });
     expect(await u.gateway.execute(u.request({}, undefined))).toMatchObject({ ok: true, data: { note: `delen ${MARKER}` } });
   });
+
+  it.each(["postgres", "postgresql"])("databaseadresse (%s): bare passordet og hele adressen fjernes; databasenavn og spørreverdier står", async (scheme) => {
+    const url = `${scheme}://jarvis_ops:${CANARY}@db.example.test:5432/jarvis_production_db?sslmode=verify-full&application_name=jarvis-ops`;
+    const row = { application_name: "jarvis-ops", datname: "jarvis_production_db", ssl: "verify-full" };
+    const t = setup(() => ({ invoke: async () => ({ data: { ...row, note: `tilkobling ${url} feilet, passord ${CANARY} avvist` } }) }),
+      { capability_class: "A", preflight_action: undefined } as unknown as Partial<ToolDefinition>, { values: { SF12R4_TOKEN: url } });
+    const result = await t.gateway.execute(t.request({}, undefined));
+    expect(result).toMatchObject({ ok: true, data: { ...row, note: `tilkobling ${MARKER} feilet, passord ${MARKER} avvist` } });
+  });
+
+  it("databaseadresse: passord i spørrestrengen (`password`/`sslpassword`) fjernes også, andre spørreverdier ikke", () => {
+    const literals = credentialLiterals("SF12R4_TOKEN", `postgresql:///jarvis_production_db?user=jarvis_ops&password=${CANARY}&sslpassword=${CANARY}-key&sslmode=verify-full`);
+    expect(literals).toContain(CANARY);
+    expect(literals).toContain(`${CANARY}-key`);
+    for (const kept of ["jarvis_ops", "verify-full", "jarvis_production_db"]) expect(literals).not.toContain(kept);
+  });
 });

@@ -28,6 +28,10 @@ const lenient = (make: () => string): string => {
   }
 };
 
+/** I en databaseadresse er bare passordet hemmelig (i brukerdelen eller som `password`/`sslpassword` i spørrestrengen): databasenavn og øvrige spørreverdier står i vanlige svar, og må ikke bli markører. */
+const DATABASE_PROTOCOLS: readonly string[] = ["postgres:", "postgresql:"];
+const DATABASE_SECRET_PARAMS: readonly string[] = ["password", "sslpassword"];
+
 /** Delene av en sammensatt verdi som kan siteres alene: passord, spørreverdier og lange sti-ledd i en adresse, ellers lange ledd mellom kolon. */
 function secretParts(value: string): string[] {
   let url: URL | null = null;
@@ -35,6 +39,10 @@ function secretParts(value: string): string[] {
     url = new URL(value);
   } catch {
     url = null;
+  }
+  if (url !== null && DATABASE_PROTOCOLS.includes(url.protocol)) {
+    const { password, searchParams } = url;
+    return [password, lenient(() => decodeURIComponent(password)), ...DATABASE_SECRET_PARAMS.flatMap((name) => searchParams.getAll(name))];
   }
   if (url !== null && url.hostname !== "") {
     return [url.password, lenient(() => decodeURIComponent(url.password)), ...url.searchParams.values(), ...url.pathname.split("/").filter((part) => part.length >= MIN_PART_CHARS)];
