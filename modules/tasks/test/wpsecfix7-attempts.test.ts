@@ -14,7 +14,7 @@ import {
 } from "@jarvis/tasks";
 
 /**
- * WP-SECFIX7 M6 (F5 I-2): en kodejobb starter aldri flere ganger enn `max_attempts`. Køen gir ETT forsøk ekstra etter en utløpt lease (`claim_next_task`, D-446): handleren nekter det forsøket FØR credential, sandbox
+ * WP-SECFIX7 M6: en kodejobb starter aldri flere ganger enn `max_attempts`. Køen gir ETT forsøk ekstra etter en utløpt lease (`claim_next_task`, D-446): handleren nekter det forsøket FØR credential, sandbox
  * og agent, så en krasjet worker kan aldri få agenten (og modellbudsjettet) kjørt en gang til.
  */
 

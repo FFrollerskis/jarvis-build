@@ -253,7 +253,7 @@ export function createCodingHandler(deps: {
   modelRelay?: CodingModelRelay;
 }): TaskHandler {
   return async (task, ctx) => {
-    // WP-SECFIX7 (M6, F5 I-2): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
+    // WP-SECFIX7 (M6): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
     // ekstra forsøket ville bare kjørt agenten (og brukt modellbudsjettet) en gang til. Det nektes her, FØR credential, sandbox og agent. Samme regel for manglende/ugyldig verdi som i SQL: 1.
     const declared = task.contract.retry_policy?.max_attempts;
     if (ctx.attempts > (typeof declared === "number" && declared >= 1 ? declared : 1)) {
