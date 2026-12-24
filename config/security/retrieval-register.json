@@ -561,7 +561,7 @@
     {
       "file": "modules/memory/src/retention-sweep.ts",
       "reason_code": "SWEEP_MAINTENANCE",
-      "justification": "Retensjonskandidater for sletting (id-er), brukt av sveipet selv.",
+      "justification": "Retensjonskandidater for sletting (id-er), brukt av sveipet selv; teksten leses kun for aa holde special-rader utenfor, og returneres ikke.",
       "symbols": ["findEpisodicCandidates"]
     },
     {

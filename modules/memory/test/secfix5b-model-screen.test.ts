@@ -4,7 +4,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -23,7 +23,7 @@ let admin: pg.Pool;
 let app: pg.Pool;
 
 const TENANT = "t-screen";
-const identityOf = (space: string): IdentityContext => ({ person_id: "p-1", tenant_id: TENANT, memory_space_id: space, session_id: "s-screen", device_id: "d-1", channel: "web", auth_strength: "active" });
+const identityOf = (space: string): IdentityContext => ({ person_id: "p-1", tenant_id: TENANT, memory_space_id: space as MemorySpace, session_id: "s-screen", device_id: "d-1", channel: "web", auth_strength: "active" });
 const CONVERSATION: SourceRef = { kind: "conversation", ref: "s-screen", trust: "trusted" };
 
 interface Seed { subject: string; content: string; type?: "semantic" | "episodic"; space?: string; level?: "normal" | "sensitive" | "special"; keywords?: string[]; previous?: string; ageDays?: number }
