@@ -96,7 +96,7 @@ Migrasjon `304_messages_provenance.sql` (additiv, forover-kun): `messages.tainte
 
 **Kommandoen.** Hele meldingen må være «ny samtale», «start på nytt», «nullstill samtalen» eller «new conversation» (store/små bokstaver og avsluttende «.»/«!» tåles). Et spørsmål, en sitering eller kommandoen inne i en setning er vanlig tekst. Den virker bare når eieren SKRIVER den (webchat, Telegram, dashbord/API): ikke fra tale, bakgrunnsjobb, verktøy, modell, MCP, delegert identitet eller en annen person, og det finnes ingen verktøyhandling for den. Et forsøk fra feil kilde svarer «Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.» Svaret ved suksess: «Ny samtale startet. Tidligere meldinger er ikke lenger i konteksten; de er ikke slettet.»
 
-**Hva som lagres.** Kommandoraden får `context_reset = true` (migrasjon 314; databasen krever en skrevet, umerket brukerrad, og app-rollen kan ikke endre kolonnen i ettertid) og revisjonsraden `conversation.context_reset` (bare meldings-id). `history()` gir bare rader etter siste grense i SAMME tenant og økt; selve kommandoraden regnes ikke med, så svaret på den er første rad. Ingenting slettes; eksport, innsyn og minnesøk er uendret.
+**Hva som lagres.** Kommandoraden får `context_reset = true` (migrasjon 314; databasen krever en skrevet, umerket brukerrad, og app-rollen kan ikke endre kolonnen i ettertid, men den har `DELETE` på `messages` fra migrasjon 018: en slettet kommandorad fjerner grensen, og eldre rader er igjen i konteksten. Sletteveiene sletter hele sesjoner; ingen kodevei sletter enkeltmeldinger) og revisjonsraden `conversation.context_reset` (bare meldings-id). `history()` gir bare rader etter siste grense i SAMME tenant og økt; selve kommandoraden regnes ikke med, så svaret på den er første rad. Ingenting slettes; eksport, innsyn og minnesøk er uendret.
 
 **Hva grensen dekker** (alle veier gammelt innhold kunne nå modellen):
 - modellkonteksten og historikktainten (en ny tur er ren så lenge ingen merket rad kommer etter grensen),
@@ -112,6 +112,7 @@ Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» e
 
 **Kjente grenser.**
 - En tur som allerede kjører når grensen settes, lagres etter den med sine egne merker (fail-closed).
+- Låsvinduet («som om grensen ikke fantes») er begrenset: med mer enn 10 «ny samtale» blant de nyeste radene blir det kortere, og etter 20 på rad er ingen eldre rader igjen, så et `restricted`-merke derfra teller ikke lenger. Bare eierens egne skrevne kommandoer setter en grense.
 - Sier eieren nøyaktig samme setning igjen etter grensen, lages ingen ny episode (dedupe per økt), så den holdes fortsatt ute av minneblokken.
 - Med `restricted`-vakten på kan de første turene etter grensen fortsatt kjøres lokalt når nylige rader var følsomme.
 - Ytelse: `history()` leser bare de nyeste radene (indeksen `messages_session_created_idx`) og kutter ved grensen i koden, så en lang økt skannes ikke. Ekstra lesinger: historikk én (40 rader) per modelltur og to (20 og 40 rader) per minneuttrekk, og `lastContextReset()` (delindeksen `messages_context_reset_idx`, én rad) når minneblokken bygges.

@@ -8,7 +8,8 @@
 -- Hvem setter den: kun samtalemotoren, kun når teksten er skrevet av eieren (`message_origin = owner_typed`) og er nøyaktig kommandoen. Ingen verktøy, rute eller modell setter den.
 -- Databasen begrenser formen: en grense er alltid en `user`-rad som verken er talt eller merket.
 --
--- Tilgang (minste privilegium, RLS/tenant-isolasjon uendret): app-rollen har SELECT/INSERT (005) og kolonne-UPDATE kun på `restricted` (140). `context_reset` settes KUN ved INSERT og kan aldri endres av app-rollen.
+-- Tilgang (minste privilegium, RLS/tenant-isolasjon uendret): app-rollen har SELECT/INSERT (005), kolonne-UPDATE kun på `restricted` (140) og DELETE på tabellen (018, for sletteveiene). `context_reset` settes KUN ved INSERT og kan ikke
+-- endres av app-rollen. En SLETTET kommandorad fjerner derimot grensen (sletteveiene sletter hele sesjoner, ingen kodevei sletter enkeltmeldinger).
 -- Rollback: kolonnen er additiv; eldre api-kode ignorerer den og tar da med rader før grensen igjen (taint-merkene gjelder uansett). Forover-kun, som alle migrasjoner.
 
 ALTER TABLE messages

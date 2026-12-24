@@ -159,7 +159,7 @@ export class MessageStore {
 
   private async historyAcrossResets(identity: IdentityContext, limit: number): Promise<StoredMessage[]> {
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
-      // Vinduet er dobbelt så stort, så de utelatte utvekslingene ikke forkorter det.
+      // Dobbelt vindu: hver «ny samtale» tar to rader (kommando og kvittering) som fjernes. Det holder for inntil `limit`/2 slike utvekslinger blant de nyeste radene; flere gir færre eldre rader, og etter `limit` på rad er ingen igjen.
       const result = await client.query(
         `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
