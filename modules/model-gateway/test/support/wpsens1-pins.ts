@@ -282,7 +282,8 @@ export const PINNED_HEALTH: readonly string[] = [
   "I have a borderline personality disorder", "My personality disorder", "I have personality disorder",
   "Han ble testet positiv",
   // medisinske funn som ender på et ord for feil eller skade: skal ikke regnes som byggfeil
-  ...each("Han fikk påvist §", "testosteronmangel, muskelsvakhet, nyreproblemer, en hjerteklaffefeil, kromosomavvik, synsfeil, tannråte, urinlekkasje, asbestose, fukteksem, mugginfeksjon, feilernæring, manglende funksjon i hjertet, mangel på vitamin D, mangelen på jern, mangel av B12")
+  ...each("Han fikk påvist §", "testosteronmangel, muskelsvakhet, nyreproblemer, en hjerteklaffefeil, kromosomavvik, synsfeil, tannråte, urinlekkasje, asbestose, fukteksem, mugginfeksjon, feilernæring, manglende funksjon i hjertet, mangel på vitamin D, mangelen på jern, mangel av B12"),
+  ...each("Barnet fikk påvist §", "skriveproblemer, staveproblemer, regneproblemer, motorproblemer, skade på båtbeinet, skade på diskusen")
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -531,5 +532,6 @@ export const PINNED_OPEN: readonly string[] = [
   ...each("Vi fikk påvist §", "feil, feilen, feila, feilene, feilane, mangel, mangelen, mangler, manglene, manglar, manglane, avvik, avviket, avvika, avvikene, avvikane, fuktlekkasje, en mangel avslørt av takstmannen"),
   ...each("Vi fikk påvist §", "svakhet, svakheten, svakheter, svakhetene, svakheit, svakheita, svakheiter, svakheitar, svakheitene, svakheitane, sårbarhet, sårbarheten, sårbarheter, sårbarhetene, sårbarheit, sårbarheita, sårbarheiter"),
   ...each("Vi fikk påvist §", "problem, problemet, problema, problemer, problemar, problemene, problemane, lekkasje, lekkasjen, lekkasjer, lekkasjene, lekkasjar, lekkasjane, råte, råten, råteskader, sprekk, sprekken, sprekker, sprekkar, sprekkene, sprekkane, sprekkdannelse"),
-  ...each("Vi fikk påvist §", "bugs, buggen, bugger, buggene, fukta, fuktighet, fuktigheten, muggen, radonmåling, skadedyrene, veggdyra, kakerlakkene, kakerlakkar, kakerlakkane, setningsskadar, setningsskadane, asbesten, kondensen, korrosjonen, isolasjonen, dreneringen, oversvømmelse, oversvømmelser, oversvømmelsene")
+  ...each("Vi fikk påvist §", "bugs, buggen, bugger, buggene, fukta, fuktighet, fuktigheten, muggen, radonmåling, skadedyrene, veggdyra, kakerlakkene, kakerlakkar, kakerlakkane, setningsskadar, setningsskadane, asbesten, kondensen, korrosjonen, isolasjonen, dreneringen, oversvømmelse, oversvømmelser, oversvømmelsene"),
+  ...each("Vi fikk konstatert skade på §", "bilene, husa, biler, bilar, bilane")
 ];
