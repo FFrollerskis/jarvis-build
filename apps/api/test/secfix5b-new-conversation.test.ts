@@ -43,7 +43,7 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
   "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window",
-  "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed"];
+  "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed", "s-council-mark", "s-council-mark-off"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -133,6 +133,7 @@ interface Options {
   reply?: string;
   /** Eget meldingslager (standard: et ekte `MessageStore`). */
   messages?: MessageStore;
+  council?: ConversationDeps["council"];
 }
 
 /** Én tur gjennom den ekte motoren; modellen er et manus som kaller verktøyene gjennom den ekte utføreren. */
@@ -162,6 +163,7 @@ async function runTurn(identity: IdentityContext, text: string, script: Array<{ 
     ...(options.guard ? { restrictedContextGuard: true, jobOrigin: { isRestricted: async () => false } } : {}),
     ...(options.delegate ? { delegateBackground: options.delegate } : {}),
     ...(options.toolTurnRoute ? { toolTurnRoute: options.toolTurnRoute } : {}),
+    ...(options.council ? { council: options.council } : {}),
     tools: {
       definitions: mappings.map((m) => m.def),
       executorFor: (who: IdentityContext, turn) => new MeshToolExecutor(fakeToolGateway, who, 20_000, mappings, turn, { manifest, confirmations }),
@@ -647,6 +649,30 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     const extraction = await extractionFor(FOLLOW);
     expect(extraction.sensitivity).toBe("SECRET_RESTRICTED");
     expect(JSON.stringify(extraction.request)).not.toContain("850 000");
+  }, 60_000);
+
+  /** AI-rådet er falskt (kun leverandørleddet); det får kun selve meldingen, aldri samtalehistorikken. */
+  const fakeCouncil = () => {
+    const runs: unknown[] = [];
+    const council = { run: async (input: unknown) => { runs.push(input); return { council_id: "c", decision: "Vurdering", consensus_status: "CONSENSUS", supporting_models: [], dissenting_models: [], confidence: 70 }; } } as unknown as NonNullable<ConversationDeps["council"]>;
+    return { council, runs };
+  };
+
+  it.each([
+    ["vakten på: en merket rad i vinduet (uten stikkord) gir samme nivå, også når rådsturen selv ikke låses", "s-council-mark", true, "SECRET_RESTRICTED"],
+    ["vakten av: merket leses ikke (uendret)", "s-council-mark-off", false, "PRIVATE"]
+  ])("rådstur, %s", async (_name, session, guard, level) => {
+    const { memory, extractionFor } = recordingMemory();
+    const { council, runs } = fakeCouncil();
+    const id = await withRows(session, RESTRICTED_PAIR);
+    const ask = `bruk AI-rådet: ${FOLLOW}`;
+    await runTurn(id, ask, [], { memory, guard, council });
+    expect(runs).toHaveLength(1);
+    // Rådsturen låses ikke (meldingen og rådssvaret lagres umerket): kun uttrekkets gulv holder den merkede raden igjen.
+    expect((await rowsOf(session)).slice(-2).map((r) => r.restricted)).toEqual([false, false]);
+    const extraction = await extractionFor(ask);
+    expect(extraction.sensitivity).toBe(level);
+    if (guard) expect(JSON.stringify(extraction.request)).not.toContain("topp");
   }, 60_000);
 
   it("vakten på: låses turen selv uten stikkord (verktøyvalget krever lokal modell), får uttrekket samme nivå", async () => {
