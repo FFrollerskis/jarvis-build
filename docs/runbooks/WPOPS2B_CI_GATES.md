@@ -19,7 +19,7 @@ Statusord: `BUILT` / `DORMANT` / `PARTIAL` / `DEFERRED` / `NOT VERIFIED` (ADR-00
 | B5 JARVIS-089-rester | `BUILT`/`PARTIAL` (§8) | `ops/backup/age.Dockerfile`, `ops/security/check-containment.mjs`, `ops/ci/lib/downloads.mjs`, `config/ci/unverified-downloads.json` | `ops/security/test/check-containment.test.mjs` (112), `ops/ci/test/downloads.test.mjs` (39) |
 | Ingen HTTP-flate | `BUILT` (vakt) | - | `ops/ci/test/no-http-surface.test.mjs` (28) |
 
-Sammenlagt `ops/ci/test` + `ops/evolution/test`: 19 filer, 1077 tester, 1076 bestått og 1 som bevisst hoppes over før adopsjon (kjørt som OS-bruker `postgres`). `ops/ci`, `ops/evolution`, `ops/security` og `modules/self-modification` samlet (2 arbeidere): 61 filer, 2077 tester, 2076 bestått og 1 hoppet over (med `safe.directory` satt for testbrukeren, siden arbeidstreet eies av en annen bruker). Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
+Sammenlagt `ops/ci/test` + `ops/evolution/test`: 19 filer, 1103 tester, 1102 bestått og 1 som bevisst hoppes over før adopsjon (kjørt som OS-bruker `postgres`). `ops/ci`, `ops/evolution`, `ops/security` og `modules/self-modification` samlet (2 arbeidere): 61 filer, 2103 tester, 2102 bestått og 1 hoppet over (med `safe.directory` satt for testbrukeren, siden arbeidstreet eies av en annen bruker). Tallene gjelder grenen som den sto før siste fletting av `main`; PR-en oppgir tallene for eksakt hode. Ingen port er `PASS` i programindeksen (`program-index-report` viser «Funn: 0 ... Dom: OK» før og etter; gate-overganger er eierens, etter NAS-kjøring med bevis i `docs/evidence/`).
 
 ## 2. Slik kjører du portene lokalt (`pnpm ci:gates`)
 
