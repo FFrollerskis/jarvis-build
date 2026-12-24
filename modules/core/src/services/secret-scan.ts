@@ -670,8 +670,8 @@ export function scanSecretSpans(input: string, options: SecretScanOptions = {}):
 /** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. Sifre i en UUID (8-4-4-4-12) kan aldri passe. */
 const CARD_WRITTEN = /^(?:\d{13,19}|(?:\d{4}[ -]){3,4}\d{1,4}|\d{4}[ -](?:\d{6}[ -]\d{4,5}|\d{4}[ -]\d{5}))$/;
 const DIGIT_RUN = /\b\d+\b/g;
-/** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet. */
-const SEQUENCE_GOES_ON = /^[ .,:/-]\d/;
+/** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet: ett mellomrom eller skilletegn av alle slag (råteksten er ikke normalisert), gjerne med usynlige tegn rundt, og så et siffer. */
+const SEQUENCE_GOES_ON = /^\p{Cf}*[\p{Zs}\p{Pd}\u{2212}.,:/\u{ff0c}\u{ff0e}\u{ff0f}\u{ff1a}]\p{Cf}*\d/u;
 
 /**
  * Kortnumre skrevet slik kort skrives, lett etter fra HVERT sifferløp som starter før `startBefore`. `CARD_RE` tar det lengste treffet fra hvert startpunkt og går forbi alt i det når Luhn ikke går opp, så et ekte kort etter (eller i
@@ -709,7 +709,7 @@ function writtenCardsIn(view: ScanView, startBefore: number): SecretSpan[] {
       // Alle skrivemåtene har minst 13 sifre.
       if (CARD_WRITTEN.test(text.slice(start, run.end)) && luhnValid(digits)) found = run.end;
     }
-    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(text.slice(found, found + 2)))) continue;
+    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(text.slice(found, found + 6)))) continue;
     covered = found;
     out.push({ start: origStart(view, start), end: origEnd(view, found - 1), kind: "card_number", order });
   }

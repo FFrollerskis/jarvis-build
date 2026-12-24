@@ -24,6 +24,8 @@ describe("skrivemåtene som regnes som et kort", () => {
     grouped("4222", "2222", "2222", "2"),
     grouped("4222", "2222", "22222"),
     grouped("4111", "1111", "1111", "1110", "005"),
+    // Både de første 16 sifrene og alle 19 består Luhn: det lengste nummeret gjelder.
+    grouped("4111", "1111", "1111", "1111", "003"),
     ["4222", "222222222"].join(""),
     ["41111111", "11111111"].join("")
   ])("%s", (card) => {
@@ -96,6 +98,23 @@ describe("fra hvert startpunkt", () => {
     `${TIME_TRAP} 17 45`,
     `${TIME_TRAP} 17-45`
   ])("et utsnitt som går over i dato, klokkeslett eller andre tall regnes ikke med: %s", (text) => {
+    expect(found(text)).toEqual([text.slice(0, 19)]);
+  });
+
+  // Råteksten har andre streker, mellomrom og tegn enn ASCII, og usynlige tegn kan stå på hver side av dem.
+  it.each([
+    ["ikke-brytende bindestrek", `${YEAR_TRAP} 2026${char(0x2011)}12`],
+    ["tankestrek", `${YEAR_TRAP} 2026${char(0x2013)}12`],
+    ["minustegn", `${YEAR_TRAP} 2026${char(0x2212)}12`],
+    ["fast mellomrom", `${TIME_TRAP} 17${char(0xa0)}450`],
+    ["smalt fast mellomrom", `${TIME_TRAP} 17${char(0x202f)}450`],
+    ["fullbredde komma", `${TIME_TRAP} 17${char(0xff0c)}45`],
+    ["fullbredde punktum", `${TIME_TRAP} 17${char(0xff0e)}45`],
+    ["fullbredde skråstrek", `${TIME_TRAP} 17${char(0xff0f)}45`],
+    ["fullbredde kolon", `${TIME_TRAP} 17${char(0xff1a)}45`],
+    ["nullbredde foran skilletegnet", `${TIME_TRAP} 17${char(0x200b)}:45`],
+    ["nullbredde etter skilletegnet", `${TIME_TRAP} 17:${char(0x200b)}45`]
+  ])("tallrekken fortsetter også etter %s", (_name, text) => {
     expect(found(text)).toEqual([text.slice(0, 19)]);
   });
 

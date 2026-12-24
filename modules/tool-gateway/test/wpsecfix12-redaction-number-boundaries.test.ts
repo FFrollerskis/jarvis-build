@@ -19,7 +19,13 @@ const SOLID13 = ["4222", "222222222"].join("");
 const VALUE = ["abc123", "def456"].join("");
 const CODE = "[REDACTED:spoken_code]";
 const NAMED = "[REDACTED:named_secret]";
+const SPOKEN = "[REDACTED:spoken_password]";
 const CARD = "[REDACTED:card_number]";
+const char = (codePoint: number): string => String.fromCodePoint(codePoint);
+/** Utsnittet fra andre gruppe pluss «2026» består Luhn. */
+const YEAR_TRAP = grouped("4006", "1111", "1111", "0004");
+/** Utsnittet fra andre gruppe pluss «17» består Luhn. */
+const TIME_TRAP = grouped("4001", "1111", "1111", "0009");
 
 describe("tall etter en verdi sys ikke sammen med den", () => {
   it("dato og klokkeslett etter en engangskode står, for tusen koder", () => {
@@ -47,7 +53,21 @@ describe("tall etter en verdi sys ikke sammen med den", () => {
   });
 
   it("verdien er første gruppe i et kort: årstallet etter kortet står, selv når et utsnitt av tallrekken består Luhn", () => {
-    expect(redact(`pin er ${grouped("4006", "1111", "1111", "0004")} 2026-12-24`)).toBe(`pin er ${CODE} 2026-12-24`);
+    expect(redact(`pin er ${YEAR_TRAP} 2026-12-24`)).toBe(`pin er ${CODE} 2026-12-24`);
+  });
+
+  // Tekst fra nettsider og e-post har andre streker og mellomrom i datoer og beløp.
+  it.each([
+    ["ikke-brytende bindestrek", `2026${char(0x2011)}12${char(0x2011)}24`],
+    ["tankestrek", `2026${char(0x2013)}12${char(0x2013)}24`],
+    ["minustegn", `2026${char(0x2212)}12${char(0x2212)}24`]
+  ])("datoen med %s etter kortet står", (_name, date) => {
+    expect(redact(`pin er ${YEAR_TRAP} ${date}`)).toBe(`pin er ${CODE} ${date}`);
+  });
+
+  it("beløpet med fast mellomrom etter kortet står", () => {
+    const amount = `17${char(0xa0)}450 kr`;
+    expect(redact(`pin er ${TIME_TRAP} ${amount}`)).toBe(`pin er ${CODE} ${amount}`);
   });
 });
 
@@ -95,6 +115,20 @@ describe("et ekte kortnummer redigeres fortsatt", () => {
   ])("kort med %s: i verdien og etter koden", (_name, card) => {
     expect(redact(`pin er ${card} sendt`)).toBe(`pin er ${CODE} sendt`);
     expect(redact(`pin er 4821 ${card} sendt`)).toBe(`pin er ${CODE} ${CARD} sendt`);
+  });
+
+  // Et navnefunn tar bare første gruppe, og en ren tallverdi ser ikke ut som en hemmelighet: kortet som starter i den, avgjør, uansett gruppering.
+  it.each([
+    [`password: ${grouped("4111", "1111", "11111111")}`, `password: ${SPOKEN}`],
+    [`passordet er ${grouped("411111", "1111111111003")} takk`, `passordet er ${SPOKEN} takk`],
+    [`passordet er ${grouped("4222", "222", "222", "222")}`, `passordet er ${SPOKEN}`],
+    [`password: ${grouped("4111111111", "111111")} 2026-12-24`, `password: ${NAMED} 2026-12-24`]
+  ])("kort med en annen gruppering etter et passord-navn: %s", (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+
+  it("et ord etter navnet holder ikke på et kort lenger bak: bare kortet redigeres", () => {
+    expect(redact(`Password: required 12 ${VISA}`)).toBe(`Password: required 12 ${CARD}`);
   });
 
   it("et nummer i verdien som ikke er skrevet som et kort, beholdes også når et sydd nummer etter det forkastes", () => {

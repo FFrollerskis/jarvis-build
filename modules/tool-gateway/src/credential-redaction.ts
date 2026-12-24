@@ -228,10 +228,11 @@ function formsIn(source: string, before: number): SecretSpan[] {
 }
 
 /**
- * Funn som ikke er navnebaserte (kortnummer, koder …) og hører til et annet funn: `inside` starter i verdien, `after` er kortnumre rett etter den. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av det første
- * funnet. Forbi verdien følger et kortnummer bare når det er skrevet som et kort (`scanWrittenCards`): kortmønsteret syr ellers sammen verdien med en dato, et klokkeslett eller et annet tall etter den, og teksten ødelegges.
+ * Funn som ikke er navnebaserte (kortnummer, koder …) og hører til et annet funn: `inside` starter i verdien, `after` er kortnumre rett etter den, `stitched` er kortmønsterets treff som begynner i verdien og går forbi den. Skanningen av
+ * hele teksten rapporterer dem ikke, for verdien er allerede tatt av det første funnet. Forbi verdien følger et kortnummer ellers bare når det er skrevet som et kort (`scanWrittenCards`): kortmønsteret syr ellers sammen verdien med en
+ * dato, et klokkeslett eller et annet tall etter den, og teksten ødelegges.
  */
-function formFindings(text: string, span: SecretSpan): { inside: SecretSpan[]; after: SecretSpan[] } {
+function formFindings(text: string, span: SecretSpan): { inside: SecretSpan[]; after: SecretSpan[]; stitched: SecretSpan[] } {
   const length = span.end - span.start;
   const seen = formsIn(text.slice(span.start, span.end + FORM_SCAN_AHEAD), length);
   const kept = seen.filter((found) => found.kind !== "card_number" || found.end <= length);
@@ -240,16 +241,18 @@ function formFindings(text: string, span: SecretSpan): { inside: SecretSpan[]; a
   // Vinduet er dobbelt så langt som det søkes, så et langt tall ikke klippes til noe som ser ut som et kort.
   const cards = scanWrittenCards(text.slice(span.start, span.end + 2 * FORM_SCAN_AHEAD), length + FORM_SCAN_AHEAD);
   const moved = (found: SecretSpan): SecretSpan => ({ ...found, start: span.start + found.start, end: span.start + found.end });
-  return { inside: [...kept, ...alone, ...cards.filter((card) => card.start < length)].map(moved), after: cards.filter((card) => card.start >= length).map(moved) };
+  const stitched = seen.filter((found) => found.kind === "card_number" && found.end > length).map(moved);
+  return { inside: [...kept, ...alone, ...cards.filter((card) => card.start < length)].map(moved), after: cards.filter((card) => card.start >= length).map(moved), stitched };
 }
 
 /**
  * Formbaserte funn som starter i et funn tas alltid med: funnet stopper ved første blank, så et gruppert kortnummer fortsetter etter det (overlapp slås sammen). Et navnefunn som ikke ser ut som en hemmelighet forkastes,
- * men ikke når det dekker et slikt funn: da beholdes hele verdien. Et kortnummer etter verdien redigeres for seg og holder ikke på navnefunnet.
+ * men ikke når det dekker et slikt funn: da beholdes hele verdien. Et kortnummer etter verdien redigeres for seg og holder ikke på navnefunnet. Ville verdien ellers falt helt bort, redigeres den likevel sammen med kortmønsterets
+ * treff fra den, uansett gruppering: kortet etter et passord-navn skal ikke stå i klartekst.
  */
 function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
-  const { inside, after } = formFindings(text, span);
-  const own = inside.length > 0 || keptSpan(text, span) ? [span, ...inside] : [];
+  const { inside, after, stitched } = formFindings(text, span);
+  const own = inside.length > 0 || keptSpan(text, span) ? [span, ...inside] : stitched.length > 0 ? [span, ...stitched] : [];
   return [...own, ...after];
 }
 
