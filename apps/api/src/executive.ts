@@ -4,7 +4,7 @@ import { NoEligibleProviderError, claudeBudgetClosureOf, classifyContentSensitiv
 import { ProviderError } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import { filterMeshToolsForJob, financeToolIntent, type MeshToolMapping } from "@jarvis/tool-gateway";
-import { cloudScreenedExecutor, jobWithheldNote } from "./cloud-tool-screen.ts";
+import { cloudScreenedExecutor, jobWithheldNote, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, jobDayCapNote } from "./tool-turn-route.ts";
 
@@ -120,6 +120,15 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         if (allowed.length === 0) throw new ExecutiveToolsDeniedError("job_tools_none_permitted");
         const tools = allowed.map((m) => m.def);
         const executor = opts.tools.executorFor(task, allowed);
+        let withheldFromCloud = 0;
+        const onWithheld = ({ tool, withheld }: { tool: string; withheld: number }): void => {
+          withheldFromCloud += withheld;
+          console.log(JSON.stringify({ msg: "d449_job_cloud_tool_output_withheld", task_id: task.task_id, tool, withheld }));
+        };
+        // WP-SECFIX5b: også en kjøring UTEN skyruten kan betjenes av en skymodell (en innsendt kontrakt kan mangle betalingsnekten). Samme port som chatten: skjermen gjelder kallene en skymodell betjener, og en
+        // løkke som har vært innom en lokal modell blir værende lokal.
+        const screenedByCall = cloudScreenedExecutor(executor, onWithheld, servedByCloudModel);
+        const completeDefault = () => opts.gateway.completeWithTools(meshInput, { tools, executor: screenedByCall, localStickiness: true });
         // D-449 (Q-50): skyrute for verktøykjøring kun når ALT dette stemmer - konfigurert rute, delegert fra chat, kontrakten tillater det (trusted kode satte flagget fordi oppgaveteksten og minnerommet
         // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
         const toolRoute = opts.toolTurnRoute ?? null;
@@ -148,7 +157,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           if (capped && dayCap !== null) {
             route = "local_cap";
             notes.push(jobDayCapNote(dayCap.cap_ore));
-            result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+            result = await completeDefault();
           } else {
             // Samme inputform som chatten: ingen `paid_models_allowed`-nekt (kontraktens `false` gjelder lokal-først-ruten), men en HARD preferanse for skyleverandøren og modellen.
             const { paid_models_allowed: omittedPaidFlag, ...cloudBase } = meshInput;
@@ -159,12 +168,8 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               request: { ...cloudBase.request, ...(toolRoute.model ? { model: toolRoute.model } : {}) }
             };
             let toolsExecuted = false;
-            let withheldFromCloud = 0;
             // Verktøyresultatene sendes videre til skymodellen: minnetreff merket særlig sensitive holdes tilbake (revisjonsfunn, se cloud-tool-screen.ts).
-            const screened = cloudScreenedExecutor(executor, ({ tool, withheld }) => {
-              withheldFromCloud += withheld;
-              console.log(JSON.stringify({ msg: "d449_job_cloud_tool_output_withheld", task_id: task.task_id, tool, withheld }));
-            });
+            const screened = cloudScreenedExecutor(executor, onWithheld);
             const trackedExecutor: ToolExecutor = {
               execute: async (call, callCtx) => {
                 toolsExecuted = true;
@@ -174,7 +179,6 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
             try {
               result = await opts.gateway.completeWithTools(cloudInput, { tools, executor: trackedExecutor });
               route = "cloud";
-              if (withheldFromCloud > 0) notes.push(jobWithheldNote());
             } catch (err) {
               // Skyen er nede (tidsavbrudd, nett, kvote, ikke konfigurert, ubrukelig svar) FØR noe verktøy er utført → kjør på lokal modell (samme sensitivitetsregler, ingen stille skylekkasje) i stedet
               // for en feil. Etter et utført verktøy gjentas aldri jobben (verktøykall kan ha hatt virkning/kost): feilen går videre og jobben feiler ærlig.
@@ -189,13 +193,14 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               // WP-B4 (N1): var det Claude-kreditten som stengte skyruten (gatewayen merker rutefeilen), sier jobben det: omkjøringen under har `paid_models_allowed: false`, tar ingen kredittbeslutning og bærer derfor ingen
               // `claude_budget` selv - uten dette svarte jobben lokalt uten en eneste merknad. Lukkingen er kun kategorier fra gatewayen (aldri fra kontrakten), og den påføres kun når omkjøringen ikke har sin egen.
               const closure = claudeBudgetClosureOf(err);
-              result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+              result = await completeDefault();
               if (closure !== undefined && result.metadata?.["claude_budget"] === undefined) result = { ...result, metadata: { ...result.metadata, claude_budget: closure } };
             }
           }
         } else {
-          result = await opts.gateway.completeWithTools(meshInput, { tools, executor });
+          result = await completeDefault();
         }
+        if (withheldFromCloud > 0) notes.push(jobWithheldNote());
         // Observerbarhet: workeren logget tidligere ingenting om en jobbs modellrute (NAS-test 4 kunne ikke se hvilken modell som kjørte).
         console.log(JSON.stringify({ msg: "d449_job_tool_route", task_id: task.task_id, route, provider: result.provider, model: result.model }));
       } else {

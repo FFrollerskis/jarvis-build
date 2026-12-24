@@ -311,11 +311,13 @@ describe("D-449: verktøyresultater til skymodellen skjermes (revisjonsfunn: min
     item("tekst1", { content: "Tobias har fått en ny diagnose" })
   ];
   const memoryResult = () => ({ source: "memory.search", output: memoryOutput });
-  /** Gatewayen kaller executoren slik modellen ville gjort; vi returnerer det modellen (skyen) faktisk får se. */
+  /** Gatewayen kaller executoren slik modellen ville gjort; vi returnerer det modellen (skyen) faktisk får se. Kallet stemples av modellen som betjener runden, slik adapterne gjør. */
   const askMemory: Behaviour = async (call) => {
-    const seen = await call.executor.execute(memoryCall, { idempotency_key: "m-k1" } as never);
+    const provider = call.input.providerPreference ? "anthropic" : "gemma_local";
+    const model = call.input.providerPreference ? "claude-sonnet-5-5" : "llama3.1:8b";
+    const seen = await call.executor.execute({ ...memoryCall, provider, model }, { idempotency_key: "m-k1" } as never);
     seenByModel.push(seen);
-    return okResult(call.input.providerPreference ? "anthropic" : "gemma_local", call.input.providerPreference ? "claude-sonnet-5-5" : "llama3.1:8b");
+    return okResult(provider, model);
   };
   let seenByModel: ToolResultMessage[] = [];
   const idsOf = (out: unknown): string[] => ((out as { results?: Array<{ memory_item_id: string }> }).results ?? (out as Array<{ memory_item_id: string }>)).map((i) => i.memory_item_id);
