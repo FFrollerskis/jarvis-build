@@ -562,6 +562,9 @@ export const SERVICE_ENV = {
     "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE",
     // WP-D1 (UA-2): konfigurerte kunnskapskilder (dvale uten), allowlistede basemapper for filsystemkilder og det valgfrie modellassisterte entitetspasset (AV som standard).
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
+    // WP-UA2a: synk-tilstand for kunnskapskilder (kun worker). `JARVIS_KNOWLEDGE_SYNC_STATE` er bryteren (AV som standard; kun eksakt `on` slår på; alt annet = AV og synken er byte-lik før pakken); `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` er hvor ofte
+    // en FULL innholdslesing tvinges mens tilstanden er på (heltall 1..8784, standard 168). Ingen hemmeligheter. Se docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md.
+    "JARVIS_KNOWLEDGE_SYNC_STATE", "JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS",
     // WP-OPS2a (K3): ekstern dead man's switch for VAKTHUNDEN - worker pinger eierens EGEN monitor kun mens siste fullførte vakthund-tikk er ferskt og databasen svarer (stillhet = alarm). AV uten URL. Worker-only
     // (vakthunden kjører kun i worker; api har sin egen JARVIS_UPTIME_HEARTBEAT_URL). URL-en er en kapabilitet (nøkkelen står ofte i stien) og logges aldri. Se docs/runbooks/WPOPS2A_WATCHDOG.md.
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC",

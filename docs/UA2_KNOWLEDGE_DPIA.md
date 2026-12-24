@@ -190,3 +190,28 @@ Tiltak som er lagt til etter gjennomgangen og som berører personvern (detaljer 
 - OCR av vedlegg rutes minst `PRIVATE` og `SECRET_RESTRICTED` for helse-rommet/`special`-kilder (tidligere kunne et vedleggsbilde gå til en delt/gratis sky før kildens policy ble anvendt på teksten).
 - Skyskjermen klassifiserer en normalisert utgave av teksten (usynlige tegn, bredformat, spredte bokstaver); mønsterbasert, ikke en garanti - homoglyfer og andre språk enn norsk/engelsk dekkes ikke.
 - Tomme eller utilgjengelige kilderøtter fører ikke til tombstoning av eksisterende dokumenter.
+
+## Tillegg 2026-12 (WP-UA2a): synk-tilstand, kildeversjon, sjekkpunkt og inkrementell listing
+
+Detaljer og aktivering: [WPUA2_KNOWLEDGE_INTAKE.md](runbooks/WPUA2_KNOWLEDGE_INTAKE.md). Alt under er AV som standard (`JARVIS_KNOWLEDGE_SYNC_STATE`); med flagget AV er synken byte-lik før tillegget og ingen av de nye feltene leses eller skrives.
+
+### Nye datakategorier (alle i Postgres, tenant- og romskopet med FORCE RLS; med i `docs/security/PROCESSING_INVENTORY.md`)
+
+- `knowledge_sync_state` (migrasjon 310): per (tenant, rom, kildetype, kildeinstans) en listingmarkør (ugjennomsiktig, høyst 2048 tegn, hemmelighetsskannet før lagring), tidspunkter for siste synk og siste fulle innholdslesing, en generasjonsteller,
+  en kort ugyldig-årsak, og et sjekkpunkt for e-postinntak (avtrykk av meldingslisten som 16 bokstaver og neste del; ikke reverserbart til en melding-id). **Aldri innhold.** Kildeinstans-id kan bære en kontoetikett, samme klasse som i `knowledge_documents`.
+- `knowledge_documents.source_version` (ny kolonne, høyst 256 tegn): kildens egen endringsmarkør (Drive: endringstidspunkt, størrelse, MIME; filsystem/Obsidian: størrelse og mtime; e-postvedlegg: vedleggs-id, størrelse, sideantall). Metadata om eierens egne filer og vedlegg, ikke innhold; hemmelighetsskannet før lagring.
+
+### Hva som endres i dataflyten
+
+- **Ingen nye mottakere, ingen nye tredjepartsflyter og ingen ny modellbruk.** Formålet er kun å unngå unødvendig re-lesing (færre Drive-lesinger, vedleggsnedlastinger og OCR-kall av andres innhold: dataminimering). Grunnlag og formål som for kildene ellers.
+- **Oppbevaring og sletting:** tilstanden følger kildeinstansen og slettes av erasure for tenant, rom og kildeinstans (`d395-erasure-coverage`). Den er avledet og IKKE med i backup Tier-1; etter restore leses alt på nytt. Et slettet (erasure) dokument gjenoppstår ikke: sletteavtrykk vurderes uansett, også for «uendret»-svar.
+- **OCR-sensitivitet utledes nå av det FAKTISKE rommet** (helse-rom og `special`-kilder: kun lokal modell). Tidligere brukte e-posthåndteren alltid standard `PRIVATE`; feilen var latent (kun `personal` er registrert).
+- **Logger:** aldri markørverdi, versjonsmarkør, meldings-id eller filnavn (kun tall og korte hash-referanser).
+- **Delta (kun mekanismen, ingen ekte kilde):** et delta tombstoner aldri ved fravær; kun eksplisitt rapporterte slettinger og poster tjenesten selv dropper (oppbevaringsfrist, sensitivitetstak) fjernes, skopet til kildens egen identitet. En utløpt markør gir ingen tombstone.
+
+### Gjenstående risiko (ærlig)
+
+1. Endringsmarkørene er leverandør- eller filsystemstyrte og ikke verifisert å endres ved ENHVER innholdsendring; en tvungen full lesing (standard hver 168. time) avgrenser, men fjerner ikke, hvor lenge utdatert innhold kan stå.
+2. Leverandørenes delta-API-er er ikke verifisert (`NOT VERIFIED`); ingen ekte kilde har delta-listing.
+3. `policyFor` for e-posthåndteren (kildens sensitivitetsgulv/-tak og oppbevaring) er ikke koblet (DORMANT); i dag finnes kun én e-postinstans i `personal`.
+4. Ingen ekte NAS-/Drive-/e-postkjøring er gjort (`NOT VERIFIED`).

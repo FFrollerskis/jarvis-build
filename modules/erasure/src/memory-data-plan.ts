@@ -27,6 +27,8 @@ export const ERASURE_CATALOGUE_VERSION = 1;
 export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   "embeddings", "memory_vectors", "knowledge_embeddings", "memory_links", "memory_item_entities", "entities", "relations", "memory_versions", "summaries", "memory_profiles",
   "knowledge_links", "knowledge_entities", "claim_evidence", "claim_verifications",
+  // WP-UA2a (310): synk-tilstanden er avledet av kildene (markør, målepunkt, sjekkpunkt) og bærer aldri innhold.
+  "knowledge_sync_state",
   // WP-EX0b (migrasjon 190): claim- og kilde-projeksjonene er rene funksjoner av versjonens kanoniske tekst (`expert_versions.canonical_json`) og slettes sammen med den.
   "expert_claims", "expert_sources"
 ]);
