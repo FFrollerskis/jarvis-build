@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp } from "node:fs/promises";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -8,11 +9,11 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { createPool, runMigrations } from "@jarvis/core";
+import { createPool, runMigrations, type SignalDrainProc } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type GatewayOptions, type JobRelayJob } from "@jarvis/model-gateway";
 import { AnthropicAdapter } from "@jarvis/provider-adapters";
-import { JobModelRelay, createJobModelRelayFromEnv, jobModelRelayConfigFromEnv, type JobModelRelayConfig, type JobModelRelayDeps } from "../src/job-model-relay.ts";
+import { JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS, JobModelRelay, createJobModelRelayFromEnv, installJobModelRelayDrain, jobModelRelayConfigFromEnv, type JobModelRelayConfig, type JobModelRelayDeps } from "../src/job-model-relay.ts";
 
 /**
  * WP-SECFIX7 (M1-M4): reléets HTTP-lytter med ekte ModelGateway, ekte Postgres og en falsk leverandør på loopback. Ingen ekte nøkkel: verdien settes sammen ved kjøring og sjekkes kun mot den falske leverandøren.
@@ -410,6 +411,124 @@ describe("POST /v1/messages", () => {
     expect([fifth.status, errorOf(fifth).message]).toEqual([429, "jarvis_relay:too_many_in_flight"]);
     await t.close();
     await Promise.all(pending);
+  });
+});
+
+describe("nedstenging (SIGTERM)", () => {
+  const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const running = (r: Rig): number => [...r.relay["grants"].values()].reduce((sum, grant) => sum + grant.running.size, 0);
+  const settledWithin = (work: Promise<unknown>, ms: number): Promise<boolean> => Promise.race([work.then(() => true), pause(ms).then(() => false)]);
+  /** Holder den FØRSTE bokføringen igjen til `release()` kalles. */
+  function holdFirstBooking(r: Rig): { holding: () => boolean; release: () => void } {
+    const original = r.gateway["recordCost"].bind(r.gateway);
+    let held = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    r.gateway["recordCost"] = async (...args: Parameters<typeof original>) => {
+      if (!held) {
+        held = true;
+        await gate;
+      }
+      return original(...args);
+    };
+    return { holding: () => held, release };
+  }
+
+  it("alle kall avbrytes samtidig, en opplasting som henger ventes ikke på, ingen ny billett, og alt er bokført og revidert når shutdown() er ferdig", async () => {
+    let closed = 0;
+    respond = (res) => { hanging(res); res.on("close", () => { closed += 1; }); };
+    const r = await rig();
+    const a = await openTicket(r);
+    const b = await openTicket(r);
+    const answers = [a, b].map((t) => call(r.port, messages(t.ticket)).catch(() => undefined));
+    await waitFor(() => seen.length === 2);
+    // En jobb som erklærer en kropp den aldri sender ferdig.
+    const stuck = connect(r.port, "127.0.0.1", () => stuck.write(`POST /v1/messages HTTP/1.1\r\nhost: x\r\nx-api-key: ${a.ticket}\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{"model"`));
+    stuck.on("error", () => undefined);
+    await waitFor(() => running(r) === 3);
+    const booking = holdFirstBooking(r);
+    const started = Date.now();
+    const shutdown = r.relay.shutdown();
+    // Begge leverandørkallene stenges med en gang, også mens den ene bokføringen henger.
+    await waitFor(() => closed === 2);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await expect(openTicket(r)).rejects.toThrow("job_model_relay_refused:shutting_down");
+    expect(await settledWithin(shutdown, 100)).toBe(false);
+    booking.release();
+    expect(await settledWithin(shutdown, 2_000)).toBe(true);
+    for (const t of [a, b]) {
+      expect(await costRows(t.task)).toMatchObject([{ success: false }]);
+      expect((await audits(t.task))[0].payload).toMatchObject({ calls: 1, aborted: { client_gone: 1 } });
+    }
+    stuck.destroy();
+    await Promise.all(answers);
+  });
+
+  it("jobbens egen close() og nedstengingen deler lukkingen: shutdown() venter til kallet er bokført, og det skrives én revisjonsrad", async () => {
+    respond = hanging;
+    const r = await rig();
+    const t = await openTicket(r);
+    const pending = call(r.port, messages(t.ticket)).catch(() => undefined);
+    await waitFor(() => seen.length === 1);
+    const booking = holdFirstBooking(r);
+    const closing = t.close();
+    await waitFor(booking.holding);
+    const shutdown = r.relay.shutdown();
+    expect(await settledWithin(shutdown, 200)).toBe(false);
+    booking.release();
+    await Promise.all([closing, shutdown, pending]);
+    expect((await audits(t.task)).map((row) => row.payload.calls)).toEqual([1]);
+    expect((await costRows(t.task)).length).toBe(1);
+  });
+
+  it("en billett som holdt på å bli utstedt da nedstengingen begynte utstedes aldri", async () => {
+    const r = await rig();
+    const original = r.gateway.planJobModel.bind(r.gateway);
+    let planning = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    r.gateway.planJobModel = async (...args) => {
+      planning = true;
+      await gate;
+      return original(...args);
+    };
+    const opening = openTicket(r).then(() => "utstedt", (err: Error) => err.message);
+    await waitFor(() => planning);
+    await r.relay.shutdown();
+    release();
+    expect(await opening).toBe("job_model_relay_refused:shutting_down");
+    expect(r.relay["grants"].size).toBe(0);
+  });
+
+  function fakeProcess(order: string[]): SignalDrainProc & EventEmitter {
+    const proc = new EventEmitter() as SignalDrainProc & EventEmitter;
+    Object.assign(proc, { pid: 4242, kill: (_pid: number, signal: string) => { order.push(`kill:${signal}`); return true; }, exit: () => undefined });
+    return proc;
+  }
+
+  it("SIGTERM: jobbkøen stoppes først, reléet lukkes, og først så sendes signalet videre", async () => {
+    const order: string[] = [];
+    const proc = fakeProcess(order);
+    let release!: () => void;
+    const closing = new Promise<void>((resolve) => { release = resolve; });
+    installJobModelRelayDrain({ shutdown: async () => { order.push("shutdown"); await closing; order.push("closed"); } }, { proc, stopClaiming: () => order.push("stopClaiming") });
+    proc.emit("SIGTERM");
+    await pause(50);
+    expect(order).toEqual(["stopClaiming", "shutdown"]);
+    release();
+    await waitFor(() => order.length === 4);
+    expect(order).toEqual(["stopClaiming", "shutdown", "closed", "kill:SIGTERM"]);
+  });
+
+  it("en nedstenging som henger holder ikke prosessen fanget: signalet sendes videre ved fristen, som er godt innenfor dockers stopp-frist", async () => {
+    // Fristen pluss koordinatorens reserve (1,5 s) må være under de 10 sekundene docker venter.
+    expect(JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS + 1_500).toBeLessThan(10_000);
+    const order: string[] = [];
+    const proc = fakeProcess(order);
+    installJobModelRelayDrain({ shutdown: () => new Promise<void>(() => undefined) }, { proc, deadlineMs: 50 });
+    proc.emit("SIGTERM");
+    await waitFor(() => order.length === 1);
+    expect(order).toEqual(["kill:SIGTERM"]);
   });
 });
 

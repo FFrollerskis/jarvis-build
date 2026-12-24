@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { registerSignalDrain, withTenantTransaction, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
   JOB_RELAY_DEFAULT_MAX_CALLS, JOB_RELAY_DEFAULT_MODEL, JOB_RELAY_PROVIDER, type JobRelayGuards, type JobRelayJob, type ModelGateway, type PricingTable
 } from "@jarvis/model-gateway";
@@ -26,6 +26,9 @@ export const JOB_MODEL_RELAY_MAX_IN_FLIGHT = 4;
 export const JOB_MODEL_RELAY_MAX_BODY_BYTES = 8 * 1024 * 1024;
 const DRAIN_TIMEOUT_MS = 60_000;
 const CLOSE_WAIT_MS = 10_000;
+/** Ved nedstenging: ventetid på pågående kall (bokføring og revisjon), og fristen i den delte SIGTERM-koordinatoren - begge godt under dockers stopp-frist på 10 s. */
+const SHUTDOWN_CLOSE_WAIT_MS = 5_000;
+export const JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS = 7_000;
 const MODEL_ID = /^[a-z0-9][a-z0-9.-]{0,80}$/;
 const JSON_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 const CONTENT_LENGTH = /^(?:0|[1-9][0-9]{0,8})$/;
@@ -85,6 +88,8 @@ interface Grant {
   expiresAt: number;
   running: Map<AbortController, Promise<void>>;
   counters: { calls: number; cost_ore: number; refused: Record<string, number>; aborted: Record<string, number>; betas_dropped: number };
+  /** Satt når lukkingen er i gang: billetten virker ikke lenger, og alle lukkere venter på det samme. */
+  closing?: Promise<void>;
 }
 
 const digest = (ticket: string): string => createHash("sha256").update(ticket, "utf8").digest("hex");
@@ -100,22 +105,28 @@ function errorTypeFor(status: number): string {
   return status >= 500 ? "api_error" : "invalid_request_error";
 }
 
-function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
+/** Kroppen, eller `null` (for stor, avbrutt eller brutt). Avbrytes signalet mens den leses, slutter lesingen med en gang: en klient som henger kan aldri forsinke lukkingen. */
+function readBody(req: IncomingMessage, limit: number, signal: AbortSignal): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    const stop = (): void => {
+      resolve(null);
+      req.destroy();
+    };
+    const done = (value: Buffer | null): void => {
+      signal.removeEventListener("abort", stop);
+      resolve(value);
+    };
+    signal.addEventListener("abort", stop, { once: true });
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > limit) {
-        resolve(null);
-        req.destroy();
-        return;
-      }
+      if (size > limit) return stop();
       chunks.push(chunk);
     });
-    req.once("end", () => resolve(Buffer.concat(chunks)));
-    req.once("error", () => resolve(null));
-    req.once("close", () => resolve(null));
+    req.once("end", () => done(Buffer.concat(chunks)));
+    req.once("error", () => done(null));
+    req.once("close", () => done(null));
   });
 }
 
@@ -123,6 +134,7 @@ export class JobModelRelay implements CodingModelRelay {
   readonly server: Server;
   private readonly grants = new Map<string, Grant>();
   private readonly guards: JobRelayGuards;
+  private stopping = false;
 
   constructor(private readonly deps: JobModelRelayDeps) {
     this.guards = {
@@ -162,10 +174,13 @@ export class JobModelRelay implements CodingModelRelay {
     });
   }
 
+  /** Nedstenging (SIGTERM): ingen nye billetter eller kall, alle pågående kall avbrytes og bokføres PARALLELT, revisjonsradene skrives, og så lukkes lytteren. */
   async shutdown(): Promise<void> {
-    for (const key of [...this.grants.keys()]) await this.closeGrant(key);
+    this.stopping = true;
+    const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
+    await Promise.all([...this.grants.keys()].map((key) => this.closeGrant(key, SHUTDOWN_CLOSE_WAIT_MS)));
     this.server.closeAllConnections();
-    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+    await closed;
   }
 
   async open(input: { task_id: string; identity: IdentityContext; budget_ore: number }): Promise<CodingModelRelaySession> {
@@ -183,6 +198,8 @@ export class JobModelRelay implements CodingModelRelay {
       this.log("refused", plan.reason, input.task_id);
       throw new Error(`job_model_relay_refused:${plan.reason}`);
     }
+    // Nedstengingen kan ha begynt mens portene ble sjekket: en billett utstedt nå ville aldri blitt lukket.
+    if (this.stopping) throw new Error("job_model_relay_refused:shutting_down");
     const ticket = `jrt_${randomBytes(32).toString("base64url")}`;
     const key = digest(ticket);
     this.grants.set(key, {
@@ -192,15 +209,19 @@ export class JobModelRelay implements CodingModelRelay {
     return { ticket, model: plan.model, close: () => this.closeGrant(key) };
   }
 
-  /** Idempotent og kaster aldri: billetten slutter å virke, pågående kall avbrytes, og tellerne revideres. */
-  private async closeGrant(key: string): Promise<void> {
+  /** Idempotent og kaster aldri: billetten slutter å virke, pågående kall avbrytes, og tellerne revideres. Alle lukkere av samme billett venter på det samme. */
+  private closeGrant(key: string, waitMs: number = CLOSE_WAIT_MS): Promise<void> {
     const grant = this.grants.get(key);
-    if (grant === undefined) return;
-    this.grants.delete(key);
+    if (grant === undefined) return Promise.resolve();
+    grant.closing ??= this.finishGrant(key, grant, waitMs);
+    return grant.closing;
+  }
+
+  private async finishGrant(key: string, grant: Grant, waitMs: number): Promise<void> {
     const running = [...grant.running.values()];
     for (const controller of grant.running.keys()) controller.abort();
     if (running.length > 0) {
-      const waited = AbortSignal.timeout(CLOSE_WAIT_MS);
+      const waited = AbortSignal.timeout(waitMs);
       await Promise.race([Promise.allSettled(running), once(waited, "abort")]);
     }
     try {
@@ -215,12 +236,14 @@ export class JobModelRelay implements CodingModelRelay {
     } catch {
       this.log("failed", "audit_write_failed", grant.job.task_id);
     }
+    // Sist: en nedstenging venter på alle billetter som fortsatt står her, også de som alt er i ferd med å lukkes.
+    this.grants.delete(key);
   }
 
   private grantFor(presented: string | string[] | undefined): Grant | undefined {
     if (typeof presented !== "string" || !MODEL_RELAY_TICKET_PATTERN.test(presented)) return undefined;
     const grant = this.grants.get(digest(presented));
-    return grant !== undefined && grant.expiresAt > this.now() ? grant : undefined;
+    return grant !== undefined && grant.closing === undefined && grant.expiresAt > this.now() ? grant : undefined;
   }
 
   private log(event: string, reason: string, taskId?: string): void {
@@ -278,7 +301,7 @@ export class JobModelRelay implements CodingModelRelay {
   }
 
   private async forward(req: IncomingMessage, res: ServerResponse, grant: Grant, signal: AbortSignal): Promise<void> {
-    const raw = await readBody(req, JOB_MODEL_RELAY_MAX_BODY_BYTES);
+    const raw = await readBody(req, JOB_MODEL_RELAY_MAX_BODY_BYTES, signal);
     if (raw === null) {
       res.destroy();
       return;
@@ -342,6 +365,24 @@ export class JobModelRelay implements CodingModelRelay {
     if (broken || !settlement.complete) res.destroy();
     else res.end();
   }
+}
+
+/**
+ * SIGTERM/SIGINT (docker stop, ny utrulling): reléet lukkes i den DELTE nedstengingskoordinatoren før prosessen avsluttes. `stopClaiming` kalles først: en ny jobb ville bare blitt avvist (og brukt et forsøk).
+ * Returnerer en funksjon som melder det av igjen (tester).
+ */
+export function installJobModelRelayDrain(relay: Pick<JobModelRelay, "shutdown">, options: { stopClaiming?: () => void; proc?: SignalDrainProc; deadlineMs?: number } = {}): () => void {
+  return registerSignalDrain(
+    {
+      name: "job_model_relay",
+      drain: () => {
+        options.stopClaiming?.();
+        return relay.shutdown();
+      },
+      deadlineMs: options.deadlineMs ?? JOB_MODEL_RELAY_SHUTDOWN_DEADLINE_MS
+    },
+    options.proc !== undefined ? { proc: options.proc } : {}
+  );
 }
 
 /** Worker-oppstarten: `undefined` når bryteren er av; ellers et relé som LYTTER. Kaster på ugyldig konfigurasjon eller opptatt port. */

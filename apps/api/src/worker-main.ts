@@ -52,7 +52,7 @@ import { createClassCWiring } from "./class-c-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
-import { createJobModelRelayFromEnv } from "./job-model-relay.ts";
+import { createJobModelRelayFromEnv, installJobModelRelayDrain } from "./job-model-relay.ts";
 import {
   AnthropicAdapter,
   GemmaHostedAdapter,
@@ -749,6 +749,8 @@ try {
 } catch (err) {
   failStartup(err);
 }
+// SIGTERM (docker stop): pågående modellkall avbrytes og bokføres, og revisjonsradene skrives, før prosessen er ute.
+if (jobModelRelay) installJobModelRelayDrain(jobModelRelay, { stopClaiming: () => worker.stopClaiming() });
 
 // D-449 (Q-50, eierens ja 2026-10-08): delegerte bakgrunnsjobber med verktøy bruker SAMME skyrute og dagstak som chattens verktøyturer (D-431/D-432). NAS-test 4: en 8B-modell
 // bruker verktøy upålitelig (GitHub 404). Rute og tak leses fra samme miljøvariabler som api (`MODEL_ENV` gir dem også til worker-containeren). Økonomi/helse/hemmeligheter forblir lokale.

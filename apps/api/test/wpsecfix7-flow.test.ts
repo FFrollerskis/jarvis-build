@@ -58,6 +58,7 @@ let brakeMarker = "";
 const vendorCalls: VendorCall[] = [];
 const proxyEvents: ProxyEvent[] = [];
 let afterVendorCall: (() => Promise<void>) | undefined;
+let vendorHang = false;
 
 const frame = (event: Record<string, unknown> & { type: string }) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 const REPLY = [
@@ -222,6 +223,8 @@ beforeAll(async () => {
     req.on("end", () => {
       vendorCalls.push({ url: req.url ?? "", headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown> });
       res.writeHead(200, { "content-type": "text/event-stream", "request-id": "req_flyt" });
+      // «Heng»: kun starten av strømmen sendes, og forbindelsen holdes åpen til noen bryter den.
+      if (vendorHang) return void res.write(REPLY.slice(0, REPLY.indexOf("\n\n") + 2));
       res.end(REPLY, () => void afterVendorCall?.());
     });
   });
@@ -392,6 +395,41 @@ describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-pr
     expect(workerLog).not.toMatch(/jrt_[A-Za-z0-9_-]{43}/);
     expect(worker.exitCode).toBeNull();
   });
+
+  // Stopper worker-prosessen: må komme etter alle testene som bruker den.
+  it("SIGTERM (docker stop) mens et modellkall pågår: kallet avbrytes, reservasjonen bokføres, revisjonsraden skrives, og prosessen er ute innen dockers frist", async () => {
+    const contract = job("heng til SIGTERM", 1_000);
+    const before = vendorCalls.length;
+    vendorHang = true;
+    try {
+      await queue.enqueue(TENANT, contract);
+      for (let i = 0; i < 1_200 && vendorCalls.length === before; i += 1) await new Promise((r) => setTimeout(r, 100));
+      expect(vendorCalls).toHaveLength(before + 1);
+      // Ingenting er bokført mens kallet pågår: alt under må komme av nedstengingen.
+      expect((await admin.query("SELECT 1 FROM cost_events WHERE task_id = $1", [contract.task_id])).rows).toEqual([]);
+      const proc = worker;
+      const started = Date.now();
+      const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => proc.once("exit", (code, signal) => done({ code, signal })));
+      const hard = setTimeout(() => proc.kill("SIGKILL"), 20_000);
+      proc.kill("SIGTERM");
+      const ended = await exit;
+      clearTimeout(hard);
+      // Signalet sendes på nytt når alt er skrevet (standard avslutning), godt under dockers stopp-frist på 10 s.
+      expect(ended.signal === "SIGTERM" || ended.code === 143).toBe(true);
+      expect(Date.now() - started).toBeLessThan(9_000);
+    } finally {
+      vendorHang = false;
+      // Oppgaven står ellers som «running» og kan hentes på nytt av neste worker.
+      await admin.query("UPDATE tasks SET status = 'cancelled' WHERE task_id = $1", [contract.task_id]);
+    }
+    const costs = (await admin.query("SELECT amount_ore, success, output_tokens FROM cost_events WHERE task_id = $1", [contract.task_id])).rows as Array<{ amount_ore: number; success: boolean }>;
+    expect(costs).toHaveLength(1);
+    expect(costs[0]).toMatchObject({ success: false });
+    expect(costs[0]!.amount_ore).toBeGreaterThanOrEqual(10);
+    const rows = await audit(contract.task_id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload).toMatchObject({ calls: 1, cost_ore: costs[0]!.amount_ore, aborted: { client_gone: 1 } });
+  }, 200_000);
 
   // SIST i filen: den bytter ut worker, vertstjeneste og proxy.
   it("bryteren AV med samme komposisjon: ingen lytter, ingen billett, ingen relé-bokføring - nøkkelen går i jobb-env som før", async () => {
