@@ -49,7 +49,7 @@ export const PINNED_HEALTH: readonly string[] = [
   "Jeg fikk nylig påvist noe", "Jeg fikk nettopp påvist noe", "Jeg fikk endelig påvist noe", "Jeg fikk også påvist noe",
   "Han fikk diagnostisert det", "Han fikk konstatert det",
   "Jeg fikk påvist en skade i kneet",
-  "Diagnostisert med cøliaki i fjor", "Diagnosed with coeliac disease last year", "Tested positive for it yesterday", "Testet positivt på det", "Testet positiv for det",
+  "Diagnostisert med noe sjeldent i fjor", "Diagnosed with coeliac disease last year", "Tested positive for it yesterday", "Testet positivt på det", "Testet positiv for det",
   "Hun har blitt diagnostisert", "Jeg er diagnostisert", "Han ble diagnostisert", "Jeg blei diagnostisert", "Eg vart diagnostisert", "Han var diagnostisert", "Jeg har vorte diagnostisert",
   ...each("§ er diagnostisert", "Jeg, Eg, Hun, Ho, Han, Vi, De, Mamma, Pappa, Mora, Mor, Faren, Far, Kona, Mannen, Sønnen, Datteren, Dattera, Samboeren, Kjæresten, Broren, Søsteren, Søstera, Bestemor, Bestefar, Barnet, Ungen"),
   ...each("Sønnen § er diagnostisert", "min, mi, mitt, mine, hans, hennes"),
@@ -129,6 +129,38 @@ export const PINNED_HEALTH: readonly string[] = [
   "He had a stroke", "He has a seizure", "He is having a heart attack", "She suffered a stroke", "I had a fever",
   "Ask my doctor", "Ask the doctor", "See a doctor", "Doctor's appointment tomorrow", "Doctor’s note attached", "A GP appointment", "My health is bad", "His health is bad", "Her health is bad",
 
+  // runde 2: sammensatte ord og behandlingsord
+  ...note("brystkreft, lungekreften, prostatakreft, hudkreft, føflekkreft, tarmkreft, tykktarmkreft, endetarmkreft, livmorkreft, livmorhalskreft, eggstokkreft, testikkelkreft, leverkreft, nyrekreft"),
+  // tre like konsonanter skrives som to; feilstavingen med tre fanges også
+  ...note("føflekkkreft, eggstokkkreft, magesekkkreft"),
+  ...note("magekreft, magesekkreft, blærekreft, bukspyttkjertelkreft, skjoldbruskkjertelkreft, lymfekreft, lymfekjertelkreft, blodkreft, hjernekreft, beinkreft, halskreft, spiserørkreft, munnkreft"),
+  ...note("livmorkreftene, tarmkreftens, fødselsdepresjonen, nøtteallergien, kjønnssykdommen, sukkersjukdom, sukkersyken, kyssesyke"),
+  ...note("urinveisinfeksjon, lungeinfeksjonen, halsinfeksjon, øreinfeksjon, øyeinfeksjon, bihuleinfeksjon, soppinfeksjon, blodinfeksjon, tarminfeksjon, virusinfeksjon, bakterieinfeksjon, mageinfeksjon"),
+  ...note("beinbrudd, armbrudd, ankelbrudd, hoftebrudd, håndleddsbrudd, håndleddbrudd"),
+  ...note("kneoperasjonen, hofteoperasjon, hjerteoperasjon, ryggoperasjon, bypassoperasjon, keiseroperasjon, kreftoperasjon, blindtarmoperasjon, skulderoperasjon, øyeoperasjon, neseoperasjon, prostataoperasjon"),
+  ...note("strålebehandling, stråleterapi, hormonbehandling, hormonterapi, immunterapi, immunbehandling, hjerteattakk, keisersnittet, dialyse, narkosen, avrusning, deprimert, deprimerte"),
+  ...note("panikkanfall, panikkangst, panikklidelse, søvnapné, søvnproblemer, søvnvansker, blodsukkeret, utbrenthet, mensen, selvmord, selvmordet, selvmordene, laktoseintoleranse, glutenintolerant, cøliaki, diaré, diaréen"),
+  ...note("svimmelhet, halsbrann, forstoppelse, stoffskifte, stoffskiftet, sovetabletten, sovetabletter, cellegiften, p-pille, p-sprøytene, p-stav, p-plaster"),
+  ...note("insomnia, sleep apnea, sleep apnoea, hip replacement, knee surgery, fertility, fertiliteten, cpap, colonoscopy, gastroscopy, endoscopy, bipolar"),
+  ...each("I have a § infection", "sinus, urinary, chest, ear, yeast, bladder, kidney"),
+  ...each("The vet prescribed § something", "me, him, her"),
+  ...each("§ er helt utbrent", "Jeg, Mamma"),
+  ...each("Jeg § utbrent", "var, ble, blei, har blitt, føler meg, føler seg"),
+  ...each("Jeg er § utbrent", "helt, så, litt, ganske, veldig"),
+  ...each("Jeg § kvalme", "har, hadde, får, fikk"),
+  ...each("Jeg har § kvalme", "hatt, litt, så, mye"),
+  ...each("Jeg har brukket §", "armen, beinet, foten, håndleddet, ankelen, ribbeinet, nesen, fingeren, tåa, nakken, hånda"),
+  ...each("Jeg brakk § armen", "begge, min, mi"),
+  ...each("Jeg § en kul i magen", "har, hadde, kjent, kjente, kjenner, fant, oppdaget, fått"),
+  ...each("Jeg har en kul i §", "brystet, brystene, halsen, magen, armhulen, testikkelen, lysken, nakken"),
+  "Jeg har kjent kul på brystet",
+  ...each("Jeg § infeksjon", "har, hadde, fått"),
+  "Jeg har en infeksjon",
+  ...each("Han vil §", "ta livet mitt, ta sitt liv, ta sitt eget liv, ta mitt liv, ta mitt eget liv, ta livet sitt"),
+  ...each("Han § sitt eget liv", "tar, tatt, tok"),
+  ...each("§ skal ha operasjon", "Jeg, Eg, Hun, Ho, Han, Mamma, Pappa"),
+  ...each("Jeg § operasjon", "må ha, skal gjennomgå, skal inn på, skal inn til, skal ha en"),
+
   // sykdomsforkortelser
   ...each("Jeg har §", "MS, KOLS, IBS, IBD, PTSD, OCD, ME, ALS, BPD, PCOS"),
   ...each("§ KOLS", "har, hadde, hatt, fikk, får, fått, fekk, sliter med, slit med, have, has, had, having, with, my, min, mi, mitt, mine"),
@@ -186,7 +218,24 @@ export const PINNED_FINANCE: readonly string[] = [
   "Eg klarer ikkje betale", "Jeg klarer ikke betale",
   "Vi har ikke råd til husleia", "Vi har ikkje råd til husleie", "Ikke råd til regningene", "Ikke råd til strøm", "Ikke råd til strømmen", "Ikke råd til strømregningen", "Ikke råd til mat", "Ikke råd til maten", "Ikke råd til å betale strøm",
   "Vi ligger etter med husleia", "Vi ligger på etterskudd med husleien", "Vi ligger etter med betalingen", "Vi ligger etter med regningene",
-  "Husleia er ikke betalt", "Husleien ikkje betalt"
+  "Husleia er ikke betalt", "Husleien ikkje betalt",
+  // runde 2: økonomiske problemer
+  ...each("§ er helt blakk", "Jeg, Vi, Han"),
+  ...each("Jeg § blakk", "var, blir"),
+  ...each("Jeg er § blakk", "så, litt, ganske, skikkelig"),
+  "Vi er blakke",
+  ...each("Jeg § dårlig råd", "har, hadde"),
+  "Jeg har så dårlig råd", "Jeg har veldig dårlig råd", "Jeg har kjempedårlig råd", "Jeg har dårlig råd til å betale", "Jeg har dårlig råd til mat",
+  ...each("Vi § økonomisk", "sliter, slet, har slitt"),
+  ...each("Vi sliter § økonomisk", "litt, så, mye, veldig"),
+  "Vi får endene til å møtes", "We can't make ends meet", "We struggle making ends meet", "Living paycheck to paycheck",
+  "Vi har overtrukket konto", "Vi har overtrukket min konto", "Vi har overtrukket mi konto", "Vi har overtrukket mitt brukskonto", "Vi har overtrukket brukskontoen", "Overtrekk på konto", "Overtrekk på kontoen",
+  "Regningene hauger seg opp", "Regningene hoper seg opp",
+  // runde 3: krav og terminbeløp
+  ...each("§ krever at vi betaler", "Husbanken, Nav, Skatteetaten, Banken, Kemneren, Inkassoselskapet"),
+  "Banken krever at jeg betaler", "Banken krever at eg betaler", "Banken krever tilbake alt", "Banken krever tilbakebetaling", "Banken krever penger",
+  "I can't keep up with payments", "I am keeping up with the payments", "I can't keep up with my payments", "I can't keep up with our rent payments", "I can't keep up with car payments",
+  "We can't keep up with mortgage payments", "We can't keep up with loan payments"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -223,6 +272,15 @@ export const PINNED_OPEN: readonly string[] = [
   "Time, sa hun, og så snakket vi lenge og vel om alle mulige andre ting som skjedde der forleden på Lovisenberg",
   // «IVF» er også en indekstype i vektorsøk
   "Vi bruker IVF-flat i vektorsøket", "Bytt til IVF pq", "The IVF index is built", "Sett opp IVF-indeks",
+  // runde 2 og 3: avgrensninger
+  "Bekreft", "bekreften", "Bekreftene er lagret", "Kan du bekrefte det?", "Avkreft det", "Avbekreft bestillingen", "Ubekreft status", "Medbekreft valget",
+  "Det er en barnesykdom", "Koden har barnesykdommer", "Vi tar en digital avrusning", "Stolen har brukket beinet", "Han har en kul bil", "Jeg har en kul tatovering på armen", "Filmen var kul",
+  "Lampa er utbrent", "Batteriet er utbrent", "Denne koden gir meg kvalme", "Det tar livet av meg", "Vi har dårlig råd til å feile", "Vi har dårlig råd til å vente", "Han er en blakk hest",
+  "Selskapet har dårlig råd", "Serveren sliter økonomisk", "Banken krever tofaktor", "Banken krever ny avtale", "We can't keep up with the releases",
+  "The circuit uses a bipolar transistor", "Vi bruker en bipolar junction", "The architecture prescribed a queue", "Pipelinen har en infeksjon", "Vi har økonomistyring", "Operasjon Dagsverk starter",
+  "Serveren skal ha operasjon", "Vi skal ha operasjon i Nord",
+  "Det er rent selvmord", "Politisk selvmord", "Kommersielt selvmord", "Karriere-selvmord", "Det er selvmord å gjøre det",
+  "En bipolar transistor", "En bipolar junction", "En bipolar stepper",
   // gjeld
   "Vi skylder ham hjelp i 2025", "Jeg skylder deg en forklaring fra 2019", "Vi skylder dem svar før 2027", "Vi skylder dem et møte etter 2027", "We owe them a reply in 2026", "We owe them a fix since 2025", "We owe them a sequel from 2025",
   "Vi skylder deg tusen takk", "Vi skylder dem en million takk", "Du skylder meg 2 øl", "You owe me 5 minutes", "We owe it to the team", "We owe it to the 2024 team", "Vi skylder på nettverket siden 2023", "Kunden skylder oss en tilbakemelding",

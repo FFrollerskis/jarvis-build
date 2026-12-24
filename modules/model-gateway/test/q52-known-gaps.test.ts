@@ -147,7 +147,8 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
     // «a», «1» og «1.» er enkeltstående ord/tall: et `[a-zæøå]*`- eller `\d+`-mønster uten lookbehind blir kvadratisk på dem.
     for (const unit of [
       "a", "å", "1", "1 ", "1.", "medisin", "betennelse", "skylder ", "skylder a b c d ", "owe 1 000 ", "jeg tar ", "tar 1 mg ", "1 mg ", "sprøyte ", "ta sprøytene ", "på Ullevål ", "på Haukeland time ",
-      "fra Aker ", "har MS ", "MS-en min ", "fikk påvist en ", "jeg er veldig ", "mamma er diagnostisert ", "vondt i ", "har hodepine ", "klarer ikke ", "ikke råd til ", "henvisning til ", "lagt inn på "
+      "fra Aker ", "har MS ", "MS-en min ", "fikk påvist en ", "jeg er veldig ", "mamma er diagnostisert ", "vondt i ", "har hodepine ", "klarer ikke ", "ikke råd til ", "henvisning til ", "lagt inn på ",
+      "kreft", "sykdom ", "infeksjon", "operasjon ", "jeg har brukket ", "ta livet ", "jeg skal ha ", "keep up with ", "banken krever ", "jeg er helt ", "kjempe", "har kul i "
     ]) {
       timed(unit.repeat(Math.ceil(500_000 / unit.length)), unit);
     }
