@@ -1,5 +1,5 @@
 import type { JsonValue } from "@jarvis/contracts";
-import { scanForSecrets } from "@jarvis/core";
+import { applySecretSpans, scanSecretSpans, type SecretSpan } from "@jarvis/core";
 import type { ToolTransport } from "./gateway.ts";
 import { settle } from "./thrown-text.ts";
 
@@ -79,10 +79,40 @@ function mapText(value: JsonValue, leaf: (text: string, freeText: boolean) => st
   return changed ? Object.fromEntries(entries) : value;
 }
 
+/**
+ * To av skannerens funn er bare navnebaserte: `NAVN=verdi`/`NAVN: verdi` («AUTH» treffer «Author») og uttalt passord («passord er …»). I `data` og tilstand, der en markør ødelegger innhold ved en senere skriving, gjelder de
+ * bare når verdien ser ut som en hemmelighet: minst 12 tegn, bokstaver OG sifre/symboler, og ikke e-postadresse, ord/identifikator eller tidspunkt (rene tall har ingen bokstaver). Formbaserte funn og JSON-par er uendret.
+ * Skanneren selv (logger, minne, revisjon) er uendret. PARTIAL: korte eller ordlignende hemmeligheter i ren fritekst redigeres ikke her.
+ */
+const MIN_HEURISTIC_CHARS = 12;
+const HEURISTIC_KINDS: readonly string[] = ["named_secret", "spoken_password"];
+/** Teksten rett foran et `"navn": "verdi"`-funn (også `'…'` og dobbelt-escapet): anførselstegn foran kolon. `NAVN=verdi` har aldri det. */
+const JSON_PAIR_BEFORE = /["'][ \t\r\n]*:[ \t\r\n]*\\?["']$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const WORDLIKE = /^\p{L}+(?:[-_./']\p{L}+)*$/u;
+const TIMESTAMPLIKE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+function looksLikeSecret(found: string): boolean {
+  // Setningstegn etter verdien («… er X.») hører ikke til den.
+  const value = found.replace(/^[([{<]+/, "").replace(/[.,;:)\]}>]+$/, "");
+  return value.length >= MIN_HEURISTIC_CHARS && /\p{L}/u.test(value) && /[^\p{L}\s]/u.test(value) && !EMAIL.test(value) && !WORDLIKE.test(value) && !TIMESTAMPLIKE.test(value);
+}
+
+function keptSpan(text: string, span: SecretSpan): boolean {
+  if (!HEURISTIC_KINDS.includes(span.kind)) return true;
+  if (span.kind === "named_secret" && JSON_PAIR_BEFORE.test(text.slice(Math.max(0, span.start - 16), span.start))) return true;
+  return looksLikeSecret(text.slice(span.start, span.end));
+}
+
+function redactText(text: string): string {
+  const spans = scanSecretSpans(text).filter((span) => keptSpan(text, span));
+  return spans.length === 0 ? text : applySecretSpans(text, spans).text;
+}
+
 /** Fritekstfeltene gjennom den felles hemmelighetsskanneren (tekst uten funn er uendret). */
 export function redactFreeText<T extends JsonValue | undefined>(value: T): T {
   if (value === undefined) return value;
-  return mapText(value, (text, freeText) => (freeText ? scanForSecrets(text).text : text), (name) => name, false, 0) as T;
+  return mapText(value, (text, freeText) => (freeText ? redactText(text) : text), (name) => name, false, 0) as T;
 }
 
 /** Sann når verdien inneholder en redigeringsmarkør (eller ikke lar seg lese): da er den ikke den ekte verdien og skrives aldri tilbake. */

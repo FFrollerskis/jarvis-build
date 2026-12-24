@@ -17,6 +17,8 @@ export * from "./finance-withheld.ts";
 export * from "./transport-errors.ts";
 // WP-SECFIX12 (R4): gjenoppretting må kunne kjenne igjen et redigert øyeblikksbilde. Verdi-redigeringen av transporten er intern for gatewayen.
 export { containsRedactionMarker } from "./credential-redaction.ts";
+// WP-SECFIX12 (fiksrunde 1): hvilke handlinger som overskriver innhold (markør i parametrene avslås); brukes av vakttesten over alle registrerte handlinger.
+export { REDACTION_WRITEBACK_REASON, overwritesExistingContent } from "./overwrite-actions.ts";
 export * from "./policy-denied.ts";
 export * from "./after-accepted-mutation.ts";
 export * from "./class-d-pipeline.ts";

@@ -11,6 +11,7 @@ import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type Cla
 import { isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
 import { failureHealth } from "./failure-health.ts";
 import { credentialLiterals, guardTransport, redactFreeText } from "./credential-redaction.ts";
+import { REDACTION_WRITEBACK_REASON, carriesRedactionMarker, overwritesExistingContent } from "./overwrite-actions.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
 import { errorText, NON_ERROR_THROWN, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
@@ -1093,6 +1094,10 @@ export class ToolGateway {
       if (!paramDecision.allowed) {
         return deny(paramDecision.reason);
       }
+    }
+    // WP-SECFIX12 (fiksrunde 1): en markør i parametrene til en handling som overskriver innhold ville erstattet originalen leseren bare fikk se redigert. Avslås etter policy og før forhåndssjekk, reservasjon og mutasjon.
+    if (definition.capability_class !== "A" && overwritesExistingContent(request.tool_id, request.action, request.parameters) && carriesRedactionMarker(request.parameters)) {
+      return deny(REDACTION_WRITEBACK_REASON);
     }
     // Del 3 (JARVIS-013/043): klasse D-pipelinen er en HARD port i produksjon (påslått i api og worker).
     const classDGoverned = this.classDPipeline?.enforce === true && definition.capability_class === "D" && !isClassDExempt(definition);

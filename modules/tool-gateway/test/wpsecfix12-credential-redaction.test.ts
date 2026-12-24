@@ -11,7 +11,7 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
   ToolGateway, type ClassDNotification, type ClassDNotifier, type ToolDefinition, type ToolGatewayOptions, type ToolTransport
 } from "../src/index.ts";
-import { guardTransport } from "../src/credential-redaction.ts";
+import { guardTransport, redactFreeText } from "../src/credential-redaction.ts";
 
 /**
  * WP-SECFIX12 R4: verdien av connectorens egen credential hører aldri hjemme i noe som lagres, logges, varsles eller returneres, heller ikke når den ikke har en gjenkjennelig form. Fritekstfelter fra leverandøren i `data` redigeres
@@ -239,6 +239,51 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect(audit).not.toContain(SHAPE);
     expect(audit).toContain("secret_redacted");
     expect(leaked(await auditRows(t.tool))).toEqual([]);
+  });
+});
+
+/**
+ * De heuristiske funnene (`NAVN: verdi` og uttalt passord) traff vanlig tekst («AUTH» i «Author»). De gjelder nå bare verdier som ser ut som en hemmelighet: minst 12 tegn, bokstaver og sifre/symboler, ikke e-post, ord eller tall.
+ * Formbaserte funn (tokenformater, private nøkler, JWT, adresser med passord, `Authorization`/cookie, JSON-par) er uendret. Kortere/ordlignende hemmeligheter i ren fritekst redigeres derfor IKKE (`PARTIAL`).
+ */
+describe("R4: heuristiske funn i fritekst", () => {
+  const redact = (text: string): string => (redactFreeText({ body: text }) as { body: string }).body;
+  const SECRET = ["Vinter2026", "Sommer", "99"].join("");
+
+  it.each([
+    "Author: Kristoffer Hansen",
+    "Authors: Ingrid Olsen, Per Nilsen",
+    "Co-authored-by: noreply@example.test",
+    "Authentication: disabled in staging",
+    "Auth: rate-limiting-enabled",
+    "Tokens: 1500000 used this month",
+    "max_tokens: 200000",
+    "token_expires_at: 2026-12-24T10:00:00Z",
+    "Password: required",
+    "Husk passord er viktig",
+    "Authorized by: Kari-Anne Johansen",
+    "Set password: process.env.DB_PASSWORD"
+  ])("vanlig tekst er uendret: %s", (text) => {
+    expect(redact(text)).toBe(text);
+  });
+
+  it.each([
+    [`API_KEY=${SECRET}`, "[REDACTED:named_secret]"],
+    [`client_secret: '${SECRET}'.`, "[REDACTED:named_secret]"],
+    [`Logg inn med passordet mitt er ${SECRET} i morgen`, "[REDACTED:spoken_password]"],
+    [`AUTH_TOKEN=a1!b2!c3!d4!e5`, "[REDACTED:named_secret]"],
+    [`Auth: ${SECRET}!`, "[REDACTED:named_secret]"]
+  ])("en ekte hemmelighet redigeres fortsatt: %s", (text, marker) => {
+    const out = redact(text);
+    expect(out).toContain(marker);
+    expect(out).not.toContain(SECRET);
+  });
+
+  it("formbaserte funn er uendret, også når verdien er kort: JSON-par, tokenformat, adresse med passord, Authorization", () => {
+    expect(redact('{"password":"abc123"}')).toBe('{"password":"[REDACTED:named_secret]"}');
+    expect(redact(`key ${SHAPE}`)).toContain("[REDACTED:github_token]");
+    expect(redact("postgres://jarvis:kort@db.example.test/x")).toBe("postgres://jarvis:[REDACTED:url_credentials]@db.example.test/x");
+    expect(redact("Authorization: Basic abc123")).toContain("[REDACTED:authorization_header]");
   });
 });
 
