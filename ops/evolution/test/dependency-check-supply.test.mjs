@@ -603,6 +603,12 @@ describe("dependency-check: en ny eller omdirigert sporet symlenke krever eieren
     expect(r.out).toContain(`${SUMMARY}docs/l\n`);
   });
 
+  it.each(MODES_ALL)("lenkemål som ikke er gyldig UTF-8 sammenlignes byte for byte, i %s", (_label, committed) => {
+    // To ulike mål som begge blir samme tekst hvis de dekodes som UTF-8: endringen må likevel telle.
+    const r = run(linked(baseFiles(), link("docs/l", Buffer.from([0xff, 0x61]))), link("docs/l", Buffer.from([0xfe, 0x61])), committed);
+    expect([r.code, codesOf(r)]).toEqual([1, ["symlink_changed:docs/l"]]);
+  });
+
   it("ustaget i arbeidstreet: en omdirigert lenke og en sporet fil byttet mot en lenke teller", () => {
     const dir = linked(baseFiles({ "docs/f": "x\n" }), link("docs/l", "a"));
     link("docs/l", "b")(dir);

@@ -293,8 +293,10 @@ describe("compareSupplyFiles: *.gypi", () => {
   it("ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret (også bare CRLF/BOM) er stille", () => {
     const added = compare({}, gypi());
     expect([codes(added), added.findings[0].severity, added.findings[0].path, added.any_change]).toEqual([[`gypi_added:${FILE}`], "owner_review", FILE, true]);
-    const changed = compare(gypi(), gypi("{ }\n"));
-    expect([codes(changed), changed.findings[0].severity]).toEqual([[`gypi_changed:${FILE}`], "owner_review"]);
+    for (const text of ["{ }\n", "{} \n"]) {
+      const changed = compare(gypi(), gypi(text));
+      expect([codes(changed), changed.findings[0].severity]).toEqual([[`gypi_changed:${FILE}`], "owner_review"]);
+    }
     const removed = compare(gypi(), {});
     expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([[`gypi_removed:${FILE}`], "info", true]);
     for (const same of [compare(gypi(), gypi()), compare(gypi("{}\n"), gypi("\uFEFF{}\r\n"))]) expect([codes(same), same.any_change]).toEqual([[], false]);
@@ -316,9 +318,10 @@ describe("compareSupplyFiles: symlenker", () => {
     expect(JSON.stringify([added, changed])).not.toContain("vendor");
   });
 
-  it("stier som ligner prototype-egenskaper og rekkefølge: hver lenke får sitt funn, sortert", () => {
+  it("stier som ligner prototype-egenskaper og rekkefølge: hver lenke får sitt funn, sortert, begge veier", () => {
     const after = Object.fromEntries([["z/l", "a"], ["__proto__", "a"], ["constructor", "a"]]);
     expect(codes(compare({}, at(after)))).toEqual(["symlink_added:__proto__", "symlink_added:constructor", "symlink_added:z/l"]);
+    expect(codes(compare(at(after), {}))).toEqual(["symlink_removed:__proto__", "symlink_removed:constructor", "symlink_removed:z/l"]);
   });
 
   it("lenker under node_modules dekkes av node_modules-avvisningen", () => {
