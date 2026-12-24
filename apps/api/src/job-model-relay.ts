@@ -13,7 +13,7 @@ import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import {
   JOB_RELAY_DEFAULT_MAX_CALLS, JOB_RELAY_DEFAULT_MODEL, JOB_RELAY_PROVIDER, type JobRelayGuards, type JobRelayJob, type ModelGateway, type PricingTable
 } from "@jarvis/model-gateway";
-import { sanitizeRelayBody } from "@jarvis/provider-adapters";
+import { filterRelayBetas, sanitizeRelayBody } from "@jarvis/provider-adapters";
 import { MODEL_RELAY_TICKET_PATTERN, type CodingModelRelay, type CodingModelRelaySession } from "@jarvis/tasks";
 import { readBrakeState, type BrakeReader } from "./kill-switch-brake.ts";
 import { parseDailyCapOre } from "./tool-turn-route.ts";
@@ -84,7 +84,7 @@ interface Grant {
   identity: IdentityContext;
   expiresAt: number;
   running: Map<AbortController, Promise<void>>;
-  counters: { calls: number; cost_ore: number; refused: Record<string, number>; aborted: Record<string, number> };
+  counters: { calls: number; cost_ore: number; refused: Record<string, number>; aborted: Record<string, number>; betas_dropped: number };
 }
 
 const digest = (ticket: string): string => createHash("sha256").update(ticket, "utf8").digest("hex");
@@ -187,7 +187,7 @@ export class JobModelRelay implements CodingModelRelay {
     const key = digest(ticket);
     this.grants.set(key, {
       job, model: plan.model, identity, expiresAt: this.now() + JOB_MODEL_RELAY_TICKET_TTL_MS, running: new Map(),
-      counters: { calls: 0, cost_ore: 0, refused: {}, aborted: {} }
+      counters: { calls: 0, cost_ore: 0, refused: {}, aborted: {}, betas_dropped: 0 }
     });
     return { ticket, model: plan.model, close: () => this.closeGrant(key) };
   }
@@ -207,7 +207,10 @@ export class JobModelRelay implements CodingModelRelay {
       await withTenantTransaction(this.deps.pool, grant.identity.tenant_id, (client) =>
         writeAudit(client, grant.identity, {
           type: "coding.model_relay", task_id: grant.job.task_id,
-          payload: { model: grant.model, budget_ore: grant.job.budget_ore, calls: grant.counters.calls, cost_ore: grant.counters.cost_ore, refused: grant.counters.refused, aborted: grant.counters.aborted }
+          payload: {
+            model: grant.model, budget_ore: grant.job.budget_ore, calls: grant.counters.calls, cost_ore: grant.counters.cost_ore, refused: grant.counters.refused, aborted: grant.counters.aborted,
+            betas_dropped: grant.counters.betas_dropped
+          }
         }));
     } catch {
       this.log("failed", "audit_write_failed", grant.job.task_id);
@@ -293,7 +296,7 @@ export class JobModelRelay implements CodingModelRelay {
       return typeof value === "string" ? value : undefined;
     };
     const version = header("anthropic-version");
-    const beta = header("anthropic-beta");
+    const betas = filterRelayBetas(header("anthropic-beta"));
     const accept = header("accept");
     // Billetten kan være trukket tilbake mens kroppen ble lest.
     if (signal.aborted) {
@@ -301,10 +304,11 @@ export class JobModelRelay implements CodingModelRelay {
       return;
     }
     grant.counters.calls += 1;
+    grant.counters.betas_dropped += betas.dropped;
     const reply = await this.deps.gateway.relayJobCall(grant.job, grant.model, {
       request: sanitized.value, signal,
       ...(version !== undefined ? { anthropicVersion: version } : {}),
-      ...(beta !== undefined ? { anthropicBeta: beta } : {}),
+      ...(betas.value !== undefined ? { anthropicBeta: betas.value } : {}),
       ...(accept !== undefined ? { accept } : {})
     }, this.guards);
     if (reply.kind === "refused") {

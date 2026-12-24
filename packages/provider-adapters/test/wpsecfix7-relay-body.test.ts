@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createRelayUsageMeter, sanitizeRelayBody } from "../src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import { AnthropicAdapter, createRelayUsageMeter, filterRelayBetas, RELAY_BETA_ALLOWLIST, sanitizeRelayBody } from "../src/index.ts";
 
 /** Formen Claude Code (CLI 2.1.357, `--bare -p`) sendte mot en lokal prøveleverandør: samme nøkler, egne verdier. */
 const cliRequest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -150,6 +150,51 @@ describe("sanitizeRelayBody: nekter alt som lar leverandøren gjøre noe for job
     let content: unknown = [{ type: "text", text: "x" }];
     for (let i = 0; i < 20_000; i += 1) content = [{ type: "tool_result", tool_use_id: "t", content }];
     expect(reason(cliRequest({ messages: [{ role: "user", content }] }))).not.toBe("ok");
+  });
+});
+
+/** De åtte navnene Claude Code (2.1.286 og 2.1.357) sendte mot en lokal prøveleverandør. */
+const CAPTURED_BETAS = [
+  "claude-code-20250219", "context-management-2025-06-27", "effort-2025-11-24", "interleaved-thinking-2025-05-14",
+  "mid-conversation-system-2026-04-07", "per-turn-control-2026-07-01", "prompt-caching-scope-2026-01-05", "thinking-token-count-2026-05-13"
+];
+/** Betaer som endrer pris eller lar leverandøren utføre noe: aldri videre. */
+const FORBIDDEN_BETAS = ["context-1m-2025-08-07", "fast-mode-2026-02-01", "server-side-fallback-2026-07-01", "mcp-client-2025-04-04", "files-api-2025-04-14", "code-execution-2025-08-25"];
+
+describe("filterRelayBetas: anthropic-beta videresendes kun fra tillatelseslisten", () => {
+  it("alle fangede navn slipper gjennom i klientens rekkefølge", () => {
+    expect([...RELAY_BETA_ALLOWLIST].sort()).toEqual(CAPTURED_BETAS);
+    const header = [...CAPTURED_BETAS].reverse().join(",");
+    expect(filterRelayBetas(header)).toEqual({ value: header, dropped: 0 });
+  });
+
+  it.each(FORBIDDEN_BETAS)("%s droppes og telles", (name) => {
+    expect(filterRelayBetas(`effort-2025-11-24,${name}`)).toEqual({ value: "effort-2025-11-24", dropped: 1 });
+  });
+
+  it("bare ukjente gir ingen header; tom, manglende og mellomrom tåles; gjentakelser sendes én gang", () => {
+    expect(filterRelayBetas("x-1,y-2")).toEqual({ value: undefined, dropped: 2 });
+    expect(filterRelayBetas(undefined)).toEqual({ value: undefined, dropped: 0 });
+    expect(filterRelayBetas(" , ")).toEqual({ value: undefined, dropped: 0 });
+    expect(filterRelayBetas(" effort-2025-11-24 , effort-2025-11-24 ,CONTEXT-MANAGEMENT-2025-06-27")).toEqual({ value: "effort-2025-11-24", dropped: 1 });
+  });
+
+  it("adapteren filtrerer selv: det som går til leverandøren er aldri mer enn listen", async () => {
+    const sent: Array<Record<string, string>> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { headers: Record<string, string> }) => {
+      sent.push(init.headers);
+      return new Response("{}");
+    });
+    try {
+      const adapter = new AnthropicAdapter(["test", "key"].join("-"), "claude-sonnet-5-5", "http://127.0.0.1:1");
+      const relay = (anthropicBeta: string | undefined) => adapter.relayMessages({ body: {}, signal: new AbortController().signal, ...(anthropicBeta !== undefined ? { anthropicBeta } : {}) });
+      await relay("context-1m-2025-08-07,effort-2025-11-24");
+      await relay("fast-mode-2026-02-01");
+      await relay(undefined);
+      expect(sent.map((h) => h["anthropic-beta"])).toEqual(["effort-2025-11-24", undefined, undefined]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

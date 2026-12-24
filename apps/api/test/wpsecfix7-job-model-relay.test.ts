@@ -253,8 +253,23 @@ describe("POST /v1/messages", () => {
     await t.close();
     expect(await audits(t.task)).toEqual([{
       type: "coding.model_relay", person_id: "person-owner", tenant_id: TENANT, session_id: "worker-coding", task_id: t.task,
-      payload: { model: "claude-sonnet-5-5", budget_ore: 20_000, calls: 1, cost_ore: 5, refused: {}, aborted: {} }
+      payload: { model: "claude-sonnet-5-5", budget_ore: 20_000, calls: 1, cost_ore: 5, refused: {}, aborted: {}, betas_dropped: 0 }
     }]);
+  });
+
+  it("ukjente anthropic-beta-navn droppes stille og telles i revisjonen (kun antallet, aldri navnene)", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    const answer = await call(r.port, messages(t.ticket, {}, { "anthropic-beta": "context-1m-2025-08-07,context-management-2025-06-27,fast-mode-2026-02-01" }));
+    expect(answer.status).toBe(200);
+    expect(seen[0]!.headers["anthropic-beta"]).toBe("context-management-2025-06-27");
+    await call(r.port, messages(t.ticket, {}, { "anthropic-beta": "server-side-fallback-2026-07-01" }));
+    expect(seen[1]!.headers["anthropic-beta"]).toBeUndefined();
+    await t.close();
+    const payload = (await audits(t.task))[0].payload;
+    expect(payload).toMatchObject({ calls: 2, betas_dropped: 3 });
+    expect(JSON.stringify(payload)).not.toContain("context-1m");
+    expect(JSON.stringify(payload)).not.toContain("fallback");
   });
 
   it("billetten avgjør jobben: kall fra to jobber bokføres hver for seg", async () => {

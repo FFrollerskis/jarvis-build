@@ -74,8 +74,29 @@ export function isMessagesRelayAdapter(adapter: ModelProviderAdapter): adapter i
 }
 
 const VERSION_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
-const BETA_SHAPE = /^[a-z0-9][a-z0-9.-]{0,80}(,[a-z0-9][a-z0-9.-]{0,80}){0,31}$/;
 const ACCEPT_SHAPE = /^[A-Za-z0-9+*/.,;= -]{1,200}$/;
+
+/**
+ * `anthropic-beta`-navnene Claude Code faktisk sender i en jobb (2.1.286 og 2.1.357, fanget mot en lokal prøveleverandør). Jobben er ubetrodd, så alt annet fjernes (nekt som standard): noen betaer endrer pris eller
+ * tjenesteklasse, eller lar leverandøren gjøre noe på vegne av jobben. Ny CLI-versjon i jobb-imaget: fang på nytt og oppdater lista.
+ */
+export const RELAY_BETA_ALLOWLIST: readonly string[] = Object.freeze([
+  "claude-code-20250219",
+  "context-management-2025-06-27",
+  "effort-2025-11-24",
+  "interleaved-thinking-2025-05-14",
+  "mid-conversation-system-2026-04-07",
+  "per-turn-control-2026-07-01",
+  "prompt-caching-scope-2026-01-05",
+  "thinking-token-count-2026-05-13"
+]);
+
+/** Filtrerer en `anthropic-beta`-header mot tillatelseslisten. `dropped` er antallet navn som ble fjernet (navnene logges aldri). */
+export function filterRelayBetas(header: string | undefined): { value: string | undefined; dropped: number } {
+  const names = (header ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "");
+  const kept = names.filter((name, at) => RELAY_BETA_ALLOWLIST.includes(name) && names.indexOf(name) === at);
+  return { value: kept.length > 0 ? kept.join(",") : undefined, dropped: names.filter((name) => !RELAY_BETA_ALLOWLIST.includes(name)).length };
+}
 
 /**
  * Anthropic Messages API-adapter (UA-1 P1A: tekst, tool use og streaming gjennom
@@ -107,6 +128,7 @@ export class AnthropicAdapter implements MessagesRelayAdapter {
     if (!this.apiKey) {
       throw new ProviderError(this.name, "not_configured", `${this.name}_not_configured`);
     }
+    const beta = filterRelayBetas(request.anthropicBeta).value;
     return fetch(`${this.baseUrl}/v1/messages`, {
       method: "POST",
       redirect: "error",
@@ -114,7 +136,7 @@ export class AnthropicAdapter implements MessagesRelayAdapter {
         "content-type": "application/json",
         "x-api-key": this.apiKey,
         "anthropic-version": request.anthropicVersion !== undefined && VERSION_SHAPE.test(request.anthropicVersion) ? request.anthropicVersion : "2023-06-01",
-        ...(request.anthropicBeta !== undefined && BETA_SHAPE.test(request.anthropicBeta) ? { "anthropic-beta": request.anthropicBeta } : {}),
+        ...(beta !== undefined ? { "anthropic-beta": beta } : {}),
         ...(request.accept !== undefined && ACCEPT_SHAPE.test(request.accept) ? { accept: request.accept } : {})
       },
       signal: request.signal,
