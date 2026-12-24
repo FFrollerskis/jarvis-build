@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spokenJobNote } from "../src/tool-turn-route.ts";
 import { runScenario, type ChannelName, type Observation } from "./support/n1-engine-harness.ts";
 import { SCENARIOS } from "./support/n1-scenarios.ts";
 
@@ -22,6 +23,42 @@ interface Baseline { baseline: string; baseline_sha: string; scenarios: Array<{ 
 const baseline = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/wpn1-main-engine-baseline.json", import.meta.url)), "utf8")) as Baseline;
 const byId = new Map(baseline.scenarios.map((s) => [s.id, s]));
 const CHANNELS: ChannelName[] = ["web", "voice"];
+
+/**
+ * Forventningen = main-fixturen, med EN bevisst, avgrenset forskjell (WP-SECFIX5, P1/P10): en TALT tur er tainted fra første stund (tale er ubetrodd inndata), så hvert assistentsvar på tale lagres nå MERKET - `messages.save` får et fjerde
+ * argument (taint-opsjonen), og assistentradens `argc` er 4 i stedet for 3. Alt annet på tale (modellkall, innhold, svar, logger, minne, jobber, råd, rekkefølge) og ALT på web er byte-identisk med main. Fixturen (generert fra en REN main) røres ikke:
+ * forskjellen legges på forventningen her, kun for assistentrader på tale, og `secfix5-provenance-flow.test.ts` beviser at raden faktisk bærer `input:voice`.
+ */
+/**
+ * WP-SECFIX5 fiksrunde, tre flere bevisste regelforskjeller (kun de navngitte scenariene; alt annet er fortsatt byte-identisk):
+ *  1. `status`/«hva er galt med deg» gjengir verktøyoutput, så svaret lagres MERKET på begge flater (fjerde argument).
+ *  2. En TALT bakgrunnsbestilling kjører alltid lokalt: svaret får tale-merknaden, jobben får aldri sky-flagget, og lokal-loggen skrives.
+ *  3. Talt tekst med bestillingen MIDT i setningen hurtigrutes ikke (`SPOKEN_MID_SENTENCE`: modelltur, egen sjekk i testen).
+ */
+const DIAGNOSIS_REPLIES: readonly string[] = ["fast.status", "fast.selfdiag"];
+const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
+const LOCAL_LOG = "d449_fast_delegate_local";
+
+const spokenLocalJob = (main: Observation): Observation => {
+  if (main.delegate.length === 0 || !("routed" in main.result) || main.result.routed !== "fast") return main;
+  const reply = `${main.result.reply}${spokenJobNote()}`;
+  const withNote = <T extends { role: string; content: string }>(rows: T[]): T[] => rows.map((row) => (row.role === "assistant" && row.content === (main.result as { reply: string }).reply ? { ...row, content: reply } : row));
+  return {
+    ...main,
+    result: { ...main.result, reply },
+    saved: withNote(main.saved),
+    rows_after: withNote(main.rows_after),
+    delegate: main.delegate.map((job) => ({ ...job, cloud_allowed: false })),
+    logs: main.logs.includes(LOCAL_LOG) ? main.logs : [...main.logs, LOCAL_LOG]
+  };
+};
+
+const expectedFor = (id: string, channel: ChannelName): Observation => {
+  const main = byId.get(id)![channel];
+  const spoken = channel === "voice" ? spokenLocalJob(main) : main;
+  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id);
+  return marked ? { ...spoken, saved: spoken.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : spoken;
+};
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -67,11 +104,14 @@ describe("flagg AV er identisk med main", () => {
       const diffs: string[] = [];
       let compared = 0;
       for (const scenario of SCENARIOS) {
-        const want = byId.get(scenario.id)!;
         for (const channel of CHANNELS) {
           const got = await runScenario(scenario, channel, guard === undefined ? {} : { guard });
           compared += 1;
-          if (JSON.stringify(got) !== JSON.stringify(want[channel])) diffs.push(`${scenario.id}/${channel}: ${firstDifference(got, want[channel])}`);
+          if (channel === "voice" && SPOKEN_MID_SENTENCE.includes(scenario.id)) {
+            expect({ routed: "routed" in got.result ? got.result.routed : "thrown", jobs: got.delegate }, scenario.id).toEqual({ routed: "model", jobs: [] });
+            continue;
+          }
+          if (JSON.stringify(got) !== JSON.stringify(expectedFor(scenario.id, channel))) diffs.push(`${scenario.id}/${channel}: ${firstDifference(got, expectedFor(scenario.id, channel))}`);
         }
       }
       expect(compared).toBe(SCENARIOS.length * 2);
@@ -86,7 +126,7 @@ describe("kontrolltest: sammenligningen er ikke tom (den oppdager en forskjell n
     for (const scenario of SCENARIOS) {
       for (const channel of CHANNELS) {
         const got = await runScenario(scenario, channel, { guard: true });
-        if (JSON.stringify(got) !== JSON.stringify(byId.get(scenario.id)![channel])) differing.add(`${scenario.id}/${channel}`);
+        if (JSON.stringify(got) !== JSON.stringify(expectedFor(scenario.id, channel))) differing.add(`${scenario.id}/${channel}`);
       }
     }
     expect(differing.size).toBeGreaterThanOrEqual(90);
@@ -104,7 +144,7 @@ describe("kontrolltest: sammenligningen er ikke tom (den oppdager en forskjell n
       for (const channel of CHANNELS) {
         const got = await runScenario(scenario, channel, { guard: true });
         // `rows_after`/`events` er like fordi ingenting merkes; kun én log-forskjell er mulig (ingen) - hele observasjonen skal være lik main.
-        expect(JSON.stringify(got), `${id}/${channel}`).toBe(JSON.stringify(byId.get(id)![channel]));
+        expect(JSON.stringify(got), `${id}/${channel}`).toBe(JSON.stringify(expectedFor(id, channel)));
       }
     }
   });

@@ -31,6 +31,7 @@ import { describeTask, HeuristicRoutingAdvisor, selectModelForTier, type Routing
 import type { TraceSink, TraceSpan } from "./trace.ts";
 import { CLAUDE_BUDGET_PROVIDER, type BudgetOrigin } from "./claude-budget.ts";
 import { estimateFailedCallOre, type ClaudeBudgetEnforcer, type PacingRoundContext, type PacingTicket } from "./claude-budget-enforcer.ts";
+import { JOB_RELAY_PROVIDER, JobRelay, type JobRelayCall, type JobRelayGuards, type JobRelayJob, type JobRelayReply, type JobRelayTimings } from "./job-relay.ts";
 
 /**
  * D-106 Council reliability (§ARCHITECTURE DECISION, evidensbasert 2026-08-24):
@@ -200,6 +201,8 @@ export interface GatewayOptions {
    * Satt: beslutningen tas FØR leverandørvalg for kall som kan ende hos Anthropic, og kan bare SNEVRE INN Anthropic (billigere modell, stengt) - aldri åpne noe sensitivitetsreglene har stengt. Se `claude-budget-enforcer.ts`.
    */
   claudeBudget?: ClaudeBudgetEnforcer;
+  /** WP-SECFIX7: frister for jobbreléet (kun tester setter dem; standard `DEFAULT_JOB_RELAY_TIMINGS`). */
+  jobRelayTimings?: JobRelayTimings;
 }
 
 /**
@@ -465,6 +468,38 @@ export class ModelGateway {
    */
   get claudeBudgetActive(): boolean {
     return this.opts.claudeBudget !== undefined;
+  }
+
+  private jobRelay: JobRelay | undefined;
+
+  /** WP-SECFIX7 (M3): jobbreléet bruker gatewayens egne porter (rate limit, eierens pause/tilbakekall, månedsvakt, Claude-kreditt, kostbokføring) - se `job-relay.ts`. */
+  private relayForJobs(): JobRelay {
+    this.jobRelay ??= new JobRelay({
+      pool: this.opts.pool,
+      pricing: this.pricing,
+      catalog: this.catalog,
+      claudeBudget: this.opts.claudeBudget,
+      adapter: () => this.byName.get(JOB_RELAY_PROVIDER),
+      pausedProviders: () => this.livePauses(),
+      monthlyLevel: async (tenantId) => (await this.guard.evaluate(tenantId)).level,
+      rateLimit: (tenantId) => this.enforceRateLimit(tenantId),
+      book: (entry) => this.recordCost(
+        { tenant_id: entry.tenant_id, task_id: entry.task_id, session_id: entry.session_id, purpose: "CODE", request: { messages: [] } },
+        { text: "", provider: JOB_RELAY_PROVIDER, model: entry.model, usage: entry.usage, latency_ms: entry.latency_ms },
+        entry.cost_ore, { success: entry.success, fallback: false, critic: false, latency_ms: entry.latency_ms, stream: entry.stream }
+      )
+    }, this.opts.jobRelayTimings);
+    return this.jobRelay;
+  }
+
+  /** Modellen en kodejobb får (alle porter og jobbens budsjett sjekket). Reserverer ingenting. */
+  planJobModel(job: JobRelayJob, requestedModel: string, guards: JobRelayGuards): Promise<{ ok: true; model: string } | { ok: false; reason: string }> {
+    return this.relayForJobs().plan(job, requestedModel, guards);
+  }
+
+  /** Ett modellkall fra en kodejobb, videresendt med leverandørnøkkelen som kun adapteren kjenner. */
+  relayJobCall(job: JobRelayJob, model: string, call: JobRelayCall, guards: JobRelayGuards): Promise<JobRelayReply> {
+    return this.relayForJobs().call(job, model, call, guards);
   }
 
   /** Remediering del 1: ALLE konstruerte adapternavn (uansett `available()`), brukt av oppstartens eksplisitt-pris-sjekk. */

@@ -240,7 +240,7 @@ describe("E (D-386): utvidet uttrekk - observasjonsdato, foregående turer, nøk
 });
 
 describe("D-428: sporbarhetssperre (kandidater må stamme fra eierens siste ytring)", () => {
-  it("en kandidat hentet fra assistentens tidligere svar (ingen konkrete ord i eierens ytring) forkastes", async () => {
+  it("en kandidat hentet fra assistentens tidligere svar (ingen konkrete ord i eierens ytring) forkastes ikke stille: den merkes for karantene (SECFIX5 P4b)", async () => {
     const fake = new FakeCompleter(() => ({
       text: "",
       structured_output: {
@@ -257,13 +257,17 @@ describe("D-428: sporbarhetssperre (kandidater må stamme fra eierens siste ytri
       [],
       { recent_turns: [{ role: "assistant", content: "Når jeg er realistisk, så er dette hva jeg kan gjøre uten at du må gjøre alt selv" }] }
     );
-    expect(out.map((c) => c.subject)).toEqual(["tobias.prosjekt"]);
+    // SECFIX5 (P4b): før ble den første kandidaten forkastet; nå er den med, merket for karantene (skrivelaget lagrer den som forslag, aldri som aktivt minne).
+    expect(out.map((c) => c.subject)).toEqual(["prosjekt.closearena.arbeidsforhold", "tobias.prosjekt"]);
+    expect(out[0]).toMatchObject({ quarantine_reason: "untraced_to_owner_text" });
+    expect(out[1]).not.toHaveProperty("quarantine_reason");
   });
 
   it("tracesToOwnerText: bøyning og omformulering består, fyllord/eierord alene teller ikke, INVALIDATE er uberørt", () => {
     expect(tracesToOwnerText({ content: "Tobias bor i Trondheim." }, "Jeg bor i Trondheim.")).toBe(true);
     expect(tracesToOwnerText({ content: "Brukeren har prosjektet closearena.com" }, "jeg driver closearena.com")).toBe(true);
     expect(tracesToOwnerText({ content: "Brukeren elsker pizza" }, "jeg skal på kino")).toBe(false);
-    expect(tracesToOwnerText({ content: "Brukeren sier dette" }, "hva som helst")).toBe(true);
+    // SECFIX5 (P4a): innhold uten ett eneste betydningsbærende ord kan ikke «støttes» av eierens ord (før: vakuumsant). Det gir karantene, ikke aktivt minne.
+    expect(tracesToOwnerText({ content: "Brukeren sier dette" }, "hva som helst")).toBe(false);
   });
 });

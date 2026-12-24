@@ -57,7 +57,8 @@ describe("W1: @jarvis/watchdog er faktisk konsumert av worker-main.ts (WATCHDOG_
     // avhengig av at arbeidskopien er sjekket ut med LF - på en CRLF-utsjekk
     // (Windows-vert, core.autocrlf) ble indexOf(-1) og testen feilet på noe
     // som ikke er en reell regresjon i worker-main.ts.
-    const drainLoopIdx = workerMainSource.search(/void worker\s*\.drain\(\)/);
+    // SECFIX4b: dreneringen står under nødbremsen og kalles via `executiveDrainTick(killSwitch, (mayContinue) => worker.drain(undefined, mayContinue), ...)`; det er fortsatt EN drener-løkke i worker-main, og vakthunden skal stå foran den.
+    const drainLoopIdx = workerMainSource.search(/\bworker\s*\.drain\(/);
     expect(roleSafeIdx).toBeGreaterThan(-1);
     expect(killSwitchRestoreIdx).toBeGreaterThan(-1);
     expect(ownerControlsRestoreIdx).toBeGreaterThan(-1);

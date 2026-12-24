@@ -16,9 +16,9 @@ import { seedOwner } from "../src/seed.ts";
 /**
  * WP-SECFIX6 (kobling): sammensetningen i `apps/api/src/main.ts` kjøres som en EKTE prosess (ekte Postgres som app-rolle uten RLS-omgåelse, ekte HTTP, ekte enhetsbevis via `/devices/challenge`
  * + `/session/authorize` og `/voice/session/authorize`), og eier-grensene bevises gjennom de faktiske rutene. De øvrige `secfix6-*`-testene viser hver grense på en del (lett rute-sele, ekte gateway mot database,
- * kildepinner); bare denne viser at `main.ts` faktisk kobler dem sammen. To koblinger bærer mest og hver av dem har en egen rød-test:
+ * kildepinner); bare denne viser at `main.ts` faktisk kobler dem sammen. Koblingen som bærer mest har en egen rød-test:
  *  - `credentialBinding` på produksjonsgatewayen: uten den har `owner_only` ingen virkning, og et medlem i eierens tenant leser eier-lesingene (eier-lesingstestene under feiler da).
- *  - `mayReadAllTasks` på `TaskService`: uten den leser eieren ikke andres jobber (jobbstatus-testen under feiler da).
+ * Jobbstatus i hurtigbanen er person-avgrenset også for eieren (WP-SECFIX5), så `mayReadAllTasks`-koblingen på `TaskService` har ingen rute her; den er festet som kilde i `e1-review-m3-owner-gate`.
  * Fire identiteter: eieren på web (signert), eieren via tale (signert, kanalen er ikke en step-up-kanal), et medlem i SAMME tenant (web, signert) og en person i en ANNEN tenant (web, signert).
  * Hermetisk: prosessen får kun databasen på loopback og selv-valgte JARVIS_*-variabler (ingen leverandør-nøkler, ingen tokens, ingen proxy), og ingen verdi her ligner en hemmelighet (alt sammensettes ved kjøring).
  * Auth-rutene har en per-IP-grense (30 per minutt per sti) som ikke kan overstyres via miljøet; testen holder seg langt under den.
@@ -295,7 +295,7 @@ describe("ekte main.ts: eier-grensene virker gjennom den faktiske sammensetninge
     expect(after, "ingen avvist forsøk er journalført").toBe(before);
   });
 
-  it("jobbstatus: eieren leser en annen persons jobb i egen tenant, medlemmet og en annen tenants person gjør det ikke (en annens jobb svarer som en som ikke finnes)", async () => {
+  it("jobbstatus i hurtigbanen: hver person leser bare egne jobber, også eieren; en annens jobb (samme eller annen tenant) svarer som en som ikke finnes", async () => {
     const memberJob = contract(member, {}, { prompt: "medlemmets jobb" });
     const ownerJob = contract(owner, {}, { prompt: "eierens jobb" });
     expect((await post("/tasks/submit", { grant_token: member.token, contract: memberJob })).status).toBe(200);
@@ -305,7 +305,8 @@ describe("ekte main.ts: eier-grensene virker gjennom den faktiske sammensetninge
       expect(r.status, `${p.label} chat`).toBe(200);
       return String(r.body["reply"]);
     };
-    expect(await status(owner, memberJob), "eieren leser medlemmets jobb").toContain(`Jobb ${String(memberJob["task_id"])}:`);
+    expect(await status(owner, ownerJob), "eieren leser sin egen jobb").toContain(`Jobb ${String(ownerJob["task_id"])}:`);
+    expect(await status(owner, memberJob), "eieren leser ikke medlemmets jobb i chatten").toBe("Fant ikke jobben: task_not_found");
     expect(await status(member, memberJob), "medlemmet leser sin egen jobb").toContain(`Jobb ${String(memberJob["task_id"])}:`);
     expect(await status(member, ownerJob), "medlemmet leser eierens jobb").toBe("Fant ikke jobben: task_not_found");
     expect(await status(other, memberJob), "annen tenant leser medlemmets jobb").toBe("Fant ikke jobben: task_not_found");

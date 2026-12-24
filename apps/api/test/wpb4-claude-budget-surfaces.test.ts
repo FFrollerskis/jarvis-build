@@ -314,7 +314,7 @@ describe("daglig brief: én linje", () => {
   const briefFor = async (spent: number, env: Record<string, string> = {}) => {
     const pool = new BudgetPool();
     pool.spend.set(OWNER_TENANT, spent);
-    const source = claudeBudgetBriefSource({ pool: pool.pg(), config: budgetConfig(env), now: () => MID });
+    const source = claudeBudgetBriefSource({ pool: pool.pg(), config: budgetConfig(env), now: () => MID, visibleTo: () => true });
     const brief = new DailyBrief([source]);
     const artifact = await brief.generate(identity);
     return { artifact, text: DailyBrief.render(artifact), pool };
@@ -357,10 +357,18 @@ describe("daglig brief: én linje", () => {
   it("kan forbruket ikke leses, degraderer briefen pent: «Connector utilgjengelig: claude-budget» under NEEDS ATTENTION - aldri en påstand om at alt er i orden, og aldri feilmeldingen", async () => {
     const pool = new BudgetPool();
     pool.failSpend = new Error("cost_events_ned_fake_123");
-    const artifact = await new DailyBrief([claudeBudgetBriefSource({ pool: pool.pg(), config: budgetConfig(), now: () => MID })]).generate(identity);
+    const artifact = await new DailyBrief([claudeBudgetBriefSource({ pool: pool.pg(), config: budgetConfig(), now: () => MID, visibleTo: () => true })]).generate(identity);
     expect(artifact.source_errors.map((e) => e.source)).toEqual(["claude-budget"]);
     expect(artifact.needs_attention.map((i) => i.title)).toContain("Connector utilgjengelig: claude-budget");
     expect(artifact.fyi.filter((i) => i.source === "claude-budget")).toHaveLength(0);
+  });
+
+  it("linjen er eierens: en annen person får ingen linje, og forbruket leses ikke engang", async () => {
+    const pool = new BudgetPool();
+    pool.spend.set(OWNER_TENANT, SPENT.on_pace);
+    const source = claudeBudgetBriefSource({ pool: pool.pg(), config: budgetConfig(), now: () => MID, visibleTo: (id) => id.person_id === "ikke-denne-personen" });
+    expect(await source.collect(identity)).toEqual([]);
+    expect(pool.queries).toHaveLength(0);
   });
 
   it("leser kun eierens tenant (RLS) og kun Anthropic-forbruket", async () => {

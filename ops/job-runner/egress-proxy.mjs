@@ -7,13 +7,16 @@ import { fileURLToPath } from "node:url";
 import { loadConfigFile } from "./lib/config.mjs";
 import { CancelToken } from "./lib/errors.mjs";
 import { createLogger } from "./lib/log.mjs";
+import { forwardToRelay, inspectRelayRequest, isModelVendorHost, replyRelayError } from "./lib/model-relay.mjs";
+import { MODEL_RELAY_HOST } from "./lib/spec.mjs";
 import { DEFAULT_MAX_CLIENT_HELLO_BYTES, inspectClientHello } from "./lib/tls-hello.mjs";
 
 /**
  * WP-C1 (D-32 port 9, Q-46 punkt 4): egress-proxy for jobb-containere. Jobbnettverket er `docker network create --internal`;
  * containerne når KUN denne proxyen (på nettverkets gateway-adresse) og proxyen slipper kun gjennom en eksplisitt allowlist.
  *
- *   - KUN `CONNECT host:port` (HTTPS-tunneler). Vanlig HTTP-videresending finnes ikke: alt annet svarer 405.
+ *   - KUN `CONNECT host:port` (HTTPS-tunneler). Vanlig HTTP-videresending finnes ikke: alt annet svarer 405. ENESTE unntak (WP-SECFIX7, kun med rot-seksjonen `model_relay`): `POST` til nøyaktig
+ *     `http://jarvis-model-relay.internal/v1/messages` (+`?beta=true`) og `/relay/health`, videresendt til `127.0.0.1` med nytt header-sett (se `lib/model-relay.mjs`). Da nektes også direkte tunnel til leverandørdomenet.
  *   - Allowlist på eksakt `vert:port` (standard KUN api.anthropic.com:443; github.com/api.github.com er bevisst ikke med: klone/push skjer på verten, og de åpne en eksfiltreringsvei, B-M3). Kun DNS-navn - aldri IP-literaler.
  *   - SSRF/DNS-rebinding: proxyen slår opp DNS SELV, krever at ALLE svar er offentlige adresser (loopback/privat/link-local/ULA/CGNAT/
  *     metadata nektes) og kobler til den VALIDERTE IP-en - aldri et nytt oppslag mellom sjekk og tilkobling.
@@ -25,7 +28,7 @@ import { DEFAULT_MAX_CLIENT_HELLO_BYTES, inspectClientHello } from "./lib/tls-he
  *   - SECFIX11 N1 (L-1): tunnelen BINDES til CONNECT-navnet. Etter `200` leser proxyen klientens TLS ClientHello FØR noe sendes videre og krever at SNI er NØYAKTIG CONNECT-verten (små bokstaver). Avvist
  *     (tunnelen rives, ingen byte når oppstrøms): manglende SNI, flere navn, ECH, første byte som ikke er et TLS-håndtrykk, hilsen som ikke er komplett innen fristen eller over byte-taket (delt over
  *     flere TCP-segmenter/TLS-records håndteres; bufferen er begrenset). De leste bytene sendes UENDRET videre etter godkjenning. Dette stopper IKKE «domain fronting» (riktig SNI, annen `Host` inne i TLS)
- *     hos en kant som tillater det: det er en kjent, dokumentert grense (PARTIAL) som først lukkes når modelltrafikken går via et eget relé (runbook).
+ *     hos en kant som tillater det: det er en kjent, dokumentert grense (PARTIAL); med `model_relay` går modelltrafikken via reléet, og leverandørdomenet har ingen tunnel.
  *     Konsekvens: allowlisten kan bare inneholde TLS-endepunkter (en oppføring for en ikke-TLS-port kan aldri bære trafikk).
  */
 
@@ -162,10 +165,15 @@ export class EgressProxy {
    *   idleTimeoutMs?: number, connectTimeoutMs?: number, maxTunnelMs?: number,
    *   headersTimeoutMs?: number, requestTimeoutMs?: number, timeoutCheckIntervalMs?: number,
    *   helloTimeoutMs?: number, maxClientHelloBytes?: number,
-   *   onEvent?: (event: { event: string, host?: string, port?: number, reason?: string, client?: string }) => void
+   *   onEvent?: (event: { event: string, host?: string, port?: number, reason?: string, client?: string }) => void,
+   *   modelRelay?: { upstreamPort: number, maxBodyBytes: number }
    * }} options
    */
   constructor(options) {
+    /** WP-SECFIX7: utelatt = proxyen er CONNECT-only som før. Satt = i tillegg den smale videresendingen til modellreléet, og direkte tunnel til leverandøren nektes. */
+    this.modelRelay = options.modelRelay;
+    /** Sokler som har fått sin ENE videresendte forespørsel (ingen pipelining). */
+    this.relaySockets = new WeakSet();
     this.allow = new Set(options.allow.map((e) => e.toLowerCase()));
     this.clients = new BlockList();
     for (const c of options.allowedClientCidrs) this.clients.addSubnet(c.network, c.prefix, "ipv4");
@@ -204,6 +212,11 @@ export class EgressProxy {
    * @param {string} host @param {number} port
    */
   async validate(host, port) {
+    // WP-SECFIX7 (M2): med modellrelé gis aldri direkte tunnel til leverandøren (uansett `allow`), og relénavnet har ingen tunnel (det finnes bare som videresending).
+    if (this.modelRelay !== undefined) {
+      if (host === MODEL_RELAY_HOST) throw new EgressDeniedError("relay_host_connect_refused");
+      if (isModelVendorHost(host)) throw new EgressDeniedError("model_vendor_direct_refused");
+    }
     if (!this.allow.has(`${host}:${port}`)) throw new EgressDeniedError("not_allowlisted");
     /** @type {string[]} */
     let addresses;
@@ -245,6 +258,61 @@ export class EgressProxy {
     throw lastError instanceof Error ? lastError : new Error("connect_failed");
   }
 
+  /**
+   * Reserverer én av de delte plassene (tunneler og videresendinger). `undefined` = fullt. Den returnerte funksjonen frigir (idempotent).
+   * @param {string} client
+   * @returns {(() => void) | undefined}
+   */
+  reserveSlot(client) {
+    const used = this.perClient.get(client) ?? 0;
+    if (this.active >= this.maxConnections || used >= this.maxPerClient) return undefined;
+    this.active += 1;
+    this.perClient.set(client, used + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active -= 1;
+      const left = (this.perClient.get(client) ?? 1) - 1;
+      if (left <= 0) this.perClient.delete(client);
+      else this.perClient.set(client, left);
+    };
+  }
+
+  /**
+   * WP-SECFIX7 (M2/M4): en ikke-CONNECT-forespørsel når modellreléet er satt opp. Kun den smale videresendingen i `lib/model-relay.mjs`; alt annet nektes.
+   * @param {http.IncomingMessage} req @param {http.ServerResponse} res @param {{ upstreamPort: number, maxBodyBytes: number }} relay
+   */
+  handleRelay(req, res, relay) {
+    const socket = req.socket;
+    // Én forespørsel per tilkobling: en pipelinet forespørsel nr. 2 (eller gjenbruk) river tilkoblingen uten å bli behandlet.
+    if (this.relaySockets.has(socket)) {
+      this.onEvent({ event: "relay_denied", reason: "relay_connection_reused" });
+      socket.destroy();
+      return;
+    }
+    this.relaySockets.add(socket);
+    this.sockets.add(socket);
+    socket.once("close", () => this.sockets.delete(socket));
+    res.on("error", () => res.destroy());
+    const client = clientAddress(socket);
+    const refuse = (/** @type {number} */ status, /** @type {string} */ reason) => {
+      this.onEvent({ event: "relay_denied", reason, client });
+      req.resume();
+      replyRelayError(res, status, reason);
+    };
+    if (isIP(client) !== 4 || !this.clients.check(client, "ipv4")) return refuse(403, "relay_client_not_allowed");
+    const release = this.reserveSlot(client);
+    if (release === undefined) return refuse(503, "relay_too_many_connections");
+    res.once("close", release);
+    const plan = inspectRelayRequest(req, relay.maxBodyBytes);
+    if (!plan.ok) return refuse(plan.status, plan.reason);
+    forwardToRelay({
+      req, res, plan, upstreamPort: relay.upstreamPort, idleTimeoutMs: this.idleTimeoutMs, maxLifetimeMs: this.maxTunnelMs,
+      onEvent: (e) => this.onEvent({ ...e, client })
+    });
+  }
+
   /** @param {http.IncomingMessage} req @param {net.Socket} clientSocket @param {Buffer} head */
   async handleConnect(req, clientSocket, head) {
     const reply = (/** @type {number} */ status, /** @type {string} */ text) => {
@@ -258,23 +326,12 @@ export class EgressProxy {
       this.onEvent({ event: "connect_denied", reason: "client_not_allowed", client });
       return reply(403, "Forbidden");
     }
-    const used = this.perClient.get(client) ?? 0;
-    if (this.active >= this.maxConnections || used >= this.maxPerClient) {
+    // Plassen reserveres synkront (før første await).
+    const release = this.reserveSlot(client);
+    if (release === undefined) {
       this.onEvent({ event: "connect_denied", reason: "too_many_connections", client });
       return reply(503, "Busy");
     }
-    // Plassen reserveres synkront (før første await).
-    this.active += 1;
-    this.perClient.set(client, used + 1);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      this.active -= 1;
-      const left = (this.perClient.get(client) ?? 1) - 1;
-      if (left <= 0) this.perClient.delete(client);
-      else this.perClient.set(client, left);
-    };
     clientSocket.once("close", release);
 
     // B-M1: lytteren settes FØR første await. Klienten kan forsvinne (RST/lukking) mens vi slår opp DNS eller kobler til; da må alt vi har åpnet rives umiddelbart. Registrert først ETTER
@@ -386,9 +443,13 @@ export class EgressProxy {
     const server = http.createServer(
       {
         maxHeaderSize: 8 * 1024, requestTimeout: this.requestTimeoutMs, headersTimeout: this.headersTimeoutMs, keepAliveTimeout: 1_000,
-        connectionsCheckingInterval: this.timeoutCheckIntervalMs
+        connectionsCheckingInterval: this.timeoutCheckIntervalMs,
+        // WP-SECFIX7: aldri den lempelige parseren, uansett `NODE_OPTIONS` - videresendingen avhenger av streng innramming.
+        insecureHTTPParser: false
       },
       (req, res) => {
+        // WP-SECFIX7: kun med modellrelé satt opp finnes en (smal) videresending. Uten det er oppførselen uendret.
+        if (this.modelRelay !== undefined) return void this.handleRelay(req, res, this.modelRelay);
         // Ingen vanlig HTTP-videresending: alt som ikke er CONNECT avvises, uten å logge URL/innhold.
         this.onEvent({ event: "connect_denied", reason: "method_not_allowed" });
         res.writeHead(405, { allow: "CONNECT", connection: "close", "content-length": "0" });
@@ -448,10 +509,11 @@ async function main() {
     allow: cfg.allow, allowedClientCidrs: cfg.allowedClientCidrs,
     maxConnections: cfg.maxConnections, maxConnectionsPerClient: cfg.maxConnectionsPerClient,
     idleTimeoutMs: cfg.idleTimeoutMs, connectTimeoutMs: cfg.connectTimeoutMs, maxTunnelMs: cfg.maxTunnelMs,
-    onEvent: (e) => (e.event === "connect_allowed" ? logger.info(e.event, { host: e.host, port: e.port }) : logger.warn(e.event, { host: e.host, port: e.port, reason: e.reason }))
+    ...(cfg.modelRelay !== undefined ? { modelRelay: cfg.modelRelay } : {}),
+    onEvent: (e) => (e.event === "connect_allowed" || e.event === "relay_forwarded" ? logger.info(e.event, { host: e.host, port: e.port }) : logger.warn(e.event, { host: e.host, port: e.port, reason: e.reason }))
   });
   await proxy.start(cfg.listenPort, cfg.listenHost);
-  logger.info("egress_proxy_started", { listen: `${cfg.listenHost}:${cfg.listenPort}`, allow_count: cfg.allow.length });
+  logger.info("egress_proxy_started", { listen: `${cfg.listenHost}:${cfg.listenPort}`, allow_count: cfg.allow.length, model_relay: cfg.modelRelay !== undefined });
   const stop = () => void proxy.stop().then(() => process.exit(0), () => process.exit(1));
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);

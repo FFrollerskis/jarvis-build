@@ -22,7 +22,9 @@ ingen innledning, ingen punktliste - ren tekst.`;
  * Sammendragslag (minnelag 6). D-386: (1) sammendrag er nå LESBARE (fts + vektor i `memory_vectors`, egen legg i retrieveren),
  * (2) LLM-generert når en completer er koblet (lokal modell når dagen inneholder sensitivt innhold; purpose SUMMARIZE),
  * deterministisk template ellers, (3) `special`-minner (helse/finans) er ALDRI med i et sammendrag - de forblir egne items
- * under D-384-regelen, (4) `evidence_item_ids` sporer hvilke minner sammendraget bygger på. Et sammendrag overskriver
+ * under D-384-regelen, (4) `evidence_item_ids` sporer hvilke minner sammendraget bygger på.
+ * WP-SECFIX5 (P8): retrieveren stempler sammendrag `internal` uansett kilde, så et sammendrag bygges KUN av aktive, ikke-ubetrodde minner (`trust_level <> 'untrusted'` er forsvar i dybden: skrivelaget lager aldri en aktiv ubetrodd rad,
+ * men et karantene-/ubetrodd faktum skal ikke kunne bli «internt» ved å havne i en oppsummering). Et sammendrag overskriver
  * aldri et FULLERE eksisterende (delvis feil i sveipet skal ikke krympe dagens sammendrag).
  */
 export class SummaryService {
@@ -36,6 +38,7 @@ export class SummaryService {
       (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: string }>(
         `SELECT memory_item_id, subject, content, type, sensitivity FROM memory_items
           WHERE status = 'active' AND observed_at::date = $1::date AND sensitivity <> 'special'
+            AND trust_level <> 'untrusted'
           ORDER BY observed_at`,
         [day]
       )).rows

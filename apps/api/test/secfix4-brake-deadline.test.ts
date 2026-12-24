@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { IdentityContext } from "@jarvis/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BRAKE_READ_TIMEOUT_MS, brakeExpandingAction, readBrakeState, registerBrakeRoute, routeBrake, underBrake, withBrakeMarker,
+  BRAKE_READ_ABORT_MS, BRAKE_READ_TIMEOUT_MS, brakeExpandingAction, readBrakeState, registerBrakeRoute, routeBrake, underBrake, withBrakeMarker,
   type BrakeReader
 } from "../src/kill-switch-brake.ts";
 
@@ -74,9 +74,11 @@ describe("SECFIX4 F4: readBrakeState har en frist", () => {
     await readBrakeState({ isActiveDurable: async () => { throw new Error("x"); } }, DEADLINE_MS);
     expect(vi.getTimerCount()).toBe(0);
     const pending = readBrakeState(never(), DEADLINE_MS);
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount(), "kallerens frist og lesingens egen levetid").toBe(2);
     await vi.advanceTimersByTimeAsync(DEADLINE_MS);
     expect(await pending).toBe("unreadable");
+    expect(vi.getTimerCount(), "bare lesingens levetid står igjen").toBe(1);
+    await vi.advanceTimersByTimeAsync(BRAKE_READ_ABORT_MS);
     expect(vi.getTimerCount()).toBe(0);
   });
 

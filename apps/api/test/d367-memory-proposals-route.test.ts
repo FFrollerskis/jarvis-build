@@ -87,7 +87,9 @@ describe("D-367: wiring", () => {
     const conversation = readFileSync(fileURLToPath(new URL("../src/conversation.ts", import.meta.url)), "utf8");
     expect(conversation).toContain("createTurnContext(surface, text)");
     expect(conversation).toContain("executorFor(identity, turn)");
-    expect(main).toMatch(/JARVIS_MEMORY_AUTO_APPROVE"\] === "false" \? \{ \.\.\.turn, user_message: "" \} : turn/);
+    // WP-SECFIX5 (P6): bryteren gir en LEVENDE visning uten eierens ord (`viewWithoutOwnerMessage`), ikke et øyeblikksbilde-kopi (`{ ...turn, user_message: "" }` tapte en lås satt senere i turen).
+    expect(main).toMatch(/JARVIS_MEMORY_AUTO_APPROVE"\] === "false" \? viewWithoutOwnerMessage\(turn\) : turn/);
+    expect(main).not.toMatch(/\.\.\.turn, user_message: ""/);
     const mesh = readFileSync(fileURLToPath(new URL("../../../modules/tool-gateway/src/mesh-bridge.ts", import.meta.url)), "utf8");
     // mappingen for suggest_memory kopierer kun subject/content/type - aldri et owner_stated-felt fra modellen
     const mapping = mesh.slice(mesh.indexOf('name: "suggest_memory"'), mesh.indexOf('action: "propose"') + 400);

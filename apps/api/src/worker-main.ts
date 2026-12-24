@@ -1,4 +1,5 @@
 // Jarvis worker-prosess (BO-07): egen container/prosess som drenerer durable-køen.
+// SECFIX4b: nødbremsen (kill switch) gjelder også her: dreneringen og kunnskapssynken står under bremsen, overvåkingen (vakthund, hjerteslag, kostnadsvarsel, worker-register) står bevisst utenfor. Klassifiseringen står i config/security/kill-switch-routes.json og vokter secfix4-worker-register-guard.
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
@@ -51,7 +52,9 @@ import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
+import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
+import { createJobModelRelayFromEnv, installJobModelRelayDrain } from "./job-model-relay.ts";
 import {
   AnthropicAdapter,
   GemmaHostedAdapter,
@@ -65,6 +68,7 @@ import {
 import {
   ArtifactStore,
   ClaudeCodeAgent,
+  FailClosedSandboxRunner,
   InProcessWorker,
   PgTaskQueue,
   allowedReposFromEnv,
@@ -715,6 +719,8 @@ if (parseIncidentProducerConfig(process.env).enabled) {
   const watchdogIncidents = createWatchdogIncidentBridge({ pool, tenantId: owner.tenant_id });
   watchdog.setObserver((report) => watchdogIncidents.observe(report));
 }
+// SECFIX4b: vakthundens tikk, vakthundens hjerteslag (under) og kostnadsvarselet (under) står BEVISST UTENFOR nødbremsen (register: exempt, med begrunnelse). Overvåking og varsling må virke også med bryteren på (stillhet er alarmen), og
+// `costExplosionCheck` er selv en av de sjekkene som slår bryteren på. Legg aldri `underBrake`/`executiveDrainTick` rundt disse; vakten secfix4-worker-register-guard feller det.
 const WATCHDOG_INTERVAL_MS = parseWatchdogIntervalMs(process.env["JARVIS_WATCHDOG_INTERVAL_MS"]);
 setInterval(
   () =>
@@ -734,11 +740,22 @@ if (claudeBudgetConfig !== null) {
 
 // REMEDIERING DEL 2 (JARVIS-010): kodejobber kjører KUN i en per-jobb-container med eksplisitt policy
 // (ikke-root, read-only rootfs, ressursgrenser, egress via allowlistet proxy, ingen arvede secrets) -
-// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=container` +
-// digest-pinnet `JARVIS_JOB_IMAGE`/`JARVIS_JOB_NETWORK`/`JARVIS_JOB_EGRESS_PROXY`), feiler HVER kodejobb
+// se modules/tasks/src/job-container.ts. Finnes ingen gyldig runner (`JARVIS_JOB_RUNNER=host` +
+// socket og tokenfil; `container`-modusen er stengt, WP-SECFIX7 M5), feiler HVER kodejobb
 // lukket (`job_container_runner_not_configured`). `ProcessSandboxRunner`/`DockerSandboxRunner` er IKKE
 // lenger koblet til produksjon; det gamle `JARVIS_SANDBOX`-valget finnes ikke.
 const runner = resolveJobSandboxRunner(process.env);
+// WP-SECFIX7: modellreléet for kodejobber (`JARVIS_JOB_MODEL_RELAY=off|enforce`; ukjent verdi eller en port som ikke kan åpnes stopper oppstarten). AV = `undefined`: ingenting lytter og kodejobbene er uendret.
+let jobModelRelay: Awaited<ReturnType<typeof createJobModelRelayFromEnv>>;
+try {
+  jobModelRelay = await createJobModelRelayFromEnv(process.env, {
+    gateway, brake: killSwitch, pool, owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id }, pricing: pricingFromEnv()
+  });
+} catch (err) {
+  failStartup(err);
+}
+// SIGTERM (docker stop): pågående modellkall avbrytes og bokføres, og revisjonsradene skrives, før prosessen er ute.
+if (jobModelRelay) installJobModelRelayDrain(jobModelRelay, worker);
 
 // D-449 (Q-50, eierens ja 2026-10-08): delegerte bakgrunnsjobber med verktøy bruker SAMME skyrute og dagstak som chattens verktøyturer (D-431/D-432). NAS-test 4: en 8B-modell
 // bruker verktøy upålitelig (GitHub 404). Rute og tak leses fra samme miljøvariabler som api (`MODEL_ENV` gir dem også til worker-containeren). Økonomi/helse/hemmeligheter forblir lokale.
@@ -829,7 +846,9 @@ worker.register(
       // Remediering del 2 (JARVIS-064): credentialen gjelder KUN github.com + disse eksakte repoene
       // (JARVIS_GIT_ALLOWED_REPOS, ellers JARVIS_GITHUB_REPO). Tom allowlist = hver kodejobb feiler lukket.
       allowedRepos: allowedReposFromEnv(process.env),
-      github: { gateway: toolGateway }
+      github: { gateway: toolGateway },
+      // WP-SECFIX7 (M1-M3): med reléet på leses modellnøkkelen aldri inn i sandboxen (kun en kortlevd billett på agentens egne kall).
+      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {})
     }),
     // WP-C3: de to statiske nøklene + EN DYNAMISK kilde - kortlevde installasjonstokens (nye hver time) utstedes etter oppstart og må redigeres ut av feilmeldinger også. Review F12: kilden skjermes
     // for seg i `withSecretRedaction` (kaster `knownTokens()`, hoppes kun den over - de statiske nøklene redigeres likevel).
@@ -898,6 +917,9 @@ const configuredKnowledgeRegistry = new KnowledgeSourceRegistry(configuredKnowle
 const knowledgeSyncIdentity = systemIdentity(owner, "knowledge-sync", { channel: "api" });
 const knowledgeSyncRunner = new KnowledgeSyncRunner({
   pool, embeddings: memoryEmbedding, sources: configuredKnowledgeSources,
+  // SECFIX4b: nødbremsen. Synken leser eksterne kilder og embedder innholdet, så den står under den DELTE bryteren: med bremsen på eller ulesbar (fail closed) kjøres hverken synk eller henting, og tidsplanen røres ikke, så første tikk etter
+  // at bremsen er av tar igjen uten omstart. Samme demper som dreneringen (én logglinje per 15 minutter). En synk som allerede kjører får gå ferdig.
+  shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner", async () => undefined, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }),
   identityFor: (source) => ({ ...knowledgeSyncIdentity, memory_space_id: source.memory_space }),
   buildSource: (source, identity) => configuredKnowledgeRegistry.build(source.config.tenant_id, source.memory_space, source.id, {
     toolGateway, identity, ocr: new ModelGatewayVisionExtractor(gateway, source.config.tenant_id, `knowledge-sync-${source.id}`, ocrSensitivityForSource(source))
@@ -927,11 +949,15 @@ console.log(JSON.stringify({
 if (workerRegistryConfig !== null) {
   installWorkerRegistryDrain(startWorkerRegistry({ registry: new PgWorkerRegistry(pool), role: "worker", workerId: worker.workerId, tenants: ownerTenants, config: workerRegistryConfig }));
 }
-console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name }));
+console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name, ...(runner instanceof FailClosedSandboxRunner ? { sandbox_closed_reason: runner.reason } : {}) }));
+// SECFIX4b: dreneringen står under nødbremsen. `executiveDrainTick` leser den DELTE bryteren (samme `killSwitch` som vakthunden og policy-porten) før hver runde og hopper over runden med bremsen på eller ulesbar (fail closed; én dempet
+// logglinje sweep_skipped_kill_switch). `mayContinue` leser bremsen på nytt FØR hvert nytt claim i en pågående runde, så en bryter slått på midt i runden stanser de neste oppgavene. Oppgaver som allerede kjører avbrytes ikke
+// (registeret, deferred: kjørende oppgaver). Intervallet holder prosessen i live (ingen unref), som før.
 setInterval(
-  () =>
-    void worker
-      .drain()
-      .catch((err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
+  executiveDrainTick(
+    killSwitch,
+    (mayContinue) => worker.drain(undefined, mayContinue),
+    (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))
+  ),
   2_000
 );

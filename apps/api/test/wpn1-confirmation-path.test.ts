@@ -15,7 +15,10 @@ import { MemoryTraceSink, type CompleteInput, type ModelGateway, type ToolExecut
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { PgTaskQueue, TaskService, type InProcessWorker } from "@jarvis/tasks";
 import { MeshToolExecutor, RESTRICTED_TURN_REASON, SURFACE_LIMITS, ToolGateway, buildToolManifest, createTurnContext, resolveModelToolSurface } from "@jarvis/tool-gateway";
-import { ChatJobs, TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
+import { ChatJobs, JOB_DELIVERY_TAINT_SOURCE, TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
+
+/** WP-SECFIX5 (P1): en levering lagres ALLTID med taint-opsjonen (jobbresultatet er data); `restricted` kommer i tillegg kun fra en låst start med vakten på. */
+const DELIVERY = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 import { ConversationEngine } from "../src/conversation.ts";
 import { RestrictedTurnMarker, confirmationRestrictsOrigin, createDeliverySaver, withholdsRestrictedJobFromCloud } from "../src/restricted-context-guard.ts";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
@@ -180,7 +183,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
 
       await completeJob(contracts[0]!.task_id);
       expect(await jobs.sweepDeliveries(identity("s-http"))).toBe(1);
-      expect(saved).toEqual([{ argc: 4, opts: { restricted: true } }]);
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const delivery = (await rows("s-http")).find((r) => r.content.includes("45 000"))!;
       expect(delivery.role).toBe("assistant");
       expect(delivery.restricted).toBe(true);
@@ -193,7 +196,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
     } finally { restore(); }
   });
 
-  it("kontroll: en TAINTED men IKKE låst tur gir et kort uten `restricted_turn`; etter godkjenning har kontrakten ingen restricted_origin og leveringen lagres som før (tre argumenter, umerket)", async () => {
+  it("kontroll: en TAINTED men IKKE låst tur gir et kort uten `restricted_turn`; etter godkjenning har kontrakten ingen restricted_origin og leveringen lagres uten restricted-merke (kun taint-opsjonen, SECFIX5 P1)", async () => {
     const restore = silence();
     try {
       const { gateway, jobs, saved } = realChain(true);
@@ -208,7 +211,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
       expect(Object.keys(contracts[0]!.contract.input.data)).not.toContain("restricted_origin");
       await completeJob(contracts[0]!.task_id);
       expect(await jobs.sweepDeliveries(identity("s-plain"))).toBe(1);
-      expect(saved).toEqual([{ argc: 3, opts: undefined }]);
+      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]); // ikke låst: ingen restricted-merke, men alltid taint-merket (SECFIX5 P1)
       expect((await rows("s-plain")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
     } finally { restore(); }
   });

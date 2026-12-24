@@ -64,7 +64,7 @@ describe("SECFIX4 runbook og register er enige", () => {
 
   it("totaltallene i runbooken (ruter og jobber) er registerets", () => {
     expect(RUNBOOK).toContain(`${REGISTER.routes.length} ruter, ${REGISTER.jobs.length} jobber`);
-    expect(RUNBOOK).toContain(`## 4. Planlagte kjøringer i api-prosessen (${REGISTER.jobs.length})`);
+    expect(RUNBOOK).toContain(`## 4. Planlagte kjøringer i api-prosessen og worker-containeren (${REGISTER.jobs.length})`);
   });
 
   it("kodene runbooken lover eieren (svarform og loggmelding) finnes i bremsemodulen, og runbooken sier ikke noe annet", () => {
@@ -79,15 +79,15 @@ describe("SECFIX4 runbook og register er enige", () => {
 });
 
 /**
- * ORDLYDSVAKT (fiksrunde 1, F3): bremsen gjelder api-prosessen. Worker-containeren (`worker-main.ts`) er standard-dreneren av oppgavekøen og er IKKE bremset i denne pakken. Teksten i registeret og runbooken skal aldri gi inntrykk
- * av at «køen er frosset» generelt, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
+ * ORDLYDSVAKT (omskrevet i SECFIX4b): bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
+ * (`PARTIAL`). Teksten i registeret og runbooken skal aldri gi inntrykk av at «køen er frosset» generelt, aldri at en kjørende oppgave stoppes, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
  */
 interface RegisterText {
   routes: Array<{ route: string; why?: string; enforced_by?: string }>;
   jobs: Array<{ job: string; why?: string; enforced_by?: string }>;
   deferred: Array<{ item: string; status: string; why: string }>;
 }
-describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-containeren er IKKE bremset", () => {
+describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bremset for nye kjøringer, kjørende oppgaver er PARTIAL", () => {
   const TEXT = read("config/security/kill-switch-routes.json");
   const REG = JSON.parse(TEXT) as RegisterText;
   const job = (name: string) => REG.jobs.find((j) => j.job === name);
@@ -100,34 +100,56 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-container
     }
   });
 
-  it("deferred-oppføringen for worker-containeren sier rett ut at den IKKE er bremset, hva som ikke er verifisert, og peker på SECFIX4b", () => {
-    const entry = REG.deferred.find((d) => d.item.includes("worker-main.ts"));
-    expect(entry?.status).toBe("DEFERRED");
+  it("registeret har INGEN DEFERRED-oppføring for worker-main.ts lenger; den sanne resten er «kjørende oppgaver» (PARTIAL), som sier hva som er verifisert, hva som IKKE er stoppet og hva som er NOT VERIFIED", () => {
+    expect(REG.deferred.filter((d) => d.item.includes("worker-main.ts")), "ingen oppføring om worker-main.ts").toEqual([]);
+    const entry = REG.deferred.find((d) => d.item.startsWith("kjørende oppgaver"));
+    expect(entry?.status).toBe("PARTIAL");
     for (const phrase of [
-      "STANDARD-dreneren", "D-433", "IKKE bremset", "tømmer køen hvert 2. sekund uten bremse", "Verktøykall nektes av Policy Gateway",
-      "modellkall og sandkassearbeid for allerede køede oppgaver er IKKE verifisert stoppet", "NOT VERIFIED", "costExplosionCheck", "SECFIX4b"
+      "Policy Gateway", "kill_switch_active", "IKKE stoppet", "modellkall", "ModelGateway ikke har noen bremsesjekk", "sandkassearbeid", "costExplosionCheck", "NOT VERIFIED", "SYS-INT", "secfix4-running-task-db"
     ]) expect(entry?.why ?? "", phrase).toContain(phrase);
   });
 
-  it("registerraden for executive-drain og /worker/tick sier at hoppet gjelder api-prosessen ALENE", () => {
+  it("registerraden for executive-drain og /worker/tick sier at hoppet gjelder api-prosessen/api-ruten ALENE og peker på worker-containerens egen oppføring; ingen rad påstår lenger at worker-containeren ikke er bremset", () => {
     expect(job("executive-drain")?.why ?? "").toContain("KUN api-prosessen");
-    expect(job("executive-drain")?.why ?? "").toContain("IKKE bremset");
+    expect(job("executive-drain")?.why ?? "").toContain("worker-executive-drain");
     expect(route("/worker/tick")?.why ?? "").toContain("KUN denne api-ruten");
-    expect(route("/worker/tick")?.why ?? "").toContain("ikke bremset");
+    expect(route("/worker/tick")?.why ?? "").toContain("worker-executive-drain");
+    expect(REG.jobs.map((j) => j.job), "worker-containerens drenering har en oppføring").toContain("worker-executive-drain");
+    expect(TEXT.match(/worker-containeren er (IKKE|ikke) bremset|IKKE bremset i denne pakken/g) ?? [], "villedende påstand om at worker-containeren ikke er bremset").toEqual([]);
   });
 
-  it("runbooken sier det samme i §1 (avsnitt og tabellrad), §2 og §7 (DEFERRED med risikoen i klartekst og NOT VERIFIED for nødstoppen)", () => {
+  it("runbooken sier det samme i §1 (avsnitt og tabellrad), §2 og §7 (kjørende oppgaver PARTIAL, nødstoppen delvis verifisert og delvis NOT VERIFIED, api-drenering midt i runden DEFERRED)", () => {
     const s1 = section("## 1. Hva var hullet, og hva er bygget");
-    expect(s1).toContain("Omfanget er api-prosessen");
+    expect(s1).toContain("Omfanget er api-prosessen og worker-containeren");
     expect(s1).toContain("tømmer køen hvert 2. sekund");
-    expect(s1).toContain("IKKE bremset i denne pakken");
-    expect(row("Worker-containeren (")).toMatch(/DEFERRED.*SECFIX4b/);
-    expect(section("## 2. Klassene")).toContain("Alt i tabellen gjelder api-prosessen");
+    expect(s1).toContain("Kjørende oppgaver er IKKE stoppet");
+    expect(s1, "ingen rest av den gamle påstanden").not.toContain("IKKE bremset i denne pakken");
+    for (const phrase of ["WIRED", "**PARTIAL**", "NYE claim", "avbrytes IKKE", "**NOT VERIFIED**", "**DEFERRED**", "SYS-INT"]) expect(row("Worker-containeren ("), phrase).toContain(phrase);
+    expect(section("## 2. Klassene")).toContain("Tabellen gjelder både api-prosessen og worker-containeren");
     const s7 = section("## 7. Kjente hull og tvil");
-    const worker = s7.split("\n").find((line) => line.includes("`apps/api/src/worker-main.ts`")) ?? "";
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "STANDARD-dreneren", "uten bremse", "Verktøykall nektes av Policy Gateway", "IKKE verifisert stoppet"]) expect(worker, phrase).toContain(phrase);
-    const cost = s7.split("\n").find((line) => line.includes("costExplosionCheck")) ?? "";
-    expect(cost).toContain("**NOT VERIFIED**");
+    const running = tableRow(s7, "kjørende oppgaver: en oppgave workeren allerede har claimet");
+    expect(running, "raden om kjørende oppgaver finnes").not.toBe("");
+    for (const phrase of [
+      "**PARTIAL**", "Bremsen stanser NYE claim", "Policy Gateway", "`kill_switch_active`", "**IKKE stoppet (verifisert i test):** modellkall", "`ModelGateway` har ingen bremsesjekk",
+      "**IKKE stoppet (kun kildelesing, ikke testet):**", "**NOT VERIFIED:**", "SYS-INT", "secfix4-running-task-db.test.ts"
+    ]) expect(running, phrase).toContain(phrase);
+    const cost = tableRow(s7, "(`costExplosionCheck`, slår den durable bryteren på)");
+    expect(cost, "raden om nødstoppen finnes").not.toBe("");
+    for (const phrase of ["**PARTIAL**", "**NOT VERIFIED**", "ingen ny oppgave", "ingen ny kunnskapssynk", "avbrytes ikke", "over hardgrense (kill switch allerede aktiv)"]) expect(cost, phrase).toContain(phrase);
+    const apiDrain = tableRow(s7, "api-prosessens drenering midt i runden");
+    expect(apiDrain, "raden om api-dreneringen finnes").not.toBe("");
+    for (const phrase of ["**fikset**", "`(mayContinue) => worker.drain(undefined, mayContinue)`", "før hvert nytt claim", "avbrytes ikke"]) expect(apiDrain, phrase).toContain(phrase);
+    expect(apiDrain).not.toContain("**DEFERRED**");
+  });
+
+  it("påstandene om worker-containeren er sanne i koden: dreneringen bygges av executiveDrainTick med mayContinue, kunnskapssynken får shouldRun, og InProcessWorker.drain tar porten (endres noe av dette, skal runbooken rettes)", () => {
+    const workerMain = read("apps/api/src/worker-main.ts");
+    expect(workerMain, "dreneringen").toMatch(/executiveDrainTick\(\s*killSwitch,\s*\(mayContinue\) => worker\.drain\(undefined, mayContinue\)/);
+    expect(workerMain, "kunnskapssynken").toContain('shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner"');
+    expect(workerMain, "worker-main leser ikke registerfilen").not.toContain("loadBrakeRegister");
+    expect(read("modules/tasks/src/worker.ts"), "porten i drain").toMatch(/async drain\(limit = 10, mayContinue\?: \(\) => Promise<boolean>\)/);
+    expect(read("apps/api/src/main.ts"), "api-dreneringen gir porten videre (raden i §7 er sann)").toContain("executiveDrainTick(killSwitch, (mayContinue) => worker.drain(undefined, mayContinue),");
+    expect(section("## 6. Slik verifiserer eieren").includes("7. Worker-containeren (tjenesten `worker`"), "§6 har trinnet for worker-containeren").toBe(true);
   });
 
   it("jobbene der klassen alene kan villede har forklaringen i registeret OG i runbooken (chat-levering, visjonsvedlikehold, Telegram-poller og /chat som PARTIAL, budsjettvarsel kun i worker)", () => {
@@ -155,65 +177,92 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-container
 });
 
 /**
- * FRISTVAKT (fiksrunde 2, F1): lesefristen på bremsen (3 s) binder avslaget bare når poolen har ledige tilkoblinger. Avslaget venter også på revisjonsskrivingen (best-effort), og når alle poolens tilkoblinger er opptatt av ventende
- * lesinger kan den ventetiden vare til databasens tilkoblingsfrist (standard 30 s). §1 og §7 skal si det, og teksten skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
+ * FRISTVAKT (omskrevet i SECFIX4b): lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
+ * og kan utebli (logglinjen `effect_route_audit_deadline_missed`); den utsatte skrivingen blir stående i poolens kø til en tilkobling frigjøres eller poolens tilkoblingsfrist (standard 30 s) utløper. §1 og §7 skal si det, og teksten
+ * skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
  */
-describe("SECFIX4 lesefristen: runbooken sier hva fristen binder og hva den ikke binder", () => {
-  const POOL_PHRASE = "først når databasens tilkoblingsfrist utløper";
+describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene binder og hva de ikke binder", () => {
   const rows = (): Array<[string, string]> => [
     ["§1 «Fail closed»", tableRow(section("## 1. Hva var hullet, og hva er bygget"), "| Fail closed |")],
-    ["§7 «lesefristen på bremsen»", tableRow(section("## 7. Kjente hull og tvil"), "| lesefristen på bremsen (3 sekunder) |")]
+    ["§7 «lesefristen på bremsen»", tableRow(section("## 7. Kjente hull og tvil"), "| lesefristen på bremsen (3 sekunder) og revisjonsfristen (2 sekunder) |")]
   ];
 
-  it("både §1-raden «Fail closed» og §7-raden om lesefristen finnes", () => {
+  it("både §1-raden «Fail closed» og §7-raden om fristene finnes", () => {
     for (const [name, text] of rows()) expect(text, name).not.toBe("");
   });
 
-  it("begge radene sier at avslaget følger fristen når poolen har ledige tilkoblinger, at det under en mettet pool kan komme først når databasens tilkoblingsfrist utløper, og at revisjonsraden kan utebli", () => {
+  it("begge radene sier at avslaget kommer høyst lesefristen pluss revisjonsfristen (ca. 5 s) uansett om poolen er mettet, at revisjonsraden er best-effort og kan utebli med en navngitt logglinje, og at fail closed gjelder uansett", () => {
     for (const [name, text] of rows()) {
-      expect(text, `${name}: ledige tilkoblinger`).toContain("når poolen har ledige tilkoblinger");
-      expect(text, `${name}: mettet pool`).toContain(POOL_PHRASE);
-      expect(text, `${name}: revisjonsraden`).toContain("revisjonsraden for avslaget kan utebli");
+      expect(text, `${name}: revisjonsfristen`).toContain("`BRAKE_AUDIT_DEADLINE_MS`");
+      expect(text, `${name}: høyst ca. 5 s`).toContain("høyst ca. 5 s");
+      expect(text, `${name}: mettet pool`).toMatch(/uansett om poolen er mettet|også når alle poolens tilkoblinger er opptatt/);
+      expect(text, `${name}: logglinjen`).toContain("`effect_route_audit_deadline_missed`");
       expect(text, `${name}: fail closed gjelder uansett`).toContain("fail closed gjelder uansett");
     }
   });
 
-  it("§7-raden sier at det å avgrense ventetiden på revisjonsskrivingen er DEFERRED (SECFIX4b/hygienepakken)", () => {
-    const text = rows()[1]![1];
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "revisjonsskrivingen"]) expect(text, phrase).toContain(phrase);
+  it("verken §1 eller §7 sier lenger at ventetiden på revisjonsskrivingen er DEFERRED eller at avslaget kan vare til poolens tilkoblingsfrist; §7 sier at revisjonsfristen er fikset og hva som blir igjen (køen)", () => {
+    for (const [name, text] of rows()) {
+      expect(text, `${name}: ingen rest av forbeholdet`).not.toContain("først når databasens tilkoblingsfrist utløper");
+      expect(text, `${name}: ingen rest av forbeholdet`).not.toContain("Å avgrense ventetiden på revisjonsskrivingen");
+      expect(text, `${name}: ikke DEFERRED`).not.toContain("**DEFERRED**");
+    }
+    const s7 = rows()[1]![1];
+    for (const phrase of ["**fikset**", "`SECFIX4b`", "poolens kø", "`effect_route_audit_write_failed`", "volum fra avvisninger", "30 s"]) expect(s7, phrase).toContain(phrase);
   });
 
   it("runbooken lover ingen steder en hengende forespørsel «i stedet» for avslaget", () => {
     expect(RUNBOOK.match(/i stedet for en hengende forespørsel/g) ?? []).toEqual([]);
   });
 
-  it("tallene i teksten er koden: fristen er 3 s (BRAKE_READ_TIMEOUT_MS), poolens standard tilkoblingsfrist er 30 s", () => {
+  it("tallene i teksten er koden: lesefristen er 3 s (BRAKE_READ_TIMEOUT_MS), revisjonsfristen er 2 s (BRAKE_AUDIT_DEADLINE_MS), poolens standard tilkoblingsfrist er 30 s", () => {
     expect(read("apps/api/src/kill-switch-brake.ts")).toContain("export const BRAKE_READ_TIMEOUT_MS = 3000;");
+    expect(read("apps/api/src/kill-switch-brake.ts")).toContain("export const BRAKE_AUDIT_DEADLINE_MS = 2000;");
     expect(read("modules/core/src/db/pool.ts")).toContain("export const DB_CONNECT_TIMEOUT_DEFAULT_MS = 30_000;");
-    for (const [name, text] of rows()) expect(text, `${name}: 30 s`).toContain("30 s");
+    for (const [name, text] of rows()) expect(text, `${name}: 3 s og 2 s`).toMatch(/3 s/);
+    expect(rows()[0]![1], "§1: 2 s").toContain("2 s");
+    expect(rows()[1]![1], "§7: 2 s").toContain("2 s");
   });
 
-  it("forbeholdet er sant i koden: avslaget venter på revisjonsskrivingen før 503 sendes (fjernes ventingen, skal §1 og §7 rettes)", () => {
-    expect(read("apps/api/src/kill-switch-brake.ts"), "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
+  it("§7 sier at en lesing av bryteren lever høyst lesefristen (avbrytes, tilkoblingen ødelegges, neste spørsmål leser på nytt), ikke at den kan bli stående ulesbar til omstart; tallene er kodens", () => {
+    const s7 = rows()[1]![1];
+    for (const phrase of ["`BRAKE_READ_ABORT_MS`", "`BRAKE_READ_SERVER_TIMEOUT_MS`", "ødelegges", "neste spørsmål starter en ny lesing", "3 sekunder", "2 sekunder"]) expect(s7, phrase).toContain(phrase);
+    expect(s7, "den gamle begrensningen er borte").not.toContain("til prosessen startes på nytt");
+    const source = read("apps/api/src/kill-switch-brake.ts");
+    expect(source).toContain("export const BRAKE_READ_ABORT_MS = BRAKE_READ_TIMEOUT_MS;");
+    expect(source).toContain("export const BRAKE_READ_SERVER_TIMEOUT_MS = 2000;");
+  });
+
+  it("forbeholdet er sant i koden: avslaget venter fortsatt på auditRefusal før 503 sendes, men auditRefusal er avgrenset av en frist (Promise.race mot revisjonsfristen, tidtakeren ryddet og unref); endres dette, skal §1 og §7 rettes", () => {
+    const source = read("apps/api/src/kill-switch-brake.ts");
+    expect(source, "refusal() venter på auditRefusal").toMatch(/await auditRefusal\(brake, identity, reason, key\.slice\(0, 200\)\);/);
+    const at = source.indexOf("async function auditRefusal(");
+    expect(at, "auditRefusal finnes").toBeGreaterThanOrEqual(0);
+    const body = source.slice(at, source.indexOf("\n}\n", at));
+    expect(body, "frist-løp").toMatch(/Promise\.race\(\[write, deadline\]\)/);
+    expect(body, "fristen leses fra deps eller standarden").toContain("auditDeadlineMs(brake?.auditDeadlineMs)");
+    expect(body, "tidtakeren er unref").toContain("timer.unref()");
+    expect(body, "tidtakeren ryddes").toContain("clearTimeout(timer)");
+    expect(body, "logglinjen").toContain("effect_route_audit_deadline_missed");
   });
 });
 
 /**
- * MARKØRVAKT (fiksrunde 2, F2): hoppemarkøren (`last_error = 'skipped_kill_switch'`) skiller ikke «bremsen er PÅ» fra «bremsen kunne ikke leses», og en jobb som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted`
- * tømmer den ikke; leserne sammenligner mot den faste markøren). §4, §7 og §9 skal si det. Ren filanalyse.
+ * MARKØRVAKT (SECFIX4b): TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
+ * som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted` tømmer den ikke; leserne sammenligner mot LISTEN med begge markørene). §4, §6, §7 og §9 skal si det. Ren filanalyse.
  */
-describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og at last_error ikke er tom for enhver jobb som kjørte", () => {
+describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med samme betydning, og at last_error ikke er tom for enhver jobb som kjørte", () => {
   const limitation = (): string => {
     const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
     const at = s4.indexOf("**Kjent begrensning (bevisst)");
     expect(at, "«Kjent begrensning» står i §4").toBeGreaterThanOrEqual(0);
     return s4.slice(at);
   };
-  const s7row = (): string => tableRow(section("## 7. Kjente hull og tvil"), "markøren for en hoppet daglig sveip skiller ikke");
+  const s7row = (): string => tableRow(section("## 7. Kjente hull og tvil"), "markøren for en hoppet daglig sveip");
 
-  it("§4 sier at leserne sammenligner last_error mot den faste markøren, og at en jobb som kjørte etter et feilet forsøk kan ha en gammel last_error", () => {
+  it("§4 sier at leserne sammenligner last_error mot LISTEN med begge markørene, og at en jobb som kjørte etter et feilet forsøk kan ha en gammel last_error", () => {
     const text = limitation();
-    for (const phrase of ["sammenligner `last_error` mot den faste markøren", "en gammel `last_error`", "`markCompleted` tømmer den ikke"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of ["sammenligner `last_error` mot LISTEN med begge markørene", "`SKIPPED_KILL_SWITCH_MARKERS`", "aldri mot én av dem", "en gammel `last_error`", "`markCompleted` tømmer den ikke"]) expect(text, phrase).toContain(phrase);
   });
 
   it("verken §4 eller testtabellen i §9 påstår at en jobb som kjørte har tom last_error", () => {
@@ -221,25 +270,56 @@ describe("SECFIX4 hoppemarkøren: runbooken sier hva markøren ikke skiller, og 
     expect(RUNBOOK.match(/kjørt dag har tom `last_error`/g) ?? [], "§9").toEqual([]);
   });
 
-  it("§4 sier at markøren IKKE skiller «bremsen er PÅ» fra «bremsen kunne ikke leses», at begge gir en hoppet dag uten nytt forsøk, at merkelappen kan villede, og at fiksen er DEFERRED", () => {
+  it("§4 sier at det er to markører (bremsen PÅ / bremsen ikke lesbar), at begge betyr hoppet over uten innhenting og uten nytt forsøk, at de to får hver sin tekst, og at den gamle svakheten er fikset i SECFIX4b, ikke lenger DEFERRED", () => {
     const text = limitation();
-    for (const phrase of ["skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»", "uten nytt forsøk", "merkelappen kan villede", "**DEFERRED**", "SECFIX4b"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of [
+      "`skipped_kill_switch`", "`skipped_kill_switch_unreadable`", "Begge markørene betyr det samme for driften: hoppet over, IKKE innhentet", "ingen nytt forsøk", "ingen automatisk innhenting",
+      "hoppet over av nødbremsen", "hoppet over fordi nødbremsen ikke kunne leses", "SECFIX4b", "fikset med to markører"
+    ]) expect(text, phrase).toContain(phrase);
+    expect(text, "svakheten står ikke lenger som åpen").not.toContain("**DEFERRED**");
+    expect(text, "den gamle påstanden er borte").not.toContain("skiller IKKE «bremsen er PÅ» fra «bremsen kunne ikke leses»");
+    expect(text, "den gamle påstanden er borte").not.toContain("merkelappen kan villede: «hoppet over av nødbremsen» står også");
   });
 
-  it("§7 har en egen DEFERRED-rad for det samme punktet", () => {
+  it("§7 har en rad som sier at markørene nå er to (fikset i SECFIX4b), at begge betyr hoppet over uten innhenting, og at å kaste ved ulesbar ikke er gjort; raden er ikke lenger DEFERRED", () => {
     const text = s7row();
     expect(text, "raden finnes").not.toBe("");
-    for (const phrase of ["**DEFERRED**", "SECFIX4b", "hygienepakken", "uten nytt forsøk", "merkelappen kan villede"]) expect(text, phrase).toContain(phrase);
+    for (const phrase of ["**fikset**", "SECFIX4b", "`skipped_kill_switch_unreadable`", "Begge betyr hoppet over uten innhenting og uten nytt forsøk", "IKKE gjort"]) expect(text, phrase).toContain(phrase);
+    expect(text).not.toContain("**DEFERRED**");
+    expect(text).not.toContain("hygienepakken");
   });
 
-  it("påstandene er sanne i koden: markCompleted tømmer ikke last_error, og det finnes ÉN hoppmarkør (ingen egen for ulesbar); endres det, skal §4 og §7 rettes", () => {
+  it("§6 (eierens verifisering) nevner begge markørene i `last_error`, og testtabellen i §9 har radene for markørtestene", () => {
+    expect(section("## 6. Slik verifiserer eieren")).toContain("`skipped_kill_switch_unreadable`");
+    const s9 = section("## 9. Tester og kommandoer");
+    for (const file of ["apps/api/test/secfix4-daily-skip-db.test.ts", "modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts", "modules/tool-gateway/test/secfix4-scheduler-skip.test.ts"]) {
+      const row = tableRow(s9, file);
+      expect(row, `${file}: rad`).not.toBe("");
+      expect(row, `${file}: nevner den egne markøren`).toMatch(/unreadable|ikke kunne leses|ikke kan leses/);
+    }
+  });
+
+  it("påstandene er sanne i koden: markCompleted tømmer ikke last_error, og det finnes NØYAKTIG to hoppmarkører (PÅ og ulesbar) som begge står i den frosne listen; endres det, skal §4, §6 og §7 rettes", () => {
     const scheduler = read("modules/tool-gateway/src/scheduler.ts");
     const start = scheduler.indexOf("async markCompleted()");
     expect(start, "markCompleted finnes").toBeGreaterThanOrEqual(0);
     const completed = scheduler.slice(start, scheduler.indexOf("\n  }\n", start)); // selve metodekroppen (ikke kommentaren til neste metode)
     expect(completed, "utsnittet er metoden").toContain("UPDATE scheduler_state SET completed_at = now()");
     expect(completed, "markCompleted rører ikke last_error").not.toContain("last_error");
-    expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun én markørtekst").toEqual(['"skipped_kill_switch"']);
+    expect([...scheduler.matchAll(/"skipped_kill_switch[^"]*"/g)].map((m) => m[0]), "kun to markørtekster").toEqual(['"skipped_kill_switch"', '"skipped_kill_switch_unreadable"']);
+    expect(scheduler, "begge markørene står i den frosne listen").toContain("Object.freeze([SKIPPED_KILL_SWITCH_MARKER, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER])");
+  });
+
+  it("påstanden «leserne sammenligner mot listen» er sann i koden: ingen leser av last_error i produksjonskoden sammenligner mot den ENE markøren (en leser som bare kjenner «bremsen PÅ» ville tatt en ulesbar dag for en vanlig fullføring)", () => {
+    for (const file of [
+      "modules/tool-gateway/src/scheduler-health.ts", "modules/incidents/src/producers/scheduler.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/integration.ts", "apps/api/src/self-model-readers.ts"
+    ]) {
+      expect(read(file), `${file}: kjenner ikke den enkelte markørkonstanten`).not.toMatch(/\bSKIPPED_KILL_SWITCH_MARKER\b/);
+      expect(read(file), `${file}: kjenner ikke markørteksten`).not.toMatch(/skipped_kill_switch(?!_unreadable)/);
+    }
+    for (const file of ["modules/tool-gateway/src/scheduler-health.ts", "modules/incidents/src/producers/scheduler.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/integration.ts"]) {
+      expect(read(file), `${file}: bruker listen eller vakten`).toMatch(/SKIPPED_KILL_SWITCH_MARKERS|isSkippedKillSwitchMarker/);
+    }
   });
 });
 
@@ -320,15 +400,29 @@ describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
 describe("SECFIX4 §9 lister hver secfix4-testfil", () => {
   const s9 = (): string => section("## 9. Tester og kommandoer");
 
-  it("hver secfix4-testfil i apps/api/test, modules/tool-gateway/test og modules/incidents/test har en rad i §9-tabellen", () => {
+  it("hver secfix4-testfil i apps/api/test, modules/tool-gateway/test, modules/incidents/test, modules/knowledge/test og modules/tasks/test har en rad i §9-tabellen", () => {
     let found = 0;
-    for (const dir of ["apps/api/test", "modules/tool-gateway/test", "modules/incidents/test"]) {
+    for (const dir of ["apps/api/test", "modules/tool-gateway/test", "modules/incidents/test", "modules/knowledge/test", "modules/tasks/test"]) {
       for (const file of readdirSync(join(ROOT, dir)).filter((f) => /^secfix4-.*\.test\.ts$/.test(f))) {
         found += 1;
         expect(tableRow(s9(), `${dir}/${file}`), `§9 lister ${dir}/${file}`).not.toBe("");
       }
     }
-    expect(found, "antall secfix4-testfiler").toBeGreaterThanOrEqual(15);
+    expect(found, "antall secfix4-testfiler").toBeGreaterThanOrEqual(20);
+  });
+
+  it("SECFIX4b: de fem testfilene for worker-bremsen (porter, vakt, databasetester) står i §9 med hva de viser", () => {
+    for (const [file, phrases] of [
+      ["modules/knowledge/test/secfix4-sync-runner-gate.test.ts", ["`shouldRun`", "fail closed", "`held_back`"]],
+      ["modules/tasks/test/secfix4-drain-gate.test.ts", ["FØR hvert claim", "avbrytes ikke"]],
+      ["apps/api/test/secfix4-worker-register-guard.test.ts", ["`worker-main.ts`", "atferdstest", "`exempt`"]],
+      ["apps/api/test/secfix4-worker-brake-db.test.ts", ["ULESBAR", "midt i en runde", "`exempt`"]],
+      ["apps/api/test/secfix4-running-task-db.test.ts", ["`costExplosionCheck`", "IKKE stoppet"]]
+    ] as const) {
+      const row = tableRow(s9(), file);
+      expect(row, `${file}: rad`).not.toBe("");
+      for (const phrase of phrases) expect(row, `${file}: ${phrase}`).toContain(phrase);
+    }
   });
 
   it("raden for stiformtesten sier at registeroppslaget bruker den normaliserte stien, at en stopp-rute ikke utestenges av ikke-kanoniske former, og at en effekt-rute ikke slipper gjennom dem", () => {

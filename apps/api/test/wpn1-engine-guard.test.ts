@@ -403,12 +403,13 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
   it("strukturvakt: ALLE assistentlagringer i samtalemotoren går via `saveAssistant` (ingen rå messages.save(... \"assistant\" ...) utenom den), og brukermeldingen lagres ÉN gang", () => {
     const source = readFileSync(join(fileURLToPath(new URL("../src/", import.meta.url)), "conversation.ts"), "utf8");
     const rawAssistantSaves = [...source.matchAll(/messages\.save\(identity, "assistant"/g)].length;
-    expect(rawAssistantSaves).toBe(2); // saveAssistant sine to grener (låst: med { restricted: true }, ellers tre argumenter)
+    expect(rawAssistantSaves).toBe(3); // saveAssistant sine tre grener (låst: med { restricted: true } og eventuelt taint; kun merket: { taint }; ellers tre argumenter). SECFIX5 (P1) la til taint-grenen.
     expect([...source.matchAll(/messages\.save\(identity, "user"/g)]).toHaveLength(1);
     const body = source.slice(source.indexOf("private async saveAssistant"));
-    expect(body.slice(0, 600)).toContain('{ restricted: true }');
+    expect(body.slice(0, 1500)).toContain('{ restricted: true, ...(taint ? { taint } : {}) }');
+    expect(body.slice(0, 1500)).toContain("else if (taint) await this.deps.messages.save(identity, \"assistant\", content, { taint });");
     expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(8); // hurtigbane, svar, budsjettstopp, Claude-kreditten, avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
-    for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker\);$/); // hvert kall gir markøren videre
+    for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker, turn\);$/); // hvert kall gir markøren og turen (taint, SECFIX5 P1) videre
   });
 
   it("strukturvakt: de eneste produksjonsstedene som lagrer meldinger er motoren (via saveAssistant og brukermeldingen) og bakgrunnsjobb-leveringen (main.ts saveMessage + ChatJobs.sweepDeliveries: merkes når kontrakten bærer restricted_origin, F-A2)", () => {
@@ -421,8 +422,8 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
         if (/\bmessages\.save\(|MessageStore\(pool\)\.save\(|\.saveMessage\(|options\.saveMessage\(/.test(line)) hits.push(`${file}:${line.trim().slice(0, 70)}`);
       }
     }
-    // conversation.ts: brukermeldingen + saveAssistant (to grener); chat-jobs.ts: sveipet kaller saveMessage uten/med merke (to grener). main.ts lagrer leveringen via `createDeliverySaver` (restricted-context-guard.ts, testet i wpn1-job-delivery.test.ts).
-    expect(hits.map((h) => h.split(":")[0])).toEqual(["apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/chat-jobs.ts"]);
+    // conversation.ts: brukermeldingen + saveAssistant (tre grener, SECFIX5 la til taint-grenen); chat-jobs.ts: sveipet kaller saveMessage med/uten restricted-merke (to grener, begge med taint-opsjonen). main.ts lagrer leveringen via `createDeliverySaver` (restricted-context-guard.ts, testet i wpn1-job-delivery.test.ts).
+    expect(hits.map((h) => h.split(":")[0])).toEqual(["apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/chat-jobs.ts"]);
     expect(readFileSync(join(root, "apps/api/src/main.ts"), "utf8")).toContain("saveMessage: createDeliverySaver(new MessageStore(pool), restrictedContextGuard.enabled)");
   });
 });

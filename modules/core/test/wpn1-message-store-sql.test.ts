@@ -62,13 +62,13 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
     }
   });
 
-  it("history(): SQL-teksten er ENESTE avvik fra main (kolonnen restricted er med) - dokumentert flagg-AV-forskjell som krever migrasjon 140", async () => {
+  it("history(): SQL-teksten er ENESTE avvik fra main (kolonnene restricted, tainted, taint_sources og spoken er med) - dokumentert forskjell som krever migrasjon 140 og 304 (WP-SECFIX5); WHERE/ORDER BY/LIMIT er uendret", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20);
     await new MainMessageStore(b.pool).history(identity, 20);
     const sel = (l: Array<{ text: string }>) => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted FROM"));
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken FROM"));
     expect(a.log.map((l) => l.params)).toEqual(b.log.map((l) => l.params)); // parametrene er like
   });
 });

@@ -21,8 +21,8 @@
     "files": [
       "modules/tasks/src/index.ts"
     ],
-    "fingerprint": "sha256:15aac338d9a8b9d17422d1025d53121e1969ebb7a8431a229ac80386893ca424",
-    "changed_at": "2026-12-17T06:39:11.948Z"
+    "fingerprint": "sha256:e888ef1fabbb19485390d8b8610cb5ea19cb933b922d858b34f2dec5127f496d",
+    "changed_at": "2026-12-23T22:50:24.718Z"
   },
   "code_paths": [
     "infra/job-runner",

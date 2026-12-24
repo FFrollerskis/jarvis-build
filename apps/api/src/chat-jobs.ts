@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { clipUtf16Safe, scanForSecrets, withTenantTransaction } from "@jarvis/core";
+import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import type { TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -23,11 +23,20 @@ import { financeIntentOptions } from "./control-center/shared.ts";
  * `jobContractAllows`. En drift-test låser at oppføringen er nøyaktig bakgrunnsflatens executive-tildeling.
  */
 const DELEGATED_JOB_TOOLS = ["email", "calendar", "github", "memory", "executive.get_capability_status"] as const;
-/** Øre. Settes i kontraktens `model_budget_ore`, men INGEN kode leser den i dag (eksisterende forhold) - den reelle kostnadsgrensen er dagstaket (D-432/D-449), ikke dette tallet. */
+/** Øre. Settes i kontraktens `model_budget_ore`, men ingen kode leser den for delegerte chat-jobber (kun kodejobbreléet, WP-SECFIX7, håndhever feltet) - den reelle kostnadsgrensen her er dagstaket (D-432/D-449). */
 export const DELEGATED_JOB_BUDGET_ORE = 300;
 /** Maks samtidige delegerte bakgrunnsjobber per eier (eksportert: AI Center viser taket i parallell-delegasjonsoverheaden og må aldri ha en egen kopi). */
 export const MAX_ACTIVE_JOBS = 5;
 const RESULT_PREVIEW_CHARS = 1500;
+/** Maks leveringer per sveip. Sveipet leser et bredere vindu (`DELIVERY_WINDOW`) så jobber som feiler igjen og igjen ikke står i veien for friske bak seg. */
+const DELIVERIES_PER_SWEEP = 10;
+const DELIVERY_WINDOW = 50;
+
+/** SQLSTATE for feil som aldri går over av seg selv (klasse 22: ugyldige data, klasse 23: integritetsbrudd, f.eks. økten finnes ikke). `null` = forbigående/ukjent (prøves igjen). */
+function permanentDeliveryCode(error: unknown): string | null {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^2[23][0-9A-Z]{3}$/.test(code) ? code : null;
+}
 
 /**
  * D-449 (Q-50): `input.data`-nøkler som BARE trusted kode (`TasksDelegateTransport`) kan sette. `POST /tasks/submit` avviser en innsendt kontrakt som bærer dem, så et rutingsflagg aldri kan
@@ -88,6 +97,8 @@ export interface DelegatedJobView {
   created_at: string;
   finished_at: string | null;
   delivered: boolean;
+  /** WP-SECFIX5: `true` KUN når leveringen aldri kan lykkes (revisjonsraden `chat_job.delivery_undeliverable`); `delivered` er da `false`. Utelatt ellers. Resultatet kan fortsatt leses med jobbstatus. */
+  delivery_failed?: true;
   /**
    * WP-N1 (fiks-runde 2, F2-B1): `true` KUN når tittel, resultat og feil er holdt tilbake fra en skymodell fordi jobben ble startet fra en LÅST tur (`restricted_origin`; D-378). Utelatt ellers - et view som ikke er holdt tilbake er
    * byte-likt det fra før N1 (også med begrenset-vakten AV).
@@ -114,9 +125,16 @@ interface JobRow {
   delivered_at: Date | string | null;
   /** WP-N1 (F2-B1): `'true'` når jobben ble startet fra en LÅST tur (kontraktens `restricted_origin`). Brukes kun til tilbakehold; `toView` ignorerer feltet. */
   restricted_origin?: string | null;
+  /** WP-SECFIX5: finnes revisjonsraden for en levering som aldri kan lykkes (kun lest av `list` og `get`). */
+  undeliverable?: boolean | null;
 }
 
 const iso = (d: Date | string): string => (d instanceof Date ? d.toISOString() : new Date(d).toISOString());
+
+/** `delivered_at` settes også når leveringen er oppgitt (så den ikke prøves igjen); det vises ikke som levert. */
+function deliveryStatus(r: JobRow): Pick<DelegatedJobView, "delivered" | "delivery_failed"> {
+  return r.undeliverable === true ? { delivered: false, delivery_failed: true } : { delivered: r.delivered_at !== null };
+}
 
 function toView(r: JobRow): DelegatedJobView {
   const text = typeof r.result?.text === "string" ? r.result.text : null;
@@ -128,7 +146,7 @@ function toView(r: JobRow): DelegatedJobView {
     error: r.last_error,
     created_at: iso(r.created_at),
     finished_at: r.finished_at === null ? null : iso(r.finished_at),
-    delivered: r.delivered_at !== null
+    ...deliveryStatus(r)
   };
 }
 
@@ -152,7 +170,7 @@ function withheldView(r: JobRow): DelegatedJobView {
     error: null,
     created_at: iso(r.created_at),
     finished_at: r.finished_at === null ? null : iso(r.finished_at),
-    delivered: r.delivered_at !== null,
+    ...deliveryStatus(r),
     withheld: true,
     note_no: WITHHELD_JOB_NOTE_NO
   };
@@ -176,12 +194,19 @@ function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView 
 
 const DELEGATED = `contract->'input'->'data'->>'delegated_from_chat' = 'true'`;
 
+/**
+ * WP-SECFIX5 (P1, F3-3): kilden en jobblevering merkes med i samtalen (`messages.taint_sources`). Jobbens resultat er DATA (kan stamme fra ubetrodd innhold, og modellen skrev det) - en levering lagres derfor ALLTID merket, uansett
+ * utfall (ferdig/feilet/avbrutt) og uansett begrenset-vakten. Neste tur i økten starter da tainted, og minneuttrekket får aldri leveringen som kontekst. Et navn i samme form som en verktøy-id, aldri tekst.
+ */
+export const JOB_DELIVERY_TAINT_SOURCE = "tasks.job_delivery";
+const DELIVERY_TAINT: MessageTaint = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
+
 export interface ChatJobsOptions {
   /**
    * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med når jobben ble startet fra en tur som var LÅST til SECRET_RESTRICTED (`restricted_origin` i kontrakten): leveringen
    * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur. Uten merket i kontrakten (og alltid med begrenset-vakten AV) kalles den med TRE argumenter, som før N1.
    */
-  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted: true }): Promise<unknown>;
+  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }): Promise<unknown>;
   /** Valgfritt varsel (Telegram) - best effort, feil stopper aldri leveringen. */
   notify?(text: string): Promise<void>;
   log?(event: Record<string, unknown>): void;
@@ -195,7 +220,8 @@ export class ChatJobs {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
       client.query<JobRow>(
         `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at,
-                contract->'input'->'data'->>'restricted_origin' AS restricted_origin
+                contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks
           WHERE owner_person_id = $1 AND ${DELEGATED}
             AND (status IN ('created', 'running', 'paused') OR created_at > now() - interval '24 hours')
@@ -210,7 +236,8 @@ export class ChatJobs {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
       client.query<JobRow>(
         `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at,
-                contract->'input'->'data'->>'restricted_origin' AS restricted_origin
+                contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks WHERE task_id = $1 AND owner_person_id = $2 AND ${DELEGATED}`,
         [taskId, identity.person_id]
       )
@@ -243,7 +270,8 @@ export class ChatJobs {
   /**
    * Leverer ferdige/feilede/avbrutte delegerte jobber tilbake til samtalen: én assistentmelding i opprinnelig økt (så neste tur ser
    * resultatet) + valgfritt varsel. `delivered_at` settes ATOMISK først (UPDATE ... WHERE delivered_at IS NULL) - aldri dobbel levering;
-   * feiler lagringen, nullstilles merket så neste sveip prøver igjen.
+   * feiler lagringen forbigående, nullstilles merket så neste sveip prøver igjen. En levering som ALDRI kan lykkes (f.eks. økten finnes ikke) blir stående merket og får en revisjonsrad uten innhold (`chat_job.delivery_undeliverable`);
+   * den vises da ikke som levert (`delivery_failed`).
    */
   async sweepDeliveries(base: IdentityContext): Promise<number> {
     const pending = await withTenantTransaction(this.pool, base.tenant_id, (client) =>
@@ -252,31 +280,44 @@ export class ChatJobs {
                 contract->'input'->>'provenance' AS provenance,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin
            FROM tasks
-          WHERE delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
-          ORDER BY finished_at NULLS LAST LIMIT 10`
+          WHERE owner_person_id = $1 AND delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
+          ORDER BY finished_at NULLS LAST LIMIT ${DELIVERY_WINDOW}`,
+        [base.person_id]
       )
     );
     let delivered = 0;
     for (const row of pending.rows) {
+      if (delivered >= DELIVERIES_PER_SWEEP) break;
       const claimed = await withTenantTransaction(this.pool, base.tenant_id, (client) =>
         client.query(`UPDATE tasks SET delivered_at = now() WHERE task_id = $1 AND delivered_at IS NULL`, [row.task_id])
       );
       if (claimed.rowCount === 0) continue;
-      const view = toView(row);
-      const text = renderDelivery(view);
       const sessionId = row.provenance?.startsWith("chat:") ? row.provenance.slice("chat:".length) : undefined;
+      let text: string;
       try {
+        // WP-SECFIX5: også visningen bygges her inne - et kast etter at jobben er tatt skal frigi den, ikke miste leveringen.
+        text = renderDelivery(toView(row));
         // WP-N1 (F-A2): en jobb startet fra en LÅST tur (`restricted_origin`, satt av `TasksDelegateTransport` fra trusted kode) leveres begrenset. Kun eksakt `true` (JSON-teksten «true») teller; uten merket er kallet NØYAKTIG som før N1.
+        // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
-          if (row.restricted_origin === "true") await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true });
-          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text);
+          if (row.restricted_origin === "true") await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
+          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
         }
         delivered += 1;
         this.options.log?.({ msg: "chat_job_delivered", task_id: row.task_id, status: row.status });
       } catch (error) {
-        await withTenantTransaction(this.pool, base.tenant_id, (client) =>
-          client.query(`UPDATE tasks SET delivered_at = NULL WHERE task_id = $1`, [row.task_id])
-        );
+        const retry = () => withTenantTransaction(this.pool, base.tenant_id, (client) => client.query(`UPDATE tasks SET delivered_at = NULL WHERE task_id = $1`, [row.task_id]));
+        const permanent = permanentDeliveryCode(error);
+        if (permanent !== null) {
+          try {
+            await withTenantTransaction(this.pool, base.tenant_id, (client) => writeAudit(client, base, { type: "chat_job.delivery_undeliverable", task_id: row.task_id, payload: { code: permanent, status: row.status } }));
+            this.options.log?.({ msg: "chat_job_delivery_undeliverable", task_id: row.task_id, code: permanent });
+            continue;
+          } catch {
+            // revisjonsraden kunne ikke skrives: merket nullstilles, så neste sveip prøver (og reviderer) på nytt
+          }
+        }
+        await retry();
         this.options.log?.({ msg: "chat_job_delivery_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) });
         continue;
       }

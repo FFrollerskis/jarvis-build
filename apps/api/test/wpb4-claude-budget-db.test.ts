@@ -173,7 +173,7 @@ describe("forbruk per tier, styrte kall, brief og kontrollsenter (ekte SQL)", ()
   });
 
   it("daglig brief: én linje fra ekte forbruk under riktig tenant", async () => {
-    const source = claudeBudgetBriefSource({ pool: db.appPool, config, now: () => NOW });
+    const source = claudeBudgetBriefSource({ pool: db.appPool, config, now: () => NOW, visibleTo: () => true });
     const [item] = await source.collect(idU);
     expect(item).toMatchObject({ source: "claude-budget", ref: "2026-12-14" });
     expect(item?.title).toContain("Claude-kreditten:");

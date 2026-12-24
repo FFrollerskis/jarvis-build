@@ -68,25 +68,28 @@ export class MemorySearchTransport implements ToolTransport {
       }
       case "propose": {
         if (!this.writer) throw new Error("memory_proposals_not_configured");
+        const floor = parameters["sensitivity_floor"];
         const outcome = await this.writer.propose(identity, {
           subject: String(parameters["subject"] ?? ""),
           content: String(parameters["content"] ?? ""),
           ...(typeof parameters["type"] === "string" ? { type: parameters["type"] as MemoryType } : {}),
           // D-369: settes KUN av den trusted executoren (aldri fra modell-args) når eierens egen melding uttrykkelig ba om det.
-          ...(parameters["owner_stated"] === true ? { owner_stated: true } : {})
+          ...(parameters["owner_stated"] === true ? { owner_stated: true } : {}),
+          // Også satt av executoren: kan bare heve nivået minnet lagres med.
+          ...(floor === "sensitive" || floor === "special" ? { sensitivity_floor: floor } : {})
         });
         const approved = (outcome as { auto_approved?: boolean }).auto_approved === true;
-        const status = outcome.op === "NOOP" ? "already_known" : approved ? "approved" : "quarantined";
+        const status = outcome.op === "DROPPED" ? "dropped" : outcome.op === "NOOP" ? (outcome.reason === "previously_rejected" ? "previously_rejected" : "already_known") : approved ? "approved" : "quarantined";
+        const notes: Record<typeof status, string> = {
+          approved: "Lagret som minne (eieren ba uttrykkelig om det).",
+          quarantined: "Lagret som FORSLAG i karantene. Det brukes ikke som minne før eieren godkjenner det i dashbordet.",
+          already_known: "Dette er allerede lagret.",
+          previously_rejected: "Dette er avvist tidligere og foreslås ikke på nytt.",
+          dropped: "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
+        };
         return {
-          external_id: "memory_item_id" in outcome ? outcome.memory_item_id : undefined,
-          data: {
-            status,
-            note: status === "approved"
-              ? "Lagret som minne (eieren ba uttrykkelig om det)."
-              : status === "quarantined"
-                ? "Lagret som FORSLAG i karantene. Det brukes ikke som minne før Tobias godkjenner det i dashbordet."
-                : "Dette er allerede lagret."
-          }
+          external_id: outcome.memory_item_id || undefined,
+          data: { status, note: notes[status] }
         } as { external_id?: string; data?: JsonValue };
       }
       case "list_proposals": {
@@ -145,7 +148,9 @@ export function memoryToolDefinitions(transport: MemorySearchTransport): ToolDef
         content: z.string().min(1).max(1000),
         type: z.enum(["semantic", "episodic", "preference", "procedure", "relation", "project", "operational", "decision", "commitment"]).optional(),
         /** D-369: settes kun av trusted executor (modell-args når aldri hit: mesh-mappingen kopierer bare subject/content/type). */
-        owner_stated: z.boolean().optional()
+        owner_stated: z.boolean().optional(),
+        /** Settes kun av trusted executor: nivået minnet ikke kan lagres lavere enn. */
+        sensitivity_floor: z.enum(["normal", "sensitive", "special"]).optional()
       }),
       capability_class: "B",
       scopes: ["memory.propose"],
