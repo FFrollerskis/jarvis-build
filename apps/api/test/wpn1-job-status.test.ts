@@ -35,7 +35,7 @@ let app: pg.Pool;
 let queue: PgTaskQueue;
 const T = "t-n1st";
 const identity = (session: string): IdentityContext => ({ person_id: "p-1", tenant_id: T, memory_space_id: "personal", session_id: session, device_id: "d-1", channel: "web", auth_strength: "active" });
-const SESSIONS = ["s-tool", "s-fast-lock", "s-fast-plain", "s-fast-off", "s-fast-err", "s-fast-next", "s-fast-states", "s-fast-omit", "s-fast-omit-off", "s-loc-get", "s-loc-list", "s-loc-plain", "s-loc-off", "s-loc-cloud", "s-loc-trunc", "s-loc-cloudtrunc", "s-loc-fail", "s-loc-spoof"];
+const SESSIONS = ["s-tool", "s-fast-lock", "s-fast-plain", "s-fast-off", "s-fast-err", "s-fast-next", "s-fast-states", "s-fast-omit", "s-fast-omit-off", "s-loc-get", "s-loc-list", "s-loc-plain", "s-loc-off", "s-loc-cloud", "s-loc-trunc", "s-loc-cloudtrunc", "s-loc-fail", "s-loc-spoof", "s-res-loc"];
 const CLOUD = { provider: "anthropic", model: "claude-sonnet-5-5" };
 const LOCAL = { provider: "gemma_local", model: "gemma3:4b" };
 const LOCKED_RESULT = "N1ST-HEMMELIG-RESULTAT saldoen etter utbetalingen er 45 000";
@@ -92,7 +92,7 @@ const start = async (gateway: ToolGateway, submitted: JobContract[], opts: { res
   expect((r as unknown as { data: { started: boolean } }).data.started).toBe(true);
   return submitted.at(-1)!.task_id;
 };
-const complete = async (taskId: string, text: string) => { expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId); await queue.complete(T, taskId, "w-1", { text }); };
+const complete = async (taskId: string, text: string, extra: Record<string, unknown> = {}) => { expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId); await queue.complete(T, taskId, "w-1", { text, ...extra }); };
 const fail = async (taskId: string, error: string) => { expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId); expect(await queue.fail(T, taskId, "w-1", error)).toBe("failed"); };
 const status = (gateway: ToolGateway, parameters: Record<string, unknown>, servingModel?: { provider: string; model: string }) =>
   gateway.execute({ identity: identity("s-tool"), tool_id: "tasks", action: "get_task_status", parameters: parameters as never, idempotency_key: `k-${randomUUID()}`, ...(servingModel ? { servingModel } : {}) });
@@ -499,6 +499,44 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
       expect(jobs.find((j) => j["task_id"] === lockedId)!["restricted"]).toBe(true);
       expect(Object.keys(jobs.find((j) => j["task_id"] === plainId)!)).not.toContain("restricted");
       expect((await rowsOf("s-loc-list")).map((r) => r.restricted)).toEqual([true, true]);
+    } finally { restore(); }
+  });
+
+  it("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede data) av en ULÅST jobbstart holdes tilbake fra sky, gir lokal modell den trusted booleanen og låser turen", async () => {
+    const restore = silence();
+    try {
+      const c = chain(true);
+      const taskId = await start(c.gateway, c.submitted, { restricted: false, title: "Vanlig jobb" });
+      expect(Object.keys(c.submitted.at(-1)!.input.data as Record<string, unknown>)).not.toContain("restricted_origin");
+      await complete(taskId, BENIGN, { restricted: true });
+      expect(jobOf(await status(c.gateway, { task_id: taskId }, CLOUD))).toMatchObject({ withheld: true, result_text: null, title: WITHHELD_JOB_TITLE });
+      expect(JSON.stringify(await status(c.gateway, {}, CLOUD))).not.toContain("N1R3-BENIGN");
+      const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
+      expect(await jobs.isRestrictedOrigin(identity("s-tool"), taskId)).toBe(true);
+      const calls: Call[] = []; const outputs: unknown[] = [];
+      const t = toolEngine("s-res-loc", { chain: c, guard: true, servedBy: "gemma_local", dayCap: true, args: { task_id: taskId }, calls, outputs });
+      await t.e.handle(t.id, ASK);
+      expect((outputs[0] as { output: { job: Record<string, unknown> } }).output.job["restricted"]).toBe(true);
+      expect((await rowsOf("s-res-loc")).map((r) => r.restricted)).toEqual([true, true]);
+    } finally { restore(); }
+  });
+
+  it("WP-SECFIX5b: resultatet er begrenset kun for den bokstavelige `true`; en ULÅST jobb med et vanlig resultat er uendret, og vakten AV viser det rå viewet", async () => {
+    const restore = silence();
+    try {
+      const c = chain(true);
+      const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
+      for (const [value, restricted] of [[true, true], ["true", true], [false, false], ["yes", false], [1, false], [null, false]] as const) {
+        const taskId = await start(c.gateway, c.submitted, { restricted: false, title: "Vanlig jobb" });
+        await complete(taskId, BENIGN, value === null ? {} : { restricted: value });
+        expect(await jobs.isRestrictedOrigin(identity("s-tool"), taskId), JSON.stringify(value)).toBe(restricted);
+        expect(jobOf(await status(c.gateway, { task_id: taskId }, CLOUD))["withheld"] === true, JSON.stringify(value)).toBe(restricted);
+      }
+      const off = chain(false);
+      const taskId = await start(off.gateway, off.submitted, { restricted: false, title: "Vanlig jobb" });
+      await complete(taskId, BENIGN, { restricted: true });
+      expect(jobOf(await status(off.gateway, { task_id: taskId }, CLOUD))).toMatchObject({ result_text: BENIGN, title: "Vanlig jobb" });
+      expect(Object.keys(jobOf(await status(off.gateway, { task_id: taskId }, CLOUD)))).not.toContain("restricted");
     } finally { restore(); }
   });
 

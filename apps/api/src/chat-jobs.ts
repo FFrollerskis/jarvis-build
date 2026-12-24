@@ -118,7 +118,8 @@ interface JobRow {
   task_id: string;
   goal: string;
   status: DelegatedJobView["status"];
-  result: { text?: unknown } | null;
+  /** WP-SECFIX5b: `restricted` settes av executive når nivået bak svaret er SECRET_RESTRICTED (prompt, tittel, minnerom eller lest data) - se `restrictedResult`. */
+  result: { text?: unknown; restricted?: unknown } | null;
   last_error: string | null;
   created_at: Date | string;
   finished_at: Date | string | null;
@@ -157,7 +158,7 @@ export const WITHHELD_JOB_TITLE = "Bakgrunnsjobb (begrenset)";
  * samme prinsipp som «holdt tilbake»-merknaden til utførelseslåsen for finansverktøyene.
  */
 export const WITHHELD_JOB_NOTE_NO =
-  "Innholdet i denne bakgrunnsjobben (tittel, resultat og eventuell feil) er begrenset og holdes tilbake fra denne modellen, fordi jobben ble startet fra en samtale som holdes lokal. " +
+  "Innholdet i denne bakgrunnsjobben (tittel, resultat og eventuell feil) er begrenset og holdes tilbake fra denne modellen, fordi jobben bygger på innhold som holdes lokalt. " +
   "Si det kort til Tobias, uten å gjette på innholdet. Resultatet kommer i chatten når jobben er ferdig, og han kan spørre den lokale modellen om det.";
 
 /** WP-N1 (F2-B1): status og tidspunkter kan vises; tittel, resultat og feil (tekst fra den låste turen) gjør det ikke. */
@@ -184,8 +185,11 @@ export interface JobViewOptions {
   withholdRestricted?: true;
   markRestricted?: true;
 }
+/** WP-SECFIX5b: svaret bygger på begrensede data (trusted felt satt av executive) - like begrenset som en jobb startet fra en låst tur. Samme tekstform som SQL-en i `isRestrictedOrigin` (`->>` gir 'true'). */
+const restrictedResult = (r: JobRow): boolean => r.result?.restricted === true || r.result?.restricted === "true";
+
 function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView {
-  if (r.restricted_origin === "true") {
+  if (r.restricted_origin === "true" || restrictedResult(r)) {
     if (opts?.withholdRestricted === true) return withheldView(r);
     if (opts?.markRestricted === true) return { ...toView(r), restricted: true as const };
   }
@@ -248,11 +252,11 @@ export class ChatJobs {
   /**
    * WP-N1 (F2-B1b): ble jobben startet fra en LÅST tur (kontraktens `restricted_origin`, satt av trusted kode)? Brukes av hurtigbanens `jobbstatus <id>` (kun med begrenset-vakten på) til å låse turen FØR jobbens resultat gjengis i et svar
    * som ellers ville ligget umerket i historikken. Leser kun nøkkelen (aldri innhold); en ukjent jobb gir `false` (det finnes ikke noe å holde tilbake). Gjelder alle jobber i tenanten (RLS), ikke bare delegerte: en innsendt jobb med nøkkelen
-   * kan bare gjøre svaret MER begrenset.
+   * kan bare gjøre svaret MER begrenset. WP-SECFIX5b: også et resultat executive merket `restricted` (svaret bygger på begrensede data) teller.
    */
   async isRestrictedOrigin(identity: Pick<IdentityContext, "tenant_id">, taskId: string): Promise<boolean> {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
-      client.query<{ restricted: boolean | null }>(`SELECT (contract->'input'->'data'->>'restricted_origin') = 'true' AS restricted FROM tasks WHERE task_id = $1`, [taskId])
+      client.query<{ restricted: boolean | null }>(`SELECT (contract->'input'->'data'->>'restricted_origin') = 'true' OR (result->>'restricted') = 'true' AS restricted FROM tasks WHERE task_id = $1`, [taskId])
     );
     return res.rows[0]?.restricted === true;
   }
@@ -298,9 +302,10 @@ export class ChatJobs {
         // WP-SECFIX5: også visningen bygges her inne - et kast etter at jobben er tatt skal frigi den, ikke miste leveringen.
         text = renderDelivery(toView(row));
         // WP-N1 (F-A2): en jobb startet fra en LÅST tur (`restricted_origin`, satt av `TasksDelegateTransport` fra trusted kode) leveres begrenset. Kun eksakt `true` (JSON-teksten «true») teller; uten merket er kallet NØYAKTIG som før N1.
+        // WP-SECFIX5b: det samme gjelder et svar executive merket som bygget på begrensede data - gjentar det innholdet uten ord klassifisereren kjenner, holdes det likevel utenfor sky som historikk.
         // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
-          if (row.restricted_origin === "true") await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
+          if (row.restricted_origin === "true" || restrictedResult(row)) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
           else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
         }
         delivered += 1;
