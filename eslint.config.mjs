@@ -25,6 +25,7 @@ export default tseslint.config(
         fetch: "readonly",
         TextEncoder: "readonly",
         btoa: "readonly",
+        AbortSignal: "readonly",
         JarvisDeviceProof: "readonly"
       }
     }
