@@ -50,7 +50,7 @@ describe("B: H2 oppstartsfunksjonene til de boolske vernebryterne", () => {
   const INVALID = ["True", "TRUE", "ON", "On", "1", "yes", " ", " on", "true ", "enabled", "False", "FALSE", "Off", "OFF", " off", "off ", "false ", "0", "no", "disabled"];
 
   it("medlemskap v2: en ugyldig verdi avviser (ingen databasebruk); gyldige er uendret", async () => {
-    for (const raw of [...INVALID, "on"]) {
+    for (const raw of [...INVALID, "on", "off"]) {
       await expect(startMcMembershipV2({ pool: noTouchPool(), ownerTenants: [], env: { JARVIS_MC_MEMBERSHIP_V2: raw } }), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_MC_MEMBERSHIP_V2/);
     }
     for (const env of [{}, { JARVIS_MC_MEMBERSHIP_V2: "" }, { JARVIS_MC_MEMBERSHIP_V2: "false" }]) {
@@ -59,7 +59,7 @@ describe("B: H2 oppstartsfunksjonene til de boolske vernebryterne", () => {
   });
 
   it("org-sesjoner: en ugyldig verdi avviser (ingen databasebruk)", async () => {
-    for (const raw of [...INVALID, "on"]) {
+    for (const raw of [...INVALID, "on", "off"]) {
       await expect(startOrgSessions({ pool: noTouchPool(), env: { JARVIS_MC_ORG_SESSIONS: raw } }), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_MC_ORG_SESSIONS/);
     }
     expect((await startOrgSessions({ pool: noTouchPool(), env: { JARVIS_MC_ORG_SESSIONS: "false" } })).enabled).toBe(false);
