@@ -3,6 +3,7 @@ import { guardedFetch } from "./url-safety.ts";
 
 import { redactForLog } from "@jarvis/core";
 import { thrownMessage } from "./thrown-text.ts";
+import { ORG_ROTATION_NOT_PERSISTED, type CredentialSource } from "./per-org-credentials.ts";
 /**
  * D-388 (Tilkoblinger v2, JARVIS-090): felles, cachet OAuth2 `refresh_token`-utveksling for leverandører der et
  * STATISK bearer-token FAKTISK utløper etter timer (Dropbox: kortlivede access-tokens på 4 t; Microsoft Graph: 1 t).
@@ -73,7 +74,11 @@ export class AccessTokenCache {
     liveCaches.add(new WeakRef(this));
   }
 
-  async get(refreshToken: string): Promise<string> {
+  /**
+   * WP-SECFIX3 (L4): `scope.source === "org"` betyr at `refreshToken` kom fra en per-org-ref. En rotasjon fra den skrives ALDRI tilbake via `persist` (som skriver til det GLOBALE navnet): den avvises med koden
+   * `ORG_ROTATION_NOT_PERSISTED` og logges (aldri en tokenverdi). Kallet lykkes likevel med det ferske access-tokenet. Uten kilde (eller `legacy`) er oppførselen som før.
+   */
+  async get(refreshToken: string, scope: { source?: CredentialSource | undefined } = {}): Promise<string> {
     const now = this.options.now?.() ?? Date.now();
     const cached = this.entries.get(refreshToken);
     if (cached && cached.expires_at_ms - EXPIRY_MARGIN_MS > now) return cached.access_token;
@@ -94,7 +99,9 @@ export class AccessTokenCache {
         if (token.refresh_token && token.refresh_token !== refreshToken) {
           // Rotert: det nye tokenet er gyldig for neste runde - cache det under den nye nøkkelen også, og persister.
           this.entries.set(token.refresh_token, entry);
-          if (this.options.persist) {
+          if (this.options.persist && scope.source === "org") {
+            console.error(JSON.stringify({ msg: "oauth_refresh_token_persist_rejected", provider: this.options.label ?? "unknown", code: ORG_ROTATION_NOT_PERSISTED }));
+          } else if (this.options.persist) {
             try {
               await this.options.persist(token.refresh_token);
             } catch (err) {
@@ -210,12 +217,15 @@ export function spotifyRefreshExchange(clientId: ConfigResolver, clientSecret: C
 /**
  * Bakoverkompatibel bærer: finnes et refresh-token i konfig, byttes det til et cachet access-token; ellers brukes
  * `credential` (den gamle statiske token-verdien) uendret. Returnerer også hvilket modus som ble valgt (for tester/logg).
+ * WP-SECFIX3 (L4): en `org`-verdi (fra per-org-hvelvet) brukes ALLTID som den er - den globale refresh-konfigen leses ikke engang, så organisasjonens kall aldri bærer et access-token utstedt til eierens konto.
  */
 export async function bearerFor(
   credential: string,
   refreshToken: ConfigResolver | undefined,
-  cache: AccessTokenCache | undefined
+  cache: AccessTokenCache | undefined,
+  source?: CredentialSource
 ): Promise<{ token: string; mode: "refresh" | "static" }> {
+  if (source === "org") return { token: credential, mode: "static" };
   if (refreshToken && cache) {
     const rt = await refreshToken();
     if (rt && rt.trim() !== "") return { token: await cache.get(rt.trim()), mode: "refresh" };

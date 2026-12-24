@@ -488,17 +488,53 @@ describe("G: commit-identiteten er runnerens faste identitet (A-F4)", () => {
 });
 
 describe("H: bundle-trinnene (A-F10: mutanter M10, M46)", () => {
-  it("M46: `git bundle create` i containeren kjøres med herdingsflaggene (ingen replace-objekter, hooks av, ingen protokoller, fsmonitor av) og nøyaktig dette argv-et", async () => {
+  it("M46: `git bundle create` i containeren kjøres med herdingsflaggene (ingen replace-objekter, hooks av, ingen protokoller, fsmonitor av, ingen commit-graph), nøyaktig dette argv-et og de to faste git-graf-verdiene som env", async () => {
     const h = await harness();
     const job = await h.createJob();
     await commitAs(h, job.job_id, "echo 1 > a.txt");
     let seen;
-    h.fake.state.onExec = ({ argv }) => { if (argv.includes("bundle")) seen = argv; return undefined; };
+    h.fake.state.onExec = ({ argv, env }) => { if (argv.includes("bundle")) seen = { argv, env }; return undefined; };
     expect((await publish(h, job.job_id)).status).toBe(200);
-    expect(seen).toEqual([
-      "git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
+    expect(seen?.argv).toEqual([
+      "git", "--no-replace-objects", "-c", "core.useReplaceRefs=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false",
       "bundle", "create", "-", `${job.head_sha}..HEAD`
     ]);
+    expect(seen?.env).toEqual({ GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" });
+  });
+
+  it.each([
+    ["lokal grafinfo", "mkdir -p .git/info && printf '%s %s\\n' \"$(git rev-parse HEAD~1)\" \"$(git rev-parse HEAD~3)\" > .git/info/grafts"],
+    ["avgrensningsfil", "git rev-parse HEAD~1 > .git/shallow"],
+    // Eldre git (vist med 2.34) lar denne nøkkelen overstyre `--no-replace-objects`; med nyere git virker ikke raden alene uten flagget.
+    ["erstatningsreferanse slått på i repoets konfig", "git replace \"$(git rev-parse HEAD~1)\" \"$(git commit-tree \"$(git rev-parse 'HEAD~1^{tree}')\" -p \"$(git rev-parse HEAD~3)\" -m A)\" && git config core.useReplaceRefs true"]
+  ])("graf-tilstand i arbeidskopien (%s) endrer ikke det som publiseres: foreldrene leses fra commit-objektene", async (_name, write) => {
+    const h = await harness();
+    const origin = h.origins["owner/repo"].dir;
+    const job = await h.createJob();
+    const history = "echo x > LEAK.txt && git add -A && git commit -q -m L && git rm -q LEAK.txt && git commit -q -m A && echo t > t.txt && git add -A && git commit -q -m T";
+    const made = await sh(h, job.job_id, `${history} && ${write} && ! git log --format=%s | grep -qx L`);
+    expect(made.json.code, made.json.stderr).toBe(0);
+    const pub = await publish(h, job.job_id, "jarvis/graf");
+    expect(pub.json).toMatchObject({ branch: "jarvis/graf", commits: 3 });
+    expect(gitSync(origin, ["log", "--format=%s", `main..jarvis/graf`]).split("\n")).toEqual(["T", "A", "L"]);
+  });
+
+  it("bundle-kommandoen feiler: rådslinjene git skriver (`hint:`) fjernes, så selve feilen står i detaljen", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    const stderr = "hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint: and will be removed in a future Git version.\nhint:\nfatal: noe gikk galt\n";
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") ? { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) } : undefined);
+    const pub = await publish(h, job.job_id);
+    expect(pub.json).toMatchObject({ error: "bundle_create_failed", detail: "fatal: noe gikk galt" });
+  });
+
+  it("bare linjer som BEGYNNER med `hint:` fjernes: en feillinje som inneholder teksten midt i beholdes hel", async () => {
+    const h = await harness();
+    const job = await h.createJob();
+    const stderr = "hint: et råd\nfatal: ukjent nøkkel hint: i konfigurasjonen\n";
+    h.fake.state.onExec = ({ argv }) => (argv.includes("bundle") ? { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) } : undefined);
+    const pub = await publish(h, job.job_id);
+    expect(pub.json).toMatchObject({ error: "bundle_create_failed", detail: "fatal: ukjent nøkkel hint: i konfigurasjonen" });
   });
 
   it("M10: SHA-en som faktisk ble hentet MÅ være den headeren lovet - avviker den, avvises bundlen (head_does_not_match_header) selv om fetch og fsck gikk bra", async () => {
