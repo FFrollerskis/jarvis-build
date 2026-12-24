@@ -78,6 +78,19 @@ export async function readControlState(pool: pg.Pool, kind: string, target: stri
   return rows[0] ?? null;
 }
 
+/**
+ * WP-SECFIX3: finnes det en rad av denne arten for NOEN av `targets`? EN spørring uansett hvor mange mål (`= ANY`), og ingen spørring i det hele tatt for en tom liste (ingenting å finne). Brukes av gruppesjekken for tilbakekalling:
+ * en konnektors ref-gruppe er opptil seks refs, og én spørring per ref per sjekk ga 14 lesinger for en lesing og 22 for en klasse D-handling. En databasefeil forplanter seg (kalleren feiler lukket, som for `readControlState`).
+ */
+export async function existsControlState(pool: pg.Pool, kind: string, targets: readonly string[]): Promise<boolean> {
+  if (targets.length === 0) return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM owner_control_state WHERE control_kind = $1 AND control_target = ANY($2::text[]) LIMIT 1`,
+    [kind, [...targets]]
+  );
+  return rows.length > 0;
+}
+
 export async function listControlState(pool: pg.Pool, kind: string): Promise<OwnerControlStateRow[]> {
   const { rows } = await pool.query<OwnerControlStateRow>(
     `SELECT control_kind, control_target, reason, actor_person_id, changed_at::text

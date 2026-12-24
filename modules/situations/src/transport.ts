@@ -121,7 +121,9 @@ export class SituationsTransport implements ToolTransport {
             ...(typeof parameters["expires_at"] === "string" ? { expires_at: parameters["expires_at"] } : {}),
             // WP-G4b K2: valgfritt skop (én regel ELLER én kategori); samme gating (kun med hovedbryteren). Utelatt = hele domenet (som før).
             ...(typeof parameters["rule"] === "string" ? { rule: parameters["rule"] } : {}),
-            ...(typeof parameters["category"] === "string" ? { category: parameters["category"] } : {})
+            ...(typeof parameters["category"] === "string" ? { category: parameters["category"] } : {}),
+            // WP-SECFIX9 (T2): eierens døgntak for autonome handlinger på bindingen (utelatt = standard 10 ved ny binding / uendret ved erstatning). Verktøyet krever step-up (T4).
+            ...(typeof parameters["max_acts_per_day"] === "number" ? { max_acts_per_day: parameters["max_acts_per_day"] } : {})
           },
           actor
         );
@@ -195,10 +197,10 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
     capability_class: "A", scopes: ["situations.read"], reversible: true,
     rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common, output_trust: trust
   });
-  const control = (action: string, description: string, extra: z.ZodRawShape, rollback: string): ToolDefinition => ({
+  const control = (action: string, description: string, extra: z.ZodRawShape, rollback: string, gate: Pick<ToolDefinition, "step_up_required" | "owner_only"> = {}): ToolDefinition => ({
     tool_id: "situations", action, description, input_schema: record(extra),
     capability_class: "C", scopes: ["situations.control"], reversible: true,
-    rollback_procedure: rollback, idempotent_external: true, ...common
+    rollback_procedure: rollback, idempotent_external: true, ...common, ...gate
   });
   return [
     read("get_queue", "Les åpne situasjoner (prioritert kø) i kallerens tenant/space, valgfritt per domene", { domain: z.string().optional(), include_resolved: z.boolean().optional() }, "untrusted"),
@@ -219,8 +221,11 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
       { quiet_hours_start_utc: z.number().nullable().optional(), quiet_hours_end_utc: z.number().nullable().optional(), resuppress_hours: z.number().optional() },
       "sett forrige verdier tilbake"),
     control("set_autonomy_policy", "Bind (eller erstatt) eierens auto-ACT-handling for ett domene",
-      { domain: z.string(), tool_id: z.string(), action: z.string(), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(), ...(options.autonomyExpiry === true ? { expires_at: z.string().optional() } : {}), ...(options.autonomyScope === true ? { rule: z.string().optional(), category: z.string().optional() } : {}) },
-      "clear_autonomy_policy"),
+      { domain: z.string(), tool_id: z.string(), action: z.string(), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(), max_acts_per_day: z.number().int().min(1).max(500).optional(), ...(options.autonomyExpiry === true ? { expires_at: z.string().optional() } : {}), ...(options.autonomyScope === true ? { rule: z.string().optional(), category: z.string().optional() } : {}) },
+      "clear_autonomy_policy",
+      // WP-SECFIX9 (T4): å GI autonomi (opprette/endre en binding, inkludert døgntaket) krever eieren OG step-up (enhetssignert økt fra en eier-kanal), håndhevet av ToolGateway uavhengig av motorens egen eier-vakt.
+      // Bremsene (`clear_autonomy_policy`, pauser) og lesingene er BEVISST uten step-up: å stoppe autonomi skal aldri kunne hindres.
+      { step_up_required: true, owner_only: true }),
     control("clear_autonomy_policy",
       options.autonomyScope === true
         ? "Fjern eierens auto-ACT-binding(er) for ett domene: UTEN rule/category = domenebredt tilbakekall som fjerner ALLE bindinger i domenet (den brede og alle regel-/kategoribindinger); MED rule eller category akkurat den ene skopede bindingen (den brede står)"

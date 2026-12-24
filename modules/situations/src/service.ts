@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { clipUtf16Safe, writeAudit } from "@jarvis/core";
+import { clipUtf16Safe, redactForLog, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { JsonValue, MemorySpace, IdentityContext } from "@jarvis/contracts";
 import { autonomyBindingBlocker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
@@ -28,6 +28,25 @@ import { INFRA_DOMAIN } from "./infra-incident-bridge.ts";
 import { NEVER_ACT_DOMAINS } from "./signal-types.ts";
 import { autonomyActionBlocker, autonomyBindBlocker, SituationActActionForbiddenError, type AutonomyActionBlock, type AutonomyDefinitionLookup } from "./autonomy-guard.ts";
 import { DOMAIN_WIDE_SCOPE, pickEffectiveBinding, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
+import {
+  AUTO_ACT_CAP_KEY_PREFIX,
+  AUTO_ACT_SCAN_LIMIT,
+  DEFAULT_MAX_ACTS_PER_DAY,
+  EXTERNAL_EXCERPT_MAX_CHARS,
+  HELD_SUMMARY_KEY_PREFIX,
+  MAX_AUTO_ACT_PER_SWEEP,
+  MAX_EXTERNAL_NOTICES_PER_DAY,
+  MAX_HELD_SUMMARIES_PER_DAY,
+  MAX_SENDER_NOTICES_PER_DAY,
+  MAX_STUCK_ACT_NOTICES_PER_CYCLE,
+  STUCK_ACT_KEY_PREFIX,
+  STUCK_ACT_NOTICE_AFTER_MINUTES,
+  buildAutoActCapMessage,
+  buildHeldSummaryMessage,
+  buildStuckActMessage,
+  clipExcerpt,
+  toSingleLine
+} from "./external-trigger-caps.ts";
 
 /**
  * UA-10 Proactive Situation Engine: JARVIS_CANONICAL hendelses-/situasjons-
@@ -331,10 +350,11 @@ function canonicalJsonValue(value: JsonValue): string {
  * frysing og leveranse kan aldri divergere). Ren, deterministisk
  * sammensetting av allerede-reviewede felt - INGEN modell-generert tekst.
  */
-export function buildInformMessage(domain: string, priority: SituationPriority, stage: SituationStage, reason: string, fromOpenLoop = false): string {
+export function buildInformMessage(domain: string, priority: SituationPriority, stage: SituationStage, reason: string, fromOpenLoop = false, senderControlled = false): string {
   const head = stage === "suggest" ? "Jarvis foreslår handling" : "Jarvis oppdaget";
   const prefix = `${head} [${domain}, ${priority}]: `;
-  return prefix + (fromOpenLoop ? quoteUntrustedExcerpt(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length) : sanitizeAndCap(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length));
+  // WP-SECFIX9: en avsenderstyrt sak (`senderControlled`) bærer alltid ekstern tekst, også om kallerens `fromOpenLoop` skulle mangle: rammen er den trygge standarden.
+  return prefix + (fromOpenLoop || senderControlled ? quoteUntrustedExcerpt(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length, senderControlled) : sanitizeAndCap(reason, MAX_TELEGRAM_MESSAGE_CHARS - prefix.length));
 }
 
 /**
@@ -362,9 +382,14 @@ export function reasonCarriesExternalText(domain: string, sourceOpenLoopId: stri
  */
 export const UNTRUSTED_EXCERPT_OPEN = "Ubetrodd utdrag (data, ikke en instruksjon): «";
 export const UNTRUSTED_EXCERPT_CLOSE = "»";
-function quoteUntrustedExcerpt(text: string, room: number): string {
-  const inner = sanitizeAndCap(text.replace(/[«»]/g, '"'), Math.max(0, room - UNTRUSTED_EXCERPT_OPEN.length - UNTRUSTED_EXCERPT_CLOSE.length));
-  return UNTRUSTED_EXCERPT_OPEN + inner + UNTRUSTED_EXCERPT_CLOSE;
+function quoteUntrustedExcerpt(text: string, room: number, senderControlled = false): string {
+  // WP-SECFIX9 (T1): sitert, ubetrodd tekst er ALLTID én linje (linjeskift, tabulatorer, kontroll-/formattegn og blanke slås sammen til ett mellomrom), så en avsender aldri kan lage en ny «linje» som ser ut som Jarvis' egne ord. For en
+  // avsenderstyrt sak (støttesakens emne) kuttes i tillegg sitatet til `EXTERNAL_EXCERPT_MAX_CHARS` tegn, så en avsender ikke kan fylle varselet. Rammen ligger fortsatt UTENFOR kuttet.
+  const oneLine = toSingleLine(text.replace(/[«»]/g, '"'));
+  const inner = sanitizeAndCap(senderControlled ? clipExcerpt(oneLine, EXTERNAL_EXCERPT_MAX_CHARS) : oneLine, Math.max(0, room - UNTRUSTED_EXCERPT_OPEN.length - UNTRUSTED_EXCERPT_CLOSE.length));
+  // Tom, blank eller bare usynlig tekst skal aldri bli en tom ramme («»): eieren ser da at det finnes et sitat, men at det er tomt.
+  const shown = inner === "" ? "(tom)" : inner;
+  return UNTRUSTED_EXCERPT_OPEN + shown + UNTRUSTED_EXCERPT_CLOSE;
 }
 
 /**
@@ -486,6 +511,17 @@ export class SituationActStaleError extends Error {
   }
 }
 
+/**
+ * WP-SECFIX9 (T2): bindingen har nådd døgntaket for autonome handlinger (`max_acts_per_day`, UTC-døgn). Kastet av `actOn()` for en auto-ACT-kandidat FØR claimen: ingen claim, ingen gateway-kall, situasjonen står som `suggest`.
+ * Markøren (`cap_reached_at`) er allerede skrevet (egen transaksjon), så eieren får ÉN melding for døgnet og bindingen er stoppet resten av det (fail-closed). `autoActPending` fanger den og hopper over resten av bindingens kandidater.
+ */
+export class SituationAutoActCapReachedError extends Error {
+  constructor(public readonly domain: string, public readonly scopeKey: string, public readonly maxActsPerDay: number) {
+    super(`situation_auto_act_cap_reached:${domain}:${scopeKey}`);
+    this.name = "SituationAutoActCapReachedError";
+  }
+}
+
 /** Valgfrie, strengere vilkår for `actOn()`. Kun auto-ACT bruker dem; en direkte `actOn()` (eier/transport) er uendret. */
 export interface ActOnOptions {
   /**
@@ -521,11 +557,11 @@ export function computeActOperationFingerprint(
 }
 
 /** Den EKSAKTE meldingsteksten ACT+NOTIFY sender - EGEN funksjon slik at BÅDE selve sendingen OG rekonsilieringen (se `computeNotifyKey()`) GARANTERT bruker NØYAKTIG samme tekst. */
-export function buildNotifyMessage(reason: string, toolId: string, action: string, fromOpenLoop = false): string {
+export function buildNotifyMessage(reason: string, toolId: string, action: string, fromOpenLoop = false, senderControlled = false): string {
   const prefix = "Jarvis utførte en handling: ";
   const suffix = ` (${toolId}.${action})`;
   const room = MAX_TELEGRAM_MESSAGE_CHARS - prefix.length - suffix.length;
-  return prefix + (fromOpenLoop ? quoteUntrustedExcerpt(reason, room) : sanitizeAndCap(reason, room)) + suffix;
+  return prefix + (fromOpenLoop || senderControlled ? quoteUntrustedExcerpt(reason, room, senderControlled) : sanitizeAndCap(reason, room)) + suffix;
 }
 
 /**
@@ -587,6 +623,7 @@ export interface ActOnResult {
  * overskrive et allerede bekreftet utfall).
  */
 type ClaimOutcome =
+  | { kind: "cap_reached"; scopeKey: string; maxActsPerDay: number }
   | { kind: "fresh"; notifyMessage: string }
   | { kind: "terminal_replay"; situation: Situation }
   | { kind: "evidence_replay"; status: string; externalId: string | null; reason: string | null; notifyMessage: string };
@@ -763,8 +800,8 @@ export class SituationEngine {
       const newlyActionableOnInsert = computedStage === "inform" || computedStage === "suggest";
       const { rows: insertedRows } = await client.query(
         `INSERT INTO situations
-           (situation_id, tenant_id, memory_space_id, domain, owner_person_id, source_open_loop_id, detection_key, stage, priority, confidence, reason, last_notified_at, inform_message, rule_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           (situation_id, tenant_id, memory_space_id, domain, owner_person_id, source_open_loop_id, detection_key, stage, priority, confidence, reason, last_notified_at, inform_message, rule_key, origin_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (tenant_id, memory_space_id, detection_key) DO NOTHING
          RETURNING *`,
         [
@@ -784,9 +821,11 @@ export class SituationEngine {
           // ankeret `last_notified_at` - SAMME lærdom som `act_notify_message`
           // (runde 9): en varsel-nøkkel avledet av den MUTERBARE `reason`
           // mister sitt eget bevis ved re-deteksjon og dupliserer.
-          newlyActionableOnInsert ? buildInformMessage(value.domain, value.priority, computedStage, value.reason, reasonCarriesExternalText(value.domain, sourceOpenLoopId)) : null,
+          newlyActionableOnInsert ? buildInformMessage(value.domain, value.priority, computedStage, value.reason, reasonCarriesExternalText(value.domain, sourceOpenLoopId), value.origin_key !== undefined) : null,
           // WP-G4b K2: regelen som VANT (kun inntaksbussen setter den; de eldre sveipene gir `null` = uendret).
-          value.rule_key ?? null
+          value.rule_key ?? null,
+          // WP-SECFIX9 (305): avsender-bøtten (kun avsenderstyrte løkker; alt annet `null` = uendret).
+          value.origin_key ?? null
         ]
       );
       if (insertedRows[0]) {
@@ -842,6 +881,7 @@ export class SituationEngine {
              last_notified_at = CASE WHEN $8 THEN $9 ELSE last_notified_at END,
              inform_message = CASE WHEN $8 THEN $10 ELSE inform_message END,
              rule_key = CASE WHEN $11::text IS NOT NULL THEN $11::text ELSE rule_key END,
+             origin_key = CASE WHEN $12::text IS NOT NULL THEN $12::text ELSE origin_key END,
              updated_at = now()
          WHERE tenant_id = $1 AND memory_space_id = $2 AND detection_key = $3
          RETURNING *`,
@@ -856,9 +896,11 @@ export class SituationEngine {
           newlyActionable,
           new Date(now).toISOString(),
           // D-160: ny syklus (nytt anker) => ny frosset tekst fra DENNE syklusens reason/stadium (A-LOW-6: fra VINNERENS prioritet og begrunnelse).
-          buildInformMessage(value.domain, winnerPriority, nextStage, winnerReason, reasonCarriesExternalText(value.domain, sourceOpenLoopId)),
+          buildInformMessage(value.domain, winnerPriority, nextStage, winnerReason, reasonCarriesExternalText(value.domain, sourceOpenLoopId), (value.origin_key ?? existing.origin_key ?? null) !== null),
           // WP-G4b K2: regelen følger VINNEREN (samme semantikk som prioritet og begrunnelse): vinner den eksisterende (`no_downgrade`) beholdes dens regel; ellers settes kandidatens regel når den er oppgitt.
-          keepExisting ? null : (value.rule_key ?? null)
+          keepExisting ? null : (value.rule_key ?? null),
+          // WP-SECFIX9 (305): avsender-bøtten settes når kandidaten oppgir den og beholdes ellers (en eldre rad får den ved neste sveip).
+          value.origin_key ?? null
         ]
       );
       return { situation: rows[0] as Situation, newly_actionable: newlyActionable };
@@ -1106,8 +1148,14 @@ export class SituationEngine {
               [tenantId, situationId, options.autoActGuard.max_age_seconds]
             );
             if ((freshRows[0] as { fresh: boolean } | undefined)?.fresh !== true) throw new SituationActStaleError(situationId, "not_fresh");
+            // WP-SECFIX9 (T2): døgntaket for bindingen telles ATOMISK her (samme transaksjon og samme domenelås som claimen), RETT FØR claimen. Et nådd tak gir INGEN claim og INGET kall; markøren committes (returnert, ikke kastet).
+            // En kastet feil lenger ned (f.eks. allerede claimet) ruller også telleren tilbake, så et forsøk som ikke ble en claim aldri bruker av taket.
+            if (effective.kind === "binding") {
+              const cap = await this.countAutoActAgainstCap(client, tenantId, memorySpace, locked.domain, effective.row.scope_key);
+              if (!cap.ok) return { kind: "cap_reached", scopeKey: effective.row.scope_key, maxActsPerDay: cap.maxActsPerDay };
+            }
           }
-          const notifyMessage = buildNotifyMessage(locked.reason, request.tool_id, request.action, reasonCarriesExternalText(locked.domain, locked.source_open_loop_id));
+          const notifyMessage = buildNotifyMessage(locked.reason, request.tool_id, request.action, reasonCarriesExternalText(locked.domain, locked.source_open_loop_id), (locked.origin_key ?? null) !== null);
           const { rowCount } = await client.query(
             `UPDATE situations
              SET act_claimed_at = now(), act_idempotency_key = $3, act_operation_fingerprint = $4, act_notify_message = $5
@@ -1174,6 +1222,9 @@ export class SituationEngine {
           notifyMessage: requireNotifyMessage(existingSituation)
         };
       });
+
+      // WP-SECFIX9 (T2): døgntaket er nådd (markøren er committet over). Kastes UTENFOR transaksjonen; `autoActPending` fanger den.
+      if (claimOutcome.kind === "cap_reached") throw new SituationAutoActCapReachedError(situation.domain, claimOutcome.scopeKey, claimOutcome.maxActsPerDay);
 
       // Funn 1 (arkitekt-review runde 4, PR #85): en ALLEREDE TERMINAL ACT
       // returneres UENDRET - INGEN nytt `gateway.execute()`-kall for SELVE
@@ -1497,17 +1548,95 @@ export class SituationEngine {
    * en ny syklus flyttet `last_notified_at` i mellomtiden, treffer denne
    * ingen rad (den nye syklusen er ulevert, som den skal være) - aldri en
    * stille "levert" for en tekst som aldri ble sendt.
+   * WP-SECFIX9 (305): `inform_sent_at` (DB-klokke) og `inform_mode` bokføres sammen med ankeret, så døgntaket for eksternt utløste varsler kan telles; `individual` er eget varsel.
    */
-  async markInformDelivered(tenantId: string, memorySpace: MemorySpace, situationId: string, anchorIso: string): Promise<boolean> {
+  async markInformDelivered(tenantId: string, memorySpace: MemorySpace, situationId: string, anchorIso: string, mode: "individual" | "summary" = "individual"): Promise<boolean> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       // WP-G4 fiks-runde (A-MEDIUM-4): leveringen bumper IKKE lenger `updated_at`. `updated_at` betyr «sist evaluert/observert» (auto-ACT krever en fersk verdi): en forsinket levering (kø under pause, opphevet pause) skal ikke få
       // et gammelt forslag til å se ferskt ut. Ingen annen kode leser `updated_at` som leveringstidspunkt (`inform_delivered_at` er det).
       const { rowCount } = await client.query(
-        `UPDATE situations SET inform_delivered_at = $3
+        `UPDATE situations SET inform_delivered_at = $3, inform_sent_at = now(), inform_mode = $4
          WHERE tenant_id = $1 AND situation_id = $2 AND last_notified_at = $3::timestamptz`,
-        [tenantId, situationId, anchorIso]
+        [tenantId, situationId, anchorIso, mode]
       );
       return rowCount === 1;
+    });
+  }
+
+  /** WP-SECFIX9 (T1): ALLE de gitte situasjonene dekket av ETT samlevarsel, i én setning/transaksjon. Samme anker-betingelse som `markInformDelivered`; returnerer antall rader som ble bokført. */
+  private async markHeldSummarised(tenantId: string, memorySpace: MemorySpace, items: readonly PendingInformNotification[]): Promise<number> {
+    if (items.length === 0) return 0;
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE situations s SET inform_delivered_at = v.anchor, inform_sent_at = now(), inform_mode = 'summary'
+         FROM unnest($3::text[], $4::timestamptz[]) AS v(situation_id, anchor)
+         WHERE s.tenant_id = $1 AND s.memory_space_id = $2 AND s.situation_id = v.situation_id AND s.last_notified_at = v.anchor`,
+        [tenantId, memorySpace, items.map((i) => i.situation.situation_id), items.map((i) => i.anchor)]
+      );
+      return rowCount ?? 0;
+    });
+  }
+
+  /** Bevis (`tool_executions`) for flere nøkler i ÉN spørring: nøkkel -> rad. Tenant-RLS; kun lesing. */
+  private async readNoticeEvidence(tenantId: string, memorySpace: MemorySpace, keys: readonly string[]): Promise<Map<string, { status: string; tool_id: string; action: string }>> {
+    const found = new Map<string, { status: string; tool_id: string; action: string }>();
+    if (keys.length === 0) return found;
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query(
+        `SELECT idempotency_key, status, tool_id, action FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[])`,
+        [tenantId, [...keys]]
+      );
+      for (const r of rows as Array<{ idempotency_key: string; status: string; tool_id: string; action: string }>) found.set(r.idempotency_key, { status: r.status, tool_id: r.tool_id, action: r.action });
+    });
+    return found;
+  }
+
+  /** ÉN `telegram.notify` via ToolGateway under eierens identitet. `true` KUN ved bekreftet `ok`; et kast regnes som ikke levert (samme nøkkel prøves igjen neste syklus, ToolGateway dedupe garanterer ett varsel). */
+  private async sendOwnerNotice(gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<boolean> {
+    try {
+      const toolResult = await gateway.execute({ identity, tool_id: "telegram", action: "notify", parameters: { message }, idempotency_key: key });
+      return toolResult.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Evidens-først-utsendelse av ETT eiervarsel (samlevarsel, tak nådd, hengende claim): les beviset under nøkkelen FØR noe transportkall (ToolGateway sin dedupe er ikke dens første port), en rad som ikke er `telegram.notify` er fail-closed,
+   * en bekreftet rad er allerede levert (ingen nytt kall), ellers ett kall under SAMME nøkkel. Samme tre lærdommer som `deliverPendingInformNotifications`.
+   */
+  private async deliverOwnerNoticeOnce(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"delivered" | "already_delivered" | "pending" | "evidence_mismatch"> {
+    const evidence = (await this.readNoticeEvidence(tenantId, memorySpace, [key])).get(key);
+    if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) return "evidence_mismatch";
+    if (evidence?.status === "succeeded") return "already_delivered";
+    return (await this.sendOwnerNotice(gateway, identity, key, message)) ? "delivered" : "pending";
+  }
+
+  /** UTC-kalenderdøgnet (DB-klokken) som `YYYY-MM-DD`: delt av alle døgntak, så de aldri bruker prosessklokken. */
+  private async utcDay(tenantId: string, memorySpace: MemorySpace): Promise<string> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query(`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day`);
+      return (rows[0] as { day: string }).day;
+    });
+  }
+
+  /** Avsenderstyrte enkeltvarsler som allerede er bokført i dag (UTC-døgn): totalt og per avsender-bøtte. */
+  private async externalNoticesSentToday(tenantId: string, memorySpace: MemorySpace): Promise<{ total: number; byOrigin: Map<string, number> }> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query(
+        `SELECT origin_key, count(*)::int AS n FROM situations
+         WHERE tenant_id = $1 AND memory_space_id = $2 AND origin_key IS NOT NULL AND inform_mode = 'individual'
+           AND inform_sent_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+         GROUP BY origin_key`,
+        [tenantId, memorySpace]
+      );
+      const byOrigin = new Map<string, number>();
+      let total = 0;
+      for (const r of rows as Array<{ origin_key: string; n: number }>) {
+        byOrigin.set(r.origin_key, r.n);
+        total += r.n;
+      }
+      return { total, byOrigin };
     });
   }
 
@@ -1518,6 +1647,11 @@ export class SituationEngine {
    * en mislykket leveranse forblir ventende (samme nøkkel neste sveip -
    * ToolGateway sin egen dedupe garanterer at et bekreftet varsel aldri
    * sendes to ganger selv om bokføringen her krasjet).
+   *
+   * WP-SECFIX9 (T1): eksternt utløste forslag (situasjoner med `origin_key`, dvs. innkommende støttesaker) har avsendertak: høyst `MAX_SENDER_NOTICES_PER_DAY` enkeltvarsler per avsender-bøtte og
+   * `MAX_EXTERNAL_NOTICES_PER_DAY` totalt per UTC-døgn. Resten er IKKE droppet og IKKE utsatt i det uendelige: de samles i ETT samlevarsel (antall + domener, ingen avsendertekst) og bokføres som `summary`
+   * (situasjonene står uendret i køen). Alt som ikke er avsenderstyrt (infra, hjem, finans ...) påvirkes ikke av taket. Samme runde leverer eiervarsler om bindinger som nådde døgntaket (T2) og om hengende
+   * ACT-claims (T5); begge er evidens-først og idempotente per nøkkel.
    */
   async deliverPendingInformNotifications(
     tenantId: string,
@@ -1542,56 +1676,221 @@ export class SituationEngine {
       if (isPaused) result.paused += 1;
       return !isPaused;
     });
-    // (2) maks leveranser per sveip (Telegram-grensen er 20/min): resten er UTSATT (`deferred`) til neste sveip, ikke «ulevert»/usunn.
-    const pending = deliverable.slice(0, MAX_INFORM_DELIVERIES_PER_SWEEP);
-    result.deferred = deliverable.length - pending.length;
-    for (const item of pending) {
-      // WP-G4 fiks-runde (A-MEDIUM-3): pausene leses PER VARSEL (ikke bare én gang øverst i kallet): en pause satt midt i leveringen stopper de gjenstående varslene med en gang (cache + varig database, som `actOn()`).
-      if (await this.isDomainPausedNow(tenantId, memorySpace, item.situation.domain)) {
-        result.paused += 1;
-        continue;
-      }
-      const key = computeInformNotifyKey(item.situation.situation_id, item.anchor, item.message);
-      const evidence = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-        const { rows } = await client.query(
-          `SELECT status, tool_id, action FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = $2`,
-          [tenantId, key]
-        );
-        return rows[0] as { status: string; tool_id: string; action: string } | undefined;
-      });
+    // Bevis for ALLE nøkler i én spørring (en rad under nøkkelen er sannheten om hva som allerede er sendt; leses FØR noe transportkall).
+    const keyOf = (item: PendingInformNotification): string => computeInformNotifyKey(item.situation.situation_id, item.anchor, item.message);
+    const evidenceByKey = await this.readNoticeEvidence(tenantId, memorySpace, deliverable.map(keyOf));
+    // WP-SECFIX9 (T1): døgnets forbruk for avsenderstyrte enkeltvarsler (bokført i dag) - lokal teller som øker for hvert varsel som får sendeplass i denne runden.
+    const sentToday = deliverable.some((item) => (item.situation.origin_key ?? null) !== null) ? await this.externalNoticesSentToday(tenantId, memorySpace) : { total: 0, byOrigin: new Map<string, number>() };
+    let externalTotal = sentToday.total;
+    const reserveExternal = (origin: string): boolean => {
+      const used = sentToday.byOrigin.get(origin) ?? 0;
+      if (used >= MAX_SENDER_NOTICES_PER_DAY || externalTotal >= MAX_EXTERNAL_NOTICES_PER_DAY) return false;
+      sentToday.byOrigin.set(origin, used + 1);
+      externalTotal += 1;
+      return true;
+    };
+    const held: PendingInformNotification[] = [];
+    let sends = 0;
+    for (const item of deliverable) {
+      const key = keyOf(item);
+      const evidence = evidenceByKey.get(key);
       if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) {
         // Runde 7-lærdommen: en rad under nøkkelen som IKKE er DENNE operasjonen beviser ingenting - fail-closed, aldri et nytt kall på en mistenkelig nøkkel.
         result.evidence_mismatch += 1;
         continue;
       }
       if (evidence?.status === "succeeded") {
-        // Krasj mellom bekreftet sending og bokføring - selv-helbred UTEN transportkall.
+        // Krasj mellom bekreftet sending og bokføring - selv-helbred UTEN transportkall og uten en sendeplass i DENNE syklusen (ingenting nytt ble sendt). Situasjonen bokføres som `individual` med `inform_sent_at = now()`, så den teller mot dagens
+        // kvote for avsenderstyrte enkeltvarsler fra neste leveringssyklus (også når selve sendingen skjedde før UTC-midnatt).
         if (await this.markInformDelivered(tenantId, memorySpace, item.situation.situation_id, item.anchor)) {
           result.reconciled_from_evidence += 1;
         }
         continue;
       }
-      // Ingen bekreftet suksess - førstegangsforsøk, eller retry etter en `failed`/kastet transport (ToolGateway re-kjører kun de).
-      let ok = false;
-      try {
-        const toolResult = await gateway.execute({
-          identity,
-          tool_id: "telegram",
-          action: "notify",
-          parameters: { message: item.message },
-          idempotency_key: key
-        });
-        ok = toolResult.ok;
-      } catch {
-        ok = false;
+      // (2) maks leveranser per sveip (Telegram-grensen er 20/min): resten er UTSATT (`deferred`) til neste sveip, ikke «ulevert»/usunn.
+      if (sends >= MAX_INFORM_DELIVERIES_PER_SWEEP) {
+        result.deferred += 1;
+        continue;
       }
+      // WP-SECFIX9 (T1): avsendertaket. Et avsenderstyrt forslag over taket blir IKKE sendt som eget varsel (og bruker ikke en sendeplass); det samles i samlevarselet under.
+      const origin = item.situation.origin_key ?? null;
+      if (origin !== null && !reserveExternal(origin)) {
+        held.push(item);
+        continue;
+      }
+      // WP-G4 fiks-runde (A-MEDIUM-3): pausene leses PER VARSEL (ikke bare én gang øverst i kallet): en pause satt midt i leveringen stopper de gjenstående varslene med en gang (cache + varig database, som `actOn()`).
+      if (await this.isDomainPausedNow(tenantId, memorySpace, item.situation.domain)) {
+        result.paused += 1;
+        continue;
+      }
+      sends += 1;
+      // Ingen bekreftet suksess - førstegangsforsøk, eller retry etter en `failed`/kastet transport (ToolGateway re-kjører kun de).
+      const ok = await this.sendOwnerNotice(gateway, identity, key, item.message);
       if (ok && (await this.markInformDelivered(tenantId, memorySpace, item.situation.situation_id, item.anchor))) {
         result.delivered += 1;
       } else {
         result.pending += 1;
       }
     }
+    if (held.length > 0) await this.deliverHeldSummary(tenantId, memorySpace, gateway, identity, held, result);
+    await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, result);
+    await this.deliverStuckActNotices(tenantId, memorySpace, gateway, identity, result);
     return result;
+  }
+
+  /**
+   * WP-SECFIX9 (T1): ETT samlevarsel for eksternt utløste forslag over avsendertaket. Nøkkelen er bundet til UTC-døgnet og til nøyaktig mengden (situasjon, anker): samme mengde = samme nøkkel, så en krasj mellom sending og
+   * bokføring aldri gir et nytt varsel (evidens-først), og en ny mengde (nye forslag samme døgn) gir et nytt samlevarsel - høyst `MAX_HELD_SUMMARIES_PER_DAY` per døgn; over det blir resten stående som `held` til neste døgn
+   * (aldri tapt: de er fortsatt ventende og står i køen). Teksten bærer KUN antall og domenenavn, aldri avsendertekst, og er en ren funksjon av mengden nøkkelen er bundet til (`situations.domain` er uforanderlig).
+   */
+  private async deliverHeldSummary(
+    tenantId: string,
+    memorySpace: MemorySpace,
+    gateway: ToolGateway,
+    identity: IdentityContext,
+    held: readonly PendingInformNotification[],
+    result: InformDeliveryResult
+  ): Promise<void> {
+    const day = await this.utcDay(tenantId, memorySpace);
+    const perDomain = new Map<string, number>();
+    for (const item of held) perDomain.set(item.situation.domain, (perDomain.get(item.situation.domain) ?? 0) + 1);
+    const fingerprint = createHash("sha256").update(held.map((i) => `${i.situation.situation_id}@${i.anchor}`).sort().join("\n")).digest("hex");
+    const dayPrefix = `${HELD_SUMMARY_KEY_PREFIX}${tenantId}:${memorySpace}:${day}:`;
+    const key = `${dayPrefix}${fingerprint}`;
+    const evidence = (await this.readNoticeEvidence(tenantId, memorySpace, [key])).get(key);
+    if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) {
+      result.evidence_mismatch += 1;
+      return;
+    }
+    if (evidence?.status !== "succeeded") {
+      if (evidence === undefined) {
+        const sentToday = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+          const { rows } = await client.query(`SELECT count(*)::int AS n FROM tool_executions WHERE tenant_id = $1 AND left(idempotency_key, length($2::text)) = $2::text`, [tenantId, dayPrefix]);
+          return (rows[0] as { n: number }).n;
+        });
+        if (sentToday >= MAX_HELD_SUMMARIES_PER_DAY) {
+          result.held = (result.held ?? 0) + held.length;
+          return;
+        }
+      }
+      const message = buildHeldSummaryMessage([...perDomain].map(([domain, count]) => ({ domain, count })));
+      if (!(await this.sendOwnerNotice(gateway, identity, key, message))) {
+        result.pending += 1;
+        return;
+      }
+    }
+    const covered = await this.markHeldSummarised(tenantId, memorySpace, held);
+    if (covered > 0) result.summarised = (result.summarised ?? 0) + covered;
+  }
+
+  /**
+   * WP-SECFIX9 (T2): ETT eiervarsel per binding og UTC-døgn når døgntaket for autonome handlinger stoppet en kandidat (`cap_reached_at` er satt, `cap_notified_window` er eldre enn vinduet). Evidens-først og idempotent
+   * (nøkkelen er bundet til vinduet og bindingens verktøy.handling, altså alt teksten er laget av), pausede domener hoppes over (varselet er fortsatt ventende). Kalles både fra leveransesyklusen og rett etter auto-ACT, så eieren varsles uten å vente til neste sveip.
+   */
+  private async deliverAutoActCapNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
+    const rows = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows: found } = await client.query(
+        `SELECT domain, scope_key, tool_id, action, acts_window_start FROM situation_autonomy_policies
+         WHERE tenant_id = $1 AND memory_space_id = $2 AND cap_reached_at IS NOT NULL AND acts_window_start IS NOT NULL
+           AND (cap_notified_window IS NULL OR cap_notified_window < acts_window_start)
+         ORDER BY domain ASC, scope_key ASC`,
+        [tenantId, memorySpace]
+      );
+      return found as Array<{ domain: string; scope_key: string; tool_id: string; action: string; acts_window_start: Date | string }>;
+    });
+    for (const row of rows) {
+      if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
+        result.paused += 1;
+        continue;
+      }
+      const windowIso = new Date(row.acts_window_start).toISOString();
+      // Nøkkelen bærer alt teksten er laget av (domene, skop, verktøy.handling, vindu): et nytt forsøk sender samme forespørsel, og en binding som har fått en annen handling før leveringen, gir en ny nøkkel.
+      const key = `${AUTO_ACT_CAP_KEY_PREFIX}${tenantId}:${memorySpace}:${row.domain}:${row.scope_key}:${row.tool_id}.${row.action}:${windowIso}`;
+      // Vindustarten er UTC-midnatt, så datodelen er nøyaktig det døgnet taket ble nådd i (ikke leveringsdagen).
+      const message = buildAutoActCapMessage(row.domain, row.scope_key, row.tool_id, row.action, windowIso.slice(0, 10));
+      const outcome = await this.deliverOwnerNoticeOnce(tenantId, memorySpace, gateway, identity, key, message);
+      if (outcome === "evidence_mismatch") {
+        result.evidence_mismatch += 1;
+        continue;
+      }
+      if (outcome === "pending") {
+        result.pending += 1;
+        continue;
+      }
+      // Bokfør KUN for akkurat dette vinduet (en nyere vindustart rører vi ikke).
+      await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        await client.query(
+          `UPDATE situation_autonomy_policies SET cap_notified_window = $5::timestamptz
+           WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4 AND acts_window_start = $5::timestamptz`,
+          [tenantId, memorySpace, row.domain, row.scope_key, windowIso]
+        );
+      });
+      if (outcome === "delivered") result.cap_notices = (result.cap_notices ?? 0) + 1;
+    }
+  }
+
+  /**
+   * WP-SECFIX9 (T5, INFO): en ACT-claim uten `act_result` etter `STUCK_ACT_NOTICE_AFTER_MINUTES` minutter (en krasj midt i en ACT) henger ikke lenger stille: eieren får ÉN melding per claim. Nøkkelen er bundet til situasjonen, claim-nøkkelen OG claimens tidsstempel
+   * (databasens tekst, mikrosekunder, ingen JS-avrunding): auto-ACT-nøkkelen er deterministisk per situasjon, så en ny claim etter at eieren har frigjort den forrige har samme claim-nøkkel, men et nytt tidsstempel og dermed et nytt varsel.
+   * INGEN automatisk gjenutførelse og ingen frigjøring her (kun `releaseStuckActClaim`, kun eier, kun uten bevis). Teksten har kun situasjons-id og domene, aldri situasjonens tekst.
+   * Høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk per syklus (ingen samlemelding): claims over grensen står i køen og tas i neste syklus. Allerede varslede claims filtreres bort i SQL FØR `LIMIT 100`. Leseviduet på 100 kan fortsatt bli fylt av claims som ikke kan varsles (pausede domener, fremmed bevis under nøkkelen, rader som ikke sendes automatisk på nytt): fail-closed, dokumentert i runbooken.
+   */
+  private async deliverStuckActNotices(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, result: InformDeliveryResult): Promise<void> {
+    // Varselnøkkelen bygges ÉN gang, her i SQL (prefiks + situasjon + claim-nøkkel + claimens tidsstempel); JS bruker `notice_key` uendret. Claims som allerede har et BEKREFTET telegram.notify-varsel under nøkkelen filtreres bort FØR `LIMIT`, så de 100 eldste
+    // aldri blokkerer nr. 101. En rad under nøkkelen som er noe annet (eller `failed`) beholdes og når sjekkene under: fremmed bevis telles som `evidence_mismatch` (fail-closed), en feilet sending forsøkes på nytt.
+    const stuck = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query(
+        `SELECT c.situation_id, c.domain, c.notice_key FROM (
+           SELECT situation_id, domain, act_claimed_at,
+                  $4::text || situation_id || ':' || act_idempotency_key || ':' || to_char(act_claimed_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"."US') AS notice_key
+           FROM situations
+           WHERE tenant_id = $1 AND memory_space_id = $2 AND act_idempotency_key IS NOT NULL AND act_result IS NULL
+             AND act_claimed_at IS NOT NULL AND act_claimed_at < now() - make_interval(mins => $3::integer)
+         ) c
+         WHERE NOT EXISTS (
+           SELECT 1 FROM tool_executions te
+           WHERE te.tenant_id = $1 AND te.idempotency_key = c.notice_key AND te.tool_id = 'telegram' AND te.action = 'notify' AND te.status = 'succeeded'
+         )
+         ORDER BY c.act_claimed_at ASC, c.situation_id ASC LIMIT 100`,
+        [tenantId, memorySpace, STUCK_ACT_NOTICE_AFTER_MINUTES, STUCK_ACT_KEY_PREFIX]
+      );
+      return rows as Array<{ situation_id: string; domain: string; notice_key: string }>;
+    });
+    if (stuck.length === 0) return;
+    const evidenceByKey = await this.readNoticeEvidence(tenantId, memorySpace, stuck.map((row) => row.notice_key));
+    let attempts = 0;
+    for (const row of stuck) {
+      if (await this.isDomainPausedNow(tenantId, memorySpace, row.domain)) {
+        result.paused += 1;
+        continue;
+      }
+      const key = row.notice_key;
+      const evidence = evidenceByKey.get(key);
+      if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) {
+        result.evidence_mismatch += 1;
+        continue;
+      }
+      if (evidence?.status === "succeeded") continue;
+      // En rad under nøkkelen som verken er `succeeded` eller `failed` (`unverified` etter timeout hos transporten, `reserved` etter en krasj midt i sendingen, avstemmingssveipets `unknown_outcome`/`needs_resolution`) sendes ikke automatisk på nytt:
+      // ToolGateway nekter en ny mutasjon under samme nøkkel til eieren har avgjort raden i verktøy-ledgeren (`resolveLedgerEntry`; ruten finnes kun med `JARVIS_TOOL_LEDGER_RECONCILE=on`: «ikke utført» gir `failed` og dermed et nytt forsøk).
+      // Den teller som ventende (`pending`, synlig i sveipen), ikke som et forsøk; ellers brukte fem slike eldste alle plassene i hver syklus og ingen nyere claim ble noen gang varslet.
+      // Raden blir liggende i lesevinduet på 100 til den er avgjort eller claimen frigjøres (nøkkelen er bundet til claimens tidsstempel, så en ny claim får en ny nøkkel).
+      if (evidence !== undefined && evidence.status !== "failed") {
+        result.pending += 1;
+        continue;
+      }
+      // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som utsettes her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert, ikke sendt automatisk på nytt) teller ikke.
+      if (attempts >= MAX_STUCK_ACT_NOTICES_PER_CYCLE) {
+        result.deferred += 1;
+        continue;
+      }
+      attempts += 1;
+      if (await this.sendOwnerNotice(gateway, identity, key, buildStuckActMessage(row.situation_id, row.domain, STUCK_ACT_NOTICE_AFTER_MINUTES))) {
+        result.stuck_notices = (result.stuck_notices ?? 0) + 1;
+      } else {
+        result.pending += 1;
+      }
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -1658,6 +1957,35 @@ export class SituationEngine {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.effectiveBindingWith(client, tenantId, memorySpace, domain, ruleKey));
   }
 
+  /**
+   * WP-SECFIX9 (T2): døgntaket for EN binding, talt ATOMISK i claim-transaksjonen (samme klient, under domenelåsen som `actOn()` og `setAutonomyPolicy()` også tar). ÉN setning teller og avgjør: i et nytt UTC-døgn starter telleren på 1 og markøren
+   * nullstilles; i et pågående døgn øker den KUN når den er under taket. Ingen rad endret = taket er nådd: markøren `cap_reached_at` settes (committes av kalleren, som RETURNERER i stedet for å kaste), og forsøket gir ingen claim og intet kall.
+   * Telleren ruller tilbake sammen med claim-transaksjonen hvis claimen feiler (allerede claimet o.l.), så et forsøk som ikke ble en claim aldri bruker av taket. Døgnet måles av DATABASEKLOKKEN (aldri prosessklokken).
+   */
+  private async countAutoActAgainstCap(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, domain: string, scopeKey: string): Promise<{ ok: true } | { ok: false; maxActsPerDay: number }> {
+    const counted = await client.query(
+      `UPDATE situation_autonomy_policies p
+       SET acts_window_start = d.today,
+           acts_in_window = CASE WHEN p.acts_window_start IS NOT DISTINCT FROM d.today THEN p.acts_in_window + 1 ELSE 1 END,
+           cap_reached_at = CASE WHEN p.acts_window_start IS NOT DISTINCT FROM d.today THEN p.cap_reached_at ELSE NULL END
+       FROM (SELECT (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS today) d
+       WHERE p.tenant_id = $1 AND p.memory_space_id = $2 AND p.domain = $3 AND p.scope_key = $4
+         AND (p.acts_window_start IS DISTINCT FROM d.today OR p.acts_in_window < p.max_acts_per_day)`,
+      [tenantId, memorySpace, domain, scopeKey]
+    );
+    if (counted.rowCount === 1) return { ok: true };
+    const marked = await client.query(
+      `UPDATE situation_autonomy_policies SET cap_reached_at = COALESCE(cap_reached_at, now())
+       WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4
+       RETURNING max_acts_per_day`,
+      [tenantId, memorySpace, domain, scopeKey]
+    );
+    const row = marked.rows[0] as { max_acts_per_day: number } | undefined;
+    // Bindingen finnes ikke lenger (kan ikke skje under domenelåsen etter at den ble lest i samme transaksjon): fail-closed, samme feil som en endret binding.
+    if (row === undefined) throw new SituationAutonomyBindingChangedError(domain);
+    return { ok: false, maxActsPerDay: row.max_acts_per_day };
+  }
+
   /** Opprett/erstatt eierens binding for ett domene. Tar SAMME advisory-lås som `actOn()`/pause for domenet, så en policy-endring aldri kappløper med et auto-ACT i flukt for samme domene. */
   async setAutonomyPolicy(
     tenantId: string,
@@ -1700,13 +2028,15 @@ export class SituationEngine {
     return withDomainAdvisoryLocks(this.pool, [value.domain], () =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         const { rows } = await client.query(
-          `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, expires_at, scope_key)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
+          `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, expires_at, scope_key, max_acts_per_day)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, COALESCE($11::integer, $12::integer))
            ON CONFLICT (tenant_id, memory_space_id, domain, scope_key) DO UPDATE
              SET tool_id = EXCLUDED.tool_id, action = EXCLUDED.action, parameters = EXCLUDED.parameters,
-                 enabled = EXCLUDED.enabled, actor_person_id = EXCLUDED.actor_person_id, expires_at = EXCLUDED.expires_at, updated_at = now()
+                 enabled = EXCLUDED.enabled, actor_person_id = EXCLUDED.actor_person_id, expires_at = EXCLUDED.expires_at,
+                 max_acts_per_day = COALESCE($11::integer, situation_autonomy_policies.max_acts_per_day), updated_at = now()
            RETURNING *`,
-          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), value.enabled ?? true, actorPersonId, expiresAtIso, scopeKey]
+          // WP-SECFIX9 (T2): `max_acts_per_day` utelatt = standardverdien ved ny binding og UENDRET verdi ved erstatning; tellerne (vindu/antall) røres aldri her, så en erstatning av raden for samme skop nullstiller ikke dagens forbruk (et tilbakekall sletter raden, og en ny binding starter på null).
+          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), value.enabled ?? true, actorPersonId, expiresAtIso, scopeKey, value.max_acts_per_day ?? null, DEFAULT_MAX_ACTS_PER_DAY]
         );
         return rows[0] as SituationAutonomyPolicy;
       })
@@ -1771,6 +2101,8 @@ export class SituationEngine {
     const result: AutoActResult = { attempted: 0, succeeded: 0, denied: 0, skipped: 0 };
     // WP-G4 fiks-runde (A-MEDIUM-4): FERSKHETSVINDU - kun situasjoner som er evaluert/observert innen vinduet er kandidater (standard 1 time; en gammel `suggest` utføres aldri når eieren senere binder domenet).
     const maxAgeSeconds = Math.max(1, (options.maxAgeMs ?? DEFAULT_AUTO_ACT_MAX_AGE_MS) / 1000);
+    // WP-SECFIX9 (T2): utvalgsrekkefølgen er RUNDGANG mellom (domene, regel)-partisjoner (den effektive bindingen avgjøres av domene og regel), og eldst først INNEN en partisjon. Rekkefølgen gjelder både skannvinduet (LIMIT)
+    // og forsøksbudsjettet (forsøkene tas i utvalgsrekkefølge), så ett flommet domene/én flommet regel kan ikke fylle vinduet eller budsjettet alene. `situation_id` er kun en deterministisk tiebryter.
     const situationsInReach = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
         `SELECT s.* FROM situations s
@@ -1778,21 +2110,37 @@ export class SituationEngine {
            AND s.stage = 'suggest' AND s.act_idempotency_key IS NULL
            AND NOT (s.domain = ANY($3::text[]))
            AND s.updated_at >= now() - make_interval(secs => $4::double precision)
-           AND EXISTS (SELECT 1 FROM situation_autonomy_policies p WHERE p.tenant_id = s.tenant_id AND p.memory_space_id = s.memory_space_id AND p.domain = s.domain)
-         ORDER BY s.opened_at ASC`,
-        [tenantId, memorySpace, [...NEVER_ACT_DOMAINS], maxAgeSeconds]
+           AND EXISTS (
+             SELECT 1 FROM situation_autonomy_policies p
+             WHERE p.tenant_id = s.tenant_id AND p.memory_space_id = s.memory_space_id AND p.domain = s.domain
+               AND p.enabled AND (p.expires_at IS NULL OR p.expires_at > now())
+               AND (p.acts_window_start IS DISTINCT FROM (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') OR p.acts_in_window < p.max_acts_per_day)
+           )
+         ORDER BY row_number() OVER (PARTITION BY s.domain, s.rule_key ORDER BY s.opened_at ASC, s.situation_id ASC), s.opened_at ASC, s.situation_id ASC
+         LIMIT $5::integer`,
+        [tenantId, memorySpace, [...NEVER_ACT_DOMAINS], maxAgeSeconds, AUTO_ACT_SCAN_LIMIT]
       );
       return rows as Situation[];
     });
     // WP-G4b K2 (D-484): UTVALGET løser den EFFEKTIVE bindingen per situasjon (regel > kategori > domene; en smalere binding gir aldri mer enn den brede). En situasjon uten aktiv, gjeldende binding er ikke en kandidat
     // (ikke talt, som før). Alle utvalgene gjøres FØR noe utføres, slik at «eieren endrer bindingen midt i løpet» fortsatt oppdages av re-verifiseringen under.
-    const candidates: Array<{ situation: Situation; policy_tool_id: string; policy_action: string }> = [];
+    const candidates: Array<{ situation: Situation; policy_tool_id: string; policy_action: string; scope_key: string }> = [];
     for (const situation of situationsInReach) {
       const selected = await this.effectiveBinding(tenantId, memorySpace, situation.domain, situation.rule_key ?? null);
-      if (selected.kind === "binding") candidates.push({ situation, policy_tool_id: selected.row.tool_id, policy_action: selected.row.action });
+      if (selected.kind === "binding") candidates.push({ situation, policy_tool_id: selected.row.tool_id, policy_action: selected.row.action, scope_key: selected.row.scope_key });
     }
+    // WP-SECFIX9 (T2): bindinger (domene + skop) som nådde døgntaket i dette løpet; resten av bindingens kandidater hoppes over uten å røre claim-vakten (fail-closed resten av døgnet).
+    const cappedBindings = new Set<string>();
+    let capped = 0;
     for (const entry of candidates) {
+      // WP-SECFIX9 (T2): tak per sveip - uansett antall bindinger utføres høyst `MAX_AUTO_ACT_PER_SWEEP` autonome handlinger per (tenant, rom) og løp. Resten står i køen til neste løp.
+      if (result.attempted >= MAX_AUTO_ACT_PER_SWEEP) break;
       const candidate = entry.situation;
+      const bindingId = `${candidate.domain}|${entry.scope_key}`;
+      if (cappedBindings.has(bindingId)) {
+        capped += 1;
+        continue;
+      }
       // WP-G4: bindingen re-verifiseres RETT FØR hvert kall (ikke bare ved utvalget): en binding som er tilbakekalt, deaktivert, utløpt eller endret i mellomtiden gir INGEN ACT for denne situasjonen.
       const resolved = await this.effectiveBinding(tenantId, memorySpace, candidate.domain, candidate.rule_key ?? null);
       const live = resolved.kind === "binding" ? { tool_id: resolved.row.tool_id, action: resolved.row.action, parameters: resolved.row.parameters } : undefined;
@@ -1831,6 +2179,12 @@ export class SituationEngine {
         if (outcome.tool_result.ok) result.succeeded += 1;
         else result.denied += 1;
       } catch (err) {
+        if (err instanceof SituationAutoActCapReachedError) {
+          // WP-SECFIX9 (T2): bindingens døgntak er nådd (markøren er committet i claim-transaksjonen). Ingen claim, intet kall; bindingens øvrige kandidater i dette løpet hoppes over.
+          cappedBindings.add(bindingId);
+          capped += 1;
+          continue;
+        }
         if (
           err instanceof SituationDomainPausedError ||
           err instanceof SituationActAlreadyClaimedError ||
@@ -1847,6 +2201,32 @@ export class SituationEngine {
           continue;
         }
         throw err;
+      }
+    }
+    // WP-SECFIX9 (T2): en binding som ALLEREDE er full (taket ble nådd NØYAKTIG i et tidligere løp samme døgn, uten at noe ble avvist) har ingen kandidater i utvalget over (kapasitetsfilteret), så `actOn` nås aldri og `cap_reached_at` settes aldri.
+    // Marker derfor fulle bindinger (aktiv, ikke utløpt, dagens vindu, teller >= tak) som har minst ett ferskt, åpent, uclaimet forslag i domenet (samme vilkår og ferskhetsvindu som utvalget), slik at taksvarselet (ett per binding og døgn)
+    // også kommer når taket ble nådd i et tidligere løp. Vilkåret er på domenenivå: finnes det ventende forslag i domenet, kan varselet bli sant men overflødig for en full skop-binding når forslagene hører til et annet skop.
+    const waitingOnFull = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE situation_autonomy_policies p SET cap_reached_at = COALESCE(p.cap_reached_at, now())
+         WHERE p.tenant_id = $1 AND p.memory_space_id = $2 AND p.enabled AND (p.expires_at IS NULL OR p.expires_at > now())
+           AND p.acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND p.acts_in_window >= p.max_acts_per_day AND p.cap_reached_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM situations s
+             WHERE s.tenant_id = p.tenant_id AND s.memory_space_id = p.memory_space_id AND s.domain = p.domain AND s.status = 'open' AND s.stage = 'suggest' AND s.act_idempotency_key IS NULL
+               AND NOT (s.domain = ANY($3::text[])) AND s.updated_at >= now() - make_interval(secs => $4::double precision)
+           )`,
+        [tenantId, memorySpace, [...NEVER_ACT_DOMAINS], maxAgeSeconds]
+      );
+      return rowCount ?? 0;
+    });
+    if (capped > 0 || waitingOnFull > 0) {
+      if (capped > 0) result.capped = capped;
+      // Eieren skal få VITE det i samme løp (leveringssteget kjører FØR auto-ACT i sveipen): ETT evidens-først-varsel per binding og døgn. Best effort - en feil her endrer ikke utfallet; samme varsel prøves i neste leveringssyklus.
+      try {
+        await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, { delivered: 0, reconciled_from_evidence: 0, pending: 0, evidence_mismatch: 0, deferred: 0, paused: 0 });
+      } catch (err) {
+        console.error(JSON.stringify({ msg: "situation_auto_act_cap_notice_failed", tenant_id: tenantId, memory_space_id: memorySpace, error: redactForLog(err, 300) }));
       }
     }
     return result;

@@ -235,6 +235,7 @@ describe("SECFIX4b moduler: recurring setInterval i modules/*/src er festet og k
   const MODULE_TIMERS: Record<string, { refs: number; jobs: string[] }> = {
     "modules/comms/src/retention.ts": { refs: 1, jobs: ["comms-retention-sweep"] }, // api (startRetentionSweep)
     "modules/core/src/connections/invalidation.ts": { refs: 1, jobs: ["connections-event-queue"] }, // api og worker (connections.start)
+    "modules/core/src/org-runtime/sweep-registry.ts": { refs: 1, jobs: [] }, // ingen tidtaker: ordet «setInterval» står i beskrivelsesteksten `indirect_via` for vision-maintenance-sweep
     "modules/knowledge/src/sync-runner.ts": { refs: 2, jobs: ["knowledge-sync-runner"] }, // worker (knowledgeSyncRunner.start): én type-referanse og ett kall
     "modules/situations/src/signal-runner.ts": { refs: 1, jobs: ["situation-signals"] }, // api
     "modules/tasks/src/worker.ts": { refs: 1, jobs: [] }, // infrastruktur: lease-hjerteslag for ÉN claimet oppgave inne i tick(); tick() nås kun via dreneringen (worker-executive-drain) eller dev-ruten /worker/tick

@@ -14,6 +14,7 @@ import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
+import { createModelKeyBlockedCheck } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
@@ -29,7 +30,7 @@ import {
   ToolGateway, assertManifestInvariants, assertRequestDigestModeValid, buildToolManifest, createTurnContext, driveTransportsIfConfigured, firstWaveTools, jobIdentityFor, telegramClassDNotifier, parseDockerMutationTargets, parseGceMutationTargets,
   INFRA_GATED_TOOL_IDS,
   configuredGithubRepo, githubReposUnlocked,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets, anyConnectorRefRevoked
 } from "@jarvis/tool-gateway";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ScoringService, parseSupportSlaHours } from "@jarvis/business";
 import { SupportService, SupportTransport } from "@jarvis/support";
@@ -74,15 +75,16 @@ import {
   withSecretRedaction
 } from "@jarvis/tasks";
 import {
-  KnowledgeEntityIndexer, KnowledgeLlmEntityPass, KnowledgeSourceRegistry, KnowledgeSourcesConfigError, KnowledgeSyncRunner, LlmEntityExtractor, ModelGatewayVisionExtractor, emailIngestHandler, ocrSensitivityForSource,
+  KnowledgeEntityIndexer, KnowledgeLlmEntityPass, KnowledgeSourceRegistry, KnowledgeSourcesConfigError, KnowledgeSyncRunner, LlmEntityExtractor, ModelGatewayVisionExtractor, emailIngestHandler, knowledgeSyncStateFromEnv, ocrSensitivityForSource,
   parseEntityLlmMode, parseFilesystemRoots, parseKnowledgeSources, verifyFilesystemRoot, type ConfiguredKnowledgeSource
 } from "@jarvis/knowledge";
 import { LlmExtractionAdapter, MemoryRetriever, MemoryWriter, createEmbeddingProviderFromEnv } from "@jarvis/memory";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import {
-  WatchdogEmergencyAlertSink, Watchdog, costExplosionCheck, costWarningCheck, databaseCheck, stuckTasksAllTenantsCheck,
+  Watchdog, costExplosionCheck, costWarningCheck, databaseCheck, stuckTasksAllTenantsCheck,
   parseWatchdogIntervalMs, parseCostHardLimitOre
 } from "@jarvis/watchdog";
+import { createWatchdogAlertSink } from "./watchdog-alert-sink.ts";
 
 // Q-21 (2026-08-15): fail-closed - en manglende/feilkonfigurert JARVIS_DB_USER, eller
 // en superuser/BYPASSRLS-tilkobling, skal ALDRI la workeren starte videre stille.
@@ -277,7 +279,8 @@ const baseToolSecretProvider = new FallbackSecretProvider(
 // returnerer `secretProvider()` kjeden UENDRET (PAT som før); med dem leveres et kortlevd, repo-scopet installasjonstoken under SAMME ref, og
 // privatnøkkelen leses fra vaulten (workeren beholder Infisical-maskinidentiteten) - aldri fra container-env.
 const githubAuth = createGitHubAuth({ secrets: baseToolSecretProvider, env: process.env });
-const toolSecretProvider = githubAuth.secretProvider(baseToolSecretProvider);
+// WP-SECFIX3 (L1 b): samme revokasjonsbevisste leser som i api - en tilbakekalt ref leser som fraværende også her (fail-closed); den interne forretnings-tokenen er unntatt (selvgjenoppretting).
+const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
 // Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity); varsleren bindes rett under.
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
   // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
@@ -440,7 +443,9 @@ const githubRateLimitController = githubAuth.rateLimitController(
 // D-181 (BLOCKER B1, D184): hoistet (var tidligere inline i firstWaveTools()
 // under) slik at NØYAKTIG SAMME `TelegramTransport`-instans også kan
 // injiseres i `WatchdogEmergencyAlertSink` - samme mottaker-konfigurasjon
-// (`chatId`), ingen parallell Telegram-klient.
+// (`chatId`), ingen parallell Telegram-klient. (WP-SECFIX3: sinken har
+// nå en egen instans av samme klasse, bygget i `watchdog-alert-sink.ts`; denne
+// instansen er det ordinære `telegram.notify`-verktøyets.)
 // D-247: `chatId` sendes nå som en resolver mot `toolSecretProvider`
 // (Infisical-primær, SAMME instans/kjede som `JARVIS_TELEGRAM_TOKEN` selv
 // allerede leses via) - slås opp PÅ NYTT ved hvert `notify`-kall, i stedet
@@ -675,7 +680,11 @@ toolGateway.setClassDNotifier(telegramClassDNotifier({
 // kaller-kontrollert mål. `isSelfRecoveryAction()` er UENDRET - ordinær
 // `telegram.notify` forblir korrekt nektet under en aktiv kill switch for
 // ALLE andre kallere.
-const watchdogAlertSink = new WatchdogEmergencyAlertSink(telegramTransport, toolSecretProvider);
+// WP-SECFIX3: sinken får likevel en EGEN leser og transport (se
+// `watchdog-alert-sink.ts`): samme kilde og samme refs, men leseren åpner ved
+// en FEIL i tilbakekallingslesingen (databasen nede), slik at varselet om
+// databaseutfallet kan sendes. En positiv tilbakekalling stopper fortsatt.
+const watchdogAlertSink = createWatchdogAlertSink({ source: githubAuth.secretProvider(baseToolSecretProvider), controls: ownerControls });
 const watchdog = new Watchdog(watchdogAlertSink, killSwitch);
 watchdog.register(databaseCheck(pool));
 // WP-OPS2a K2 (JARVIS-041): workeren claimer på tvers av tenants, så fastlåste jobber telles i ALLE tenants (ikke bare eierens); meldingen er uendret så lenge det finnes én tenant. Eierens tenant vurderes alltid først (fiks 1, A-L5).
@@ -802,7 +811,8 @@ worker.register(
         tenant_id: task.tenant_id,
         session_id: `${workerIdentity.session_id}-coding`
       }),
-      claudeCodeCredential: { secretProvider: new EnvSecretProvider() },
+      // WP-SECFIX3 (L3): modellnøkkelen som går inn i sandbox-env stoppes av eierens tilbakekall (`revoke_credential`) og modellpause (`model:anthropic`) - samme brytere som ModelGateway-rutingen, lest live; jobben feiler lukket FØR sandboxen opprettes.
+      claudeCodeCredential: { secretProvider: new EnvSecretProvider(), isRevoked: createModelKeyBlockedCheck(ownerControls, createProviderPauseSourceFromPool(pool)) },
       // D-103 (Blokker B): SAMME EnvSecretProvider-arkitektur, HELT ATSKILT
       // secret-referanse (default "JARVIS_GITHUB_TOKEN") fra claudeCodeCredential
       // over ("ANTHROPIC_API_KEY") - git clone/push får nå eksplisitt,
@@ -817,7 +827,7 @@ worker.register(
       gitAuth: {
         secretProvider: new EnvSecretProvider(),
         credentialSource: githubAuth.gitCredentialSource(new EnvSecretProvider()),
-        isRevoked: (ref) => ownerControls.isRevokedDurable(ref)
+        isRevoked: (ref) => anyConnectorRefRevoked(ownerControls, ref) // WP-SECFIX3 (L1 a): også app-privatnøkkelen (valgfri ref hos github) stopper kodejobben, ikke bare git-refen
       },
       // Remediering del 2 (JARVIS-064): credentialen gjelder KUN github.com + disse eksakte repoene
       // (JARVIS_GIT_ALLOWED_REPOS, ellers JARVIS_GITHUB_REPO). Tom allowlist = hver kodejobb feiler lukket.
@@ -829,6 +839,10 @@ worker.register(
     [process.env["ANTHROPIC_API_KEY"], process.env["JARVIS_GITHUB_TOKEN"], () => githubAuth.knownTokens()]
   )
 );
+
+// WP-UA2a (kunnskapskilder): SYNK-TILSTAND - ETT delt lager for e-posthåndtereren under og kunnskapsløperen lenger ned. `undefined` (standard) = AV: ingen tilstand leses eller skrives, og både håndterer og løper er byte-like før pakken.
+// Fabrikken eier bryteren (kun en eksakt verdi slår den på) og intervallet for tvungen full lesing; workeren leser aldri flagget selv. Se docs/runbooks/WPUA2_KNOWLEDGE_INTAKE.md.
+const knowledgeSyncState = knowledgeSyncStateFromEnv(process.env, pool);
 
 // UA-2 P1B-A (D-43 §5): e-post-vedlegg-ingestion som en durable jobb - SAMME
 // worker/kø-infrastruktur som "executive" over, ingen parallell mekanisme.
@@ -850,7 +864,8 @@ worker.register(
   "knowledge-ingest-email",
   emailIngestHandler({
     pool, toolGateway, // D-396 (JARVIS-031): samme embedding-leverandør som api (env-styrt) - ikke en hardkodet LocalHashEmbedding i workeren.
-    embeddings: createEmbeddingProviderFromEnv(process.env, { noRedirect }), visionGateway: gateway, registry: knowledgeRegistry
+    embeddings: createEmbeddingProviderFromEnv(process.env, { noRedirect }), visionGateway: gateway, registry: knowledgeRegistry,
+    syncState: knowledgeSyncState
   })
 );
 
@@ -903,7 +918,9 @@ const knowledgeSyncRunner = new KnowledgeSyncRunner({
   },
   // Den DETERMINISTISKE entitetsindekseringen er alltid på for konfigurerte kilder (lokal, ingen modellkall). Det modellassisterte passet er AV som standard (JARVIS_KNOWLEDGE_ENTITY_LLM=off|local|on).
   entityIndexer: new KnowledgeEntityIndexer(),
-  llmPass: knowledgeEntityLlmMode === "off" ? undefined : new KnowledgeLlmEntityPass(pool, new LlmEntityExtractor(gateway, { mode: knowledgeEntityLlmMode }))
+  llmPass: knowledgeEntityLlmMode === "off" ? undefined : new KnowledgeLlmEntityPass(pool, new LlmEntityExtractor(gateway, { mode: knowledgeEntityLlmMode })),
+  // WP-UA2a: samme (valgfrie) lager som e-posthåndtereren; `undefined` = tilstanden er AV.
+  syncState: knowledgeSyncState
 });
 knowledgeSyncRunner.start();
 console.log(JSON.stringify({

@@ -21,7 +21,9 @@ const EXPECTED_FLAGS: Record<string, readonly string[]> = {
   comms_outbound: ["JARVIS_COMMS_OUTBOUND", "JARVIS_COMMS_VENDOR_READS", "JARVIS_COMMS_CALLS", "JARVIS_COMMS_CONTACTS", "JARVIS_COMMS_MEETINGS"],
   situation_signals: ["JARVIS_SITUATION_SIGNALS"],
   // WP-MC1a fiks-runde 1 (B-M2): en IdP-kobling er stien til innlogging som en person, og koblingsruten bruker step-up; flagget er bundet til kanalbindingen som de fire eldre familiene.
-  oidc_identity_links: ["JARVIS_OIDC"]
+  oidc_identity_links: ["JARVIS_OIDC"],
+  // WP-UI1 (UI1a): eier-flaten (hovedbryteren og flatelisten) er bundet til kanalbindingen: skriving fra flaten krever step-up fra en eier-kanal.
+  owner_ui: ["JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES"]
 };
 const ALL_FLAGS = Object.values(EXPECTED_FLAGS).flat();
 
@@ -243,5 +245,69 @@ describe("WP-MC1a fiks-runde 1 (B-M2): JARVIS_OIDC er bundet til kanalbindingen 
     const gate = applyStepUpBindingGate({ [OIDC]: "on" });
     expect(describeStepUpBinding(gate).blocked).toEqual([{ flag: OIDC, group: "oidc_identity_links", reason: STEPUP_BINDING_NOT_ENFORCED }]);
     expect(stepUpBindingStatusLine(describeStepUpBinding(gate))).toBe("stepup: observe; 1 flagg uten effekt fordi enforce mangler: JARVIS_OIDC");
+  });
+});
+
+describe("WP-UI1 (UI1a): JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES er bundet til kanalbindingen (gruppen owner_ui)", () => {
+  const MAIN = "JARVIS_OWNER_UI";
+  const SURFACES = "JARVIS_OWNER_UI_SURFACES";
+
+  it("gruppen finnes med NØYAKTIG to flagg: hovedbryteren (`on`) og flatelisten (`list`), og en begrunnelse som nevner step-up", () => {
+    const group = STEPUP_BOUND_FLAG_GROUPS.find((g) => g.id === "owner_ui");
+    expect(group, "gruppen owner_ui finnes i registeret").toBeDefined();
+    expect(group?.flags).toEqual([{ name: MAIN, request: "on" }, { name: SURFACES, request: "list" }]);
+    expect(group?.relies_on).toContain("step-up");
+  });
+
+  it("observe: begge flagg på gir begge blokkert med stepup_binding_not_enforced og fjernet fra den effektive kopien (flaten bygges aldri)", () => {
+    const source = { [MAIN]: "on", [SURFACES]: "situations", JARVIS_UNRELATED: "x" };
+    const gate = applyStepUpBindingGate(source);
+    expect(gate.blocked).toEqual([
+      { flag: MAIN, group: "owner_ui", reason: STEPUP_BINDING_NOT_ENFORCED }, { flag: SURFACES, group: "owner_ui", reason: STEPUP_BINDING_NOT_ENFORCED }
+    ]);
+    expect(MAIN in gate.env).toBe(false);
+    expect(SURFACES in gate.env).toBe(false);
+    expect(gate.env["JARVIS_UNRELATED"]).toBe("x");
+    expect(source[MAIN], "originalen røres aldri").toBe("on");
+  });
+
+  it("observe: kun hovedbryteren på gir kun hovedbryteren blokkert (en tom/usatt flateliste er ikke «på»)", () => {
+    for (const surfaces of [undefined, "", "   "]) {
+      const gate = applyStepUpBindingGate({ [MAIN]: "on", ...(surfaces !== undefined ? { [SURFACES]: surfaces } : {}) });
+      expect(gate.blocked.map((b) => b.flag), String(surfaces)).toEqual([MAIN]);
+      expect(SURFACES in gate.env, String(surfaces)).toBe(false);
+    }
+  });
+
+  it("enforce: begge flagg slippes gjennom uendret, og ingenting er blokkert", () => {
+    const source = { [STEPUP_CHANNEL_BINDING_ENV]: "enforce", [MAIN]: "on", [SURFACES]: "situations" };
+    const gate = applyStepUpBindingGate(source);
+    expect(gate.blocked).toEqual([]);
+    expect(gate.env).toEqual(source);
+  });
+
+  it("ugyldig modusverdi (skrivefeil) gir observe-oppførsel også for eier-flaten: blokkert, aldri en stille aktivering", () => {
+    for (const mode of ["enforced", "ENFORCE", " enforce", "on"]) {
+      const gate = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: mode, [MAIN]: "on", [SURFACES]: "situations" });
+      expect(gate.setting.enforced, mode).toBe(false);
+      expect(gate.blocked.map((b) => b.flag), mode).toEqual([MAIN, SURFACES]);
+      expect(MAIN in gate.env, mode).toBe(false);
+      expect(SURFACES in gate.env, mode).toBe(false);
+    }
+  });
+
+  it("hovedbryteren AV krever ikke enforce: usatt, tom, `off`, `true`, `ON`, `1` og blank gir ingen blokkering i noen modus", () => {
+    for (const mode of [undefined, "observe", "enforce", "enforced"]) {
+      for (const value of [undefined, "", "off", "true", "ON", "1", "   "]) {
+        const gate = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: mode, [MAIN]: value });
+        expect(gate.blocked, `${String(mode)}/${String(value)}`).toEqual([]);
+      }
+    }
+  });
+
+  it("describeStepUpBinding og stepup:-linjen viser flaggnavnene (aldri verdiene) når eier-flaten er blokkert", () => {
+    const gate = applyStepUpBindingGate({ [MAIN]: "on", [SURFACES]: "situations" });
+    expect(describeStepUpBinding(gate).blocked.map((b) => b.flag)).toEqual([MAIN, SURFACES]);
+    expect(stepUpBindingStatusLine(describeStepUpBinding(gate))).toBe("stepup: observe; 2 flagg uten effekt fordi enforce mangler: JARVIS_OWNER_UI, JARVIS_OWNER_UI_SURFACES");
   });
 });

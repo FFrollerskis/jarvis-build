@@ -31,8 +31,11 @@ export class FamilyError extends Error {
   }
 }
 
-/** Det autorisasjonen faktisk trenger fra den verifiserte identiteten (kommer fra grantet - aldri fra en kropp). */
-export type FamilyActor = Pick<IdentityContext, "tenant_id" | "person_id" | "memory_space_id" | "session_id" | "device_id" | "channel" | "auth_strength">;
+/**
+ * Det autorisasjonen faktisk trenger fra den verifiserte identiteten (kommer fra grantet - aldri fra en kropp). WP-SECFIX6 (R13): `delegation_id` følger med (satt = en agent som handler på vegne av personen, aldri personen selv),
+ * slik at tjenesten kan avvise en delegert identitet som sirkelens eier eller medlem.
+ */
+export type FamilyActor = Pick<IdentityContext, "tenant_id" | "person_id" | "memory_space_id" | "session_id" | "device_id" | "channel" | "auth_strength" | "delegation_id">;
 
 export interface FamilyMember {
   tenant_id: string; person_id: string; role: FamilyRole; status: "active" | "left" | "removed"; data_tenant_id: string; added_by_person_id: string; invitation_id: string | null;

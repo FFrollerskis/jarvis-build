@@ -70,18 +70,24 @@ const refsOf = (id: string): string[] => CONNECTOR_REGISTRY.find((c) => c.id ===
 const PRESENT = new Set([...refsOf("github"), ...refsOf("gmail"), ...refsOf("anthropic")]);
 const JOB_NAMES = [...new Set([CONNECTOR_HEALTH_SWEEP_JOB, ...Object.values(CONNECTOR_SYNC_JOBS).flat()])];
 
-async function buildIntegration(down: ReadonlySet<string>): Promise<ControlCenterReport> {
+/**
+ * `debtSection` (WP-I2a): slår på den SISTE seksjonen `debt`. Journalen gruppert per hendelsestype er en EGEN spørring i egen transaksjon (`debt`-avhengigheten): svikter den, rammes kun `debt`. Svikter vedlikeholdsspørringen (`maintenance`), er begge seksjonene ukjente.
+ * Revisjonsspørringen som teller auth-feil (`GROUP BY tool_id, action, reason`) deler regelen `audit` med de to H0-spørringene.
+ */
+async function buildIntegration(down: ReadonlySet<string>, debtSection = false): Promise<ControlCenterReport> {
   const fails = (name: string): Error | null => (down.has(name) ? boom() : null);
   const rules: ScriptedRule[] = [
     { match: /DISTINCT ON \(tool_id, action\)/, rows: fails("audit") ?? [] },
     { match: /FROM audit_events[\s\S]*GROUP BY tool_id, action/, rows: fails("audit") ?? [] },
     { match: /FROM cost_events/, rows: fails("providers") ?? [] },
     { match: /FROM scheduler_state/, rows: fails("jobs") ?? JOB_NAMES.map((job_name) => ({ job_name, last_completed_at: ago(2 * H), last_open: false, last_had_error: false, last_attempts: 1 })) },
+    { match: /GROUP BY connector_id, event_kind/, rows: fails("debt") ?? fails("maintenance") ?? [] },
     { match: /FROM connector_maintenance_log/, rows: fails("maintenance") ?? [] }
   ];
   const center = createIntegrationCenter({
     pool: new ScriptedPool(rules).asPool(),
     registry: integrationRegistry,
+    ...(debtSection ? { debtSection: true as const } : {}),
     toolGateway: {
       secretPresence: async (ref: string) => (down.has("credentials") ? null : PRESENT.has(ref)),
       secretsHealth: () => (down.has("credentials") ? "unavailable" : "healthy"),
@@ -134,6 +140,54 @@ describe("Integration Center: hver avhengighet nede ⇒ ingenting som hviler på
     expect(ok).toContain("backlog");
     for (const s of all.sections.filter((x) => x.id !== "backlog")) expect(s.status, s.id).toBe("UNKNOWN");
     for (const i of INTEGRATION_ITEMS_BUILT) expect(statusOf(all, i), i).toBe("UNKNOWN");
+  });
+});
+
+// WP-I2a: SAMME matrise med connector-gjeld PÅ. Seksjonen `debt` hviler på journalen per hendelsestype (og vedlikeholdsspørringen), revisjonssporet (auth-feil), jobbtilstanden og credential-kilden - er en av dem nede, er `debt` aldri OK.
+// Frys/tilbakekall, kostradene og modellmeshen brukes ikke av gjeld: den står uendret OK når de er nede.
+const debtDeps: Dependency[] = [
+  ...integrationDeps.map((d) => (["credentials", "audit", "jobs", "maintenance"].includes(d.name) ? { ...d, affected: [...d.affected, "debt"] } : d)),
+  { name: "debt", affected: ["debt"] }
+];
+
+describe("Integration Center med connector-gjeld PÅ: hver avhengighet nede ⇒ ingenting som hviler på den er OK", () => {
+  const buildOn = (down: ReadonlySet<string>): Promise<ControlCenterReport> => buildIntegration(down, true);
+  for (const dep of debtDeps) {
+    it(`${dep.name} nede`, async () => { await checkDependency(buildOn, dep); });
+  }
+
+  it("grunnscenarioet er friskt også med gjeld PÅ: syv seksjoner med `debt` sist, og `debt` er OK (så matrisen over ikke er tom)", async () => {
+    const base = await buildOn(new Set());
+    expect(base.sections.map((s) => s.id)).toEqual(["live", "configured_other", "not_configured", "maintenance", "jobs", "backlog", "debt"]);
+    expect(statusOf(base, "debt")).toBe("OK");
+    expect(base.status).toBe("OK");
+  });
+
+  it("journalen per hendelsestype nede: kun `debt` rammes, de seks H0-seksjonene er like grunnscenarioets", async () => {
+    const base = await buildOn(new Set());
+    const down = await buildOn(new Set(["debt"]));
+    expect(down.sections.slice(0, 6)).toEqual(base.sections.slice(0, 6));
+    expect(statusOf(down, "debt")).toBe("UNKNOWN");
+  });
+
+  it("kilder gjeld IKKE bruker (frys/tilbakekall, kostrader, mesh) påvirker ikke `debt`", async () => {
+    for (const name of ["controls", "providers", "mesh"]) expect(statusOf(await buildOn(new Set([name])), "debt"), name).toBe("OK");
+  });
+
+  it("ALLE avhengigheter nede samtidig (inkl. journalen per hendelsestype): `debt` er UKJENT og uten elementer, og kun backlog står som OK", async () => {
+    const all = await buildOn(new Set(debtDeps.map((d) => d.name)));
+    expect(all.status).toBe("UNKNOWN");
+    expect(sectionOf(all, "debt")).toMatchObject({ status: "UNKNOWN", measured: false, items: [] });
+    const ok = okRefs(all);
+    expect(ok.filter((ref) => !ref.startsWith("backlog"))).toEqual([]);
+    for (const s of all.sections.filter((x) => x.id !== "backlog")) expect(s.status, s.id).toBe("UNKNOWN");
+  });
+
+  it("AV er uendret: uten flagget finnes ingen `debt`-seksjon, og `debt` som nede-avhengighet påvirker ingenting (spørringen kjører aldri)", async () => {
+    const off = await buildIntegration(new Set(["debt"]));
+    expect(off.sections.map((s) => s.id)).toEqual(["live", "configured_other", "not_configured", "maintenance", "jobs", "backlog"]);
+    expect(statusOf(off, "maintenance")).toBe("OK");
+    expect(off.status).toBe("OK");
   });
 });
 

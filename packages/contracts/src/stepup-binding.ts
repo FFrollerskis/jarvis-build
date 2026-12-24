@@ -85,6 +85,13 @@ export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.free
     id: "oidc_identity_links",
     relies_on: "step-up for eierens opprettelse av IdP-koblinger (`/owner/identity-links`; en kobling er stien til innlogging som personen); selve innloggingsrutene er uautentiserte og bundet av samme hovedbryter",
     flags: [{ name: "JARVIS_OIDC", request: "on" }]
+  },
+  {
+    // WP-UI1 (UI1a): eier-flaten (`/owner`, `POST /owner/surfaces`) er en ren klient mot eksisterende ruter og lager ingen egen skrivevei, men den gjør skrivehandlinger (som igjen krever step-up fra en eier-kanal) til noe eieren trykker på. Uten
+    // kanalbindingen kan en enhet av en lavtillits-type påstå kanalen `web`; flaggene har derfor ingen effekt uten `enforce` (som de øvrige familiene). Flaten finnes ikke uten begge flaggene (flatelisten er tom = ingen flate).
+    id: "owner_ui",
+    relies_on: "step-up for eierens skrivehandlinger fra eier-flaten (hver rute håndhever selv step-up; flaten kan ikke gi det den ikke har); hovedbryteren og flatelisten (ingen flate uten en navngitt id)",
+    flags: [{ name: "JARVIS_OWNER_UI", request: "on" }, { name: "JARVIS_OWNER_UI_SURFACES", request: "list" }]
   }
 ]);
 

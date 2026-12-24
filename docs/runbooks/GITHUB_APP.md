@@ -178,8 +178,9 @@ Når steg 7 er VERIFIED og Jarvis har kjørt normalt en stund: fjern `JARVIS_GIT
 - **Lekkasje mistenkt:** slett nøkkelen på GitHub (alle tokens den kunne mint, kan ikke fornyes), og vurder **Suspend** av installasjonen (Settings -> Applications/GitHub Apps -> Configure).
   Allerede utstedte tokens dør senest etter 1 time. Du kan også tilbakekalle credentialen i Jarvis (`owner_controls.revoke_credential` på `JARVIS_GITHUB_TOKEN`) – det stopper alle `github.*`-kall
   OG kodejobbenes git-credential FØR noe token utstedes (kodejobber sjekker tilbakekallingen ved jobbstart, før clone og før push; en jobb som stoppes feiler med `git_auth_revoked`; statusvisninger utsteder aldri et token).
-  Kill switch og frys stopper `github.*`-kall før utstedelse (policy vurderes først), og kodejobber ved jobbstart og PÅ NYTT rett før push – en kill switch som slås på midt i en jobb stopper dermed push, men en clone som
-  allerede pågår fullføres. Tilbakekallingen i Jarvis påvirker ikke tokens som allerede er utstedt (maks 1 time) – de dør av seg selv, eller når du sletter nøkkelen/suspenderer installasjonen på GitHub.
+  Kill switch og frys av `github` stopper `github.*`-kall før utstedelse (policy vurderes først), og kodejobber ved jobbstart og PÅ NYTT rett før push (WP-SECFIX3: kodejobbens policy-id `git` er et kjent alias for `github`, så en frys av
+  `github` - og av `git` - stopper både clone og push; en jobb som stoppes av frys ender som `policy_denied:connector_frozen`, aldri som fullført) – en kill switch eller frys som slås på midt i en jobb stopper dermed push, men en clone som
+  allerede pågår fullføres. En tilbakekalling av en annen ref i connectoren (App-nøkkelen `JARVIS_GITHUB_APP_PRIVATE_KEY`) stopper også `github.*`-kallene og kodejobbens git-credential, og leserne i api og worker leser en tilbakekalt ref som fraværende (se `WPSECFIX3_STOP_CONTROLS.md`). Tilbakekallingen i Jarvis påvirker ikke tokens som allerede er utstedt (maks 1 time) – de dør av seg selv, eller når du sletter nøkkelen/suspenderer installasjonen på GitHub.
 - **Endre rettigheter:** endrer du App-ens rettigheter på github.com, må installasjonseieren **godkjenne endringen** i installasjonen før tokens får dem. Kjør steg 7 på nytt.
 
 ## Rollback til PAT

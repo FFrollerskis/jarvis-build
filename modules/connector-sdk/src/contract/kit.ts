@@ -24,7 +24,7 @@ import type { AdapterIdentity, AdapterKind, AdapterRequest, AdapterResult, Check
 
 export interface ContractReport {
   connector_id: string;
-  /** Proveniens for beviset (review M4/N3): en fake bygget av manifestet (`fake_from_manifest`, gir høyst `modelled`) eller en ekte transport (`real_transport`, DEFERRED: kun en adapter merket av den utsatte broen, aldri bare et felt). */
+  /** Proveniens for beviset (review M4/N3): en fake bygget av manifestet (`fake_from_manifest`, gir høyst `modelled`) eller en ekte transport (`real_transport`: kun en adapter merket av broen, aldri bare et felt). */
   adapter_kind: AdapterKind;
   checks: ContractCheckResult[];
   passed: number;
@@ -739,7 +739,8 @@ export async function runConnectorContract(manifest: ConnectorManifest, adapter:
     else if (def.needsExecutableWrites === true && kit.executableWrites.length === 0) outcome = skip(NO_EXECUTABLE_WRITES);
     else {
       // Review N4: REDIGER FØRST, kutt så. Kuttes teksten før redigeringen, kan et token som krysser kuttet bli igjen som et prefiks (9-19 tegn) som ingen skannermønster kjenner igjen.
-      try { outcome = await def.run(kit); } catch (e) { outcome = { status: "fail", detail: `sjekken kastet: ${clean(messageOf(e)).slice(0, 120)}` }; }
+      // WP-I2a: valgfritt sandbox-oppsett per sjekk (`beginCheck`). Kastes det, er det et oppsett som ikke kan stoles på: sjekken feiler i stedet for å kjøre mot en ukjent tilstand.
+      try { adapter.beginCheck?.(def.id); outcome = await def.run(kit); } catch (e) { outcome = { status: "fail", detail: `sjekken kastet: ${clean(messageOf(e)).slice(0, 120)}` }; }
     }
     kit.reset();
     checks.push({

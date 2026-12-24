@@ -6,9 +6,11 @@ import { capCsvRows, columnLetters, quoteSheetTitle, valuesToCsv } from "./sheet
 import {
   KnowledgeSourceError,
   classifyToolFailure,
+  type KnowledgeListOptions,
   type KnowledgeListResult,
   type KnowledgeRecord,
   type KnowledgeSource,
+  type KnowledgeUnchangedRecord,
   type SkippedRecord
 } from "./source.ts";
 
@@ -73,6 +75,24 @@ const cleanTitle = (text: string): string => {
 
 /** Hvordan en fil leses. `unsupported` bærer MIME-typen som `detail` i `skipped`. */
 type DriveReadKind = "doc" | "slides" | "sheet" | "text" | { unsupported: string };
+
+/**
+ * WP-UA2a (pkt 4): kildens endringsmarkør for én fil, bygd KUN av det fil-listingen allerede gir (`modifiedTime`, `size`, MIME) - ingen ekstra API-kall og ingen endring i transporten. `modifiedTime` mangler (null/tom) = ingen markør: filen leses i sin helhet hver gang.
+ * `extra` = innstillinger som påvirker det lagrede innholdet uten at filen endres (f.eks. radtaket for regneark), så en endret innstilling aldri gir en «uendret»-vurdering mot innhold lest med en annen innstilling.
+ * Tuppelen serialiseres som JSON (utvetydig, ingen skilletegn som kan kollidere) og versjonsprefikset lar formatet byttes uten å tolke gamle markører.
+ * Markøren er LEVERANDØRSTYRT: en skribent i mappen kan sette `modifiedTime` og dermed holde en endring skjult til neste fulle lesing (`JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS`) - utsatt, aldri injisert innhold.
+ */
+export function driveSourceVersion(file: { modified_at: string | null; size_bytes: string | null; mime_type: string }, extra: string = ""): string | undefined {
+  if (typeof file.modified_at !== "string" || file.modified_at.length === 0) return undefined;
+  return `drive-v1:${JSON.stringify([file.modified_at, file.size_bytes ?? null, file.mime_type, extra])}`;
+}
+
+/** Innholdstypen en vanlig lesing gir for en lesbar fil (se `list()`): Docs/Slides eksporteres til ren tekst, regneark til CSV, tekstfiler beholder sin MIME-type (transporten returnerer den uendret). */
+function driveContentType(kind: "doc" | "slides" | "sheet" | "text", mimeType: string): string {
+  if (kind === "doc" || kind === "slides") return "text/plain";
+  if (kind === "sheet") return "text/csv";
+  return mimeType;
+}
 
 /**
  * MIME-ALLOWLIST (positiv liste): Google Docs/Slides/Sheets, tekstlige MIME-typer og JSON. Alt annet - også Forms, Drawings, snarveier, Sites, Apps Script, makro-aktiverte Office-formater,
@@ -153,10 +173,16 @@ export class GoogleDriveKnowledgeSource implements KnowledgeSource {
     this.backoffMs = clampInt(options.rate_limit_backoff_ms, 0, DRIVE_CEILINGS.backoff_ms, 0);
   }
 
-  async list(): Promise<KnowledgeListResult> {
+  /**
+   * WP-UA2a (pkt 4): `options.known` (ekstern id -> lagret versjon, gitt av synk-tjenesten KUN når synk-tilstanden er på) lar en fil hvis markør er byte-lik den lagrede besvares «uendret» UTEN `read_document`: fil-listingen (som uansett må gjøres for å se nye og
+   * slettede filer) gir `modifiedTime`/`size`/MIME. En endret fil leses i sin helhet, en slettet fil mangler i listingen og tombstones som før. Regneark med `sheets=all` (ett dokument per ark) har ingen markør i denne runden: de leses alltid
+   * (`DEFERRED`: ark-nivå versjon krever en egen markør per ark fra Sheets-API-et).
+   */
+  async list(options: KnowledgeListOptions = {}): Promise<KnowledgeListResult> {
     const files = await this.collectFiles();
     const records: KnowledgeRecord[] = [];
     const skipped: SkippedRecord[] = [];
+    const unchanged: KnowledgeUnchangedRecord[] = [];
     const protectedPrefixes: string[] = [];
 
     for (const file of files) {
@@ -168,6 +194,23 @@ export class GoogleDriveKnowledgeSource implements KnowledgeSource {
 
       if (kind === "sheet" && this.sheetMode === "all") {
         await this.readSheets(file, records, skipped, protectedPrefixes);
+        continue;
+      }
+
+      // Markøren settes på HVER vanlig lesing (også uten `known`), så den første fulle lesingen med synk-tilstanden på lagrer den. Radtaket tas med for regneark: endret tak = annet lagret innhold.
+      const version = driveSourceVersion(file, kind === "sheet" ? `sheet_first_rows:${this.maxSheetRows}` : "");
+      if (version !== undefined && options.known?.get(file.id) === version) {
+        const metadata: Record<string, JsonValue> = { mime_type: file.mime_type, drive_file_id: file.id, size_bytes: file.size_bytes ?? null, kind };
+        if (kind === "sheet") metadata["sheet_scope"] = "first_sheet"; // `rows`/`truncated` kommer fra det lagrede innholdet (tjenesten beholder lagrede nøkler svaret utelater)
+        unchanged.push({
+          external_id: file.id,
+          canonical_uri: `https://drive.google.com/file/d/${file.id}/view`,
+          title: cleanTitle(file.name),
+          content_type: driveContentType(kind, file.mime_type),
+          modified_at: file.modified_at,
+          metadata,
+          source_version: version
+        });
         continue;
       }
 
@@ -233,11 +276,17 @@ export class GoogleDriveKnowledgeSource implements KnowledgeSource {
         content_type: contentType,
         content_hash: createHash("sha256").update(content).digest("hex"),
         modified_at: file.modified_at,
-        metadata: { mime_type: file.mime_type, drive_file_id: file.id, size_bytes: file.size_bytes ?? null, ...extra } as Record<string, JsonValue>
+        metadata: { mime_type: file.mime_type, drive_file_id: file.id, size_bytes: file.size_bytes ?? null, ...extra } as Record<string, JsonValue>,
+        ...(version !== undefined ? { source_version: version } : {})
       });
     }
 
-    return { records, skipped, ...(protectedPrefixes.length > 0 ? { protected_prefixes: protectedPrefixes } : {}) };
+    return {
+      records,
+      skipped,
+      ...(protectedPrefixes.length > 0 ? { protected_prefixes: protectedPrefixes } : {}),
+      ...(unchanged.length > 0 ? { unchanged } : {})
+    };
   }
 
   /**

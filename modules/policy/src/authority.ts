@@ -4,6 +4,7 @@ import type { KillSwitch } from "./kill-switch.ts";
 import {
   assertOwnerControlAuthorized,
   deleteControlState,
+  existsControlState,
   listControlState,
   readControlState,
   writeControlState,
@@ -57,6 +58,17 @@ const FREEZE_KIND = "connector_freeze";
 const REVOKE_KIND = "credential_revocation";
 
 /**
+ * WP-SECFIX3: kjente frys-alias. Kodejobbens policy-spor spør som `tool_id: "git"` (push av jobb-branchen), mens eieren fryser konnektoren `github`; uten alias stoppet en frossen `github` verken clone eller push. `git` er et KJENT alias for `github`:
+ * er `github` frosset, regnes `git` som frosset. Kun denne retningen - en frossen `git` fryser ikke `github`-verktøyet.
+ */
+export const FREEZE_TARGET_ALIASES: Readonly<Record<string, readonly string[]>> = { git: ["github"] };
+
+/** Alle frys-mål som stopper `id`: `id` selv + dets kjente alias-mål. */
+export function freezeTargetsStopping(id: string): readonly string[] {
+  return Object.prototype.hasOwnProperty.call(FREEZE_TARGET_ALIASES, id) ? [id, ...(FREEZE_TARGET_ALIASES[id] ?? [])] : [id];
+}
+
+/**
  * Owner-kontroller (v4.0 §Owner Override): globale, deterministiske brytere
  * som håndheves i execution path - ikke approval-flow. Reversible.
  *
@@ -91,7 +103,7 @@ export class OwnerControls {
     this.frozenConnectors.delete(connectorId);
   }
   isFrozen(connectorId: string): boolean {
-    return this.frozenConnectors.has(connectorId);
+    return freezeTargetsStopping(connectorId).some((id) => this.frozenConnectors.has(id));
   }
   revokeCredential(ref: string): void {
     this.revokedCredentials.add(ref);
@@ -113,7 +125,9 @@ export class OwnerControls {
 
   async isFrozenDurable(connectorId: string): Promise<boolean> {
     if (!this.pool) return this.isFrozen(connectorId);
-    return (await readControlState(this.pool, FREEZE_KIND, connectorId)) !== null;
+    const pool = this.pool;
+    const rows = await Promise.all(freezeTargetsStopping(connectorId).map((id) => readControlState(pool, FREEZE_KIND, id)));
+    return rows.some((row) => row !== null);
   }
   async freezeConnectorDurable(connectorId: string, reason: string, actorPersonId?: string): Promise<void> {
     assertOwnerControlAuthorized(this.pool, this.authority, actorPersonId);
@@ -137,6 +151,14 @@ export class OwnerControls {
   async isRevokedDurable(ref: string): Promise<boolean> {
     if (!this.pool) return this.isRevoked(ref);
     return (await readControlState(this.pool, REVOKE_KIND, ref)) !== null;
+  }
+  /**
+   * WP-SECFIX3: er NOEN av `refs` tilbakekalt? Samme svar som å spørre hver ref for seg (`isRevokedDurable`), men som EN lesing uansett antall refs: gruppesjekken til gatewayen og den revokasjonsbevisste leseren (en konnektors hele ref-gruppe, opptil seks)
+   * koster da en spørring per sjekk i stedet for én per ref. Uten pool: den rene synkrone lesingen, som for `isRevokedDurable`. En lesefeil forplanter seg (kalleren feiler lukket).
+   */
+  async isAnyRevokedDurable(refs: readonly string[]): Promise<boolean> {
+    if (!this.pool) return refs.some((ref) => this.isRevoked(ref));
+    return existsControlState(this.pool, REVOKE_KIND, refs);
   }
   async revokeCredentialDurable(ref: string, reason: string, actorPersonId?: string): Promise<void> {
     assertOwnerControlAuthorized(this.pool, this.authority, actorPersonId);

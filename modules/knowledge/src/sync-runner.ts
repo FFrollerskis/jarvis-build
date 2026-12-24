@@ -6,6 +6,7 @@ import { KnowledgeRetentionService } from "./retention.ts";
 import type { ConfiguredKnowledgeSource } from "./source-config.ts";
 import type { KnowledgeSource } from "./source.ts";
 import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } from "./sync.ts";
+import type { KnowledgeSyncStateOptions } from "./sync-state.ts";
 
 /**
  * WP-D1 (UA-2, JARVIS-032): kjører de konfigurerte kunnskapskildene (`JARVIS_KNOWLEDGE_SOURCES`) periodisk i worker-prosessen. DVALE som standard: uten kilder gjør `start()` ingenting (ingen timer, ingen
@@ -74,6 +75,11 @@ export interface KnowledgeSyncRunnerDeps {
    * den får bare en funksjon.
    */
   shouldRun?: (() => Promise<boolean>) | undefined;
+  /**
+   * WP-UA2a: synk-tilstand (`JARVIS_KNOWLEDGE_SYNC_STATE`). Utelatt = AV (standard): synkene er byte-like før pakken og verken tabellen `knowledge_sync_state` eller kolonnen `source_version` berøres. Satt = hver synk bruker porten (versjonsgenvei,
+   * tvungen full lesing, én synk om gangen per kildeinstans, tilstand committet i samme transaksjon som dokumentene). En synk som ble stoppet av tilstanden (`busy`/`conflict`/`unavailable`) prøves igjen om høyst 30 minutter.
+   */
+  syncState?: KnowledgeSyncStateOptions | undefined;
 }
 
 const FAILURE_RETRY_MS = 30 * 60_000;
@@ -321,7 +327,11 @@ export class KnowledgeSyncRunner {
         const now = this.clock().getTime();
         this.lastOutcome.set(key, { status: outcome.status, at: now });
         const intervalMs = source.sync_interval_minutes * MINUTE_MS;
-        const retryable = outcome.status === "failed" || outcome.status === "skipped" || (outcome.status === "synced" && outcome.report.error_class !== undefined);
+        // `delta_more` (WP-UA2a pkt 5): en inkrementell kilde stoppet på sidetaket og har flere endringer: fortsett innen samme korte frist som etter en feil i stedet for å vente hele intervallet.
+        const retryable =
+          outcome.status === "failed" ||
+          outcome.status === "skipped" ||
+          (outcome.status === "synced" && (outcome.report.error_class !== undefined || outcome.report.sync_state !== undefined || outcome.report.delta_more === true));
         this.nextDue.set(key, now + (retryable ? Math.min(intervalMs, FAILURE_RETRY_MS) : intervalMs));
         return outcome;
       })
@@ -359,11 +369,14 @@ export class KnowledgeSyncRunner {
         policy: source.policy,
         ...(source.retention_days !== undefined ? { retention_days: source.retention_days } : {}),
         now: this.clock(),
-        ...(this.deps.entityIndexer ? { entity_indexer: this.deps.entityIndexer } : {})
+        ...(this.deps.entityIndexer ? { entity_indexer: this.deps.entityIndexer } : {}),
+        ...(this.deps.syncState !== undefined ? { sync_state: this.deps.syncState } : {})
       });
       const ref = { source_type: built.source_type, source_instance_id: built.source_instance_id };
+      // En synk som tilstanden stoppet (`busy`/`conflict`/`unavailable`) har ikke skrevet noe: ingen oppbevaringsopprydding og ingen modellpass på bakgrunn av den.
+      const deferred = report.sync_state !== undefined;
       let purged = 0;
-      if (source.retention_days !== undefined && report.error_class === undefined && report.failed === 0) {
+      if (source.retention_days !== undefined && report.error_class === undefined && report.failed === 0 && !deferred) {
         try {
           const result = await this.retention.purgeExpired(identity, source.memory_space, ref, source.retention_days, { now: this.clock() });
           purged = result.documents;
@@ -372,14 +385,14 @@ export class KnowledgeSyncRunner {
         }
       }
       let llm: LlmPassReport | undefined;
-      if (this.deps.llmPass !== undefined && report.error_class === undefined) {
+      if (this.deps.llmPass !== undefined && report.error_class === undefined && !deferred) {
         try {
           llm = await this.deps.llmPass.run(identity, source.memory_space, { source: ref, limit: 5 });
         } catch {
           this.log({ msg: "knowledge_source_entity_llm_failed", ...tags });
         }
       }
-      this.log({ msg: report.error_class === undefined ? "knowledge_source_synced" : "knowledge_source_sync_degraded", ...tags, ...report, purged, ...(llm ? { llm } : {}) });
+      this.log({ msg: deferred ? "knowledge_source_sync_deferred" : report.error_class === undefined ? "knowledge_source_synced" : "knowledge_source_sync_degraded", ...tags, ...report, purged, ...(llm ? { llm } : {}) });
       return { status: "synced", report, purged, ...(llm ? { llm } : {}) };
     } catch (err) {
       // Kun en kort feilmelding fra koden vår: bygging av kilden og synk-oppsett (per-dokument-feil logges av synk-tjenesten med hash av id, aldri filnavn).

@@ -24,7 +24,7 @@
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
 import { extractMatchCandidateEmails, type BusinessService } from "@jarvis/business";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { ConversationGraphService } from "./service.ts";
 
@@ -143,7 +143,8 @@ export async function runConversationGraphSyncForAllTenants(
   /** WP-K (JARVIS-054): kjøringens oppgave-/spor-ID (`ScheduledRun`) - ender i revisjonsradene og policy-journalen til `person_id: "system"`-kallet. */
   correlation?: Partial<RunCorrelation>
 ): Promise<Record<string, ConversationGraphSyncStats>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("conversation-graph-sync", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, ConversationGraphSyncStats> = {};
   for (const tenantId of tenantIds) {
     const identity: IdentityContext = {
@@ -152,7 +153,9 @@ export async function runConversationGraphSyncForAllTenants(
       channel: "api", auth_strength: "active"
     };
     try {
-      results[tenantId] = await syncService.syncGmailIdentities(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      await inOrgRuntime("conversation-graph-sync", tenantId, async () => {
+        results[tenantId] = await syncService.syncGmailIdentities(tenantId, "business", identity, correlation === undefined ? {} : { correlation });
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(JSON.stringify({ msg: "conversation_graph_sync_tenant_failed", tenant_id: tenantId, error: message.slice(0, 200) }));

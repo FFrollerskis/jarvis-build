@@ -552,12 +552,13 @@ async function main(): Promise<void> {
     try { await engine.setAutonomyPolicy(TENANT_A, "business", input, OTHER_PERSON); } catch (err) { directDenied = err instanceof SituationAutonomyUnauthorizedError; }
     let noAuthorityDenied = false;
     try { await engine.setAutonomyPolicy(TENANT_A, "business", input, undefined); } catch (err) { noAuthorityDenied = err instanceof SituationAutonomyUnauthorizedError; }
+    // WP-SECFIX9 (T4): `set_autonomy_policy` krever step-up (enhetssignert økt fra en eier-kanal). Begge kallene bruker derfor en signert økt, slik at avslaget for «en annen person» er EIER-vakten og ikke step-up.
     const viaGatewayOther = await gateway.execute({
-      identity: otherA, tool_id: "situations", action: "set_autonomy_policy", parameters: input as unknown as Record<string, JsonValue>, idempotency_key: `ua10-policy-other-${runId}`
+      identity: { ...otherA, auth_strength: "signed" }, tool_id: "situations", action: "set_autonomy_policy", parameters: input as unknown as Record<string, JsonValue>, idempotency_key: `ua10-policy-other-${runId}`
     });
     const policiesAfterDenials = await engine.listAutonomyPolicies(TENANT_A, "business");
     const viaGatewayOwner = await gateway.execute({
-      identity: ownerA, tool_id: "situations", action: "set_autonomy_policy", parameters: input as unknown as Record<string, JsonValue>, idempotency_key: `ua10-policy-owner-${runId}`
+      identity: { ...ownerA, auth_strength: "signed" }, tool_id: "situations", action: "set_autonomy_policy", parameters: input as unknown as Record<string, JsonValue>, idempotency_key: `ua10-policy-owner-${runId}`
     });
     const policies = await engine.listAutonomyPolicies(TENANT_A, "business");
     const ok = directDenied && noAuthorityDenied && !viaGatewayOther.ok && policiesAfterDenials.length === 0 && viaGatewayOwner.ok && policies.length === 1 && policies[0]!.actor_person_id === OWNER_PERSON;

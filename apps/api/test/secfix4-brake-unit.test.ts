@@ -64,8 +64,9 @@ describe("SECFIX4 register: streng parser", () => {
       for (const c of m.values()) out[c] = (out[c] ?? 0) + 1;
       return out;
     };
-    expect(reg.routes.size).toBe(134);
-    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 9, read: 47, guarded: 31, inbound: 9, exempt: 9 });
+    // WP-UI1 (UI1a): +1 rute (`POST /owner/surfaces`, klasse read): 134 -> 135 og read 47 -> 48 (runbook WPSECFIX4 §2 har de samme tallene).
+    expect(reg.routes.size).toBe(135);
+    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 9, read: 48, guarded: 31, inbound: 9, exempt: 9 });
     expect(reg.jobs.size).toBe(51); // 47 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
     expect(count(reg.jobs)).toEqual({ effect: 13, guarded: 11, config: 11, stop: 8, exempt: 7, read: 1 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)

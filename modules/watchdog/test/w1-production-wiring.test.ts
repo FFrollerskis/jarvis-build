@@ -28,11 +28,14 @@ describe("W1: @jarvis/watchdog er faktisk konsumert av worker-main.ts (WATCHDOG_
     expect(apiPackageJson).toMatch(/"@jarvis\/watchdog":\s*"workspace:\*"/);
   });
 
-  it("worker-main.ts importerer Watchdog/databaseCheck/stuckTasksAllTenantsCheck/costExplosionCheck/WatchdogEmergencyAlertSink fra @jarvis/watchdog", () => {
+  it("worker-main.ts importerer Watchdog/databaseCheck/stuckTasksAllTenantsCheck/costExplosionCheck fra @jarvis/watchdog, og nødvarselets sink via fabrikken", () => {
     // WP-OPS2a K2: `stuckTasksCheck` (kun eier-tenanten) er byttet ut med `stuckTasksAllTenantsCheck` (alle tenants) - bevisst oppdatert.
     expect(workerMainSource).toMatch(
-      /import\s*\{[^}]*WatchdogEmergencyAlertSink[^}]*Watchdog[^}]*costExplosionCheck[^}]*databaseCheck[^}]*stuckTasksAllTenantsCheck[^}]*\}\s*from\s*"@jarvis\/watchdog"/s
+      /import\s*\{[^}]*Watchdog[^}]*costExplosionCheck[^}]*databaseCheck[^}]*stuckTasksAllTenantsCheck[^}]*\}\s*from\s*"@jarvis\/watchdog"/s
     );
+    // WP-SECFIX3: `WatchdogEmergencyAlertSink` bygges nå i `watchdog-alert-sink.ts` (egen leser som åpner ved databasefeil), ikke direkte i worker-main.ts.
+    expect(workerMainSource).toContain('import { createWatchdogAlertSink } from "./watchdog-alert-sink.ts";');
+    expect(workerMainSource).not.toMatch(/\bWatchdogEmergencyAlertSink\b[^\n]*from "@jarvis\/watchdog"/);
   });
 
   it("worker-main.ts konstruerer ÉN Watchdog-instans og registrerer alle tre kanoniske sjekker", () => {
@@ -187,14 +190,21 @@ describe("D-181 (BLOCKER B1, arkitekt-review av PR #96): nødvarselet hopper BEV
     expect(ownerControlStoreSource).not.toMatch(/TELEGRAM_SELF_RECOVERY_ACTIONS/);
   });
 
-  it("worker-main.ts injiserer DEN SAMME telegramTransport/toolSecretProvider-instansen i BÅDE den ordinære telegram-registreringen OG WatchdogEmergencyAlertSink (ingen parallell credential-mekanisme)", () => {
+  it("worker-main.ts bygger den ordinære telegram-registreringen med telegramTransport/toolSecretProvider og nødvarselet over SAMME kilde og SAMME refs (ingen parallell credential-mekanisme)", () => {
     // D-247: chatId sendes nå som en resolver mot toolSecretProvider (Infisical-primær,
     // samme bug-klasse/fiks som D-246) - ikke lenger en bokstavelig tom konstruktør.
     expect(workerMainSource).toContain('const telegramTransport = new TelegramTransport(() => toolSecretProvider.get("JARVIS_TELEGRAM_CHAT_ID"));');
     expect(workerMainSource).toMatch(/telegram:\s*telegramTransport/);
-    expect(workerMainSource).toContain("new WatchdogEmergencyAlertSink(telegramTransport, toolSecretProvider)");
-    // Ingen ANDRE `new TelegramTransport(` - nøyaktig én instans i hele filen.
+    // WP-SECFIX3: sinken har EGEN leser og transport (se wpsecfix3-watchdog-alert.test.ts), men over SAMME kilde-kjede som verktøyleseren og SAMME refs - fortsatt ingen ny credential-mekanisme.
+    expect(workerMainSource).toContain("createWatchdogAlertSink({ source: githubAuth.secretProvider(baseToolSecretProvider), controls: ownerControls })");
+    expect(workerMainSource).not.toContain("new WatchdogEmergencyAlertSink(");
+    const factorySource = readSource("../../../apps/api/src/watchdog-alert-sink.ts");
+    expect(factorySource).toContain('new TelegramTransport(() => secrets.get("JARVIS_TELEGRAM_CHAT_ID"))');
+    expect(factorySource).toContain("new WatchdogEmergencyAlertSink(transport, secrets)");
+    expect(factorySource).not.toMatch(/process\.env/);
+    // Ingen ANDRE `new TelegramTransport(` i worker-main - nøyaktig én instans (den ordinære); sinkens egen står i fabrikken.
     expect(workerMainSource.match(/new TelegramTransport\(/g)?.length).toBe(1);
+    expect(factorySource.match(/new TelegramTransport\(/g)?.length).toBe(1);
   });
 });
 

@@ -117,7 +117,7 @@ export function simulateCounterfactual(input: SimulationInput): SimulationReport
     else if (autonomyActionBlocker(binding.tool_id, binding.action) !== null) blockers.push("physical_action_not_bindable");
     // WP-G4b K1 (D-484): definisjonen erklærer ikke handlingen bindbar (default-deny) - motoren utfører den aldri autonomt, uansett binding.
     else if (binding.bindable === false) blockers.push("action_not_bindable");
-    // Step-up leses fra verktøydefinisjonen: en klasse D UTEN step-up nektes ikke av step-up og utføres av den autonome identiteten gjennom klasse D-kjeden.
+    // Step-up leses fra verktøydefinisjonen (aldri utledet av klassen). Klasse C/D kan uansett aldri bindes (WP-SECFIX9, T3), så de får `action_not_bindable` over.
     if (binding.step_up_required === true) blockers.push("step_up_required");
     if (situation.stage !== "suggest" && situation.stage !== "act" && situation.stage !== "act_notify") blockers.push("stage_not_suggest");
   }
@@ -149,10 +149,14 @@ export function simulateCounterfactual(input: SimulationInput): SimulationReport
   ];
   if (blockers.includes("step_up_required")) caveats.push("Handlingen krever step-up (verktøydefinisjonen): en autonom sveipe-identitet har ikke signert enhetsøkt, så kjeden nekter den (Q-55) - eieren må utføre den selv.");
   if (blockers.includes("physical_action_not_bindable")) caveats.push("Handlingen er fysisk/kritisk (lås, alarm, lys, klima, bil): situasjonsmotoren utfører den aldri autonomt, uansett binding - eieren må bruke den kritiske kjeden selv.");
-  if (binding.bound && binding.risk_class === "D" && binding.step_up_required !== true && !blockers.includes("physical_action_not_bindable")) {
-    caveats.push("Handlingen er klasse D uten step-up: den kan utføres autonomt gjennom klasse D-kjeden (umiddelbart varsel med gjenopprettingskontekst); vurder bindingen nøye.");
+  // ÉN forklaring per hinder. WP-SECFIX9 (T3): `autonomy_bindable` er kun tillatt på risikoklasse A og B, så en klasse C/D-binding er alltid blokkert (aldri «kan utføres autonomt») og forklares med klassen; ellers gjelder default-deny.
+  if (blockers.includes("action_not_bindable")) {
+    caveats.push(
+      binding.risk_class === "C" || binding.risk_class === "D"
+        ? `Handlingen er klasse ${binding.risk_class}: klasse C/D utføres aldri autonomt (kun klasse A/B kan bindes), uansett binding. Bindingen er ikke slettet; eieren må fjerne eller erstatte den og utføre handlingen selv med godkjenning.`
+        : "Handlingens definisjon erklærer ikke `autonomy_bindable` (default-deny): motoren utfører den aldri autonomt, uansett binding. Bindingen er ikke slettet; eieren må fjerne eller erstatte den, eller en eksplisitt, begrunnet erklæring må legges på definisjonen."
+    );
   }
-  if (blockers.includes("action_not_bindable")) caveats.push("Handlingens definisjon erklærer ikke `autonomy_bindable` (default-deny): motoren utfører den aldri autonomt, uansett binding. Bindingen er ikke slettet; eieren må fjerne eller erstatte den, eller en eksplisitt, begrunnet erklæring må legges på definisjonen (D-160 er uendret som beslutning).");
   if (blockers.includes("domain_never_act")) caveats.push("Domenet (helse/kamera) kan aldri handle autonomt: Jarvis informerer og foreslår kun.");
 
   return {

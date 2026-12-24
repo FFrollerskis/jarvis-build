@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
-import { listBusinessTenantIds, redactForLog } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, sweepTargets } from "@jarvis/core";
 import type { BankingService } from "./banking-service.ts";
 import { BankConsentNotActiveError } from "./banking-types.ts";
 import type { FinanceService } from "./service.ts";
@@ -39,77 +39,87 @@ const EMPTY_RESULT: NeonomicsSweepResult = {
  * kjører - passiv integritet er aldri credential-gated.
  */
 export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: BankingService, finance: FinanceService, failures?: SweepFailureCollector): Promise<Record<string, NeonomicsSweepResult>> {
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
+  const tenantIds = await sweepTargets("neonomics-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, NeonomicsSweepResult> = {};
   for (const tenantId of tenantIds) {
     const result: NeonomicsSweepResult = structuredClone(EMPTY_RESULT);
     try {
-      const consents = await banking.listConsents(tenantId, "business", 100);
-      for (const consent of consents.filter((c) => c.state === "active")) {
+      const run = await inOrgRuntime("neonomics-sweep", tenantId, async () => {
         try {
-          await banking.verifyConsent(tenantId, "business", consent.consent_id);
-          result.consents_verified++;
-          const sync = await banking.syncAccounts(tenantId, "business", consent.consent_id);
-          result.accounts_synced += sync.discovered + sync.updated;
+          const consents = await banking.listConsents(tenantId, "business", 100);
+          for (const consent of consents.filter((c) => c.state === "active")) {
+            try {
+              await banking.verifyConsent(tenantId, "business", consent.consent_id);
+              result.consents_verified++;
+              const sync = await banking.syncAccounts(tenantId, "business", consent.consent_id);
+              result.accounts_synced += sync.discovered + sync.updated;
+            } catch (err) {
+              // Tapt samtykke/credential for ÉN bank stopper aldri resten - isolasjonen er UENDRET,
+              // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
+              console.error(JSON.stringify({
+                msg: "neonomics_sweep_consent_verify_failed", tenant_id: tenantId, consent_id: consent.consent_id,
+                error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+              }));
+              // D-442: et utløpt/ikke-aktivt samtykke er en TILSTAND eieren må handle på (flagges av `bank_consent_attention`-regelen), ikke en feil et nytt forsøk kan rette -
+              // og hvert nytt forsøk ville bare kalt banken på nytt (PSD2 begrenser uovervåket kontoinformasjon).
+              if (!(err instanceof BankConsentNotActiveError)) failures?.record(tenantId, err, `consent:${consent.consent_id}`);
+            }
+          }
+          const accounts = await banking.listBankAccounts(tenantId, "business");
+          for (const account of accounts) {
+            try {
+              const txResult = await banking.syncTransactions(tenantId, "business", account.bank_account_id);
+              result.transactions.inserted += txResult.inserted;
+              result.transactions.transitioned += txResult.transitioned;
+              result.transactions.corrections_flagged += txResult.corrections_flagged;
+            } catch (err) {
+              // Én kontos synkfeil isoleres - isolasjonen er UENDRET, kun stillheten var feilen (D-227).
+              console.error(JSON.stringify({
+                msg: "neonomics_sweep_transaction_sync_failed", tenant_id: tenantId, bank_account_id: account.bank_account_id,
+                error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+              }));
+              if (!(err instanceof BankConsentNotActiveError)) failures?.record(tenantId, err, `account:${account.bank_account_id}`);
+            }
+          }
         } catch (err) {
-          // Tapt samtykke/credential for ÉN bank stopper aldri resten - isolasjonen er UENDRET,
-          // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
+          // Credential-/listefeil - fortsett til de lokale stegene. Isolasjonen er UENDRET (D-227).
           console.error(JSON.stringify({
-            msg: "neonomics_sweep_consent_verify_failed", tenant_id: tenantId, consent_id: consent.consent_id,
+            msg: "neonomics_sweep_consent_list_failed", tenant_id: tenantId,
             error: redactForLog(err instanceof Error ? err.message : String(err), 300)
           }));
-          // D-442: et utløpt/ikke-aktivt samtykke er en TILSTAND eieren må handle på (flagges av `bank_consent_attention`-regelen), ikke en feil et nytt forsøk kan rette -
-          // og hvert nytt forsøk ville bare kalt banken på nytt (PSD2 begrenser uovervåket kontoinformasjon).
-          if (!(err instanceof BankConsentNotActiveError)) failures?.record(tenantId, err, `consent:${consent.consent_id}`);
+          failures?.record(tenantId, err, "consent_list");
         }
-      }
-      const accounts = await banking.listBankAccounts(tenantId, "business");
-      for (const account of accounts) {
         try {
-          const txResult = await banking.syncTransactions(tenantId, "business", account.bank_account_id);
-          result.transactions.inserted += txResult.inserted;
-          result.transactions.transitioned += txResult.transitioned;
-          result.transactions.corrections_flagged += txResult.corrections_flagged;
+          result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business");
+          // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid skal ikke bokføres som en fullført dag.
+          if (result.payments.failed > 0) failures?.record(tenantId, `${result.payments.failed} betaling(er) kunne ikke synkes`, "payments");
         } catch (err) {
-          // Én kontos synkfeil isoleres - isolasjonen er UENDRET, kun stillheten var feilen (D-227).
+          // Isolert - isolasjonen er UENDRET, kun stillheten var feilen (D-227).
           console.error(JSON.stringify({
-            msg: "neonomics_sweep_transaction_sync_failed", tenant_id: tenantId, bank_account_id: account.bank_account_id,
+            msg: "neonomics_sweep_payment_sync_failed", tenant_id: tenantId,
             error: redactForLog(err instanceof Error ? err.message : String(err), 300)
           }));
-          if (!(err instanceof BankConsentNotActiveError)) failures?.record(tenantId, err, `account:${account.bank_account_id}`);
+          failures?.record(tenantId, err, "payments");
         }
-      }
+        try {
+          result.reconciliation = await banking.reconcileBankTransactions(tenantId, "business");
+          result.bank_anomalies = await banking.runBankAnomalyDetection(tenantId, "business");
+          result.payment_anomalies = await finance.runNeonomicsProviderAnomalyDetection(tenantId, "business");
+        } catch (err) {
+          // Én tenants sveipfeil velter aldri de andre - isolasjonen er UENDRET (D-227).
+          console.error(JSON.stringify({
+            msg: "neonomics_sweep_reconciliation_failed", tenant_id: tenantId,
+            error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+          }));
+          failures?.record(tenantId, err, "reconciliation");
+        }
+      });
+      if (!run.ran) continue;
     } catch (err) {
-      // Credential-/listefeil - fortsett til de lokale stegene. Isolasjonen er UENDRET (D-227).
-      console.error(JSON.stringify({
-        msg: "neonomics_sweep_consent_list_failed", tenant_id: tenantId,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
-      }));
-      failures?.record(tenantId, err, "consent_list");
-    }
-    try {
-      result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business");
-      // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid skal ikke bokføres som en fullført dag.
-      if (result.payments.failed > 0) failures?.record(tenantId, `${result.payments.failed} betaling(er) kunne ikke synkes`, "payments");
-    } catch (err) {
-      // Isolert - isolasjonen er UENDRET, kun stillheten var feilen (D-227).
-      console.error(JSON.stringify({
-        msg: "neonomics_sweep_payment_sync_failed", tenant_id: tenantId,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
-      }));
-      failures?.record(tenantId, err, "payments");
-    }
-    try {
-      result.reconciliation = await banking.reconcileBankTransactions(tenantId, "business");
-      result.bank_anomalies = await banking.runBankAnomalyDetection(tenantId, "business");
-      result.payment_anomalies = await finance.runNeonomicsProviderAnomalyDetection(tenantId, "business");
-    } catch (err) {
-      // Én tenants sveipfeil velter aldri de andre - isolasjonen er UENDRET (D-227).
-      console.error(JSON.stringify({
-        msg: "neonomics_sweep_reconciliation_failed", tenant_id: tenantId,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
-      }));
-      failures?.record(tenantId, err, "reconciliation");
+      // WP-MC9: kroppen over har egne try-blokker per steg, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): den bokføres som en FEIL (D-442) og tenanten får et tomt resultat. Alt annet kastes videre som før.
+      console.error(JSON.stringify({ msg: "neonomics_sweep_org_runtime_failed", tenant_id: tenantId, error: redactForLog(orgRuntimeFailure(err).message, 300) }));
+      failures?.record(tenantId, err, "org_runtime");
     }
     results[tenantId] = result;
   }

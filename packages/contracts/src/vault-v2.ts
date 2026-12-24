@@ -169,6 +169,65 @@ export const VAULT_PURPOSE_RE = /^[a-z][a-z0-9_]{1,39}$/;
 /** Den statiske `credential_ref`-formen (samme som EV-17): store bokstaver, tall og understrek. */
 export const VAULT_CREDENTIAL_REF_RE = /^[A-Z][A-Z0-9_]{2,80}$/;
 
+/**
+ * WP-SECFIX3 (L4): hvorfor en connector ikke kan ha en per-org-registrering (lukket liste; brukes som kode i avvisningen):
+ *  - `refresh_oauth_global`: transporten fornyer tilgangen via en GLOBAL refresh-/app-konfig (Dropbox, Microsoft Graph, Spotify). En per-org-verdi kan ikke fornyes eller rotasjonsskrives uten å røre den globale konfigen.
+ *  - `base_url_global`: transporten sender til en GLOBALT konfigurert adresse (Grafana, Prometheus, n8n, Make, Jira, Pipedrive, Home Assistant). En per-org-verdi ville blitt sendt til eierens adresse.
+ *  - `provider_global`: transporten bruker en GLOBAL leverandørkonfig i stedet for verdien gatewayen gir (finans: Fiken, Stripe, Vipps, Neonomics, Wallester). En per-org-verdi ville blitt ignorert og handlingen utført med den globale kontoen.
+ */
+export type PerOrgUnsupportedReason = "refresh_oauth_global" | "base_url_global" | "provider_global";
+
+/**
+ * Connector-id (som i connector-registeret) -> hvorfor per-org-registrering avvises. Lest og bekreftet mot transportene og kompositionsrota (`apps/api/src/main.ts`, `worker-main.ts`), ikke gjettet fra navn. Drift-vakten
+ * (`apps/api/test/wpsecfix3-per-org-cli.test.ts`) låser at hver id finnes i connector-registeret og at hver global `*_BASE_URL`-/`*_REFRESH_TOKEN`-lesing i kompositionsrota hører til en connector i listen.
+ * IKKE med (ikke undersøkt videre, `NOT VERIFIED`): connectorer med en global identitetsattributt ved siden av credentialen (chat-id, konto-sid, avsendernummer, team-/org-id). De feiler eller handler med organisasjonens egen autoritet.
+ */
+export const PER_ORG_UNSUPPORTED_CONNECTORS: ReadonlyMap<string, PerOrgUnsupportedReason> = new Map<string, PerOrgUnsupportedReason>([
+  ["dropbox", "refresh_oauth_global"],
+  ["onedrive", "refresh_oauth_global"],
+  ["microsoft_outlook", "refresh_oauth_global"],
+  ["spotify", "refresh_oauth_global"],
+  ["grafana", "base_url_global"],
+  ["prometheus", "base_url_global"],
+  ["n8n", "base_url_global"],
+  ["make", "base_url_global"],
+  ["jira", "base_url_global"],
+  ["pipedrive", "base_url_global"],
+  ["home_assistant", "base_url_global"],
+  ["fiken", "provider_global"],
+  ["stripe", "provider_global"],
+  ["vipps", "provider_global"],
+  ["neonomics", "provider_global"],
+  ["wallester", "provider_global"]
+]);
+
+export interface PerOrgRegistrationProblem {
+  /** Connectoren registreringen traff (direkte via `connector_id`, ellers via den statiske refen). */
+  connector_id: string;
+  reason: PerOrgUnsupportedReason;
+}
+
+/**
+ * Avgjør om en per-org-registrering (`connector_id` og/eller statisk `credential_ref`) treffer en connector som ikke støtter det. `connector_id` avgjør alene; ellers sjekkes `credential_ref` mot ref-settene til de ikke-støttede
+ * connectorene (`connectorRefs`: connector-id -> refs, fra connector-registeret). En ukjent ref uten connector (en egendefinert) er ikke dekket her. Returnerer `null` når registreringen er lov.
+ */
+export function perOrgRegistrationProblem(
+  input: { connector_id: string | null; credential_ref: string | null },
+  connectorRefs?: ReadonlyMap<string, ReadonlySet<string>>,
+  unsupported: ReadonlyMap<string, PerOrgUnsupportedReason> = PER_ORG_UNSUPPORTED_CONNECTORS
+): PerOrgRegistrationProblem | null {
+  if (input.connector_id !== null) {
+    const reason = unsupported.get(input.connector_id);
+    if (reason !== undefined) return { connector_id: input.connector_id, reason };
+  }
+  if (input.credential_ref !== null && connectorRefs !== undefined) {
+    for (const [connectorId, reason] of unsupported) {
+      if (connectorRefs.get(connectorId)?.has(input.credential_ref) === true) return { connector_id: connectorId, reason };
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Lokator (K2e, K3e, K4)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -313,18 +313,29 @@ describe("K1: DELETE-vern (avmeldinger og første-mottak kan bare slettes av era
 
   it("første-mottak (comms_inbound_receipts): en fersk rad kan ikke slettes, en utløpt kan (retensjon, databasens klokke), og erasure sletter alt - `purgeExpired` hopper over rader databasen ikke ville tillatt", async () => {
     const mk = (key: string) => chain.store.receiveOptEvent(TENANT_A, "business", { provider: "twilio", event_key: key, kind: "opt_in", ingest_id: "ingest-g1c2-receipts" }, 30);
-    await mk("twilio:msg:SMreceipt0000000000000000000000001");
-    await mk("twilio:msg:SMreceipt0000000000000000000000002");
-    const del = (key: string) => (c: import("pg").PoolClient) => c.query("DELETE FROM comms_inbound_receipts WHERE tenant_id = $1 AND event_key = $2", [TENANT_A, key]);
-    await expect(asApp(del("twilio:msg:SMreceipt0000000000000000000000001"))).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("comms_row_delete_forbidden:comms_inbound_receipts") });
-    // sveipet med en injisert fremtidig klokke fjerner IKKE en rad som ikke er utløpt på databasens klokke - og feiler ikke
-    chain.setNow(new Date("2031-01-01T00:00:00Z"));
+    // Radene opprettes med den ekte klokken: oppbevaringen (30 døgn) regnes fra den injiserte klokken, og databasen (som avgjør om en rad kan slettes) bruker sin egen klokke. Fra fixturdatoen ville radene vært utløpt på databasens klokke så snart testen kjøres mer enn 30 døgn etter den.
+    chain.setNow(new Date());
     try {
-      const swept = await chain.store.purgeExpired(TENANT_A, "business");
-      expect(swept.receipts).toBe(0);
+      await mk("twilio:msg:SMreceipt0000000000000000000000001");
+      await mk("twilio:msg:SMreceipt0000000000000000000000002");
     } finally {
       chain.setNow(new Date("2026-11-17T11:00:00Z"));
     }
+    const del = (key: string) => (c: import("pg").PoolClient) => c.query("DELETE FROM comms_inbound_receipts WHERE tenant_id = $1 AND event_key = $2", [TENANT_A, key]);
+    await expect(asApp(del("twilio:msg:SMreceipt0000000000000000000000001"))).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("comms_row_delete_forbidden:comms_inbound_receipts") });
+    // sveipet med en injisert fremtidig klokke fjerner IKKE en rad som ikke er utløpt på databasens klokke - og feiler ikke.
+    // Rader fra tidligere tester ble opprettet med fixtur-klokken og kan være utløpt på databasens klokke; sveipet fjerner da nøyaktig dem (antallet er det databasen selv regner som utløpt), og de to ferske radene blir stående.
+    const receiptKeys = ["twilio:msg:SMreceipt0000000000000000000000001", "twilio:msg:SMreceipt0000000000000000000000002"];
+    const countOf = async (sql: string, params: unknown[]): Promise<number> => Number(((await chain.db.admin.query(sql, params)).rows[0] as { n: number }).n);
+    const expiredOnDbClock = await countOf("SELECT count(*)::int AS n FROM comms_inbound_receipts WHERE tenant_id = $1 AND retention_until < now()", [TENANT_A]);
+    chain.setNow(new Date(Date.now() + 10 * 365 * 86_400_000));
+    try {
+      const swept = await chain.store.purgeExpired(TENANT_A, "business");
+      expect(swept.receipts).toBe(expiredOnDbClock);
+    } finally {
+      chain.setNow(new Date("2026-11-17T11:00:00Z"));
+    }
+    expect(await countOf("SELECT count(*)::int AS n FROM comms_inbound_receipts WHERE tenant_id = $1 AND event_key = ANY($2::text[])", [TENANT_A, receiptKeys])).toBe(2);
     await chain.db.admin.query("UPDATE comms_inbound_receipts SET retention_until = now() - interval '1 day' WHERE tenant_id = $1 AND event_key = $2", [TENANT_A, "twilio:msg:SMreceipt0000000000000000000000002"]);
     await expect(asApp(del("twilio:msg:SMreceipt0000000000000000000000002"))).resolves.toBeDefined();
   });

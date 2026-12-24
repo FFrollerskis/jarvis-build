@@ -349,6 +349,17 @@ export interface ExecutiveToolOptions {
 }
 
 /**
+ * WP-SECFIX6 (R1/R15): lesinger som gjengir EIERENS egne opplysninger og IKKE er avgrenset til kallerens identitet (frosne koblinger, tilbakekalte credentials og hvilke integrasjoner som finnes; prosessens kapabilitets-, diagnose-,
+ * tjenestemåls-, evolusjons- og AI-mesh-tilstand, og verdirapporten med byggerløkke-status og utledede driftsforslag). De er `owner_only`: gatewayen nekter alle andre enn den autentiserte eieren (med eier-bindingen aktiv, som i produksjon), uansett inngang
+ * (dashbord, chat, jobb), med den ene faste avvisningen `owner_only`. `get_attention_queue`/`get_attention_item` står BEVISST ikke her: de leser kallerens EGEN kø (`situations.get_queue` er avgrenset til identitetens tenant og rom), og må virke for den den tilhører.
+ */
+export const EXECUTIVE_OWNER_ONLY_READS: ReadonlySet<string> = new Set([
+  "get_control_surface_status", "get_delegation_board", "get_connector_status",
+  "get_capability_status", "get_self_diagnosis", "get_slo_report", "get_evolution_report", "get_ai_mesh_status",
+  "get_value_report"
+]);
+
+/**
  * ToolGateway-definisjonene for den samlede kontrollflaten. Lese-handlinger
  * er klasse A (samme som `situations.get_queue`/`get_pause_state` selv);
  * pause/resume/resolve er klasse C (samme klasse som de underliggende
@@ -383,7 +394,9 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
   const read = (action: string, description: string, extra: z.ZodRawShape = {}, trust: "internal" | "untrusted" = "internal"): ToolDefinition => ({
     tool_id: "executive", action, description, input_schema: record(extra),
     capability_class: "A", scopes: ["executive.read"], reversible: true,
-    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common, output_trust: trust
+    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common, output_trust: trust,
+    // WP-SECFIX6 (R1/R15): lesinger som gjengir EIERENS egne, ikke identitetsavgrensede opplysninger er eier-kun (se `EXECUTIVE_OWNER_ONLY_READS`).
+    ...(EXECUTIVE_OWNER_ONLY_READS.has(action) ? { owner_only: true } : {})
   });
   const control = (action: string, description: string, extra: z.ZodRawShape, rollback: string): ToolDefinition => ({
     tool_id: "executive", action, description, input_schema: record(extra),
