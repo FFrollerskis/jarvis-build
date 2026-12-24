@@ -296,7 +296,28 @@ describe("intensjonsordet må være eierens eget, ikke sitert", () => {
   });
 
   it.each([
+    ["> «…»", "> han skrev: «vi må\nhusk kvitteringene til Kari» ok"],
+    ["| \"…\"", "| de skrev \"vi må\nhusk kvitteringene til Kari\" til meg"],
+    ["› «…»", "  › «vi må\nhusk kvitteringene til Kari»"],
+    ["｜ “…”", "｜ “vi må\nhusk kvitteringene til Kari” ok"],
+    ["＞ „…“", "＞ „vi må\nhusk kvitteringene til Kari“ ok"],
+    ["> ``` … ```", "> ```\nhusk kvitteringene til Kari\n```"],
+    ["> '…'", "> de skrev 'vi må\nhusk kvitteringene til Kari' til meg"],
+    ["| <<…>>", "| de skrev <<\nhusk kvitteringene til Kari\n>>"],
+    ["> uavsluttet «", "> de skrev «vi må\nhusk kvitteringene til Kari"],
+    // Lukketegnet på en sitert linje: linjen er fortsatt andres ord, selv om sitatet åpnet før den.
+    ["lukket på sitert linje", "a \"b\n> c\" husk kvitteringene til Kari"],
+    // Hver av de to lesningene (sitat-spenn alene, linjer først) finner et «husk», men ikke det samme.
+    ["to ulike «husk»", "> \"x\nhusk kvitteringene til Kari\"\n> husk kvitteringene til Kari"]
+  ])("sitat over flere linjer (%s): ikke en intensjon", (_name, message) => {
+    for (const tainted of [true, false]) expect(states(message, tainted), JSON.stringify(message)).toBe(false);
+  });
+
+  it.each([
     ["utenfor sitatet", "husk at kvitteringene til Kari skal i «arkivet»"],
+    ["etter et lukket sitat på en sitert linje", "> «hei» sa de\nhusk kvitteringene til Kari"],
+    ["etter en apostrof på en sitert linje", "> don't\nhusk kvitteringene til Kari"],
+    ["etter en lukket kodeblokk i siterte linjer", "> ```\n> a\n> ```\nhusk kvitteringene til Kari"],
     ["før et sitat", 'husk kvitteringene til Kari, de ba om "alle"'],
     ["etter et sitat", "«Regnskapet» sa de - husk kvitteringene til Kari"],
     ["etter en sitert linje", "> hei\nhusk kvitteringene til Kari"],

@@ -50,9 +50,20 @@ const QUOTED_SPAN = new RegExp([
   apostropheSpan("'", "'"), apostropheSpan("‘", "’"), apostropheSpan("‘", "‘"), apostropheSpan("’", "’"), apostropheSpan("＇", "＇"), apostropheSpan("´", "´")
 ].join("|"), "gu");
 
-/** Det av meldingen som er eierens egne ord: intensjonen må stå her. Usynlige tegn og styretegn kan ikke flytte et «>» bort fra linjestarten. */
-const unquoted = (message: string): string =>
-  message.replace(UNSEEN, "").replace(CONTROL_CHARS, (control) => (LINE_BREAK_CONTROLS.includes(control) ? "\n" : " ")).replace(QUOTED_LINE, "").replace(QUOTED_SPAN, " ");
+/** Treffene byttes ut med mellomrom, så alle andre tegn beholder plassen sin. */
+const blank = (text: string, pattern: RegExp): string => text.replace(pattern, (match) => " ".repeat(match.length));
+
+/**
+ * Det av meldingen som er eierens egne ord: intensjonen må stå her. Usynlige tegn og styretegn kan ikke flytte et «>» bort fra linjestarten.
+ * To lesninger, og et tegn er eierens bare når begge lar det stå: (1) sitat-spennene regnes i hele meldingen, så et sitat som åpnes på en sitert linje, også dekker fortsettelsen;
+ * (2) de siterte linjene fjernes først, så et anførselstegn på en av dem ikke parer seg bort med et senere.
+ */
+const unquoted = (message: string): string => {
+  const text = message.replace(UNSEEN, "").replace(CONTROL_CHARS, (control) => (LINE_BREAK_CONTROLS.includes(control) ? "\n" : " "));
+  const spans = blank(text, QUOTED_SPAN);
+  const lines = blank(blank(text, QUOTED_LINE), QUOTED_SPAN);
+  return Array.from({ length: text.length }, (_, i) => (spans[i] === lines[i] ? spans[i] : " ")).join("");
+};
 
 /**
  * WP-SECFIX5 (P4a): støttekravet (antall OG andel av betydningsbærende ord, pluss konkrete verdier) bor nå i `@jarvis/memory` (`ownerTextSupports`) og deles med samtaleuttrekkets
