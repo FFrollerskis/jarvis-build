@@ -46,7 +46,8 @@ describe("A: H1 klasse C-modusen", () => {
 });
 
 describe("B: H2 oppstartsfunksjonene til de boolske vernebryterne", () => {
-  const INVALID = ["True", "TRUE", "ON", "On", "1", "yes", " ", " on", "true ", "enabled"];
+  // Nesten-treff på begge sider (også på AV-verdiene): ingen av dem er gyldige stavemåter for noen bryter.
+  const INVALID = ["True", "TRUE", "ON", "On", "1", "yes", " ", " on", "true ", "enabled", "False", "FALSE", "Off", "OFF", " off", "off ", "false ", "0", "no", "disabled"];
 
   it("medlemskap v2: en ugyldig verdi avviser (ingen databasebruk); gyldige er uendret", async () => {
     for (const raw of [...INVALID, "on"]) {
