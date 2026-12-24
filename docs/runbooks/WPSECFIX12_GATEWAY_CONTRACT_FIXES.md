@@ -8,6 +8,8 @@ Status: **WIRED**. Rettelsene gjelder fra utrulling; ingen nye flagg, ingen migr
 
 For klasse C/D-verktøy med `idempotent_external: false` gir et 5xx-svar på **selve mutasjonen** nå `outcome_unknown:http_<status>`: ledger-raden blir `unverified`, samme nøkkel sender ikke på nytt, og klasse D-varselet sier «ukjent». Uendret: lesinger, idempotente verktøy, klasse B, 4xx, og feil i en forhåndslesing inne i transporten (da er ingenting sendt). Ingen transport sender en idempotensnøkkel til leverandøren, så det finnes ingen unntak.
 
+En forhåndslesing inne i transporten er merket (`withoutMutationEffect`), og da er heller ikke en brutt forbindelse eller et tidsavbrudd der et ukjent utfall: kallet er `failed`, ingen mutasjon er sendt, og samme nøkkel kan prøves på nytt. Merket finnes for Cloudflare (sone- og listeoppslag), Infisical (rotasjonslisten), GitHub `merge_pr` (ny lesing etter 405), de kritiske Home Assistant-kallene og alle growth-skrivinger.
+
 Transportkart (skrivende transporter):
 
 | Ved 5xx | Verktøy |
@@ -20,7 +22,9 @@ Ukjente utfall avstemmes som før (se `WPK_LEDGER_REMNANTS.md`): se hos leverand
 
 ### R2: connector-helsen degraderes bare av feil som sier noe om connectoren
 
-Degraderer: 401/403, 429, nettverksfeil/tidsavbrudd, 5xx og uleselige/ukjente feil. Andre 4xx (404, 409, 422 ...) lar helsen stå. Klassifiseringen går på strukturert status der feilen bærer den; bare uten status brukes hele ord i teksten («author» er ikke «auth»).
+Degraderer: 401/403, 429, nettverksfeil/tidsavbrudd, 5xx og uleselige/ukjente feil. Andre 4xx (400, 404, 409, 422 ...) lar helsen stå. Klassifiseringen går på strukturert status der feilen bærer den; bare uten status brukes hele ord i teksten («author» er ikke «auth»).
+
+Avslag fra kommunikasjonsleverandørene (`comms_provider_rejected:*`) og Home Assistant (`home_assistant_rejected_*`) bærer statusen de tilsvarer. Slack svarer HTTP 200 med en feilkode: innlogging/tillatelse regnes som 401/403, `ratelimited` som 429, leverandørfeil (`internal_error` m.fl.) som 503, øvrige koder som et avslag av forespørselen. Et avslag før sending (ugyldig mål/innhold) og en kontaktkonflikt (409) lar helsen stå. Dette påvirker bare helsen, ikke om utfallet er `failed` eller ukjent.
 
 ### R3: gjentatt nøkkel etter en sletting
 
@@ -29,8 +33,11 @@ Gjelder alle klasse D-verktøy med målkontroll (bl.a. `delete_branch`, `delete_
 ### R4: credential-verdier og hemmelighetsformer i leverandørsvar
 
 * Verdien av verktøyets egen credential (også URL- og base64-kodet, og delene av sammensatte verdier) fjernes ved transportgrensen: svar, forhåndssjekk, ledger, revisjon, varsel, helse og feiltekst. Markør: `[REDACTED:connector_credential]`. Verdien brukes kun i minnet.
-* Fritekstfelter (tittel, tekst, kommentar, beskrivelse, navn ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres **og** før de returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det, fordi de sammenlignes og skrives tilbake eksakt.
+* Verdien finnes også når leverandøren har lagt inn NUL-tegn, klippet den (minst 12 tegn av starten eller slutten) eller pakket den i base64 sammen med annet (f.eks. `Basic`-headeren). For en verdi på JWT-form teller en klippet start først når den når inn i signaturen, fordi søskentokener deler hode og ofte starten av innholdet.
+* For en databaseadresse (`postgres://`/`postgresql://`) fjernes bare passordet (også som `password`/`sslpassword` i spørrestrengen) og hele adressen; databasenavn og øvrige spørreverdier står, så `terminate_backend` får riktig navn.
+* Fritekstfelter (tittel, tekst, kommentar, beskrivelse, navn ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres **og** før de returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det, fordi de sammenlignes og skrives tilbake eksakt. De rent navnebaserte funnene (`NAVN: verdi`, uttalt passord) gjelder her bare verdier som ser ut som en hemmelighet (minst 12 tegn, bokstaver og sifre/symboler, ikke e-post, ord eller tidspunkt), så vanlig tekst som «Author: …» står urørt. Skanneren som logger og minne bruker, er uendret.
 * Gjenoppretting skriver **aldri** en markør tilbake: Cloudflare-strategiene, `github:delete_branch` og `docker:redeploy_container` svarer `FAILED` med `snapshot_contains_redaction_marker`, og en klasse C-rollbackplan med markør merkes `complete: false`. Rett da for hånd hos leverandøren.
+* En handling som **overskriver** innhold (`update`, `edit`, `patch`, `replace`, `set`, `upsert`, `rename` i navnet, `growth_gbp.reply_to_review`, og `dropbox.upload_file` med `overwrite: true`) avslås med `redaction_marker_in_overwrite` når parametrene inneholder `[REDACTED:`. Avslaget kommer etter policy og før forhåndssjekk, ledger og mutasjon; eier/modell får en norsk forklaring og skal ikke prøve igjen. Send, opprett og varsel berøres ikke. En test i `apps/api` feiler når en ny handling med et slikt verb ikke er dekket eller begrunnet unntatt.
 
 ## 2. Eierhandlinger
 
@@ -40,12 +47,15 @@ Ingen nye. Pakken følger den vanlige oppdateringen (ingen migrasjon). `JARVIS_T
 
 1. Bare verktøyets **primære** credential verdi-redigeres. Sideverdier (klienthemmelighet, refresh-token, app-nøkkel, installasjonstoken laget inne i transporten) fanges kun hvis de har en kjent form.
 2. `content`/`expression`/`value` mønsterredigeres ikke; rader skrevet før pakken renses ikke.
-3. En legitim tekst som selv inneholder `[REDACTED` gir en falsk nekting av gjenoppretting.
-4. Leser en modell en redigert tekst og skriver hele teksten tilbake (f.eks. en issue-kropp), følger markøren med. Det er ikke en tilbakerullingsvei.
+3. En legitim tekst som selv inneholder `[REDACTED` gir en falsk nekting av gjenoppretting, og `[REDACTED:` en falsk nekting av en overskrivende handling.
+4. Generiske gjennomslag (`mcp_zapier.call_tool`, `make.run_scenario`) kan ikke klassifiseres ut fra navnet: en redigert tekst kan skrives tilbake gjennom dem. En send eller opprett med en markør går som skrevet (markøren sendes som tekst).
 5. Fritekstredigeringen gjelder alle connectorer, også e-post og dokumenter eieren leser: en tekst med en hemmelighetsform vises med markør.
-6. Klasse B-skrivinger uten idempotens (f.eks. `github.create_issue`, varsler) kan fortsatt prøves på nytt etter 5xx. Slack `ok:false` med `internal_error`/`fatal_error` og MCP-feil i et 200-svar står fortsatt som mislykket.
-7. Avbrudd **før** virkning står bevisst som ukjent utfall (D-392). To nøkler med identisk innhold i Cloudflare gir én virkning (innholds-idempotens). Kompensasjon for `create_issue`/`create_pr` lukker, den sletter ikke.
-8. Hele leverandørobjekter i før-/etter-tilstand er ikke slanket.
+6. Korte (under 12 tegn) eller ordlignende hemmeligheter i ren fritekst redigeres ikke av de navnebaserte reglene i svar og tilstand. Token i en adresses brukernavn uten passord (`https://TOKEN@vert`) regnes ikke som en egen del.
+7. Klippede fragmenter under 12 tegn blir stående; en credential som er en hel adresse, matches bare eksakt, og klippede sti-ledd under 16 tegn fanges ikke. Bare base64/base64url dekodes.
+8. Tokenutveksling mot Google og lignende er ikke merket som forhåndslesing: brytes forbindelsen der på en ikke-idempotent handling, står utfallet som ukjent (den forsiktige retningen).
+9. Klasse B-skrivinger uten idempotens (f.eks. `github.create_issue`, varsler) kan fortsatt prøves på nytt etter 5xx. Slack `ok:false` med `internal_error`/`fatal_error` og MCP-feil i et 200-svar står fortsatt som mislykket. Det gamle `slack.notify` (`slack_error_<kode>`) degraderer helsen også ved avslag som `channel_not_found`.
+10. Avbrudd **før** virkning står bevisst som ukjent utfall (D-392). To nøkler med identisk innhold i Cloudflare gir én virkning (innholds-idempotens). Kompensasjon for `create_issue`/`create_pr` lukker, den sletter ikke.
+11. Hele leverandørobjekter i før-/etter-tilstand er ikke slanket.
 
 ## 4. NOT VERIFIED
 
@@ -55,11 +65,12 @@ Ingen nye. Pakken følger den vanlige oppdateringen (ingen migrasjon). `JARVIS_T
 
 ## 5. Tilbakerulling
 
-Reverter fletten; ingen skjema- eller datamigrasjon. `unverified`-rader og avtrykk er kjente for forrige versjon. **Obs:** forrige versjon sjekker ikke markører, så kjør ikke gjenoppretting for en rad der øyeblikksbildet inneholder `[REDACTED` (rad skrevet mens pakken var utrullet). Redigert tekst kan ikke hentes tilbake fra ledgeren.
+Reverter fletten; ingen skjema- eller datamigrasjon. `unverified`-rader og avtrykk er kjente for forrige versjon. **Obs:** forrige versjon sjekker ikke markører, så kjør ikke gjenoppretting for en rad der øyeblikksbildet inneholder `[REDACTED` (rad skrevet mens pakken var utrullet), og la ikke en modell skrive tilbake en tekst med markør (avslaget forsvinner med tilbakerullingen). Redigert tekst kan ikke hentes tilbake fra ledgeren.
 
 ## 6. Bevis
 
-* Gateway-flyt mot ekte `ToolGateway`/`PolicyGateway` og embedded Postgres (app-rolle, RLS): `modules/tool-gateway/test/wpsecfix12-5xx-outcome-unknown.test.ts`, `…-connector-health.test.ts`, `…-replay-deleted-target.test.ts`, `…-credential-redaction.test.ts`.
+* Gateway-flyt mot ekte `ToolGateway`/`PolicyGateway` og embedded Postgres (app-rolle, RLS): `modules/tool-gateway/test/wpsecfix12-5xx-outcome-unknown.test.ts`, `…-connector-health.test.ts`, `…-replay-deleted-target.test.ts`, `…-credential-redaction.test.ts`, `…-preread-failures.test.ts`, `…-writeback-guard.test.ts`.
+* Kommunikasjonsavslag og helse: `modules/comms/test/adapters.test.ts`, `…/gateway-chain.test.ts`; growth-forhåndslesing: `modules/growth/test/wpd3-write-chain-db.test.ts`; dekningsvakten for overskriving: `apps/api/test/wpsecfix12-overwrite-marker-guard.test.ts`.
 * Transportkartet (hver ekte transport mot en leverandør som svarer 503 på mutasjonen): `modules/tool-gateway/test/wpsecfix12-5xx-transport-map.test.ts`.
 * Gjenoppretting: `modules/incidents/test/wpsecfix12-recovery-markers.test.ts`.
 * Connector-kontrakten gjennom broen: `modules/connector-sdk/test/real-transport/{github,cloudflare}.real.contract.test.ts` (festede avvik bare redusert).

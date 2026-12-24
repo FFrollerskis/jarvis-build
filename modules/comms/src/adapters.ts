@@ -43,7 +43,6 @@ export interface ChannelAdapter {
   call?(request: AdapterTarget & { script: string }, credential: string): Promise<AdapterResult>;
 }
 
-/** Leverandøravslag (entydig: ingen bivirkning). `code` er en trygg, fast kode. */
 /** Slack svarer HTTP 200 med `{ok:false,error}`: koden sier hva slags avslag det er (innlogging, tillatelse, rate limit, leverandørfeil). Øvrige koder er et avslag av forespørselen. */
 const SLACK_CODE_STATUS: Readonly<Record<string, number>> = Object.freeze({
   invalid_auth: 401, not_authed: 401, token_revoked: 401, token_expired: 401, account_inactive: 401, org_login_required: 401, ekm_access_denied: 401,
@@ -60,6 +59,7 @@ function rejectionStatusOf(code: string, httpStatus: number | undefined): number
   return Object.hasOwn(SLACK_CODE_STATUS, code) ? SLACK_CODE_STATUS[code] : 400;
 }
 
+/** Leverandøravslag (entydig: ingen bivirkning). `code` er en trygg, fast kode. */
 export class ProviderRejectedError extends Error {
   readonly rejectionStatus?: number;
   constructor(readonly provider: string, readonly code: string, httpStatus?: number) {
