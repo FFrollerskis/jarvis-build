@@ -29,7 +29,8 @@ import { KnowledgeSyncService, type KnowledgeEntityIndexPort, type SyncReport } 
  *    Køen fullføres også etter at porten har åpnet (da slettes en køet kilde selv om siste synk mislyktes); `stop()` forkaster den.
  *    Løkka og `runNow` (`purge_in_progress`) hopper over KUN en kilde hvis sletting faktisk går: en kilde i kø synkes som vanlig (har den en synk i gang når turen kommer, hoppes slettingen over).
  *    Slettingen venter høyst `HELD_PURGE_LOCK_TIMEOUT_MS` (10 s) på hver databaselås (`lock_timeout`, kun i slettingens egne transaksjoner; synkens sletting er uendret). Utløper den, rulles batchen tilbake, `knowledge_source_purge_failed`
- *    logges og kilden tas neste runde. Entitetsrader deles mellom kilder: uten grensen ville en blokkert sletting også stanset andre kilders synk. Med den venter de på en varig lås høyst omtrent grensen per forsøk (den gjelder hver enkelt lås).
+ *    logges og kilden tas neste runde. Entitetsrader deles mellom kilder: uten grensen ville en blokkert sletting også stanset andre kilders synk. Med den venter de på en varig lås høyst omtrent grensen per forsøk (den gjelder hver enkelt lås),
+ *    men en annen kildes sletting kan selv nå grensen og bli utsatt til neste runde. Slettingen etter en synk har ingen grense og kan holde de samme radene mens den venter (eldre atferd).
  *    En sletting kan likevel henge uten å vente på en lås (død tilkobling). Varer den lenger enn `sourceTimeoutMs`, logges `knowledge_source_purge_overdue` og `idle()` venter ikke lenger på den. Rest: den kan ikke avbrytes og beholder plassen
  *    sin til den er ferdig (to slike utsetter de andres sletting så lenge de henger, uten egen logg for dem i kø), og kilden synkes ikke før den er ferdig. Grensen gjelder ikke synken: en kildes egen synk kan fortsatt hope seg opp mot en
  *    varig lås på dens egne dokumenter og da også holde entitetsrader andre kilder deler (eldre atferd), og en synk vakthunden har gitt opp regnes ikke som pågående, så den kan i teorien overlappe en senere sletting eller synk av samme kilde.
@@ -145,7 +146,8 @@ export class KnowledgeSyncRunner {
   stop(): void {
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
-    this.purgeQueue.clear(); // ingen ny sletting startes etter stopp; de som går får gå ferdig
+    // Det som alt står i kø forkastes, og slettinger som går får gå ferdig. Et tikk som allerede venter på porten når stop() kalles, kan likevel stille nye slettinger i kø og starte dem etterpå (ingen produksjonskode kaller stop()).
+    this.purgeQueue.clear();
   }
 
   private keyOf(source: ConfiguredKnowledgeSource): string {
