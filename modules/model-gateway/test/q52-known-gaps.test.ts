@@ -197,6 +197,8 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
       timed(head + " ".repeat(400_000), `${head}+tomrom`);
       timed(head + "a".repeat(400_000), `${head}+a`);
       timed(head + "feil ".repeat(80_000), `${head}+feil`);
+      // bindestreker gir mange «ordstarter» i «at»-vinduet
+      timed(head + "a-".repeat(200_000), `${head}+a-`);
       timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
     }
   });

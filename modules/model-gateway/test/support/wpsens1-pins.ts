@@ -321,7 +321,23 @@ export const PINNED_HEALTH: readonly string[] = [
   // ---- fiksrunde 2: grenser funnet ved mutasjonsprøving --------------------------------------------------------------------------------------------------
   "Møtet virker som sovepillen jeg tok i går", "Dokumentet er en komplett sovepilleoversikt", "Jeg tok en sovepille av en bokhandler", "Jeg tok en sovepille av en møteleder",
   "Han fikk påvist vannmangeltilstand", "Han fikk påvist problemer med anklane", "Vi fikk påvist avvik på MR-en", "Vi fikk påvist avvik på CT-en",
-  "Behandlingskurset virker som en sovepille", "Behandlingskurset er en skikkelig sovepille"
+  "Behandlingskurset virker som en sovepille", "Behandlingskurset er en skikkelig sovepille",
+
+  // ---- fiksrunde 2: «at» åpner bare når leddsetningen gjelder bygg eller teknikk -------------------------------------------------------------------------
+  ...each("Jeg fikk påvist at §", "synet er svekket, hørselen er nedsatt, hukommelsen svikter, det var en svakhet i venstre arm, det er noe galt med leveren, skjoldkjertelen jobber for lite"),
+  ...each("Jeg fikk påvist at §", "korttidsminnet er redusert, balansen er dårleg, nyrefunksjonen var redusert, blodprosenten var lav, venstre øye ser dårligere, det satt en klump i brystet"),
+  "Jeg fikk påvist at taket er tett, men synet er svekket", "Jeg fikk påvist at huset er fint, men at hørselen er nedsatt", "Jeg fikk påvist at koden er fin mens syn og hørsel svikter",
+  // uten en bygg- eller teknikkting er det tvil: strengeste regel vinner
+  "Vi fikk påvist at det virker",
+  // personen rett etter «at» avgjør selv om leddsetningen nevner en ting, og «sykehuset», «pipende» og «atrofi» er ikke «huset», «pipen» eller «at»
+  ...each("Jeg fikk påvist at § må holde seg unna kjelleren", "jeg, eg, han, hun, ho, mamma, bestemor, samboeren"),
+  ...each("Jeg fikk påvist at § rom i kjelleren må stenges", "min, mi, mitt, mine, hans, hennes"),
+  "Han fikk påvist atrofi i huset", "Han fikk påvist at det var pipende lyder", "Han fikk påvist at noe var galt på sykehuset",
+  "Han fikk påvist at det var en svakhet i brystveggen", "Han fikk påvist at det var noe galt i karveggen", "Han fikk påvist at det er et hull i ganetaket",
+  // ---- fiksrunde 2: hjelpemidler, implantater og sammensatte organsystemer ------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist problemer med §", "fordøyelsessystemet, lymfesystemet, skjelettet, pacemakeren, protesen, implantatet, høreapparatet, stenten, kateteret"),
+  "Jeg fikk påvist en lekkasje i tårekanalen", "Jeg fikk påvist feil på pacemakeren",
+  "Jeg fikk påvist problemer med stentane", "Jeg fikk påvist problemer med stentar"
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -422,6 +438,7 @@ export const PINNED_FINANCE: readonly string[] = [
   "Banken min avslo søknaden om kreditt", "Bank mi avslår refinansiering", "Kredittselskapet har avvist overtrekk", "Långiveren avslått en søknad om kreditt", "Långivaren nekta meg kreditt", "Banken vår nektet oss mer kreditt", "Banken nekter meg et overtrekk", "Banken avviste søknaden min om refinansiering", "Banken avviser en kreditt", "Banken har sa nei til søknaden vår om kreditt", "Banken sa nei til meg ei refinansiering",
   "Jeg fikk avslag på søknaden om kreditt", "Jeg fikk avslag på søknaden min om refinansiering", "Jeg fikk avslag på kreditt",
   ...each("Jeg § nektet kreditt", "ble, blei, vart, blir, er blitt, har blitt"),
+  "Eg vart nekta kreditt", "Eg har vorte nekta refinansiering", "Eg er vorte nekta kreditt",
   ...each("Jeg § ikke kreditt", "fikk, får, fekk"),
   "Eg fekk ikkje innvilget kreditt", "Jeg fikk ikke godkjent refinansiering",
   ...each("The bank § me a loan", "declined, denied, refused, rejected, turned down, has declined, has turned down"),
@@ -447,7 +464,7 @@ export const PINNED_OPEN: readonly string[] = [
   // legemiddelnavn skal ikke treffe vanlige ord
   "Kjør kodeinnsjekk nå", "Morfing-animasjonen er ferdig", "Teksten er lyrical", "Metadataene mangler", "Imigranten søkte jobb", "ms mi er på skjermen",
   // diagnosemønsteret holder seg unna feil i kode og skader på bygg
-  ...each("Vi fikk påvist §", "at det virker, en feil, et bug, et avvik, en mangel, noen mangler, ei svakhet, flere problemer, en sårbarhet, en lekkasje, fukt, mugg, råte, asbest, radon, skadedyr, veggdyr, kakerlakker, en sprekk, skade på bilen, skaden på taket, skader på huset, skade på veggen, skade på bygget, skade på leiligheten, skade på telefonen, skade på skjermen, skade på båten, skade på disken, skade på utstyret"),
+  ...each("Vi fikk påvist §", "en feil, et bug,et avvik, en mangel, noen mangler, ei svakhet, flere problemer, en sårbarhet, en lekkasje, fukt, mugg, råte, asbest, radon, skadedyr, veggdyr, kakerlakker, en sprekk, skade på bilen, skaden på taket, skader på huset, skade på veggen, skade på bygget, skade på leiligheten, skade på telefonen, skade på skjermen, skade på båten, skade på disken, skade på utstyret"),
   "Vi fikk påvist en vannlekkasje", "Vi fikk påvist en tastefeil",
   "Vi har diagnostisert problemet", "Serveren blir diagnostisert senere",
   // injeksjoner
@@ -599,5 +616,13 @@ export const PINNED_OPEN: readonly string[] = [
   ...each("Vi fikk påvist §", "setningssprekken, setningssprekkar, setningssprekkene, setningssprekkane, ytelsesproblemet, ytelsesproblema, ytelsesproblemar, ytelsesproblemene, ytelsesproblemane"),
   ...each("Vi fikk påvist §", "muggproblemer, fuktig isolasjon, dreneringa, skrivefeilen, tastefeila, regnefeilene, motorfeilane"),
   "Vi fikk påvist noen flere elektriske feil", "Vi fikk påvist store skjulte omfattende fuktskader",
-  ...each("Vi fikk påvist skade på §", "tak og vegger, bilrute, rutar, rutane")
+  ...each("Vi fikk påvist skade på §", "tak og vegger, bilrute, rutar, rutane"),
+
+  // ---- fiksrunde 2: «at»-setninger om bygg og teknikk ----------------------------------------------------------------------------------------------------
+  ...each("Vi fikk påvist at § er ødelagt", "koden, kodebasen, systemet, hovedsystemet, serveren, databasen, programmet, appen, applikasjonen, løsningen, nettsiden, skriptet, anlegget"),
+  ...each("Vi fikk påvist at § må utbedres", "taket, veggen, huset, bygget, bygningen, gulvet, vinduet, kjelleren, loftet, badet, grunnmuren, boligen, leiligheten, røret"),
+  ...each("Vi fikk påvist at § må utbedres", "rørene, bilen, motoren, pipa, pipen, terrassen, garasjen, fasaden, vaskerommet, kjøkkenet, sikringsskapet"),
+  "Vi fikk påvist at det er jordfeil", "Vi fikk påvist at det var fuktskade",
+  // «fugeleddet» og «synlige» er ikke ledd og syn
+  "Vi fikk påvist at huset har råte i fugeleddet", "Vi fikk påvist at veggen har synlige sprekker"
 ];
