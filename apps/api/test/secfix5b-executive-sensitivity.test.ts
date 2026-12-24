@@ -144,6 +144,27 @@ describe("WP-SECFIX5b: en jobb klassifiseres - ingen rute går forbi klassifiser
     await handler(job({ prompt: BENIGN }, { spaces: ["business"] }), ctx);
     expect(completeInputs()[0]?.sensitivity).toBe("BUSINESS_CONFIDENTIAL");
   });
+
+  it("delegert jobb med skyrute: ord i tittelen som velger et finansverktøy holder den lokal, også når prompten er nøytral", async () => {
+    const { cloud, handler } = setup({ route: ROUTE });
+    const task = job({ prompt: "Hva skjer i kalenderen?", tools: true, sensitivity: "PRIVATE", delegated_from_chat: true, cloud_tool_turns_allowed: true }, { goal: "Abonnementene mine" });
+    const result = await handler(task, ctx);
+    expect(result["route"]).toBeUndefined();
+    expect(cloud.requests).toEqual([]);
+  });
+
+  it("delegert jobb uten oppgitt nivå: skyruten brukes fortsatt ikke (et klassifisert nivå erstatter ikke det kontrakten må oppgi)", async () => {
+    const { cloud, handler } = setup({ route: ROUTE });
+    const result = await handler(job({ prompt: "Hva skjer i kalenderen?", tools: true, delegated_from_chat: true, cloud_tool_turns_allowed: true }), ctx);
+    expect(result["route"]).toBeUndefined();
+    expect(cloud.requests).toEqual([]);
+  });
+
+  it("binærdata i en bildedel klassifiseres ikke som tekst", async () => {
+    const { handler, completeInputs } = setup();
+    await handler(job({ prompt: [{ type: "text", text: BENIGN }, { type: "image", media_type: "image/png", data: "aGVp+diabetes+aGVp" }] }), ctx);
+    expect(completeInputs()[0]).not.toHaveProperty("sensitivity");
+  });
 });
 
 /** Et minnesøk-resultat (formen `MemoryRetriever.search()` gir) med ett treff på det oppgitte nivået. */
@@ -186,6 +207,14 @@ describe("WP-SECFIX5b: svaret merkes med nivået til dataene det bygger på", ()
     const result = await handler(job({ ...TOOL_JOB, delegated_from_chat: true, cloud_tool_turns_allowed: true }), ctx);
     expect(result["route"]).toBe("local_fallback");
     expect(result["restricted"]).toBe(true);
+  });
+
+  it("standardruten betjent av en skymodell: treffet holdes tilbake, så svaret bygger ikke på det og merkes ikke", async () => {
+    const { handler, cloud } = setup({ localUp: false, tool: memoryResult("special") });
+    const result = await handler(job(TOOL_JOB), ctx);
+    expect(cloud.requests.length).toBeGreaterThan(0);
+    expect(String(result["text"])).toContain("holdt tilbake");
+    expect(result).not.toHaveProperty("restricted");
   });
 
   it("skyruten: treffet holdes tilbake fra skymodellen, så svaret bygger ikke på det og merkes ikke", async () => {
