@@ -7,9 +7,9 @@
  * nøyaktig de tre jobbene, `timeout-minutes` på hver jobb lik manifestet, hver `uses:` pinnet til 40 hex med versjonskommentar og lik `config/ci/pins.json`, `persist-credentials: false` på hver utsjekking,
  * ingen `pull_request_target`/`secrets.`/hendelses-nyttelast, ingen `${{` i `run:`, ingen matrise/`needs`/nye jobber, og paritet mot `config/ci/gates.json`: hver port med jobb står NØYAKTIG én gang som
  * `node ops/ci/run-gates.mjs --only <id>` i riktig jobb, i manifestets rekkefølge; ingen andre `run:`-linjer enn en liten tillatelsesliste. `with:`/`env:` må stå som blokk (aldri flyt-syntaks).
- * Portene startes ALDRI gjennom pnpm: pnpm laster PR-ens `.pnpmfile.cjs` og `.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. I jobben med forsyningsporten (`dependency-check`) står derfor porten
- * rett etter utsjekkingen og et `setup-node` UTEN `cache` (cachen kjører `pnpm store path`), før `pnpm/action-setup` og enhver pnpm-kommando; installasjonen (uten skript og pnpmfile) og `pnpm -r rebuild` kommer etter.
- * `gitleaks`-jobben installerer ingen pakker og får derfor verken pnpm-oppsett eller cache.
+ * Portene startes ALDRI gjennom pnpm: pnpm laster PR-ens `.pnpmfile.cjs` og `.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. I jobben med forsyningsporten (`dependency-check`) står derfor et `setup-node`
+ * UTEN `cache` (cachen kjører `pnpm store path`) FØR utsjekkingen, og porten rett etter utsjekkingen, før `pnpm/action-setup` og enhver pnpm-kommando; installasjonen (uten skript og pnpmfile) og `pnpm -r rebuild` kommer etter.
+ * `gitleaks`-jobben installerer ingen pakker og får derfor verken pnpm-oppsett eller cache; også der står `setup-node` før utsjekkingen.
  */
 
 export class WorkflowParseError extends Error {}
@@ -382,7 +382,12 @@ export function checkWorkflowContract(text, { manifest, pins }) {
     if (order.join(",") !== want.join(",")) add(`gate_order:${jobId}`);
   }
 
-  // Forsyningsporten: steg 3 i jobben, rett etter utsjekkingen og et `setup-node` uten cache (ingen pnpm og ingen avhengighetsfiler lastet før den); installasjonen uten skript og `pnpm -r rebuild` etter.
+  // Node-oppsettet uten cache står FØRST, før utsjekkingen: `setup-node` kjører da aldri i PR-ens arbeidstre (yarn via `.yarnrc*` kan ellers kjøre repo-skript). Gjelder forsyningsportens jobb og gitleaks-jobben.
+  const nodeThenCheckout = ([node, checkout]) => node?.uses?.action === "actions/setup-node" && sameMap(node.with, NODE_ONLY_WITH) && checkout?.uses?.action === "actions/checkout";
+  const gitleaksSteps = doc.jobs.find((j) => j.id === "gitleaks")?.steps;
+  if (gitleaksSteps !== undefined && !nodeThenCheckout(gitleaksSteps)) add("node_setup_not_first:gitleaks");
+
+  // Forsyningsporten: steg 3 i jobben, rett etter node-oppsettet uten cache og utsjekkingen (ingen pnpm og ingen avhengighetsfiler lastet før den); installasjonen uten skript og `pnpm -r rebuild` etter.
   if (supplyJob === null) add("supply_gate_missing");
   else {
     const steps = doc.jobs.find((j) => j.id === supplyJob)?.steps ?? [];
@@ -390,11 +395,9 @@ export function checkWorkflowContract(text, { manifest, pins }) {
     const installs = indexesOf(SCRIPT_FREE_INSTALL_RUN);
     const rebuilds = indexesOf(REBUILD_RUN);
     const gate = indexesOf(gateRunLine(SUPPLY_GATE_ID))[0] ?? -1;
-    const [checkout, node] = steps;
     if (installs.length !== 1) add(`supply_install_count:${supplyJob}`);
     if (rebuilds.length !== 1) add(`supply_rebuild_count:${supplyJob}`);
-    const first = gate === 2 && checkout?.uses?.action === "actions/checkout" && node?.uses?.action === "actions/setup-node" && sameMap(node.with, NODE_ONLY_WITH);
-    if (gate >= 0 && !first) add(`supply_gate_not_first:${supplyJob}`);
+    if (gate >= 0 && !(gate === 2 && nodeThenCheckout(steps))) add(`supply_gate_not_first:${supplyJob}`);
     const before = (indexes) => indexes.length === 1 && indexes[0] < gate;
     if (gate >= 0 && (before(installs) || before(rebuilds) || (installs.length === 1 && rebuilds.length === 1 && rebuilds[0] < installs[0]))) add(`supply_order:${supplyJob}`);
   }
@@ -428,7 +431,7 @@ const stepSignature = (step) => `${step.name ?? ""}|${step.uses?.action ?? ""}|$
 /**
  * «Forslag = dagens ci.yml + nøyaktig de nye stegene»: toppnivå (navn, triggere, concurrency, permissions) og `runs-on` er uendret; hvert steg i den ekte filen er enten beholdt (samme navn/handling/kommando,
  * i samme rekkefølge; installasjonen i porten sin jobb får i tillegg flaggene uten skript) eller erstattet av porten dets `ci.replaces` navngir; alt annet i forslaget er et portsteg, `pnpm -r rebuild` i
- * forsyningsportens jobb eller et `setup-node` uten cache (rett foran forsyningsporten, og i gitleaks-jobben, som mangler node-oppsett).
+ * forsyningsportens jobb eller et `setup-node` uten cache (først i forsyningsportens jobb, foran utsjekkingen og porten, og i gitleaks-jobben, som mangler node-oppsett).
  */
 export function stepsAgainstReal(realText, proposalText, manifest) {
   const problems = [];
@@ -447,7 +450,8 @@ export function stepsAgainstReal(realText, proposalText, manifest) {
     if (pj === undefined) { problems.push(`real_job_missing_in_proposal:${rj.id}`); continue; }
     if (pj.runsOn !== rj.runsOn) problems.push(`runs_on_changed:${rj.id}`);
     const kept = rj.steps.filter((s) => !(s.run !== null && replaced.has(s.run))).map(stepSignature);
-    const isAddedNode = (s, n) => s.uses?.action === "actions/setup-node" && s.with?.cache === undefined && ((rj.id === supplyJob && pj.steps[n + 1]?.run === gateRunLine(SUPPLY_GATE_ID)) || (rj.id === "gitleaks" && !rj.steps.some((x) => x.uses?.action === s.uses.action)));
+    const beforeSupplyGate = (n) => n === 0 && pj.steps[1]?.uses?.action === "actions/checkout" && pj.steps[2]?.run === gateRunLine(SUPPLY_GATE_ID);
+    const isAddedNode = (s, n) => s.uses?.action === "actions/setup-node" && s.with?.cache === undefined && ((rj.id === supplyJob && beforeSupplyGate(n)) || (rj.id === "gitleaks" && !rj.steps.some((x) => x.uses?.action === s.uses.action)));
     const isAdded = (s, n) => (s.run !== null && (GATE_CALL.test(s.run) || (s.run === REBUILD_RUN && rj.id === supplyJob))) || isAddedNode(s, n);
     const got = pj.steps.filter((s, n) => !isAdded(s, n)).map(stepSignature);
     if (kept.join("\n") !== got.join("\n")) problems.push(`steps_differ_from_real:${rj.id}`);

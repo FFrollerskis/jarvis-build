@@ -43,7 +43,7 @@ const TYPECHECK = `      - name: Typecheck\n        run: ${GATE} typecheck\n\n`;
 const INSTALL = "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n";
 const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: origin/\${{ github.base_ref }}\n        run: ${GATE} dependency-check\n\n`;
 const REBUILD = "      - name: Run install scripts (after dependency check)\n        run: pnpm -r rebuild\n\n";
-/** Node-oppsett uten cache (foran forsyningsporten i byggjobben, og i gitleaks-jobben) og pnpm-oppsettet. */
+/** Node-oppsett uten cache (først i byggjobben og i gitleaks-jobben, før utsjekkingen) og pnpm-oppsettet. */
 const NODE_ONLY = `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n\n`;
 const PNPM_SETUP = `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon leses fra packageManager-feltet i package.json\n\n`;
 
@@ -112,19 +112,19 @@ describe("kontrakten: paritet mot config/ci/gates.json", () => {
     expect(build.every((n) => n > 0)).toBe(true);
   });
 
-  it("ingen port startes gjennom pnpm; forsyningsporten står rett etter utsjekkingen og node-oppsettet uten cache, før pnpm-oppsettet; gitleaks-jobben har verken pnpm-oppsett eller cache", () => {
+  it("ingen port startes gjennom pnpm; node-oppsettet uten cache står FØR utsjekkingen (setup-node kjører aldri i PR-ens arbeidstre), forsyningsporten rett etter utsjekkingen og før pnpm-oppsettet; gitleaks-jobben har verken pnpm-oppsett eller cache", () => {
     expect(PROPOSAL).not.toContain("ci:gates");
     const jobText = (id, next) => PROPOSAL.slice(PROPOSAL.indexOf(`  ${id}:\n`), next === undefined ? undefined : PROPOSAL.indexOf(`  ${next}:\n`));
     const uses = (text) => [...text.matchAll(/^ {6}- uses: ([^@\s]+)@/gm)].map((m) => m[1]);
     const build = jobText("build-test", "windows-git-auth");
     const at = (needle) => build.indexOf(needle);
-    expect(uses(build)).toEqual(["actions/checkout", "actions/setup-node", "pnpm/action-setup", "actions/setup-node"]);
-    expect(at(SUPPLY)).toBeGreaterThan(at(NODE_ONLY));
+    expect(uses(build)).toEqual(["actions/setup-node", "actions/checkout", "pnpm/action-setup", "actions/setup-node"]);
+    expect(at(SUPPLY)).toBeGreaterThan(at("actions/checkout"));
     expect(at(SUPPLY)).toBeLessThan(at("pnpm/action-setup"));
     expect(build.slice(0, at(SUPPLY))).not.toContain("pnpm");
     expect(build.slice(0, at(SUPPLY))).not.toContain("cache");
     const gitleaks = jobText("gitleaks");
-    expect(uses(gitleaks)).toEqual(["actions/checkout", "actions/setup-node"]);
+    expect(uses(gitleaks)).toEqual(["actions/setup-node", "actions/checkout"]);
     expect(gitleaks).not.toContain("pnpm");
     expect(gitleaks).not.toContain("cache");
   });
@@ -188,13 +188,13 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["pinnen er 39 tegn", (t) => sub(t, `@${CK} #`, `@${CK.slice(0, 39)} #`), ["uses_not_pinned:actions/checkout"]],
     ["pinnen er stor bokstav", (t) => sub(t, `@${CK} #`, `@${CK.toUpperCase()} #`), ["uses_not_pinned:actions/checkout"]],
     ["pinnen er 41 tegn (en gyldig pinne med noe hengende etter)", (t) => sub(t, `@${CK} #`, `@${CK}0 #`), ["uses_not_pinned:actions/checkout"]],
-    ["feil versjonskommentar", (t) => sub(t, "# v4.4.0", "# v4.3.9"), ["uses_version_comment:actions/checkout"]],
+    ["feil versjonskommentar", (t) => sub(t, `actions/checkout@${CK} # v4.4.0`, `actions/checkout@${CK} # v4.3.9`), ["uses_version_comment:actions/checkout"]],
     ["versjonskommentar mangler", (t) => sub(t, `actions/setup-node@${NODE} # v4.4.0`, `actions/setup-node@${NODE}`), ["uses_version_comment:actions/setup-node"]],
     ["ny tredjepartshandling (cache)", (t) => sub(t, "      - name: Install\n", `      - uses: actions/cache@${"a".repeat(40)} # v4.0.0\n\n      - name: Install\n`), ["uses_unknown_action:actions/cache"]],
     ["ny tredjepartshandling (gitleaks-action)", (t) => sub(t, "      - name: Install\n", `      - uses: gitleaks/gitleaks-action@${"b".repeat(40)} # v2.0.0\n\n      - name: Install\n`), ["uses_unknown_action:gitleaks/gitleaks-action"]],
     ["lokal handling", (t) => sub(t, "      - name: Install\n", "      - uses: ./.github/actions/x\n\n      - name: Install\n"), ["uses_unknown_action:./.github/actions/x"]],
     ["docker-handling", (t) => sub(t, "      - name: Install\n", "      - uses: docker://alpine:3.20\n\n      - name: Install\n"), ["uses_unknown_action"]],
-    ["persist-credentials mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: actions/setup-node", "          fetch-depth: 0\n\n      - uses: actions/setup-node"), ["checkout_persist_credentials:build-test"]],
+    ["persist-credentials mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n          persist-credentials: false\n\n      - name: Dependency check", "          fetch-depth: 0\n\n      - name: Dependency check"), ["checkout_persist_credentials:build-test"]],
     ["persist-credentials: true", (t) => sub(t, "persist-credentials: false", "persist-credentials: true"), ["checkout_persist_credentials:build-test", "with_not_allowed:actions/checkout:persist-credentials"]],
     ["persist-credentials mangler (windows)", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "\n      - uses: pnpm/action-setup"), ["checkout_persist_credentials:windows-git-auth"]],
     ["fetch-depth mangler (gitleaks)", (t) => sub(t, "          fetch-depth: 0\n", "", 1), ["checkout_fetch_depth:gitleaks"]],
@@ -219,15 +219,19 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["en annen port startet gjennom pnpm (etter installasjonen)", (t) => sub(t, `run: ${GATE} lint`, "run: pnpm ci:gates --only lint"), ["gate_call_malformed:build-test", "gate_missing:lint"]],
     ["forsyningsporten flyttet etter pnpm-oppsettet", (t) => sub(sub(t, SUPPLY, ""), PNPM_SETUP, PNPM_SETUP + SUPPLY), ["supply_gate_not_first:build-test"]],
     ["pnpm-oppsett foran forsyningsporten", (t) => sub(t, SUPPLY, PNPM_SETUP + SUPPLY), ["supply_gate_not_first:build-test"]],
-    ["node-oppsettet foran porten har cache (cachen kjører `pnpm store path`)", (t) => sub(t, '          node-version: "22"\n\n      - name: Dependency check', '          node-version: "22"\n          cache: pnpm\n\n      - name: Dependency check'), ["supply_gate_not_first:build-test"]],
-    ["node-oppsettet foran porten mangler", (t) => sub(t, NODE_ONLY, ""), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet før utsjekkingen har cache (cachen kjører `pnpm store path`)", (t) => sub(t, NODE_ONLY, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n          cache: pnpm\n\n`), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet før utsjekkingen mangler (byggjobben)", (t) => sub(t, NODE_ONLY, ""), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet i byggjobben står ETTER utsjekkingen (setup-node kjører i PR-ens arbeidstre)", (t) => sub(sub(t, NODE_ONLY, ""), SUPPLY, `${NODE_ONLY}${SUPPLY}`), ["supply_gate_not_first:build-test"]],
     ["et annet steg foran forsyningsporten", (t) => sub(t, SUPPLY, `      - name: Backup tooling\n        run: sudo apt-get update && sudo apt-get install -y age postgresql-client\n\n${SUPPLY}`), ["supply_gate_not_first:build-test"]],
-    ["første steg er ikke utsjekkingen", (t) => sub(t, `actions/checkout@${CK} # v4.4.0\n        with:\n          # WP-MC6a`, `actions/setup-node@${NODE} # v4.4.0\n        with:\n          # WP-MC6a`), ["supply_gate_not_first:build-test"]],
-    ["steget foran porten er en annen handling enn setup-node (med samme with)", (t) => sub(t, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n\n      - name: Dependency check`, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          node-version: "22"\n\n      - name: Dependency check`), ["supply_gate_not_first:build-test"]],
+    ["andre steg er ikke utsjekkingen", (t) => sub(t, `actions/checkout@${CK} # v4.4.0\n        with:\n          # WP-MC6a`, `actions/setup-node@${NODE} # v4.4.0\n        with:\n          # WP-MC6a`), ["supply_gate_not_first:build-test"]],
+    ["steget foran utsjekkingen er en annen handling enn setup-node (med samme with)", (t) => sub(t, NODE_ONLY, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          node-version: "22"\n\n`), ["supply_gate_not_first:build-test"]],
+    ["node-oppsettet i gitleaks-jobben står ETTER utsjekkingen", (t) => sub(sub(t, NODE_ONLY, "", 1), "      - name: Install gitleaks\n", `${NODE_ONLY}      - name: Install gitleaks\n`), ["node_setup_not_first:gitleaks"]],
+    ["gitleaks-jobben uten node-oppsett", (t) => sub(t, NODE_ONLY, "", 1), ["node_setup_not_first:gitleaks"]],
+    ["gitleaks-jobbens node-oppsett står først, men uten utsjekking rett etter", (t) => sub(t, `${NODE_ONLY}      - uses: actions/checkout@${CK}`, `${NODE_ONLY}      - name: Ekstra\n        run: echo x\n\n      - uses: actions/checkout@${CK}`, 1), ["node_setup_not_first:gitleaks"]],
     ["installasjonen flyttet foran forsyningsporten", (t) => sub(sub(t, `${INSTALL}\n`, ""), SUPPLY, `${INSTALL}\n${SUPPLY}`), ["supply_order:build-test", "supply_gate_not_first:build-test"]],
     ["pnpm -r rebuild før installasjonen", (t) => sub(sub(t, REBUILD, ""), INSTALL, REBUILD + INSTALL), ["supply_order:build-test"]],
     ["pnpm-oppsett i gitleaks-jobben (ingen pakker installeres der)", (t) => sub(t, "      - name: Install gitleaks\n", `${PNPM_SETUP}      - name: Install gitleaks\n`), ["pnpm_setup_not_allowed:gitleaks"]],
-    ["gitleaks-jobbens node-oppsett med cache", (t) => sub(t, '          node-version: "22"\n\n      # `gitleaks/gitleaks-action', '          node-version: "22"\n          cache: pnpm\n\n      # `gitleaks/gitleaks-action'), ["with_not_allowed:actions/setup-node:cache"]],
+    ["gitleaks-jobbens node-oppsett med cache", (t) => sub(t, NODE_ONLY, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n          cache: pnpm\n\n`, 1), ["with_not_allowed:actions/setup-node:cache"]],
     ["rekkefølgen avviker fra manifestet", (t) => sub(sub(t, LINT + TYPECHECK, "@@"), "@@", TYPECHECK + LINT), ["gate_order:build-test"]],
     ["portnavn avviker", (t) => sub(t, "      - name: Lint\n", "      - name: Linting\n"), ["gate_step_name:lint"]],
     ["legacy-kommando utenfor manifestet (pnpm lint)", (t) => sub(t, `        run: ${GATE} lint`, "        run: pnpm lint"), ["run_not_allowed:build-test", "gate_missing:lint"]],
@@ -329,13 +333,14 @@ describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye 
     ["et beholdt steg droppet (Install)", (t) => sub(t, `${INSTALL}\n      # Remediering`, "      # Remediering"), "steps_differ_from_real:build-test"],
     ["et ekstra steg som ikke er en port", (t) => sub(t, "      - name: Install\n", "      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n      - name: Install\n"), "steps_differ_from_real:build-test"],
     ["en beholdt kommando endret", (t) => sub(t, "apt-get install -y age postgresql-client\n", "apt-get install -y age postgresql-client curl\n"), "steps_differ_from_real:build-test"],
-    ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n\n      - uses: actions/setup-node`, "      - uses: actions/setup-node"), "steps_differ_from_real:gitleaks"],
+    ["utsjekkingen i gitleaks-jobben droppet", (t) => sub(t, `          node-version: "22"\n\n      - uses: actions/checkout@${CK} # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n`, `          node-version: "22"\n`), "steps_differ_from_real:gitleaks"],
     ["pnpm -r rebuild lagt til i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", "      - name: Rebuild\n        run: pnpm -r rebuild\n\n      - name: Windows git credential-helper"), "steps_differ_from_real:windows-git-auth"],
     ["skriptfri installasjon i en jobb uten forsyningsport er en endret kommando", (t) => sub(t, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --frozen-lockfile --ignore-scripts\n"), "steps_differ_from_real:windows-git-auth"],
     ["pnpm-oppsett lagt til i byggjobben", (t) => sub(t, "      - name: Install\n", `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n\n      - name: Install\n`), "steps_differ_from_real:build-test"],
     ["pnpm-oppsett lagt til i gitleaks-jobben (mangler i dagens fil og skal ikke legges til)", (t) => sub(t, "      - name: Install gitleaks\n", `${PNPM_SETUP}      - name: Install gitleaks\n`), "steps_differ_from_real:gitleaks"],
-    ["et ekstra node-oppsett uten cache i byggjobben, ikke foran porten", (t) => sub(t, "      - name: Install\n", `${NODE_ONLY}      - name: Install\n`), "steps_differ_from_real:build-test"],
-    ["node-oppsettet foran porten har cache (det er da ikke det tillagte)", (t) => sub(t, `${NODE_ONLY}${SUPPLY}`, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n          cache: pnpm\n\n${SUPPLY}`), "steps_differ_from_real:build-test"],
+    ["et ekstra node-oppsett uten cache i byggjobben, ikke først", (t) => sub(t, "      - name: Install\n", `${NODE_ONLY}      - name: Install\n`), "steps_differ_from_real:build-test"],
+    ["node-oppsettet først har cache (det er da ikke det tillagte)", (t) => sub(t, NODE_ONLY, `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n          cache: pnpm\n\n`), "steps_differ_from_real:build-test"],
+    ["node-oppsettet først, men porten står ikke rett etter utsjekkingen", (t) => sub(t, SUPPLY, `      - name: Extra\n        run: pnpm install --frozen-lockfile\n\n${SUPPLY}`), "steps_differ_from_real:build-test"],
     ["et ekstra node-oppsett uten cache i en jobb uten forsyningsport", (t) => sub(t, "      - name: Windows git credential-helper", `${NODE_ONLY}      - name: Windows git credential-helper`), "steps_differ_from_real:windows-git-auth"],
     ["triggerne endret", (t) => sub(t, "    branches: [main]", "    branches: [main, dev]"), "top_changed:on"],
     ["navnet endret", (t) => sub(t, "name: CI\n", "name: CI2\n"), "top_changed:name"],
@@ -348,7 +353,7 @@ describe("stepsAgainstReal: forslaget avviker fra den ekte filen kun med de nye 
   });
 
   it("et node-oppsett gitleaks-jobben alt har i den ekte filen, regnes ikke som tillagt (det sammenlignes som alle andre steg)", () => {
-    const realWithNode = sub(REAL, "      - name: Install gitleaks\n", `${NODE_ONLY}      - name: Install gitleaks\n`);
+    const realWithNode = sub(REAL, "      contents: read\n    steps:\n", `      contents: read\n    steps:\n${NODE_ONLY}`);
     expect(stepsAgainstReal(realWithNode, PROPOSAL, manifest)).toEqual([]);
   });
 

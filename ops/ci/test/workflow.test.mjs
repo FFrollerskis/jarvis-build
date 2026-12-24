@@ -52,7 +52,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
     const a = real.jobs[0].steps[0];
     expect(a.uses).toEqual({ action: "actions/checkout", ref: "v4", comment: null });
     expect(a.with).toEqual({ "fetch-depth": "0" });
-    const b = proposal.jobs[0].steps[0];
+    const b = proposal.jobs[0].steps[1];
     expect(b.uses).toEqual({ action: "actions/checkout", ref: pins.actions["actions/checkout"].sha, comment: pins.actions["actions/checkout"].version });
     expect(b.with).toEqual({ "fetch-depth": "0", "persist-credentials": "false" });
     expect(b.withLast).toBeGreaterThan(b.withLine);
@@ -61,7 +61,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
   });
 
   it("en kommentar inni with: avbryter ikke tabellen", () => {
-    const b = proposal.jobs[0].steps[0];
+    const b = proposal.jobs[0].steps[1];
     expect(proposal.lines[b.withLine + 1].trim().startsWith("# WP-MC6a")).toBe(true);
     expect(Object.keys(b.with)).toEqual(["fetch-depth", "persist-credentials"]);
   });

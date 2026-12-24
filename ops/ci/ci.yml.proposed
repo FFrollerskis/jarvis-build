@@ -19,15 +19,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 270
     steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # WP-MC6a (A-M3): differensialvakten `modules/tool-gateway/test/wpmc6a-main-diff.test.ts` sammenligner mot `git merge-base HEAD origin/main` og trenger full historikk; en grunn klon har ingen flettebase, og vakten FEILER i CI når den mangler (den hoppes aldri over i stillhet).
           fetch-depth: 0
           persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
 
       - name: Dependency check (EV-7)
         if: github.event_name == 'pull_request'
@@ -119,15 +119,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       # `gitleaks/gitleaks-action@v2` kaller GitHub sitt REST-API for å liste PR-commits i
       # pull_request-kontekst (for å skanne kun diffen) - dette 403-er på denne repoens
       # Actions-token uansett `pull-requests: read`-tildeling over (bekreftet: PR #10,

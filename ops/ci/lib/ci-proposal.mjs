@@ -4,8 +4,9 @@ import { GATE_CALL, PNPM_INSTALL_RUN, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPP
  * WP-OPS2b (B2): genererer `ops/ci/ci.yml.proposed` av den EKTE `.github/workflows/ci.yml` (som aldri røres: den er en beskyttet sti og Actions er av, D-407/JARVIS-144). Forslaget er dagens fil pluss:
  * `timeout-minutes` på hver jobb (fra manifestet), hver `uses:` pinnet til commit med versjonskommentar (fra `config/ci/pins.json`), `persist-credentials: false` på hver utsjekking, hvert legacy-steg som en port
  * erstatter (`ci.replaces`) byttet mot portstegene `node ops/ci/run-gates.mjs --only <id>` i manifestets rekkefølge, og i gitleaks-jobben et `setup-node` (kjøreren trenger det; ingen pnpm) og en nedlasting som verifiseres med `sha256sum -c`.
- * I jobben med forsyningsporten (`dependency-check`) kommer porten rett etter utsjekkingen og et `setup-node` uten cache, FØR `pnpm/action-setup` og enhver pnpm-kommando (porten har ingen avhengigheter): pnpm laster PR-ens
- * `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. Deretter installeres det uten skript og pnpmfile, og `pnpm -r rebuild` kommer før de øvrige portene.
+ * I jobben med forsyningsporten (`dependency-check`) og i gitleaks-jobben står et `setup-node` uten cache FØR utsjekkingen (det kjører da aldri i PR-ens arbeidstre; dets indre oppførsel er NOT VERIFIED). Porten kommer rett etter
+ * utsjekkingen, FØR `pnpm/action-setup` og enhver pnpm-kommando (porten har ingen avhengigheter): pnpm laster PR-ens `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. Deretter installeres det
+ * uten skript og pnpmfile, og `pnpm -r rebuild` kommer før de øvrige portene.
  * Linjebasert og deterministisk: samme inndata gir samme tekst. Alt generatoren ikke forstår gir `ProposalError` (aldri en gjetning), og en vakt-test krever at den innsjekkede fila er nøyaktig det generatoren gir.
  */
 export class ProposalError extends Error {}
@@ -86,7 +87,14 @@ export function renderProposal(realText, manifest, pins) {
     }
 
     const supplyGate = supply === 0 ? gates[0] : null;
-    let setupInserted = false;
+    // Node-oppsettet uten cache står FØR utsjekkingen (i forsyningsportens jobb og i gitleaks-jobben), så `setup-node` aldri kjører i PR-ens arbeidstre. Registreres FØR utsjekkingens egne endringer:
+    // ved lik posisjon havner lavest rekkefølgenummer først.
+    if (supplyGate !== null || job.id === "gitleaks") {
+      const checkout = job.steps[0];
+      if (checkout?.uses?.action !== "actions/checkout") throw new ProposalError(`jobben ${job.id}: første steg må være actions/checkout (node-oppsettet settes rett før det)`);
+      edit(checkout.leadStart, 0, [...nodeSetupLines(pins), ""]);
+    }
+    let installReplaced = false;
     for (const step of job.steps) {
       if (step.uses !== null) {
         edit(step.usesLine, 1, [pinnedUsesLine(doc.lines[step.usesLine], pins)]);
@@ -101,21 +109,14 @@ export function renderProposal(realText, manifest, pins) {
       }
       if (job.id === "gitleaks" && step.name === "Install gitleaks") {
         if (step.run === null) throw new ProposalError("gitleaks-jobbens installasjonssteg har ingen run");
-        if (!setupInserted) {
-          edit(step.leadStart, 0, ["", ...nodeSetupLines(pins), ""]);
-          setupInserted = true;
-        }
+        installReplaced = true;
         edit(step.start, step.end - step.start, gitleaksInstallLines(pins));
       }
     }
-    if (job.id === "gitleaks" && !setupInserted) throw new ProposalError("gitleaks-jobben har ikke steget «Install gitleaks»");
+    if (job.id === "gitleaks" && !installReplaced) throw new ProposalError("gitleaks-jobben har ikke steget «Install gitleaks»");
 
-    // Forsyningsporten står rett etter utsjekkingen, etter et node-oppsett uten cache og før pnpm. Settes inn etter utsjekkingens egne endringer (samme posisjon: lavest rekkefølgenummer først).
-    if (supplyGate !== null) {
-      const checkout = job.steps[0];
-      if (checkout?.uses?.action !== "actions/checkout") throw new ProposalError(`jobben ${job.id}: første steg må være actions/checkout (forsyningsporten settes rett etter det)`);
-      edit(checkout.end, 0, ["", ...nodeSetupLines(pins), "", ...renderGateStep(supplyGate)]);
-    }
+    // Forsyningsporten står rett etter utsjekkingen (og etter node-oppsettet uten cache foran den), før pnpm. Settes inn etter utsjekkingens egne endringer (samme posisjon: lavest rekkefølgenummer først).
+    if (supplyGate !== null) edit(job.steps[0].end, 0, ["", ...renderGateStep(supplyGate)]);
 
     if (gates.length > 0) {
       const block = supplyGate === null ? [] : ["      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`];

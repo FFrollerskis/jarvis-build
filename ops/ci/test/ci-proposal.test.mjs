@@ -76,13 +76,13 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
     expect(out).toContain("sudo apt-get update && sudo apt-get install -y age postgresql-client");
   });
 
-  it("byggjobben kjører forsyningsporten rett etter utsjekkingen og node-oppsettet uten cache, FØR pnpm-oppsettet; så installasjon uten skript og pnpmfile, pnpm -r rebuild og de øvrige portene; de andre installerer som før", () => {
+  it("byggjobben setter opp node uten cache FØR utsjekkingen, kjører forsyningsporten rett etter den og FØR pnpm-oppsettet; så installasjon uten skript og pnpmfile, pnpm -r rebuild og de øvrige portene; de andre installerer som før", () => {
     const build = out.slice(out.indexOf("  build-test:"), out.indexOf("  windows-git-auth:"));
     const at = (needle) => build.indexOf(needle);
     const gate = "run: node ops/ci/run-gates.mjs --only";
     const order = [
-      "- uses: actions/checkout@",
       '- uses: actions/setup-node@',
+      "- uses: actions/checkout@",
       `${gate} dependency-check\n`,
       "- uses: pnpm/action-setup@",
       "cache: pnpm\n",
@@ -95,6 +95,8 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(build.indexOf(`${gate} `)).toBe(at(`${gate} dependency-check\n`));
     expect(build.slice(0, at(`${gate} dependency-check\n`))).not.toMatch(/pnpm|cache/);
+    const gitleaks = out.slice(out.indexOf("  gitleaks:"));
+    expect(gitleaks.indexOf("- uses: actions/setup-node@")).toBeLessThan(gitleaks.indexOf("- uses: actions/checkout@"));
     expect(out.match(/run: pnpm -r rebuild$/gm)).toHaveLength(1);
     expect(out.slice(out.indexOf("  windows-git-auth:"))).toContain("run: pnpm install --frozen-lockfile\n");
     expect(out).not.toContain("ci:gates");
@@ -140,7 +142,8 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["manifestet har en jobb som ikke finnes i ci.yml", { real: REAL, manifest: manifestWith((m) => { m.jobs.extra = { timeout_minutes: 5 }; }), pins }, /manifestets jobb extra finnes ikke i ci\.yml/],
     ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/],
     ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/],
-    ["første steg i forsyningsjobben er ikke utsjekkingen (porten settes rett etter den)", real(sub(REAL, "      - uses: actions/checkout@v4\n", "      - name: Pre\n        run: echo x\n\n      - uses: actions/checkout@v4\n")), /første steg må være actions\/checkout/],
+    ["første steg i forsyningsjobben er ikke utsjekkingen (porten settes rett etter den)", real(sub(REAL, "      - uses: actions/checkout@v4\n", "      - name: Pre\n        run: echo x\n\n      - uses: actions/checkout@v4\n")), /build-test: første steg må være actions\/checkout/],
+    ["første steg i gitleaks-jobben er ikke utsjekkingen (node-oppsettet settes rett før den)", real(sub(REAL, "      contents: read\n    steps:\n", "      contents: read\n    steps:\n      - name: Pre\n        run: echo x\n\n")), /gitleaks: første steg må være actions\/checkout/],
     ["forsyningsporten står ikke først av portene i jobben",{ real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
     ["manifestet har ingen forsyningsport i en jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "dependency-check").job = null; delete gateOf(m, "dependency-check").ci; }), pins }, /ingen jobb med porten dependency-check/],
     ["installasjonssteget i forsyningsjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
