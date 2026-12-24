@@ -8,7 +8,7 @@ import { currentModelScope, runWithModelScope } from "./model-scope.ts";
 import { currentJobScope, runWithJobScope } from "./job-scope.ts";
 import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
-import { isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
+import { isFromNonMutatingCall, isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
 import { failureHealth } from "./failure-health.ts";
 import { credentialLiterals, guardTransport, redactFreeText } from "./credential-redaction.ts";
 import { REDACTION_WRITEBACK_REASON, carriesRedactionMarker, overwritesExistingContent } from "./overwrite-actions.ts";
@@ -1572,7 +1572,8 @@ export class ToolGateway {
       const mayRepeat = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition);
       // WP-SECFIX12 (R1): en 5xx på selve mutasjonen kan komme etter at leverandøren har utført den, så den er også ukjent utfall (`outcome_unknown:http_<status>`). Forlesinger og innlogging regnes ikke (`mutationServerErrorStatus`).
       const serverError = mayRepeat ? settle(() => mutationServerErrorStatus(err), null) : null;
-      const transportUnknown = mayRepeat && serverError === null && (nonError || settle(() => isIndeterminateTransportError(err), true));
+      // En feil fra en merket forlesing kan heller ikke ha utført mutasjonen når den er en transportfeil (tidsavbrudd, nullstilt forbindelse).
+      const transportUnknown = mayRepeat && serverError === null && !settle(() => isFromNonMutatingCall(err), false) && (nonError || settle(() => isIndeterminateTransportError(err), true));
       let message = raw;
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;

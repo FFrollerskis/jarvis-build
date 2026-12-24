@@ -2,7 +2,7 @@ import type { JsonValue } from "@jarvis/contracts";
 import { adoptCallSignal } from "../call-signal.ts";
 import { afterAcceptedMutation } from "../after-accepted-mutation.ts";
 import { OUTCOME_UNKNOWN_PREFIX, type ToolInvocationContext, type ToolTransport } from "../gateway.ts";
-import { isIndeterminateTransportError, transportErrorKind } from "../transport-errors.ts";
+import { isIndeterminateTransportError, transportErrorKind, withoutMutationEffect } from "../transport-errors.ts";
 import { encodePathSegment, guardedFetch } from "../url-safety.ts";
 import { settleUntil, type Params } from "./critical-ops.ts";
 import {
@@ -104,7 +104,8 @@ export class HomeAssistantCriticalTransport implements ToolTransport {
     const call = homeServiceCall(action, p);
     if (!op || call === null) throw new Error(`home_critical_unsupported_action:${action.slice(0, 40).replace(/[^A-Za-z0-9_]/g, "_")}`);
 
-    const before = await this.readEntity(entity, credential);
+    // WP-SECFIX12: forlesingen merkes - tjenestekallet er ikke sendt, så en feil her er ikke et ukjent utfall.
+    const before = await withoutMutationEffect(() => this.readEntity(entity, credential));
     if (before === null) throw new Error("home_target_not_found");
     // SAMME validator som gatewayens preflight (forsvar i dybden: transporten kan også nås uten gatewayen i et skript).
     const invalid = op.validate(before, p);

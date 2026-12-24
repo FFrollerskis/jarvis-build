@@ -119,8 +119,8 @@ export function isProvenPreSendTransportError(err: unknown): boolean {
 }
 
 /**
- * Kjører et kall som IKKE er selve mutasjonen (en forlesing før skrivingen, eller en ny lesing etter at leverandøren har avvist den) og merker en feil derfra, så en 5xx herfra ikke leses som «mutasjonen kan ha skjedd».
- * Feilen kastes videre uendret ellers. Lar den seg ikke merke (frosset objekt), er den umerket = konservativt (ukjent utfall).
+ * Kjører et kall som IKKE er selve mutasjonen (en forlesing før skrivingen, eller en ny lesing etter at leverandøren har avvist den) og merker en feil derfra, så den (5xx eller brutt forbindelse) ikke leses som
+ * «mutasjonen kan ha skjedd». Feilen kastes videre uendret ellers. Lar den seg ikke merke (frosset objekt), er den umerket = konservativt (ukjent utfall).
  */
 export async function withoutMutationEffect<T>(call: () => Promise<T>): Promise<T> {
   try {
@@ -150,9 +150,14 @@ export function vendorHttpStatus(err: unknown): number | null {
   return null;
 }
 
+/** Feilen (eller en årsak) er merket av `withoutMutationEffect`: den kom fra et kall som ikke kan ha utført mutasjonen. */
+export function isFromNonMutatingCall(err: unknown): boolean {
+  return nodesOf(err).some((node) => node.noMutationEffect === true);
+}
+
 /** 5xx på SELVE mutasjonen: leverandøren svarte, men kan ha utført den. `null` for forlesinger (`withoutMutationEffect`), innlogging/token (før sending) og alt utenfor 500-599. */
 export function mutationServerErrorStatus(err: unknown): number | null {
-  if (nodesOf(err).some((node) => node.noMutationEffect === true || CREDENTIAL_STEP_CODE.test(codeSegment(node)))) return null;
+  if (isFromNonMutatingCall(err) || nodesOf(err).some((node) => CREDENTIAL_STEP_CODE.test(codeSegment(node)))) return null;
   const status = vendorHttpStatus(err);
   return status !== null && status >= 500 && status <= 599 ? status : null;
 }

@@ -51,6 +51,9 @@ export class FakeHomeAssistant {
   holdServices = false;
   /** Antall lesinger etter `script/turn_on` som viser `on` (kjører) med den GAMLE `last_triggered` før markøren rykker frem og skriptet er ferdig. */
   scriptLagReads = 0;
+  /** WP-SECFIX12: lesing nr. `at` av denne entiteten får HTTP-status `status` (0 = forbindelsen rives uten svar); alle andre lesinger er normale. */
+  failStateRead: { entity: string; at: number; status: number } | null = null;
+  private stateReads = 0;
   private heldWaiters: Array<() => void> = [];
   private readonly pendingScripts = new Map<string, { reads: number; marker: string }>();
   /** WP-G2c fiks-runde 1: HTTP-`Date` i svarene er virkelig tid + dette (ms; negativt = HA-klokken går BAK). `null` = tjenerens egen `Date` (ekte tid). */
@@ -88,6 +91,8 @@ export class FakeHomeAssistant {
     this.dropNextService = false;
     this.releaseHeld();
     this.scriptLagReads = 0;
+    this.failStateRead = null;
+    this.stateReads = 0;
     this.pendingScripts.clear();
     this.requireAlarmCode = null;
     this.dateSkewMs = null;
@@ -182,6 +187,11 @@ export class FakeHomeAssistant {
 
     const stateMatch = /^\/api\/states\/([^/]+)$/.exec(url.pathname);
     if (req.method === "GET" && stateMatch) {
+      const fault = this.failStateRead;
+      if (fault !== null && fault.entity === decodeURIComponent(stateMatch[1]!) && (this.stateReads += 1) === fault.at) {
+        if (fault.status === 0) { req.socket.destroy(); return; }
+        return this.json(res, fault.status, { message: "unavailable" });
+      }
       const state = this.currentState(decodeURIComponent(stateMatch[1]!));
       return state ? this.json(res, 200, state) : this.json(res, 404, { message: "Entity not found." });
     }
