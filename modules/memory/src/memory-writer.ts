@@ -8,6 +8,7 @@ import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
 import { normalizeKeywords, type ExistingMemoryHint, type ExtractionAdapter, type ExtractionContext, type MemoryCandidate, type MemoryType } from "./extraction.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { compileMemoryProfile } from "./profile.ts";
+import { ownerSupport } from "./owner-support.ts";
 import { hasPgVector, similaritySql, upsertVector, vectorArg } from "./vectors.ts";
 
 export interface SourceRef {
@@ -114,6 +115,8 @@ export const MAX_OPEN_PROPOSALS = 100;
 const PROPOSAL_SOURCE_KINDS: ReadonlyArray<SourceRef["kind"]> = ["tool", "conversation"];
 /** Sammenligningsform for «samme innhold»: Unicode-normalisert, uten store bokstaver og overflødig luft. */
 const normalized = (text: string): string => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+/** WP-SECFIX5b: advisory-lås per (tenant, område, økt). Den serialiserer «lagre episoden» og «hev episoden til faktumets nivå», så den av de to som kommer sist alltid ser den andre. */
+const EPISODE_FLOOR_LOCK_SEED = 7340467;
 const PROPOSAL_MAX_CONTENT = 1000;
 const PROPOSAL_TYPES: readonly MemoryType[] = [
   "semantic", "episodic", "preference", "procedure", "relation", "project", "operational", "decision", "commitment"
@@ -166,9 +169,11 @@ export class MemoryWriter {
       // kan godkjenne. Uten bevis-lenke til eierens episode (den dekker ikke kandidaten).
       const flagged = candidate.quarantine_reason !== undefined && source.trust !== "untrusted";
       const applySource: SourceRef = flagged ? { ...source, ref: `${source.ref}${QUARANTINE_REF_SUFFIX}`, trust: "untrusted" } : source;
+      // WP-SECFIX5b: ytringens episode (også for en kandidat i karantene, uten bevis-lenke) får minst faktumets følsomhetsnivå.
+      const utterance = episodeId ? { utteranceEpisodeId: episodeId } : {};
       const meta = flagged
-        ? { observedAt, reason: candidate.quarantine_reason as string }
-        : { observedAt, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) };
+        ? { observedAt, ...utterance, reason: candidate.quarantine_reason as string }
+        : { observedAt, ...utterance, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) };
       try {
         if (candidate.op === "INVALIDATE") {
           if (source.trust !== "untrusted") {
@@ -217,22 +222,48 @@ export class MemoryWriter {
         [identity.tenant_id, space, identity.session_id, hash]
       );
       const found = (existing.rows[0] as { episode_id: string } | undefined)?.episode_id;
-      if (found) return found;
-      const id = `ep-${randomUUID()}`;
-      await client.query(
-        `INSERT INTO memory_episodes (episode_id, tenant_id, space, owner_person_id, session_id, channel, role, content, content_hash, observed_at, sensitivity, trust_level)
-         VALUES ($1, $2, $3, $4, $5, $6, 'user', $7, $8, $9, $10, $11)`,
-        [id, identity.tenant_id, space, identity.person_id, identity.session_id, channel, text, hash, observedAt, sensitivity, trust]
-      );
-      try {
-        const vector = await this.embeddings.embed(text);
-        await upsertVector(client, this.pool, { kind: "episode", id, tenantId: identity.tenant_id, space }, this.embeddings, vector);
-      } catch (err) {
-        console.error(JSON.stringify({ msg: "memory_embedding_failed", model: this.embeddings.model, episode_id: id, error: (err as Error).message.slice(0, 200) }));
+      const id = found ?? `ep-${randomUUID()}`;
+      if (!found) {
+        await client.query(
+          `INSERT INTO memory_episodes (episode_id, tenant_id, space, owner_person_id, session_id, channel, role, content, content_hash, observed_at, sensitivity, trust_level)
+           VALUES ($1, $2, $3, $4, $5, $6, 'user', $7, $8, $9, $10, $11)`,
+          [id, identity.tenant_id, space, identity.person_id, identity.session_id, channel, text, hash, observedAt, sensitivity, trust]
+        );
+        try {
+          const vector = await this.embeddings.embed(text);
+          await upsertVector(client, this.pool, { kind: "episode", id, tenantId: identity.tenant_id, space }, this.embeddings, vector);
+        } catch (err) {
+          console.error(JSON.stringify({ msg: "memory_embedding_failed", model: this.embeddings.model, episode_id: id, error: (err as Error).message.slice(0, 200) }));
+        }
+        await writeAudit(client, identity, { type: "memory.episode", payload: { episode_id: id, sensitivity } });
       }
-      await writeAudit(client, identity, { type: "memory.episode", payload: { episode_id: id, sensitivity } });
+      // WP-SECFIX5b: et `memory.propose`-faktum i samme økt kan være skrevet FØR episoden (uttrekket kjører parallelt med modellturen); episoden får da nivået her.
+      await this.lockEpisodeFloor(client, identity, space);
+      const facts = (await client.query(
+        `SELECT m.content, m.sensitivity FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
+          WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3 AND m.sensitivity <> 'normal' AND s.ref = ANY($4::text[])
+          ORDER BY m.updated_at DESC LIMIT 50`,
+        [identity.tenant_id, space, identity.person_id, [`memory.propose:${identity.session_id}`, `memory.propose.owner:${identity.session_id}`]]
+      )).rows as Array<{ content: string; sensitivity: ItemSensitivity }>;
+      const said = ownerSupport(text);
+      const floor = facts.filter((f) => said.supports(f.content)).reduce<ItemSensitivity>((level, f) => stricterItemSensitivity(level, f.sensitivity), "normal");
+      await this.raiseEpisodes(client, identity, space, [id], floor);
       return id;
     });
+  }
+
+  private async lockEpisodeFloor(client: pg.PoolClient, identity: IdentityContext, space: MemorySpace): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", [`${identity.tenant_id}|${space}|${identity.session_id}`, EPISODE_FLOOR_LOCK_SEED]);
+  }
+
+  /** WP-SECFIX5b: hever (senker ALDRI) følsomheten på episodene til `level`, med revisjonsrad uten innhold. Ingen lesing: bare oppdatering. */
+  private async raiseEpisodes(client: pg.PoolClient, identity: IdentityContext, space: MemorySpace, ids: string[], level: ItemSensitivity): Promise<void> {
+    if (level === "normal" || ids.length === 0) return;
+    const raised = await client.query(
+      "UPDATE memory_episodes SET sensitivity = $2 WHERE episode_id = ANY($1::text[]) AND tenant_id = $3 AND space = $4 AND sensitivity <> 'special' AND sensitivity <> $2",
+      [ids, level, identity.tenant_id, space]
+    );
+    if ((raised.rowCount ?? 0) > 0) await writeAudit(client, identity, { type: "memory.episode_floor", payload: { episode_ids: ids, sensitivity: level } });
   }
 
   /** D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer det aktive minnet for (type, subject). Null når ingen finnes. */
@@ -310,11 +341,11 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     candidate: MemoryCandidate,
-    meta: { observedAt?: string; evidenceEpisodeId?: string; reason?: string } = {}
+    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string } = {}
   ): Promise<ApplyOutcome> {
     const space = candidate.space;
     let raisedToSpecial = false;
-    const outcome = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client): Promise<ApplyOutcome> => {
+    const write = async (client: pg.PoolClient): Promise<ApplyOutcome> => {
       const sourceId = await this.ensureSource(client, identity.tenant_id, source);
       const observedAt = candidate.observed_at ?? meta.observedAt ?? new Date().toISOString();
 
@@ -525,6 +556,26 @@ export class MemoryWriter {
         payload: { memory_item_id: row.memory_item_id, version: newVersion, status: newStatus, previous_source_id: row.source_id }
       });
       return { op: "UPDATE", memory_item_id: row.memory_item_id, version: newVersion, conflict } as const;
+    };
+    const outcome = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client): Promise<ApplyOutcome> => {
+      const written = await write(client);
+      // WP-SECFIX5b: episoden av samme ytring får minst faktumets nivå (i SAMME transaksjon), så ordene ikke går til en skymodell etter at faktumet er glemt. Uttrekket oppgir episoden; `memory.propose` finner øktens
+      // episoder som støtter innholdet.
+      const proposed = source.kind === "tool" && source.ref.startsWith("memory.propose");
+      if (written.memory_item_id === "" || (meta.utteranceEpisodeId === undefined && !proposed)) return written;
+      const fact = (await client.query("SELECT sensitivity FROM memory_items WHERE memory_item_id = $1 AND tenant_id = $2", [written.memory_item_id, identity.tenant_id])).rows[0] as { sensitivity: ItemSensitivity } | undefined;
+      if (fact === undefined || fact.sensitivity === "normal") return written;
+      await this.lockEpisodeFloor(client, identity, space);
+      const ids = meta.utteranceEpisodeId === undefined ? [] : [meta.utteranceEpisodeId];
+      if (proposed) {
+        const recent = (await client.query(
+          "SELECT episode_id, content FROM memory_episodes WHERE tenant_id = $1 AND space = $2 AND session_id = $3 ORDER BY observed_at DESC LIMIT 50",
+          [identity.tenant_id, space, identity.session_id]
+        )).rows as Array<{ episode_id: string; content: string }>;
+        ids.push(...recent.filter((e) => ownerSupport(e.content).supports(candidate.content)).map((e) => e.episode_id));
+      }
+      await this.raiseEpisodes(client, identity, space, ids, fact.sensitivity);
+      return written;
     });
     // En gjentakelse som hever raden til `special` tar den ut av profilen; uten dette står teksten der til neste kompilering (NOOP utløser ingen).
     if (raisedToSpecial) await this.recompileProfile(identity.tenant_id, space);
