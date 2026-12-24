@@ -125,11 +125,13 @@ else
   fi
 fi
 
-# C11: tabeller UTEN rad-nivå-sikkerhet må være nøyaktig de dokumenterte globale (RLS_EXEMPT i modules/core/test/remediation-2-schema-invariants.test.ts)
-EXPECTED_NO_RLS="capabilities,evolution_change_ledger,github_rate_limit_state,owner_control_state,scheduler_state,schema_migrations,self_modification_requests,situation_domain_pauses,telegram_poll_state"
+# C11: tabeller UTEN rad-nivå-sikkerhet må være nøyaktig de dokumenterte GLOBAL-/PLATFORM-tabellene (RLS_EXEMPT i modules/core/test/remediation-2-schema-invariants.test.ts). Den samme testfilen kjører
+# porten sin egen spørring mot et fullt migrert skjema og krever EKSAKT denne strengen, så listen kan ikke drive fra skjemaet (platform_*: migrasjon 172/173, privilegier er isolasjonen der).
+EXPECTED_NO_RLS="capabilities,evolution_change_ledger,github_rate_limit_state,owner_control_state,platform_rotation_policy,platform_secret_audit,platform_secret_registry,scheduler_state,schema_migrations,self_modification_requests,situation_domain_pauses,telegram_poll_state"
 norls="$(psqlq "SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND NOT relrowsecurity")"
+norls_commas="${EXPECTED_NO_RLS//[^,]/}"
 if [ -z "$(psqlq 'SELECT 1')" ]; then record C11_rls_tables UNKNOWN "fikk ikke kontakt med databasen"
-elif [ "$norls" = "$EXPECTED_NO_RLS" ]; then record C11_rls_tables PASS "kun de 9 dokumenterte globale tabellene mangler RLS"
+elif [ "$norls" = "$EXPECTED_NO_RLS" ]; then record C11_rls_tables PASS "kun de $(( ${#norls_commas} + 1 )) dokumenterte globale tabellene mangler RLS"
 else record C11_rls_tables FAIL "avvik fra dokumenterte globale tabeller. Funnet: ${norls:-ingen} | Forventet: $EXPECTED_NO_RLS"; fi
 
 # C12: containerherding (api/worker): ikke root, read-only rotfs, cap_drop ALL
