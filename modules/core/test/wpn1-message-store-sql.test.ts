@@ -62,13 +62,27 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
     }
   });
 
-  it("history(): SQL-teksten er ENESTE avvik fra main (kolonnene restricted, tainted, taint_sources og spoken er med) - dokumentert forskjell som krever migrasjon 140 og 304 (WP-SECFIX5); WHERE/ORDER BY/LIMIT er uendret", async () => {
+  const sel = (l: Array<{ text: string }>): string => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
+
+  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources og spoken (migrasjon 140 og 304) og den ene grensebetingelsen for «ny samtale» (migrasjon 314); ORDER BY/LIMIT og parametrene er uendret", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20);
     await new MainMessageStore(b.pool).history(identity, 20);
-    const sel = (l: Array<{ text: string }>) => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken FROM"));
+    const boundary = " AND (created_at, message_id) > ALL (SELECT b.created_at, b.message_id FROM messages b WHERE b.session_id = $1 AND b.context_reset ORDER BY b.created_at DESC, b.message_id DESC LIMIT 1)";
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken FROM").replace("WHERE session_id = $1", `WHERE session_id = $1${boundary}`));
     expect(a.log.map((l) => l.params)).toEqual(b.log.map((l) => l.params)); // parametrene er like
+  });
+
+  it("history({ acrossReset: true }) (kun låser): uten grensebetingelsen og med kolonnen context_reset, dobbelt vindu; uten valget aldri", async () => {
+    const a = recorder();
+    const b = recorder();
+    await new MessageStore(a.pool).history(identity, 20, { acrossReset: true });
+    await new MainMessageStore(b.pool).history(identity, 20);
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
+    expect(a.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 40]);
+    const c = recorder();
+    await new MessageStore(c.pool).history(identity, 20, { acrossReset: false });
+    expect(sel(c.log)).toContain("> ALL (SELECT");
   });
 });

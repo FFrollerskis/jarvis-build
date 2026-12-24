@@ -36,7 +36,8 @@
       "002_sessions_events.sql",
       "073_operational_retention.sql",
       "140_messages_restricted.sql",
-      "304_messages_provenance.sql"
+      "304_messages_provenance.sql",
+      "314_messages_context_reset.sql"
     ],
     "services": [],
     "files": []

@@ -21,6 +21,11 @@ export type FastIntent =
   | { kind: "create_task"; goal: string }
   | { kind: "cancel_task"; task_id: string }
   | { kind: "help" }
+  /**
+   * WP-SECFIX5b: eierens «ny samtale» (kontekstgrense). Eksakt, forankret kommando - aldri midt i en setning og aldri som spørsmål. Treffet alene gjør ingenting: samtalemotoren setter grensen KUN for tekst eieren
+   * selv har skrevet (ikke tale, bakgrunnsjobb eller en annen person), og ingen verktøy kan utføre den.
+   */
+  | { kind: "new_conversation" }
   /** Stedsbevisst: rommet kommer fra identitetskonteksten (site_id/room_id), aldri fra teksten alene. */
   | { kind: "home_light"; on: boolean };
 
@@ -51,6 +56,7 @@ const PATTERNS: Array<[RegExp, (m: RegExpMatchArray) => FastIntent]> = [
   [/^opprett\s+jobb:?\s+(.+)$/i, (m) => ({ kind: "create_task", goal: (m[1] as string).trim() })],
   [/^avbryt\s+jobb\s+(\S+)\s*$/i, (m) => ({ kind: "cancel_task", task_id: m[1] as string })],
   [/^(hjelp|help)\s*$/i, () => ({ kind: "help" })],
+  [/^(?:ny samtale|start på nytt|nullstill samtalen|new conversation)\s*[.!]*\s*$/i, () => ({ kind: "new_conversation" })],
   [/^(?:skru|slå) (på|av) lyset(?: her)?\s*$/i, (m) => ({ kind: "home_light", on: (m[1] as string).toLowerCase() === "på" })]
 ];
 
