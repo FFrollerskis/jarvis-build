@@ -667,6 +667,42 @@ export function scanSecretSpans(input: string, options: SecretScanOptions = {}):
   return out;
 }
 
+/** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. */
+const CARD_WRITTEN = /^(?:\d{13,19}|(?:\d{4}[ -]){3,4}\d{1,4}|\d{4}[ -](?:\d{6}[ -]\d{4,5}|\d{4}[ -]\d{5}))$/;
+const DIGIT_RUN = /\b\d+\b/g;
+/** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet. */
+const SEQUENCE_GOES_ON = /^[ .,:/-]\d/;
+
+/**
+ * Kortnumre skrevet slik kort skrives, lett etter fra HVERT sifferløp som starter før `startBefore`. `CARD_RE` tar det lengste treffet fra hvert startpunkt og går forbi alt i det når Luhn ikke går opp, så et ekte kort etter (eller i
+ * forlengelsen av) et annet tall blir ikke prøvd. Fra hvert startpunkt brukes det lengste nummeret som er skrevet som et kort og består Luhn; et som starter inne i et allerede funnet, må dessuten stå sist i tallrekken (ellers er det et
+ * utsnitt av en lengre rekke, f.eks. kortet pluss et årstall). For tekst rundt et annet funn (gatewayens redigering); skanningen av hele teksten er uendret.
+ */
+export function scanWrittenCards(input: string, startBefore = input.length): SecretSpan[] {
+  const runs = [...input.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
+  const order = KIND_ORDER.get("card_number") as number;
+  const out: SecretSpan[] = [];
+  let covered = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const { start } = runs[i] as (typeof runs)[number];
+    if (start >= startBefore) break;
+    let digits = "";
+    let found = -1;
+    for (let j = i; j < runs.length; j += 1) {
+      const run = runs[j] as (typeof runs)[number];
+      // Gruppene i ett nummer står med nøyaktig ett mellomrom eller én bindestrek imellom.
+      if (j > i && !(run.start === (runs[j - 1] as (typeof runs)[number]).end + 1 && " -".includes(input.charAt(run.start - 1)))) break;
+      digits += run.digits;
+      if (digits.length > 19) break;
+      if (digits.length >= 13 && CARD_WRITTEN.test(input.slice(start, run.end)) && luhnValid(digits)) found = run.end;
+    }
+    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(input.slice(found, found + 2)))) continue;
+    covered = Math.max(covered, found);
+    out.push({ start, end: found, kind: "card_number", order });
+  }
+  return out;
+}
+
 /** Slår sammen overlappende spenn (samme type også når de bare tangerer) og beholder typen med høyest prioritet. */
 export function mergeSecretSpans(spans: readonly SecretSpan[]): SecretSpan[] {
   const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order);

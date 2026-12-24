@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { scanForSecrets } from "../src/services/secret-scan.ts";
+import { scanForSecrets, scanWrittenCards } from "../src/services/secret-scan.ts";
 import { bestCpuMs } from "./support/scaling.ts";
 
 /**
@@ -24,6 +24,8 @@ describe("skanningen vokser lineært med lengden", () => {
     ["kodeord bak æøå-grenser", (n) => scanForSecrets(repeat("pinkodeå", n)), 20_000],
     ["kodeord med mange mulige skiller", (n) => scanForSecrets(`pinkode${repeat("er", n)}`), 20_000],
     ["mange kodeordkandidater uten siffer", (n) => scanForSecrets(repeat("pin:", n)), 20_000],
+    ["korte sifferløp i rekke (kort fra hvert startpunkt)", (n) => scanWrittenCards(repeat("1 ", n)), 40_000],
+    ["firergrupper i rekke (kort fra hvert startpunkt)", (n) => scanWrittenCards(repeat("4111 ", n)), 40_000],
     ["søsken med mange nøkkeloverskrifter uten slutt", (n) => scanStructuredForSecrets({ subject: "x", body_text: repeat(`${PEM_HEADER}\n`, n) }), 50_000],
     ["søsken med mange delte nøkkeloverskrifter uten slutt", (n) => scanStructuredForSecrets({ subject: "x", body_text: repeat(`${SPREAD_HEADER}\n`, n) }), 60_000]
   ];
@@ -83,6 +85,11 @@ describe("uttalte koder: samme treff som før", () => {
     ["xåpinkode er 4821", `xåpinkode er ${CODE}`],
     ["apinkodeåpinkode er 4821", `apinkodeåpinkode er ${CODE}`],
     ["pinkodeå: abcd, bankid-kode 9 er ikke noe, bankidkode er 1234", `pinkodeå: abcd, bankid-kode 9 er ikke noe, bankidkode er ${CODE}`],
+    // Nøkkelord inne i hverandres verdi: et forsøk uten siffer i verdien hopper ikke over neste nøkkelord.
+    ["pin: pinkode: 1234", `pin: pinkode: ${CODE}`],
+    ["bankidkode er pin: 4321", `bankidkode er pin: ${CODE}`],
+    ["engangskode er pinkode er 4821", `engangskode er pinkode er ${CODE}`],
+    ["pin: pin: 4321", `pin: pin: ${CODE}`],
     [`pin: ${"a".repeat(3)} pin: ${"b".repeat(3)}4`, `pin: ${"a".repeat(3)} pin: ${CODE}`]
   ])("%s", (text, expected) => {
     expect(redacted(text)).toBe(expected);

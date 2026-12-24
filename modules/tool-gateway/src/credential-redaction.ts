@@ -1,5 +1,5 @@
 import type { JsonValue } from "@jarvis/contracts";
-import { applySecretSpans, scanSecretSpans, type SecretSpan } from "@jarvis/core";
+import { applySecretSpans, scanSecretSpans, scanWrittenCards, type SecretSpan } from "@jarvis/core";
 import type { ToolTransport } from "./gateway.ts";
 import { settle } from "./thrown-text.ts";
 
@@ -216,27 +216,41 @@ function keptSpan(text: string, span: SecretSpan): boolean {
   return looksLikeSecret(text.slice(span.start, span.end));
 }
 
-/** Et kortnummer skrevet i grupper kan fortsette etter verdien et funn tok: så langt leses det videre (19 sifre med skilletegn). */
+/** Et kortnummer skrevet i grupper kan fortsette etter verdien et funn tok: så langt forbi verdiens slutt leses det etter et (det lengste med skilletegn er 23 tegn). */
 const FORM_SCAN_AHEAD = 40;
 
-/**
- * Funn som ikke er navnebaserte (kortnummer, koder …) og starter inne i et annet funn. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av det første funnet, så de søkes fra verdiens start for seg.
- */
-function formFindings(text: string, span: SecretSpan): SecretSpan[] {
-  const window = text.slice(span.start, span.end + FORM_SCAN_AHEAD);
-  return scanSecretSpans(window)
-    .filter((found) => !HEURISTIC_KINDS.includes(found.kind) && found.start < span.end - span.start)
+/** Funnene i `source` som ikke er navnebaserte og starter før `before`. */
+function formsIn(source: string, before: number): SecretSpan[] {
+  return scanSecretSpans(source)
+    .filter((found) => !HEURISTIC_KINDS.includes(found.kind) && found.start < before)
     // Kortmønsteret kan ta med mellomrommet etter siste siffer; det hører ikke til funnet.
-    .map((found) => ({ ...found, start: span.start + found.start, end: span.start + window.slice(0, found.end).trimEnd().length }));
+    .map((found) => ({ ...found, end: source.slice(0, found.end).trimEnd().length }));
+}
+
+/**
+ * Funn som ikke er navnebaserte (kortnummer, koder …) og hører til et annet funn: `inside` starter i verdien, `after` er kortnumre rett etter den. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av det første
+ * funnet. Forbi verdien følger et kortnummer bare når det er skrevet som et kort (`scanWrittenCards`): kortmønsteret syr ellers sammen verdien med en dato, et klokkeslett eller et annet tall etter den, og teksten ødelegges.
+ */
+function formFindings(text: string, span: SecretSpan): { inside: SecretSpan[]; after: SecretSpan[] } {
+  const length = span.end - span.start;
+  const seen = formsIn(text.slice(span.start, span.end + FORM_SCAN_AHEAD), length);
+  const kept = seen.filter((found) => found.kind !== "card_number" || found.end <= length);
+  // Et forkastet, sydd nummer kan skjule et som står i verdien alene: da skannes verdien for seg.
+  const alone = kept.length === seen.length ? [] : formsIn(text.slice(span.start, span.end), length);
+  // Vinduet er dobbelt så langt som det søkes, så et langt tall ikke klippes til noe som ser ut som et kort.
+  const cards = scanWrittenCards(text.slice(span.start, span.end + 2 * FORM_SCAN_AHEAD), length + FORM_SCAN_AHEAD);
+  const moved = (found: SecretSpan): SecretSpan => ({ ...found, start: span.start + found.start, end: span.start + found.end });
+  return { inside: [...kept, ...alone, ...cards.filter((card) => card.start < length)].map(moved), after: cards.filter((card) => card.start >= length).map(moved) };
 }
 
 /**
  * Formbaserte funn som starter i et funn tas alltid med: funnet stopper ved første blank, så et gruppert kortnummer fortsetter etter det (overlapp slås sammen). Et navnefunn som ikke ser ut som en hemmelighet forkastes,
- * men ikke når det dekker et slikt funn: da beholdes hele verdien.
+ * men ikke når det dekker et slikt funn: da beholdes hele verdien. Et kortnummer etter verdien redigeres for seg og holder ikke på navnefunnet.
  */
 function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
-  const forms = formFindings(text, span);
-  return forms.length > 0 || keptSpan(text, span) ? [span, ...forms] : [];
+  const { inside, after } = formFindings(text, span);
+  const own = inside.length > 0 || keptSpan(text, span) ? [span, ...inside] : [];
+  return [...own, ...after];
 }
 
 function redactText(text: string): string {
