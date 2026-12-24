@@ -55,8 +55,10 @@ describe("A: kildevakt - eier-porten kan ikke glippe ut av rutene eller ut av ma
     expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
     expect(MAIN).toMatch(/ownerGate: ownerPredicate\(ownerAuthority\),/);
     expect(MAIN).toMatch(/import \{ createControlCenterRegistry, ownerPredicate, registerControlCenters \} from "\.\/control-center\/register\.ts";/);
-    // WP-SECFIX6 (R10): den TREDJE forekomsten er `TaskService`-lesingen (`mayReadAllTasks`): samme predikat, samme authority, ingen egen sammenligning. Antallet er fortsatt pinnet (en fjerde feller vakten).
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(3);
+    // WP-SECFIX6 (R10): den TREDJE forekomsten er `TaskService`-lesingen (`mayReadAllTasks`): samme predikat, samme authority, ingen egen sammenligning. WP-VIS1: den FJERDE er `isCostOwner` (kostbeløp i chat og
+    // jobber kun til eieren). Antallet er fortsatt pinnet (en femte feller vakten).
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
+    expect(MAIN).toMatch(/const isCostOwner = ownerPredicate\(ownerAuthority\);/);
     expect(MAIN).toMatch(/new TaskService\(pool, queue, policy, \{[^\n]*mayReadAllTasks: ownerPredicate\(ownerAuthority\) \}\)/);
     expect(MAIN).toMatch(/buildOidcWiring\(\{[^}]*ownerGate: ownerPredicate\(ownerAuthority\)/);
   });

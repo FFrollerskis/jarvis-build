@@ -391,6 +391,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   }), 30_000).unref();
   // Gjennomgang av PR #316 (M-2): ÉN eier-autoritetskonfigurasjon, delt av Policy Gateway og kontrollsentrene (eier-porten og Authority Center), så de aldri kan være uenige om hvem eieren er.
   const ownerAuthority: AuthorityConfig = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
+  // WP-VIS1: kostbeløp (budsjettstopp og dagstaksmerknad, i chat og jobber) vises kun eieren - samme predikat og authority som ellers.
+  const isCostOwner = ownerPredicate(ownerAuthority);
   // WP-K (D-471, JARVIS-053): varig policy-journal (AV som standard; `JARVIS_POLICY_AUDIT_SINK=db` skriver hver avgjørelse til `policy_decisions`). En sink-feil kan aldri endre en avgjørelse (telt og vist i
   // Autoritet-senteret); uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før (byte-identisk oppførsel).
   const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
@@ -1485,6 +1487,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       gateway,
       toolTurnRoute: jobToolTurnRoute,
       toolTurnDayCap: jobToolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+      isOwnerTask: (task) => isCostOwner(jobIdentityFor(ownerIdentity, task.contract)),
       tools: {
         all: modelToolSurface,
         // D-351: 4000 → 20_000 (se mesh-bridge.ts sitt filhode for host-målt begrunnelse).
@@ -1557,6 +1560,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     trace,
     toolTurnRoute,
     toolTurnDayCap: toolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+    isOwnerIdentity: isCostOwner,
     chatCandidates,
     // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = motoren er identisk med main (kolonnen settes aldri, merker i historikken ignoreres).
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),

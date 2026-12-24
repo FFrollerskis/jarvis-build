@@ -5,7 +5,7 @@ import { ContextBuilder, MessageStore } from "@jarvis/core";
 import { MemoryTraceSink, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
 import { ConversationEngine } from "../src/conversation.ts";
-import { DEFAULT_TOOL_TURN_DAILY_CAP_ORE, parseDailyCapOre } from "../src/tool-turn-route.ts";
+import { DEFAULT_TOOL_TURN_DAILY_CAP_ORE, parseDailyCapOre, stripSystemNotes } from "../src/tool-turn-route.ts";
 
 /**
  * D-432: dagstak for verktøyturer til sky. Over taket (eller når kostnaden ikke kan leses) går verktøyturen lokalt, og svaret SIER det.
@@ -17,7 +17,11 @@ const LIMITS = { max_tools_per_round: 8, max_schema_tokens: 1500, max_rounds: 4,
 const def = (name: string) => ({ name, description: name, input_schema: { type: "object", properties: {}, additionalProperties: false } });
 const route = { provider: "anthropic", model: "claude-sonnet-5-5" };
 
-function build(opts: { tools: string[]; captured: CompleteInput[]; tokens?: string[]; dayCap?: { cap_ore: number; spentToday(t: string): Promise<number> } | null }): ConversationEngine {
+/** Eier-predikatet som `main.ts` gir motoren; standard i disse testene: p1 er eieren. */
+const isOwnerP1 = (who: IdentityContext): boolean => who.person_id === "p1";
+
+function build(opts: { tools: string[]; captured: CompleteInput[]; tokens?: string[]; dayCap?: { cap_ore: number; spentToday(t: string): Promise<number> } | null; isOwnerIdentity?: ((who: IdentityContext) => boolean) | null }): ConversationEngine {
+  const isOwnerIdentity = opts.isOwnerIdentity === undefined ? isOwnerP1 : opts.isOwnerIdentity;
   const gateway = {
     complete: async () => ({ text: "x", usage: { input_tokens: 1, output_tokens: 1 }, provider: "gemma_local", model: "m" }),
     stream: async () => ({ text: "x", usage: { input_tokens: 1, output_tokens: 1 }, provider: "gemma_local", model: "m" }),
@@ -31,6 +35,7 @@ function build(opts: { tools: string[]; captured: CompleteInput[]; tokens?: stri
     tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
     toolTurnRoute: route,
     ...(opts.dayCap !== undefined ? { toolTurnDayCap: opts.dayCap } : {}),
+    ...(isOwnerIdentity !== null ? { isOwnerIdentity } : {}),
     tools: {
       definitions: opts.tools.map(def),
       executorFor: () => ({ execute: async () => { throw new Error("ikke brukt"); } }) as unknown as ToolExecutor,
@@ -61,6 +66,18 @@ describe("D-432: dagstak for verktøyturer til sky", () => {
     expect(result.reply).toContain("svar");
     expect(result.reply).toContain("Dagstaket for sky på 30 kr er nådd i dag");
     expect(tokens.join("")).toContain("Dagstaket for sky");
+  });
+
+  it("beløpet i merknaden er eierens: andre (og en motor uten eier-predikat) får samme merknad uten beløp, og den fjernes fortsatt som systemmerknad", async () => {
+    const note = "(Dagstaket for sky er nådd i dag, så dette svaret kom fra den lokale modellen. Taket nullstilles i morgen.)";
+    const member: IdentityContext = { ...identity, person_id: "p2" };
+    for (const [label, who, isOwnerIdentity] of [["medlem", member, isOwnerP1], ["uten predikat", identity, null]] as const) {
+      const engine = build({ tools: ["calendar__read_events"], captured: [], dayCap: { cap_ore: 3000, spentToday: async () => 3000 }, isOwnerIdentity });
+      const result = await engine.handle(who, ASK);
+      expect(result.reply, label).toBe(`svar\n\n${note}`);
+      expect(result.reply, label).not.toMatch(/\d/);
+      expect(stripSystemNotes(result.reply), label).toBe("svar");
+    }
   });
 
   it("kostnaden kan ikke leses → feiler lukket (lokalt) med merknad, aldri ubegrenset sky", async () => {

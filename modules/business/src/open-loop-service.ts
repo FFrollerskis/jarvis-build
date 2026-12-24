@@ -717,13 +717,13 @@ export class OpenLoopService {
    */
   async detectUnexpectedSpend(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceSpendRecordAnomaly(tenantId, memorySpace, "UNEXPECTED_SPEND", "finance_spend_unexpected", "high",
-      (row) => `Utgift på ${formatMoney(row.amount_ore, row.currency)} (${row.category}) skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert`,
+      (row) => `Utgift${sharedAmountText(row)} (${row.category}) skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert`,
       (row) => `Gjennomgå uventet utgift ${row.spend_record_id}`);
   }
 
   async detectSpendAmountDeviation(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceSpendRecordAnomaly(tenantId, memorySpace, "AMOUNT_DEVIATION", "finance_spend_amount_deviation", "normal",
-      (row) => `Utgift på ${formatMoney(row.amount_ore, row.currency)} (${row.category}) avviker fra tilknyttet forpliktelses forventede beløp utover toleransen`,
+      (row) => `Utgift${sharedAmountText(row)} (${row.category}) avviker fra tilknyttet forpliktelses forventede beløp utover toleransen`,
       (row) => `Undersøk beløpsavvik for utgift ${row.spend_record_id}`);
   }
 
@@ -744,7 +744,7 @@ export class OpenLoopService {
       // disposisjon som en forpliktelse/anskaffelse) - loopen opprettes derfor
       // UTEN eier (samme "ingen gjettet eier"-prinsipp som resten av Q-26-grensen).
       const { rows } = await client.query(
-        `SELECT spend_record_id, campaign_id, amount_ore, currency, category
+        `SELECT spend_record_id, source_family, campaign_id, amount_ore, currency, category
          FROM finance_spend_records WHERE tenant_id = $1 AND memory_space_id = $2 AND anomaly_flags @> $3::jsonb`,
         [tenantId, memorySpace, JSON.stringify([flag])]
       );
@@ -770,13 +770,17 @@ export class OpenLoopService {
 
   async detectMissingRecurringCharges(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceCommitmentAnomaly(tenantId, memorySpace, "MISSING_EXPECTED_SPEND", "finance_recurring_charge_missing", "high",
-      (row) => `Forpliktelse "${row.description}" til ${row.vendor_name} (${formatMoney(row.expected_amount_ore, row.currency)}) har uteblitt lenger enn forventet belastningsvindu`,
+      (row) => row.ai_linked
+        ? "En forpliktelse har uteblitt lenger enn forventet belastningsvindu"
+        : `Forpliktelse "${row.description}" til ${row.vendor_name} (${formatMoney(row.expected_amount_ore, row.currency)}) har uteblitt lenger enn forventet belastningsvindu`,
       (row) => `Undersøk uteblitt belastning for forpliktelse ${row.commitment_id}`);
   }
 
   async detectDuplicateRecurringCharges(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceCommitmentAnomaly(tenantId, memorySpace, "DUPLICATE_RECURRING_CHARGE", "finance_recurring_charge_duplicate", "high",
-      (row) => `Forpliktelse "${row.description}" til ${row.vendor_name} har flere koblede utgifter innenfor samme kadanse-periode - mulig dobbelbelastning`,
+      (row) => row.ai_linked
+        ? "En forpliktelse har flere koblede utgifter innenfor samme kadanse-periode - mulig dobbelbelastning"
+        : `Forpliktelse "${row.description}" til ${row.vendor_name} har flere koblede utgifter innenfor samme kadanse-periode - mulig dobbelbelastning`,
       (row) => `Undersøk mulig dobbelbelastning for forpliktelse ${row.commitment_id}`);
   }
 
@@ -786,7 +790,9 @@ export class OpenLoopService {
   ): Promise<SweepResult> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT commitment_id, vendor_name, description, expected_amount_ore, currency, owner_person_id
+        `SELECT commitment_id, vendor_name, description, expected_amount_ore, currency, owner_person_id,
+           (source_mapping->>'source_model_or_service' IS NOT NULL OR EXISTS (SELECT 1 FROM finance_spend_records r
+              WHERE r.tenant_id = finance_recurring_commitments.tenant_id AND r.recurring_commitment_id = finance_recurring_commitments.commitment_id AND r.source_family = 'model_cost')) AS ai_linked
          FROM finance_recurring_commitments WHERE tenant_id = $1 AND memory_space_id = $2 AND anomaly_flags @> $3::jsonb`,
         [tenantId, memorySpace, JSON.stringify([flag])]
       );
@@ -819,7 +825,9 @@ export class OpenLoopService {
    */
   async detectMissingProcurementFulfillment(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceProcurementAnomaly(tenantId, memorySpace, "MISSING_EXPECTED_SPEND", "finance_procurement_missing", "high",
-      (row) => `Anskaffelse "${row.description}" fra ${row.vendor_name} (${formatMoney(row.expected_amount_ore, row.currency)}, forventet ${row.expected_date}) er uteblitt utover det forventede vinduet`,
+      (row) => row.ai_linked
+        ? "En anskaffelse er uteblitt utover det forventede vinduet"
+        : `Anskaffelse "${row.description}" fra ${row.vendor_name} (${formatMoney(row.expected_amount_ore, row.currency)}, forventet ${row.expected_date}) er uteblitt utover det forventede vinduet`,
       (row) => `Undersøk uteblitt anskaffelse ${row.procurement_item_id}`);
   }
 
@@ -829,7 +837,9 @@ export class OpenLoopService {
   ): Promise<SweepResult> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT procurement_item_id, vendor_name, description, expected_amount_ore, currency, expected_date, owner_person_id
+        `SELECT procurement_item_id, vendor_name, description, expected_amount_ore, currency, expected_date, owner_person_id,
+           EXISTS (SELECT 1 FROM finance_spend_records r
+              WHERE r.tenant_id = finance_procurement_items.tenant_id AND r.procurement_item_id = finance_procurement_items.procurement_item_id AND r.source_family = 'model_cost') AS ai_linked
          FROM finance_procurement_items WHERE tenant_id = $1 AND memory_space_id = $2 AND anomaly_flags @> $3::jsonb`,
         [tenantId, memorySpace, JSON.stringify([flag])]
       );
@@ -1292,10 +1302,19 @@ interface SpendAnomalyRow {
 /** UA-6 Finance & Spend Integrity Gateway Slice 2 (039_finance_spend_integrity.sql). */
 interface SpendRecordAnomalyRow {
   spend_record_id: string;
+  source_family: string;
   campaign_id: string | null;
   amount_ore: string;
   currency: string;
   category: string;
+}
+
+/**
+ * WP-VIS1: løkkene er tenantens delte data (de vises også for medlemmer, i situasjoner og briefer). AI-leverandørkost er eierens, så beløpet står kun for en markedsføringspost
+ * (fail-closed for enhver annen kildefamilie). Eieren leser beløpet med `get_spend_record`.
+ */
+function sharedAmountText(row: SpendRecordAnomalyRow): string {
+  return row.source_family === "marketing" ? ` på ${formatMoney(row.amount_ore, row.currency)}` : "";
 }
 
 interface CommitmentAnomalyRow {
@@ -1305,6 +1324,8 @@ interface CommitmentAnomalyRow {
   expected_amount_ore: string;
   currency: string;
   owner_person_id: string | null;
+  /** WP-VIS1: koblet til AI-kost (mapping mot modell/tjeneste eller en `model_cost`-post): teksten har da verken beløp, leverandør eller beskrivelse. */
+  ai_linked: boolean;
 }
 
 /** UA-6 closeout (D-115, 044_finance_procurement_openloop.sql). */
@@ -1316,6 +1337,8 @@ interface ProcurementAnomalyRow {
   currency: string;
   expected_date: string;
   owner_person_id: string | null;
+  /** WP-VIS1: se `CommitmentAnomalyRow.ai_linked`. */
+  ai_linked: boolean;
 }
 
 interface UpsertOpenLoopInput {

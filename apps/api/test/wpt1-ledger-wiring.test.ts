@@ -32,8 +32,8 @@ describe("main.ts: konfigurasjon, rute og jobb", () => {
     // WP-MC1a: to forbrukere av det SAMME predikatet (se `e1-review-m3-owner-gate`); ledger-rutene bruker server-portens `ownerGate`, aldri en egen.
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
     expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
-    // WP-SECFIX6 (R10): den tredje forekomsten er `TaskService`-lesingen (`mayReadAllTasks`), ikke en port for rutene; `ownerGate:` er fortsatt nøyaktig to (se over).
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(3);
+    // WP-SECFIX6 (R10): den tredje forekomsten er `TaskService`-lesingen (`mayReadAllTasks`), ikke en port for rutene; WP-VIS1: den fjerde er `isCostOwner` (kostbeløp til eieren); `ownerGate:` er fortsatt nøyaktig to (se over).
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
   });
 
   it("den daglige jobben er registrert KUN inne i `if (toolLedgerConfig.enabled)`, via failOnSweepFailures med samleren sendt inn, og med eget jobbnavn", () => {

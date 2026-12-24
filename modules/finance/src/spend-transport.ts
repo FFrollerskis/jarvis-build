@@ -26,7 +26,7 @@ export class SpendTransport implements ToolTransport {
   private async dispatch(action: string, parameters: Record<string, JsonValue>, ownerCaller: boolean): Promise<{ external_id?: string; data?: JsonValue }> {
     const tenantId = requireString(parameters, "tenant_id");
     const memorySpace = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
-    // WP-VIS1: AI-leverandørkost er eierens; uten gatewayens eier-merke (fail-closed) leses og rapporteres den ikke.
+    // WP-VIS1: AI-leverandørkost (poster, og forpliktelser/anskaffelser koblet til dem) er eierens; uten gatewayens eier-merke (fail-closed) leses og rapporteres den ikke.
     const visibility = { excludeModelCost: !ownerCaller };
 
     switch (action) {
@@ -50,11 +50,11 @@ export class SpendTransport implements ToolTransport {
         return { external_id: row.commitment_id, data: row as unknown as JsonValue };
       }
       case "get_recurring_commitment": {
-        const row = await this.service.getCommitment(tenantId, memorySpace, requireString(parameters, "commitment_id"));
+        const row = await this.service.getCommitment(tenantId, memorySpace, requireString(parameters, "commitment_id"), visibility);
         return { ...(row ? { external_id: row.commitment_id } : {}), data: row as unknown as JsonValue };
       }
       case "list_recurring_commitments": {
-        const rows = await this.service.listCommitments(tenantId, memorySpace, parameters["state"] as never);
+        const rows = await this.service.listCommitments(tenantId, memorySpace, parameters["state"] as never, visibility);
         return { data: rows as unknown as JsonValue };
       }
       case "update_recurring_commitment": {
@@ -93,11 +93,11 @@ export class SpendTransport implements ToolTransport {
         return { external_id: row.procurement_item_id, data: row as unknown as JsonValue };
       }
       case "get_procurement_item": {
-        const row = await this.service.getProcurementItem(tenantId, memorySpace, requireString(parameters, "procurement_item_id"));
+        const row = await this.service.getProcurementItem(tenantId, memorySpace, requireString(parameters, "procurement_item_id"), visibility);
         return { ...(row ? { external_id: row.procurement_item_id } : {}), data: row as unknown as JsonValue };
       }
       case "list_procurement_items": {
-        const rows = await this.service.listProcurementItems(tenantId, memorySpace, parameters["status"] as never);
+        const rows = await this.service.listProcurementItems(tenantId, memorySpace, parameters["status"] as never, visibility);
         return { data: rows as unknown as JsonValue };
       }
       case "update_procurement_item": {

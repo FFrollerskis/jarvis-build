@@ -30,7 +30,7 @@ import type { TaskService, InProcessWorker } from "@jarvis/tasks";
 import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
-import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
+import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { FAST_INTENT_RESTRICTED, RestrictedTurnMarker, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
 
@@ -109,6 +109,10 @@ export interface ConversationDeps {
    * modell og svaret får en fast merknad. Udefinert/null = ingen tak.
    */
   toolTurnDayCap?: { cap_ore: number; spentToday(tenantId: string): Promise<number> } | null;
+  /**
+   * WP-VIS1: er denne identiteten eieren? (`ownerPredicate`, samme sjekk som ellers.) Kostbeløp (månedsforbruk, dagstakets størrelse) legges KUN i svaret til eieren; utelatt = ingen er eier, altså aldri beløp.
+   */
+  isOwnerIdentity?: (identity: IdentityContext) => boolean;
   /**
    * WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat (`JARVIS_CHAT_CANDIDATES`) og om den siste reserven (D-354/D-404: kjør om gjennom vanlig ruting) er tillatt (`JARVIS_CHAT_AUTO_FALLBACK`).
    * Udefinert = nøyaktig det som gjaldt før: `gemma_local, gemma_hosted` og reserven på. Kjeden har failover inne i gatewayen; reservebruk vises bak svaret.
@@ -651,7 +655,7 @@ export class ConversationEngine {
         if (capped) {
           toolsToCloud = false;
           cloudVariant = undefined;
-          routeNote = `\n\n(Dagstaket for sky på ${Math.round(dayCap.cap_ore / 100)} kr er nådd i dag, så dette svaret kom fra den lokale modellen. Taket nullstilles i morgen.)`;
+          routeNote = chatDayCapNote(this.deps.isOwnerIdentity?.(identity) === true ? dayCap.cap_ore : undefined);
           console.log(JSON.stringify({ msg: "d432_tool_turn_day_cap_reached", cap_ore: dayCap.cap_ore }));
         }
       }
@@ -907,7 +911,8 @@ export class ConversationEngine {
       return { reply: replyText, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
     } catch (err) {
       if (err instanceof BudgetExceededError) {
-        const reply = `Modellkall stoppet av budsjettvakten: ${err.message}`;
+        // WP-VIS1: månedsforbruket er eierens. Feilmeldingen har ikke beløpet; det legges på her KUN for eieren (uten eier-predikat: aldri).
+        const reply = `Modellkall stoppet av budsjettvakten: ${this.deps.isOwnerIdentity?.(identity) === true ? err.messageWithAmount() : err.message}`;
         await this.saveAssistant(identity, reply, marker, turn);
         onToken?.(reply);
         return { reply, routed: "blocked" };

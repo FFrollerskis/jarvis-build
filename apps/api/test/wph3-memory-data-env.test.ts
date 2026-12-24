@@ -72,10 +72,10 @@ describe("main.ts: tjenesten og koblingen bygges KUN under flagget, og AV er ide
     expect(MAIN).toContain('import { ErasureService } from "@jarvis/erasure";');
   });
 
-  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:` (og tre `ownerPredicate(`: den tredje er TaskService-lesingen), og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
+  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:` (og fire `ownerPredicate(`: den tredje er TaskService-lesingen, den fjerde kostbeløp til eieren), og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
-    // WP-SECFIX6 (R10): den tredje forekomsten er `TaskService`-lesingen (`mayReadAllTasks`), ikke en port for minnerutene.
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(3);
+    // WP-SECFIX6 (R10): den tredje forekomsten er `TaskService`-lesingen (`mayReadAllTasks`), ikke en port for minnerutene. WP-VIS1: den fjerde er `isCostOwner` (kostbeløp i chat og jobber), heller ikke en port.
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
     for (const [name, source] of [["memory-data-routes.ts", ROUTES], ["memory-data.ts", SERVICE]] as const) {
       expect(source, name).not.toMatch(/ownerPredicate|resolveAuthorityMode|"SOVEREIGN"|owner_person_id|ownerGate/);
       expect(source, name).not.toMatch(/OWNER_STEP_UP_CHANNELS|auth_strength\s*[!=]==/);

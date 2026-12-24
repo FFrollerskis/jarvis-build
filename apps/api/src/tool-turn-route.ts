@@ -123,12 +123,20 @@ export function spokenJobNote(): string {
  */
 export const LOCAL_FALLBACK_ERROR_KINDS: readonly string[] = ["timeout", "network", "server", "rate_limit", "not_configured", "invalid_response"];
 
+/** WP-VIS1: dagstakets størrelse er eierens kostoppsett; `capOre` gis derfor KUN for eierens egen tur eller jobb (andre får merknaden uten beløp). */
+const dayCapAmount = (capOre: number | undefined): string => (capOre === undefined ? "" : ` på ${Math.round(capOre / 100)} kr`);
+
+/** D-432: chattens dagstak-merknad (bak svaret). `capOre` bare for eieren (se `dayCapAmount`). */
+export function chatDayCapNote(capOre?: number): string {
+  return `\n\n(Dagstaket for sky${dayCapAmount(capOre)} er nådd i dag, så dette svaret kom fra den lokale modellen. Taket nullstilles i morgen.)`;
+}
+
 /**
  * D-449 (Q-50): dagstak-merknaden for en delegert bakgrunnsjobb (samme regel og tak som chatten, D-432). Står FORAN jobbens svartekst (leveringsvisningen avkorter svaret bakfra, så en merknad
- * bakerst kunne forsvunnet), som leveres til samtalen som DATA. Teksten må selv ikke inneholde ord sensitivitetsklassifiseringen reagerer på (samme vakt som `localOnlyNote`).
+ * bakerst kunne forsvunnet), som leveres til samtalen som DATA. Teksten må selv ikke inneholde ord sensitivitetsklassifiseringen reagerer på (samme vakt som `localOnlyNote`). `capOre` bare for eierens jobb.
  */
-export function jobDayCapNote(capOre: number): string {
-  return `(Dagstaket for sky på ${Math.round(capOre / 100)} kr er nådd i dag, så jobben kjørte på den lokale modellen. Taket nullstilles i morgen.)`;
+export function jobDayCapNote(capOre?: number): string {
+  return `(Dagstaket for sky${dayCapAmount(capOre)} er nådd i dag, så jobben kjørte på den lokale modellen. Taket nullstilles i morgen.)`;
 }
 
 /**
@@ -210,7 +218,7 @@ const SYSTEM_NOTE_PREFIXES: readonly string[] = [
   "Svart på den lokale modellen:",
   "Jobben kjører på den lokale modellen:",
   "Talte bestillinger kjører lokalt",
-  "Dagstaket for sky på",
+  "Dagstaket for sky",
   "Svart på skymodellen uten",
   "Deler av minnesøket ble holdt tilbake",
   "Deler av kunnskapssøket ble holdt tilbake",

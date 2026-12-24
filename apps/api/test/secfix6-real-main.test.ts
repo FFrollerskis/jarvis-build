@@ -18,6 +18,7 @@ import { seedOwner } from "../src/seed.ts";
  * + `/session/authorize` og `/voice/session/authorize`), og eier-grensene bevises gjennom de faktiske rutene. De øvrige `secfix6-*`-testene viser hver grense på en del (lett rute-sele, ekte gateway mot database,
  * kildepinner); bare denne viser at `main.ts` faktisk kobler dem sammen. Koblingen som bærer mest har en egen rød-test:
  *  - `credentialBinding` på produksjonsgatewayen: uten den har `owner_only` ingen virkning, og et medlem i eierens tenant leser eier-lesingene (eier-lesingstestene under feiler da).
+ *  - eier-predikatet til samtalemotoren (`isOwnerIdentity`): budsjettstoppen viser månedsforbruket til eieren og aldri til et medlem.
  * Jobbstatus i hurtigbanen er person-avgrenset også for eieren (WP-SECFIX5), så `mayReadAllTasks`-koblingen på `TaskService` har ingen rute her; den er festet som kilde i `e1-review-m3-owner-gate`.
  * Fire identiteter: eieren på web (signert), eieren via tale (signert, kanalen er ikke en step-up-kanal), et medlem i SAMME tenant (web, signert) og en person i en ANNEN tenant (web, signert).
  * Hermetisk: prosessen får kun databasen på loopback og selv-valgte JARVIS_*-variabler (ingen leverandør-nøkler, ingen tokens, ingen proxy), og ingen verdi her ligner en hemmelighet (alt sammensettes ved kjøring).
@@ -152,6 +153,10 @@ beforeAll(async () => {
     JARVIS_OWNER_NAME: "Owner",
     JARVIS_STEPUP_CHANNEL_BINDING: "enforce",
     JARVIS_VOICE_GATEWAY_HOSTS: "voice.sf6rm.example:3020",
+    // Lave budsjettgrenser: eierens tenant (12 345 øre) er over hardgrensen, så budsjettstoppen kan leses gjennom den ekte sammensetningen.
+    JARVIS_COST_WARN_ORE: "1000",
+    JARVIS_COST_APPROVAL_ORE: "10000",
+    JARVIS_COST_HARD_LIMIT_ORE: "10000",
     JARVIS_API_PORT: port
   };
   child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", "main.ts")], { env, cwd: await mkdtemp(join(tmpdir(), "jarvis-sf6rm-")), stdio: ["ignore", "pipe", "pipe"] });
@@ -256,6 +261,18 @@ describe("ekte main.ts: eier-grensene virker gjennom den faktiske sammensetninge
     };
     for (const p of [owner, ownerVoice]) expect(await ask(p), p.label).toContain("Modellkostnad:");
     for (const p of [member, other]) expect(await ask(p), p.label).toBe("Jeg kan ikke lese kostnadene akkurat nå, så jeg vil ikke gjette på hva jeg koster.");
+  });
+
+  it("budsjettstopp i chatten (eierens månedsforbruk): eieren får beløpet, et medlem i samme tenant får samme melding uten beløp", async () => {
+    const ask = async (p: Principal): Promise<string> => {
+      const r = await post("/chat", { grant_token: p.token, message: "fortell meg en vits" });
+      expect(r.status, `${p.label} chat`).toBe(200);
+      return String(r.body["reply"]);
+    };
+    expect(await ask(owner)).toContain("Månedsbudsjettet (hardgrense) er brukt opp (123 kr).");
+    const limited = await ask(member);
+    expect(limited).toContain("Månedsbudsjettet (hardgrense) er brukt opp.");
+    expect(limited).not.toMatch(/\d/);
   });
 
   it("kontroll: en lesing som ikke er eier-kun (`get_attention_queue`) gir alle fire sin egen kø (flagget er ikke en generell sperre)", async () => {

@@ -287,6 +287,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     worker: {} as unknown as InProcessWorker,
     trace: new MemoryTraceSink(),
     toolTurnRoute: scenario.toolRoute === false ? null : ROUTE,
+    // WP-VIS1: baselinen er eierens opplevelse (som i drift, der eier-predikatet avgjør): kostbeløp står i svaret.
+    isOwnerIdentity: () => true,
     ...(scenario.dayCapReached ? { toolTurnDayCap: { cap_ore: 3000, spentToday: async () => 3000 } } : {}),
     ...(council ? { council } : {}),
     memory,

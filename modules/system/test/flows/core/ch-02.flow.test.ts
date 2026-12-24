@@ -228,7 +228,8 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(res.status).toBe(200);
     const body = res.body as { reply?: string; routed?: string };
     expect(body.routed).toBe("blocked");
-    expect(body.reply).toContain("2500 kr");
+    // Månedsforbruket er eierens: en bruker som ikke er Jarvis-eieren får samme beskjed uten beløpet (eierens beløp står i hardgrense-testen over).
+    expect(body.reply).not.toContain("2500");
     expect(body.reply).toMatch(/krever aktiv godkjenning/);
     expect(await settled(system)).toBe(callsBefore);
     // Samme som ved hardgrensen: uttrekket nektes (godkjenningsnivået stopper også bakgrunnskall), linjen vises før tillatelsen.

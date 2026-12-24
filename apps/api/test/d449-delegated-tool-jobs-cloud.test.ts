@@ -57,7 +57,10 @@ function build(opts: {
   route?: { provider: string; model?: string } | null;
   /** Overstyrer det trusted executoren svarer (f.eks. et minnesøk med sensitive treff). */
   executorResult?: (call: ToolCallRequest) => Partial<ToolResultMessage>;
+  /** Eier-predikatet for jobbens identitet; utelatt = eierens jobb (beløpet i dagstaksmerknaden vises), `null` = uten predikat. */
+  isOwnerTask?: ((task: ClaimedTask) => boolean) | null;
 }) {
+  const isOwnerTask = opts.isOwnerTask === undefined ? () => true : opts.isOwnerTask;
   const calls: GatewayCall[] = [];
   const plain: CompleteInput[] = [];
   const executed: string[] = [];
@@ -84,7 +87,8 @@ function build(opts: {
     gateway,
     tools: { all: TOOLS, executorFor },
     ...(opts.route !== undefined ? { toolTurnRoute: opts.route } : { toolTurnRoute: route }),
-    ...(opts.dayCap !== undefined ? { toolTurnDayCap: opts.dayCap } : {})
+    ...(opts.dayCap !== undefined ? { toolTurnDayCap: opts.dayCap } : {}),
+    ...(isOwnerTask !== null ? { isOwnerTask } : {})
   });
   return { handler, calls, plain, executed, executorFor };
 }
@@ -230,6 +234,16 @@ describe("D-449: skyrute for delegerte verktøyjobber (executive-handler)", () =
 
     const none = build({ dayCap: null });
     expect((await none.handler(makeTask(delegated()), ctx))["route"]).toBe("cloud");
+  });
+
+  it("beløpet i jobbens dagstaksmerknad er eierens: en annens jobb (og en handler uten predikat) får merknaden uten beløp", async () => {
+    captureLogs();
+    const note = "(Dagstaket for sky er nådd i dag, så jobben kjørte på den lokale modellen. Taket nullstilles i morgen.)";
+    for (const [label, isOwnerTask] of [["en annens jobb", (task: ClaimedTask) => task.contract.owner_person_id !== "person-tobias"], ["uten predikat", null]] as const) {
+      const h = build({ dayCap: { cap_ore: 3000, spentToday: async () => 3000 }, isOwnerTask });
+      const text = String((await h.handler(makeTask(delegated()), ctx))["text"]);
+      expect(text, label).toBe(`${note}\n\nDet er én åpen PR (#301).`);
+    }
   });
 
   it("dagstaket leses ikke for jobber som uansett kjører lokalt (uten flagg eller uten verktøy)", async () => {

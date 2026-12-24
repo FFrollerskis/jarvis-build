@@ -34,22 +34,6 @@ function cadenceIntervalSql(alias: string): string {
           END`;
 }
 
-async function readCommitmentForUpdate(client: pg.PoolClient, tenantId: string, commitmentId: string, forUpdate: boolean): Promise<FinanceRecurringCommitment | null> {
-  const { rows } = await client.query(
-    `SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND commitment_id = $2${forUpdate ? " FOR UPDATE" : ""}`,
-    [tenantId, commitmentId]
-  );
-  return (rows[0] as FinanceRecurringCommitment | undefined) ?? null;
-}
-
-async function readProcurementForUpdate(client: pg.PoolClient, tenantId: string, procurementItemId: string, forUpdate: boolean): Promise<FinanceProcurementItem | null> {
-  const { rows } = await client.query(
-    `SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND procurement_item_id = $2${forUpdate ? " FOR UPDATE" : ""}`,
-    [tenantId, procurementItemId]
-  );
-  return (rows[0] as FinanceProcurementItem | undefined) ?? null;
-}
-
 /** WP-VIS1: AI-leverandørkost (kopiert fra kostnadsledgeren av `syncModelCost`) er eierens. En kaller som ikke er eieren leser utgiftspostene uten den; markedsføringspostene er tenantens delte data. */
 export interface SpendReadOptions {
   excludeModelCost?: boolean;
@@ -57,6 +41,40 @@ export interface SpendReadOptions {
 
 function modelCostFilter(options: SpendReadOptions): string {
   return options.excludeModelCost === true ? " AND source_family <> 'model_cost'" : "";
+}
+
+/**
+ * WP-VIS1: en forpliktelse er koblet til AI-kost når den har en mapping-regel mot en modell/tjeneste eller en koblet `model_cost`-post; en anskaffelse når en `model_cost`-post har oppfylt den.
+ * De er eierens på samme måte som postene, også i avvikslisten. Filtrene står før `LIMIT`.
+ */
+function commitmentAiFilter(options: SpendReadOptions): string {
+  return options.excludeModelCost === true
+    ? ` AND source_mapping->>'source_model_or_service' IS NULL AND NOT EXISTS (SELECT 1 FROM finance_spend_records r
+          WHERE r.tenant_id = finance_recurring_commitments.tenant_id AND r.recurring_commitment_id = finance_recurring_commitments.commitment_id AND r.source_family = 'model_cost')`
+    : "";
+}
+
+function procurementAiFilter(options: SpendReadOptions): string {
+  return options.excludeModelCost === true
+    ? ` AND NOT EXISTS (SELECT 1 FROM finance_spend_records r
+          WHERE r.tenant_id = finance_procurement_items.tenant_id AND r.procurement_item_id = finance_procurement_items.procurement_item_id AND r.source_family = 'model_cost')`
+    : "";
+}
+
+async function readCommitmentForUpdate(client: pg.PoolClient, tenantId: string, commitmentId: string, forUpdate: boolean, options: SpendReadOptions = {}): Promise<FinanceRecurringCommitment | null> {
+  const { rows } = await client.query(
+    `SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND commitment_id = $2${commitmentAiFilter(options)}${forUpdate ? " FOR UPDATE" : ""}`,
+    [tenantId, commitmentId]
+  );
+  return (rows[0] as FinanceRecurringCommitment | undefined) ?? null;
+}
+
+async function readProcurementForUpdate(client: pg.PoolClient, tenantId: string, procurementItemId: string, forUpdate: boolean, options: SpendReadOptions = {}): Promise<FinanceProcurementItem | null> {
+  const { rows } = await client.query(
+    `SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND procurement_item_id = $2${procurementAiFilter(options)}${forUpdate ? " FOR UPDATE" : ""}`,
+    [tenantId, procurementItemId]
+  );
+  return (rows[0] as FinanceProcurementItem | undefined) ?? null;
 }
 
 /**
@@ -110,15 +128,16 @@ export class SpendService {
     });
   }
 
-  async getCommitment(tenantId: string, memorySpace: MemorySpace, commitmentId: string): Promise<FinanceRecurringCommitment | null> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => readCommitmentForUpdate(client, tenantId, commitmentId, false));
+  async getCommitment(tenantId: string, memorySpace: MemorySpace, commitmentId: string, options: SpendReadOptions = {}): Promise<FinanceRecurringCommitment | null> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => readCommitmentForUpdate(client, tenantId, commitmentId, false, options));
   }
 
-  async listCommitments(tenantId: string, memorySpace: MemorySpace, state?: FinanceRecurringCommitment["state"]): Promise<FinanceRecurringCommitment[]> {
+  async listCommitments(tenantId: string, memorySpace: MemorySpace, state?: FinanceRecurringCommitment["state"], options: SpendReadOptions = {}): Promise<FinanceRecurringCommitment[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const filter = commitmentAiFilter(options);
       const { rows } = state
-        ? await client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND state = $2 ORDER BY created_at DESC`, [tenantId, state])
-        : await client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 ORDER BY created_at DESC`, [tenantId]);
+        ? await client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND state = $2${filter} ORDER BY created_at DESC`, [tenantId, state])
+        : await client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1${filter} ORDER BY created_at DESC`, [tenantId]);
       return rows as FinanceRecurringCommitment[];
     });
   }
@@ -205,15 +224,16 @@ export class SpendService {
     });
   }
 
-  async getProcurementItem(tenantId: string, memorySpace: MemorySpace, procurementItemId: string): Promise<FinanceProcurementItem | null> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => readProcurementForUpdate(client, tenantId, procurementItemId, false));
+  async getProcurementItem(tenantId: string, memorySpace: MemorySpace, procurementItemId: string, options: SpendReadOptions = {}): Promise<FinanceProcurementItem | null> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => readProcurementForUpdate(client, tenantId, procurementItemId, false, options));
   }
 
-  async listProcurementItems(tenantId: string, memorySpace: MemorySpace, status?: FinanceProcurementItem["status"]): Promise<FinanceProcurementItem[]> {
+  async listProcurementItems(tenantId: string, memorySpace: MemorySpace, status?: FinanceProcurementItem["status"], options: SpendReadOptions = {}): Promise<FinanceProcurementItem[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const filter = procurementAiFilter(options);
       const { rows } = status
-        ? await client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND status = $2 ORDER BY expected_date DESC`, [tenantId, status])
-        : await client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 ORDER BY expected_date DESC`, [tenantId]);
+        ? await client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND status = $2${filter} ORDER BY expected_date DESC`, [tenantId, status])
+        : await client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1${filter} ORDER BY expected_date DESC`, [tenantId]);
       return rows as FinanceProcurementItem[];
     });
   }
@@ -309,8 +329,8 @@ export class SpendService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const [spendRecords, commitments, procurementItems] = await Promise.all([
         client.query(`SELECT * FROM finance_spend_records WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0${modelCostFilter(options)} ORDER BY occurred_at DESC LIMIT 200`, [tenantId]),
-        client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0 ORDER BY updated_at DESC LIMIT 200`, [tenantId]),
-        client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0 ORDER BY updated_at DESC LIMIT 200`, [tenantId])
+        client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0${commitmentAiFilter(options)} ORDER BY updated_at DESC LIMIT 200`, [tenantId]),
+        client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0${procurementAiFilter(options)} ORDER BY updated_at DESC LIMIT 200`, [tenantId])
       ]);
       return {
         spend_records: spendRecords.rows as FinanceSpendRecord[],
