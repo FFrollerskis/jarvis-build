@@ -23,9 +23,11 @@
     "changed_at": "2026-11-26T19:45:00.000Z"
   },
   "code_paths": [
+    "config/ci",
     "config/program/gates",
     "config/program/orl",
     "ops/acceptance",
+    "ops/ci",
     "packages/contracts/src/program/gate-events.ts",
     "packages/contracts/src/program/gates.ts"
   ],

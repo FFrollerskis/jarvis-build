@@ -1,4 +1,4 @@
-import type { IdentityContext } from "@jarvis/contracts";
+import type { DataSensitivity, IdentityContext } from "@jarvis/contracts";
 import type { MemoryWriter } from "@jarvis/memory";
 
 /**
@@ -14,6 +14,8 @@ export interface MemoryIngestOptions {
   pasted?: boolean;
   spoken?: boolean;
   recent_turns?: Array<{ role: "user" | "assistant"; content: string }>;
+  /** WP-SECFIX5b: nivået uttrekket aldri klassifiseres lavere enn (samtalemotoren: rader bak «ny samtale»). */
+  min_sensitivity?: DataSensitivity;
 }
 
 /** Kilde-suffikset for talte meldinger: skiller dem fra eierens skrevne samtalekilde (samme mønster som `QUARANTINE_REF_SUFFIX`). */
@@ -27,6 +29,6 @@ export function createMemoryIngest(writer: Pick<MemoryWriter, "ingestText">): (i
       { kind: "conversation", ref: opts?.spoken === true && opts?.pasted !== true ? `${identity.session_id}${SPOKEN_REF_SUFFIX}` : identity.session_id, trust: opts?.pasted || opts?.spoken === true ? "untrusted" : "trusted" },
       text,
       // D-386: foregående turer som DATA til uttrekket (pronomen/svar på spørsmål) + kanal på episoden.
-      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), channel: identity.channel }
+      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), ...(opts?.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {}), channel: identity.channel }
     );
 }

@@ -532,7 +532,10 @@ export class MeshToolExecutor {
       const state = { tainted: this.turn?.taint?.tainted !== false };
       const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
       const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
-      parameters = stated ? { ...rest, ...stated, owner_stated: true } : rest;
+      // WP-SECFIX5b: i en tainted eller ukjent tur går heller ikke modellens `type` inn i betrodd minne (typen styrer bl.a. om minnet vises som «kommende»: commitment/decision). Lagres som standardtypen; i en ren tur og i karantene uendret.
+      const { type: _modelType, ...untyped } = rest;
+      void _modelType;
+      parameters = stated ? { ...(state.tainted ? untyped : rest), ...stated, owner_stated: true } : rest;
       storedOwnWords = stated !== undefined && state.tainted;
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {

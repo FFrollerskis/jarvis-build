@@ -31,7 +31,7 @@ import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
 import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
-import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
+import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { FAST_INTENT_RESTRICTED, RestrictedTurnMarker, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
@@ -91,7 +91,7 @@ export interface ConversationDeps {
     ingest?(
       identity: IdentityContext,
       text: string,
-      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }> }
+      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity }
     ): Promise<unknown>;
   };
   /**
@@ -170,6 +170,11 @@ export interface ConversationDeps {
    */
   restrictedContextGuard?: boolean;
   /**
+   * WP-SECFIX5b: hvem kan starte «ny samtale» (kontekstgrensen) - `main.ts` kobler eierprediktatet (kun eieren i egne tenanter, aldri en delegert identitet). Kommandoen virker i tillegg KUN på tekst eieren
+   * selv har skrevet (`message_origin === "owner_typed"`). Udefinert = ingen kan (fail-closed): kommandoen svarer at ingenting er endret.
+   */
+  newConversationAllowed?: (identity: IdentityContext) => boolean;
+  /**
    * WP-N1 (fiks-runde 2, F2-B1b): ble en jobb startet fra en LÅST tur (`restricted_origin`)? `main.ts` setter dette KUN med vakten på. Hurtigbanens `jobbstatus <id>` gjengir jobbens resultat i et svar; er jobben begrenset, låses turen FØR svaret
    * lagres (bruker- og assistentrad lagres begrenset). Kan opprinnelsen ikke avgjøres (feil, eller `jobOrigin` mangler med vakten på - R3-2), regnes jobben som begrenset (fail-closed). Vakten AV: `jobbstatus` er som før N1 (ingen markør, ingen oppslag).
    */
@@ -189,6 +194,17 @@ type HistoryRow = {
 
 /** WP-N1: kun `role` og `content` går til modellen. Et `restricted`-merke er intern tilstand og skal aldri krysse grensen til en leverandør (verken som felt eller som innhold). */
 const wireMessages = (rows: ReadonlyArray<HistoryRow>): Array<{ role: HistoryRow["role"]; content: string }> => rows.map(({ role, content }) => ({ role, content }));
+
+/** WP-SECFIX5b: svarene på «ny samtale». Ærlige: ingenting slettes, og et avslag endrer ingenting. */
+export const NEW_CONVERSATION_STARTED = "Ny samtale startet. Tidligere meldinger er ikke lenger i konteksten; de er ikke slettet.";
+export const NEW_CONVERSATION_REFUSED = "Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.";
+
+/** WP-SECFIX5b: en rad i vinduet «som om ny samtale ikke var gitt», kun til låseavgjørelsen. Radene bak grensen (`behind`) sendes aldri til en modell. */
+type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; behind: boolean };
+
+/** D-386: minneuttrekket får høyst så mange rader foran meldingen, og av hver høyst så mange tegn. */
+const RECENT_TURN_ROWS = 4;
+const RECENT_TURN_CHARS = 400;
 type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"]>["select"]>>;
 
 /** PCFIX1: svaret når eieren ba om AI-rådet og ingen medlemmer kunne svare. Uten leverandørnavn og uten ord sensitivitetsklassifiseringen reagerer på (teksten lagres i samtalen). */
@@ -399,7 +415,16 @@ export class ConversationEngine {
   ): Promise<ChatReply> {
     const scan = scanForSecrets(text);
     if (scan.findings.length === 0) {
-      return this.handleScanned(identity, text, { secretsFound: false }, onToken, signal, provider, onToolCall);
+      // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
+      let settle!: (completed: boolean) => void;
+      const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
+      try {
+        const reply = await this.handleScanned(identity, text, { secretsFound: false }, onToken, signal, provider, onToolCall, turnDone);
+        settle(true);
+        return reply;
+      } finally {
+        settle(false); // uten virkning når turen alt har meldt at den fullførte
+      }
     }
     const result = await this.handleScanned(identity, scan.text, { secretsFound: true }, onToken, signal, provider, onToolCall);
     const notice =
@@ -411,19 +436,21 @@ export class ConversationEngine {
   }
 
   /** D-386: de siste turene FØR meldingen som nettopp ble lagret (ekskluderer selve meldingen). Fail-soft: tom liste ved feil. */
-  private async recentTurnsBefore(identity: IdentityContext, currentText: string): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
+  private async recentTurnsBefore(identity: IdentityContext, currentText: string, userMessageId: string): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
     try {
       const history = await this.deps.messages.history(identity, 6);
       const rows = history.filter((m) => m.role === "user" || m.role === "assistant");
       const last = rows[rows.length - 1];
-      const withoutCurrent = last && last.role === "user" && last.content === currentText ? rows.slice(0, -1) : rows;
+      // Lesingen går parallelt med modellkallet og kan komme etter at svaret er lagret: kutt ved meldingens egen id. Uten treff (lager uten id) droppes en siste rad med samme tekst.
+      const at = rows.findIndex((m) => m.message_id === userMessageId);
+      const withoutCurrent = at !== -1 ? rows.slice(0, at) : last && last.role === "user" && last.content === currentText ? rows.slice(0, -1) : rows;
       // Rutemerknadene Jarvis selv la bak svar (D-447, dagstak, Q-51 D) er til eieren og sendes aldri til en modell; uten stripping låste merknadene selv minneuttrekket lokalt (gjennomgang av WP-A, D-451).
       // WP-N1: med vakten på sendes ikke merkede rader (lokale svar fra låste turer) videre som kontekst til minneuttrekket. Uten vakten er listen uendret.
-      const recent = withoutCurrent.slice(-4);
+      const recent = withoutCurrent.slice(-RECENT_TURN_ROWS);
       // WP-SECFIX5 (P4c, F3-2): et assistentsvar fra en tur som bygde på ubetrodd innhold, og en jobblevering (alltid lagret merket), er DATA - aldri en kilde uttrekket kan hente «fakta om eieren» fra. De sendes aldri som siste turer.
       // (Kontroll uten flagg: den ubetrodde teksten kan ikke komme til uttrekket via historikken. Eierens egne rader følger fortsatt med.)
       const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true));
-      return (this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, 400) }));
+      return (this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked).map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, RECENT_TURN_CHARS) }));
     } catch {
       return [];
     }
@@ -442,34 +469,46 @@ export class ConversationEngine {
      * D-30: trusted verktøy-aktivitet for klienten (SSE `tool_call`/voice-status).
      * Får KUN tool_name - aldri raw arguments eller tool-result-JSON.
      */
-    onToolCall?: (toolName: string) => void
+    onToolCall?: (toolName: string) => void,
+    /** Løses når turen er over (`true` = fullført). Se `handle()`. */
+    turnDone: Promise<boolean> = Promise.resolve(true)
   ): Promise<ChatReply> {
-    const userMessageId = await this.deps.messages.save(identity, "user", text);
-    // WP-N1: markøren finnes KUN med vakten på. Brukermeldingen lagres før rutingen er kjent og merkes først når turen er avgjort låst (`lock()`).
-    const marker = this.deps.restrictedContextGuard === true ? new RestrictedTurnMarker(this.deps.messages, identity, userMessageId) : undefined;
-
-    // D-283: skriver eierens RÅ ord til minnet, UAVHENGIG av rute (rask bane/
-    // Council/modell) - alle tre grener representerer noe eieren faktisk sa.
-    // Fire-and-forget: `await` her ville lagt embedding-/DB-latency til HVERT
-    // eneste samtalesvar for en helt sidestilt bekvemmelighet.
     // Del 3: flaten (web/voice/telegram/background) styrer hvilke verktøy og skriveveier som finnes. Telegram er READ-ONLY inntil signert
     // godkjenning finnes (chat-id alene er ikke nok autoritet for skriving) - derfor ingen minneskriving fra Telegram.
     const surface = surfaceForChannel(identity.channel);
     const turn = createTurnContext(surface, text);
-    marker?.attachTurn(turn); // WP-N1 (F-A2): en turbilde-markering `restricted` følger låsen (kun med vakten på)
     // Del 3: ingen minneskriving av en melding som inneholdt en hemmelighet; lange/innlimte tekster (e-post, dokumenter) regnes ikke
     // som eierens egne ord (JARVIS-013) og går via karantene i stedet for å bli aktivt, betrodd minne.
     const routed = fastRoute(text);
     // WP-SECFIX5: talt tekst hurtigrutes bare til en bakgrunnsjobb når bestillingen står først eller sist; frasen midt i en setning er vanlig samtale og går til en modelltur. Skrevet tekst er uendret.
     const intent = routed?.kind === "delegate_background" && surface === "voice" && !spokenDelegationAtEdge(text) ? null : routed;
+    // WP-SECFIX5b: «ny samtale» setter en kontekstgrense på selve kommandoraden - KUN når teksten er eierens egne skrevne ord (aldri tale eller en bakgrunnsjobbs prompt) og eieren selv er avsender.
+    // Ingen verktøy- eller modellvei når hit, og en kaller uten prediktatet avslås.
+    const resetApplied = intent?.kind === "new_conversation" && turn.message_origin === "owner_typed" && this.deps.newConversationAllowed?.(identity) === true;
+    const saveOptions: [options?: { contextReset: true }] = resetApplied ? [{ contextReset: true }] : [];
+    const userMessageId = await this.deps.messages.save(identity, "user", text, ...saveOptions);
+    // WP-N1: markøren finnes KUN med vakten på. Brukermeldingen lagres før rutingen er kjent og merkes først når turen er avgjort låst (`lock()`).
+    const marker = this.deps.restrictedContextGuard === true ? new RestrictedTurnMarker(this.deps.messages, identity, userMessageId) : undefined;
+    marker?.attachTurn(turn); // WP-N1 (F-A2): en turbilde-markering `restricted` følger låsen (kun med vakten på)
+
+    // D-283: skriver eierens RÅ ord til minnet, UAVHENGIG av rute (rask bane/
+    // Council/modell) - alle tre grener representerer noe eieren faktisk sa.
+    // Fire-and-forget: `await` her ville lagt embedding-/DB-latency til HVERT
+    // eneste samtalesvar for en helt sidestilt bekvemmelighet.
     // D-386 (JARVIS-067): en rask-bane-kommando («status», «lys på») er aldri et faktum om eieren - ingen uttrekk for den.
     // De siste turene FØR denne meldingen sendes med som DATA, så «han»/«det»/svar på Charlies spørsmål kan tolkes.
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
       const pasted = looksLikePastedContent(text);
-      const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text);
-      recentTurns
-        // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
-        .then((recent_turns) => this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}) }))
+      const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
+      // WP-SECFIX5b: radene uttrekket ikke får se i sin helhet (bak «ny samtale», merkede, ubetrodde, avkortede) sendes ikke med, men nivået deres gjør det (`extractionFloor`).
+      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId)])
+        .then(async ([recent_turns, floor]) => {
+          // WP-N1: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata). Med vakten på venter uttrekket til turen er ferdig og får samme nivå; en tur som feilet, regnes som låst.
+          const locked = marker !== undefined && (!(await turnDone) || marker.locked);
+          const min_sensitivity = locked ? ("SECRET_RESTRICTED" as const) : floor;
+          // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
+          return this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}) });
+        })
         .catch((err: unknown) => {
           console.error(JSON.stringify({
             msg: "conversation_memory_ingest_failed",
@@ -483,7 +522,7 @@ export class ConversationEngine {
       // WP-N1: svar som bærer finansavledet innhold (AI-kost i øre: kostnads-, verdi- og tjenestemålsrapporten og selvdiagnosen, Q-64 pkt 1 strengeste regel) merkes begrenset (brukermelding og svar) FØR intensjonen kjøres. Bakgrunnsjobber
       // låses inne i `handleFastIntent` FØR jobben startes (F-A6: en kastet merking skal ikke etterlate en kjørende jobb).
       if (marker && FAST_INTENT_RESTRICTED[intent.kind]) await marker.lock([`fast_intent:${intent.kind}`]);
-      const result = await this.handleFastIntent(identity, intent, text, surface, provider, marker, turn);
+      const result = await this.handleFastIntent(identity, intent, text, surface, provider, marker, turn, resetApplied);
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
         kind: "fast_route",
@@ -575,8 +614,10 @@ export class ConversationEngine {
     let partial = "";
     try {
       const context = await this.deps.context.build(identity);
+      // WP-SECFIX5b: historikken er kun det etter den nyeste «ny samtale»-grensen; radene fra før grensen sendes aldri, men de løfter ingen lås (se `lockRows` i `resolveTurnRouting`).
+      const lockRows = await this.lockRowsFor(identity, context.history);
       // D-449: ruteavgjørelsen (historikk, minne, verktøyutvalg, sensitivitet) er ÉN delt beregning - hurtigbanen «… i bakgrunnen» bruker den samme.
-      const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, touchMemory: true, ...(councilFloor ? { floor: councilFloor } : {}) });
+      const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, lockRows, touchMemory: true, ...(councilFloor ? { floor: councilFloor } : {}) });
       // WP-SECFIX5 (P2, F3-3): en MERKET rad blant meldingene som kan sendes til modellen gjør turen tainted FØR første modellkall - en handling i denne turen krever da ny bekreftelse selv om det ubetrodde innholdet ble lest i en tidligere tur.
       if (routing.historyTaint !== undefined) markHistoryTaint(turn.taint, routing.historyTaint);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
@@ -761,6 +802,9 @@ export class ConversationEngine {
           // `restricted`, satt av `ChatJobs` fra kontrakten - aldri fra tekst, og kun fra denne kilden), låses turen NÅ: brukermeldingen merkes og alle svar som lagres for turen (som kan gjengi resultatet) lagres begrenset. En SKYmodell
           // får det tilbakeholdte viewet uten feltet og trenger ingen lås. Kaster merkingen, feiler turen (`restricted_marking_failed`) som ved lås før modellkallet. Kun med vakten på (`marker` finnes ellers ikke).
           if (marker && !servedByCloudModel(call) && toolOutputBearsRestrictedJob(out.source, out.output)) await marker.lock(["tool_output:tasks.get_task_status"]);
+          // WP-SECFIX5b: det samme gjelder det en lokal modell får se og skyen ikke ville fått (samme skjerm som skyruten: særlig sensitive eller ukontrollerbare minne- og kunnskapstreff). Svaret kan gjengi det uten
+          // et ord klassifisereren kjenner, så turen merkes her. Grunnen er kun verktøykilden fra executoren.
+          else if (marker && !servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) await marker.lock([`tool_output:${out.source ?? "screened"}`]);
           return shown;
         }
       });
@@ -1092,6 +1136,8 @@ export class ConversationEngine {
     provider: string | undefined;
     override: RoutingOverrideIntent | null;
     historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string>; spoken?: boolean }>;
+    /** WP-SECFIX5b: vinduet «som om ny samtale ikke var gitt». Radene bak grensen sendes ALDRI til en modell og gir ingen taint; kun låseavgjørelsen regner med dem. */
+    lockRows?: ReadonlyArray<LockRow>;
     touchMemory: boolean;
     /** PCFIX1: minste nivå for turen (rådet falt gjennom). Løfter beslutningen og utelukker skyvarianten, for selve meldingen er da ikke trygg å sende til skyen. */
     floor?: "SECRET_RESTRICTED";
@@ -1132,6 +1178,14 @@ export class ConversationEngine {
       memory_sensitivities: memoryMeta.sensitivities
     });
     const { kept: history } = partitionHistoryBySensitivity(fullHistory, baseline.sensitivity);
+    // WP-SECFIX5b: en «ny samtale»-grense løfter ingen lås. D-384-vinduet regnes på radene som om grensen ikke var gitt; de radene bak grensen som da ville blitt beholdt, teller fortsatt.
+    const lockWindow: Array<HistoryRow & { behind: boolean }> = (input.lockRows ?? []).slice(-20).map((m) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: m.role === "assistant" ? stripSystemNotes(m.content) : m.content,
+      ...(guardOn && m.restricted === true ? { restricted: true as const } : {}),
+      behind: m.behind
+    }));
+    const locking = partitionHistoryBySensitivity(lockWindow, baseline.sensitivity).kept.filter((m) => m.behind);
     const usingDefaultGemmaPreference =
       provider === undefined &&
       override?.provider === undefined &&
@@ -1150,14 +1204,14 @@ export class ConversationEngine {
     // Del 3 (JARVIS-016/035): sensitivitet utledes av INNHOLDET (minne, historikk, melding, verktøykilder) - ikke lenger hardkodet «public».
     // Helse/finans/hemmeligheter ⇒ kun lokal behandler; privat/forretningsminne og verktøyruter ⇒ aldri gratis/delt sky.
     const classifiedByText = classifyContentSensitivity({
-      texts: [text, stripSourceMarkerIds(memoryMeta.text), ...history.map((m) => m.content)],
+      texts: [text, stripSourceMarkerIds(memoryMeta.text), ...history.map((m) => m.content), ...locking.map((m) => m.content)],
       memory_spaces: memoryMeta.spaces,
       memory_sensitivities: memoryMeta.sensitivities,
       private_tool_output: useTools
     });
     // WP-N1 (K4): en MERKET rad som blir værende i konteksten (D-384 beholder alltid de nylige) løfter turen til SECRET_RESTRICTED (kun lokal modell) uansett hva teksten sier - et lokalt svar fra en låst tur kan gjengi det
     // følsomme uten stikkord. Eldre merkede rader (og parene deres) er allerede holdt utenfor av partisjoneringen over.
-    const classified = guardOn && history.some((m) => m.restricted === true)
+    const classified = guardOn && [...history, ...locking].some((m) => m.restricted === true)
       ? { ...classifiedByText, sensitivity: maxSensitivity(classifiedByText.sensitivity, "SECRET_RESTRICTED"), reasons: [...new Set([...classifiedByText.reasons, "history:restricted"])] }
       : classifiedByText;
     // D-381: velger utvalget finans-verktøy, er turen SECRET_RESTRICTED allerede FØR første modellkall (kun lokal modell) - verktøyresultatet
@@ -1172,8 +1226,10 @@ export class ConversationEngine {
     const sensitivityDecision = input.floor
       ? { sensitivity: maxSensitivity(decided.sensitivity, input.floor), reasons: [...decided.reasons, "council:SECRET_RESTRICTED"] }
       : decided;
+    // WP-SECFIX5b: låser radene bak grensen turen ALENE, finnes det ingen skyvariant (den ville ellers omgå låsen grensen ikke løfter).
+    const carriedLocks = locking.some((m) => m.restricted === true) || classifyContentSensitivity({ texts: locking.map((m) => m.content) }).sensitivity === "SECRET_RESTRICTED";
     const cloudVariant =
-      sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools && input.floor === undefined
+      !carriedLocks && sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools && input.floor === undefined
         ? this.cloudVariantFor({ surface, text, fullHistory, history, memoryMeta, ownerRowsOf })
         : undefined;
     return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [], ...(historyTaint !== undefined ? { historyTaint } : {}) };
@@ -1254,6 +1310,7 @@ export class ConversationEngine {
     }
     try {
       const historyRows = await this.deps.messages.history(identity, 20);
+      const lockRows = await this.lockRowsFor(identity, historyRows);
       // Den nettopp lagrede meldingen er den SISTE BRUKERRADEN (en leveringsmelding eller annen assistentrad kan ha kommet inn etter den) - samme regel som chattens `ownerTurns.pop()`, som også ser på siste
       // brukerrad og ikke siste rad. For en variant skal chatten ha sett akkurat den teksten i historikken.
       let ownRow = -1;
@@ -1263,7 +1320,7 @@ export class ConversationEngine {
       }
       for (const variant of variants) {
         const rows = ownRow < 0 ? historyRows : historyRows.map((m, i) => (i === ownRow ? { ...m, content: variant } : m));
-        const routing = await this.resolveTurnRouting({ identity, text: variant, surface, provider, override: null, historyRows: rows, touchMemory: false });
+        const routing = await this.resolveTurnRouting({ identity, text: variant, surface, provider, override: null, historyRows: rows, lockRows, touchMemory: false });
         // Q-51 D (D-450): kan chatten sende denne forespørselen til skyen uten de enkelte følsomme meldingene (`cloudVariant`), kan jobben det også (jobben får uansett kun selve oppgaveteksten, ikke samtalen).
         // WP-N1: `restricted` (kun med vakten på) = ruteavgjørelsen er låst til SECRET_RESTRICTED uten trygg skyvariant - brukermeldingen og svaret merkes da begrenset. `routing_unreadable` kan ikke avgjøres og regnes som låst (fail-closed).
         if (routing.sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && routing.cloudVariant === undefined) return { allowed: false, reasons: routing.sensitivityDecision.reasons, ...(this.deps.restrictedContextGuard === true ? { restricted: true } : {}) };
@@ -1274,6 +1331,35 @@ export class ConversationEngine {
     }
   }
 
+  /** WP-SECFIX5b: vinduet «som om ny samtale ikke var gitt» (kun til låseavgjørelsen). `behind` = raden er tatt ut av historikken av en grense; uten grense er ingen rader bak. */
+  private async lockRowsFor(identity: IdentityContext, contextRows: ReadonlyArray<{ message_id?: string }>): Promise<LockRow[]> {
+    const all = await this.deps.messages.history(identity, 20, { acrossReset: true });
+    const inContext = new Set(contextRows.map((row) => row.message_id));
+    return all.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(row.restricted === true ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), behind: !inContext.has(row.message_id) }));
+  }
+
+  /**
+   * WP-SECFIX5b: nivået minneuttrekket aldri skal klassifiseres lavere enn, av radene i vinduet foran meldingen (de samme fire som `recentTurnsBefore`, uansett om en «ny samtale»-grense ligger mellom) som uttrekket
+   * IKKE får se i sin helhet: radene bak grensen, merkede rader (vakten på), svar bygget på ubetrodd innhold og rader lengre enn utdraget. Uten dette kunne en oppfølging som bygger på slikt innhold gå til en skymodell
+   * mens chatten holder turen lokal. Det uttrekket får, klassifiserer det selv. Radene her sendes ALDRI. Fail-closed: kan de ikke leses, er nivået strengest.
+   */
+  private async extractionFloor(identity: IdentityContext, userMessageId: string): Promise<DataSensitivity | undefined> {
+    try {
+      const rows = await this.lockRowsFor(identity, await this.deps.messages.history(identity, 20));
+      // Er meldingen ikke i vinduet, regnes alle radene (strengest).
+      const at = rows.findIndex((row) => row.id === userMessageId);
+      const before = at === -1 ? rows : rows.slice(Math.max(0, at - RECENT_TURN_ROWS), at);
+      const guardOn = this.deps.restrictedContextGuard === true;
+      const textOf = (row: LockRow): string => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content);
+      const unseen = before.filter((row) => row.behind || (guardOn && row.restricted === true) || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      if (unseen.length === 0) return undefined;
+      if (guardOn && unseen.some((row) => row.restricted === true)) return "SECRET_RESTRICTED";
+      return classifyContentSensitivity({ texts: unseen.map(textOf) }).sensitivity;
+    } catch {
+      return "SECRET_RESTRICTED";
+    }
+  }
+
   private async handleFastIntent(
     identity: IdentityContext,
     intent: NonNullable<ReturnType<typeof fastRoute>>,
@@ -1281,9 +1367,13 @@ export class ConversationEngine {
     surface: Surface,
     provider: string | undefined,
     marker?: RestrictedTurnMarker,
-    turn?: TurnContext
+    turn?: TurnContext,
+    resetApplied = false
   ): Promise<ChatReply> {
     switch (intent.kind) {
+      case "new_conversation":
+        // WP-SECFIX5b: grensen er allerede satt (eller nektet) da kommandoraden ble lagret. Svaret sier ærlig hva som skjedde; det inneholder ingen data og lagres umerket.
+        return { reply: resetApplied ? NEW_CONVERSATION_STARTED : NEW_CONVERSATION_REFUSED, routed: "fast" };
       case "system_status":
       case "self_diagnosis": {
         // EV-1 (D-412): aldri en hardkodet «Jarvis kjører» - kun det som faktisk er målt, med kilde og tidspunkt.
