@@ -250,7 +250,9 @@ export const HARNESS_AWARE_FILES = [SYSTEM_PRELOAD_FILE, "ops/security/check-con
  * (`mc8b-cache-scan.ts`: the pinned, exact list `TEST_ONLY_PACKAGES` of test-only packages whose sources the scan does not count as production
  * code; `mc8b-cache-register.test.ts`: the test that locks that list) and the device-challenge caller guard (`secfix2-client-guard`: its exact
  * list of files that may call the challenge endpoint names the harness's device helper, which signs through the shared proof function and is
- * covered by the same no-raw-signing scan). Exact paths; these files are still checked for a NODE_OPTIONS preload.
+ * covered by the same no-raw-signing scan) and the expert-registry import-graph guard (`importgraph.test.ts`: its exact, pinned list of the
+ * two computed loads in the harness names the two harness files; the guard fails on a third). Exact paths; these files are still checked for a
+ * NODE_OPTIONS preload.
  */
 export const HARNESS_CONFIG_FILES = [
   "eslint.config.mjs",
@@ -264,7 +266,8 @@ export const HARNESS_CONFIG_FILES = [
   "packages/contracts/test/d423-runtime-deps-guard.test.ts",
   "modules/core/test/support/mc8b-cache-scan.ts",
   "modules/core/test/mc8b-cache-register.test.ts",
-  "apps/api/test/secfix2-client-guard.test.ts"
+  "apps/api/test/secfix2-client-guard.test.ts",
+  "modules/expert-registry/test/importgraph.test.ts"
 ];
 /** The harness is named by its preload, its package, its directory, or a relative sibling path from another package (`../../system/src/...`). */
 const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])|(?<![\w.-])(?:\.\.\/)+system\/(?:src|test)\//;

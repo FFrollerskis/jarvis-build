@@ -2,9 +2,9 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import {
-  MC_VAULT_V2_ENV, ROTATION_TRIGGERS, SECRET_REF_ACTOR_RE, SECRET_REF_STATUSES, VAULT_CREDENTIAL_REF_RE, VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, VAULT_PURPOSE_RE, VAULT_RISK_CLASSES,
-  buildVaultLocator, isRotationTrigger, isSecretRefId, isVaultEnvironment, parseVaultEnvironment, rotationStatus, vaultLocatorHash, vaultV2ConfigProblems, vaultV2Mode, vaultV2Warnings,
-  type RotationAssessment, type RotationTrigger, type SecretRefReasonCode, type SecretRefRow, type SecretRefStatus, type VaultEnvironment, type VaultSignalSink
+  MC_VAULT_V2_ENV, PER_ORG_UNSUPPORTED_CONNECTORS, ROTATION_TRIGGERS, SECRET_REF_ACTOR_RE, SECRET_REF_STATUSES, VAULT_CREDENTIAL_REF_RE, VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, VAULT_PURPOSE_RE, VAULT_RISK_CLASSES,
+  buildVaultLocator, isRotationTrigger, isSecretRefId, isVaultEnvironment, parseVaultEnvironment, perOrgRegistrationProblem, rotationStatus, vaultLocatorHash, vaultV2ConfigProblems, vaultV2Mode, vaultV2Warnings,
+  type PerOrgUnsupportedReason, type RotationAssessment, type RotationTrigger, type SecretRefReasonCode, type SecretRefRow, type SecretRefStatus, type VaultEnvironment, type VaultSignalSink
 } from "@jarvis/contracts";
 import { SecretRefRegistry, SecretRefRegistryError, redactForLog, type SecretRefInvalidReport } from "@jarvis/core";
 import { terminalSafe } from "./device-trust-cli.ts";
@@ -20,6 +20,7 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   stale             --tenant <id> [--json]                                 rotasjonsrapport (levende refs som ikke er ok); --json = EV-17-vennlig fil uten navn, formål og lokator
  *   register          --tenant <id> --environment <env> --purpose <slug> --name <hvelvnavn> --risk-class A|B|C|D|special --job-classes <liste>
  *                     [--connector <id>] [--credential-ref <NAVN>] [--max-age-days <n>] (--last-rotated <ISO> | --rotation-unknown) [--confirm <tenant>]
+ *                     WP-SECFIX3 (L4): avviser (exit 3, også i dry-run) connectorer der transporten leser global konfig ved siden av credentialen (refresh-OAuth, global base-URL, global leverandørkonto): `PER_ORG_UNSUPPORTED_CONNECTORS`.
  *   require-rotation  --tenant <id> --trigger <utløser> (--ref <id> | --connector <id> | --credential-ref <NAVN> | --all) [--environment <env>] [--confirm <tenant>]
  *   start-rotation    --tenant <id> --ref <id> [--confirm <ref>]             refet løses ikke mens verdien byttes (UTFØRELSEN mot leverandøren er DEFERRED: DU bytter verdien i hvelvet)
  *   complete-rotation --tenant <id> --ref <id> --rotated-at <ISO> [--confirm <ref>]   ny baseline; refet løses igjen
@@ -54,6 +55,11 @@ export interface VaultRefsCliContext {
   connectorCredentialRefs?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Statiske refs som aldri kan registreres (interne markører uten leverandør-secret). */
   reservedCredentialRefs?: ReadonlySet<string>;
+  /**
+   * WP-SECFIX3 (L4): connectorer en per-org-registrering IKKE kan fungere trygt for (transporten leser global konfig ved siden av credentialen). Utelatt = den kanoniske listen (`PER_ORG_UNSUPPORTED_CONNECTORS`): FAIL CLOSED, en ny inngang
+   * uten feltet er like låst. Kun tester som bruker en av connectorene som kjent navn slipper listen (`new Map()`).
+   */
+  perOrgUnsupported?: ReadonlyMap<string, PerOrgUnsupportedReason>;
   now?: () => Date;
   signals?: VaultSignalSink;
 }
@@ -235,6 +241,13 @@ const REGISTRY_CODE_TEXT: Readonly<Record<string, string>> = {
   reason_invalid: "årsaken er ikke tillatt for denne handlingen", trigger_invalid: "utløseren er ukjent", tenant_not_found: "tenanten finnes ikke", ref_not_found: "refet finnes ikke i denne tenanten",
   transition_illegal: "statusovergangen er ikke lovlig fra refets nåværende status", connector_unknown: "connectoren finnes ikke i connector-registeret", connector_ref_mismatch: "den statiske refen hører ikke til denne connectoren",
   credential_ref_reserved: "den statiske refen er reservert (intern markør)", conflict: "lokatoren eller det statiske navnet er allerede registrert på et levende ref", rotated_at_invalid: "rotasjonsdatoen er ugyldig (må være senere enn forrige og ikke i fremtiden)"
+};
+
+/** WP-SECFIX3 (L4): hvorfor en per-org-registrering avvises, per årsakskode (kodene kommer fra `PerOrgUnsupportedReason`; teksten er alltid en av disse, aldri brukerinput). */
+const PER_ORG_UNSUPPORTED_TEXT: Readonly<Record<PerOrgUnsupportedReason, string>> = {
+  refresh_oauth_global: "connectoren fornyer tilgangen via en GLOBAL refresh-/app-konfig; en per-org-verdi kan ikke fornyes eller rotasjonsskrives uten å røre den globale konfigen",
+  base_url_global: "connectoren sender til en GLOBALT konfigurert adresse; en per-org-verdi ville blitt sendt til eierens adresse",
+  provider_global: "connectorens transport bruker en GLOBAL leverandørkonfig og ignorerer verdien den får; en per-org-verdi ville ikke blitt brukt"
 };
 
 function refused(io: VaultRefsCliIo, err: unknown): number {
@@ -536,6 +549,13 @@ async function register(ctx: RunCtx, args: VaultRefsCliArgs, actor: string): Pro
     rotation_max_age_days: f["max-age-days"] === undefined ? null : Number(f["max-age-days"]), allowed_job_classes: (f["job-classes"] as string).split(","),
     last_rotated_at: f["last-rotated"] === undefined ? null : (parseInstant(f["last-rotated"]) as Date).toISOString()
   };
+  // WP-SECFIX3 (L4): en connector der transporten leser global konfig (refresh-token, app-nøkkel, base-URL, leverandørkonto) ved siden av credentialen kan ikke ha en per-org-registrering. Avvises FØR databasen (også i dry-run), så et styrt navn
+  // aldri blir stående i en tilstand som ser ut som å virke og ikke gjør det. Eksisterende rader røres ikke (`retire`).
+  const unsupported = perOrgRegistrationProblem({ connector_id: input.connector_id, credential_ref: input.credential_ref }, ctx.connectorCredentialRefs, ctx.perOrgUnsupported ?? PER_ORG_UNSUPPORTED_CONNECTORS);
+  if (unsupported !== null) {
+    io.err(`avvist: per_org_unsupported:${unsupported.connector_id}:${unsupported.reason}: ${PER_ORG_UNSUPPORTED_TEXT[unsupported.reason]} (docs/runbooks/WPMC5B_VAULT_V2.md §3) - ingenting er endret`);
+    return 3;
+  }
   const correlationId = correlation();
   return planThenMaybeExecute(
     ctx, tenant, f["confirm"], (registry) => registry.register(input, actor, correlationId),

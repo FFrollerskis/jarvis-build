@@ -296,13 +296,13 @@ describe("C: `already_open` rører INGENTING (reviewer B P1c/P1d, A R1): åpen-s
     expect(await attemptCount(db, w.org.tenant)).toBe(26);
   }, 240_000);
 
-  it("P1c med STANDARDGRENSENE: pause under 600 s, deretter 3 forsøk per døgn (ALLE utfall teller): etter tre er det subjektkvoten som stopper resten", async () => {
+  it("P1c med STANDARDGRENSENE: pause under 600 s, deretter 3 forsøk per døgn fra SAMME kilde (startede fra enhver kilde og alle utfall fra forsøkets egen kilde teller; WP-SECFIX6, R12): etter tre er det subjektkvoten som stopper resten", async () => {
     const w = await mk();
     const base = Math.floor((Date.now() - 20 * 86_400_000) / 1000) * 1000;
     const outcomes: string[] = [];
-    for (const [i, gap] of [0, 1_000, 700_000, 1_400_000, 2_100_000, 2_800_000].entries()) {
+    for (const gap of [0, 1_000, 700_000, 1_400_000, 2_100_000, 2_800_000]) {
       w.clock.ms = base + gap;
-      const r = await unauth(w, `203.0.113.${i + 1}`);
+      const r = await unauth(w, "203.0.113.1");
       outcomes.push(r.ok ? "ok" : r.code);
     }
     expect(outcomes).toEqual(["ok", "recovery_pause", "already_open", "recovery_subject_rate_limited", "recovery_subject_rate_limited", "recovery_subject_rate_limited"]);

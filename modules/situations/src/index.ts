@@ -5,6 +5,8 @@ export * from "./open-loop-bridge.ts";
 export * from "./infra-incident-bridge.ts";
 export * from "./sweep.ts";
 export * from "./transport.ts";
+// WP-SECFIX9 (R-HIGH): tak på det eksterne parter kan utløse (avsendertak, auto-ACT-døgntak, enlinjes sitat). Rene konstanter/funksjoner.
+export * from "./external-trigger-caps.ts";
 // WP-G4 (D-466): samlet hendelsesabonnement (abonnementsregister + inntaksbuss), kilde-broer, modellassistert vurdering.
 export * from "./signal-types.ts";
 export * from "./home-bridge.ts";

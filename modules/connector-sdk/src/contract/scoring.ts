@@ -5,7 +5,8 @@ import type { AdapterKind, ContractCheckResult } from "./types.ts";
 /**
  * WP-I (D-472): AKSEPTANSE-SCORING mot masterplanens Appendiks B («Connector acceptance nivå R / A»). Nivå R = lese-/synk-connectorer; nivå A = skrive-/utførende (inkluderer alle R-krav).
  * Hvert krav får en ÆRLIG status - aldri en falsk «bestått»:
- *  - `proven`: kontraktstest-kittet KJØRTE og beviste det mot en EKTE transport (`adapter_kind: real_transport`, bak en fake leverandørserver - broen er DEFERRED, så ingen connector har dette i dag).
+ *  - `proven`: kontraktstest-kittet KJØRTE og beviste det mot en EKTE produksjonstransport bak en EKTE `ToolGateway` (`adapter_kind: real_transport`, broen `createRealTransportBridge`, WP-I2a) mot en FALSK leverandør modellert slik KODEN
+ *    forutsetter, med gateway-flaggene i den oppgitte modusen. Det er IKKE leverandørsannhet (ingen fake kan bevise hva leverandøren faktisk gjør) og aldri `VERIFIED`.
  *  - `modelled` (review M4): kittet KJØRTE og beviste det mot en FAKE bygget av manifestet selv (`adapter_kind: fake_from_manifest`). Det beviser at manifestets garantier er konsistente og at kittet kan felle brudd -
  *    IKKE at en ekte transport holder dem (referansefakene er laget fra manifestene de testes mot; f.eks. har GitHub et dokumentert ekte gap i replay-beskyttelsen som en fake aldri kan vise).
  *    Review N2: `modelled` beskriver den ØNSKEDE kontrakten, som for idempotens er strengere enn dagens ToolGateway-ledger (se `types.ts`) - det er ikke et utsagn om hva kjøretiden gjør i dag.

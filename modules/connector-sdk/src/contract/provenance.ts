@@ -6,12 +6,12 @@ import type { AdapterKind } from "./types.ts";
  * `Object.assign`) er et NYTT objekt og er aldri merket, og det er ikke noe felt eller symbol å kopiere.
  *
  * Denne modulen er BEVISST IKKE eksportert fra noen inngang (verken `src/index.ts`, `src/testing.ts` eller `src/contract/index.ts`; `exports`-kartet i package.json stenger dypimport utenfra, og `test/testing-split.test.ts` låser det):
- * `brandRealTransportAdapter` er ment å kalles av nøyaktig én ting - broen fra en ekte `ToolTransport` til `ContractAdapter` bak en fake leverandørserver (`DEFERRED`, runbook §5/§11) - når den bygges INNE i denne pakken.
- * Ingenting kaller den i dag, så ingen adapter kan i dag gi `proven`: det er meningen. Ukjent/manglende/ikke-merket proveniens regnes som den svakere påstanden (`fake_from_manifest`).
+ * `brandRealTransportAdapter` kalles av nøyaktig én ting - broen (`createRealTransportBridge` i `real-transport.ts`, WP-I2a) fra en ekte produksjons-`ToolTransport` bak en ekte `ToolGateway` til `ContractAdapter` mot en falsk leverandør - og
+ * broen nekter å bygge noe som ikke er en produksjonstransport bak en ekte gateway (`bridge-safety.test.ts`). Ukjent/manglende/ikke-merket proveniens regnes som den svakere påstanden (`fake_from_manifest`).
  */
 const REAL_TRANSPORT_ADAPTERS = new WeakSet<object>();
 
-/** INTERN: merk en adapter som en ekte transport-bro. Kun for den utsatte broen (og provenienstesten); aldri re-eksportert. */
+/** INTERN: merk en adapter som en ekte transport-bro. Kun for broen (og provenienstesten); aldri re-eksportert. */
 export function brandRealTransportAdapter<T extends object>(adapter: T): T {
   REAL_TRANSPORT_ADAPTERS.add(adapter);
   return adapter;

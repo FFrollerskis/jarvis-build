@@ -238,7 +238,8 @@ const REVIEWED_OPTIONAL_KEY_SPREADS: ReviewedOptionalKeySpread[] = [
 
 /** `.execute(<ikke objektliteral>)` med ÉN parameter: forespørselen bygges andre steder og er ikke synlig for skanneren. */
 const REVIEWED_NONLITERAL: ReviewedNonLiteral[] = [
-  { file: "modules/situations/scripts/ua10-p1-situation-sweep-live.ts", text: "super.execute(request)", count: 1, why: "diagnostisk `ObservingGateway extends ToolGateway`: `override execute(request)` videresender kallerens forespørsel UENDRET til superklassen (ingen ny forespørsel, ingen nøkkel fjernet)" }
+  { file: "modules/situations/scripts/ua10-p1-situation-sweep-live.ts", text: "super.execute(request)", count: 1, why: "diagnostisk `ObservingGateway extends ToolGateway`: `override execute(request)` videresender kallerens forespørsel UENDRET til superklassen (ingen ny forespørsel, ingen nøkkel fjernet)" },
+  { file: "modules/connector-sdk/src/contract/real-transport.ts", text: "gateway.execute(exec)", count: 1, why: "`real_transport`-broen (testrigg, bare via `@jarvis/connector-sdk/testing`): `exec` bygges rett over fra kittets forespørsel og bærer `idempotency_key` uendret (utelatt når kittet utelater den, så gatewayens nøkkelkrav prøves), og hver avvisning returneres til kittet som `{ ok: false, error }`, aldri svelget" }
 ];
 
 const REVIEWED: Reviewed = { dynamic: REVIEWED_DYNAMIC, keyExpressions: REVIEWED_KEY_EXPRESSIONS, optionalKeySpreads: REVIEWED_OPTIONAL_KEY_SPREADS, nonLiteral: REVIEWED_NONLITERAL };

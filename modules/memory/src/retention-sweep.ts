@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listAllTenantIds, listTenantMemorySpaces } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "./spaces.ts";
 import type { MemoryWriter } from "./memory-writer.ts";
@@ -108,64 +108,75 @@ export async function runMemoryRetentionSweepForAllTenants(
   summaries: SummaryService,
   retentionDays = 60
 ): Promise<MemoryRetentionSweepSummary> {
-  const tenantIds = await listAllTenantIds(pool, 200);
+  // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). Sveipet er et RETENSJONSSVEIP med modellkall (sammendrag FØR invalidering): en policy-ekskludert org (IKKE en feil)
+  // får ingen konsolidering etter policy i dette sveipet - sammendraget kan ikke deles uten å endre semantikken.
+  const tenantIds = await sweepTargets("memory-retention-sweep", () => listAllTenantIds(pool, 200));
   let succeeded = 0;
   const consolidatedByTenant: Record<string, number> = {};
   const failed: MemoryRetentionSweepFailure[] = [];
 
   for (const tenantId of tenantIds) {
-    let spaces: string[];
     try {
-      spaces = await listTenantMemorySpaces(pool, tenantId);
-    } catch (err) {
-      const failure: MemoryRetentionSweepFailure = {
-        tenant_id: tenantId,
-        memory_space_id: "*",
-        error: (err as Error).message.slice(0, 200)
-      };
-      failed.push(failure);
-      console.error(JSON.stringify({ msg: "memory_retention_sweep_failed", ...failure }));
-      continue;
-    }
-
-    for (const space of spaces) {
-      try {
-        const identity = systemIdentity(tenantId, space as MemorySpace);
-        const candidates = await findEpisodicCandidates(pool, tenantId, space as MemorySpace, retentionDays);
-        // D-442: PER DAG - sammendraget for en dag genereres (LLM-kall) og dagens originaler fjernes umiddelbart etter. Feiler en senere dag eller en invalidering, er de
-        // tidligere dagene ferdig konsolidert og er ikke lenger kandidater, så et nytt forsøk (DailyScheduler prøver på nytt ved feil) gjentar ikke LLM-kallene for dem.
-        // Rekkefølgen sammendrag-FØR-invalidering er bevart innen hver dag (`generateDaily` leser kun 'active'-rader).
-        const byDay = new Map<string, EpisodicCandidate[]>();
-        for (const candidate of candidates) {
-          const dayItems = byDay.get(candidate.day);
-          if (dayItems) dayItems.push(candidate);
-          else byDay.set(candidate.day, [candidate]);
+      await inOrgRuntime("memory-retention-sweep", tenantId, async () => {
+        let spaces: string[];
+        try {
+          spaces = await listTenantMemorySpaces(pool, tenantId);
+        } catch (err) {
+          const failure: MemoryRetentionSweepFailure = {
+            tenant_id: tenantId,
+            memory_space_id: "*",
+            error: (err as Error).message.slice(0, 200)
+          };
+          failed.push(failure);
+          console.error(JSON.stringify({ msg: "memory_retention_sweep_failed", ...failure }));
+          return;
         }
-        for (const [day, dayItems] of byDay) {
-          await summaries.generateDaily(identity, space as MemorySpace, day);
-          for (const candidate of dayItems) {
-            await writer.invalidate(
-              identity,
-              space as MemorySpace,
-              candidate.memory_item_id,
-              "consolidated_into_daily_summary"
-            );
+
+        for (const space of spaces) {
+          try {
+            const identity = systemIdentity(tenantId, space as MemorySpace);
+            const candidates = await findEpisodicCandidates(pool, tenantId, space as MemorySpace, retentionDays);
+            // D-442: PER DAG - sammendraget for en dag genereres (LLM-kall) og dagens originaler fjernes umiddelbart etter. Feiler en senere dag eller en invalidering, er de
+            // tidligere dagene ferdig konsolidert og er ikke lenger kandidater, så et nytt forsøk (DailyScheduler prøver på nytt ved feil) gjentar ikke LLM-kallene for dem.
+            // Rekkefølgen sammendrag-FØR-invalidering er bevart innen hver dag (`generateDaily` leser kun 'active'-rader).
+            const byDay = new Map<string, EpisodicCandidate[]>();
+            for (const candidate of candidates) {
+              const dayItems = byDay.get(candidate.day);
+              if (dayItems) dayItems.push(candidate);
+              else byDay.set(candidate.day, [candidate]);
+            }
+            for (const [day, dayItems] of byDay) {
+              await summaries.generateDaily(identity, space as MemorySpace, day);
+              for (const candidate of dayItems) {
+                await writer.invalidate(
+                  identity,
+                  space as MemorySpace,
+                  candidate.memory_item_id,
+                  "consolidated_into_daily_summary"
+                );
+              }
+            }
+            consolidatedByTenant[`${tenantId}:${space}`] = candidates.length;
+            succeeded += 1;
+          } catch (err) {
+            // Én tenant/space sin konsolideringsfeil skal ALDRI velte resten av
+            // sveipet (samme per-tenant/per-space-isolasjon som location/health/
+            // vision) - men skal heller ALDRI forsvinne stille (D-227-disiplin).
+            const failure: MemoryRetentionSweepFailure = {
+              tenant_id: tenantId,
+              memory_space_id: space,
+              error: (err as Error).message.slice(0, 200)
+            };
+            failed.push(failure);
+            console.error(JSON.stringify({ msg: "memory_retention_sweep_failed", ...failure }));
           }
         }
-        consolidatedByTenant[`${tenantId}:${space}`] = candidates.length;
-        succeeded += 1;
-      } catch (err) {
-        // Én tenant/space sin konsolideringsfeil skal ALDRI velte resten av
-        // sveipet (samme per-tenant/per-space-isolasjon som location/health/
-        // vision) - men skal heller ALDRI forsvinne stille (D-227-disiplin).
-        const failure: MemoryRetentionSweepFailure = {
-          tenant_id: tenantId,
-          memory_space_id: space,
-          error: (err as Error).message.slice(0, 200)
-        };
-        failed.push(failure);
-        console.error(JSON.stringify({ msg: "memory_retention_sweep_failed", ...failure }));
-      }
+      });
+    } catch (err) {
+      // WP-MC9: kroppen over fanger sine egne feil, så hit kommer kun den typede runtime-feilen (`org_facts_unavailable`): bokføres som en FEIL i sammendraget. Alt annet kastes videre som før.
+      const failure: MemoryRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: orgRuntimeFailure(err).message.slice(0, 200) };
+      failed.push(failure);
+      console.error(JSON.stringify({ msg: "memory_retention_sweep_failed", ...failure }));
     }
   }
 

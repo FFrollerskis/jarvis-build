@@ -44,7 +44,26 @@ export interface OwnerControlsDeviceRevocationDeps {
  */
 export interface OwnerControlsServiceOptions {
   freezeTargetValidator?: (connectorId: string) => string | null;
+  /**
+   * WP-SECFIX3 (L2): «frys må virke eller avvises». Oversetter eierens frys-mål til de id-ene håndhevelsen faktisk leser (verktøy-id, connector-id utledet av credential, `model:<leverandør>`): en connector-REGISTER-id (`gmail`,
+   * `google_calendar`, ...) blir verktøyene den eier, et kjent alias (`git` -> `github`) blir sitt mål, og alt annet avvises med en kode som navngir gyldige mål. Går foran `freezeTargetValidator` når den er satt. Utelatt = som før.
+   */
+  freezeTargetResolver?: (connectorId: string) => FreezeResolution;
+  /**
+   * WP-SECFIX3 (L1 c): «en tilbakekalling må virke eller avvises». En ref ingen kodevei kjenner avvises med egen kode; en kjent ref svarer med hva som håndhever den (`enforced_by`). Utelatt = ingen validering (som før).
+   */
+  revokeTargetResolver?: (credentialRef: string) => RevokeResolution;
 }
+
+export type FreezeResolution = { ok: true; targets: readonly string[] } | { ok: false; code: string };
+export type RevokeResolution = { ok: true; enforced_by: readonly string[] } | { ok: false; code: string };
+
+/** Hva en frys faktisk gjorde: id-ene som ble frosset (etter oversettelse). */
+export interface FreezeApplied { frozen_targets: string[] }
+/** Hva en opphevelse faktisk fjernet. */
+export interface UnfreezeApplied { unfrozen_targets: string[] }
+/** Hva som håndhever en tilbakekalt credential-ref. */
+export interface RevokeApplied { enforced_by: string[] }
 
 export class OwnerControlsService {
   constructor(
@@ -80,18 +99,39 @@ export class OwnerControlsService {
     await this.killSwitch.deactivateDurable(actorPersonId);
   }
 
-  async freezeConnector(connectorId: string, reason: string, actorPersonId: string): Promise<void> {
-    const invalid = this.options.freezeTargetValidator?.(connectorId) ?? null;
-    if (invalid !== null) throw new Error(invalid); // ingen skriving: «Utført» skal aldri bety at ingenting ble stanset
-    await this.ownerControls.freezeConnectorDurable(connectorId, reason, actorPersonId);
+  async freezeConnector(connectorId: string, reason: string, actorPersonId: string): Promise<FreezeApplied> {
+    const resolver = this.options.freezeTargetResolver;
+    let targets: readonly string[] = [connectorId];
+    if (resolver !== undefined) {
+      const resolved = resolver(connectorId);
+      if (!resolved.ok) throw new Error(resolved.code); // ingen skriving: «Utført» skal aldri bety at ingenting ble stanset
+      targets = resolved.targets;
+    } else {
+      const invalid = this.options.freezeTargetValidator?.(connectorId) ?? null;
+      if (invalid !== null) throw new Error(invalid);
+    }
+    for (const target of targets) await this.ownerControls.freezeConnectorDurable(target, reason, actorPersonId);
+    return { frozen_targets: [...targets] };
   }
 
-  async unfreezeConnector(connectorId: string, actorPersonId: string): Promise<void> {
-    await this.ownerControls.unfreezeConnectorDurable(connectorId, actorPersonId);
+  /** Opphevelse er ALLTID tillatt (også for gamle, ugyldige mål): fjerner de oversatte målene OG den rå id-en, så en gammel rad uten virkning kan ryddes bort. */
+  async unfreezeConnector(connectorId: string, actorPersonId: string): Promise<UnfreezeApplied> {
+    const resolved = this.options.freezeTargetResolver?.(connectorId);
+    const targets = new Set<string>([connectorId, ...(resolved?.ok === true ? resolved.targets : [])]);
+    for (const target of targets) await this.ownerControls.unfreezeConnectorDurable(target, actorPersonId);
+    return { unfrozen_targets: [...targets] };
   }
 
-  async revokeCredential(credentialRef: string, reason: string, actorPersonId: string): Promise<void> {
+  async revokeCredential(credentialRef: string, reason: string, actorPersonId: string): Promise<RevokeApplied> {
+    let enforcedBy: readonly string[] = [];
+    const resolver = this.options.revokeTargetResolver;
+    if (resolver !== undefined) {
+      const resolved = resolver(credentialRef);
+      if (!resolved.ok) throw new Error(resolved.code); // ingen skriving: en tilbakekalling ingen kodevei leser skal aldri meldes som utført
+      enforcedBy = resolved.enforced_by;
+    }
     await this.ownerControls.revokeCredentialDurable(credentialRef, reason, actorPersonId);
+    return { enforced_by: [...enforcedBy] };
   }
 
   async restoreCredential(credentialRef: string, actorPersonId: string): Promise<void> {

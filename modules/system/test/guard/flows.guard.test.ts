@@ -26,13 +26,13 @@ const PINNED = {
   /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
   rowsDigest: "6db147dfa758480094a6b462a1b832599fe9077144f722df1ca97696ab3478f5",
   /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
-  plannedMax: 71,
+  plannedMax: 66,
   /** P1-flyter som fortsatt er `planned` (nøyaktig). */
-  p1PlannedMax: 23,
+  p1PlannedMax: 18,
   /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
   /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
-  testedIds: ["CH-01", "CH-02", "UI-04", "XX-01"],
+  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "EV-02", "PO-02", "PO-05", "UI-04", "XX-01"],
   /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
   noTenantProbeIds: ["EV-02", "EV-03", "EV-04", "MC-09", "OP-01", "OP-03", "OP-06", "UI-02", "VO-02", "XX-01", "XX-02", "XX-04"],
   noNegativeIds: ["BZ-01", "CO-03", "CO-07", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],
@@ -41,7 +41,7 @@ const PINNED = {
 };
 
 /** Forkortelsen i flytmatrisen (`fakes`) -> leverandør-id i FakeWorld. En tested flyt kan bare bruke fakes som finnes. */
-const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram" };
+const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github" };
 
 const FLOWS_DIR = join(SYSTEM_PKG_DIR, "test", "flows");
 
@@ -80,7 +80,7 @@ const byStatus = (status: FlowRow["status"]): FlowRow[] => rows.filter((r) => r.
 const idsOf = (list: readonly FlowRow[]): string[] => list.map((r) => r.id).sort();
 
 describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)", () => {
-  it("matrisen er lukket: 76 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
+  it("matrisen er lukket: 77 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
     expect(rows).toHaveLength(PINNED.totalRows);
     const lines = rows.map((r) => `${r.id}|${r.priority}|${r.classD ? "D" : "-"}|${r.negative ? "N" : "-"}|${r.tenantProbe ? "T" : "-"}`).sort();
     const digest = createHash("sha256").update(lines.join("\n")).digest("hex");

@@ -452,12 +452,15 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
       if (entry.surfaces.includes("background") && entry.effect !== "read") violations.push(`${entry.key}: bakgrunnsjobber er read-only`);
     }
     // WP-G4b K1 (D-484): en definisjon som ERKLÆRER seg bindbar til autonom ACT skal ha en reell begrunnelse og kan aldri stå i et fysisk navnerom, ha effekt pay/control/delete (CLAUDE.md regel 8: ingen destruktive handlinger
-    // uten eksplisitt bekreftelse) eller kreve step-up (den autonome identiteten har ingen enhetssignert økt, så bindingen kunne aldri lykkes). Å åpne en slik handling krever en bevisst endring av DENNE invarianten med en beslutning.
+    // uten eksplisitt bekreftelse), ha risikoklasse C eller D (WP-SECFIX9, T3: kun klasse A og B kan bindes) eller kreve step-up (den autonome identiteten har ingen enhetssignert økt, så bindingen kunne aldri lykkes). Å åpne en slik handling krever en bevisst endring av DENNE invarianten med en beslutning.
     if (entry.autonomy_bindable) {
       if (entry.autonomy_reason === null) violations.push(`${entry.key}: autonomy_bindable krever en begrunnelse på minst ${AUTONOMY_REASON_MIN_CHARS} tegn (en ugyldig erklæring gjør handlingen IKKE bindbar)`);
       if (AUTONOMY_FORBIDDEN_NAMESPACES.has(entry.tool_id)) violations.push(`${entry.key}: fysiske navnerom kan aldri erklæres bindbare til autonom ACT`);
       if (entry.effect === "pay" || entry.effect === "control" || entry.effect === "delete") violations.push(`${entry.key}: effekt «${entry.effect}» kan aldri erklæres bindbar til autonom ACT`);
       if (entry.step_up_required) violations.push(`${entry.key}: en handling med step-up kan ikke utføres av den autonome identiteten og kan ikke erklæres bindbar`);
+      // WP-SECFIX9 (T3): risikoklassen styrer HVORDAN en handling utføres (godkjenning, preflight, readback), og en autonom ACT har ikke et menneske i løkka. Klasse C (utgående/ekstern effekt) og D (kritisk) kan derfor
+      // aldri erklæres bindbare, uavhengig av effekt og navnerom; kun A og B. Effekt «send» på klasse B (eierens egen varslingskanal, `MIN_RISK_EXCEPTIONS`) er uendret tillatt.
+      if (entry.risk !== "A" && entry.risk !== "B") violations.push(`${entry.key}: autonomy_bindable er kun tillatt for risikoklasse A eller B (er ${entry.risk}); klasse C/D styres av godkjenning og kan aldri utføres autonomt`);
     }
   }
   if (!options.ignoreUnregisteredGrants) {

@@ -129,7 +129,9 @@ describe("flatene (brief, varsler, kontrollsenter) lages kun når flagget er på
     expect((worker.match(/startClaudeBudgetAlerts\(/g) ?? []).length).toBe(1);
     expect(main).not.toContain("startClaudeBudgetAlerts");
     expect(main).not.toContain("ClaudeBudgetAlerter");
-    expect((worker.match(/new WatchdogEmergencyAlertSink\(/g) ?? []).length).toBe(1);
+    // WP-SECFIX3: vakthundens sink bygges nå av fabrikken (egen leser som åpner ved databasefeil); fortsatt NØYAKTIG ÉN sink i worker, som budsjettvarslene bruker.
+    expect((worker.match(/createWatchdogAlertSink\(/g) ?? []).length).toBe(1);
+    expect((worker.match(/new WatchdogEmergencyAlertSink\(/g) ?? []).length).toBe(0);
   });
 
   it("kontrollsenteret: konfigen kommer fra miljøet via den ene parseren, gis til AI-senteret kun når den finnes, og elementene bygges bare uten `restrictFinance`", () => {

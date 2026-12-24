@@ -19,6 +19,8 @@ import {
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
+import { anyConnectorRefRevoked } from "./credential-groups.ts";
+import type { CredentialSource } from "./per-org-credentials.ts";
 
 /**
  * Gjennomgang av PR #316 (M-1): helsen til en credential-kilde etter siste oppslag. `unavailable` = kilden svarte ikke / feilet (nettverk, 5xx, auth), `unconfigured` = kilden er ikke i bruk (mangler URL/klient),
@@ -377,6 +379,12 @@ export interface ToolInvocationContext {
    * 422-oppslaget fra B-L3) kjører den KUN når feltet er satt, så flagg AV og observe er atferdslikt main også i transporten.
    */
   classCPipeline?: "enforce";
+  /**
+   * WP-SECFIX3 (L4, F-3): hvor credentialen kom fra. `org` = per-org-hvelvet (organisasjonens EGEN verdi), `legacy` = den eldre, globale leseren (og interne markører). Settes KUN av gatewayen, KUN når `orgSecrets` er konfigurert, aldri fra
+   * `parameters`; uten (flagg AV) er feltet fraværende og konteksten identisk med main (en transport leser fraværende som `legacy`). En transport som ellers kombinerer credentialen med global konfig (refresh-token, app-nøkkel) bruker en `org`-verdi
+   * som den er og skriver aldri en rotasjon fra den tilbake til det globale navnet (`per-org-credentials.ts`).
+   */
+  credential_source?: CredentialSource;
 }
 
 /**
@@ -941,8 +949,8 @@ export class ToolGateway {
    */
   private async resolveCredentialV2(
     resolver: OrgCredentialResolver, credentialRef: string, request: ToolExecuteRequest, binding: CredentialBinding | undefined, corr: { task_id?: string; trace_id?: string }
-  ): Promise<string | null> {
-    if (binding?.internalRefs.has(credentialRef) === true) return this.secrets.get(credentialRef);
+  ): Promise<{ value: string | null; source: CredentialSource }> {
+    if (binding?.internalRefs.has(credentialRef) === true) return { value: await this.secrets.get(credentialRef), source: "legacy" };
     let outcome: OrgCredentialOutcome;
     try {
       // B-M1: den ambiente jobbklassen (et sveip eller en ytre jobb, også for NØSTEDE kall uten egen kontrakt) gjelder først; ellers kontraktens egen. Aldri bredere enn skopet: ytterste skop vinner (`job-scope.ts`).
@@ -962,8 +970,8 @@ export class ToolGateway {
     } catch {
       outcome = resolver.mode === "enforce" ? { kind: "denied", reason: "credential_unavailable" } : { kind: "legacy" };
     }
-    if (outcome.kind === "legacy") return this.secrets.get(credentialRef);
-    return outcome.kind === "value" ? outcome.value : null;
+    if (outcome.kind === "legacy") return { value: await this.secrets.get(credentialRef), source: "legacy" };
+    return outcome.kind === "value" ? { value: outcome.value, source: "org" } : { value: null, source: "legacy" };
   }
 
   private async executeCall(request: ToolExecuteRequest): Promise<ToolResult> {
@@ -1174,7 +1182,8 @@ export class ToolGateway {
         if (await this.controls.isFrozenDurable(connectorId)) return deny("connector_frozen");
       }
     }
-    if (!isCredentialRevocationSelfRecovery && (await this.controls?.isRevokedDurable(credentialRef))) {
+    // WP-SECFIX3 (L1 a): hele konnektorens refs (refresh-token, app-nøkkel, ...), ikke bare verktøyets egen primærref.
+    if (!isCredentialRevocationSelfRecovery && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, credentialRef))) {
       return deny("credential_revoked");
     }
     // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (et kall som nektes HER, i
@@ -1187,9 +1196,10 @@ export class ToolGateway {
       if (connectionDenied !== null) return deny(connectionDenied);
     }
     // WP-MC5b: uten `orgSecrets` (flagg AV) er dette NØYAKTIG den gamle lesingen; med den går refen gjennom per-org-oppløsningen (`resolveCredentialV2`), der et avslag er `null` og dermed samme `credential_unavailable` som en manglende verdi.
-    const credential = this.options?.orgSecrets === undefined
-      ? await this.secrets.get(credentialRef)
-      : await this.resolveCredentialV2(this.options.orgSecrets, credentialRef, request, binding, corr);
+    const resolvedV2 = this.options?.orgSecrets === undefined ? undefined : await this.resolveCredentialV2(this.options.orgSecrets, credentialRef, request, binding, corr);
+    const credential = resolvedV2 === undefined ? await this.secrets.get(credentialRef) : resolvedV2.value;
+    // WP-SECFIX3 (L4): kilden følger med kallet (kun med `orgSecrets`; uten er konteksten som på main).
+    if (resolvedV2 !== undefined) invocationContext.credential_source = resolvedV2.source;
     if (!credential) {
       return deny("credential_unavailable");
     }
@@ -1853,7 +1863,7 @@ export class ToolGateway {
         if (await controls.isFrozenDurable(connectorId)) return "connector_frozen";
       }
     }
-    if (!selfRecovery && (await controls.isRevokedDurable(credentialRef))) return "credential_revoked";
+    if (!selfRecovery && (await anyConnectorRefRevoked(controls, credentialRef))) return "credential_revoked";
     return null;
   }
 

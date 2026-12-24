@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { listBusinessTenantIds } from "@jarvis/core";
+import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import type { BusinessOpenLoop } from "@jarvis/business";
 import type { Incident } from "@jarvis/incidents";
@@ -251,17 +251,21 @@ export interface SituationSweepAllDeps {
 
 export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: SituationSweepAllDeps): Promise<Record<string, SituationSweepResult>> {
   const memorySpace = deps.memorySpace ?? "business";
-  const tenantIds = await listBusinessTenantIds(pool, 200);
+  // WP-MC9: fan-out per org. Situasjonene leveres til EIEREN med eierens identitet og kan bruke modellhjelp, så en ekstern org tas ikke med i `enforce`: den får ingen resultatrad, og
+  // `assertSituationSweepHealthy` ser et friskt sveip (en policy-ekskludert org er IKKE en feil). En org uten lesbare fakta (`org_facts_unavailable`) blir stående i listen og får en feilrad under (D-442).
+  const tenantIds = await sweepTargets("situation-sweep", () => listBusinessTenantIds(pool, 200));
   const results: Record<string, SituationSweepResult> = {};
   for (const tenantId of tenantIds) {
     try {
-      results[tenantId] = await runSituationSweep(tenantId, memorySpace, {
-        openLoops: deps.openLoops,
-        ...(deps.incidents ? { incidents: deps.incidents } : {}),
-        engine: deps.engine,
-        gateway: deps.gateway,
-        identity: deps.identityFor(tenantId, memorySpace),
-        ...(deps.now ? { now: deps.now } : {})
+      await inOrgRuntime("situation-sweep", tenantId, async () => {
+        results[tenantId] = await runSituationSweep(tenantId, memorySpace, {
+          openLoops: deps.openLoops,
+          ...(deps.incidents ? { incidents: deps.incidents } : {}),
+          engine: deps.engine,
+          gateway: deps.gateway,
+          identity: deps.identityFor(tenantId, memorySpace),
+          ...(deps.now ? { now: deps.now } : {})
+        });
       });
     } catch (err) {
       // Én tenant sin sveip-feil skal aldri velte hele sveipet for andre tenants.

@@ -206,6 +206,9 @@ async function handleLinks(deps: OidcApiDeps, h: OidcRouteHelpers): Promise<void
     const linkId = text("link_id", 80);
     const reason = text("reason", 200);
     if (linkId === undefined || reason === undefined) return h.json(400, { error: "malformed_request", reason: "link_id_and_reason_required", request_id: requestId });
+    // WP-SECFIX6 (R7): tilbakekall endrer hvem som kan logge inn som personen og krever samme step-up (signert enhetsøkt) som `link`, FØR bekreftelsen vurderes og FØR noe skrives. Tjenesten (`revokeLink`) godtar fortsatt `active` som risikoreduserende; strengheten ligger bevisst på ruten.
+    const revokeDenial = ownerStepUpDenial(identity);
+    if (revokeDenial !== undefined) return h.json(403, { error: "step_up_required", reason: revokeDenial, request_id: requestId });
     const phrase = `REVOKE ${linkId}`;
     if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", confirm_phrase: phrase, request_id: requestId });
     const revoked = await deps.links.revokeLink(identity, { link_id: linkId, reason });
