@@ -6,8 +6,8 @@
 
 `modules/model-gateway/src/health-debt-patterns.ts` er rene ord- og frasemønstre (bokmål, nynorsk, engelsk; ingen modell eller nettverk) som `classifyContentSensitivity` bruker i tillegg til stikkordene. De kan kun **heve** nivået til `SECRET_RESTRICTED` (kun lokal modell):
 
-- **Helse:** legemiddelnavn og -klasser, dosering og injeksjon, diagnose-fraser, sykdomsforkortelser (bare med sammenheng), prøver/henvisning/innleggelse, sykehusnavn i helsesammenheng, sykdom og plager.
-- **Gjeld:** beløp som skyldes, betalingsproblemer, inndriving, lån og gjeld.
+- **Helse:** legemiddelnavn og -klasser, dosering og injeksjon, diagnose-fraser, sykdomsforkortelser (bare med sammenheng), prøver/henvisning/innleggelse, sykehusnavn i helsesammenheng, sykdom, plager og behandlinger (også sammensatte ord).
+- **Gjeld og økonomi:** beløp som skyldes, betalingsproblemer og -krav, inndriving, lån og gjeld, og utsagn om egen trang økonomi.
 
 De tvetydige ordene fra D-450 (skatt, konto, penger, økonomi, operasjon, behandling, abort) låser fortsatt ingenting alene. Teknisk bruk av helse-ord (helsesjekk, systemhelse) er uendret.
 
