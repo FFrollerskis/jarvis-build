@@ -6,9 +6,11 @@
  *
  * Dette er mønster-/metadatabasert og IKKE en garanti for at ingen sensitiv tekst noen gang når en delt tjeneste: ukjente formater og
  * indirekte omtaler kan slippe gjennom. Det som er garantert er at KJENTE kategorier (se testene) aldri rutes til gratis/delt sky.
+ * WP-SENS1: hverdagsutsagn om egen sykdom, behandling og gjeld fanges i tillegg av fraser og navn i `health-debt-patterns.ts` (bokmål, nynorsk, engelsk), som kun kan heve nivået.
  */
 import type { DataSensitivity } from "@jarvis/contracts";
 import { containsSecret } from "@jarvis/core";
+import { debtSignal, healthSignal } from "./health-debt-patterns.ts";
 
 const RANK: Readonly<Record<DataSensitivity, number>> = {
   PUBLIC_OR_LOW_SENSITIVITY: 0,
@@ -66,7 +68,7 @@ function healthHit(text: string): boolean {
   if (HIV_UPPER.test(text) || HIV_CONTEXT.test(text)) return true;
   let cleaned = text;
   for (const pattern of TECHNICAL_HEALTH) cleaned = cleaned.replace(pattern, " ");
-  return HEALTH.test(cleaned);
+  return HEALTH.test(cleaned) || healthSignal(text);
 }
 // Q-49 (NAS-test 2026-10-08): `gjeld` og `bic` er IKKE lenger prefiksmønstre. `gjeld[a-zæøå]*` fanget også verbet «gjelder/gjelde/gjeldende/gjeldt» (svært vanlige ord),
 // og `bic[a-zæøå]*` fanget «bicycle». Gjeld fanges fortsatt som gjeld/gjelden/gjeldene/gjeldsbrev/gjeldsgrad/gjeldfri, og BIC kun som eget ord.
@@ -152,7 +154,7 @@ export function classifyContentSensitivity(input: SensitivityInput): Sensitivity
       for (const [key, pattern] of AMBIGUOUS_TERMS) if (pattern.test(text)) ambiguous.add(key);
       if (containsSecret(text) || SECRET_HINT.test(text)) raise("SECRET_RESTRICTED", "text:secret");
       if (healthHit(text)) raise("SECRET_RESTRICTED", "text:health");
-      if (FINANCE_STRONG.test(text)) raise("SECRET_RESTRICTED", "text:finance");
+      if (FINANCE_STRONG.test(text) || debtSignal(text)) raise("SECRET_RESTRICTED", "text:finance");
       else if (FINANCE_WEAK.test(text)) raise("PRIVATE", "text:finance_weak");
       if (BUSINESS.test(text)) raise("BUSINESS_CONFIDENTIAL", "text:business");
       if (PRIVATE_HINT.test(text)) raise("PRIVATE", "text:private");

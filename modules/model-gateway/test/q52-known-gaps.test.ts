@@ -131,12 +131,33 @@ describe("Gjennomgang av WP-A (D-451): Jarvis' egen driftsprat om «helse» er i
 });
 
 describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fiendtlige tekster", () => {
+  const timed = (text: string, label: string): void => {
+    const started = Date.now();
+    classifyContentSensitivity({ texts: [text] });
+    expect(Date.now() - started, label).toBeLessThan(1500);
+  };
+
   it("500 KB med gjentatte teknisk-helse-, HIV- og bindestrekmønstre klassifiseres på under 1,5 sekunder hver (ingen kvadratisk/katastrofal backtracking)", () => {
     for (const unit of ["system", "systemhelse ", "helse-", "helsen til ", "tilkobling-helse", "lege-", "a.b.", "hiv ", "har ", "connector-helse helse-sjekk helsen til systemet "]) {
-      const text = unit.repeat(Math.ceil(500_000 / unit.length));
-      const started = Date.now();
-      classifyContentSensitivity({ texts: [text] });
-      expect(Date.now() - started, unit).toBeLessThan(1500);
+      timed(unit.repeat(Math.ceil(500_000 / unit.length)), unit);
     }
+  });
+
+  it("WP-SENS1: 500 KB med lange ord, tallrekker og gjentatte innganger til helse-/gjeldsmønstrene er også lineære", () => {
+    // «a», «1» og «1.» er enkeltstående ord/tall: et `[a-zæøå]*`- eller `\d+`-mønster uten lookbehind blir kvadratisk på dem.
+    for (const unit of [
+      "a", "å", "1", "1 ", "1.", "medisin", "betennelse", "skylder ", "skylder a b c d ", "owe 1 000 ", "jeg tar ", "tar 1 mg ", "1 mg ", "sprøyte ", "ta sprøytene ", "på Ullevål ", "på Haukeland time ",
+      "fra Aker ", "har MS ", "MS-en min ", "fikk påvist en ", "jeg er veldig ", "mamma er diagnostisert ", "vondt i ", "har hodepine ", "klarer ikke ", "ikke råd til ", "henvisning til ", "lagt inn på "
+    ]) {
+      timed(unit.repeat(Math.ceil(500_000 / unit.length)), unit);
+    }
+  });
+
+  it("WP-SENS1: lange tomrom og lange løp rett etter et utløsende ord er lineære", () => {
+    timed(`skylder${" ".repeat(500_000)}5`, "tomrom etter skylder");
+    timed(`tar ${"1".repeat(500_000)}`, "tallrekke etter tar");
+    timed(`tar ${"1.".repeat(250_000)}`, "tall med punktum etter tar");
+    timed(`på ${"a".repeat(500_000)}`, "langt ord etter på");
+    timed(`owe ${"x ".repeat(250_000)}`, "mange ord etter owe");
   });
 });
