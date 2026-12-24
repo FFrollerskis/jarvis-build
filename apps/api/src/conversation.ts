@@ -1329,7 +1329,7 @@ export class ConversationEngine {
       }
       case "help":
         return {
-          reply: "Kommandoer: status · opprett jobb: <mål> · jobbstatus <id> · avbryt jobb <id> · ny samtale",
+          reply: "Kommandoer: status · opprett jobb: <mål> · jobbstatus <id> · avbryt jobb <id>",
           routed: "fast"
         };
       case "create_task": {
