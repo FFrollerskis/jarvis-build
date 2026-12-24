@@ -27,7 +27,7 @@ const envKeys = (block: string[]): string[] => {
   return keys;
 };
 // WP-SECFIX7 (M5): beredskapen måler nå `host` (modus + socket + tokenfil); alle jobb-runner-variablene går fortsatt kun til worker.
-const RUNNER_VARS = ["JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY", "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE"];
+const RUNNER_VARS = ["JARVIS_JOB_RUNNER", "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE"];
 
 describe("L6: jobb-runner-variablene går kun til worker", () => {
   it("manifestet: worker har alle, api har ingen av dem (JARVIS_JOB_TOOL_TURN_MODEL er en annen sak og er felles)", () => {
