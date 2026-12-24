@@ -23,6 +23,7 @@ import { ConversationEngine, NEW_CONVERSATION_REFUSED, NEW_CONVERSATION_STARTED,
 import { ownerPredicate } from "../src/control-center/register.ts";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
 import { createMemoryIngest, type MemoryIngestOptions } from "../src/memory-ingest.ts";
+import { localOnlyNote } from "../src/tool-turn-route.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../src/run-rate.ts";
 
 /**
@@ -41,7 +42,7 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
-  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late"];
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -569,6 +570,27 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     await runTurn(id, "ny samtale", [], { memory, guard });
     await runTurn(id, FOLLOW, [], { memory, guard });
     expect((await extractionFor(FOLLOW)).sensitivity).toBe(level);
+  }, 60_000);
+
+  it("uten en grense sendes ingen min_sensitivity til uttrekket (uendret)", async () => {
+    const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
+    const id = identityOf("s-extract-none");
+    await runTurn(id, PAY, [], { ingestSeen });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
+    await runTurn(id, FOLLOW, [], { ingestSeen });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(2));
+    for (const record of ingestSeen) expect(Object.keys(record.opts ?? {})).not.toContain("min_sensitivity");
+  }, 60_000);
+
+  it("en rutemerknad Jarvis selv la bak et svar før grensen hever ikke uttrekket", async () => {
+    const { memory, extractionFor } = recordingMemory();
+    const id = identityOf("s-extract-note");
+    const messages = new MessageStore(app);
+    await messages.save(id, "user", "vi ses på torsdag");
+    await messages.save(id, "assistant", `Det passer fint.${localOnlyNote(["text:health"])}`);
+    await runTurn(id, "ny samtale", [], { memory });
+    await runTurn(id, FOLLOW, [], { memory });
+    expect((await extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
   }, 60_000);
 
   it("kan radene bak grensen ikke leses, går uttrekket til lokal modell (fail-closed)", async () => {
