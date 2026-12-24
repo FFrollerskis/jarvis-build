@@ -677,15 +677,27 @@ const SEQUENCE_GOES_ON = /^[ .,:/-]\d/;
  * Kortnumre skrevet slik kort skrives, lett etter fra HVERT sifferløp som starter før `startBefore`. `CARD_RE` tar det lengste treffet fra hvert startpunkt og går forbi alt i det når Luhn ikke går opp, så et ekte kort etter (eller i
  * forlengelsen av) et annet tall blir ikke prøvd. Fra hvert startpunkt brukes det lengste nummeret som er skrevet som et kort og består Luhn; et som starter inne i et allerede funnet, må dessuten stå sist i tallrekken (ellers er det et
  * utsnitt av en lengre rekke, f.eks. kortet pluss et årstall). For tekst rundt et annet funn (gatewayens redigering); skanningen av hele teksten er uendret.
+ *
+ * Søker som den skanningen i deteksjonsvisningen (faste mellomrom, usynlige tegn, fullbredde sifre …) og i råteksten når de er ulike; spennene er i originalens koordinater og kan overlappe.
  */
 export function scanWrittenCards(input: string, startBefore = input.length): SecretSpan[] {
-  const runs = [...input.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
+  const view = buildView(input, 0, input.length);
+  const out = writtenCardsIn(view, startBefore);
+  if (view.map === null) return out;
+  const found = new Set(out.map((span) => `${span.start}:${span.end}`));
+  const raw = writtenCardsIn({ text: input, map: null, base: 0, source: input }, startBefore);
+  return [...out, ...raw.filter((span) => !found.has(`${span.start}:${span.end}`))];
+}
+
+function writtenCardsIn(view: ScanView, startBefore: number): SecretSpan[] {
+  const { text } = view;
+  const runs = [...text.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
   const order = KIND_ORDER.get("card_number") as number;
   const out: SecretSpan[] = [];
   let covered = 0;
   for (let i = 0; i < runs.length; i += 1) {
     const { start } = runs[i] as (typeof runs)[number];
-    if (start >= startBefore) break;
+    if (origStart(view, start) >= startBefore) break;
     let digits = "";
     let found = -1;
     for (let j = i; j < runs.length; j += 1) {
@@ -695,11 +707,11 @@ export function scanWrittenCards(input: string, startBefore = input.length): Sec
       digits += run.digits;
       if (digits.length > 19) break;
       // Alle skrivemåtene har minst 13 sifre.
-      if (CARD_WRITTEN.test(input.slice(start, run.end)) && luhnValid(digits)) found = run.end;
+      if (CARD_WRITTEN.test(text.slice(start, run.end)) && luhnValid(digits)) found = run.end;
     }
-    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(input.slice(found, found + 2)))) continue;
+    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(text.slice(found, found + 2)))) continue;
     covered = found;
-    out.push({ start, end: found, kind: "card_number", order });
+    out.push({ start: origStart(view, start), end: origEnd(view, found - 1), kind: "card_number", order });
   }
   return out;
 }

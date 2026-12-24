@@ -50,6 +50,34 @@ describe("skrivemåtene som regnes som et kort", () => {
   });
 });
 
+/** Tegnene settes sammen fra kodepunkter, så filen ikke har usynlige tegn. */
+const char = (codePoint: number): string => String.fromCodePoint(codePoint);
+const fullWidth = (text: string): string => text.replace(/\d/g, (digit) => char(0xff10 + Number(digit)));
+
+describe("samme visning av teksten som skanningen av hele teksten", () => {
+  it.each([
+    ["fast mellomrom", VISA.replaceAll(" ", char(0xa0))],
+    ["smalt fast mellomrom", VISA.replaceAll(" ", char(0x202f))],
+    ["tankestrek", VISA.replaceAll(" ", char(0x2013))],
+    ["nullbredde inne i en gruppe", VISA.replace("11 ", `1${char(0x200b)}1 `)],
+    ["nullbredde foran mellomrommene", VISA.replaceAll(" ", `${char(0x200b)} `)],
+    ["fullbredde sifre", fullWidth(VISA)],
+    ["sifre utenfor grunnplanet", VISA.replace(/\d/g, (digit) => char(0x1d7ce + Number(digit)))]
+  ])("%s: spennet er i originalens koordinater", (_name, card) => {
+    expect(found(`før ${card} etter`)).toEqual([card]);
+  });
+
+  it("grensen for hvor det søkes er i originalens koordinater", () => {
+    const text = `${char(0x200b).repeat(10)}${VISA}`;
+    expect(found(text, 10)).toEqual([]);
+    expect(found(text, 11).length).toBeGreaterThan(0);
+  });
+
+  it("et nummer som normaliseringen limer til nabotallet, finnes i råteksten", () => {
+    expect(found(`7${char(0x200b)}${VISA}`)).toEqual([VISA]);
+  });
+});
+
 describe("fra hvert startpunkt", () => {
   it("et kort bak andre tall finnes fra sitt eget startpunkt", () => {
     expect(found(`585304 ${VISA}`)).toEqual([VISA]);

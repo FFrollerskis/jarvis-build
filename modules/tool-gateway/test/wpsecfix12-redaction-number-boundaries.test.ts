@@ -86,6 +86,17 @@ describe("et ekte kortnummer redigeres fortsatt", () => {
     expect(redact(`pin er 4008 ${VISA} sendt`)).toBe(`pin er ${CODE} sendt`);
   });
 
+  // Tekst fra nettsider og e-post har ofte andre mellomrom og usynlige tegn; kortet er det samme.
+  it.each([
+    ["fast mellomrom", VISA.replaceAll(" ", String.fromCodePoint(0xa0))],
+    ["smalt fast mellomrom", VISA.replaceAll(" ", String.fromCodePoint(0x202f))],
+    ["nullbredde foran mellomrommene", VISA.replaceAll(" ", `${String.fromCodePoint(0x200b)} `)],
+    ["fullbredde sifre", VISA.replace(/\d/g, (digit) => String.fromCodePoint(0xff10 + Number(digit)))]
+  ])("kort med %s: i verdien og etter koden", (_name, card) => {
+    expect(redact(`pin er ${card} sendt`)).toBe(`pin er ${CODE} sendt`);
+    expect(redact(`pin er 4821 ${card} sendt`)).toBe(`pin er ${CODE} ${CARD} sendt`);
+  });
+
   it("et nummer i verdien som ikke er skrevet som et kort, beholdes også når et sydd nummer etter det forkastes", () => {
     expect(redact(`token=${["4222", "222222222"].join("-")} 105`)).toBe(`token=${NAMED} 105`);
   });
