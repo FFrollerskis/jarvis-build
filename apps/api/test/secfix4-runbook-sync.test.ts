@@ -79,7 +79,7 @@ describe("SECFIX4 runbook og register er enige", () => {
 });
 
 /**
- * ORDLYDSVAKT (omskrevet i SECFIX4b):bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
+ * ORDLYDSVAKT (omskrevet i SECFIX4b): bremsen gjelder api-prosessen OG worker-containeren (`worker-main.ts`, standard-dreneren av oppgavekøen) for NYE kjøringer og claim; en oppgave som allerede kjører avbrytes ikke
  * (`PARTIAL`). Teksten i registeret og runbooken skal aldri gi inntrykk av at «køen er frosset» generelt, aldri at en kjørende oppgave stoppes, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
  */
 interface RegisterText {
@@ -177,7 +177,7 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
 });
 
 /**
- * FRISTVAKT (omskrevet i SECFIX4b):lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
+ * FRISTVAKT (omskrevet i SECFIX4b): lesefristen på bremsen (3 s) og revisjonsfristen for et avslag (2 s) binder avslaget til høyst ca. 5 s, også når alle poolens tilkoblinger er opptatt. Revisjonsraden er best-effort
  * og kan utebli (logglinjen `effect_route_audit_deadline_missed`); den utsatte skrivingen blir stående i poolens kø til en tilkobling frigjøres eller poolens tilkoblingsfrist (standard 30 s) utløper. §1 og §7 skal si det, og teksten
  * skal ikke love en hengende forespørsel «i stedet» uten forbehold. Ren filanalyse.
  */
@@ -248,7 +248,7 @@ describe("SECFIX4 lesefristen og revisjonsfristen: runbooken sier hva fristene b
 });
 
 /**
- * MARKØRVAKT (SECFIX4b):TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
+ * MARKØRVAKT (SECFIX4b): TO hoppemarkører i `last_error` (`skipped_kill_switch`: bremsen var PÅ, `skipped_kill_switch_unreadable`: bremsen kunne ikke leses) som begge betyr «hoppet over, IKKE innhentet», og en jobb
  * som kjørte har ikke nødvendigvis tom `last_error` (`markCompleted` tømmer den ikke; leserne sammenligner mot LISTEN med begge markørene). §4, §6, §7 og §9 skal si det. Ren filanalyse.
  */
 describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med samme betydning, og at last_error ikke er tom for enhver jobb som kjørte", () => {

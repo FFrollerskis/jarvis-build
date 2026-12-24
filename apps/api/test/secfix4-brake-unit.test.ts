@@ -503,7 +503,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(logged().map((l) => [l["job"], l["reason"]])).toEqual([["t-unreadable", "kill_switch_unreadable"], ["t-undefined", "kill_switch_unreadable"]]);
   });
 
-  it("underBrakeDaily:en jobb som kjørte gir `undefined` (vanlig fullføring), og feil fra jobben forplanter seg uendret (scheduleren bokfører et feilet forsøk som før)", async () => {
+  it("underBrakeDaily: en jobb som kjørte gir `undefined` (vanlig fullføring), og feil fra jobben forplanter seg uendret (scheduleren bokfører et feilet forsøk som før)", async () => {
     let ran = 0;
     await expect(underBrakeDaily(reader("off"), "t-d-off", async () => { ran += 1; })).resolves.toBeUndefined();
     expect(ran).toBe(1);
@@ -511,7 +511,7 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     expect(logged()).toEqual([]);
   });
 
-  it("utfalleneen hoppet daglig jobb gir scheduleren er faste, frosne objekter med nøyaktig disse verdiene (ingen deling mellom «PÅ» og «ulesbar»)", () => {
+  it("utfallene en hoppet daglig jobb gir scheduleren er faste, frosne objekter med nøyaktig disse verdiene (ingen deling mellom «PÅ» og «ulesbar»)", () => {
     expect(SKIPPED_BY_BRAKE).toEqual({ skipped: "kill_switch" });
     expect(SKIPPED_BY_UNREADABLE_BRAKE).toEqual({ skipped: "kill_switch_unreadable" });
     expect(Object.isFrozen(SKIPPED_BY_BRAKE)).toBe(true);

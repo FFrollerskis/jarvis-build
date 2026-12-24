@@ -88,7 +88,7 @@ afterEach(async () => {
   await setBrake(false);
 });
 
-describe("SECFIX4b:en daglig jobb som nødbremsen hopper over får riktig markør i scheduler_state (ekte KillSwitch, ekte DailyScheduler, ekte Postgres)", () => {
+describe("SECFIX4b: en daglig jobb som nødbremsen hopper over får riktig markør i scheduler_state (ekte KillSwitch, ekte DailyScheduler, ekte Postgres)", () => {
   it("bremsen PÅ: markøren `skipped_kill_switch`, jobben kjørte ikke, ett forsøk uten nytt forsøk, logglinjen sier kill_switch_active, og ingen innhenting når bremsen senere slås AV", async () => {
     await setBrake(true);
     const first = startDaily("stripe-payment-sync", killSwitch);
@@ -161,7 +161,7 @@ describe("SECFIX4b:en daglig jobb som nødbremsen hopper over får riktig markø
   });
 });
 
-describe("SECFIX4b:leserne skiller årsakene og behandler begge som «hoppet over, ikke innhentet» (rader skrevet av den ekte kjeden over)", () => {
+describe("SECFIX4b: leserne skiller årsakene og behandler begge som «hoppet over, ikke innhentet» (rader skrevet av den ekte kjeden over)", () => {
   /** Tre jobber, tre utfall, alle skrevet av den ekte kjeden: PÅ, ulesbar og kjørt. */
   async function seedThree(): Promise<void> {
     await setBrake(true);

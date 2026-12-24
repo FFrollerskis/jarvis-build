@@ -98,7 +98,7 @@ describe("SECFIX4 F5: lesespørringene mot ekte Postgres (app-rollen)", () => {
     await insert("neonomics-sweep", 0, { completedHoursAgo: null, lastError: "neonomics-sweep: 1 tenant-feil (nett)", attempts: 2 }); // ... og åpen med ekte feil i dag
     await insert("finance-reconcile-sweep", 1, { completedHoursAgo: 25, lastError: SKIPPED_KILL_SWITCH_MARKER }); // hoppet i går ...
     await insert("finance-reconcile-sweep", 0, { completedHoursAgo: 3, lastError: null }); // ... men kjørt i dag
-    //hoppet fordi bremsen ikke kunne leses
+    // hoppet fordi bremsen ikke kunne leses
     await insert("memory-retention-sweep", 0, { completedHoursAgo: 1, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER }); // kun en ulesbar-hoppet rad
     await insert("memory-reembed-sweep", 1, { completedHoursAgo: 26, lastError: null }); // vanlig fullført i går ...
     await insert("memory-reembed-sweep", 0, { completedHoursAgo: 1, lastError: SKIPPED_KILL_SWITCH_UNREADABLE_MARKER }); // ... og hoppet (ulesbar) i dag
@@ -117,7 +117,7 @@ describe("SECFIX4 F5: lesespørringene mot ekte Postgres (app-rollen)", () => {
     expect(Date.now() - stripeCompleted).toBeGreaterThan(24 * H);
     // kun en hoppet rad: ingen vanlig fullføring å vise
     expect(by.get("wallester-sweep")).toMatchObject({ last_skipped: true, last_skipped_unreadable: false, last_completed_at: null, last_had_error: false });
-    //bremsen kunne ikke leses: også en hoppet dag (ikke en feil, ikke en vanlig fullføring), med årsaken «ulesbar»
+    // bremsen kunne ikke leses: også en hoppet dag (ikke en feil, ikke en vanlig fullføring), med årsaken «ulesbar»
     expect(by.get("memory-retention-sweep")).toMatchObject({ last_skipped: true, last_skipped_unreadable: true, last_completed_at: null, last_had_error: false, last_open: false });
     expect(by.get("memory-reembed-sweep")).toMatchObject({ last_skipped: true, last_skipped_unreadable: true, last_had_error: false, last_open: false });
     expect(Date.now() - Date.parse(by.get("memory-reembed-sweep")!.last_completed_at!), "«sist fullført» er gårsdagens vanlige fullføring").toBeGreaterThan(24 * H);
@@ -150,7 +150,7 @@ describe("SECFIX4 F5: lesespørringene mot ekte Postgres (app-rollen)", () => {
     expect(jobState(by.get("stripe-payment-sync"), now)).toMatchObject({ status: "WARN" });
     expect(jobState(by.get("stripe-payment-sync"), now).detail_no).toContain("hoppet over av nødbremsen");
     expect(jobState(by.get("wallester-sweep"), now).detail_no).toContain("hoppet over av nødbremsen");
-    //samme advarsel, men teksten sier at bremsen ikke kunne leses (og påstår ikke at den var på)
+    // samme advarsel, men teksten sier at bremsen ikke kunne leses (og påstår ikke at den var på)
     for (const job of ["memory-retention-sweep", "memory-reembed-sweep"]) {
       const st = jobState(by.get(job), now);
       expect(st.status, job).toBe("WARN");
