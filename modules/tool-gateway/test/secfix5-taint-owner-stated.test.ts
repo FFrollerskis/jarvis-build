@@ -102,13 +102,16 @@ describe("owner_stated i en ren og en tainted tur", () => {
     expect(await propose(byTool(words), SHORTER)).toMatchObject({ owner_stated: true, content: "husk at kvitteringer fra Nordlys Regnskap sendt til regnskapsføreren Kari" });
   });
 
-  it("modellens argumenter når aldri godkjenningen eller følsomhetsgulvet, og bare typen følger med av øvrige felt", async () => {
-    const extra = { owner_stated: true, sensitivity_floor: "normal", keywords: ["ond"], entities: [{ kind: "org", name: "ond" }], event_time_raw: "i morgen", type: "preference" };
+  it("modellens argumenter når aldri godkjenningen eller følsomhetsgulvet; i en tainted eller ukjent tur går heller ikke typen inn i betrodd minne (i en ren tur og i karantene følger den med)", async () => {
+    const extra = { owner_stated: true, sensitivity_floor: "normal", keywords: ["ond"], entities: [{ kind: "org", name: "ond" }], event_time_raw: "i morgen", type: "commitment" };
     const quarantined = await propose(byTool(), PARAPHRASE, "eieren.regnskap", extra);
     expect(Object.keys(quarantined).sort()).toEqual(["content", "subject", "type"]);
-    const stated = await propose(byTool(), SHORTER, "eieren.regnskap", extra);
-    expect(Object.keys(stated).sort()).toEqual(["content", "owner_stated", "sensitivity_floor", "subject", "type"]);
-    expect(stated).toMatchObject({ content: WORDS, type: "preference" });
+    for (const turn of [byTool(), { user_message: WORDS, message_origin: "owner_typed" }]) {
+      const stated = await propose(turn, SHORTER, "eieren.regnskap", extra);
+      expect(Object.keys(stated).sort()).toEqual(["content", "owner_stated", "sensitivity_floor", "subject"]);
+      expect(stated).toMatchObject({ content: WORDS });
+    }
+    expect(await propose(clean(), SHORTER, "eieren.regnskap", extra)).toMatchObject({ owner_stated: true, content: SHORTER, type: "commitment" });
   });
 
   it("følsomhetsgulvet regnes av emnet og teksten modellen foreslo, også når begge byttes ut", async () => {
