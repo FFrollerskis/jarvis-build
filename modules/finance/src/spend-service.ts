@@ -50,6 +50,15 @@ async function readProcurementForUpdate(client: pg.PoolClient, tenantId: string,
   return (rows[0] as FinanceProcurementItem | undefined) ?? null;
 }
 
+/** WP-VIS1: AI-leverandørkost (kopiert fra kostnadsledgeren av `syncModelCost`) er eierens. En kaller som ikke er eieren leser utgiftspostene uten den; markedsføringspostene er tenantens delte data. */
+export interface SpendReadOptions {
+  excludeModelCost?: boolean;
+}
+
+function modelCostFilter(options: SpendReadOptions): string {
+  return options.excludeModelCost === true ? " AND source_family <> 'model_cost'" : "";
+}
+
 /**
  * UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2):
  * intern utgifts-synk (marketing/model_cost), abonnement-/anskaffelses-
@@ -262,9 +271,9 @@ export class SpendService {
   // Normalized spend records (§3, read surface)
   // ---------------------------------------------------------------------
 
-  async getSpendRecord(tenantId: string, memorySpace: MemorySpace, spendRecordId: string): Promise<FinanceSpendRecord | null> {
+  async getSpendRecord(tenantId: string, memorySpace: MemorySpace, spendRecordId: string, options: SpendReadOptions = {}): Promise<FinanceSpendRecord | null> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(`SELECT * FROM finance_spend_records WHERE tenant_id = $1 AND spend_record_id = $2`, [tenantId, spendRecordId]);
+      const { rows } = await client.query(`SELECT * FROM finance_spend_records WHERE tenant_id = $1 AND spend_record_id = $2${modelCostFilter(options)}`, [tenantId, spendRecordId]);
       return (rows[0] as FinanceSpendRecord | undefined) ?? null;
     });
   }
@@ -272,11 +281,11 @@ export class SpendService {
   async listSpendRecords(
     tenantId: string,
     memorySpace: MemorySpace,
-    filter: { source_family?: FinanceSpendRecord["source_family"]; campaign_id?: string; limit?: number } = {}
+    filter: { source_family?: FinanceSpendRecord["source_family"]; campaign_id?: string; limit?: number } & SpendReadOptions = {}
   ): Promise<FinanceSpendRecord[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const limit = Math.min(filter.limit ?? 50, 200);
-      const conditions = ["tenant_id = $1"];
+      const conditions = [`tenant_id = $1${modelCostFilter(filter)}`]; // før LIMIT, så skjulte poster aldri tar plassene til de øvrige
       const values: unknown[] = [tenantId];
       if (filter.source_family) {
         values.push(filter.source_family);
@@ -296,10 +305,10 @@ export class SpendService {
   }
 
   /** §11: uløste avvik på tvers av spend-records/forpliktelser/anskaffelser - operativt inspeksjonsvindu, ikke en ny motor. */
-  async listUnresolvedSpendAnomalies(tenantId: string, memorySpace: MemorySpace): Promise<{ spend_records: FinanceSpendRecord[]; commitments: FinanceRecurringCommitment[]; procurement_items: FinanceProcurementItem[] }> {
+  async listUnresolvedSpendAnomalies(tenantId: string, memorySpace: MemorySpace, options: SpendReadOptions = {}): Promise<{ spend_records: FinanceSpendRecord[]; commitments: FinanceRecurringCommitment[]; procurement_items: FinanceProcurementItem[] }> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const [spendRecords, commitments, procurementItems] = await Promise.all([
-        client.query(`SELECT * FROM finance_spend_records WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0 ORDER BY occurred_at DESC LIMIT 200`, [tenantId]),
+        client.query(`SELECT * FROM finance_spend_records WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0${modelCostFilter(options)} ORDER BY occurred_at DESC LIMIT 200`, [tenantId]),
         client.query(`SELECT * FROM finance_recurring_commitments WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0 ORDER BY updated_at DESC LIMIT 200`, [tenantId]),
         client.query(`SELECT * FROM finance_procurement_items WHERE tenant_id = $1 AND jsonb_array_length(anomaly_flags) > 0 ORDER BY updated_at DESC LIMIT 200`, [tenantId])
       ]);

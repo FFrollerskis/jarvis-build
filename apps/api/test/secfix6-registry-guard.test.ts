@@ -114,7 +114,7 @@ describe("A (R8a): hver klasse D-definisjon har step-up eller en begrunnet unnta
 const OWNER_INFORMATION: readonly string[] = [
   "executive.get_control_surface_status", "executive.get_delegation_board", "executive.get_connector_status", "executive.get_capability_status",
   "executive.get_self_diagnosis", "executive.get_slo_report", "executive.get_evolution_report", "executive.get_ai_mesh_status", "executive.get_value_report",
-  "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.record_connector_maintenance"
+  "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.get_cost_overview", "run_rate.list_connector_maintenance", "run_rate.record_connector_maintenance"
 ];
 
 /** Klasse A/B-verktøy som er eier-kun via en `parameterAuthorizer` (eier og signert økt) i stedet for flagget; definisjonene MÅ bære den. */
@@ -139,7 +139,7 @@ const NON_OWNER_FAMILIES: Readonly<Record<string, Family>> = {
   executive: { tag: "i", count: 5, note: "kallerens egen oppmerksomhetskø, tenantens pause-tilstand og egen finansbryter (verdirapporten er eierens opplysninger, (ii))" },
   finance: { tag: "iii", count: 12, note: "tenantens betalinger og leverandører (avgrenset av tenant_id)" },
   finance_neonomics: { tag: "iii", count: 8, note: "tenantens bankdata (avgrenset av tenant_id)" },
-  finance_spend: { tag: "iii", count: 18, note: "tenantens utgifter og avtaler" },
+  finance_spend: { tag: "iii", count: 18, note: "tenantens utgifter og avtaler (AI-leverandørkosten er eierens: leses kun med gatewayens eier-merke, `wpvis1-owner-cost`)" },
   finance_stripe: { tag: "iii", count: 5, note: "tenantens refusjoner" },
   finance_vipps: { tag: "iii", count: 8, note: "tenantens innkrevinger og refusjoner" },
   finance_wallester: { tag: "iii", count: 8, note: "tenantens kort" },
@@ -149,7 +149,6 @@ const NON_OWNER_FAMILIES: Readonly<Record<string, Family>> = {
   memory: { tag: "i", count: 5, note: "minne avgrenset til identitetens rom" },
   operations: { tag: "iii", count: 20, note: "organisasjonens drift (leverandører, runbooks, oppgaver)" },
   product: { tag: "iii", count: 9, note: "organisasjonens produktsaker" },
-  run_rate: { tag: "iii", count: 2, note: "tenantens kostnadsoversikt og vedlikeholdslogg (avgrenset av tenant)" },
   situations: { tag: "i", count: 12, note: "kallerens egen situasjonskø og regler (tenant og rom)" },
   support: { tag: "iii", count: 11, note: "organisasjonens kundesaker" },
   tasks: { tag: "i", count: 2, note: "kallerens egne bakgrunnsoppgaver" }
@@ -255,7 +254,7 @@ describe("C. kobling av eier-kun-flagget til produksjonsgatewayen (R1)", () => {
   it("eierlesingene bærer flagget i selve definisjonene produksjonen registrerer", () => {
     const flagged = ALL.filter((d) => d.owner_only === true).map(key);
     for (const required of [
-      "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.record_connector_maintenance",
+      "owner_controls.get_control_state", "owner_controls.test_connector", "run_rate.get_cost_overview", "run_rate.list_connector_maintenance", "run_rate.record_connector_maintenance",
       ...[...EXECUTIVE_OWNER_ONLY_READS].map((a) => `executive.${a}`)
     ]) expect(flagged, required).toContain(required);
   });

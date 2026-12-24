@@ -17,8 +17,8 @@ import { SF6_OWNER_PERSON, SF6_OWNER_TENANT, startRig, type Rig } from "./suppor
 
 /**
  * WP-SECFIX6 (R1 og R15): lesinger som gjengir EIERENS opplysninger (kontrolloverflate, delegasjon, integrasjonsoversikt, kapabilitet, diagnose, tjenestemål, evolusjon, AI-mesh, kontrolltilstand, connector-test)
- * og eierens vedlikeholdsregister er `owner_only`: den EKTE `ToolGateway` med eier-bindingen aktiv (som i produksjon) nekter alle andre enn den autentiserte eieren, uansett inngang.
- *  A. Gateway: de elleve definisjonene (fra de reelle produksjonsfabrikkene) nekter medlem, delegat og eier-lignende identitet i en annen tenant uten å kalle transporten; eieren slipper gjennom.
+ * og eierens kostnadsoversikt og vedlikeholdsregister (WP-VIS1: også lesingene) er `owner_only`: den EKTE `ToolGateway` med eier-bindingen aktiv (som i produksjon) nekter alle andre enn den autentiserte eieren, uansett inngang.
+ *  A. Gateway: de tretten definisjonene (fra de reelle produksjonsfabrikkene) nekter medlem, delegat og eier-lignende identitet i en annen tenant uten å kalle transporten; eieren slipper gjennom.
  *  B. Kallerens EGEN attention-kø virker fortsatt for et medlem (de nøstede lesingene går som kalleren).
  *  C. Ruten `/executive/query` svarer 403 `tool_denied` med årsaken `owner_only` for medlemmet og 200 for eieren.
  *  D. Chat-flaten (den ekte `MeshToolExecutor`) gir ÉN fast, ærlig avvisning som ikke inviterer til nytt forsøk.
@@ -75,7 +75,7 @@ const DATA: Record<string, JsonValue> = {
   "situations.get_notification_policy": null
 };
 
-/** De elleve definisjonene som skal være eier-kun (R1 + R15), med gyldige parametre. */
+/** De tretten definisjonene som skal være eier-kun (R1 + R15 + WP-VIS1), med gyldige parametre. */
 const OWNER_ONLY_CASES: ReadonlyArray<{ tool: string; action: string; parameters: Record<string, JsonValue> }> = [
   { tool: "executive", action: "get_control_surface_status", parameters: {} },
   { tool: "executive", action: "get_delegation_board", parameters: {} },
@@ -87,6 +87,8 @@ const OWNER_ONLY_CASES: ReadonlyArray<{ tool: string; action: string; parameters
   { tool: "executive", action: "get_ai_mesh_status", parameters: {} },
   { tool: "owner_controls", action: "get_control_state", parameters: {} },
   { tool: "owner_controls", action: "test_connector", parameters: { connector_id: "github" } },
+  { tool: "run_rate", action: "get_cost_overview", parameters: {} },
+  { tool: "run_rate", action: "list_connector_maintenance", parameters: {} },
   { tool: "run_rate", action: "record_connector_maintenance", parameters: { connector_id: "github", event_kind: "incident", minutes: 5, reason: "nøytral test" } }
 ];
 

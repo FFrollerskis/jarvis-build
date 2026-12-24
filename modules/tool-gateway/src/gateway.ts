@@ -385,6 +385,11 @@ export interface ToolInvocationContext {
    * som den er og skriver aldri en rotasjon fra den tilbake til det globale navnet (`per-org-credentials.ts`).
    */
   credential_source?: CredentialSource;
+  /**
+   * WP-VIS1: satt KUN når kalleren består gatewayens eier-prøve (den samme som `owner_only`: `credentialBinding`, eierens person, en av eierens tenanter, ingen delegasjon). Settes KUN av gatewayen, aldri fra `parameters`.
+   * En transport som leverer eierens opplysninger sammen med tenantens delte data (utgiftspostene: AI-leverandørkost) utelater eier-delen uten merket (fail-closed, også uten `credentialBinding`).
+   */
+  callerIsOwner?: true;
 }
 
 /**
@@ -1154,6 +1159,7 @@ export class ToolGateway {
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
+      ...(isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
       ...corr
     };

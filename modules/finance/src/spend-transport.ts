@@ -1,5 +1,5 @@
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
-import { adoptCallSignal, type ToolTransport } from "@jarvis/tool-gateway";
+import { adoptCallSignal, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import type { SpendService } from "./spend-service.ts";
 import type { CommitmentCadence, CreateProcurementItemInput, CreateRecurringCommitmentInput } from "./spend-types.ts";
 
@@ -19,13 +19,15 @@ export class SpendTransport implements ToolTransport {
    * WP-FIN2 (D-486, K2): gatewayen gir kallsignalet BÅDE som 5. parameter og som ambient kontekst (`invokeWithCallSignal`); `adoptCallSignal` gjør argumentet til det ambiente kallsignalet også for en
    * kaller som bare gir argumentet (tester/skript), slik at finanstransportene (`financeFetch`) alltid ser samme avbrudd.
    */
-  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, _context?: unknown, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
-    return adoptCallSignal(signal, () => this.dispatch(action, parameters));
+  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, context?: ToolInvocationContext, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
+    return adoptCallSignal(signal, () => this.dispatch(action, parameters, context?.callerIsOwner === true));
   }
 
-  private async dispatch(action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> {
+  private async dispatch(action: string, parameters: Record<string, JsonValue>, ownerCaller: boolean): Promise<{ external_id?: string; data?: JsonValue }> {
     const tenantId = requireString(parameters, "tenant_id");
     const memorySpace = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
+    // WP-VIS1: AI-leverandørkost er eierens; uten gatewayens eier-merke (fail-closed) leses og rapporteres den ikke.
+    const visibility = { excludeModelCost: !ownerCaller };
 
     switch (action) {
       case "create_recurring_commitment": {
@@ -114,22 +116,23 @@ export class SpendTransport implements ToolTransport {
         const rows = await this.service.listSpendRecords(tenantId, memorySpace, {
           ...(parameters["source_family"] !== undefined ? { source_family: parameters["source_family"] as never } : {}),
           ...(parameters["campaign_id"] !== undefined ? { campaign_id: String(parameters["campaign_id"]) } : {}),
-          ...(parameters["limit"] !== undefined ? { limit: Number(parameters["limit"]) } : {})
+          ...(parameters["limit"] !== undefined ? { limit: Number(parameters["limit"]) } : {}),
+          ...visibility
         });
         return { data: rows as unknown as JsonValue };
       }
       case "get_spend_record": {
-        const row = await this.service.getSpendRecord(tenantId, memorySpace, requireString(parameters, "spend_record_id"));
+        const row = await this.service.getSpendRecord(tenantId, memorySpace, requireString(parameters, "spend_record_id"), visibility);
         return { ...(row ? { external_id: row.spend_record_id } : {}), data: row as unknown as JsonValue };
       }
       case "list_unresolved_spend_anomalies": {
-        const data = await this.service.listUnresolvedSpendAnomalies(tenantId, memorySpace);
+        const data = await this.service.listUnresolvedSpendAnomalies(tenantId, memorySpace, visibility);
         return { data: data as unknown as JsonValue };
       }
       case "sync_internal_spend": {
         const marketing = await this.service.syncMarketingSpend(tenantId, memorySpace);
         const modelCost = await this.service.syncModelCost(tenantId, memorySpace);
-        return { data: { marketing, model_cost: modelCost } as unknown as JsonValue };
+        return { data: (ownerCaller ? { marketing, model_cost: modelCost } : { marketing }) as unknown as JsonValue };
       }
       case "run_spend_reconciliation": {
         const data = await this.service.matchAndReconcile(tenantId, memorySpace);

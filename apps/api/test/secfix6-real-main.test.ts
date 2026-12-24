@@ -32,6 +32,8 @@ const T_OTHER = "tenant-sf6rm-other";
 const P_OWNER = "person-sf6rm-owner";
 const P_MEMBER = "person-sf6rm-member";
 const P_OTHER = "person-sf6rm-other";
+const COST_MODEL = "vis1-skymodell";
+const MAINT_REASON = "vis1-vedlikeholdsnotat";
 
 let stopPg: (() => Promise<void>) | undefined;
 let pgInstance: InstanceType<typeof EmbeddedPostgres>;
@@ -125,6 +127,9 @@ beforeAll(async () => {
   `);
   // Seed-radene skrives av migreringssteget i drift, ikke av `main.ts`: samme funksjon her, så testen har de ekte, nøkkelløse radene.
   await seedOwner(admin, { tenant_id: T_MAIN, owner_person_id: P_OWNER, owner_display_name: "Owner" });
+  // Kostnad og vedlikeholdsnotat i eierens tenant (WP-VIS1): det lesingene under viser eieren og aldri andre.
+  await admin.query("INSERT INTO cost_events (tenant_id, kind, amount_ore, provider, model, purpose) VALUES ($1, 'model:anthropic', 12345, 'anthropic', $2, 'CHAT')", [T_MAIN, COST_MODEL]);
+  await admin.query("INSERT INTO connector_maintenance_log (tenant_id, connector_id, event_kind, minutes, reason, recorded_by) VALUES ($1, 'github', 'manual_fix', 17, $2, 'test')", [T_MAIN, MAINT_REASON]);
   for (const p of [owner, member, other]) {
     await admin.query(
       "INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'x', $4, 'web_browser', 'trusted_provisioning')",
@@ -226,6 +231,31 @@ describe("ekte main.ts: eier-grensene virker gjennom den faktiske sammensetninge
       expect(slim(r), p.label).toEqual({ status: 403, error: "tool_denied", reason: "owner_only" });
       expect(r.body, p.label).not.toHaveProperty("data");
     }
+  });
+
+  it("kostnads- og vedlikeholdslesingene (dashbord-ruten): eieren får tallene på web og tale, medlem og annen tenant får `owner_only` uten innhold", async () => {
+    for (const [action, sentinel] of [["get_cost_overview", COST_MODEL], ["list_connector_maintenance", MAINT_REASON]] as const) {
+      for (const p of [owner, ownerVoice]) {
+        const r = await post("/runrate/query", { grant_token: p.token, action });
+        expect({ action, who: p.label, status: r.status }, JSON.stringify(r.body)).toEqual({ action, who: p.label, status: 200 });
+        expect(JSON.stringify(r.body), `${action} ${p.label}`).toContain(sentinel);
+      }
+      for (const p of [member, other]) {
+        const r = await post("/runrate/query", { grant_token: p.token, action });
+        expect(slim(r), `${action} ${p.label}`).toEqual({ status: 403, error: "tool_denied", reason: "owner_only" });
+        expect(r.body, `${action} ${p.label}`).not.toHaveProperty("data");
+      }
+    }
+  });
+
+  it("«hva koster du» i chatten: eieren får tallene, medlem og annen tenant får den faste «kan ikke lese» uten tall eller navn", async () => {
+    const ask = async (p: Principal): Promise<string> => {
+      const r = await post("/chat", { grant_token: p.token, message: "hva koster du" });
+      expect(r.status, `${p.label} chat`).toBe(200);
+      return String(r.body["reply"]);
+    };
+    for (const p of [owner, ownerVoice]) expect(await ask(p), p.label).toContain("Modellkostnad:");
+    for (const p of [member, other]) expect(await ask(p), p.label).toBe("Jeg kan ikke lese kostnadene akkurat nå, så jeg vil ikke gjette på hva jeg koster.");
   });
 
   it("kontroll: en lesing som ikke er eier-kun (`get_attention_queue`) gir alle fire sin egen kø (flagget er ikke en generell sperre)", async () => {
