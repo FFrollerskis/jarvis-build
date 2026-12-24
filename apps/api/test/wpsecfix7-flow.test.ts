@@ -77,6 +77,9 @@ import { appendFileSync, existsSync } from "node:fs";
 const args = process.argv.slice(2);
 const model = args[args.indexOf("--model") + 1];
 const goal = args[args.indexOf("-p") + 1];
+const change = () => { appendFileSync("CHANGES.md", "- agentens endring\\n"); process.stdout.write(JSON.stringify({ result: "la til CHANGES.md" })); };
+// Bryteren av: ingen ANTHROPIC_BASE_URL (CLI-en ville gått rett til leverandøren med nøkkelen) - stedfortrederen gjør kun endringen.
+if (!process.env.ANTHROPIC_BASE_URL) { change(); process.exit(0); }
 const base = new URL(process.env.ANTHROPIC_BASE_URL);
 const proxy = new URL(process.env.HTTP_PROXY);
 const call = () => new Promise((done) => {
@@ -98,8 +101,7 @@ if (goal.includes("brems")) {
   while (!existsSync(${JSON.stringify(marker)})) await new Promise((r) => setTimeout(r, 50));
   fail(await call());
 }
-appendFileSync("CHANGES.md", "- agentens endring\\n");
-process.stdout.write(JSON.stringify({ result: "la til CHANGES.md" }));
+change();
 `;
 }
 
@@ -161,7 +163,11 @@ async function run(contract: JobContract): Promise<{ status: string; error: stri
       const row = (await admin.query("SELECT result FROM tasks WHERE task_id = $1", [contract.task_id])).rows[0] as { result: Record<string, unknown> | null } | undefined;
       return { status: view.status, error: view.last_error ?? "", result: row?.result ?? {} };
     }
-    if (Date.now() - started > 120_000) throw new Error(`timeout: jobben ble ikke ferdig (${view?.status ?? "mangler"})\n${workerLog.slice(-2_000)}`);
+    if (Date.now() - started > 120_000) {
+      // Uten dette sporet sier en hengende jobb ingenting om hvor den stoppet: runnerens hendelser, om workeren lever, og loggen (aldri env-verdier).
+      const runner = (harness.logLines as string[]).slice(-6).join("\n").slice(-1_500);
+      throw new Error(`timeout: jobben ble ikke ferdig (${view?.status ?? "mangler"}); worker exit=${String(worker.exitCode)} signal=${String(worker.signalCode)}\n${runner}\n${workerLog.slice(-2_000)}`);
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
 }
@@ -232,33 +238,46 @@ beforeAll(async () => {
   });
   await startProxy(true);
 
-  const preload = join(workDir, "preload.mjs");
-  await writeFile(preload, preloadScript(vendorUrl));
+  await writeFile(join(workDir, "preload.mjs"), preloadScript(vendorUrl));
+  await startWorker({ JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_PORT: String(relayPort) });
+}, 420_000);
+
+/** Den ekte `worker-main.ts` mot gjeldende `harness`; `relayEnv` er bryterens miljø (tomt = AV). */
+async function startWorker(relayEnv: NodeJS.ProcessEnv): Promise<void> {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env["PATH"] ?? "", HOME: workDir, JARVIS_ENV: "dev",
     JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: String(dbPort), JARVIS_DB_NAME: "jarvis_flyt", JARVIS_DB_USER: RT_USER, JARVIS_DB_PASSWORD: RT_PW, JARVIS_DB_ADMIN_USER: "postgres",
     JARVIS_TENANT_ID: TENANT, JARVIS_OWNER_PERSON_ID: PERSON, JARVIS_OWNER_NAME: "Flyt",
-    ANTHROPIC_API_KEY: MODEL_KEY, JARVIS_GIT_ALLOWED_REPOS: REPO, JARVIS_CLAUDE_BIN: claudeBin,
+    ANTHROPIC_API_KEY: MODEL_KEY, JARVIS_GIT_ALLOWED_REPOS: REPO, JARVIS_CLAUDE_BIN: join(workDir, "claude.mjs"),
     JARVIS_JOB_RUNNER: "host", JARVIS_JOB_RUNNER_SOCKET: harness.socketPath, JARVIS_JOB_RUNNER_TOKEN_FILE: harness.tokenFile,
-    JARVIS_JOB_MODEL_RELAY: "enforce", JARVIS_JOB_MODEL_RELAY_PORT: String(relayPort)
+    ...relayEnv
   };
-  worker = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", "--import", pathToFileURL(preload).href, join(API_DIR, "src", "worker-main.ts")], { env, cwd: workDir, stdio: ["ignore", "pipe", "pipe"] });
+  workerLog = "";
+  worker = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", "--import", pathToFileURL(join(workDir, "preload.mjs")).href, join(API_DIR, "src", "worker-main.ts")], { env, cwd: workDir, stdio: ["ignore", "pipe", "pipe"] });
   const collect = (buf: Buffer): void => {
     workerLog += buf.toString();
   };
   worker.stdout?.on("data", collect);
   worker.stderr?.on("data", collect);
   await waitForLog("jarvis-worker started", 240_000);
-}, 420_000);
+}
+
+async function stopWorker(): Promise<void> {
+  // Holdt i en lokal konstant: `worker` byttes ut av siste test, og en sen SIGKILL må aldri treffe den NYE prosessen.
+  const proc = worker;
+  if (proc === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise<void>((done) => {
+    const hard = setTimeout(() => proc.kill("SIGKILL"), 5_000);
+    proc.once("exit", () => {
+      clearTimeout(hard);
+      done();
+    });
+    proc.kill("SIGTERM");
+  });
+}
 
 afterAll(async () => {
-  if (worker !== undefined && worker.exitCode === null && worker.signalCode === null) {
-    await new Promise<void>((done) => {
-      worker.once("exit", () => done());
-      worker.kill("SIGTERM");
-      setTimeout(() => worker.kill("SIGKILL"), 5_000).unref();
-    });
-  }
+  await stopWorker();
   await proxy?.stop();
   await harness?.close();
   vendor?.closeAllConnections();
@@ -373,4 +392,27 @@ describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-pr
     expect(workerLog).not.toMatch(/jrt_[A-Za-z0-9_-]{43}/);
     expect(worker.exitCode).toBeNull();
   });
+
+  // SIST i filen: den bytter ut worker, vertstjeneste og proxy.
+  it("bryteren AV med samme komposisjon: ingen lytter, ingen billett, ingen relé-bokføring - nøkkelen går i jobb-env som før", async () => {
+    await stopWorker();
+    await proxy.stop();
+    await harness.close();
+    harness = await createHarness({ slugs: [REPO], runner: { egress_proxy_url: `http://127.0.0.1:${proxyPort}`, env_allow: ["ANTHROPIC_API_KEY"] } });
+    await startProxy(false);
+    await startWorker({});
+    const vendorBefore = vendorCalls.length;
+    const contract = job("som før", 0);
+    const done = await run(contract);
+    expect(done.error).toBe("");
+    expect(done.status).toBe("completed");
+    // Dagens (uendrede) oppførsel: verdien ligger i containerens miljø, ingen base-URL, ingen billett, og modellbudsjett 0 stopper ingenting.
+    expect(createCalls().at(-1)?.env["ANTHROPIC_API_KEY"]).toBe(MODEL_KEY);
+    expect(JSON.stringify(dockerCalls())).not.toMatch(/ANTHROPIC_BASE_URL|jrt_/);
+    expect(workerLog).not.toContain("job_model_relay");
+    await expect(new Promise((ok, fail) => connect({ host: "127.0.0.1", port: relayPort }).once("connect", ok).once("error", fail))).rejects.toThrow("ECONNREFUSED");
+    expect(await audit(contract.task_id)).toEqual([]);
+    expect((await admin.query("SELECT 1 FROM cost_events WHERE task_id = $1", [contract.task_id])).rows).toEqual([]);
+    expect(vendorCalls).toHaveLength(vendorBefore);
+  }, 420_000);
 });
