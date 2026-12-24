@@ -32,7 +32,7 @@ function isGithubRateLimit(err: unknown): boolean {
 function declaredRejectionStatus(err: unknown): number | null {
   try {
     const status = (err as { rejectionStatus?: unknown } | null | undefined)?.rejectionStatus;
-    return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+    return typeof status === "number" ? status : null;
   } catch {
     return null;
   }

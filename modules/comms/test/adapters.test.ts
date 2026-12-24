@@ -291,5 +291,10 @@ describe("WP-SECFIX12: et avslag bærer statusen det tilsvarer (brukes kun til c
     expect((await rejection(contacts.update("rt", change))).rejectionStatus).toBe(404);
     stub(() => jsonRes({ resourceName: "people/c1234567", etag: "ny" }));
     expect((await rejection(contacts.update("rt", change))).rejectionStatus).toBe(409);
+    stub(() => jsonRes({ error: { code: 403, status: "PERMISSION_DENIED" } }, 403));
+    expect((await rejection(contacts.list("rt", 10, undefined))).rejectionStatus).toBe(403);
+    // Slack-mutasjon avslått med HTTP-status uten kropp (f.eks. rate limit).
+    stub(() => new Response("", { status: 429 }));
+    expect((await rejection(new SlackAdapter().send(send(), "t"))).rejectionStatus).toBe(429);
   });
 });

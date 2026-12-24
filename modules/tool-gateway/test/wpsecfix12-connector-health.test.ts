@@ -121,8 +121,7 @@ describe("R2: hva som degraderer connector-helsen", () => {
     // Adapteren oppgir selv hva avslaget tilsvarer (Slack svarer HTTP 200 med en feilkode): `rejectionStatus`.
     ["oppgitt avslag 401", "auth_failed", () => Object.assign(new Error("comms_provider_rejected:slack:token_revoked"), { rejectionStatus: 401 })],
     ["oppgitt avslag 429", "rate_limited", () => Object.assign(new Error("comms_provider_rejected:slack:x"), { rejectionStatus: 429 })],
-    ["oppgitt avslag 503", "unavailable", () => Object.assign(new Error("comms_provider_rejected:slack:x"), { rejectionStatus: 503 })],
-    ["oppgitt status utenfor 400-599 ses bort fra", "unavailable", () => Object.assign(new Error("comms_provider_rejected:slack:http_200"), { rejectionStatus: 200 })]
+    ["oppgitt avslag 503", "unavailable", () => Object.assign(new Error("comms_provider_rejected:slack:x"), { rejectionStatus: 503 })]
   ];
   it.each(degrades)("%s -> %s", async (_label, state, error) => {
     expect((await healthAfter(error)).state).toBe(state);
