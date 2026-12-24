@@ -41,7 +41,7 @@ const LINT = `      - name: Lint\n        run: ${GATE} lint\n\n`;
 const TYPECHECK = `      - name: Typecheck\n        run: ${GATE} typecheck\n\n`;
 /** Byggjobbens installasjon (uten skript og pnpmfile) og stegene rundt forsyningsporten. */
 const INSTALL = "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n";
-const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: origin/\${{ github.base_ref }}\n        run: ${GATE} dependency-check\n\n`;
+const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/\${{ github.base_ref }}\n        run: ${GATE} dependency-check\n\n`;
 const REBUILD = "      - name: Run install scripts (after dependency check)\n        run: pnpm -r rebuild\n\n";
 /** Node-oppsett uten cache (først i byggjobben og i gitleaks-jobben, før utsjekkingen) og pnpm-oppsettet. */
 const NODE_ONLY = `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n\n`;
@@ -201,11 +201,11 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["fetch-depth mangler (build-test)", (t) => sub(t, "          fetch-depth: 0\n", ""), ["checkout_fetch_depth:build-test"]],
     ["secrets i if", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", "        if: github.event_name == 'pull_request' && secrets.TOKEN != ''\n"), ["forbidden_secrets", "gate_if:dependency-check"]],
     ["secrets med hakeparentes i if (ingen ${{ som avslører den)", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", "        if: github.event_name == 'pull_request' && secrets['TOKEN'] != ''\n"), ["forbidden_secrets", "gate_if:dependency-check"]],
-    ["secrets i env", (t) => sub(t, "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n          TOKEN: ${{ secrets.TOKEN }}\n"), ["forbidden_secrets", "gate_env:dependency-check", "expression_not_allowed"]],
+    ["secrets i env", (t) => sub(t, "          JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}\n", "          JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}\n          TOKEN: ${{ secrets.TOKEN }}\n"), ["forbidden_secrets", "gate_env:dependency-check", "expression_not_allowed"]],
     ["hendelsesnyttelast i run", (t) => sub(t, `        run: ${GATE} lint`, '        run: echo "${{ github.event.pull_request.title }}"'), ["run_expression:build-test", "forbidden_event_payload", "run_not_allowed:build-test", "gate_missing:lint"]],
     ["uttrykk i run", (t) => sub(t, `        run: ${GATE} typecheck`, `        run: ${GATE} \${{ matrix.x }}`), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:typecheck"]],
     ["base-referansen interpolert i run i stedet for env", (t) => sub(t, `        run: ${GATE} dependency-check`, `        run: JARVIS_CI_BASE_REF=origin/\${{ github.base_ref }} ${GATE} dependency-check`), ["run_expression:build-test", "gate_call_malformed:build-test", "gate_missing:dependency-check"]],
-    ["env mangler på dependency-check", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", ""), ["gate_env:dependency-check"]],
+    ["env mangler på dependency-check", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}\n", ""), ["gate_env:dependency-check"]],
     ["if mangler på dependency-check", (t) => sub(t, "        if: github.event_name == 'pull_request'\n", ""), ["gate_if:dependency-check"]],
     ["port fjernet", (t) => sub(t, LINT, ""), ["gate_missing:lint"]],
     ["port duplisert", (t) => sub(t, LINT, LINT + LINT), ["gate_duplicate:lint"]],
@@ -261,7 +261,7 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["flyt-syntaks i with", (t) => sub(t, "        with:\n          persist-credentials: false\n\n      - uses: pnpm/action-setup", "        with: {persist-credentials: false}\n\n      - uses: pnpm/action-setup"), ["parse_error"]],
     ["flyt-syntaks i with skjuler run_install fra tillatelseslisten", (t) => sub(t, PNPM_SETUP, `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        with: {run_install: true}\n        # Versjon leses fra packageManager-feltet i package.json\n\n`), ["parse_error"]],
     ["flyt-syntaks i env (BASH_ENV på installasjonen: skallet kjører filen før steget)", (t) => sub(t, INSTALL, "      - name: Install\n        env: {BASH_ENV: ./x.sh}\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n"), ["parse_error"]],
-    ["flyt-syntaks i env på portsteget", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}\n", "        env: {JARVIS_CI_BASE_REF: HEAD}\n"), ["parse_error"]],
+    ["flyt-syntaks i env på portsteget", (t) => sub(t, "        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}\n", "        env: {JARVIS_CI_BASE_REF: HEAD}\n"), ["parse_error"]],
     ["if på en jobb (hele jobben kan hoppes over)", (t) => sub(t, BT_LINE, `${BT_LINE}    if: github.ref == 'refs/heads/main'\n`), ["job_key_not_allowed:build-test:if"]],
     ["env på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    env:\n      NODE_OPTIONS: --no-warnings\n`), ["job_key_not_allowed:build-test:env"]],
     ["continue-on-error på en jobb", (t) => sub(t, BT_LINE, `${BT_LINE}    continue-on-error: true\n`), ["job_key_not_allowed:build-test:continue-on-error"]],

@@ -23,7 +23,8 @@ const RATCHET_KEYS = ["metric", "max"];
 const CI_KEYS = ["step_name", "replaces", "if", "env"];
 /** `ci.if` og `ci.env` er LUKKEDE sett: teksten skrives rett inn i arbeidsflyten, og kontrakten tillater uttrykk på nettopp de linjene. */
 export const CI_IF_ALLOWED = Object.freeze(["github.event_name == 'pull_request'"]);
-export const CI_ENV_ALLOWED = Object.freeze({ JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" });
+/** Full sti til fjerngrenen: en tag `origin/<base>` kan da ikke skygge basen. */
+export const CI_ENV_ALLOWED = Object.freeze({ JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" });
 
 export class ManifestError extends Error {
   /** @param {string} code */

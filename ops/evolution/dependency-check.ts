@@ -274,13 +274,17 @@ function parseArgs(argv: string[]): { cwd: string; base: string; head: string; j
   return opts;
 }
 
+/** `origin/x` betyr fjerngrenen: git slår ellers opp `refs/tags/origin/x` FØR den, så en tag kunne skygge basen. Full sti brukes alltid (mangler fjerngrenen kan porten ikke kjøre; taggen brukes aldri). */
+const remoteRef = (ref: string): string => (ref.startsWith("origin/") ? `refs/remotes/${ref}` : ref);
+
 /** Kjører skriptet og returnerer exit-koden. Aldri 0 ved svikt: alt som ikke er et resultat (feil argument, ikke et git-repo, ugyldig package.json) er 2. */
 export function run(argv: string[]): number {
   try {
     const opts = parseArgs(argv);
     if (opts.help) { console.log(USAGE); return 0; }
-    const headRef = opts.head === "WORKTREE" ? "WORKTREE" : opts.head;
-    const result = checkDependencyChanges(packageFilesAt(opts.base, opts.cwd), packageFilesAt(headRef, opts.cwd), { before: supplyFilesAt(opts.base, opts.cwd), after: supplyFilesAt(headRef, opts.cwd) });
+    const base = remoteRef(opts.base);
+    const headRef = opts.head === "WORKTREE" ? "WORKTREE" : remoteRef(opts.head);
+    const result = checkDependencyChanges(packageFilesAt(base, opts.cwd), packageFilesAt(headRef, opts.cwd), { before: supplyFilesAt(base, opts.cwd), after: supplyFilesAt(headRef, opts.cwd) });
     console.log(renderDependencyCheckNo(result));
     if (opts.json) console.log(JSON.stringify(result));
     return result.exit_code;

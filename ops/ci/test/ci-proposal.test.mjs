@@ -197,7 +197,7 @@ describe("renderProposal: alt kommer fra manifestet og pinnene", () => {
       "      - name: Dependency check (EV-7)",
       "        if: github.event_name == 'pull_request'",
       "        env:",
-      "          JARVIS_CI_BASE_REF: origin/${{ github.base_ref }}",
+      "          JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}",
       "        run: node ops/ci/run-gates.mjs --only dependency-check"
     ]);
   });

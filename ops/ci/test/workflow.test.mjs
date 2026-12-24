@@ -69,7 +69,7 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
   it("if/env/run på dependency-check-steget", () => {
     const dep = proposal.jobs[0].steps.find((s) => s.name === "Dependency check (EV-7)");
     expect(dep.ifExpr).toBe("github.event_name == 'pull_request'");
-    expect(dep.env).toEqual({ JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" });
+    expect(dep.env).toEqual({ JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" });
     expect(dep.run).toBe("node ops/ci/run-gates.mjs --only dependency-check");
     expect(dep.runBlock).toBe(false);
     expect(dep.keys).toEqual(["name", "if", "env", "run"]);

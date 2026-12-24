@@ -194,7 +194,9 @@ describe("manifestProblems: ugyldig data gir funnrader, aldri unntak", () => {
   it("ci.if og ci.env er lukkede sett: kun base-referansen for dependency-porten", () => {
     const ci = (over) => codes(withGate({ job: "job-a", ci: { step_name: "Steg", ...over } }));
     expect(ci({ if: "github.event_name == 'pull_request'" })).toEqual([]);
-    expect(ci({ env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } })).toEqual([]);
+    expect(ci({ env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } })).toEqual([]);
+    // Uten full sti kunne en tag `origin/<base>` skygge basen.
+    expect(ci({ env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } })).toContain("ci_invalid");
     for (const expression of ["false", "true", "always()", "github.event_name == 'push'", "github.event_name == 'pull_request' && false"]) expect(ci({ if: expression }), expression).toContain("ci_invalid");
     for (const env of [
       {},
@@ -203,7 +205,7 @@ describe("manifestProblems: ugyldig data gir funnrader, aldri unntak", () => {
       { JARVIS_CI_BASE_REF: "${{ toJSON(secrets) }}" },
       { JARVIS_CI_BASE_REF: "${{ github.token }}" },
       { JARVIS_CI_BASE_REF: "${{ toJSON(github.event) }}" },
-      { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}", NODE_OPTIONS: "x" }
+      { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}", NODE_OPTIONS: "x" }
     ]) expect(ci({ env }), JSON.stringify(env)).toContain("ci_invalid");
   });
 

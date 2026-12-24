@@ -19,7 +19,7 @@
       "ci": {
         "step_name": "Dependency check (EV-7)",
         "if": "github.event_name == 'pull_request'",
-        "env": { "JARVIS_CI_BASE_REF": "origin/${{ github.base_ref }}" }
+        "env": { "JARVIS_CI_BASE_REF": "refs/remotes/origin/${{ github.base_ref }}" }
       }
     },
     {

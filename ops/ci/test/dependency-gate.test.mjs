@@ -121,6 +121,25 @@ describe("dependency-check gjennom portkjøreren", () => {
     expect(r.evidence.total_status).toBe("INCOMPLETE");
   });
 
+  it("en tag `origin/<base>` med PR-ens innhold skygger ikke basen: git slår ellers opp taggen før fjerngrenen", () => {
+    const dir = repo();
+    git(dir, "update-ref", "refs/remotes/origin/main", "base");
+    write(dir, { "package.json": JSON.stringify({ name: "x", dependencies: { zod: "^3.25.0", lodahs: "1.0.0" } }) });
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "pr: typosquat");
+    git(dir, "tag", "origin/main");
+    for (const baseRef of ["origin/main", "refs/remotes/origin/main"]) {
+      const r = gate(dir, { baseRef });
+      expect(r.code, baseRef).toBe(1);
+      expect(r.gate, baseRef).toMatchObject({ status: "FAILED", exit_code: 1 });
+    }
+    // Uten fjerngrenen brukes aldri taggen: porten kan ikke kjøre (exit 2 fra skriptet), aldri grønn.
+    git(dir, "update-ref", "-d", "refs/remotes/origin/main");
+    const missing = gate(dir, { baseRef: "origin/main" });
+    expect(missing.code).toBe(1);
+    expect(missing.gate).toMatchObject({ status: "FAILED", exit_code: 2 });
+  });
+
   it("porten gjelder kun pull_request og lokalt: ved push er den NOT_APPLICABLE og totalen INCOMPLETE (exit 3)", () => {
     const r = gate(repo(), { event: "push" });
     expect(r.code).toBe(3);
