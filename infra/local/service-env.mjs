@@ -561,10 +561,12 @@ export const SERVICE_ENV = {
     // WP-MC4b (fiks-runde 1, A-HIGH-1/B-H1, A-L6): HMAC-nøkkelen (minst 32 tegn; valgfri) forsøkslageret avleder kilde-/subjektreferansene med, så ingen rå IP eller id lagres. Api-only (workeren har ingen recovery-rute): en hemmelighet som aldri
     // gjengis i logg, revisjon eller feilmelding. Usatt = en tilfeldig nøkkel per prosess (tellerne nullstilles ved omstart).
     "JARVIS_RECOVERY_SOURCE_KEY"],
-  worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
+  worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
     "JARVIS_JOB_RUNNER_SOCKET", "JARVIS_JOB_RUNNER_TOKEN_FILE",
+    // WP-SECFIX7: modellreléet for kodejobber (kun worker; AV uten `JARVIS_JOB_MODEL_RELAY=enforce`). Porten publiseres kun av override-filen infra/job-runner/docker-compose.model-relay.yml. Ingen hemmeligheter.
+    "JARVIS_JOB_MODEL_RELAY", "JARVIS_JOB_MODEL_RELAY_MODEL", "JARVIS_JOB_MODEL_RELAY_PORT", "JARVIS_JOB_MODEL_RELAY_BIND", "JARVIS_JOB_MODEL_RELAY_MAX_CALLS",
     // WP-D1 (UA-2): konfigurerte kunnskapskilder (dvale uten), allowlistede basemapper for filsystemkilder og det valgfrie modellassisterte entitetspasset (AV som standard).
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
     // WP-UA2a: synk-tilstand for kunnskapskilder (kun worker). `JARVIS_KNOWLEDGE_SYNC_STATE` er bryteren (AV som standard; kun eksakt `on` slår på; alt annet = AV og synken er byte-lik før pakken); `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` er hvor ofte

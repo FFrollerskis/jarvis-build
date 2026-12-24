@@ -63,7 +63,7 @@ export const HEALTHY_HANDLERS: Handler[] = [
 
 /** Eierens erklæringer og runner-oppsett som gjør alle sovende deler «klare» når runtime-fakta er friske (se `readinessFacts`). */
 export const READY_ENV: Readonly<Record<string, string>> = {
-  JARVIS_EV_VERIFIED_GATES: EXTERNAL_GATES.join(","), JARVIS_JOB_RUNNER: "container", JARVIS_JOB_IMAGE: "jarvis-job:test", JARVIS_JOB_NETWORK: "jarvis-jobs", JARVIS_JOB_EGRESS_PROXY: "http://egress:3128"
+  JARVIS_EV_VERIFIED_GATES: EXTERNAL_GATES.join(","), JARVIS_JOB_RUNNER: "host", JARVIS_JOB_RUNNER_SOCKET: "/run/jarvis-job-runner/runner.sock", JARVIS_JOB_RUNNER_TOKEN_FILE: "/run/secrets/jarvis-job-runner-token"
 };
 
 export const PUBLIC_DNS: LookupImpl = async () => [{ address: "93.184.216.34", family: 4 }];

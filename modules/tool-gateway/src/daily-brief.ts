@@ -44,7 +44,7 @@ export interface BriefArtifact {
   source_errors: Array<{ source: string; error: string }>;
 }
 
-/** Jarvis-oppgaver: overdue/due/åpne/blocked - direkte fra tasks under RLS. */
+/** Jarvis-oppgaver: overdue/due/åpne/blocked - direkte fra tasks under RLS. Bare den innloggedes EGNE jobber: RLS skiller tenanter, ikke personer i samme tenant. */
 export function tasksSource(pool: pg.Pool): BriefSource {
   return {
     name: "jarvis-tasks",
@@ -52,7 +52,7 @@ export function tasksSource(pool: pg.Pool): BriefSource {
       const rows = await withTenantTransaction(pool, identity.tenant_id, (c) =>
         c.query(`SELECT task_id, goal, status, last_error, created_at,
                         (contract->>'deadline') AS deadline
-                 FROM tasks WHERE status IN ('created','running','failed') ORDER BY created_at DESC LIMIT 50`)
+                 FROM tasks WHERE owner_person_id = $1 AND status IN ('created','running','failed') ORDER BY created_at DESC LIMIT 50`, [identity.person_id])
       );
       return (rows.rows as Array<{ task_id: string; goal: string; status: string; last_error: string | null; deadline: string | null; created_at: Date }>).map((t) => {
         const overdue = t.deadline !== null && new Date(t.deadline).getTime() < Date.now();

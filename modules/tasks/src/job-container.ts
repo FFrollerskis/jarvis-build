@@ -27,11 +27,10 @@ export type { JobContainerPolicy };
  *   - INGEN arvede secrets: env er en eksplisitt liste; verdier sendes aldri i argv; vault-/DB-nøkler nektes,
  *   - kill av HELE prosessgruppen (container-PID-namespace) ved timeout og ved dispose.
  *
- * Finnes ikke en gyldig runner (`JARVIS_JOB_RUNNER=host|container` + gyldig konfig), er den ENESTE tilgjengelige
+ * Finnes ikke en gyldig runner (`JARVIS_JOB_RUNNER=host` + gyldig konfig), er den ENESTE tilgjengelige
  * implementasjonen `FailClosedSandboxRunner`: jobben feiler med `job_container_runner_not_configured` -
  * den faller ALDRI tilbake til prosess-sandbox. Worker-containeren har ikke Docker-socket; veien som er bygget for dette er den
  * tilsynte vertstjenesten `ops/job-runner/` (WP-C1, `JARVIS_JOB_RUNNER=host`, se host-job-runner.ts og docs/runbooks/JOB_RUNNER.md).
- * `container`-modusen under krever docker i SAMME prosess og er ikke anbefalt.
  */
 
 export interface DockerExecResult {
@@ -131,19 +130,18 @@ export class FailClosedSandboxRunner implements SandboxRunner {
 }
 
 /**
- * Velger kodejobb-runner fra miljøet. To godkjente veier, alt annet - inkludert det gamle `JARVIS_SANDBOX=process|docker` - gir
+ * Velger kodejobb-runner fra miljøet. Én godkjent vei (`host`); alt annet - inkludert `container` og det gamle `JARVIS_SANDBOX=process|docker` - gir
  * `FailClosedSandboxRunner`. Aldri en stille nedgradering.
  *
  *  - `JARVIS_JOB_RUNNER=host` (ANBEFALT, WP-C1): worker snakker med den vertsside runner-tjenesten (`ops/job-runner/`) over et Unix-socket
  *    (`JARVIS_JOB_RUNNER_SOCKET`) med bearer-token fra fil (`JARVIS_JOB_RUNNER_TOKEN_FILE`). Worker trenger INGEN Docker-socket, og
  *    git-credentialen forlater aldri vertstjenesten. Image/nettverk/proxy/grenser bestemmes av vertsadmins konfigfil - ikke av worker-env.
- *  - `JARVIS_JOB_RUNNER=container`: `DockerJobSandboxRunner` kjører `docker` i SAMME prosess og krever derfor en docker-klient + socket
- *    i worker-containeren (som bevisst ikke finnes). Beholdt uendret for tilfeller der worker kjøres direkte på en vert; IKKE anbefalt.
- *    Krever digest-pinnet `JARVIS_JOB_IMAGE`, `JARVIS_JOB_NETWORK` og `JARVIS_JOB_EGRESS_PROXY`.
+ *  - `JARVIS_JOB_RUNNER=container` er STENGT (WP-SECFIX7, M5): veien kjørte `docker` i samme prosess, la modellnøkkelen rett i jobb-containerens miljø og hadde ingen vertsside runner som kunne skille
+ *    nøkkel og agent. Den gir nå `FailClosedSandboxRunner` med en tydelig grunn. `DockerJobSandboxRunner` beholdes kun som testharness for container-flaggene (ingen produksjonsvei bygger den).
  *
  * `options.gitCredentialSource` (WP-C3, kun `host`): kilde til kortlevde, repo-scopede git-tokens som sendes i hver klone-/publish-forespørsel. Settes KUN
  * når GitHub App-autentisering faktisk er aktiv OG vertsadmin har satt repoet til `source: request` i runner-konfigen; ellers avviser runneren tokenet
- * (`git_token_not_accepted`) og jobben feiler lukket. Ignoreres av `container`-modusen (den har ingen vertsside runner).
+ * (`git_token_not_accepted`) og jobben feiler lukket.
  */
 export function resolveJobSandboxRunner(
   env: Record<string, string | undefined> = process.env,
@@ -161,18 +159,11 @@ export function resolveJobSandboxRunner(
       return new FailClosedSandboxRunner(err instanceof HostJobRunnerConfigError ? err.reason : "invalid_configuration");
     }
   }
-  if (mode !== "container") {
-    return new FailClosedSandboxRunner("JARVIS_JOB_RUNNER_not_container_or_host");
+  if (mode === "container") {
+    return new FailClosedSandboxRunner(CONTAINER_MODE_DISABLED_REASON);
   }
-  const policy: JobContainerPolicy = {
-    image: env["JARVIS_JOB_IMAGE"] ?? "",
-    network: env["JARVIS_JOB_NETWORK"] ?? "",
-    egressProxyUrl: env["JARVIS_JOB_EGRESS_PROXY"] ?? "",
-    ...(env["JARVIS_DOCKER_BIN"] ? { dockerBin: env["JARVIS_DOCKER_BIN"] } : {})
-  };
-  try {
-    return new DockerJobSandboxRunner(policy);
-  } catch (err) {
-    return new FailClosedSandboxRunner(err instanceof JobContainerConfigError ? err.reason : "invalid_configuration");
-  }
+  return new FailClosedSandboxRunner("JARVIS_JOB_RUNNER_not_host");
 }
+
+/** WP-SECFIX7 (M5): grunnen `JARVIS_JOB_RUNNER=container` gir. Står i jobbfeilen (`job_container_runner_not_configured:…`) og i workerens oppstartslogg. */
+export const CONTAINER_MODE_DISABLED_REASON = "container_mode_disabled_model_key_exposure:use_JARVIS_JOB_RUNNER=host";

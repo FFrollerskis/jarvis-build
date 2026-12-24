@@ -1,0 +1,14 @@
+# WP-SECFIX7: VALGFRI override for modellreléet for kodejobber. Brukes SAMMEN med job-runner-overriden:
+#
+#   docker compose --env-file .env -f infra/local/docker-compose.yml -f infra/job-runner/docker-compose.job-runner.yml -f infra/job-runner/docker-compose.model-relay.yml up -d worker
+#
+# Den slår ikke på reléet (det gjør `JARVIS_JOB_MODEL_RELAY=enforce` i .env); den gjør kun reléet nåbart for egress-proxyen på VERTEN: worker lytter på
+# alle grensesnitt inne i containeren, og porten publiseres KUN på vertens 127.0.0.1 (aldri på nettet). Porten må være lik `model_relay.upstream_port`
+# i /etc/jarvis/job-runner.json (standard 8790). Andre containere i compose-nettet kan nå porten, men hvert kall krever en kortlevd jobb-billett.
+# Uten denne filen er ingenting publisert: en `enforce`-worker får da preflight-feil (`job_model_relay_unavailable`) og kodejobber feiler lukket.
+services:
+  worker:
+    environment:
+      JARVIS_JOB_MODEL_RELAY_BIND: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${JARVIS_JOB_MODEL_RELAY_PORT:-8790}:${JARVIS_JOB_MODEL_RELAY_PORT:-8790}"

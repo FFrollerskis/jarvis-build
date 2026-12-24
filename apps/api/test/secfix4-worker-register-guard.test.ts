@@ -107,9 +107,12 @@ describe("SECFIX4b worker-main: hver tidtaker/løper er festet og klassifisert",
     for (const call of intervalCalls) expect(claimed.filter((c) => c === call).length, `uforklart setInterval: ${call.slice(0, 80)}`).toBe(1);
   });
 
-  it("signalhåndtererne installPolicyAuditDrain og installWorkerRegistryDrain er de eneste installXxx-kallene, og begge er avslutningshåndterere (registerSignalDrain), ikke løpere", () => {
+  it("signalhåndtererne installJobModelRelayDrain, installPolicyAuditDrain og installWorkerRegistryDrain er de eneste installXxx-kallene, og alle er avslutningshåndterere (registerSignalDrain), ikke løpere", () => {
     const installs = [...new Set([...SRC.matchAll(/(?<![A-Za-z0-9_$.])(install[A-Z][A-Za-z0-9]*)\(/g)].map((m) => m[1] as string))].sort();
-    expect(installs).toEqual(["installPolicyAuditDrain", "installWorkerRegistryDrain"]);
+    expect(installs).toEqual(["installJobModelRelayDrain", "installPolicyAuditDrain", "installWorkerRegistryDrain"]);
+    const relay = code("apps/api/src/job-model-relay.ts");
+    const relayBody = relay.slice(relay.indexOf("export function installJobModelRelayDrain("));
+    expect(relayBody.slice(0, relayBody.indexOf("\n}\n"))).toContain("registerSignalDrain(");
     const audit = code("modules/core/src/services/policy-audit-sink.ts");
     const auditBody = audit.slice(audit.indexOf("export function installPolicyAuditDrain("));
     expect(auditBody.slice(0, auditBody.indexOf("\n}\n"))).toContain("registerSignalDrain(");

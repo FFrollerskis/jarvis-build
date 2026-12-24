@@ -132,11 +132,12 @@ const BRIEF_EXHAUSTED_HARD_STOP_OFF = {
  * Daglig brief: ÉN linje om Claude-kreditten (kilde `claude-budget`). `ref` er dagens dato, så linjen er ny hver dag (briefens «ikke gjenta det som er presentert før» gjelder `source:ref`). Kan kreditten ikke leses,
  * kaster kilden - briefen degraderer da pent (samme som alle kilder) og viser «Connector utilgjengelig: claude-budget», aldri «i orden». Briefen leveres til eieren (Telegram), ikke til en modell.
  */
-export function claudeBudgetBriefSource(opts: { pool: pg.Pool; config: ClaudeBudgetConfig; now?: () => number }): BriefSource {
+export function claudeBudgetBriefSource(opts: { pool: pg.Pool; config: ClaudeBudgetConfig; visibleTo: (identity: IdentityContext) => boolean; now?: () => number }): BriefSource {
   const now = opts.now ?? Date.now;
   return {
     name: "claude-budget",
     async collect(identity: IdentityContext): Promise<BriefItem[]> {
+      if (!opts.visibleTo(identity)) return []; // forbruket er eierens: andre i tenanten får ingen linje
       const nowMs = now();
       const { state } = await readClaudeBudgetState(opts.pool, identity.tenant_id, opts.config, nowMs);
       const level = state.level === "exhausted" && !opts.config.hard_stop ? BRIEF_EXHAUSTED_HARD_STOP_OFF : BRIEF_BY_LEVEL[state.level];
