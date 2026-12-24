@@ -203,6 +203,20 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
     }
   });
 
+  it("WP-SENS1 fiksrunde 3: tallrekker med tusenskille, «skade på» + gjenstand og linjeskift etter «rent» er lineære", () => {
+    const heads = [
+      "skylder advokaten i denne saken ", "skylder 1 000 ", "fikk påvist skade på bilen ", "fikk påvist skade på bilen på venstre ", "fikk påvist en typefeil i ", "behind on my rent ", "jeg har dårlig råd fra en ",
+      "fikk påvist at vi "
+    ];
+    for (const head of heads) {
+      timed(head + "000 ".repeat(100_000), `${head}+000`);
+      timed(head + "1 000 ".repeat(80_000), `${head}+1 000`);
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "\n".repeat(400_000), `${head}+linjeskift`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
   it("WP-SENS1 fiksrunde 1: lange løp av funnord etter «fikk påvist», med og uten kroppsdel til slutt, er lineære", () => {
     const stems = ["fukt", "fuktskade", "skadedyr", "muggsopp", "svakhet", "mangel", "sprekkdannelse", "feil-", "bygg", "el", "sopp "];
     for (const length of [100_000, 400_000]) {

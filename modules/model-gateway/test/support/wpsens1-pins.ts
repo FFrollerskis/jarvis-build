@@ -295,7 +295,7 @@ export const PINNED_HEALTH: readonly string[] = [
   ...each("Jeg fikk påvist en svakhet i begge §", "armer, bein, føtter, hender, øyne, øret, ører, lunger, nyrer, hofter, skuldre, legger, knær"),
   ...each("Jeg fikk påvist en lekkasje i § klaff", "en, ei, ein, et, eit, min, mi, mitt, mine"),
   ...each("Jeg fikk påvist problemer med å §", "gå, stå, sove, huske, snakke, svelge, se, høre, puste, tisse, spise, konsentrere, lese, skrive, bevege, løfte"),
-  ...each("Jeg fikk påvist en lekkasje § hjertet", "rundt, under, bak, over, mellom, inni, fra, nær"),
+  ...each("Jeg fikk påvist en lekkasje § hjertet", "rundt, under, bak, over, mellom, inni, fra, nær, etter"),
   ...each("Jeg fikk påvist en svakhet i § venstre fot", "det, den, de"),
   ...each("Jeg fikk påvist en svakhet i § lunge", "nedre, øvre"),
   ...each("Jeg fikk påvist problemer med §", "syn, hørsel, hukommelse, korttidsminne, langtidsminne, balanse, pust, søvn, talen, mitt syn, min hørsel"),
@@ -330,14 +330,35 @@ export const PINNED_HEALTH: readonly string[] = [
   // uten en bygg- eller teknikkting er det tvil: strengeste regel vinner
   "Vi fikk påvist at det virker",
   // personen rett etter «at» avgjør selv om leddsetningen nevner en ting, og «sykehuset», «pipende» og «atrofi» er ikke «huset», «pipen» eller «at»
-  ...each("Jeg fikk påvist at § må holde seg unna kjelleren", "jeg, eg, han, hun, ho, mamma, bestemor, samboeren"),
+  ...each("Jeg fikk påvist at § må holde seg unna kjelleren", "jeg, eg, han, hun, ho, mamma, bestemor, samboeren, vi, me, dei, barna, ungene, ongane"),
   ...each("Jeg fikk påvist at § rom i kjelleren må stenges", "min, mi, mitt, mine, hans, hennes"),
   "Han fikk påvist atrofi i huset", "Han fikk påvist at det var pipende lyder", "Han fikk påvist at noe var galt på sykehuset",
   "Han fikk påvist at det var en svakhet i brystveggen", "Han fikk påvist at det var noe galt i karveggen", "Han fikk påvist at det er et hull i ganetaket",
   // ---- fiksrunde 2: hjelpemidler, implantater og sammensatte organsystemer ------------------------------------------------------------------------------
   ...each("Jeg fikk påvist problemer med §", "fordøyelsessystemet, lymfesystemet, skjelettet, pacemakeren, protesen, implantatet, høreapparatet, stenten, kateteret"),
   "Jeg fikk påvist en lekkasje i tårekanalen", "Jeg fikk påvist feil på pacemakeren",
-  "Jeg fikk påvist problemer med stentane", "Jeg fikk påvist problemer med stentar"
+  "Jeg fikk påvist problemer med stentane", "Jeg fikk påvist problemer med stentar",
+
+  // ---- fiksrunde 3: «skade på» en gjenstand er ikke et byggfunn når en kroppsdel følger, når gjenstanden er ubestemt (vindu, gulv, motor, grunnmur) eller bundet sammen med bindestrek -----------
+  "Jeg fikk påvist skade på motor cortex", "Jeg fikk påvist en skade på motor- og sensoriske baner i ryggmargen", "Eg fekk påvist skade på motor- og sensoriske nervar",
+  "Jeg fikk påvist skade på gulvet i underlivet", "Jeg fikk påvist skade på gulv og vegger i bekkenet", "Jeg fikk påvist skade på vindu og membran i øret", "Jeg fikk påvist skade på grunnmur og bærelag i bekkenet",
+  "Jeg fikk påvist skade på rutene i netthinnen", "Jeg fikk påvist skade på disken i korsryggen", "Jeg fikk påvist skade på disk-prolapsen",
+  "Jeg fikk påvist skade på vinduet mellom mellomøret og det indre øret", "Jeg fikk påvist skade på vinduet i det indre øret",
+
+  // ---- fiksrunde 3: byggsammensetninger med kroppssammenheng ------------------------------------------------------------------------------------------------
+  "Jeg fikk påvist ytelsesproblemer etter hjernehinneblødningen", "Jeg fikk påvist setningssprekker i hodeskallen",
+  ...each("Jeg fikk påvist en typefeil i §", "DNA-et mitt, mitt DNA, arvestoffet, genene, genet"),
+  ...each("Jeg fikk påvist en gasslekkasje fra §", "tynntarmen, tykktarmen"),
+  ...each("Jeg fikk påvist råte på §", "jekselen, jekslene"),
+
+  // kroppssammenhengen står etter materialet eller bygningsdelen («asbestholdig puss i lungene», «sopp i taket i munnen»)
+  "Jeg fikk påvist asbestholdig materiale i lungene", "Jeg fikk påvist asbestholdig puss i lungene", "Jeg fikk påvist sopp i taket i munnen",
+
+  // ---- fiksrunde 3: nynorsk «hjarte», og «ein» skjuler ikke et funn i kroppen --------------------------------------------------------------------------------
+  "Eg fekk påvist elektriske feil i hjartet", "Eg fekk påvist elektriske problem i hjarta", "Eg fekk påvist ein feil på hjartet", "Me fekk påvist ein lekkasje i hjarteklaffen", "Eg fekk påvist ein svakheit i beina",
+
+  // ---- fiksrunde 3: vinduene i «at»-grenen: funksjonen står langt etter «at», og byggtingen i neste setning teller ikke ---------------------------------------
+  "Jeg fikk påvist at taket er tett, og at det etter lang tid med plager er synet som svikter", "Jeg fikk påvist at det er sånn. Taket lekker"
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -457,7 +478,13 @@ export const PINNED_FINANCE: readonly string[] = [
   ...each("Vi har dårlig råd fra §", "nyttår, januar, februar, mars, april, mai, juni, juli, august, september, oktober, november, desember"),
   "I still owe the 12,000", "We still owe the 12 000", "I owe the 1.200", "We owe him the 3,000,000", "I still owe the 12000", "We owe the 5000", "We owe the 20241",
   // bare ordet «the» foran et årstallslignende tall gjør det til årstall, og bare ordet «fra» er et tidsuttrykk
-  "I still owe for the lathe 2000", "Jeg har dårlig råd framover", "Jeg har hatt dårlig råd fra  før"
+  "I still owe for the lathe 2000", "Jeg har dårlig råd framover", "Jeg har hatt dårlig råd fra  før",
+
+  // ---- fiksrunde 3: «dårlig råd fra <tid>» er egen trang økonomi; beløp med tusenskille og enhet er beløp også etter en henvisning; programvareunntaket går ikke over linjeskift ----
+  "Vi har dårlig råd fra neste måned", "Jeg har dårlig råd fra mandag", "Jeg har dårlig råd fra i morgen", "Jeg har dårlig råd fra 1. januar", "Vi har dårlig råd fra uke 32", "Jeg har dårlig råd fra påske", "Jeg har dårlig råd fra sommeren av",
+  "Jeg skylder advokaten i denne saken 45 000 kroner", "Jeg skylder utleier etter 15 000 kroner", "Vi skylder dem fra side 1.200,-",
+  "I owe my credit line 25,000 dollars", "Jeg skylder utleier etter 15\u00a0000 kroner", "Jeg skylder utleier etter 1.500.000 kroner", "I owe my credit line 1,500,000 dollars",
+  "I am behind on my rent\nProject update tomorrow", "I can't pay my bills\r\nCode review is at three"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -624,5 +651,13 @@ export const PINNED_OPEN: readonly string[] = [
   ...each("Vi fikk påvist at § må utbedres", "rørene, bilen, motoren, pipa, pipen, terrassen, garasjen, fasaden, vaskerommet, kjøkkenet, sikringsskapet"),
   "Vi fikk påvist at det er jordfeil", "Vi fikk påvist at det var fuktskade",
   // «fugeleddet» og «synlige» er ikke ledd og syn
-  "Vi fikk påvist at huset har råte i fugeleddet", "Vi fikk påvist at veggen har synlige sprekker"
+  "Vi fikk påvist at huset har råte i fugeleddet", "Vi fikk påvist at veggen har synlige sprekker",
+
+  // ---- fiksrunde 3: gjenstander i bestemt form, nynorsk «ein», kjente rådgivere etter «fra», programvaresammensetningen på samme linje og «at»-vinduet --------------------------------
+  ...each("Vi fikk påvist skade på §", "bilen i garasjen, vinduene og gulvet, gulvene, motorene, motorane, grunnmurene, grunnmurane, veggen under vinduet"),
+  ...each("Vi fikk påvist ein §", "feil, jordfeil, sprekk, feil i koden"),
+  ...each("Jeg har fått dårlig råd fra §", "en konsulent, ei rådgiver, ein rådgjever, banken, advokaten, sjefen, kollegaen, en venninne, naboen"),
+  "I am behind on my rent project", "I am behind on my rent\tproject",
+  "Vi fikk påvist at det i mange år har vært en lekkasje fra taket",
+  "Vi fikk påvist asbestholdig materiale i veggen"
 ];
