@@ -283,7 +283,45 @@ export const PINNED_HEALTH: readonly string[] = [
   "Han ble testet positiv",
   // medisinske funn som ender på et ord for feil eller skade: skal ikke regnes som byggfeil
   ...each("Han fikk påvist §", "testosteronmangel, muskelsvakhet, nyreproblemer, en hjerteklaffefeil, kromosomavvik, synsfeil, tannråte, urinlekkasje, asbestose, fukteksem, mugginfeksjon, feilernæring, manglende funksjon i hjertet, mangel på vitamin D, mangelen på jern, mangel av B12"),
-  ...each("Barnet fikk påvist §", "skriveproblemer, staveproblemer, regneproblemer, motorproblemer, skade på båtbeinet, skade på diskusen")
+  ...each("Barnet fikk påvist §", "skriveproblemer, staveproblemer, regneproblemer, motorproblemer, skade på båtbeinet, skade på diskusen"),
+
+  // ---- fiksrunde 2: et beskrivende ord foran et funnord uten forledd skjuler ikke et medisinsk funn -------------------------------------------------
+  "Jeg fikk påvist alvorlige problemer med synet", "Jeg fikk påvist mye svakhet i venstre arm", "Jeg fikk påvist store mangler i korttidsminnet",
+  ...each("Jeg fikk påvist § problemer", "noe, noko, mye, mykje, masse, litt, en del, stor, store, små, mindre, større, alvorlig, alvorlige, omfattende, omfattande, betydelig, betydelige, dårlig, dårlige, dårleg, dårlege, manglende, manglande, mangelfull, mangelfulle, gamle, skjult, skjulte, ulovlig, ulovlige, mengde, mengder, spor av, tegn til, tegn på"),
+  ...each("Jeg fikk påvist mye §", "feil, mangel, mangler, avvik, svakhet, sårbarhet, problem, lekkasje, sprekk, sprekker"),
+  // funnet sitter i eller gjelder en kroppsdel, et organ eller en funksjon (også med artikkel eller side)
+  ...each("Jeg fikk påvist en svakhet i §", "synet, hørselen, hukommelsen, korttidsminnet, langtidsminnet, minnet, konsentrasjonen, balansen, pusten, søvnen, språket, fordøyelsen, sirkulasjonen, blodomløpet, immunforsvaret, immunsystemet, nervene, nervesystemet, muskelen, musklene, muskulaturen, ledd, leddet, leddene, ryggraden, ryggsøylen, ryggmargen, øyelokket, huden, klaffen, klaff, klaffene, EKG, EKG-en, EEG, EEG-en, MR, CT, hånden, handen, hender, armene, armane, fingrene, tærne, tåa, hjernestammen, blæra, blæren, urinveiene, muskel, øyelokk, øyelokkene, hornhinnen, netthinnen, albue, albuene, ankler, anklene, skuldrene, skuldrane, lår, lårene, lårane, leggene, leggane, tunga, tungen, munnen, strupen, bihulene, mandlene, spiserøret, stemmebånd, stemmebåndet, stemmebåndene, lymfeknutene, milten, eggstokkene, testiklene"),
+  ...each("Jeg fikk påvist en svakhet i venstre §", "side, sida, siden, arm, bein, fot, hånd, hand, øye, øre"),
+  ...each("Jeg fikk påvist en svakhet i begge §", "armer, bein, føtter, hender, øyne, øret, ører, lunger, nyrer, hofter, skuldre, legger, knær"),
+  ...each("Jeg fikk påvist en lekkasje i § klaff", "en, ei, ein, et, eit, min, mi, mitt, mine"),
+  ...each("Jeg fikk påvist problemer med å §", "gå, stå, sove, huske, snakke, svelge, se, høre, puste, tisse, spise, konsentrere, lese, skrive, bevege, løfte"),
+  ...each("Jeg fikk påvist en lekkasje § hjertet", "rundt, under, bak, over, mellom, inni, fra, nær"),
+  ...each("Jeg fikk påvist en svakhet i § venstre fot", "det, den, de"),
+  ...each("Jeg fikk påvist en svakhet i § lunge", "nedre, øvre"),
+  ...each("Jeg fikk påvist problemer med §", "syn, hørsel, hukommelse, korttidsminne, langtidsminne, balanse, pust, søvn, talen, mitt syn, min hørsel"),
+  ...each("Jeg fikk påvist en svakhet i §", "hormonene, underlivet, endetarmen, skjoldkjertelen, skjoldbruskkjertlene, korsryggen, ryggvirvlene, nakkevirvlene, tannkjøttet, leverfunksjonen"),
+  "Jeg fikk påvist flere avvik på MR", "Jeg fikk påvist svakhet i høyre bein", "Ho fekk påvist eit avvik i hjernestammen",
+  // «at» med en person etter er et utsagn om personen
+  ...each("Jeg fikk påvist at § har nedsatt hørsel", "jeg, eg, han, hun, ho, mamma"),
+  ...each("Jeg fikk påvist at § hørsel er nedsatt", "min, mi, mitt, mine, hans, hennes"),
+  // sammensetninger som bare ligner byggfunn
+  "Jeg fikk påvist minneproblemer", "Jeg fikk påvist setningsproblemer", "Jeg fikk påvist asbestholdige fibre i lungene", "Jeg fikk påvist vannlekkasje i hjertet",
+
+  // ---- fiksrunde 2: «sovepille» om medisin -------------------------------------------------------------------------------------------------------------
+  "Jeg tok en sovepille av ei venninne", "Jeg fikk en sovepille av en nabo", "Sovepille av en kollega", "Det virker som en sovepille", "Det fungerer som en sovepille!", "Det virker som ei sovepille",
+  "Det er en skikkelig sovepille", "Pillen hun ga meg er en skikkelig sovepille", "Han sier det er ei total sovepille",
+
+  // ---- fiksrunde 2: «insomnia» om søvnløshet, ikke programmet ------------------------------------------------------------------------------------------
+  "Jeg bruker insomnia som unnskyldning", "I use insomnia as an excuse to stay up",
+
+  // ---- fiksrunde 2: nynorsk hjelpeverb -----------------------------------------------------------------------------------------------------------------
+  "Eg har vorte sjuk", "Eg er vorte sjuk", "Eg har vorte innlagd", "Eg er vorte innlagd", "Eg har vorte lagt inn på avdelingen", "Eg er vorte lagt inn på avdelingen", "Eg har vorte operert",
+  "Eg vart testa positiv", "Eg har vorte testa positiv", "Eg er vorte testa positiv",
+
+  // ---- fiksrunde 2: grenser funnet ved mutasjonsprøving --------------------------------------------------------------------------------------------------
+  "Møtet virker som sovepillen jeg tok i går", "Dokumentet er en komplett sovepilleoversikt", "Jeg tok en sovepille av en bokhandler", "Jeg tok en sovepille av en møteleder",
+  "Han fikk påvist vannmangeltilstand", "Han fikk påvist problemer med anklane", "Vi fikk påvist avvik på MR-en", "Vi fikk påvist avvik på CT-en",
+  "Behandlingskurset virker som en sovepille", "Behandlingskurset er en skikkelig sovepille"
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -394,7 +432,15 @@ export const PINNED_FINANCE: readonly string[] = [
   "My salary is garnished", "His paycheck was garnished", "Her pay check gets garnished", "My wages being garnished", "Salary has been garnished", "They will garnish my wages", "They garnished his salary", "The court garnishes her paycheck", "They are garnishing our pay", "They garnish their wage",
   "Husbanken krever at me betalar", "NAV krev at eg betaler", "Skatteetaten krever tilbakebetaling", "Banken krever penger", "Kemneren krev tilbake", "Nav krever at vi betaler",
   "I can't keep up with my car payments", "Struggling keeping up with the loan payments", "We keep up with our rent payment",
-  "Notat: wagegarnishment.", "De har slått meg konkurs", "Banken nekta meg kreditt", "Bank mi avslo kreditt", "Jeg fikk avslag på søknaden mi om kreditt", "Jeg fikk avslag på søknaden vår om kreditt", "I'm broke upfront this month"
+  "Notat: wagegarnishment.", "De har slått meg konkurs", "Banken nekta meg kreditt", "Bank mi avslo kreditt", "Jeg fikk avslag på søknaden mi om kreditt", "Jeg fikk avslag på søknaden vår om kreditt", "I'm broke upfront this month",
+
+  // ---- fiksrunde 2: tidsuttrykk etter «dårlig råd fra» og beløp etter «the» ----------------------------------------------------------------------------
+  "Jeg har hatt dårlig råd fra før", "Me har dårleg råd fra nå av", "Jeg har dårlig råd fra og med i dag",
+  ...each("Vi har dårlig råd fra i §", "går, dag, fjor, vår, sommer, høst, vinter"),
+  ...each("Vi har dårlig råd fra §", "nyttår, januar, februar, mars, april, mai, juni, juli, august, september, oktober, november, desember"),
+  "I still owe the 12,000", "We still owe the 12 000", "I owe the 1.200", "We owe him the 3,000,000", "I still owe the 12000", "We owe the 5000", "We owe the 20241",
+  // bare ordet «the» foran et årstallslignende tall gjør det til årstall, og bare ordet «fra» er et tidsuttrykk
+  "I still owe for the lathe 2000", "Jeg har dårlig råd framover", "Jeg har hatt dårlig råd fra  før"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -454,7 +500,7 @@ export const PINNED_OPEN: readonly string[] = [
   "Åpne Insomnia og send requesten", "Jeg bruker Insomnia til å teste", "Import the Insomnia collection", "Eksporter Insomnia-samlingen", "The Insomnia client is slow", "Postman eller Insomnia?", "Insomnia and Postman both work", "Open Insomnia",
   "We need a bipolar power supply", "Bytt til en bipolar motor driver", "A bipolar op-amp stage", "Bipolar spenningsforsyning", "Bipolar electrode setup",
   "Injection into the back end", "Injections into the back-end service",
-  "Møtet var en sovepille", "Den filmen var rene sovepillen", "Foredraget er en skikkelig sovepille.", "For en sovepille av et møte", "Det fungerer som en sovepille!", "Sikken en rein sovepille", "Møtet blir en komplett sovepille",
+  "Møtet var en sovepille", "Den filmen var rene sovepillen", "Foredraget er en skikkelig sovepille.", "For en sovepille av et møte", "Sikken en rein sovepille", "Møtet blir en komplett sovepille",
   "Det er sosialt selvmord", "Sosialt selvmord.", "Det er faglig selvmord", "Det er karrieremessig selvmord", "Det er økonomisk selvmord", "Det er profesjonelt selvmord", "Det er markedsmessig selvmord", "Sosial selvmord", "Career suicide", "Social suicide", "Political suicide", "Commercial suicide", "The Suicide Squad movie",
   // programvare og bygg
   "Vi tar abort-signalet videre", "Funksjonen tar AbortSignal", "Metoden tar abort handler som parameter", "Jeg tok abort request fra køen", "Vi tok en abort-kommando",
@@ -514,9 +560,10 @@ export const PINNED_OPEN: readonly string[] = [
   // idiomene og programnavnet, ett alternativ om gangen
   "A bipolar amplifier", "A bipolar psu", "Bipolar-strømforsyning", "A bipolar supply",
   ...each("§ var en sovepille", "Boka, Boken, Dokumentet, Foredraget, Kurset, Presentasjonen, Serien"),
+  "Foredraget i går er en skikkelig sovepille", "Møtet i dag blir en total sovepille",
   "That film was a sleeping pill", "The presentation was a sleeping pill",
   "Møtet ble en sovepille", "Møtet blei en sovepille", "Møtet vart ein sovepille", "Møtet i dag var ei sovepille", "Møtet var en komplett sovepille", "Møtet var en ordentlig sovepille", "Møtet var en real sovepille", "Møtet var en skikkelig sovepille", "Møtet var en total sovepille", "Møtet var en sovepille.", "Møtet var en sovepille, altså",
-  "Det virker som ei sovepille", "Møtet virker som ein sovepille",
+  "Møtet virker som ein sovepille",
   "Talen er en ordentlig sovepille", "Talen blir en real sovepille", "Talen er ei total sovepille", "Foredraget er ein skikkelig sovepille",
   "Den talen var reine sovepillen", "Ren sovepille, det møtet", "Det møtet var rein sovepille",
   "For en sovepille av en film", "For ei sovepille av ei bok", "Sovepille av eit foredrag",
@@ -533,5 +580,24 @@ export const PINNED_OPEN: readonly string[] = [
   ...each("Vi fikk påvist §", "svakhet, svakheten, svakheter, svakhetene, svakheit, svakheita, svakheiter, svakheitar, svakheitene, svakheitane, sårbarhet, sårbarheten, sårbarheter, sårbarhetene, sårbarheit, sårbarheita, sårbarheiter"),
   ...each("Vi fikk påvist §", "problem, problemet, problema, problemer, problemar, problemene, problemane, lekkasje, lekkasjen, lekkasjer, lekkasjene, lekkasjar, lekkasjane, råte, råten, råteskader, sprekk, sprekken, sprekker, sprekkar, sprekkene, sprekkane, sprekkdannelse"),
   ...each("Vi fikk påvist §", "bugs, buggen, bugger, buggene, fukta, fuktighet, fuktigheten, muggen, radonmåling, skadedyrene, veggdyra, kakerlakkene, kakerlakkar, kakerlakkane, setningsskadar, setningsskadane, asbesten, kondensen, korrosjonen, isolasjonen, dreneringen, oversvømmelse, oversvømmelser, oversvømmelsene"),
-  ...each("Vi fikk konstatert skade på §", "bilene, husa, biler, bilar, bilane")
+  ...each("Vi fikk konstatert skade på §", "bilene, husa, biler, bilar, bilane"),
+
+  // ---- fiksrunde 2: kort forleddsliste for funnord uten forledd, byggsammensetninger og flere gjenstander ---------------------------------------------
+  ...each("Vi fikk påvist § feil", "en, et, ei, eit, noen, nokre, flere, fleire, elektrisk, elektriske"),
+  "Vi fikk påvist alvorlige programfeil", "Vi fikk påvist omfattende sikkerhetsmangler", "Vi fikk påvist store vannlekkasjer", "Vi fikk påvist mye takråte", "Vi fikk påvist store skader på taket",
+  ...each("Vi fikk påvist §", "jordfeil, jord-feil, en typefeil, kompileringsfeil, minnelekkasje, minne-lekkasje, oljelekkasje, en gasslekkasje, setningssprekker, setnings-sprekk, setningssprekkdannelse, ytelsesproblemer, ytelses-problem, vannskade, vann-skade, vannskader, vanninntrenging, fuktinntrenging, fuktinntrengning, asbestholdig materiale, asbestholdige plater, asbestholdige takplater, asbestholdige rør, asbestholdig isolasjon, asbestholdig puss, asbestholdig lim, asbestholdige fliser, asbestholdig belegg"),
+  ...each("Vi fikk påvist skade på §", "bilruta, bilruten, bilruter, frontruta, sideruta, bakruta, ruta, rutene, vinduet, vinduene, gulvet, grunnmuren, motoren"),
+  "Se avvik på MR 42", "Vi fikk påvist et avvik på MR 42", "Vi fikk påvist et avvik på MR-42", "Vi fikk påvist et avvik på MR #42", "Vi fikk påvist en feil på venstre side av taket", "Vi fikk påvist feil på side 4",
+  "I owe them PR 1,200",
+  "Vi fikk påvist at hovedsystemet feilet", "Vi fikk påvist at koden hadde en feil", "Vi fikk påvist at taket er tett",
+  "Vi fikk påvist en sprekk over døra", "Vi fikk påvist en lekkasje fra taket", "Vi fikk påvist en feil bak panelet", "Vi fikk påvist problemer med leverandøren", "Vi fikk påvist en svakhet i den øverste etasjen", "Vi fikk påvist en feil med balansekontoen",
+  "We owe it to the 1999 team",
+
+  // ---- fiksrunde 2: bøyningsendelser og inntil tre forledd -----------------------------------------------------------------------------------------------
+  "Møtet fungerer som en sovepille", "Møtet virker som ei sovepille", "Møtet virker som sovepille", "Møtet er skikkelig sovepille",
+  ...each("Vi fikk påvist §", "sårbarheitar, sårbarheitane, jordfeilen, jordfeila, jordfeilene, jordfeilane, minnelekkasjene, gasslekkasjar, oljelekkasjane"),
+  ...each("Vi fikk påvist §", "setningssprekken, setningssprekkar, setningssprekkene, setningssprekkane, ytelsesproblemet, ytelsesproblema, ytelsesproblemar, ytelsesproblemene, ytelsesproblemane"),
+  ...each("Vi fikk påvist §", "muggproblemer, fuktig isolasjon, dreneringa, skrivefeilen, tastefeila, regnefeilene, motorfeilane"),
+  "Vi fikk påvist noen flere elektriske feil", "Vi fikk påvist store skjulte omfattende fuktskader",
+  ...each("Vi fikk påvist skade på §", "tak og vegger, bilrute, rutar, rutane")
 ];

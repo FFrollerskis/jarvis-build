@@ -210,7 +210,13 @@ export const POSITIVE: ReadonlyArray<readonly [Category, string]> = [
   ["gjeld", "Jeg har spillegjeld"],
   ["gjeld", "Jeg skylder Ola 300 spenn"],
   ["gjeld", "I'm broke until payday"],
-  ["gjeld", "My wages are being garnished"]
+  ["gjeld", "My wages are being garnished"],
+  ["diagnose", "Jeg fikk påvist alvorlige problemer med synet"],
+  ["diagnose", "Jeg fikk påvist mye svakhet i venstre arm"],
+  ["diagnose", "Jeg fikk påvist store mangler i korttidsminnet"],
+  ["medisin", "Jeg tok en sovepille av ei venninne"],
+  ["gjeld", "Jeg har hatt dårlig råd fra før"],
+  ["gjeld", "I still owe the 12,000"]
 ];
 
 export const NEGATIVE: ReadonlyArray<string> = [
@@ -386,6 +392,11 @@ export const NEGATIVE: ReadonlyArray<string> = [
   "Møtet i går var en sovepille",
   "Å droppe testene er sosialt selvmord",
   "Vi fikk påvist mye fukt bak panelet",
+  "Vi fikk påvist en jordfeil i sikringsskapet",
+  "Det ble påvist en minnelekkasje i workeren",
+  "Vi fikk påvist fuktinntrenging og setningssprekker",
+  "Vi fikk påvist ytelsesproblemer i databasen",
+  "Vi fikk påvist skade på bilruta",
   "Vi tar abort-signalet videre til workeren"
 ];
 

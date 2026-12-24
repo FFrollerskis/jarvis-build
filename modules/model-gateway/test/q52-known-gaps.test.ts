@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyContentSensitivity } from "../src/content-sensitivity.ts";
+import { COMBINED_PATTERNS } from "../src/health-debt-patterns.ts";
 
 /**
  * Q-52 (funnet av den uavhengige gjennomgangen av Q-50, målt 2026-10-08): sensitivitetsklassifiseringen er STIKKORDSBASERT, og ordforrådet var smalt - «økonomi/helse forblir lokale» gjelder bare for ordene mønstrene
@@ -179,6 +180,24 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
         timed(head + "a".repeat(length), `${head}+a×${length}`);
         timed(head + "feil".repeat(length / 4), `${head}+feil×${length}`);
       }
+    }
+  });
+
+  it("WP-SENS1: hvert sammensatte mønster er under V8s grense på 20 KB (over den prøves det uten forhåndsfiltrering på hver tegnposisjon)", () => {
+    for (const pattern of COMBINED_PATTERNS) expect(pattern.source.length, pattern.source.slice(0, 80)).toBeLessThan(20_000);
+  });
+
+  it("WP-SENS1 fiksrunde 2: lange tomrom og løp etter «fikk påvist», «sovepille», «dårlig råd fra» og «the» er lineære", () => {
+    const heads = [
+      "fikk påvist ", "fikk påvist en ", "fikk påvist mye ", "fikk påvist at ", "fikk påvist problemer med ", "fikk påvist problemer med å ", "fikk påvist problemer med det ", "fikk påvist problemer i venstre ",
+      "fikk påvist avvik på MR ", "fikk påvist asbestholdige ", "fikk påvist skade på ", "sovepille av en ", "Møtet i går er ", "Møtet virker som ", "jeg har dårlig råd fra ", "jeg har dårlig råd fra i ",
+      "owe the ", "owe them the 2024 ", "Jeg er vorte ", "Han vart testa "
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "feil ".repeat(80_000), `${head}+feil`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
     }
   });
 
