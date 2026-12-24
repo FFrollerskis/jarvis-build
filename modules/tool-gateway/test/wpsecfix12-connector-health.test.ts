@@ -86,8 +86,10 @@ async function healthAfter(error: () => unknown): Promise<{ state: string; detai
 
 const net = (code: string): Error => new TypeError("fetch failed", { cause: Object.assign(new Error(`x ${code}`), { code }) });
 
+type Thrown = () => unknown;
+
 describe("R2: hva som degraderer connector-helsen", () => {
-  it.each([
+  const degrades: Array<[string, string, Thrown]> = [
     ["401", "auth_failed", () => new GithubApiError("github_api_error_401:Bad credentials", 401, false)],
     ["403 uten rate limit-klasse", "auth_failed", () => new GithubApiError("github_api_error_403:Resource not accessible", 403, false, "PERMISSION_403")],
     ["403 primær rate limit", "rate_limited", () => new GithubApiError("github_api_error_403:API rate limit exceeded", 403, false, "PRIMARY_RATE_LIMIT")],
@@ -114,11 +116,12 @@ describe("R2: hva som degraderer connector-helsen", () => {
     ["slack ratelimited", "rate_limited", () => new Error("slack_error_ratelimited")],
     ["«author» er ikke «auth»", "unavailable", () => new Error("commit_author_missing")],
     ["«generate» er ikke «rate»", "unavailable", () => new Error("openai_images_generate_failed")]
-  ] as const)("%s -> %s", async (_label, state, error) => {
+  ];
+  it.each(degrades)("%s -> %s", async (_label, state, error) => {
     expect((await healthAfter(error)).state).toBe(state);
   });
 
-  it.each([
+  const unchanged: Array<[string, Thrown]> = [
     ["404", () => new GithubApiError("github_api_error_404:Not Found", 404, false)],
     ["422", () => new GithubApiError("github_api_error_422:Validation Failed: author is invalid", 422, false)],
     ["400", () => new CloudflareApiError("cloudflare_error_400:bad request", 400, false)],
@@ -126,7 +129,8 @@ describe("R2: hva som degraderer connector-helsen", () => {
     ["drive ikke funnet (melding med id)", () => Object.assign(new Error("drive_not_found_abc123"), { httpStatus: 404 })],
     ["404 der teksten nevner 401 og rate", () => new Error("github_api_error_404:see rate 401 docs")],
     ["ugyldig utgående parameter (avvist før sending)", () => new UnsafeOutboundParameterError("to_invalid_address")]
-  ] as const)("4xx-avvisning (%s) lar helsen stå uendret (`healthy`)", async (_label, error) => {
+  ];
+  it.each(unchanged)("4xx-avvisning (%s) lar helsen stå uendret (`healthy`)", async (_label, error) => {
     expect((await healthAfter(error)).state).toBe("healthy");
   });
 });

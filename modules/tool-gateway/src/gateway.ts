@@ -636,6 +636,18 @@ function sanitizeReasonCode(reason: string): string {
   return reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 80);
 }
 
+/** WP-SECFIX12 (R3): klasse D med målkontroll. Har handlingen selv fjernet målet, finner forhåndssjekken det ikke lenger, så en gjentatt nøkkel må kunne besvares fra ledgeren. */
+function hasTargetControl(definition: Pick<ToolDefinition, "capability_class" | "preflight_requires_target" | "preflight_target_check">): boolean {
+  return definition.capability_class === "D" && (definition.preflight_requires_target === true || definition.preflight_target_check !== undefined);
+}
+
+/** Feltene i en ledger-rad som avgjør svaret på en gjentatt nøkkel. */
+interface StoredExecution {
+  external_id: string | null;
+  status: string;
+  postcondition_reason: string | null;
+}
+
 /**
  * WP-T1 (K3): revisjonsdetaljen for en gjenbrukt nøkkel (kun korte avtrykk og kodede felt, aldri nøkkelen, parametrene eller digesten i fulltekst). Delt av den atomiske avgjørelsen i reserve-transaksjonen og den tidlige avvisningen
  * før godkjenningens nonce brennes (fiks-1, A-L2), slik at begge skriver nøyaktig samme rad.
@@ -1243,6 +1255,10 @@ export class ToolGateway {
     // `observe`/`enforce`: (K4) en handling merket `idempotency: "required"` uten nøkkel, og (K3) forespørselens digest for ledger-raden. Begge FØR preflight og FØR approval-noncen forbrukes.
     const digestMode: RequestDigestMode = this.options?.requestDigestMode ?? requestDigestMode();
     let requestDigestValue: string | undefined;
+    const computeDigest = () => digestForRequest({
+      tool_id: request.tool_id, action: request.action, parameters: request.parameters, tenant_id: tenantId, person_id: request.identity.person_id,
+      exclude_parameters: definition.digest_exclude_parameters
+    });
     if (digestMode !== "off") {
       // Nødbrytere og selvgjenopprettings-handlinger (`exemptFromAbortGuard`) MÅ virke uten nøkkel, uansett hva en definisjon sier.
       if (dedupeApplies && definition.idempotency === "required" && !exemptFromAbortGuard && !request.idempotency_key) {
@@ -1256,10 +1272,7 @@ export class ToolGateway {
           if (digestMode === "enforce") return deny(`${IDEMPOTENCY_KEY_INVALID_PREFIX}:${keyProblem}`);
           await this.auditObservation(request, definition, "tool.idempotency_key_invalid_observed", `${IDEMPOTENCY_KEY_INVALID_PREFIX}:${keyProblem}`, {}, corr, policyDecisionId);
         }
-        const outcome = digestForRequest({
-          tool_id: request.tool_id, action: request.action, parameters: request.parameters, tenant_id: tenantId, person_id: request.identity.person_id,
-          exclude_parameters: definition.digest_exclude_parameters
-        });
+        const outcome = computeDigest();
         if (outcome.ok) {
           requestDigestValue = outcome.digest;
           // WP-T1 fiks-1 (A-L2): en gjenbrukt nøkkel til en ANNEN forespørsel avvises FØR godkjenningens engangsnonce brennes (som `key_required`/`request_digest_invalid`): en avvist forespørsel som aldri kjørte skal ikke koste en ny godkjenning.
@@ -1272,6 +1285,11 @@ export class ToolGateway {
         else await this.auditObservation(request, definition, "tool.request_digest_invalid_observed", `${REQUEST_DIGEST_INVALID_PREFIX}:${outcome.code}`, {}, corr, policyDecisionId);
       }
     }
+    // WP-SECFIX12 (R3): klasse D med målkontroll lagrer forespørselens digest på ledger-raden i ALLE moduser: uten den kan en replay etter sletting ikke bevises å være SAMME forespørsel.
+    if (requestDigestValue === undefined && ledgerKey !== undefined && hasTargetControl(definition)) {
+      const outcome = computeDigest();
+      if (outcome.ok) requestDigestValue = outcome.digest;
+    }
 
     // v4.0 D-pipeline: for høyrisiko (C/D) med definert preflight leses
     // nå-tilstanden FØR handlingen (deterministisk preflight + recovery-
@@ -1281,6 +1299,12 @@ export class ToolGateway {
     // WP-F1 (review F6): true når validatoren ble hoppet over fordi replay-peeken så en eksisterende ledger-rad. Blir den raden `failed` hos et samtidig kall og re-armes av oss,
     // MÅ validatoren kjøres på fersk tilstand før noe utføres (se re-arm under).
     let validatorSkipped = false;
+    // WP-SECFIX12 (R3): satt når forhåndssjekken ikke finner målet, men ledgeren har EKSAKT denne forespørselen: svaret kommer da fra ledgeren (aldri INSERT, re-arm eller ny mutasjon).
+    let priorExecution: StoredExecution | null = null;
+    const findPrior = async (): Promise<StoredExecution | null> =>
+      ledgerKey === undefined || requestDigestValue === undefined || !hasTargetControl(definition)
+        ? null
+        : this.findIdenticalExecution(definition, request, tenantId, ledgerKey, requestDigestValue).catch(() => null); // fail-lukket: det vanlige avslaget
     const needsEvidence = (definition.capability_class === "C" || definition.capability_class === "D") && definition.preflight_action;
     // WP-AUTH2a (JARVIS-014): klasse C-pipelinen (kun for klasse C med adapter og modus observe/enforce; ellers `null` = alt under er som før). Pipelinen ERSTATTER den gamle klasse C-preflight-lesingen for handlingen.
     // Replay: har ledgeren allerede en rad for nøkkelen (ikke `failed`), hoppes preflight over - tilstanden har flyttet seg ved handlingen selv, og ledger-porten svarer med det lagrede utfallet.
@@ -1312,23 +1336,19 @@ export class ToolGateway {
         // Denne mutasjonen har ikke skjedd ennå og transaksjonen er ikke
         // startet, så avslaget her har PRESIS samme "ingenting å rulle
         // tilbake"-egenskap som en kastet preflight-feil under.
-        if (definition.capability_class === "D" && definition.preflight_requires_target && beforeState === null) {
-          return deny("preflight_target_not_found");
-        }
-        // Q-34 P1-oppfølging: den FINERE sjekken - ressursen finnes (over),
-        // men det PÅSTÅTTE mål-ID-et inni den må også faktisk finnes.
+        // Q-34 P1-oppfølging: den FINERE sjekken - ressursen finnes, men det PÅSTÅTTE mål-ID-et inni den må også faktisk finnes.
         if (
           definition.capability_class === "D" &&
-          beforeState !== null &&
-          definition.preflight_target_check &&
-          !definition.preflight_target_check(beforeState, request.parameters)
+          ((definition.preflight_requires_target && beforeState === null) ||
+            (beforeState !== null && definition.preflight_target_check && !definition.preflight_target_check(beforeState, request.parameters)))
         ) {
-          return deny("preflight_target_not_found");
-        }
-        // WP-F1: validering med SPESIFIKK årsak (beløp/valuta/konto/leverandør/tilstand/duplikat/nødbryter). En replay av en nøkkel som allerede har et
-        // endelig utfall i ledgeren (gjennomført/uverifisert/under utførelse) valideres IKKE på nytt: tilstanden har da flyttet seg ved handlingen selv, og
-        // ledger-porten under svarer med det lagrede utfallet (aldri en ny mutasjon) i stedet for et misvisende «ikke lenger gyldig».
-        if (definition.capability_class === "D" && definition.preflight_validator) {
+          // WP-SECFIX12 (R3): målet er borte. Er det denne forespørselen som fjernet det (eller står på det), svarer ledgeren; ellers avslag.
+          priorExecution = await findPrior();
+          if (priorExecution === null) return deny("preflight_target_not_found");
+        } else if (definition.capability_class === "D" && definition.preflight_validator) {
+          // WP-F1: validering med SPESIFIKK årsak (beløp/valuta/konto/leverandør/tilstand/duplikat/nødbryter). En replay av en nøkkel som allerede har et
+          // endelig utfall i ledgeren (gjennomført/uverifisert/under utførelse) valideres IKKE på nytt: tilstanden har da flyttet seg ved handlingen selv, og
+          // ledger-porten under svarer med det lagrede utfallet (aldri en ny mutasjon) i stedet for et misvisende «ikke lenger gyldig».
           if (beforeState === null) return deny("preflight_target_not_found");
           const replayStatus = ledgerKey !== undefined ? await this.peekLedgerStatus(tenantId, ledgerKey) : null;
           if (replayStatus === null || replayStatus === "failed") {
@@ -1345,7 +1365,8 @@ export class ToolGateway {
         }
       } catch (err) {
         if (definition.capability_class === "D") {
-          return deny(`preflight_failed:${errorText(err, 60)}`);
+          priorExecution = await findPrior(); // R3: en forlesing som svarer «ikke funnet» etter en sletting
+          if (priorExecution === null) return deny(`preflight_failed:${errorText(err, 60)}`);
         }
       }
     }
@@ -1359,6 +1380,11 @@ export class ToolGateway {
         if (decision.commit_decision_id !== undefined) policyDecisionId = decision.commit_decision_id;
         return deny(committed.reason);
       }
+    }
+    // WP-SECFIX12 (R3): ingen forhåndssjekk lyktes, så herfra finnes ingen vei til utførelse, bare det lagrede svaret.
+    if (priorExecution !== null) {
+      const stored = priorExecution;
+      return withTenantTransaction<ToolResult>(this.pool, tenantId, (client) => this.storedOutcome(client, request, definition, stored, corr, auditPayload));
     }
 
     let classDOutcome: { outcome: "executed" | "unverified" | "unknown"; external_id: string | null } | undefined;
@@ -1420,30 +1446,6 @@ export class ToolGateway {
             });
           }
         }
-        if (row?.status === "succeeded") {
-          await writeAudit(client, request.identity, { ...corr,
-            type: "tool.deduplicated", tool_id: request.tool_id, action: request.action,
-            payload: auditPayload({ external_id: row.external_id })
-          });
-          return {
-            ok: true,
-            ...(row.external_id !== null ? { external_id: row.external_id } : {}),
-            output_trust: definition.output_trust,
-            deduplicated: true
-          } as const;
-        }
-        // Q-34 P2-oppfølging: en retry med SAMME idempotency_key etter `unverified` skal ALDRI utløse en ny mutasjon og ALDRI bli ok:true -
-        // den ser NØYAKTIG det samme sanne, ikke-suksessfulle resultatet som den opprinnelige kalleren fikk.
-        // WP-T1 K5: `needs_resolution` er en `unverified`-rad som utløpssveipet har flagget for eieren: samme svar (den lagrede årsaken), aldri en ny mutasjon. `unknown_outcome` (en `reserved`-rad som er avstemt som ukjent)
-        // faller til «execution_in_flight_or_outcome_unknown» under - også aldri en ny mutasjon.
-        if (row?.status === "unverified" || row?.status === "needs_resolution") {
-          await writeAudit(client, request.identity, { ...corr,
-            type: "tool.postcondition_unverified", decision: "ALLOW",
-            tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
-            payload: auditPayload({ external_id: row.external_id, replayed: true, reason: row.postcondition_reason })
-          });
-          return { ok: false, reason: row.postcondition_reason ?? "postcondition_unverified:replayed" } as const;
-        }
         if (row?.status === "failed") {
           // Leverandøren avviste forrige forsøk (ingen bekreftet bivirkning): re-arm raden atomisk; kun én samtidig retry vinner.
           // WP-T1 fiks-1 (A-L1): et re-arm er en NY utførelse under samme nøkkel, så raden får den nye forespørselens digest (en legacy-rad uten digest ble ellers aldri bundet, og en HELT annen nyttelast under samme nøkkel ga siden
@@ -1466,12 +1468,7 @@ export class ToolGateway {
             return validatorSkipped || classCReplaySkipped ? "rearmed_unvalidated" as const : null;
           }
         }
-        await writeAudit(client, request.identity, { ...corr,
-          type: "tool.execution_in_flight", decision: "DENY", reason: "execution_in_flight_or_outcome_unknown",
-          tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
-          payload: auditPayload({ status: row?.status ?? null })
-        });
-        return { ok: false, reason: "execution_in_flight_or_outcome_unknown" } as const;
+        return this.storedOutcome(client, request, definition, row, corr, auditPayload);
       });
       if (classCRun !== null && classCReplaySkipped && (gate === null || gate === "rearmed_unvalidated")) {
         // A-F1 (fiks-runde 1, samme mønster som klasse D sin F6): replay-peeken så en rad som ikke var `failed` (preflight hoppet over), men porten slapp oss gjennom (raden ble `failed` hos et samtidig kall og re-armet av OSS,
@@ -1792,6 +1789,54 @@ export class ToolGateway {
       });
       return { ok: false, reason: IDEMPOTENCY_KEY_REUSE_MISMATCH };
     });
+  }
+
+  /**
+   * WP-SECFIX12 (R3): raden for nøkkelen NÅR den gjelder eksakt samme verktøy, handling og forespørsel, ikke er `failed` (da ble ingenting utført, og forhåndssjekken gjelder) og øyeblikksbildet fortsatt viser målet.
+   * `null` = intet fritak. RLS holder lesingen innenfor organisasjonen.
+   */
+  private async findIdenticalExecution(
+    definition: ToolDefinition, request: { tool_id: string; action: string; parameters: Record<string, JsonValue> }, tenantId: string, ledgerKey: string, digest: string
+  ): Promise<StoredExecution | null> {
+    return withTenantTransaction<StoredExecution | null>(this.pool, tenantId, async (client) => {
+      const prior = await client.query("SELECT external_id, status, postcondition_reason, tool_id, action, request_digest, before_state FROM tool_executions WHERE idempotency_key = $1", [ledgerKey]);
+      const row = prior.rows[0] as (StoredExecution & { tool_id: string; action: string; request_digest: string | null; before_state: JsonValue | null }) | undefined;
+      if (row === undefined || row.status === "failed" || row.before_state === null) return null;
+      if (row.tool_id !== request.tool_id || row.action !== request.action || row.request_digest !== digest) return null;
+      return definition.preflight_target_check === undefined || definition.preflight_target_check(row.before_state, request.parameters) ? row : null;
+    });
+  }
+
+  /** Svaret fra en eksisterende ledger-rad: det lagrede utfallet, aldri en ny mutasjon. Brukes av reserve-porten og av replay uten forhåndssjekk (WP-SECFIX12, R3). */
+  private async storedOutcome(
+    client: pg.PoolClient, request: { identity: IdentityContext; tool_id: string; action: string }, definition: ToolDefinition, row: StoredExecution | undefined, corr: AuditCorrelation,
+    auditPayload: (payload: Record<string, unknown>) => Record<string, unknown>
+  ): Promise<ToolResult> {
+    if (row?.status === "succeeded") {
+      await writeAudit(client, request.identity, { ...corr,
+        type: "tool.deduplicated", tool_id: request.tool_id, action: request.action,
+        payload: auditPayload({ external_id: row.external_id })
+      });
+      return { ok: true, ...(row.external_id !== null ? { external_id: row.external_id } : {}), output_trust: definition.output_trust, deduplicated: true };
+    }
+    // Q-34 P2-oppfølging: en retry med SAMME idempotency_key etter `unverified` skal ALDRI utløse en ny mutasjon og ALDRI bli ok:true -
+    // den ser NØYAKTIG det samme sanne, ikke-suksessfulle resultatet som den opprinnelige kalleren fikk.
+    // WP-T1 K5: `needs_resolution` er en `unverified`-rad som utløpssveipet har flagget for eieren: samme svar (den lagrede årsaken), aldri en ny mutasjon. `unknown_outcome` (en `reserved`-rad som er avstemt som ukjent)
+    // faller til «execution_in_flight_or_outcome_unknown» under - også aldri en ny mutasjon.
+    if (row?.status === "unverified" || row?.status === "needs_resolution") {
+      await writeAudit(client, request.identity, { ...corr,
+        type: "tool.postcondition_unverified", decision: "ALLOW",
+        tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+        payload: auditPayload({ external_id: row.external_id, replayed: true, reason: row.postcondition_reason })
+      });
+      return { ok: false, reason: row.postcondition_reason ?? "postcondition_unverified:replayed" };
+    }
+    await writeAudit(client, request.identity, { ...corr,
+      type: "tool.execution_in_flight", decision: "DENY", reason: "execution_in_flight_or_outcome_unknown",
+      tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+      payload: auditPayload({ status: row?.status ?? null })
+    });
+    return { ok: false, reason: "execution_in_flight_or_outcome_unknown" };
   }
 
   /** WP-F1: status på ledger-raden for en nøkkel (`null` = ingen rad). Kort, selvstendig transaksjon - brukes av replay-vakten rundt preflight-validatoren. */

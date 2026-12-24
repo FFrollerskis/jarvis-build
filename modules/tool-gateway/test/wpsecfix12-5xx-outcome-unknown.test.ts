@@ -163,7 +163,7 @@ const json = (body: unknown, status = 200): Response => new Response(JSON.string
 const unavailable = (): Response => json({ success: false, errors: [{ code: 10000, message: "unavailable" }] }, 503);
 
 /** Falsk Cloudflare: listingen av DNS-postene feiler fra og med kall nr. `failListFrom`, POST feiler hvis `failPost`. En akseptert POST vises i neste listing (etterbetingelsen leses der). */
-function cloudflareWorld(opts: { failListFrom?: number; failPost?: boolean }) {
+function cloudflareWorld(opts: { failListFrom?: number | undefined; failPost?: boolean }) {
   let lists = 0;
   let posts = 0;
   const records: unknown[] = [];
