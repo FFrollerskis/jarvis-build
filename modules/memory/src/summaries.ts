@@ -5,7 +5,7 @@ import { writeAudit } from "@jarvis/core";
 import { classifyContentSensitivity, maxSensitivity, type CompleteInput } from "@jarvis/model-gateway";
 import type { DataSensitivity } from "@jarvis/contracts";
 import type { EmbeddingProvider } from "./embedding.ts";
-import { ITEM_TEXT_COLUMNS, type ItemSensitivity } from "./memory-writer.ts";
+import type { ItemSensitivity } from "./memory-writer.ts";
 import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { upsertVector } from "./vectors.ts";
@@ -38,7 +38,8 @@ export class SummaryService {
   async generateDaily(identity: IdentityContext, space: MemorySpace, day: string): Promise<string> {
     const rows = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
       (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
-        `SELECT m.memory_item_id, m.type, ${ITEM_TEXT_COLUMNS} FROM memory_items m
+        `SELECT m.memory_item_id, m.type, m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous
+           FROM memory_items m
           WHERE m.status = 'active' AND m.observed_at::date = $1::date AND m.trust_level <> 'untrusted'
           ORDER BY m.observed_at`,
         [day]

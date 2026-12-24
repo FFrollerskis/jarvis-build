@@ -2,7 +2,7 @@ import type pg from "pg";
 import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "./spaces.ts";
-import { ITEM_TEXT_COLUMNS, type ItemSensitivity, type MemoryWriter } from "./memory-writer.ts";
+import type { ItemSensitivity, MemoryWriter } from "./memory-writer.ts";
 import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import type { SummaryService } from "./summaries.ts";
 
@@ -51,7 +51,8 @@ async function findEpisodicCandidates(
 ): Promise<EpisodicCandidate[]> {
   return withMemoryTransaction(pool, tenantId, [space], async (client) => {
     const result = await client.query<{ memory_item_id: string; day: string; subject: string; content: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
-      `SELECT m.memory_item_id, m.observed_at::date::text AS day, ${ITEM_TEXT_COLUMNS}
+      `SELECT m.memory_item_id, m.observed_at::date::text AS day, m.subject, m.content, m.sensitivity, m.keywords,
+              (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous
        FROM memory_items m
        JOIN memory_sources ms ON ms.source_id = m.source_id
        WHERE m.tenant_id = $1 AND m.space = $2 AND m.status = 'active'
