@@ -1694,7 +1694,8 @@ export class ToolGateway {
             external_id: external.external_id ?? null,
             scopes: definition.scopes,
             rollback: definition.rollback_procedure,
-            ...(needsEvidence ? { before_state: redactFreeText(beforeState), after_state: redactFreeText(afterState), recovery: { snapshot: redactFreeText(beforeState), procedure: definition.rollback_procedure } } : {}),
+            // Mønsterredigering her gjør revisjonsskriveren selv (og merker `secret_redacted`); credential-verdien er allerede borte ved transportgrensen.
+            ...(needsEvidence ? { before_state: beforeState, after_state: afterState, recovery: { snapshot: beforeState, procedure: definition.rollback_procedure } } : {}),
             ...classCAudit()
           })
         });

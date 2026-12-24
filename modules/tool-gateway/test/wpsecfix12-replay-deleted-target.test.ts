@@ -245,6 +245,24 @@ describe("R3: grensene for fritaket", () => {
     expect(t.w.state.mutations).toBe(1);
   });
 
+  it("uten målsjekk (bare krav om mål) gir en rad uten øyeblikksbilde av målet fortsatt ikke fritak", async () => {
+    const t = setup("thrown");
+    const digest = await realDigest(t);
+    t.w.targets.delete("a");
+    await seed(t.tool, `${t.key}-nostate`, digest, null);
+    await seed(t.tool, `${t.key}-state`, digest, { name: "a" });
+    const replay = await t.gateway.execute(t.request("a", `${t.key}-nostate`));
+    expect(replay.ok === false && replay.reason).toMatch(DENIAL.thrown);
+    expect(await t.gateway.execute(t.request("a", `${t.key}-state`))).toMatchObject({ ok: true, deduplicated: true });
+  });
+
+  it("en målsjekk uten krav om mål (bare `preflight_target_check`) har samme fritak", async () => {
+    const t = setup("listed", ["a"], {}, { preflight_requires_target: false });
+    expect(await t.gateway.execute(t.request("a", t.key))).toMatchObject({ ok: true });
+    expect(await t.gateway.execute(t.request("a", t.key))).toMatchObject({ ok: true, deduplicated: true });
+    expect(t.w.state.mutations).toBe(1);
+  });
+
   it("nødbryteren kjøres FØR ledgeren: et ferdig utfall gis ikke ut mens den er slått inn", async () => {
     const killSwitch = new KillSwitch();
     const w = world(["a"]);

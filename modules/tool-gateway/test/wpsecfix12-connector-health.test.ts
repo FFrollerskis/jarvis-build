@@ -9,7 +9,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  CloudflareApiError, ControlTargetHttpError, GithubApiError, ToolGateway, UnsafeOutboundParameterError, UnsafeVendorUrlError,
+  CloudflareApiError, ControlTargetHttpError, GithubApiError, PolicyDeniedError, ToolGateway, UnsafeOutboundParameterError, UnsafeVendorUrlError,
   type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
 
@@ -128,7 +128,9 @@ describe("R2: hva som degraderer connector-helsen", () => {
     ["409", () => new Error("vendor_error_409:conflict")],
     ["drive ikke funnet (melding med id)", () => Object.assign(new Error("drive_not_found_abc123"), { httpStatus: 404 })],
     ["404 der teksten nevner 401 og rate", () => new Error("github_api_error_404:see rate 401 docs")],
-    ["ugyldig utgående parameter (avvist før sending)", () => new UnsafeOutboundParameterError("to_invalid_address")]
+    ["ugyldig utgående parameter (avvist før sending)", () => new UnsafeOutboundParameterError("to_invalid_address")],
+    // Jarvis' eget policy-avslag er ingen leverandørfeil, også når teksten nevner auth og en 5xx-status.
+    ["policy-avslag", () => new PolicyDeniedError("comms_policy_denied:auth_503")]
   ];
   it.each(unchanged)("4xx-avvisning (%s) lar helsen stå uendret (`healthy`)", async (_label, error) => {
     expect((await healthAfter(error)).state).toBe("healthy");

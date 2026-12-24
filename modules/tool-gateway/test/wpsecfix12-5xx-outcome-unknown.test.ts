@@ -188,14 +188,32 @@ function cloudflareWorld(opts: { failListFrom?: number | undefined; failPost?: b
   return { opts, posts: () => posts };
 }
 
-function cloudflareGateway(): { gateway: ToolGateway; sent: ClassDNotification[] } {
+function cloudflareGateway(action = "create_dns_record"): { gateway: ToolGateway; sent: ClassDNotification[] } {
   const n = collectingNotifier();
   const gateway = new ToolGateway(appPool, policy, secrets, undefined, undefined, { classDPipeline: { enforce: true, notifier: n.notifier } });
   const transport = new CloudflareTransport({ accountId: async () => ACCOUNT, sleep: async () => undefined });
   for (const d of cloudControlToolDefinitions({ cloudflare: transport }, { cloudflareMutationZones: new Set([ZONE]) })) {
-    if (d.tool_id === "cloudflare" && d.action === "create_dns_record") gateway.register(d);
+    if (d.tool_id === "cloudflare" && d.action === action) gateway.register(d);
   }
   return { gateway, sent: n.sent };
+}
+
+/** Falsk Cloudflare for en WAF-regel: lesingen av entrypoint-rulesettet feiler fra og med kall nr. `failFrom` (kall 1 er gatewayens preflight, kall 2 transportens egen forlesing). */
+function wafWorld(failFrom: number) {
+  let reads = 0;
+  let posts = 0;
+  vi.stubGlobal("fetch", async (input: unknown, init?: RequestInit): Promise<Response> => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    if (method === "GET" && url.pathname === `/client/v4/zones/${ZONE}`) return json({ success: true, result: { id: ZONE, name: "example.test", account: { id: ACCOUNT } } });
+    if (method === "GET" && url.pathname === `/client/v4/zones/${ZONE}/rulesets/phases/http_request_firewall_custom/entrypoint`) {
+      reads += 1;
+      return reads >= failFrom ? unavailable() : json({ success: true, result: { id: "d".repeat(32), name: "default", phase: "http_request_firewall_custom", rules: [] } });
+    }
+    if (method === "POST") posts += 1;
+    throw new Error(`unhandled ${method} ${url.pathname}`);
+  });
+  return { posts: () => posts };
 }
 
 const dnsRequest = (key: string) => ({ identity: signed, tool_id: "cloudflare", action: "create_dns_record", parameters: { zone_id: ZONE, type: "A", name: "new.example.test", content: "192.0.2.7" }, idempotency_key: key });
@@ -214,6 +232,18 @@ describe("R1 med ekte CloudflareTransport: 5xx i forlesingen er `failed` (ingent
     const again = await gateway.execute(dnsRequest("k-sf12-preread"));
     expect(again).toMatchObject({ ok: true, external_id: "c".repeat(32) });
     expect(world.posts()).toBe(1);
+  });
+
+  it("forlesingen av rulesettet i createWafRule svarer 503: ingen POST, `failed` (ikke ukjent)", async () => {
+    const world = wafWorld(2);
+    const { gateway } = cloudflareGateway("create_waf_rule");
+    const result = await gateway.execute({
+      identity: signed, tool_id: "cloudflare", action: "create_waf_rule",
+      parameters: { zone_id: ZONE, phase: "http_request_firewall_custom", action: "block", expression: "(ip.src eq 192.0.2.7)" }, idempotency_key: "k-sf12-waf-preread"
+    });
+    expect(result.ok === false && result.reason.startsWith("tool_failed:cloudflare_error_503")).toBe(true);
+    expect(world.posts()).toBe(0);
+    expect((await ledger("k-sf12-waf-preread"))?.status).toBe("failed");
   });
 
   it("POST svarer 503: unverified, outcome_unknown:http_503, varsel `unknown`, ingen ny POST med samme nøkkel", async () => {

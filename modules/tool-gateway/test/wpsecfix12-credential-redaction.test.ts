@@ -176,6 +176,7 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
   it("feil i forhåndssjekken og i årsakskjeden redigeres; en feil uten verdien er urørt", async () => {
     const cause = new Error(`ECONNRESET ${CANARY}`);
     const thrown = new TypeError(`fetch failed ${CANARY}`, { cause });
+    void thrown.stack; // stakken er allerede lest (og bufret) av kallerens egen logging
     const t = setup(() => ({ invoke: async () => { throw thrown; } }));
     const result = await t.gateway.execute(t.request());
     expect(result.ok === false && result.reason).toBe(`preflight_failed:fetch failed ${MARKER}`);
@@ -224,6 +225,20 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect(rows).toHaveLength(1);
     expect(leaked(rows)).toEqual([]);
     expect(JSON.stringify((rows[0]!.before_state as Record<string, JsonValue>)["comment"])).not.toContain(SHAPE);
+    // En rad skrevet før rettelsen (rå hemmelighetsform i begge øyeblikksbilder): visningen redigerer den likevel.
+    await adminPool.query("UPDATE tool_executions SET before_state = $2, after_state = $2 WHERE tool_id = $1", [t.tool, JSON.stringify({ comment: `gammel ${SHAPE}` })]);
+    const legacy = (await t.gateway.reconcile("tenant-sf12v")).filter((r) => r.tool_id === t.tool);
+    expect(JSON.stringify(legacy)).not.toContain(SHAPE);
+    expect(JSON.stringify(legacy)).toContain("gammel [REDACTED:");
+  });
+
+  it("revisjonsraden merker at den har redigert en gjenkjennelig hemmelighet (skriverens egen skanning) og har ingen rå verdi", async () => {
+    const t = setup(() => working());
+    expect((await t.gateway.execute(t.request())).ok).toBe(true);
+    const audit = JSON.stringify(await auditRows(t.tool));
+    expect(audit).not.toContain(SHAPE);
+    expect(audit).toContain("secret_redacted");
+    expect(leaked(await auditRows(t.tool))).toEqual([]);
   });
 });
 
