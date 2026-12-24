@@ -136,13 +136,13 @@ describe("Cloudflare createDnsRecord: sone-oppslaget før POST feiler", () => {
     for (const d of cloudControlToolDefinitions({ cloudflare: transport }, { cloudflareMutationZones: new Set([ZONE]) })) {
       if (d.tool_id === "cloudflare" && d.action === "create_dns_record") gateway.register(d);
     }
-    const key = "k-sf12pre-zone";
-    const result = await gateway.execute({ identity: owner, tool_id: "cloudflare", action: "create_dns_record", parameters: { zone_id: ZONE, type: "A", name: "new.example.test", content: "192.0.2.7" }, idempotency_key: key });
+    const requestId = "sf12pre-zone";
+    const result = await gateway.execute({ identity: owner, tool_id: "cloudflare", action: "create_dns_record", parameters: { zone_id: ZONE, type: "A", name: "new.example.test", content: "192.0.2.7" }, idempotency_key: requestId });
     expect(result.ok).toBe(false);
     expect(result.ok === false && result.reason.startsWith("tool_failed:cloudflare_error_503")).toBe(true);
     expect(zoneReads).toBeGreaterThanOrEqual(2);
     expect(posts).toBe(0);
-    expect(await ledger(key)).toBe("failed");
+    expect(await ledger(requestId)).toBe("failed");
     expect(notifications).toEqual([]);
   }, 60_000);
 });
