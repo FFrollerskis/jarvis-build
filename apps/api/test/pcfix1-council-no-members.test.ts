@@ -142,6 +142,16 @@ describe("automatisk utløst råd uten svarende medlemmer: vanlig samtale, aldri
     expect(h.rows.map((r) => [r.role, r.content])).toEqual([["user", HIGH_IMPACT], ["assistant", reply.reply]]);
   });
 
+  it("ikke-sensitivt: gjennomfallet legger ingen ekstra begrensning, vanlig samtale ruter som ellers", async () => {
+    const council = { run: async () => { throw new IncompleteCouncilError([]); } } as unknown as AiCouncil;
+    const h = harness({ cloud: true, council });
+    const reply = await h.engine.handle(identity, HIGH_IMPACT);
+    expect(reply.routed).toBe("model");
+    expect(h.cloudCalls()).toBe(1);
+    expect(h.localCalls()).toBe(0);
+    expect(h.suppressed()).toEqual(["no_member_responded"]);
+  });
+
   it("HTTP: JSON 200 og SSE done, ingen error-event", async () => {
     const json = await ask(await serve(harness().engine), HIGH_IMPACT);
     expect(json.status).toBe(200);
