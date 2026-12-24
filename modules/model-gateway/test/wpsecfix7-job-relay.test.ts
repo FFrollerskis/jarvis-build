@@ -10,7 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { AnthropicAdapter, sanitizeRelayBody, type SanitizedRelayBody } from "@jarvis/provider-adapters";
 import {
-  ClaudeBudgetEnforcer, DEFAULT_JOB_RELAY_TIMINGS, MemoryTraceSink, ModelGateway, claudeBudgetConfigFromEnv, neverSent,
+  ClaudeBudgetEnforcer, DEFAULT_JOB_RELAY_TIMINGS, DEFAULT_PRICING, MemoryTraceSink, ModelGateway, claudeBudgetConfigFromEnv, neverSent,
   type GatewayOptions, type JobRelayGuards, type JobRelayJob, type JobRelayReply, type JobRelayTimings, type ProviderPauseSource
 } from "../src/index.ts";
 
@@ -367,6 +367,13 @@ describe("call: input reserveres konservativt (tekstdokument og verktøy-input e
       expect(refusal(await send(r, job({ budget_ore: 200 }), { messages }))).toEqual({ status: 403, reason: "job_budget_exhausted" });
       expect(seen).toHaveLength(0);
     });
+
+  it("gratis utdata: en input som alene er over budsjettet nektes fortsatt", async () => {
+    const pricing = { ...DEFAULT_PRICING, rates: { ...DEFAULT_PRICING.rates, "anthropic:claude-sonnet-5-5": { input_per_1k_ore: 2.1, output_per_1k_ore: 0 } } };
+    const r = rig({ pricing });
+    expect(refusal(await send(r, job({ budget_ore: 200 }), { messages: textDocument }))).toEqual({ status: 403, reason: "job_budget_exhausted" });
+    expect(seen).toHaveLength(0);
+  });
 
   it("input trekkes fra før utdataene: max_tokens kappes til det som er igjen", async () => {
     const r = rig();
