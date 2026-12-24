@@ -49,9 +49,11 @@ describe("A: apps/api/src/main.ts registrerer memory.search i SAMME additionalTo
     expect(mainSource).toMatch(/new MemoryWriter\(pool, memoryEmbedding, new LlmExtractionAdapter\(gateway[\s\S]*?\), policy\)/);
     expect(mainSource).toContain("JARVIS_MEMORY_EXTRACTION_CONCURRENCY");
     // Del 3 (JARVIS-013): innlimt/lang tekst (opts.pasted) er ikke eierens egne ord -> untrusted (karantene).
-    expect(mainSource).toContain("ingest: (identity, text, opts) =>");
-    expect(mainSource).toContain('trust: opts?.pasted ? "untrusted" : "trusted"');
-    expect(mainSource).toContain("memoryWriter.ingestText(");
+    // WP-SECFIX5: skriveveien er flyttet ut av `main.ts` til `memory-ingest.ts` (testbar uten komposisjonsroten); main kobler den inn, modulen eier trust-valget og kallet til `ingestText`.
+    expect(mainSource).toContain("ingest: createMemoryIngest(memoryWriter)");
+    const ingestSource = readSource("../src/memory-ingest.ts");
+    expect(ingestSource).toContain('trust: opts?.pasted || opts?.spoken === true ? "untrusted" : "trusted"');
+    expect(ingestSource).toContain("writer.ingestText(");
   });
 
   it("kaller memoryToolDefinitions(new MemorySearchTransport(memoryRetriever, memoryWriter)) INNI additionalTools - IKKE et separat, parallelt registreringssted", () => {

@@ -284,7 +284,7 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   workerens verktøysett er allerede bygget fra bakgrunnsflatens tildeling, og modellen kan bare be om verktøy den ble tilbudt. De er enhetstestet i `modules/tool-gateway/test`; at worker-prosessen faktisk gir
   executoren jobbkontrakten er ikke bevist av noen kjørende flyt, og ingen kildevakt låser akkurat det valget (kildevakten for executor-bygget låser bare formen).
 - **CH-03 isolerer ikke taint som årsak.** Når eieren ber om en handling, får modellen skrive-verktøyet `calendar.create_event`, og kallet gir en ventende bekreftelse. Handlingsnivået krever bekreftelsen
-  uansett; taint fra den ubetrodde e-posten står på den ved siden av `owner_action_tier` (begge er assertet), men flyten har ikke et skrive-verktøy der taint alene gir bekreftelsen. En feil som bare slår av
+  uansett; taint fra den ubetrodde e-posten og fra samtalens tidligere lesinger (`history_taint:<verktøy>`) står på den ved siden av `owner_action_tier` (alle er assertet), men flyten har ikke et skrive-verktøy der taint alene gir bekreftelsen. En feil som bare slår av
   taint-kravet overlever derfor flyten. Regelen (`requiresConfirmationWhenTainted`) er enhetstestet i `apps/api/test`.
 - **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
@@ -294,7 +294,7 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   Den finner heller ikke: en spesifikator eller verktøy-id som ikke står som én enkel streng-literal (sammensatt, mal-streng, `const`, nøkkel i anførselstegn), konstruksjon via et namespace-medlem eller en omdøpt
   destrukturering etter en import som ikke er literal, en handlernøkkel som ikke er en enkel egenskap eller som står utenfor `apps/`, og filer i mapper som heter `test`, `build`, `dist`, `generated` eller `fixtures`
   eller med endelsene `.cjs`, `.cts` og `.jsx`. Det skanneren finner og ikke finner i dag er låst i `modules/system/test/guard/frozen.guard.test.ts` (14 former finnes, 10 finnes ikke); listen og skanneren endres sammen.
-- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobb i flukt og jobb i kø), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
+- **PO-05 beviser infra-modus kun i api-et.** Kill switch er bevist i både api og worker (jobben i flukt nektes; jobben i køen tas ikke før gjenåpningen), men `/infra/pause` og degrade er bare bevist mot api-prosessen: en executive-jobb tilbyr
   aldri infra-verktøy, og en coding-jobb krever Docker, så worker-siden lar seg ikke kjøre hermetisk. Ledningen i `worker-main.ts` (lageret bygges fra den delte tabellen, og verktøyene gates mot det) er i stedet
   låst av en kildevakt, `apps/api/test/wpsys2a-worker-infra-wiring.test.ts`. Den beviser formen i koden, ikke at en kjørende worker faktisk nekter et infra-kall; raden har en `note` om det i `config/system/flows.json`.
 - **PO-02: tre forhold er `NOT_PROVEN_HERMETIC` (flytbeviset er `DEFERRED`).** Hvert av dem er likevel pinnet av en test utenfor flyten.

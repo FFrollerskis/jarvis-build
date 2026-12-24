@@ -343,6 +343,7 @@ export class MemoryRetriever {
       }
 
       // ---- Tidssøk: historiske versjoner som var gyldige på tidspunktet, med EKTE proveniens fra item/kilde (JARVIS-077) ----
+      // Bare erstattede versjoner er historikk. Trukket, avvist og utbyttet karantenetekst (`invalidated`, `conflict`) vises aldri: her ville den båret radens NÅVÆRENDE, betrodde kilde.
       if (options.timeref && tsq && kinds.has("item")) {
         const versions = await client.query(
           `SELECT v.memory_item_id, v.version, v.subject, v.content, v.valid_from, v.valid_to,
@@ -351,7 +352,7 @@ export class MemoryRetriever {
              FROM memory_versions v
              JOIN memory_items m ON m.memory_item_id = v.memory_item_id
              JOIN memory_sources s ON s.source_id = m.source_id
-            WHERE v.valid_from <= $1 AND v.valid_to > $1
+            WHERE v.valid_from <= $1 AND v.valid_to > $1 AND v.change_kind = 'superseded'
               AND to_tsvector('norwegian', v.subject || ' ' || v.content) @@ to_tsquery('norwegian', $2)
             LIMIT 10`,
           [options.timeref, tsq]
@@ -384,12 +385,12 @@ export class MemoryRetriever {
         ranked = ranked.sort((a, b) => b.score - a.score);
       }
 
-      // ---- Motstrid: legg ved alle versjoner slik at begge sider er synlige (én spørring, ikke N+1) ----
+      // ---- Motstrid: legg ved de erstattede versjonene slik at begge sider er synlige (én spørring, ikke N+1) ----
       const conflictIds = ranked.filter((r) => r.kind === "item" && r.has_conflict && r.via !== undefined).map((r) => r.memory_item_id);
       if (conflictIds.length > 0) {
         const versions = await client.query(
           `SELECT memory_item_id, version, content, valid_from, valid_to, tenant_id, space FROM memory_versions
-            WHERE memory_item_id = ANY($1) ORDER BY memory_item_id, version`,
+            WHERE memory_item_id = ANY($1) AND change_kind = 'superseded' ORDER BY memory_item_id, version`,
           [conflictIds]
         );
         const grouped = new Map<string, RetrievedVersion[]>();

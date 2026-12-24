@@ -58,6 +58,11 @@ export interface PurgeOptions {
   batchSize?: number;
   /** Maks antall batcher per kall - resten tas ved neste kjøring. */
   maxBatches?: number;
+  /**
+   * Maks ventetid i ms på HVER databaselås i batch-transaksjonene (`lock_timeout`, satt lokalt i transaksjonen; utelatt = serverens innstilling, vanligvis ingen grense). Utløper den, kastes databasefeilen og batchen
+   * rulles tilbake, så radlåsene den alt holder (også på entiteter andre kilder deler) slippes. Positivt heltall - ellers kastes det (0 ville slått grensen AV).
+   */
+  lockTimeoutMs?: number;
 }
 
 export class KnowledgeRetentionService {
@@ -72,12 +77,15 @@ export class KnowledgeRetentionService {
     options: PurgeOptions = {}
   ): Promise<RetentionPurgeReport> {
     if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) throw new Error("invalid_retention_days");
+    const { lockTimeoutMs } = options;
+    if (lockTimeoutMs !== undefined && (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1)) throw new Error("invalid_lock_timeout");
     const cutoff = new Date((options.now ?? new Date()).getTime() - retentionDays * 86_400_000);
     const batchSize = Math.min(Math.max(options.batchSize ?? 200, 1), 1000);
     const maxBatches = Math.min(Math.max(options.maxBatches ?? 50, 1), 1000);
     const total: RetentionPurgeReport = { documents: 0, embeddings: 0, links: 0, entities: 0, evidence: 0, batches: 0 };
     for (let i = 0; i < maxBatches; i += 1) {
       const batch = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+        if (lockTimeoutMs !== undefined) await client.query("SELECT set_config('lock_timeout', $1, true)", [String(lockTimeoutMs)]);
         const due = await client.query(
           `SELECT knowledge_document_id FROM knowledge_documents
             WHERE tenant_id = $1 AND memory_space_id = $2 AND source_type = $3 AND source_instance_id = $4

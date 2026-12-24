@@ -105,6 +105,26 @@ export function delegationRequestVariants(input: string): string[] {
   return [...new Set(variants.filter((variant) => variant.trim().length > 0))];
 }
 
+/** Fyllord som kan stå før eller etter en TALT bestilling uten å flytte frasen bort fra kanten av setningen («ok Jarvis, kan du ...», «..., takk»). */
+const SPOKEN_FILLER = /^(?:ok|okei|okay|ja|jo|eh|øh|hm+|altså|så|hei|hallo|jarvis|charlie|kan|du|vil|vennligst|snill|takk|da|nå|please|er|gjerne|bare|for|meg|om|hvis|når)$/;
+const SPOKEN_AT_START = /^i bakgrunnen(?![\p{L}\p{N}])/u;
+const SPOKEN_AT_END = /(?<![\p{L}\p{N}])i bakgrunnen$/u;
+
+/**
+ * WP-SECFIX5: talt tekst hurtigrutes bare til bakgrunnsjobb når bestillingen står FØRST eller SIST (etter fyllord). Frasen midt i en setning («det går musikk i bakgrunnen mens vi spiser») er vanlig samtale og går til en modelltur.
+ * Prefiksene («deleger:») står per definisjon først. Skrevet tekst påvirkes ikke (kalleren bruker denne kun for tale).
+ */
+export function spokenDelegationAtEdge(input: string): boolean {
+  if (DELEGATE_PREFIX_STRIP.test(input)) return true;
+  const words = input.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  let from = 0;
+  let to = words.length;
+  while (from < to && SPOKEN_FILLER.test(words[from]!)) from += 1;
+  while (to > from && SPOKEN_FILLER.test(words[to - 1]!)) to -= 1;
+  const core = words.slice(from, to).join(" ");
+  return SPOKEN_AT_START.test(core) || SPOKEN_AT_END.test(core);
+}
+
 /** null = ingen kjent kommando; gå til intelligent bane (LLM). */
 export function fastRoute(input: string): FastIntent | null {
   // L4: lengdetak og mellomrom-normalisering FØR noe regulært uttrykk kjøres (se `FAST_ROUTE_MAX_CHARS`). Delegeringen leser den opprinnelige teksten (D-449: eierens egne ord, ordrett).

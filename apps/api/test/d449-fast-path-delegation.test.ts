@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { CompleteInput } from "@jarvis/model-gateway";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
-import { jobLocalOnlyNote, stripSystemNotes } from "../src/tool-turn-route.ts";
+import { jobLocalOnlyNote, spokenJobNote, stripSystemNotes } from "../src/tool-turn-route.ts";
 import { STARTED, baseIdentity as base, buildEngine as build, captureLogs, type Row } from "./support/fast-path-harness.ts";
 
 /**
@@ -89,7 +89,7 @@ describe("D-449: paritet - hurtigbanen og chatten treffer samme ruteavgjørelse 
 });
 
 describe("D-449: hurtigbanens øvrige regler", () => {
-  it("lokalt-tvang gir synlig merknad (ikke på tale) med kategorier, og logglinjen d449_fast_delegate_local uten innhold", async () => {
+  it("lokalt-tvang gir synlig merknad med kategorier (tale får i stedet den korte tale-merknaden), og logglinjen d449_fast_delegate_local uten innhold", async () => {
     const lines = capture();
     // Q-51 D (D-450): en følsom melding i historikken kan utelates fra skyturen, så låsen må komme fra selve meldingen (som ikke kan utelates).
     const ask = "Sjekk saldoen min i e-posten";
@@ -106,7 +106,9 @@ describe("D-449: hurtigbanens øvrige regler", () => {
     const voice = build({});
     const spoken = await voice.engine.handle({ ...base, channel: "voice" }, `${ask}${BG}`);
     expect(voice.runs[0]!.options).toEqual({ cloudAllowed: false });
-    expect(spoken.reply).toBe(STARTED);
+    // WP-SECFIX5: en talt bestilling kjører alltid lokalt, og svaret sier hvordan en sky-jobb startes (ingen kategorier, ikke innholdet).
+    expect(spoken.reply).toBe(`${STARTED}${spokenJobNote()}`);
+    expect(stripSystemNotes(spoken.reply)).toBe(STARTED);
   });
 
   it("Q-51 D: en følsom melding i historikken (ikke i selve meldingen) gir skyjobb uten merknad - jobben får bare oppgaveteksten, aldri samtalen", async () => {
@@ -256,7 +258,7 @@ describe("D-449 gjennomgang nr. 4: hurtigbanen er aldri løsere enn chatten", ()
     const voice = build({});
     const spoken = await voice.engine.handle({ ...base, channel: "voice" }, `sjekk e-post fra banken${BG}`);
     expect(voice.runs[0]!.cloud).toBe(false);
-    expect(spoken.reply, "ingen merknad på tale").toBe(STARTED);
+    expect(spoken.reply, "kun den korte tale-merknaden (WP-SECFIX5), ingen kategorier").toBe(`${STARTED}${spokenJobNote()}`);
 
     // Kontroll: en ren forespørsel gir skyflagget fra begge ledd og ingen merknad.
     const clean = build({});

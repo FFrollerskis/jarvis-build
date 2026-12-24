@@ -101,7 +101,8 @@ describe("kilder: hver tabellkilde finnes i programindeksen hos riktig eier, og 
   });
 
   /** Kolonnene som BEVISST ikke er klassifisert (aldri lest av HF6: standard avslag): driftsmetadata uten læringsverdi. En NY kolonne i en kilde feller testen til den er klassifisert (scope, ref, feature eller rå) eller ført her. */
-  const DELIBERATELY_UNREAD: Readonly<Record<string, readonly string[]>> = { events: ["seq", "source", "tx_id"], incidents: ["created_at", "updated_at"], scheduler_state: ["claimed_by"], tasks: ["lease_expires_at"] };
+  /** WP-SECFIX5 (migrasjon 304): `messages.tainted/taint_sources/spoken` er proveniens (sikkerhetsmetadata), ikke læringsdata - standard avslag til CI-/HF6-eieren BEVISST gjør dem til features (det endrer kontrakten `task-family.ts`). */
+  const DELIBERATELY_UNREAD: Readonly<Record<string, readonly string[]>> = { events: ["seq", "source", "tx_id"], incidents: ["created_at", "updated_at"], messages: ["spoken", "taint_sources", "tainted"], scheduler_state: ["claimed_by"], tasks: ["lease_expires_at"] };
   const unlistedOf = (def: Pick<CiSourceDef, "scope_columns" | "ref_columns" | "feature_columns" | "raw_columns">, columns: readonly string[]): string[] => {
     const listed = new Set([...def.scope_columns, ...def.ref_columns, ...def.feature_columns, ...def.raw_columns]);
     return columns.filter((c) => !listed.has(c)).sort();
