@@ -1,5 +1,4 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
-import { parseCommsConfig } from "@jarvis/comms";
 import {
   MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
   assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
@@ -75,7 +74,7 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   fromSpec(LOCAL_MODEL_URL_GUARD_SWITCH, BOTH),
   // Løsninger av en vakt (kun eksakt `on`; alt annet gir den strenge oppførselen): vises fordi «på» betyr at vakten er svakere.
   { name: LOCAL_MODEL_ALLOW_TAILSCALE_FLAG, processes: BOTH, mode: (env) => exactOn(env, LOCAL_MODEL_ALLOW_TAILSCALE_FLAG) },
-  fromSpec(RESTRICTED_CONTEXT_GUARD_SWITCH, API_ONLY),
+  fromSpec(RESTRICTED_CONTEXT_GUARD_SWITCH, BOTH),
   fromSpec(MEMORY_AUTO_APPROVE_SWITCH, BOTH),
   { name: "JARVIS_GITHUB_ALLOW_OTHER_REPOS", processes: BOTH, mode: (env) => (githubReposUnlocked(env) ? "on" : "off") },
   { name: "JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK", processes: BOTH, mode: (env) => (env["JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK"] === "true" ? "on" : "off") },
@@ -87,7 +86,8 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   { name: "JARVIS_ENV", processes: BOTH, mode: environmentMode },
   { name: STEPUP_CHANNEL_BINDING_ENV, processes: API_ONLY, mode: (env) => parseStepUpBindingMode(env[STEPUP_CHANNEL_BINDING_ENV]).mode },
   { name: "JARVIS_VISION_ALLOW_TAILSCALE", processes: API_ONLY, mode: (env) => (flagOn(env["JARVIS_VISION_ALLOW_TAILSCALE"]) ? "on" : "off") },
-  { name: "JARVIS_COMMS_QUIET_HOURS", processes: API_ONLY, mode: (env) => (parseCommsConfig(env).quiet_hours_enabled ? "on" : "off") }
+  // Samme regel som `parseCommsConfig` (`?.trim() === "off"` slår av); parseren kalles bevisst ikke herfra (step-up-vakten begrenser hvem som får kalle den), og `wpsecfix8-mode-hygiene.test.ts` låser at reglene er like.
+  { name: "JARVIS_COMMS_QUIET_HOURS", processes: API_ONLY, mode: (env) => (env["JARVIS_COMMS_QUIET_HOURS"]?.trim() === "off" ? "off" : "on") }
 ] satisfies GuardModeRow[]);
 
 /** En leser som kaster (ugyldig tilleggsverdi) gir `invalid`; oppstarten har sin egen kontroll og stopper der. */

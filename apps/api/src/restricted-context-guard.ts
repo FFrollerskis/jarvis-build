@@ -8,7 +8,7 @@ import { servedByCloudModel } from "./cloud-tool-screen.ts";
  *
  * ÉN flaggparser (som `parseCommsConfig`): INGEN annen kode leser `JARVIS_RESTRICTED_CONTEXT_GUARD` direkte fra miljøet (låst av `wpn1-guard-env.test.ts`). Kun den EKSAKTE verdien `on` slår det på; `off`, tom og usatt er AV; ALT annet (true/1/ON/mellomrom) stopper oppstarten (WP-SECFIX8).
  * Flagget styrer tre ting, alle uendret fra main når det er AV: (1) samtalemotoren merker låste turer (`messages.restricted`), (2) klassifiseringen leser merket, (3) ToolGateway nekter `finance`/`finance_*` når turen
- * betjenes av en skymodell. Flagget står KUN i `SERVICE_ENV.api` (worker/voice/browser/migrate leser det aldri).
+ * betjenes av en skymodell. api får flagget for alle tre; worker får det KUN for (3), utførelseslåsen (WP-SECFIX8 H4) - voice/browser/migrate leser det aldri.
  */
 export const RESTRICTED_CONTEXT_GUARD_FLAG = "JARVIS_RESTRICTED_CONTEXT_GUARD";
 

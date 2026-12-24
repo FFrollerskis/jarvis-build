@@ -8,6 +8,7 @@ import type pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 // @ts-expect-error - ren .mjs uten typer (genererer compose-blokkene)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
+import { parseCommsConfig } from "@jarvis/comms";
 import { createClassCWiring } from "../src/class-c-wiring.ts";
 import { GUARD_MODE_ROWS, effectiveGuardModes } from "../src/guard-modes.ts";
 import { migrateGuardModes } from "../src/guard-switches.ts";
@@ -133,6 +134,13 @@ describe("D: H3 effektive moduser", () => {
       expect(bad[name], name).toBe("invalid");
     }
     expect(JSON.stringify(bad)).not.toContain(leak);
+  });
+
+  it("stille-timene vises som parseren tolker dem", () => {
+    for (const value of [undefined, "", "off", " off ", "OFF", "on", "false", "0", "av"]) {
+      const env = value === undefined ? {} : { JARVIS_COMMS_QUIET_HOURS: value };
+      expect(effectiveGuardModes(env, "api")["JARVIS_COMMS_QUIET_HOURS"], String(value)).toBe(parseCommsConfig(env).quiet_hours_enabled ? "on" : "off");
+    }
   });
 
   it("worker får sitt eget utvalg (ingen api-only rader), og migrate sine", () => {
