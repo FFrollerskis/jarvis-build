@@ -273,6 +273,7 @@
     "POST /recovery/contact/cancel": "anonym",
     "POST /owner/memory-data": "eier+step-up",
     "POST /owner/identity-links": "eier+step-up",
+    "POST /owner/surfaces": "eier",
     "POST /vision/cameras/list": "eier",
     "POST /vision/status": "eier",
     "POST /vision/last-seen": "eier",
