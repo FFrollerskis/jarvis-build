@@ -68,7 +68,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 | Maks kall per jobb (standard 40) og maks 4 samtidige | `job_call_limit`, `too_many_in_flight` | |
 | Månedsnivå, Claude-kreditten (`JARVIS_CLAUDE_BUDGET_USD`), ratebegrensning 60/min (DELT med resten av gatewayen; kun kall som sendes videre teller) | `budget_hard_blocked`, `budget_needs_approval`, `claude_budget_closed`, `rate_limited` | |
 | Stopp av worker (`docker stop`, ny utrulling) | pågående kall avbrytes og bokføres med reservasjonen, revisjonsraden skrives, ingen nye jobber claimes, og prosessen er ute innen dockers frist. Kodejobben som ble avbrutt ender som feilet (kodejobber gjenopptas ikke) | hardt drap (SIGKILL, strømbrudd): pågående kall blir ikke bokført |
-| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); bilder kun som jpeg, png, gif eller webp, og innholdet må starte slik formatet gjør; tekstdokumenter kun som `text/plain`; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
+| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); bilder kun som jpeg, png, gif eller webp (et bilde hvis innhold ikke starter slik formatet gjør, byttes med en kort tekst og sendes ikke); tekstdokumenter kun som `text/plain`; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
 
 ## 4. Feilkoder
 
@@ -78,6 +78,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 
 ## 5. Gjelder uansett bryter
 
+- **Daglig brief** viser bare jobbene til den som spør (også eieren ser bare egne), og linjen om Claude-kreditten vises bare til eieren.
 - **`JARVIS_JOB_RUNNER=container` er stengt** og feiler lukket (`job_container_runner_not_configured:container_mode_disabled_model_key_exposure:use_JARVIS_JOB_RUNNER=host`): den la nøkkelen rett i containeren. Bruk `host` (`JOB_RUNNER.md` §13).
 - **Forsøkstak:** en kodejobb som allerede har brukt `max_attempts` (krasj og ny plukking) kjører ikke agenten igjen (`coding_job_attempts_exhausted`). Det ubrukte `modified`-sjekkpunktet er fjernet.
 

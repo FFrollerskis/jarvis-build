@@ -20,4 +20,22 @@ describe("InProcessWorker.stopClaiming", () => {
     expect(await worker.drain(10)).toBe(0);
     expect({ claims, completed }).toEqual({ claims: 1, completed: ["task-1"] });
   });
+
+  it("kommer signalet mens porten mellom to jobber leses, claimes ingen ny jobb selv om porten svarer ja", async () => {
+    let claims = 0;
+    const queue = {
+      claimNext: async () => ({ task_id: `task-${++claims}`, tenant_id: "tenant-test", attempts: 1, checkpoint: null, contract: { agent_profile: "p" } }),
+      isCancelRequested: async () => false,
+      complete: async () => true
+    } as unknown as WorkflowAdapter;
+    const worker = new InProcessWorker(queue);
+    worker.register("p", async () => ({}));
+    const gate = async (): Promise<boolean> => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      worker.stopClaiming();
+      return true;
+    };
+    expect(await worker.drain(10, gate)).toBe(1);
+    expect(claims).toBe(1);
+  });
 });

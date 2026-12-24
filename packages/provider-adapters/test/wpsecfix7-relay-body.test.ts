@@ -174,9 +174,17 @@ describe("sanitizeRelayBody: nekter alt som lar leverandøren gjøre noe for job
     expect((value.body["messages"] as Array<Record<string, unknown>>)[0]!["content"]).toStrictEqual([image]);
   });
 
-  it.each(Object.keys(STARTS))("innhold som ikke starter som %s nektes", (media) => {
+  it.each(Object.keys(STARTS))("innhold som ikke starter som %s byttes med en kort tekst og sendes aldri", (media) => {
+    const placeholder = { type: "text", text: "[Bilde utelatt: innholdet stemmer ikke med oppgitt type.]" };
     for (const data of ["JVBERi0xLjQ=", "AAAA", "", STARTS[media === "image/png" ? "image/gif" : "image/png"]!]) {
-      expect(reason(cliRequest({ messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: media, data } }] }] }))).toBe("source_not_allowed");
+      const image = { type: "image", source: { type: "base64", media_type: media, data }, cache_control: { type: "ephemeral" } };
+      const nested = { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "base64", media_type: media, data } }] };
+      const value = clean(cliRequest({ messages: [{ role: "user", content: [image, nested] }] }));
+      expect((value.body["messages"] as Array<Record<string, unknown>>)[0]!["content"]).toStrictEqual([
+        { ...placeholder, cache_control: { type: "ephemeral" } },
+        { type: "tool_result", tool_use_id: "t", content: [placeholder] }
+      ]);
+      if (data !== "") expect(JSON.stringify(value.body)).not.toContain(data);
     }
   });
 

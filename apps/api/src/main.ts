@@ -1828,7 +1828,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     buildStatusSource(toolGateway),
     emailSource(toolGateway), calendarSource(toolGateway),
     // WP-B4 (D-476): ÉN linje om Claude-kreditten i den daglige briefen - kun med JARVIS_CLAUDE_BUDGET_USD (uten flagget er kildelisten uendret).
-    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig })] : [])
+    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id })] : [])
   ], pool);
   const aiMeshText = async () => {
     const mesh = gateway.meshStatus();
