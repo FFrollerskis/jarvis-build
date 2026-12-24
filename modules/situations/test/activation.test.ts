@@ -527,8 +527,9 @@ describe("D: KONTROLLFLATEN - `situations`-verktøyet gjennom ekte ToolGateway/P
   });
 
   it("set_autonomy_policy/list_autonomy_policies/clear via gateway - aktør = context-identiteten", async () => {
+    // WP-SECFIX9 (T4): å GI autonomi krever step-up (enhetssignert økt fra en eier-kanal); å lese og å tilbakekalle (bremsen) gjør det ikke.
     const set = await gateway.execute({
-      identity: ownerIdentity, tool_id: "situations", action: "set_autonomy_policy",
+      identity: { ...ownerIdentity, auth_strength: "signed" }, tool_id: "situations", action: "set_autonomy_policy",
       parameters: { domain: "pipeline", tool_id: "test_actuator", action: "assign", parameters: { open_loop_id: "{{source_open_loop_id}}", assignee: OWNER } },
       idempotency_key: "policy-1"
     });

@@ -6,11 +6,12 @@
  * en handling kan KUN bindes til autonom ACT (og utføres autonomt) hvis DEFINISJONEN selv sier det eksplisitt og med en begrunnelse. Utelatt = ikke bindbar. Det finnes ingen liste i situasjonsmodulen å «huske å oppdatere».
  *
  * Begrunnelsen (`reason`) er obligatorisk og leses av eieren/revieweren: den skal si HVORFOR akkurat denne handlingen trygt kan utføres uten et menneske i løkka (ingen fysisk effekt, ingen mottaker utenfor
- * eieren, Jarvis' egen bokføring ...). `assertManifestInvariants` feller en definisjon som erklærer bindbarhet uten gyldig begrunnelse, i et fysisk navnerom, med effekt pay/control/delete eller med step-up
+ * eieren, Jarvis' egen bokføring ...). `assertManifestInvariants` feller en definisjon som erklærer bindbarhet uten gyldig begrunnelse, i et fysisk navnerom, med effekt pay/control/delete, med risikoklasse C/D (WP-SECFIX9) eller med step-up
  * (en autonom identitet har aldri en enhetssignert økt, så bindingen kunne aldri lykkes).
  *
- * Dette er ORTOGONALT til risikoklassene A-D (de styrer HVORDAN en handling utføres: preflight/readback/audit/godkjenning, aldri OM eieren har kapabiliteten, D-41) og til D-160 (eierens valg om klasse D uten
- * step-up utenfor de fysiske navnerommene er IKKE endret her: å åpne en slik handling for binding igjen er én eksplisitt linje på definisjonen, med begrunnelse og en beslutning).
+ * Dette er ORTOGONALT til risikoklassene A-D (de styrer HVORDAN en handling utføres: preflight/readback/audit/godkjenning, aldri OM eieren har kapabiliteten, D-41), med ÉN innsnevring (WP-SECFIX9, T3): en
+ * autonom ACT har aldri et menneske i løkka, så kun risikoklasse A og B kan erklæres bindbare; klasse C og D er aldri bindbare, uansett navnerom og effekt. Dette snevrer inn det tidligere rommet fra D-160
+ * (klasse D uten step-up utenfor de fysiske navnerommene): å åpne klasse C/D for binding krever nå en eksplisitt endring av DENNE invarianten med en beslutning, ikke én linje på definisjonen.
  */
 export interface AutonomyBindability {
   /** Hvorfor handlingen trygt kan utføres autonomt (norsk, minst `AUTONOMY_REASON_MIN_CHARS` tegn). */
