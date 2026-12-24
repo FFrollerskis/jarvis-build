@@ -178,7 +178,7 @@ services:
       JARVIS_DB_HOST: postgres
       JARVIS_DB_PORT: "5432"
       JARVIS_DB_NAME: "${JARVIS_DB_NAME:-jarvis}"
-      # WP-SECFIX8: JARVIS_ENV faller tilbake til «dev» (se under). «dev» SEEDER DEMO-DATA (migreringen oppretter demo-enheten dev-web, uten nøkkel); sett production/prod i .env på NAS.
+      # WP-SECFIX8: JARVIS_ENV faller tilbake til «dev» (se under). «dev» SEEDER DEMO-DATA (migreringen oppretter demo-enheten dev-web, uten nøkkel); sett prod i .env på NAS.
       # GENERERT fra infra/local/service-env.mjs (SERVICE_ENV.migrate) - rediger der, ikke her.
       INFISICAL_CLIENT_ID: "${INFISICAL_CLIENT_ID:-}"
       INFISICAL_ENV: "${INFISICAL_ENV:-}"
