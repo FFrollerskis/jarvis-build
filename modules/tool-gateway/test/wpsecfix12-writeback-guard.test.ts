@@ -9,7 +9,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { TodoistTransport, ToolGateway, explainToolFailure, firstWaveTools, type ToolDefinition, type ToolTransport } from "../src/index.ts";
-import { overwritesExistingContent } from "../src/overwrite-actions.ts";
+import { carriesRedactionMarker, overwritesExistingContent } from "../src/overwrite-actions.ts";
 
 /**
  * WP-SECFIX12 (fiksrunde 1): det gatewayen har redigert bort i `data` er ikke den ekte verdien. En handling som OVERSKRIVER innhold avslås derfor når parametrene bærer en redigeringsmarkør, etter policy og før forhåndssjekk,
@@ -183,6 +183,16 @@ describe("hvilke handlinger regnes som overskriving", () => {
     expect(overwritesExistingContent("dropbox", "upload_file", { overwrite: true })).toBe(true);
     for (const parameters of [{}, { overwrite: false }, { overwrite: "true" }]) expect(overwritesExistingContent("dropbox", "upload_file", parameters)).toBe(false);
     expect(overwritesExistingContent("drive", "upload_file", { overwrite: true })).toBe(false);
+  });
+});
+
+describe("parametere som ikke lar seg lese", () => {
+  it("regnes som at de bærer en markør (lukket ved tvil)", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic["self"] = cyclic;
+    expect(carriesRedactionMarker(cyclic)).toBe(true);
+    expect(carriesRedactionMarker({ text: "uten markør" })).toBe(false);
+    expect(carriesRedactionMarker(undefined)).toBe(false);
   });
 });
 
