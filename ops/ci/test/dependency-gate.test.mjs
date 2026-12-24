@@ -85,7 +85,13 @@ describe("dependency-check gjennom portkjøreren", () => {
     ["endret workspace-seksjon", (dir) => write(dir, { "pnpm-workspace.yaml": `${WORKSPACE}onlyBuiltDependencies:\n  - some-postinstall\n` })],
     ["ny .npmrc", (dir) => write(dir, { ".npmrc": "save-exact=true\n" })],
     ["nøstet .npmrc", (dir) => write(dir, { "apps/web/.npmrc": "save-exact=true\n" })],
-    ["ny .pnpmfile.cjs", (dir) => write(dir, { ".pnpmfile.cjs": "module.exports = {};\n" })]
+    ["ny .pnpmfile.cjs", (dir) => write(dir, { ".pnpmfile.cjs": "module.exports = {};\n" })],
+    ["ny binding.gyp", (dir) => write(dir, { "binding.gyp": "{}\n" })],
+    ["ny git-submodul", (dir) => {
+      // gitlink rett i indeksen; den tomme mappen gjør at `git add -A` i `gate()` beholder den.
+      mkdirSync(join(dir, "modules/x"), { recursive: true });
+      git(dir, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},modules/x`);
+    }]
   ])("%s gjør porten FAILED (exit 1) og totalen FAILED", (_name, change) => {
     const dir = repo();
     change(dir);

@@ -255,6 +255,47 @@ describe("compareSupplyFiles: innsjekket node_modules", () => {
   });
 });
 
+describe("compareSupplyFiles: binding.gyp", () => {
+  const FILE = "apps/web/binding.gyp";
+  const gyp = (text = "{}\n") => ({ bindingGyp: { [FILE]: text } });
+  const app = (scripts) => ({ "apps/web/package.json": { name: "web", ...(scripts ? { scripts } : {}) } });
+  const run = (before, after, packageJson = { before: app(), after: app() }) => compareSupplyFiles(files(before), files(after), { dependencyChangeInPackageJson: true, packageJson });
+
+  it("ny og endret krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille; alt unntatt uendret er en endring", () => {
+    const added = run({}, gyp());
+    expect([codes(added), added.findings[0].severity, added.any_change]).toEqual([[`binding_gyp_added:${FILE}`], "owner_review", true]);
+    const changed = run(gyp(), gyp("{ }\n"));
+    expect([codes(changed), changed.findings[0].severity]).toEqual([[`binding_gyp_changed:${FILE}`], "owner_review"]);
+    const removed = run(gyp(), {});
+    expect([codes(removed), removed.findings[0].severity, removed.any_change]).toEqual([[`binding_gyp_removed:${FILE}`], "info", true]);
+    const same = run(gyp(), gyp());
+    expect([codes(same), same.any_change]).toEqual([[], false]);
+  });
+
+  it("uendret fil blir et funn bare når den går fra inaktiv til aktiv (ingen install/preinstall med verdi i pakken)", () => {
+    const at = (before, after) => codes(run(gyp(), gyp(), { before, after }));
+    expect(at(app({ install: "echo a" }), app())).toEqual([`binding_gyp_activated:${FILE}`]);
+    expect(at(app({ preinstall: "echo a" }), app({ preinstall: "" }))).toEqual([`binding_gyp_activated:${FILE}`]);
+    expect(at({}, app())).toEqual([`binding_gyp_activated:${FILE}`]);
+    expect(at(app(), app())).toEqual([]);
+    expect(at(app({ install: "echo a" }), app({ preinstall: "echo b" }))).toEqual([]);
+    expect(at(app(), app({ install: "echo a" }))).toEqual([]);
+    expect(at(app(), {})).toEqual([]);
+    // Uten opplysninger om pakkene regnes ingen som aktiv (bare ny/endret fil gir funn).
+    expect(codes(compare(gyp(), gyp()))).toEqual([]);
+  });
+});
+
+describe("compareSupplyFiles: git-submoduler", () => {
+  it("kun head-siden vurderes: hver submodul er en avvisning, og det teller som en endring", () => {
+    const r = compare({}, { gitlinks: ["b/y", "a/x"] });
+    expect(r.findings.map((f) => [f.code, f.path, f.severity])).toEqual([["tracked_submodule:a/x", "a/x", "rejected"], ["tracked_submodule:b/y", "b/y", "rejected"]]);
+    expect(r.any_change).toBe(true);
+    const onBaseOnly = compare({ gitlinks: ["a/x"] }, {});
+    expect([codes(onBaseOnly), onBaseOnly.any_change]).toEqual([[], false]);
+  });
+});
+
 describe("comparePackageManagers: packageManager i package.json", () => {
   const manifest = (value) => ({ name: "x", packageManager: value });
   const run = (before, after) => comparePackageManagers({ "package.json": before }, { "package.json": after });

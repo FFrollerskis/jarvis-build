@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -42,6 +42,7 @@ describe("dependency-check: ingen endring og vanlige endringer", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ingen avhengighetsendringer.");
     expect(r.out).toContain("Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml.");
+    expect(r.out).toContain("Nye eller endrede .yarnrc* og binding.gyp flagges; sporede node_modules-stier og git-submoduler avvises.");
     expect(jsonOf(r)).toMatchObject({ exit_code: 0, change_class: "E0", findings: [], packages_added: [], packages_removed: [], supply_analyzed: true, supply_changed: false });
   });
 
@@ -267,7 +268,7 @@ describe("dependency-check: filer som ikke kan leses regnes aldri som fraværend
     }
   });
 
-  it.each(["package.json", "apps/web/package.json", ".npmrc", "apps/web/.pnpmfile.cjs"])("en %s som ikke kan leses (symlenke til en mappe eller uten mål) gir exit 2", (path) => {
+  it.each(["package.json", "apps/web/package.json", ".npmrc", "apps/web/.pnpmfile.cjs", "apps/web/binding.gyp"])("en %s som ikke kan leses (symlenke til en mappe eller uten mål) gir exit 2", (path) => {
     for (const target of ["..", "finnes-ikke"]) {
       const r = scenario((dir) => {
         write(dir, { "apps/web/x": "x" });
@@ -497,7 +498,7 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
     symlinkSync(target, join(dir, path));
   };
 
-  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml"])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
+  it.each(["package.json", "apps/web/Package.json", "package.json5", "package.yaml", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.pnpmfile.cjs", ".pnpmfile.mjs", ".yarnrc", ".yarnrc.yml", "apps/web/binding.gyp", "apps/web/Binding.gyp."])("%s: exit 2 (git viser lenkemålet, ikke det pnpm leser)", (path) => {
     const r = scenario((dir) => {
       write(dir, { "apps/web/keep": "x" });
       linkAt(path, "vendor-file")(dir);
@@ -531,6 +532,152 @@ describe("dependency-check: en symlenket fil på en head-ref kan ikke analyseres
   });
 });
 
+describe("dependency-check: binding.gyp (pnpm kjører node-gyp rebuild av seg selv)", () => {
+  const GYP = '{"targets": [{"target_name": "x", "type": "none", "sources": ["<!(node -e 0)"]}]}\n';
+  const APP = "apps/web";
+  const FILE = `${APP}/binding.gyp`;
+  const app = (scripts, extra = {}) => ({ name: "web", ...(scripts ? { scripts } : {}), ...extra });
+  const withApp = (over = {}) => baseFiles({ "apps/web/package.json": app(), ...over });
+  const SUMMARY = "KREVER EIERENS OPPMERKSOMHET (binding.gyp, implisitt install-skript): ";
+  const MODES = [["arbeidstreet", false], ["en head-ref", true]];
+
+  it.each(MODES)("ny fil i %s: exit 1 med eget funn og egen sammendragslinje; innholdet skrives aldri", (_label, committed) => {
+    const r = scenario((dir) => write(dir, { [FILE]: GYP }), { base: withApp(), committed });
+    expect([r.code, codesOf(r)]).toEqual([1, [`binding_gyp_added:${FILE}`]]);
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: true, change_class: "E2", supply_changed: true, rejected: [], owner_review: [FILE] });
+    expect(jsonOf(r).findings[0]).toMatchObject({ severity: "owner_review", path: FILE });
+    expect(r.out).toContain(`${SUMMARY}${FILE}\n`);
+    expect(r.out).not.toContain("(lockfil, workspace, .npmrc, pnpmfile eller .yarnrc)");
+    expect(r.all).not.toContain("<!(node");
+  });
+
+  it.each(["binding.gyp", "apps/web/Binding.GYP", "apps/web/binding.gyp.", "apps/web/binding.gyp ", "docs/sample/binding.gyp"])("%s teller (rot og alle nivåer, uansett bokstavform og punktum/mellomrom til slutt)", (path) => {
+    for (const [, committed] of MODES) {
+      const r = scenario((dir) => write(dir, { [path]: GYP }), { base: withApp(), committed });
+      expect([r.code, codesOf(r)], String(committed)).toEqual([1, [`binding_gyp_added:${path}`]]);
+    }
+  });
+
+  it("navn som bare ligner, gir ingen funn", () => {
+    const names = ["apps/web/binding.gypi", "apps/web/my.binding.gyp", "apps/web/binding.gyp.md", "docs/binding_gyp", "apps/web/binding.gyp2", "apps/web/x.gyp"];
+    const r = scenario((dir) => write(dir, Object.fromEntries(names.map((p) => [p, GYP]))), { base: withApp(), committed: true });
+    expect([r.code, codesOf(r)]).toEqual([0, []]);
+  });
+
+  it("endret: exit 1, også bare et mellomrom; CRLF og BOM alene er ingen endring; uendret er stille; fjernet er bare informasjon", () => {
+    const base = withApp({ [FILE]: GYP });
+    for (const changed of [GYP.replace('"x"', '"y"'), GYP.replace("\n", " \n")]) {
+      const r = scenario((dir) => write(dir, { [FILE]: changed }), { base, committed: true });
+      expect([r.code, codesOf(r)]).toEqual([1, [`binding_gyp_changed:${FILE}`]]);
+      expect(r.out).toContain(`${SUMMARY}${FILE}`);
+    }
+    const reformatted = scenario((dir) => write(dir, { [FILE]: `\uFEFF${GYP.replace(/\n/g, "\r\n")}` }), { base });
+    expect([reformatted.code, codesOf(reformatted)]).toEqual([0, []]);
+    const untouched = scenario(() => {}, { base, committed: true });
+    expect([untouched.code, codesOf(untouched), jsonOf(untouched).change_class]).toEqual([0, [], "E0"]);
+    const removed = scenario((dir) => rmSync(join(dir, FILE)), { base, committed: true });
+    expect([removed.code, codesOf(removed), jsonOf(removed).findings[0].severity]).toEqual([0, [`binding_gyp_removed:${FILE}`], "info"]);
+    expect(removed.out).not.toContain(SUMMARY);
+  });
+
+  describe("en uendret fil som blir aktiv er et funn", () => {
+    const base = (scripts) => withApp({ "apps/web/package.json": app(scripts), [FILE]: GYP });
+    const edit = (scripts) => (dir) => write(dir, { "apps/web/package.json": app(scripts) });
+
+    it.each(["install", "preinstall"])("pakken mister %s-skriptet: pnpm begynner å kjøre node-gyp rebuild", (hook) => {
+      for (const [, committed] of MODES) {
+        const r = scenario(edit(), { base: base({ [hook]: "echo trygg" }), committed });
+        expect([r.code, codesOf(r)], String(committed)).toEqual([1, [`binding_gyp_activated:${FILE}`]]);
+        expect(r.out).toContain(`${SUMMARY}${FILE}`);
+      }
+    });
+
+    it("et tomt skript teller som fjernet (pnpm ser på sannhetsverdien)", () => {
+      const r = scenario(edit({ install: "" }), { base: base({ install: "echo trygg" }), committed: true });
+      expect([r.code, codesOf(r)]).toEqual([1, [`binding_gyp_activated:${FILE}`]]);
+      expect(jsonOf(r).changed[0].verdict.flags).toContain("install_script_changed:install");
+    });
+
+    it("mappen får sin første package.json: pakken (og dermed node-gyp) oppstår", () => {
+      const r = scenario((dir) => write(dir, { "apps/web/package.json": app() }), { base: baseFiles({ [FILE]: GYP }), committed: true });
+      expect([r.code, codesOf(r)]).toEqual([1, [`binding_gyp_activated:${FILE}`]]);
+    });
+
+    it("roten regnes på samme måte", () => {
+      const rootBase = baseFiles({ "package.json": { ...pkg({ zod: "^3.25.0" }), scripts: { install: "echo trygg" } }, "binding.gyp": GYP });
+      const r = scenario((dir) => write(dir, { "package.json": pkg({ zod: "^3.25.0" }) }), { base: rootBase, committed: true });
+      expect([r.code, codesOf(r)]).toEqual([1, ["binding_gyp_activated:binding.gyp"]]);
+    });
+
+    it.each([
+      ["pakken var aktiv fra før (ingen skript) og får en ny avhengighet", undefined, (dir) => write(dir, { "apps/web/package.json": app(undefined, { dependencies: { zod: "^3.25.0" } }) })],
+      ["pakken beholder ett av de to skriptene", { install: "echo a", preinstall: "echo b" }, edit({ preinstall: "echo b" })],
+      ["skriptet endres, men står der", { install: "echo a" }, edit({ install: "echo c" })],
+      ["pakken får et install-skript (det har eget funn)", undefined, edit({ install: "echo a" })]
+    ])("%s: ingen gyp-funn", (_label, scripts, change) => {
+      const r = scenario(change, { base: base(scripts), committed: true });
+      expect(codesOf(r).filter((c) => c.startsWith("binding_gyp_"))).toEqual([]);
+    });
+
+    it("en package.json i en annen mappe aktiverer ikke filen", () => {
+      // roten har et install-skript, så ingen andre pakker gjør mappen aktiv av seg selv
+      const guarded = baseFiles({ "package.json": { ...pkg({ zod: "^3.25.0" }), scripts: { install: "echo trygg" } }, [FILE]: GYP });
+      const r = scenario((dir) => write(dir, { "apps/other/package.json": app() }), { base: guarded, committed: true });
+      expect([r.code, codesOf(r)]).toEqual([0, []]);
+    });
+  });
+});
+
+describe("dependency-check: en git-submodul AVVISES (innholdet ligger ikke i repoet og kan ikke kontrolleres)", () => {
+  const SHA = "1".repeat(40);
+  const git = (dir, ...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+  /** Gitlink rett i indeksen (uten nettverk og uten et eksternt repo); den tomme mappen gjør at `git add -A` beholder den. */
+  const link = (dir, path) => {
+    mkdirSync(join(dir, path), { recursive: true });
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${SHA},${path}`);
+  };
+  const SUMMARY = "AVVIST (git-submodul): ";
+  const MODES = [["arbeidstreet", false], ["en head-ref", true]];
+
+  it.each(MODES)("ny submodul i %s: exit 1, eget funn og egen sammendragslinje", (_label, committed) => {
+    const r = scenario((dir) => link(dir, "modules/evil"), { committed });
+    expect([r.code, codesOf(r)]).toEqual([1, ["tracked_submodule:modules/evil"]]);
+    expect(jsonOf(r)).toMatchObject({ exit_code: 1, ok: false, change_class: "E2", supply_changed: true, rejected: ["modules/evil"], owner_review: [] });
+    expect(r.out).toContain(`${SUMMARY}modules/evil\n`);
+    expect(r.out).not.toContain("legitimasjon i .npmrc");
+    expect(r.out).not.toContain("innsjekket node_modules)");
+    expect(r.all).not.toContain(SHA);
+  });
+
+  it.each(MODES)("en eksisterende pakkemappe byttes med en submodul i %s: avvist", (_label, committed) => {
+    const base = baseFiles({ "apps/web/package.json": pkg({ zod: "^3.25.0" }) });
+    const r = scenario((dir) => {
+      git(dir, "rm", "-r", "-q", "--", "apps/web");
+      link(dir, "apps/web");
+    }, { base, committed });
+    expect([r.code, codesOf(r)]).toEqual([1, ["tracked_submodule:apps/web"]]);
+    expect(r.out).toContain(`${SUMMARY}apps/web\n`);
+  });
+
+  it("en submodul som alt ligger i basen avvises fortsatt; en PR som fjerner den er ren; en vanlig mappe eller symlenke er ingen submodul", () => {
+    const dir = gitRepo(baseFiles());
+    link(dir, "vendor/x");
+    git(dir, "commit", "-q", "-m", "submodul i basen");
+    git(dir, "branch", "-f", "base");
+    const same = cli(dir, "--json");
+    expect([same.code, codesOf(same)]).toEqual([1, ["tracked_submodule:vendor/x"]]);
+    git(dir, "rm", "-q", "--cached", "vendor/x");
+    git(dir, "commit", "-q", "-m", "fjern");
+    const gone = cli(dir, "--head", "HEAD", "--json");
+    expect([gone.code, codesOf(gone)]).toEqual([0, []]);
+    const plain = scenario((d) => {
+      write(d, { "vendor/y/file": "x\n" });
+      symlinkSync("y", join(d, "vendor/z"));
+    }, { committed: true });
+    expect([plain.code, codesOf(plain)]).toEqual([0, []]);
+  });
+});
+
 describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   const source = (path) => readFileSync(join(ROOT, path), "utf8");
   it("toppkommentaren og --help sier nøyaktig hva som er koblet (port i gates.json; Actions først når eieren slår det på), og ikke det gamle", () => {
@@ -544,6 +691,8 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
     expect(help.stdout).toContain("Port i config/ci/gates.json");
     expect(help.stdout).toContain("kjører i GitHub Actions først når eieren slår Actions på");
     expect(help.stdout).not.toMatch(/ikke koblet til ci/i);
+    expect(help.stdout).toContain("binding.gyp");
+    expect(help.stdout).toContain("git-submoduler");
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
