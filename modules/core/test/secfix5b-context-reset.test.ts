@@ -160,6 +160,48 @@ describe("C: history() leser kun etter den nyeste grensen i egen sesjon og tenan
     expect(await contents(identity)).toEqual(["ny 0", "ny 1", "ny 2"]);
     expect(await contents(identity, 2)).toEqual(["ny 1", "ny 2"]);
   });
+
+  it("en nylig grense i en lang økt: history() leser bare vinduet, ikke hele økten", async () => {
+    await admin.query("INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ('s-long','t-a','p-1','closed','web','d-1')");
+    const identity = { ...web, session_id: "s-long" };
+    await admin.query("INSERT INTO messages (message_id, tenant_id, session_id, role, content, created_at) SELECT 'm-long-' || g, 't-a', 's-long', 'user', 'rad ' || g, now() - interval '1 day' + g * interval '1 millisecond' FROM generate_series(1, 2000) g");
+    await store.save(identity, "user", "ny samtale", { contextReset: true });
+    await store.save(identity, "user", "etter grensen");
+    await admin.query("ANALYZE messages");
+
+    // lesesetningen slik lageret faktisk sender den
+    let read: { text: string; params: unknown[] } | undefined;
+    const recording = {
+      connect: async () => {
+        const client = await app.connect();
+        return {
+          query: (text: string, params?: unknown[]) => {
+            if (text.startsWith("SELECT message_id")) read = { text, params: params ?? [] };
+            return client.query(text, params);
+          },
+          release: () => client.release()
+        };
+      }
+    } as unknown as pg.Pool;
+    expect((await new MessageStore(recording).history(identity)).map((m) => m.content)).toEqual(["etter grensen"]);
+
+    type Node = { "Relation Name"?: string; "Actual Rows"?: number; "Rows Removed by Filter"?: number; "Actual Loops"?: number; Plans?: Node[] };
+    const rowsRead = (node: Node): number => (node["Relation Name"] === "messages" ? ((node["Actual Rows"] ?? 0) + (node["Rows Removed by Filter"] ?? 0)) * (node["Actual Loops"] ?? 1) : 0) + (node.Plans ?? []).reduce((sum, child) => sum + rowsRead(child), 0);
+    const client = await app.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', 't-a', true)");
+      await client.query("SET LOCAL enable_seqscan = off");
+      await client.query("SET LOCAL enable_bitmapscan = off");
+      const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${read!.text}`, read!.params)).rows[0] as { "QUERY PLAN": Array<{ Plan: Node }> };
+      const total = rowsRead(plan["QUERY PLAN"][0]!.Plan);
+      expect(total).toBeGreaterThan(0);
+      expect(total).toBeLessThanOrEqual(50);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  });
 });
 
 describe("D: history(…, { acrossReset: true }) - kun for låser: «som om grensen aldri var gitt»", () => {

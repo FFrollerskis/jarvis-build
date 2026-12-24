@@ -114,7 +114,7 @@ Nye merkede rader merker som før, f.eks. en jobblevering eller «jobbstatus» e
 - En tur som allerede kjører når grensen settes, lagres etter den med sine egne merker (fail-closed).
 - Sier eieren nøyaktig samme setning igjen etter grensen, lages ingen ny episode (dedupe per økt), så den holdes fortsatt ute av minneblokken.
 - Med `restricted`-vakten på kan de første turene etter grensen fortsatt kjøres lokalt når nylige rader var følsomme.
-- Ekstra historikkspørringer: én (40 rader) per modelltur, og to (20 og 40 rader) per minneuttrekk.
+- Ytelse: `history()` leser bare de nyeste radene (indeksen `messages_session_created_idx`) og kutter ved grensen i koden, så en lang økt skannes ikke. Ekstra lesinger: historikk én (40 rader) per modelltur og to (20 og 40 rader) per minneuttrekk, og `lastContextReset()` (delindeksen `messages_context_reset_idx`, én rad) når minneblokken bygges.
 
 ## 8. Ikke dekket (`DEFERRED`/`PARTIAL`)
 

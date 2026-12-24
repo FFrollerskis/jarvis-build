@@ -64,17 +64,29 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
 
   const sel = (l: Array<{ text: string }>): string => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
 
-  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources og spoken (migrasjon 140 og 304) og den ene grensebetingelsen for «ny samtale» (migrasjon 314); ORDER BY/LIMIT og parametrene er uendret", async () => {
+  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources, spoken og context_reset (migrasjon 140, 304 og 314); WHERE, ORDER BY/LIMIT og parametrene er uendret (grensen kuttes i koden, ingen delspørring)", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20);
     await new MainMessageStore(b.pool).history(identity, 20);
-    const boundary = " AND (created_at, message_id) > ALL (SELECT b.created_at, b.message_id FROM messages b WHERE b.session_id = $1 AND b.context_reset ORDER BY b.created_at DESC, b.message_id DESC LIMIT 1)";
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken FROM").replace("WHERE session_id = $1", `WHERE session_id = $1${boundary}`));
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
     expect(a.log.map((l) => l.params)).toEqual(b.log.map((l) => l.params)); // parametrene er like
   });
 
-  it("history({ acrossReset: true }) (kun låser): uten grensebetingelsen og med kolonnen context_reset, dobbelt vindu; uten valget aldri", async () => {
+  it("history(): radene kommer nyeste først og kuttes ved den første grensen; kolonnen context_reset lekker ikke ut", async () => {
+    const rows = [
+      { message_id: "m4", role: "user", content: "nyest", created_at: "4", context_reset: false },
+      { message_id: "m3", role: "assistant", content: "kvittering", created_at: "3", context_reset: false },
+      { message_id: "m2", role: "user", content: "ny samtale", created_at: "2", context_reset: true },
+      { message_id: "m1", role: "user", content: "gammel", created_at: "1", context_reset: false }
+    ];
+    const client = { query: async (text: string) => ({ rows: text.startsWith("SELECT message_id") ? rows.map((r) => ({ ...r })) : [], rowCount: 0 }), release: () => undefined };
+    const out = await new MessageStore({ connect: async () => client } as unknown as pg.Pool).history(identity, 20);
+    expect(out.map((r) => r.content)).toEqual(["kvittering", "nyest"]);
+    expect(out.every((r) => !("context_reset" in r))).toBe(true);
+  });
+
+  it("history({ acrossReset: true }) (kun låser): samme lesing med dobbelt vindu; kommandoradene og kvitteringene fjernes i koden", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20, { acrossReset: true });
@@ -83,6 +95,6 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
     expect(a.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 40]);
     const c = recorder();
     await new MessageStore(c.pool).history(identity, 20, { acrossReset: false });
-    expect(sel(c.log)).toContain("> ALL (SELECT");
+    expect(c.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 20]);
   });
 });

@@ -141,17 +141,19 @@ export class MessageStore {
   /**
    * De siste `limit` meldingene i sesjonen, eldste først. WP-SECFIX5b: kun rader ETTER den nyeste «ny samtale»-grensen (kommandoraden regnes ikke med); alt kontekstbygging går gjennom denne. Ingenting slettes.
    * `acrossReset: true` (kun til låseavgjørelser, se `HistoryOptions`) leser på tvers av grensene, uten kommandoradene og svaret rett etter hver av dem. Begge former ligger i ÉN setning hver, uten nye utdatakolonner.
+   * Grensen kuttes i koden (radene kommer nyeste først), ikke med en delspørring: en delspørring i WHERE måtte lese og forkaste alle radene bak en nylig grense.
    */
   async history(identity: IdentityContext, limit = 20, opts: HistoryOptions = {}): Promise<StoredMessage[]> {
     if (opts.acrossReset === true) return this.historyAcrossResets(identity, limit);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken FROM messages
-         WHERE session_id = $1 AND (created_at, message_id) > ALL (SELECT b.created_at, b.message_id FROM messages b WHERE b.session_id = $1 AND b.context_reset ORDER BY b.created_at DESC, b.message_id DESC LIMIT 1)
-         ORDER BY created_at DESC, message_id DESC LIMIT $2`,
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
+         WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );
-      return (result.rows as StoredMessage[]).reverse();
+      const newest = result.rows as Array<StoredMessage & { context_reset?: boolean }>;
+      const boundary = newest.findIndex((row) => row.context_reset === true);
+      return (boundary === -1 ? newest : newest.slice(0, boundary)).reverse().map(({ context_reset: _reset, ...row }) => row);
     });
   }
 
