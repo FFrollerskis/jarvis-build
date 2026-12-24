@@ -284,7 +284,7 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
   workerens verktøysett er allerede bygget fra bakgrunnsflatens tildeling, og modellen kan bare be om verktøy den ble tilbudt. De er enhetstestet i `modules/tool-gateway/test`; at worker-prosessen faktisk gir
   executoren jobbkontrakten er ikke bevist av noen kjørende flyt, og ingen kildevakt låser akkurat det valget (kildevakten for executor-bygget låser bare formen).
 - **CH-03 isolerer ikke taint som årsak.** Når eieren ber om en handling, får modellen skrive-verktøyet `calendar.create_event`, og kallet gir en ventende bekreftelse. Handlingsnivået krever bekreftelsen
-  uansett; taint fra den ubetrodde e-posten står på den ved siden av `owner_action_tier` (begge er assertet), men flyten har ikke et skrive-verktøy der taint alene gir bekreftelsen. En feil som bare slår av
+  uansett; taint fra den ubetrodde e-posten og fra samtalens tidligere lesinger (`history_taint:<verktøy>`) står på den ved siden av `owner_action_tier` (alle er assertet), men flyten har ikke et skrive-verktøy der taint alene gir bekreftelsen. En feil som bare slår av
   taint-kravet overlever derfor flyten. Regelen (`requiresConfirmationWhenTainted`) er enhetstestet i `apps/api/test`.
 - **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
