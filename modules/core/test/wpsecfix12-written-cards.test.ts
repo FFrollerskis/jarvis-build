@@ -71,6 +71,10 @@ describe("fra hvert startpunkt", () => {
     expect(found(text)).toEqual([text.slice(0, 19)]);
   });
 
+  it("et nummer har høyst 19 sifre: den tjuende hører ikke med", () => {
+    expect(found(`${VISA} 0000`)).toEqual([VISA]);
+  });
+
   it("bare sifferløp som starter før grensen søkes", () => {
     const text = `ref 1 ${VISA}`;
     expect(found(text, 6)).toEqual([]);

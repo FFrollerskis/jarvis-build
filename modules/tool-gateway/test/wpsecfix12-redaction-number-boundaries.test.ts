@@ -76,9 +76,9 @@ describe("et ekte kortnummer redigeres fortsatt", () => {
     expect(redact(`engangskode: ${code} ${card} sendt`)).toBe(`engangskode: ${CODE} ${CARD} sendt`);
   });
 
-  it("et kort bak andre tall etter koden, forbi det kortmønsteret slukte", () => {
+  it.each([VISA, LONG19])("et kort langt bak koden, forbi det kortmønsteret slukte: %s", (card) => {
     const digits = "1 2 3 4 5 6 7 8 9 0 1";
-    expect(redact(`pin er 4821 ${digits} ${VISA}`)).toBe(`pin er ${CODE} ${digits} ${CARD}`);
+    expect(redact(`pin er 4821 ${digits} ${card}`)).toBe(`pin er ${CODE} ${digits} ${CARD}`);
   });
 
   it("et tilfeldig treff fra verdien skygger ikke for kortet bak det", () => {
@@ -88,6 +88,12 @@ describe("et ekte kortnummer redigeres fortsatt", () => {
 
   it("et nummer i verdien som ikke er skrevet som et kort, beholdes også når et sydd nummer etter det forkastes", () => {
     expect(redact(`token=${["4222", "222222222"].join("-")} 105`)).toBe(`token=${NAMED} 105`);
+  });
+
+  it("et funn etter verdien (kort eller tokenformat) holder ikke på et navnefunn som forkastes", () => {
+    const token = `ghp_${"A1b2".repeat(9)}`;
+    expect(redact(`Password: required, kort ${VISA}`)).toBe(`Password: required, kort ${CARD}`);
+    expect(redact(`Password: required, se ${token}`)).toBe("Password: required, se [REDACTED:github_token]");
   });
 
   it("et annet funn enn kort som fortsetter forbi verdien, tas fortsatt med", () => {

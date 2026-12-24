@@ -667,7 +667,7 @@ export function scanSecretSpans(input: string, options: SecretScanOptions = {}):
   return out;
 }
 
-/** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. */
+/** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. Sifre i en UUID (8-4-4-4-12) kan aldri passe. */
 const CARD_WRITTEN = /^(?:\d{13,19}|(?:\d{4}[ -]){3,4}\d{1,4}|\d{4}[ -](?:\d{6}[ -]\d{4,5}|\d{4}[ -]\d{5}))$/;
 const DIGIT_RUN = /\b\d+\b/g;
 /** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet. */
@@ -690,14 +690,15 @@ export function scanWrittenCards(input: string, startBefore = input.length): Sec
     let found = -1;
     for (let j = i; j < runs.length; j += 1) {
       const run = runs[j] as (typeof runs)[number];
-      // Gruppene i ett nummer står med nøyaktig ett mellomrom eller én bindestrek imellom.
-      if (j > i && !(run.start === (runs[j - 1] as (typeof runs)[number]).end + 1 && " -".includes(input.charAt(run.start - 1)))) break;
+      // Mer enn ett tegn mellom to grupper: ikke samme nummer (hvilket tegn det er, avgjør CARD_WRITTEN).
+      if (j > i && run.start > (runs[j - 1] as (typeof runs)[number]).end + 1) break;
       digits += run.digits;
       if (digits.length > 19) break;
-      if (digits.length >= 13 && CARD_WRITTEN.test(input.slice(start, run.end)) && luhnValid(digits)) found = run.end;
+      // Alle skrivemåtene har minst 13 sifre.
+      if (CARD_WRITTEN.test(input.slice(start, run.end)) && luhnValid(digits)) found = run.end;
     }
     if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(input.slice(found, found + 2)))) continue;
-    covered = Math.max(covered, found);
+    covered = found;
     out.push({ start, end: found, kind: "card_number", order });
   }
   return out;
