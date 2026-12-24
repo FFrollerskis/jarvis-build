@@ -127,8 +127,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         };
         // WP-SECFIX5b: også en kjøring UTEN skyruten kan betjenes av en skymodell (en innsendt kontrakt kan mangle betalingsnekten). Samme port som chatten: skjermen gjelder kallene en skymodell betjener, og en
         // løkke som har vært innom en lokal modell blir værende lokal.
-        const screenedByCall = cloudScreenedExecutor(executor, onWithheld, servedByCloudModel);
-        const completeDefault = () => opts.gateway.completeWithTools(meshInput, { tools, executor: screenedByCall, localStickiness: true });
+        const defaultLoop = { tools, executor: cloudScreenedExecutor(executor, onWithheld, servedByCloudModel), localStickiness: true };
         // D-449 (Q-50): skyrute for verktøykjøring kun når ALT dette stemmer - konfigurert rute, delegert fra chat, kontrakten tillater det (trusted kode satte flagget fordi oppgaveteksten og minnerommet
         // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
         const toolRoute = opts.toolTurnRoute ?? null;
@@ -157,7 +156,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           if (capped && dayCap !== null) {
             route = "local_cap";
             notes.push(jobDayCapNote(dayCap.cap_ore));
-            result = await completeDefault();
+            result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
           } else {
             // Samme inputform som chatten: ingen `paid_models_allowed`-nekt (kontraktens `false` gjelder lokal-først-ruten), men en HARD preferanse for skyleverandøren og modellen.
             const { paid_models_allowed: omittedPaidFlag, ...cloudBase } = meshInput;
@@ -193,12 +192,12 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               // WP-B4 (N1): var det Claude-kreditten som stengte skyruten (gatewayen merker rutefeilen), sier jobben det: omkjøringen under har `paid_models_allowed: false`, tar ingen kredittbeslutning og bærer derfor ingen
               // `claude_budget` selv - uten dette svarte jobben lokalt uten en eneste merknad. Lukkingen er kun kategorier fra gatewayen (aldri fra kontrakten), og den påføres kun når omkjøringen ikke har sin egen.
               const closure = claudeBudgetClosureOf(err);
-              result = await completeDefault();
+              result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
               if (closure !== undefined && result.metadata?.["claude_budget"] === undefined) result = { ...result, metadata: { ...result.metadata, claude_budget: closure } };
             }
           }
         } else {
-          result = await completeDefault();
+          result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
         }
         if (withheldFromCloud > 0) notes.push(jobWithheldNote());
         // Observerbarhet: workeren logget tidligere ingenting om en jobbs modellrute (NAS-test 4 kunne ikke se hvilken modell som kjørte).
