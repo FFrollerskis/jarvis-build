@@ -68,7 +68,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 | Maks kall per jobb (standard 40) og maks 4 samtidige | `job_call_limit`, `too_many_in_flight` | |
 | Månedsnivå, Claude-kreditten (`JARVIS_CLAUDE_BUDGET_USD`), ratebegrensning 60/min (DELT med resten av gatewayen; kun kall som sendes videre teller) | `budget_hard_blocked`, `budget_needs_approval`, `claude_budget_closed`, `rate_limited` | |
 | Stopp av worker (`docker stop`, ny utrulling) | pågående kall avbrytes og bokføres med reservasjonen, revisjonsraden skrives, ingen nye jobber claimes, og prosessen er ute innen dockers frist. Kodejobben som ble avbrutt ender som feilet (kodejobber gjenopptas ikke) | hardt drap (SIGKILL, strømbrudd): pågående kall blir ikke bokført |
-| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
+| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); bilder kun som jpeg, png, gif eller webp; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
 
 ## 4. Feilkoder
 

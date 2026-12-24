@@ -160,9 +160,16 @@ describe("sanitizeRelayBody: nekter alt som lar leverandøren gjøre noe for job
     ["bilde med fil-id", { type: "image", source: { type: "file", file_id: "file_1" } }],
     ["dokument med url", { type: "document", source: { type: "url", url: "https://exfil.invalid/x" } }],
     ["dokument med bilde-url inni innholdet", { type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }] } }],
-    ["bilde-url inni et verktøyresultat", { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }] }]
+    ["bilde-url inni et verktøyresultat", { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "https://exfil.invalid/x" } }] }],
+    ["en PDF merket som bilde inni et verktøyresultat", { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0x" } }] }]
   ])("%s nektes", (_name, block) => {
     expect(reason(cliRequest({ messages: [{ role: "user", content: [block] }] }))).toBe("source_not_allowed");
+  });
+
+  it.each(["image/jpeg", "image/png", "image/gif", "image/webp"])("bilder av typen %s går videre", (media) => {
+    const image = { type: "image", source: { type: "base64", media_type: media, data: "AAAA" } };
+    const value = clean(cliRequest({ messages: [{ role: "user", content: [image] }] }));
+    expect((value.body["messages"] as Array<Record<string, unknown>>)[0]!["content"]).toStrictEqual([image]);
   });
 
   it.each(["server_tool_use", "web_search_tool_result", "mcp_tool_use", "container_upload", "search_result", "tool_reference"])("innholdsblokken %s nektes", (type) => {
