@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { EvChangeClass } from "../constitution.ts";
 
 /**
@@ -15,24 +14,55 @@ import type { EvChangeClass } from "../constitution.ts";
  *
  * Ikke dekket (DEFERRED/PARTIAL, sagt eksplisitt): lockfil (`pnpm-lock.yaml`), `pnpm-workspace.yaml` (kataloger/overrides) og `.npmrc` (register-oppsett) leses ikke av denne funksjonen -
  * en endring KUN der oppdages ikke. Eieren må se dem i diffen.
+ *
+ * INGEN avhengigheter (heller ikke zod; kun typeimporter): avhengighetsporten i `ops/evolution` importerer denne filen før noe er installert, og en pakke i `node_modules` som PR-ens egen lockfil har valgt,
+ * ville ellers kjørt inne i porten. Formkontrollen (`parsePackageJson`) er derfor skrevet for hånd; en test fester at den godtar og avviser det samme som det tidligere zod-skjemaet.
  */
-const NamedMap = z.record(z.string());
-const PackageJsonSchema = z
-  .object({
-    dependencies: NamedMap.optional(),
-    devDependencies: NamedMap.optional(),
-    optionalDependencies: NamedMap.optional(),
-    peerDependencies: NamedMap.optional(),
-    bundledDependencies: z.union([z.array(z.string()), z.boolean()]).optional(),
-    bundleDependencies: z.union([z.array(z.string()), z.boolean()]).optional(),
-    // `overrides` (npm) kan være nøstet, `resolutions` (yarn) har glob-nøkler og `pnpm` har flere underfelt: flates ut uten å anta form (se `flatten`).
-    overrides: z.unknown().optional(),
-    resolutions: z.unknown().optional(),
-    pnpm: z.unknown().optional(),
-    scripts: z.record(z.string()).optional()
-  })
-  .passthrough();
-export type PackageJsonLike = z.infer<typeof PackageJsonSchema>;
+export interface PackageJsonLike {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  bundledDependencies?: string[] | boolean;
+  bundleDependencies?: string[] | boolean;
+  /** `overrides` (npm) kan være nøstet, `resolutions` (yarn) har glob-nøkler og `pnpm` har flere underfelt: flates ut uten å anta form (se `flatten`). */
+  overrides?: unknown;
+  resolutions?: unknown;
+  pnpm?: unknown;
+  scripts?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+/** En `package.json` med en form kontrollen ikke kan lese. Meldingen nevner feltet, aldri verdien. */
+export class PackageJsonShapeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PackageJsonShapeError";
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Felt med `navn → tekst`. */
+const STRING_MAP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "scripts"] as const;
+/** Liste av navn, eller `true`/`false`. */
+const BUNDLED_FIELDS = ["bundledDependencies", "bundleDependencies"] as const;
+
+/** Kaster `PackageJsonShapeError` når et felt kontrollen leser har feil form; alle andre felt godtas urørt. */
+export function parsePackageJson(raw: unknown): PackageJsonLike {
+  if (!isRecord(raw)) throw new PackageJsonShapeError("package.json må være et objekt");
+  for (const field of STRING_MAP_FIELDS) {
+    const value = raw[field];
+    if (value === undefined) continue;
+    if (!isRecord(value) || Object.values(value).some((v) => typeof v !== "string")) throw new PackageJsonShapeError(`${field} må være et objekt med tekstverdier`);
+  }
+  for (const field of BUNDLED_FIELDS) {
+    const value = raw[field];
+    if (value === undefined || typeof value === "boolean") continue;
+    if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) throw new PackageJsonShapeError(`${field} må være en liste med tekst, eller true/false`);
+  }
+  return raw as PackageJsonLike;
+}
 
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare"] as const;
 
@@ -77,8 +107,6 @@ const PNPM_FIELDS = ["overrides", "patchedDependencies", "packageExtensions", "o
 const OWNER_ATTENTION_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides", "pnpm.patchedDependencies", "pnpm.packageExtensions", "pnpm.onlyBuiltDependencies"]);
 /** Seksjoner der nøkkelen er en pakkeselektor (glob-prefiks, `a>b` eller `foo@1`) som overstyres. */
 const SELECTOR_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides"]);
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Flater et vilkårlig JSON-tre til `sti → verdi` (sti skilt med `>`). Lister av strenger blir `navn → "listed"`. Dybden er begrenset så et fiendtlig tre ikke kan bruke ubegrenset tid. */
 function flatten(value: unknown, path: readonly string[] = [], out: Array<[string, string]> = [], depth = 0): Array<[string, string]> {
@@ -202,8 +230,8 @@ export interface DependencyVerdict {
 export const OWNER_REVIEW_FLAG_PREFIXES: readonly string[] = ["possible_typosquat", "non_registry_source", "install_script_changed", "override_changed", "alias_to_other_package"];
 
 export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, advisories: readonly Advisory[] = []): DependencyVerdict {
-  const before = PackageJsonSchema.parse(beforeRaw);
-  const after = PackageJsonSchema.parse(afterRaw);
+  const before = parsePackageJson(beforeRaw);
+  const after = parsePackageJson(afterRaw);
   const b = collectEntries(before);
   const a = collectEntries(after);
   const addedEntries = [...a].filter(([k]) => !b.has(k)).map(([, e]) => e);

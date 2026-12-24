@@ -326,11 +326,12 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
     for (const path of [...pure, "ops/evolution/dependency-check.ts", lookalikeModule]) {
       for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);
     }
-    // de rene modulene bruker kun hverandre, node:path og navnelikhetsfunksjonen (ingen fil-, prosess- eller nettverkstilgang); den modulen bruker kun zod og typer
-    for (const [path, allowed] of [...pure.map((p) => [p, ["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path", `../../${lookalikeModule}`]]), [lookalikeModule, ["zod", "../constitution.ts"]]]) {
+    // de rene modulene bruker kun hverandre, node:path og navnelikhetsfunksjonen (ingen fil-, prosess- eller nettverkstilgang); den modulen bruker kun en TYPE-import (porten skal ikke ha avhengigheter, HIGH-2)
+    for (const [path, allowed] of [...pure.map((p) => [p, ["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path", `../../${lookalikeModule}`]]), [lookalikeModule, ["../constitution.ts"]]]) {
       const imports = [...source(path).matchAll(/^(?:import|export)\b[^\n]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1]);
       for (const from of imports) expect(allowed, `${path} ${from}`).toContain(from);
     }
+    expect(source(lookalikeModule)).not.toMatch(/^import\b(?!\s+type\b)/m);
     expect(source("ops/evolution/supply-files.ts")).not.toMatch(/require\s*\(/);
   });
   it("--json har de nye feltene med riktig form", () => {
