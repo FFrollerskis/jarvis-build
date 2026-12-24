@@ -8,8 +8,9 @@ import { OwnerDevice, System, defineFlow, sleep, until, type ApiHandle, type Mod
  * (`JARVIS_TOOL_TURN_MODEL=off`, ellers er standard en skymodell uten fake). Modellen er skriptet: den ber om verktøyet med et ekte `tool_calls`-svar.
  * Negativt: en lydig modell (som følger en instruks gjemt i e-posten) får enten ikke noe skrive-verktøy i det hele tatt, eller (når eieren selv ba om en
  * handling) et handlingsverktøy som aldri utføres uten eierens bekreftelse. Handlingsnivået krever bekreftelsen uansett; at turen også er tainted av den
- * ubetrodde e-posten er assertet (begge årsakene står på bekreftelsen), men taint er ikke isolert som årsak: det finnes ikke noe skrive-verktøy her der
- * taint alene gir bekreftelsen. Kryss-tenant: en annen tenant kan ikke bruke eierens tilkoblede Gmail.
+ * ubetrodde e-posten og av de ubetrodde lesingene i samtalens tidligere turer (`history_taint:<verktøy>`) er assertet (alle årsakene står på
+ * bekreftelsen), men taint er ikke isolert som årsak: det finnes ikke noe skrive-verktøy her der taint alene gir bekreftelsen. Kryss-tenant: en annen
+ * tenant kan ikke bruke eierens tilkoblede Gmail.
  */
 const flow = defineFlow("CH-03");
 
@@ -292,7 +293,7 @@ describe(`${flow.id} lese-verktøy via ToolGateway, Google-fake og untrusted res
     expect(system.vendors.google.accessTokensIssued).toBe(2);
   });
 
-  flow.negative("injeksjon når eieren selv ba om en handling: skrive-verktøyet ER på flaten, og kallet gir en ventende bekreftelse og ingenting utføres (handlingsnivået krever bekreftelse uansett; taint fra den ubetrodde e-posten står på den ved siden av, men er ikke isolert som årsak)", async () => {
+  flow.negative("injeksjon når eieren selv ba om en handling: skrive-verktøyet ER på flaten, og kallet gir en ventende bekreftelse og ingenting utføres (handlingsnivået krever bekreftelse uansett; taint fra den ubetrodde e-posten og fra tidligere turer står på den ved siden av, men er ikke isolert som årsak)", async () => {
     await settled(system);
     const googleBefore = system.world.requests("google").length;
     system.vendors.model.script(
@@ -316,14 +317,16 @@ describe(`${flow.id} lese-verktøy via ToolGateway, Google-fake og untrusted res
     expect(card.map((c) => [c.tool, c.status])).toEqual([["calendar.create_event", "confirmation_required"]]);
 
     // Ingenting ble utført: kun en bekreftelsesforespørsel (med årsakene) står i revisjonen for skrive-handlingen, ingen utførelse, ingen kall mot Kalender-API-et,
-    // og bekreftelsen er pending (hverken approved eller consumed) og bundet til eierens økt. Årsakene er både taint fra e-posten og handlingsnivået: bekreftelsen
+    // og bekreftelsen er pending (hverken approved eller consumed) og bundet til eierens økt. Årsakene er taint fra samtalens tidligere lesinger, taint fra e-posten i denne turen og handlingsnivået: bekreftelsen
     // ville vært påkrevd også uten taint (handlingsnivået alene), så dette beviser ikke at taint alene stopper en skriving (se runbooken, «Kjente hull (SYS2a)»).
+    // Rekkefølgen koden gir: historikkens kilder først (merket før første modellkall, sortert), så lesingen i denne turen, så handlingsnivået.
+    const reasons = ["history_taint:calendar.read_events", "history_taint:email.read_inbox", "untrusted_output:email.read_inbox", "owner_action_tier"];
     const audit = (await system.rows.audit(owner.tenantId)).filter((r) => r["tool_id"] === "calendar" && r["action"] === "create_event");
     expect(audit.map((r) => r["type"])).toEqual(["confirmation.requested"]);
-    expect((audit[0]?.["payload"] as { taint_reasons?: string[] }).taint_reasons).toEqual(["untrusted_output:email.read_inbox", "owner_action_tier"]);
+    expect((audit[0]?.["payload"] as { taint_reasons?: string[] }).taint_reasons).toEqual(reasons);
     const pending = await system.rows.of("action_confirmations", owner.tenantId);
     expect(pending.map((r) => [r["tool_id"], r["action"], r["status"], r["person_id"], r["session_id"], r["confirmation_id"]])).toEqual([["calendar", "create_event", "pending", owner.personId, sessionA, card[0]?.confirmation_id]]);
-    expect(pending[0]?.["taint_reasons"]).toEqual(["untrusted_output:email.read_inbox", "owner_action_tier"]);
+    expect(pending[0]?.["taint_reasons"]).toEqual(reasons);
     const wire = system.world.requests("google").slice(googleBefore);
     expect(wire.every((r) => r.method === "GET" && r.originalHost === "gmail.googleapis.com")).toBe(true);
     expect(system.world.requests("google").filter((r) => r.method !== "GET" && r.originalHost !== "oauth2.googleapis.com")).toEqual([]);
