@@ -70,10 +70,11 @@ type Variant = "thrown" | "null" | "listed";
 /** En leverandør med slettbare mål. `thrown`: forlesingen svarer 404. `null`: den svarer uten data. `listed`: den svarer med en liste (målsjekken finner ikke id-en i den). */
 function world(names: string[], behave: { deleteError?: () => Error; hang?: Promise<void> } = {}) {
   const targets = new Set(names);
-  const state = { mutations: 0, deleteError: behave.deleteError };
+  const state = { mutations: 0, deleteError: behave.deleteError, preflightError: undefined as undefined | (() => Error) };
   const transport: ToolTransport = {
     invoke: async (action, parameters) => {
       const name = String(parameters["name"]);
+      if (action.startsWith("check_") && state.preflightError) throw state.preflightError();
       if (action === "check_thrown") {
         if (!targets.has(name)) throw new Error("vendor_api_error_404:Not Found");
         return { data: { name, sha: "s1" } };
@@ -234,6 +235,14 @@ describe("R3: grensene for fritaket", () => {
       expect(replay.ok === false && replay.reason).toBe("preflight_target_not_found");
     }
     expect(await t.gateway.execute(t.request("a", `${t.key}-ok`))).toMatchObject({ ok: true, deduplicated: true });
+  });
+
+  it("en forlesing som feiler av en annen grunn enn «finnes ikke» (503) avvises som før, selv om ledgeren har den samme forespørselen", async () => {
+    const t = setup("thrown");
+    expect(await t.gateway.execute(t.request("a", t.key))).toMatchObject({ ok: true });
+    t.w.state.preflightError = () => new Error("vendor_api_error_503:unavailable");
+    expect(await t.gateway.execute(t.request("a", t.key))).toEqual({ ok: false, reason: "preflight_failed:vendor_api_error_503:unavailable" });
+    expect(t.w.state.mutations).toBe(1);
   });
 
   it("nødbryteren kjøres FØR ledgeren: et ferdig utfall gis ikke ut mens den er slått inn", async () => {

@@ -1373,7 +1373,8 @@ export class ToolGateway {
         }
       } catch (err) {
         if (definition.capability_class === "D") {
-          priorExecution = await findPrior(); // R3: en forlesing som svarer «ikke funnet» etter en sletting
+          // R3: bare en forlesing som svarer «ikke funnet» (målet er slettet) kan besvares fra ledgeren; andre lesefeil avviser som før.
+          if (settle(() => isNotFoundError(thrownMessage(err)), false)) priorExecution = await findPrior();
           if (priorExecution === null) return deny(`preflight_failed:${errorText(err, 60)}`);
         }
       }
