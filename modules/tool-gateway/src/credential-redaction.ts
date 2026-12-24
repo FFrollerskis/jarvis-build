@@ -5,8 +5,8 @@ import { settle } from "./thrown-text.ts";
 
 /**
  * WP-SECFIX12 (R4): to redigeringer av det leverandøren sender tilbake.
- *  1. VERDIEN av connectorens egen credential (rå, URL- og base64-kodet, og delene av en sammensatt verdi) fjernes ved transportgrensen, så den aldri når forhåndssjekk, ledger, revisjon, varsel, helse, logg eller svar, heller
- *     ikke når den ikke har en gjenkjennelig form. Verdien brukes bare i minnet: den lagres og logges aldri.
+ *  1. VERDIEN av connectorens egen credential (rå, URL- og base64-kodet også med små heksadesimaler og escapet skråstrek, og delene av en sammensatt verdi) fjernes ved transportgrensen, så den aldri når forhåndssjekk, ledger,
+ *     revisjon, varsel, helse, logg eller svar, heller ikke når den ikke har en gjenkjennelig form. Verdien brukes bare i minnet: den lagres og logges aldri.
  *  2. FRITEKSTFELTER (tittel, tekst, kommentar, beskrivelse ...) går i tillegg gjennom den felles hemmelighetsskanneren før de lagres eller returneres. Konfigurasjonsfelter (`content`, `expression`, `value`) gjør ikke det:
  *     de sammenlignes og skrives tilbake eksakt.
  * Et øyeblikksbilde med en markør er ikke den ekte verdien og skrives derfor aldri tilbake til leverandøren (`containsRedactionMarker`).
@@ -50,12 +50,15 @@ function secretParts(value: string): string[] {
   return value.split(":").filter((part) => part.length >= MIN_PART_CHARS);
 }
 
+/** En kodet form slik andre kodere skriver den: små heksadesimaler i URL-kodingen, og skråstrek escapet (`\/`) som i JSON. */
+const encodingVariants = (form: string): string[] => [form, form.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase()), form.replaceAll("/", "\\/")];
+
 /** Tekstene som skal fjernes for denne refen (lengste først). Tom liste = ingenting å fjerne. */
 export function credentialLiterals(ref: string, value: string, internalRefs?: ReadonlySet<string>): string[] {
   if (NOT_SECRET_REFS.includes(ref) || internalRefs?.has(ref) === true) return [];
   const bases = [value, value.trim(), ...secretParts(value)].filter((base) => base.length >= MIN_SECRET_CHARS);
   const forms = bases.flatMap((base) => [base, lenient(() => encodeURIComponent(base)), Buffer.from(base).toString("base64"), Buffer.from(base).toString("base64url")]);
-  return [...new Set(forms)].filter((form) => form.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
+  return [...new Set(forms.flatMap(encodingVariants))].filter((form) => form.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
 }
 
 /**
@@ -64,47 +67,70 @@ export function credentialLiterals(ref: string, value: string, internalRefs?: Re
  */
 const MIN_PARTIAL_CHARS = 12;
 const URL_START = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
-const isUrlForm = (literal: string): boolean =>
-  URL_START.test(literal) || URL_START.test(lenient(() => decodeURIComponent(literal))) || URL_START.test(Buffer.from(literal, "base64").toString("utf8"));
+const isUrlForm = (literal: string): boolean => {
+  const plain = literal.replaceAll("\\/", "/");
+  return URL_START.test(plain) || URL_START.test(lenient(() => decodeURIComponent(plain))) || URL_START.test(Buffer.from(plain, "base64").toString("utf8"));
+};
 
 /** En verdi på JWT-form deler hode (og ofte starten av innholdet) med søskentokener: en klippet start teller først når den når inn i signaturen. */
 const JWT = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+$/;
 const minHeadChars = (literal: string): number => (JWT.test(literal) ? literal.lastIndexOf(".") + 1 + MIN_PARTIAL_CHARS : MIN_PARTIAL_CHARS);
 
-function withoutCutStart(text: string, literal: string): string {
+/** Et klippet treff `[start, slutt)`. */
+type Range = [number, number];
+
+function addCutStarts(text: string, literal: string, into: Range[]): void {
   const head = literal.slice(0, minHeadChars(literal));
-  let out = "";
-  let last = 0;
-  for (let at = text.indexOf(head); at !== -1; at = text.indexOf(head, last)) {
-    let end = at + head.length;
+  for (let at = text.indexOf(head), end = 0; at !== -1; at = text.indexOf(head, end)) {
+    end = at + head.length;
     while (end - at < literal.length && text[end] === literal[end - at]) end += 1;
-    out += text.slice(last, at) + CREDENTIAL_MARKER;
-    last = end;
+    into.push([at, end]);
   }
-  return last === 0 ? text : out + text.slice(last);
 }
 
-function withoutCutEnd(text: string, literal: string): string {
+function addCutEnds(text: string, literal: string, into: Range[]): void {
   const tail = literal.slice(-MIN_PARTIAL_CHARS);
-  let out = "";
-  let last = 0;
-  for (let at = text.indexOf(tail); at !== -1; at = text.indexOf(tail, last)) {
+  for (let at = text.indexOf(tail), last = 0; at !== -1; at = text.indexOf(tail, last)) {
     const end = at + tail.length;
     let start = at;
     while (start > last && end - start < literal.length && text[start - 1] === literal[literal.length - (end - start) - 1]) start -= 1;
-    out += text.slice(last, start) + CREDENTIAL_MARKER;
+    into.push([start, end]);
     last = end;
   }
-  return last === 0 ? text : out + text.slice(last);
 }
 
-const BASE64_RUN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
+/** Overlappende treff blir én markør: det lengste vinner, uansett hvilken form av verdien som traff først (to former kan dele starten). Treff som bare grenser mot hverandre blir hver sin. */
+function withMarkers(text: string, ranges: Range[]): string {
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let last = 0;
+  let [start, end] = ranges[0]!;
+  for (const [from, to] of ranges) {
+    if (from < end) {
+      end = Math.max(end, to);
+      continue;
+    }
+    out += text.slice(last, start) + CREDENTIAL_MARKER;
+    last = end;
+    [start, end] = [from, to];
+  }
+  return out + text.slice(last, start) + CREDENTIAL_MARKER + text.slice(end);
+}
+
+/** Løp av minst 16 base64-tegn (også url-varianten), med de omvendte skråstrekene JSON-koding setter foran `/`. Skrevet som 16 tegn og så resten: `{16,}` sprenger stakken på store vedlegg. */
+const BASE64_RUN = /[A-Za-z0-9+/_\\-]{16}[A-Za-z0-9+/_\\-]*={0,2}/g;
 
 /** `Basic base64("bruker:verdi")` og annet base64 som pakker verdien: hvert løp dekodes (alle fire justeringer) og fjernes i sin helhet når verdien står i det dekodede. */
 function withoutEncodedRuns(text: string, holds: (decoded: string) => boolean): string {
   return text.replace(BASE64_RUN, (run) => {
+    const encoded = run.split("\\").join("");
     for (let offset = 0; offset < 4; offset += 1) {
-      if (holds(Buffer.from(run.slice(offset), "base64").toString("utf8"))) return CREDENTIAL_MARKER;
+      if (!holds(Buffer.from(encoded.slice(offset), "base64").toString("utf8"))) continue;
+      // En omvendt skråstrek til slutt hører til tegnet etter løpet (f.eks. et escapet anførselstegn) og blir stående.
+      let end = run.length;
+      while (run[end - 1] === "\\") end -= 1;
+      return CREDENTIAL_MARKER + run.slice(end);
     }
     return run;
   });
@@ -116,9 +142,13 @@ const NUL = "\u0000";
 function withoutLiterals(text: string, literals: readonly string[], cut: readonly string[]): string {
   const plain = text.includes(NUL) ? text.split(NUL).join("") : text;
   const direct = (value: string): string => {
-    let out = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), value);
-    for (const literal of cut) out = withoutCutEnd(withoutCutStart(out, literal), literal);
-    return out;
+    const whole = literals.reduce((current, literal) => (current.includes(literal) ? current.split(literal).join(CREDENTIAL_MARKER) : current), value);
+    const ranges: Range[] = [];
+    for (const literal of cut) {
+      addCutStarts(whole, literal, ranges);
+      addCutEnds(whole, literal, ranges);
+    }
+    return withMarkers(whole, ranges);
   };
   const out = direct(withoutEncodedRuns(plain, (decoded) => direct(decoded) !== decoded));
   return out === plain ? text : out;
@@ -160,14 +190,24 @@ const HEURISTIC_KINDS: readonly string[] = ["named_secret", "spoken_password"];
 /** Teksten rett foran et `"navn": "verdi"`-funn (også `'…'` og dobbelt-escapet): anførselstegn foran kolon. `NAVN=verdi` har aldri det. */
 const JSON_PAIR_BEFORE = /["'][ \t\r\n]*:[ \t\r\n]*\\?["']$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Lengste gyldige e-postadresse (RFC 5321). `EMAIL` tar kvadratisk tid på lange verdier og brukes derfor bare opp til denne lengden; lengre verdier er uansett ikke adresser. */
+const MAX_EMAIL_CHARS = 254;
 const WORDLIKE = /^\p{L}+(?:[-_./']\p{L}+)*$/u;
 const TIMESTAMPLIKE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const TRAILING_PUNCTUATION = ".,;:)]}>";
+
+/** Løkke og ikke regex: et mønster forankret mot slutten tar kvadratisk tid på lange verdier med mange skilletegn. */
+function withoutTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION.includes(value[end - 1] as string)) end -= 1;
+  return value.slice(0, end);
+}
 
 function looksLikeSecret(found: string): boolean {
   // Setningstegn etter verdien («… er X.») hører ikke til den.
-  const value = found.replace(/^[([{<]+/, "").replace(/[.,;:)\]}>]+$/, "");
+  const value = withoutTrailingPunctuation(found.replace(/^[([{<]+/, ""));
   // Kun bokstaver (med skilletegn) fanges av `WORDLIKE`; skannerens verdier har aldri blanktegn.
-  return value.length >= MIN_HEURISTIC_CHARS && /\p{L}/u.test(value) && !EMAIL.test(value) && !WORDLIKE.test(value) && !TIMESTAMPLIKE.test(value);
+  return value.length >= MIN_HEURISTIC_CHARS && /\p{L}/u.test(value) && !(value.length <= MAX_EMAIL_CHARS && EMAIL.test(value)) && !WORDLIKE.test(value) && !TIMESTAMPLIKE.test(value);
 }
 
 function keptSpan(text: string, span: SecretSpan): boolean {
@@ -176,8 +216,29 @@ function keptSpan(text: string, span: SecretSpan): boolean {
   return looksLikeSecret(text.slice(span.start, span.end));
 }
 
+/** Et kortnummer skrevet i grupper kan fortsette etter verdien navnefunnet tok: så langt leses det videre (19 sifre med skilletegn). */
+const FORM_SCAN_AHEAD = 40;
+
+/**
+ * Funn som ikke er navnebaserte (kortnummer, koder …) og starter inne i et navnebasert funn. Skanningen av hele teksten rapporterer dem ikke, for verdien er allerede tatt av navnefunnet, så de søkes i verdien alene.
+ */
+function formFindings(text: string, span: SecretSpan): SecretSpan[] {
+  const window = text.slice(span.start, span.end + FORM_SCAN_AHEAD);
+  return scanSecretSpans(window)
+    .filter((found) => !HEURISTIC_KINDS.includes(found.kind) && found.start < span.end - span.start)
+    // Kortmønsteret kan ta med mellomrommet etter siste siffer; det hører ikke til funnet.
+    .map((found) => ({ ...found, start: span.start + found.start, end: span.start + window.slice(0, found.end).trimEnd().length }));
+}
+
+/** Et navnefunn som ikke ser ut som en hemmelighet forkastes, men ikke når det dekker et formbasert funn: da beholdes hele verdien. */
+function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
+  if (keptSpan(text, span)) return [span];
+  const forms = formFindings(text, span);
+  return forms.length === 0 ? [] : [span, ...forms];
+}
+
 function redactText(text: string): string {
-  const spans = scanSecretSpans(text).filter((span) => keptSpan(text, span));
+  const spans = scanSecretSpans(text).flatMap((span) => redactedSpans(text, span));
   return spans.length === 0 ? text : applySecretSpans(text, spans).text;
 }
 

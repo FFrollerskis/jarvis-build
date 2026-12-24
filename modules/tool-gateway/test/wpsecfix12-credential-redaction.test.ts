@@ -193,6 +193,35 @@ describe("R4: credential-verdien forlater aldri gatewayen", () => {
     expect((await guarded.invoke("a", {}, "c", {} as never)).data).toEqual({ keep: "a\u0000b", [`n${MARKER}`]: 1 });
   });
 
+  it("verdien finnes også URL-kodet med små heksadesimaler og med skråstrek escapet (JSON), hel eller klippet", async () => {
+    // Skråstrek og pluss gjør at kodingene skiller seg fra rå verdi; spørsmålstegnene gir en skråstrek i base64.
+    const value = ["sf12r4", "Kq7/Lm+2Xv???", "7Rt5Yw8Nc1Bd4"].join("-");
+    const lowerHex = encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase());
+    const escaped = value.replaceAll("/", "\\/");
+    const escapedB64 = Buffer.from(value).toString("base64").replaceAll("/", "\\/");
+    expect([lowerHex.includes("%2f"), escaped.includes("\\/"), escapedB64.includes("\\/")]).toEqual([true, true, true]);
+    const cut = async (text: string): Promise<unknown> =>
+      (await guardTransport({ invoke: async () => ({ data: { note: text } }) }, credentialLiterals("SF12R4_TOKEN", value)).invoke("a", {}, "c", {} as never)).data;
+    expect(await cut(`u=${lowerHex}&x=1`)).toEqual({ note: `u=${MARKER}&x=1` });
+    expect(await cut(`{"t":"${escaped}"}`)).toEqual({ note: `{"t":"${MARKER}"}` });
+    expect(await cut(`{"b":"${escapedB64}"}`)).toEqual({ note: `{"b":"${MARKER}"}` });
+    expect(await cut(`klippet ${lowerHex.slice(0, 20)}…`)).toEqual({ note: `klippet ${MARKER}…` });
+    expect(await cut(`klippet ${escaped.slice(0, 20)}…`)).toEqual({ note: `klippet ${MARKER}…` });
+    // Et `Basic`-hode i en JSON-kodet tekst: hele løpet fjernes, og det escapede anførselstegnet etter det står.
+    const basic = Buffer.from(`bruker:${value}`).toString("base64").replaceAll("/", "\\/");
+    expect(basic).toContain("\\/");
+    expect(await cut(`{\\"auth\\":\\"Basic ${basic}\\"}`)).toEqual({ note: `{\\"auth\\":\\"Basic ${MARKER}\\"}` });
+  });
+
+  it("en hel adresse escapet med skråstrek (JSON) klippes ikke bort del for del: bare hele verdien og de hemmelige delene fjernes", async () => {
+    const literals = credentialLiterals("SF12R4_TOKEN", `postgres://jarvis:${CANARY}@db.example.test:5432/app_production`);
+    const escape = (url: string): string => url.replaceAll("/", "\\/");
+    const note = `annen tilkobling ${escape("postgres://jarvis:annetpassord@db.example.test:5432/app_production")}`;
+    const guarded = async (text: string): Promise<unknown> => (await guardTransport({ invoke: async () => ({ data: { note: text } }) }, literals).invoke("a", {}, "c", {} as never)).data;
+    expect(await guarded(note)).toEqual({ note });
+    expect(await guarded(`hele ${escape(`postgres://jarvis:${CANARY}@db.example.test:5432/app_production`)}`)).toEqual({ note: `hele ${MARKER}` });
+  });
+
   it("en verdi som er klippet før vakten (prefiks eller suffiks på minst 12 tegn) fjernes også, til lengste treff", async () => {
     const long = `${"Zq7!Kp2.".repeat(12)}slutt`;
     const t = setup(() => ({
@@ -371,6 +400,26 @@ describe("R4: heuristiske funn i fritekst", () => {
     const out = redact(text);
     expect(out).toContain(marker);
     expect(out).not.toContain(SECRET);
+  });
+
+  /** Standard testkortnummer, satt sammen ved kjøring. */
+  const CARD = ["4111", "1111", "1111", "1111"];
+
+  it.each([
+    [`Password: ${CARD.join("")}`, "Password: [REDACTED:named_secret]"],
+    [`Password: ${CARD.join("-")}.`, "Password: [REDACTED:named_secret]"],
+    [`auth_card=${CARD.join("")}`, "auth_card=[REDACTED:named_secret]"],
+    [`Password: ${CARD.join("")}@example.test`, "Password: [REDACTED:named_secret]"],
+    [`passord er ${CARD.join("")} og æ`, "passord er [REDACTED:spoken_password] og æ"],
+    // Kortet står i grupper: navnefunnet tar bare første gruppe, resten følger med.
+    [`Password: ${CARD.join(" ")}`, "Password: [REDACTED:spoken_password]"],
+    [`password=pin:1234`, "password=[REDACTED:named_secret]"]
+  ])("et formbasert funn i verdien beholder redigeringen: %s", (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+
+  it.each(["Token: 1500000000000", "Password: 1234567890123456", "auth_card=9999-9999-9999-9999"])("et tall som ikke er et kortnummer står urørt: %s", (text) => {
+    expect(redact(text)).toBe(text);
   });
 
   it("formbaserte funn er uendret, også når verdien er kort: JSON-par, tokenformat, adresse med passord, Authorization", () => {
