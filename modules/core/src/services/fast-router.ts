@@ -56,7 +56,7 @@ const PATTERNS: Array<[RegExp, (m: RegExpMatchArray) => FastIntent]> = [
   [/^opprett\s+jobb:?\s+(.+)$/i, (m) => ({ kind: "create_task", goal: (m[1] as string).trim() })],
   [/^avbryt\s+jobb\s+(\S+)\s*$/i, (m) => ({ kind: "cancel_task", task_id: m[1] as string })],
   [/^(hjelp|help)\s*$/i, () => ({ kind: "help" })],
-  [/^(?:ny samtale|start på nytt|nullstill samtalen|new conversation)\s*[.!]*\s*$/i, () => ({ kind: "new_conversation" })],
+  [/^(?:ny samtale|start samtalen på nytt|nullstill samtalen|new conversation)\s*[.!]*\s*$/i, () => ({ kind: "new_conversation" })],
   [/^(?:skru|slå) (på|av) lyset(?: her)?\s*$/i, (m) => ({ kind: "home_light", on: (m[1] as string).toLowerCase() === "på" })]
 ];
 

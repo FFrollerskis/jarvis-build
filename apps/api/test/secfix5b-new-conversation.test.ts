@@ -41,7 +41,7 @@ const AUTHORITY = { owner_person_id: OWNER, owner_tenants: [TENANT] };
 
 const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", "s-telegram", "s-none", "s-model", "s-taint", "s-retaint", "s-sameturn", "s-delivery", "s-status", "s-context", "s-recent", "s-select",
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
-  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken"];
+  "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -205,11 +205,19 @@ describe("kommandoen «ny samtale»", () => {
   }, 60_000);
 
   it("alle fire former virker", async () => {
-    for (const text of ["ny samtale", "start på nytt", "nullstill samtalen", "new conversation"]) {
+    for (const text of ["ny samtale", "start samtalen på nytt", "nullstill samtalen", "new conversation"]) {
       const run = await runTurn(identityOf("s-forms"), text);
       expect(run.reply.reply, text).toBe(NEW_CONVERSATION_STARTED);
     }
     expect(await resetsOf("s-forms")).toBe(4);
+  }, 60_000);
+
+  it("«start på nytt» alene er vanlig tekst (tvetydig): ingen grense, og modellen får samtalen videre", async () => {
+    await runTurn(identityOf("s-restart"), "synken hang, skal jeg kjøre den igjen?");
+    const run = await runTurn(identityOf("s-restart"), "start på nytt");
+    expect(run.reply.reply).toBe("ferdig");
+    expect(await resetsOf("s-restart")).toBe(0);
+    expect(wireText(run.calls)).toContain("synken hang");
   }, 60_000);
 
   it.each([

@@ -132,7 +132,7 @@ describe("C: history() leser kun etter den nyeste grensen i egen sesjon og tenan
     await store.save(web, "assistant", "svar etter grensen");
     await store.save(web, "user", "mellom 1");
     expect(await contents(web)).toEqual(["svar etter grensen", "mellom 1"]);
-    await store.save(web, "user", "start på nytt", { contextReset: true });
+    await store.save(web, "user", "start samtalen på nytt", { contextReset: true });
     await store.save(web, "user", "nytt 1");
     expect(await contents(web)).toEqual(["nytt 1"]);
     expect(await countRows("s-web")).toBe(7); // alt ligger fortsatt i tabellen (innsyn og eksport er uendret)
@@ -259,7 +259,7 @@ describe("E: lastContextReset()", () => {
 
 describe("F: kommandoen i hurtigbanen er eksakt og forankret", () => {
   it("de fire formene (med stor bokstav og punktum/utropstegn) er en ny samtale", () => {
-    for (const text of ["ny samtale", "Ny samtale.", "NY SAMTALE!", "  ny samtale  ", "start på nytt", "Start på nytt.", "START PÅ NYTT", "nullstill samtalen", "Nullstill samtalen!", "new conversation", "New conversation.", "ny  samtale"]) {
+    for (const text of ["ny samtale", "Ny samtale.", "NY SAMTALE!", "  ny samtale  ", "start samtalen på nytt", "Start samtalen på nytt.", "START SAMTALEN PÅ NYTT", "nullstill samtalen", "Nullstill samtalen!", "new conversation", "New conversation.", "ny  samtale"]) {
       expect(fastRoute(text), text).toEqual({ kind: "new_conversation" });
     }
   });
@@ -267,7 +267,9 @@ describe("F: kommandoen i hurtigbanen er eksakt og forankret", () => {
   it("midt i en vanlig setning, som spørsmål eller med mer tekst er det ikke en kommando", () => {
     for (const text of [
       "kan vi starte en ny samtale", "ny samtale om bilen", "jeg vil ha en ny samtale med banken", "ny samtale?", "start på nytt?", "hva betyr ny samtale", "ikke ny samtale", "ny samtale, takk",
-      "«ny samtale»", "> ny samtale", "ny samtale\nog så en ting til", "nysamtale", "ny\u200bsamtale", "start på nytt med oppskriften", "nullstill samtalen om lån", "ny samtale ...?", "new conversation please"
+      "«ny samtale»", "> ny samtale", "ny samtale\nog så en ting til", "nysamtale", "ny\u200bsamtale", "start på nytt med oppskriften", "nullstill samtalen om lån", "ny samtale ...?", "new conversation please",
+      // «start på nytt» alene er tvetydig (kan svare på «skal jeg starte synken på nytt?»): vanlig tekst.
+      "start på nytt", "Start på nytt.", "START PÅ NYTT", "start samtalen på nytt?", "start samtalen på nytt med oppskriften", "kan du starte samtalen på nytt"
     ]) {
       expect(fastRoute(text)?.kind, JSON.stringify(text)).not.toBe("new_conversation");
     }
