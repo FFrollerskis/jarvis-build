@@ -34,7 +34,9 @@ describe("stort innhold i base64 (et vedlegg)", () => {
 
   it("går uendret gjennom vakten", async () => {
     const content = Buffer.alloc(6_000_000, 7).toString("base64");
-    expect(await guarded(content)).toMatchObject({ content: expect.any(String) });
-    expect((await guarded(content) as { content: string }).content === content).toBe(true);
+    const out = await guarded(content);
+    expect(out).toMatchObject({ content: expect.any(String) });
+    // Sammenlignet som sannhetsverdi: en feil skal ikke skrive ut millioner av tegn.
+    expect((out as { content: string }).content === content).toBe(true);
   });
 });
