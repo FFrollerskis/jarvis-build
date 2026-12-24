@@ -214,6 +214,12 @@ describe("C: utgiftspostene (finance_spend) - AI-leverandørkost er eierens, øv
     success(run(rig().gateway, identity, "finance_spend", action, { tenant_id: identity.tenant_id, ...parameters }));
   type Row = { source_family: string; source_model_or_service: string | null; spend_record_id: string; amount_ore: string };
 
+  it("eier-merket gis kun til de fire utgiftshandlingene som leser det (konteksten er ellers uendret)", () => {
+    expect(productionDefinitions().filter((d) => d.owner_aware === true).map((d) => `${d.tool_id}.${d.action}`).sort()).toEqual([
+      "finance_spend.get_spend_record", "finance_spend.list_spend_records", "finance_spend.list_unresolved_spend_anomalies", "finance_spend.sync_internal_spend"
+    ]);
+  });
+
   it("eieren ser alt: AI-kostpostene med leverandør, modell og beløp, markedsføringsposten og begge avvikene", async () => {
     const list = await spend(owner, "list_spend_records");
     const rows = list.data as unknown as Row[];

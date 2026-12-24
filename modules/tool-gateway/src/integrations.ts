@@ -2230,28 +2230,28 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), source_family: z.enum(["marketing", "model_cost"]).optional(), campaign_id: z.string().optional(), limit: z.number().optional() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_spend")
+      output_trust: "internal", transport: transport("finance_spend"), owner_aware: true
     },
     {
       tool_id: "finance_spend", action: "get_spend_record", description: "Les én normalisert utgiftspost, inkludert kildeproveniens",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), spend_record_id: z.string() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_spend")
+      output_trust: "internal", transport: transport("finance_spend"), owner_aware: true
     },
     {
       tool_id: "finance_spend", action: "list_unresolved_spend_anomalies", description: "List uløste deterministiske avvik på tvers av utgiftsposter/forpliktelser/anskaffelser",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_spend")
+      output_trust: "internal", transport: transport("finance_spend"), owner_aware: true
     },
     {
       tool_id: "finance_spend", action: "sync_internal_spend", description: "Trigger inkrementell synk av marketing_spend_events + cost_events til finance_spend_records nå (i tillegg til den daglige sveipen) - idempotent, retry-trygg",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional() }),
       capability_class: "B", scopes: ["finance.write"], reversible: false, rollback_procedure: "ingen (rene idempotente leserader, ingen ekstern side-effekt å rulle tilbake)",
       idempotent_external: true, timeout_ms: 30_000, rate_limit_per_minute: 10, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_spend")
+      output_trust: "internal", transport: transport("finance_spend"), owner_aware: true
     },
     {
       tool_id: "finance_spend", action: "run_spend_reconciliation", description: "Trigger deterministisk matching/avstemming av utgiftsposter mot forpliktelser/anskaffelser nå",
