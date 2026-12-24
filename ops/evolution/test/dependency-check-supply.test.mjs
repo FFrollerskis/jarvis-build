@@ -67,7 +67,7 @@ describe("dependency-check: lockfil", () => {
     expect(r.code).toBe(1);
     expect(codesOf(r)).toEqual(["lockfile_only_change"]);
     expect(r.out).toContain("OPPMERKSOMHET lockfile_only_change (pnpm-lock.yaml)");
-    expect(r.out).toContain("KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc eller pnpmfile): pnpm-lock.yaml");
+    expect(r.out).toContain("KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): pnpm-lock.yaml");
     expect(jsonOf(r).packages_added).toEqual(["left-pad@1.3.0"]);
     // En endring som kun står i lockfilen er fortsatt en avhengighetsendring (E2), ikke «ingen endring» (E0).
     expect(jsonOf(r)).toMatchObject({ change_class: "E2", supply_changed: true, changed: [] });
@@ -302,6 +302,29 @@ describe("dependency-check: stifiltre", () => {
     const files = Object.fromEntries(["not_node_modules/.npmrc", "node_modules_x/.npmrc", "apps/node_modules.d/.npmrc", "apps/web/node_modules/x/.npmrc", "node_modules/.npmrc"].map((p) => [p, "save-exact=true\n"]));
     const r = scenario((dir) => write(dir, files));
     expect(codesOf(r).sort()).toEqual(["npmrc_added:apps/node_modules.d/.npmrc", "npmrc_added:node_modules_x/.npmrc", "npmrc_added:not_node_modules/.npmrc"]);
+  });
+});
+
+describe("dependency-check: .yarnrc (yarn kan kjøre et repo-skript derfra)", () => {
+  const RC = "yarnPath: ./tools/x.cjs\n";
+  it.each([".yarnrc", ".yarnrc.yml", "apps/web/.yarnrc.yml", ".YarnRC.yml"])("ny %s: exit 1 med eget funn, innholdet skrives aldri", (path) => {
+    const r = scenario((dir) => write(dir, { [path]: RC }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([1, [`yarnrc_added:${path}`]]);
+    expect(jsonOf(r)).toMatchObject({ owner_review: [path], change_class: "E2", supply_changed: true });
+    expect(r.out).toContain(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): ${path}`);
+    expect(r.all).not.toContain("tools/x.cjs");
+  });
+  it("endret: exit 1; kun linjeskift-form eller mellomrom til slutt: exit 0; fjernet: kun informasjon", () => {
+    const base = baseFiles({ ".yarnrc.yml": RC });
+    expect(codesOf(scenario((dir) => write(dir, { ".yarnrc.yml": "yarnPath: ./tools/y.cjs\n" }), { base }))).toEqual(["yarnrc_changed:.yarnrc.yml"]);
+    const same = scenario((dir) => write(dir, { ".yarnrc.yml": "yarnPath: ./tools/x.cjs  \r\n" }), { base });
+    expect([same.code, codesOf(same)]).toEqual([0, []]);
+    const removed = scenario((dir) => rmSync(join(dir, ".yarnrc.yml")), { base });
+    expect([removed.code, codesOf(removed)]).toEqual([0, ["yarnrc_removed:.yarnrc.yml"]]);
+  });
+  it("en fil som bare ligner på navnet gir ingen funn", () => {
+    const r = scenario((dir) => write(dir, { "yarnrc.yml": RC, "docs/my.yarnrc": RC }), { committed: true });
+    expect([r.code, codesOf(r)]).toEqual([0, []]);
   });
 });
 

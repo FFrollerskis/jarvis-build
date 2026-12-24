@@ -29,6 +29,8 @@ export interface SupplyFiles {
   npmrc: Readonly<Record<string, string>>;
   /** Alle `.pnpmfile.cjs|mjs` på hvilket som helst nivå: sti → innhold. */
   pnpmfiles: Readonly<Record<string, string>>;
+  /** Alle `.yarnrc*` på hvilket som helst nivå: sti → innhold (yarn kan kjøre et repo-skript derfra, `yarnPath`). */
+  yarnrc?: Readonly<Record<string, string>>;
   /** Alle `package.json5`/`package.yaml`: pnpm leser dem som manifest, men package.json-kontrollen gjør det ikke. */
   manifests?: Readonly<Record<string, string>>;
   /** Alle SPOREDE stier (indeksen eller treet; uversjonerte filer teller ikke). Kun head-siden brukes, til kontrollen av innsjekket `node_modules`. */
@@ -48,7 +50,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), manifests: Object.freeze({}), tracked: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), manifests: Object.freeze({}), tracked: Object.freeze([]) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -233,14 +235,15 @@ function compareNpmrc(before: Readonly<Record<string, string>>, after: Readonly<
   return findings;
 }
 
-function comparePnpmfiles(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): SupplyFinding[] {
+/** Filer som er kode (eller velger kode) ved installasjon: ny eller endret = eierens oppmerksomhet, fjernet = informasjon. Innholdet skrives aldri ut. */
+function compareCodeFiles(kind: "pnpmfile" | "yarnrc", label: string, why: string, before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): SupplyFinding[] {
   const findings: SupplyFinding[] = [];
   for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const b = before[path];
     const a = after[path];
-    if (b === undefined && a !== undefined) findings.push({ code: `pnpmfile_added:${path}`, path, severity: "owner_review", detail: "ny pnpmfile: kode som kan skrive om avhengigheter ved installasjon" });
-    else if (b !== undefined && a !== undefined && normalized(b) !== normalized(a)) findings.push({ code: `pnpmfile_changed:${path}`, path, severity: "owner_review", detail: "pnpmfile er endret: kode som kan skrive om avhengigheter ved installasjon" });
-    else if (b !== undefined && a === undefined) findings.push({ code: `pnpmfile_removed:${path}`, path, severity: "info", detail: "pnpmfile er fjernet" });
+    if (b === undefined && a !== undefined) findings.push({ code: `${kind}_added:${path}`, path, severity: "owner_review", detail: `ny ${label}: ${why}` });
+    else if (b !== undefined && a !== undefined && normalized(b) !== normalized(a)) findings.push({ code: `${kind}_changed:${path}`, path, severity: "owner_review", detail: `${label} er endret: ${why}` });
+    else if (b !== undefined && a === undefined) findings.push({ code: `${kind}_removed:${path}`, path, severity: "info", detail: `${label} er fjernet` });
   }
   return findings;
 }
@@ -299,7 +302,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   }
   const workspaceFindings = compareWorkspace(before.workspace, after.workspace, "pnpm-workspace.yaml");
   const npmrcFindings = compareNpmrc(before.npmrc, after.npmrc);
-  const pnpmfileFindings = comparePnpmfiles(before.pnpmfiles, after.pnpmfiles);
+  const pnpmfileFindings = compareCodeFiles("pnpmfile", "pnpmfile", "kode som kan skrive om avhengigheter ved installasjon", before.pnpmfiles, after.pnpmfiles);
+  const yarnrcFindings = compareCodeFiles("yarnrc", ".yarnrc", "yarn kan kjøre et repo-skript derfra (yarnPath/plugins); repoet bruker pnpm", before.yarnrc ?? {}, after.yarnrc ?? {});
   const manifestFindings = compareManifests(before.manifests ?? {}, after.manifests ?? {});
   const nodeModulesFindings = findTrackedNodeModules(after.tracked ?? []);
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
@@ -309,8 +313,9 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...manifestFindings, ...nodeModulesFindings);
-  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || manifestFindings.length > 0 || nodeModulesFindings.length > 0 };
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...manifestFindings, ...nodeModulesFindings);
+  const otherChanged = yarnrcFindings.length > 0 || manifestFindings.length > 0 || nodeModulesFindings.length > 0;
+  return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 
 /** Kort, avkortet liste til rapporten. */

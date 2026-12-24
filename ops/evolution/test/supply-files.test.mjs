@@ -229,6 +229,19 @@ describe("compareSupplyFiles: .pnpmfile", () => {
   });
 });
 
+describe("compareSupplyFiles: .yarnrc", () => {
+  it("ny eller endret krever eierens oppmerksomhet, fjernet er informasjon, uendret er stille; en yarnrc-endring forklarer ikke en lockfil som er endret alene", () => {
+    const a = { ".yarnrc.yml": "yarnPath: ./x.cjs\n" };
+    const added = compare({}, { yarnrc: a });
+    expect([codes(added), added.findings[0].severity, added.any_change]).toEqual([["yarnrc_added:.yarnrc.yml"], "owner_review", true]);
+    expect(codes(compare({ yarnrc: a }, { yarnrc: { ".yarnrc.yml": "yarnPath: ./y.cjs\n" } }))).toEqual(["yarnrc_changed:.yarnrc.yml"]);
+    expect(compare({ yarnrc: a }, {}).findings).toEqual([expect.objectContaining({ code: "yarnrc_removed:.yarnrc.yml", severity: "info" })]);
+    expect(codes(compare({ yarnrc: a }, { yarnrc: a }))).toEqual([]);
+    const lockOnly = compare({}, { lockfile: lockWith({ "left-pad@1.3.0": res({ integrity: INTEGRITY(4) }) }), yarnrc: a }, false);
+    expect(codes(lockOnly)).toEqual(["lockfile_only_change", "yarnrc_added:.yarnrc.yml"]);
+  });
+});
+
 describe("compareSupplyFiles: innsjekket node_modules", () => {
   it("kun head-siden vurderes: én avvisning per node_modules-mappe, og det teller som en endring", () => {
     const tracked = ["node_modules/a/1.js", "node_modules/b/2.js", "apps/web/node_modules/c/3.js", "src/node_modules_like.js"];

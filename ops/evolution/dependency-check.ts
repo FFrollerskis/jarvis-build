@@ -27,13 +27,13 @@ import { compareSupplyFiles, shortList, type SupplyFiles, type SupplyFinding } f
  *   0 = ingen funn: ingen avhengighetsendring, eller kun ordinære registerendringer (klasse E2 - rapporten sier det, eieren godkjenner i PR-en).
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
- *       ny/endret `.npmrc`, `.pnpmfile` eller `package.json5`/`package.yaml`;
+ *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*` eller `package.json5`/`package.yaml`;
  *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` (AVVIST).
  *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, en fil som ikke kan leses, ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
  * Ærlig om hva som IKKE dekkes (DEFERRED/PARTIAL): SBOM, CodeQL, `pnpm audit`, attestering og malware-/registerdata for nye pakker (EV-7-oppfølgingen; krever nettverk eller plattform). Nøstede lockfiler
- * (`package-lock.json`, `yarn.lock`) og `.yarnrc` leses ikke; repoet bruker kun rotens `pnpm-lock.yaml`.
+ * (`package-lock.json`, `yarn.lock`) leses ikke; repoet bruker kun rotens `pnpm-lock.yaml`. `.yarnrc*` flagges likevel (yarn kan kjøre et repo-skript derfra).
  */
 export interface FileChange {
   path: string;
@@ -42,7 +42,7 @@ export interface FileChange {
 
 export interface DependencyCheckResult {
   changed: FileChange[];
-  /** true når ingen endring er avvist (typosquat/lookalike). */
+  /** true når ingen endring er avvist (typosquat/lookalike, legitimasjon i .npmrc, innsjekket node_modules). */
   ok: boolean;
   /** Høyeste klasse: E2 så snart noen avhengighet er endret, ellers E0. */
   change_class: "E0" | "E2";
@@ -182,7 +182,7 @@ export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<st
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Sporede node_modules-stier avvises. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc* flagges og sporede node_modules-stier avvises. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
 
 /**
  * Supply-chain-filene ved en referanse (eller i arbeidstreet): rotens `pnpm-lock.yaml` og `pnpm-workspace.yaml`, alle `.npmrc`, `.pnpmfile.cjs|mjs` og `package.json5`/`package.yaml`. Samme listing- og
@@ -203,6 +203,7 @@ export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFile
     workspace: files.includes("pnpm-workspace.yaml") ? readAt(ref, "pnpm-workspace.yaml", cwd) : null,
     npmrc: collect((name) => name === ".npmrc"),
     pnpmfiles: collect((name) => name === ".pnpmfile.cjs" || name === ".pnpmfile.mjs"),
+    yarnrc: collect((name) => name.startsWith(".yarnrc")),
     manifests: collect((name) => name === "package.json5" || name === "package.yaml"),
     tracked: trackedFiles(ref, cwd)
   };
@@ -234,8 +235,8 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${npmrcRejected.join(", ")}`);
   if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${shortList(nodeModules)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${pkgReview.join(", ")}`);
-  if (supplyReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc eller pnpmfile): ${supplyReview.join(", ")}`);
-  lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc og .pnpmfile - se dem i diffen.");
+  if (supplyReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (lockfil, workspace, .npmrc, pnpmfile eller .yarnrc): ${supplyReview.join(", ")}`);
+  lines.push(r.supply_analyzed ? ANALYZED_LINE : "Ikke analysert i dette kallet: pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc, .pnpmfile og .yarnrc - se dem i diffen.");
   return lines.join("\n");
 }
 
@@ -243,7 +244,7 @@ const USAGE = [
   "Bruk: node --experimental-transform-types ops/evolution/dependency-check.ts [--base <ref>] [--head <ref>|WORKTREE] [--cwd <mappe>] [--json]",
   "Exit: 0 = ingen funn, 1 = funn (typosquat/lookalike, ikke-registerkilde, endret install-skript, override/resolution eller alias, lockfil/workspace/.npmrc/pnpmfile), 2 = bruksfeil/kan ikke kjøre.",
   "Leser package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Ingen registeroppslag. Verdier fra .npmrc skrives aldri ut.",
-  "Innsjekkede node_modules-stier på head er AVVIST (exit 1).",
+  "Nye eller endrede .yarnrc* flagges; innsjekkede node_modules-stier på head er AVVIST (begge exit 1).",
   "Port i config/ci/gates.json (lokalt: pnpm ci:gates --only dependency-check; i CI: node ops/ci/run-gates.mjs --only dependency-check); kjører i GitHub Actions først når eieren slår Actions på."
 ].join("\n");
 
