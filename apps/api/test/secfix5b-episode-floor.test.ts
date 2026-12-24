@@ -207,6 +207,26 @@ describe("episoden får minst faktumets nivå", () => {
     expect(await episodeLevel(identity, usporbar)).toBe("special");
   });
 
+  it("«glem»-ytringen: episoden får det glemte faktumets nivå og går ikke til skyen; et ufarlig faktum hever ingenting", async () => {
+    const identity = await sessionFor("glem-ytring");
+    const said = "jeg tar Rosakapsel hver morgen";
+    await ingest(identity, said, [candidate("helse.medisin", said)]);
+    const forgetting = "glem det med Rosakapsel, det gjelder ikke lenger";
+    expect(itemSensitivity("personal", { subject: "", content: forgetting })).toBe("normal");
+    await ingest(identity, forgetting, [{ ...candidate("helse.medisin", said), op: "INVALIDATE" }]);
+    expect((await admin.query("SELECT status FROM memory_items WHERE tenant_id = $1 AND content = $2", [TENANT, said])).rows[0]).toEqual({ status: "invalidated" });
+    expect(await episodeLevel(identity, forgetting)).toBe("special");
+    const view = await cloudView(identity, "Rosakapsel");
+    expect(view).toMatchObject({ contextToCloud: false, searchToCloud: false });
+    expect(view.withheld).toBe(view.hits);
+
+    const plain = "jeg liker Sitrongele til frokost";
+    await ingest(identity, plain, [candidate("eieren.frokost", plain)]);
+    await ingest(identity, "glem det med Sitrongele", [{ ...candidate("eieren.frokost", plain), op: "INVALIDATE" }]);
+    expect((await admin.query("SELECT status FROM memory_items WHERE tenant_id = $1 AND content = $2", [TENANT, plain])).rows[0]).toEqual({ status: "invalidated" });
+    expect(await episodeLevel(identity, "glem det med Sitrongele")).toBe("normal");
+  });
+
   it("andre episoder i økten og i andre økter berøres ikke", async () => {
     const identity = await sessionFor("andre");
     const other = await sessionFor("andre-okt");

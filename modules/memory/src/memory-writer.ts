@@ -178,7 +178,7 @@ export class MemoryWriter {
       try {
         if (candidate.op === "INVALIDATE") {
           if (source.trust !== "untrusted") {
-            const out = await this.invalidateBySubject(identity, space, candidate.type, candidate.subject, "owner_negation");
+            const out = await this.invalidateBySubject(identity, space, candidate.type, candidate.subject, "owner_negation", utterance);
             if (out) outcomes.push(out);
           }
           continue;
@@ -268,7 +268,7 @@ export class MemoryWriter {
   }
 
   /** D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer det aktive minnet for (type, subject). Null når ingen finnes. */
-  async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string): Promise<ApplyOutcome | null> {
+  async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string } = {}): Promise<ApplyOutcome | null> {
     const row = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
       (await client.query(
         "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND status = 'active'",
@@ -276,7 +276,7 @@ export class MemoryWriter {
       )).rows[0] as { memory_item_id: string } | undefined
     );
     if (!row) return null;
-    return this.invalidate(identity, space, row.memory_item_id, reason);
+    return this.invalidate(identity, space, row.memory_item_id, reason, opts);
   }
 
   /**
@@ -583,10 +583,10 @@ export class MemoryWriter {
     return outcome;
   }
 
-  async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string): Promise<ApplyOutcome> {
+  async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string, opts: { utteranceEpisodeId?: string } = {}): Promise<ApplyOutcome> {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const existing = await client.query(
-        `SELECT version, subject, content, valid_from FROM memory_items
+        `SELECT version, subject, content, valid_from, sensitivity FROM memory_items
          WHERE memory_item_id = $1 AND status = 'active'`,
         [itemId]
       );
@@ -605,6 +605,11 @@ export class MemoryWriter {
         [itemId]
       );
       await writeAudit(client, identity, { type: "memory.invalidate", payload: { memory_item_id: itemId, reason } });
+      // WP-SECFIX5b: «glem»-ytringen gjengir det glemte; episoden av den får minst faktumets nivå (i samme transaksjon, under øktens episodelås).
+      if (opts.utteranceEpisodeId !== undefined) {
+        await this.lockEpisodeFloor(client, identity, space);
+        await this.raiseEpisodes(client, identity, space, [opts.utteranceEpisodeId], row.sensitivity);
+      }
       return { op: "INVALIDATE", memory_item_id: itemId } as const;
     });
   }
