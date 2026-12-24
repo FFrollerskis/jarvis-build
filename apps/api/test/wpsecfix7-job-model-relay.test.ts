@@ -213,12 +213,14 @@ describe("billetten", () => {
   };
   const open = (relay: JobModelRelay, who: Partial<IdentityContext> = {}) => relay.open({ task_id: "task-bare", identity: { ...identity, ...who } as IdentityContext, budget_ore: 1_000 });
 
-  it("kun eierens egen jobb (tenant OG person) bokføres som owner_task i Claude-kreditten", async () => {
+  it("kun eierens egen jobb (tenant OG person, uten delegering) bokføres som owner_task i Claude-kreditten", async () => {
     const { relay, jobs } = bareRelay();
     await open(relay);
     await open(relay, { person_id: "person-other" });
     await open(relay, { tenant_id: "tenant-other" });
-    expect(jobs.map((j) => j.budget_origin)).toEqual(["owner_task", undefined, undefined]);
+    // En delegat som handler på eierens vegne er ikke eieren (WP-SECFIX6 (C)): bakgrunnsbudsjett, ikke owner_task.
+    await open(relay, { delegation_id: "delegation-1" });
+    expect(jobs.map((j) => j.budget_origin)).toEqual(["owner_task", undefined, undefined, undefined]);
   });
 
   it("høyst 64 billetter samtidig; en lukket billett frigjør plassen", async () => {

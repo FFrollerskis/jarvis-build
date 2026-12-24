@@ -172,7 +172,8 @@ export class JobModelRelay implements CodingModelRelay {
     for (const [key, grant] of this.grants) if (grant.expiresAt <= this.now()) await this.closeGrant(key);
     if (this.grants.size >= JOB_MODEL_RELAY_MAX_TICKETS) throw new Error("job_model_relay_refused:ticket_capacity");
     const { identity } = input;
-    const ownerTask = identity.tenant_id === this.deps.owner.tenant_id && identity.person_id === this.deps.owner.person_id;
+    // En delegat som handler på eierens vegne er ikke eieren selv (WP-SECFIX6 (C)): den får bakgrunnsbudsjettet, aldri `owner_task`.
+    const ownerTask = identity.delegation_id === undefined && identity.tenant_id === this.deps.owner.tenant_id && identity.person_id === this.deps.owner.person_id;
     const job: JobRelayJob = {
       tenant_id: identity.tenant_id, task_id: input.task_id, session_id: identity.session_id, ...(ownerTask ? { budget_origin: "owner_task" as const } : {}),
       budget_ore: input.budget_ore, max_calls: this.deps.config.maxCalls, daily_cap_ore: this.deps.config.dailyCapOre
