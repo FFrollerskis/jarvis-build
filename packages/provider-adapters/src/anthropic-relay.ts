@@ -37,8 +37,10 @@ const IMAGE_TOKENS = 4_800;
  * Står i stedet for et base64-dokument (PDF). Leverandøren tar betalt per side, og sidetallet kan ikke utledes av størrelsen, så en liten fil kunne kostet mange ganger reservasjonen: innholdet sendes aldri videre.
  */
 const PDF_PLACEHOLDER = "[PDF utelatt: PDF-innhold sendes ikke gjennom modellreléet.]";
-/** Bildetypene leverandøren godtar. Alt annet (f.eks. en PDF merket som bilde) nektes, så ingen annen fil går videre som «bilde». */
-const IMAGE_MEDIA_TYPES: readonly string[] = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+/**
+ * Bildetypene leverandøren godtar, med base64-starten filformatet alltid har. Alt annet (f.eks. en PDF merket som bilde) nektes, så ingen annen fil går videre som «bilde».
+ */
+const IMAGE_PREFIXES: ReadonlyMap<string, string> = new Map([["image/jpeg", "/9j/"], ["image/png", "iVBORw0KGgo"], ["image/gif", "R0lGOD"], ["image/webp", "UklGR"]]);
 
 type Obj = Record<string, unknown>;
 class Refused extends Error {
@@ -65,12 +67,16 @@ function source(value: unknown, kind: "image" | "document", tally: Tally, depth:
   if (kind === "image" && type === "base64") {
     const data = str(value["data"], "source_not_allowed");
     const media = str(value["media_type"], "source_not_allowed");
-    if (!IMAGE_MEDIA_TYPES.includes(media)) return refuse("source_not_allowed");
+    const prefix = IMAGE_PREFIXES.get(media);
+    if (prefix === undefined || !data.startsWith(prefix)) return refuse("source_not_allowed");
     tally.media += IMAGE_TOKENS;
     tally.binaryChars += data.length;
     return { type, media_type: media, data };
   }
-  if (kind === "document" && type === "text") return { type, media_type: str(value["media_type"], "source_not_allowed"), data: str(value["data"], "source_not_allowed") };
+  if (kind === "document" && type === "text") {
+    if (value["media_type"] !== "text/plain") return refuse("source_not_allowed");
+    return { type, media_type: "text/plain", data: str(value["data"], "source_not_allowed") };
+  }
   if (kind === "document" && type === "content") {
     const content = value["content"];
     return { type, content: typeof content === "string" ? content : blocks(content, ["text", "image"], tally, depth + 1) };

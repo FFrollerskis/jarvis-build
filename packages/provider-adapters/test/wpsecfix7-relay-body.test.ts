@@ -72,9 +72,10 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
   });
 
   const plain = (): number => estimate([{ type: "text", text: "x" }]);
+  const PNG_DATA = `iVBORw0KGgo${"A".repeat(100_000)}`;
 
   it("anslaget teller bilder for seg, ikke som tekst", () => {
-    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_DATA } };
     const withImage = estimate([{ type: "text", text: "x" }, image]);
     // Bilder regnes med leverandørens tak (4 784 tokens i høy oppløsning), uansett hvor stor base64-strengen er.
     expect(withImage - plain()).toBeGreaterThanOrEqual(4_784);
@@ -97,7 +98,7 @@ describe("sanitizeRelayBody: det CLI-en sender går gjennom", () => {
   });
 
   it("base64-data trekkes fra bare én gang og bare når det er talt som media: et bilde pluss lang tekst teller begge", () => {
-    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(100_000) } };
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_DATA } };
     const text = { type: "text", text: "b".repeat(90_000) };
     expect(estimate([image, text]) - estimate([image])).toBeGreaterThanOrEqual(30_000);
     expect(estimate([image, text]) - estimate([text])).toBeLessThan(5_000);
@@ -166,10 +167,22 @@ describe("sanitizeRelayBody: nekter alt som lar leverandøren gjøre noe for job
     expect(reason(cliRequest({ messages: [{ role: "user", content: [block] }] }))).toBe("source_not_allowed");
   });
 
-  it.each(["image/jpeg", "image/png", "image/gif", "image/webp"])("bilder av typen %s går videre", (media) => {
-    const image = { type: "image", source: { type: "base64", media_type: media, data: "AAAA" } };
+  const STARTS: Record<string, string> = { "image/jpeg": "/9j/4AAQ", "image/png": "iVBORw0KGgoAAAA", "image/gif": "R0lGODlh", "image/webp": "UklGRgAA" };
+  it.each(Object.keys(STARTS))("bilder av typen %s går videre", (media) => {
+    const image = { type: "image", source: { type: "base64", media_type: media, data: STARTS[media] } };
     const value = clean(cliRequest({ messages: [{ role: "user", content: [image] }] }));
     expect((value.body["messages"] as Array<Record<string, unknown>>)[0]!["content"]).toStrictEqual([image]);
+  });
+
+  it.each(Object.keys(STARTS))("innhold som ikke starter som %s nektes", (media) => {
+    for (const data of ["JVBERi0xLjQ=", "AAAA", "", STARTS[media === "image/png" ? "image/gif" : "image/png"]!]) {
+      expect(reason(cliRequest({ messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: media, data } }] }] }))).toBe("source_not_allowed");
+    }
+  });
+
+  it.each(["application/pdf", "text/html", "text/plain; charset=utf-8", 1, undefined])("tekstdokument med media_type %s nektes: kun text/plain går videre", (media) => {
+    const document = { type: "document", source: { type: "text", media_type: media, data: "x" } };
+    expect(reason(cliRequest({ messages: [{ role: "user", content: [document] }] }))).toBe("source_not_allowed");
   });
 
   it.each(["server_tool_use", "web_search_tool_result", "mcp_tool_use", "container_upload", "search_result", "tool_reference"])("innholdsblokken %s nektes", (type) => {

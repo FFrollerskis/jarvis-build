@@ -347,7 +347,9 @@ describe("POST /v1/messages", () => {
     await call(r.port, messages(t.ticket)).catch(() => undefined);
     await t.close();
     expect(seen).toHaveLength(0);
-    expect((await audits(t.task))[0].payload).toMatchObject({ calls: 0, refused: {} });
+    const payload = (await audits(t.task))[0].payload as { calls: number; refused: object };
+    expect(payload.calls).toBe(0);
+    expect(payload.refused).toEqual({});
   });
 
   it("dagstaket fra JARVIS_TOOL_TURN_DAILY_CAP_ORE gjelder jobbens billett", async () => {
@@ -425,6 +427,21 @@ describe("POST /v1/messages", () => {
     expect((await pending).aborted).toBe(true);
     expect((await costRows(t.task)).length).toBe(1);
     expect((await audits(t.task))[0].payload).toMatchObject({ calls: 1, aborted: { client_gone: 1 } });
+  });
+
+  it("close() før leverandøren har svart: avbruddet telles én gang som avslag, og beløpet er det bokførte", async () => {
+    const r = await rig();
+    const t = await openTicket(r, 20_000);
+    respond = () => undefined;
+    const pending = call(r.port, messages(t.ticket)).catch(() => undefined);
+    await waitFor(() => seen.length === 1);
+    await t.close();
+    await pending;
+    const booked = (await costRows(t.task)).map((row) => Number(row["amount_ore"]));
+    expect(booked).toHaveLength(1);
+    const payload = (await audits(t.task))[0].payload as { calls: number; cost_ore: number; refused: object; aborted: object };
+    expect([payload.calls, payload.cost_ore]).toEqual([1, booked[0]]);
+    expect([payload.refused, payload.aborted]).toEqual([{ client_gone: 1 }, {}]);
   });
 
   it("klienten går: leverandørkallet avbrytes", async () => {

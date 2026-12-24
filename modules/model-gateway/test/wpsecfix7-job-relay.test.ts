@@ -307,6 +307,8 @@ describe("call: videresending", () => {
     // Kun 5 øre ble bokført for det første, så det tredje får nesten full utdata igjen mens det andre fortsatt er reservert.
     await drain(await send(r, j));
     expect(seen[2]!.body["max_tokens"]).toBeGreaterThan(30_000);
+    // Men ikke full utdata: det andre kallets reservasjon skal fortsatt telle mot jobbens budsjett.
+    expect(seen[2]!.body["max_tokens"]).toBeLessThan(32_000);
     release();
     await drain(await second);
     expect(seen).toHaveLength(3);

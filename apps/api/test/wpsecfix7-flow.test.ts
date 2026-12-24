@@ -335,7 +335,10 @@ describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-pr
     expect(Number(costs[0]?.amount_ore)).toBeGreaterThan(0);
     const rows = await audit(contract.task_id);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ tenant_id: TENANT, person_id: PERSON, payload: { model: "claude-sonnet-5-5", budget_ore: 1_000, calls: 1, refused: {}, aborted: {} } });
+    expect(rows[0]).toMatchObject({ tenant_id: TENANT, person_id: PERSON, payload: { model: "claude-sonnet-5-5", budget_ore: 1_000, calls: 1 } });
+    // Egne påstander: et tomt objekt i toMatchObject ville godtatt hva som helst.
+    const settled = rows[0]?.payload as { refused: object; aborted: object };
+    expect([settled.refused, settled.aborted]).toEqual([{}, {}]);
 
     // Grenen er publisert av vertstjenesten med agentens endring.
     const origin = harness.origins[REPO].dir as string;
@@ -430,8 +433,9 @@ describe("WP-SECFIX7 hele flyten: worker-main.ts med reléet på, ekte egress-pr
     const rows = await audit(contract.task_id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.payload).toMatchObject({ calls: 1, cost_ore: costs[0]!.amount_ore });
-    // Kom signalet før reléet hadde fått svarhodene, står avbruddet som avslag i stedet for brutt strøm. Bokført og revidert er det uansett.
-    expect({ ...(rows[0]?.payload as { aborted: object }).aborted, ...(rows[0]?.payload as { refused: object }).refused }).toEqual({ client_gone: 1 });
+    // Kom signalet før reléet hadde fått svarhodene, står avbruddet som avslag i stedet for brutt strøm. Bokført og revidert er det uansett - nøyaktig ett sted.
+    const { aborted, refused } = rows[0]?.payload as { aborted: object; refused: object };
+    expect([aborted, refused].filter((counts) => Object.keys(counts).length > 0)).toEqual([{ client_gone: 1 }]);
   }, 200_000);
 
   // SIST i filen: den bytter ut worker, vertstjeneste og proxy.

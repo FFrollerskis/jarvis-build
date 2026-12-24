@@ -39,7 +39,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
    `docker-compose.model-relay.yml` publiserer porten KUN på vertens `127.0.0.1` (andre containere i compose-nettet kan nå porten; uten billett får de 401). Uten linjen `job_model_relay_listening` (port og modell) er reléet IKKE på.
 6. Kjør én kodejobb og se at den fullføres, at `coding.model_relay` står i revisjonsloggen og at `cost_events` har rader med jobb-id-en.
 
-**Senere oppdateringer:** bruk alle override-filene du ellers bruker, pluss disse to (`docker-compose.job-runner.yml` og `docker-compose.model-relay.yml`), i hver `up`-kommando, også i oppdateringsprosedyrene for NAS-en (f.eks. `NAS_UPDATE_HF1_HF2.md`, som ikke nevner disse to). Ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
+**Senere oppdateringer:** bruk alle override-filene du ellers bruker, pluss disse to (`docker-compose.job-runner.yml` og `docker-compose.model-relay.yml`), i hver `up`-kommando, også i oppdateringsprosedyrene for NAS-en (f.eks. `NAS_UPDATE_HF1_HF2.md`, som ikke har dem i `up`-kommandoene). Ellers faller porten eller runner-koblingen bort og kodejobber feiler lukket. Endrer en `git pull` `ops/job-runner/` eller `infra/job-runner/`, gjentas steg 1 og 4.
 
 **Halvveis-tilstander:**
 
@@ -68,7 +68,7 @@ Forutsetning: vertsrunneren og egress-proxyen er installert og virker (`JOB_RUNN
 | Maks kall per jobb (standard 40) og maks 4 samtidige | `job_call_limit`, `too_many_in_flight` | |
 | Månedsnivå, Claude-kreditten (`JARVIS_CLAUDE_BUDGET_USD`), ratebegrensning 60/min (DELT med resten av gatewayen; kun kall som sendes videre teller) | `budget_hard_blocked`, `budget_needs_approval`, `claude_budget_closed`, `rate_limited` | |
 | Stopp av worker (`docker stop`, ny utrulling) | pågående kall avbrytes og bokføres med reservasjonen, revisjonsraden skrives, ingen nye jobber claimes, og prosessen er ute innen dockers frist. Kodejobben som ble avbrutt ender som feilet (kodejobber gjenopptas ikke) | hardt drap (SIGKILL, strømbrudd): pågående kall blir ikke bokført |
-| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); bilder kun som jpeg, png, gif eller webp; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
+| Jobbens kropp | kun felt fra en tillatelsesliste; serververktøy (web_search m.fl.), fjernkilder (URL-bilder/-dokumenter), `count_tokens` og andre stier nektes; base64-dokumenter (PDF) byttes med en kort tekst og sendes ikke (§6); bilder kun som jpeg, png, gif eller webp, og innholdet må starte slik formatet gjør; tekstdokumenter kun som `text/plain`; maks 8 MiB | det agenten sender som TEKST til modellen (repo-innhold) går til leverandøren: det er selve jobben |
 
 ## 4. Feilkoder
 
