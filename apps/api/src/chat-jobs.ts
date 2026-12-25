@@ -328,8 +328,10 @@ export class ChatJobs {
       }
       if (this.options.notify) {
         // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En begrenset jobb (opphav, resultat eller tekst) varsles derfor uten innhold; leveringen ligger i chatten.
-        const notice = isRestrictedDelivery(row) ? restrictedDeliveryNotice(row.status, sessionId !== undefined) : clipUtf16Safe(text, 900);
-        await this.options.notify(notice).catch((error: unknown) =>
+        const sent = isRestrictedDelivery(row)
+          ? this.options.notify(restrictedDeliveryNotice(row.status, sessionId !== undefined))
+          : this.options.notify(clipUtf16Safe(text, 900));
+        await sent.catch((error: unknown) =>
           this.options.log?.({ msg: "chat_job_notify_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) })
         );
       }
