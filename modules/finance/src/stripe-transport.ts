@@ -60,7 +60,7 @@ const BASE_BACKOFF_MS = 500;
 import { toOreInteger } from "./ore.ts";
 
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
-import { classifyProviderFailure, keepUnresolvedAttempt } from "./submit-guard.ts";
+import { classifyProviderFailure } from "./submit-guard.ts";
 import { ProviderResponseInvalidError, expectArray, expectCurrency, expectId, expectMinorUnits, expectRecord, expectStatus, optionalId, optionalStatus, optionalText, readJsonBody, type ResponseContext } from "./provider-response.ts";
 
 import { clipRedacted } from "@jarvis/core";
@@ -165,7 +165,7 @@ export class StripeTransport {
 
   private async request(ctx: ResponseContext, method: string, path: string, form?: Record<string, string | number | boolean | Record<string, string | boolean> | undefined>, idempotencyKey?: string): Promise<unknown> {
     let lastError: StripeApiError | null = null;
-    let unresolved: unknown; // WP-FINFIX1: et tidligere forsøk uten entydig svar (se `keepUnresolvedAttempt`)
+    let unresolved: unknown; // WP-FINFIX1: et forsøk uten entydig svar (5xx/408/409) overstyres aldri av feilen fra et senere forsøk i samme kall
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         // WP-FIN2 (K2): `financeFetch` kaller `throwIfAborted()` FØR forespørselen og setter taket sammen med gatewayens kallsignal.
@@ -188,10 +188,10 @@ export class StripeTransport {
         const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
         lastError = new StripeApiError(`stripe_api_failed_${response.status}:${summary}`, response.status, retryable, errorType);
         if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
-        if (classifyProviderFailure(lastError) === "unknown") unresolved = lastError;
+        if (classifyProviderFailure(lastError) === "unknown") unresolved ??= lastError;
         await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
       } catch (err) {
-        throw keepUnresolvedAttempt(unresolved, err);
+        throw unresolved ?? err;
       }
     }
     throw lastError ?? new StripeApiError("stripe_api_failed_unknown", 0, false, null);

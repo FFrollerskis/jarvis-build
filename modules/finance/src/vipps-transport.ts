@@ -80,7 +80,7 @@ import { clipRedacted } from "@jarvis/core";
 import { toOreInteger } from "./ore.ts";
 
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
-import { classifyProviderFailure, keepUnresolvedAttempt } from "./submit-guard.ts";
+import { classifyProviderFailure } from "./submit-guard.ts";
 import {
   ProviderResponseInvalidError, acknowledgedFrom, expectAccessToken, expectCurrency, expectId, expectMinorUnits, expectRecord, expectStatus, optionalRecord, optionalStatus, readJsonBody, type ResponseContext
 } from "./provider-response.ts";
@@ -239,7 +239,7 @@ export class VippsTransport implements VippsPaymentWriter {
 
   private async request(ctx: ResponseContext, method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<unknown> {
     let lastError: VippsApiError | null = null;
-    let unresolved: unknown; // WP-FINFIX1: et tidligere forsøk uten entydig svar (se `keepUnresolvedAttempt`); gjelder også en token-feil i et senere forsøk
+    let unresolved: unknown; // WP-FINFIX1: et forsøk uten entydig svar (5xx/408/409) overstyres aldri av feilen fra et senere forsøk i samme kall (heller ikke en token-feil)
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         const accessToken = await this.getAccessToken();
@@ -262,10 +262,10 @@ export class VippsTransport implements VippsPaymentWriter {
         const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
         lastError = new VippsApiError(`vipps_api_failed_${response.status}:${classifyVippsErrorBody(rawBody)}`, response.status, retryable);
         if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
-        if (classifyProviderFailure(lastError) === "unknown") unresolved = lastError;
+        if (classifyProviderFailure(lastError) === "unknown") unresolved ??= lastError;
         await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
       } catch (err) {
-        throw keepUnresolvedAttempt(unresolved, err);
+        throw unresolved ?? err;
       }
     }
     throw lastError ?? new VippsApiError("vipps_api_failed_unknown", 0, false);

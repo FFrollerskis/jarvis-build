@@ -1043,7 +1043,7 @@ export class FinanceService {
       //    slik nøkkel -> intensjonen STÅR IGJEN som `submitted` (aldri en blind ny postering). I begge tilfeller flagges `SUBMIT_OUTCOME_UNKNOWN` (synlig i
       //    open loops/avstemming) og feilen kastes som `outcome_unknown:` slik at ToolGateway lagrer den som `unverified` i stedet for en retry-bar feil.
       const authorizationPending = err instanceof AmbiguousProviderResponseError;
-      const rejected = !authorizationPending && classifyProviderFailure(err) === "not_executed";
+      const rejected = classifyProviderFailure(err) === "not_executed";
       if (rejected && !priorAttempt) {
         await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
           // `submitted_at = first_submit_attempt_at`: kun så lenge ingen senere kall har overtatt reservasjonen.

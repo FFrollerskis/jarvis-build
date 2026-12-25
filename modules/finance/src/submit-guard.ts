@@ -106,14 +106,6 @@ export function classifyProviderFailure(err: unknown): ProviderFailureClass {
   return "unknown";
 }
 
-/**
- * WP-FINFIX1: transportenes egne nye forsøk i SAMME kall. En senere entydig avvisning (429/4xx/ingen forbindelse) opphever aldri et tidligere forsøk uten entydig svar (5xx/408/409/brudd):
- * kallet kastes da som det tidligere, ubesvarte forsøket.
- */
-export function keepUnresolvedAttempt(earlier: unknown, latest: unknown): unknown {
-  return earlier !== undefined && classifyProviderFailure(latest) === "not_executed" ? earlier : latest;
-}
-
 /** Tabellene som har en reservasjonsfase (`submitted` før leverandørkallet) - hvitliste, aldri en streng fra utsiden i SQL. */
 export type SubmitTable = "payment_intents" | "stripe_refunds" | "vipps_captures" | "vipps_refunds";
 export const SUBMIT_TABLE_KEYS: Readonly<Record<SubmitTable, string>> = {
