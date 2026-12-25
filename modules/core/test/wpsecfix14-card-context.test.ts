@@ -251,11 +251,13 @@ describe("kortnummer på linjer med andre tall", () => {
     ["2026-4821 ", ` 1230 1500 2000 ${CODE}`, []],
     ["1001 1002 1003 1004 1005 ", " 1230 1500", []],
     ["47 91 23 45 67 1001 1002 1003 ", " 1500 1600", []],
+    // Seks korte tall foran er ikke nok til å være en liste.
+    ["11 22 33 44 55 66 1001 1002 ", " 1500 1600", []],
     // Mange korte tall foran (som i en portliste), men ikke firesifrede tall tett på begge sider.
-    ["11 22 33 44 55 66 1001 ", " 1500 1600", []],
-    ["11 22 33 44 55 66 1001 1002 12 ", " 1500 1600", []],
-    ["11 22 33 44 55 66 1001 1002 ", " 150 1600", []],
-    ["11 22 33 44 55 66 1001 1002 ", ", 1500 1600", []],
+    ["11 22 33 44 55 66 77 1001 ", " 1500 1600", []],
+    ["11 22 33 44 55 66 77 1001 1002 12 ", " 1500 1600", []],
+    ["11 22 33 44 55 66 77 7001 7002 ", " 150 1600", []],
+    ["11 22 33 44 55 66 77 1001 1002 1003 ", ", 1500 1600", []],
     ["11 22 33 44 55 66 77 88 1001 ", " 1500 1600", []]
   ];
   const sinks = (text: string): string[] => [scanForSecrets(text).text, redactForLog(text), redactLogText(text), JSON.stringify(scanStructuredForSecrets({ linje: text }).value)];
@@ -285,14 +287,14 @@ describe("kortnummer på linjer med andre tall", () => {
 
   it("andre grupperinger enn fire og fire midt i en lang rekke", () => {
     for (const card of [group(8, 8), group(4, 4, 8), group(4, 12), CARDS[3]![1]]) {
-      for (const text of [`0047 9123 4567 ${card} 1230 1500 2000`, `11 22 33 44 55 66 1001 1002 ${card} 1500 1600`]) {
+      for (const text of [`0047 9123 4567 ${card} 1230 1500 2000`, `11 22 33 44 55 66 77 1001 1002 ${card} 1500 1600`]) {
         for (const out of sinks(text)) expectGone(out, card, text);
       }
     }
   });
 
   it("en portliste med små tall mellom de store står uendret", () => {
-    const text = "for port in 22 53 80 111 139 25 3306 4001 5000 5001 5432 8080 9999; do";
+    const text = "for port in 22 53 80 111 139 443 25 3306 4001 5000 5001 5432 8080 9999; do";
     expect(scanForSecrets(text).text).toBe(text);
   });
 });

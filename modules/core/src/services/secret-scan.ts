@@ -872,7 +872,7 @@ const ROW_LEAD_DIGITS = 6;
 const ROW_TAIL_DIGITS = 10;
 const ROW_TAIL_GROUPS = 3;
 /** Så mange tall på høyst tre sifre må stå foran et utsnitt før det regnes som en del av en blandet liste (porter o.l.). En rekke av bare firesifrede tall kan ikke skilles fra et kort. */
-const LIST_SHORT_BEFORE = 6;
+const LIST_SHORT_BEFORE = 7;
 
 /** Grupperinger utover `CARD_WRITTEN` som et kort også kan skrives i (8-8, 4-12, 4-4-8, 6-10, 6-13, 10-6, 4-6-6). */
 const CARD_GROUPED = /^(?:\d{8}[ -]\d{8}|\d{4}[ -]\d{12}|\d{4}[ -]\d{4}[ -]\d{8}|\d{6}[ -](?:\d{10}|\d{13})|\d{10}[ -]\d{6}|\d{4}[ -]\d{6}[ -]\d{6})$/;
