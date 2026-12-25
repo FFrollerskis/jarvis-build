@@ -55,7 +55,13 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
   ["kort og lange rekker usynlige tegn", (n) => `4111111111111111 ${repeatedTo(`123${String.fromCodePoint(0x2060).repeat(190)}`, n)}`],
   ["magnetstripespor uten slutt", (n) => repeatedTo("B4111111111111111^NAVN^", n)],
   ["mange cvv-merkelapper", (n) => repeatedTo("cvv 987 og litt tekst imellom ", n)],
-  ["cvv uten siffer", (n) => repeatedTo(`cvv${" ".repeat(20)}`, n)]
+  ["cvv uten siffer", (n) => repeatedTo(`cvv${" ".repeat(20)}`, n)],
+  // Lange rekker av skilletegn i en verdi etter et nøkkelnavn (verdien trimmes bakfra).
+  ...[";", ",", ".", ")"].flatMap((mark): ReadonlyArray<[string, (n: number) => string, number]> => [
+    [`skilletegnsrekke ${mark} etter øktnøkkel`, (n) => J("SESSION_", "KEY=", repeatedTo(mark, n, "a")), 40_000],
+    [`skilletegnsrekke ${mark} etter krypteringsnøkkel`, (n) => J("encryption_", "key: ", repeatedTo(mark, n, "a")), 40_000],
+    [`skilletegnsrekke ${mark} etter miljønavn`, (n) => J("A_", "KEY_X=", repeatedTo(mark, n, "a")), 40_000]
+  ])
 ];
 
 describe("skanningen vokser lineært for de nye formene", () => {

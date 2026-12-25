@@ -172,7 +172,11 @@ const ENV_KEY_TAIL = new RegExp(`(?<=[A-Z0-9])(?<!GIT_CONFIG)_KEY_(?!(?:[A-Z0-9]
 /** Plassholdere (`${KEY}`, `<din nøkkel>`, `xxxxxx`) og typenavn i kode (`signingKey: string`) er ingen verdi; skilletegn bak teller ikke. */
 const TYPE_NAME = /^(?:string|number|boolean|object|unknown|undefined|Buffer|KeyObject|CryptoKey|Uint8Array)(?:\[\])?$/;
 const noValue = (m: RegExpExecArray): boolean => {
-  const value = (m[1] as string).replace(/[;,.)]+$/, "");
+  const raw = m[1] as string;
+  // Skilletegnene i slutten tas bakfra: et `[…]+$`-uttrykk ville prøvd fra hver posisjon i en lang rekke (kvadratisk).
+  let end = raw.length;
+  while (end > 0 && ";,.)".includes(raw.charAt(end - 1))) end -= 1;
+  const value = raw.slice(0, end);
   return PLACEHOLDER.test(value) || TYPE_NAME.test(value);
 };
 
