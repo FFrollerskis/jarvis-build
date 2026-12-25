@@ -153,8 +153,22 @@ const BUILDING_DEFECT =
  * Hele uttrykket forbrukes (også «sopp i kjelleren» og «asbestholdig puss»), så kroppssjekken etterpå ser det som kommer etter («… i lungene»).
  */
 const TECHNICAL_DEFECT = `(?:(?:(?:skrive|taste|trykk|stave|regne|syntaks|logikk|maskin|motor)-?feil(?:en|a|ene|ane)?|${DEFECT_PREFIX}-?(?:${DEFECT_NOUN}|${ROT})|${ROT}|${SPECIFIC_DEFECT})(?![a-zæøå])|${BUILDING_DEFECT}|sopp\\s+i\\s+(?:kjelleren|veggen|taket|huset|bygget|badet|loftet|gulvet|grunnmuren|boligen|leiligheten))`;
+/** Sener, leddbånd, brusk og ledd. */
+const SINEWS_AND_JOINTS =
+  "sene(?:n|ne)?|sena|senane|akilles[a-zæøå]*|leddb(?:å|a)nd(?:et|ene|a)?|brusk(?:en)?|menisk(?:en|er|ene|ar|ane)?|korsb(?:å|a)nd(?:et|ene)?|(?:kne|hofte|skulder|ankel|hånd|finger|kjeve)ledd(?:et|ene|a)?";
+/** Skjelett og lemmer utover de faste kroppsdelene. */
+const MORE_BONES = "kneskål(?:a|en|ene)?|skulderblad(?:et|a|ene)?|(?:hæl|hale|kjeve)bein[a-zæøå]*|hæl(?:en|ene)?|lysk(?:en|a)|(?:under|over)arm(?:en|ene)?";
+/** Organer, kjertler og store blodårer. */
+const MORE_ORGANS =
+  "prostata[a-zæøå]*|bukspyttkjertel(?:en)?|hypofys(?:e|en)|eggleder[a-zæøå]*|livmorhals(?:en)?|bekken(?:bunn|gulv)(?:en|et)?|luftrøret|gallevei[a-zæøå]*|binyre[a-zæøå]*|(?:hoved|hovud)?pulsår(?:a|en|ene|ane)|aorta[a-zæøå]*";
+/** Arvestoff og prøver. */
+const GENES_AND_SAMPLES = "kromosom[a-zæøå0-9]*|brca[a-z0-9-]*|(?:celle|sæd|urin|avførings)prøv[a-zæøå]*|mammograf?[a-zæøå]*|ultralyden";
+/** Rus, psyke og kroppslige funksjoner. */
+const SUBSTANCES_AND_FUNCTIONS = "alkohol(?:en)?|rus(?:en)?|potens(?:en)?|ereksjon(?:en)?|fruktbarhet(?:en)?|sexlyst(?:en)?|matlyst(?:en)?|humøret|vannlating(?:en|a)?|avføring(?:en|a)?";
+/** Virvelnivåer uten ordet «disk» («L4-L5», «nivå L4») og mellomvirvelskiver. */
+const SPINE_LEVELS = "(?:l|c|s|th)\\d{1,2}\\s?[-/]\\s?(?:l|c|s|th)?\\d{1,2}|mellomvirvelskive[a-zæøå]*|nivå\\s+(?:l|c|s|th)\\d{1,2}";
 /** Kroppsdeler, organer, funksjoner og undersøkelser. Brukes bare av byggfeil-unntaket, så et treff kan kun føre til at setningen LÅSES. Nummererte «MR 42»/«MR-42» er en merge request; «MR-en» kan være en undersøkelse. */
-const HEALTH_SITE = `(?:${SURGERY_BODY}|hjerte[a-zæøå]*|hjart[a-zæøå]*|hjerne[a-zæøå]*|(?:hode|hovud)skall[a-zæøå]*|dna|arvestoff[a-zæøå]*|gen(?:et|ene)|(?:tynn|tykk)tarm[a-zæøå]*|jeks(?:el|l)[a-zæøå]*|mellomøre[a-zæøå]*|indre\\s+øre[a-zæøå]*|lung(?:e[a-zæøå]*|a(?:ne)?)|levra|nyr(?:e[a-zæøå]*|a(?:ne)?)|tarm[a-zæøå]*|blodet|blodåre[a-zæøå]*|blodomløpet|ribbein[a-zæøå]*|kragebein[a-zæøå]*|skallen|tann(?:a|en)?|tenner|tennene|leggen|lårbein[a-zæøå]*|synet|hørselen|høyrs(?:el|l)[a-zæøå]*|hukommelsen|hugsen|korttidsminnet|langtidsminnet|minnet|konsentrasjonen|balansen|pusten|søvnen|svevnen|språket|fordøyelsen|fordøyinga|sirkulasjonen|immun[a-zæøå]*|nerv(?:e|a)[a-zæøå]*|musk(?:el|le|la)[a-zæøå]*|muskul[a-zæøå]*|ledd(?:et|ene|a)?|aksl(?:a|ar|ane|ene)|ryggrad(?:en|a)|ryggsøylen|ryggmargen|øyelokk(?:et|ene)?|øyr(?:a|et|o|e)|augo|auge|hornhinnen|netthinnen|hud(?:en|a)|klaff(?:en|ene)?|hender|handen|hånden|fingrene|brysta|hoftane|tær(?:ne|na)|tåa|albue[a-zæøå]*|ankl(?:er|ene|ane)|skuldr(?:ene|ane)|lår(?:ene|ane)?|legg(?:ene|ane)|tunga|tungen|munnen|strupen|bihulene|mandl(?:ene|ane)|spiserøret|stemmebånd(?:et|ene)?|lymfe[a-zæøå]*|skjelett[a-zæøå]*|fordøyelses[a-zæøå]*|tårekanal[a-zæøå]*|pacemaker[a-zæøå]*|protese[a-zæøå]*|implantat[a-zæøå]*|høreapparat[a-zæøå]*|kateter[a-zæøå]*|stent(?:en|er|ene|ane|ar)?|milten|eggstokk(?:ene|ane)|testikl(?:ene|ane)|blæra|blæren|urin(?:veiene|vegane)|hormon[a-zæøå]*|underlivet|endetarm[a-zæøå]*|skjold(?:brusk)?kjert(?:el|l)[a-zæøå]*|korsryggen|ryggvirv[a-zæøå]*|nakkevirv[a-zæøå]*|tannkjøtt?et|disk(?:en)?\\s+(?:l|c|s|th)\\d{1,2}|leverfunksjon[a-zæøå]*|fødselen|kroppen|operasjonen|slaget|ekg(?:-en)?|eeg(?:-en)?|ct|mr(?!\\s{0,3}[#-]?\\d))`;
+const HEALTH_SITE = `(?:${SURGERY_BODY}|hjerte[a-zæøå]*|hjart[a-zæøå]*|hjerne[a-zæøå]*|(?:hode|hovud)skall[a-zæøå]*|dna|arvestoff[a-zæøå]*|gen(?:et|ene)|(?:tynn|tykk)tarm[a-zæøå]*|jeks(?:el|l)[a-zæøå]*|mellomøre[a-zæøå]*|indre\\s+øre[a-zæøå]*|lung(?:e[a-zæøå]*|a(?:ne)?)|levra|nyr(?:e[a-zæøå]*|a(?:ne)?)|tarm[a-zæøå]*|blodet|blodåre[a-zæøå]*|blodomløpet|ribbein[a-zæøå]*|kragebein[a-zæøå]*|skallen|tann(?:a|en)?|tenner|tennene|leggen|lårbein[a-zæøå]*|synet|hørselen|høyrs(?:el|l)[a-zæøå]*|hukommelsen|hugsen|korttidsminnet|langtidsminnet|minnet|konsentrasjonen|balansen|pusten|søvnen|svevnen|språket|fordøyelsen|fordøyinga|sirkulasjonen|immun[a-zæøå]*|nerv(?:e|a)[a-zæøå]*|musk(?:el|le|la)[a-zæøå]*|muskul[a-zæøå]*|ledd(?:et|ene|a)?|aksl(?:a|ar|ane|ene)|ryggrad(?:en|a)|ryggsøylen|ryggmargen|øyelokk(?:et|ene)?|øyr(?:a|et|o|e)|augo|auge|hornhinnen|netthinnen|hud(?:en|a)|klaff(?:en|ene)?|hender|handen|hånden|fingrene|brysta|hoftane|tær(?:ne|na)|tåa|albue[a-zæøå]*|ankl(?:er|ene|ane)|skuldr(?:ene|ane)|lår(?:ene|ane)?|legg(?:ene|ane)|tunga|tungen|munnen|strupen|bihulene|mandl(?:ene|ane)|spiserøret|stemmebånd(?:et|ene)?|lymfe[a-zæøå]*|skjelett[a-zæøå]*|fordøyelses[a-zæøå]*|tårekanal[a-zæøå]*|pacemaker[a-zæøå]*|protese[a-zæøå]*|implantat[a-zæøå]*|høreapparat[a-zæøå]*|kateter[a-zæøå]*|stent(?:en|er|ene|ane|ar)?|milten|eggstokk(?:ene|ane)|testikl(?:ene|ane)|blæra|blæren|urin(?:veiene|vegane)|hormon[a-zæøå]*|underlivet|endetarm[a-zæøå]*|skjold(?:brusk)?kjert(?:el|l)[a-zæøå]*|korsryggen|ryggvirv[a-zæøå]*|nakkevirv[a-zæøå]*|tannkjøtt?et|disk(?:en)?\\s+(?:l|c|s|th)\\d{1,2}|leverfunksjon[a-zæøå]*|${SINEWS_AND_JOINTS}|${MORE_BONES}|${MORE_ORGANS}|${GENES_AND_SAMPLES}|${SUBSTANCES_AND_FUNCTIONS}|${SPINE_LEVELS}|fødselen|kroppen|operasjonen|slaget|ekg(?:-en)?|eeg(?:-en)?|ct|mr(?!\\s{0,3}[#-]?\\d))`;
 /** Kroppsdeler som også kan stå ubestemt («venstre arm», «begge øyne»). «side» teller bare med en retning («side 4» er en side i et dokument). */
 const LIMB = "(?:arm(?:en|er|ene|ane)?|bein|fot|føtter|hånd|hand|øye|øyne|øret?|ører|knær|skuldre|hofter|legger)";
 const SIDE = "(?:begge|båe|venstre|vinstre|høyre|høgre|nedre|øvre|det\\s+ei?ne|den\\s+ei?ne)";
@@ -164,11 +178,11 @@ const ACTIVITY = "(?:gå|stå|sov[ea]|husk[ea]|hugs[ea]|snakk[ea]|svelgj?[ea]|se
 /** Ubestemte former av funksjoner, etter eier eller alene («mitt syn», «problemer med pust»). */
 const FUNCTION_WORD = "(?:syn|hørsel|hukommelse|korttidsminne|langtidsminne|balanse|pust|søvn|talen)";
 // «(?=\S)» etter `\s+`: uten den prøves hele den lange alternativlisten for hvert tomrom ved backtracking.
-const NOT_IN_THE_BODY = `(?!\\s+(?=\\S)(?:med\\s+å\\s+(?=\\S)${ACTIVITY}|(?:i|på|med|ved|rundt|kring|under|bak|attom|over|mellom|imellom|inni|innanfor|fra|frå|nær|etter)\\s+(?=\\S)${SITE_ARTICLE}(?:(?:${SIDE}\\s+(?=\\S))?(?:${HEALTH_SITE}|${LIMB}|${FUNCTION_WORD})|${SIDE}\\s+(?=\\S)(?:side|sida|siden)))(?![a-zæøå])(?!\\s+av\\s))`;
+const NOT_IN_THE_BODY = `(?!\\s+(?=\\S)(?:med\\s+å\\s+(?=\\S)${ACTIVITY}|(?:i|på|med|ved|rundt|kring|omkring|under|bak|attom|over|mellom|imellom|inni|inne\\s+i|innanfor|utenfor|utanfor|gjennom|langs|(?:nederst|øverst)\\s+i|innvendig\\s+i|fra|frå|nær|etter)\\s+(?=\\S)${SITE_ARTICLE}(?:(?:${SIDE}\\s+(?=\\S))?(?:${HEALTH_SITE}|${LIMB}|${FUNCTION_WORD})|${SIDE}\\s+(?=\\S)(?:side|sida|siden|ankel|h(?:å|a)ndledd|finger|tommel|stortå|tå|legg|kjeve|lyske|aksel)))(?![a-zæøå])(?!\\s+av\\s))`;
 /** Gjenstander for «skade på …» («båtbeinet» og «diskusen» er helse). Vindu, gulv, motor og grunnmur bare i bestemt form («motor cortex», «gulv og vegger i bekkenet»). En kroppsdel etter («skade på gulvet i underlivet») opphever unntaket. */
 const DAMAGED_THING = "(?:(?:bil|tak|hus|vegg|bygg|leilighet|telefon|skjerm|båt|disk|utstyr)(?:en|et|a|ene|er|ar|ane)?|(?:vindu|gulv)(?:et|ene)|(?:motor|grunnmur)(?:en|ene|ane)|(?:bil|front|side|bak)?rut(?:a|e|en|er|ene|ar|ane))";
-/** En nivåbetegnelse rett etter («disk L4-L5», «disken i C5») er en virvelskive i ryggen, ikke en datadisk. */
-const NOT_A_VERTEBRA = "(?!\\s+(?:(?:i|på|ved|mellom)\\s+)?(?:l|c|s|th)\\d)";
+/** En nivåbetegnelse rett etter, også i parentes («disk L4-L5», «disken i C5», «disk (L4)»), er en virvelskive i ryggen, ikke en datadisk. */
+const NOT_A_VERTEBRA = "(?!\\s+\\(?(?:(?:i|på|ved|mellom)\\s+)?(?:l|c|s|th)\\d)";
 /** Bestemte former av ting som kan ha en feil eller skade: «at …» åpnes bare når leddsetningen nevner en av dem. */
 const BUILT_THING =
   "(?:koden|kodebasen|systemet|hovedsystemet|serveren|databasen|programmet|appen|applikasjonen|løsningen|nettsiden|skriptet|anlegget|taket|veggen|huset|bygget|bygningen|gulvet|vinduet|kjelleren|loftet|badet|grunnmuren|boligen|leiligheten|røret|rørene|bilen|motoren|pipa|pipen|terrassen|garasjen|fasaden|vaskerommet|kjøkkenet|sikringsskapet)";
@@ -349,21 +363,21 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:(?:my|our|his|her|car|home|bank)\\s+loans?|(?:took|take|taken|taking)\\s+(?:out\\s+)?a\\s+loan)${E}`),
   // etterslep og manglende betaling («behind on the payments API» og «betalingsløsningen» er programvare; bare på samme linje, ellers kunne neste linje skjule utsagnet)
   rx(
-    `${B}(?:behind\\s+(?:on|with)|can(?:not|'t|’t)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
+    `${B}(?:behind\\s+(?:on|with)|(?:can(?:not|'t|’t)|struggling\\s+to|unable\\s+to)\\s+(?:pay|afford)|can(?:not|'t|’t)\\s+make)\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
   ),
   rx(`${B}(?:jeg|eg|vi|me)\\s+(?:klarer|greier|klarar|klarte|greide|greidde)\\s+(?:ikke|ikkje)\\s+(?:å\\s+)?betal[ea]`),
   rx(
     `${B}(?:jeg|eg|vi|me)\\s+(?:kan|får)\\s+(?:ikke|ikkje)\\s+betal[eat]\\s+(?:(?:for|inn)\\s+)?(?:(?:alle|noen)\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)(?:en|ene|a|er|ar|ane)?|strøm(?:men|regning[a-zæøå]*)?|termin(?:en|ar|ane|ene)?|skatt(?:en)?)${E}`
   ),
-  rx(`${B}(?:ikke|ikkje)\\s+råd\\s+til\\s+(?:å\\s+betal[ea]\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)[a-zæøå]*|strøm(?:men|regning[a-zæøå]*)?|mat(?:en)?)${E}`),
+  rx(`${B}(?:ikke|ikkje)\\s+(?:råd|penger|pengar)\\s+til\\s+(?:å\\s+betal[ea]\\s+)?(?:${RENT}[a-zæøå]*|(?:regning|rekning)[a-zæøå]*|strøm(?:men|regning[a-zæøå]*)?|mat(?:en)?)${E}`),
   rx(
-    `${B}ligg(?:er)?\\s+(?:etter|på\\s+etterskudd)\\s+med\\s+(?:(?:alle|noen|nokre|de)\\s+)?(?:${RENT}n?|(?:betaling|regning|rekning)(?:en|a|ane|ene|er|ar)?|(?:regnings|reknings)(?:bunk|haug)[a-zæøå]*|betalings(?:plan|frist|avtale)[a-zæøå]*|betalingsforplikt(?:else|ing)[a-zæøå]*)${E}`
+    `${B}(?:ligg(?:er)?|heng(?:er)?|er)\\s+(?:(?:litt|langt|godt|veldig|ganske|skikkelig|helt|fortsatt|så)\\s+){0,3}(?:etter|bakpå|bak|på\\s+etterskudd)\\s+med\\s+(?:(?:alle|noen|nokre|flere|fleire|mange|de|en\\s+del|ein\\s+del)\\s+)?(?:${RENT}n?|(?:strøm|mobil|telefon)(?:regning|rekning)[a-zæøå]*|nedbetaling(?:en|a)?|leia|leien|(?:betaling|regning|rekning)(?:en|a|ane|ene|er|ar)?|(?:regnings|reknings)(?:bunk|haug)[a-zæøå]*|betalings(?:plan|frist|avtale)[a-zæøå]*|betalingsforplikt(?:else|ing)[a-zæøå]*)${E}`
   ),
   rx(`${B}${RENT}n?\\s+(?:er\\s+)?(?:ikke|ikkje)\\s+(?:betalt|betala)${E}`),
   // økonomiske problemer
   rx(`${B}${PERSON}\\s+(?:er|var|blir|ble|blei|vart|har\\s+vært|har\\s+blitt|har\\s+vore|har\\s+vorte)\\s+(?:(?:helt|så|litt|ganske|skikkelig)\\s+)?blakk(?:e)?${E}(?!\\s+i\\s+(?:hodet|toppen))`),
   rx(`${B}${PERSON}\\s+(?:har|hadde|har\\s+hatt|har\\s+fått)\\s+(?:(?:så|veldig)\\s+)?(?:kjempe)?dårl(?:ig|eg)\\s+råd(?!\\s+til\\s+å(?!\\s+betal[ea]))${E}(?!\\s+fra\\s+(?:(?:en|ei|ein)\\s+)?${ADVICE_SOURCE})`),
-  rx(`${B}${PERSON}\\s+(?:sliter|slet|har\\s+slitt)\\s+(?:(?:litt|så|mye|veldig)\\s+)?økonomisk${E}`),
+  rx(`${B}${PERSON}\\s+(?:sliter|slet|har\\s+slitt|er\\s+bakpå)\\s+(?:(?:litt|så|mye|veldig)\\s+)?økonomisk${E}`),
   rx(`${B}(?:endene\\s+til\\s+å\\s+møtes|(?:make|making)\\s+ends\\s+meet|paycheck\\s+to\\s+paycheck)${E}`),
   rx(`${B}(?:overtrukket\\s+(?:(?:min|mi|mitt)\\s+)?(?:konto|brukskonto)(?:en)?|overtrekk\\s+på\\s+konto(?:en)?)${E}`),
   rx(`${B}(?:regningene|regningane|rekningane|rekningar)\\s+(?:hoper|hauger|hopar|haugar)\\s+seg\\s+opp${E}`),

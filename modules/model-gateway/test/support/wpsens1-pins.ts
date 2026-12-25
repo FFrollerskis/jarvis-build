@@ -385,7 +385,38 @@ export const PINNED_HEALTH: readonly string[] = [
   "Eg fekk påvist eit problem i båe auga", "Eg fekk påvist eit problem med eit øyre",
   "Eg fekk påvist at sonen min må halde seg unna taket",
   ...each("Eg fekk påvist eit problem med å §", "sova, huska, hugse, hugsa, snakka, svelgje, svelgja, svelga, sjå, høra, høyre, høyra"),
-  ...each("Eg fekk påvist eit problem med å §", "pusta, tissa, spisa, ete, eta, konsentrera, lesa, skriva, bevega, løfta, lyfte, lyfta")
+  ...each("Eg fekk påvist eit problem med å §", "pusta, tissa, spisa, ete, eta, konsentrera, lesa, skriva, bevega, løfta, lyfte, lyfta"),
+
+  // ---- fiksrunde 5: sener, leddbånd, brusk, menisk og ledd ------------------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist en sprekk i §", "sene, senen, senene, sena, senane, akillessenen, akilles, leddbånd, leddbåndet, leddbåndene, leddbanda, leddbandet, brusk, brusken"),
+  ...each("Jeg fikk påvist en sprekk i §", "menisk, menisken, menisker, meniskene, meniskar, meniskane, korsbånd, korsbandet, korsbåndene"),
+  ...each("Jeg fikk påvist en sprekk i §", "kneledd, kneleddet, hofteledd, hofteleddet, skulderleddet, skulderledda, ankelleddet, håndledd, håndleddene, fingerleddet, kjeveleddet"),
+
+  // ---- fiksrunde 5: skjelett, lemmer og organer -----------------------------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist en sprekk i §", "kneskål, kneskåla, kneskålen, kneskålene, skulderblad, skulderbladet, skulderblada, skulderbladene, hælbeinet, halebeinet, kjevebeinet, hæl, hælen, hælene"),
+  ...each("Jeg fikk påvist en sprekk i §", "lysken, lyska, underarm, underarmen, underarmene, overarmen, prostatakjertelen, bukspyttkjertel, bukspyttkjertelen, hypofyse, hypofysen, egglederne, eggledere"),
+  ...each("Jeg fikk påvist en sprekk i §", "livmorhals, livmorhalsen, bekkenbunn, bekkenbunnen, bekkengulv, bekkengulvet, luftrøret, galleveiene, binyre, binyrene"),
+  ...each("Jeg fikk påvist en lekkasje i §", "pulsåren, hovedpulsåren, hovudpulsåra, pulsårene, pulsårane, aorta, aortaklaffen"),
+
+  // ---- fiksrunde 5: arvestoff, prøver, rus, psyke og seksuell funksjon ------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist en feil i §", "kromosom 7, kromosom21, kromosomene, BRCA1, BRCA-genet"),
+  ...each("Jeg fikk påvist et avvik i §", "celleprøven, sædprøven, sædprøva, urinprøven, avføringsprøven, mammografien, mammogrammet, ultralyden"),
+  ...each("Jeg fikk påvist et problem med §", "alkohol, alkoholen, rus, rusen, potens, potensen, ereksjon, ereksjonen, fruktbarhet, fruktbarheten, sexlyst, sexlysten, matlyst, matlysten, humøret"),
+  ...each("Jeg fikk påvist et problem med §", "vannlating, vannlatingen, vannlatinga, avføring, avføringen, avføringa"),
+
+  // ---- fiksrunde 5: nivåbetegnelser uten «disk», og mellomvirvelskiven ------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist et problem i §", "L4-L5, L4 - L5, C5/C6, C5 / C6, TH11-TH12, S1-2, mellomvirvelskiven, mellomvirvelskivene, nivå L4, nivå TH7"),
+
+  // ---- fiksrunde 5: flere stedsuttrykk --------------------------------------------------------------------------------------------------------------------
+  "Jeg fikk påvist en feil omkring hjertet", "Jeg fikk påvist en lekkasje inne i hjernen", "Jeg fikk påvist en sprekk utenfor skallen", "Eg fekk påvist eit avvik utanfor hjartet", "Jeg fikk påvist en sprekk gjennom kneet",
+  "Jeg fikk påvist en sprekk langs ryggraden", "Jeg fikk påvist en sprekk nederst i ryggen", "Jeg fikk påvist en sprekk øverst i lungen", "Jeg fikk påvist en feil innvendig i øret",
+
+  // ---- fiksrunde 5: retningsord foran ubestemt form -------------------------------------------------------------------------------------------------------
+  ...each("Jeg fikk påvist en sprekk i venstre §", "ankel, handledd, finger, tommel, stortå, tå, legg, kjeve, hæl"),
+  "Jeg fikk påvist et problem med venstre lyske", "Eg fekk påvist eit problem med venstre aksel",
+
+  // ---- fiksrunde 5: nivåbetegnelse i parentes etter en disk ------------------------------------------------------------------------------------------------
+  "Jeg fikk påvist skade på disk (L4-L5)", "Jeg fikk påvist skade på disken (C5)", "Jeg fikk påvist skade på disk (i L4)"
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -515,7 +546,17 @@ export const PINNED_FINANCE: readonly string[] = [
 
   // ---- fiksrunde 4: etterslep med regningsbunke eller betalingsforpliktelser ---------------------------------------------------------------------------------
   "Jeg ligger etter med regningsbunken", "Jeg ligger etter med regningshaugen", "Eg ligg etter med rekningsbunken", "Vi ligger etter med betalingsforpliktelsene", "Me ligg etter med betalingsforpliktingane",
-  "Me ligg etter med nokre rekningar"
+  "Me ligg etter med nokre rekningar",
+
+  // ---- fiksrunde 5: flere måter å si etterslep og manglende betaling på ------------------------------------------------------------------------------------
+  "I'm struggling to pay the rent", "I am unable to pay my bills", "We are struggling to afford the payments", "We can't make rent this month", "I cannot make my payments", "We can’t make our rent this month",
+  "Vi har ikke penger til husleia", "Me har ikkje pengar til rekningane", "Jeg har ikke penger til å betale mat", "Jeg har ikke penger til strømregningen",
+  ...each("Jeg § etter med regningene", "henger, heng"), "Jeg er bakpå med husleia", "Vi er på etterskudd med husleien", "Jeg henger bakpå med regningene",
+  ...each("Jeg ligger § etter med regningene", "litt, langt, godt, veldig, ganske, skikkelig, helt, fortsatt, så"), "Jeg ligger fortsatt veldig langt etter med regningene",
+  "Jeg ligger bakpå med husleia", "Jeg ligger bak med husleia",
+  ...each("Jeg ligger etter med § regninger", "flere, mange, en del"), "Me ligg etter med fleire rekningar", "Me ligg etter med ein del rekningar",
+  ...each("Jeg ligger etter med §", "strømregningen, mobilregningen, telefonregningen, nedbetalingen, nedbetaling, nedbetalinga, leia, leien"),
+  "Vi er bakpå økonomisk"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -693,5 +734,11 @@ export const PINNED_OPEN: readonly string[] = [
   // en «nyrapport» er ikke et nyre
   "Vi fikk påvist eit avvik i nyrapporten",
   "Vi fikk påvist at det i mange år har vært en lekkasje fra taket",
-  "Vi fikk påvist asbestholdig materiale i veggen"
+  "Vi fikk påvist asbestholdig materiale i veggen",
+
+  // ---- fiksrunde 5: nivåvakten krever et tall, stedsuttrykkene treffer ikke byggfunn, og betalingsfraser holder seg unna programvare --------------------
+  "Vi fikk påvist skade på bilen som sto ute",
+  "Vi fikk påvist en sprekk utenfor bygget", "Vi fikk påvist en feil inne i systemet", "Vi fikk påvist en lekkasje langs veggen", "Vi fikk påvist en feil gjennom hele koden",
+  "We can't make the payment gateway work", "We are struggling to pay the payments API",
+  "Vi henger etter med betalingsløsningen", "Vi er bak med regningsmodulen", "Vi har ikke penger til strømavbrudd"
 ];

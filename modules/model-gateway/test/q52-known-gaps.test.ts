@@ -230,6 +230,21 @@ describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fi
     }
   });
 
+  it("WP-SENS1 fiksrunde 5: nye kroppsord, nivåbetegnelser, stedsuttrykk, nivåvakten i parentes og etterslepsformer er lineære", () => {
+    const heads = [
+      "fikk påvist problemer i L4", "fikk påvist problemer i L4-", "fikk påvist problemer i nivå L", "fikk påvist problemer i kromosom", "fikk påvist problemer i brca", "fikk påvist problemer i celleprøv", "fikk påvist problemer i mammogra",
+      "fikk påvist problemer i venstre h", "fikk påvist problemer inne ", "fikk påvist problemer nederst ", "fikk påvist skade på disk (", "fikk påvist skade på disk (i ", "fikk påvist at koden L4",
+      "ligger litt litt litt etter med ", "er veldig veldig veldig bakpå med ", "er etter med strømregning", "can't make ", "struggling to pay ", "ikke penger til "
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "L4 ".repeat(130_000), `${head}+L4`);
+      timed(head + "a-".repeat(200_000), `${head}+a-`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
   it("WP-SENS1 fiksrunde 1: lange løp av funnord etter «fikk påvist», med og uten kroppsdel til slutt, er lineære", () => {
     const stems = ["fukt", "fuktskade", "skadedyr", "muggsopp", "svakhet", "mangel", "sprekkdannelse", "feil-", "bygg", "el", "sopp "];
     for (const length of [100_000, 400_000]) {
