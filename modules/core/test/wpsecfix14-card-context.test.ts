@@ -173,6 +173,49 @@ describe("samme resultat ved gjentatt skanning", () => {
   });
 });
 
+/** Sjekksifferet som gjør `body` til et nummer som består Luhn. */
+const withCheck = (body: string): string => {
+  for (let d = 0; d < 10; d += 1) if (luhn(`${body}${d}`)) return `${body}${d}`;
+  throw new Error("no check digit");
+};
+const fours = (digits: string): string => (digits.match(/.{1,4}/g) as string[]).join(" ");
+
+describe("overlappende og sammenlimte treff", () => {
+  it("et firesifret tall foran som går opp med de tre første gruppene: hele kortet redigeres", () => {
+    const first12 = VISA.replaceAll(" ", "").slice(0, 12);
+    let lead = 4000;
+    while (!luhn(`${lead}${first12}`)) lead += 1;
+    const r = scanForSecrets(`${lead} ${VISA} 123`);
+    expect(r.text).not.toContain("1111");
+    expect(r.text).not.toContain("4111");
+  });
+
+  it("en kode foran et kort gir en markør for koden og en for kortet", () => {
+    const code = "480000";
+    expect(scanForSecrets(`engangskode: ${code} ${VISA} sendt`).text).toBe("engangskode: [REDACTED:spoken_code] [REDACTED:card_number] sendt");
+  });
+});
+
+describe("det som ikke er et kort blant andre tall", () => {
+  it("uten utstedersiffer", () => {
+    const other = fours(withCheck("111111111111111"));
+    let suffix = 100;
+    while (luhn(`${other}${suffix}`.replace(/\D/g, ""))) suffix += 1;
+    const text = `${other} ${suffix}`;
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it("tolv sifre i grupper på fire", () => {
+    const text = `${fours(withCheck("41111111111"))} stk`;
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it("sifrene i en UUID", () => {
+    const uuid = ["41111111", "1111", "1111", "8111", "111111111111"].join("-");
+    expect(scanForSecrets(`ref ${uuid} ok`).text).toBe(`ref ${uuid} ok`);
+  });
+});
+
 describe("vanlige tall er uendret", () => {
   it.each([
     "Møtet er 2026-12-24 15:32:01",

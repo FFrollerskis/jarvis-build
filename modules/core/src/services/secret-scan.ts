@@ -1,5 +1,5 @@
 import { SCAN_OVERLAP_CHARS, SCAN_WINDOW_CHARS, buildView, isWordChar, origEnd, origStart, squeezeView, windowStarts, type ScanView, type Squeezed } from "./secret-scan-view.ts";
-import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue } from "./secret-scan-keys.ts";
+import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue, type KeyClass } from "./secret-scan-keys.ts";
 
 /**
  * Del 3 (JARVIS-013/005) + WP-SEC2 (JARVIS-013/069, D-487): deterministisk hemmelighetsdeteksjon + redigering FØR tekst lagres (messages, minne, audit) eller sendes til en modell/leverandør. Mønsterbasert (ingen LLM) og
@@ -62,6 +62,8 @@ interface PatternDef {
   readonly codeValue?: true;
   /** WP-SECFIX14: regelen legger bare til spenn. Den eier ingen tegn og forkastes ikke av eierskap, så ingen annen regel får mindre å si av den; spennene slås sammen (eldre typer beholder navnet). */
   readonly additive?: true;
+  /** WP-SECFIX14: et tilleggsspenn (gruppen) fra samme treff, uten eierskap og uten å endre hvor søket fortsetter (se `KeyClass.base`). */
+  readonly adds?: (m: RegExpExecArray) => boolean;
   /** Billig forhåndssjekk: uten dette kan regelen ikke treffe. */
   readonly guard?: RegExp;
 }
@@ -85,17 +87,24 @@ const FILE_LOCATION = /\.(?:[cm]?[jt]sx?|py|java|go|rs|cs|rb|php|kt|swift|cc?|cp
 const TERNARY_BEFORE = /\?\s*$/;
 const TERNARY_BRANCH_NAME = /^[a-z][a-z_]*[a-z]$/;
 /** `"navn": "verdi"` (JSON-tekst): verdien redigeres når NAVNET er en hemmelighet (K3). Korte verdier under ikke-sterke navn (`"auth":"none"`) røres ikke, og heller ikke status-/plassholderverdier (`"password":"required"`, A-L9). */
-function jsonPairSkip(m: RegExpExecArray): boolean {
-  const key = m[1] as string;
+function jsonPairSkipAs(m: RegExpExecArray, cls: KeyClass): boolean {
   const value = m[2] as string;
   if (value.length === 0 || startsWithMarker(value) || PLACEHOLDER.test(value)) return true;
   if (TERNARY_BRANCH_NAME.test(value) && TERNARY_BEFORE.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
-  const cls = classifyKey(key);
   if (cls.authHeader) return !isAuthCredential(value); // `"authorization_header":"Basic …"` er en hemmelighet; `"auth_header":"X-Api-Key"` (et headernavn) er det ikke
   if (!cls.secret) return true;
   if (isBenignSecretValue(value, cls)) return true;
   return !cls.strong && value.length < 6;
 }
+const jsonPairSkip = (m: RegExpExecArray): boolean => {
+  const cls = classifyKey(m[1] as string);
+  return jsonPairSkipAs(m, cls.base ?? cls);
+};
+/** WP-SECFIX14: navn bare tilleggsregelen gjør hemmelige. */
+const jsonPairAdds = (m: RegExpExecArray): boolean => {
+  const cls = classifyKey(m[1] as string);
+  return cls.base !== undefined && !jsonPairSkipAs(m, cls);
+};
 /** Skipper et forkastet JSON-par og fortsetter fra verdiens åpningsanførselstegn (`openLen` tegn før verdien): det kan være NESTE pars nøkkel (`"d":\n"password":"…"`). */
 const resumeAtValueQuote = (openLen: number) => (m: RegExpExecArray): number => Math.max(m.index + 1, (m.indices?.[2]?.[0] ?? m.index + 1) - openLen);
 
@@ -234,9 +243,9 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // A-L1: «name=»-kravet står i REGEXEN (lookahead), ikke i skip: et godartet `Cookie: <prosa>` forbruker da ikke resten av linjen og skjuler ikke en ekte cookie senere på linjen (`Cookie: godkjent av styret og Cookie: sid=…`).
   { kind: "cookie_header", re: /\b(?:Set-)?Cookie[ \t]*:[ \t]*(?=[A-Za-z0-9_.~%+-]{1,64}=)([^\r\n]{1,2000})/gid, group: 1, skip: (m) => startsWithMarker(m[1] as string) },
   // WP-SEC2 (K3): JSON-tekstform `"navn": "verdi"` (anførselstegn mellom navn og kolon gjør at NAVN=verdi under ikke ser den), også enkle anførselstegn og dobbelt-escapet JSON (`\"navn\":\"verdi\"`).
-  { kind: "named_secret", re: /"([^"\\\r\n]{1,80})"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"/gd, group: 2, skip: jsonPairSkip, resumeAfterSkip: resumeAtValueQuote(1) },
-  { kind: "named_secret", re: /'([^'\\\r\n]{1,80})'[ \t\r\n]*:[ \t\r\n]*'((?:[^'\\]|\\.)*)'/gd, group: 2, skip: jsonPairSkip, resumeAfterSkip: resumeAtValueQuote(1) },
-  { kind: "named_secret", re: /\\"([^"\\\r\n]{1,80})\\"[ \t\r\n]*:[ \t\r\n]*\\"((?:[^"\\]|\\(?!"))*)\\"/gd, group: 2, skip: jsonPairSkip, resumeAfterSkip: resumeAtValueQuote(2) },
+  { kind: "named_secret", re: /"([^"\\\r\n]{1,80})"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"/gd, group: 2, skip: jsonPairSkip, adds: jsonPairAdds, resumeAfterSkip: resumeAtValueQuote(1) },
+  { kind: "named_secret", re: /'([^'\\\r\n]{1,80})'[ \t\r\n]*:[ \t\r\n]*'((?:[^'\\]|\\.)*)'/gd, group: 2, skip: jsonPairSkip, adds: jsonPairAdds, resumeAfterSkip: resumeAtValueQuote(1) },
+  { kind: "named_secret", re: /\\"([^"\\\r\n]{1,80})\\"[ \t\r\n]*:[ \t\r\n]*\\"((?:[^"\\]|\\(?!"))*)\\"/gd, group: 2, skip: jsonPairSkip, adds: jsonPairAdds, resumeAfterSkip: resumeAtValueQuote(2) },
   // `NAVN=verdi` / `NAVN: verdi` der NAVN ser ut som en hemmelighet - kun verdien fjernes.
   // Gjennomgang av WP-A (D-451): prefikset/suffikset er BEGRENSET (`{0,64}`). Uten tak er `[A-Za-z0-9_.-]*` + `\b` kvadratisk på lange tekster uten nøkkelord: 64 KB «a.b.…» tok 5 s og 500 KB «lege-…» 143 s per klassifisering.
   { kind: "named_secret", re: /\b([A-Za-z0-9_.-]{0,64}(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]{0,64}\s*[:=]\s*["']?)([^\s"']{6,})/gid, group: 2, skip: (m) => FILE_LOCATION.test(m[0]) || ERROR_LABEL.test(m[1] as string) },
@@ -650,6 +659,10 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
         re.lastIndex = ve ?? m.index + 1; // uten verdi søkes det videre fra neste tegn, som når regexen selv forkastet starten
         if (ve !== null && !text.startsWith("[REDACTED", vs)) place(def.kind, vs, ve, false);
         continue;
+      }
+      if (def.adds !== undefined && def.adds(m)) {
+        const g = m.indices?.[def.group as number];
+        if (g !== undefined) out.push({ start: origStart(view, g[0]), end: origEnd(view, g[1] - 1), kind: def.kind, order: ADDITIVE_ORDER });
       }
       if (def.skip !== undefined && def.skip(m)) {
         if (def.resumeAfterSkip !== undefined) re.lastIndex = Math.max(m.index + 1, Math.min(re.lastIndex, def.resumeAfterSkip(m)));

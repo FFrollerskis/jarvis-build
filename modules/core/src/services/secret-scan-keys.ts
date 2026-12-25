@@ -28,6 +28,8 @@ export interface KeyClass {
   readonly proseOk: boolean;
   /** `authorization_header`/`auth_header`: verdien er en hemmelighet BARE når den er en credential med skjema (`Basic …`, `Bearer …`); `X-Api-Key` (et headernavn) og plassholdere er det ikke. */
   readonly authHeader: boolean;
+  /** WP-SECFIX14: satt bare når ledd-etter-KEY-regelen alene gjør nøkkelen hemmelig: klassen uten den regelen. Skannerne gjør da alt de gjorde uten den og LEGGER bare TIL redigering, så regelen aldri fjerner et funn. */
+  readonly base?: KeyClass;
 }
 
 // N11 (fiks-runde 2): `pass` (`db_pass`, `dbPass`) er et hemmelighetsord, men IKKE sterkt (`STRONG_WORDS`): `{"pass": 3, "fail": 1}` (testtellere) skal ikke redigere tall, og verdier under 6 tegn (`"pass":"ok"`) røres ikke.
@@ -38,9 +40,11 @@ const SECRET_WORDS: ReadonlySet<string> = new Set([
 const STRONG_WORDS: ReadonlySet<string> = new Set(["password", "passwd", "pwd", "passord", "passphrase", "kodeord", "hemmelighet", "secret", "pin", "otp", "cvv", "cvc", "apikey", "privatekey", "secretkey", "accesskey", "signingkey", "encryptionkey", "masterkey"]);
 /** `<x>_key` er en hemmelig nøkkel når `<x>` er et av disse (`id_key`, `cache_key`, `primary_key`, `sort_key` er det IKKE). Norsk `nøkkel` er også her (`api_nøkkel`, `privat_nøkkel`). */
 const KEY_QUALIFIERS: ReadonlySet<string> = new Set([
-  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp", "stripe", "jwt", "crypto", "cipher",
+  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp",
   "privat", "hemmelig", "signering", "signerings", "kryptering", "krypterings", "tilgang", "tilgangs", "lisens", "hoved", "klient", "delt", "tjeneste", "sesjon", "sesjons"
 ]);
+/** WP-SECFIX14: flere eiere av en nøkkel; teller bare i tilleggsregelen (`qualifiedKey`), så grunnklassen er uendret. */
+const ADDED_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["stripe", "jwt", "crypto", "cipher"]);
 /** WP-SECFIX14: ledd etter `<kvalifikator>_key` som ikke endrer hva verdien er: miljø, versjon, rolle, id og koding (`encryption_key_v2`, `stripe_key_test`, `api_key_id`). */
 const KEY_TAILS: ReadonlySet<string> = new Set([
   "live", "test", "prod", "production", "staging", "stage", "dev", "sandbox", "old", "new", "current", "previous", "next", "primary", "secondary", "backup", "rotated", "private", "id", "sid", "b64", "base64", "hex", "pem", "raw"
@@ -99,7 +103,7 @@ function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean }
   if (at < 1 || words[at] !== "key") return null;
   const owner = words[at - 1] as string;
   if (id) return owner === "access" || (ENV_KEY_ID.test(rawKey) && !PLAIN_KEY_ID_OWNERS.has(owner)) ? { id } : null;
-  return KEY_QUALIFIERS.has(owner) || (owner === "role" && words[at - 2] === "service") ? { id } : null;
+  return KEY_QUALIFIERS.has(owner) || ADDED_KEY_QUALIFIERS.has(owner) || (owner === "role" && words[at - 2] === "service") ? { id } : null;
 }
 
 /**
@@ -110,6 +114,15 @@ function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean }
 export function classifyKey(rawKey: string): KeyClass {
   const words = keyWords(rawKey);
   if (words.length === 0) return NOT_SECRET;
+  const base = baseClass(words);
+  if (base.secret) return base;
+  // WP-SECFIX14: tilleggsregelen for ledd etter KEY (se `KeyClass.base`).
+  const key = qualifiedKey(words, rawKey);
+  return key === null ? base : { secret: true, strong: !key.id, safe: false, metadata: false, proseOk: false, authHeader: false, base };
+}
+
+/** Klassen uten ledd-etter-KEY-regelen. */
+function baseClass(words: readonly string[]): KeyClass {
   const lastWord = words[words.length - 1] as string;
   const metadata = SAFE_LAST_WORDS.has(lastWord);
   const authHeader = lastWord === "header" && words.slice(0, -1).some((w) => w === "authorization" || w === "auth");
@@ -119,8 +132,6 @@ export function classifyKey(rawKey: string): KeyClass {
   if (RECOVERY_SECRET_TAILS.has(tail2)) return { secret: true, strong: true, safe: false, metadata: false, proseOk: false, authHeader: false };
   // hemmelige URL-er (`webhook_url`, `signed_url`): «url» er ellers et metadataord
   if ((lastWord === "url" || lastWord === "uri") && words.length >= 2 && SECRET_URL_QUALIFIERS.has(words[words.length - 2] as string)) return { secret: true, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
-  const key = qualifiedKey(words, rawKey);
-  if (key !== null) return { secret: true, strong: !key.id, safe: false, metadata: false, proseOk: false, authHeader: false };
   let end = words.length;
   // N11: også et rent tallord bakerst (`password_12`, `api_key_2`, `secret_1`) er en nummerering av nøkkelen, ikke en del av navnet
   while (end > 1 && (VALUE_WORDS.has(words[end - 1] as string) || /^\d{1,2}$/.test(words[end - 1] as string))) end -= 1;

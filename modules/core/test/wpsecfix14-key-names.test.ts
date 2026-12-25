@@ -82,6 +82,19 @@ describe("fritekst: NAVN=verdi der navnet har ledd etter KEY", () => {
   });
 });
 
+describe("navnet redigerer hele verdien", () => {
+  it("også når en annen regel har tatt begynnelsen av den", () => {
+    const token = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
+    const rest = ["tail", "abc", "123"].join("");
+    const r = scanForSecrets(`signing_key=${token}:${rest}`);
+    expect(r.text).toBe("signing_key=[REDACTED:aws_access_key]");
+  });
+
+  it.each(["signingKey: string", "masterKey: Buffer;", "accessKeys: string[], next", "GIT_CONFIG_KEY_0=safe.directory", 'GIT_CONFIG_KEY_1: "core.hooksPath"'])("typenavn og git-innstillinger er uendret: %s", (text) => {
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+});
+
 describe("JSON og strukturerte felt", () => {
   it.each([
     "service_role_key",
@@ -140,5 +153,33 @@ describe("JSON og strukturerte felt", () => {
   it("korte verdier og tall under navn som slutter på en id røres ikke", () => {
     expect(scanForSecrets('{"aws_access_key_id":"k1"}').text).toBe('{"aws_access_key_id":"k1"}');
     expect(scanStructuredForSecrets({ aws_access_key_id: 42 }).value).toEqual({ aws_access_key_id: 42 });
+  });
+});
+
+describe("tilleggsregelen fjerner aldri et funn", () => {
+  const CODE = ["4800", "00"].join("");
+
+  it("neste JSON-par i samme tekst finnes fortsatt", () => {
+    const value = ["02Xn", "NSLq"].join("");
+    const text = `{"jwt_key":"abc def {"refresh_token":"${value}"}`;
+    expect(scanForSecrets(text).text).not.toContain(value);
+  });
+
+  it("verdien under navnet gir fortsatt sammenheng for søskenfeltene", () => {
+    for (const input of [
+      { stripe_key: "PIN-koden er ", note: CODE },
+      { stripe_key: { note: "PIN-koden er ", id: CODE } },
+      { stripe_key: ["PIN-koden er ", CODE] },
+      { list: [{ signing_key_live: "PIN-koden er ", note: CODE }] }
+    ]) {
+      expect(JSON.stringify(scanStructuredForSecrets(input).value), JSON.stringify(input)).not.toContain(CODE);
+    }
+  });
+
+  it("funnene telles én gang per redigert verdi", () => {
+    const akia = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
+    expect(scanStructuredForSecrets({ stripe_key: akia, note: "uendret" }).findings).toEqual([{ kind: "named_secret", count: 1 }]);
+    expect(scanStructuredForSecrets({ stripe_key: akia }).findings).toEqual([{ kind: "named_secret", count: 1 }]);
+    expect(scanStructuredForSecrets({ stripe_key: { note: VALUE } }).findings).toEqual([{ kind: "named_secret", count: 1 }]);
   });
 });

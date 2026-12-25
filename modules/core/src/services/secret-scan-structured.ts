@@ -42,11 +42,15 @@ const bump = (state: State, kind: string, n = 1): void => {
 
 const startsWithMarker = (text: string): boolean => text.startsWith("[REDACTED");
 
-/** Skanner en gruppe søsken-strenger sammen (se 1. over). Returnerer nye tekster i samme rekkefølge. */
-function scanSiblings(texts: readonly string[], state: State): string[] {
+/**
+ * Skanner en gruppe søsken-strenger sammen (se 1. over). Returnerer nye tekster i samme rekkefølge. `replaced` er delene kalleren uansett erstatter helt (WP-SECFIX14): de er med som sammenheng for de andre,
+ * men funn bare i dem telles ikke.
+ */
+function scanSiblings(texts: readonly string[], state: State, replaced: ReadonlySet<number> = new Set()): string[] {
   if (texts.length === 0) return [];
   const only = texts[0] as string;
   if (texts.length === 1) {
+    if (replaced.has(0)) return [only];
     const r = scanForSecrets(only);
     for (const f of r.findings) bump(state, f.kind, f.count);
     return [r.text];
@@ -54,7 +58,8 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
   let total = texts.length - 1;
   for (const t of texts) total += t.length;
   if (total > STRUCTURED_JOIN_MAX_CHARS) {
-    return texts.map((t) => {
+    return texts.map((t, i) => {
+      if (replaced.has(i)) return t;
       const r = scanForSecrets(t);
       for (const f of r.findings) bump(state, f.kind, f.count);
       return r.text;
@@ -75,11 +80,11 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
   });
   if (spans.length === 0) return [...texts];
   const merged = mergeSecretSpans(spans);
-  notifySecretScanRedactions(merged.length); // WP-H3: denne veien går ikke via `applySecretSpans`; ingen observatør = ingenting
   const ranges: Array<Array<{ start: number; end: number; kind: string }>> = texts.map(() => []);
   let part = 0;
+  let counted = 0;
   for (const s of merged) {
-    bump(state, s.kind);
+    let kept = false;
     while (part > 0 && (offsets[part] as number) > s.start) part -= 1;
     for (let i = part; i < texts.length; i += 1) {
       const off = offsets[i] as number;
@@ -91,9 +96,16 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
       }
       const from = Math.max(s.start, off) - off;
       const to = Math.min(s.end, end) - off;
-      if (to > from) (ranges[i] as Array<{ start: number; end: number; kind: string }>).push({ start: from, end: to, kind: s.kind });
+      if (to <= from) continue;
+      (ranges[i] as Array<{ start: number; end: number; kind: string }>).push({ start: from, end: to, kind: s.kind });
+      kept ||= !replaced.has(i);
+    }
+    if (kept) {
+      bump(state, s.kind);
+      counted += 1;
     }
   }
+  notifySecretScanRedactions(counted); // WP-H3: denne veien går ikke via `applySecretSpans`; ingen observatør = ingenting
   return texts.map((t, i) => {
     const rs = ranges[i] as Array<{ start: number; end: number; kind: string }>;
     if (rs.length === 0) return t;
@@ -107,14 +119,18 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
   });
 }
 
-function walk(value: unknown, depth: number, secretCtx: boolean, state: State): unknown {
+/**
+ * `secretCtx`: under en nøkkel grunnklassen gjør hemmelig. `addedCtx` (WP-SECFIX14): under en nøkkel bare ledd-etter-KEY-regelen gjør hemmelig (`KeyClass.base`). Den styrer bare hva som erstattes til slutt,
+ * aldri hva som skannes sammen.
+ */
+function walk(value: unknown, depth: number, secretCtx: boolean, addedCtx: boolean, state: State): unknown {
   state.nodes += 1;
   if (state.nodes > STRUCTURED_MAX_NODES) {
     bump(state, "structure_limit");
     return LIMIT;
   }
   if (typeof value === "string") {
-    if (secretCtx && value.length > 0 && !startsWithMarker(value)) {
+    if ((secretCtx || addedCtx) && value.length > 0 && !startsWithMarker(value)) {
       bump(state, "named_secret");
       return NAMED;
     }
@@ -129,11 +145,11 @@ function walk(value: unknown, depth: number, secretCtx: boolean, state: State): 
     }
     state.ancestors.add(value);
     try {
-      if (Array.isArray(value)) return walkArray(value, depth, secretCtx, state);
+      if (Array.isArray(value)) return walkArray(value, depth, secretCtx, addedCtx, state);
       const toJson = (value as { toJSON?: unknown }).toJSON;
-      if (typeof toJson === "function") return walk((toJson as () => unknown).call(value), depth + 1, secretCtx, state);
+      if (typeof toJson === "function") return walk((toJson as () => unknown).call(value), depth + 1, secretCtx, addedCtx, state);
       if (value instanceof Map || value instanceof Set) return value;
-      return walkObject(value as Record<string, unknown>, depth, secretCtx, state);
+      return walkObject(value as Record<string, unknown>, depth, secretCtx, addedCtx, state);
     } finally {
       state.ancestors.delete(value);
     }
@@ -144,45 +160,60 @@ function walk(value: unknown, depth: number, secretCtx: boolean, state: State): 
   }
 }
 
-function walkArray(arr: unknown[], depth: number, secretCtx: boolean, state: State): unknown {
+/** Setter inn skannede blader; blader i `replaced` erstattes helt. */
+function placeLeaves(values: unknown[], leaves: readonly number[], texts: readonly string[], replaced: ReadonlySet<number>, state: State): void {
+  const scanned = scanSiblings(texts, state, replaced);
+  leaves.forEach((n, k) => {
+    if (replaced.has(k)) {
+      bump(state, "named_secret");
+      values[n] = NAMED;
+    } else values[n] = scanned[k];
+  });
+}
+
+function walkArray(arr: unknown[], depth: number, secretCtx: boolean, addedCtx: boolean, state: State): unknown {
   const out: unknown[] = new Array<unknown>(arr.length);
   const leaves: number[] = [];
+  const replaced = new Set<number>();
   for (let i = 0; i < arr.length; i += 1) {
     const v = arr[i];
     if (typeof v === "string" && !(secretCtx && v.length > 0 && !startsWithMarker(v))) {
       out[i] = v;
+      if (addedCtx && v.length > 0 && !startsWithMarker(v)) replaced.add(leaves.length);
       leaves.push(i);
-    } else out[i] = walk(v, depth + 1, secretCtx, state);
+    } else out[i] = walk(v, depth + 1, secretCtx, addedCtx, state);
   }
-  const scanned = scanSiblings(leaves.map((i) => arr[i] as string), state);
-  leaves.forEach((i, k) => {
-    out[i] = scanned[k];
-  });
+  placeLeaves(out, leaves, leaves.map((i) => arr[i] as string), replaced, state);
   return out.every((v, i) => v === arr[i]) ? arr : out;
 }
 
-function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: boolean, state: State): unknown {
+function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: boolean, addedCtx: boolean, state: State): unknown {
   const keys = Object.keys(obj);
   const outKeys: string[] = [];
   const values: unknown[] = new Array<unknown>(keys.length);
   const leaves: number[] = [];
+  const replaced = new Set<number>();
   for (let n = 0; n < keys.length; n += 1) {
     const key = keys[n] as string;
     const v = obj[key];
     const cls = classifyKey(key);
+    const base = cls.base ?? cls;
     // Verdier under en hemmelig nøkkel (eller under en hemmelig forelder, bortsett fra metadatanøkler) er hemmeligheter uansett format.
-    const redactAll = (cls.secret || (secretCtx && !cls.metadata)) && !cls.safe;
+    const redactAll = (base.secret || (secretCtx && !base.metadata)) && !base.safe;
+    // WP-SECFIX14: det samme med tilleggsregelen. Det redigeres etter at søsknene er skannet, så regelen aldri fjerner et funn.
+    const redactAdded = (cls.secret || ((secretCtx || addedCtx) && !cls.metadata)) && !cls.safe;
     if (typeof v === "string") {
       // `authorization_header: "Basic …"` (A-L6): verdien er en hemmelighet bare når den er en credential med skjema; et headernavn (`X-Api-Key`) og en plassholder røres ikke.
       if (cls.authHeader && isAuthCredential(v)) {
         bump(state, "named_secret");
         values[n] = NAMED;
-      } else if (redactAll && v.length > 0 && !startsWithMarker(v) && (secretCtx || cls.strong || v.length >= 6) && !isBenignSecretValue(v, cls)) {
+      } else if (redactAll && v.length > 0 && !startsWithMarker(v) && (secretCtx || base.strong || v.length >= 6) && !isBenignSecretValue(v, base)) {
         // (statusverdier og plassholdere som `required`/`YOUR_API_KEY` er ikke hemmeligheter, A-L9)
         bump(state, "named_secret");
         values[n] = NAMED;
       } else {
         values[n] = v;
+        if (redactAdded && v.length > 0 && !startsWithMarker(v) && (secretCtx || addedCtx || cls.strong || v.length >= 6) && !isBenignSecretValue(v, cls)) replaced.add(leaves.length);
         leaves.push(n);
       }
     } else if (typeof v === "number" || typeof v === "bigint") {
@@ -190,13 +221,10 @@ function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: bool
         bump(state, "named_secret");
         values[n] = NAMED;
       } else values[n] = v;
-    } else values[n] = walk(v, depth + 1, redactAll && (cls.secret || secretCtx), state);
+    } else values[n] = walk(v, depth + 1, redactAll && (base.secret || secretCtx), redactAdded && (cls.secret || secretCtx || addedCtx), state);
     outKeys.push(key);
   }
-  const scanned = scanSiblings(leaves.map((n) => values[n] as string), state);
-  leaves.forEach((n, k) => {
-    values[n] = scanned[k];
-  });
+  placeLeaves(values, leaves, leaves.map((n) => values[n] as string), replaced, state);
   // Nøkkelnavn kan selv være hemmeligheter (en token som nøkkel i et objekt): skann dem, og unngå kollisjoner når to nøkler blir like.
   const seen = new Set<string>();
   const nextSuffix = new Map<string, number>(); // A-M2: neste ledige suffiks per grunnnavn (ellers kvadratisk når mange nøkler får samme redigerte navn)
@@ -237,7 +265,7 @@ export function scanStructuredForSecrets(value: unknown): StructuredScanResult {
   const state: State = { nodes: 0, counts: new Map(), ancestors: new Set() };
   let out: unknown;
   try {
-    out = walk(value, 0, false, state);
+    out = walk(value, 0, false, false, state);
   } catch {
     // (kun for det uventede: `walk` fanger selv kastende noder) - fail-closed, aldri en kastet feil.
     out = LIMIT;
