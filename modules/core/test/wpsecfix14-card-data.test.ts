@@ -1,0 +1,259 @@
+import { describe, expect, it } from "vitest";
+import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
+import { redactForLog, scanForSecrets } from "../src/services/secret-scan.ts";
+
+/**
+ * WP-SECFIX14: utløp og sikkerhetskode ved et kortnummer redigeres sammen med nummeret. Testverdiene består Luhn og er satt sammen ved kjøring (ingen ekte kort).
+ */
+const VISA = ["4111", "1111", "1111", "1111"].join(" ");
+const SOLID = VISA.replaceAll(" ", "");
+const AMEX = ["3782", "822463", "10005"].join(" ");
+const CVV = "987";
+const CVV4 = "9876";
+const MM = "11";
+const YY = "29";
+const SLASH = `${MM}/${YY}`;
+const CARD = "[REDACTED:card_number]";
+const DATA = "[REDACTED:card_data]";
+
+const gone = (text: string, ...parts: readonly string[]): void => {
+  const out = scanForSecrets(text).text;
+  for (const part of parts) expect(out, `${text} -> ${out}`).not.toContain(part);
+};
+
+describe("tillegg rett etter kortnummeret", () => {
+  it.each([
+    ["tre sifre", ` ${CVV}`, [CVV]],
+    ["fire sifre", ` ${CVV4}`, [CVV4]],
+    ["skråstrek", ` ${SLASH}`, [SLASH]],
+    ["mellomrom", ` ${MM} ${YY}`, [` ${MM} ${YY}`]],
+    ["bindestrek", ` ${MM}-${YY}`, [`${MM}-${YY}`]],
+    ["punktum", ` ${MM}.${YY}`, [`${MM}.${YY}`]],
+    ["fire årssifre", ` ${MM}/20${YY}`, [`${MM}/20${YY}`]],
+    ["år først", ` 20${YY}-${MM}`, [`20${YY}-${MM}`]],
+    ["utløp og kode", ` ${SLASH} ${CVV}`, [SLASH, CVV]],
+    ["kode og utløp", ` ${CVV} ${SLASH}`, [CVV, SLASH]],
+    ["komma", `, ${SLASH}, ${CVV}`, [SLASH, CVV]],
+    ["kommaseparert", `,${CVV},${SLASH}`, [CVV, SLASH]],
+    ["skilt med strek", ` | ${SLASH} | ${CVV}`, [SLASH, CVV]],
+    ["parentes", ` (${SLASH}) ${CVV}`, [SLASH, CVV]],
+    ["linjeskift", `\n${SLASH}\n${CVV}`, [SLASH, CVV]],
+    ["linjeskift uten utløp", `\n${CVV}`, [CVV]],
+    ["ny linje og så et kort til", `\n${CVV} ${VISA}`, [CVV]],
+    ["navn mellom", ` kortholder ${SLASH} ${CVV}`, [SLASH, CVV]],
+    ["egne kolonner", `,${MM},20${YY},${CVV}`, [`,${MM},`, `20${YY}`, CVV]],
+    ["egne linjer", `\n${MM}\n${YY}\n${CVV}`, [`\n${MM}\n`, CVV]],
+    ["kolonner uten ledende null", `,7,${YY},${CVV}`, [`,7,`, `,${YY}`, CVV]],
+    ["ett siffer og fire årssifre", ` 7.20${YY}`, [`7.20${YY}`]],
+    ["kolon-poster", `:${MM}${YY}:${CVV}`, [`${MM}${YY}`, CVV]],
+    ["komma uten mellomrom", `,${MM}${YY},${CVV}`, [`${MM}${YY}`, CVV]],
+    ["magnetstripe", `=29${MM}2011000000${CVV}`, [`29${MM}2011`]],
+    ["måned og fire årssifre uten skille", ` ${MM}20${YY} ${CVV}`, [`${MM}20${YY}`, CVV]],
+    ["poster med skråstrek", `/${MM}/${YY}/${CVV}`, [`${MM}/${YY}`, CVV]],
+    ["poster med bindestrek", `-${MM}-${YY}-${CVV}`, [`${MM}-${YY}`, CVV]],
+    ["kolon etter skrått utløp", `:${MM}/${YY}:${CVV}`, [`${MM}/${YY}`, CVV]],
+    ["tekst etter", ` ${SLASH} ${CVV} takk`, [SLASH, CVV]],
+    ["kode, komma og utløp", ` ${CVV},${Number(MM) % 10} / 20${YY}`, [CVV, `/ 20${YY}`]]
+  ])("%s", (_name, after, parts) => {
+    for (const card of [VISA, SOLID, AMEX]) {
+      for (const before of ["", "kort ", "password: "]) gone(`${before}${card}${after}`, ...parts);
+    }
+  });
+
+  it.each([0x200b, 0x2060, 0xfeff, 0x00ad, 0x0903, 0xe000, 0xfffd, 0x0007])("usynlig tegn (U+%s) mellom feltene skiller dem", (code) => {
+    const sep = String.fromCodePoint(code);
+    // Koden 123 gjør at nummeret og koden sammen ikke består kontrollsifferet: bare et eget felt kan fange den.
+    for (const value of ["123", CVV]) {
+      gone(`kort ${SOLID}${sep}${value}`, value);
+      gone(`kort ${VISA}${sep}${value}`, value);
+    }
+    gone(`utløper 20${YY}-${MM}${sep}${SOLID}`, `20${YY}-${MM}`);
+  });
+
+  it("brede kolonner skiller ikke nummeret fra feltene", () => {
+    gone(`${SOLID}${" ".repeat(60)}${SLASH}${" ".repeat(60)}${CVV}`, SLASH, CVV);
+  });
+
+  it("hvert felt får sin egen markør", () => {
+    const r = scanForSecrets(`kort ${VISA} ${SLASH} ${CVV} takk`);
+    expect(r.text).toBe(`kort ${CARD} ${DATA} ${DATA} takk`);
+    expect(r.findings).toEqual([{ kind: "card_number", count: 1 }, { kind: "card_data", count: 2 }]);
+  });
+
+  it("rett foran: bare utløpet med skråstrek", () => {
+    gone(`${SLASH} ${VISA}`, SLASH);
+  });
+
+  it.each([0x2d, 0x2012, 0x2013, 0x2212])("felt limt til kortet med strek (U+%s) redigeres i første omgang", (code) => {
+    const dash = String.fromCodePoint(code);
+    gone(`${SLASH}${dash}${VISA}`, SLASH);
+    gone(`utløper 20${YY}-${MM}${dash}${SOLID}`, `20${YY}-${MM}`);
+    gone(`kort ${VISA} ${CVV}${dash}${SOLID}`, CVV);
+    for (const text of [`${SLASH}${dash}${VISA}`, `utløper 20${YY}-${MM}${dash}${SOLID}`, `kort ${VISA} ${CVV}${dash}${SOLID}`]) {
+      const once = scanForSecrets(text).text;
+      expect(scanForSecrets(once).text, text).toBe(once);
+    }
+  });
+
+  it("samme i loggredigeringen", () => {
+    const out = redactForLog(`betaling ${SOLID} ${SLASH} ${CVV}`);
+    expect(out).not.toContain(CVV);
+    expect(out).not.toContain(SLASH);
+  });
+});
+
+describe("merkede tillegg", () => {
+  it.each([
+    [`kort ${VISA}, gyldig til ${SLASH}, sikkerhetskode ${CVV}`, [SLASH, CVV]],
+    [`CVC ${CVV}. Kortnummeret er ${VISA}`, [CVV]],
+    [`Kortnummer: ${VISA}\nUtløpsdato: ${SLASH}\nKontrollsiffer: ${CVV}`, [SLASH, CVV]],
+    [`card ${VISA} expires ${MM}/20${YY} security code is ${CVV}`, [`20${YY}`, CVV]],
+    [`${VISA} exp_month: ${MM}, exp_year: 20${YY}`, [`: ${MM}`, `20${YY}`]],
+    [`{"number":"${SOLID}","expiryMonth":"${MM}","expiryYear":"20${YY}","securityCode":"${CVV}"}`, [`"${MM}"`, `20${YY}`, CVV]],
+    [`Utløper ${SLASH} og tilhører ${VISA}`, [SLASH]],
+    [`card[number]=${SOLID}&card[exp_month]=${MM}&card[exp_year]=20${YY}&card[cvc]=${CVV}`, [`=${MM}&`, `=20${YY}`, CVV]],
+    [`card%5Bnumber%5D=${SOLID}&card%5Bexp_month%5D=${MM}&card%5Bcvc%5D=${CVV}`, [`=${MM}&`, CVV]],
+    [`card%5Bnumber%5D=${SOLID}&card%5Bexpiry%5D=${MM}%2F${YY}&card%5Bsecurity_code%5D=${CVV}`, [`${MM}%2F${YY}`, CVV]],
+    [`${CARD} ${SLASH} ${CVV}`, [SLASH, CVV]],
+    [`<pan>${SOLID}</pan><expiry_month>${MM}</expiry_month><cvv>${CVV}</cvv>`, [`>${MM}<`, CVV]],
+    [`%B${SOLID}^KUNDE/TEST^29${MM}2011000000?`, [`29${MM}2011`]],
+    [`cardCvc=${CVV}`, [CVV]],
+    [`?pan=${SOLID}&exp=${MM}%2F${YY}`, [`${MM}%2F${YY}`]]
+  ])("%s", (text, parts) => {
+    gone(text, ...parts);
+  });
+
+  it.each([`cvv ${CVV}`, `CVC: ${CVV}`, `cvv2=${CVV4}`, `CVC-kode er ${CVV}`, `"cvv": ${CVV}`, `12cvv ${CVV}`])("sikkerhetskode med merkelapp redigeres også uten kortnummer: %s", (text) => {
+    gone(text, CVV4.slice(0, 3));
+  });
+});
+
+describe("andre tall ved et kortnummer beholdes", () => {
+  it.each([
+    "2026-12-24",
+    "24.12.2026",
+    "15:32",
+    "500 kr",
+    "123,50",
+    "123.50",
+    "7,43",
+    "5.47",
+    "450 stk",
+    "12345",
+    "123-456-789",
+    "er betalt, 3 rader",
+    "\n200 OK"
+  ])("etter nummeret: %s", (after) => {
+    const out = scanForSecrets(`kort ${VISA} ${after}`).text;
+    expect(out.startsWith(`kort ${CARD}`), out).toBe(true);
+    // Kortmønsteret kan ta med mellomrommet etter siste siffer; resten står urørt.
+    expect(out.slice(`kort ${CARD}`.length).trim(), out).toBe(after.trim());
+  });
+
+  it.each([
+    `møtet ${SLASH} kl 10`,
+    `sikkerhetskode ${CVV} til porten`,
+    `kode ${CVV}`,
+    `utløper ${SLASH}`,
+    `ordre ${CVV} er sendt`,
+    `valid until ${MM}/20${YY}`
+  ])("uten kortnummer: %s", (text) => {
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it("en lang tallrekke etter kortet redigeres ikke i sin helhet", () => {
+    const tail = " 101 102 103 104 105 106";
+    const out = scanForSecrets(`kort ${VISA}${tail}`).text;
+    expect(out, out).toContain("105 106");
+    expect(scanForSecrets(out).text).toBe(out);
+  });
+
+  it("en dato etter utløpsord ved et kort står", () => {
+    const text = `kort ${VISA}, utløper 20${YY}-12-24`;
+    expect(scanForSecrets(text).text).toBe(`kort ${CARD}, utløper 20${YY}-12-24`);
+  });
+
+  it("samme resultat ved gjentatt skanning", () => {
+    for (const text of [`kort ${VISA} ${SLASH} ${CVV} takk`, `cvv ${CVV}`, `${VISA}, gyldig til ${SLASH}`, `${SOLID} ${CVV} ${CVV}`]) {
+      const once = scanForSecrets(text).text;
+      expect(scanForSecrets(once).text, text).toBe(once);
+    }
+  });
+});
+
+describe("strukturerte felt med kortnummer", () => {
+  const json = (value: unknown): string => JSON.stringify(scanStructuredForSecrets(value).value);
+
+  it.each([
+    { number: SOLID, exp_month: Number(MM), exp_year: 2000 + Number(YY), cvc: CVV },
+    { expiry: SLASH, number: VISA },
+    { exp_month: MM, exp_year: YY, kort: VISA },
+    { card: { number: SOLID }, expiry: SLASH },
+    { number: SOLID, expiry: { month: Number(MM), year: 2000 + Number(YY) } },
+    { number: SOLID, month: Number(MM), year: 2000 + Number(YY) },
+    { number: VISA, billing: { expiryDate: SLASH } },
+    { pan: SOLID, securityCode: CVV },
+    { pan: SOLID, verification_value: Number(CVV) },
+    { data: [VISA, SLASH, CVV] }
+  ])("ingen tillegg står igjen: %j", (input) => {
+    const out = json(input);
+    for (const part of [SLASH, CVV, `:${MM},`, `:"${MM}"`, `20${YY}`, `"${YY}"`]) expect(out, out).not.toContain(part);
+  });
+
+  it.each([
+    { expiry: SLASH, note: "uten kort" },
+    { exp_month: Number(MM), exp_year: 2000 + Number(YY) },
+    { securityCode: CVV },
+    { number: SOLID, token_expires_in: 3600, expires_at: `20${YY}-12-24T10:00:00Z`, quantity: 3 }
+  ])("uendret uten kort eller uten utløpsform: %j", (input) => {
+    const out = scanStructuredForSecrets(input).value as Record<string, unknown>;
+    for (const [key, value] of Object.entries(input)) if (key !== "number") expect(out[key], key).toEqual(value);
+  });
+
+  it("måned og år i et annet objekt enn kortnummeret står", () => {
+    const order = { month: Number(MM), year: 2000 + Number(YY) };
+    const out = scanStructuredForSecrets({ order, payment: { number: SOLID } }).value as Record<string, unknown>;
+    expect(out["order"]).toEqual(order);
+  });
+
+  it("funnene telles", () => {
+    const found = scanStructuredForSecrets({ number: SOLID, exp_month: Number(MM), exp_year: 2000 + Number(YY) }).findings;
+    expect(found).toEqual([{ kind: "card_number", count: 1 }, { kind: "card_data", count: 2 }]);
+  });
+
+  it("feltnavn med utløp og kode redigeres også når kortet ligger i et nøstet objekt, med merket som allerede står", () => {
+    const out = json({ kort: { visning: `${CARD} takk` }, securityCode: CVV });
+    expect(out).not.toContain(CVV);
+  });
+
+  it("et kortnummer lagret som tall redigeres sammen med feltene", () => {
+    const input = { number: Number(SOLID), exp_month: Number(MM), cvc: Number(CVV) };
+    const out = json(input);
+    for (const part of [SOLID, `:${MM},`, `:${CVV}`]) expect(out, out).not.toContain(part);
+  });
+
+  it.each([
+    { number: 1_735_689_600_000 },
+    { number: 4_111_111_111_111_112 },
+    { amount: Number(SOLID) }
+  ])("tall som ikke er kortnummer i et kortfelt står: %j", (input) => {
+    expect(scanStructuredForSecrets(input).value).toBe(input);
+  });
+
+  it("søskenfelt uten merkelapp står selv om et annet felt har et kort", () => {
+    const input = { visning: VISA, statuskode: "200", antall: "450" };
+    const out = scanStructuredForSecrets(input).value as Record<string, unknown>;
+    expect(out["statuskode"]).toBe("200");
+    expect(out["antall"]).toBe("450");
+  });
+
+  it.each([
+    { visning: VISA, notat: `utløper ${SLASH}` },
+    { betaling: { visning: VISA }, merknad: { tekst: `sikkerhetskode ${CVV}` } },
+    { betaling: { visning: VISA }, logg: [`kort avvist ${SLASH}`] }
+  ])("merket eller skrått utløp i andre felt redigeres når verdien har et kort: %j", (input) => {
+    const out = json(input);
+    expect(out, out).not.toContain(SLASH);
+    expect(out, out).not.toContain(CVV);
+  });
+});

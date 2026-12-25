@@ -1,5 +1,6 @@
 import { SCAN_OVERLAP_CHARS, SCAN_WINDOW_CHARS, buildView, isWordChar, origEnd, origStart, squeezeView, windowStarts, type ScanView, type Squeezed } from "./secret-scan-view.ts";
 import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue, type KeyClass } from "./secret-scan-keys.ts";
+import { CARD_MARKER, cardDataRanges, type CardDataOptions } from "./secret-scan-card-data.ts";
 
 /**
  * Del 3 (JARVIS-013/005) + WP-SEC2 (JARVIS-013/069, D-487): deterministisk hemmelighetsdeteksjon + redigering FØR tekst lagres (messages, minne, audit) eller sendes til en modell/leverandør. Mønsterbasert (ingen LLM) og
@@ -43,6 +44,8 @@ export interface SecretSpan {
 export interface SecretScanOptions {
   /** Brukes av strukturert skanning (flere søsken limt sammen): en privat nøkkel uten avslutning gir INGEN spenn her (hver del skannes for seg), kun BEGIN..END på tvers av deler. */
   noUnterminatedKey?: boolean;
+  /** `false`: utløp/sikkerhetskode ved kortnumre legges ikke til (strukturert skanning av objektfelt avgjør det selv, se `scanCardData`). */
+  cardData?: boolean;
 }
 
 interface PatternDef {
@@ -272,7 +275,11 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip },
   // WP-SECFIX14: nøkkelnavn med ledd etter KEY (se `NAMED_KEY`). Sist i listen, så de eldre typene beholder navnet når spennene slås sammen.
   { kind: "named_secret", additive: true, guard: /key/i, re: NAMED_KEY, group: 1, skip: noValue },
-  { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 1, skip: noValue }
+  { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 1, skip: noValue },
+  // WP-SECFIX14: en merket sikkerhetskode (CVV/CVC) er sensitiv også uten kortnummer ved siden av (kortnummernære felt for øvrig: `secret-scan-card-data.ts`).
+  // Magnetstripespor 1 (`B<nummer>^NAVN^utløp/data`): nummeret står limt til bokstaven, så kortreglene ser det ikke; hele sporet fjernes.
+  { kind: "card_data", additive: true, guard: /\^/, re: /(?<![A-Za-z0-9])(%?[Bb]\d{13,19}\^[^^\r\n]{2,26}\^\d{4,60})/dg, group: 1 },
+  { kind: "card_data", additive: true, guard: /cv[vc]/i, re: /(?:(?<![A-Za-z])[Cc][Vv][VvCc]|(?<=%5[Bb])[Cc][Vv][VvCc]|(?<=[a-z])C[Vv][VvCc])2?(?:[ _-]?(?:[Kk]ode|[Cc]ode|[Nn]ummer|[Nn]umber))?(?:%5[Dd]|\])?[ \t"'\\]{0,4}(?:(?:er|is)[ \t]{1,4}|[:=>]{1,2})?[ \t"'\\]{0,4}(\d{3,4})(?!\d|[.,]\d)/dg, group: 1 }
 ];
 
 /** Tegnene som avslutter verdien i `spoken_code` (se `codeValueEnd`). */
@@ -303,6 +310,11 @@ function insideUuid(text: string, start: number, end: number): boolean {
     if (us < end && us + m[0].length > start) return true;
   }
   return false;
+}
+
+/** Et enkeltstående tall som ER et kortnummer: 13-19 sifre, utstedersiffer og Luhn (brukes av den strukturerte skanningen på tallverdier). */
+export function isCardNumber(digits: string): boolean {
+  return /^\d{13,19}$/.test(digits) && CARD_ISSUER.test(digits) && luhnValid(digits);
 }
 
 function luhnValid(digits: string): boolean {
@@ -712,22 +724,50 @@ export function scanSecretSpans(input: string, options: SecretScanOptions = {}):
   const length = input.length;
   if (length < MIN_MATCH_CHARS) return out;
   const state: WindowState = { openKey: false, openAt: 0 };
-  if (length <= SCAN_WINDOW_CHARS) {
-    scanWindow(input, 0, length, true, state, options, out);
-    return out;
+  if (length <= SCAN_WINDOW_CHARS) scanWindow(input, 0, length, true, state, options, out);
+  else {
+    const starts = windowStarts(input, length);
+    for (let w = 0; w < starts.length; w += 1) {
+      const ws = starts[w] as number;
+      const we = Math.min(length, ws + SCAN_WINDOW_CHARS);
+      scanWindow(input, ws, we, we >= length, state, options, out);
+    }
   }
-  const starts = windowStarts(input, length);
-  for (let w = 0; w < starts.length; w += 1) {
-    const ws = starts[w] as number;
-    const we = Math.min(length, ws + SCAN_WINDOW_CHARS);
-    scanWindow(input, ws, we, we >= length, state, options, out);
+  if (options.cardData !== false) {
+    // WP-SECFIX14: utløp og sikkerhetskode ved kortnumrene som er funnet (og ved kortmerker som alt står i teksten).
+    const cards = out.filter((span) => span.kind === "card_number");
+    if (cards.length > 0 || input.includes(CARD_MARKER)) for (const span of scanCardData(input, cards)) out.push(span);
   }
   return out;
 }
 
+/** Utløp og sikkerhetskoder ved `cards` (og ved kortmerker i teksten), som spenn med typen `card_data` og lavest prioritet. Se `secret-scan-card-data.ts`. */
+export function scanCardData(input: string, cards: readonly SecretSpan[], options: CardDataOptions = {}): SecretSpan[] {
+  return cardDataRanges(input, cards, options).map((range) => ({ start: range.start, end: range.end, kind: "card_data", order: ADDITIVE_ORDER }));
+}
+
 /** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. Sifre i en UUID (8-4-4-4-12) kan aldri passe. */
 const CARD_WRITTEN = /^(?:\d{13,19}|(?:\d{4}[ -]){3,4}\d{1,4}|\d{4}[ -](?:\d{6}[ -]\d{4,5}|\d{4}[ -]\d{5}))$/;
-const DIGIT_RUN = /\b\d+\b/g;
+
+/** Sifferløpene i `text` med ordgrense på begge sider (som `\b\d+\b`), uten et objekt per løp: tekst med hundretusenvis av korte tall skal ikke belaste minnehåndteringen. */
+function digitRuns(text: string): { starts: number[]; ends: number[] } {
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    if (!isDigit(text.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && isDigit(text.charCodeAt(j))) j += 1;
+    if (!(i > 0 && isWordChar(text.charCodeAt(i - 1))) && !(j < text.length && isWordChar(text.charCodeAt(j)))) {
+      starts.push(i);
+      ends.push(j);
+    }
+    i = j;
+  }
+  return { starts, ends };
+}
 /** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet: ett mellomrom eller skilletegn av alle slag (råteksten er ikke normalisert), gjerne med usynlige tegn rundt, og så et siffer. */
 const SEQUENCE_GOES_ON = /^\p{Cf}*[\p{Zs}\p{Pd}\u{2212}.,:/\u{ff0c}\u{ff0e}\u{ff0f}\u{ff1a}]\p{Cf}*\d/u;
 
@@ -757,26 +797,26 @@ const GROUPS_OF_FOUR = /^\d{4,}(?:[ -]\d{4,}){0,4}$/;
 function writtenCardsIn(view: ScanView, startBefore: number, taken?: (at: number) => boolean): SecretSpan[] {
   const { text } = view;
   const detect = taken !== undefined;
-  const runs = [...text.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
+  const { starts, ends } = digitRuns(text);
   const found: Array<{ start: number; end: number }> = [];
   let covered = 0;
-  for (let i = 0; i < runs.length; i += 1) {
-    const { start, digits: first } = runs[i] as (typeof runs)[number];
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i] as number;
     if (origStart(view, start) >= startBefore) break;
     // Alle skrivemåtene begynner med minst fire sifre og et utstedersiffer: andre løp prøves ikke (billig og lineært på tekst med mange korte tall).
-    if (detect && !(first.length >= 4 && CARD_ISSUER.test(first))) continue;
+    if (detect && !((ends[i] as number) - start >= 4 && CARD_ISSUER.test(text.slice(start, ends[i] as number)))) continue;
     let digits = "";
     let end = -1;
-    for (let j = i; j < runs.length; j += 1) {
-      const run = runs[j] as (typeof runs)[number];
+    for (let j = i; j < starts.length; j += 1) {
+      const runEnd = ends[j] as number;
       // Mer enn ett tegn mellom to grupper: ikke samme nummer (hvilket tegn det er, avgjør CARD_WRITTEN).
-      if (j > i && run.start > (runs[j - 1] as (typeof runs)[number]).end + 1) break;
-      digits += run.digits;
+      if (j > i && (starts[j] as number) > (ends[j - 1] as number) + 1) break;
+      digits += text.slice(starts[j] as number, runEnd);
       if (digits.length > 19) break;
       // Alle skrivemåtene har minst 13 sifre.
-      const candidate = text.slice(start, run.end);
+      const candidate = text.slice(start, runEnd);
       const written = CARD_WRITTEN.test(candidate) || (detect && digits.length >= 13 && GROUPS_OF_FOUR.test(candidate));
-      if (written && luhnValid(digits) && !(detect && insideUuid(text, start, run.end))) end = run.end;
+      if (written && luhnValid(digits) && !(detect && insideUuid(text, start, runEnd))) end = runEnd;
     }
     if (end === -1 || (!detect && start < covered && SEQUENCE_GOES_ON.test(text.slice(end, end + 6)))) continue;
     covered = end;

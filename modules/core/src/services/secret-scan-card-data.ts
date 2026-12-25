@@ -1,0 +1,202 @@
+import { DROPPED, buildView, origEnd, origStart, type ScanView } from "./secret-scan-view.ts";
+
+/**
+ * WP-SECFIX14: utløp og sikkerhetskode (CVV/CVC) ved et kortnummer. De skal aldri bli stående i logg, minne eller revisjon (heller litt for mye enn for lite), men vanlige tall ellers skal ikke røres.
+ * Tre veier, alle bare nær et kortnummer (eller et `[REDACTED:card_number]`-merke):
+ *  1. sifre og utløpsformer RETT ETTER nummeret (bare skilletegn mellom, også over linjeskift når linjen bare holder slike felt);
+ *  2. merkede felt (`cvv`, `utløper`, `exp_month` …) i et vindu rundt nummeret, og feltet rett etter disse;
+ *  3. utløp med skråstrek i vinduet, og feltet rett etter det.
+ * Arbeidet er lineært: vinduene rundt kortene slås sammen, hvert vindu leses én gang, og hver posisjon etter et felt prøves høyst én gang.
+ */
+export interface CardAnchor {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface CardDataOptions {
+  /** Merkede felt og skrått utløp i HELE teksten, også uten kort i den (teksten hører sammen med et kort et annet sted, f.eks. et søskenfelt). */
+  readonly everywhere?: boolean;
+}
+
+export const CARD_MARKER = "[REDACTED:card_number]";
+
+/** Så langt foran og bak et kort det letes etter merkede felt og utløp. */
+const BEHIND = 240;
+const AHEAD = 240;
+/** Et vindu klippes ikke midt i et tall: så mange tegn kan det utvides for å unngå det. */
+const EDGE_SLACK = 32;
+const EDGE = /[0-9./:-]/;
+
+const MONTH = "(?:0[1-9]|1[0-2]|[1-9])";
+/** Måned/år med komma eller punktum mellom: tosifret måned eller firesifret år, ellers er det et desimaltall (ett siffer og to sifre godtas når koden følger). */
+const DECIMAL_EXPIRY = `(?:(?:0[1-9]|1[0-2]) ?[.,] ?(?:20)?[234]\\d|[1-9] ?[.,] ?20[234]\\d|[1-9] ?[.,] ?[234]\\d(?= ?[.,;|] ?\\d{3,4}(?![\\d.,/:-])))`;
+/** Feltet er ikke limt til andre tegn (ord, UUID, lengre tall, dato). */
+const CONTINUES = "(?![a-z0-9æøå_]|[/-][a-z0-9]|\\.\\d)";
+/** Tallet er en mengde eller et beløp (også med tusenskiller), ikke en kode. */
+const UNITS = "(?!(?:[ ,.]?\\d{3}){0,3} ?(?:(?:kr|nok|sek|dkk|eur|euro|usd|gbp|kroner|stk|prosent|ganger|dager|timer|min|sekunder|år|måneder|uker|rader|poeng|km|kg|gram|liter)(?![a-zæøå])|%|,-|:-))";
+
+/** Utløp rett etter kortet: 12/27, 12 / 2027, 12 27, 12-27, 12.2027, 12,27 og 12;2027 (egne kolonner), 122027, 2027-12 - og måned/år i en post der koden følger (`/12/27/123`). */
+const NEAR_EXPIRY = `(?:${MONTH} ?[/-] ?(?:20)?\\d{2}(?= ?[/:-] ?\\d{3,4}(?![\\d/.:-]))|(?:${MONTH} ?/ ?(?:20)?\\d{2}|(?:${MONTH}(?:[ -]| ?[;|\\t\\r\\n]{1,2} ?)(?:20)?[234]\\d|${DECIMAL_EXPIRY})${UNITS}|(?:0[1-9]|1[0-2])20[234]\\d|20[234]\\d[/-](?:0[1-9]|1[0-2]))(?!:\\d{1,2}(?!\\d))${CONTINUES})`;
+/** Sikkerhetskode rett etter kortet: tre eller fire sifre som ikke er del av et annet tall, en dato, et desimaltall eller et beløp. */
+const NEAR_CVV = `\\d{3,4}(?!,\\d{1,2}(?![\\d/.-]| ?/)|,\\d{3},\\d{3})${CONTINUES}${UNITS}`;
+
+/** Skilletegn mellom nummeret og feltene (bredt nok til kolonner). */
+const GAP = /[ \t\r\n\u2028\u2029,;:|/\\()[\]{}<>="'*_#·•-]{0,200}/y;
+/** Tegnene visningen fjerner (usynlige tegn, kontrolltegn, kombinerende merker …): i originalen skiller de tallene. Linjeskift og tabulator er synlige skiller og beholdes. */
+const INVISIBLE = new RegExp(DROPPED.source, "gu");
+const VISIBLE_BREAKS = "\t\n\r\u0085";
+const ADJACENT = new RegExp(`(?:${NEAR_EXPIRY}|${NEAR_CVV})`, "iy");
+/** Magnetstripeinnhold limt til nummeret (`=` eller `D` og utløp/kode/tilleggsdata, eller `^NAVN^` foran): alt etter skillet hører til kortet. */
+const TRACK = /(?:[=D]|\^[A-Z0-9 /.'-]{2,26}\^)(\d{7,60})/dy;
+/** Over et linjeskift tas feltet bare når linjen ikke har annet enn tall og skilletegn etter det. */
+const LINE_REST = /[ \t,;.)\]}"'>*_|-]{0,20}(?=[\r\n\u2028\u2029\d~]|$)/y;
+
+const MONTH_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:month|mm|måned|maned|mnd)|month|måned)";
+const YEAR_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:year|yyyy|yy|år)|year)";
+const EXPIRY_LABEL =
+  "(?:(?:card[ _-]?)?(?:expiry|expiration|expires?|exp)(?:[ _-]?(?:date|on|end))?|utløpsdato|utløper|utløp|utlopsdato|utloper|utlop|utl|gyldig(?:[ _-]?(?:til(?: og med)?|t\\.?o\\.?m))?|valid(?:[ _-]?(?:thru|through|until|to))?|good[ _-]?thru|mm ?/ ?(?:yyyy|yy|åå))";
+const CVV_LABEL = "(?:cv[vc]2?|cv2|csc|cvn|(?:card[ _-]?)?(?:security[ _-]?(?:code|number)|verification[ _-]?(?:code|value|number))|card[ _-]?code|sikkerhetskode|sikkerhetsnummer|kontrollsiffer|kontrollkode)";
+/** Mellom navnet og verdien: skilletegn (også `]`/`%5D` fra skjemakoding som `card[exp_month]=11`), og eventuelt «er»/«is». */
+const CONNECTOR = "(?:%5[Dd]|\\])?[ \\t\\r\\n\"'\\\\:=>.(-]{0,8}(?:(?:er|is)[ \\t\\r\\n\"':=]{1,8})?";
+const LABELLED = new RegExp(
+  // Forhåndstesten på første bokstav holder søket billig på tekst uten merkelapper.
+  `(?=[ceugkmsvy])(?:(?<![a-zæøå])|(?<=%5b))(?:(?<month>${MONTH_LABEL})|(?<year>${YEAR_LABEL})|(?<expiry>${EXPIRY_LABEL})|(?<cvv>${CVV_LABEL}))(?![a-zæøå])(?:[ _-]?(?:kode|code|nummer|number))?${CONNECTOR}`,
+  "giu"
+);
+const LABEL_VALUE: Readonly<Record<string, RegExp>> = {
+  cvv: /\d{3,4}(?!\d|,\d{1,2}(?![\d/.-]| ?\/)|,\d{3}|[.:]\d)/y,
+  month: /(?:0[1-9]|1[0-2]|[1-9])(?!\d|[./:-]\d)/y,
+  year: /(?:20\d{2}|\d{2})(?!\d|[./:-]\d)/y,
+  expiry: /(?:(?:0[1-9]|1[0-2]|[1-9]) ?(?:[ ./-]|%2[Ff]) ?(?:20)?\d{2}|20\d{2}(?:[/-]|%2[Ff])(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])(?:20)?\d{2})(?!\d|[./:-]\d)/y
+};
+const SLASH_EXPIRY = /(?=\d)(?<![\d/.:-])(?:0[1-9]|1[0-2]|[1-9]) ?\/ ?(?:20[234]\d|[234]\d)(?!\d|[./:-]\d)/g;
+
+type Range = [number, number];
+
+/** Høyst så mange felt i rekkefølge etter et kort eller et funnet felt (utløp, kode og et par til): en lang tallrekke etter kortet redigeres ikke i sin helhet. */
+const MAX_FIELDS = 4;
+
+/** `text` med kortene byttet ut med `~` (samme posisjoner): et felt limt til et kort med strek (`12/27-4111…`) er ellers en del av en lengre tallrekke. */
+function blankCards(text: string, cards: readonly Range[]): string {
+  let out = "";
+  let at = 0;
+  for (const [start, end] of [...cards].sort((a, b) => a[0] - b[0])) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    out += text.slice(at, from) + "~".repeat(end - from);
+    at = end;
+  }
+  return out + text.slice(at);
+}
+
+/** Feltene rett etter `from`, etter hverandre. `seen` markerer posisjonene som alt er prøvd (1) og der et nytt kort begynner (2): der stopper rekken, for det kortet har sine egne felt. `original` er teksten før kortene ble byttet ut. */
+function adjacent(text: string, original: string, from: number, found: Range[], seen: Uint8Array): void {
+  let pos = from;
+  TRACK.lastIndex = from;
+  const track = TRACK.exec(text);
+  if (track !== null) {
+    found.push(track.indices![1] as Range);
+    return;
+  }
+  for (let fields = 0; fields < MAX_FIELDS && pos < text.length && seen[pos] === 0; fields += 1) {
+    seen[pos] = 1;
+    GAP.lastIndex = pos;
+    const gap = (GAP.exec(text) as RegExpExecArray)[0];
+    const at = pos + gap.length;
+    let lines = 0;
+    for (let i = 0; i < gap.length; i += 1) if ("\n\u2028\u2029".includes(gap.charAt(i))) lines += 1;
+    if (lines > 2 || seen[at] === 2 || (gap.length === 0 && /[\p{L}\p{N}]/u.test(original.charAt(at - 1)))) return;
+    ADJACENT.lastIndex = at;
+    const match = ADJACENT.exec(text);
+    if (match === null) return;
+    const end = at + match[0].length;
+    if (lines > 0) {
+      LINE_REST.lastIndex = end;
+      if (!LINE_REST.test(text)) return;
+    }
+    found.push([at, end]);
+    pos = end;
+  }
+}
+
+/** Merkede felt og skrått utløp i `text`; posisjonene etter hvert av dem legges i `after`. */
+function nearby(text: string, found: Range[], after: number[]): void {
+  LABELLED.lastIndex = 0;
+  for (let m = LABELLED.exec(text); m !== null; m = LABELLED.exec(text)) {
+    const groups = m.groups as Record<string, string | undefined>;
+    const type = groups["month"] !== undefined ? "month" : groups["year"] !== undefined ? "year" : groups["expiry"] !== undefined ? "expiry" : "cvv";
+    const value = LABEL_VALUE[type] as RegExp;
+    value.lastIndex = LABELLED.lastIndex;
+    const v = value.exec(text);
+    if (v === null) continue;
+    found.push([v.index, v.index + v[0].length]);
+    after.push(v.index + v[0].length);
+  }
+  SLASH_EXPIRY.lastIndex = 0;
+  for (let m = SLASH_EXPIRY.exec(text); m !== null; m = SLASH_EXPIRY.exec(text)) {
+    found.push([m.index, m.index + m[0].length]);
+    after.push(m.index + m[0].length);
+  }
+}
+
+/** Første indeks i `map` (ikke-synkende) med verdi >= `value`. */
+function lowerBound(map: Uint32Array, value: number): number {
+  let low = 0;
+  let high = map.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if ((map[mid] as number) < value) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function scanRegion(source: string, start: number, end: number, anchors: readonly CardAnchor[], out: CardAnchor[]): void {
+  const slice = source.slice(start, end);
+  const local = anchors.map((anchor) => ({ start: anchor.start - start, end: anchor.end - start }));
+  const found: CardAnchor[] = [];
+  scanView(buildView(slice, 0, slice.length), local, found);
+  // Et andre pass der de usynlige tegnene er blanke: visningen fjerner dem, så tallene på hver side ville ellers bli limt sammen. Hvert tegn erstattes av like mange blanke (samme posisjoner).
+  const spaced = slice.replace(INVISIBLE, (hidden) => (VISIBLE_BREAKS.includes(hidden) ? hidden : " ".repeat(hidden.length)));
+  if (spaced !== slice) scanView(buildView(spaced, 0, spaced.length), local, found);
+  for (const range of found) out.push({ start: range.start + start, end: range.end + start });
+}
+
+function scanView(view: ScanView, anchors: readonly CardAnchor[], out: CardAnchor[]): void {
+  const { text, map } = view;
+  const found: Range[] = [];
+  const inView = (at: number): number => (map === null ? at : lowerBound(map, at));
+  const cards = anchors.map((anchor): Range => [inView(anchor.start), inView(anchor.end)]);
+  const masked = blankCards(text, cards);
+  const after = cards.map(([, end]) => end);
+  nearby(masked, found, after);
+  const seen = new Uint8Array(text.length + 1);
+  for (const [start] of cards) seen[start] = 2;
+  for (const from of after) adjacent(masked, text, from, found, seen);
+  for (const [from, to] of found) out.push({ start: origStart(view, from), end: origEnd(view, to - 1) });
+}
+
+/**
+ * Utløp og sikkerhetskoder ved kortene i `cards` (originalens koordinater) og ved kortmerker i teksten. Spennene returneres i originalens koordinater og kan overlappe hverandre.
+ */
+export function cardDataRanges(source: string, cards: readonly CardAnchor[], options: CardDataOptions = {}): CardAnchor[] {
+  const anchors: CardAnchor[] = [...cards];
+  for (let at = source.indexOf(CARD_MARKER); at !== -1; at = source.indexOf(CARD_MARKER, at + CARD_MARKER.length)) anchors.push({ start: at, end: at + CARD_MARKER.length });
+  const out: CardAnchor[] = [];
+  if (options.everywhere === true) {
+    if (source.length > 0) scanRegion(source, 0, source.length, anchors, out);
+    return out;
+  }
+  anchors.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 0; i < anchors.length; ) {
+    let start = Math.max(0, (anchors[i] as CardAnchor).start - BEHIND);
+    let end = Math.min(source.length, (anchors[i] as CardAnchor).end + AHEAD);
+    let next = i + 1;
+    for (; next < anchors.length && (anchors[next] as CardAnchor).start - BEHIND <= end; next += 1) end = Math.min(source.length, Math.max(end, (anchors[next] as CardAnchor).end + AHEAD));
+    for (let slack = 0; slack < EDGE_SLACK && start > 0 && EDGE.test(source.charAt(start - 1)); slack += 1) start -= 1;
+    for (let slack = 0; slack < EDGE_SLACK && end < source.length && EDGE.test(source.charAt(end)); slack += 1) end += 1;
+    scanRegion(source, start, end, anchors.slice(i, next), out);
+    i = next;
+  }
+  return out;
+}

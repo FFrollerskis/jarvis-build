@@ -52,6 +52,11 @@ const KEY_TAILS: ReadonlySet<string> = new Set([
 /** En nøkkel-id (`…_key_id`) er vanligvis en referanse, men ikke i miljøvariabelform (`AWS_KEY_ID`) eller for tilgangsnøkler (`access_key_id`): der er den legitimasjon, unntatt for disse (databasenøkler og offentlige nøkler). */
 const PLAIN_KEY_ID_OWNERS: ReadonlySet<string> = new Set(["public", "primary", "foreign", "sort", "idempotency", "cache", "device", "partition"]);
 const ENV_KEY_ID = /^[A-Z][A-Z0-9_]{0,110}_KEY_ID$/;
+/** WP-SECFIX14: ledd bak et hemmelighetsord som bare sier hvilket miljø, hvilken kopi eller hvilken versjon verdien er (`client_secret_prod`, `password_old`, `access_token_backup`); bare i tilleggsregelen (`tailedClass`). */
+const COPY_TAILS: ReadonlySet<string> = new Set([
+  "prod", "production", "staging", "stage", "dev", "development", "test", "testing", "qa", "uat", "preprod", "sandbox", "local", "live", "demo", "beta", "old", "new", "current", "previous", "prev", "next", "primary",
+  "secondary", "backup", "rotated", "gammel", "gammelt", "ny", "nytt", "forrige", "neste", "reserve", "kopi"
+]);
 /** `<x>_nøkkel` er IKKE hemmelig for disse (databasenøkler, sorterings-/cache-nøkler), selv om bare `nøkkel` er det (norsk `nøkkel` ≈ legitimasjon i denne konteksten). */
 const NON_SECRET_NOR_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["primær", "primar", "fremmed", "sorterings", "sortering", "sort", "cache", "partisjons", "partisjon", "unik", "id", "primary", "foreign", "idempotens", "idempotency"]);
 const NOR_KEY_WORDS: ReadonlySet<string> = new Set(["nøkkel", "nøkler", "nøkkelen", "nøklene"]);
@@ -116,9 +121,24 @@ export function classifyKey(rawKey: string): KeyClass {
   if (words.length === 0) return NOT_SECRET;
   const base = baseClass(words);
   if (base.secret) return base;
-  // WP-SECFIX14: tilleggsregelen for ledd etter KEY (se `KeyClass.base`).
+  // WP-SECFIX14: tilleggsreglene for ledd bak et hemmelighetsord og etter KEY (se `KeyClass.base`).
+  const tailed = tailedClass(words);
+  if (tailed !== null) return { ...tailed, base };
   const key = qualifiedKey(words, rawKey);
   return key === null ? base : { secret: true, strong: !key.id, safe: false, metadata: false, proseOk: false, authHeader: false, base };
+}
+
+/**
+ * Klassen uten leddene bak (`COPY_TAILS`, `v2`, årstall), når den er hemmelig. `token_next` er en markør (paginering), og `auth_test`/`pass_test` en test, ikke legitimasjon.
+ */
+function tailedClass(words: readonly string[]): KeyClass | null {
+  let end = words.length;
+  while (end > 1 && (COPY_TAILS.has(words[end - 1] as string) || /^v?\d+$/.test(words[end - 1] as string))) end -= 1;
+  if (end === words.length) return null;
+  const tail = words[end] as string;
+  if (end === 1 && ((words[0] === "token" && tail === "next") || ((words[0] === "auth" || words[0] === "pass") && (tail === "test" || tail === "testing")))) return null;
+  const cls = baseClass(words.slice(0, end));
+  return cls.secret || cls.authHeader ? cls : null;
 }
 
 /** Klassen uten ledd-etter-KEY-regelen. */

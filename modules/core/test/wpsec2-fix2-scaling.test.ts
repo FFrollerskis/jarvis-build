@@ -61,7 +61,8 @@ const MOTIFS: Readonly<Record<string, readonly string[]>> = {
   spoken_password: ["passord er ", "password: ", "kodeord "],
   spoken_code: ["pin ", "pin er ", "bankid-kode "],
   secret_blob: ["key", "token", "secret", "password", "passord", "nøkkelen", "hemmelighet", "signature", "hmac", "my key is "],
-  card_number: ["4111111111111111", "4111-1111-1111-1111-", "1234 5678 9012 3456 "]
+  card_number: ["4111111111111111", "4111-1111-1111-1111-", "1234 5678 9012 3456 "],
+  card_data: ["cvv ", "cvv:", "cvc-kode er ", "[REDACTED:card_number] "] // korttette former måles ved 100 000 tegn i `wpsecfix14-scaling.test.ts`
 };
 /** Generelle motiver som ikke hører til én regeltype (skilletegn, anførselstegn, korte rester). */
 const GENERAL_MOTIFS: readonly string[] = ["a b ", "a.", "1/", "\\", '"', "'", '\\"', "x=", "x:", "x: ", "https://", "://a:", "a_", "-", "="];

@@ -1,5 +1,7 @@
-import { mergeSecretSpans, notifySecretScanRedactions, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
+import { isCardNumber, mergeSecretSpans, notifySecretScanRedactions, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
+import { CARD_MARKER } from "./secret-scan-card-data.ts";
 import { classifyKey, isAuthCredential, isBenignSecretValue } from "./secret-scan-keys.ts";
+import { redactCardFields } from "./secret-scan-card-fields.ts";
 
 /**
  * WP-SEC2 (JARVIS-013/069, K2b/K3): hemmelighetsskanning av STRUKTURERT data (JSON-lignende: objekter, lister, strenger, tall). Brukes der teksten ikke er én streng - audit-nyttelaster, ledger-tilstand, verktøysvar.
@@ -29,11 +31,16 @@ const NON_ASCII = /[^\x20-\x7e\n\t\r]/;
 /** «BEGIN», også med blanke eller linjeskift mellom bokstavene (lineær: én kjøring per B). */
 const BEGIN_HINT = /B\s*E\s*G\s*I\s*N/;
 const LIMIT = "[REDACTED:structure_limit]";
+const CARD_NUMBER = "[REDACTED:card_number]";
+/** Feltnavn som holder et kortnummer: et tall der (ikke bare en tekst) kan være hele nummeret. */
+const CARD_NUMBER_KEY = /^(?:number|cardnumber|cardno|card|pan|ccnumber|creditcardnumber|kort|kortnummer|kortnr)$/;
 
 interface State {
   nodes: number;
   counts: Map<string, number>;
   ancestors: Set<object>;
+  /** En tekst i verdien har alt et kortmerke (WP-SECFIX14). */
+  marker: boolean;
 }
 
 const bump = (state: State, kind: string, n = 1): void => {
@@ -46,8 +53,9 @@ const startsWithMarker = (text: string): boolean => text.startsWith("[REDACTED")
  * Skanner en gruppe søsken-strenger sammen (se 1. over). Returnerer nye tekster i samme rekkefølge. `replaced` er delene kalleren uansett erstatter helt (WP-SECFIX14): de er med som sammenheng for de andre,
  * men funn bare i dem telles ikke.
  */
-function scanSiblings(texts: readonly string[], state: State, replaced: ReadonlySet<number> = new Set()): string[] {
+function scanSiblings(texts: readonly string[], state: State, replaced: ReadonlySet<number> = new Set(), keyed = false): string[] {
   if (texts.length === 0) return [];
+  if (!state.marker && texts.some((text) => text.includes(CARD_MARKER))) state.marker = true;
   const only = texts[0] as string;
   if (texts.length === 1) {
     if (replaced.has(0)) return [only];
@@ -71,7 +79,8 @@ function scanSiblings(texts: readonly string[], state: State, replaced: Readonly
     offsets.push(at);
     at += t.length + 1;
   }
-  const spans: SecretSpan[] = scanSecretSpans(texts.join("\n"), { noUnterminatedKey: true });
+  // WP-SECFIX14: i objekter sier feltnavnet hva et tall er, så utløp og kode leses ikke på tvers av feltene her (`redactCardFields` tar hver tekst og feltene for seg); i lister hører de sammen.
+  const spans: SecretSpan[] = scanSecretSpans(texts.join("\n"), { noUnterminatedKey: true, cardData: !keyed });
   // En privat nøkkel uten avslutning i EN del gir ikke noe spenn i den limte teksten (den ville spist alle søsken): hver del med BEGIN (også med blanke mellom bokstavene) skannes for seg.
   texts.forEach((t, i) => {
     // A-L3: også en SKJULT/fullbredde BEGIN (`BE<ZWSP>GIN`, `－－－ＢＥＧＩＮ`) - rå tekst kan ikke avgjøre det, så all ikke-ASCII-tekst skannes for seg.
@@ -161,8 +170,8 @@ function walk(value: unknown, depth: number, secretCtx: boolean, addedCtx: boole
 }
 
 /** Setter inn skannede blader; blader i `replaced` erstattes helt. */
-function placeLeaves(values: unknown[], leaves: readonly number[], texts: readonly string[], replaced: ReadonlySet<number>, state: State): void {
-  const scanned = scanSiblings(texts, state, replaced);
+function placeLeaves(values: unknown[], leaves: readonly number[], texts: readonly string[], replaced: ReadonlySet<number>, state: State, keyed = false): void {
+  const scanned = scanSiblings(texts, state, replaced, keyed);
   leaves.forEach((n, k) => {
     if (replaced.has(k)) {
       bump(state, "named_secret");
@@ -204,7 +213,7 @@ function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: bool
     const redactAdded = (cls.secret || ((secretCtx || addedCtx) && !cls.metadata)) && !cls.safe;
     if (typeof v === "string") {
       // `authorization_header: "Basic …"` (A-L6): verdien er en hemmelighet bare når den er en credential med skjema; et headernavn (`X-Api-Key`) og en plassholder røres ikke.
-      if (cls.authHeader && isAuthCredential(v)) {
+      if (base.authHeader && isAuthCredential(v)) {
         bump(state, "named_secret");
         values[n] = NAMED;
       } else if (redactAll && v.length > 0 && !startsWithMarker(v) && (secretCtx || base.strong || v.length >= 6) && !isBenignSecretValue(v, base)) {
@@ -213,18 +222,22 @@ function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: bool
         values[n] = NAMED;
       } else {
         values[n] = v;
-        if (redactAdded && v.length > 0 && !startsWithMarker(v) && (secretCtx || addedCtx || cls.strong || v.length >= 6) && !isBenignSecretValue(v, cls)) replaced.add(leaves.length);
+        const added = (cls.authHeader && isAuthCredential(v)) || (redactAdded && v.length > 0 && !startsWithMarker(v) && (secretCtx || addedCtx || cls.strong || v.length >= 6) && !isBenignSecretValue(v, cls));
+        if (added) replaced.add(leaves.length);
         leaves.push(n);
       }
     } else if (typeof v === "number" || typeof v === "bigint") {
       if (cls.secret && cls.strong) {
         bump(state, "named_secret");
         values[n] = NAMED;
+      } else if (CARD_NUMBER_KEY.test(key.toLowerCase().replace(/[^a-z]/g, "")) && isCardNumber(String(v))) {
+        bump(state, "card_number"); // WP-SECFIX14: kortnummeret er lagret som tall
+        values[n] = CARD_NUMBER;
       } else values[n] = v;
     } else values[n] = walk(v, depth + 1, redactAll && (base.secret || secretCtx), redactAdded && (cls.secret || secretCtx || addedCtx), state);
     outKeys.push(key);
   }
-  placeLeaves(values, leaves, leaves.map((n) => values[n] as string), replaced, state);
+  placeLeaves(values, leaves, leaves.map((n) => values[n] as string), replaced, state, true);
   // Nøkkelnavn kan selv være hemmeligheter (en token som nøkkel i et objekt): skann dem, og unngå kollisjoner når to nøkler blir like.
   const seen = new Set<string>();
   const nextSuffix = new Map<string, number>(); // A-M2: neste ledige suffiks per grunnnavn (ellers kvadratisk når mange nøkler får samme redigerte navn)
@@ -262,15 +275,23 @@ function walkObject(obj: Record<string, unknown>, depth: number, secretCtx: bool
  * Skanner `value` (rekursivt) og returnerer en kopi med hemmeligheter redigert, pluss funnene (kun typer og antall). Se filhodet for reglene. Aldri en kastet feil på uventede former (fail-closed erstatning i stedet).
  */
 export function scanStructuredForSecrets(value: unknown): StructuredScanResult {
-  const state: State = { nodes: 0, counts: new Map(), ancestors: new Set() };
+  const state: State = { nodes: 0, counts: new Map(), ancestors: new Set(), marker: false };
   let out: unknown;
+  let fields = 0;
   try {
     out = walk(value, 0, false, false, state);
+    // WP-SECFIX14: et kort et sted i verdien gjør at utløps- og kodefelt (etter feltnavn) redigeres i hele verdien.
+    if (state.marker || state.counts.has("card_number")) {
+      const redacted = redactCardFields(out, STRUCTURED_MAX_DEPTH);
+      out = redacted.value;
+      fields = redacted.count;
+      if (fields > 0) bump(state, "card_data", fields);
+    }
   } catch {
     // (kun for det uventede: `walk` fanger selv kastende noder) - fail-closed, aldri en kastet feil.
     out = LIMIT;
     bump(state, "structure_limit");
   }
-  notifySecretScanRedactions(state.counts.get("named_secret") ?? 0); // WP-H3: verdier under hemmelige nøkkelnavn er også fjerninger utført av skanneren (ingen observatør = ingenting)
+  notifySecretScanRedactions((state.counts.get("named_secret") ?? 0) + fields); // WP-H3: verdier under hemmelige nøkkelnavn er også fjerninger utført av skanneren (ingen observatør = ingenting)
   return { value: out, findings: [...state.counts.entries()].map(([kind, count]) => ({ kind, count })) };
 }

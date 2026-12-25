@@ -35,7 +35,24 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string]> = [
   ["JSON-nøkler med _key_id", (n) => repeatedTo('{"aws_access_key_id":"', n)],
   ["streker med blanke", (n) => repeatedTo("- ", n)],
   ["streker med lange blanke", (n) => repeatedTo(`-${" ".repeat(40)}`, n)],
-  ["B E G uten I N", (n) => repeatedTo("B E G ", n)]
+  ["B E G uten I N", (n) => repeatedTo("B E G ", n)],
+  // kortnære felt (`secret-scan-card-data.ts`)
+  ["mange kort med kode", (n) => repeatedTo("4111 1111 1111 1111 987 ", n)],
+  ["mange kort med utløpsord", (n) => repeatedTo("4111 1111 1111 1111 utløper ", n)],
+  ["ett kort og mange tall", (n) => `4111111111111111 ${repeatedTo("123 ", n)}`],
+  ["ett kort og lange skilletegnsrekker", (n) => `4111111111111111 ${repeatedTo(`123${", ".repeat(19)}`, n)}`],
+  ["kort og blanke", (n) => repeatedTo(`4111111111111111${" ".repeat(60)}`, n)],
+  ["merker", (n) => repeatedTo("[REDACTED:card_number] 123 ", n)],
+  ["merker uten tall", (n) => repeatedTo("[REDACTED:card_number]", n)],
+  ["kort og merkelapper uten verdi", (n) => `4111111111111111 ${repeatedTo("cvv utløper gyldig til exp ", n)}`],
+  ["kort og lange blanke etter merkelapp", (n) => `4111111111111111 ${repeatedTo(`utløper${" ".repeat(40)}`, n)}`],
+  ["kort og skråstreker", (n) => `4111111111111111 ${repeatedTo("1/27 ", n)}`],
+  ["poster med kort og felt", (n) => repeatedTo("4111111111111111,7,27,987,", n)],
+  ["usynlige tegn mellom kort og tall", (n) => repeatedTo(`4111111111111111${String.fromCodePoint(0x2060)} 987 `, n)],
+  ["kort og lange rekker usynlige tegn", (n) => `4111111111111111 ${repeatedTo(`123${String.fromCodePoint(0x2060).repeat(190)}`, n)}`],
+  ["magnetstripespor uten slutt", (n) => repeatedTo("B4111111111111111^NAVN^", n)],
+  ["mange cvv-merkelapper", (n) => repeatedTo("cvv 987 og litt tekst imellom ", n)],
+  ["cvv uten siffer", (n) => repeatedTo(`cvv${" ".repeat(20)}`, n)]
 ];
 
 describe("skanningen vokser lineært for de nye formene", () => {
@@ -48,8 +65,17 @@ describe("søskenfelt vokser lineært", () => {
   it.each([
     ["mange BEGIN med blanke", (n: number) => repeatedTo("B E G I N ", n)],
     ["nøkkeloverskrifter uten slutt", (n: number) => repeatedTo(`${HEADER}\n`, n)],
-    ["B-er uten E", (n: number) => repeatedTo(`B${" ".repeat(50)}`, n)]
+    ["B-er uten E", (n: number) => repeatedTo(`B${" ".repeat(50)}`, n)],
+    ["kort og koder", (n: number) => repeatedTo("4111 1111 1111 1111 987 ", n)]
   ] as ReadonlyArray<[string, (n: number) => string]>)("%s", (name, make) => {
     expect(scalingFinding(name, (t) => scanStructuredForSecrets({ a: "x", b: t, c: "y" }), make, SIZE)).toBeNull();
+  });
+
+  it.each([
+    ["mange felt ved et kort", (n: number) => Object.fromEntries(Array.from({ length: n / 20 }, (_, i) => [`cvc_${i}_exp`, "123"]).concat([["number", "4111111111111111"]]))],
+    ["mange rader med kort", (n: number) => Array.from({ length: n / 100 }, () => ["4111 1111 1111 1111", "11/29", "987"])],
+    ["mange tekstfelt ved et kort", (n: number) => ({ number: "4111111111111111", rader: Array.from({ length: n / 40 }, () => ({ tekst: "utløper 11/29" })) })]
+  ] as ReadonlyArray<[string, (n: number) => unknown]>)("strukturert: %s", (name, make) => {
+    expect(scalingFinding(name, (t) => scanStructuredForSecrets(JSON.parse(t)), (n) => JSON.stringify(make(n)), SIZE)).toBeNull();
   });
 });
