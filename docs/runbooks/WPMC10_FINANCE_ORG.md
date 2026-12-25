@@ -1,6 +1,6 @@
 # WPMC10: org-bundet finansgateway (del a: org-budsjett)
 
-Gjelder pakken WP-MC10 del a. Alt er **DORMANT**: uten `JARVIS_MC_FINANCE_ORG` er oppførselen som før. Budsjettet er en grense eieren selv publiserer; det tar ikke fra eieren noen kapabilitet.
+Gjelder pakken WP-MC10 del a. Budsjettet er **DORMANT**: uten `JARVIS_MC_FINANCE_ORG` er oppførselen som før (unntaket er den strengere lokale avbrytelsen i punkt 2). Budsjettet er en grense eieren selv publiserer; det tar ikke fra eieren noen kapabilitet.
 
 ## 1. Status og omfang
 
@@ -21,6 +21,10 @@ Koblet:
 - `modules/tool-gateway/src/finance-class-d.ts`: valideringen avviser kun `deny`.
 - Eier-CLI: `apps/api/src/finance-budget-cli.ts`, `apps/api/src/finance-budget-main.ts`, `ops/nas/finance-budget.sh`.
 
+**Uavhengig av flagget:** den generiske, lokale `finance.cancel_payment_intent` avbryter kun en intensjon der ingen penger kan flyttes: et utkast som aldri er forsøkt sendt, eller en bekreftet betaling leverandøren selv har meldt avsluttet (`canceled`, `CANC`, `RJCT`, `CANCELLED`, `TERMINATED`, `EXPIRED`, `ABORTED`; Vipps-captures stopper også). Sendt, reservert, ukjent utfall og motstridende leverandørmelding avvises (`kan_ikke_avbryte: ...`): avbryt hos leverandør eller bank først. `finance_vipps` har egen avbrytelse hos leverandøren.
+
+Skript som bygger `FinanceService` uten porten (`modules/finance/scripts/*-live.ts`, `modules/finance/scripts/stripe-real-payment-acceptance.ts`, `modules/executive/scripts/d174-executive-control-surface-live.ts`) håndhever ikke budsjettet: de er manuelle verifiseringsskript, ikke produksjonsveier.
+
 Ikke koblet (se punkt 11): refusjoner og capture (et budsjett stanser dem aldri), Wallester-kort, annonsebudsjett, AI-/modellforbruk, eksterne utgiftsregistreringer, BU-budsjett, ruter og UI.
 
 ## 3. Flagg og oppstart
@@ -29,7 +33,7 @@ Ikke koblet (se punkt 11): refusjoner og capture (et budsjett stanser dem aldri)
 
 | Modus | api | worker |
 | --- | --- | --- |
-| `off` | ingen probe, ingen ny spørring, blokk, lås, revisjon eller signal (identisk med forrige versjon) | som api |
+| `off` | ingen probe, ingen ny spørring, blokk, lås, revisjon eller signal (identisk med forrige versjon, bortsett fra avbrytelsen i punkt 2) | som api |
 | `observe` | probe av migrasjon 178; preflighten viser `would_deny`; reservasjonen vurderer, tar org-låsen og skriver `finance_org.would_deny`; utfallet endres aldri | som api |
 | `enforce` | probe; preflighten og reservasjonen nekter | som api |
 
@@ -49,7 +53,7 @@ Tabellen `finance_budgets` (migrasjon 178, `modules/core/src/db/migrations/178_f
 | --- | --- |
 | `tenant_id`, `budget_id`, `version` | org, navn (`a-z0-9_-`), versjon (hullfri) |
 | `business_unit_id` | alltid NULL fra CLI-en (se punkt 11); en aktiv BU-rad nekter alt i enforce |
-| `provider` | NULL = alle; ellers `fiken`, `stripe`, `vipps`, `neonomics` |
+| `provider` | NULL = alle utbetalingsleverandører; ellers `fiken` eller `neonomics`. CLI-en avviser `stripe` og `vipps` (innkreving, se punkt 6); tabellen tillater alle fire |
 | `category` | NULL = alle; ellers firesifret hovedkonto |
 | `period` | `month`, `quarter` eller `year` (UTC-kalender, databaseklokken) |
 | `currency` | tre store bokstaver |
@@ -61,7 +65,9 @@ Regler:
 
 - Gjeldende budsjett = høyeste versjon pr `budget_id` med status `active`. ALLE treffende budsjetter må holde. Ingen budsjettrad = ingen grense, også i `enforce`.
 - Treff: leverandør og kategori må passe (NULL treffer alt). Kategorien er de fire første sifrene i kontokoden på formen `6000` eller `6000:10001`.
-- **Forbruk** = sum `amount_ore` for tenantens intensjoner (alle memory spaces) i periodens valuta og omfang, i tilstandene `submitted`, `provider_acknowledged` og `settled`, pluss ukjente utfall (utkast eller kansellert med `SUBMIT_OUTCOME_UNKNOWN`, utkast med et første forsøk, `failed` med `WEBHOOK_STATE_CONFLICT`). Periodenøkkelen er `first_submit_attempt_at` (ellers `cancelled_at`/`failed_at`); en forpliktet intensjon uten tidsstempel telles i inneværende periode. Intensjonen som sendes telles ikke to ganger (retry og lease-fornyelse nektes aldri av eget beløp).
+- **Forbruk** = sum `amount_ore` for tenantens utbetalingsintensjoner (alle memory spaces; innkreving hos `stripe`/`vipps` telles aldri) i periodens valuta og omfang, i tilstandene `submitted`, `provider_acknowledged` og `settled`, pluss utfall der penger fortsatt kan flyttes: utkast eller kansellert med `SUBMIT_OUTCOME_UNKNOWN`, utkast med et første forsøk, `failed` eller kansellert med `WEBHOOK_STATE_CONFLICT`, og kansellert med referanse hos leverandøren uten sluttstatusen i punkt 2. Intensjonen som sendes telles ikke to ganger (et nytt forsøk nektes aldri av eget beløp).
+- **Periode**: nøkkelen er `COALESCE(first_submit_attempt_at, submitted_at, settled_at, cancelled_at, failed_at)`; en forpliktet intensjon uten noe av dem telles i inneværende periode. En intensjon som alt har et tidsstempel veies mot DEN perioden.
+- **Gjeldende budsjett gjelder ved utførelsen**: senkes taket etter at en betaling er opprettet eller bedt om, nektes den ved utførelsen uten leverandørkall. Utveien er å heve eller pensjonere budsjettet (ny versjon).
 - **Grensen**: forbruk + beløp > hardt tak nekter (likt er tillatt). Over mykt tak gir signalet `budget_soft_limit` og ingen nekt.
 - **Ingen valutaomregning**: et treffende budsjett med en annen valuta enn betalingen nekter i `enforce`. To aktive budsjetter med ulik valuta over samme omfang nekter derfor ALLE betalinger i fellesomfanget; CLI-en advarer.
 - **Ukjent kategori**: finnes det et kategoribudsjett som treffer leverandøren og kontokoden ikke kan leses, nektes betalingen (`budget_category_unreadable`).
@@ -69,7 +75,7 @@ Regler:
 ## 5. Håndheving: rekkefølge og låser
 
 1. Tool Gateway: skjema, identitet, policy (inkl. nødbryter og authority v2), frys, tilkoblinger og credential. Disse har alltid forrang; budsjettet leses ikke når de nekter.
-2. Preflighten (`check_submit_payment_intent`): ikke-autoritativ kopi i `checks.org_finance`; et avslag vises som `finance_budget_exceeded` eller `finance_org_unavailable` i forhåndsvisningen og som `preflight_invalid:<kode>` ved utførelsen. Finansnødbryteren (`finance_kill_switch_active`) vurderes før budsjettet.
+2. Preflighten (`check_submit_payment_intent`): ikke-autoritativ kopi i `checks.org_finance`; et avslag vises som `finance_budget_exceeded` eller `finance_org_unavailable` i forhåndsvisningen og som `preflight_invalid:<kode>` ved utførelsen. Finansnødbryteren (`finance_kill_switch_active`) og en uavklart reservasjon vurderes før budsjettet: da har svaret ingen budsjettblokk og gir intet budsjettsignal.
 3. Reservasjonen i `submitPaymentIntent` (autoritativ, FØR leverandørkallet, for ALLE kallere): radlåsen på intensjonen, så duplikatvaktens advisory-lås, så en egen advisory-lås pr tenant for budsjettet (`finance-budget`). Den som holder budsjettlåsen tar ingen flere låser.
 
 Ingen prosess-lokal cache: budsjett og forbruk leses pr avgjørelse. Feiler lesingen, er avgjørelsen nekt i `enforce` (`budget_unreadable`), aldri «ingen grense».
@@ -93,7 +99,7 @@ Klienten får aldri beløp, grenser eller org-detaljer. Klassifiseringen av peng
 | `finance_vipps.submit_refund` | `refund_bounded` | stanses aldri |
 | `finance_vipps.submit_capture` | `inflow` | telles aldri |
 
-Merk: Stripe- og Vipps-innsendinger er forespørsler om betaling fra en kunde. De er likevel klassifisert som `spend` (lead-beslutning L4) og telles dersom budsjettet dekker leverandøren. Bruk `--provider` når grensen kun skal gjelde utbetalinger.
+Retning (presiserer lead-beslutning L4): `finance.submit_payment_intent` hos `stripe` og `vipps` er innkreving fra en kunde (Stripe PaymentIntent uten mottakerkonto; Vipps-betaling kunden selv godkjenner), altså penger INN. Den klassifiseres da som `inflow`: den telles aldri mot og nektes aldri av et budsjett (ingen budsjettblokk, lås, revisjon eller signal). Listen er lukket i kontrakten (`FINANCE_ORG_COLLECTION_PROVIDERS`); en ny leverandør regnes som utbetaling. Tabellen over gjelder for utbetalingsleverandørene (`fiken`, `neonomics`).
 
 ## 7. Revisjon og signaler
 
@@ -114,7 +120,8 @@ ops/nas/finance-budget.sh retire --tenant <tenant_id> --budget <id> [--confirm <
 - Kjøres i `migrate`-tjenesten (kun den har admin-databasetilgang). Flagget finnes ikke der, så CLI-en sier at modusen er ukjent.
 - `--business-unit` avvises. Beløp er hele tall i minste enhet (øre).
 - Eksempel: hardt tak på 50 000 kr pr måned for bankbetalinger: `publish --tenant <tenant_id> --budget drift --period month --currency NOK --hard 5000000 --provider neonomics`.
-- Uten `--provider` teller budsjettet alle leverandører; en bankbetaling OG bokføringen av samme utgift kan da telles to ganger.
+- Uten `--provider` teller budsjettet alle utbetalingsleverandører; en bankbetaling OG bokføringen av samme utgift kan da telles to ganger.
+- `--provider stripe` og `--provider vipps` avvises (innkreving).
 
 ## 9. Utrulling AV, observe, enforce
 
@@ -142,13 +149,14 @@ PARTIAL:
 
 - Historikk i en annen valuta eller med uleselig kategori telles ikke i forbruket.
 - Refusjoner reduserer ikke forbruket.
-- Intensjoner uten noe tidsstempel (fra før migrasjon 099) telles i hver inneværende periode.
-- Senkes et budsjett under et forbruk, kan en retry av en intensjon som står i `submitted` uten leverandørreferanse nektes og bli stående (konservativt).
+- Intensjoner uten noen av tidsstemplene i punkt 4 telles i hver inneværende periode.
+- En intensjon med ukjent utfall eller en som er sendt kan ikke avbrytes lokalt (avvises; ingen egen lukkekommando i del a). Den teller i perioden den ble forsøkt sendt til leverandøren har meldt utfallet.
 - Signalene er kun logglinjer (ingen hendelse i Security Event Plane).
 
 DEFERRED:
 
 - BU-attributt på intensjoner og BU-budsjett (kolonnen finnes, CLI-en avviser den).
+- Avbrytelse hos leverandøren fra den generiske avbrytelsen (Stripe-avbrytelse, Fiken-reversering, Neonomics-avbrytelse): gjøres hos leverandør eller bank.
 - Eksternt synkroniserte utgifter (`finance_spend_records`) telles ikke.
 - Budsjett-UI og ruter; Wallester-kortgrenser; annonsebudsjett; modell-/AI-forbruk; plattformens run-rate-budsjett.
 - Org-bundne finans-credentials (del b), andre enhet ved ny mottaker og finanssignaler til hendelsesplanet (del c).
