@@ -173,11 +173,14 @@ describe("standardkjeden i samtalemotoren (ekte ModelGateway)", () => {
     expect(reply.reply).toBe("svar fra anthropic\n\n(Reservemodell brukt: gemma_local og gemma_hosted var ikke tilgjengelige, så svaret kom fra skymodellen anthropic.)");
   });
 
-  it("SECRET_RESTRICTED (helse): primæren nede → ALDRI en skyleverandør, uansett kjede eller siste reserve; feilen kommer ærlig tilbake", async () => {
+  it("SECRET_RESTRICTED (helse): primæren nede → ALDRI en skyleverandør, uansett kjede eller siste reserve; eieren får et tydelig svar (ingen 500)", async () => {
     quietLogs();
     for (const chat of [undefined, parseChatCandidates("gemma_local,gemma_hosted,anthropic,openai", "on"), parseChatCandidates("gemma_local,anthropic", "off")]) {
       const w = world({ gemma_local: "network", gemma_hosted: "ok", anthropic: "ok", openai: "ok" }, chat);
-      await expect(w.engine.handle(identity(), HEALTH, (t) => w.tokens.push(t))).rejects.toMatchObject({ provider: "gemma_local" });
+      const reply = await w.engine.handle(identity(), HEALTH, (t) => w.tokens.push(t));
+      expect(reply, JSON.stringify(chat)).toEqual({ reply: expect.stringMatching(/^Dette kan bare besvares av en lokal modell/), routed: "blocked" });
+      expect(w.tokens.join("")).toBe(reply.reply);
+      expect(w.saved).toEqual([reply.reply]);
       expect(w.calls.every((c) => c === "gemma_local"), JSON.stringify(chat)).toBe(true);
     }
   });
