@@ -180,7 +180,7 @@ export interface ConversationDeps {
    */
   newConversationAllowed?: (identity: IdentityContext) => boolean;
   /**
-   * WP-N1 (fiks-runde 2, F2-B1b): er en jobb begrenset (opphav, resultatmerke eller kontrakt)? `main.ts` setter dette alltid (WP-SECFIX13). Hurtigbanens `jobbstatus <id>` gjengir jobbens resultat i et svar; er jobben begrenset, merkes turen
+   * WP-N1 (fiks-runde 2, F2-B1b): er en jobb begrenset (opphav, resultatmerke, kontrakt eller resultat-/feiltekst)? `main.ts` setter dette alltid (WP-SECFIX13). Hurtigbanens `jobbstatus <id>` gjengir jobbens resultat i et svar; er jobben begrenset, merkes turen
    * FØR svaret lagres (assistentraden, og med vakten på også brukerraden). Kan det ikke avgjøres (feil, eller `jobOrigin` mangler med vakten på - R3-2), regnes jobben som begrenset (fail-closed). Uten `jobOrigin` og uten vakt teller resultatmerket.
    */
   jobOrigin?: { isRestricted(identity: IdentityContext, taskId: string): Promise<boolean> };

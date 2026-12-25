@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { JobContractSchema, type IdentityContext, type JobContract } from "@jarvis/contracts";
 import { ContextBuilder, MessageStore, PgApprovalStore, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { MemoryTraceSink, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
+import { MemoryTraceSink, classifyContentSensitivity, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ProviderError } from "@jarvis/provider-adapters";
 import { PgTaskQueue, type InProcessWorker, type TaskService } from "@jarvis/tasks";
@@ -94,9 +94,9 @@ async function startJob(c: Chain, session: string, mark: Mark): Promise<string> 
   expect(r.ok).toBe(true);
   return c.submitted.at(-1)!.task_id;
 }
-async function complete(taskId: string, mark: Mark): Promise<void> {
+async function complete(taskId: string, mark: Mark, text = RESULT): Promise<void> {
   expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId);
-  await queue.complete(T, taskId, "w-1", { text: RESULT, ...(mark === "executive" ? { restricted: true } : {}) });
+  await queue.complete(T, taskId, "w-1", { text, ...(mark === "executive" ? { restricted: true } : {}) });
 }
 async function fail(taskId: string): Promise<void> {
   expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId);
@@ -104,7 +104,7 @@ async function fail(taskId: string): Promise<void> {
 }
 const MARKS: Array<[string, Mark]> = [["merket av executive", "executive"], ["startet fra en begrenset tur", "turn"], ["kontrakten er SECRET_RESTRICTED", "contract"]];
 
-interface Call { pref: string; messages: string[] }
+interface Call { pref: string; sensitivity: string | undefined; messages: string[] }
 interface Seen { calls: Call[]; outputs: Array<{ pref: string; output: unknown }>; turns: TurnContext[] }
 const seen = (): Seen => ({ calls: [], outputs: [], turns: [] });
 
@@ -115,7 +115,7 @@ function engine(session: string, c: Chain, s: Seen, local = false, opts: { memor
   const statusDef = surface.find((m) => m.tool_id === "tasks" && m.action === "get_task_status")!.def;
   const github = { name: "github__list_pull_requests", description: "x", input_schema: { type: "object", properties: {} } };
   const prefOf = (input: CompleteInput): string => (input.providerPreference as string[] | undefined)?.[0] ?? "gemma_local";
-  const record = (input: CompleteInput): string => { const pref = prefOf(input); s.calls.push({ pref, messages: input.request.messages.map((m) => String(m.content)) }); return pref; };
+  const record = (input: CompleteInput): string => { const pref = prefOf(input); s.calls.push({ pref, sensitivity: input.sensitivity, messages: input.request.messages.map((m) => String(m.content)) }); return pref; };
   const answer = (text: string, pref: string) => ({ text, usage: { input_tokens: 1, output_tokens: 1 }, provider: pref, model: "m" });
   const plain = async (input: CompleteInput) => {
     const pref = record(input);
@@ -237,6 +237,43 @@ describe("leveringen og svar bygd på den holdes utenfor skyen uten begrenset-va
     } finally { restore(); }
   });
 
+  it("følsomt ord først etter forhåndsvisningen i et langt resultat: leveringen merkes, og neste skytur går uten den", async () => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      const long = `${RESULT} ${"Alt gikk som ventet. ".repeat(80)}Diagnosen er bekreftet.`;
+      // forutsetningen: forhåndsvisningen (leveringens tekst) er nøytral, hele resultatet er det ikke
+      expect(classifyContentSensitivity({ texts: [long.slice(0, 1500)] }).sensitivity).not.toBe("SECRET_RESTRICTED");
+      expect(classifyContentSensitivity({ texts: [long] }).sensitivity).toBe("SECRET_RESTRICTED");
+      await complete(await startJob(c, session, "none"), "none", long);
+      await sweep(c, session);
+      const s = seen();
+      await engine(session, c, s)(PR);
+      expect(s.calls.map((call) => call.pref)).toEqual(["anthropic"]);
+      expect(cloudSaw(s)).not.toContain(MARKER);
+      expect((await rows(session))[0]).toMatchObject({ restricted: true });
+    } finally { restore(); }
+  });
+
+  it("resultattekst som er SECRET_RESTRICTED uten merke på jobben: heller ikke en senere skytur får innholdet", async () => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      await complete(await startJob(c, session, "none"), "none", `Diagnosen er bekreftet, ${MARKER}.`);
+      await sweep(c, session);
+      const s = seen();
+      const say = engine(session, c, s);
+      expect((await say("fortell mer om det")).reply).toContain(MARKER);
+      await say("takk, det var alt");
+      await say(PR);
+      expect(s.calls.at(-1)!.pref).toBe("anthropic");
+      expect(cloudSaw(s)).not.toContain(MARKER);
+      expect((await rows(session)).slice(0, 3).map((r) => r.restricted)).toEqual([true, false, true]);
+    } finally { restore(); }
+  });
+
   /** 0 kilder, eller så mange andre i historikken at jobbkilden faller utenfor de 16 en rad kan bære. */
   it.each([["", 0], [" - også når historikken har flere kilder enn en rad kan bære", 16]])("et lokalt svar bygd på leveringen merkes også, så det ikke følger historikken til skyen senere%s", async (_name, otherSources) => {
     const restore = quiet();
@@ -306,6 +343,41 @@ describe("leveringen og svar bygd på den holdes utenfor skyen uten begrenset-va
       expect((await say("ny samtale")).routed).toBe("fast");
       await say(PR);
       expect(s.calls.map((call) => call.pref)).not.toContain("anthropic");
+    } finally { restore(); }
+  });
+
+  it("vanlige turer holder seg lokale etter leveringen (svarene merkes), til to skyverktøyturer på rad har skjøvet de merkede radene ut", async () => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      await complete(await startJob(c, session, "executive"), "executive");
+      await sweep(c, session);
+      const s = seen();
+      const say = engine(session, c, s);
+      for (const text of ["hei", "takk", "fint", "ok da", "god dag", "hva nå"]) await say(text);
+      expect(s.calls.map((call) => call.sensitivity)).toEqual(Array(6).fill("SECRET_RESTRICTED"));
+      expect((await rows(session)).filter((r) => r.role === "assistant").every((r) => r.restricted)).toBe(true);
+      await say(PR);
+      await say(PR);
+      await say("videre");
+      expect(s.calls.slice(6).map((call) => [call.pref, call.sensitivity])).toEqual([["anthropic", "PRIVATE"], ["anthropic", "PRIVATE"], ["gemma_local", "PUBLIC_OR_LOW_SENSITIVITY"]]);
+      expect(cloudSaw(s)).not.toContain(MARKER);
+    } finally { restore(); }
+  });
+
+  it("«ny samtale» avslutter kjeden, men de to første meldingene etterpå er fortsatt lokale", async () => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      await complete(await startJob(c, session, "executive"), "executive");
+      await sweep(c, session);
+      const s = seen();
+      const say = engine(session, c, s);
+      for (const text of ["hei", "takk", "ny samtale", "hei igjen", "en til", "og en til", PR]) await say(text);
+      expect(s.calls.slice(2).map((call) => [call.pref, call.sensitivity])).toEqual([["gemma_local", "SECRET_RESTRICTED"], ["gemma_local", "SECRET_RESTRICTED"], ["gemma_local", "PUBLIC_OR_LOW_SENSITIVITY"], ["anthropic", "PRIVATE"]]);
+      expect(cloudSaw(s)).not.toContain(MARKER);
     } finally { restore(); }
   });
 

@@ -193,14 +193,14 @@ const restrictedResult = (r: JobRow): boolean => r.result?.restricted === true |
 
 /**
  * WP-SECFIX13 (D-378): begrenset jobb = startet fra en begrenset tur, merket av executive, eller med en kontrakt (prompt, tittel, minnerom, oppgitt nivå) som er `SECRET_RESTRICTED` - samme klassifisering som workeren.
- * Kontrakten dekker feilede og avbrutte jobber, som ikke har noe resultatmerke. Styrer hvordan leveringen lagres.
+ * Kontrakten dekker feilede og avbrutte jobber, som ikke har noe resultatmerke. Brukes gjennom `holdsRestrictedContent`.
  */
 const isRestrictedJob = (r: JobRow): boolean =>
   r.restricted_origin === "true" || restrictedResult(r) || (r.contract != null && jobSensitivity(r.contract).sensitivity === "SECRET_RESTRICTED");
 
 /**
- * WP-SECFIX13: det som kan gå til en skymodell (view) eller ut av maskinen (varsel): en begrenset jobb, eller resultat/feil som klassifiseres `SECRET_RESTRICTED`
- * (samme klassifisering som chatten; tittel og prompt dekkes av kontrakten).
+ * WP-SECFIX13: avgjør hva som holdes unna en skymodell (view), varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`: en begrenset jobb, eller resultat/feil som klassifiseres `SECRET_RESTRICTED`
+ * (hele teksten, samme klassifisering som chatten; tittel og prompt dekkes av kontrakten).
  */
 function holdsRestrictedContent(r: JobRow): boolean {
   if (isRestrictedJob(r)) return true;
@@ -226,7 +226,7 @@ const DELIVERY_TAINT: MessageTaint = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 
 export interface ChatJobsOptions {
   /**
-   * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med for en begrenset jobb (`isRestrictedJob`): leveringen
+   * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med for en jobb med begrenset innhold (`holdsRestrictedContent`): leveringen
    * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur - også med begrenset-vakten AV (WP-SECFIX13).
    */
   saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }): Promise<unknown>;
@@ -317,13 +317,15 @@ export class ChatJobs {
       if (claimed.rowCount === 0) continue;
       const sessionId = row.provenance?.startsWith("chat:") ? row.provenance.slice("chat:".length) : undefined;
       let text: string;
+      let restricted: boolean;
       try {
         // WP-SECFIX5: også visningen bygges her inne - et kast etter at jobben er tatt skal frigi den, ikke miste leveringen.
         text = renderDelivery(toView(row));
-        // WP-N1 (F-A2), WP-SECFIX13: en begrenset jobb (`isRestrictedJob`: opphav, resultatmerke eller kontrakt) leveres begrenset - gjentar leveringen innholdet uten ord klassifisereren kjenner, holdes den likevel utenfor sky som historikk.
+        // WP-N1 (F-A2), WP-SECFIX13: én avgjørelse for både lagringen og varselet. Hele resultatet klassifiseres, ikke bare forhåndsvisningen som leveres, så verken leveringen eller et lokalt svar bygd på den følger historikken til skyen.
+        restricted = holdsRestrictedContent(row);
         // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
-          if (isRestrictedJob(row)) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
+          if (restricted) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
           else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
         }
         delivered += 1;
@@ -345,8 +347,8 @@ export class ChatJobs {
         continue;
       }
       if (this.options.notify) {
-        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En jobb med begrenset innhold (se `holdsRestrictedContent`) varsles derfor uten innhold.
-        const sent = holdsRestrictedContent(row)
+        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En jobb med begrenset innhold varsles derfor uten innhold.
+        const sent = restricted
           ? this.options.notify(restrictedDeliveryNotice(row.status))
           : this.options.notify(clipUtf16Safe(text, 900));
         await sent.catch((error: unknown) =>

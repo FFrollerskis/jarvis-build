@@ -38,7 +38,7 @@ let app: pg.Pool;
 let queue: PgTaskQueue;
 const T = "t-n1job";
 const id = (session: string): IdentityContext => ({ person_id: "p-1", tenant_id: T, memory_space_id: "personal", session_id: session, device_id: "d-1", channel: "web", auth_strength: "active" });
-const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl", "s-res", "s-resoff"];
+const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl", "s-failword", "s-res", "s-resoff"];
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-n1job-"));
@@ -138,7 +138,7 @@ async function completeAndSweep(taskId: string, session: string, extra: Record<s
 }
 
 /** F2-B2: som `completeAndSweep`, men jobben starter fra en tur via motoren og ender som `failed` (feilet i køen) eller `cancelled` (avbrutt før start) i stedet for `completed`. */
-async function startTerminateAndSweep(session: string, request: string, how: "failed" | "cancelled") {
+async function startTerminateAndSweep(session: string, request: string, how: "failed" | "cancelled", error = "FEILTEKST kunne ikke lese saldoen til lønnen") {
   const { gateway, submitted } = buildChain();
   const e = engine([], delegateRun(gateway), true);
   await e.handle(id(session), request);
@@ -146,7 +146,7 @@ async function startTerminateAndSweep(session: string, request: string, how: "fa
   const taskId = submitted[0]!.task_id;
   if (how === "failed") {
     expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId);
-    expect(await queue.fail(T, taskId, "w-1", "FEILTEKST kunne ikke lese saldoen til lønnen")).toBe("failed");
+    expect(await queue.fail(T, taskId, "w-1", error)).toBe("failed");
   } else {
     expect(await queue.requestCancel(T, taskId)).toBe("cancelled");
   }
@@ -203,15 +203,19 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
     } finally { restore(); }
   });
 
-  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir kun taint-opsjonen (ingen restricted-merke)", async () => {
+  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir kun taint-opsjonen, med mindre feilteksten selv er begrenset (WP-SECFIX13)", async () => {
     const restore = silence();
     try {
       const failed = await startTerminateAndSweep("s-fail", LOCKED_REQUEST, "failed");
       expect(failed).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const cancelled = await startTerminateAndSweep("s-cancel", LOCKED_REQUEST, "cancelled");
       expect(cancelled).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
-      const control = await startTerminateAndSweep("s-failctl", "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", "failed");
+      const open = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+      const control = await startTerminateAndSweep("s-failctl", open, "failed", "FEILTEKST tjenesten svarte ikke");
       expect(control).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
+      const sensitiveError = await startTerminateAndSweep("s-failword", open, "failed");
+      expect(sensitiveError).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
+      expect((await rows("s-failword")).map((r) => r.restricted)).toEqual([false, false, true]); // bare leveringen: starten var ikke låst
       // radene: bruker + jobbstart-svar + levering. Låst start: alle tre begrenset; kontroll: ingen.
       const failedRows = await rows("s-fail");
       expect(failedRows.map((r) => r.restricted)).toEqual([true, true, true]);
@@ -363,9 +367,10 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
     expect(chatJobs.match(/restricted_origin:\s*true/g)).toHaveLength(1);
     expect(chatJobs.match(/restricted_origin === "true"/g)).toHaveLength(1);
     expect(chatJobs.match(/->>'restricted_origin'/g)).toHaveLength(4);
-    // `isRestrictedJob` avgjør lagringen av leveringen; visningen, varselet og `jobbstatus`-merkingen bruker `holdsRestrictedContent` (samme regel pluss teksten i resultat/feil).
-    expect(chatJobs.match(/isRestrictedJob\(/g)).toHaveLength(2);
+    // Leveringen (lagring og varsel, én avgjørelse), visningen og `jobbstatus`-merkingen bruker `holdsRestrictedContent` (opphav, merke og kontrakt via `isRestrictedJob`, pluss teksten i resultat/feil); `isRestrictedJob` kalles bare derfra.
+    expect(chatJobs.match(/isRestrictedJob\(/g)).toHaveLength(1);
     expect(chatJobs.match(/holdsRestrictedContent\(/g)).toHaveLength(4);
+    expect(chatJobs).toContain("restricted = holdsRestrictedContent(row);");
     const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
     expect(main).toContain("saveMessage: createDeliverySaver(new MessageStore(pool))");
     expect(main).not.toMatch(/saveMessage: \(identity, role, content\) =>/);

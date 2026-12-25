@@ -90,27 +90,28 @@ async function sweep(): Promise<{ notified: string[]; saved: Array<{ text: strin
 }
 
 describe("begrenset jobb: Telegram får et kort varsel uten innhold, chatten får resultatet", () => {
-  // Siste kolonne: lagres leveringen begrenset? (opphav, resultatmerke eller kontrakt; ord bare i resultat/feil fanges av historikkklassifiseringen)
-  it.each<[string, JobSpec, Outcome, string, boolean]>([
-    ["startet fra en låst tur", { data: { restricted_origin: true } }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true],
-    ["resultatet er merket begrenset", {}, { ok: { text: "Svaret merke-resultat er klart.", restricted: true } }, READY, true],
-    ["helse i resultatet uten merke", {}, { ok: { text: HEALTH_RESULT } }, READY, false],
-    ["helse i tittelen", { title: "Diagnosen min merke-tittel" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true],
-    ["feilet, startet fra en låst tur", { data: { restricted_origin: true } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
-    ["avbrutt, startet fra en låst tur", { data: { restricted_origin: true } }, "cancel", CANCELLED, true],
-    ["feilet, helse bare i prompten", { data: { prompt: "Jeg har diabetes og trenger en plan merke-prompt." } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
-    ["avbrutt, minnerommet er helse", { spaces: ["health"] }, "cancel", CANCELLED, true],
-    ["feilet, oppgitt SECRET_RESTRICTED", { data: { sensitivity: "SECRET_RESTRICTED" } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
-    ["feilet, helseord bare i feilteksten", {}, { fail: "fant ikke diagnosen merke-feil" }, FAILED, false],
-    ["uten chatteøkt", { data: { restricted_origin: true }, provenance: "api:ukjent" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true]
-  ])("%s", async (name, spec, outcome, notice, marked) => {
+  // Alle er begrensede: leveringen lagres begrenset etter samme regel som varselet (opphav, resultatmerke, kontrakt eller ord i resultat/feil). Klassifiseringen av historikken alene ville verken sett ord
+  // etter forhåndsvisningen eller merket svar bygd på leveringen.
+  it.each<[string, JobSpec, Outcome, string]>([
+    ["startet fra en låst tur", { data: { restricted_origin: true } }, { ok: { text: "Svaret merke-resultat er klart." } }, READY],
+    ["resultatet er merket begrenset", {}, { ok: { text: "Svaret merke-resultat er klart.", restricted: true } }, READY],
+    ["helse i resultatet uten merke", {}, { ok: { text: HEALTH_RESULT } }, READY],
+    ["helse i tittelen", { title: "Diagnosen min merke-tittel" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY],
+    ["feilet, startet fra en låst tur", { data: { restricted_origin: true } }, { fail: "modellen svarte ikke merke-feil" }, FAILED],
+    ["avbrutt, startet fra en låst tur", { data: { restricted_origin: true } }, "cancel", CANCELLED],
+    ["feilet, helse bare i prompten", { data: { prompt: "Jeg har diabetes og trenger en plan merke-prompt." } }, { fail: "modellen svarte ikke merke-feil" }, FAILED],
+    ["avbrutt, minnerommet er helse", { spaces: ["health"] }, "cancel", CANCELLED],
+    ["feilet, oppgitt SECRET_RESTRICTED", { data: { sensitivity: "SECRET_RESTRICTED" } }, { fail: "modellen svarte ikke merke-feil" }, FAILED],
+    ["feilet, helseord bare i feilteksten", {}, { fail: "fant ikke diagnosen merke-feil" }, FAILED],
+    ["uten chatteøkt", { data: { restricted_origin: true }, provenance: "api:ukjent" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY]
+  ])("%s", async (name, spec, outcome, notice) => {
     await finish(contract(spec), outcome);
     const { notified, saved } = await sweep();
     expect(notified, name).toEqual([notice]);
     expect(notified.join("\n")).not.toContain("merke-");
     // Leveringen i chatten har innholdet; uten økt lagres ingen melding.
     if (spec.provenance === undefined) {
-      expect(saved.map((s) => s.restricted), name).toEqual([marked]);
+      expect(saved.map((s) => s.restricted), name).toEqual([true]);
       expect(saved[0]!.text).toContain("merke-");
     } else expect(saved).toEqual([]);
   });
@@ -151,7 +152,8 @@ describe("ufarlige jobber: varselet er uendret", () => {
 
   it("en feilet ufarlig jobb varsles med feilteksten som før", async () => {
     await finish(contract({ title: "Rapport om hytta" }), { fail: "lokal modell nede" });
-    const { notified } = await sweep();
+    const { notified, saved } = await sweep();
     expect(notified).toEqual(["Bakgrunnsjobben «Rapport om hytta» feilet: lokal modell nede. Ingenting er endret utad."]);
+    expect(saved.map((s) => s.restricted)).toEqual([false]);
   });
 });

@@ -99,15 +99,15 @@ describe("P1: leveringen lagres ALLTID merket (ChatJobs -> createDeliverySaver -
     for (const s of seen) expect(s.opts, s.session).toEqual({ taint: { sources: [JOB_DELIVERY_TAINT_SOURCE] } });
   });
 
-  it("med den ekte lagringen: raden ligger tainted=true med kilden tasks.job_delivery (lagringen bryr seg ikke om begrenset-vakten) - og en LÅST jobbstart lagres også begrenset", async () => {
+  it("med den ekte lagringen: raden ligger tainted=true med kilden tasks.job_delivery (lagringen bryr seg ikke om begrenset-vakten); begrenset kun når jobben har begrenset innhold - resultattekst (WP-SECFIX13) eller en LÅST jobbstart", async () => {
     await quiet();
     const store = new MessageStore(app);
-    for (const session of ["s-own-1", "s-own-2"]) {
+    for (const [session, text, restricted] of [["s-own-1", "Kontonummeret er 1234 56 78901", true], ["s-own-2", "Resultatet er klart.", false]] as const) {
       const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(store) });
-      await finish(contract(OWNER, `Levering ${session}`, session), "ok", "Kontonummeret er 1234 56 78901");
+      await finish(contract(OWNER, `Levering ${session}`, session), "ok", text);
       expect(await jobs.sweepDeliveries(base)).toBe(1);
       const delivered = (await rows(session)).filter((r) => r.content.includes("Levering"));
-      expect(delivered, session).toEqual([expect.objectContaining({ role: "assistant", tainted: true, taint_sources: ["tasks.job_delivery"], spoken: false, restricted: false })]);
+      expect(delivered, session).toEqual([expect.objectContaining({ role: "assistant", tainted: true, taint_sources: ["tasks.job_delivery"], spoken: false, restricted })]);
     }
     // låst start: begge merkene
     const locked = new ChatJobs(app, { saveMessage: createDeliverySaver(store) });
