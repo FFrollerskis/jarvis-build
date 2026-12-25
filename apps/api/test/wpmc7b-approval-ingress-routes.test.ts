@@ -154,7 +154,7 @@ describe("/confirmations (inngangen på)", () => {
   });
 
   it("`approval` sammen med `list` eller `reject` avvises (400), og en verdi som ikke er et objekt rører ingen bekreftelse", async () => {
-    for (const body of [{ action: "list", approval: SIGNED }, { action: "decide", parameters: { confirmation_id: "conf-4", decision: "reject" }, approval: SIGNED }]) {
+    for (const body of [{ action: "list", approval: SIGNED }, { action: "list", parameters: { decision: "approve" }, approval: SIGNED }, { action: "decide", parameters: { confirmation_id: "conf-4", decision: "reject" }, approval: SIGNED }]) {
       const res = await post(on, "/confirmations", body);
       expect(res.status).toBe(400);
       expect(res.body["reason"]).toBe("approval_not_applicable");

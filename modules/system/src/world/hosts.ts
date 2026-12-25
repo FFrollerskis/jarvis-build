@@ -7,6 +7,7 @@
  *
  * SYS1a fakes: `model` (OpenAI-kompatibel `/v1/chat/completions`: OpenAI, Kimi, Hermes + lokale URL-er rett mot FakeWorld) og `telegram` (Bot API).
  * SYS2a fakes: `google` (token-utveksling, Gmail- og Calendar-lesing) og `github` (REST-lesing: repo-metadata, pull requests, issues).
+ * WP-MC7b: `stripe` (kun refusjonsveien).
  * Resten er planlagt for SYS1b og senere (se docs/runbooks/SYSTEM_FLOWS.md, «Begrensninger»).
  */
 export interface KnownHost {
@@ -63,7 +64,7 @@ export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
   "mcp.zapier.com": todo("Zapier MCP"),
   "eu1.make.com": todo("Make"),
   // Finans og betaling
-  "api.stripe.com": todo("Stripe"),
+  "api.stripe.com": { vendor: "stripe", source: "StripeTransport (refusjon: POST/GET /v1/refunds; resten er ikke modellert)" },
   "fiken.no": todo("Fiken OAuth"),
   "api.fiken.no": todo("Fiken API"),
   "api.vipps.no": todo("Vipps"),

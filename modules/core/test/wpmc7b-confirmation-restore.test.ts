@@ -74,8 +74,8 @@ describe("restoreUnexecuted", () => {
     expect(await store.restoreUnexecuted(owner, id)).toBe(true);
     expect(await statusOf(id)).toEqual({ status: "pending", executed: false, decided: false });
     expect(await store.peekPending(owner, id)).toEqual({ tool_id: "finance_stripe", action: "submit_refund" });
-    const audit = await adminPool.query("SELECT payload FROM audit_events WHERE type = 'confirmation.restored' AND payload->>'confirmation_id' = $1", [id]);
-    expect(audit.rows).toEqual([{ payload: { confirmation_id: id, reason: "approval_required" } }]);
+    const audit = await adminPool.query("SELECT tenant_id, person_id, device_id, payload FROM audit_events WHERE type = 'confirmation.restored' AND payload->>'confirmation_id' = $1", [id]);
+    expect(audit.rows).toEqual([{ tenant_id: TENANT, person_id: OWNER, device_id: DEVICE, payload: { confirmation_id: id, reason: "approval_required" } }]);
     expect(await store.approveAndTake(owner, id)).not.toBeNull();
     expect(await store.approveAndTake(owner, id)).toBeNull();
   });
@@ -102,6 +102,9 @@ describe("restoreUnexecuted", () => {
     const id = await takenConfirmation();
     expect(await store.restoreUnexecuted({ ...owner, person_id: OTHER }, id)).toBe(false);
     expect(await store.restoreUnexecuted({ ...owner, tenant_id: OTHER_TENANT }, id)).toBe(false);
+    expect((await statusOf(id)).status).toBe("consumed");
+    // Tenant-betingelsen står i spørringen også der RLS ikke virker (superbruker): en annen tenant gjenoppretter aldri.
+    expect(await new ConfirmationStore(adminPool).restoreUnexecuted({ ...owner, tenant_id: OTHER_TENANT }, id)).toBe(false);
     expect((await statusOf(id)).status).toBe("consumed");
   });
 
