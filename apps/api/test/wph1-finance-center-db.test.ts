@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ControlCenterRegistry, type ControlCenterReport } from "@jarvis/executive";
+import { FIKEN_FINDING_KINDS, LOCAL_FINDING_KINDS } from "@jarvis/finance";
 import { createFinanceCenter, readAnomalies, readIntents, readReconciliation, readSpend, readVendorsAccounts } from "../src/control-center/finance.ts";
 import { productionToolDefinitions } from "./support/production-tools.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
@@ -337,6 +338,24 @@ describe("gjennomgang L5: id-er fra databasen går gjennom samme filter som kate
     expect(v.last_run).toMatchObject({ run_id: "ukjent", status: "completed", trigger: "sweep" });
     const r = await report(idC);
     expect(item(r, "reconciliation", "last_run").facts).toMatchObject({ run_id: "ukjent", status: "completed" });
+  });
+});
+
+describe("funntypene fra avstemmingen har norsk etikett", () => {
+  it("hver funntype vises med etikett, aldri med den interne nøkkelen", async () => {
+    const tenant = "tenant-fin-labels";
+    await db.adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'e', 'business')", [tenant]);
+    const kinds = [...LOCAL_FINDING_KINDS, ...FIKEN_FINDING_KINDS];
+    for (const [n, kind] of kinds.entries()) {
+      await db.adminPool.query(
+        `INSERT INTO finance_reconciliation_findings (finding_id, tenant_id, finding_key, kind, severity, subject_type, subject_id, summary) VALUES ($1, $2, $1, $3, 'warning', 'webhook_event', $1, 'x')`,
+        [`rf-l-${n}`, tenant, kind]
+      );
+    }
+    const r = await report({ ...idA, tenant_id: tenant });
+    const labels = Object.fromEntries(kinds.map((kind) => [kind, item(r, "reconciliation", `finding:warning:${kind}`).label]));
+    expect(kinds.filter((kind) => labels[kind] === `Funn: ${kind}`)).toEqual([]);
+    expect(labels["closed_intent_provider_activity"]).toBe("Funn: leverandørkonflikt på avbrutt intensjon");
   });
 });
 

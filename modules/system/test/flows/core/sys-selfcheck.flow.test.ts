@@ -225,6 +225,23 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
     expect((await system.startupFailures()).filter((line) => /^(migrate|enroll)-/.test(line))).toEqual([]);
   });
 
+  flow.negative("allowRefusedCli gjelder kun eier-CLI-er: en api- eller prosessfeil kan aldri skjules med den, og tillatelsen krever en årsak", async () => {
+    const reason = "selvkontrollen kjører eier-CLI-en uten argumenter med vilje";
+    const before = new Set(system.procs.list().map((p) => p.spec.name));
+    await expect(system.db.runAdminCli({ entry: "device-trust-main.ts", args: [] })).rejects.toThrow(/cli_failed:device-trust-main\.ts:exit=/);
+    const cli = system.procs.list().find((p) => !before.has(p.spec.name)) as ManagedProcess;
+    const failuresOf = async (name: string): Promise<string[]> => (await system.startupFailures()).filter((line) => line.startsWith(`${name}: `));
+    expect(await failuresOf(cli.spec.name), "uten tillatelse er avslaget en funnet feil").not.toEqual([]);
+    // `api`, en hjelpeprosess (tjenesten api) og ukjente navn avvises, og et avvist kall tillater ingenting.
+    for (const name of ["api", "failer"]) expect(() => system.allowRefusedCli(name, reason)).toThrow(`cli_refusal_allow_only_for_cli:${name}`);
+    expect(() => system.allowRefusedCli("finnes-ikke", reason)).toThrow(/process_unknown:finnes-ikke/);
+    expect(() => system.allowRefusedCli(cli.spec.name, "kort")).toThrow(/cli_refusal_allow_needs_reason/);
+    expect(await failuresOf(cli.spec.name)).not.toEqual([]);
+    expect((await failuresOf("failer")).length, "hjelpeprosessens feil står fortsatt").toBeGreaterThan(0);
+    system.allowRefusedCli(cli.spec.name, reason);
+    expect(await failuresOf(cli.spec.name)).toEqual([]);
+  });
+
   flow.negative("hard avslutning: SIGTERM mot en testløper midt i en kjøring (ekte Postgres + api) etterlater ingen api-gruppe, ingen Postgres, ingen datamappe og ingen tmp-mappe", async () => {
     interface Ready {
       readonly tmp: string;

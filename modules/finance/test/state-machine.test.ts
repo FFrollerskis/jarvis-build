@@ -18,6 +18,11 @@ describe("A: gyldige overganger", () => {
     expect(canTransitionPaymentIntent("submitted", "provider_acknowledged")).toBe(true);
     expect(canTransitionPaymentIntent("submitted", "failed")).toBe(true);
   });
+  it("submitted -> cancelled er gyldig (WP-FINFIX1: lokal lukking av en innkreving uten leverandørsvar etter nytt-forsøk-vinduet - når den tillates avgjør localCancelBasis)", () => {
+    expect(canTransitionPaymentIntent("submitted", "cancelled")).toBe(true);
+    expect(canTransitionPaymentIntent("submitted", "settled")).toBe(false);
+    expect(canTransitionPaymentIntent("submitted", "draft")).toBe(false);
+  });
   it("provider_acknowledged -> settled, provider_acknowledged -> failed er gyldige", () => {
     expect(canTransitionPaymentIntent("provider_acknowledged", "settled")).toBe(true);
     expect(canTransitionPaymentIntent("provider_acknowledged", "failed")).toBe(true);
@@ -48,9 +53,6 @@ describe("C: ugyldige overganger kaster typed error", () => {
   it("draft -> settled er ugyldig (må gjennom submitted/provider_acknowledged)", () => {
     expect(canTransitionPaymentIntent("draft", "settled")).toBe(false);
     expect(() => assertValidPaymentIntentTransition("draft", "settled")).toThrow(InvalidPaymentIntentTransitionError);
-  });
-  it("submitted -> cancelled er ugyldig (kun draft kan kanselleres)", () => {
-    expect(canTransitionPaymentIntent("submitted", "cancelled")).toBe(false);
   });
   it("feilen bærer from/to for presis diagnostikk", () => {
     try {

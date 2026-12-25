@@ -17,6 +17,7 @@ import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
+import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
@@ -108,7 +109,7 @@ import {
   KnowledgeSearchTransport, knowledgeToolDefinitions,
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
-  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
+  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
@@ -258,6 +259,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC4b (HF3 MC-4 del b): Company Lock, prompt-vern og andre-enhet-kilde - KUN med JARVIS_MC_COMPANY_LOCK=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller PÅ uten org-sesjoner stopper oppstarten, api og worker, kun koden i meldingen). PÅ krever migrasjon 168.
   // Lock-tjenesten er en avhengighet til org-sesjonene og startes derfor først. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny SQL i utstedelse, verify eller org-switch, ingen prompt-ledger).
   const companyLock = await companyLockOrExit(pool, process.env);
+  // WP-MC10 (HF3 MC-10 del a): org-budsjett i finanskjeden - KUN med JARVIS_MC_FINANCE_ORG=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten), og PÅ krever migrasjon 178.
+  // AV: ingen databaselesing og ingen port til FinanceService (identisk med main: ingen ny spørring, blokk, lås, revisjon eller signal).
+  const financeOrg = await financeOrgOrExit(pool, process.env);
   const orgSessions = await orgSessionsOrExit(pool, process.env, undefined, companyLock.service);
   // WP-MC4a (HF3 MC-4 del a): device trust (tilstanden trusted/limited/revoked, posture-evidens og nedgradering) - KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (ÉN ny variabel, leses ÉN gang her). En ukjent verdi stopper oppstarten (api og worker; kun koden i meldingen),
   // og PÅ krever migrasjon 163. AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL i utstedelse eller verify, ingen nye verktøy).
@@ -765,7 +769,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const financeService = new FinanceService(
     pool, undefined, stripeCredentialsProvider, undefined, stripeWebhookSecretProvider, stripeTenantResolver,
     vippsCredentialsProvider, undefined, vippsWebhookSecretProvider, vippsTenantResolver,
-    neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver
+    neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver,
+    financeOrg.serviceOptions
   );
   const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
   const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
@@ -1747,7 +1752,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // gjenkjent en nonce utstedt av `/devices/challenge`/`/session/authorize`).
     channelAuthority: new ChannelSessionAuthority(authorityDeps),
     brief: {
-      generate: (identity) => dailyBrief.generate(identity as never),
+      // WP-SECFIX15: POST /brief viser alt kun for eierens egne kanaler (`OWNER_STEP_UP_CHANNELS`); tale, Telegram, klokke og meldingsplattformer får samme nøytrale utgave som Telegram (`BriefViewOptions`).
+      generate: (identity) => dailyBrief.generate(identity as never, { ownerLocal: OWNER_STEP_UP_CHANNELS.has((identity as { channel: string }).channel) }),
       render: (artifact) => DailyBrief.render(artifact as never)
     },
     sessions: sessionService,

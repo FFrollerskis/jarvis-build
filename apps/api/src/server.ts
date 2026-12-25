@@ -46,7 +46,7 @@ import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps }
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
 import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
-import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
+import { channelJobViewOptions, submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
 import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
@@ -1295,7 +1295,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (resolved.responded) return;
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
-    return json(res, 200, { ok: true, data: { jobs: await deps.chatJobs.list(resolved.identity, 10) } });
+    // WP-SECFIX15: tale, klokke og andre kanaler enn eierens egne flater får nøytral visning av en begrenset jobb.
+    return json(res, 200, { ok: true, data: { jobs: await deps.chatJobs.list(resolved.identity, 10, channelJobViewOptions(resolved.identity.channel)) } });
   }
 
   if (req.method === "POST" && url.pathname === "/chat") {

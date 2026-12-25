@@ -1948,7 +1948,7 @@ export function firstWaveTools(
         vendor_id: z.string().optional()
       }),
       capability_class: "B", scopes: ["finance.write"], reversible: true,
-      rollback_procedure: "cancel_payment_intent (kun gyldig fra draft - ingen provider-side-effekt å rulle tilbake)", idempotent_external: true,
+      rollback_procedure: "cancel_payment_intent (lokal; et nyopprettet utkast har ingen provider-side-effekt å rulle tilbake)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("finance")
     },
@@ -1977,7 +1977,7 @@ export function firstWaveTools(
       description: "Send en betalingsintensjon til intensjonens leverandør (Fiken-postering, Stripe PaymentIntent, Vipps-betaling, Neonomics bankbetaling) - fail-closed mot kill switch/feil tilstand/beløp/valuta/konto/leverandør/duplikat FØR noe providerkall, aldri en ny leverandørhandling ved retry",
       input_schema: record({
         tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional(),
-        // Eierens eksplisitte kvittering på at en mulig duplikat (samme leverandør/beløp/valuta/provider siste døgn) er kontrollert - id-ene fra avslaget `possible_duplicate_of:<id>`.
+        // Eierens eksplisitte kvittering på at en mulig duplikat (samme leverandør/beløp/valuta/provider: sendt eller lukket siste døgn, eller med ukjent utfall) er kontrollert - id-ene fra avslaget `possible_duplicate_of:<id>`.
         confirm_possible_duplicate_of: z.array(z.string().min(1).max(100)).max(10).optional(),
         ...BOUND_EXPECTATION
       }),
@@ -2025,10 +2025,10 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance")
     },
     {
-      tool_id: "finance", action: "cancel_payment_intent", description: "Kanseller en betalingsintensjon FØR den er innsendt (kun gyldig fra draft - ingen provider-side-effekt)",
+      tool_id: "finance", action: "cancel_payment_intent", description: "Kanseller en betalingsintensjon LOKALT (ingenting gjøres hos leverandøren): et utkast som aldri er forsøkt sendt, en betaling leverandøren har meldt avsluttet, en bekreftet Fiken-postering (bilaget håndteres i Fiken) eller en Stripe/Vipps-betaling med ukjent utfall eldre enn nytt-forsøk-vinduet (kontroller hos leverandøren). Ellers avslås den",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional() }),
       capability_class: "B", scopes: ["finance.write"], reversible: false,
-      rollback_procedure: "ingen (kansellering er en endelig disposisjon for en ALDRI innsendt intensjon)", idempotent_external: true,
+      rollback_procedure: "ingen (kanselleringen er en endelig lokal disposisjon; bilag eller betaling hos leverandøren håndteres der)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("finance")
     },
@@ -2410,7 +2410,7 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance_vipps")
     },
     {
-      tool_id: "finance_vipps", action: "cancel_payment", description: "Avbryt en Vipps-betaling (før brukerbekreftelse, eller etter autorisering før full capture - frigjør reservasjonen; klasse C - påvirker kun en IKKE-oppgjort reservasjon, aldri allerede flyttede penger)",
+      tool_id: "finance_vipps", action: "cancel_payment", description: "Avbryt en Vipps-betaling (før brukerbekreftelse, eller etter autorisering før full capture - frigjør reservasjonen; klasse C - påvirker kun en IKKE-oppgjort reservasjon, aldri allerede flyttede penger). Uten leverandørreferanse og med ukjent utfall avslås avbrytelsen innenfor nytt-forsøk-vinduet (sjekk hos Vipps); etter vinduet kan den lukkes lokalt med utfallet merket UKJENT",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional() }),
       capability_class: "C", scopes: ["finance.write", "finance.vipps"], reversible: false,
       rollback_procedure: "en avbrutt Vipps-betaling kan IKKE gjenopptas - en ny betalingsintensjon må opprettes",

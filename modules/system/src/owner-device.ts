@@ -1,4 +1,4 @@
-import type { KeyObject } from "node:crypto";
+import { createHash, type KeyObject } from "node:crypto";
 import { signDeviceProof } from "@jarvis/contracts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
 import type { SecretSink } from "./log-scanner.ts";
@@ -62,6 +62,11 @@ function pemBody(key: KeyObject): string {
   return key.export({ type: "pkcs8", format: "pem" }).toString().split("\n").filter((line) => line !== "" && !line.startsWith("-----")).join("");
 }
 
+/** Kort merke for en nøkkel (av den offentlige delen): gjør kanarinavnet unikt per nøkkel når samme enhets-id har hatt flere. */
+function keyTag(key: TestDeviceKey): string {
+  return createHash("sha256").update(key.publicKeyPem).digest("hex").slice(0, 8);
+}
+
 /**
  * Enhetstypene en innrullingsbillett kan tildele (serveren setter typen ved innrulling; klienten kan ikke velge den). Skrevet ut her med vilje og IKKE importert fra
  * produksjonskontrakten: en flyt som sammenligner mot tabellen den tester skal ikke få forventningen sin derfra, og CLI-en avviser en ukjent type høylytt.
@@ -120,14 +125,38 @@ export class OwnerDevice {
     input.db.secrets.addCanary(`device_key:${input.deviceId}`, pemBody(key.privateKey));
     const ticket = await input.db.issueEnrollmentTicket({ tenantId: input.tenant.tenantId, personId: input.tenant.personId, deviceId: input.deviceId, kind: input.kind ?? "api_client" });
     const device = new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key, input.db.secrets);
-    const res = await device.post("/devices/register", {
-      tenant_id: input.tenant.tenantId,
-      person_id: input.tenant.personId,
-      device: { device_id: input.deviceId, public_key_pem: key.publicKeyPem },
-      enrollment: { kind: "enrollment_ticket", ticket }
-    });
+    const res = await device.registerWithTicket(ticket);
     if (res.status !== 200) throw new Error(`device_register_failed:${res.status}:${res.text.slice(0, 300)}`);
     return device;
+  }
+
+  /**
+   * Enheten FØR innrulling: eget nøkkelpar (privatnøkkelen meldes som kanari), ukjent for serveren til `registerWithTicket` lykkes. `key` gir en ny
+   * enhets-id med en eksisterende nøkkel (for eksempel en tilbakekalt nøkkel under et annet navn).
+   */
+  static candidate(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string; key?: TestDeviceKey }): OwnerDevice {
+    const key = input.key ?? generateDeviceKey();
+    input.db.secrets.addCanary(`device_key:${input.deviceId}:${keyTag(key)}`, pemBody(key.privateKey));
+    return new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key, input.db.secrets);
+  }
+
+  /** SAMME enhets-id, person og tenant med en NY nøkkel (rotasjon); deler kanari-telleren, så eldre grants beholder egne kanarier. Ikke registrert ennå. */
+  rekeyed(): OwnerDevice {
+    const key = generateDeviceKey();
+    this.#secrets?.addCanary(`device_key:${this.deviceId}:${keyTag(key)}`, pemBody(key.privateKey));
+    const sibling = new OwnerDevice(this.baseUrl, this.tenant, this.deviceId, key, this.#secrets);
+    sibling.#grantCount = this.#grantCount;
+    return sibling;
+  }
+
+  /** `/devices/register` med en eierbillett for DENNE enhetens nøkkel: svaret er status og kropp (også et avslag), aldri et unntak. */
+  async registerWithTicket(ticket: string): Promise<HttpResult> {
+    return this.post("/devices/register", {
+      tenant_id: this.tenant.tenantId,
+      person_id: this.tenant.personId,
+      device: { device_id: this.deviceId, public_key_pem: this.key.publicKeyPem },
+      enrollment: { kind: "enrollment_ticket", ticket }
+    });
   }
 
   /** En enhet serveren aldri har sett (ingen billett, ingen registrering): negativ probe mot challenge/authorize. */
@@ -148,15 +177,15 @@ export class OwnerDevice {
    * `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). `channel` er kanalen KLIENTEN påstår (standard `api`): serveren avgjør om enhetens type
    * tillater den. Setter enhetens egen grant (den `chat()` bruker som standard).
    */
-  async authorize(options: { channel?: string } = {}): Promise<string> {
-    // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
-    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
+  async authorize(options: { channel?: string; memorySpace?: string } = {}): Promise<string> {
+    // `memory_space` er rommets art («personal»/«business»), ikke rad-id-en: tenantens rom slås opp server-side fra tenant + art.
+    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: options.memorySpace ?? "personal", channel: options.channel ?? "api" });
     return this.#grant;
   }
 
   /** Som `authorize`, men et avslag er svaret (status + tekst), aldri et unntak, og enhetens egen grant røres ikke: kalleren holder grantet selv (flere kanaler samtidig). */
-  async tryAuthorize(options: { channel?: string } = {}): Promise<AuthorizeOutcome> {
-    return this.#tryMint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
+  async tryAuthorize(options: { channel?: string; memorySpace?: string } = {}): Promise<AuthorizeOutcome> {
+    return this.#tryMint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: options.memorySpace ?? "personal", channel: options.channel ?? "api" });
   }
 
   /**

@@ -361,7 +361,8 @@ describe("leveringen og svar bygd på den holdes utenfor skyen uten begrenset-va
       await say(PR);
       await say(PR);
       await say("videre");
-      expect(s.calls.slice(6).map((call) => [call.pref, call.sensitivity])).toEqual([["anthropic", "PRIVATE"], ["anthropic", "PRIVATE"], ["gemma_local", "PUBLIC_OR_LOW_SENSITIVITY"]]);
+      // WP-SECFIX15: låsen opphører, men svarene bærer fortsatt jobbkilden, så nivået holder seg PRIVATE (ingen gratis skymodell) til «ny samtale».
+      expect(s.calls.slice(6).map((call) => [call.pref, call.sensitivity])).toEqual([["anthropic", "PRIVATE"], ["anthropic", "PRIVATE"], ["gemma_local", "PRIVATE"]]);
       expect(cloudSaw(s)).not.toContain(MARKER);
     } finally { restore(); }
   });

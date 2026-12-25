@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type pg from "pg";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
+import { WITHHELD_JOB_TITLE, holdsRestrictedContent, type JobContentRow } from "@jarvis/tasks";
 import type { ToolGateway } from "./gateway.ts";
 import { configuredGithubRepo } from "./github-repo-lock.ts";
 import { splitTextForMessages } from "./text-chunks.ts";
@@ -27,9 +28,17 @@ export interface BriefItem {
   action?: string;
 }
 
+/**
+ * WP-SECFIX15 (D-378): hvem som får se briefen. Standard er at den forlater maskinen (Telegram, morgenbriefen, tale) eller kan nå en modell: en jobb med begrenset innhold får da nøytral tittel og ingen feiltekst.
+ * Kun eierens egne lokale flater ber om `ownerLocal` og får alt, som `jobbstatus` uten skymodell.
+ */
+export interface BriefViewOptions {
+  ownerLocal?: boolean;
+}
+
 export interface BriefSource {
   name: string;
-  collect(identity: IdentityContext): Promise<BriefItem[]>;
+  collect(identity: IdentityContext, view?: BriefViewOptions): Promise<BriefItem[]>;
 }
 
 export interface BriefArtifact {
@@ -44,26 +53,39 @@ export interface BriefArtifact {
   source_errors: Array<{ source: string; error: string }>;
 }
 
+/** En rad som ikke kan klassifiseres, holdes tilbake (fail-closed) i stedet for å velte briefen. */
+const mustWithhold = (row: JobContentRow): boolean => {
+  try {
+    return holdsRestrictedContent(row);
+  } catch {
+    return true;
+  }
+};
+
 /** Jarvis-oppgaver: overdue/due/åpne/blocked - direkte fra tasks under RLS. Bare den innloggedes EGNE jobber: RLS skiller tenanter, ikke personer i samme tenant. */
 export function tasksSource(pool: pg.Pool): BriefSource {
   return {
     name: "jarvis-tasks",
-    async collect(identity) {
+    async collect(identity, view) {
       const rows = await withTenantTransaction(pool, identity.tenant_id, (c) =>
         c.query(`SELECT task_id, goal, status, last_error, created_at,
-                        (contract->>'deadline') AS deadline
+                        (contract->>'deadline') AS deadline,
+                        result, contract, contract->'input'->'data'->>'restricted_origin' AS restricted_origin
                  FROM tasks WHERE owner_person_id = $1 AND status IN ('created','running','failed') ORDER BY created_at DESC LIMIT 50`, [identity.person_id])
       );
-      return (rows.rows as Array<{ task_id: string; goal: string; status: string; last_error: string | null; deadline: string | null; created_at: Date }>).map((t) => {
+      return (rows.rows as Array<JobContentRow & { task_id: string; goal: string; status: string; deadline: string | null; created_at: Date }>).map((t) => {
         const overdue = t.deadline !== null && new Date(t.deadline).getTime() < Date.now();
+        // WP-SECFIX15: samme avgjørelse som chattens jobbverktøy og leveringer (`holdsRestrictedContent`).
+        const withheld = view?.ownerLocal !== true && mustWithhold(t);
         return {
           source: "jarvis-tasks", ref: t.task_id,
-          title: `${t.status === "failed" ? "FEILET" : overdue ? "OVERDUE" : t.status}: ${t.goal}`,
-          ...(t.last_error ? { detail: t.last_error } : {}),
+          title: `${t.status === "failed" ? "FEILET" : overdue ? "OVERDUE" : t.status}: ${withheld ? WITHHELD_JOB_TITLE : t.goal}`,
+          ...(t.last_error && !withheld ? { detail: t.last_error } : {}),
           at: String(t.created_at),
           score: t.status === "failed" ? 85 : overdue ? 90 : t.status === "running" ? 40 : 55,
           why: t.status === "failed" ? "jobb feilet og trenger oppfølging" : overdue ? "fristen er passert" : "åpen jobb",
-          action: t.status === "failed" ? `undersøk jobbstatus ${t.task_id}` : `jobbstatus ${t.task_id}`
+          // Holdes innholdet tilbake her, gir `jobbstatus` det heller ikke i samme kanal: pek til eierens egne flater.
+          action: `${t.status === "failed" ? "undersøk " : ""}jobbstatus ${t.task_id}${withheld ? " på web eller app" : ""}`
         };
       });
     }
@@ -229,13 +251,13 @@ export class DailyBrief {
     private readonly pool?: pg.Pool
   ) {}
 
-  async generate(identity: IdentityContext): Promise<BriefArtifact> {
+  async generate(identity: IdentityContext, view?: BriefViewOptions): Promise<BriefArtifact> {
     const started = performance.now();
     const items: BriefItem[] = [];
     const errors: Array<{ source: string; error: string }> = [];
     for (const source of this.sources) {
       try {
-        items.push(...(await source.collect(identity)));
+        items.push(...(await source.collect(identity, view)));
       } catch (err) {
         // Én manglende connector velter aldri briefen - degrader pent.
         errors.push({ source: source.name, error: errorText(err, 80) }); // (fiks-runde 1, review B L2: briefen går til eieren og modellen)

@@ -1200,6 +1200,9 @@ importers:
       '@jarvis/provider-adapters':
         specifier: workspace:*
         version: link:../../packages/provider-adapters
+      '@jarvis/tasks':
+        specifier: workspace:*
+        version: link:../tasks
       pg:
         specifier: ^8.16.3
         version: 8.23.0

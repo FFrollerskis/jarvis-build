@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { JsonValue } from "@jarvis/contracts";
+import { FinanceOrgCheckBlockSchema, type JsonValue } from "@jarvis/contracts";
 
 /**
  * WP-F1 (D-462, Q-47 a): klasse D-kjeden for de fire pengehandlingene som var DEFERRED i D-375:
@@ -83,7 +83,9 @@ export const SubmitIntentCheckSchema = z.object({
     vendor_binding: z.string(),
     debtor_account: z.string(),
     reservation: Reservation,
-    duplicate_candidates: z.array(z.object({ payment_intent_id: z.string(), state: z.string(), created_at: z.string() })).max(20)
+    duplicate_candidates: z.array(z.object({ payment_intent_id: z.string(), state: z.string(), created_at: z.string() })).max(20),
+    /** WP-MC10: IKKE-autoritativ kopi av org-budsjettets vurdering (kun klientkode). Fraværende når flagget er AV; den autoritative sjekken ligger i reservasjonstransaksjonen i `FinanceService`. */
+    org_finance: FinanceOrgCheckBlockSchema.optional()
   })
 });
 export type SubmitIntentCheck = z.infer<typeof SubmitIntentCheckSchema>;
@@ -222,6 +224,8 @@ export function validateSubmitPaymentIntent(data: JsonValue, parameters: Record<
   }
   if (pi.vendor_id !== null && check.checks.vendor_binding !== "valid") return `vendor_binding_${check.checks.vendor_binding}`.slice(0, 60);
   for (const flag of pi.anomaly_flags) if (FINANCE_BLOCKING_INTEGRITY_FLAGS.has(flag)) return `integrity_flag:${flag}`;
+  // WP-MC10: kun `deny` (enforce) avviser; `would_deny` (observe) og `allow` endrer aldri utfallet.
+  if (check.checks.org_finance?.verdict === "deny") return check.checks.org_finance.code ?? "finance_org_unavailable";
 
   const acknowledged = acknowledgedDuplicates(parameters);
   const unacknowledged = check.checks.duplicate_candidates.find((c) => !acknowledged.has(c.payment_intent_id));

@@ -1,4 +1,4 @@
-import { assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type IdentityContext } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type IdentityContext } from "@jarvis/contracts";
 import type { FastIntent, MessageStore, MessageTaint } from "@jarvis/core";
 import { RESTRICTED_TURN_REASON, type FinanceExecutionLock } from "@jarvis/tool-gateway";
 import { servedByCloudModel } from "./cloud-tool-screen.ts";
@@ -46,6 +46,14 @@ export function withholdsRestrictedJobFromCloud(model: { provider: string; model
   if (model === undefined) return false;
   if (typeof model !== "object" || model === null || typeof model.provider !== "string" || model.provider.trim() === "") return true;
   return !financeLockServedLocally(model);
+}
+
+/**
+ * WP-SECFIX15: innholdet i en begrenset bakgrunnsjobb vises bare på kanalene der eieren sitter foran en innrullert enhet (samme liste som step-up). Tale, Telegram, klokke og meldingsplattformer får nøytral visning,
+ * uansett hvilken modell som betjener turen (`jobbstatus`, `tasks.get_task_status`, `POST /chat/jobs`).
+ */
+export function showsRestrictedJobContent(channel: IdentityContext["channel"]): boolean {
+  return OWNER_STEP_UP_CHANNELS.has(channel);
 }
 
 /**
