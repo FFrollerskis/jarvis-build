@@ -517,17 +517,25 @@ export class ConversationEngine {
     // eneste samtalesvar for en helt sidestilt bekvemmelighet.
     // D-386 (JARVIS-067): en rask-bane-kommando («status», «lys på») er aldri et faktum om eieren - ingen uttrekk for den.
     // De siste turene FØR denne meldingen sendes med som DATA, så «han»/«det»/svar på Charlies spørsmål kan tolkes.
+    // WP-SECFIX15 (D-378): turens eget nivå (tekst, minne, historikk og verktøyutvalg), satt når ruteavgjørelsen er tatt; uttrekket under leser det etter at turen er ferdig.
+    let turnLevel: DataSensitivity | undefined;
     if (this.deps.memory?.ingest && !flags.secretsFound && surface !== "telegram" && !intent) {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
       // WP-SECFIX5b: radene uttrekket ikke får se i sin helhet (bak «ny samtale», merkede, ubetrodde, avkortede) sendes ikke med, men nivået deres gjør det (`extractionFloor`).
       Promise.all([recentTurns, this.extractionFloor(identity, userMessageId)])
         .then(async ([recent_turns, floor]) => {
-          // WP-N1: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata). Med vakten på venter uttrekket til turen er ferdig og får samme nivå; en tur som feilet, regnes som låst.
-          const locked = marker !== undefined && (!(await turnDone) || marker.locked);
-          const min_sensitivity = locked ? ("SECRET_RESTRICTED" as const) : floor;
+          // WP-N1, WP-SECFIX15: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata, historikk). Uttrekket venter til turen er ferdig og går aldri lavere enn den, med eller uten vakten.
+          // En tur som feilet før nivået var avgjort (og enhver feilet tur med vakten på) regnes som SECRET_RESTRICTED.
+          const completed = await turnDone;
+          const locked = marker?.locked === true || turn.restricted === true || turn.memory_floor === "special";
+          const secret = locked || turnLevel === "SECRET_RESTRICTED" || (!completed && (marker !== undefined || turnLevel === undefined));
+          const min_sensitivity = secret ? ("SECRET_RESTRICTED" as const) : floor;
           // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
-          return this.deps.memory?.ingest?.(identity, text, { pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}) });
+          // WP-SECFIX15: det som læres i en begrenset tur lagres som `special` (samme regel som `memory.propose` i turen, se `MeshToolExecutor`).
+          return this.deps.memory?.ingest?.(identity, text, {
+            pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}), ...(locked ? { sensitivity_floor: "special" as const } : {})
+          });
         })
         .catch((err: unknown) => {
           console.error(JSON.stringify({
@@ -647,6 +655,7 @@ export class ConversationEngine {
       // WP-SECFIX5 (P2, F3-3): en MERKET rad blant meldingene som kan sendes til modellen gjør turen tainted FØR første modellkall - en handling i denne turen krever da ny bekreftelse selv om det ubetrodde innholdet ble lest i en tidligere tur.
       if (routing.historyTaint !== undefined) markHistoryTaint(turn.taint, routing.historyTaint);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
+      turnLevel = sensitivityDecision.sensitivity; // WP-SECFIX15: minneuttrekket går aldri lavere enn dette
       const memoryContext = memoryMeta.text;
       const personality = this.loadPersonality();
       // D-383: katalogen over tjenester på denne flaten + hvordan handlinger fungerer; D-382: tale får en egen, muntlig stil.
@@ -1063,7 +1072,11 @@ export class ConversationEngine {
   ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene, eller forslagsveiens finanslås, PCFIX2) - fail-closed: da merkes både meldingen og denne beskjeden.
-      if (marker && (offer.min_sensitivity !== undefined || classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED")) await marker.lock(["council:unconfigured"]);
+      // WP-SECFIX15: og minneuttrekket holder seg da lokalt, med eller uten vakten.
+      if (offer.min_sensitivity !== undefined || classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED") {
+        turn.memory_floor = "special";
+        if (marker) await marker.lock(["council:unconfigured"]);
+      }
       return this.blockedCouncilReply(identity, "AI-rådet er ikke konfigurert i denne kjøringen.", onToken, marker, turn);
     }
     const proposals = this.deps.councilProposals;
@@ -1073,6 +1086,7 @@ export class ConversationEngine {
     const councilSensitivity = minSensitivity ? maxSensitivity(contentSensitivity, minSensitivity) : contentSensitivity;
     // WP-N1: rådet er låst til lokale modeller når sensitiviteten er SECRET_RESTRICTED (meldingen eller handlingsutvalgets finanslås, D-381) - da merkes meldingen FØR rådet kjører, og vurderingen lagres begrenset.
     // (Rådet får aldri samtalehistorikken, kun meldingen, så en merket historikk løfter ikke rådet.)
+    if (councilSensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special"; // WP-SECFIX15: minneuttrekket av en slik tur holder seg lokalt
     if (marker && councilSensitivity === "SECRET_RESTRICTED") await marker.lock(["council:SECRET_RESTRICTED"]);
     let result: CouncilResult;
     try {

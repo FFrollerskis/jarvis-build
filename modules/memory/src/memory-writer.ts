@@ -146,15 +146,16 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     text: string,
-    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string; min_sensitivity?: ExtractionContext["min_sensitivity"] } = {}
+    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string; min_sensitivity?: ExtractionContext["min_sensitivity"]; sensitivity_floor?: ItemSensitivity } = {}
   ): Promise<ApplyOutcome[]> {
     // Del 3 (JARVIS-013): tekst med en kjent hemmelighet lagres ALDRI i minnet (kallere redigerer først; dette er siste forsvar).
     if (containsSecret(text)) return [];
     if (isTrivialUtterance(text)) return [];
     const observedAt = new Date().toISOString();
     const space = identity.memory_space_id as MemorySpace;
+    // WP-SECFIX15: en begrenset tur (`sensitivity_floor`, satt av betrodd kode) lagrer aldri episoden eller faktaene lavere enn gulvet.
     const episodeId = source.kind === "conversation" && source.trust !== "untrusted"
-      ? await this.persistEpisode(identity, space, text, source.trust, observedAt, opts.channel ?? identity.channel)
+      ? await this.persistEpisode(identity, space, text, source.trust, observedAt, opts.channel ?? identity.channel, opts.sensitivity_floor)
       : undefined;
     // D-373: kun BETRODDE kilder får se eksisterende minner (ubetrodd innhold skal aldri trekke ut/avsløre autoritativt minne).
     const hints = source.trust === "untrusted" ? [] : await this.relatedHints(identity, text);
@@ -164,7 +165,8 @@ export class MemoryWriter {
       ...(opts.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {})
     });
     const outcomes: ApplyOutcome[] = [];
-    for (const candidate of candidates) {
+    for (const extracted of candidates) {
+      const candidate = opts.sensitivity_floor ? { ...extracted, sensitivity_floor: stricterItemSensitivity(extracted.sensitivity_floor ?? "normal", opts.sensitivity_floor) } : extracted;
       // WP-SECFIX5 (F3-2, P4b): en kandidat uttrekket ikke kunne spore til eierens egne ord (`quarantine_reason`) lagres ALDRI som betrodd, aktivt minne: den går
       // via en egen UBETRODD kilde (egen `ref`, så kilderaden ikke arver tilliten til den betrodde samtalekilden) og havner dermed i karantene som forslag eieren
       // kan godkjenne. Uten bevis-lenke til eierens episode (den dekker ikke kandidaten).
@@ -214,9 +216,9 @@ export class MemoryWriter {
   }
 
   /** D-386: verbatim ytring som episode (dedupe per sesjon på innholdshash). Vektor skrives forsøksvis; feil velter ikke lagringen. */
-  private async persistEpisode(identity: IdentityContext, space: MemorySpace, text: string, trust: TrustLevel, observedAt: string, channel: string): Promise<string> {
+  private async persistEpisode(identity: IdentityContext, space: MemorySpace, text: string, trust: TrustLevel, observedAt: string, channel: string, minimum: ItemSensitivity = "normal"): Promise<string> {
     const hash = contentHash(text);
-    const sensitivity = itemSensitivity(space, { subject: "", content: text });
+    const sensitivity = stricterItemSensitivity(itemSensitivity(space, { subject: "", content: text }), minimum);
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const existing = await client.query(
         "SELECT episode_id FROM memory_episodes WHERE tenant_id = $1 AND space = $2 AND session_id = $3 AND content_hash = $4",
@@ -247,7 +249,7 @@ export class MemoryWriter {
         [identity.tenant_id, space, identity.person_id, [`memory.propose:${identity.session_id}`, `memory.propose.owner:${identity.session_id}`]]
       )).rows as Array<{ content: string; sensitivity: ItemSensitivity }>;
       const said = ownerSupport(text);
-      const floor = facts.filter((f) => said.supports(f.content)).reduce<ItemSensitivity>((level, f) => stricterItemSensitivity(level, f.sensitivity), "normal");
+      const floor = facts.filter((f) => said.supports(f.content)).reduce<ItemSensitivity>((level, f) => stricterItemSensitivity(level, f.sensitivity), minimum);
       await this.raiseEpisodes(client, identity, space, [id], floor);
       return id;
     });
