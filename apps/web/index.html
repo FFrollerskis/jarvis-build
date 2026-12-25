@@ -516,8 +516,17 @@
       });
       const body = await res.json().catch(() => ({}));
       if (res.status === 404) { result.textContent = "Bekreftelsen er ikke lenger gyldig (utløpt eller allerede avgjort)."; card.classList.add("rejected"); return; }
+      // WP-MC7b: mangler signaturen, er ingenting utført og bekreftelsen venter fortsatt - ikke en feil i rutinen.
+      if (res.status === 409 && body.approval_request) {
+        result.textContent = "Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.";
+        buttons.forEach((b) => { b.disabled = false; });
+        return;
+      }
       if (!res.ok && !(body && body.data && body.data.executed)) throw new Error((body && (body.reason || body.error)) || String(res.status));
-      if (decision === "reject") { result.textContent = "Avvist."; card.classList.add("rejected"); card.querySelector(".title").textContent = "Avvist"; return; }
+      if (decision === "reject") {
+        result.textContent = body.data && body.data.approval_in_progress ? "Avvist. En godkjenning var allerede under behandling, så handlingen kan likevel ha blitt utført." : "Avvist.";
+        card.classList.add("rejected"); card.querySelector(".title").textContent = "Avvist"; return;
+      }
       const r = (body.data && body.data.result) || {};
       if (r.ok === false) {
         result.textContent = "Godkjent, men utførelsen ble stoppet: " + (r.reason || "ukjent årsak") + ".";

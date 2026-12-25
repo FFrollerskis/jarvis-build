@@ -1861,6 +1861,8 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters: parameters || {} })
     });
     const body = await res.json().catch(() => ({}));
+    // WP-MC7b: mangler signaturen, er ingenting utført og bekreftelsen venter fortsatt - ikke en feil i rutinen.
+    if (res.status === 409 && body.approval_request) return { approval_required: true };
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -1987,7 +1989,15 @@
     // D-382: godkjenning UTFØRER handlingen i serveren (deterministisk, grant-autentisert) - resultatet vises her.
     confirmationsCall("decide", { confirmation_id: btn.dataset.confirmId, decision: approve ? "approve" : "reject" })
       .then((data) => {
-        if (!approve) { confirmationsResultEl.textContent = "Avvist."; return loadConfirmations(); }
+        if (data && data.approval_required) {
+          confirmationsResultEl.textContent = "Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.";
+          btn.disabled = false;
+          return;
+        }
+        if (!approve) {
+          confirmationsResultEl.textContent = data && data.approval_in_progress ? "Avvist. En godkjenning var allerede under behandling, så handlingen kan likevel ha blitt utført." : "Avvist.";
+          return loadConfirmations();
+        }
         const r = (data && data.result) || {};
         confirmationsResultEl.textContent = r.ok === false
           ? "Godkjent, men utførelsen feilet: " + (r.reason || "ukjent")
