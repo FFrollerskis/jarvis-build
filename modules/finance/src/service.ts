@@ -81,6 +81,7 @@ import {
   classifyFreshSubmit,
   classifyProviderFailure,
   classifyReservedSubmit,
+  hasUnresolvedAttempt,
   readSubmitAges,
   type SubmitTable,
   type SubmitTiming
@@ -317,6 +318,13 @@ function resolveChildIdempotency<T extends { payment_intent_id: string; amount_o
 
 /** WP-F1: SQL-fragment som fjerner ett avviksflagg fra en jsonb-liste (strenger) - brukes når en innsending ENDELIG fikk et leverandørsvar. */
 const CLEAR_SUBMIT_UNKNOWN_FLAG = "anomaly_flags = anomaly_flags - 'SUBMIT_OUTCOME_UNKNOWN'";
+/** Hendelsesteksten når et utfall er ukjent. */
+const UNKNOWN_OUTCOME_TEXT = {
+  call: "utfall hos leverandøren er UKJENT (tidsavbrudd/nettverk)",
+  local_write: "leverandøren HAR svart, men lagringen av svaret feilet - utfallet er UKJENT lokalt",
+  earlier_attempt: "dette forsøket ble avvist, men utfallet av et tidligere forsøk er UKJENT",
+  authorization_pending: "banken krever autorisering uten å oppgi betalings-id - en ventende betaling kan finnes der, utfallet er UKJENT"
+} as const;
 
 /** WP-FIN2 (K6): årsakskoden i `anomaly_flagged`-hendelsen når Stripe melder `succeeded` for en intensjon Jarvis har som `failed` (kun én gang pr. intensjon). */
 const SUCCEEDED_AFTER_LOCAL_FAILED = "provider_succeeded_after_local_failed";
@@ -560,6 +568,7 @@ export class FinanceService {
     const org = this.orgFinance;
     const judgements: BudgetJudgement[] = [];
     const subject = orgBudgetSubject(tenantId, paymentIntentId, actorPersonId, options.correlation);
+    let priorAttempt = false; // settes FØR reservasjonen: en senere avvisning kan da ikke slette et tidligere ubesvart forsøk
     const outcome = await reportingOrgBudget(org, judgements, subject, () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client): Promise<SubmitPlan> => {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
@@ -567,6 +576,7 @@ export class FinanceService {
       const prefetchedFor = prefetched.provider === current.provider ? prefetched : { provider: current.provider, fiken: null, stripe: null, vipps: null, neonomics: null };
 
       const idempotentAtProvider = current.provider === "stripe" || current.provider === "vipps";
+      priorAttempt = hasUnresolvedAttempt(current);
       const resuming = current.state === "submitted" && !current.provider_ref;
       if (!resuming && (current.state === "submitted" || current.state === "provider_acknowledged" || current.state === "settled")) {
         return { kind: "noop", intent: current }; // idempotent no-op: ALDRI en ny provider-mutasjon for en allerede-innsendt intent.
@@ -790,7 +800,7 @@ export class FinanceService {
           } catch (err) {
             if (err instanceof NeonomicsPaymentAuthorizationRequiredError) {
               // 1428 UNDER selve initieringen, uten en returnert betalings-ID å forankre SCA-fortsettelsen mot - et GENUINT tvetydig
-              // provider-svar (byggeordrens §5-prinsipp «aldri stille anta»). Raden settes tilbake til draft (ingen betaling bekreftet).
+              // provider-svar (byggeordrens §5-prinsipp «aldri stille anta»). Banken kan holde en ventende betaling, så utfallet er UKJENT (WP-FINFIX1): raden står reservert.
               throw new AmbiguousProviderResponseError(paymentIntentId, "sca_required_without_payment_id");
             }
             throw err;
@@ -868,7 +878,7 @@ export class FinanceService {
     }));
     if (outcome.kind === "blocked") throw outcome.error;
     if (outcome.kind === "noop") return outcome.intent;
-    return this.runSubmitPlan(tenantId, memorySpace, paymentIntentId, outcome);
+    return this.runSubmitPlan(tenantId, memorySpace, paymentIntentId, outcome, priorAttempt);
   }
 
   /**
@@ -908,6 +918,8 @@ export class FinanceService {
       call: (plan: TPlan) => Promise<R>;
       apply: (client: pg.PoolClient, plan: TPlan, result: R) => Promise<Out>;
       onCallError?: (client: pg.PoolClient, plan: TPlan, failureClass: "not_executed" | "unknown", err: unknown) => Promise<void>;
+      /** WP-FINFIX1: har raden et tidligere ubesvart forsøk? Da er en avvisning av dette forsøket likevel et UKJENT utfall. */
+      unresolvedAttempt?: (plan: TPlan) => boolean;
       /** Identifikator som settes på `ProviderOutcomeUnknownError` (refusjon-/capture-id). */
       subjectId?: string;
     }
@@ -920,7 +932,7 @@ export class FinanceService {
       result = await steps.call(prepared.plan);
     } catch (err) {
       if (steps.onCallError) {
-        const failureClass = classifyProviderFailure(err);
+        const failureClass = steps.unresolvedAttempt?.(prepared.plan) === true ? "unknown" : classifyProviderFailure(err);
         await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => steps.onCallError!(client, prepared.plan, failureClass, err)).catch((cleanupErr) => {
           console.error(JSON.stringify({ msg: "finance_submit_cleanup_failed", subject_id: steps.subjectId ?? null, error: redactForLog((cleanupErr as Error).message, 120) }));
         });
@@ -979,9 +991,10 @@ export class FinanceService {
     const hasProviderRef = table !== "vipps_captures";
     const refGuard = hasProviderRef ? " AND provider_ref IS NULL" : "";
     if (failureClass === "not_executed") {
+      // `submitted_at = first_submit_attempt_at`: kun så lenge ingen senere kall har overtatt reservasjonen.
       await client.query(
         `UPDATE ${table} SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, failure_reason = $3, updated_at = now()
-         WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'${refGuard}`,
+         WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted' AND submitted_at = first_submit_attempt_at${refGuard}`,
         [tenantId, id, clipRedacted(reason, 200)]
       );
       return;
@@ -1015,26 +1028,28 @@ export class FinanceService {
   }
 
   private async runSubmitPlan(
-    tenantId: string, memorySpace: MemorySpace, paymentIntentId: string, plan: Extract<SubmitPlan, { kind: "call" }>
+    tenantId: string, memorySpace: MemorySpace, paymentIntentId: string, plan: Extract<SubmitPlan, { kind: "call" }>, priorAttempt: boolean
   ): Promise<PaymentIntent> {
     let finalizer: (client: pg.PoolClient) => Promise<PaymentIntent>;
     try {
       finalizer = await plan.run();
     } catch (err) {
       // WP-F1 (D-462): tre utfall, aldri en blind antakelse.
-      //  - entydig IKKE utført (4xx/429/feil før sending) eller bevisst tvetydig-signalert: tilbake til draft og første-forsøk-tidspunktet nullstilles
-      //    (leverandøren har ingenting) - en korrigert retry er trygg.
-      //  - UKJENT utfall (tidsavbrudd/nettverk/5xx/409): Stripe/Vipps slår sammen gjentatte kall med samme Idempotency-Key -> tilbake til draft (retry er
-      //    trygg INNENFOR leverandørens idempotensvindu, `first_submit_attempt_at` beholdes); Fiken/Neonomics har ingen slik nøkkel -> intensjonen STÅR IGJEN som
-      //    `submitted` (aldri en blind ny postering). I begge tilfeller flagges `SUBMIT_OUTCOME_UNKNOWN` (synlig i open loops/avstemming) og feilen kastes som
-      //    `outcome_unknown:` slik at ToolGateway lagrer den som `unverified` i stedet for en retry-bar feil.
-      const ambiguous = err instanceof AmbiguousProviderResponseError;
-      const failureClass = ambiguous ? "not_executed" : classifyProviderFailure(err);
-      if (failureClass === "not_executed") {
+      //  - entydig IKKE utført (4xx/429/feil før sending) av det FØRSTE forsøket: tilbake til draft og første-forsøk-tidspunktet nullstilles
+      //    (leverandøren har ingenting) - en korrigert retry er trygg. Har raden et tidligere ubesvart forsøk (WP-FINFIX1), gjelder avvisningen bare dette
+      //    forsøket: utfallet er fortsatt UKJENT, og førstetidspunktet og flagget beholdes.
+      //  - UKJENT utfall (tidsavbrudd/nettverk/5xx/409, eller bankens autoriseringskrav uten betalings-id): Stripe/Vipps slår sammen gjentatte kall med samme
+      //    Idempotency-Key -> tilbake til draft (retry er trygg INNENFOR leverandørens idempotensvindu, `first_submit_attempt_at` beholdes); Fiken/Neonomics har ingen
+      //    slik nøkkel -> intensjonen STÅR IGJEN som `submitted` (aldri en blind ny postering). I begge tilfeller flagges `SUBMIT_OUTCOME_UNKNOWN` (synlig i
+      //    open loops/avstemming) og feilen kastes som `outcome_unknown:` slik at ToolGateway lagrer den som `unverified` i stedet for en retry-bar feil.
+      const authorizationPending = err instanceof AmbiguousProviderResponseError;
+      const rejected = !authorizationPending && classifyProviderFailure(err) === "not_executed";
+      if (rejected && !priorAttempt) {
         await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+          // `submitted_at = first_submit_attempt_at`: kun så lenge ingen senere kall har overtatt reservasjonen.
           await client.query(
             `UPDATE payment_intents SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, updated_at = now()
-             WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = 'submitted' AND provider_ref IS NULL`,
+             WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = 'submitted' AND provider_ref IS NULL AND submitted_at = first_submit_attempt_at`,
             [tenantId, paymentIntentId]
           );
         }).catch((cleanupErr) => {
@@ -1042,7 +1057,9 @@ export class FinanceService {
         });
         throw err;
       }
-      await this.recordUnknownSubmitOutcome(tenantId, memorySpace, paymentIntentId, plan.idempotentAtProvider, "call");
+      await this.recordUnknownSubmitOutcome(
+        tenantId, memorySpace, paymentIntentId, plan.idempotentAtProvider, authorizationPending ? "authorization_pending" : rejected ? "earlier_attempt" : "call"
+      );
       throw new ProviderOutcomeUnknownError(paymentIntentId, unknownDetail(err), err);
     }
     try {
@@ -1077,7 +1094,7 @@ export class FinanceService {
    * det intet ukjent utfall å varsle om.
    */
   private async recordUnknownSubmitOutcome(
-    tenantId: string, memorySpace: MemorySpace, paymentIntentId: string, idempotentAtProvider: boolean, cause: "call" | "local_write"
+    tenantId: string, memorySpace: MemorySpace, paymentIntentId: string, idempotentAtProvider: boolean, cause: keyof typeof UNKNOWN_OUTCOME_TEXT
   ): Promise<void> {
     await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const reverted = await client.query(
@@ -1090,9 +1107,7 @@ export class FinanceService {
       );
       if ((reverted.rowCount ?? 0) !== 1) return;
       await this.appendChainAnomalyFlags(client, tenantId, "payment_intents", "payment_intent_id", paymentIntentId, ["SUBMIT_OUTCOME_UNKNOWN"]);
-      const what = cause === "call"
-        ? "utfall hos leverandøren er UKJENT (tidsavbrudd/nettverk)"
-        : "leverandøren HAR svart, men lagringen av svaret feilet - utfallet er UKJENT lokalt";
+      const what = UNKNOWN_OUTCOME_TEXT[cause];
       await insertEvent(client, tenantId, memorySpace, {
         payment_intent_id: paymentIntentId, event_type: "anomaly_flagged",
         summary: idempotentAtProvider
@@ -1166,26 +1181,45 @@ export class FinanceService {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
       if (current.state === "cancelled") return current; // idempotent: ingen ny hendelse (den ville kunne motsi den første)
-      // Avbrytelsen er KUN lokal (ingen leverandørkall): se `localCancelBasis` for når en ikke-avsluttet intensjon tillates.
-      let basis: LocalCancelBasis = "never_sent";
-      if (!isTerminalPaymentIntentState(current.state)) {
-        const ages = await readSubmitAges(client, "payment_intents", tenantId, paymentIntentId);
-        const allowed = localCancelBasis(current, classifyFreshSubmit(ages, true, this.submitTiming) === "reconcile_required");
-        if (allowed === null) throw new PaymentCancelNeedsProviderError(paymentIntentId, current.provider);
-        basis = allowed;
-        if (current.provider === "vipps") {
-          const funds = await this.capturedFundsStatus(client, tenantId, paymentIntentId);
-          if (funds !== "none") throw new CancelBlockedByCapturesError(paymentIntentId, funds);
-        }
-      }
-      assertValidPaymentIntentTransition(current.state, "cancelled");
-      const { rows } = await client.query(
-        `UPDATE payment_intents SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE tenant_id = $1 AND payment_intent_id = $2 RETURNING *`,
-        [tenantId, paymentIntentId]
-      );
-      await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary: LOCAL_CANCEL_SUMMARIES[basis], actor_person_id: actorPersonId ?? null, metadata: {} });
-      return rows[0] as PaymentIntent;
+      return this.cancelLocally(client, tenantId, memorySpace, current, actorPersonId, LOCAL_CANCEL_SUMMARIES.never_sent);
     });
+  }
+
+  /**
+   * Lokal avbrytelse (`cancel_payment_intent`, og `cancel_payment` uten leverandørreferanse): EN regel (`localCancelBasis`) og EN skriving. Ingenting gjøres hos leverandøren, og et avslag lar raden stå urørt.
+   * Kalleren har låst raden (`FOR UPDATE`) og håndtert `cancelled`; skrivingen har likevel en tilstandsvakt.
+   */
+  private async cancelLocally(
+    client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, current: PaymentIntent, actorPersonId: string | undefined, neverSentSummary: string
+  ): Promise<PaymentIntent> {
+    const paymentIntentId = current.payment_intent_id;
+    let basis: LocalCancelBasis = "never_sent";
+    if (!isTerminalPaymentIntentState(current.state)) {
+      const ages = await readSubmitAges(client, "payment_intents", tenantId, paymentIntentId);
+      // Vinduet må være passert (kjent førstetidspunkt - ukjent alder avslås) og intet kall kan pågå (lease).
+      const windowExpired = classifyFreshSubmit({ firstAttemptAgeMs: ages.firstAttemptAgeMs }, true, this.submitTiming) === "reconcile_required"
+        && classifyReservedSubmit(ages, true, this.submitTiming) !== "in_flight";
+      const allowed = localCancelBasis(current, windowExpired);
+      if (allowed === null) throw new PaymentCancelNeedsProviderError(paymentIntentId, current.provider);
+      basis = allowed;
+      if (current.provider === "vipps") {
+        const funds = await this.capturedFundsStatus(client, tenantId, paymentIntentId);
+        if (funds !== "none") throw new CancelBlockedByCapturesError(paymentIntentId, funds);
+      }
+    }
+    assertValidPaymentIntentTransition(current.state, "cancelled"); // settled/failed: den vanlige overgangsfeilen
+    // En reservert rad uten svar kan mangle flagget (avbrutt prosess): utfallet merkes UKJENT på raden, ikke bare i hendelsen.
+    if (basis === "collection_outcome_unknown") await this.appendChainAnomalyFlags(client, tenantId, "payment_intents", "payment_intent_id", paymentIntentId, ["SUBMIT_OUTCOME_UNKNOWN"]);
+    const { rows } = await client.query(
+      `UPDATE payment_intents SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = $3 RETURNING *`,
+      [tenantId, paymentIntentId, current.state]
+    );
+    if (rows.length === 0) throw new PaymentCancelNeedsProviderError(paymentIntentId, current.provider);
+    await insertEvent(client, tenantId, memorySpace, {
+      payment_intent_id: paymentIntentId, event_type: "cancelled", summary: basis === "never_sent" ? neverSentSummary : LOCAL_CANCEL_SUMMARIES[basis],
+      actor_person_id: actorPersonId ?? null, metadata: {}
+    });
+    return rows[0] as PaymentIntent;
   }
 
   /**
@@ -1735,6 +1769,7 @@ export class FinanceService {
         await this.reserveChildSubmit(client, "stripe_refunds", tenantId, refundId, current.state);
         return { kind: "call", plan: { current, amountOre, providerRef: intent.provider_ref, transport: this.stripeTransportFactory(credentials) } };
       },
+      unresolvedAttempt: ({ current }) => hasUnresolvedAttempt(current),
       call: ({ current, amountOre, providerRef, transport }) => transport.createRefund({
         stripePaymentIntentId: providerRef, amountOre,
         ...(current.reason !== null ? { reason: current.reason } : {}),
@@ -2416,6 +2451,7 @@ export class FinanceService {
         await this.reserveChildSubmit(client, "vipps_captures", tenantId, captureId, current.state);
         return { kind: "call", plan: { current, amountOre, providerRef: intent.provider_ref, transport: this.vippsTransportFactory(credentials) } };
       },
+      unresolvedAttempt: ({ current }) => hasUnresolvedAttempt(current),
       call: ({ current, amountOre, providerRef, transport }) => transport.capturePayment({
         reference: providerRef, amountOre, currency: current.currency,
         // SAMME dobbel-idempotens-begrunnelse som Stripe: avledet FRA capture_id, ALDRI random per forsøk.
@@ -2535,14 +2571,8 @@ export class FinanceService {
           return { kind: "done", out: current }; // idempotent no-op - ALDRI et nytt provider-kall for en allerede-terminal intensjon.
         }
         if (!current.provider_ref) {
-          // Aldri innsendt til Vipps ennå - reint lokal avbrytelse (SAMME sti som `cancelPaymentIntent()`).
-          assertValidPaymentIntentTransition(current.state, "cancelled");
-          const { rows } = await client.query(
-            `UPDATE payment_intents SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE tenant_id = $1 AND payment_intent_id = $2 RETURNING *`,
-            [tenantId, paymentIntentId]
-          );
-          await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary: "Kansellert (aldri innsendt til Vipps)", actor_person_id: actorPersonId ?? null, metadata: {} });
-          return { kind: "done", out: rows[0] as PaymentIntent };
+          // Ingen leverandørreferanse: SAMME lokale regel som `cancelPaymentIntent()` (et ubesvart forsøk kan finnes hos Vipps).
+          return { kind: "done", out: await this.cancelLocally(client, tenantId, memorySpace, current, actorPersonId, "Kansellert (aldri innsendt til Vipps)") };
         }
 
         // WP-FIN2 (D-486, K5b): oppgjorte/uavklarte captures -> typet feil FØR kill switch, credential og leverandørkall (intensjonsraden er låst over).
@@ -2648,6 +2678,7 @@ export class FinanceService {
         await this.reserveChildSubmit(client, "vipps_refunds", tenantId, refundId, current.state);
         return { kind: "call", plan: { current, amountOre, providerRef: intent.provider_ref, transport: this.vippsTransportFactory(credentials) } };
       },
+      unresolvedAttempt: ({ current }) => hasUnresolvedAttempt(current),
       call: ({ current, amountOre, providerRef, transport }) => transport.refundPayment({
         reference: providerRef, amountOre, currency: current.currency, idempotencyKey: `vipps-refund:${refundId}`
       }),

@@ -2025,7 +2025,7 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance")
     },
     {
-      tool_id: "finance", action: "cancel_payment_intent", description: "Kanseller en betalingsintensjon LOKALT (ingenting gjøres hos leverandøren): et utkast som aldri er forsøkt sendt, en betaling leverandøren har meldt avsluttet, en Fiken-postering (bilaget håndteres i Fiken) eller et Stripe/Vipps-utkast med ukjent utfall eldre enn nytt-forsøk-vinduet (kontroller hos leverandøren). Ellers avslås den",
+      tool_id: "finance", action: "cancel_payment_intent", description: "Kanseller en betalingsintensjon LOKALT (ingenting gjøres hos leverandøren): et utkast som aldri er forsøkt sendt, en betaling leverandøren har meldt avsluttet, en bekreftet Fiken-postering (bilaget håndteres i Fiken) eller en Stripe/Vipps-betaling med ukjent utfall eldre enn nytt-forsøk-vinduet (kontroller hos leverandøren). Ellers avslås den",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional() }),
       capability_class: "B", scopes: ["finance.write"], reversible: false,
       rollback_procedure: "ingen (kanselleringen er en endelig lokal disposisjon; bilag eller betaling hos leverandøren håndteres der)", idempotent_external: true,
