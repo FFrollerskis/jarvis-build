@@ -47,7 +47,7 @@ describe("årsaken per rådsmedlem logges", () => {
     expect(result.consensus_status).toBeDefined();
     const logged = lines();
     expect(logged.map((l) => l["provider"])).toEqual(["alfa", "beta"]);
-    expect(logged[1]).toEqual({ msg: "council_member_failed", council_id: result.council_id, provider: "beta", error: "timeout" });
+    expect(logged[1]).toEqual({ msg: "council_member_failed", council_id: result.council_id, provider: "beta", round: 1, error: "timeout" });
     const first = String(logged[0]!["error"]);
     expect(first).toContain("401 invalid x-api-key");
     expect(first).not.toContain(fakeKey);
@@ -66,6 +66,26 @@ describe("årsaken per rådsmedlem logges", () => {
     expect(council.message).not.toContain(fakeKey);
     expect(council.unavailable).toContainEqual({ provider: "beta", reason: "en ren streng" });
     expect(council.budgetStop).toBeUndefined();
+  });
+
+  it("også et medlem som feiler senere (kritikk i runde 2, revisjon i runde 3) logges med runden - og blir med i rådet", async () => {
+    const lateFailures = {
+      complete: async (input: CompleteInput) => {
+        const provider = input.provider ?? "syntese";
+        const system = input.request.system ?? "";
+        if (provider === "alfa" && system.includes("Du får de andre")) throw new Error(`503 overloaded ${fakeKey}`);
+        if (provider === "alfa" && system.includes("Du får kritikk")) throw new BudgetExceededError("hard_blocked", 999);
+        const both = JSON.stringify({ decision: "ja", supporting_models: ["alfa", "ok"], dissenting_models: [], risk_summary: "lav", confidence: 70 });
+        return { text: provider === "syntese" ? both : answer, usage: { input_tokens: 1, output_tokens: 1 }, provider, model: "m", latency_ms: 1 };
+      }
+    } as unknown as ModelGateway;
+    const result = await new AiCouncil(lateFailures, fakePool()).run({ tenant_id: "t-pcfix2", decision_context: "spørsmål", members: ["alfa", "ok"] } as Parameters<AiCouncil["run"]>[0]);
+    expect(result.supporting_models).toEqual(["alfa", "ok"]);
+    const logged = lines();
+    expect(logged.map((l) => [l["provider"], l["round"]])).toEqual([["alfa", 2], ["alfa", 3]]);
+    expect(String(logged[0]!["error"])).toContain("503 overloaded");
+    expect(JSON.stringify(logged)).not.toContain(fakeKey);
+    expect(JSON.stringify(logged)).not.toContain("999");
   });
 });
 

@@ -227,6 +227,11 @@ const COUNCIL_SYNTHESIS_MAX_TOKENS = 4096;
  */
 const COUNCIL_MODEL_TIMEOUT_MS = envPositiveInt("JARVIS_COUNCIL_MODEL_TIMEOUT_MS", 120_000);
 
+/** PCFIX2: hvorfor et medlem ikke svarte i en runde (tidligere usynlig i loggen). Kun skannet, avkortet tekst - leverandørens feiltekst kan bære en nøkkel. */
+function warnMemberFailure(councilId: string, provider: string, round: 1 | 2 | 3, cause: unknown): void {
+  console.warn(JSON.stringify({ msg: "council_member_failed", council_id: councilId, provider, round, error: redactForLog(cause instanceof Error ? cause.message : cause, 120) }));
+}
+
 /**
  * D-106 HOST-FIX (produksjonsherding, Defekt D): live host-kjøring viste
  * ekte parse-feil (`invalid_json_shape`/`council_synthesis_invalid`) mot
@@ -526,8 +531,7 @@ export class AiCouncil {
         unavailable.push({ provider, reason: redactForLog(cause instanceof Error ? cause.message : cause, 120) });
       }
     });
-    // PCFIX2: hvorfor hvert medlem ikke svarte (tidligere usynlig i loggen).
-    for (const { provider, reason } of unavailable) console.warn(JSON.stringify({ msg: "council_member_failed", council_id: councilId, provider, error: reason }));
+    for (const { provider, reason } of unavailable) warnMemberFailure(councilId, provider, 1, reason);
 
     if (input.requireAllFive && unavailable.length > 0) {
       await this.persistEvent(input, councilId, "council_incomplete", { unavailable });
@@ -577,6 +581,7 @@ export class AiCouncil {
         round2.push(settled.value);
       } else {
         // Kritikk-runden er kvalitetsforsterkning - en feilende kritikk fjerner IKKE medlemmet fra Councilet.
+        warnMemberFailure(councilId, self.provider, 2, settled.reason);
         round2.push({ provider: self.provider, critiques: [] });
       }
     });
@@ -612,7 +617,12 @@ export class AiCouncil {
         return { provider: self.provider, ...parsed };
       })
     );
-    const round3: CouncilRoundAnswer[] = round3Settled.map((s, i) => (s.status === "fulfilled" ? s.value : (round1[i] as CouncilRoundAnswer)));
+    const round3: CouncilRoundAnswer[] = round3Settled.map((s, i) => {
+      if (s.status === "fulfilled") return s.value;
+      const self = round1[i] as CouncilRoundAnswer;
+      warnMemberFailure(councilId, self.provider, 3, s.reason);
+      return self;
+    });
     await this.persistEvent(input, councilId, "council_round_3", { round3 });
 
     // SYNTESE: ETT eksplisitt, sporet modellkall (deterministisk QUALITY-ruting
