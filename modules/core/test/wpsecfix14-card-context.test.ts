@@ -293,4 +293,12 @@ describe("vanlige tall er uendret", () => {
     const date = "2026-12-24";
     expect(scanForSecrets(`kort ${VISA} ${date}`).text).toContain(date);
   });
+
+  it("måned og år i en dato står når nummeret har tatt med dagen", () => {
+    // Dagen velges slik at nummeret og dagen sammen består kontrollsifferet.
+    const solid = VISA.replaceAll(" ", "");
+    const day = Array.from({ length: 28 }, (_, i) => String(i + 1).padStart(2, "0")).find((d) => luhn(`${solid}${d}`)) as string;
+    const out = scanForSecrets(`kort ${solid} ${day}.10.2028 kl 12`).text;
+    expect(out, out).toContain(".10.2028 kl 12");
+  });
 });
