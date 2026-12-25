@@ -1,10 +1,12 @@
 import { envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
+import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
   CouncilAutoTriggerLimiter,
+  CouncilSynthesisError,
   IncompleteCouncilError,
+  LocalModelUnavailableError,
   classifyContentSensitivity,
   partitionHistoryBySensitivity,
   withholdSensitiveMessages,
@@ -214,11 +216,23 @@ type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"
 /** PCFIX1: svaret når eieren ba om AI-rådet og ingen medlemmer kunne svare. Uten leverandørnavn og uten ord sensitivitetsklassifiseringen reagerer på (teksten lagres i samtalen). */
 const COUNCIL_NO_ANSWER_REPLY = "AI-rådet fikk ingen svar, så det er ikke laget noen vurdering. Ingen av rådets modeller kunne brukes for denne meldingen. Du kan stille spørsmålet uten å be om rådet.";
 
-/** PCFIX1: et automatisk utløst råd uten svarende medlemmer faller gjennom til vanlig samtale. `floor` bærer rådets strengeste nivå videre, så chatten aldri ruter lavere enn rådet krevde. */
+/** PCFIX2: svaret når eieren ba om AI-rådet, medlemmene svarte, men syntesen var ugyldig. Samme krav som over. */
+const COUNCIL_INVALID_SYNTHESIS_REPLY = "AI-rådet klarte ikke å sette sammen en gyldig vurdering, så det er ikke laget noen konklusjon. Du kan prøve igjen, eller stille spørsmålet uten å be om rådet.";
+
+/** PCFIX2: en SECRET_RESTRICTED-tur ingen lokal modell kunne ta (ikke satt opp, nede, eller eieren valgte en skymodell). Samme krav som over. */
+const RESTRICTED_NO_LOCAL_REPLY = "Dette kan bare besvares av en lokal modell, og ingen kunne brukes for denne meldingen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
+
+/**
+ * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, ugyldig syntese eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
+ * chatten aldri sender turen til skyen når rådet ikke kunne; lavere nivåer klassifiserer chatten selv.
+ */
 interface CouncilFallThrough {
   fallThrough: true;
   floor?: "SECRET_RESTRICTED";
 }
+
+/** WP-D4: forslagsveiens utvalg for én melding (`ConversationEngine.proposalOffer`). */
+type ProposalOffer = { actions: ProposableAction[]; min_sensitivity?: "SECRET_RESTRICTED" };
 
 /**
  * Q-51 D (D-450): skyvarianten av en tur som ellers ville vært låst til den lokale modellen KUN på grunn av enkeltmeldinger i historikken. `history` er historikken uten de følsomme meldingene og parene deres
@@ -569,8 +583,10 @@ export class ConversationEngine {
     //      Council") - Council trigges uansett, provider-override-feltene
     //      ignoreres KUN for denne ene meldingen (routing til Council, ikke
     //      til enkelt-provider-chat).
-    // PCFIX1: satt når et automatisk råd ikke fikk svar og turen fortsetter som vanlig samtale (se `runCouncil`).
-    let councilFloor: "SECRET_RESTRICTED" | undefined;
+    // PCFIX2: forslagsveiens finanslås (D-381) følger turen uansett om rådet faktisk kjører (taket brukt opp, eieren sa nei, ikke konfigurert). Utvalget spørres bare når rådet ville kjørt, og bare én gang.
+    const offer: ProposalOffer = override?.triggerCouncil === true || classification.decision_importance === "HIGH_IMPACT_DECISION" ? this.proposalOffer(surface, text) : { actions: [] };
+    // Minste nivå for vanlig samtale (kun denne turen; med vakten på merkes radene som ellers).
+    let councilFloor = offer.min_sensitivity;
     if (override?.suppressCouncil) {
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
@@ -609,13 +625,17 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, onToken, marker, turn);
+        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn);
         if (!("fallThrough" in outcome)) return outcome;
         councilFloor = outcome.floor;
       }
     }
 
     let partial = "";
+    // PCFIX2: nivået på det siste modellkallet og om noe verktøy er utført - til et ærlig svar når ingen lokal modell kunne ta en begrenset tur (se catch).
+    let lastSensitivity: DataSensitivity | undefined;
+    // D-380: sporer om noe verktøy faktisk ble utført, så en nedgradering (se under) aldri skjer etter en sideeffekt.
+    let toolsExecuted = false;
     try {
       const context = await this.deps.context.build(identity);
       // WP-SECFIX5b: historikken er kun det etter den nyeste «ny samtale»-grensen; radene fra før grensen sendes aldri, men de løfter ingen lås (se `lockRows` i `resolveTurnRouting`).
@@ -776,8 +796,6 @@ export class ConversationEngine {
             }
           }
         : undefined;
-      // D-380: sporer om noe verktøy faktisk ble utført, så en nedgradering (se under) aldri skjer etter en sideeffekt.
-      let toolsExecuted = false;
       // D-382: bekreftelser modellen utløste i denne turen samles her (fra trusted executor-output, aldri fra modelltekst).
       const confirmations: NonNullable<ChatReply["confirmations"]> = [];
       const trackedExecutor = (inner: { execute: ToolExecutor["execute"] }): ToolExecutor => ({
@@ -834,8 +852,9 @@ export class ConversationEngine {
           },
           servedByCloudModel
         );
-      const callGateway = (callInput: typeof input, view: TurnView = primaryView) =>
-        this.deps.tools && view.toolDefinitions.length > 0
+      const callGateway = (callInput: typeof input, view: TurnView = primaryView) => {
+        lastSensitivity = callInput.sensitivity;
+        return this.deps.tools && view.toolDefinitions.length > 0
           ? this.deps.gateway.completeWithTools(callInput, {
               tools: view.toolDefinitions,
               executor: trackedExecutor(screenedExecutor()),
@@ -848,6 +867,7 @@ export class ConversationEngine {
           : onEvent
             ? this.deps.gateway.stream(callInput, onEvent, signal)
             : this.deps.gateway.complete(callInput);
+      };
       // Q-51 D: en lokal reserve etter at skyvarianten feilet får ALLTID hele historikken og den opprinnelige, strenge sensitiviteten (SECRET_RESTRICTED → routeren slipper kun lokale modeller).
       let servedByVariant = cloudVariant !== undefined;
       // WP-N1: faller en skyvariant tilbake til den lokale reserven, er det nå den STRENGE visningen (hele historikken, SECRET_RESTRICTED) som svarer - turen låses og alt som lagres for den merkes.
@@ -974,18 +994,25 @@ export class ConversationEngine {
       await this.saveAssistant(identity, replyText, marker, turn);
       return { reply: replyText, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
     } catch (err) {
-      if (err instanceof BudgetExceededError) {
-        // WP-VIS1: månedsforbruket er eierens. Feilmeldingen har ikke beløpet; det legges på her KUN for eieren (uten eier-predikat: aldri).
-        const reply = `Modellkall stoppet av budsjettvakten: ${this.deps.isOwnerIdentity?.(identity) === true ? err.messageWithAmount() : err.message}`;
+      if (err instanceof BudgetExceededError || err instanceof ClaudeBudgetBlockedError) {
+        const reply = this.budgetStopReply(identity, err);
         await this.saveAssistant(identity, reply, marker, turn);
         onToken?.(reply);
         return { reply, routed: "blocked" };
       }
-      if (err instanceof ClaudeBudgetBlockedError) {
-        // WP-B4 (D-476): Claude-kreditten stengte Anthropic og ingen lokal modell kunne svare. Teksten er ferdig norsk, uten beløp og uten ord sensitivitetsklassifiseringen reagerer på (den lagres i samtalen).
-        await this.saveAssistant(identity, err.message, marker, turn);
-        onToken?.(err.message);
-        return { reply: err.message, routed: "blocked" };
+      // PCFIX2: en begrenset tur ingen lokal modell kunne ta får et tydelig svar - aldri 500, og aldri et skykall (ruteren har alt stengt skyen). Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt
+      // strømmet eller utført, ville et ferdig svar vært usant: da kastes feilen som før.
+      if (
+        lastSensitivity === "SECRET_RESTRICTED" &&
+        (err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError) &&
+        partial.trim() === "" &&
+        !toolsExecuted &&
+        this.hasConfiguredModel()
+      ) {
+        console.warn(JSON.stringify({ msg: "pcfix2_restricted_turn_no_local_model", error: redactForLog(err.message, 200) }));
+        await this.saveAssistant(identity, RESTRICTED_NO_LOCAL_REPLY, marker, turn);
+        onToken?.(RESTRICTED_NO_LOCAL_REPLY);
+        return { reply: RESTRICTED_NO_LOCAL_REPLY, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,
@@ -1017,29 +1044,18 @@ export class ConversationEngine {
     classification: DecisionClassification,
     override: RoutingOverrideIntent | null,
     surface: Surface,
+    offer: ProposalOffer,
     onToken: ((t: string) => void) | undefined,
     marker: RestrictedTurnMarker | undefined,
     turn: TurnContext
   ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
-      // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene) - fail-closed: da merkes både meldingen og denne beskjeden.
-      if (marker && classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED") await marker.lock(["council:unconfigured"]);
+      // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene, eller forslagsveiens finanslås, PCFIX2) - fail-closed: da merkes både meldingen og denne beskjeden.
+      if (marker && (offer.min_sensitivity !== undefined || classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity === "SECRET_RESTRICTED")) await marker.lock(["council:unconfigured"]);
       return this.blockedCouncilReply(identity, "AI-rådet er ikke konfigurert i denne kjøringen.", onToken, marker, turn);
     }
-    // WP-D4 (JARVIS-078): forslagsveien. Uten `councilProposals` (standard) er alt under uendret: rådet gir kun en vurdering. Innlimt/ekstern tekst (e-post, dokumenter) er ikke eierens egne ord (JARVIS-013, taint): rådet kan
-    // vurdere den, men legger aldri frem en handling som bygger på den. En feil i utvalget gir ingen forslagsvei (fail-closed), aldri en feilet rådskjøring.
     const proposals = this.deps.councilProposals;
-    let proposable: ProposableAction[] = [];
-    let minSensitivity: "SECRET_RESTRICTED" | undefined;
-    if (proposals && !looksLikePastedContent(text)) {
-      try {
-        const offered = proposals.actionsFor({ surface, text });
-        proposable = offered.actions;
-        minSensitivity = offered.min_sensitivity;
-      } catch (err) {
-        console.error(JSON.stringify({ msg: "council_proposal_actions_failed", error: err instanceof Error ? scanForSecrets(err.message).text.slice(0, 160) : "ukjent feil" }));
-      }
-    }
+    const { actions: proposable, min_sensitivity: minSensitivity } = offer;
     // Del 3: rådet går gjennom SAMME sensitivitetsregler som chat (innholdsbasert, fail-closed) - aldri udefinert/«public». D-381: velger utvalget finanshandlinger, er rådet SECRET_RESTRICTED (kun lokale modeller), som i chatten.
     const contentSensitivity = classifyContentSensitivity({ texts: [text], memory_spaces: [identity.memory_space_id] }).sensitivity;
     const councilSensitivity = minSensitivity ? maxSensitivity(contentSensitivity, minSensitivity) : contentSensitivity;
@@ -1064,14 +1080,23 @@ export class ConversationEngine {
         }
       });
     } catch (err) {
-      // PCFIX1: ingen medlemmer svarte (f.eks. bare en lokal modell, som ikke sitter i rådet). Uten NOEN konfigurert modell kastes feilen videre (server.ts gir 503 model_not_configured), og alle andre feil som før.
-      if (!(err instanceof IncompleteCouncilError) || !this.hasConfiguredModel()) throw err;
-      if (triggerSource === "explicit_user") return this.blockedCouncilReply(identity, COUNCIL_NO_ANSWER_REPLY, onToken, marker, turn);
-      // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil.
+      // PCFIX1/PCFIX2: tre kjente utfall uten vurdering får et tydelig svar (eller faller gjennom når klassifisereren utløste rådet); alle andre feil kastes videre, som før.
+      //  - ingen medlemmer svarte (f.eks. bare en lokal modell, som ikke sitter i rådet). Uten NOEN konfigurert modell kastes feilen videre (server.ts gir 503 model_not_configured);
+      //  - budsjettstopp (pakket i den, eller rett fra syntesen): budsjettmeldingen, ikke «fikk ingen svar»;
+      //  - ugyldig syntese.
+      const budgetStop = err instanceof IncompleteCouncilError ? err.budgetStop : err instanceof BudgetExceededError || err instanceof ClaudeBudgetBlockedError ? err : undefined;
+      const known = budgetStop ? "budget_stop" : err instanceof CouncilSynthesisError ? "synthesis_invalid" : err instanceof IncompleteCouncilError ? "no_member_responded" : undefined;
+      if (known === undefined || (err instanceof IncompleteCouncilError && !this.hasConfiguredModel())) throw err;
+      if (err instanceof CouncilSynthesisError) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_invalid", error: redactForLog(err.message, 200) }));
+      if (triggerSource === "explicit_user") {
+        const reply = budgetStop ? this.budgetStopReply(identity, budgetStop) : known === "synthesis_invalid" ? COUNCIL_INVALID_SYNTHESIS_REPLY : COUNCIL_NO_ANSWER_REPLY;
+        return this.blockedCouncilReply(identity, reply, onToken, marker, turn);
+      }
+      // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil. (Et budsjettstopp møter chatten igjen og sier det selv.)
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
         kind: "council_suppressed",
-        name: "no_member_responded",
+        name: known,
         tenant_id: identity.tenant_id,
         session_id: identity.session_id,
         at: new Date().toISOString(),
@@ -1108,7 +1133,28 @@ export class ConversationEngine {
     return { reply, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };
   }
 
-  /** Rådet ga ingen vurdering (ikke konfigurert, eller ingen medlemmer svarte): fast tekst, lagret og merket som andre svar. Ingen modell kjørte, så turen er `blocked` (D-395). */
+  /**
+   * WP-D4: forslagsveiens utvalg for meldingen (hvilke handlinger rådet kan foreslå, og om utvalget låser turen, D-381). Tomt uten `councilProposals` og for innlimt/ekstern tekst (ikke eierens egne ord, JARVIS-013, taint: rådet kan vurdere den, men
+   * legger aldri frem en handling som bygger på den). En feil i utvalget gir ingen forslagsvei og ingen lås (som før) - aldri en feilet tur.
+   */
+  private proposalOffer(surface: Surface, text: string): ProposalOffer {
+    const proposals = this.deps.councilProposals;
+    if (!proposals || looksLikePastedContent(text)) return { actions: [] };
+    try {
+      return proposals.actionsFor({ surface, text });
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "council_proposal_actions_failed", error: err instanceof Error ? scanForSecrets(err.message).text.slice(0, 160) : "ukjent feil" }));
+      return { actions: [] };
+    }
+  }
+
+  /** Budsjettstoppets tekst, lik i chatten og i rådet. WP-VIS1: månedsforbruket er eierens - beløpet legges på KUN for eieren (uten eier-predikat: aldri). Claude-kredittens melding (WP-B4) er ferdig norsk, uten beløp. */
+  private budgetStopReply(identity: IdentityContext, err: BudgetExceededError | ClaudeBudgetBlockedError): string {
+    if (err instanceof ClaudeBudgetBlockedError) return err.message;
+    return `Modellkall stoppet av budsjettvakten: ${this.deps.isOwnerIdentity?.(identity) === true ? err.messageWithAmount() : err.message}`;
+  }
+
+  /** Rådet ga ingen vurdering (ikke konfigurert, ingen medlemmer, ugyldig syntese eller budsjettstopp): fast tekst, lagret og merket som andre svar. Turen er `blocked` (D-395). */
   private async blockedCouncilReply(identity: IdentityContext, reply: string, onToken: ((t: string) => void) | undefined, marker: RestrictedTurnMarker | undefined, turn: TurnContext): Promise<ChatReply> {
     await this.saveAssistant(identity, reply, marker, turn);
     onToken?.(reply);
