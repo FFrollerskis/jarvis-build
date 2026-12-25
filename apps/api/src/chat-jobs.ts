@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { IdentityContext, JobContract, JsonValue } from "@jarvis/contracts";
 import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
-import { jobSensitivity, type TaskService } from "@jarvis/tasks";
+import { WITHHELD_JOB_TITLE, holdsRestrictedContent, type TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { JOB_DELIVERY_TAINT_SOURCE, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
@@ -154,8 +154,7 @@ function toView(r: JobRow): DelegatedJobView {
   };
 }
 
-/** WP-N1 (F2-B1): nøytral tittel for en jobb hvis tittel (de første tegnene av forespørselen) er holdt tilbake. Ingen tekst fra forespørselen. */
-export const WITHHELD_JOB_TITLE = "Bakgrunnsjobb (begrenset)";
+export { WITHHELD_JOB_TITLE };
 /**
  * WP-N1 (F2-B1): merknaden en SKYmodell får i stedet for tittel/resultat/feil fra en jobb som ble startet fra en LÅST tur (D-378: kun lokal modell). Kort, norsk, uten sifre, id-er, tellinger eller leverandørnavn (låst av en test) -
  * samme prinsipp som «holdt tilbake»-merknaden til utførelseslåsen for finansverktøyene.
@@ -188,26 +187,7 @@ export interface JobViewOptions {
   withholdRestricted?: true;
   markRestricted?: true;
 }
-/** WP-SECFIX5b: svaret bygger på begrensede data (trusted felt satt av executive) - like begrenset som en jobb startet fra en låst tur. Samme tekstform som SQL-en i `isRestrictedOrigin` (`->>` gir 'true'). */
-const restrictedResult = (r: JobRow): boolean => r.result?.restricted === true || r.result?.restricted === "true";
-
-/**
- * WP-SECFIX13 (D-378): begrenset jobb = startet fra en begrenset tur, merket av executive, eller med en kontrakt (prompt, tittel, minnerom, oppgitt nivå) som er `SECRET_RESTRICTED` - samme klassifisering som workeren.
- * Kontrakten dekker feilede og avbrutte jobber, som ikke har noe resultatmerke. Brukes gjennom `holdsRestrictedContent`.
- */
-const isRestrictedJob = (r: JobRow): boolean =>
-  r.restricted_origin === "true" || restrictedResult(r) || (r.contract != null && jobSensitivity(r.contract).sensitivity === "SECRET_RESTRICTED");
-
-/**
- * WP-SECFIX13: avgjør hva som holdes unna en skymodell (view), varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`: en begrenset jobb, eller resultat/feil som klassifiseres `SECRET_RESTRICTED`
- * (hele teksten, samme klassifisering som chatten; tittel og prompt dekkes av kontrakten).
- */
-function holdsRestrictedContent(r: JobRow): boolean {
-  if (isRestrictedJob(r)) return true;
-  const texts = [typeof r.result?.text === "string" ? r.result.text : "", r.last_error ?? ""];
-  return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
-}
-
+/** WP-SECFIX13: hva som er begrenset avgjøres av `holdsRestrictedContent` (`@jarvis/tasks`, delt med dagsbriefen): view til skymodell, varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`. */
 function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView {
   if ((opts?.withholdRestricted === true || opts?.markRestricted === true) && holdsRestrictedContent(r)) {
     return opts.withholdRestricted === true ? withheldView(r) : { ...toView(r), restricted: true as const };
