@@ -10,12 +10,15 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 |---|---|---|
 | Kortnummer med andre tall ved siden av (sikkerhetskode, utløp, korte tall foran) | eget deteksjonspass fra hvert sifferløp; selve nummeret redigeres | `wpsecfix14-card-context.test.ts` |
 | Kortnummer med uvanlig gruppering, også etter navn, PIN, `Authorization` og nøstede navn | grupper på minst fire sifre regnes som kort | samme |
-| Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | redigeres med egen funntype `card_data`: feltene rett etter nummeret, merkede felt (norske og engelske navn, også bestemt form og vanlige omskrivninger) og skrått utløp i et vindu rundt kortet, utløps- og kodefelt etter feltnavn i strukturerte verdier, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
+| Kortnummer rett etter en bokstavelig linjeskift- eller tabulatorkode (`\n`, `\r`, `\t`) i serialisert tekst | koden regnes som skille, så hele nummeret redigeres | samme |
+| Lange tallrekker skilt med mellomrom eller bindestrek | et utsnitt regnes bare som kort når rekken begynner med det, når bare få tall står ved siden av, eller et kort-, navn- eller PIN-ord står foran | samme |
+| Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | egen funntype `card_data`: feltene rett etter nummeret (også eksportkolonner og over høyst to linjeskift), merkede felt (norske og engelske navn, bestemt form, vanlige omskrivninger, CCV, CID, PIN uten skilletegn, tabell- og fet skrift) og skrått utløp i et vindu rundt kortet, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
+| Kortfelt i strukturerte verdier | utløps- og kodefelt etter feltnavn når verdien har et kort; måned og år i samme objekt som kortnummeret; `code`/`kode` og måned/år i et underobjekt (`details`, `detaljer`, `card…`, `kort…`) ved kortnummeret som har både måned og år | `wpsecfix14-card-data.test.ts` |
 | Kortnummer lagret som tall i et kortfelt | redigeres som kortnummer | samme |
-| Nøkkelnavn med ledd etter KEY og miljøvariabler på formen `…_KEY_<ledd>` | tilleggsregler for fritekst, JSON og strukturerte felt | `wpsecfix14-key-names.test.ts` |
+| Nøkkelnavn med ledd etter KEY, ledd for miljø eller versjon foran KEY, og miljøvariabler på formen `…_KEY_<ledd>` | tilleggsregler for fritekst, JSON og strukturerte felt | `wpsecfix14-key-names.test.ts` |
 | Strukturerte nøkkelnavn med ledd for miljø, kopi eller versjon bak et hemmelighetsord | samme klasse som uten leddet | `wpsecfix14-key-tails.test.ts` |
 | Uavsluttet privatnøkkel med spredt overskrift blant søskenfelt | søskenskanningen kjenner igjen overskriften også med blanke mellom bokstavene | `wpsecfix14-pem-header.test.ts` |
-| Lineær tid for alle nye stier | skalering målt med dobling (100k til 400k) | `wpsecfix14-scaling.test.ts` |
+| Lineær tid for alle nye stier, også trimming av skilletegn bak en verdi | skalering målt med dobling (100k til 400k) | `wpsecfix14-scaling.test.ts` |
 
 ## 2. Invariant: nye regler legger bare til redigering
 
@@ -30,42 +33,45 @@ Når en regel endres: kjør differensialtesten på nytt. En regel som gjør et n
 Utløp og sikkerhetskode:
 
 - Heller for mye enn for lite: et tre- eller firesifret tall rett etter et kortnummer regnes som sikkerhetskode, og måned/år-former der som utløp. I en verdi med et kort maskeres også merkede felt og skrått utløp i de andre tekstfeltene.
-- Beholdes: beløp og mengder med enhet eller valuta, desimaltall, datoer, klokkeslett, tall som fortsetter i et lengre nummer eller en ID, og tall som er skilt fra nummeret av andre ord.
-- Kortdata søkes bare ved et kort (eller et kortmerke). Unntak som alltid redigeres: en merket CVV/CVC-kode og magnetstripespor.
-- Ikke dekket: umerkede tall som ikke står rett etter nummeret eller etter et merket felt, merkede felt utenfor et avgrenset vindu rundt kortet, andre navn og skrivemåter enn de vanlige, og tall som ikke ser ut som kort.
+- Beholdes: beløp og mengder med enhet eller valuta (også valutategn), desimaltall, datoer, klokkeslett, tall som fortsetter i et lengre nummer eller en ID, og tall som er skilt fra nummeret av andre ord.
+- Grenser: rett etter nummeret leses høyst fire felt, over høyst to linjeskift; merkede felt og skrått utløp leses omtrent 240 tegn foran og bak kortet.
+- Uten kort i teksten redigeres en CVV/CVC/CCV bare etter et skilletegn (`:`, `=`, `>`, `|`, «er», «is»), ellers er det vanlig tekst. Magnetstripespor redigeres alltid.
+- Ikke dekket: umerkede tall som ikke står rett etter nummeret eller etter et merket felt; merkede felt utenfor vinduet; andre navn og skrivemåter enn de vanlige; utløp skrevet som punktumdato uten mellomrom rett etter nummeret; kortfelt i andre eller dypere strukturer enn dem i §1; tall som ikke ser ut som kort.
 
 Kortnummer og nøkkelnavn:
 
-- Kortdeteksjonen blant andre tall krever et nummer som ser ut som et kort; uvanlige utstedere og skrivemåter dekkes ikke i alle tilfeller.
+- Kortdeteksjonen blant andre tall krever et nummer som ser ut som et kort; uvanlige utstedere og skrivemåter dekkes ikke i alle tilfeller, og det gjør heller ikke et kort inne i en lang tallrekke uten ord som tyder på kort.
+- Skanneren dekoder ikke innkodet tekst generelt (enkelte skjemakodede kortfelt gjenkjennes).
 - Navn som beskriver noe om en nøkkel (sti, lengde, dato, fingeravtrykk, referanse) og id-navn utenfor miljøvariabel- og tilgangsnøkkelform regnes som referanser og redigeres ikke.
+- Kodeuttrykk og kodekonstanter (kall, oppslag, maler, variabler, typer) regnes ikke som verdier; ledd bak KEY som ikke sier miljø eller versjon krever en verdi som ser tilfeldig ut.
 - Listen over ledd for miljø, kopi og versjon er lukket, og markører for paginering og navn på tester regnes ikke som hemmelige.
 - En verdi under et hemmelig nøkkelnavn erstattes helt, også når den ligner vanlig tekst.
 
 ## 4. Falske positive
 
-Målt på 220 000 syntetiske linjer med vanlige tall (20 000 per kategori), antall linjer med minst ett funn:
+Målt på 220 000 syntetiske linjer med vanlige tall (20 000 per kategori), antall linjer med minst ett funn, `main` mot denne koden:
 
 | Kategori | Før | Etter |
 |---|---|---|
 | datoer, klokkeslett, ISO-tid, beløp, id-er, UUID, telefonnumre, kontonumre | 0 | 0 |
 | ordrenumre | 1 928 | 1 928 (uendret eksisterende oppførsel) |
 | blandede korte tall | 1 324 | 1 486 |
-| rekker av firesifrede tall (3-10 per linje) | 2 413 (12 %) | 3 914 (20 %) |
-| sum | 5 665 (2,6 %) | 7 328 (3,3 %) |
+| rekker av firesifrede tall (3-10 per linje) | 2 413 (12 %) | 2 694 (13 %) |
+| sum | 5 665 (2,6 %) | 6 108 (2,8 %) |
 
-Den eneste merkbare økningen der er lange rekker av firesifrede tall, som tilfeldigvis kan bestå kontrollsifferet.
+Økningen er i rekker av tall, der et utsnitt tilfeldigvis kan bestå kontrollsifferet.
 
 Med et kort i samme linje (110 000 linjer, 10 000 per form), andel linjer der et vanlig tall maskeres:
 
 | Form | Andel |
 |---|---|
-| kvittering med beløp, dato og klokkeslett; logglinje med status, varighet og ordre; beløp med enhet; tabell med navn mellom; tallet bak et ord; radnummer foran | 0 % |
+| kvittering med beløp, dato og klokkeslett; logglinje med status, varighet og ordre; beløp med enhet; CSV med desimalbeløp; tabell med navn mellom; antall; tallet bak et ord; radnummer foran | 0 % |
 | kortnummer fulgt av dato og klokkeslett uten ord mellom (kortmønsteret kan sluke deler av datoen) | 0,2 % |
-| kortnummer fulgt direkte av et heltall på tre eller fire sifre (skilt med mellomrom eller semikolon) | 93-98 % (med hensikt: kan være sikkerhetskoden) |
+| kortnummer fulgt direkte av et heltall på tre eller fire sifre (mellomrom eller semikolon imellom) | 93-98 % (med hensikt: kan være sikkerhetskoden) |
 
 ## 5. Ytelse
 
-Alle nye stier er lineære (målt opp til 800 000 tegn). Verste målte form på 400 000 tegn tar ca. 210 ms (før ca. 85 ms). Tekster tett med kort og tilleggsfelt tar opptil ca. 3,5 ganger så lang tid som før, vanlig tekst ca. 55 ms (før ca. 45 ms). Skaleringstestene måler forhold mellom to størrelser og kan slå ut på støy på en hardt belastet maskin; et utslag bekreftes ved å måle på nytt i ro.
+Alle nye stier vokser lineært: dobling fra 400 000 til 800 000 tegn gir 1,5-2,4 ganger tiden for de seks tregeste formene. Verste målte form på 400 000 tegn tar ca. 210 ms (`main` ca. 100 ms). Tekster tett med kort og tilleggsfelt tar opptil ca. 3,3 ganger så lang tid som før, vanlig tekst ca. 40 ms (før ca. 35 ms). Målt på en delt maskin, så tallene er omtrentlige. Skaleringstestene måler forhold mellom to størrelser og kan slå ut på støy på en hardt belastet maskin; et utslag bekreftes ved å måle på nytt i ro.
 
 ## 6. Drift, eierhandlinger og tilbakerulling
 
