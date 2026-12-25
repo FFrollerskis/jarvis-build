@@ -2298,7 +2298,17 @@ export class FinanceService {
 
       try {
         const existing = await client.query(`SELECT * FROM payment_intents WHERE provider_ref = $1 AND provider = 'vipps' FOR UPDATE`, [envelope.reference]);
-        const intentRow = existing.rows[0] as PaymentIntent | undefined;
+        let intentRow = existing.rows[0] as PaymentIntent | undefined;
+        // WP-FINFIX1: en lokalt lukket rad har ingen leverandørreferanse, men referansen Vipps melder er intensjons-id-en. Den brukes KUN til å flagge en hendelse som ikke
+        // stemmer med lukkingen (se under) - aldri til å endre tilstand, referanse eller status. Hendelser om avsluttet betaling stemmer med lukkingen og behandles som før.
+        let afterLocalClose = false;
+        if (!intentRow && VIPPS_STATUS_TO_JARVIS_STATE[envelope.name] !== "cancelled") {
+          const closed = await client.query(
+            `SELECT * FROM payment_intents WHERE payment_intent_id = $1 AND provider = 'vipps' AND state = 'cancelled' AND provider_ref IS NULL FOR UPDATE`, [envelope.reference]
+          );
+          intentRow = closed.rows[0] as PaymentIntent | undefined;
+          afterLocalClose = intentRow !== undefined;
+        }
         if (!intentRow) {
           await client.query(`UPDATE vipps_webhook_events SET status = 'unsupported', processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey]);
           return { status: "unsupported" as const, eventId: envelope.dedupeKey };
@@ -2311,22 +2321,26 @@ export class FinanceService {
           return { status: "failed_retryable" as const, eventId: envelope.dedupeKey };
         }
 
-        const sourceEpochMs = envelope.timestamp ? Date.parse(envelope.timestamp) : Date.now(); // tidsstempelet er strengt validert av parseren
-        await this.applyVippsPaymentOutcome(
-          client, intentRow.tenant_id, intentRow.memory_space_id as MemorySpace, intentRow,
-          { vippsState: envelope.name, vippsAmountOre: envelope.amount_ore, vippsCurrency: envelope.currency, sourceEventKey: envelope.dedupeKey, sourceEventEpochMs: sourceEpochMs },
-          null
-        );
+        if (afterLocalClose) {
+          await this.flagEventAfterLocalClose(client, intentRow, envelope.name, envelope.dedupeKey);
+        } else {
+          const sourceEpochMs = envelope.timestamp ? Date.parse(envelope.timestamp) : Date.now(); // tidsstempelet er strengt validert av parseren
+          await this.applyVippsPaymentOutcome(
+            client, intentRow.tenant_id, intentRow.memory_space_id as MemorySpace, intentRow,
+            { vippsState: envelope.name, vippsAmountOre: envelope.amount_ore, vippsCurrency: envelope.currency, sourceEventKey: envelope.dedupeKey, sourceEventEpochMs: sourceEpochMs },
+            null
+          );
 
-        // CAPTURED/REFUNDED-hendelser er BEVISST rene bekreftelses-signaler
-        // (Vipps sin capture-/refund-respons gir INGEN egen objekt-id å
-        // matche mot en spesifikk vipps_captures/vipps_refunds-rad, i
-        // motsetning til Stripe sin refund.id - se vipps-transport.ts sin
-        // toppkommentar) - de trigger en re-evaluering av AGGREGAT-oppgjør
-        // fra Jarvis sin EGEN bokføring, ALDRI en gjettet beløps-kilde fra
-        // webhooken selv.
-        if (envelope.name === "CAPTURED") {
-          await this.checkVippsFullSettlement(client, intentRow.tenant_id, intentRow.memory_space_id as MemorySpace, intentRow.payment_intent_id, null);
+          // CAPTURED/REFUNDED-hendelser er BEVISST rene bekreftelses-signaler
+          // (Vipps sin capture-/refund-respons gir INGEN egen objekt-id å
+          // matche mot en spesifikk vipps_captures/vipps_refunds-rad, i
+          // motsetning til Stripe sin refund.id - se vipps-transport.ts sin
+          // toppkommentar) - de trigger en re-evaluering av AGGREGAT-oppgjør
+          // fra Jarvis sin EGEN bokføring, ALDRI en gjettet beløps-kilde fra
+          // webhooken selv.
+          if (envelope.name === "CAPTURED") {
+            await this.checkVippsFullSettlement(client, intentRow.tenant_id, intentRow.memory_space_id as MemorySpace, intentRow.payment_intent_id, null);
+          }
         }
 
         await client.query(`UPDATE vipps_webhook_events SET status = 'processed', payment_intent_id = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, intentRow.payment_intent_id]);
@@ -2336,6 +2350,17 @@ export class FinanceService {
         await client.query(`UPDATE vipps_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, clipRedacted((err as Error).message, 500)]);
         return { status: "failed_retryable" as const, eventId: envelope.dedupeKey };
       }
+    });
+  }
+
+  /** WP-FINFIX1: konflikten merkes på raden og i historikken; tilstand, referanse og leverandørstatus røres ikke. */
+  private async flagEventAfterLocalClose(client: pg.PoolClient, intent: PaymentIntent, vippsState: string, sourceEventKey: string): Promise<void> {
+    await this.appendAnomalyFlags(client, intent.tenant_id, "payment_intents", "payment_intent_id", intent.payment_intent_id, ["PROVIDER_STATE_CONFLICT"]);
+    await insertEvent(client, intent.tenant_id, intent.memory_space_id as MemorySpace, {
+      payment_intent_id: intent.payment_intent_id, event_type: "anomaly_flagged",
+      summary: `Vipps meldte ${vippsState.slice(0, 20)} for en betaling som er lukket lokalt: tilstanden er IKKE endret (PROVIDER_STATE_CONFLICT) - sjekk hos Vipps`,
+      actor_person_id: null,
+      metadata: { anomaly_flags: ["PROVIDER_STATE_CONFLICT"], reason: "provider_event_after_local_close", provider_status: vippsState.slice(0, 20), source_event_key: sourceEventKey }
     });
   }
 

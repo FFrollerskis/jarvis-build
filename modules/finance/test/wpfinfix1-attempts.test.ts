@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,8 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { firstWaveTools } from "@jarvis/tool-gateway";
 import {
-  FinanceService, FinanceTransport, type FikenCredentials, type PaymentIntent, type StripeCredentials, type SubmitTiming, type VippsCredentials
+  FinanceReconciliationService, FinanceService, FinanceTransport, classifyFreshSubmit, detectIntentFindings,
+  type FikenCredentials, type IntentRow, type PaymentIntent, type StripeCredentials, type SubmitTiming, type VippsCredentials, type VippsWebhookRequestHeaders
 } from "../src/index.ts";
 import { BankingService } from "../src/banking-service.ts";
 import { NeonomicsPaymentAuthorizationRequiredError, type NeonomicsGateway } from "../src/neonomics-transport.ts";
@@ -448,5 +449,253 @@ describe("verktøyteksten", () => {
     const finance = services().finance;
     const tool = firstWaveTools({ finance: new FinanceTransport(finance, { getCredentials: async () => fikenCreds }) }).find((t) => t.tool_id === "finance" && t.action === "cancel_payment_intent")!;
     expect(tool.description).toContain("en bekreftet Fiken-postering");
+  });
+
+  it("Vipps-avbrytelsen sier at et ukjent utfall avslås innenfor nytt-forsøk-vinduet", () => {
+    const tool = firstWaveTools({}).find((t) => t.tool_id === "finance_vipps" && t.action === "cancel_payment")!;
+    expect(tool.description).toContain("ukjent utfall");
+    expect(tool.description).toContain("innenfor nytt-forsøk-vinduet");
+  });
+});
+
+const hoursAgo = (hours: number): string => `now() - interval '${hours} hours'`;
+const reservedUnanswered = (hours: number): string => `state = 'submitted', submitted_at = ${hoursAgo(hours)}, first_submit_attempt_at = ${hoursAgo(hours)}`;
+/** Lukker en ubesvart, gammel reservasjon lokalt (den eneste veien som gir en lukket rad uten leverandørreferanse og med ukjent utfall). */
+async function closeUnanswered(w: ReturnType<typeof services>, provider: "stripe" | "vipps", extra: Record<string, unknown> = {}): Promise<string> {
+  const intent = await makeIntent(w.finance, provider, extra);
+  await forceIntent(intent.payment_intent_id, reservedUnanswered(24));
+  const closed = provider === "vipps" ? await w.finance.cancelVippsPayment(TENANT, "business", intent.payment_intent_id) : await cancel(w.finance, intent.payment_intent_id);
+  expect(closed.state).toBe("cancelled");
+  return intent.payment_intent_id;
+}
+const findingKinds = async (id: string): Promise<string[]> =>
+  (await admin.query("SELECT kind FROM finance_reconciliation_findings WHERE payment_intent_id = $1 AND status = 'open' ORDER BY kind", [id])).rows.map((r) => (r as { kind: string }).kind);
+const reconcile = () => new FinanceReconciliationService(app).reconcileFinance(TENANT);
+
+describe("en lukket rad med ukjent utfall står som funn i avstemmingen til utfallet er avklart", () => {
+  it.each(["stripe", "vipps"] as const)("%s: funnet består etter den lokale lukkingen", async (provider) => {
+    const w = services();
+    const intent = await makeIntent(w.finance, provider);
+    await forceIntent(intent.payment_intent_id, reservedUnanswered(24));
+    await reconcile();
+    expect(await findingKinds(intent.payment_intent_id)).toEqual(["submit_outcome_unknown"]);
+    await (provider === "vipps" ? w.finance.cancelVippsPayment(TENANT, "business", intent.payment_intent_id) : cancel(w.finance, intent.payment_intent_id));
+    await reconcile();
+    expect(await findingKinds(intent.payment_intent_id)).toEqual(["submit_outcome_unknown"]);
+    const { rows } = await admin.query("SELECT summary FROM finance_reconciliation_findings WHERE payment_intent_id = $1 AND kind = 'submit_outcome_unknown'", [intent.payment_intent_id]);
+    expect((rows[0] as { summary: string }).summary).toContain("lukket lokalt");
+  });
+
+  it("en lukket rad uten flagget (aldri innsendt) gir ikke noe funn", async () => {
+    const w = services();
+    const intent = await makeIntent(w.finance, "stripe");
+    await cancel(w.finance, intent.payment_intent_id);
+    await reconcile();
+    expect(await findingKinds(intent.payment_intent_id)).toEqual([]);
+  });
+
+  it("detektoren: leverandøraktivitet etter lukking gjelder bare lukkede rader med konfliktflagg, og er kritisk", () => {
+    const row = (over: Partial<IntentRow>): IntentRow => ({
+      payment_intent_id: "fin-pi-x", provider: "vipps", state: "cancelled", amount_ore: 10_000, currency: "NOK", provider_ref: null,
+      provider_reported_amount_ore: null, provider_reported_currency: null, reconciliation_state: "unreconciled", anomaly_flags: ["PROVIDER_STATE_CONFLICT"],
+      submitted_age_ms: null, settled_age_days: null, ...over
+    });
+    expect(detectIntentFindings([row({})]).map((d) => [d.kind, d.severity])).toEqual([["closed_intent_provider_activity", "critical"]]);
+    expect(detectIntentFindings([row({ state: "settled", provider_ref: "ref-fixture" }), row({ anomaly_flags: [] })])).toEqual([]);
+  });
+});
+
+describe("en sen Vipps-hendelse for en lukket rad flagger konflikten og endrer aldri tilstanden", () => {
+  const PATH = "/webhooks/vipps";
+  const HOST = "jarvis.example.test";
+  function signed(raw: Buffer, secret: string): VippsWebhookRequestHeaders {
+    const date = new Date().toUTCString();
+    const contentHash = createHash("sha256").update(raw).digest("base64");
+    const signature = createHmac("sha256", secret).update(`POST\n${PATH}\n${date};${HOST};${contentHash}`, "utf8").digest("base64");
+    return { host: HOST, xMsDate: date, xMsContentSha256: contentHash, authorization: `HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature=${signature}` };
+  }
+  const event = (reference: string, name: string) => ({
+    reference, name, amount: { value: 10_000, currency: "NOK" }, timestamp: new Date().toISOString(), idempotencyKey: `evt-${randomUUID()}`
+  });
+  const ingest = (w: ReturnType<typeof services>, payload: Record<string, unknown>, secret = "vipps-fixture") => {
+    const raw = Buffer.from(JSON.stringify(payload));
+    return w.finance.ingestVippsWebhookEvent(raw, "POST", PATH, signed(raw, secret));
+  };
+
+  it.each(["CREATED", "AUTHORIZED", "CAPTURED", "REFUNDED"])("%s: konflikten flagges og vises i avstemmingen; raden forblir lukket uten referanse", async (name) => {
+    const w = services();
+    const id = await closeUnanswered(w, "vipps");
+    const result = await ingest(w, event(id, name));
+    expect(result.status).toBe("processed");
+    const after = await intentRow(id);
+    expect([after.state, after.provider_ref, after.provider_status, after["settled_at"]]).toEqual(["cancelled", null, null, null]);
+    expect(after.anomaly_flags).toEqual(expect.arrayContaining(["PROVIDER_STATE_CONFLICT", "SUBMIT_OUTCOME_UNKNOWN"]));
+    expect((await events(id, "anomaly_flagged")).at(-1)).toContain(name);
+    const { rows } = await admin.query("SELECT metadata FROM payment_intent_events WHERE payment_intent_id = $1 AND metadata->>'reason' = 'provider_event_after_local_close'", [id]);
+    expect(rows.map((r) => (r as { metadata: unknown }).metadata)).toEqual([
+      { anomaly_flags: ["PROVIDER_STATE_CONFLICT"], reason: "provider_event_after_local_close", provider_status: name, source_event_key: result.eventId }
+    ]);
+    expect((await w.finance.getVippsWebhookEvent(TENANT, result.eventId!))?.payment_intent_id).toBe(id);
+    await reconcile();
+    expect(await findingKinds(id)).toEqual(["closed_intent_provider_activity", "submit_outcome_unknown"]);
+    await forceIntent(id, "anomaly_flags = '[]'::jsonb");
+    await reconcile();
+    expect(await findingKinds(id)).toEqual([]);
+  });
+
+  it("en rad lukket som aldri innsendt flagges og vises i avstemmingen når leverandøren likevel melder aktivitet", async () => {
+    const w = services();
+    const intent = await makeIntent(w.finance, "vipps");
+    await w.finance.cancelVippsPayment(TENANT, "business", intent.payment_intent_id);
+    expect((await ingest(w, event(intent.payment_intent_id, "AUTHORIZED"))).status).toBe("processed");
+    await reconcile();
+    expect(await findingKinds(intent.payment_intent_id)).toEqual(["closed_intent_provider_activity"]);
+  });
+
+  it("en hendelse som treffer på leverandørreferansen behandles som før", async () => {
+    const w = services();
+    const intent = await makeIntent(w.finance, "vipps");
+    await submit(w.finance, intent.payment_intent_id);
+    const sent = await intentRow(intent.payment_intent_id);
+    expect((await ingest(w, event(sent.provider_ref!, "AUTHORIZED"))).status).toBe("processed");
+    const after = await intentRow(intent.payment_intent_id);
+    expect([after.state, after.provider_status, after.anomaly_flags.includes("PROVIDER_STATE_CONFLICT")]).toEqual(["provider_acknowledged", "AUTHORIZED", false]);
+  });
+
+  it.each(["TERMINATED", "EXPIRED", "CANCELLED", "ABORTED"])("%s er i samsvar med lukkingen: ingen endring", async (name) => {
+    const w = services();
+    const id = await closeUnanswered(w, "vipps");
+    const before = await intentRow(id);
+    expect((await ingest(w, event(id, name))).status).toBe("unsupported");
+    expect(await intentRow(id)).toEqual(before);
+  });
+
+  it("bare en lukket Vipps-rad uten referanse treffes på intensjons-id: en ventende rad, en annen leverandør og en rad med referanse er uendret", async () => {
+    const w = services();
+    const waiting = await makeIntent(w.finance, "vipps");
+    await forceIntent(waiting.payment_intent_id, reservedUnanswered(24));
+    const stripe = await closeUnanswered(w, "stripe");
+    const referenced = await closeUnanswered(w, "vipps");
+    await forceIntent(referenced, `provider_ref = 'ref-fixture-${referenced}'`);
+    for (const id of [waiting.payment_intent_id, stripe, referenced]) {
+      const before = await intentRow(id);
+      expect((await ingest(w, event(id, "AUTHORIZED"))).status, id).toBe("unsupported");
+      expect(await intentRow(id), id).toEqual(before);
+    }
+  });
+
+  it("signaturen kontrolleres før noe leses: feil hemmelighet avvises og raden er urørt", async () => {
+    const w = services();
+    const id = await closeUnanswered(w, "vipps");
+    const before = await intentRow(id);
+    await expect(ingest(w, event(id, "AUTHORIZED"), fixtureToken("feil", "fixture"))).rejects.toMatchObject({ name: "InvalidWebhookSignatureError" });
+    expect(await intentRow(id)).toEqual(before);
+  });
+});
+
+describe("en lukket rad teller fortsatt som mulig duplikat i vaktens vindu", () => {
+  const vendorName = () => `Motpart ${randomUUID()}`;
+  const candidatesOf = async (w: ReturnType<typeof services>, id: string): Promise<string[]> =>
+    (await w.finance.checkSubmitPaymentIntent(TENANT, "business", id))!.checks.duplicate_candidates.map((c) => c.payment_intent_id);
+  const guarded = (w: ReturnType<typeof services>, id: string, confirmed: string[] = []) =>
+    w.finance.submitPaymentIntent(TENANT, "business", id, { getCredentials: async () => fikenCreds }, undefined, { duplicateGuard: { confirmedDuplicateOf: confirmed } });
+  const providerCalls = (w: ReturnType<typeof services>) => w.stripe.createCalls.length + w.vipps.createCalls.length + w.fiken.calls;
+
+  it.each(["stripe", "vipps"] as const)("%s: lukket med ukjent utfall - en identisk ny stoppes til eieren kvitterer", async (provider) => {
+    const w = services();
+    const vendor_name = vendorName();
+    const first = await closeUnanswered(w, provider, { vendor_name });
+    const second = await makeIntent(w.finance, provider, { vendor_name });
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([first]);
+    await expect(guarded(w, second.payment_intent_id)).rejects.toMatchObject({ name: "PossibleDuplicatePaymentError" });
+    expect(providerCalls(w)).toBe(0);
+    expect((await guarded(w, second.payment_intent_id, [first])).state).toBe("provider_acknowledged");
+  });
+
+  it("fiken: en lukket bekreftet postering teller fortsatt", async () => {
+    const w = services();
+    const vendor_name = vendorName();
+    const first = await makeIntent(w.finance, "fiken", { vendor_name });
+    await submit(w.finance, first.payment_intent_id);
+    expect((await cancel(w.finance, first.payment_intent_id)).state).toBe("cancelled");
+    const second = await makeIntent(w.finance, "fiken", { vendor_name });
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([first.payment_intent_id]);
+    await expect(guarded(w, second.payment_intent_id)).rejects.toMatchObject({ name: "PossibleDuplicatePaymentError" });
+    expect(w.fiken.calls).toBe(1);
+  });
+
+  it("lukkede rader der ingenting kan ha skjedd teller ikke", async () => {
+    const w = services();
+    for (const provider of ["stripe", "vipps"] as const) {
+      const vendor_name = vendorName();
+      const never = await makeIntent(w.finance, provider, { vendor_name });
+      await (provider === "vipps" ? w.finance.cancelVippsPayment(TENANT, "business", never.payment_intent_id) : cancel(w.finance, never.payment_intent_id));
+      const confirmed = await makeIntent(w.finance, provider, { vendor_name });
+      await forceIntent(confirmed.payment_intent_id, `state = 'cancelled', cancelled_at = now(), submitted_at = now(), provider_ref = 'ref-fixture-${confirmed.payment_intent_id}'`);
+      const second = await makeIntent(w.finance, provider, { vendor_name });
+      expect(await candidatesOf(w, second.payment_intent_id), provider).toEqual([]);
+    }
+    const vendor_name = vendorName();
+    const unsentPosting = await makeIntent(w.finance, "fiken", { vendor_name });
+    await cancel(w.finance, unsentPosting.payment_intent_id);
+    const next = await makeIntent(w.finance, "fiken", { vendor_name });
+    expect(await candidatesOf(w, next.payment_intent_id)).toEqual([]);
+  });
+
+  it("vinduet: ett døgn fra lukkingen ved ukjent utfall, og ett døgn fra innsendingen for en postering", async () => {
+    const w = services();
+    const vendor_name = vendorName();
+    const unknown = await closeUnanswered(w, "stripe", { vendor_name });
+    const second = await makeIntent(w.finance, "stripe", { vendor_name });
+    await forceIntent(unknown, `cancelled_at = ${hoursAgo(23)}`);
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([unknown]);
+    await forceIntent(unknown, `cancelled_at = ${hoursAgo(25)}`);
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([]);
+
+    const postingVendor = vendorName();
+    const posting = await makeIntent(w.finance, "fiken", { vendor_name: postingVendor });
+    await submit(w.finance, posting.payment_intent_id);
+    await cancel(w.finance, posting.payment_intent_id);
+    const next = await makeIntent(w.finance, "fiken", { vendor_name: postingVendor });
+    await forceIntent(posting.payment_intent_id, `submitted_at = ${hoursAgo(23)}`);
+    expect(await candidatesOf(w, next.payment_intent_id)).toEqual([posting.payment_intent_id]);
+    await forceIntent(posting.payment_intent_id, `submitted_at = ${hoursAgo(25)}`);
+    expect(await candidatesOf(w, next.payment_intent_id)).toEqual([]);
+  });
+});
+
+describe("vindusalderen regnes fra det første forsøket, og en ukjent alder er aldri utløpt", () => {
+  it("klassifiseringen: grensen er inklusiv, og uten førstetidspunkt avgjør flagget", () => {
+    const t = { leaseMs: 1, idempotencyWindowMs: 10_000 };
+    expect(classifyFreshSubmit({ firstAttemptAgeMs: 9_999 }, true, t)).toBe("ok");
+    expect(classifyFreshSubmit({ firstAttemptAgeMs: 10_000 }, true, t)).toBe("reconcile_required");
+    expect(classifyFreshSubmit({ firstAttemptAgeMs: null }, true, t)).toBe("ok");
+    expect(classifyFreshSubmit({ firstAttemptAgeMs: null, priorUnknown: true }, true, t)).toBe("reconcile_required");
+  });
+
+  it("en flagget reservasjon uten registrert førstetidspunkt lukkes ikke lokalt", async () => {
+    const w = services();
+    const intent = await makeIntent(w.finance, "stripe");
+    await forceIntent(intent.payment_intent_id, `state = 'submitted', submitted_at = ${hoursAgo(24)}, ${UNKNOWN}`);
+    const before = await intentRow(intent.payment_intent_id);
+    await expect(cancel(w.finance, intent.payment_intent_id)).rejects.toMatchObject({ name: "PaymentCancelNeedsProviderError" });
+    expect(await intentRow(intent.payment_intent_id)).toEqual(before);
+  });
+
+  it("et gammelt første forsøk teller selv om den siste reservasjonen er yngre", async () => {
+    const w = services();
+    const intent = await makeIntent(w.finance, "stripe");
+    await forceIntent(intent.payment_intent_id, `state = 'submitted', submitted_at = now() - interval '10 minutes', first_submit_attempt_at = ${hoursAgo(24)}`);
+    expect((await cancel(w.finance, intent.payment_intent_id)).state).toBe("cancelled");
+  });
+
+  it("det konfigurerte vinduet brukes, ikke standardverdien", async () => {
+    const w = services({ timing: { idempotencyWindowMs: 3_600_000 } });
+    for (const [minutes, closes] of [[59, false], [61, true]] as const) {
+      const intent = await makeIntent(w.finance, "stripe");
+      await forceIntent(intent.payment_intent_id, `state = 'submitted', submitted_at = now() - interval '${minutes} minutes', first_submit_attempt_at = now() - interval '${minutes} minutes'`);
+      const outcome = await cancel(w.finance, intent.payment_intent_id).then(() => true, () => false);
+      expect(outcome, `${minutes}`).toBe(closes);
+    }
   });
 });

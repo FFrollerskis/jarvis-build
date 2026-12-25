@@ -2410,7 +2410,7 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance_vipps")
     },
     {
-      tool_id: "finance_vipps", action: "cancel_payment", description: "Avbryt en Vipps-betaling (før brukerbekreftelse, eller etter autorisering før full capture - frigjør reservasjonen; klasse C - påvirker kun en IKKE-oppgjort reservasjon, aldri allerede flyttede penger)",
+      tool_id: "finance_vipps", action: "cancel_payment", description: "Avbryt en Vipps-betaling (før brukerbekreftelse, eller etter autorisering før full capture - frigjør reservasjonen; klasse C - påvirker kun en IKKE-oppgjort reservasjon, aldri allerede flyttede penger). Uten leverandørreferanse og med ukjent utfall avslås avbrytelsen innenfor nytt-forsøk-vinduet (sjekk hos Vipps); etter vinduet kan den lukkes lokalt med utfallet merket UKJENT",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional() }),
       capability_class: "C", scopes: ["finance.write", "finance.vipps"], reversible: false,
       rollback_procedure: "en avbrutt Vipps-betaling kan IKKE gjenopptas - en ny betalingsintensjon må opprettes",
