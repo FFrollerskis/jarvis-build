@@ -150,8 +150,60 @@ describe("merkede tillegg", () => {
     gone(text, ...parts);
   });
 
-  it.each([`cvv ${CVV}`, `CVC: ${CVV}`, `cvv2=${CVV4}`, `CVC-kode er ${CVV}`, `CVC-koden er ${CVV}`, `cvv-tallet: ${CVV}`, `CVV nr. ${CVV}`, `CVV (3 siffer): ${CVV}`, `cvc-koden din er ${CVV}`, `CVV på kortet er ${CVV}`, `the CVC for your card is ${CVV}`, `"cvv": ${CVV}`, `12cvv ${CVV}`])("sikkerhetskode med merkelapp redigeres også uten kortnummer: %s", (text) => {
-    gone(text, CVV4.slice(0, 3));
+  it.each([`cvv: ${CVV}`, `CVC: ${CVV}`, `cvv2=${CVV4}`, `CVC-kode er ${CVV}`, `CVC-koden er ${CVV}`, `cvv-tallet: ${CVV}`, `CVV nr.: ${CVV}`, `CVV (3 siffer): ${CVV}`, `cvc-koden din er ${CVV}`, `CVV på kortet er ${CVV}`, `the CVC for your card is ${CVV}`, `"cvv": ${CVV}`, `12cvv: ${CVV}`, `cvc er ${CVV}`, `CVV is ${CVV}`, `cardCvc=${CVV}`, `<cvv>${CVV}</cvv>`, `CVC: 2025`, `cvv2 = 2030`])("sikkerhetskode med merkelapp og skilletegn redigeres også uten kortnummer: %s", (text) => {
+    expect(scanForSecrets(text).text).toContain("[REDACTED:card_data]");
+  });
+
+  it.each([`cvv ${CVV}`, `CVV nr. ${CVV}`, `12cvv ${CVV}`, "CVC 2025 er et fond under forvaltning.", "CVC 500 MNOK investert i nordiske selskaper.", "Central venous catheter (CVC) 100 pasienter", "CVC: 2019 var vårt første år.", "CVC: 500 MNOK i fondet", "CVC er 250 ansatte", "CVV: 250 timer arbeid", "cvc = 1000 rows"])("uten kortnummer står tekst med tall etter: %s", (text) => {
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it.each([`cvv ${CVV}`, `CVV nr. ${CVV}`, `12cvv ${CVV}`])("ved et kort redigeres koden også uten skilletegn: %s", (text) => {
+    gone(`kort ${VISA}, ${text}`, CVV);
+  });
+});
+
+describe("flere skrivemåter for merkede tillegg ved et kort", () => {
+  const PIN = "4826";
+  const escaped = (value: string): string => JSON.stringify({ content: value });
+
+  it.each([
+    [`kort ${VISA} CVC: **${CVV}**`, [CVV]],
+    [`| ${VISA} | CVC | ${CVV} |`, [CVV]],
+    [`kort ${VISA} **CVC:** ${CVV}`, [CVV]],
+    [`kort ${VISA}. ${CVV}`, [CVV]],
+    [`kort ${VISA}. ${SLASH}. ${CVV}.`, [SLASH, CVV]],
+    [escaped(`Kort ${VISA}\n${CVV}`), [CVV]],
+    [escaped(`Kort ${VISA}\n${SLASH}\n${CVV}`), [SLASH, CVV]],
+    [escaped(`Kort:\n${VISA}\nCVC\n${CVV}`), [CVV]],
+    [escaped(`Kort ${VISA}\r\n${CVV}\r\nOla`), [CVV]],
+    [`kort ${VISA}\\t${CVV}`, [CVV]],
+    [`kort ${VISA} ccv ${CVV}`, [CVV]],
+    [`kort ${VISA} CID ${CVV4}`, [CVV4]],
+    [`CID: ${CVV4} og kort ${VISA}`, [CVV4]],
+    [`kort ${VISA} pin ${PIN}`, [PIN]],
+    [`kort ${VISA}, PIN-kode ${PIN}`, [PIN]],
+    [`kort ${VISA} pinkoden ${PIN}`, [PIN]]
+  ])("%s", (text, parts) => {
+    gone(text, ...parts);
+  });
+
+  it.each([{ cvvCode: CVV }, { cvc_code: CVV }, { cid: CVV4 }, { sikkerhetskoden: CVV }, { "CVC-kode": CVV }, { "CVV2 code": CVV }, { ccv: CVV }, { "Sikkerhetsnummeret": CVV }, { kontrollsifferet: CVV }])("feltnavn: %j", (field) => {
+    for (const value of [{ number: SOLID, ...field }, { kort: { visning: CARD }, ...field }]) {
+      const out = JSON.stringify(scanStructuredForSecrets(value).value);
+      for (const part of Object.values(field)) expect(out, out).not.toContain(part);
+    }
+  });
+
+  it.each([`CVC: **${CVV}**`, `| CVC | ${CVV} |`, `ccv: ${CVV}`, `**CVV**: ${CVV}`])("uten kortnummer: %s", (text) => {
+    gone(text, CVV);
+    gone(escaped(`sikkerhet\n${text}`), CVV);
+  });
+
+  // Tallene er valgt slik at nummeret og tallet sammen ikke består kontrollsifferet.
+  it.each(["100 €", "100€", "251 $", "500 £", "1 200 €", "100 MNOK", "120 pasienter", "301 ansatte", "450 ¥"])("beløp og mengder etter nummeret står: %s", (after) => {
+    const out = scanForSecrets(`kort ${VISA} ${after}`).text;
+    expect(out, out).toContain(after);
   });
 });
 

@@ -1,6 +1,6 @@
 import { SCAN_OVERLAP_CHARS, SCAN_WINDOW_CHARS, buildView, isWordChar, origEnd, origStart, squeezeView, windowStarts, type ScanView, type Squeezed } from "./secret-scan-view.ts";
 import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue, isKeyTailWord, keyWords, type KeyClass } from "./secret-scan-keys.ts";
-import { CARD_MARKER, cardDataRanges, type CardDataOptions } from "./secret-scan-card-data.ts";
+import { CARD_MARKER, UNIT_BODY, cardDataRanges, type CardDataOptions } from "./secret-scan-card-data.ts";
 
 /**
  * Del 3 (JARVIS-013/005) + WP-SEC2 (JARVIS-013/069, D-487): deterministisk hemmelighetsdeteksjon + redigering FØR tekst lagres (messages, minne, audit) eller sendes til en modell/leverandør. Mønsterbasert (ingen LLM) og
@@ -217,6 +217,26 @@ const notKeyValue = (m: RegExpExecArray): boolean => {
   return groups["weak"] !== undefined && tail.length === 0 && SLUG.test(value);
 };
 
+/**
+ * En merket sikkerhetskode uten kort ved siden av: CVV/CVC/CCV, valgfrie fyllord, så et skilletegn (`:`, `=`, `>`, `|`, «er», «is») og tre eller fire sifre. Uten skilletegn er det vanlig tekst (`CVC 500 MNOK`); ved et kort
+ * tas koden likevel av `secret-scan-card-data.ts`.
+ */
+const CVV_ALONE = new RegExp(
+  "(?:(?:(?<![A-Za-z])|(?<=\\\\[nrt]))(?:[Cc][Vv][VvCc]|[Cc][Cc][Vv])|(?<=%5[Bb])[Cc][Vv][VvCc]|(?<=[a-z])C[Vv][VvCc])2?" +
+    "(?:[ ._-]{0,2}(?:[Kk]oden?|[Cc]ode|[Nn]ummer(?:et)?|[Nn]umber|[Tt]all(?:et)?|[Nn]r\\.?))?(?:[ ]{0,3}\\([^()\\r\\n]{0,30}\\))?(?:[ ]+(?:din|ditt|mitt|min))?" +
+    "(?:[ ]+(?:for|på|of|on|til)(?:[ ]+(?:the|your|my|this))?[ ]+(?:card|kort(?:et)?))?(?:%5[Dd]|\\])?[ \\t\"'\\\\)\\]*_]{0,4}" +
+    "(?:(?:er|is)(?![a-zæøå])(?:[ \\t]{0,4}[:=]|[ \\t]{1,4})|[:=>|]{1,2})[ \\t\"'\\\\*_|]{0,6}(\\d{3,4})(?!\\d|[.,]\\d)",
+  "dg"
+);
+const UNIT_AFTER = new RegExp(`^${UNIT_BODY}`, "i");
+/** Et beløp, en mengde eller et årstall i en setning er ikke en kode (`CVC: 500 MNOK`, `CVC: 2019 var …`). */
+const notCvvValue = (m: RegExpExecArray): boolean => {
+  const value = m[1] as string;
+  const end = (m.indices as RegExpIndicesArray)[1]?.[1] as number;
+  const after = m.input.slice(end, end + 40);
+  return UNIT_AFTER.test(after) || (/^(?:19|20)\d\d$/.test(value) && /^[ \t]{1,4}\p{L}/u.test(after));
+};
+
 const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "private_key", special: "private_key" },
   // N1 (fiks-runde 2): header-segmentet er BEGRENSET (`{8,1024}`). Uten tak kan `eyJ` STARTE hvor som helst i `eyJ-eyJ-eyJ-…`, og hver start leser (og baktracker over) resten av løperen: kvadratisk (32 KB 303 ms, x4 per dobling).
@@ -320,7 +340,7 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // WP-SECFIX14: magnetstripespor 1 (`B<nummer>^NAVN^utløp/data`): nummeret står limt til bokstaven, så hele sporet fjernes her.
   { kind: "card_data", additive: true, guard: /\^/, re: /(?<![A-Za-z0-9])(%?[Bb]\d{13,19}\^[^^\r\n]{2,26}\^\d{4,60})/dg, group: 1 },
   // En merket sikkerhetskode (CVV/CVC) er sensitiv også uten kortnummer ved siden av (kortnummernære felt for øvrig: `secret-scan-card-data.ts`).
-  { kind: "card_data", additive: true, guard: /cv[vc]/i, re: /(?:(?<![A-Za-z])[Cc][Vv][VvCc]|(?<=%5[Bb])[Cc][Vv][VvCc]|(?<=[a-z])C[Vv][VvCc])2?(?:[ ._-]{0,2}(?:[Kk]oden?|[Cc]ode|[Nn]ummer(?:et)?|[Nn]umber|[Tt]all(?:et)?|[Nn]r\.?))?(?:[ ]{0,3}\([^()\r\n]{0,30}\))?(?:[ ]+(?:din|ditt|mitt|min))?(?:[ ]+(?:for|på|of|on|til)(?:[ ]+(?:the|your|my|this))?[ ]+(?:card|kort(?:et)?))?(?:%5[Dd]|\])?[ \t"'\\)\]]{0,4}(?:(?:er|is)[ \t]{1,4}|[:=>]{1,2})?[ \t"'\\]{0,4}(\d{3,4})(?!\d|[.,]\d)/dg, group: 1 }
+  { kind: "card_data", additive: true, guard: /cv[vc]|ccv/i, re: CVV_ALONE, group: 1, skip: notCvvValue }
 ];
 
 /** Tegnene som avslutter verdien i `spoken_code` (se `codeValueEnd`). */
@@ -801,7 +821,9 @@ function digitRuns(text: string): { starts: number[]; ends: number[] } {
     }
     let j = i + 1;
     while (j < text.length && isDigit(text.charCodeAt(j))) j += 1;
-    if (!(i > 0 && isWordChar(text.charCodeAt(i - 1))) && !(j < text.length && isWordChar(text.charCodeAt(j)))) {
+    // Et bokstavelig `\n`, `\r` eller `\t` (serialisert tekst) foran tallet er et skille, selv om bokstaven er et ordtegn.
+    const escaped = i > 1 && text.charCodeAt(i - 2) === 0x5c && "nrt".includes(text.charAt(i - 1));
+    if (!(i > 0 && isWordChar(text.charCodeAt(i - 1)) && !escaped) && !(j < text.length && isWordChar(text.charCodeAt(j)))) {
       starts.push(i);
       ends.push(j);
     }

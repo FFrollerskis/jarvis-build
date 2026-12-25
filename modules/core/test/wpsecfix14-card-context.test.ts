@@ -164,6 +164,18 @@ describe("kortnummer i uvanlige grupper etter et navn", () => {
   });
 });
 
+describe("kortnummer rett etter en bokstavelig linjeskift-kode", () => {
+  it.each(CARDS)("%s", (_name, card) => {
+    for (const number of [card, card.replace(/\D/g, "")]) {
+      for (const text of [JSON.stringify({ content: `Kort:\n${number}` }), JSON.stringify({ content: `Kort:\r\n${number} 123` }), `kort\\t${number} takk`, `data=\\n${number}`]) {
+        const r = scanForSecrets(text);
+        expect(r.findings.map((f) => f.kind), text).toContain("card_number");
+        expectGone(r.text, number, text);
+      }
+    }
+  });
+});
+
 describe("samme resultat ved gjentatt skanning", () => {
   it.each(CARDS)("%s", (_name, card) => {
     for (const text of [`kort ${card} 123`, `12 ${card} 12/27`, `password: ${card}`, `${card} 12 27 takk`]) {

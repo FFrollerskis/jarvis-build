@@ -7,7 +7,7 @@ import { mergeSecretSpans, scanCardData } from "./secret-scan.ts";
  */
 const MARKER = "[REDACTED:card_data]";
 
-const CVV_KEY = /^(?:card)?(?:cvv2?|cvc2?|cv2|cvn|csc|securitycode|securitynumber|verificationcode|verificationvalue|verificationnumber|cardcode|sikkerhetskode|sikkerhetsnummer|kontrollsiffer|kontrollkode)$/;
+const CVV_KEY = /^(?:card)?(?:(?:cvv2?|cvc2?|ccv|cid|cv2|cvn|csc)(?:kode(?:n)?|code|nummer(?:et)?|number)?|securitycode|securitynumber|verificationcode|verificationvalue|verificationnumber|cardcode|sikkerhetskode(?:n)?|sikkerhetsnummer(?:et)?|kontrollsiffer(?:et)?|kontrollkode(?:n)?)$/;
 const MONTH_KEY = /^(?:card)?(?:exp|expiry|expiration|expires|utløps?|utlops?)(?:month|mm|måned|maned|mnd)$/;
 const YEAR_KEY = /^(?:card)?(?:exp|expiry|expiration|expires|utløps?|utlops?)(?:year|yy|yyyy|år)$/;
 const EXPIRY_KEY = /^(?:card)?(?:exp|expdate|expiry|expirydate|expiration|expirationdate|expires|expireson|expiresat|utløp|utlop|utløper|utloper|utløpsdato|utlopsdato|gyldigtil|validthru|validthrough|validuntil|validto)$/;
