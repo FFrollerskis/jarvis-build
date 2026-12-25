@@ -247,6 +247,11 @@ function inferSensitivity(tool_id: string): Sensitivity {
   return "public";
 }
 
+/** WP-SECFIX13: følsomhetsmerket for det en handling leser - samme utledning som manifestet, så jobbens verktøyløkke og manifestet aldri kan være uenige. */
+export function toolDataSensitivity(tool_id: string, action: string): Sensitivity {
+  return SENSITIVITY_OVERRIDES[k(tool_id, action)] ?? inferSensitivity(tool_id);
+}
+
 function inferCost(tool_id: string, effect: Effect): CostKind {
   if (PAID_MEDIA.has(tool_id) || (SMS_LIKE.has(tool_id) && effect === "send")) return "paid";
   if (METERED.has(tool_id)) return "metered";
@@ -376,7 +381,7 @@ export function buildToolManifest(defs: ReadonlyArray<ToolDefinition>): ToolMani
       risk,
       effect,
       data_zone: inferDataZone(def.tool_id),
-      sensitivity: SENSITIVITY_OVERRIDES[key] ?? inferSensitivity(def.tool_id),
+      sensitivity: toolDataSensitivity(def.tool_id, def.action),
       cost: inferCost(def.tool_id, effect),
       network: inferNetwork(def.tool_id, def),
       idempotency: risk === "D" || effect === "pay" || effect === "send" ? "required" : effect === "read" ? "none" : "recommended",
