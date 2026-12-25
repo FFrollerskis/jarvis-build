@@ -1,8 +1,8 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
-import { DataSensitivitySchema, ModelPurposeSchema } from "@jarvis/contracts";
-import { NoEligibleProviderError, claudeBudgetClosureOf, classifyContentSensitivity, maxSensitivity, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
+import { ModelPurposeSchema } from "@jarvis/contracts";
+import { NoEligibleProviderError, claudeBudgetClosureOf, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import { ProviderError } from "@jarvis/provider-adapters";
-import type { ClaimedTask, JobContext } from "@jarvis/tasks";
+import { jobSensitivity, type ClaimedTask, type JobContext } from "@jarvis/tasks";
 import { filterMeshToolsForJob, financeToolIntent, type MeshToolMapping } from "@jarvis/tool-gateway";
 import { cloudScreenedExecutor, jobWithheldNote, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
@@ -69,17 +69,6 @@ export class ExecutiveCommandDisabledError extends Error {
   }
 }
 
-/** Teksten en modell kan lese i kontraktens prompt/tittel: strengen selv, eller strengene i hver del (base64-data i en bildedel er ikke tekst). Kontraktsdata er vilkårlig JSON. */
-function promptTexts(value: unknown, out: string[] = []): string[] {
-  if (typeof value === "string") out.push(value);
-  else if (Array.isArray(value)) for (const item of value) promptTexts(item, out);
-  else if (typeof value === "object" && value !== null) {
-    const image = (value as { type?: unknown }).type === "image";
-    for (const [key, child] of Object.entries(value)) if (!(image && key === "data")) promptTexts(child, out);
-  }
-  return out;
-}
-
 /**
  * BO-11.1 §9: ÉN delt executive-handler for api-workeren og worker-containeren.
  * Begge drenerer samme durable kø og MÅ ha identisk kontrakt (BO-10-læringen):
@@ -108,20 +97,13 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
       await ctx.assertNotCancelled();
       const purpose = ModelPurposeSchema.safeParse(input.purpose);
       // D-416: delegerte chat-jobber setter sensitivitet og «ingen betalte modeller» i kontrakten (lokal først).
-      // WP-SECFIX5b: nivået er det HØYESTE av kontraktens og innholdets klassifisering (prompt, tittel, minnerom) og gjelder alle ruter og modellvalg - et oppgitt nivå senkes aldri, og en jobb uten nivå er ikke
-      // dermed fri til sky og betalte modeller. Et nivå som står der, men ikke kan leses, regnes som det strengeste (fail-closed). Ufarlig innhold uten oppgitt nivå forblir udefinert (ikke «PUBLIC»: gratis,
-      // delte skymodeller krever et uttrykkelig nivå).
-      const stated = DataSensitivitySchema.safeParse(input.sensitivity);
-      const unreadable = !stated.success && input.sensitivity !== undefined && input.sensitivity !== null;
-      const texts = [...promptTexts(task.contract.goal), ...promptTexts(input.prompt)];
-      const sensitivity = maxSensitivity(
-        stated.success ? stated.data : unreadable ? "SECRET_RESTRICTED" : undefined,
-        classifyContentSensitivity({ texts, memory_spaces: task.contract.allowed_memory_spaces }).sensitivity
-      );
+      // WP-SECFIX5b: nivået (`jobSensitivity`, delt med kodejobben) er det HØYESTE av kontraktens og innholdets klassifisering (prompt, tittel, minnerom) og gjelder alle ruter og modellvalg - et oppgitt nivå
+      // senkes aldri. Ufarlig innhold uten oppgitt nivå forblir udefinert (ikke «PUBLIC»: gratis, delte skymodeller krever et uttrykkelig nivå).
+      const { stated, sensitivity, texts } = jobSensitivity(task.contract);
       // Svaret bygger på data med dette nivået: det merkes i jobbresultatet, så leveringen i chatten lagres begrenset (`chat-jobs.ts`), også når modellen bare gjentar innholdet uten ord klassifisereren kjenner.
       let restrictedData = sensitivity === "SECRET_RESTRICTED";
       const meshInput = {
-        ...(stated.success || sensitivity !== "PUBLIC_OR_LOW_SENSITIVITY" ? { sensitivity } : {}),
+        ...(stated !== undefined || sensitivity !== "PUBLIC_OR_LOW_SENSITIVITY" ? { sensitivity } : {}),
         ...(typeof input.paid_models_allowed === "boolean" ? { paid_models_allowed: input.paid_models_allowed } : {}),
         tenant_id: task.tenant_id,
         task_id: task.task_id,
@@ -161,7 +143,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           toolRoute !== null &&
           input.delegated_from_chat === true &&
           input.cloud_tool_turns_allowed === true &&
-          stated.success &&
+          stated !== undefined &&
           sensitivity !== "SECRET_RESTRICTED" &&
           // D-381-paritet (gjennomgang nr. 3): ord som får chatten til å velge et finansverktøy holder jobben lokal.
           !financeToolIntent(texts.join("\n"), financeIntentOptions());
