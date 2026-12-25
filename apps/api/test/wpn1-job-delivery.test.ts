@@ -20,16 +20,16 @@ import { ConversationEngine } from "../src/conversation.ts";
 import { createDeliverySaver } from "../src/restricted-context-guard.ts";
 import { JOB_DELIVERY_TAINT_SOURCE } from "../src/chat-jobs.ts";
 
-/** WP-SECFIX5 (P1): en levering lagres ALLTID med taint-opsjonen (jobbresultatet er data), uavhengig av begrenset-vakten. `restricted` kommer i tillegg KUN fra en låst start med vakten på. */
+/** WP-SECFIX5 (P1): en levering lagres ALLTID med taint-opsjonen (jobbresultatet er data), uavhengig av begrenset-vakten. `restricted` kommer i tillegg for en begrenset jobb (WP-SECFIX13: uansett vakt). */
 const DELIVERY = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 
 /**
  * WP-N1 (fiks-runde 1, F-A2): bakgrunnsjobb-leveringen fra en LÅST tur lagres BEGRENSET. Reviewer A reproduserte på ekte Postgres: en låst jobbstart ble merket, to skyturer skjøv merkene ut av vinduet av de fire siste, og `sweepDeliveries`
  * lagret leveringen UMERKET (`main.ts` saveMessage) - neste Anthropic-kall bar jobbresultatet (lokalt, uten stikkord). Samme lekkasjeklasse som JARVIS-101. Fiks: motoren sender `restricted` til `delegateBackground.run` (hurtigbanen) og
- * `restricted: true` på turbildet til executoren (modelldrevet delegering) -> `ToolInvocationContext.restrictedOrigin` -> `restricted_origin` i jobbkontrakten -> `sweepDeliveries` lagrer leveringen begrenset (kun med vakten på).
- *  A. ekte Postgres: hele kjeden (motor -> ekte ToolGateway -> ekte `TasksDelegateTransport` -> ekte jobbkø/kontraktsskjema -> ekte sveip -> ekte `MessageStore`), låst start vs. kontroll vs. flagg AV.
- *  B. modelldrevet delegering gjennom den EKTE `MeshToolExecutor` (turbilde med `restricted`).
- *  C. flagg AV: kontrakten og lagringskallet er identiske med main (TRE argumenter).
+ * `restricted: true` på turbildet til executoren (modelldrevet delegering) -> `ToolInvocationContext.restrictedOrigin` -> `restricted_origin` i jobbkontrakten -> `sweepDeliveries` lagrer leveringen begrenset.
+ *  A. ekte Postgres: hele kjeden (motor -> ekte ToolGateway -> ekte `TasksDelegateTransport` -> ekte jobbkø/kontraktsskjema -> ekte sveip -> ekte `MessageStore`), låst start vs. kontroll.
+ *  B. modelldrevet delegering gjennom den EKTE `MeshToolExecutor` (turbilde med `restricted` eller minnegulv).
+ *  C. flagg AV (WP-SECFIX13, D-378): en begrenset jobb leveres begrenset også uten vakten; ellers er kallet uendret.
  *  D. kildevakt: hvem som setter `restrictedOrigin` (nøyaktig tre steder: hurtigbanen, MeshToolExecutor og `/confirmations` etter F2-A1).
  */
 let stop: (() => Promise<void>) | undefined;
@@ -38,7 +38,7 @@ let app: pg.Pool;
 let queue: PgTaskQueue;
 const T = "t-n1job";
 const id = (session: string): IdentityContext => ({ person_id: "p-1", tenant_id: T, memory_space_id: "personal", session_id: session, device_id: "d-1", channel: "web", auth_strength: "active" });
-const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl", "s-res", "s-resoff"];
+const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl", "s-failword", "s-res", "s-resoff"];
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-n1job-"));
@@ -125,20 +125,20 @@ const contractOf = async (taskId: string) => (await admin.query("SELECT contract
 const data = (c: JobContract) => c.input.data as Record<string, unknown>;
 
 /** Leverer jobben med ET lagringsspor som tar opp argumentene (som `main.ts` sin lambda, via produksjonsfabrikken). */
-async function completeAndSweep(taskId: string, session: string, guardEnabled: boolean, extra: Record<string, unknown> = {}) {
+async function completeAndSweep(taskId: string, session: string, extra: Record<string, unknown> = {}) {
   const claimed = await queue.claimNext("w-1", 30, ["executive"]);
   expect(claimed?.task_id).toBe(taskId);
   await queue.complete(T, taskId, "w-1", { text: "Det som gjenstår etter utbetalingen er 45 000.", ...extra });
   const saved: Array<{ argc: number; opts: unknown }> = [];
   const store = new MessageStore(app);
   const spy = { save: (...args: Parameters<MessageStore["save"]>) => { saved.push({ argc: args.length, opts: args[3] }); return store.save(...args); } } as Pick<MessageStore, "save">;
-  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy, guardEnabled) });
+  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy) });
   expect(await jobs.sweepDeliveries(id(session))).toBe(1);
   return saved;
 }
 
 /** F2-B2: som `completeAndSweep`, men jobben starter fra en tur via motoren og ender som `failed` (feilet i køen) eller `cancelled` (avbrutt før start) i stedet for `completed`. */
-async function startTerminateAndSweep(session: string, request: string, how: "failed" | "cancelled") {
+async function startTerminateAndSweep(session: string, request: string, how: "failed" | "cancelled", error = "FEILTEKST kunne ikke lese saldoen til lønnen") {
   const { gateway, submitted } = buildChain();
   const e = engine([], delegateRun(gateway), true);
   await e.handle(id(session), request);
@@ -146,14 +146,14 @@ async function startTerminateAndSweep(session: string, request: string, how: "fa
   const taskId = submitted[0]!.task_id;
   if (how === "failed") {
     expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId);
-    expect(await queue.fail(T, taskId, "w-1", "FEILTEKST kunne ikke lese saldoen til lønnen")).toBe("failed");
+    expect(await queue.fail(T, taskId, "w-1", error)).toBe("failed");
   } else {
     expect(await queue.requestCancel(T, taskId)).toBe("cancelled");
   }
   const saved: Array<{ argc: number; opts: unknown }> = [];
   const store = new MessageStore(app);
   const spy = { save: (...args: Parameters<MessageStore["save"]>) => { saved.push({ argc: args.length, opts: args[3] }); return store.save(...args); } } as Pick<MessageStore, "save">;
-  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy, true) });
+  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy) });
   expect(await jobs.sweepDeliveries(id(session))).toBe(1);
   return saved;
 }
@@ -176,7 +176,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       // to vanlige skyturer: merkene glir ut av de fire siste radene
       await e.handle(id("s-lock"), "list åpne PR-er på github");
       await e.handle(id("s-lock"), "list åpne PR-er på tsworkflow/jarvisbuild");
-      const saved = await completeAndSweep(submitted[0]!.task_id, "s-lock", true);
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-lock");
       expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const delivery = (await rows("s-lock")).find((r) => r.content.includes("45 000"))!;
       expect(delivery.role).toBe("assistant");
@@ -197,21 +197,25 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       await e.handle(id("s-ctrl"), "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen");
       expect((await rows("s-ctrl")).map((r) => r.restricted)).toEqual([false, false]);
       expect(Object.keys(data(await contractOf(submitted[0]!.task_id)))).not.toContain("restricted_origin");
-      const saved = await completeAndSweep(submitted[0]!.task_id, "s-ctrl", true);
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-ctrl");
       expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]); // ingen restricted-merke, men alltid taint-merket (SECFIX5 P1)
       expect((await rows("s-ctrl")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
     } finally { restore(); }
   });
 
-  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir kun taint-opsjonen (ingen restricted-merke)", async () => {
+  it("F2-B2 (reviewer B NF-2): FEILEDE og AVBRUTTE jobber fra en LÅST start leveres også begrenset (feilteksten og tittelen kan gjengi oppgaven) - ikke bare fullførte; en IKKE-låst start gir kun taint-opsjonen, med mindre feilteksten selv er begrenset (WP-SECFIX13)", async () => {
     const restore = silence();
     try {
       const failed = await startTerminateAndSweep("s-fail", LOCKED_REQUEST, "failed");
       expect(failed).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const cancelled = await startTerminateAndSweep("s-cancel", LOCKED_REQUEST, "cancelled");
       expect(cancelled).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
-      const control = await startTerminateAndSweep("s-failctl", "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", "failed");
+      const open = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+      const control = await startTerminateAndSweep("s-failctl", open, "failed", "FEILTEKST tjenesten svarte ikke");
       expect(control).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
+      const sensitiveError = await startTerminateAndSweep("s-failword", open, "failed");
+      expect(sensitiveError).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
+      expect((await rows("s-failword")).map((r) => r.restricted)).toEqual([false, false, true]); // bare leveringen: starten var ikke låst
       // radene: bruker + jobbstart-svar + levering. Låst start: alle tre begrenset; kontroll: ingen.
       const failedRows = await rows("s-fail");
       expect(failedRows.map((r) => r.restricted)).toEqual([true, true, true]);
@@ -235,7 +239,7 @@ describe("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede da
       const e = engine(calls, delegateRun(gateway), true);
       await e.handle(id("s-res"), JOB);
       expect(Object.keys(data(await contractOf(submitted[0]!.task_id)))).not.toContain("restricted_origin");
-      const saved = await completeAndSweep(submitted[0]!.task_id, "s-res", true, { restricted: true });
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-res", { restricted: true });
       expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       expect((await rows("s-res")).find((r) => r.content.includes("45 000"))!.restricted).toBe(true);
       calls.length = 0;
@@ -246,44 +250,55 @@ describe("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede da
     } finally { restore(); }
   });
 
-  it("vakten AV: lagringskallet er det gamle (kun taint) og kolonnen settes ikke", async () => {
+  it("WP-SECFIX13: vakten AV - et jobbsvar merket begrenset leveres likevel begrenset og holdes utenfor neste skytur; eierens egne rader merkes ikke", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = buildChain();
-      const e = engine([], delegateRun(gateway), false);
+      const calls: Call[] = [];
+      const e = engine(calls, delegateRun(gateway), false);
       await e.handle(id("s-resoff"), JOB);
-      const saved = await completeAndSweep(submitted[0]!.task_id, "s-resoff", false, { restricted: true });
-      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
-      expect((await rows("s-resoff")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-resoff", { restricted: true });
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
+      expect((await rows("s-resoff")).map((r) => r.restricted)).toEqual([false, false, true]);
+      calls.length = 0;
+      await e.handle(id("s-resoff"), "list åpne PR-er på github");
+      const cloud = calls.find((c) => c.pref === "anthropic")!;
+      expect(cloud).toBeDefined();
+      expect(cloud.messages.some((m) => m.includes("45 000"))).toBe(false);
     } finally { restore(); }
   });
 });
 
-describe("C: flagg AV - kontrakten og lagringskallet er identiske med main", () => {
-  it("uten vakten (motoren uten restrictedContextGuard): samme låste forespørsel gir INGEN restricted_origin i kontrakten, ingen merking, og leveringen lagres kun med taint-opsjonen (kolonnen `restricted` settes aldri)", async () => {
+describe("C: flagg AV - en begrenset jobb holdes begrenset, resten er uendret", () => {
+  it("WP-SECFIX13: uten vakten gir samme forespørsel restricted_origin i kontrakten; eierens rader merkes ikke, men leveringen lagres begrenset og holdes utenfor neste skytur", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = buildChain();
-      const e = engine([], delegateRun(gateway), false);
+      const calls: Call[] = [];
+      const e = engine(calls, delegateRun(gateway), false);
       await e.handle(id("s-off"), "Lag en grundig oppsummering av alt vi har snakket om den siste uken, uten småprat, og ta med hva som skjedde med lønnen min i bakgrunnen");
       expect((await rows("s-off")).map((r) => r.restricted)).toEqual([false, false]);
       const contract = await contractOf(submitted[0]!.task_id);
-      expect(Object.keys(data(contract)).sort()).toEqual(["delegated_from_chat", "paid_models_allowed", "prompt", "purpose", "sensitivity", "tools"]);
-      const saved = await completeAndSweep(submitted[0]!.task_id, "s-off", false);
-      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]); // vakten AV: kolonnen `restricted` settes aldri; taint-merket er ikke bak flagget (SECFIX5 P1)
-      expect((await rows("s-off")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
+      expect(Object.keys(data(contract)).sort()).toEqual(["delegated_from_chat", "paid_models_allowed", "prompt", "purpose", "restricted_origin", "sensitivity", "tools"]);
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-off");
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
+      expect((await rows("s-off")).find((r) => r.content.includes("45 000"))!.restricted).toBe(true);
+      calls.length = 0;
+      await e.handle(id("s-off"), "list åpne PR-er på github");
+      const cloud = calls.find((c) => c.pref === "anthropic")!;
+      expect(cloud).toBeDefined();
+      expect(cloud.messages.some((m) => m.includes("45 000"))).toBe(false);
     } finally { restore(); }
   });
 
-  it("selv om en kontrakt fra en tidligere PÅ-periode bærer restricted_origin, lagrer fabrikken med vakten AV leveringen med tre argumenter (kolonnen settes aldri)", async () => {
+  it("fabrikken lagrer en begrenset levering begrenset (uansett vakt), og ellers med tre argumenter", async () => {
     const saved: unknown[][] = [];
     const store = { save: async (...args: unknown[]) => { saved.push(args); return "m"; } } as unknown as Pick<MessageStore, "save">;
-    await createDeliverySaver(store, false)(id("s-unit"), "assistant", "levering", { restricted: true });
-    await createDeliverySaver(store, true)(id("s-unit"), "assistant", "levering", { restricted: true });
-    await createDeliverySaver(store, true)(id("s-unit"), "assistant", "levering");
-    await createDeliverySaver(store, true)(id("s-unit"), "assistant", "levering", {} as never);
-    expect(saved.map((a) => a.length)).toEqual([3, 4, 3, 3]);
-    expect(saved[1]![3]).toEqual({ restricted: true });
+    await createDeliverySaver(store)(id("s-unit"), "assistant", "levering", { restricted: true });
+    await createDeliverySaver(store)(id("s-unit"), "assistant", "levering");
+    await createDeliverySaver(store)(id("s-unit"), "assistant", "levering", {} as never);
+    expect(saved.map((a) => a.length)).toEqual([4, 3, 3]);
+    expect(saved[0]![3]).toEqual({ restricted: true });
   });
 });
 
@@ -333,7 +348,12 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
     const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
     expect(main).toMatch(/\.\.\.\(options\?\.restricted === true \? \{ restrictedOrigin: true as const \} : \{\}\)/);
     const mesh = readFileSync(`${root}modules/tool-gateway/src/mesh-bridge.ts`, "utf8");
-    expect(mesh).toMatch(/\.\.\.\(this\.turn\?\.restricted === true \? \{ restrictedOrigin: true as const \} : \{\}\)/);
+    // WP-SECFIX13: begrenset tur = låst tur ELLER turens minnegulv (settes også uten begrenset-vakten) - i verktøyveien og i hurtigbanen.
+    expect(mesh).toMatch(/\.\.\.\(this\.turn\?\.restricted === true \|\| this\.turn\?\.memory_floor === "special" \? \{ restrictedOrigin: true as const \} : \{\}\)/);
+    const conversation = readFileSync(fileURLToPath(new URL("../src/conversation.ts", import.meta.url)), "utf8");
+    expect(conversation).toContain('if (turn && cloud.restricted === true) turn.memory_floor = "special";');
+    expect(conversation).toContain('const restrictedJob = turn?.restricted === true || turn?.memory_floor === "special";');
+    expect(conversation).toContain("...(restrictedJob ? { restricted: true as const } : {})");
     const server = readFileSync(fileURLToPath(new URL("../src/server.ts", import.meta.url)), "utf8");
     expect(server).toContain("...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})");
   });
@@ -341,14 +361,18 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
   it("`restricted_origin` skrives kun av TasksDelegateTransport (fra konteksten, aldri fra parametere) og leses kun i ChatJobs (sveipet, tilbakehold i list/get, isRestrictedOrigin) med eksakt true", () => {
     const chatJobs = code(readFileSync(fileURLToPath(new URL("../src/chat-jobs.ts", import.meta.url)), "utf8"));
     expect(chatJobs).toContain("...(context?.restrictedOrigin === true ? { restricted_origin: true } : {})");
-    expect(chatJobs).toContain('row.restricted_origin === "true"');
-    // F2-B1: nøkkelen leses nå også av `ChatJobs.list/get` (tilbakehold ved utførelse) og `isRestrictedOrigin` (hurtigbanen), så antallet pinnes per rolle i stedet for som ett sumtall: ÉN skriving, TO eksakt-«true»-lesinger (`present` og sveipet)
-    // og FIRE SQL-uttrekk (list, get, isRestrictedOrigin, sveipet). En ny skriving eller en ny lesing bryter tallene og må vurderes.
+    expect(chatJobs).toContain('r.restricted_origin === "true"');
+    // F2-B1: nøkkelen leses nå også av `ChatJobs.list/get` (tilbakehold ved utførelse) og `isRestrictedOrigin` (hurtigbanen), så antallet pinnes per rolle i stedet for som ett sumtall: ÉN skriving, ÉN eksakt-«true»-lesing (`isRestrictedJob`,
+    // WP-SECFIX13: eneste definisjon av en begrenset jobb) og FIRE SQL-uttrekk (list, get, isRestrictedOrigin, sveipet). En ny skriving eller en ny lesing bryter tallene og må vurderes.
     expect(chatJobs.match(/restricted_origin:\s*true/g)).toHaveLength(1);
-    expect(chatJobs.match(/restricted_origin === "true"/g)).toHaveLength(2);
+    expect(chatJobs.match(/restricted_origin === "true"/g)).toHaveLength(1);
     expect(chatJobs.match(/->>'restricted_origin'/g)).toHaveLength(4);
+    // Leveringen (lagring og varsel, én avgjørelse), visningen og `jobbstatus`-merkingen bruker `holdsRestrictedContent` (opphav, merke og kontrakt via `isRestrictedJob`, pluss teksten i resultat/feil); `isRestrictedJob` kalles bare derfra.
+    expect(chatJobs.match(/isRestrictedJob\(/g)).toHaveLength(1);
+    expect(chatJobs.match(/holdsRestrictedContent\(/g)).toHaveLength(4);
+    expect(chatJobs).toContain("restricted = holdsRestrictedContent(row);");
     const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
-    expect(main).toContain("saveMessage: createDeliverySaver(new MessageStore(pool), restrictedContextGuard.enabled)");
+    expect(main).toContain("saveMessage: createDeliverySaver(new MessageStore(pool))");
     expect(main).not.toMatch(/saveMessage: \(identity, role, content\) =>/);
   });
 });

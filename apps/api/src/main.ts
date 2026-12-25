@@ -185,7 +185,7 @@ import { createControlCenterRegistry, ownerPredicate, registerControlCenters } f
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
 import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
-import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
+import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
 import { assertNoInvalidGuardModes } from "./guard-switches.ts";
 import { securityEventsGuardMode } from "./mc-security-events.ts";
@@ -918,8 +918,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   };
   // D-416: chat og agenter er to løp - delegerte bakgrunnsjobber (kø), levering av resultat tilbake til samtalen (melding + Telegram).
   const chatJobs = new ChatJobs(pool, {
-    // WP-N1 (F-A2): en levering fra en jobb startet av en LÅST tur (`restricted_origin` i kontrakten) lagres begrenset - KUN med vakten på. Flagg AV (eller uten merket) = det opprinnelige TRE-argumentskallet (kolonnen settes aldri).
-    saveMessage: createDeliverySaver(new MessageStore(pool), restrictedContextGuard.enabled),
+    // WP-N1 (F-A2), WP-SECFIX13 (D-378): leveringen av en begrenset jobb lagres begrenset - uansett begrenset-vakten. Ellers er kallet uendret.
+    saveMessage: createDeliverySaver(new MessageStore(pool)),
     notify: (text) => sendTelegram(`🔔 ${text}`),
     log: (event) => console.log(JSON.stringify(event))
   });
@@ -1412,8 +1412,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // finnes KUN med JARVIS_KNOWLEDGE_CLAIM_WRITES=on, og står uansett på ingen modellflate.
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledgeRetriever, knowledgeClaims), { claimWrites: knowledgeClaimWrites }),
       // D-416: delegeringsnivået (opprett lesende bakgrunnsjobb / les jobbstatus) over SAMME `taskService` (policy + kontraktsregler).
-      // WP-N1 (F2-B1): med vakten på holder `get_task_status` tittel/resultat/feil fra en jobb startet fra en LÅST tur tilbake fra skymodeller. Vakten AV: nøyaktig konstruksjonen fra før N1 (ingen nytt argument).
-      ...tasksDelegateToolDefinitions(restrictedContextGuard.enabled ? new TasksDelegateTransport(taskService, chatJobs, withholdsRestrictedJobFromCloud) : new TasksDelegateTransport(taskService, chatJobs)),
+      // WP-N1 (F2-B1), WP-SECFIX13 (D-378): `get_task_status` holder tittel/resultat/feil fra en begrenset jobb tilbake fra skymodeller - uansett begrenset-vakten (standarden i transporten).
+      ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
       // D-421 (UA0-RUNRATE): run-rate og connector maintenance ledger (kun lesing for modellen; skriving via dashbord-ruten).
       ...runRateToolDefinitions(new RunRateTransport(new RunRateService(pool))),
       // WP-E1 (UA-5): de kontrollerte skymålene (Cloudflare nå; Langfuse/Infisical/Postgres-drift legges til i samme fabrikk). SOVENDE uten credential;
@@ -1581,10 +1581,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     chatCandidates,
     // WP-SECFIX5b: kun eieren (ikke en delegert identitet) kan starte «ny samtale», og kun med egne skrevne ord (motoren sjekker begge deler).
     newConversationAllowed: ownerPredicate(ownerAuthority),
-    // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = motoren er identisk med main (kolonnen settes aldri, merker i historikken ignoreres).
+    // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = brukerrader merkes aldri og merker i historikken ignoreres (unntatt jobbinnhold, WP-SECFIX13).
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),
-    // WP-N1 (F2-B1b): hurtigbanens `jobbstatus <id>` låser turen når jobben ble startet fra en LÅST tur. KUN med vakten på.
-    ...(restrictedContextGuard.enabled ? { jobOrigin: { isRestricted: (identity: Parameters<ChatJobs["isRestrictedOrigin"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) } } : {}),
+    // WP-N1 (F2-B1b), WP-SECFIX13: hurtigbanens `jobbstatus <id>` merker turen når jobben er begrenset - uansett vakt (med vakten på låses også brukermeldingen).
+    jobOrigin: { isRestricted: (identity: Parameters<ChatJobs["isRestrictedOrigin"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) },
     // EV-1 (D-412): hurtigbanens selvdiagnose går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.
     selfDiagnosis: {
       async run(identity, opts) {
@@ -1634,7 +1634,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
           // D-449 (Q-50): hurtigbanen bruker ingen modell - oppgaveteksten ER eierens egne ord (ordrett). Eneste sted `contentOrigin` settes, og KUN når samtalemotoren har avgjort at chatten ville latt en
           // verktøytur gå til sky (eierens ruteoverstyring, de siste meldingene, minnerom og innlimt tekst, se `delegationCloudDecision`). Uten merket (eller `servingModel`) kjører jobben lokalt.
           ...(options?.cloudAllowed === true ? { contentOrigin: "owner_direct" as const } : {}),
-          // WP-N1 (F-A2): samtalemotoren har avgjort at ruten er LÅST til SECRET_RESTRICTED (kun med vakten på) - leveringen av jobbresultatet lagres da begrenset (`restricted_origin` i kontrakten). Uten merket: ingen ny nøkkel.
+          // WP-N1 (F-A2): samtalemotoren har avgjort at ruten er LÅST til SECRET_RESTRICTED - leveringen av jobbresultatet lagres da begrenset (`restricted_origin` i kontrakten). Uten merket: ingen ny nøkkel.
           ...(options?.restricted === true ? { restrictedOrigin: true as const } : {})
         });
         if (!result.ok) return null;

@@ -24,6 +24,7 @@ import { classifyCompletionOutcome, computeAdaptiveRetryMaxTokens, type Completi
 import { CapabilityRegistry, type ModelCapability } from "./capability-registry.ts";
 import { ProviderHealthTracker, type ProviderHealthDetail, type ProviderHealthDetails, type ProviderHealthState } from "./provider-health.ts";
 import { AiRouter, LocalModelUnavailableError, NoEligibleProviderError, PaidModelsDisabledError, type RouteInput, type RoutePlan } from "./router.ts";
+import { maxSensitivity } from "./content-sensitivity.ts";
 import { meshToolsVerifiedFromEnv } from "./mesh-verification.ts";
 import { assertExplicitPricing, costOre as computeCostOre, DEFAULT_PRICING, type PricingTable } from "./pricing.ts";
 import { modelCatalogFromEnv, type CatalogModel, type ModelTier } from "./model-catalog.ts";
@@ -266,6 +267,11 @@ export interface ToolLoopOptions {
    * (kun chatten bruker den), så øvrige verktøyløkker er uendret.
    */
   localStickiness?: boolean;
+  /**
+   * WP-SECFIX13: nivået løkken ikke får rute lavere enn fra og med neste runde (`undefined` = uendret). Leses før HVER runde, så en privat kilde lest i en runde hever nivået for de påfølgende modellkallene
+   * (blant annet krever en gratis, delt skymodell et uttrykkelig PUBLIC-nivå). Kan bare heve, aldri senke. Utelatt = uendret løkke.
+   */
+  sensitivityFloor?: () => DataSensitivity | undefined;
 }
 
 /** Minimal, deterministisk JSON-Schema-validering (§25): required + ukjente felter. */
@@ -1237,8 +1243,10 @@ export class ModelGateway {
         ...(withTools ? { tools: opts.tools } : {}),
         ...(exchanges.length > 0 ? { tool_exchanges: exchanges } : {})
       };
+      const floor = opts.sensitivityFloor?.();
       const roundInput: CompleteInput = {
         ...input,
+        ...(floor !== undefined ? { sensitivity: maxSensitivity(input.sensitivity, floor) } : {}),
         required_capabilities: [...(input.required_capabilities ?? []), "tool_calling"],
         request,
         ...(lockedToLocal ? this.localOnlyRouting(input) : {})

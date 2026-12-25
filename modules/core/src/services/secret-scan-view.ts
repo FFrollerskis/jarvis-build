@@ -47,7 +47,7 @@ const NEEDS_VIEW = /[^\x20-\x7e\n\t\r]/;
 // «default ignorable» (Hangul-fyllere osv.), brailleblankt og U+FFFC (objekt-erstatningstegn, kategori So: usynlig plassholder som ellers bryter et token).
 // N9 (fiks-runde 2): også ikke-tilordnede kodepunkter og ikke-tegn (`Cn`: U+FDD0, U+FFFE, U+0378, U+1FFFE - gjengis som ingenting eller som en tom boks), U+FFFD (erstatningstegnet) og spacing-merker (`Mc`: U+0903). Uten dem kunne et av dem
 // midt i `ghp_…`/`AKIA…` bryte tokenet i visningen. Visningen er kun til deteksjon: teksten som lagres er originalen. Avveining: `Cn` følger motorens Unicode-versjon (et nylig tilordnet tegn regnes som synlig frem til Node oppdateres).
-const DROPPED = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Mn}\p{Mc}\p{Me}\p{Cn}\p{Cs}\p{Co}\u2800\uFFFC\uFFFD]/u;
+export const DROPPED = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Mn}\p{Mc}\p{Me}\p{Cn}\p{Cs}\p{Co}\u2800\uFFFC\uFFFD]/u;
 
 /** Håndvalgte homoglyfer (kyrillisk/gresk/latinsk utvidelse -> ASCII). `unverified`: ikke fra TR39. */
 const HOMOGLYPHS: ReadonlyMap<number, string> = new Map<number, string>([

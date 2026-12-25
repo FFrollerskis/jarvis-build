@@ -264,7 +264,7 @@ describe("B: hvert lagringssted merkes riktig", () => {
     const miswired = await run({ text: phrase, prior: HISTORIES["clean"]! }, "web", { jobOrigin: "omit" });
     expect(miswired.marks).toBe(1); // fail-closed: kan opprinnelsen ikke avgjøres, regnes jobben som begrenset
     expect(miswired.events).toEqual(["save:user", "mark", "save:assistant:restricted"]);
-    const flagOff = await off({ text: phrase, prior: HISTORIES["clean"]! }); // vakten AV: ingen markør, ingen `jobOrigin`, tre-argument lagring (= main)
+    const flagOff = await off({ text: phrase, prior: HISTORIES["clean"]! }); // vakten AV: ingen markør, vanlig jobb, tre-argument lagring (= main)
     expect(flagOff.marks).toBe(0);
     expect(flagOff.saved.every((x) => !x.restricted && x.argc === 3)).toBe(true);
   });
@@ -424,7 +424,7 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
     }
     // conversation.ts: brukermeldingen + saveAssistant (tre grener, SECFIX5 la til taint-grenen); chat-jobs.ts: sveipet kaller saveMessage med/uten restricted-merke (to grener, begge med taint-opsjonen). main.ts lagrer leveringen via `createDeliverySaver` (restricted-context-guard.ts, testet i wpn1-job-delivery.test.ts).
     expect(hits.map((h) => h.split(":")[0])).toEqual(["apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/chat-jobs.ts"]);
-    expect(readFileSync(join(root, "apps/api/src/main.ts"), "utf8")).toContain("saveMessage: createDeliverySaver(new MessageStore(pool), restrictedContextGuard.enabled)");
+    expect(readFileSync(join(root, "apps/api/src/main.ts"), "utf8")).toContain("saveMessage: createDeliverySaver(new MessageStore(pool))");
   });
 });
 
