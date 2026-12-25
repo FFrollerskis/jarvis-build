@@ -163,7 +163,8 @@ describe("fastRoute: fiendtlig inndata - tidsbudsjett og uendret atferd for norm
     ["status", "system_status"], ["hva er galt med deg", "self_diagnosis"], ["hvor bra yter du", "slo_report"], ["hvordan utvikler du deg", "evolution_report"],
     ["hva koster du", "cost_report"], ["hvor mye har du kostet", "cost_report"], ["kostnad", "cost_report"], ["hva har du hjulpet meg med", "value_report"], ["verdi", "value_report"], ["bruk", "value_report"],
     ["jobbstatus task-123", "task_status"], ["opprett jobb: skriv rapport", "create_task"], ["avbryt jobb task-9", "cancel_task"], ["hjelp", "help"], ["skru på lyset", "home_light"],
-    ["deleger: sjekk kalenderen min neste uke", "delegate_background"], ["sjekk e-posten min i bakgrunnen", "delegate_background"]
+    ["deleger: sjekk kalenderen min neste uke", "delegate_background"], ["sjekk e-posten min i bakgrunnen", "delegate_background"],
+    ["ny samtale", "new_conversation"]
   ];
   const BUDGET_MS = 100;
   const timed = (input: string): number => {

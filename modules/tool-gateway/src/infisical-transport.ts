@@ -1,6 +1,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { OUTCOME_UNKNOWN_PREFIX, type ToolTransport } from "./gateway.ts";
 import { afterAcceptedMutation } from "./after-accepted-mutation.ts";
+import { withoutMutationEffect } from "./transport-errors.ts";
 import { ControlTargetHttpError, boolOrNull, isObj, jsonRequest, normalizeBaseUrl, numOrNull } from "./control-target-http.ts";
 import { vendorText, vendorTimestamp } from "./vendor-text.ts";
 
@@ -308,7 +309,8 @@ export class InfisicalTransport implements ToolTransport {
   private async rotateSecrets(parameters: Record<string, JsonValue>, clientSecret: string): Promise<{ external_id?: string; data?: JsonValue }> {
     const id = parameters["rotation_id"];
     if (!isRotationId(id)) throw new Error("infisical_invalid_rotation_id");
-    const before = await this.fetchRotations(clientSecret);
+    // WP-SECFIX12: forlesingen merkes - en 5xx her er ikke et ukjent utfall (POST-en er ikke sendt).
+    const before = await withoutMutationEffect(() => this.fetchRotations(clientSecret));
     if (!before.available) throw new Error(`infisical_rotation_unavailable:${before.reason}`);
     const current = before.rotations.find((r) => r.id?.toLowerCase() === id.toLowerCase());
     if (!current) throw new Error("infisical_rotation_not_found");

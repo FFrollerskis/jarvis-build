@@ -24,3 +24,6 @@ infra/local/voice-debug-dumps/
 
 # D-422: evidensfiler fra NAS-akseptansen (lokale, aldri i git)
 ops/acceptance/out/
+
+# WP-OPS2b: bevisfiler fra `pnpm ci:gates` (ci-gates-evidence/v1; lokale, aldri i git)
+ops/ci/out/

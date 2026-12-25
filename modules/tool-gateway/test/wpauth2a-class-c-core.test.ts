@@ -483,6 +483,14 @@ describe("H: rollback-plan", () => {
     expect(JSON.stringify(plan)).not.toContain(GITHUB_LIKE_TOKEN);
   });
 
+  it("en plan som ville skrevet en redigeringsmarkør tilbake er ikke komplett (markøren er ikke den gamle verdien)", async () => {
+    const { read } = readFrom({ get_item: [item({ name: "gammelt [REDACTED:connector_credential]" }), item({ name: "nytt" })] });
+    const r = run("enforce");
+    await r.preflight(PARAMS, read, { replay: false });
+    await r.verify(PARAMS, MUTATION, read);
+    expect((r.auditBlock()["rollback"] as { complete: boolean }).complete).toBe(false);
+  });
+
   it("en adapter som kaster i rollback gir en manuell plan, ikke en feil; uten før-tilstand en manuell plan", async () => {
     const { read } = readFrom({ get_item: [item(), item({ name: "nytt" })] });
     const r = run("enforce", itemAdapter({ rollback: () => { throw new Error("bug"); } }));

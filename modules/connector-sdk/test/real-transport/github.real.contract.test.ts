@@ -17,25 +17,22 @@ import {
 
 /** Sjekker som feiler i begge moduser (id -> antall brudd). */
 const COMMON_FAILURES: Record<string, string> = {
-  "health.degrades_and_recovers": "2 brudd",
-  "redaction.no_secret_shapes": "10 brudd",
-  "audit.no_secret_values": "1 brudd",
-  "idempotency.same_key_one_effect": "1 brudd",
+  // Avbrudd før virkning står bevisst som ukjent utfall (D-392). 5xx-restene er handlinger definisjonen erklærer idempotente (samme sluttilstand ved gjentakelse) og klasse B (`create_issue`).
   "timeout.before_effect_applies_nothing": "13 brudd",
-  "errors.write_5xx_is_outcome_unknown": "52 brudd",
+  "errors.write_5xx_is_outcome_unknown": "28 brudd",
   "recovery.rollback_restores_state": "2 brudd"
 };
 
 const EXPECTED_FAILURES: Record<GatewayMode, Record<string, string>> = {
   // Produksjonsstandard: T1 AV, så et nøkkelkrav i manifestet håndheves ikke og en gjenbrukt nøkkel med annen nyttelast gir det gamle resultatet som deduplisert.
-  default: { ...COMMON_FAILURES, "idempotency.required_key_enforced": "8 brudd", "idempotency.key_reuse_other_payload": "14 brudd" },
-  // T1 `enforce` retter nøkkelkravet og nøkkelgjenbruket; resten (replay av en klasse D-handling hvis mål er borte) er uavhengig av flagget.
-  strictest: { ...COMMON_FAILURES, "idempotency.key_reuse_other_payload": "1 brudd" }
+  default: { ...COMMON_FAILURES, "idempotency.required_key_enforced": "8 brudd", "idempotency.key_reuse_other_payload": "13 brudd" },
+  // T1 `enforce` retter nøkkelkravet og nøkkelgjenbruket.
+  strictest: { ...COMMON_FAILURES }
 };
 
 const EXPECTED_ACCEPTANCE =
-  "R.docs_checked=gap R.minimal_scopes_vault_refs=declared R.data_schema_provenance_freshness_retention=declared R.fake_adapter_contract_tests=gap R.injection_classification=proven R.live_read_smoke=not_proven "
-  + "R.audit_without_secret_values=gap R.health_retry_breaker_runbook=gap R.delete_revoke_reauth=proven R.cost_maintenance_measurement=declared A.all_level_r=gap A.authority_target_resolution=proven "
+  "R.docs_checked=gap R.minimal_scopes_vault_refs=declared R.data_schema_provenance_freshness_retention=declared R.fake_adapter_contract_tests=proven R.injection_classification=proven R.live_read_smoke=not_proven "
+  + "R.audit_without_secret_values=proven R.health_retry_breaker_runbook=gap R.delete_revoke_reauth=proven R.cost_maintenance_measurement=declared A.all_level_r=gap A.authority_target_resolution=proven "
   + "A.risk_class_a_d=declared A.param_validation_state_readback=proven A.idempotency_replay=gap A.before_after_evidence=proven A.rollback_or_documented_recovery=gap A.classd_snapshot_notification=proven "
   + "A.finance_reconciliation=not_applicable A.pause_revoke_kill_switch=proven A.live_reversible_action_smoke=not_proven";
 
@@ -91,11 +88,8 @@ describe.each(GATEWAY_MODES)("github gjennom real_transport-broen (%s)", (mode: 
     expect(requests.every((r) => r.credential_in_header)).toBe(true);
   });
 
-  it("credential-kanarifuglen er aldri i logg eller varsler, og antallet funn i revisjonen er festet (kjent avvik i gatewayen, utbedres i en egen pakke)", () => {
-    const leaks = leakFindings(built);
-    expect(leaks.filter((l) => !l.startsWith("audit["))).toEqual([]);
-    expect(leaks).toHaveLength(1);
-    expect(leaks[0]).toContain("canary");
+  it("credential-kanarifuglen og hemmelighetsformer er aldri i revisjon, logg eller varsler", () => {
+    expect(leakFindings(built)).toEqual([]);
     expect(built.observations.audit.length).toBeGreaterThan(100);
     expect(built.observations.notifications.length).toBeGreaterThan(0);
   });

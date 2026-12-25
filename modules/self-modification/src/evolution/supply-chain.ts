@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { EvChangeClass } from "../constitution.ts";
 
 /**
@@ -15,26 +14,58 @@ import type { EvChangeClass } from "../constitution.ts";
  *
  * Ikke dekket (DEFERRED/PARTIAL, sagt eksplisitt): lockfil (`pnpm-lock.yaml`), `pnpm-workspace.yaml` (kataloger/overrides) og `.npmrc` (register-oppsett) leses ikke av denne funksjonen -
  * en endring KUN der oppdages ikke. Eieren må se dem i diffen.
+ *
+ * INGEN avhengigheter (heller ikke zod; kun typeimporter): avhengighetsporten i `ops/evolution` importerer denne filen før noe er installert, og en pakke i `node_modules` som PR-ens egen lockfil har valgt,
+ * ville ellers kjørt inne i porten. Formkontrollen (`parsePackageJson`) er derfor skrevet for hånd; en test fester at den godtar og avviser det samme som det tidligere zod-skjemaet.
  */
-const NamedMap = z.record(z.string());
-const PackageJsonSchema = z
-  .object({
-    dependencies: NamedMap.optional(),
-    devDependencies: NamedMap.optional(),
-    optionalDependencies: NamedMap.optional(),
-    peerDependencies: NamedMap.optional(),
-    bundledDependencies: z.union([z.array(z.string()), z.boolean()]).optional(),
-    bundleDependencies: z.union([z.array(z.string()), z.boolean()]).optional(),
-    // `overrides` (npm) kan være nøstet, `resolutions` (yarn) har glob-nøkler og `pnpm` har flere underfelt: flates ut uten å anta form (se `flatten`).
-    overrides: z.unknown().optional(),
-    resolutions: z.unknown().optional(),
-    pnpm: z.unknown().optional(),
-    scripts: z.record(z.string()).optional()
-  })
-  .passthrough();
-export type PackageJsonLike = z.infer<typeof PackageJsonSchema>;
+export interface PackageJsonLike {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  bundledDependencies?: string[] | boolean;
+  bundleDependencies?: string[] | boolean;
+  /** `overrides` (npm) kan være nøstet, `resolutions` (yarn) har glob-nøkler og `pnpm` har flere underfelt: flates ut uten å anta form (se `flatten`). */
+  overrides?: unknown;
+  resolutions?: unknown;
+  pnpm?: unknown;
+  scripts?: Record<string, string>;
+  [key: string]: unknown;
+}
 
-const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare"] as const;
+/** En `package.json` med en form kontrollen ikke kan lese. Meldingen nevner feltet, aldri verdien. */
+export class PackageJsonShapeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PackageJsonShapeError";
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Felt med `navn → tekst`. */
+const STRING_MAP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "scripts"] as const;
+/** Liste av navn, eller `true`/`false`. */
+const BUNDLED_FIELDS = ["bundledDependencies", "bundleDependencies"] as const;
+
+/** Kaster `PackageJsonShapeError` når et felt kontrollen leser har feil form; alle andre felt godtas urørt. */
+export function parsePackageJson(raw: unknown): PackageJsonLike {
+  if (!isRecord(raw)) throw new PackageJsonShapeError("package.json må være et objekt");
+  for (const field of STRING_MAP_FIELDS) {
+    const value = raw[field];
+    if (value === undefined) continue;
+    if (!isRecord(value) || Object.values(value).some((v) => typeof v !== "string")) throw new PackageJsonShapeError(`${field} må være et objekt med tekstverdier`);
+  }
+  for (const field of BUNDLED_FIELDS) {
+    const value = raw[field];
+    if (value === undefined || typeof value === "boolean") continue;
+    if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) throw new PackageJsonShapeError(`${field} må være en liste med tekst, eller true/false`);
+  }
+  return raw as PackageJsonLike;
+}
+
+/** Skript pnpm 9.15.9 kjører av seg selv: ved `pnpm install` alle utenom `prepublish`, ved `pnpm -r rebuild` preinstall, install, postinstall, prepublish og prepare. Ny eller endret = eierens oppmerksomhet. */
+const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepare", "preprepare", "postprepare", "prepublish", "pnpm:devPreinstall"] as const;
 
 /** Populære pakker en typosquat ofte etterligner (kort, bevisst liste - ikke et register). */
 const POPULAR = ["react", "express", "lodash", "axios", "zod", "typescript", "vitest", "eslint", "prettier", "pg", "dotenv", "chalk", "commander", "webpack", "next", "moment", "request", "uuid", "jsonwebtoken", "bcrypt"];
@@ -72,13 +103,11 @@ interface DepEntry {
 /** Felt med `navn → spesifikasjon` der navnet ER pakken (typosquat-sjekkes når oppføringen er ny). */
 const NAMED_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** pnpm-underfelt som endrer hva som installeres/kjøres. */
-const PNPM_FIELDS = ["overrides", "patchedDependencies", "packageExtensions", "onlyBuiltDependencies", "neverBuiltDependencies", "ignoredBuiltDependencies"] as const;
-/** Seksjoner der en NY eller ENDRET oppføring alltid krever eierens oppmerksomhet: de omskriver hva en pakke løses til (overrides/resolutions/utvidelser/patcher) eller utvider hvilke pakker som får kjøre install-skript. */
-const OWNER_ATTENTION_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides", "pnpm.patchedDependencies", "pnpm.packageExtensions", "pnpm.onlyBuiltDependencies"]);
+const PNPM_FIELDS = ["overrides", "patchedDependencies", "packageExtensions", "onlyBuiltDependencies", "neverBuiltDependencies", "ignoredBuiltDependencies", "configDependencies"] as const;
+/** Seksjoner der en NY eller ENDRET oppføring alltid krever eierens oppmerksomhet: de omskriver hva en pakke løses til (overrides/resolutions/utvidelser/patcher), utvider hvilke pakker som får kjøre install-skript, eller lastes før installasjonen (configDependencies kan hente en pnpmfile). */
+const OWNER_ATTENTION_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides", "pnpm.patchedDependencies", "pnpm.packageExtensions", "pnpm.onlyBuiltDependencies", "pnpm.configDependencies"]);
 /** Seksjoner der nøkkelen er en pakkeselektor (glob-prefiks, `a>b` eller `foo@1`) som overstyres. */
 const SELECTOR_SECTIONS: ReadonlySet<string> = new Set(["overrides", "resolutions", "pnpm.overrides"]);
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Flater et vilkårlig JSON-tre til `sti → verdi` (sti skilt med `>`). Lister av strenger blir `navn → "listed"`. Dybden er begrenset så et fiendtlig tre ikke kan bruke ubegrenset tid. */
 function flatten(value: unknown, path: readonly string[] = [], out: Array<[string, string]> = [], depth = 0): Array<[string, string]> {
@@ -146,8 +175,14 @@ const splitScope = (name: string): { scope: string | null; bare: string } => {
 };
 
 /**
- * Populære pakker et navn ligner på. Sjekker BÅDE scopet og uscopet navn: den uscopede delen sammenlignes med listen, og et scopet navn hvis uscopede del ER et populært navn er en lookalike
- * (`@evil/lodash`) med mindre scopet er pakkens kjente scope (`@types/lodash`). Nær-treff (editeringsavstand ≤ 1, eller ≤ 2 når begge navn er ≥ 6 tegn - `lodahs`) flagges uansett scope.
+ * pnpm/npm-konvensjonen for CJS-utgaven av en pakke ved siden av ESM-utgaven (`string-width-cjs` → `npm:string-width@^4.2.0`, vanlig i transitive avhengigheter): navnet ER målet pluss `-cjs`, så aliaset kan
+ * ikke skjule en annen pakke enn den navnet sier. Målet selv sjekkes fortsatt for navnelikhet. Unntaket brukes kun for et navn som ikke alt fantes som noe annet (kallerne avgjør det).
+ */
+export const isCjsAlias = (name: string, target: string): boolean => name === `${target}-cjs`;
+
+/**
+ * Populære pakker et navn ligner på. Et scopet navn hvis uscopede del ER et populært navn er en lookalike (`@evil/lodash`) med mindre scopet er pakkens kjente scope (`@types/lodash`). Nær-treff
+ * (editeringsavstand ≤ 1, eller ≤ 2 når begge navn er ≥ 6 tegn - `lodahs`) gjelder KUN navn uten scope: under et scope var det nesten bare ekte pakker (`@eslint/eslintrc`, `@pinojs/redact`).
  */
 export function lookalikes(name: string): string[] {
   const { scope, bare } = splitScope(name);
@@ -157,7 +192,7 @@ export function lookalikes(name: string): string[] {
       if (scope !== null && !(KNOWN_SCOPES[pop] ?? DEFAULT_KNOWN_SCOPES).includes(scope)) hits.push(pop);
       continue;
     }
-    if (bare.length < 4) continue;
+    if (scope !== null || bare.length < 4) continue;
     const limit = Math.min(bare.length, pop.length) >= 6 ? 2 : 1;
     // Lengdeforskjell > grensen betyr avstand > grensen: unngår hele DP-en for fiendtlig lange navn.
     if (Math.abs(bare.length - pop.length) <= limit && editDistance(bare, pop) <= limit) hits.push(pop);
@@ -202,8 +237,8 @@ export interface DependencyVerdict {
 export const OWNER_REVIEW_FLAG_PREFIXES: readonly string[] = ["possible_typosquat", "non_registry_source", "install_script_changed", "override_changed", "alias_to_other_package"];
 
 export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, advisories: readonly Advisory[] = []): DependencyVerdict {
-  const before = PackageJsonSchema.parse(beforeRaw);
-  const after = PackageJsonSchema.parse(afterRaw);
+  const before = parsePackageJson(beforeRaw);
+  const after = parsePackageJson(afterRaw);
   const b = collectEntries(before);
   const a = collectEntries(after);
   const addedEntries = [...a].filter(([k]) => !b.has(k)).map(([, e]) => e);
@@ -214,6 +249,9 @@ export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, 
   const version_changed = changedEntries.map(display).sort();
   const flags: string[] = [];
   const flag = (f: string): void => { if (!flags.includes(f)) flags.push(f); };
+
+  /** Sto navnet alt som avhengighet, men ikke som alias til `target`? Da byttes det ut, og `-cjs`-unntaket gjelder ikke (det er bare for et NYTT navn). */
+  const swapped = (name: string, target: string): boolean => [...b.values()].some((e) => (NAMED_SECTIONS as readonly string[]).includes(e.section) && e.name === name && aliasTarget(e.spec) !== target);
 
   // Alt som er NYTT eller ENDRET inspiseres (en fjernet oppføring er en endring, men aldri i seg selv mistenkelig).
   const inspect = (e: DepEntry, isNew: boolean): void => {
@@ -229,7 +267,7 @@ export function evaluateDependencyChange(beforeRaw: unknown, afterRaw: unknown, 
     const keyName = isNamed ? e.name : SELECTOR_SECTIONS.has(e.section) ? selectorPackage(e.name) : null;
     const target = kind === "alias" ? aliasTarget(e.spec) : null;
     if (kind === "alias" && target === null) flag(`non_registry_source:${label}`);
-    if (target !== null && keyName !== null && target !== keyName) {
+    if (target !== null && keyName !== null && target !== keyName && !(isCjsAlias(keyName, target) && !swapped(keyName, target))) {
       flag(`alias_to_other_package:${keyName}->${target}`);
       // Et populært navn som i virkeligheten løses til en ANNEN pakke (`zod: npm:evil-zod@1`) er selve typosquat-angrepet, bare omvendt: navnet ser trygt ut, pakken er det ikke.
       if (splitScope(keyName).scope === null && POPULAR.includes(keyName)) flag(`possible_typosquat:${keyName}~alias:${target}`);

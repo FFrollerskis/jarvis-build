@@ -14,6 +14,7 @@ import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue }
  * KJØRETID (fiks-runde 2, N1/N2 - retter fiks-runde 1 sin påstand «alt lineært, ingen ReDoS», som ikke var målt): reglene er regulære uttrykk i V8s backtracking-motor, så «lineær» er EMPIRI, ikke bevis. Målt og lukket: to KVADRATISKE
  * regler (`secret_blob` og `jwt`: en ubegrenset tegnklasse som kan starte inne i en lang løper av samme klasse) og en klemt-visning-form med stor konstant (`e y J\n`xN: 10-19 s/MB). Skaleringsfuzzen `wpsec2-fix2-scaling.test.ts` måler CPU-tid ved N og
  * 2N for 2 480 tilfeller (124 motiver x 10 skille x 2 haler) og feller forhold over 2,5. IKKE bevist: at ingen annen inngang er superlineær, og at konstanten er liten: «lineær» kan fortsatt bety sekunder per MiB på verste form (tall: docs/runbooks/WPSEC2_SECRET_SCAN.md §6).
+ * WP-SECFIX12: flere kvadratiske former funnet og fjernet uten å endre treffene (miljøvariabel med KEY, uttalt kode, printf-plassholder og søk etter nøkkelslutt i sammenslåtte søsken), se `wpsecfix12-scan-scaling.test.ts`.
  *
  * Eksisterende API (`scanForSecrets`, `containsSecret`, `describeSecretFindings`) er uendret for kallere. Nye, additive: `scanSecretSpans`/`applySecretSpans` (spenn i originalkoordinater), `redactForLog`, og
  * `scanStructuredForSecrets` (secret-scan-structured.ts).
@@ -57,6 +58,8 @@ interface PatternDef {
   /** Etter et forkastet treff (`skip`) søkes det videre fra denne indeksen i stedet for treffets slutt: et forkastet treff skal ikke skjule et ekte treff som ligger inne i det forbrukte området (fiks-runde 1, A-L1). Må være større enn treffets start. */
   readonly resumeAfterSkip?: (m: RegExpExecArray) => number;
   readonly special?: "private_key";
+  /** Verdien leses i kode rett etter treffet, ikke i regexen (se `spoken_code` og `codeValueEnd`). */
+  readonly codeValue?: true;
 }
 
 // Leverandørfakta (token-formater) er `unverified` til offisiell dokumentasjon er lest (D-41). WP-SEC2: docs-vertene var utilgjengelige (nettverket blokkerte dem), så ALLE nye formater under er `unverified`.
@@ -208,12 +211,15 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // `NAVN=verdi` / `NAVN: verdi` der NAVN ser ut som en hemmelighet - kun verdien fjernes.
   // Gjennomgang av WP-A (D-451): prefikset/suffikset er BEGRENSET (`{0,64}`). Uten tak er `[A-Za-z0-9_.-]*` + `\b` kvadratisk på lange tekster uten nøkkelord: 64 KB «a.b.…» tok 5 s og 500 KB «lege-…» 143 s per klassifisering.
   { kind: "named_secret", re: /\b([A-Za-z0-9_.-]{0,64}(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]{0,64}\s*[:=]\s*["']?)([^\s"']{6,})/gid, group: 2, skip: (m) => FILE_LOCATION.test(m[0]) || ERROR_LABEL.test(m[1] as string) },
-  // Miljøvariabel-stil med KEY i navnet (STORE BOKSTAVER, så «monkey=...» ikke treffer): INFISICAL_ENCRYPTION_KEY=..., AWS_KEY_ID=...
-  { kind: "named_secret", re: /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*(?:_KEY|KEY_[A-Z0-9_]+)\s*[:=]\s*["']?)([^\s"']{6,})/gd, group: 2 },
+  // Miljøvariabel-stil med KEY i navnet (STORE BOKSTAVER, så «monkey=...» ikke treffer): INFISICAL_ENCRYPTION_KEY=..., AKEY_ID=... Navnet slutter på `_KEY`, eller har `KEY_<mer>` rett etter en bokstav eller et siffer (`AWS_KEY_ID`, med
+  // understrek på begge sider, treffes ikke av denne regelen). KEY-kravet står i en lookahead foran ETT sammenhengende navn (`[A-Z0-9_]*`), så navnet leses én gang: den tidligere formen med to ubegrensede ledd før KEY baktracket kvadratisk.
+  { kind: "named_secret", re: /\b(?=[A-Z](?:[A-Z0-9]|_[A-Z0-9])*?(?:_KEY(?![A-Z0-9_])|KEY_[A-Z0-9_]))([A-Z][A-Z0-9_]*\s*[:=]\s*["']?)([^\s"']{6,})/gd, group: 2 },
   // Naturlig språk (norsk/engelsk): «passordet mitt er X», «password: X», «kodeord er X». Vanlige statusord etter «er» («passordet er sendt til deg», «password is required») er ikke hemmeligheter (D-451).
   { kind: "spoken_password", re: /\b(?:passord(?:et)?(?:\s+mitt)?|password|kodeord(?:et)?)(?:\s+(?:min|mi|mitt|di|ditt|din|vår))?\s*(?:er|is|[:=])\s*["']?(?!(?:sendt|satt|endret|påkrevd|krevd|riktig|feil|ugyldig|utløpt|glemt|nullstilt|required|invalid|incorrect|wrong|expired|set|sent|changed|reset|missing|empty|tomt|too|not)(?![A-Za-zæøåÆØÅ0-9]))([^\s"',.;]{4,})/gid, group: 1 },
   // Gjennomgang av WP-A (D-451): også bestemte former («PIN-koden er …») og BankID-/engangskoder. En kode har SIFFER; «engangskoden er sendt til deg» og «Pin er satt til høy» er ikke koder.
-  { kind: "spoken_code", re: /\b(?:pin(?:-?kode[a-zæøå]*)?|bankid-?kode[a-zæøå]*|engangskode[a-zæøå]*)(?:\s+(?:min|mi|mitt|di|ditt|din|vår))?(?:\s+(?:fra|på|til|for)\s+[A-Za-zæøåÆØÅ-]{2,20}){0,2}\s*(?:er|is|[:=])\s*["']?((?=[^\s"',.;]*\d)[^\s"',.;]{4,})/gid, group: 1 },
+  // Lineær tid: regexen slutter der verdien begynner (verdien og sifferkravet leses i kode, `codeValueEnd`). Negativ lookahead foran nøkkelordet: et `pinkode`/`bankidkode`/`engangskode` som står i samme bokstavløp som et tidligere slikt
+  // nøkkelord (`\b` faller ved æ/ø/å) kan ikke nå noe det tidligere ikke når, og leses ikke på nytt.
+  { kind: "spoken_code", codeValue: true, re: /\b(?!(?=pinkode|bankidkode|engangskode)(?<=(?<![A-Za-z0-9_])(?:pin-?kode|bankid-?kode|engangskode)[a-zæøå]*?))(?:pin(?:-?kode[a-zæøå]*)?|bankid-?kode[a-zæøå]*|engangskode[a-zæøå]*)(?:\s+(?:min|mi|mitt|di|ditt|din|vår))?(?:\s+(?:fra|på|til|for)\s+[A-Za-zæøåÆØÅ-]{2,20}){0,2}\s*(?:er|is|[:=])\s*["']?(?=[^\s"',.;]{4})/gi },
   // WP-SEC2 (K4): hex (≥ 32) og base64 (≥ 32, blandet bruk av store/små bokstaver og sifre) KUN rett etter et hemmelighetsord («the signing secret is …», «key: …», «nøkkel …»). Frittstående hex/base64 røres ikke (hasher/digester/trace-id-er).
   // Fiks-runde 1 (A-M3): også norske BESTEMTE/SAMMENSATTE former («nøkkelen min er …», «tokenet er …», «hemmeligheten: …», «API-nøkkelen: …», «signeringsnøkkelen er …», «nøkler: …») - derfor uten venstre `\b` (sammensetninger) og med
   // valgfritt suffiks. UTEN lat venstre-prefiks: en variant med `{0,20}?` felte K6-ytelsestesten (3,6 s).
@@ -227,6 +233,9 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // (`:`/`=`/`=>`/`is`/`er` eller bare blank, som `secret_blob`). Prefikset er BEGRENSET (`{24,127}`): høyst ca. 100 baktrackingtrinn pr løper. Avveining (pinnet i `wphard1-sec2b-long-names.test.ts` (2)): et nøkkelord bak >= 128 tegn av løperklassen fanges IKKE av denne regelen, og heller ikke av `NAVN=verdi`-/nøkkelnavn-reglene (målt: `<130 tegn>_key: <hex>` lekker, også som JSON-nøkkel); kjente, praktisk talt ikke-forekommende navnelengder.
   { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip }
 ];
+
+/** Tegnene som avslutter verdien i `spoken_code` (se `codeValueEnd`). */
+const CODE_VALUE_END = /[\s"',.;]/;
 
 /** Dedikert kortnummerpass (Luhn) - kjøres sist. Regelen er IKKE utvidet i WP-SEC2 (kun innsnevret: en UUID er aldri et kortnummer, se `insideUuid`). */
 const CARD_RE = /\b(?:\d[ -]?){13,19}\b/g;
@@ -424,10 +433,7 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
         pos = e.index + e[0].length;
         continue;
       }
-      if (options.noUnterminatedKey === true) {
-        pos = header;
-        continue;
-      }
+      if (options.noUnterminatedKey === true) break; // ingen END etter denne overskriften: heller ingen etter en senere (et nytt søk per overskrift ga kvadratisk tid)
       place("private_key", b.index, n, true);
       if (!isLast) {
         state.openKey = true;
@@ -459,10 +465,7 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
         doneUntil = e.index + e[0].length;
         continue;
       }
-      if (options.noUnterminatedKey === true) {
-        doneUntil = header;
-        continue;
-      }
+      if (options.noUnterminatedKey === true) break; // som i `scanPrivateKeys`
       place("private_key", vs, n, true);
       if (!isLast) {
         state.openKey = true;
@@ -567,6 +570,23 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
     }
   };
 
+  /**
+   * Slutten på verdien som begynner i `vs` (løpet til neste blank, anførselstegn, komma, punktum eller semikolon), eller null uten siffer i løpet. Sifferkravet sto før som en lookahead i regexen, som leste resten av løpet ved hver
+   * baktracking og hver start (kvadratisk); tabellene bygges én gang per vindu. Uten siffer gir heller ingen annen deling fra samme start et treff (verdien blir et utsnitt av det samme løpet, eller bare bokstaver).
+   */
+  let runs: { end: Int32Array; digit: Int32Array } | undefined;
+  const codeValueEnd = (vs: number): number | null => {
+    if (runs === undefined) {
+      runs = { end: new Int32Array(n + 1).fill(n), digit: new Int32Array(n + 1).fill(n) };
+      for (let i = n - 1; i >= 0; i -= 1) {
+        runs.end[i] = CODE_VALUE_END.test(text.charAt(i)) ? i : (runs.end[i + 1] as number);
+        runs.digit[i] = isDigit(text.charCodeAt(i)) ? i : (runs.digit[i + 1] as number);
+      }
+    }
+    const end = runs.end[vs] as number;
+    return (runs.digit[vs] as number) < end ? end : null;
+  };
+
   const squeezedKinds = new Set(SQUEEZE_RULES.map((r) => r.kind));
   if (!raw) {
     scanPrivateKeys();
@@ -575,7 +595,7 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
 
   for (let p = 0; p < PATTERNS.length; p += 1) {
     const def = PATTERNS[p] as PatternDef;
-    if (def.special !== undefined) continue;
+    if (def.special === "private_key") continue;
     // De prefiks-forankrede reglene for en type kjøres rett ETTER siste ordinære mønster av den typen (prioritet).
     const next = PATTERNS[p + 1];
     const re = def.re as RegExp;
@@ -583,6 +603,13 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       if (m[0].length === 0) {
         re.lastIndex += 1;
+        continue;
+      }
+      if (def.codeValue === true) {
+        const vs = m.index + m[0].length;
+        const ve = codeValueEnd(vs);
+        re.lastIndex = ve ?? m.index + 1; // uten verdi søkes det videre fra neste tegn, som når regexen selv forkastet starten
+        if (ve !== null && !text.startsWith("[REDACTED", vs)) place(def.kind, vs, ve, false);
         continue;
       }
       if (def.skip !== undefined && def.skip(m)) {
@@ -636,6 +663,55 @@ export function scanSecretSpans(input: string, options: SecretScanOptions = {}):
     const ws = starts[w] as number;
     const we = Math.min(length, ws + SCAN_WINDOW_CHARS);
     scanWindow(input, ws, we, we >= length, state, options, out);
+  }
+  return out;
+}
+
+/** Slik et kortnummer skrives: sammenhengende, i firergrupper (siste gruppe kan være kortere), 4-6-4, 4-6-5 eller 4-4-5, med mellomrom eller bindestrek mellom gruppene. Sifre i en UUID (8-4-4-4-12) kan aldri passe. */
+const CARD_WRITTEN = /^(?:\d{13,19}|(?:\d{4}[ -]){3,4}\d{1,4}|\d{4}[ -](?:\d{6}[ -]\d{4,5}|\d{4}[ -]\d{5}))$/;
+const DIGIT_RUN = /\b\d+\b/g;
+/** Tallrekken (kortgrupper, dato, klokkeslett, desimaltall) fortsetter etter dette punktet: ett mellomrom eller skilletegn av alle slag (råteksten er ikke normalisert), gjerne med usynlige tegn rundt, og så et siffer. */
+const SEQUENCE_GOES_ON = /^\p{Cf}*[\p{Zs}\p{Pd}\u{2212}.,:/\u{ff0c}\u{ff0e}\u{ff0f}\u{ff1a}]\p{Cf}*\d/u;
+
+/**
+ * Kortnumre skrevet slik kort skrives, lett etter fra HVERT sifferløp som starter før `startBefore`. `CARD_RE` tar det lengste treffet fra hvert startpunkt og går forbi alt i det når Luhn ikke går opp, så et ekte kort etter (eller i
+ * forlengelsen av) et annet tall blir ikke prøvd. Fra hvert startpunkt brukes det lengste nummeret som er skrevet som et kort og består Luhn; et som starter inne i et allerede funnet, må dessuten stå sist i tallrekken (ellers er det et
+ * utsnitt av en lengre rekke, f.eks. kortet pluss et årstall). For tekst rundt et annet funn (gatewayens redigering); skanningen av hele teksten er uendret.
+ *
+ * Søker som den skanningen i deteksjonsvisningen (faste mellomrom, usynlige tegn, fullbredde sifre …) og i råteksten når de er ulike; spennene er i originalens koordinater og kan overlappe.
+ */
+export function scanWrittenCards(input: string, startBefore = input.length): SecretSpan[] {
+  const view = buildView(input, 0, input.length);
+  const out = writtenCardsIn(view, startBefore);
+  if (view.map === null) return out;
+  const found = new Set(out.map((span) => `${span.start}:${span.end}`));
+  const raw = writtenCardsIn({ text: input, map: null, base: 0, source: input }, startBefore);
+  return [...out, ...raw.filter((span) => !found.has(`${span.start}:${span.end}`))];
+}
+
+function writtenCardsIn(view: ScanView, startBefore: number): SecretSpan[] {
+  const { text } = view;
+  const runs = [...text.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
+  const order = KIND_ORDER.get("card_number") as number;
+  const out: SecretSpan[] = [];
+  let covered = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const { start } = runs[i] as (typeof runs)[number];
+    if (origStart(view, start) >= startBefore) break;
+    let digits = "";
+    let found = -1;
+    for (let j = i; j < runs.length; j += 1) {
+      const run = runs[j] as (typeof runs)[number];
+      // Mer enn ett tegn mellom to grupper: ikke samme nummer (hvilket tegn det er, avgjør CARD_WRITTEN).
+      if (j > i && run.start > (runs[j - 1] as (typeof runs)[number]).end + 1) break;
+      digits += run.digits;
+      if (digits.length > 19) break;
+      // Alle skrivemåtene har minst 13 sifre.
+      if (CARD_WRITTEN.test(text.slice(start, run.end)) && luhnValid(digits)) found = run.end;
+    }
+    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(text.slice(found, found + 6)))) continue;
+    covered = found;
+    out.push({ start: origStart(view, start), end: origEnd(view, found - 1), kind: "card_number", order });
   }
   return out;
 }

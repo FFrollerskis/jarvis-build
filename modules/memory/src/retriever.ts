@@ -47,6 +47,8 @@ export interface SearchOptions {
   kinds?: RetrievedKind[];
   /** D-386: oppdater `last_accessed_at`/`access_count` på items som returneres (standard: ja). */
   touch?: boolean;
+  /** WP-SECFIX5b: hold verbatim-episoder fra ÉN samtale til og med et tidspunkt ute (eierens «ny samtale»). Andre lag og andre samtaler berøres ikke. */
+  excludeEpisodes?: { session_id: string; up_to: string };
 }
 
 export interface ContextOptions {
@@ -91,6 +93,11 @@ interface Scored extends RetrievedItem {
 /** WP-MC8b: valgfrie avhengigheter. Utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
 export interface MemoryRetrieverOptions {
   guard?: RetrievalGuard;
+  /**
+   * WP-SECFIX5b: tidspunktet (tekst) for den nyeste «ny samtale»-grensen i identitetens samtale, eller `null`. Brukes KUN av `contextWithMeta`: episoder fra samtalen til og med grensen legges ikke i kontekstblokken.
+   * Et eksplisitt søk (`memory.search` -> `search`) er uendret. Utelatt = ingen grense.
+   */
+  conversationBoundary?: (identity: IdentityContext) => Promise<string | null>;
 }
 
 type Row = Record<string, unknown>;
@@ -115,6 +122,7 @@ function isoMinute(value: string | Date): string {
  */
 export class MemoryRetriever {
   private readonly guard: RetrievalGuard;
+  private readonly conversationBoundary: MemoryRetrieverOptions["conversationBoundary"];
 
   constructor(
     private readonly pool: pg.Pool,
@@ -123,6 +131,19 @@ export class MemoryRetriever {
   ) {
     assertLocalEmbedding(embeddings);
     this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+    this.conversationBoundary = options.conversationBoundary;
+  }
+
+  /** WP-SECFIX5b: hvilke episoder i egen samtale som ligger bak «ny samtale». Kan grensen ikke leses, holdes HELE samtalens episoder ute (fail-closed: gammelt innhold skal aldri tilbake ved en feil). */
+  private async episodesBehindBoundary(identity: IdentityContext): Promise<SearchOptions["excludeEpisodes"]> {
+    if (!this.conversationBoundary) return undefined;
+    try {
+      const at = await this.conversationBoundary(identity);
+      return at === null ? undefined : { session_id: identity.session_id, up_to: at };
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "memory_conversation_boundary_failed", error: err instanceof Error ? err.name : "unknown" }));
+      return { session_id: identity.session_id, up_to: "infinity" };
+    }
   }
 
   /** Spørringsvektor - en feil i embedding-tjenesten (f.eks. Ollama nede) skal aldri velte søket; da brukes kun fulltekst. */
@@ -221,6 +242,10 @@ export class MemoryRetriever {
 
       // ---- Lag 2: verbatim episoder (memory_episodes) ----
       if (kinds.has("episode")) {
+        // WP-SECFIX5b: betingelsen legges KUN til når det finnes en grense å holde ute (ellers er SQL og parametre uendret).
+        const cut = options.excludeEpisodes;
+        const behind = (session: string, upTo: string): string => (cut ? ` AND NOT (e.session_id = ${session} AND e.created_at <= ${upTo}::timestamptz)` : "");
+        const cutArgs = cut ? [cut.session_id, cut.up_to] : [];
         if (tsq) {
           const fts = await client.query(
             `SELECT e.episode_id AS id, '' AS subject, e.content, 'episode' AS type, e.space, e.observed_at AS valid_from,
@@ -229,9 +254,9 @@ export class MemoryRetriever {
                     ts_rank_cd(e.fts, to_tsquery('norwegian', $1)) AS rank
                FROM memory_episodes e
               WHERE e.status = 'active' AND e.fts @@ to_tsquery('norwegian', $1)
-                AND ($2::timestamptz IS NULL OR e.observed_at <= $2)
+                AND ($2::timestamptz IS NULL OR e.observed_at <= $2)${behind("$3", "$4")}
               ORDER BY rank DESC LIMIT ${LEG_LIMIT}`,
-            [tsq, timeref]
+            [tsq, timeref, ...cutArgs]
           );
           legs.push(leg(fts.rows, "episode"));
         }
@@ -244,9 +269,9 @@ export class MemoryRetriever {
                FROM memory_vectors v JOIN memory_episodes e ON e.episode_id = v.ref_id
               WHERE v.ref_kind = 'episode' AND v.model = $2 AND v.dim = $3 AND e.status = 'active'
                 AND ($4::timestamptz IS NULL OR e.observed_at <= $4)
-                AND ${sim} >= $5
+                AND ${sim} >= $5${behind("$6", "$7")}
               ORDER BY sim DESC LIMIT ${LEG_LIMIT}`,
-            [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity]
+            [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity, ...cutArgs]
           );
           legs.push(leg(vec.rows, "episode"));
         }
@@ -441,7 +466,8 @@ export class MemoryRetriever {
     const budget = options.budgetTokens ?? DEFAULT_CONTEXT_BUDGET_TOKENS;
     const minScore = options.restrictedMinScore ?? RESTRICTED_MEMORY_MIN_SCORE;
     const space = identity.memory_space_id;
-    const items = await this.search(identity, { spaces: [space], query: userText, limit: 12, ...(options.touch === false ? { touch: false } : {}) });
+    const excludeEpisodes = await this.episodesBehindBoundary(identity);
+    const items = await this.search(identity, { spaces: [space], query: userText, limit: 12, ...(options.touch === false ? { touch: false } : {}), ...(excludeEpisodes ? { excludeEpisodes } : {}) });
 
     // WP-MC8b (DA2): også profil, kommende forpliktelser og sensitivitetsoppslag valideres mot forespurt tenant + space før de brukes i kontekstblokken.
     const scope: RetrievalScope = { entry: "memory:MemoryRetriever.contextWithMeta", tenantId: identity.tenant_id, spaces: [space], actorPersonId: identity.person_id, sessionId: identity.session_id };
