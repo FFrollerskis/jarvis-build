@@ -246,7 +246,7 @@ Så kortet «Venter på din godkjenning» → «Godkjenn og utfør» (utføres i
 **Når rådet ikke gir en vurdering** (PCFIX1/PCFIX2):
 
 - **Ingen rådsmedlem kan svare** (kun `local_llm`/Ollama satt opp, som ikke sitter i rådet, eller helse/økonomi som skymedlemmene ikke får lese) eller **syntesen er ugyldig**: et råd klassifisereren utløste selv, faller gjennom til vanlig samtale (sporhendelse `council_suppressed`, årsak `no_member_responded` eller `synthesis_invalid`; helse/økonomi holdes fortsatt lokalt), og «bruk AI-rådet» får et tydelig norsk svar (`routed: "blocked"`). Uten noen modell satt opp: 503 `model_not_configured` som før.
-- **Budsjettstopp** (månedsbudsjettet, ellers Claude-kreditten), også midt i kjøringen: «bruk AI-rådet» får budsjettmeldingen (beløpet kun til eieren); et automatisk råd faller gjennom (`budget_stop`) og samtalen møter samme vakt og sier det. Aldri «fikk ingen svar» for et budsjettstopp, og aldri 500.
+- **Budsjettstopp** (månedsbudsjettet, ellers Claude-kreditten), også midt i kjøringen: «bruk AI-rådet» får budsjettmeldingen (beløpet kun til eieren); et automatisk råd faller gjennom (`budget_stop`) og samtalen gjør sin egen budsjettsjekk (stoppes også den, kommer budsjettmeldingen der). Aldri «fikk ingen svar» for et budsjettstopp, og aldri 500.
 - **Finanslåsen** (forslagsveiens `SECRET_RESTRICTED`) gjelder turen også når rådet hoppes over (taket for automatisk råd brukt opp, «ikke bruk AI-rådet», rådet ikke konfigurert). Med begrenset-vakten av gjelder den bare denne turen.
 - **Hvorfor et medlem ikke svarte** står i loggen: én `council_member_failed`-linje per medlem (leverandør og skannet, avkortet årsak).
 

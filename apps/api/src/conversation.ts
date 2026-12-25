@@ -1092,7 +1092,7 @@ export class ConversationEngine {
         const reply = budgetStop ? this.budgetStopReply(identity, budgetStop) : known === "synthesis_invalid" ? COUNCIL_INVALID_SYNTHESIS_REPLY : COUNCIL_NO_ANSWER_REPLY;
         return this.blockedCouncilReply(identity, reply, onToken, marker, turn);
       }
-      // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil. (Et budsjettstopp møter chatten igjen og sier det selv.)
+      // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil. (Etter et budsjettstopp gjør chatten sin egen budsjettsjekk og sier fra hvis den også stoppes.)
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
         kind: "council_suppressed",
