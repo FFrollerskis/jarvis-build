@@ -10,8 +10,8 @@ Tom eller usatt er bryterens egen standard. Meldingen har variabelnavnet og de g
 
 | Hvor | Hva du ser ved ugyldig verdi |
 |---|---|
-| `api`, `worker` | prosessen avslutter med feil; loggen inneholder `guard_switch_invalid` (boolske) eller bryterens egen kode |
-| `migrate` | `guard_switch_invalid_refusing_to_start` (exit 1), før database og migreringer |
+| `api`, `worker` | prosessen avslutter med feil; loggen inneholder `guard_switch_invalid` (boolske), bryterens egen kode eller `guard_mode_invalid` (§3) |
+| `migrate` | `guard_switch_invalid_refusing_to_start` eller `guard_mode_invalid_refusing_to_start` (exit 1), før database og migreringer |
 | `org-admin`, `provision-business-tenant` | `guard_switch_invalid_refusing_to_start` (exit 2), før database |
 | plattform-CLI (`ops/nas/platform-secrets.sh`) | DORMANT (exit 5), ingenting gjøres |
 
@@ -28,6 +28,10 @@ Kun nøyaktig disse stavemåtene (ingen store bokstaver, ingen blanke):
 | `JARVIS_RESTRICTED_CONTEXT_GUARD` | `on`, `off` | av | api, worker |
 | `JARVIS_MEMORY_AUTO_APPROVE` | `true`, `false` | **PÅ** | api, worker |
 | `JARVIS_MIGRATE_PLAN_ONLY` | `true`, `false` | av | migrate (så `True` aldri kjører den ekte migreringen) |
+| `JARVIS_PERSONAL_HOME_CRITICAL` (herdede lås/alarm-verktøy) | `on`, `off` | av | api, worker (compose gir den kun til api) |
+
+`JARVIS_PERSONAL_HOME_CRITICAL=on` virker kun sammen med `JARVIS_STEPUP_CHANNEL_BINDING=enforce`; uten den har den ingen
+effekt og vises `off` i oversikten (`WPG2_PERSONAL.md`).
 
 ## 3. Flerverdige modus-flagg
 
@@ -35,10 +39,14 @@ Kun nøyaktig disse stavemåtene (ingen store bokstaver, ingen blanke):
 |---|---|---|---|
 | `JARVIS_CLASS_C_PIPELINE` | `off`, `observe`, `enforce` (store/små og blanke tillatt) | `off` | **nytt:** api og worker stopper (`jarvis_class_c_pipeline_invalid`) |
 | `JARVIS_TOOL_REQUEST_DIGEST` | `off`, `observe`, `enforce` (store/små, blanke) | `off` | stopper (uendret) |
-| `JARVIS_TOOL_LEDGER_RECONCILE` | `off`, `on` (store/små, blanke) | `off` | stopper (uendret) |
+| `JARVIS_TOOL_LEDGER_RECONCILE` | `off`, `on` (store/små, blanke) | `off` | api stopper (uendret); **nytt:** worker stopper også |
 | `JARVIS_MC_COMPANY_LOCK`, `_DEVICE_TRUST`, `_AUTHORITY_V2`, `_VAULT_V2`, `_CONNECTIONS` | `off`, `observe`, `enforce` (eksakt) | `off` | stopper (uendret) |
 | `JARVIS_MC_RECOVERY` | `off`, `on` (eksakt) | `off` | stopper (uendret) |
 | `JARVIS_MC_SECEVENTS` (kun api) | `true`, `false` (eksakt) | av | stopper (uendret) |
+
+**Nytt:** en ukjent verdi stopper også der ingen egen leser kjører: api uten database (helse-modus) og worker (ledger-
+avstemmingen) med `guard_mode_invalid: <navn>`, og `migrate` (`JARVIS_MC_VAULT_V2`/`_CONNECTIONS`) før database og
+migreringer.
 
 ## 4. Brytere som bevisst IKKE stopper oppstarten
 
@@ -48,11 +56,12 @@ Kun nøyaktig disse stavemåtene (ingen store bokstaver, ingen blanke):
   skrivefeil beholder vernet.
 - Lempelser av et vern (`JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK`, `JARVIS_GITHUB_ALLOW_OTHER_REPOS`,
   `JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE`, `JARVIS_VISION_ALLOW_TAILSCALE`, `JARVIS_VOICE_ALLOW_TEST_ADAPTERS`,
-  `JARVIS_BUDGET_APPROVED`, `JARVIS_EV_PREAPPROVED_FAILOVER`): kun den eksakte verdien lemper, så en skrivefeil gir
-  strengere oppførsel.
+  `JARVIS_BUDGET_APPROVED`, `JARVIS_EV_PREAPPROVED_FAILOVER`): kun den avtalte sannverdien (`on`/`true`) lemper, så en
+  skrivefeil gir strengere oppførsel. Lempelsene vises i oversikten (§5; unntatt voice-adapteren).
 - `JARVIS_MEMORY_RESENSITIZE`: ukjent verdi = `report` (standard). Minnetekst klassifiseres uansett ved bruk (D-451).
 - `JARVIS_POLICY_AUDIT_SINK`: kun journal, ingen håndheving (ukjent verdi meldes i loggen).
 - Funksjonsflagg (kontrollsentre, OIDC, vision, personlig/situasjon/kommunikasjon m.fl.): ukjent verdi = funksjonen er AV.
+  Unntak: `JARVIS_PERSONAL_HOME_CRITICAL` (§2).
 
 ## 5. Se hva som faktisk gjelder
 
@@ -60,13 +69,14 @@ Kun nøyaktig disse stavemåtene (ingen store bokstaver, ingen blanke):
   `{"msg":"guard_switch_modes","process":"api"|"worker"|"migrate","modes":{"<bryter>":"<effektiv modus>"}}`.
 - `GET /infra/status` har feltet `guard_switches` (kun eier) med samme innhold for api-prosessen. Kun navn og modus
   (`on`, `off`, `observe`, `enforce`, `db`, `inactive`, `production`, `not_production`), aldri verdier.
-  `invalid` skal ikke forekomme i en prosess som kjører.
+  En rad som leses `invalid` stopper prosessen (api også uten database, worker og migrate), så den ses bare i
+  oppstartslinjen til en prosess som avslutter.
 
 ## 6. Eierens steg på NAS (NOT VERIFIED)
 
 1. **Før oppgradering:** sjekk `.env`. En stavemåte som før ble ignorert stopper nå oppstarten (f.eks. `=off` på en
    `true`-bryter, `=true` på en `on`-bryter, `ON`, `True`):
-   `grep -E '^JARVIS_(MC_MEMBERSHIP_V2|MC_ORG_SESSIONS|PLATFORM_VAULT|LOCAL_MODEL_URL_GUARD|RESTRICTED_CONTEXT_GUARD|MEMORY_AUTO_APPROVE|MIGRATE_PLAN_ONLY|CLASS_C_PIPELINE)=' .env`
+   `grep -E '^JARVIS_(MC_MEMBERSHIP_V2|MC_ORG_SESSIONS|PLATFORM_VAULT|LOCAL_MODEL_URL_GUARD|RESTRICTED_CONTEXT_GUARD|MEMORY_AUTO_APPROVE|MIGRATE_PLAN_ONLY|CLASS_C_PIPELINE|PERSONAL_HOME_CRITICAL)=' .env`
 2. Sett `JARVIS_ENV=prod` (se §8).
 3. `docker compose --env-file .env -f infra/local/docker-compose.yml up -d --build`, les `guard_switch_modes` i
    loggen til api, worker og migrate, og se `guard_switches` i `/infra/status`.
@@ -97,7 +107,9 @@ målt på NAS) at containeren ser Docker-broens gateway som peer. Da deler alle 
 autentiseringsrute og 600/min totalt). Det feiler lukket (ingen omgåelse), men én klient kan stenge andre ute.
 Grensen per enhet (120/min) påvirkes ikke.
 
-**Mål på NAS** mens en klient på et annet nett kaller api-et: `docker compose exec api ss -tn` og se peer-adressen.
+**Mål på NAS (NOT VERIFIED)** mens en klient på et annet nett kaller api-et (gjenta kallet; en kort forespørsel
+forsvinner raskt): `docker compose --env-file .env -f infra/local/docker-compose.yml exec api netstat -tn` og se
+peer-adressen («Foreign Address»). api-imaget er `node:22-alpine`: `ss` finnes ikke, `netstat` kommer fra BusyBox.
 **Hva eieren må sette:** ingenting finnes å sette i dag; ingen miljøvariabel styrer hvem som er betrodd proxy.
 Bekrefter målingen en felles bøtte, trengs en kodeendring (en liste over betrodde proxyer) eller en proxy i api-ets
 eget nettnavnerom (ikke testet).
