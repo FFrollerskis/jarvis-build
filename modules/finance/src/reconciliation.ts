@@ -280,12 +280,12 @@ export function detectIntentFindings(rows: readonly IntentRow[], options: Detect
         expected: { outcome: "confirmed_or_rejected_by_provider" }, observed: { state: r.state, flagged: flaggedUnknown, reservation_stale: staleReservation }
       });
     }
-    // WP-FINFIX1: leverandøren har meldt noe etter at raden ble lukket lokalt (flagget settes av webhook-innhentingen; tilstanden røres aldri).
+    // WP-FINFIX1: en avbrutt rad med leverandørkonflikt (flagget settes av webhook-innhentingen og av capture-/avbrytelsesstiene; tilstanden røres aldri).
     if (r.state === "cancelled" && r.anomaly_flags.includes("PROVIDER_STATE_CONFLICT")) {
       drafts.push({
         ...base, kind: "closed_intent_provider_activity", severity: "critical",
-        summary: `Intensjon ${r.payment_intent_id} (${money} via ${r.provider}) er lukket lokalt, men leverandøren har siden meldt aktivitet - sjekk hos leverandøren`,
-        expected: { provider_activity: "none_after_local_close" }, observed: { state: r.state, flagged: true }
+        summary: `Intensjon ${r.payment_intent_id} (${money} via ${r.provider}) er avbrutt i Jarvis, men leverandøren har meldt noe som ikke stemmer med det - sjekk hos leverandøren`,
+        expected: { provider_activity: "consistent_with_cancel" }, observed: { state: r.state, flagged: true }
       });
     }
     if (r.state === "settled" && r.reconciliation_state === "unreconciled" && r.settled_age_days !== null && r.settled_age_days >= options.settledUnreconciledDays) {

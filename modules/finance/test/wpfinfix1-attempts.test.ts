@@ -500,7 +500,11 @@ describe("en lukket rad med ukjent utfall står som funn i avstemmingen til utfa
       provider_reported_amount_ore: null, provider_reported_currency: null, reconciliation_state: "unreconciled", anomaly_flags: ["PROVIDER_STATE_CONFLICT"],
       submitted_age_ms: null, settled_age_days: null, ...over
     });
-    expect(detectIntentFindings([row({})]).map((d) => [d.kind, d.severity])).toEqual([["closed_intent_provider_activity", "critical"]]);
+    const drafts = detectIntentFindings([row({})]);
+    expect(drafts.map((d) => [d.kind, d.severity, d.expected, d.observed])).toEqual([
+      ["closed_intent_provider_activity", "critical", { provider_activity: "consistent_with_cancel" }, { state: "cancelled", flagged: true }]
+    ]);
+    expect(drafts[0]!.summary).toContain("avbrutt i Jarvis");
     expect(detectIntentFindings([row({ state: "settled", provider_ref: "ref-fixture" }), row({ anomaly_flags: [] })])).toEqual([]);
   });
 });

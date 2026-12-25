@@ -127,7 +127,7 @@ Daglig kl. 5 (etter leverandørsynkene, før open-loop-sveipet). **Observasjon +
 | `provider_amount_mismatch` / `provider_currency_mismatch` | critical | Leverandøren oppgir et annet beløp/en annen valuta enn intensjonen |
 | `provider_ref_missing` | critical | `provider_acknowledged`/`settled` uten leverandør-ID |
 | `submit_outcome_unknown` | critical | Innsending med ukjent utfall (flagg eller reservasjon eldre enn leasen), også etter lokal lukking - se §4 |
-| `closed_intent_provider_activity` | critical | Leverandøren har meldt aktivitet etter at intensjonen ble lukket lokalt (tilstanden er ikke endret) |
+| `closed_intent_provider_activity` | critical | Leverandøren har meldt noe som ikke stemmer med en avbrutt intensjon (tilstanden er ikke endret) |
 | `over_refunded` / `over_captured` | critical | Aktive refusjoner/captures overstiger betalingen |
 | `possible_duplicate_payment` | warning | To sendte intensjoner mot samme leverandør/beløp/valuta innen 24 t |
 | `webhook_rejected` / `webhook_unprocessed` | warning | Avvist (permanent ugyldig) eller hengende leverandørhendelse |
