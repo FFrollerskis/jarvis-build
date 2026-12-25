@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
-import type { MemorySpace } from "@jarvis/contracts";
+import { financeOrgActionClass, type MemorySpace } from "@jarvis/contracts";
 import type { SubmitChildCheck, SubmitIntentCheck } from "@jarvis/tool-gateway";
 import { buildSubmitChildCheck, buildSubmitIntentCheck, lockAndFindUnacknowledgedDuplicate } from "./class-d-checks.ts";
+import { FinanceOrgBudgetDeniedError, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
+import type { BudgetJudgement } from "./org-budget.ts";
 import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
 import { fikenPostingDescription } from "./reconciliation.ts";
@@ -278,7 +280,7 @@ async function withTenantContext<T>(pool: pg.Pool, tenantId: string, fn: (client
 /** D-392: resultat av fase 1 i `submitPaymentIntent` - hva som skal skje UTENFOR transaksjonen. */
 type SubmitPlan =
   | { kind: "noop"; intent: PaymentIntent }
-  | { kind: "blocked"; error: FinanceKillSwitchActiveError }
+  | { kind: "blocked"; error: FinanceKillSwitchActiveError | FinanceOrgBudgetDeniedError }
   | { kind: "call"; idempotentAtProvider: boolean; run: () => Promise<(client: pg.PoolClient) => Promise<PaymentIntent>> };
 
 async function readForUpdate(client: pg.PoolClient, tenantId: string, paymentIntentId: string, forUpdate: boolean): Promise<PaymentIntent | null> {
@@ -326,11 +328,15 @@ const SUCCEEDED_AFTER_LOCAL_FAILED = "provider_succeeded_after_local_failed";
  */
 export interface SubmitPaymentIntentOptions {
   duplicateGuard?: { confirmedDuplicateOf: readonly string[] };
+  /** WP-MC10: person, sesjon og enhet fra den betrodde identiteten, kun til org-budsjettets revisjonsrad (CLAUDE.md regel 4). Uten dem står aktøren fra `actorPersonId`, ellers `system`. */
+  correlation?: { personId?: string; sessionId?: string; deviceId?: string };
 }
 
 export interface FinanceServiceOptions {
   /** Overstyrer lease/idempotensvindu (kun tester og drift-tuning) - standard i `submit-guard.ts`. */
   submitTiming?: Partial<SubmitTiming>;
+  /** WP-MC10: org-budsjettets port. Ikke satt = `JARVIS_MC_FINANCE_ORG` AV (ingen ny spørring, blokk, lås, revisjon eller signal). Settes av oppstartskoblingen, ALDRI pr kall: gjelder ALLE kallere. */
+  orgFinance?: FinanceOrgPort;
 }
 
 /** WP-F1: credentials forhåndshentet UTENFOR radlåsen for leverandøren til én intensjon (kun feltet for riktig provider er fylt). */
@@ -378,9 +384,11 @@ export class FinanceService {
     options: FinanceServiceOptions = {}
   ) {
     this.submitTiming = { ...DEFAULT_SUBMIT_TIMING, ...options.submitTiming };
+    this.orgFinance = options.orgFinance;
   }
 
   private readonly submitTiming: SubmitTiming;
+  private readonly orgFinance: FinanceOrgPort | undefined;
 
   private validateCreateInput(input: CreatePaymentIntentInput): void {
     if (!Number.isInteger(input.amount_ore) || input.amount_ore <= 0) throw new InvalidAmountError(input.amount_ore);
@@ -492,7 +500,15 @@ export class FinanceService {
    * `finance.submit_payment_intent`. Ingen skriving, ingen leverandørkall, ingen credential; redigert (maskerte leverandørreferanser) - se `class-d-checks.ts`.
    */
   async checkSubmitPaymentIntent(tenantId: string, memorySpace: MemorySpace, paymentIntentId: string): Promise<SubmitIntentCheck | null> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => buildSubmitIntentCheck(client, tenantId, paymentIntentId, this.submitTiming));
+    const org = this.orgFinance;
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const check = await buildSubmitIntentCheck(client, tenantId, paymentIntentId, this.submitTiming);
+      if (check === null || org === undefined) return check;
+      // WP-MC10: ikke-autoritativ kopi, kun for intensjoner som faktisk kan sendes (aldri i readbacken etter en vellykket innsending).
+      const intent = check.payment_intent;
+      if (intent.state !== "draft" && !(intent.state === "submitted" && !intent.provider_ref)) return check;
+      return { ...check, checks: { ...check.checks, org_finance: await preflightOrgBudget(client, org, tenantId, intent) } };
+    });
   }
 
   /** WP-F1: samme som over for `finance_stripe.submit_refund` (refusjonen + modell-betalingen + summen av øvrige aktive refusjoner). */
@@ -539,7 +555,10 @@ export class FinanceService {
     // Idempotency-Key hos leverandøren), Fiken/Neonomics krever eieravstemming - ALDRI en blind ny økonomisk handling.
     // WP-F1 / JARVIS-019: credential-oppslaget (kan være et nettverkskall mot Infisical) skjer FØR transaksjonen med `FOR UPDATE`-låsen åpnes - aldri under en radlås.
     const prefetched = await this.prefetchCredentialsFor(tenantId, memorySpace, paymentIntentId, credentialsProvider);
-    const outcome = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client): Promise<SubmitPlan> => {
+    const org = this.orgFinance;
+    const judgements: BudgetJudgement[] = [];
+    const subject = orgBudgetSubject(tenantId, paymentIntentId, actorPersonId, options.correlation);
+    const outcome = await reportingOrgBudget(org, judgements, subject, () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client): Promise<SubmitPlan> => {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
       // Leverandøren kan ikke ha endret seg siden forhåndslesingen (provider settes ved opprettelse); hvis noe likevel skurrer er credentialen vi har ikke for denne.
@@ -619,6 +638,14 @@ export class FinanceService {
       if (options.duplicateGuard) {
         const duplicateOf = await lockAndFindUnacknowledgedDuplicate(client, tenantId, current, options.duplicateGuard.confirmedDuplicateOf);
         if (duplicateOf !== null) throw new PossibleDuplicatePaymentError(paymentIntentId, duplicateOf);
+      }
+
+      // WP-MC10 (del a): org-budsjettet, AUTORITATIVT og for ALLE kallere, FØR noe leverandørkall (også ved gjenopptakelse: egen rad er holdt utenfor summen, så en retry nektes aldri av sitt eget beløp). Alltid etter duplikatlåsen
+      // (fast låserekkefølge). Et avslag committer en urørt intensjon og kastes etterpå; revisjonen skrives når transaksjonen er ferdig.
+      if (org !== undefined && financeOrgActionClass("finance", "submit_payment_intent") === "spend") {
+        const judged = await reserveAgainstOrgBudget(client, tenantId, current);
+        judgements.push(judged);
+        if (judged.kind === "deny" && org.mode === "enforce") return { kind: "blocked", error: new FinanceOrgBudgetDeniedError(judged.refusal.code) };
       }
 
       if (current.provider === "stripe") {
@@ -836,7 +863,7 @@ export class FinanceService {
         });
         return updated;
       });
-    });
+    }));
     if (outcome.kind === "blocked") throw outcome.error;
     if (outcome.kind === "noop") return outcome.intent;
     return this.runSubmitPlan(tenantId, memorySpace, paymentIntentId, outcome);
