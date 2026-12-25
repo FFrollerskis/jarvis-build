@@ -137,14 +137,28 @@ describe("C: ingen produksjonskode overstyrer eller fjerner modellen på et nøs
 });
 
 describe("D: hvem kan nå finansmodulens kjøretid uten om ToolGateway-låsen", () => {
-  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen og Finans-senteret importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
+  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen, Finans-senteret og org-budsjettets oppstartskobling og eier-CLI importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
     expect(countBy(/import\s+(?!type\b)[^;]*?from\s+"@jarvis\/finance"/gs)).toEqual({
       "apps/api/src/control-center/finance.ts": 1,
+      // WP-MC10: eier-CLI-en (egen prosess via `migrate`, ingen modell) og oppstartskoblingen (kun komposisjonsroten) - hva de får importere er låst i testen under
+      "apps/api/src/finance-budget-cli.ts": 1,
+      "apps/api/src/finance-org-wiring.ts": 1,
       "apps/api/src/main.ts": 1,
       "apps/api/src/personal-wiring.ts": 1,
       "apps/api/src/server.ts": 1,
       "apps/api/src/worker-main.ts": 1
     });
+  });
+
+  it("WP-MC10: org-budsjettets CLI og kobling importerer kun budsjettets admin-, revisjons- og probefunksjoner (ingen tjeneste eller transport som kan utføre en pengehandling), og brukes kun av sine inngangspunkter", () => {
+    const names = (rel: string): string[] =>
+      [...code(read(rel)).matchAll(/import\s+(?!type\b)\{([^}]*)\}\s*from\s*"@jarvis\/finance"/g)]
+        .flatMap((m) => (m[1] as string).split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("type ")))
+        .sort();
+    expect(names("apps/api/src/finance-budget-cli.ts")).toEqual(["financeBudgetTenantExists", "listFinanceBudgets", "publishFinanceBudgetVersion"]);
+    expect(names("apps/api/src/finance-org-wiring.ts")).toEqual(["PgFinanceOrgAuditSink", "probeFinanceBudgetSchema"]);
+    expect(Object.keys(countBy(/from\s+"\.\/finance-budget-cli\.ts"/g))).toEqual(["apps/api/src/finance-budget-main.ts"]);
+    expect(Object.keys(countBy(/from\s+"\.\/finance-org-wiring\.ts"/g)).sort()).toEqual(["apps/api/src/main.ts", "apps/api/src/worker-main.ts"]);
   });
 
   it("ingen annen modul under `modules/*/src` (utenom finans-modulen selv) importerer `@jarvis/finance` som verdi: executive/business/situations/growth/... går KUN via ToolGateway", () => {
