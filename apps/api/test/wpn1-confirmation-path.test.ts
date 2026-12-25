@@ -20,7 +20,7 @@ import { ChatJobs, JOB_DELIVERY_TAINT_SOURCE, TasksDelegateTransport, tasksDeleg
 /** WP-SECFIX5 (P1): en levering lagres ALLTID med taint-opsjonen (jobbresultatet er data); `restricted` kommer i tillegg kun fra en låst start med vakten på. */
 const DELIVERY = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 import { ConversationEngine } from "../src/conversation.ts";
-import { RestrictedTurnMarker, confirmationRestrictsOrigin, createDeliverySaver, withholdsRestrictedJobFromCloud } from "../src/restricted-context-guard.ts";
+import { RestrictedTurnMarker, confirmationRestrictsOrigin, createDeliverySaver } from "../src/restricted-context-guard.ts";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 
 /**
@@ -66,16 +66,16 @@ beforeEach(async () => { for (;;) { const t = await queue.claimNext("w-drain", 3
 
 const silence = () => { const a = vi.spyOn(console, "log").mockImplementation(() => undefined); const b = vi.spyOn(console, "error").mockImplementation(() => undefined); return () => { a.mockRestore(); b.mockRestore(); }; };
 
-/** Ekte kjede (ekte `TaskService.submit` med ekte PolicyGateway, kø og kontraktsskjema), med lagringsspor for leveringene. `guardEnabled` = om main.ts kobler predikatet og leveringsfabrikken med vakten på. */
-function realChain(guardEnabled: boolean) {
+/** Ekte kjede (ekte `TaskService.submit` med ekte PolicyGateway, kø og kontraktsskjema), med lagringsspor for leveringene - koblet som main.ts (WP-SECFIX13: verken transporten eller leveringsfabrikken avhenger av begrenset-vakten). */
+function realChain() {
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(app), killSwitch: new KillSwitch(), authority: { owner_person_id: "p-1", owner_tenants: [T] } });
   const taskService = new TaskService(app, queue, policy, {});
   const saved: Array<{ argc: number; opts: unknown }> = [];
   const store = new MessageStore(app);
   const spy = { save: (...args: Parameters<MessageStore["save"]>) => { saved.push({ argc: args.length, opts: args[3] }); return store.save(...args); } } as Pick<MessageStore, "save">;
-  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy, guardEnabled) });
+  const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(spy) });
   const gateway = new ToolGateway(app, policy, { name: "test", async get() { return "secret"; } });
-  for (const tool of tasksDelegateToolDefinitions(guardEnabled ? new TasksDelegateTransport(taskService, jobs, withholdsRestrictedJobFromCloud) : new TasksDelegateTransport(taskService, jobs))) gateway.register(tool);
+  for (const tool of tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, jobs))) gateway.register(tool);
   return { gateway, jobs, saved };
 }
 
@@ -84,7 +84,8 @@ const rows = async (s: string) => (await admin.query("SELECT role, content, rest
 const card = async (confirmationId: string) => (await admin.query("SELECT status, taint_reasons, summary FROM action_confirmations WHERE confirmation_id = $1", [confirmationId])).rows[0] as { status: string; taint_reasons: string[]; summary: { taint_reasons: string[] } };
 
 /** Kortets fingeravtrykk er (verktøy, handling, parametere, tenant, person, enhet) - IKKE økten: hver test bruker egne parametere, så et kort fra en annen test aldri gjenbrukes. */
-const request = (tag: string) => ({ title: `Ukesoppsummering ${tag}`, prompt: `Oppsummer det jeg har skrevet om lønnen min den siste uken (${tag})` });
+// Prompten er med vilje uten helse-/økonomiord, så det bare er opphavsmerket (restricted_origin) som begrenser jobben (WP-SECFIX13 klassifiserer også kontrakten).
+const request = (tag: string) => ({ title: `Ukesoppsummering ${tag}`, prompt: `Oppsummer det jeg har skrevet om avtalen den siste uken (${tag})` });
 const REQUEST = request("route");
 
 /** Et turbilde bygget som motoren gjør det: `RestrictedTurnMarker.attachTurn` + `lock` setter `restricted` på turbildet (kun med vakten på). `tainted` = lokal modell leste ubetrodd innhold i turen (e-post/GitHub/jobbstatus). */
@@ -159,7 +160,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
   it("kortet bærer `restricted_turn`; godkjenning via HTTP gir kontrakt med restricted_origin=true, levering lagret restricted=true (4 argumenter), og neste skytur sender IKKE leveringen", async () => {
     const restore = silence();
     try {
-      const { gateway, jobs, saved } = realChain(true);
+      const { gateway, jobs, saved } = realChain();
       const turn = await turnFor("s-http", { locked: true, tainted: true });
       const { result, confirmations, output } = await proposeDelegation(gateway, "s-http", turn, "a1");
       expect(result.success).toBe(false);
@@ -199,7 +200,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
   it("kontroll: en TAINTED men IKKE låst tur gir et kort uten `restricted_turn`; etter godkjenning har kontrakten ingen restricted_origin og leveringen lagres uten restricted-merke (kun taint-opsjonen, SECFIX5 P1)", async () => {
     const restore = silence();
     try {
-      const { gateway, jobs, saved } = realChain(true);
+      const { gateway, jobs, saved } = realChain();
       const turn = await turnFor("s-plain", { locked: false, tainted: true });
       const { output, confirmations } = await proposeDelegation(gateway, "s-plain", turn, "a2");
       expect(output.confirmation_required).toBe(true);
@@ -219,7 +220,7 @@ describe("A: ekte kjede + EKTE `/confirmations`-rute - en delegering fra en LÅS
   it("avvisning utfører aldri noe og lager ingen kontrakt, også for et kort med `restricted_turn`", async () => {
     const restore = silence();
     try {
-      const { gateway } = realChain(true);
+      const { gateway } = realChain();
       const turn = await turnFor("s-other", { locked: true, tainted: true });
       const { output, confirmations } = await proposeDelegation(gateway, "s-other", turn, "a3");
       const response = await withRoute({ gateway, confirmations, session: "s-other" }, (post) => post(output.confirmation_id!, "reject"));
@@ -290,7 +291,7 @@ describe("B: `/confirmations` sin kallform mot gatewayen - `restrictedOrigin` KU
   });
 });
 
-describe("C: grunnen er en nøytral intern kode, og uten låst tur (flagg AV: `turn.restricted` settes aldri) er kortets grunner NØYAKTIG som før N1", () => {
+describe("C: grunnen er en nøytral intern kode, og uten begrenset tur (verken lås eller minnegulv) er kortets grunner NØYAKTIG som før N1", () => {
   it("`restricted_turn` er en kort, nøytral kode (ingen tall, ingen leverandørnavn, ingen innhold)", () => {
     expect(RESTRICTED_TURN_REASON).toBe("restricted_turn");
     expect(/\d/.test(RESTRICTED_TURN_REASON)).toBe(false);
@@ -300,7 +301,7 @@ describe("C: grunnen er en nøytral intern kode, og uten låst tur (flagg AV: `t
   it("flagg AV (turbildet har aldri `restricted`): kortet har kun de eksisterende grunnene; et identisk kall fra en senere LÅST tur gjenbruker det ventende kortet uten å endre grunnene (fingeravtrykket inkluderer ikke grunnene)", async () => {
     const restore = silence();
     try {
-      const { gateway } = realChain(false);
+      const { gateway } = realChain();
       const off = await turnFor("s-off", { locked: false, tainted: true });
       const first = await proposeDelegation(gateway, "s-off", off, "c2");
       const before = await card(first.output.confirmation_id!);
@@ -312,6 +313,25 @@ describe("C: grunnen er en nøytral intern kode, og uten låst tur (flagg AV: `t
       expect(again.output.confirmation_id).toBe(first.output.confirmation_id);
       expect(again.output.status).toBe("confirmation_pending");
       expect((await card(first.output.confirmation_id!)).taint_reasons).toEqual(["untrusted_output:tasks.get_task_status"]);
+    } finally { restore(); }
+  });
+
+  it("WP-SECFIX13: flagg AV - en tur med minnegulv (ingen lås) gir kortet `restricted_turn`, og godkjenningen gir en jobb med restricted_origin og en begrenset levering", async () => {
+    const restore = silence();
+    try {
+      const { gateway, jobs, saved } = realChain();
+      const turn = createTurnContext("web_chat", "x");
+      turn.memory_floor = "special";
+      turn.taint.mark("untrusted_output:tasks.get_task_status");
+      const { output, confirmations } = await proposeDelegation(gateway, "s-act", turn, "c3");
+      expect((await card(output.confirmation_id!)).taint_reasons).toEqual(["untrusted_output:tasks.get_task_status", RESTRICTED_TURN_REASON]);
+      const response = await withRoute({ gateway, confirmations, session: "s-act" }, (post) => post(output.confirmation_id!));
+      expect(response.status).toBe(200);
+      const contracts = await contractRows("s-act");
+      expect(contracts.map((c) => c.contract.input.data["restricted_origin"])).toEqual([true]);
+      await completeJob(contracts[0]!.task_id);
+      expect(await jobs.sweepDeliveries(identity("s-act"))).toBe(1);
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
     } finally { restore(); }
   });
 
@@ -338,7 +358,7 @@ describe("D: kildevakt - server.ts er det TREDJE stedet som setter `restrictedOr
     expect(server).toContain("...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})");
     expect(server).toContain('import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";');
     const mesh = readFileSync(fileURLToPath(new URL("../../../modules/tool-gateway/src/mesh-bridge.ts", import.meta.url)), "utf8");
-    expect(mesh).toContain("...(turn?.restricted === true ? [RESTRICTED_TURN_REASON] : [])");
+    expect(mesh).toContain('...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : [])');
     expect(mesh).toContain('export const RESTRICTED_TURN_REASON = "restricted_turn";');
     const store = readFileSync(fileURLToPath(new URL("../../../modules/core/src/services/confirmation-store.ts", import.meta.url)), "utf8");
     expect(store).toContain("taint_reasons: Array.isArray(row.taint_reasons) ? row.taint_reasons : []");

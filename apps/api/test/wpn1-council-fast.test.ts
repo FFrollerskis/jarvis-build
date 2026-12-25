@@ -110,9 +110,9 @@ describe("B: hurtigbane - bakgrunnsjobb: låst rute merkes FØR jobben startes",
     expect(r.events).toEqual(["save:user", "mark", "delegate", "save:assistant:restricted"]);
     expect(r.rows).toEqual([["user", true], ["assistant", true]]);
   });
-  it("C09 flagg AV: samme jobbavgjørelse uten `restricted`, ingen merking (alternativene til run() er NØYAKTIG { cloudAllowed })", async () => {
+  it("C09 flagg AV (WP-SECFIX13): jobben får `restricted` (uleselig avgjørelse, fail-closed), men ingen rader merkes", async () => {
     const r = await fast({ guard: false, historyThrows: true });
-    expect(r.delegate).toEqual([{ cloudAllowed: false }]);
+    expect(r.delegate).toEqual([{ cloudAllowed: false, restricted: true }]);
     expect(r.events).toEqual(["save:user", "delegate", "save:assistant"]);
   });
   it("C11: låst rute (merkede rader i historikken uten trygg variant) og jobben startet IKKE: svaret merkes likevel", async () => {

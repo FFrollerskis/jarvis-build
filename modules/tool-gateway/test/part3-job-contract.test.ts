@@ -20,18 +20,19 @@ describe("jobContractAllows", () => {
 const MESH_TOOLS = curatedReadOnlyMeshTools();
 describe("filterMeshToolsForJob", () => {
   const granted = SURFACE_TOOL_GRANTS.background.map((g) => `${g.tool_id}.${g.action}`);
+  const spaces = ["personal"];
   it("tom allowed_tools gir tom skjemaliste", () => {
-    expect(filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: [] })).toEqual([]);
+    expect(filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: [], allowed_memory_spaces: spaces })).toEqual([]);
   });
   it("skjemalisten er aldri større enn bakgrunnsflaten, selv om kontrakten ber om alt", () => {
     const everything = [...new Set(MESH_TOOLS.map((m) => m.tool_id))];
-    const result = filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: everything });
+    const result = filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: everything, allowed_memory_spaces: spaces });
     for (const m of result) expect(granted).toContain(`${m.tool_id}.${m.action}`);
     expect(result.length).toBeLessThanOrEqual(granted.length);
   });
   it("tool_id.action begrenser til nøyaktig den handlingen", () => {
     const first = granted[0]!;
-    const result = filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: [first] });
+    const result = filterMeshToolsForJob(MESH_TOOLS, { allowed_tools: [first], allowed_memory_spaces: spaces });
     expect(result.map((m) => `${m.tool_id}.${m.action}`).every((k) => k === first)).toBe(true);
   });
 });
@@ -42,8 +43,8 @@ describe("jobIdentityFor", () => {
     const id = jobIdentityFor(base, { owner_person_id: "person-a", tenant_id: "tenant-a", task_id: "t1", allowed_memory_spaces: ["business", "health"] });
     expect(id).toMatchObject({ person_id: "person-a", tenant_id: "tenant-a", memory_space_id: "business", session_id: "job:t1", device_id: "d" });
   });
-  it("ukjent/manglende memory space faller til project (aldri personal)", () => {
-    expect(jobIdentityFor(base, { owner_person_id: "p", tenant_id: "t", task_id: "t2", allowed_memory_spaces: [] }).memory_space_id).toBe("project");
-    expect(jobIdentityFor(base, { owner_person_id: "p", tenant_id: "t", task_id: "t3", allowed_memory_spaces: ["bogus"] }).memory_space_id).toBe("project");
+  it("ukjent/manglende memory space gir guest (bare fordi identiteten må ha et rom; minneverktøyene er da stengt) - aldri personal eller project", () => {
+    expect(jobIdentityFor(base, { owner_person_id: "p", tenant_id: "t", task_id: "t2", allowed_memory_spaces: [] }).memory_space_id).toBe("guest");
+    expect(jobIdentityFor(base, { owner_person_id: "p", tenant_id: "t", task_id: "t3", allowed_memory_spaces: ["bogus"] }).memory_space_id).toBe("guest");
   });
 });
