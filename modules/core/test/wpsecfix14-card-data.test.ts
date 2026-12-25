@@ -207,6 +207,36 @@ describe("flere skrivemåter for merkede tillegg ved et kort", () => {
   });
 });
 
+describe("kolonnerekker etter nummeret", () => {
+  const Y = ["20", "29"].join("");
+  const q = (parts: readonly string[], sep: string): string => parts.map((part) => `"${part}"`).join(sep);
+
+  it.each([
+    [`${SOLID},${CVV},11,29`, [CVV, ",11,", ",29"]],
+    [`${SOLID},${CVV},11,${Y}`, [CVV, ",11,", Y]],
+    [`${SOLID};${CVV};11;29;Ola Nordmann`, [CVV, ";11;", ";29;"]],
+    [`${CARD}:11:29:${CVV}`, [CVV, ":11:", ":29:"]],
+    [`${SOLID}:${CVV4}:1:29`, [CVV4, ":1:", ":29"]],
+    [q([SOLID, "11", "29", CVV], ","), [CVV, `"11"`, `"29"`]],
+    [q([SOLID, CVV, "11", "29"], ","), [CVV, `"11"`, `"29"`]],
+    [q([CARD, "11", Y, CVV], ";"), [CVV, `"11"`, Y]],
+    [`${SOLID}|${CVV}|11|29|100`, [CVV, "|11|", "|29|"]],
+    [`${SOLID}\t${CVV}\t11\t29`, [CVV, "\t11\t", "\t29"]],
+    [`${CARD}\n11,29,${CVV}`, [CVV, "11,29"]]
+  ])("%s", (text, parts) => {
+    gone(text, ...parts);
+  });
+
+  it("navnet og beløpet bak står", () => {
+    const out = scanForSecrets(`${SOLID},${CVV},11,29,Ola Nordmann,450`).text;
+    expect(out).toContain(",Ola Nordmann,450");
+  });
+
+  it.each([`${SOLID},100,13,29`, `${SOLID} og 100,11,29`])("ikke en kolonnerekke: %s", (text) => {
+    expect(scanForSecrets(text).text, text).toContain("100");
+  });
+});
+
 describe("flere kortlesninger av samme tall", () => {
   // Gruppene bak nummeret kan sammen med måneden også bestå kontrollsifferet. Utløp og kode skal redigeres likevel.
   const REPEATED = ["4444", "4444", "4444", "0008"].join(" ");

@@ -50,6 +50,12 @@ const LINE_BREAKS = /\n|\u2028|\u2029|\\n/g;
 const INVISIBLE = new RegExp(DROPPED.source, "gu");
 const VISIBLE_BREAKS = "\t\n\r\u0085";
 const ADJACENT = new RegExp(`(?:${NEAR_EXPIRY}|${NEAR_CVV})`, "iy");
+/** Eksportkolonner rett etter kortet: kode, måned og år (eller måned, år og kode) med samme skilletegn (`,` `;` `|` `:` eller tabulator), også med anførselstegn rundt hver verdi. Gruppe 3 og 7 er skilletegnet. */
+const COLUMNS = new RegExp(
+  `(?:(\\d{3,4})(["']? ?([,;|:\\t]) ?["']?)(${MONTH})["']? ?\\3 ?["']?((?:20)?[234]\\d)|(${MONTH})["']? ?([,;|:\\t]) ?["']?((?:20)?[234]\\d)["']? ?\\7 ?["']?(\\d{3,4}))${CONTINUES}`,
+  "diy"
+);
+const COLUMN_VALUES = [1, 4, 5, 6, 8, 9];
 /** Magnetstripeinnhold limt til nummeret (`=` eller `D` og utløp/kode/tilleggsdata, eller `^NAVN^` foran): alt etter skillet hører til kortet. */
 const TRACK = /(?:[=D]|\^[A-Z0-9 /.'-]{2,26}\^)(\d{7,60})/dy;
 /** Over et linjeskift tas feltet bare når linjen ikke har annet enn tall og skilletegn etter det. */
@@ -66,7 +72,7 @@ const CVV_LABEL =
 const FILLER =
   "(?:[ ._-]{0,2}(?:kode(?:n)?|code|nummer(?:et)?|number|tall(?:et)?|nr\\.?|dato(?:en)?|date))?(?:[ ]{0,3}\\([^()\\r\\n]{0,30}\\))?(?:[ ]+(?:din|ditt|mitt|min))?(?:[ ]+(?:for|på|of|on|til)(?:[ ]+(?:the|your|my|this))?[ ]+(?:card|kort(?:et)?))?";
 /** Skilletegnene mellom navnet og verdien (også `]`/`%5D` fra skjemakoding som `card[exp_month]=11`, tabell- og fet skrift og bokstavelige linjeskift), og eventuelt «er»/«is». */
-const CONNECTOR = "(?:%5[Dd]|\\])?(?:\\\\[nrt]|[ \\t\\r\\n\"'\\\\:=>.()\\[\\]{}|*_-]){0,8}(?:(?:er|is)[ \\t\\r\\n\"':=]{1,8})?";
+const CONNECTOR = "(?:%5[Dd]|\\])?(?:\\\\[nrt]|[ \\t\\r\\n\"'\\\\:=<>.()\\[\\]{}|*_-]){0,8}(?:(?:er|is)[ \\t\\r\\n\"':=]{1,8})?";
 const LABELLED = new RegExp(
   // Forhåndstesten på første bokstav holder søket billig på tekst uten merkelapper.
   `(?=[bcdefgkmpstuvy34])(?:(?<![a-zæøå])|(?<=%5b)|(?<=\\\\[nrt]))(?:(?<month>${MONTH_LABEL})|(?<year>${YEAR_LABEL})|(?<expiry>${EXPIRY_LABEL})|(?<cvv>${CVV_LABEL}))(?![a-zæøå])${FILLER}${CONNECTOR}`,
@@ -114,15 +120,18 @@ function adjacent(text: string, original: string, from: number, found: Range[], 
     const at = pos + gap.length;
     const lines = gap.match(LINE_BREAKS)?.length ?? 0;
     if (lines > 2 || seen[at] === 2 || (gap.length === 0 && /[\p{L}\p{N}]/u.test(original.charAt(at - 1)))) return;
+    COLUMNS.lastIndex = at;
+    const record = COLUMNS.exec(text);
     ADJACENT.lastIndex = at;
-    const match = ADJACENT.exec(text);
+    const match = record ?? ADJACENT.exec(text);
     if (match === null) return;
     const end = at + match[0].length;
     if (lines > 0) {
       LINE_REST.lastIndex = end;
       if (!LINE_REST.test(text)) return;
     }
-    found.push([at, end]);
+    if (record === null) found.push([at, end]);
+    else for (const group of COLUMN_VALUES) if (record.indices![group] !== undefined) found.push(record.indices![group] as Range);
     pos = end;
   }
 }
