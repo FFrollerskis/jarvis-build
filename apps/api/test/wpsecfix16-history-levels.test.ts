@@ -300,10 +300,10 @@ describe("A: svar bygget på en tilkoblet tjeneste holder nivået i senere turer
     });
   });
 
-  it("minneuttrekket av en senere tur får minst samme nivå", async () => {
+  it.each(CONNECTOR_CASES)("minneuttrekket av en senere tur får minst samme nivå (%s)", async (tool, ask) => {
     await quiet(async () => {
       const s = chat(await newSession());
-      await connectorTurn(s, CONNECTOR_CASES[0], "merke-1605");
+      await connectorTurn(s, [tool, ask], "merke-1605");
       await vi.waitFor(() => expect(s.ingests).toHaveLength(1));
       expect(s.ingests[0]!.opts.min_sensitivity).toBeUndefined();
       await s.say("jeg liker grønn te");
@@ -457,7 +457,7 @@ describe("B: andre kanaler får ikke med begrensede meldinger fra eierflatene", 
   it("en systemmerknad nederst i et svar gjør ikke svaret begrenset på en annen kanal", async () => {
     await quiet(async () => {
       const session = await newSession();
-      await new MessageStore(app).save(identityOf(session, "web"), "assistant", `Her er merke-1624.${localOnlyNote(["text:finance"])}`);
+      await new MessageStore(app).save(identityOf(session, "web"), "assistant", `Her er merke-1624.${localOnlyNote(["text:health"])}`);
       const turn = await chat(session).say("takk", { channel: "voice" });
       expect(seen(turn.calls)).toContain("merke-1624");
       expect(turn.calls[0]!.system).not.toContain(NOTE);
@@ -474,6 +474,21 @@ describe("B: andre kanaler får ikke med begrensede meldinger fra eierflatene", 
       const turn = await s.say("takk", { channel: "voice" });
       expect(seen(turn.calls)).not.toContain("merke-1626");
       expect(turn.calls[0]!.system).toContain(NOTE);
+    });
+  });
+
+  it("utelatte meldinger bak «ny samtale» låser heller ikke turen på en annen kanal; fra web uendret", async () => {
+    await quiet(async () => {
+      const after = async (channel: Channel): Promise<{ providers: string[]; routed: string }> => {
+        const s = chat(await newSession());
+        await s.say("jeg har fått diagnosen migrene", { reply: "Notert." });
+        await s.say("ny samtale");
+        s.local.up = false;
+        const turn = await s.say("takk", { channel });
+        return { providers: providersOf(turn.calls), routed: turn.routed };
+      };
+      expect(await after("voice")).toEqual({ providers: [FREE], routed: "model" });
+      expect(await after("web")).toEqual({ providers: [], routed: "blocked" });
     });
   });
 
