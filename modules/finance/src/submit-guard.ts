@@ -31,6 +31,8 @@ export interface SubmitAges {
   readonly submittedAgeMs: number | null;
   /** Alder på FØRSTE forsøk mot leverandøren; `null` = ikke registrert (eldre rad, opprettet før migrasjon 099) - se `classifyReservedSubmit`. */
   readonly firstAttemptAgeMs: number | null;
+  /** Raden bærer `SUBMIT_OUTCOME_UNKNOWN` (et tidligere forsøk er ubesvart). */
+  readonly priorUnknown?: boolean;
 }
 
 /**
@@ -52,9 +54,16 @@ export function classifyReservedSubmit(ages: SubmitAges, idempotentAtProvider: b
  * Hva skal skje med en NY innsending (rad i `draft`) som tidligere har vært forsøkt? Et forsøk som endte i ukjent utfall rulles tilbake til `draft`
  * for Stripe/Vipps, men beholder `first_submit_attempt_at` - utenfor idempotensvinduet kan et nytt forsøk opprette et NYTT objekt hos leverandøren.
  */
-export function classifyFreshSubmit(ages: Pick<SubmitAges, "firstAttemptAgeMs">, idempotentAtProvider: boolean, timing: SubmitTiming = DEFAULT_SUBMIT_TIMING): "ok" | "reconcile_required" {
-  if (ages.firstAttemptAgeMs === null || !idempotentAtProvider) return "ok";
+export function classifyFreshSubmit(ages: Pick<SubmitAges, "firstAttemptAgeMs" | "priorUnknown">, idempotentAtProvider: boolean, timing: SubmitTiming = DEFAULT_SUBMIT_TIMING): "ok" | "reconcile_required" {
+  if (!idempotentAtProvider) return "ok";
+  // WP-FINFIX1: flagg uten førstetidspunkt (en eldre rad) har ukjent alder, og ukjent alder leses aldri som «innenfor vinduet».
+  if (ages.firstAttemptAgeMs === null) return ages.priorUnknown === true ? "reconcile_required" : "ok";
   return ages.firstAttemptAgeMs >= timing.idempotencyWindowMs ? "reconcile_required" : "ok";
+}
+
+/** WP-FINFIX1: har raden et forsøk leverandøren ikke har besvart (reservert, registrert førstetidspunkt eller flagg)? Leses FØR reservasjonen. */
+export function hasUnresolvedAttempt(row: { state: string; first_submit_attempt_at: unknown; anomaly_flags: readonly string[] }): boolean {
+  return row.state === "submitted" || row.first_submit_attempt_at !== null || row.anomaly_flags.includes("SUBMIT_OUTCOME_UNKNOWN");
 }
 
 export type ProviderFailureClass = "not_executed" | "unknown";
@@ -97,6 +106,14 @@ export function classifyProviderFailure(err: unknown): ProviderFailureClass {
   return "unknown";
 }
 
+/**
+ * WP-FINFIX1: transportenes egne nye forsøk i SAMME kall. En senere entydig avvisning (429/4xx/ingen forbindelse) opphever aldri et tidligere forsøk uten entydig svar (5xx/408/409/brudd):
+ * kallet kastes da som det tidligere, ubesvarte forsøket.
+ */
+export function keepUnresolvedAttempt(earlier: unknown, latest: unknown): unknown {
+  return earlier !== undefined && classifyProviderFailure(latest) === "not_executed" ? earlier : latest;
+}
+
 /** Tabellene som har en reservasjonsfase (`submitted` før leverandørkallet) - hvitliste, aldri en streng fra utsiden i SQL. */
 export type SubmitTable = "payment_intents" | "stripe_refunds" | "vipps_captures" | "vipps_refunds";
 export const SUBMIT_TABLE_KEYS: Readonly<Record<SubmitTable, string>> = {
@@ -107,14 +124,16 @@ export const SUBMIT_TABLE_KEYS: Readonly<Record<SubmitTable, string>> = {
 export async function readSubmitAges(client: pg.PoolClient, table: SubmitTable, tenantId: string, id: string): Promise<SubmitAges> {
   const { rows } = await client.query(
     `SELECT (EXTRACT(EPOCH FROM (clock_timestamp() - submitted_at)) * 1000)::bigint AS submitted_age_ms,
-            (EXTRACT(EPOCH FROM (clock_timestamp() - first_submit_attempt_at)) * 1000)::bigint AS first_attempt_age_ms
+            (EXTRACT(EPOCH FROM (clock_timestamp() - first_submit_attempt_at)) * 1000)::bigint AS first_attempt_age_ms,
+            anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN' AS prior_unknown
        FROM ${table} WHERE tenant_id = $1 AND ${SUBMIT_TABLE_KEYS[table]} = $2`,
     [tenantId, id]
   );
-  const row = rows[0] as { submitted_age_ms: string | null; first_attempt_age_ms: string | null } | undefined;
+  const row = rows[0] as { submitted_age_ms: string | null; first_attempt_age_ms: string | null; prior_unknown: boolean } | undefined;
   return {
     submittedAgeMs: row?.submitted_age_ms == null ? null : Number(row.submitted_age_ms),
-    firstAttemptAgeMs: row?.first_attempt_age_ms == null ? null : Number(row.first_attempt_age_ms)
+    firstAttemptAgeMs: row?.first_attempt_age_ms == null ? null : Number(row.first_attempt_age_ms),
+    priorUnknown: row?.prior_unknown === true
   };
 }
 

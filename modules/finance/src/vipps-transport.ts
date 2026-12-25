@@ -80,6 +80,7 @@ import { clipRedacted } from "@jarvis/core";
 import { toOreInteger } from "./ore.ts";
 
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
+import { classifyProviderFailure, keepUnresolvedAttempt } from "./submit-guard.ts";
 import {
   ProviderResponseInvalidError, acknowledgedFrom, expectAccessToken, expectCurrency, expectId, expectMinorUnits, expectRecord, expectStatus, optionalRecord, optionalStatus, readJsonBody, type ResponseContext
 } from "./provider-response.ts";
@@ -238,28 +239,34 @@ export class VippsTransport implements VippsPaymentWriter {
 
   private async request(ctx: ResponseContext, method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<unknown> {
     let lastError: VippsApiError | null = null;
+    let unresolved: unknown; // WP-FINFIX1: et tidligere forsøk uten entydig svar (se `keepUnresolvedAttempt`); gjelder også en token-feil i et senere forsøk
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const accessToken = await this.getAccessToken();
-      const response = await financeFetch(`${this.baseUrl}${path}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          "Ocp-Apim-Subscription-Key": this.subscriptionKey,
-          "Merchant-Serial-Number": this.merchantSerialNumber,
-          "content-type": "application/json",
-          accept: "application/json",
-          ...(idempotencyKey !== undefined ? { "Idempotency-Key": idempotencyKey } : {})
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {})
-      });
-      if (response.ok) {
-        return readJsonBody(response, ctx); // WP-FIN2 (K7): valideres strengt av den aktuelle metoden
+      try {
+        const accessToken = await this.getAccessToken();
+        const response = await financeFetch(`${this.baseUrl}${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "Ocp-Apim-Subscription-Key": this.subscriptionKey,
+            "Merchant-Serial-Number": this.merchantSerialNumber,
+            "content-type": "application/json",
+            accept: "application/json",
+            ...(idempotencyKey !== undefined ? { "Idempotency-Key": idempotencyKey } : {})
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+        });
+        if (response.ok) {
+          return readJsonBody(response, ctx); // WP-FIN2 (K7): valideres strengt av den aktuelle metoden
+        }
+        const rawBody = await response.text().catch(() => "");
+        const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
+        lastError = new VippsApiError(`vipps_api_failed_${response.status}:${classifyVippsErrorBody(rawBody)}`, response.status, retryable);
+        if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
+        if (classifyProviderFailure(lastError) === "unknown") unresolved = lastError;
+        await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
+      } catch (err) {
+        throw keepUnresolvedAttempt(unresolved, err);
       }
-      const rawBody = await response.text().catch(() => "");
-      const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
-      lastError = new VippsApiError(`vipps_api_failed_${response.status}:${classifyVippsErrorBody(rawBody)}`, response.status, retryable);
-      if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
-      await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
     }
     throw lastError ?? new VippsApiError("vipps_api_failed_unknown", 0, false);
   }
