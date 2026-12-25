@@ -86,6 +86,9 @@ export const CORE_ENV = [
   // WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked, posture-evidens, nedgradering, «logg ut alle enheter»). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper
   // api OG worker (kun koden i meldingen). KREVER migrasjon 163 (api sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_DEVICE_TRUST",
+  // WP-MC10 (HF3 MC-10 del a): org-budsjett i finanskjeden (`finance_budgets`, ops/nas/finance-budget.sh). `off` (standard; tom/usatt = off), `observe` (beregner og reviderer `finance_org.would_deny` uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker
+  // (kun koden i meldingen); begge kan kjøre betalingsinnsending, så begge leser samme bryter. KREVER migrasjon 178 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_FINANCE_ORG",
   // WP-MC2 (HF3 MC-2, OS10): medlemskap v2 + org-livssyklus + vakten mot en ekstern tenant i owner_tenants. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). api OG worker leser samme bryter (api:
   // medlemskaps-/livssyklussjekk i identitetsoppløsningen + provisjoneringsruten; begge: skrive-porten i verktøygatewayen og oppstartsvakten). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_MEMBERSHIP_V2",
