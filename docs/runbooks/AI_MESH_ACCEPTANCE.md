@@ -243,7 +243,15 @@ Så kortet «Venter på din godkjenning» → «Godkjenn og utfør» (utføres i
 - et delt eller degradert råd (SPLIT/DEGRADED) legger ikke frem noe å godkjenne; innlimt tekst (e-post, dokumenter) gir aldri et forslag; finanshandlinger gjør rådet `SECRET_RESTRICTED` (kun lokale modeller);
 - et avvist forslag legges ikke frem igjen så lenge avvisningen er gyldig (15 minutter); et forslag som ikke kan legges frem sies ærlig («Ingenting er utført»).
 
-**Når ingen rådsmedlem kan svare** (kun `local_llm`/Ollama satt opp, som ikke sitter i rådet, eller helse/økonomi som skymedlemmene ikke får lese): et råd klassifisereren utløste selv, faller gjennom til vanlig samtale (sporhendelse `council_suppressed`, årsak `no_member_responded`; helse/økonomi holdes fortsatt lokalt), og «bruk AI-rådet» får et tydelig norsk svar (`routed: "blocked"`). Uten noen modell satt opp: 503 `model_not_configured` som før.
+**Når rådet ikke gir en vurdering** (PCFIX1/PCFIX2):
+
+- **Ingen rådsmedlem kan svare** (kun `local_llm`/Ollama satt opp, som ikke sitter i rådet, eller helse/økonomi som skymedlemmene ikke får lese) eller **syntesen er ugyldig**: et råd klassifisereren utløste selv, faller gjennom til vanlig samtale (sporhendelse `council_suppressed`, årsak `no_member_responded` eller `synthesis_invalid`; helse/økonomi holdes fortsatt lokalt), og «bruk AI-rådet» får et tydelig norsk svar (`routed: "blocked"`). Uten noen modell satt opp: 503 `model_not_configured` som før.
+- **Budsjettstopp** (månedsbudsjettet, ellers Claude-kreditten), også midt i kjøringen: «bruk AI-rådet» får budsjettmeldingen (beløpet kun til eieren); et automatisk råd faller gjennom (`budget_stop`) og samtalen møter samme vakt og sier det. Aldri «fikk ingen svar» for et budsjettstopp, og aldri 500.
+- **Finanslåsen** (forslagsveiens `SECRET_RESTRICTED`) gjelder turen også når rådet hoppes over (taket for automatisk råd brukt opp, «ikke bruk AI-rådet», rådet ikke konfigurert). Med begrenset-vakten av gjelder den bare denne turen.
+- **Hvorfor et medlem ikke svarte** står i loggen: én `council_member_failed`-linje per medlem (leverandør og skannet, avkortet årsak).
+
+**Begrenset tur uten lokal modell** (helse/økonomi med bare skynøkler, eller lokal modell satt opp men ute av drift etter gjentatte feil, eller eieren valgte en skymodell): et tydelig norsk svar (`routed: "blocked"`, ingen skykall, logglinje `pcfix2_restricted_turn_no_local_model`) i stedet for 500. 503 `model_not_configured` gjelder kun når ingen modell er satt opp i det hele tatt.
+Prøv (kun med lokal modell slått av): still et helsespørsmål og «bruk AI-rådet: …» med et budsjett over grensen - begge skal gi et norsk svar, aldri en feil.
 
 ## 11. Hva som fortsatt IKKE er bevist etter at du har kjørt dette
 
