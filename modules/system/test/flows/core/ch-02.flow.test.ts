@@ -30,10 +30,15 @@ async function ingestDenied(system: System, needle: RegExp): Promise<string[]> {
   }, 10_000, 250);
 }
 
-/** `error`-feltet i en logglinje fra `startupFailures()` (formen er `<prosess>: {json}`). */
-function errorOf(line: string | undefined): string {
+/** Ett felt i en logglinje fra `startupFailures()` (formen er `<prosess>: {json}`). */
+function fieldOf(line: string | undefined, field: string): string {
   if (line === undefined) throw new Error("ingen_logglinje");
-  return String((JSON.parse(line.slice(line.indexOf("{"))) as { error?: unknown }).error);
+  return String((JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>)[field]);
+}
+
+/** `error`-feltet i en logglinje. */
+function errorOf(line: string | undefined): string {
+  return fieldOf(line, "error");
 }
 
 /**
@@ -279,6 +284,31 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     // A er fortsatt blokkert av egen grense (B sitt kall endret ingenting for A).
     const stillBlocked = await deviceA.chat("hei igjen");
     expect(stillBlocked.body).toMatchObject({ routed: "blocked" });
+  });
+
+  flow.negative("helsespørsmål når api-et bare har en skynøkkel og ingen lokal modell: tydelig norsk svar (ikke 500), ingen modellkall, lagret i samtalen", async () => {
+    // Eget api uten JARVIS_GEMMA_LOCAL_URL, med en (ufarlig, sammensatt) OpenAI-nøkkel: den hostede verten rutes til FakeWorld, så et feilaktig skykall ville blitt talt.
+    const cloudOnly = await system.startApi({ name: "api-cloud-only", flags: { OPENAI_API_KEY: ["sys", "cloud", "only"].join("-"), JARVIS_BACKGROUND_YIELD_MAX_MS: "0" } });
+    const tenant = await system.db.addTenant("cloudonly");
+    const device = await OwnerDevice.enroll({ baseUrl: cloudOnly.baseUrl, db: system.db, tenant, deviceId: "dev-ch02-cloudonly" });
+    await device.authorize();
+    const callsBefore = await settled(system);
+    const res = await device.chat("hva kan jeg gjøre med medisinen min?");
+    expect(res.status).toBe(200);
+    const body = res.body as { reply?: string; routed?: string };
+    expect(body.routed).toBe("blocked");
+    expect(body.reply).toMatch(/^Dette kan bare besvares av en lokal modell/);
+    expect((await system.rows.messages(tenant.tenantId)).map((m) => [m["role"], m["content"]])).toEqual([["user", "hva kan jeg gjøre med medisinen min?"], ["assistant", body.reply]]);
+    // Api-ets tre stderr-linjer for denne turen vises FØR de tillates (en tillatelse skal aldri skjule en tom detektor): D-354-omkjøringen uten Gemma-preferansen (eksisterende), svaret og minneuttrekket.
+    for (const [msg, field] of [["d354_gemma_default_preference_exhausted_fallback", "reason"], ["pcfix2_restricted_turn_no_local_model", "error"], ["conversation_memory_ingest_failed", "error"]] as const) {
+      const lines = await until(`cloud_only_${msg}`, async () => {
+        const found = (await system.startupFailures()).filter((line) => line.startsWith("api-cloud-only") && line.includes(`"${msg}"`));
+        return found.length > 0 ? found : undefined;
+      }, 10_000, 250);
+      expect(lines, msg).toHaveLength(1);
+      system.allowStderr({ msg, match: { [field]: fieldOf(lines[0], field) }, reason: "en helsemelding uten lokal modell: verken svaret eller minneuttrekket får gå til skyen" });
+    }
+    expect(await settled(system)).toBe(callsBefore);
   });
 
   flow.step("ingen uventet utgående trafikk (alt gikk til FakeWorld), ingen hemmeligheter i logg og ingen *_failed", async () => {

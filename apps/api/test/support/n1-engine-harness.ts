@@ -248,6 +248,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     return { text: `svar ${index}`, usage: { input_tokens: 1, output_tokens: 1 }, provider, model: "m" };
   };
   const gatewayFake = {
+    // Motoren spør om noe er konfigurert før en begrenset tur uten lokal modell får det tydelige svaret (PCFIX2); som gatewayen, ett konfigurert medlem.
+    providerOverview: () => [{ provider: "gemma_local", configured: true }],
     complete: (input: CompleteInput) => serve("complete", input),
     stream: (input: CompleteInput, onEvent?: (e: StreamEvent) => void) => serve("stream", input, onEvent),
     completeWithTools: (input: CompleteInput, toolOptions?: { executor?: ToolExecutor; tools?: Array<{ name: string }>; localStickiness?: boolean; onEvent?: (e: StreamEvent) => void }) => serve("completeWithTools", input, toolOptions?.onEvent, toolOptions)

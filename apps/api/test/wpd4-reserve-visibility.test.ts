@@ -163,10 +163,18 @@ describe("L6: siste reserve (vanlig ruting) gjentar ikke leverandører som aller
     expect(reply.reply).toContain("gemma_local, gemma_hosted og openai var ikke tilgjengelige");
   });
 
-  it("er alle kvalifiserte allerede forsøkt, kommer den OPPRINNELIGE feilen tilbake (SECRET_RESTRICTED: aldri sky, og kun de to forsøkene mot den lokale)", async () => {
+  it("er alle kvalifiserte allerede forsøkt, får en SECRET_RESTRICTED-tur det tydelige svaret (aldri sky, og kun de to forsøkene mot den lokale)", async () => {
     quietLogs();
     const w = world({ gemma_local: ["network"], gemma_hosted: ["ok"], anthropic: ["ok"] });
-    await expect(w.engine.handle(identity(), "Jeg har diabetes og lurer på blodsukker og insulin")).rejects.toMatchObject({ provider: "gemma_local", kind: "network" });
+    const reply = await w.engine.handle(identity(), "Jeg har diabetes og lurer på blodsukker og insulin");
+    expect(reply).toEqual({ reply: expect.stringMatching(/^Dette kan bare besvares av en lokal modell/), routed: "blocked" });
+    expect(w.calls).toEqual(["gemma_local", "gemma_local"]);
+  });
+
+  it("er alle kvalifiserte allerede forsøkt, kommer den OPPRINNELIGE feilen tilbake for en vanlig tur", async () => {
+    quietLogs();
+    const w = world({ gemma_local: ["network"] });
+    await expect(w.engine.handle(identity(), PLAIN)).rejects.toMatchObject({ provider: "gemma_local", kind: "network" });
     expect(w.calls).toEqual(["gemma_local", "gemma_local"]);
   });
 
