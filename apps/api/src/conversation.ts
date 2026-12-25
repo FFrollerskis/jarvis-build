@@ -31,7 +31,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { HISTORY_TAINT_PREFIX, createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
@@ -654,6 +654,8 @@ export class ConversationEngine {
       const routing = await this.resolveTurnRouting({ identity, text, surface, provider, override, historyRows: context.history, lockRows, touchMemory: true, ...(councilFloor ? { floor: councilFloor } : {}) });
       // WP-SECFIX5 (P2, F3-3): en MERKET rad blant meldingene som kan sendes til modellen gjør turen tainted FØR første modellkall - en handling i denne turen krever da ny bekreftelse selv om det ubetrodde innholdet ble lest i en tidligere tur.
       if (routing.historyTaint !== undefined) markHistoryTaint(turn.taint, routing.historyTaint);
+      // WP-SECFIX15: merkingen over kutter til 16 kilder; jobbkilden må overleve, ellers mister svaret jobbens nivå (se `saveAssistant`).
+      for (const source of routing.historyTaint ?? []) if (JOB_CONTENT_TAINT_SOURCES.includes(source)) turn.taint.mark(`${HISTORY_TAINT_PREFIX}${source}`);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
       turnLevel = sensitivityDecision.sensitivity; // WP-SECFIX15: minneuttrekket går aldri lavere enn dette
       const memoryContext = memoryMeta.text;
@@ -1199,9 +1201,12 @@ export class ConversationEngine {
     // En ren tur er uendret: kallet er NØYAKTIG det samme som før (tre argumenter, ingen nye kolonner).
     let taint = taintProvenanceOf(turn);
     const restricted = marker?.locked === true || turn.restricted === true;
-    // Uten vakten leses merket kun på rader med en jobbkilde (`readsRestrictedMark`): mangler den, legges den på - først blant høyst 16 kilder, så lagringen ikke kutter den bort.
-    if (restricted && marker === undefined && !(taint?.sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source))) {
-      taint = { sources: [JOB_DELIVERY_TAINT_SOURCE, ...(taint?.sources ?? []).slice(0, 15)] };
+    // Uten vakten leses merket kun på rader med en jobbkilde (`readsRestrictedMark`), og WP-SECFIX15: en jobbkilde holder senere turer på jobbens nivå (`resolveTurnRouting`). Mangler den blant kildene, legges den på - først blant høyst
+    // 16, så lagringen ikke kutter den bort.
+    const jobSource = JOB_CONTENT_TAINT_SOURCES.find((source) => turn.taint.reasons.includes(`${HISTORY_TAINT_PREFIX}${source}`) || turn.taint.reasons.includes(`untrusted_output:${source}`))
+      ?? (restricted && marker === undefined ? JOB_DELIVERY_TAINT_SOURCE : undefined);
+    if (jobSource !== undefined && !(taint?.sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source))) {
+      taint = { sources: [jobSource, ...(taint?.sources ?? []).slice(0, 15)] };
     }
     if (restricted) await this.deps.messages.save(identity, "assistant", content, { restricted: true, ...(taint ? { taint } : {}) });
     else if (taint) await this.deps.messages.save(identity, "assistant", content, { taint });
@@ -1300,14 +1305,19 @@ export class ConversationEngine {
     const classified = [...history, ...locking].some((m) => m.restricted === true)
       ? { ...classifiedByText, sensitivity: maxSensitivity(classifiedByText.sensitivity, "SECRET_RESTRICTED"), reasons: [...new Set([...classifiedByText.reasons, "history:restricted"])] }
       : classifiedByText;
+    // WP-SECFIX15: en rad som gjengir en bakgrunnsjobb (leveringen, jobbstatus eller et svar gitt med den i konteksten) holder turen på minst jobbens nivå (chat-jobber er PRIVATE) så lenge raden sendes til en modell - ellers går en
+    // småprat-tur uten verktøy til en gratis skymodell med jobbsvaret i historikken. BUSINESS_CONFIDENTIAL rutes som PRIVATE; SECRET_RESTRICTED-innholdet dekkes av begrenset-merket over. «Ny samtale» slipper det (radene sendes ikke).
+    const withJobLevel = history.some((m) => (m.taint_sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source)))
+      ? { ...classified, sensitivity: maxSensitivity(classified.sensitivity, "PRIVATE"), reasons: [...classified.reasons, "history:job_content"] }
+      : classified;
     // D-381: velger utvalget finans-verktøy, er turen SECRET_RESTRICTED allerede FØR første modellkall (kun lokal modell) - verktøyresultatet
     // skal aldri kunne nå en skymodell i en senere runde, uansett hvordan meldingen var formulert.
     const decided = selection?.min_sensitivity
       ? {
-          sensitivity: maxSensitivity(classified.sensitivity, selection.min_sensitivity),
-          reasons: [...classified.reasons, `tool_selection:${selection.min_sensitivity}`]
+          sensitivity: maxSensitivity(withJobLevel.sensitivity, selection.min_sensitivity),
+          reasons: [...withJobLevel.reasons, `tool_selection:${selection.min_sensitivity}`]
         }
-      : classified;
+      : withJobLevel;
     // PCFIX1: chatten ruter aldri lavere enn rådet krevde (f.eks. forslagsveiens finanslås, som chattens eget verktøyutvalg ikke trenger å se).
     const sensitivityDecision = input.floor
       ? { sensitivity: maxSensitivity(decided.sensitivity, input.floor), reasons: [...decided.reasons, "council:SECRET_RESTRICTED"] }
