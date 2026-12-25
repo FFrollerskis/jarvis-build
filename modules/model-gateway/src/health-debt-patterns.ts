@@ -155,7 +155,7 @@ const BUILDING_DEFECT =
 const TECHNICAL_DEFECT = `(?:(?:(?:skrive|taste|trykk|stave|regne|syntaks|logikk|maskin|motor)-?feil(?:en|a|ene|ane)?|${DEFECT_PREFIX}-?(?:${DEFECT_NOUN}|${ROT})|${ROT}|${SPECIFIC_DEFECT})(?![a-zæøå])|${BUILDING_DEFECT}|sopp\\s+i\\s+(?:kjelleren|veggen|taket|huset|bygget|badet|loftet|gulvet|grunnmuren|boligen|leiligheten))`;
 /** Sener, leddbånd, brusk og ledd. Bart «sene» teller etter en eier eller retning eller sist i leddet, så «sene leveranser» (adjektivet) ikke regnes med. */
 const SINEWS_AND_JOINTS =
-  "sene(?:n|ne)|(?<=(?<![a-zæøå])(?:en|ei|ein|min|mi|venstre|vinstre|høyre|høgre)\\s{1,3})sene|sene(?=\\s{0,3}(?:[.!?,;)]|$))|sena|senane|akilles[a-zæøå]*|leddb(?:å|a)nd(?:et|ene|a)?|brusk(?:en)?|menisk(?:en|er|ene|ar|ane)?|korsb(?:å|a)nd(?:et|ene)?|(?:kne|hofte|skulder|ankel|hånd|finger|kjeve)ledd(?:et|ene|a)?";
+  "sene(?:n|ne)|(?<=(?<![a-zæøå])(?:en|ei|ein|min|mi|din|di|sin|si|hans|hennes|hennar|vår|venstre|vinstre|høyre|høgre)\\s{1,3})sene|sene(?=\\s{0,3}(?:[.!?,;)]|$))|sena|senane|akilles[a-zæøå]*|leddb(?:å|a)nd(?:et|ene|a)?|brusk(?:en)?|menisk(?:en|er|ene|ar|ane)?|korsb(?:å|a)nd(?:et|ene)?|(?:kne|hofte|skulder|ankel|hånd|finger|kjeve)ledd(?:et|ene|a)?";
 /** Skjelett og lemmer utover de faste kroppsdelene. */
 const MORE_BONES = "kneskål(?:a|en|ene)?|skulderblad(?:et|a|ene)?|(?:hæl|hale|kjeve)bein[a-zæøå]*|hæl(?:en|ene)?|lysk(?:en|a)|(?:under|over)arm(?:en|ene)?";
 /** Organer, kjertler og store blodårer. */
@@ -172,7 +172,7 @@ const HEALTH_SITE = `(?:${SURGERY_BODY}|hjerte[a-zæøå]*|hjart[a-zæøå]*|hje
 /** Kroppsdeler som også kan stå ubestemt («venstre arm», «begge øyne»). «side» teller bare med en retning («side 4» er en side i et dokument). */
 const LIMB = "(?:arm(?:en|er|ene|ane)?|bein|fot|føtter|hånd|hand|øye|øyne|øret?|ører|knær|skuldre|hofter|legger)";
 const SIDE = "(?:begge|båe|venstre|vinstre|høyre|høgre|nedre|øvre|det\\s+ei?ne|den\\s+ei?ne)";
-const SITE_ARTICLE = "(?:(?:en|ei|ein|et|eit|min|mi|mitt|mine|det|den|de)\\s+(?=\\S))?";
+const SITE_ARTICLE = "(?:(?:en|ei|ein|et|eit|min|mi|mitt|mine|din|di|ditt|dine|sin|si|sitt|sine|hans|hennes|hennar|vår|vårt|våre|deres|deira|dykkar|det|den|de)\\s+(?=\\S))?";
 /** Etter «med å», også i nynorske former («hugsa», «sjå», «eta»). */
 const ACTIVITY = "(?:gå|stå|sov[ea]|husk[ea]|hugs[ea]|snakk[ea]|svelgj?[ea]|se|sjå|hør[ea]|høyr[ea]|pust[ea]|tiss[ea]|spis[ea]|et[ea]|konsentrer[ea]|les[ea]|skriv[ea]|beveg[ea]|løft[ea]|lyft[ea])";
 /** Ubestemte former av funksjoner, etter eier eller alene («mitt syn», «problemer med pust»). */
@@ -363,7 +363,7 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:(?:my|our|his|her|car|home|bank)\\s+loans?|(?:took|take|taken|taking)\\s+(?:out\\s+)?a\\s+loan)${E}`),
   // etterslep og manglende betaling («behind on the payments API» og «betalingsløsningen» er programvare; bare på samme linje, ellers kunne neste linje skjule utsagnet)
   rx(
-    `${B}(?:(?:behind\\s+(?:on|with)|(?:can(?:not|'t|’t)|struggling\\s+to|unable\\s+to)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)|can(?:not|'t|’t)\\s+make\\s+(?:(?:my|our)\\s+(?:rent|bills?|payments?|loans?)|(?:the\\s+)?rent))${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
+    `${B}(?:(?:behind\\s+(?:on|with)|(?:can(?:not|'t|’t)|struggling\\s+to|unable\\s+to)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)|can(?:not|'t|’t)\\s+make\\s+(?:(?:my|our)\\s+(?:rent|bills?|payments?|loans?)|(?:the\\s+)?rent)|(?<=(?<![a-z])(?:i|we)\\s{1,3})can(?:not|'t|’t)\\s+make\\s+(?:the\\s+)?(?:(?:loan|mortgage|car)\\s+)?(?:bills|payments))${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
   ),
   rx(`${B}(?:jeg|eg|vi|me)\\s+(?:klarer|greier|klarar|klarte|greide|greidde)\\s+(?:ikke|ikkje)\\s+(?:å\\s+)?betal[ea]`),
   rx(

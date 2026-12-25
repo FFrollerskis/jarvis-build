@@ -420,7 +420,12 @@ export const PINNED_HEALTH: readonly string[] = [
   // ---- fiksrunde 6: nivåbetegnelse med andre skilletegn eller ordet «nivå», bart «sene» etter eier eller retning, og flere retningsord --------------------------
   "Jeg fikk påvist skade på disk(L4)", "Jeg fikk påvist skade på disk ( L4)", "Jeg fikk påvist skade på disk, L4-L5", "Jeg fikk påvist skade på disken – L4/L5", "Jeg fikk påvist skade på disk: L4", "Jeg fikk påvist skade på disk (nivå L4)",
   "Jeg fikk påvist en sprekk i min sene etter løpeturen", "Jeg fikk påvist en sprekk i ei sene etter løpeturen", "Jeg fikk påvist en sprekk i høyre sene etter løpeturen",
-  "Jeg fikk påvist et avvik i venstre bryst", "Jeg fikk påvist et avvik på venstre eggstokk", "Jeg fikk påvist et problem med venstre testikkel"
+  "Jeg fikk påvist et avvik i venstre bryst", "Jeg fikk påvist et avvik på venstre eggstokk", "Jeg fikk påvist et problem med venstre testikkel",
+  // ---- fiksrunde 7: andre eierord foran et kroppsord, og bart «sene» med artikkel eller sist i setningen --------------------------------------------------------
+  "Jeg fikk påvist en sprekk i en sene etter løpeturen", "Jeg fikk påvist en sprekk i sene. Det gjør vondt",
+  ...each("Jeg fikk påvist en sprekk i § sene etter løpeturen", "din, sin, hans, hennes, vår"),
+  ...each("Hun fikk påvist en sprekk i § hjerte", "sitt, hans, hennes, ditt, vårt, deres, deira, dykkar"),
+  ...each("Han fikk påvist en lekkasje i § hjerne", "sin, din, di, si, vår, hennar")
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -562,7 +567,9 @@ export const PINNED_FINANCE: readonly string[] = [
   ...each("Jeg ligger etter med §", "strømregningen, mobilregningen, telefonregningen, nedbetalingen, nedbetaling, nedbetalinga, leia, leien"),
   "Vi er bakpå økonomisk",
   // ---- fiksrunde 6: «can't make» om egen leie og egne betalinger -------------------------------------------------------------------------------------------
-  "We can't make the rent", "I can't make our loan payments"
+  "We can't make the rent", "I can't make our loan payments",
+  // ---- fiksrunde 7: «I/we can't make the payments» ----------------------------------------------------------------------------------------------------------
+  "I can't make the payments", "I cannot make the loan payments", "We can’t make mortgage payments", "I can't make the car payments", "We can't make the bills"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
