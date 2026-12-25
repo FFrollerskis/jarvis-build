@@ -871,15 +871,15 @@ const CARD_CONTEXT = /kort|card|pan\b|visa|master ?card|amex|diners|passord|pass
 const ROW_LEAD_DIGITS = 6;
 const ROW_TAIL_DIGITS = 10;
 const ROW_TAIL_GROUPS = 3;
-/** Så mange andre tall må stå i rekken før et utsnitt av den regnes som en del av en liste. */
-const LIST_MIN_OUTSIDE = 6;
+/** Så mange tall på høyst tre sifre må stå foran et utsnitt før det regnes som en del av en blandet liste (porter o.l.). En rekke av bare firesifrede tall kan ikke skilles fra et kort. */
+const LIST_SHORT_BEFORE = 6;
 
 /** Grupperinger utover `CARD_WRITTEN` som et kort også kan skrives i (8-8, 4-12, 4-4-8, 6-10, 6-13, 10-6, 4-6-6). */
 const CARD_GROUPED = /^(?:\d{8}[ -]\d{8}|\d{4}[ -]\d{12}|\d{4}[ -]\d{4}[ -]\d{8}|\d{6}[ -](?:\d{10}|\d{13})|\d{10}[ -]\d{6}|\d{4}[ -]\d{6}[ -]\d{6})$/;
 
 /**
  * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset. Ved tvil tas det: rekken starter med kortet eller det står rett etter et annet, eller det er
- * skrevet slik et kort skrives (unntatt et utsnitt inne i en lang liste med firesifrede tall, som ikke kan skilles fra et kort). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Lineær: høyst noen titalls tegn per prøve.
+ * skrevet slik et kort skrives (unntatt et utsnitt inne i en blandet liste med mange korte tall foran). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Lineær: høyst noen titalls tegn per prøve.
  */
 function rowFilter(text: string, starts: readonly number[], ends: readonly number[]): (i: number, j: number) => boolean {
   const count = starts.length;
@@ -887,12 +887,16 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
   const last = new Int32Array(count);
   const before = new Int32Array(count);
   const total = new Int32Array(count);
+  const shorts = new Int32Array(count);
   for (let from = 0; from < count; ) {
     let to = from;
     let sum = 0;
+    let short = 0;
     for (;;) {
       first[to] = from;
       before[to] = sum;
+      shorts[to] = short;
+      if ((ends[to] as number) - (starts[to] as number) <= 3) short += 1;
       sum += (ends[to] as number) - (starts[to] as number);
       if (to + 1 >= count || (starts[to + 1] as number) !== (ends[to] as number) + 1 || !" -".includes(text.charAt(ends[to] as number))) break;
       to += 1;
@@ -906,20 +910,12 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
   const context = new Map<number, boolean>();
   const accepted = new Uint8Array(count);
   const size = (k: number): number => (ends[k] as number) - (starts[k] as number);
-  /** Et årstall ved et ett- eller tosifret tall (`24.12.2026`, `24-12-2026`, `2026-12-24`) er del av en dato, ikke et ledd i en tallrekke. */
-  const dateYear = (k: number): boolean => (text.startsWith("19", starts[k]) || text.startsWith("20", starts[k])) && (size(k - 1) <= 2 || size(k + 1) <= 2);
-  /** Antall firesifrede løp på rad (høyst to, det holder) fra `from` i retning `step`, innen rekken `row`. */
-  const fours = (from: number, step: number, row: number): number => {
-    let n = 0;
-    for (let k = from; n < 2 && first[k] === row && size(k) === 4 && !dateYear(k); k += step) n += 1;
-    return n;
-  };
-  /** Bare firesifrede grupper i en lang rekke, med minst to firesifrede tall foran og minst ett bak. */
+  /** Firesifrede grupper midt i en blandet liste: mange korte tall foran, og minst to firesifrede tall rett foran og ett rett bak. */
   const listSlice = (i: number, j: number): boolean => {
-    const row = first[i] as number;
-    if ((last[i] as number) - row - (j - i) < LIST_MIN_OUTSIDE) return false;
+    if ((shorts[i] as number) < LIST_SHORT_BEFORE) return false;
+    const four = (k: number): boolean => first[k] === first[i] && size(k) === 4;
     for (let k = i; k <= j; k += 1) if (size(k) !== 4) return false;
-    return fours(i - 1, -1, row) >= 2 && fours(j + 1, 1, row) >= 1;
+    return four(i - 2) && four(i - 1) && four(j + 1);
   };
   const fits = (i: number, j: number): boolean => {
     if (before[i] === 0 || accepted[i - 1] === 1) return true;

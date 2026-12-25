@@ -60,7 +60,8 @@ describe("utløp og sikkerhetskode i fritekst fra leverandøren", () => {
     ["ordre 12345678 ", ` ${SLASH} ${CVV}`],
     ["tlf +47 91 23 45 67 ", ` ${SLASH}`],
     ["0047 9123 4567 ", " 1500"],
-    ["1042 ", " 1230 1500 2000"]
+    ["1042 ", " 1230 1500 2000"],
+    ["0047 9123 4567 ", " 1230 1500 2000"]
   ])("nummer på en linje med andre tall, linje %#", (before, after) => {
     for (const card of [VISA, `${VISA.replaceAll(" ", "").slice(0, 8)} ${VISA.replaceAll(" ", "").slice(8)}`]) {
       const out = redact(`${before}${card}${after}`);
