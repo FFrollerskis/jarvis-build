@@ -53,6 +53,11 @@ export interface TurnContext {
    * aldri modellen/verktøyet); `MeshToolExecutor` sender det videre som `restrictedOrigin` til hvert verktøykall, så en bakgrunnsjobb som delegeres fra en LÅST tur kan få leveringen sin lagret begrenset. Utelatt = som før N1.
    */
   restricted?: true;
+  /**
+   * WP-SECFIX13 (D-378): turen har innhold som bare kan gå til lokal modell (tekst, historikk, minne eller et verktøytreff skyen ikke ville fått). Minneforslag modellen gjør med verktøyet i en slik tur lagres aldri lavere enn dette,
+   * så de heller ikke går til en skymodell senere. Uavhengig av begrenset-vakten (`restricted` over). Settes KUN av trusted kode (samtalemotoren), aldri av modellen eller verktøyet.
+   */
+  memory_floor?: "special";
 }
 
 /** Kanaler der selve inputen er upålitelig fra første stund (tale-transkripsjon: STT-feil, omgivelser, andres stemmer). */

@@ -730,6 +730,8 @@ export class ConversationEngine {
       // WP-N1 (K3): er det som FAKTISK sendes i første forsøk SECRET_RESTRICTED (verktøyutvalg-lås D-381, minne, tekst, eller en merket rad som ble værende i konteksten) - og ikke en trygg skyvariant - låses turen: brukermeldingen
       // merkes nå (FØR modellkallet), og alle meldinger som lagres for turen (svar, feil-, avbrudds- og budsjettstopp-svar) lagres begrenset. En skyvariant er trygg og merkes ikke; faller den tilbake til den strenge lokale visningen, låses turen da (se `fellBackToFullView`).
       if (marker && primaryView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") await marker.lock(primaryView.sensitivityDecision.reasons);
+      // WP-SECFIX13 (D-378): det samme gjelder minneforslag modellen gjør i turen, med eller uten vakten (`turn.memory_floor`, se `MeshToolExecutor`).
+      if (primaryView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special";
       // WP-D4 (JARVIS-033): standardkjeden (hard liste, failover inne i gatewayen - hver port gjelder per medlem) og sporet over hvem som feilet før noen svarte, til merknaden bak svaret.
       const chat = this.deps.chatCandidates ?? DEFAULT_CHAT_CANDIDATES;
       const reserveFailed = new Set<string>();
@@ -809,6 +811,8 @@ export class ConversationEngine {
           // WP-SECFIX5b: det samme gjelder det en lokal modell får se og skyen ikke ville fått (samme skjerm som skyruten: særlig sensitive eller ukontrollerbare minne- og kunnskapstreff). Svaret kan gjengi det uten
           // et ord klassifisereren kjenner, så turen merkes her. Grunnen er kun verktøykilden fra executoren.
           else if (marker && !servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) await marker.lock([`tool_output:${out.source ?? "screened"}`]);
+          // WP-SECFIX13 (D-378): det samme uten vakten: har en lokal modell lest minne- eller kunnskapstreff skyen ikke ville fått, lagres modellens senere minneforslag i turen som `special`.
+          if (!servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) turn.memory_floor = "special";
           return shown;
         }
       });
@@ -854,6 +858,7 @@ export class ConversationEngine {
       const fellBackToFullView = async (): Promise<void> => {
         servedByVariant = false;
         if (marker && cloudVariant !== undefined && fullView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") await marker.lock(fullView.sensitivityDecision.reasons);
+        if (cloudVariant !== undefined && fullView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special";
       };
       const toFullView = <T extends typeof input>(i: T): T =>
         cloudVariant === undefined ? i : { ...i, sensitivity: sensitivityDecision.sensitivity, request: { ...i.request, messages: wireMessages(fullView.history) } };

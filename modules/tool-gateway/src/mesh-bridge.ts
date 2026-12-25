@@ -537,6 +537,8 @@ export class MeshToolExecutor {
       void _modelType;
       parameters = stated ? { ...(state.tainted ? untyped : rest), ...stated, owner_stated: true } : rest;
       storedOwnWords = stated !== undefined && state.tainted;
+      // WP-SECFIX13 (D-378): turens eget gulv gjelder også modellens forslag (og eierens ord): en låst eller SECRET_RESTRICTED tur gir aldri et lavere nivå enn `special`.
+      if (this.turn?.restricted === true || this.turn?.memory_floor === "special") parameters = { ...parameters, sensitivity_floor: "special" };
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);
