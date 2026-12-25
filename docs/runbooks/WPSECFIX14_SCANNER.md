@@ -11,7 +11,7 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 | Kortnummer med andre tall ved siden av (sikkerhetskode, utløp, korte tall foran) | eget deteksjonspass fra hvert sifferløp; selve nummeret redigeres | `wpsecfix14-card-context.test.ts` |
 | Kortnummer med uvanlig gruppering, også etter navn, PIN, `Authorization` og nøstede navn | grupper på minst fire sifre regnes som kort | samme |
 | Kortnummer rett etter en bokstavelig linjeskift- eller tabulatorkode (`\n`, `\r`, `\t`) i serialisert tekst | koden regnes som skille, så hele nummeret redigeres | samme |
-| Lange tallrekker skilt med mellomrom eller bindestrek | et utsnitt regnes bare som kort når rekken begynner med det, når bare få tall står ved siden av, eller et kort-, navn- eller PIN-ord står foran | samme |
+| Lange tallrekker skilt med mellomrom eller bindestrek | et utsnitt regnes bare som kort når rekken begynner med det, når bare få tall står ved siden av, eller et ord for kort, passord, nøkkel eller PIN står foran | samme |
 | Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | egen funntype `card_data`: feltene rett etter nummeret (også eksportkolonner og over høyst to linjeskift), merkede felt (norske og engelske navn, bestemt form, vanlige omskrivninger, CCV, CID, PIN uten skilletegn, tabell- og fet skrift) og skrått utløp i et vindu rundt kortet, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
 | Kortfelt i strukturerte verdier | utløps- og kodefelt etter feltnavn når verdien har et kort; måned og år i samme objekt som kortnummeret; `code`/`kode` og måned/år i et underobjekt (`details`, `detaljer`, `card…`, `kort…`) ved kortnummeret som har både måned og år | `wpsecfix14-card-data.test.ts` |
 | Kortnummer lagret som tall i et kortfelt | redigeres som kortnummer | samme |
@@ -35,12 +35,12 @@ Utløp og sikkerhetskode:
 - Heller for mye enn for lite: et tre- eller firesifret tall rett etter et kortnummer regnes som sikkerhetskode, og måned/år-former der som utløp. I en verdi med et kort maskeres også merkede felt og skrått utløp i de andre tekstfeltene.
 - Beholdes: beløp og mengder med enhet eller valuta (også valutategn), desimaltall, datoer, klokkeslett, tall som fortsetter i et lengre nummer eller en ID, og tall som er skilt fra nummeret av andre ord.
 - Grenser: rett etter nummeret leses høyst fire felt, over høyst to linjeskift; merkede felt og skrått utløp leses omtrent 240 tegn foran og bak kortet.
-- Uten kort i teksten redigeres en CVV/CVC/CCV bare etter et skilletegn (`:`, `=`, `>`, `|`, «er», «is»), ellers er det vanlig tekst. Magnetstripespor redigeres alltid.
+- Uten kort i teksten redigeres en CVV/CVC/CCV bare etter et skilletegn (`:`, `=`, `>`, `|`, «er», «is»), ellers er det vanlig tekst; beløp og årstall står også etter skilletegn. Magnetstripespor redigeres alltid.
 - Ikke dekket: umerkede tall som ikke står rett etter nummeret eller etter et merket felt; merkede felt utenfor vinduet; andre navn og skrivemåter enn de vanlige; utløp skrevet som punktumdato uten mellomrom rett etter nummeret; kortfelt i andre eller dypere strukturer enn dem i §1; tall som ikke ser ut som kort.
 
 Kortnummer og nøkkelnavn:
 
-- Kortdeteksjonen blant andre tall krever et nummer som ser ut som et kort; uvanlige utstedere og skrivemåter dekkes ikke i alle tilfeller, og det gjør heller ikke et kort inne i en lang tallrekke uten ord som tyder på kort.
+- Kortdeteksjonen blant andre tall krever et nummer som ser ut som et kort; uvanlige utstedere og skrivemåter dekkes ikke i alle tilfeller, og det gjør heller ikke et kort inne i en lang tallrekke uten et slikt ord foran.
 - Skanneren dekoder ikke innkodet tekst generelt (enkelte skjemakodede kortfelt gjenkjennes).
 - Navn som beskriver noe om en nøkkel (sti, lengde, dato, fingeravtrykk, referanse) og id-navn utenfor miljøvariabel- og tilgangsnøkkelform regnes som referanser og redigeres ikke.
 - Kodeuttrykk og kodekonstanter (kall, oppslag, maler, variabler, typer) regnes ikke som verdier; ledd bak KEY som ikke sier miljø eller versjon krever en verdi som ser tilfeldig ut.
