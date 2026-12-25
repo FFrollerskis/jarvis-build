@@ -237,7 +237,9 @@ const SENSITIVITY_OVERRIDES: Record<string, Sensitivity> = {
   // ved utførelse (som Verdi-senteret).
   [k("executive", "get_evolution_center")]: "restricted",
   // Gjennomgang av PR #324 (L4): driftsstatus har hendelsestitler med repo/gren, jobbnavn og skymål-tilstand - eierens driftsbilde, aldri «public» (og strømmer til modellen som betjener turen).
-  [k("executive", "get_infra_status")]: "private"
+  [k("executive", "get_infra_status")]: "private",
+  // WP-SECFIX13: svaret kan bære avkortede leverandørfeil (`external-text-fields.ts`), og handlingen står på bakgrunnsflaten - en jobb som har lest den er minst PRIVATE.
+  [k("executive", "get_capability_status")]: "private"
 };
 
 function inferSensitivity(tool_id: string): Sensitivity {

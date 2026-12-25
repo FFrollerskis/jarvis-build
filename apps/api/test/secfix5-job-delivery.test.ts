@@ -99,19 +99,18 @@ describe("P1: leveringen lagres ALLTID merket (ChatJobs -> createDeliverySaver -
     for (const s of seen) expect(s.opts, s.session).toEqual({ taint: { sources: [JOB_DELIVERY_TAINT_SOURCE] } });
   });
 
-  it("med den ekte lagringen: raden ligger tainted=true med kilden tasks.job_delivery, UANSETT om begrenset-vakten er på eller av - og en LÅST jobbstart lagres også begrenset", async () => {
+  it("med den ekte lagringen: raden ligger tainted=true med kilden tasks.job_delivery (lagringen bryr seg ikke om begrenset-vakten) - og en LÅST jobbstart lagres også begrenset", async () => {
     await quiet();
     const store = new MessageStore(app);
-    for (const guard of [false, true]) {
-      const session = guard ? "s-own-2" : "s-own-1";
-      const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(store, guard) });
-      await finish(contract(OWNER, `Levering ${guard ? "med" : "uten"} vakt`, session), "ok", "Kontonummeret er 1234 56 78901");
+    for (const session of ["s-own-1", "s-own-2"]) {
+      const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(store) });
+      await finish(contract(OWNER, `Levering ${session}`, session), "ok", "Kontonummeret er 1234 56 78901");
       expect(await jobs.sweepDeliveries(base)).toBe(1);
       const delivered = (await rows(session)).filter((r) => r.content.includes("Levering"));
       expect(delivered, session).toEqual([expect.objectContaining({ role: "assistant", tainted: true, taint_sources: ["tasks.job_delivery"], spoken: false, restricted: false })]);
     }
-    // låst start (vakten på): begge merkene
-    const locked = new ChatJobs(app, { saveMessage: createDeliverySaver(store, true) });
+    // låst start: begge merkene
+    const locked = new ChatJobs(app, { saveMessage: createDeliverySaver(store) });
     await finish(contract(OWNER, "Låst levering", "s-own-3", { restricted_origin: true }), "ok");
     expect(await locked.sweepDeliveries(base)).toBe(1);
     expect((await rows("s-own-3")).filter((r) => r.content.includes("Låst levering"))).toEqual([expect.objectContaining({ tainted: true, taint_sources: ["tasks.job_delivery"], restricted: true })]);
@@ -119,7 +118,7 @@ describe("P1: leveringen lagres ALLTID merket (ChatJobs -> createDeliverySaver -
 
   it("revisjonsraden for leveringen bærer kildenavnet men aldri leveringsteksten", async () => {
     await quiet();
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)) });
     await finish(contract(OWNER, "Revisjon", "s-own-4"), "ok", "HEMMELIG-RESULTAT-TEKST");
     expect(await jobs.sweepDeliveries(base)).toBe(1);
     const audit = (await admin.query("SELECT payload::text AS p FROM audit_events WHERE session_id = 's-own-4' AND type = 'message.saved' ORDER BY audit_id DESC LIMIT 1")).rows as Array<{ p: string }>;
@@ -218,7 +217,7 @@ describe("sveipet: en levering som ikke kan lykkes står aldri i veien", () => {
     await finish(contract(OWNER, "Frisk 1", "s-own-1"), "ok");
     await finish(contract(OWNER, "Frisk 2", "s-own-2"), "ok");
     const logged: Array<Record<string, unknown>> = [];
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false), log: (entry) => { logged.push(entry as Record<string, unknown>); } });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)), log: (entry) => { logged.push(entry as Record<string, unknown>); } });
     expect(await jobs.sweepDeliveries(base)).toBe(2);
     expect(await marked(lost)).toBe(10);
     const audit = (await admin.query("SELECT task_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'chat_job.delivery_undeliverable' ORDER BY audit_id", [TENANT])).rows as Array<{ task_id: string; payload: Record<string, unknown> }>;
@@ -278,7 +277,7 @@ describe("ærlig leveringsstatus", () => {
     await finish(lost, "ok");
     const ok = contract(OWNER, "Levert", "s-own-1");
     await finish(ok, "ok");
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)) });
     expect(await jobs.sweepDeliveries(base)).toBe(1);
     expect(await jobs.get(base, lost.task_id)).toMatchObject({ delivered: false, delivery_failed: true, result_text: "Resultatet er klart." });
     expect((await jobs.list(base, 25)).find((v) => v.task_id === lost.task_id)).toMatchObject({ delivered: false, delivery_failed: true });
@@ -291,7 +290,7 @@ describe("ærlig leveringsstatus", () => {
     await quiet();
     const lost = contract(OWNER, "Låst udeliverbar", "s-finnes-ikke", { restricted_origin: true });
     await finish(lost, "ok");
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)) });
     await jobs.sweepDeliveries(base);
     expect(await jobs.get(base, lost.task_id, { withholdRestricted: true })).toMatchObject({ delivered: false, delivery_failed: true, withheld: true, result_text: null });
   });
@@ -300,7 +299,7 @@ describe("ærlig leveringsstatus", () => {
     await quiet();
     const lost = contract(OWNER, "Uten revisjon", "s-finnes-ikke");
     await finish(lost, "ok");
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)) });
     await admin.query(`CREATE FUNCTION secfix5_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
       CREATE TRIGGER secfix5_refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.type = 'chat_job.delivery_undeliverable') EXECUTE FUNCTION secfix5_refuse_audit();`);
     try {

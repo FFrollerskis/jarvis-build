@@ -374,7 +374,7 @@ export function chatReadTierMeshTools(
 }
 
 /**
- * WP-N1 (fiks-runde 2, F2-A1): grunnen en bekreftelse får når den opprettes i en tur som er LÅST til SECRET_RESTRICTED (`TurnContext.restricted`, kun satt av samtalemotoren med begrenset-vakten på). Kortet bærer den i `taint_reasons`, og
+ * WP-N1 (fiks-runde 2, F2-A1): grunnen en bekreftelse får når den opprettes i en begrenset tur (`TurnContext.restricted` eller, WP-SECFIX13 uansett vakt, `memory_floor`; begge kun satt av samtalemotoren). Kortet bærer den i `taint_reasons`, og
  * `/confirmations` bruker den etter godkjenning til å utføre en delegert bakgrunnsjobb med `restrictedOrigin` (ellers mistet jobben merket når utførelsen flyttet fra executoren til godkjenningsruten). Nøytral intern kode: ingen innhold,
  * tall eller leverandørnavn. Settes IKKE på turens taint (kun på kortets grunner), så den kan aldri gjøre en ren tur «tainted».
  */
@@ -575,8 +575,8 @@ export class MeshToolExecutor {
       if (isAct || taintedNeeds) {
         const gate = this.guards.confirmations;
         const identity = this.identity as { tenant_id: string; person_id: string; device_id?: string; session_id?: string };
-        // WP-N1 (F2-A1): en bekreftelse opprettet i en LÅST tur bærer `restricted_turn`, så godkjenningsruten kan utføre en delegert jobb med `restrictedOrigin`. Uten merket på turen (vakten AV) er listen NØYAKTIG som før N1.
-        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true ? [RESTRICTED_TURN_REASON] : [])];
+        // WP-N1 (F2-A1): en bekreftelse opprettet i en begrenset tur bærer `restricted_turn`, så godkjenningsruten kan utføre en delegert jobb med `restrictedOrigin`. Begrenset = låst tur eller minnegulv (WP-SECFIX13, uansett vakt).
+        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : [])];
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
         // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
@@ -628,8 +628,8 @@ export class MeshToolExecutor {
       // DENNE turen (se ToolCallRequest sitt filhode i provider-adapters) - ALDRI fra
       // modell-oppgitte argumenter, SAMME trusted-lag-kanal som identity/approval.
       servingModel: { provider: call.provider, model: call.model },
-      // WP-N1 (F-A2): turen er låst til SECRET_RESTRICTED (satt av samtalemotoren, aldri fra argumentene) - en delegert bakgrunnsjobb får da leveringen sin lagret begrenset. Uten merket (vakten AV): ingen ny nøkkel.
-      ...(this.turn?.restricted === true ? { restrictedOrigin: true as const } : {})
+      // WP-N1 (F-A2): turen er begrenset (satt av samtalemotoren, aldri fra argumentene) - en delegert bakgrunnsjobb får da leveringen sin lagret begrenset. WP-SECFIX13: også turens minnegulv teller, uansett vakt. Ellers ingen ny nøkkel.
+      ...(this.turn?.restricted === true || this.turn?.memory_floor === "special" ? { restrictedOrigin: true as const } : {})
     });
     if (!result.ok) {
       // WP-K (delta-review L-1): ukjent utfall på en HANDLING gir «ikke kjør på nytt» (retry never); en ren lesing (klasse A) har ingenting å ha utført og beholder «prøv igjen senere».

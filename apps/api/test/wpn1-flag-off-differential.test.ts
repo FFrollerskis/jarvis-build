@@ -37,6 +37,8 @@ const CHANNELS: ChannelName[] = ["web", "voice"];
  */
 const DIAGNOSIS_REPLIES: readonly string[] = ["fast.status", "fast.selfdiag"];
 const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
+/** WP-SECFIX13 (D-378): en bakgrunnsbestilling som er låst til SECRET_RESTRICTED gir en begrenset jobb (og levering) også uten begrenset-vakten, så `restricted` sendes med. */
+const RESTRICTED_JOBS: readonly string[] = ["fast.delegate.finance"];
 const LOCAL_LOG = "d449_fast_delegate_local";
 
 const spokenLocalJob = (main: Observation): Observation => {
@@ -56,8 +58,9 @@ const spokenLocalJob = (main: Observation): Observation => {
 const expectedFor = (id: string, channel: ChannelName): Observation => {
   const main = byId.get(id)![channel];
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
+  const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;
   const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id);
-  return marked ? { ...spoken, saved: spoken.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : spoken;
+  return marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
 };
 
 afterEach(() => vi.restoreAllMocks());

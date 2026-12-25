@@ -13,7 +13,7 @@ import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway }
 import type { ModelProviderAdapter, ModelRequest, ModelResult, ToolCallRequest } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import {
-  MeshToolExecutor, ToolGateway, buildToolManifest, createTurnContext, jobIdentityFor, resolveModelToolSurface, toolDataSensitivity, type ToolDefinition
+  MeshToolExecutor, SURFACE_TOOL_GRANTS, ToolGateway, buildToolManifest, createTurnContext, jobIdentityFor, resolveModelToolSurface, toolDataSensitivity, type ToolDefinition
 } from "@jarvis/tool-gateway";
 import { executiveHandler } from "../src/executive.ts";
 
@@ -85,12 +85,12 @@ afterAll(async () => {
 type Adapter = ModelProviderAdapter & { requests: ModelRequest[] };
 
 /** Ber først om ett verktøykall (verktøyet testen velger), så tekst. Alt adapteren mottar beholdes - det er det eneste som forlater maskinen. */
-function adapter(name: string, model: string, toolName: () => string, up: () => boolean): Adapter {
+function adapter(name: string, model: string, toolName: () => string, up: () => boolean, callTool = true): Adapter {
   const requests: ModelRequest[] = [];
   const next = (req: ModelRequest): ModelResult => {
     requests.push(JSON.parse(JSON.stringify(req)) as ModelRequest);
     const usage = { input_tokens: 1, output_tokens: 1 };
-    if (req.tools !== undefined && req.tool_exchanges === undefined) {
+    if (callTool && req.tools !== undefined && req.tool_exchanges === undefined) {
       const call: ToolCallRequest = { tool_call_id: "c1", tool_name: toolName(), arguments: {}, provider: name, model };
       return { text: "", provider: name, model, tool_calls: [call], usage, latency_ms: 1 } as unknown as ModelResult;
     }
@@ -113,20 +113,22 @@ interface Run {
   hostedUp?: boolean;
   cloudUp?: boolean;
   route?: { provider: string; model: string } | null;
+  /** `false` = modellen ber ikke om noe verktøy (kontrollen). */
+  callTool?: boolean;
 }
 
 const ctx: JobContext = { attempts: 1, checkpoint: null, saveCheckpoint: async () => undefined, assertNotCancelled: async () => undefined };
 
 /** Samme kobling som produksjonen (`worker-main.ts`/`main.ts`): jobbidentitet fra kontrakten, bakgrunnsflate, manifest og kontrakt i gatewayen. */
-async function run({ source, stated = PUBLIC, data = {}, localUp = () => true, hostedUp = true, cloudUp = true, route = null }: Run) {
+async function run({ source, stated = PUBLIC, data = {}, localUp = () => true, hostedUp = true, cloudUp = true, route = null, callTool = true }: Run) {
   const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
     const surface = resolveModelToolSurface(toolGateway, { onlyRegistered: true, includeChatReadTier: true });
     const toolName = () => surface.find((m) => `${m.tool_id}.${m.action}` === source)!.def.name;
-    const hosted = adapter("gemma_hosted", "gemma-4-26b-a4b-it", toolName, () => hostedUp);
-    const local = adapter("gemma_local", "llama3.1:8b", toolName, () => localUp(hosted));
-    const cloud = adapter("anthropic", "claude-sonnet-5-5", toolName, () => cloudUp);
+    const hosted = adapter("gemma_hosted", "gemma-4-26b-a4b-it", toolName, () => hostedUp, callTool);
+    const local = adapter("gemma_local", "llama3.1:8b", toolName, () => localUp(hosted), callTool);
+    const cloud = adapter("anthropic", "claude-sonnet-5-5", toolName, () => cloudUp, callTool);
     const gateway = new ModelGateway({ pool: fakeCostPool(), trace: new MemoryTraceSink(), providers: [cloud, hosted, local] });
     const completeSpy = vi.spyOn(gateway, "complete");
     const manifest = buildToolManifest(toolGateway.list());
@@ -160,7 +162,7 @@ async function run({ source, stated = PUBLIC, data = {}, localUp = () => true, h
   }
 }
 
-const PRIVATE_SOURCES: Source[] = ["email.read_inbox", "calendar.read_events", "github.read_issues", "github.list_pull_requests"];
+const PRIVATE_SOURCES: Source[] = ["email.read_inbox", "calendar.read_events", "github.read_issues", "github.list_pull_requests", "executive.get_capability_status"];
 
 describe("det en verktøyrunde leser hever jobbnivået", () => {
   it.each(PRIVATE_SOURCES)("%s: en gratis-modell får aldri innholdet; uten en tillatt modell feiler jobben", async (source) => {
@@ -205,13 +207,16 @@ describe("det en verktøyrunde leser hever jobbnivået", () => {
     expect(out.hosted.requests).toEqual([]);
   });
 
-  it("kontroll: en ufarlig kilde endrer ingenting (samme modell og samme resultatform)", async () => {
-    const out = await run({ source: "executive.get_capability_status", cloudUp: false, localUp: () => false });
-    expect(out.seenBy(out.hosted)).toContain(MARKERS["executive.get_capability_status"]);
-    expect(out.hosted.requests).toHaveLength(2);
-    expect(out.levels).toEqual([PUBLIC, PUBLIC]);
+  it("kontroll: uten verktøykall endres ingenting (samme modell og samme resultatform)", async () => {
+    const out = await run({ source: "executive.get_capability_status", cloudUp: false, localUp: () => false, callTool: false });
+    expect(out.hosted.requests).toHaveLength(1);
+    expect(out.levels).toEqual([PUBLIC]);
     expect(out.value!["text"]).toBe("Ferdig.");
     expect(Object.keys(out.value!)).not.toContain("sensitivity");
+  });
+
+  it("ingen verktøy på bakgrunnsflaten er «public»", () => {
+    expect(SURFACE_TOOL_GRANTS.background.filter((g) => toolDataSensitivity(g.tool_id, g.action) === "public").map((g) => `${g.tool_id}.${g.action}`)).toEqual([]);
   });
 
   it("kildens merke følger manifestet: privat, forretning, finans og ufarlig", () => {
@@ -221,6 +226,7 @@ describe("det en verktøyrunde leser hever jobbnivået", () => {
     expect(toolDataSensitivity("github", "read_issues")).toBe("business");
     expect(toolDataSensitivity("finance_dnb", "read_accounts")).toBe("restricted");
     expect(toolDataSensitivity("executive", "get_finance_center")).toBe("restricted");
-    expect(toolDataSensitivity("executive", "get_capability_status")).toBe("public");
+    expect(toolDataSensitivity("executive", "get_capability_status")).toBe("private");
+    expect(toolDataSensitivity("executive", "get_slo_report")).toBe("public");
   });
 });

@@ -49,13 +49,13 @@ export interface TurnContext {
   /** Samlede verktøykall så langt i turen. */
   calls: { total: number };
   /**
-   * WP-N1 (fiks-runde 1, F-A2): `true` når samtalemotoren har låst turen til SECRET_RESTRICTED (D-378: helse/finans, kun lokal modell) OG begrenset-vakten (WP-N1-flagget) er på. Settes KUN av trusted kode (samtalemotoren,
-   * aldri modellen/verktøyet); `MeshToolExecutor` sender det videre som `restrictedOrigin` til hvert verktøykall, så en bakgrunnsjobb som delegeres fra en LÅST tur kan få leveringen sin lagret begrenset. Utelatt = som før N1.
+   * WP-N1 (fiks-runde 1, F-A2): `true` når turen er begrenset: samtalemotoren har låst den til SECRET_RESTRICTED (D-378: helse/finans, kun lokal modell) med begrenset-vakten (WP-N1-flagget) på, eller - uansett vakt, WP-SECFIX13 -
+   * turen bygger på en begrenset bakgrunnsjobb. Settes KUN av trusted kode (samtalemotoren, aldri modellen/verktøyet). `MeshToolExecutor` sender `restrictedOrigin` videre til verktøykallene i en begrenset tur (denne eller `memory_floor`).
    */
   restricted?: true;
   /**
    * WP-SECFIX13 (D-378): turen har innhold som bare kan gå til lokal modell (tekst, historikk, minne eller et verktøytreff skyen ikke ville fått). Minneforslag modellen gjør med verktøyet i en slik tur lagres aldri lavere enn dette,
-   * så de heller ikke går til en skymodell senere. Uavhengig av begrenset-vakten (`restricted` over). Settes KUN av trusted kode (samtalemotoren), aldri av modellen eller verktøyet.
+   * så de heller ikke går til en skymodell senere, og en bakgrunnsjobb delegert i turen får `restricted_origin`. Uavhengig av begrenset-vakten. Settes KUN av trusted kode (samtalemotoren), aldri av modellen eller verktøyet.
    */
   memory_floor?: "special";
 }

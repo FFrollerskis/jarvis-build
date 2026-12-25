@@ -15,12 +15,14 @@ import { ChatJobs } from "../src/chat-jobs.ts";
 import { executiveHandler } from "../src/executive.ts";
 
 /**
- * WP-SECFIX13 (5): Telegram er en ekstern kanal. En delegert jobb med begrenset opphav eller begrenset resultat (D-378) varsles uten innhold - verken tittel, resultat eller feil - mens leveringen ligger i chatten som før.
- * Ekte kø og `ChatJobs` mot embedded Postgres (RLS som jarvis_app); den ene testen går også gjennom den ekte executive-handleren. Syntetiske data.
+ * WP-SECFIX13 (5): Telegram er en ekstern kanal. En delegert jobb med begrenset innhold (D-378: opphav, resultatmerke, kontrakt eller tekst) varsles uten innhold - verken tittel, resultat eller feil - også ved feil og avbrudd.
+ * Leveringen i chatten lagres begrenset for en begrenset jobb. Ekte kø og `ChatJobs` mot embedded Postgres (RLS som jarvis_app); den ene testen går også gjennom den ekte executive-handleren. Syntetiske data.
  */
 const TENANT = "tenant-secfix13-varsel";
 const OWNER = "person-eier";
-const READY = "En bakgrunnsjobb er ferdig. Resultatet ligger i chatten.";
+const READY = "En bakgrunnsjobb er ferdig. Se jobbstatus i Jarvis.";
+const FAILED = "En bakgrunnsjobb feilet. Se jobbstatus i Jarvis.";
+const CANCELLED = "En bakgrunnsjobb ble avbrutt. Se jobbstatus i Jarvis.";
 const HEALTH_RESULT = "Avtalen om diagnosen merke-resultat er flyttet.";
 
 let stop: (() => Promise<void>) | undefined;
@@ -77,33 +79,40 @@ async function finish(job: JobContract, outcome: Outcome): Promise<void> {
   else await queue.fail(TENANT, job.task_id, "w-1", outcome.fail);
 }
 
-/** Sveiper og gir det som ville gått til Telegram, og det som ble lagret i chatten. */
-async function sweep(): Promise<{ notified: string[]; saved: string[] }> {
+/** Sveiper og gir det som ville gått til Telegram, og det som ble lagret i chatten (med merket). */
+async function sweep(): Promise<{ notified: string[]; saved: Array<{ text: string; restricted: boolean }> }> {
   await admin.query("INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ('s-varsel',$1,$2,'closed','web','d') ON CONFLICT DO NOTHING", [TENANT, OWNER]);
   const notified: string[] = [];
-  const saved: string[] = [];
-  const jobs = new ChatJobs(app, { saveMessage: async (_id, _role, text) => { saved.push(text); }, notify: async (text) => { notified.push(text); } });
+  const saved: Array<{ text: string; restricted: boolean }> = [];
+  const jobs = new ChatJobs(app, { saveMessage: async (_id, _role, text, opts) => { saved.push({ text, restricted: opts?.restricted === true }); }, notify: async (text) => { notified.push(text); } });
   expect(await jobs.sweepDeliveries(base)).toBe(1);
   return { notified, saved };
 }
 
 describe("begrenset jobb: Telegram får et kort varsel uten innhold, chatten får resultatet", () => {
-  it.each<[string, JobSpec, Outcome, string]>([
-    ["startet fra en låst tur", { data: { restricted_origin: true } }, { ok: { text: "Svaret merke-resultat er klart." } }, READY],
-    ["resultatet er merket begrenset", {}, { ok: { text: "Svaret merke-resultat er klart.", restricted: true } }, READY],
-    ["helse i resultatet uten merke", {}, { ok: { text: HEALTH_RESULT } }, READY],
-    ["helse i tittelen", { title: "Diagnosen min merke-tittel" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY],
-    ["feilet, startet fra en låst tur", { data: { restricted_origin: true } }, { fail: "modellen svarte ikke merke-feil" }, "En bakgrunnsjobb feilet. Detaljene ligger i chatten."],
-    ["avbrutt, startet fra en låst tur", { data: { restricted_origin: true } }, "cancel", "En bakgrunnsjobb ble avbrutt. Detaljene ligger i chatten."],
-    ["uten chatteøkt", { data: { restricted_origin: true }, provenance: "api:ukjent" }, { ok: { text: "Svaret merke-resultat er klart." } }, "En bakgrunnsjobb er ferdig. Se jobbstatus i Jarvis."]
-  ])("%s", async (name, spec, outcome, notice) => {
+  // Siste kolonne: lagres leveringen begrenset? (opphav, resultatmerke eller kontrakt; ord bare i resultat/feil fanges av historikkklassifiseringen)
+  it.each<[string, JobSpec, Outcome, string, boolean]>([
+    ["startet fra en låst tur", { data: { restricted_origin: true } }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true],
+    ["resultatet er merket begrenset", {}, { ok: { text: "Svaret merke-resultat er klart.", restricted: true } }, READY, true],
+    ["helse i resultatet uten merke", {}, { ok: { text: HEALTH_RESULT } }, READY, false],
+    ["helse i tittelen", { title: "Diagnosen min merke-tittel" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true],
+    ["feilet, startet fra en låst tur", { data: { restricted_origin: true } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
+    ["avbrutt, startet fra en låst tur", { data: { restricted_origin: true } }, "cancel", CANCELLED, true],
+    ["feilet, helse bare i prompten", { data: { prompt: "Jeg har diabetes og trenger en plan merke-prompt." } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
+    ["avbrutt, minnerommet er helse", { spaces: ["health"] }, "cancel", CANCELLED, true],
+    ["feilet, oppgitt SECRET_RESTRICTED", { data: { sensitivity: "SECRET_RESTRICTED" } }, { fail: "modellen svarte ikke merke-feil" }, FAILED, true],
+    ["feilet, helseord bare i feilteksten", {}, { fail: "fant ikke diagnosen merke-feil" }, FAILED, false],
+    ["uten chatteøkt", { data: { restricted_origin: true }, provenance: "api:ukjent" }, { ok: { text: "Svaret merke-resultat er klart." } }, READY, true]
+  ])("%s", async (name, spec, outcome, notice, marked) => {
     await finish(contract(spec), outcome);
     const { notified, saved } = await sweep();
     expect(notified, name).toEqual([notice]);
     expect(notified.join("\n")).not.toContain("merke-");
-    // Leveringen i chatten er som før (med innholdet); uten økt lagres ingen melding.
-    if (spec.provenance === undefined) expect(saved.join("\n")).toContain("merke-");
-    else expect(saved).toEqual([]);
+    // Leveringen i chatten har innholdet; uten økt lagres ingen melding.
+    if (spec.provenance === undefined) {
+      expect(saved.map((s) => s.restricted), name).toEqual([marked]);
+      expect(saved[0]!.text).toContain("merke-");
+    } else expect(saved).toEqual([]);
   });
 
   it("gjennom den ekte executive-handleren: en jobb med helse i prompten varsles uten innhold", async () => {
@@ -123,7 +132,7 @@ describe("begrenset jobb: Telegram får et kort varsel uten innhold, chatten få
       await queue.complete(TENANT, job.task_id, "w-1", await handler(claimed!, ctx) as never);
       const { notified, saved } = await sweep();
       expect(notified).toEqual([READY]);
-      expect(saved.join("\n")).toContain("merke-resultat");
+      expect(saved.map((s) => [s.text.includes("merke-resultat"), s.restricted])).toEqual([[true, true]]);
     } finally {
       for (const spy of quiet) spy.mockRestore();
     }
@@ -134,7 +143,8 @@ describe("ufarlige jobber: varselet er uendret", () => {
   it("leveringsteksten (avkortet) går til Telegram som før", async () => {
     await finish(contract({ title: "Rapport om hytta" }), { ok: { text: "Uka har tre møter." } });
     const { notified, saved } = await sweep();
-    expect(notified).toEqual([clipUtf16Safe(saved[0]!, 900)]);
+    expect(notified).toEqual([clipUtf16Safe(saved[0]!.text, 900)]);
+    expect(saved[0]!.restricted).toBe(false);
     expect(notified[0]).toContain("Rapport om hytta");
     expect(notified[0]).toContain("Uka har tre møter.");
   });

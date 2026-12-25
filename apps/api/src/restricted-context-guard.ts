@@ -9,6 +9,7 @@ import { servedByCloudModel } from "./cloud-tool-screen.ts";
  * ÉN flaggparser (som `parseCommsConfig`): INGEN annen kode leser `JARVIS_RESTRICTED_CONTEXT_GUARD` direkte fra miljøet (låst av `wpn1-guard-env.test.ts`). Kun den EKSAKTE verdien `on` slår det på; `off`, tom og usatt er AV; ALT annet (true/1/ON/mellomrom) stopper oppstarten (WP-SECFIX8).
  * Flagget styrer tre ting, alle uendret fra main når det er AV: (1) samtalemotoren merker låste turer (`messages.restricted`), (2) klassifiseringen leser merket, (3) ToolGateway nekter `finance`/`finance_*` når turen
  * betjenes av en skymodell. api får flagget for alle tre; worker får det KUN for (3), utførelseslåsen (WP-SECFIX8 H4) - voice/browser/migrate leser det aldri.
+ * Unntak (WP-SECFIX13, D-378): innhold fra en begrenset bakgrunnsjobb holdes unna skymodeller uansett flagg (`tasks.get_task_status`, leveringen og svar bygd på den, se `readsRestrictedMark` og `createDeliverySaver`).
  */
 export const RESTRICTED_CONTEXT_GUARD_FLAG = "JARVIS_RESTRICTED_CONTEXT_GUARD";
 
@@ -37,9 +38,9 @@ export function financeLockServedLocally(model: { provider: string; model: strin
 export const FINANCE_EXECUTION_LOCK: FinanceExecutionLock = { servedLocally: financeLockServedLocally };
 
 /**
- * WP-N1 (fiks-runde 2, F2-B1): skal resultatet/tittelen/feilen til en bakgrunnsjobb som ble startet fra en LÅST tur (`restricted_origin`) holdes tilbake fra modellen som betjener DETTE kallet? Samme regel og samme fail-closed lokalitet som
+ * WP-N1 (fiks-runde 2, F2-B1): skal resultatet/tittelen/feilen til en begrenset bakgrunnsjobb holdes tilbake fra modellen som betjener DETTE kallet? Samme regel og samme fail-closed lokalitet som
  * utførelseslåsen og `withholdFinanceFromCloud`: `false` KUN uten modell i løkka (eierens egne ruter) og for en leverandør som står i modellregisteret som LOKAL; `true` for sky og alt ukjent (tom/blank/feilstavet/STORE BOKSTAVER leverandør,
- * ikke et objekt). Satt av `main.ts` på `TasksDelegateTransport` KUN med flagget på.
+ * ikke et objekt). Standard i `TasksDelegateTransport` (WP-SECFIX13: uansett begrenset-vakten).
  */
 export function withholdsRestrictedJobFromCloud(model: { provider: string; model: string } | undefined): boolean {
   if (model === undefined) return false;
@@ -48,8 +49,8 @@ export function withholdsRestrictedJobFromCloud(model: { provider: string; model
 }
 
 /**
- * WP-N1 (fiks-runde 3, R3-1): bærer en verktøyoutput et restricted-origin-jobbview til en LOKAL modell? Kun `tasks.get_task_status` (kilden er stemplet av `MeshToolExecutor` fra verktøynøkkelen, aldri fra modellen eller utdataene)
- * og kun den TRUSTED booleanen `restricted: true` som `ChatJobs` setter fra kontraktens `restricted_origin` på `job`/`jobs[]`. En utkuttet output (`MeshToolExecutor.maxOutputChars` gir `{ truncated: true, preview }`) kan ikke avgjøres og regnes som
+ * WP-N1 (fiks-runde 3, R3-1): bærer en verktøyoutput et begrenset jobbview til en LOKAL modell? Kun `tasks.get_task_status` (kilden er stemplet av `MeshToolExecutor` fra verktøynøkkelen, aldri fra modellen eller utdataene)
+ * og kun den TRUSTED booleanen `restricted: true` som `ChatJobs` setter på en begrenset jobb i `job`/`jobs[]`. En utkuttet output (`MeshToolExecutor.maxOutputChars` gir `{ truncated: true, preview }`) kan ikke avgjøres og regnes som
  * bærer (fail-closed: en utkuttet liste kan ha skjult feltet). Samtalemotoren (`trackedExecutor`) låser turen når dette er sant, så svaret som kan gjengi resultatet lagres begrenset. Skymodeller får det tilbakeholdte viewet uten feltet.
  */
 export function toolOutputBearsRestrictedJob(source: string | undefined, output: unknown): boolean {
@@ -61,25 +62,37 @@ export function toolOutputBearsRestrictedJob(source: string | undefined, output:
 }
 
 /**
- * WP-N1 (fiks-runde 2, F2-A1): skal en GODKJENT bekreftelse utføres med `restrictedOrigin`? Kun delegeringen av en bakgrunnsjobb (`tasks.delegate_background_task`) som ble foreslått i en LÅST tur: kortet bærer da `restricted_turn`
- * (satt av `MeshToolExecutor` fra turbildet, aldri fra modellen). Utførelsen flytter fra executoren til `/confirmations` når turen er tainted eller handlingen er på handlingsnivå, og uten dette mistet jobben `restricted_origin`
- * (leveringen ble lagret umerket). Alt annet - andre verktøy, kort uten grunnen (ALLE kort med vakten AV: `turn.restricted` settes aldri) - gir `false`, så godkjenningsrutens kall er identisk med før N1.
+ * WP-N1 (fiks-runde 2, F2-A1): skal en GODKJENT bekreftelse utføres med `restrictedOrigin`? Kun delegeringen av en bakgrunnsjobb (`tasks.delegate_background_task`) som ble foreslått i en begrenset tur: kortet bærer da `restricted_turn`
+ * (satt av `MeshToolExecutor` fra turbildet, aldri fra modellen: en låst tur eller turens minnegulv, WP-SECFIX13). Utførelsen flytter fra executoren til `/confirmations` når turen er tainted eller handlingen er på handlingsnivå,
+ * og uten dette mistet jobben `restricted_origin` (leveringen ble lagret umerket). Alt annet - andre verktøy, kort uten grunnen - gir `false`, så godkjenningsrutens kall er identisk med før N1.
  */
 export function confirmationRestrictsOrigin(taken: { tool_id: string; action: string; taint_reasons?: readonly string[] }): boolean {
   return taken.tool_id === "tasks" && taken.action === "delegate_background_task" && (taken.taint_reasons ?? []).includes(RESTRICTED_TURN_REASON);
 }
 
+/** Kilden en jobblevering merkes med i samtalen (se `ChatJobs.sweepDeliveries`). Et navn i samme form som en verktøy-id, aldri tekst. */
+export const JOB_DELIVERY_TAINT_SOURCE = "tasks.job_delivery";
+/** WP-SECFIX13: kildene på en rad som gjengir innhold fra en bakgrunnsjobb - leveringen, eller et svar etter at jobbresultatet er lest. */
+export const JOB_CONTENT_TAINT_SOURCES: readonly string[] = [JOB_DELIVERY_TAINT_SOURCE, "tasks.get_task_status"];
+
 /**
- * WP-N1 (fiks-runde 1, F-A2): lagringen av en bakgrunnsjobbs LEVERING i samtalen (`ChatJobs.sweepDeliveries` -> `saveMessage`). Flyttet ut av `main.ts` så den kan kjøres av en test. Leveringen lagres begrenset KUN når begrenset-vakten er på
- * OG jobben ble startet fra en LÅST tur (`opts.restricted`, fra `restricted_origin` i kontrakten); ellers er kallet NØYAKTIG det opprinnelige TRE-argumentskallet (flagg AV: kolonnen settes aldri).
+ * WP-SECFIX13 (D-378): leses begrenset-merket på en historikkrad? Med begrenset-vakten på: alltid. Uten: kun på rader med innhold fra en bakgrunnsjobb (et begrenset jobbresultat går aldri til en skymodell, uansett vakt).
+ * Andre merker ignoreres uten vakten, som før.
+ */
+export function readsRestrictedMark(row: { restricted?: boolean; taint_sources?: ReadonlyArray<string> }, guardOn: boolean): boolean {
+  return row.restricted === true && (guardOn || (row.taint_sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source)));
+}
+
+/**
+ * WP-N1 (fiks-runde 1, F-A2): lagringen av en bakgrunnsjobbs LEVERING i samtalen (`ChatJobs.sweepDeliveries` -> `saveMessage`). Flyttet ut av `main.ts` så den kan kjøres av en test.
+ * WP-SECFIX13 (D-378): en begrenset jobb (`opts.restricted`) lagres alltid begrenset, også med vakten av; ellers er kallet uendret.
  */
 export function createDeliverySaver(
-  store: Pick<MessageStore, "save">,
-  guardEnabled: boolean
+  store: Pick<MessageStore, "save">
 ): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }) => Promise<unknown> {
   return (identity, role, content, opts) => {
-    const restricted = guardEnabled && opts?.restricted === true;
-    // WP-SECFIX5 (P1): taint-merket (en levering er alltid data fra jobben) gjelder UAVHENGIG av begrenset-vakten og sendes videre uendret; begrenset-merket følger fortsatt kun vakten.
+    const restricted = opts?.restricted === true;
+    // WP-SECFIX5 (P1): taint-merket (en levering er alltid data fra jobben) sendes videre uendret.
     if (opts?.taint !== undefined) return store.save(identity, role, content, { ...(restricted ? { restricted: true as const } : {}), taint: opts.taint });
     return restricted ? store.save(identity, role, content, { restricted: true }) : store.save(identity, role, content);
   };
