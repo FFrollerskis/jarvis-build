@@ -513,7 +513,7 @@ export class AiCouncil {
         if (!isRoundAnswer(parsed)) {
           throw new Error(`invalid_json_shape`);
         }
-        const answer: CouncilRoundAnswer = { provider, ...parsed };
+        const answer: CouncilRoundAnswer = { ...parsed, provider }; // systemets navn vinner over et `provider`-felt i modellens JSON
         return answer;
       })
     );
@@ -614,7 +614,7 @@ export class AiCouncil {
           // Revisjon feilet - fall tilbake til runde-1-svaret uendret, aldri tap av medlemmet her.
           return self;
         }
-        return { provider: self.provider, ...parsed };
+        return { ...parsed, provider: self.provider };
       })
     );
     const round3: CouncilRoundAnswer[] = round3Settled.map((s, i) => {

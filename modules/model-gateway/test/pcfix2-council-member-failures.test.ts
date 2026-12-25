@@ -89,6 +89,27 @@ describe("årsaken per rådsmedlem logges", () => {
   });
 });
 
+describe("systemets leverandørnavn vinner over navnet i modellens svar", () => {
+  it("et medlem kan ikke gi seg et annet navn i runde 1 eller 3: syntesen kjenner det, og loggen har bare systemets navn", async () => {
+    const injected = `injisert-${fakeKey}`;
+    const claiming = JSON.stringify({ ...JSON.parse(answer) as object, provider: injected });
+    const stub = {
+      complete: async (input: CompleteInput) => {
+        const provider = input.provider ?? "syntese";
+        const system = input.request.system ?? "";
+        if (provider === "alfa" && system.includes("Du får de andre")) throw new Error("503 overloaded");
+        const both = JSON.stringify({ decision: "ja", supporting_models: ["alfa", "ok"], dissenting_models: [], risk_summary: "lav", confidence: 70 });
+        return { text: provider === "syntese" ? both : claiming, usage: { input_tokens: 1, output_tokens: 1 }, provider, model: "m", latency_ms: 1 };
+      }
+    } as unknown as ModelGateway;
+    const result = await new AiCouncil(stub, fakePool()).run({ tenant_id: "t-pcfix2", decision_context: "spørsmål", members: ["alfa", "ok"] } as Parameters<AiCouncil["run"]>[0]);
+    expect(result.supporting_models).toEqual(["alfa", "ok"]);
+    expect(lines().map((l) => [l["provider"], l["round"]])).toEqual([["alfa", 2]]);
+    expect(JSON.stringify(result)).not.toContain("injisert");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("injisert");
+  });
+});
+
 describe("budsjettstopp følger med IncompleteCouncilError", () => {
   it("månedsbudsjettet går foran Claude-kreditten, uansett rekkefølge", async () => {
     for (const members of [["alfa", "beta"], ["beta", "alfa"]]) {
