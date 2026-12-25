@@ -118,12 +118,21 @@ export interface WatchdogTickReport {
   results: Array<{ check: string; ok: boolean; severity: Severity; message: string; runbook: string }>;
 }
 
+export interface CheckResult {
+  ok: boolean;
+  severity: Severity;
+  /** Teksten i varselet til eieren. */
+  message: string;
+  /** WP-VIS1: tikk-rapportens tekst (og dermed hendelsens bevis, som medlemmer av tenanten kan lese) når `message` har eierens beløp. Utelatt = `message`. */
+  shared_message?: string;
+}
+
 export interface HealthCheck {
   name: string;
   runbook: string;
   /** D-395 (JARVIS-039): minste tid mellom to IDENTISKE varsler fra denne sjekken (overstyrer watchdogens standard). */
   cooldownMs?: number;
-  run(): Promise<{ ok: boolean; severity: Severity; message: string }>;
+  run(): Promise<CheckResult>;
 }
 
 /**
@@ -208,7 +217,7 @@ export class Watchdog {
       const fired: Alert[] = [];
       const report: WatchdogTickReport = { at: new Date().toISOString(), results: [] };
       for (const check of this.checks) {
-        let result: { ok: boolean; severity: Severity; message: string };
+        let result: CheckResult;
         try {
           let timer: NodeJS.Timeout | undefined;
           try {
@@ -222,7 +231,7 @@ export class Watchdog {
         } catch (err) {
           result = { ok: false, severity: "critical", message: `sjekk feilet: ${(err as Error).message}` };
         }
-        report.results.push({ check: check.name, ok: result.ok, severity: result.severity, message: result.ok ? "" : result.message, runbook: check.runbook });
+        report.results.push({ check: check.name, ok: result.ok, severity: result.severity, message: result.ok ? "" : (result.shared_message ?? result.message), runbook: check.runbook });
         if (result.ok) {
           this.lastAlert.delete(check.name); // avviket er borte - neste avvik varsles umiddelbart
           continue;
@@ -500,7 +509,7 @@ export function costExplosionCheck(
         return { ok: false, severity: "critical", message: "over hardgrense (kill switch allerede aktiv)" };
       }
       await killSwitch.activateDurable(`kostnadseksplosjon: ${spent} øre >= ${hardLimitOre}`, ownerPersonId);
-      return { ok: false, severity: "critical", message: `kill switch aktivert (${(spent / 100).toFixed(0)} kr)` };
+      return { ok: false, severity: "critical", message: `kill switch aktivert (${(spent / 100).toFixed(0)} kr)`, shared_message: "kill switch aktivert" };
     }
   };
 }
@@ -520,7 +529,8 @@ export function costWarningCheck(pool: pg.Pool, tenantId: string, warnOre = 100_
         return (result.rows[0] as { spent: number }).spent;
       });
       if (spent < warnOre) return { ok: true, severity: "info", message: "" };
-      return { ok: false, severity: "warning", message: `månedlig kostnad er over varselgrensen (${(warnOre / 100).toFixed(0)} kr)` };
+      const shared_message = "månedlig kostnad er over varselgrensen";
+      return { ok: false, severity: "warning", message: `${shared_message} (${(warnOre / 100).toFixed(0)} kr)`, shared_message };
     }
   };
 }
