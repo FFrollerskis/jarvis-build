@@ -170,7 +170,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
   const toolResults: Observation["tool_results"] = [];
   let marks = 0;
   let nextId = 0;
-  const rows = (limit: number) => store.slice(-limit).map((m) => ({ message_id: m.id, role: m.role, content: m.content, created_at: "2026-11-22T08:00:00.000Z", restricted: m.restricted }));
+  // WP-SECFIX16: historikken regnes som skrevet på den flaten scenariet kjøres på (som `MessageStore`: kanalen lagres kun for andre kanaler enn eierflatene). Kanalregelen selv testes i `wpsecfix16-history-levels.test.ts`.
+  const rows = (limit: number) => store.slice(-limit).map((m) => ({ message_id: m.id, role: m.role, content: m.content, created_at: "2026-11-22T08:00:00.000Z", restricted: m.restricted, ...(channel === "web" ? {} : { channel }) }));
 
   const messages = {
     save: async (...args: unknown[]) => {

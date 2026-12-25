@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import type { ContextBuilder, MessageStore } from "@jarvis/core";
-import type { IdentityContext } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, type IdentityContext } from "@jarvis/contracts";
 import { MemoryTraceSink, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
@@ -45,7 +45,7 @@ export const PRODUCTION_SURFACE: MeshToolMapping[] = resolveModelToolSurface({ l
   includeChatReadTier: true, includeChatActTier: true, includeChatDelegateTier: true
 });
 
-export type Row = { role: "user" | "assistant"; content: string };
+export type Row = { role: "user" | "assistant"; content: string; channel?: string };
 export type Meta = { text: string; spaces: string[]; sensitivities: string[] };
 /** Et minnetreff som bare finnes når spørringen inneholder ett av ordene (som ekte minnesøk: avhenger av teksten). */
 export type MemItem = { terms: string[]; space: string; sensitivity: string };
@@ -116,10 +116,11 @@ export function buildEngine(opts: BuildOptions): Built {
   const toolNamesSeen: string[][] = [];
   const memCalls: Array<{ text: string; options: unknown }> = [];
   const store: Row[] = [...(opts.prior ?? [])];
-  const rows = (limit: number) => store.slice(-limit).map((m, i) => ({ message_id: `m${i}`, role: m.role, content: m.content, created_at: new Date().toISOString() }));
+  const rows = (limit: number) => store.slice(-limit).map((m, i) => ({ message_id: `m${i}`, role: m.role, content: m.content, created_at: new Date().toISOString(), ...(m.channel !== undefined ? { channel: m.channel } : {}) }));
   const messages = {
-    save: async (_id: IdentityContext, role: "user" | "assistant", content: string) => {
-      store.push({ role, content });
+    save: async (id: IdentityContext, role: "user" | "assistant", content: string) => {
+      // Som `MessageStore` (WP-SECFIX16): kanalen lagres kun for andre kanaler enn eierflatene.
+      store.push({ role, content, ...(OWNER_STEP_UP_CHANNELS.has(id.channel) ? {} : { channel: id.channel }) });
       if (opts.afterUserSave !== undefined && role === "user") store.push({ role: "assistant", content: opts.afterUserSave });
     },
     history: async (_id: IdentityContext, limit = 20) => { if (opts.historyThrows) throw new Error("db nede"); return rows(limit); }

@@ -46,6 +46,17 @@ const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
 /** WP-SECFIX13 (D-378): en bakgrunnsbestilling som er låst til SECRET_RESTRICTED gir en begrenset jobb (og levering) også uten begrenset-vakten, så `restricted` sendes med. */
 const RESTRICTED_JOBS: readonly string[] = ["fast.delegate.finance"];
 const LOCAL_LOG = "d449_fast_delegate_local";
+/**
+ * WP-SECFIX16 (bevisst, uten flagg): svaret bærer nivået videre i historikken (`turnRestricted` i en SECRET_RESTRICTED-tur, `connectorData` etter et verktøykall med eierens data), så `messages.save` får et fjerde argument.
+ * Kun disse web-scenariene (tale er allerede merket); modellkall, innhold, svar, logger, minne, jobber og råd er byte-identiske med main.
+ */
+const LEVELLED_REPLIES: readonly string[] = [
+  "empty.finance", "clean.finance", "fin_recent.finance", "fin_recent.memory", "fin_recent.plain", "fin_recent.follow", "fin_old.finance", "fin_tail.finance", "fin_tail.memory", "fin_tail.plain", "fin_tail.follow",
+  "health_recent.finance", "health_recent.memory", "health_recent.plain", "health_recent.follow", "secret_recent.finance", "secret_recent.memory", "secret_recent.plain", "secret_recent.follow",
+  "restricted_neutral_recent.finance", "restricted_neutral_old.finance", "business.finance", "pr_then_clean.finance", "fast.slo", "fast.cost", "fast.value", "fast.cost.after_fin", "fast.value.after_restricted", "fast.delegate.finance",
+  "council.explicit.finance", "council.unconfigured.finance", "error.cloud_timeout.variant", "error.local_bad_request.finance", "error.two_failures", "daycap.github.fin", "route_off.github", "memory.health_space.github",
+  "memory.special.github", "roundcalls.github", "roundcalls.memory_local"
+];
 
 const spokenLocalJob = (main: Observation): Observation => {
   if (main.delegate.length === 0 || !("routed" in main.result) || main.result.routed !== "fast") return main;
@@ -77,7 +88,7 @@ const expectedFor = (id: string, channel: ChannelName): Observation => {
   const main = LOCAL_FAILURE_REPLIES.includes(`${id}/${channel}`) ? localFailureReply(recorded) : recorded;
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
   const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;
-  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id);
+  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id) || LEVELLED_REPLIES.includes(id);
   return marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
 };
 

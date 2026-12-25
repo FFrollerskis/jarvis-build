@@ -41,7 +41,8 @@ describe("A: JARVIS-101 - feilen og rettelsen", () => {
     const first = await off({ text: LOCK_ASK });
     expect(first.gateway[0]!.sensitivity).toBe("SECRET_RESTRICTED");
     expect(first.gateway[0]!.preference).toEqual(["gemma_local", "gemma_hosted"]);
-    expect(first.saved.every((s) => !s.restricted && s.argc === 3)).toBe(true);
+    expect(first.saved.every((s) => !s.restricted)).toBe(true);
+    expect(first.saved.map((s) => s.argc)).toEqual([3, 4]); // WP-SECFIX16: svaret bærer turens nivå til kanalregelen; det er ikke vaktens merke, og eierflaten leser det ikke
     expect(first.marks).toBe(0);
     const second = await off({ text: CLOUD_ASK, prior: first.rows_after });
     expect(second.gateway[0]!.preference).toEqual(["anthropic"]);
@@ -403,11 +404,15 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
   it("strukturvakt: ALLE assistentlagringer i samtalemotoren går via `saveAssistant` (ingen rå messages.save(... \"assistant\" ...) utenom den), og brukermeldingen lagres ÉN gang", () => {
     const source = readFileSync(join(fileURLToPath(new URL("../src/", import.meta.url)), "conversation.ts"), "utf8");
     const rawAssistantSaves = [...source.matchAll(/messages\.save\(identity, "assistant"/g)].length;
-    expect(rawAssistantSaves).toBe(3); // saveAssistant sine tre grener (låst: med { restricted: true } og eventuelt taint; kun merket: { taint }; ellers tre argumenter). SECFIX5 (P1) la til taint-grenen.
+    expect(rawAssistantSaves).toBe(2); // saveAssistant sine to grener: med opsjoner (restricted, taint, connectorData, turnRestricted - WP-SECFIX16), ellers tre argumenter.
     expect([...source.matchAll(/messages\.save\(identity, "user"/g)]).toHaveLength(1);
     const body = source.slice(source.indexOf("private async saveAssistant"));
-    expect(body.slice(0, 1500)).toContain('{ restricted: true, ...(taint ? { taint } : {}) }');
-    expect(body.slice(0, 1500)).toContain("else if (taint) await this.deps.messages.save(identity, \"assistant\", content, { taint });");
+    expect(body.slice(0, 1900)).toContain("...(restricted ? { restricted: true as const } : {})");
+    expect(body.slice(0, 1900)).toContain("...(taint ? { taint } : {})");
+    expect(body.slice(0, 1900)).toContain("...(turn.connector_data === true ? { connectorData: true as const } : {})");
+    expect(body.slice(0, 1900)).toContain("...(!restricted && turn.memory_floor === \"special\" ? { turnRestricted: true as const } : {})");
+    expect(body.slice(0, 1900)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
+    expect(body.slice(0, 1900)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
     expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(8); // hurtigbane, svar, budsjettstopp, Claude-kreditten, avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
     for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker, turn\);$/); // hvert kall gir markøren og turen (taint, SECFIX5 P1) videre
   });
@@ -422,8 +427,8 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
         if (/\bmessages\.save\(|MessageStore\(pool\)\.save\(|\.saveMessage\(|options\.saveMessage\(/.test(line)) hits.push(`${file}:${line.trim().slice(0, 70)}`);
       }
     }
-    // conversation.ts: brukermeldingen + saveAssistant (tre grener, SECFIX5 la til taint-grenen); chat-jobs.ts: sveipet kaller saveMessage med/uten restricted-merke (to grener, begge med taint-opsjonen). main.ts lagrer leveringen via `createDeliverySaver` (restricted-context-guard.ts, testet i wpn1-job-delivery.test.ts).
-    expect(hits.map((h) => h.split(":")[0])).toEqual(["apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/chat-jobs.ts"]);
+    // conversation.ts: brukermeldingen + saveAssistant (to grener, WP-SECFIX16); chat-jobs.ts: sveipet kaller saveMessage med/uten restricted-merke (to grener, begge med taint-opsjonen). main.ts lagrer leveringen via `createDeliverySaver` (restricted-context-guard.ts, testet i wpn1-job-delivery.test.ts).
+    expect(hits.map((h) => h.split(":")[0])).toEqual(["apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/chat-jobs.ts"]);
     expect(readFileSync(join(root, "apps/api/src/main.ts"), "utf8")).toContain("saveMessage: createDeliverySaver(new MessageStore(pool))");
   });
 });
