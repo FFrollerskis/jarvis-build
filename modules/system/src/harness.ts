@@ -63,6 +63,7 @@ export class System {
   readonly timings: Record<string, number> = {};
   readonly #stderrAllow: StderrAllow[];
   readonly #allowedExits = new Set<string>();
+  readonly #refusedCli = new Set<string>();
   readonly #unhook: () => void;
   #stopped = false;
 
@@ -183,7 +184,7 @@ export class System {
    */
   async startupFailures(): Promise<string[]> {
     for (const p of this.procs.list()) await p.flush();
-    return this.procs.list().flatMap((p) => [
+    return this.procs.list().filter((p) => !this.#refusedCli.has(p.spec.name)).flatMap((p) => [
       ...this.scanner.failures({ all: p.allOutput(), stderr: p.allStderr() }, this.#stderrAllow).map((line) => `${p.spec.name}: ${line}`),
       // En prosess som døde uten at harnessen stoppet den (OOM, krasj uten logglinje, drap utenfra) etterlater ingen feillinje: dødsfallet selv er funnet.
       ...(this.#allowedExits.has(p.spec.name) ? [] : p.unexpectedExits().map((exit) => `${p.spec.name}: process_exited_unexpectedly code=${exit.code} signal=${exit.signal}`))
@@ -198,6 +199,17 @@ export class System {
     this.procs.get(name);
     if (reason.trim().length < 12) throw new Error(`process_exit_allow_needs_reason:${name}`);
     this.#allowedExits.add(name);
+  }
+
+  /**
+   * En eier-CLI som MED VILJE avvises (annen avslutningskode enn 0, med forklaringen på stderr) tillates her, med årsak: den navngitte prosessens
+   * feillinjer og dødsfall er da ventet. Gjelder KUN engangs-CLI-er (tjenesten `migrate`), aldri api eller worker; ukjent navn kaster, og utgående
+   * trafikk og hemmelighetsskanningen (`assertClean`) kontrolleres fortsatt for den.
+   */
+  allowRefusedCli(name: string, reason: string): void {
+    if (this.procs.get(name).spec.service !== "migrate") throw new Error(`cli_refusal_allow_only_for_cli:${name}`);
+    if (reason.trim().length < 12) throw new Error(`cli_refusal_allow_needs_reason:${name}`);
+    this.#refusedCli.add(name);
   }
 
   /** Flytens sluttkontroll (L4): ingen uventet utgående trafikk, ingen hemmeligheter i prosessloggene. Kaster med detaljer. */
