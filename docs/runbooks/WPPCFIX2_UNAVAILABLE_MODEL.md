@@ -38,4 +38,4 @@ Revert av merge-committen. Ingen data eller skjema å rulle tilbake.
 
 ## 6. Tester
 
-`apps/api/test/pcfix2-unavailable-model.test.ts`, `modules/model-gateway/test/pcfix2-council-member-failures.test.ts`.
+`apps/api/test/pcfix2-unavailable-model.test.ts`, `modules/model-gateway/test/pcfix2-council-member-failures.test.ts`, og flytsteget i `modules/system/test/flows/core/ch-02.flow.test.ts` (ekte api mot FakeWorld: helsespørsmål med bare skynøkkel).
