@@ -16,6 +16,7 @@ import { monthTrendSamples } from "./cost-trend.ts";
 import type { Ev0BootStatus } from "./ev0-boot.ts";
 import type { RadarState } from "./evolution-radar.ts";
 import { GOLDEN_SUITE_DIGEST, WIRING_LOCKS, runGolden, type GoldenRun } from "./golden-suite.ts";
+import { evFailoverPreapproved } from "./guard-switches.ts";
 
 /**
  * WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS. Denne filen leser kun eksisterende observerbarhet (endringsregisteret, cost_events, scheduler_state, connector-status, SLO-rapporten,
@@ -746,7 +747,7 @@ export async function healSection(ctx: EvolutionContext): Promise<EvolutionSecti
   if (scheduler === null) unreadable.push("planlagte jobber");
   // Ukjent kill switch (`null`) behandles av `decideHeal` som PÅ med egen årsak - aldri som av.
   const base = { attempts: 0, max_attempts: 2, repair_class: null, owner_approved: false, kill_switch_active: freezeState.kill_switch };
-  const failoverPreapproved = (ctx.env["JARVIS_EV_PREAPPROVED_FAILOVER"] ?? "").trim().toLowerCase() === "true";
+  const failoverPreapproved = evFailoverPreapproved(ctx.env);
   const findings: string[] = [];
   let anySignal = false;
   const down = (mesh?.providers ?? []).filter((p) => p.provider !== "scripted" && p.state === "UNAVAILABLE");

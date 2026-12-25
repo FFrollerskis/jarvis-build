@@ -31,6 +31,20 @@ export function environmentMode(env: Env): string {
   return isProductionEnv(env["JARVIS_ENV"]) ? "production" : "not_production";
 }
 
+/** `JARVIS_EV_PREAPPROVED_FAILOVER` (lemper: leverandørbytte/gjenoppkobling kan skje uten eier): kun `true` (store/små bokstaver og omsluttende blanke tillatt) slår på. ÉN kilde for `evolution-source.ts` og oversikten. */
+export function evFailoverPreapproved(env: Env): boolean {
+  return (env["JARVIS_EV_PREAPPROVED_FAILOVER"] ?? "").trim().toLowerCase() === "true";
+}
+
+/**
+ * En rad som leses `invalid` (ukjent verdi) skal aldri finnes i en prosess som kjører. De flerverdige flaggene stopper i sine egne lesere; dette er kontrollen der ingen egen leser kjører
+ * (api uten database, tool-ledger-avstemmingen i worker, migrate). Kalles ETTER de egne leserne, så deres feilkoder vinner. Kaster med bryternavnene, aldri verdiene.
+ */
+export function assertNoInvalidGuardModes(modes: Readonly<Record<string, string>>): void {
+  const invalid = Object.keys(modes).filter((name) => modes[name] === "invalid");
+  if (invalid.length > 0) throw new Error(`guard_mode_invalid: ${invalid.join(", ")} (ukjent eller ugyldig verdi; verdien er ikke gjengitt)`);
+}
+
 /** H3: effektiv modus for bryterne `migrate` får (kun navn og modus, aldri verdier). */
 export function migrateGuardModes(env: Env): Record<string, string> {
   return {
@@ -50,6 +64,16 @@ export function guardSwitchesOrExit(env: Env, specs: readonly GuardSwitchSpec[],
   } catch (err) {
     const switches = err instanceof GuardSwitchInvalidError ? err.switches.map((spec) => ({ name: spec.name, valid: [...spec.on, ...spec.off, "tom eller usatt"] })) : "ukjent";
     console.error(JSON.stringify({ msg: "guard_switch_invalid_refusing_to_start", switches }));
+    process.exit(exitCode);
+  }
+}
+
+/** Som `assertNoInvalidGuardModes`, for engangsjobben `migrate`: ren melding og exit FØR database og migreringer. */
+export function guardModesOrExit(modes: Readonly<Record<string, string>>, exitCode: number): void {
+  try {
+    assertNoInvalidGuardModes(modes);
+  } catch (err) {
+    console.error(JSON.stringify({ msg: "guard_mode_invalid_refusing_to_start", detail: (err as Error).message }));
     process.exit(exitCode);
   }
 }

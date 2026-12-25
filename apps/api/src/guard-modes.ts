@@ -4,11 +4,11 @@ import {
   assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
 } from "@jarvis/contracts";
 import { policyAuditSinkConfigFromEnv } from "@jarvis/core";
-import { claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
+import { budgetConfigFromEnv, claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
 import {
-  CLASS_C_PIPELINE_FLAG, REQUEST_DIGEST_MODES, githubReposUnlocked, ledgerReconcileFlagOn, parseClassCMode, requestDigestMode, toolCallAbortEnabled
+  CLASS_C_PIPELINE_FLAG, PERSONAL_HOME_CRITICAL_SWITCH, REQUEST_DIGEST_MODES, githubReposUnlocked, ledgerReconcileFlagOn, parseClassCMode, requestDigestMode, toolCallAbortEnabled
 } from "@jarvis/tool-gateway";
-import { MEMORY_AUTO_APPROVE_SWITCH, environmentMode, modeOrInvalid } from "./guard-switches.ts";
+import { MEMORY_AUTO_APPROVE_SWITCH, environmentMode, evFailoverPreapproved, modeOrInvalid } from "./guard-switches.ts";
 import { LOCAL_MODEL_ALLOW_TAILSCALE_FLAG, LOCAL_MODEL_URL_GUARD_SWITCH } from "./local-model-endpoints.ts";
 import { PLATFORM_VAULT_SWITCH } from "./platform-vault-wiring.ts";
 import { RESTRICTED_CONTEXT_GUARD_SWITCH } from "./restricted-context-guard.ts";
@@ -20,7 +20,7 @@ import { flagOn } from "./vision-flags.ts";
  * stopper. `effectiveGuardModes` gir oppstartslinjen og eierens `/infra/status`-felt: navn og EFFEKTIV modus, aldri en verdi.
  */
 export const RUNTIME_GUARD_SWITCHES: readonly GuardSwitchSpec[] = Object.freeze([
-  MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, PLATFORM_VAULT_SWITCH, LOCAL_MODEL_URL_GUARD_SWITCH, RESTRICTED_CONTEXT_GUARD_SWITCH, MEMORY_AUTO_APPROVE_SWITCH
+  MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, PLATFORM_VAULT_SWITCH, LOCAL_MODEL_URL_GUARD_SWITCH, RESTRICTED_CONTEXT_GUARD_SWITCH, MEMORY_AUTO_APPROVE_SWITCH, PERSONAL_HOME_CRITICAL_SWITCH
 ]);
 
 /** Kaster `GuardSwitchInvalidError` med ALLE ugyldige brytere samlet. */
@@ -85,6 +85,14 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   },
   { name: "JARVIS_ENV", processes: BOTH, mode: environmentMode },
   { name: STEPUP_CHANNEL_BINDING_ENV, processes: API_ONLY, mode: (env) => parseStepUpBindingMode(env[STEPUP_CHANNEL_BINDING_ENV]).mode },
+  // Herdingen virker kun med step-up-bindingen på `enforce` (porten i main.ts fjerner flagget ellers), så `on` uten den vises `off`. Porten bygges kun i main.ts: her parses bare modusen.
+  {
+    name: PERSONAL_HOME_CRITICAL_SWITCH.name, processes: API_ONLY,
+    mode: (env) => { const state = guardSwitchState(env, PERSONAL_HOME_CRITICAL_SWITCH); return state === "on" && !parseStepUpBindingMode(env[STEPUP_CHANNEL_BINDING_ENV]).enforced ? "off" : state; }
+  },
+  // Lempelser uten egen bryterfeil (kun den eksakte sannverdien lemper): vises fordi «på» betyr at en vakt er svakere. Samme lesing som i `budget-guard.ts` / `evolution-source.ts`.
+  { name: "JARVIS_BUDGET_APPROVED", processes: BOTH, mode: (env) => (budgetConfigFromEnv({ JARVIS_BUDGET_APPROVED: env["JARVIS_BUDGET_APPROVED"] }).spend_approved ? "on" : "off") },
+  { name: "JARVIS_EV_PREAPPROVED_FAILOVER", processes: API_ONLY, mode: (env) => (evFailoverPreapproved(env) ? "on" : "off") },
   { name: "JARVIS_VISION_ALLOW_TAILSCALE", processes: API_ONLY, mode: (env) => (flagOn(env["JARVIS_VISION_ALLOW_TAILSCALE"]) ? "on" : "off") },
   // Samme regel som `parseCommsConfig` (`?.trim() === "off"` slår av); parseren kalles bevisst ikke herfra (step-up-vakten begrenser hvem som får kalle den), og `wpsecfix8-mode-hygiene.test.ts` låser at reglene er like.
   { name: "JARVIS_COMMS_QUIET_HOURS", processes: API_ONLY, mode: (env) => (env["JARVIS_COMMS_QUIET_HOURS"]?.trim() === "off" ? "off" : "on") }

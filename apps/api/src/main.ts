@@ -187,6 +187,7 @@ import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { assertNoInvalidGuardModes } from "./guard-switches.ts";
 import { securityEventsGuardMode } from "./mc-security-events.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
@@ -205,6 +206,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const guardSwitches = effectiveGuardModes(process.env, "api", [securityEventsGuardMode(process.env)]);
   console.log(JSON.stringify({ msg: "guard_switch_modes", process: "api", modes: guardSwitches }));
   if (!process.env["JARVIS_DB_PASSWORD"] && !process.env["JARVIS_DB_HOST"]) {
+    // Uten database kjører ingen av modus-leserne under: en rad lest som `invalid` stopper her i stedet.
+    assertNoInvalidGuardModes(guardSwitches);
     console.log(JSON.stringify({ msg: "ingen databasekonfig - starter i helse-modus" }));
     return undefined;
   }

@@ -53,6 +53,7 @@ import { createClassCWiring } from "./class-c-wiring.ts";
 import { FINANCE_EXECUTION_LOCK, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { assertNoInvalidGuardModes } from "./guard-switches.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
@@ -257,6 +258,12 @@ await deviceRegistry.refresh().catch((err) => {
 // En sink-feil kan aldri endre en avgjørelse (telt i `policy.auditStats()` og sinkens egen statistikk). Uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før.
 const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
 if (policyAuditSink) installPolicyAuditDrain(policyAuditSink);
+// WP-SECFIX8: en rad lest som `invalid` stopper workeren også for flagg ingen egen leser her kontrollerer (avstemmingen av verktøy-ledgeren, som api allerede avviser). Etter de egne leserne, så deres feilkoder vinner.
+try {
+  assertNoInvalidGuardModes(effectiveGuardModes(process.env, "worker"));
+} catch (err) {
+  failStartup(err);
+}
 // v4.0 sovereign-owner (BO-11.1 §2-funn): samme authority-wiring som api -
 // uten denne kjørte workeren i legacy SCOPED-modus for owners D-kall.
 const policy = new PolicyGateway({

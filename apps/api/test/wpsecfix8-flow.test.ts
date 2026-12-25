@@ -17,6 +17,7 @@ import { seedOwner } from "../src/seed.ts";
  * WP-SECFIX8, flyttest gjennom EKTE `main.ts` og `worker-main.ts` (egne prosesser, ekte Postgres, ekte HTTP).
  *
  *  H1: en ukjent `JARVIS_CLASS_C_PIPELINE` avslutter både api og worker (kode 1, feilkoden i loggen); `observe` kommer i gang. Fanger en av røttene feilen og faller tilbake til AV, blir testen rød.
+ *  Workeren stopper også på en ukjent `JARVIS_TOOL_LEDGER_RECONCILE` (den har ingen egen leser der; api avviser den allerede).
  *  H5 (F6 INFO-6): demo-enheten `dev-web` (seedet når `JARVIS_ENV` ikke er produksjon) kan hverken BRUKES eller INNRULLERES uten eierbillett: den har ingen nøkkel, så ingen økt, ingen taleøkt, ingen rolle som vitne, ingen
  *      re-nøkling med en annen enhets bevis, ingen innrulling uten eller med feil billett; positiv kontroll: eierens billett for nettopp `dev-web` virker. I produksjon seedes den ikke.
  *  H3: oppstartslinjen og eierens `/infra/status.guard_switches` viser de samme navnene og modusene (en bryter som er av vises `off`); en annen grant-innehaver ser ikke feltet.
@@ -296,6 +297,22 @@ describe("H1: en ukjent klasse C-modus stopper api og worker (ekte prosesser mot
       await killAndWait(run.child);
     }, 200_000);
   }
+});
+
+describe("workeren stopper også på en ukjent verdi ingen egen leser der kontrollerer (tool-ledger-avstemmingen)", () => {
+  it("ukjent verdi avslutter med kode 1 og navnet i feilen (ikke verdien); workeren kommer aldri i gang", async () => {
+    const run = await launch("worker-main.ts", { ...common, JARVIS_TOOL_LEDGER_RECONCILE: "Sf8-Av" }, "jarvis-worker started");
+    expect(run.log()).not.toContain("jarvis-worker started");
+    expect(run.child.exitCode, run.log().slice(-2500)).toBe(1);
+    expect(run.log()).toContain("guard_mode_invalid: JARVIS_TOOL_LEDGER_RECONCILE");
+    expect(run.log()).not.toContain("Sf8-Av");
+  }, 200_000);
+
+  it("positiv kontroll: en gyldig verdi (store bokstaver tillatt) kommer i gang", async () => {
+    const run = await start("worker-main.ts", { ...common, JARVIS_TOOL_LEDGER_RECONCILE: " On " }, "jarvis-worker started");
+    expect(modeLine(run.log(), "worker")).toMatchObject({ JARVIS_TOOL_LEDGER_RECONCILE: "on" });
+    await killAndWait(run.child);
+  }, 200_000);
 });
 
 describe("H4: workeren har flagget og lås-konfigurasjonen", () => {

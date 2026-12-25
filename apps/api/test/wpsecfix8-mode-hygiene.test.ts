@@ -9,9 +9,11 @@ import { afterAll, describe, expect, it } from "vitest";
 // @ts-expect-error - ren .mjs uten typer (genererer compose-blokkene)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { parseCommsConfig } from "@jarvis/comms";
+import { applyStepUpBindingGate } from "@jarvis/contracts";
+import { budgetConfigFromEnv } from "@jarvis/model-gateway";
 import { createClassCWiring } from "../src/class-c-wiring.ts";
-import { GUARD_MODE_ROWS, effectiveGuardModes } from "../src/guard-modes.ts";
-import { migrateGuardModes } from "../src/guard-switches.ts";
+import { GUARD_MODE_ROWS, assertRuntimeGuardSwitches, effectiveGuardModes } from "../src/guard-modes.ts";
+import { assertNoInvalidGuardModes, migrateGuardModes } from "../src/guard-switches.ts";
 import { securityEventsGuardMode } from "../src/mc-security-events.ts";
 import { parseLocalModelEndpointGuard } from "../src/local-model-endpoints.ts";
 import { startMcMembershipV2 } from "../src/mc-membership.ts";
@@ -77,6 +79,11 @@ describe("B: H2 oppstartsfunksjonene til de boolske vernebryterne", () => {
     for (const env of [{}, { JARVIS_LOCAL_MODEL_URL_GUARD: "" }, { JARVIS_LOCAL_MODEL_URL_GUARD: "off" }]) expect(parseLocalModelEndpointGuard(env).enabled).toBe(false);
   });
 
+  it("personlig hjemme-herding: en ugyldig verdi kaster (aldri en stille av); on/off/tom godtas", () => {
+    for (const raw of [...INVALID, "true", "false"]) expect(() => assertRuntimeGuardSwitches({ JARVIS_PERSONAL_HOME_CRITICAL: raw }), raw).toThrow(/guard_switch_invalid.*JARVIS_PERSONAL_HOME_CRITICAL/);
+    for (const env of [{}, { JARVIS_PERSONAL_HOME_CRITICAL: "" }, { JARVIS_PERSONAL_HOME_CRITICAL: "on" }, { JARVIS_PERSONAL_HOME_CRITICAL: "off" }]) expect(() => assertRuntimeGuardSwitches(env), JSON.stringify(env)).not.toThrow();
+  });
+
   it("plattformvakten: en ugyldig verdi avviser før databasen (api/worker-vakten og migrate-rollen)", async () => {
     for (const raw of [...INVALID, "true", "false"]) {
       await expect(guardTenantRuntimeFromPlatform(noTouchPool(), { JARVIS_PLATFORM_VAULT: raw }), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_PLATFORM_VAULT/);
@@ -107,8 +114,40 @@ describe("D: H3 effektive moduser", () => {
       JARVIS_MC_COMPANY_LOCK: "off", JARVIS_MC_DEVICE_TRUST: "off", JARVIS_MC_AUTHORITY_V2: "off", JARVIS_MC_VAULT_V2: "off", JARVIS_MC_CONNECTIONS: "off", JARVIS_MC_RECOVERY: "off", JARVIS_MC_SECEVENTS: "off",
       JARVIS_PLATFORM_VAULT: "off", JARVIS_LOCAL_MODEL_URL_GUARD: "off", JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "off", JARVIS_RESTRICTED_CONTEXT_GUARD: "off", JARVIS_MEMORY_AUTO_APPROVE: "on",
       JARVIS_GITHUB_ALLOW_OTHER_REPOS: "off", JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK: "off", JARVIS_POLICY_AUDIT_SINK: "off", JARVIS_CLAUDE_BUDGET_HARD_STOP: "inactive", JARVIS_ENV: "not_production",
-      JARVIS_STEPUP_CHANNEL_BINDING: "observe", JARVIS_VISION_ALLOW_TAILSCALE: "off", JARVIS_COMMS_QUIET_HOURS: "on"
+      JARVIS_STEPUP_CHANNEL_BINDING: "observe", JARVIS_VISION_ALLOW_TAILSCALE: "off", JARVIS_COMMS_QUIET_HOURS: "on", JARVIS_PERSONAL_HOME_CRITICAL: "off", JARVIS_BUDGET_APPROVED: "off",
+      JARVIS_EV_PREAPPROVED_FAILOVER: "off"
     });
+  });
+
+  it("hjemme-herdingen vises slik step-up-porten faktisk slipper den: `on` uten bindingen på enforce vises `off`", () => {
+    for (const binding of [undefined, "", "observe", "enforce", "Enforce", "nei"]) {
+      for (const value of [undefined, "", "off", "on"]) {
+        const env = { ...(binding === undefined ? {} : { JARVIS_STEPUP_CHANNEL_BINDING: binding }), ...(value === undefined ? {} : { JARVIS_PERSONAL_HOME_CRITICAL: value }) };
+        const passed = applyStepUpBindingGate(env).env["JARVIS_PERSONAL_HOME_CRITICAL"] === "on";
+        expect(effectiveGuardModes(env, "api")["JARVIS_PERSONAL_HOME_CRITICAL"], JSON.stringify(env)).toBe(passed ? "on" : "off");
+      }
+    }
+    expect(effectiveGuardModes({ JARVIS_PERSONAL_HOME_CRITICAL: "on" }, "api")["JARVIS_PERSONAL_HOME_CRITICAL"]).toBe("off");
+    expect(effectiveGuardModes({ JARVIS_PERSONAL_HOME_CRITICAL: "on", JARVIS_STEPUP_CHANNEL_BINDING: "enforce" }, "api")["JARVIS_PERSONAL_HOME_CRITICAL"]).toBe("on");
+  });
+
+  it("budsjett-godkjenningen og failover-forhåndsgodkjenningen vises slik leserne tolker dem (lempelser, aldri `invalid`)", () => {
+    for (const value of [undefined, "", "true", " TRUE ", "True", "false", "1", "yes", "on"]) {
+      const env = value === undefined ? {} : { JARVIS_BUDGET_APPROVED: value, JARVIS_EV_PREAPPROVED_FAILOVER: value };
+      const approved = budgetConfigFromEnv(env).spend_approved ? "on" : "off";
+      expect(effectiveGuardModes(env, "api")["JARVIS_BUDGET_APPROVED"], String(value)).toBe(approved);
+      expect(effectiveGuardModes(env, "api")["JARVIS_EV_PREAPPROVED_FAILOVER"], String(value)).toBe(approved);
+    }
+    // Ugyldige kostnadsgrenser er ikke godkjenningens feil: raden viser fortsatt godkjenningen (grensene stopper oppstarten i sin egen leser).
+    expect(effectiveGuardModes({ JARVIS_BUDGET_APPROVED: "true", JARVIS_COST_WARN_ORE: "ikke-et-tall" }, "api")["JARVIS_BUDGET_APPROVED"]).toBe("on");
+    expect(effectiveGuardModes({ JARVIS_BUDGET_APPROVED: "true" }, "worker")["JARVIS_BUDGET_APPROVED"]).toBe("on");
+    expect(effectiveGuardModes({}, "worker")).not.toHaveProperty("JARVIS_EV_PREAPPROVED_FAILOVER");
+  });
+
+  it("en `invalid` rad stopper (kun navnene i meldingen); uten `invalid` skjer ingenting", () => {
+    expect(() => assertNoInvalidGuardModes({ A: "off", B: "invalid", C: "on", D: "invalid" })).toThrow(/^guard_mode_invalid: B, D /);
+    expect(() => assertNoInvalidGuardModes(effectiveGuardModes({}, "api", [securityEventsGuardMode({})]))).not.toThrow();
+    expect(() => assertNoInvalidGuardModes(effectiveGuardModes({}, "worker"))).not.toThrow();
   });
 
   it("en bryter som er satt av, vises av; en som er satt på, vises på", () => {
@@ -116,12 +155,13 @@ describe("D: H3 effektive moduser", () => {
     expect(off).toMatchObject({ JARVIS_TOOL_CALL_ABORT: "off", JARVIS_MEMORY_AUTO_APPROVE: "off", JARVIS_COMMS_QUIET_HOURS: "off", JARVIS_RESTRICTED_CONTEXT_GUARD: "off" });
     const on = effectiveGuardModes({
       JARVIS_CLASS_C_PIPELINE: " Enforce ", JARVIS_TOOL_REQUEST_DIGEST: "observe", JARVIS_TOOL_LEDGER_RECONCILE: "On", JARVIS_MC_DEVICE_TRUST: "enforce", JARVIS_MC_RECOVERY: "on", JARVIS_ENV: "production",
-      JARVIS_STEPUP_CHANNEL_BINDING: "enforce", JARVIS_CLAUDE_BUDGET_USD: "100", JARVIS_POLICY_AUDIT_SINK: "db", JARVIS_PLATFORM_VAULT: "on", JARVIS_LOCAL_MODEL_URL_GUARD: "on", JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on"
+      JARVIS_STEPUP_CHANNEL_BINDING: "enforce", JARVIS_CLAUDE_BUDGET_USD: "100", JARVIS_POLICY_AUDIT_SINK: "db", JARVIS_PLATFORM_VAULT: "on", JARVIS_LOCAL_MODEL_URL_GUARD: "on", JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on",
+      JARVIS_PERSONAL_HOME_CRITICAL: "on", JARVIS_BUDGET_APPROVED: "TRUE", JARVIS_EV_PREAPPROVED_FAILOVER: " true "
     }, "api", [securityEventsGuardMode({ JARVIS_MC_SECEVENTS: "true" })]);
     expect(on).toMatchObject({
       JARVIS_CLASS_C_PIPELINE: "enforce", JARVIS_TOOL_REQUEST_DIGEST: "observe", JARVIS_TOOL_LEDGER_RECONCILE: "on", JARVIS_MC_DEVICE_TRUST: "enforce", JARVIS_MC_RECOVERY: "on", JARVIS_ENV: "production",
       JARVIS_STEPUP_CHANNEL_BINDING: "enforce", JARVIS_CLAUDE_BUDGET_HARD_STOP: "on", JARVIS_POLICY_AUDIT_SINK: "db", JARVIS_PLATFORM_VAULT: "on", JARVIS_LOCAL_MODEL_URL_GUARD: "on",
-      JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on", JARVIS_MC_SECEVENTS: "on"
+      JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on", JARVIS_MC_SECEVENTS: "on", JARVIS_PERSONAL_HOME_CRITICAL: "on", JARVIS_BUDGET_APPROVED: "on", JARVIS_EV_PREAPPROVED_FAILOVER: "on"
     });
   });
 
@@ -129,9 +169,9 @@ describe("D: H3 effektive moduser", () => {
     const leak = ["sf8", "hemmelig", "verdi"].join("-");
     const bad = effectiveGuardModes({
       JARVIS_CLASS_C_PIPELINE: leak, JARVIS_TOOL_REQUEST_DIGEST: leak, JARVIS_TOOL_LEDGER_RECONCILE: leak, JARVIS_MC_COMPANY_LOCK: leak, JARVIS_MC_DEVICE_TRUST: "Enforce", JARVIS_MC_RECOVERY: "On",
-      JARVIS_PLATFORM_VAULT: leak, JARVIS_CLAUDE_BUDGET_USD: "100", JARVIS_CLAUDE_BUDGET_HARD_STOP: leak
+      JARVIS_PLATFORM_VAULT: leak, JARVIS_CLAUDE_BUDGET_USD: "100", JARVIS_CLAUDE_BUDGET_HARD_STOP: leak, JARVIS_PERSONAL_HOME_CRITICAL: leak
     }, "api");
-    for (const name of ["JARVIS_CLASS_C_PIPELINE", "JARVIS_TOOL_REQUEST_DIGEST", "JARVIS_TOOL_LEDGER_RECONCILE", "JARVIS_MC_COMPANY_LOCK", "JARVIS_MC_DEVICE_TRUST", "JARVIS_MC_RECOVERY", "JARVIS_PLATFORM_VAULT", "JARVIS_CLAUDE_BUDGET_HARD_STOP"]) {
+    for (const name of ["JARVIS_CLASS_C_PIPELINE", "JARVIS_TOOL_REQUEST_DIGEST", "JARVIS_TOOL_LEDGER_RECONCILE", "JARVIS_MC_COMPANY_LOCK", "JARVIS_MC_DEVICE_TRUST", "JARVIS_MC_RECOVERY", "JARVIS_PLATFORM_VAULT", "JARVIS_CLAUDE_BUDGET_HARD_STOP", "JARVIS_PERSONAL_HOME_CRITICAL"]) {
       expect(bad[name], name).toBe("invalid");
     }
     expect(JSON.stringify(bad)).not.toContain(leak);
@@ -209,7 +249,6 @@ async function runEntry(entry: string, env: Record<string, string>, args: readon
   return { code, log };
 }
 
-/** Eier-konfig og en lukket databaseport (ingen ekte database nås): kun de prosessene som leser den først trenger det. */
 /** Oppstartslinjen for én prosess, som objekt (eller undefined). */
 function modeLine(log: string, role: string): Record<string, string> | undefined {
   for (const line of log.split("\n")) {
@@ -220,6 +259,7 @@ function modeLine(log: string, role: string): Record<string, string> | undefined
   return undefined;
 }
 
+/** Eier-konfig og en lukket databaseport (ingen ekte database nås): kun de prosessene som leser den først trenger det. */
 const OWNER_AND_DEAD_DB = {
   JARVIS_TENANT_ID: "tenant-sf8", JARVIS_OWNER_PERSON_ID: "person-sf8", JARVIS_OWNER_NAME: "Sf8",
   JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: "1", JARVIS_DB_ADMIN_USER: "postgres", JARVIS_DB_ADMIN_PASSWORD: ["ikke", "i", "bruk"].join("-")
@@ -235,10 +275,34 @@ describe("C: ekte prosesser stopper på ugyldig verdi", () => {
     expect(run.log).not.toContain("jarvis-api listening");
   }, 150_000);
 
+  it("api (helse-modus): en skrivefeil i JARVIS_PERSONAL_HOME_CRITICAL stopper (herdingen slås aldri stille av)", async () => {
+    const run = await runEntry("main.ts", { JARVIS_PERSONAL_HOME_CRITICAL: "On", JARVIS_API_PORT: await freePort() });
+    expect(run.code, run.log).toBe(1);
+    expect(run.log).toContain("guard_switch_invalid");
+    expect(run.log).toContain("JARVIS_PERSONAL_HOME_CRITICAL");
+    expect(run.log).not.toContain("jarvis-api listening");
+  }, 150_000);
+
+  it("worker: samme skrivefeil stopper før noe annet (kode 1)", async () => {
+    const run = await runEntry("worker-main.ts", { JARVIS_PERSONAL_HOME_CRITICAL: "true" });
+    expect(run.code, run.log).toBe(1);
+    expect(run.log).toContain("guard_switch_invalid");
+    expect(run.log).toContain("JARVIS_PERSONAL_HOME_CRITICAL");
+  }, 150_000);
+
+  it("api (helse-modus): en ukjent flerverdig modus stopper (ingen egen leser kjører uten database); kun navnene i meldingen", async () => {
+    const run = await runEntry("main.ts", { JARVIS_CLASS_C_PIPELINE: "Sf8-Modus-Ugyldig", JARVIS_MC_VAULT_V2: "Observe", JARVIS_API_PORT: await freePort() });
+    expect(run.code, run.log).toBe(1);
+    expect(run.log).toContain("guard_mode_invalid: JARVIS_CLASS_C_PIPELINE, JARVIS_MC_VAULT_V2");
+    expect(run.log).not.toContain("Sf8-Modus-Ugyldig");
+    expect(run.log).not.toContain("jarvis-api listening");
+  }, 150_000);
+
   it("api (helse-modus): gyldige stavemåter for alle bryterne stopper ingenting (lytter)", async () => {
     const run = await runEntry("main.ts", {
       JARVIS_API_PORT: await freePort(), JARVIS_MC_MEMBERSHIP_V2: "false", JARVIS_MC_ORG_SESSIONS: "false", JARVIS_PLATFORM_VAULT: "off",
-      JARVIS_LOCAL_MODEL_URL_GUARD: "on", JARVIS_RESTRICTED_CONTEXT_GUARD: "on", JARVIS_MEMORY_AUTO_APPROVE: "false"
+      JARVIS_LOCAL_MODEL_URL_GUARD: "on", JARVIS_RESTRICTED_CONTEXT_GUARD: "on", JARVIS_MEMORY_AUTO_APPROVE: "false", JARVIS_PERSONAL_HOME_CRITICAL: "off",
+      JARVIS_CLASS_C_PIPELINE: " Observe ", JARVIS_MC_VAULT_V2: "off"
     });
     expect(run.code, run.log).toBeNull();
     expect(run.log).toContain("jarvis-api listening");
@@ -263,6 +327,14 @@ describe("C: ekte prosesser stopper på ugyldig verdi", () => {
     expect(run.code, run.log).toBe(1);
     expect(run.log).toContain("guard_switch_invalid");
     expect(run.log).toContain("JARVIS_MEMORY_AUTO_APPROVE");
+  }, 150_000);
+
+  it("migrate: en `invalid` rad stopper FØR database og migreringer (api og worker nekter den samme verdien)", async () => {
+    const run = await runEntry("migrate-main.ts", { ...OWNER_AND_DEAD_DB, JARVIS_MC_VAULT_V2: "Observe" });
+    expect(run.code, run.log).toBe(1);
+    expect(run.log).toContain("guard_mode_invalid_refusing_to_start");
+    expect(run.log).toContain("guard_mode_invalid: JARVIS_MC_VAULT_V2");
+    expect(run.log).not.toContain("ECONNREFUSED");
   }, 150_000);
 
   it("migrate: ugyldig JARVIS_MIGRATE_PLAN_ONLY kjører ALDRI migrasjonene (stopper før databasen)", async () => {

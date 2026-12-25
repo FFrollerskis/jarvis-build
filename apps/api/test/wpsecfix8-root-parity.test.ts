@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 /**
  * WP-SECFIX8 (H4, F6 LOW-3): PARITET mellom de to komposisjonsrøttene (`main.ts` = api, `worker-main.ts` = worker). Finanslåsen (`financeExecutionLock`) sto kun i api: en bakgrunnsjobb som vant kø-racet i workeren kunne kalle
  * finansverktøy mot en skymodell. Denne vakten leser begge filene med TypeScript-parseren (en kommentar eller streng teller aldri) og krever:
- *  1. hver `ToolGateway`-opsjon api setter (også i en betinget spredning), setter workeren med SAMME tekst, eller opsjonen står på `GATEWAY_EXCEPTIONS` med begrunnelse,
+ *  1. hver `ToolGateway`-opsjon api setter (også i en betinget spredning), setter workeren med SAMME tekst, eller opsjonen står på `GATEWAY_EXCEPTIONS` med begrunnelse; omvendt finnes hver opsjon workeren setter også i api (`WORKER_ONLY_EXCEPTIONS`),
  *  2. ingen annen fil i `apps/api/src` konstruerer en `ToolGateway`,
  *  3. hver `MeshToolExecutor` i begge røttene får en `turn` (flate, taint, grenser) og `guards` med `manifest` og `confirmations`; unionen av guard-nøklene er lik i begge røttene,
  *  4. en `MeshToolExecutor` i en tredje fil er kun den navngitte gullkontrollen.
@@ -18,6 +18,9 @@ const read = (name: string): string => readFileSync(join(SRC, name), "utf8");
 
 /** Opsjoner api setter, men ikke workeren, MED begrunnelse. Tom i dag: en ny oppføring må begrunnes her. */
 const GATEWAY_EXCEPTIONS: Readonly<Record<string, string>> = {};
+
+/** Omvendt: opsjoner workeren setter, men ikke api, MED begrunnelse. Tom i dag. */
+const WORKER_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {};
 
 /** `new MeshToolExecutor` utenfor røttene. */
 const EXECUTOR_EXCEPTIONS: Readonly<Record<string, string>> = {
@@ -123,6 +126,12 @@ function gatewayFindings(api: string, worker: string): string[] {
   for (const key of Object.keys(GATEWAY_EXCEPTIONS)) {
     if (!apiKeys.has(key) || workerEntries.has(key)) findings.push(`${key}: foreldet unntak`);
   }
+  for (const key of workerEntries.keys()) {
+    if (WORKER_ONLY_EXCEPTIONS[key] === undefined && !apiKeys.has(key)) findings.push(`${key}: settes i worker, ikke i api`);
+  }
+  for (const key of Object.keys(WORKER_ONLY_EXCEPTIONS)) {
+    if (apiKeys.has(key) || !workerEntries.has(key)) findings.push(`${key}: foreldet unntak`);
+  }
   return findings;
 }
 
@@ -144,6 +153,7 @@ function executorFindings(api: string, worker: string): string[] {
     }
   }
   for (const key of guardKeys["api"] ?? []) if (!guardKeys["worker"]?.has(key)) findings.push(`guards.${key}: brukes i api, ikke i worker`);
+  for (const key of guardKeys["worker"] ?? []) if (!guardKeys["api"]?.has(key)) findings.push(`guards.${key}: brukes i worker, ikke i api`);
   return findings;
 }
 
@@ -198,6 +208,17 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
     expect(gatewayFindings(swap(MAIN, "...classCWiring.options", "...classCWiring.options,\n    ny: 1"), WORKER)).toEqual(["ny: settes i api, ikke i worker"]);
   });
 
+  it("gateway: en ny opsjon bare i worker blir et funn", () => {
+    expect(gatewayFindings(MAIN, swap(WORKER, "...classCWiring.options", "...classCWiring.options,\n  ny: 1"))).toEqual(["ny: settes i worker, ikke i api"]);
+  });
+
+  it.each<[string, (a: string) => string]>([
+    ["credential-bindingen fjernet i api (bare worker har den)", (a) => swap(a, /\n[ \t]*credentialBinding: \{[^\n]*\},/, "")],
+    ["klasse C-opsjonene fjernet i api (bare worker har dem)", (a) => swap(a, /\n[ \t]*\.\.\.classCWiring\.options/, "")]
+  ])("gateway: %s", (_label, mutate) => {
+    expect(gatewayFindings(mutate(MAIN), WORKER)).not.toEqual([]);
+  });
+
   it.each<[string, (w: string) => string]>([
     ["workerens jobbexecutor uten confirmations", (w) => swap(w, "confirmations: new ConfirmationStore(pool, undefined, companyLock.promptGuard), ", "")],
     ["uten manifest", (w) => swap(w, "{ manifest: toolManifest, confirmations", "{ confirmations")],
@@ -205,5 +226,9 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
     ["uten turn", (w) => swap(w, /createTurnContext\("background", String\(\(task\.contract\.input\.data as \{ prompt\?: unknown \}\)\["prompt"\] \?\? ""\)\),/, "undefined,")]
   ])("executor: %s", (_label, mutate) => {
     expect(executorFindings(MAIN, mutate(WORKER))).not.toEqual([]);
+  });
+
+  it("executor: en guard-nøkkel bare i worker blir et funn", () => {
+    expect(executorFindings(MAIN, swap(WORKER, "{ manifest: toolManifest, confirmations", "{ ekstra: 1, manifest: toolManifest, confirmations"))).toEqual(["guards.ekstra: brukes i worker, ikke i api"]);
   });
 });
