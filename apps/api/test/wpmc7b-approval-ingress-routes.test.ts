@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 
 /**
@@ -159,11 +159,15 @@ describe("/confirmations (inngangen på)", () => {
       expect(res.status).toBe(400);
       expect(res.body["reason"]).toBe("approval_not_applicable");
     }
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const malformed = await post(on, "/confirmations", { ...approve("conf-4"), approval: null });
     expect(malformed.status).toBe(400);
     expect(malformed.body["reason"]).toBe("approval_malformed");
     expect(state.taken).toEqual([]);
     expect(state.calls).toEqual([]);
+    // ruten stopper ved 400-svaret: ingen ettersleng som krasjer etter at svaret er sendt
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("route_unhandled_error");
+    errors.mockRestore();
   });
 
   it("step-up-rekkefølgen er uendret: uten signert økt nektes godkjenningen av en pengehandling FØR bekreftelsen forbrukes, også med `approval`", async () => {
