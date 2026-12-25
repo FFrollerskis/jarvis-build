@@ -831,7 +831,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     msg: memoryEmbedding.model === "local-hash-v1" ? "memory_embedding_fallback_hash_no_semantics" : "memory_embedding_provider",
     model: memoryEmbedding.model, dim: memoryEmbedding.dim, locality: memoryEmbedding.locality
   }));
-  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding);
+  // WP-SECFIX5b: eierens «ny samtale» holder også episodene fra før grensen (i samme samtale) ute av kontekstblokken; lagrede fakta og andre samtaler er uendret.
+  const boundaryStore = new MessageStore(pool);
+  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding, { conversationBoundary: (identity) => boundaryStore.lastContextReset(identity) });
   // WP-D1 (UA-2, JARVIS-060): kunnskapslaget (`KnowledgeRetriever`) er nå koblet til chatten som `knowledge.search` (chattens lese-nivå, klasse A, ubetrodd output). SAMME lokale
   // embedding-leverandør som minnet og kunnskaps-synken (en sky-provider er avvist ved oppstart av `MemoryWriter`/`MemoryRetriever`; vektorer fra en annen modell filtreres bort i søket).
   const knowledgeRetriever = new KnowledgeRetriever(pool, memoryEmbedding);
@@ -1559,6 +1561,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     toolTurnRoute,
     toolTurnDayCap: toolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
     chatCandidates,
+    // WP-SECFIX5b: kun eieren (ikke en delegert identitet) kan starte «ny samtale», og kun med egne skrevne ord (motoren sjekker begge deler).
+    newConversationAllowed: ownerPredicate(ownerAuthority),
     // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = motoren er identisk med main (kolonnen settes aldri, merker i historikken ignoreres).
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),
     // WP-N1 (F2-B1b): hurtigbanens `jobbstatus <id>` låser turen når jobben ble startet fra en LÅST tur. KUN med vakten på.

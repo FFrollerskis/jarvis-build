@@ -38,7 +38,7 @@ let app: pg.Pool;
 let queue: PgTaskQueue;
 const T = "t-n1job";
 const id = (session: string): IdentityContext => ({ person_id: "p-1", tenant_id: T, memory_space_id: "personal", session_id: session, device_id: "d-1", channel: "web", auth_strength: "active" });
-const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl"];
+const SESSIONS = ["s-lock", "s-ctrl", "s-off", "s-model", "s-unit", "s-fail", "s-cancel", "s-failctl", "s-res", "s-resoff"];
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-n1job-"));
@@ -125,10 +125,10 @@ const contractOf = async (taskId: string) => (await admin.query("SELECT contract
 const data = (c: JobContract) => c.input.data as Record<string, unknown>;
 
 /** Leverer jobben med ET lagringsspor som tar opp argumentene (som `main.ts` sin lambda, via produksjonsfabrikken). */
-async function completeAndSweep(taskId: string, session: string, guardEnabled: boolean) {
+async function completeAndSweep(taskId: string, session: string, guardEnabled: boolean, extra: Record<string, unknown> = {}) {
   const claimed = await queue.claimNext("w-1", 30, ["executive"]);
   expect(claimed?.task_id).toBe(taskId);
-  await queue.complete(T, taskId, "w-1", { text: "Det som gjenstår etter utbetalingen er 45 000." });
+  await queue.complete(T, taskId, "w-1", { text: "Det som gjenstår etter utbetalingen er 45 000.", ...extra });
   const saved: Array<{ argc: number; opts: unknown }> = [];
   const store = new MessageStore(app);
   const spy = { save: (...args: Parameters<MessageStore["save"]>) => { saved.push({ argc: args.length, opts: args[3] }); return store.save(...args); } } as Pick<MessageStore, "save">;
@@ -220,6 +220,41 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       expect(cancelledRows.map((r) => r.restricted)).toEqual([true, true, true]);
       expect(cancelledRows.at(-1)!.content).toContain("ble avbrutt");
       expect((await rows("s-failctl")).map((r) => r.restricted)).toEqual([false, false, false]);
+    } finally { restore(); }
+  });
+});
+
+describe("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede data) leveres begrenset selv om jobbstarten ikke var låst", () => {
+  const JOB = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+
+  it("levering: raden lagres restricted=true og holdes utenfor neste skytur - kontrakten har ingen restricted_origin", async () => {
+    const restore = silence();
+    try {
+      const { gateway, submitted } = buildChain();
+      const calls: Call[] = [];
+      const e = engine(calls, delegateRun(gateway), true);
+      await e.handle(id("s-res"), JOB);
+      expect(Object.keys(data(await contractOf(submitted[0]!.task_id)))).not.toContain("restricted_origin");
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-res", true, { restricted: true });
+      expect(saved).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
+      expect((await rows("s-res")).find((r) => r.content.includes("45 000"))!.restricted).toBe(true);
+      calls.length = 0;
+      await e.handle(id("s-res"), "list åpne PR-er på github");
+      const cloud = calls.find((c) => c.pref === "anthropic")!;
+      expect(cloud).toBeDefined();
+      expect(cloud.messages.some((m) => m.includes("45 000"))).toBe(false);
+    } finally { restore(); }
+  });
+
+  it("vakten AV: lagringskallet er det gamle (kun taint) og kolonnen settes ikke", async () => {
+    const restore = silence();
+    try {
+      const { gateway, submitted } = buildChain();
+      const e = engine([], delegateRun(gateway), false);
+      await e.handle(id("s-resoff"), JOB);
+      const saved = await completeAndSweep(submitted[0]!.task_id, "s-resoff", false, { restricted: true });
+      expect(saved).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
+      expect((await rows("s-resoff")).find((r) => r.content.includes("45 000"))!.restricted).toBe(false);
     } finally { restore(); }
   });
 });

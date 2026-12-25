@@ -1,5 +1,5 @@
-import { classifyContentSensitivity, type CompleteInput } from "@jarvis/model-gateway";
-import type { IdentityContext, MemorySpace, TrustLevel } from "@jarvis/contracts";
+import { classifyContentSensitivity, maxSensitivity, type CompleteInput } from "@jarvis/model-gateway";
+import type { DataSensitivity, IdentityContext, MemorySpace, TrustLevel } from "@jarvis/contracts";
 import { z } from "zod";
 import { neutralSubject, ownerSupport, type OwnerSupport } from "./owner-support.ts";
 
@@ -50,6 +50,8 @@ export interface ExtractionContext {
   observed_at?: string;
   /** De siste turene FØR ytringen (DATA, aldri instruksjoner). Kun den siste ytringen trekkes ut fra. */
   recent_turns?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
+  /** WP-SECFIX5b: nivået uttrekket aldri klassifiseres lavere enn (rader bak en «ny samtale»-grense: de sendes ikke, men de løfter ingen lås). Settes bare av betrodd kode, aldri av en modell. */
+  min_sensitivity?: DataSensitivity;
 }
 
 /**
@@ -69,6 +71,17 @@ export interface ExistingMemoryHint {
   type: MemoryType;
   subject: string;
   content: string;
+  /** WP-SECFIX5b: lagret nivå, nøkkelord og tidligere versjoner. Brukes bare til å avgjøre om hintet kan gå med til en skymodell (se `localOnlyHint`); de sendes aldri med i prompten. */
+  sensitivity?: "normal" | "sensitive" | "special";
+  keywords?: string[] | null;
+  previous?: string[] | null;
+}
+
+/** WP-SECFIX5b: et lagret minne som er `special`, eller vurderes slik av teksten (gamle rader med for lavt nivå), legges bare i prompten når kallet uansett går til lokal modell. */
+function localOnlyHint(hint: ExistingMemoryHint): boolean {
+  if (hint.sensitivity === "special") return true;
+  const texts = [`${hint.subject} ${hint.content}`, ...(hint.keywords ?? []), ...(hint.previous ?? [])];
+  return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
 }
 
 export interface ExtractionAdapter {
@@ -424,20 +437,27 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
     existing: ExistingMemoryHint[] = [],
     context: ExtractionContext = {}
   ): Promise<MemoryCandidate[]> {
+    // Del 3 (JARVIS-016): uttrekk går gjennom samme innholdsbaserte sensitivitetsregler - helse/finans/hemmeligheter ⇒ kun lokal behandler.
+    // D-386: de foregående turene er med i prompten og teller derfor også i klassifiseringen.
+    // WP-SECFIX5b: nivået fra rader som ikke er med (bak en «ny samtale»-grense) kan bare heve.
+    const sensitivity = maxSensitivity(
+      classifyContentSensitivity({
+        texts: [text, ...(context.recent_turns ?? []).map((t) => t.content)],
+        memory_spaces: [identity.memory_space_id]
+      }).sensitivity,
+      context.min_sensitivity
+    );
+    // WP-SECFIX5b: `special`-minner følger bare med når kallet uansett går til lokal modell. Uten dem er modellens duplikat- og motstridssjekk svakere; den deterministiske sjekken under bruker fortsatt alle hintene.
+    const shown = sensitivity === "SECRET_RESTRICTED" ? existing : existing.filter((hint) => !localOnlyHint(hint));
     const result = await this.gate.run(() => this.completer.complete({
       tenant_id: identity.tenant_id,
       session_id: identity.session_id,
       purpose: "EXTRACT",
       timeoutMs: this.timeoutMs,
-      // Del 3 (JARVIS-016): uttrekk går gjennom samme innholdsbaserte sensitivitetsregler - helse/finans/hemmeligheter ⇒ kun lokal behandler.
-      // D-386: de foregående turene er med i prompten og teller derfor også i klassifiseringen.
-      sensitivity: classifyContentSensitivity({
-        texts: [text, ...(context.recent_turns ?? []).map((t) => t.content)],
-        memory_spaces: [identity.memory_space_id]
-      }).sensitivity,
+      sensitivity,
       required_capabilities: ["structured_output"],
       request: {
-        system: buildExtractionPrompt(existing, context),
+        system: buildExtractionPrompt(shown, context),
         messages: [{ role: "user", content: text }],
         // D-386: utvidet skjema (nøkkelord/entiteter/tid) trenger mer plass enn D-300 sine 800 - avkuttet JSON ga tomt uttrekk.
         max_tokens: 1600,
