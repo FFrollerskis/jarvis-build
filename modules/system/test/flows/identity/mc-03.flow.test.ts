@@ -49,6 +49,9 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     expect(res.status, res.text).toBe(403);
     expect(res.body).toMatchObject({ error: "identity_denied", reason });
   };
+  /** En enhet uten billett, klar til å bli vitnet for av en allerede innrullert enhet. */
+  const newcomer = (deviceId: string): OwnerDevice => OwnerDevice.candidate({ baseUrl: enforce.baseUrl, db: system.db, tenant: owner, deviceId });
+  const keyed = async (deviceId: string): Promise<number> => (await system.rows.of("devices", owner.tenantId, { column: "device_id", value: deviceId })).filter((r) => r["public_key_pem"] !== null).length;
   const mutate = (device: OwnerDevice, action: string, parameters: Record<string, unknown>) =>
     device.post("/executive/mutate", { grant_token: device.grantToken, action, parameters });
 
@@ -98,10 +101,16 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     const wouldDeny = await auditRows("device.trust_would_deny", LAPTOP);
     expect(wouldDeny.length).toBeGreaterThan(0);
     expect(wouldDeny.every((r) => r["decision"] === "ALLOW")).toBe(true);
+    // Begge flatene måler: det gamle grantet (verify) og det nye enhetsbeviset (issue).
+    expect(new Set(wouldDeny.map((r) => (r["payload"] as { surface?: unknown }).surface))).toEqual(new Set(["verify", "issue"]));
+    // Også «legg til enhet fra denne» virker som før.
+    const vouched = await laptopObserve.vouchFor(newcomer("dev-mc03-vouched-observe"));
+    expect(vouched.status, vouched.text).toBe(200);
+    expect(await keyed("dev-mc03-vouched-observe")).toBe(1);
     expect(await auditRows("device.trust_denied", LAPTOP)).toEqual([]);
   });
 
-  flow.negative("enforce: det utstedte grantet og et nytt enhetsbevis fra den nedgraderte enheten nektes uten å røpe hvorfor, andre enheter er urørte", async () => {
+  flow.negative("enforce: det utstedte grantet, et nytt enhetsbevis og å vitne for en ny enhet nektes uten å røpe hvorfor, andre enheter er urørte", async () => {
     const laptopEnforce = laptop.via(enforce.baseUrl);
     await expectDenied(laptopEnforce, laptopGrant, "reauthorization_required");
     const before = await grantCount(LAPTOP);
@@ -116,8 +125,16 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     const denied = await auditRows("device.trust_denied", LAPTOP);
     expect(denied.length).toBeGreaterThan(0);
     expect(denied.at(-1)).toMatchObject({ decision: "DENY", reason: "device_trust_limited" });
-    // Den andre eier-enheten er ikke rammet.
+    const vouched = await laptopEnforce.vouchFor(newcomer("dev-mc03-vouched-enforce"));
+    expect(vouched.status, vouched.text).not.toBe(200);
+    expect(vouched.text).not.toMatch(/limited|posture|trust/);
+    expect(await keyed("dev-mc03-vouched-enforce")).toBe(0);
+    expect((await auditRows("device.trust_denied", LAPTOP)).map((r) => (r["payload"] as { surface?: unknown }).surface)).toContain("enroll");
+    // Den andre eier-enheten er ikke rammet: den kan fortsatt chatte og vitne for en ny enhet.
     expect((await chat(phone, phone.grantToken as string)).status).toBe(200);
+    const fromPhone = await phone.vouchFor(newcomer("dev-mc03-vouched-phone"));
+    expect(fromPhone.status, fromPhone.text).toBe(200);
+    expect(await keyed("dev-mc03-vouched-phone")).toBe(1);
   });
 
   flow.step("enforce stenger ikke eieren ute: med ALLE enheter nedgradert virker fortsatt CLI-gjenopprettingen og en ny billett-innrulling", async () => {

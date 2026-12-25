@@ -1,5 +1,5 @@
 import { createHash, type KeyObject } from "node:crypto";
-import { signDeviceProof } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
 import type { SecretSink } from "./log-scanner.ts";
 import type { SystemDb, TenantSeed } from "./system-db.ts";
@@ -156,6 +156,23 @@ export class OwnerDevice {
       person_id: this.tenant.personId,
       device: { device_id: this.deviceId, public_key_pem: this.key.publicKeyPem },
       enrollment: { kind: "enrollment_ticket", ticket }
+    });
+  }
+
+  /**
+   * Denne innrullerte enheten VITNER for `candidate` (`device_proof`-innrulling uten billett): utfordring for formålet `enroll`, og signaturen er
+   * bundet til den NYE nøkkelen. Svaret er status og kropp (også et avslag), aldri et unntak.
+   */
+  async vouchFor(candidate: OwnerDevice): Promise<HttpResult> {
+    const issued = await this.post("/devices/challenge", { device_id: this.deviceId, purpose: "enroll" });
+    const challenge = (issued.body as { challenge?: unknown } | undefined)?.challenge;
+    if (typeof challenge !== "string") return issued;
+    const signature = signDeviceProof(this.key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(candidate.key.publicKeyPem) });
+    return this.post("/devices/register", {
+      tenant_id: candidate.tenant.tenantId,
+      person_id: candidate.tenant.personId,
+      device: { device_id: candidate.deviceId, public_key_pem: candidate.key.publicKeyPem },
+      enrollment: { kind: "device_proof", authorizing_device_id: this.deviceId, challenge, signature }
     });
   }
 
