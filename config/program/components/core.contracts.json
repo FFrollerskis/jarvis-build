@@ -29,6 +29,7 @@
       "packages/contracts/src/device-proof.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
+      "packages/contracts/src/finance-org.ts",
       "packages/contracts/src/git-credential.ts",
       "packages/contracts/src/github-repo.ts",
       "packages/contracts/src/guard-switch.ts",
@@ -54,8 +55,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:8d0999816be07e46f9f4910e65dd9a74fe75888c836a85e8764130f4eacf86e9",
-    "changed_at": "2026-12-24T20:02:36.725Z"
+    "fingerprint": "sha256:9013fcac5cbea1c01a08720585e46b6ce2e71721035166a781c6e7e99502917b",
+    "changed_at": "2026-12-25T11:38:49.011Z"
   },
   "code_paths": [
     "packages/contracts"

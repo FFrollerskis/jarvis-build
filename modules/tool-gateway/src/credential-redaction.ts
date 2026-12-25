@@ -1,5 +1,5 @@
 import type { JsonValue } from "@jarvis/contracts";
-import { applySecretSpans, scanSecretSpans, scanWrittenCards, type SecretSpan } from "@jarvis/core";
+import { applySecretSpans, scanCardData, scanSecretSpans, scanWrittenCards, type SecretSpan } from "@jarvis/core";
 import type { ToolTransport } from "./gateway.ts";
 import { settle } from "./thrown-text.ts";
 
@@ -258,7 +258,10 @@ function redactedSpans(text: string, span: SecretSpan): SecretSpan[] {
 
 function redactText(text: string): string {
   const spans = scanSecretSpans(text).flatMap((span) => redactedSpans(text, span));
-  return spans.length === 0 ? text : applySecretSpans(text, spans).text;
+  if (spans.length === 0) return text;
+  // WP-SECFIX14: også kort som bare disse sporene har funnet (etter eller i en verdi), tar utløp og sikkerhetskode med seg.
+  for (const span of scanCardData(text, spans.filter((found) => found.kind === "card_number"))) spans.push(span);
+  return applySecretSpans(text, spans).text;
 }
 
 /** Fritekstfeltene gjennom den felles hemmelighetsskanneren (tekst uten funn er uendret). */

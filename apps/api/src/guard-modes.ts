@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
-  MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
-  assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
+  MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_FINANCE_ORG_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
+  assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, financeOrgMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
 } from "@jarvis/contracts";
 import { policyAuditSinkConfigFromEnv } from "@jarvis/core";
 import { budgetConfigFromEnv, claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
@@ -70,6 +70,7 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   fromMode(MC_VAULT_V2_ENV, vaultV2Mode),
   fromMode(MC_CONNECTIONS_ENV, connectionsMode),
   fromMode(MC_RECOVERY_ENV, recoveryMode),
+  fromMode(MC_FINANCE_ORG_ENV, financeOrgMode),
   fromSpec(PLATFORM_VAULT_SWITCH, BOTH),
   fromSpec(LOCAL_MODEL_URL_GUARD_SWITCH, BOTH),
   // Løsninger av en vakt (kun eksakt `on`; alt annet gir den strenge oppførselen): vises fordi «på» betyr at vakten er svakere.

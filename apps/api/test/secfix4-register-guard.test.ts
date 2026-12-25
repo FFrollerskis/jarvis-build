@@ -289,6 +289,8 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
       // WP-EV11: oppstartskoblingen (bygger kjøretiden og returnerer den); selve nattjobben `evolution-outcome-ledger-sweep` er en DailyScheduler-jobb i main.ts og står i registeret
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
+      // WP-MC10: oppstartskoblingen for org-budsjettet (probe og bygging av portene); ingen planlagt kjøring
+      "apps/api/src/finance-org-wiring.ts": ["startFinanceOrg"],
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],

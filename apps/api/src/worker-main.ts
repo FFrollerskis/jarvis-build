@@ -9,6 +9,7 @@ import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
+import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryConfigOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
@@ -151,6 +152,8 @@ recoveryConfigOrExit(process.env);
 // WP-MC4b (HF3 MC-4 del b): Company Lock-parity (en ukjent JARVIS_MC_COMPANY_LOCK eller PÅ uten org-sesjoner stopper workeren som api) og prompt-vernet: agent-stien (klasse D-bekreftelser fra planlagte jobber) kjører her og MÅ gå gjennom SAMME ledger som api, ellers ville en jobb omgått
 // anti-MFA-fatigue-vernet. Workeren utsteder aldri grants og har ingen initierende enhet (ingen andre-enhet-kilde, ingen lock-vakt i utstedelse). AV: ingen databaselesing og ingen ledger (identisk med main).
 const companyLock = await companyLockOrExit(pool, process.env, "worker");
+// WP-MC10 (HF3 MC-10 del a): API/worker-parity for org-budsjettet (planlagte jobber kan kjøre betalingsinnsending, så grensen MÅ gjelde der som i api; samme oppstart, samme port). AV: ingen databaselesing og ingen port (identisk med main).
+const financeOrg = await financeOrgOrExit(pool, process.env, "worker");
 // WP-MC7 (HF3 MC-7): API/worker-parity for authority v2. Workeren bygger også en PolicyGateway (planlagte jobber kjører klasse B-D), så gaten MÅ gjelde der som i api - ellers ville en jobb omgått PC-1, rolleregler og godkjenning v2. Samme oppstart som api (en ukjent
 // JARVIS_MC_AUTHORITY_V2 stopper workeren, kun koden i meldingen; PÅ krever migrasjon 160/163/165/166 og enforce nekter en ekstern organisasjon i owner_tenants). AV: ingen databaselesing og tomme objekter (identisk med main).
 const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants });
@@ -446,7 +449,8 @@ const wallesterTenantResolver = () => process.env["JARVIS_WALLESTER_TENANT_ID"] 
 const financeService = new FinanceService(
   pool, undefined, stripeCredentialsProvider, undefined, stripeWebhookSecretProvider, stripeTenantResolver,
   vippsCredentialsProvider, undefined, vippsWebhookSecretProvider, vippsTenantResolver,
-  neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver
+  neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver,
+  financeOrg.serviceOptions
 );
 const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
 const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);

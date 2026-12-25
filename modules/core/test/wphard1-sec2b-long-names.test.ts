@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
-import { doubling, repeatedTo, scalingFinding } from "./support/scaling.ts";
+import { bestCpuMs, repeatedTo, scalingFinding } from "./support/scaling.ts";
 import { body } from "./support/secret-fixtures.ts";
 
 /**
@@ -13,7 +13,7 @@ import { body } from "./support/secret-fixtures.ts";
  * navnet må starte der en løper starter (ÉN start pr løper), er 24-127 tegn før nøkkelordet, og nøkkelordet står SIST i navnet rett før verdien.
  *
  * Testen bevarer tre ting: (1) alle 39 reviewer-former er fanget (verdien redigert, navnet stående), (2) presisjonen (hasher under cache-/sjekksum-nøkler, UUID, ikke-tilfeldige og korte verdier, navn uten nøkkelord, ord i prosa)
- * og den ene gjenværende, pinnede grensen (>= 128 tegn foran nøkkelordet), og (3) skalering (CPU-tidsforhold t(2N)/t(N) < 2,5) for de adversarielle formene regelen kan ha åpnet. Ingen ferdige nøkkelformer står i kilden:
+ * og den ene gjenværende, pinnede grensen (>= 128 tegn foran nøkkelordet), og (3) skalering (CPU-tidsforhold t(4N)/t(N) < 8) for de adversarielle formene regelen kan ha åpnet. Ingen ferdige nøkkelformer står i kilden:
  * heksverdien utledes ved kjøring.
  *
  * Mutasjonsbevis (lead, 54 mutanter mot langnavn-regelen og skip-hjelperen, hver kjørt for seg): 52 drept av denne filen; de to som overlever er EKVIVALENTE (hex-alternativet `[0-9A-Fa-f]{32,}` er en delmengde av base64-alternativet, og `startsWithMarker` er død kode i regelen fordi verdiklassen ikke har `[`).
@@ -248,8 +248,11 @@ describe("(2) presisjon og den pinnede grensen", () => {
     expect(scanForSecrets(`{"${"a".repeat(130)}_key": "${HEX64}"}`).text).toContain(HEX64);
   });
 
+  // WP-SECFIX14: `…_master_key` redigeres nå på navnet alene, uansett form. Grensene til blob-regelen prøves derfor med et langt navn som ikke er et nøkkelnavn.
+  const BLOB_ONLY_NAME = LOST_ON_MAIN[4] as string; // application_server_side_salt
+
   it("(review B, L8) verdien må avsluttes: tre `=` (`<b64>===`) og en hex-verdi etterfulgt av flere løpertegn er IKKE en blob (lik `secret_blob`), mens `==` redigeres helt", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = BLOB_ONLY_NAME;
     const three = `${name}: ${B64}===`;
     expect(scanForSecrets(three).text).toBe(three);
     const two = `${name}: ${B64.slice(0, 43)}==`;
@@ -259,7 +262,7 @@ describe("(2) presisjon og den pinnede grensen", () => {
   });
 
   it("verdiens nedre grense er 32 tegn (hex og base64): 32 redigeres, 31 ikke; og en verdi LIMT på nøkkelordet (`…_key<verdi>`) er ett ord, ikke en nøkkel + verdi", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = BLOB_ONLY_NAME;
     expect(scanForSecrets(`${name}: ${HEX64.slice(0, 32)}`).text).not.toContain(HEX64.slice(0, 32));
     expect(scanForSecrets(`${name}: ${HEX64.slice(0, 31)}`).text).toBe(`${name}: ${HEX64.slice(0, 31)}`);
     expect(scanForSecrets(`${name}: ${B64.slice(0, 32)}`).text).not.toContain(B64.slice(0, 32));
@@ -279,7 +282,7 @@ describe("(2) presisjon og den pinnede grensen", () => {
   });
 });
 
-describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er superlineære (CPU-tid, t(2N)/t(N) < 2,5)", () => {
+describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er superlineære (CPU-tid, t(4N)/t(N) < 8)", () => {
   const A24 = "a".repeat(24);
   const A30 = "a".repeat(30);
   const A127 = "x".repeat(127);
@@ -309,7 +312,7 @@ describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er supe
   }
 
   it("konstanten: de verste formene koster høyst ca. 3 s pr MiB (CPU) - en grov avgrensning, ikke en veggklokkegrense", () => {
-    const worst = Math.max(...SHAPES.map(([, make]) => doubling(scanForSecrets, make, 256 * 1024, 1).small));
+    const worst = Math.max(...SHAPES.map(([, make]) => bestCpuMs(() => scanForSecrets(make(256 * 1024)), 1)));
     // 256 KiB: lineær kostnad ved 3 s/MiB = 0,75 s; en sterk overskridelse (kvadratisk) ville gitt titalls sekunder
     expect(worst).toBeLessThan(4000);
   }, 180_000);

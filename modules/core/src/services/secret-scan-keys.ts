@@ -28,6 +28,8 @@ export interface KeyClass {
   readonly proseOk: boolean;
   /** `authorization_header`/`auth_header`: verdien er en hemmelighet BARE når den er en credential med skjema (`Basic …`, `Bearer …`); `X-Api-Key` (et headernavn) og plassholdere er det ikke. */
   readonly authHeader: boolean;
+  /** WP-SECFIX14: satt bare når ledd-etter-KEY-regelen alene gjør nøkkelen hemmelig: klassen uten den regelen. Skannerne gjør da alt de gjorde uten den og LEGGER bare TIL redigering, så regelen aldri fjerner et funn. */
+  readonly base?: KeyClass;
 }
 
 // N11 (fiks-runde 2): `pass` (`db_pass`, `dbPass`) er et hemmelighetsord, men IKKE sterkt (`STRONG_WORDS`): `{"pass": 3, "fail": 1}` (testtellere) skal ikke redigere tall, og verdier under 6 tegn (`"pass":"ok"`) røres ikke.
@@ -40,6 +42,20 @@ const STRONG_WORDS: ReadonlySet<string> = new Set(["password", "passwd", "pwd", 
 const KEY_QUALIFIERS: ReadonlySet<string> = new Set([
   "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp",
   "privat", "hemmelig", "signering", "signerings", "kryptering", "krypterings", "tilgang", "tilgangs", "lisens", "hoved", "klient", "delt", "tjeneste", "sesjon", "sesjons"
+]);
+/** WP-SECFIX14: flere eiere av en nøkkel; teller bare i tilleggsregelen (`qualifiedKey`), så grunnklassen er uendret. */
+const ADDED_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["stripe", "jwt", "crypto", "cipher"]);
+/** WP-SECFIX14: ledd etter `<kvalifikator>_key` som ikke endrer hva verdien er: miljø, versjon, rolle, id og koding (`encryption_key_v2`, `stripe_key_test`, `api_key_id`). */
+const KEY_TAILS: ReadonlySet<string> = new Set([
+  "live", "test", "prod", "production", "staging", "stage", "dev", "sandbox", "old", "new", "current", "previous", "next", "primary", "secondary", "backup", "rotated", "private", "id", "sid", "b64", "base64", "hex", "pem", "raw"
+]);
+/** En nøkkel-id (`…_key_id`) er vanligvis en referanse, men ikke i miljøvariabelform (`AWS_KEY_ID`) eller for tilgangsnøkler (`access_key_id`): der er den legitimasjon, unntatt for disse (databasenøkler og offentlige nøkler). */
+const PLAIN_KEY_ID_OWNERS: ReadonlySet<string> = new Set(["public", "primary", "foreign", "sort", "idempotency", "cache", "device", "partition"]);
+const ENV_KEY_ID = /^[A-Z][A-Z0-9_]{0,110}_KEY_ID$/;
+/** WP-SECFIX14: ledd bak et hemmelighetsord som bare sier hvilket miljø, hvilken kopi eller hvilken versjon verdien er (`client_secret_prod`, `password_old`, `access_token_backup`); bare i tilleggsregelen (`tailedClass`). */
+const COPY_TAILS: ReadonlySet<string> = new Set([
+  "prod", "production", "staging", "stage", "dev", "development", "test", "testing", "qa", "uat", "preprod", "sandbox", "local", "live", "demo", "beta", "old", "new", "current", "previous", "prev", "next", "primary",
+  "secondary", "backup", "rotated", "gammel", "gammelt", "ny", "nytt", "forrige", "neste", "reserve", "kopi"
 ]);
 /** `<x>_nøkkel` er IKKE hemmelig for disse (databasenøkler, sorterings-/cache-nøkler), selv om bare `nøkkel` er det (norsk `nøkkel` ≈ legitimasjon i denne konteksten). */
 const NON_SECRET_NOR_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["primær", "primar", "fremmed", "sorterings", "sortering", "sort", "cache", "partisjons", "partisjon", "unik", "id", "primary", "foreign", "idempotens", "idempotency"]);
@@ -78,6 +94,31 @@ function baseWord(word: string): string {
 
 const NOT_SECRET: KeyClass = { secret: false, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
 
+/** Ledd som bare sier hvilket miljø, hvilken kopi eller versjon det er (`prod`, `old`, `v2`, årstall). */
+const isCopyWord = (word: string): boolean => COPY_TAILS.has(word) || /^v?\d+$/.test(word);
+
+/** WP-SECFIX14: ledd bak KEY som ikke endrer hva verdien er (miljø, versjon, kopi, id, koding); andre ledd (`_KEY_THEME`) kan være vanlig kode. */
+export const isKeyTailWord = (word: string): boolean => KEY_TAILS.has(word) || isCopyWord(word);
+
+/**
+ * WP-SECFIX14: `<kvalifikator>_key` (også `service_role_key`), eventuelt med ledd mellom eieren og `key` (`signing_prod_key`, `stripe_live_key`) og bak (`KEY_TAILS`, `v2`, årstall). Med `id` bak teller bare miljøvariabelen
+ * `…_KEY_ID` og tilgangsnøkler; da er verdien hemmelig, men ikke sterk (tall og korte verdier røres ikke).
+ */
+function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean } | null {
+  let at = words.length - 1;
+  let id = false;
+  while (at > 0 && (KEY_TAILS.has(words[at] as string) || /^v?\d+$/.test(words[at] as string))) {
+    id ||= words[at] === "id" || words[at] === "sid";
+    at -= 1;
+  }
+  if (at < 1 || words[at] !== "key") return null;
+  let first = at - 1;
+  while (first > 0 && isCopyWord(words[first] as string)) first -= 1;
+  const owner = words[first] as string;
+  if (id) return owner === "access" || (ENV_KEY_ID.test(rawKey) && !PLAIN_KEY_ID_OWNERS.has(owner)) ? { id } : null;
+  return KEY_QUALIFIERS.has(owner) || ADDED_KEY_QUALIFIERS.has(owner) || (owner === "role" && words[first - 1] === "service") ? { id } : null;
+}
+
 /**
  * En nøkkel er en hemmelighet når det siste (meningsbærende) ordet SELV er et hemmelighetsord: `db_password`, `client_secret`, `access_token`, `x-api-key`, `Authorization`, `private_key_pem`. En nøkkel der hemmelighetsordet står
  * foran noe annet beskriver noe RELATERT til hemmeligheten, ikke selve verdien (`credential_binding: "owner_bound"`, `secret_manager`, `token_endpoint`, `password_reset_url`) og redigeres ikke - ellers ville enum- og
@@ -86,6 +127,30 @@ const NOT_SECRET: KeyClass = { secret: false, strong: false, safe: false, metada
 export function classifyKey(rawKey: string): KeyClass {
   const words = keyWords(rawKey);
   if (words.length === 0) return NOT_SECRET;
+  const base = baseClass(words);
+  if (base.secret) return base;
+  // WP-SECFIX14: tilleggsreglene for ledd bak et hemmelighetsord og etter KEY (se `KeyClass.base`).
+  const tailed = tailedClass(words);
+  if (tailed !== null) return { ...tailed, base };
+  const key = qualifiedKey(words, rawKey);
+  return key === null ? base : { secret: true, strong: !key.id, safe: false, metadata: false, proseOk: false, authHeader: false, base };
+}
+
+/**
+ * Klassen uten leddene bak (`COPY_TAILS`, `v2`, årstall), når den er hemmelig. `token_next` er en markør (paginering), og `auth_test`/`pass_test` en test, ikke legitimasjon.
+ */
+function tailedClass(words: readonly string[]): KeyClass | null {
+  let end = words.length;
+  while (end > 1 && isCopyWord(words[end - 1] as string)) end -= 1;
+  if (end === words.length) return null;
+  const tail = words[end] as string;
+  if (end === 1 && ((words[0] === "token" && tail === "next") || ((words[0] === "auth" || words[0] === "pass") && (tail === "test" || tail === "testing")))) return null;
+  const cls = baseClass(words.slice(0, end));
+  return cls.secret || cls.authHeader ? cls : null;
+}
+
+/** Klassen uten ledd-etter-KEY-regelen. */
+function baseClass(words: readonly string[]): KeyClass {
   const lastWord = words[words.length - 1] as string;
   const metadata = SAFE_LAST_WORDS.has(lastWord);
   const authHeader = lastWord === "header" && words.slice(0, -1).some((w) => w === "authorization" || w === "auth");
