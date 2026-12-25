@@ -594,4 +594,9 @@ describe("kort og kortdata i loggtekst", () => {
     expect(redactLogText(`password: ${VISA} 12/27 ${CODE}`)).toBe("password: [REDACTED] [REDACTED:card_number] [REDACTED:card_data]");
     expect(redactLogText(`Authorization: ${VISA}\n12/27 ${CODE}`)).toBe("Authorization: [REDACTED]\n[REDACTED:card_data]");
   });
+
+  it("tekst etter kortet står igjen", () => {
+    const out = redactLogText(`password: ${VISA} 12/27 ${CODE} ble avvist, prøv igjen i morgen`);
+    expect(out.endsWith(" ble avvist, prøv igjen i morgen"), out).toBe(true);
+  });
 });
