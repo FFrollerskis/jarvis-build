@@ -1778,7 +1778,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         ...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})
       });
       // WP-MC7b: manglet en signert godkjenning, er INGENTING utført. Da brennes ikke bekreftelsen: den settes tilbake til ventende, og kalleren (som eier den) får det som skal signeres.
-      if (!result.ok && result.approval_request !== undefined && (await deps.confirmations.restoreUnexecuted(resolved.identity, id))) {
+      // Kan den ikke settes tilbake (avvist, sveipet eller enheten tilbakekalt i mellomtiden), skrives verken resultat eller utførelsestid: svaret er det vanlige «ikke lenger ventende».
+      if (!result.ok && result.approval_request !== undefined) {
+        if (!(await deps.confirmations.restoreUnexecuted(resolved.identity, id))) return json(res, 404, { error: "not_pending", reason: "confirmation_not_pending_or_expired" });
         return json(res, 409, {
           ok: false, data: { confirmation_id: id, decision, executed: false, tool: `${taken.tool_id}.${taken.action}`, result: { ok: false, reason: result.reason } }, approval_request: result.approval_request
         });
@@ -1786,8 +1788,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const stored: JsonValue = result.ok
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
-      // `ran: false`: manglet signaturen, ble ingenting kjørt (kortet kunne ikke settes tilbake, f.eks. avvist eller tilbakekalt i mellomtiden), så prompt-utfallet skal ikke bli «godkjent».
-      await deps.confirmations.recordResult(resolved.identity, id, stored, { ran: result.ok || result.approval_request === undefined });
+      await deps.confirmations.recordResult(resolved.identity, id, stored);
       return json(res, result.ok ? 200 : 409, {
         ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored }
       });

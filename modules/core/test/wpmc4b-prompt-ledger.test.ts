@@ -447,15 +447,13 @@ describe("E2: WP-MC7b - «godkjent» settes først når kallet faktisk kjøres, 
     expect(await propose(s, callOf(2))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
   });
 
-  it("`recordResult` setter «godkjent» når kallet er kjørt (også når det feilet), men ikke med `ran: false`", async () => {
+  it("`recordResult` setter «godkjent» når kallet er kjørt, også når det feilet", async () => {
     const s = await scene("elevated");
     const failed = await take(s, 1);
     await s.store.recordResult(failed.who, failed.id, { ok: false, reason: "provider_error" });
-    const refused = await take(s, 2);
-    await s.store.recordResult(refused.who, refused.id, { ok: false, reason: "approval_required" }, { ran: false });
     expect(await outcomesOf(s.org.tenant)).toEqual([[failed.id, "approved"]]);
-    const stored = (await admin.query("SELECT result, executed_at IS NOT NULL AS recorded FROM action_confirmations WHERE confirmation_id = $1", [refused.id])).rows[0];
-    expect(stored).toEqual({ result: { ok: false, reason: "approval_required" }, recorded: true });
+    const stored = (await admin.query("SELECT result, executed_at IS NOT NULL AS recorded FROM action_confirmations WHERE confirmation_id = $1", [failed.id])).rows[0];
+    expect(stored).toEqual({ result: { ok: false, reason: "provider_error" }, recorded: true });
   });
 });
 

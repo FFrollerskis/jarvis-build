@@ -447,10 +447,10 @@ export class ConfirmationStore {
   }
 
   /**
-   * D-382: resultatet av utførelsen lagres på bekreftelsen (sporbarhet; vises i chat/dashbord). WP-MC7b: prompt-utfallet «godkjent» settes HER; `ran: false` = kallet ble avslått uten å kjøre, og gir intet utfall.
+   * D-382: resultatet av utførelsen lagres på bekreftelsen (sporbarhet; vises i chat/dashbord). Kalles IKKE når signaturen manglet (da er ingenting kjørt, og ingenting lagres). WP-MC7b: prompt-utfallet «godkjent» settes HER.
    * Et kort som ble avvist eller sveipet mens det ble utført, men likevel lyktes, står som `consumed` (historikken skal være sann).
    */
-  async recordResult(decider: Pick<IdentityContext, "tenant_id">, confirmationId: string, result: JsonValue, options: { readonly ran?: boolean } = {}): Promise<void> {
+  async recordResult(decider: Pick<IdentityContext, "tenant_id">, confirmationId: string, result: JsonValue): Promise<void> {
     await withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
       await client.query(
         `UPDATE action_confirmations
@@ -460,7 +460,7 @@ export class ConfirmationStore {
       );
     });
     const guard = this.promptGuard;
-    if (guard === undefined || options.ran === false) return;
+    if (guard === undefined) return;
     // Egen transaksjon: kallet ER kjørt og resultatet er lagret, så en ledger-feil må aldri ta det med seg. Uten «godkjent» kjøles agentstien heller ned fra utløpet (strengere, aldri løsere).
     await withTenantTransaction(this.pool, decider.tenant_id, (client) => guard.outcomeOn(client, decider.tenant_id, confirmationId, "approved")).catch((err: unknown) => {
       console.error(JSON.stringify({ msg: "confirmation_prompt_outcome_failed", error: err instanceof Error ? err.name : "non_error" }));
