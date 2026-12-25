@@ -177,15 +177,15 @@ export class OwnerDevice {
    * `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). `channel` er kanalen KLIENTEN påstår (standard `api`): serveren avgjør om enhetens type
    * tillater den. Setter enhetens egen grant (den `chat()` bruker som standard).
    */
-  async authorize(options: { channel?: string } = {}): Promise<string> {
-    // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
-    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
+  async authorize(options: { channel?: string; memorySpace?: string } = {}): Promise<string> {
+    // `memory_space` er rommets art («personal»/«business»), ikke rad-id-en: tenantens rom slås opp server-side fra tenant + art.
+    this.#grant = await this.#mint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: options.memorySpace ?? "personal", channel: options.channel ?? "api" });
     return this.#grant;
   }
 
   /** Som `authorize`, men et avslag er svaret (status + tekst), aldri et unntak, og enhetens egen grant røres ikke: kalleren holder grantet selv (flere kanaler samtidig). */
-  async tryAuthorize(options: { channel?: string } = {}): Promise<AuthorizeOutcome> {
-    return this.#tryMint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: options.channel ?? "api" });
+  async tryAuthorize(options: { channel?: string; memorySpace?: string } = {}): Promise<AuthorizeOutcome> {
+    return this.#tryMint({ device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: options.memorySpace ?? "personal", channel: options.channel ?? "api" });
   }
 
   /**

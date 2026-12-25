@@ -232,6 +232,9 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
     // Medlemmet har kun A: verken eierens B, den eksterne organisasjonen eller eierens egen tenant.
     for (const target of [ORG_B, ORG_X, owner.tenantId]) expectSwitchDenied(await switchOrg(memberDevice, memberSource, target));
     expect(await denialReasons(member.tenantId)).toEqual(["target_membership_missing", "target_membership_missing", "target_membership_missing"]);
+    // Å bytte til den organisasjonen man allerede er i er også et avslag (samme svar), aldri et nytt grant.
+    expectSwitchDenied(await switchOrg(main, sourceGrant, owner.tenantId));
+    expect((await denialReasons(owner.tenantId)).at(-1)).toBe("same_tenant");
 
     const grantsBefore = (await system.rows.of("session_grants", ORG_A)).length;
     const forged = await main.post("/session/switch-org", { grant_token: sourceGrant, target_tenant_id: ORG_A, person_id: EXTERNAL_OWNER });
@@ -250,10 +253,13 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
   flow.negative("suspendert eller tilbakekalt medlemskap dreper grantet straks, og gjenaktivering gjenoppliver ikke et gammelt grant", async () => {
     const first = (await switched200(memberDevice, memberSource, ORG_A)).grant.grant_token;
     expect((await chatStatus(memberInA, first)).status).toBe(200);
+    // Den andre veien til et org-grant (enhetsbevis rett mot organisasjonen) virker mens medlemskapet er aktivt.
+    expect((await memberInA.tryAuthorize({ memorySpace: "business" })).ok).toBe(true);
     const epoch = Number((await membership(ORG_A, member.personId))["membership_epoch"]);
 
     await memberStatus(ORG_A, member.personId, "suspended");
     await expectGrantDead(memberInA, first);
+    expect((await memberInA.tryAuthorize({ memorySpace: "business" })).ok).toBe(false);
     expect((await memberships(memberDevice, memberSource)).map((m) => m.tenant_id)).toEqual([member.tenantId]);
     expectSwitchDenied(await switchOrg(memberDevice, memberSource, ORG_A));
     expect((await denialReasons(member.tenantId)).at(-1)).toBe("target_membership_unusable");
@@ -265,6 +271,7 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
 
     await memberStatus(ORG_A, member.personId, "revoked");
     await expectGrantDead(memberInA, second);
+    expect((await memberInA.tryAuthorize({ memorySpace: "business" })).ok).toBe(false);
     expect((await memberships(memberDevice, memberSource)).map((m) => m.tenant_id)).toEqual([member.tenantId]);
     expectSwitchDenied(await switchOrg(memberDevice, memberSource, ORG_A));
     // Medlemmets egen tenant og eierens grant i A er urørt.
