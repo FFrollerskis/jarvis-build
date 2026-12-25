@@ -306,7 +306,7 @@ describe("transportenes egne nye forsøk: en senere avvisning opphever ikke et t
   it.each([
     ["stripe", stripeCall, [500, 429, 429], [], 500], ["stripe", stripeCall, [502, "refused"], [], 502], ["stripe", stripeCall, [429, 429, 429], [], 429], ["stripe", stripeCall, [503, 503, 503], [], 503],
     ["stripe", stripeCall, [429, 500, 429], [], 500], ["vipps", vippsCall, [500, 429, 429], [], 500], ["vipps", vippsCall, [504, "refused"], [], 504], ["vipps", vippsCall, [500], [200, 401], 500],
-    ["vipps", vippsCall, [429, 429, 429], [], 429]
+    ["vipps", vippsCall, [429, 429, 429], [], 429], ["vipps", vippsCall, [429, 500, 429], [], 500]
   ] as Array<[string, () => Promise<unknown>, Step[], number[], number]>)("%s %#: svaret speiler det tidligere ubesvarte forsøket, ellers den siste avvisningen", async (_provider, call, steps, tokens, expected) => {
     stubFetch(steps, tokens);
     await expect(call()).rejects.toMatchObject({ httpStatus: expected });
