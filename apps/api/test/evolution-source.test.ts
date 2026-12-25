@@ -11,6 +11,7 @@ import {
 } from "../src/evolution-source.ts";
 import { MAINTENANCE_CATALOG } from "@jarvis/self-modification";
 import { createRadarState } from "../src/evolution-radar.ts";
+import { effectiveGuardModes } from "../src/guard-modes.ts";
 import { GOLDEN, WIRING_LOCKS } from "../src/golden-suite.ts";
 import type { LookupImpl } from "../src/radar-url-guard.ts";
 import { PRODUCTION_SURFACE } from "./support/fast-path-harness.ts";
@@ -551,6 +552,16 @@ describe("EV-9: selvhelbredelse (tillatelser mot ekte signaler)", () => {
     expect(ok.findings.join("\n")).toContain("bytte til annen leverandør er H2: tillatt automatisk");
     const killed = await healSection(ctxOf(deps({ mesh: () => down, env: { JARVIS_EV_PREAPPROVED_FAILOVER: "true" }, killSwitchActive: async () => true })));
     expect(killed.findings.join("\n")).toContain("krever eier (kill_switch_active)");
+  });
+
+  it("eierens oversikt (`guard_switches`) viser forhåndsgodkjenningen slik denne seksjonen faktisk leser den", async () => {
+    const down = mesh({ fallback: "VERIFIED" }, [{ provider: "gemma_local", model: "g", state: "LIVE", success: 1, failures: 0 }, { provider: "anthropic", model: "c", state: "UNAVAILABLE", success: 0, failures: 5 }]);
+    for (const value of [undefined, "", "true", " TRUE ", "True", "false", "1", "yes", "on"]) {
+      const env: Record<string, string> = value === undefined ? {} : { JARVIS_EV_PREAPPROVED_FAILOVER: value };
+      const section = await healSection(ctxOf(deps({ mesh: () => down, env })));
+      const allowed = section.findings.join("\n").includes("bytte til annen leverandør er H2: tillatt automatisk");
+      expect(effectiveGuardModes(env, "api")["JARVIS_EV_PREAPPROVED_FAILOVER"], String(value)).toBe(allowed ? "on" : "off");
+    }
   });
 
   it("ingen signaler → OK med en ærlig linje", async () => {

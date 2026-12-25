@@ -131,6 +131,7 @@ describe("D: H3 effektive moduser", () => {
     expect(effectiveGuardModes({ JARVIS_PERSONAL_HOME_CRITICAL: "on", JARVIS_STEPUP_CHANNEL_BINDING: "enforce" }, "api")["JARVIS_PERSONAL_HOME_CRITICAL"]).toBe("on");
   });
 
+  // Samme regel for begge (kun `true`, store/små og blanke tillatt); at failover-raden leses som rapporten gjør, bevises i `evolution-source.test.ts`.
   it("budsjett-godkjenningen og failover-forhåndsgodkjenningen vises slik leserne tolker dem (lempelser, aldri `invalid`)", () => {
     for (const value of [undefined, "", "true", " TRUE ", "True", "false", "1", "yes", "on"]) {
       const env = value === undefined ? {} : { JARVIS_BUDGET_APPROVED: value, JARVIS_EV_PREAPPROVED_FAILOVER: value };

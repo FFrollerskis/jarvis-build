@@ -8,7 +8,7 @@ import { budgetConfigFromEnv, claudeBudgetConfigFromEnv } from "@jarvis/model-ga
 import {
   CLASS_C_PIPELINE_FLAG, PERSONAL_HOME_CRITICAL_SWITCH, REQUEST_DIGEST_MODES, githubReposUnlocked, ledgerReconcileFlagOn, parseClassCMode, requestDigestMode, toolCallAbortEnabled
 } from "@jarvis/tool-gateway";
-import { MEMORY_AUTO_APPROVE_SWITCH, environmentMode, evFailoverPreapproved, modeOrInvalid } from "./guard-switches.ts";
+import { MEMORY_AUTO_APPROVE_SWITCH, environmentMode, modeOrInvalid } from "./guard-switches.ts";
 import { LOCAL_MODEL_ALLOW_TAILSCALE_FLAG, LOCAL_MODEL_URL_GUARD_SWITCH } from "./local-model-endpoints.ts";
 import { PLATFORM_VAULT_SWITCH } from "./platform-vault-wiring.ts";
 import { RESTRICTED_CONTEXT_GUARD_SWITCH } from "./restricted-context-guard.ts";
@@ -90,9 +90,9 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
     name: PERSONAL_HOME_CRITICAL_SWITCH.name, processes: API_ONLY,
     mode: (env) => { const state = guardSwitchState(env, PERSONAL_HOME_CRITICAL_SWITCH); return state === "on" && !parseStepUpBindingMode(env[STEPUP_CHANNEL_BINDING_ENV]).enforced ? "off" : state; }
   },
-  // Lempelser uten egen bryterfeil (kun den eksakte sannverdien lemper): vises fordi «på» betyr at en vakt er svakere. Samme lesing som i `budget-guard.ts` / `evolution-source.ts`.
+  // Lempelser uten egen bryterfeil (kun den avtalte sannverdien lemper): vises fordi «på» betyr at en vakt er svakere. Samme lesing som `budgetConfigFromEnv` og `healSection` i evolution-source.ts (låst av tester).
   { name: "JARVIS_BUDGET_APPROVED", processes: BOTH, mode: (env) => (budgetConfigFromEnv({ JARVIS_BUDGET_APPROVED: env["JARVIS_BUDGET_APPROVED"] }).spend_approved ? "on" : "off") },
-  { name: "JARVIS_EV_PREAPPROVED_FAILOVER", processes: API_ONLY, mode: (env) => (evFailoverPreapproved(env) ? "on" : "off") },
+  { name: "JARVIS_EV_PREAPPROVED_FAILOVER", processes: API_ONLY, mode: (env) => ((env["JARVIS_EV_PREAPPROVED_FAILOVER"] ?? "").trim().toLowerCase() === "true" ? "on" : "off") },
   { name: "JARVIS_VISION_ALLOW_TAILSCALE", processes: API_ONLY, mode: (env) => (flagOn(env["JARVIS_VISION_ALLOW_TAILSCALE"]) ? "on" : "off") },
   // Samme regel som `parseCommsConfig` (`?.trim() === "off"` slår av); parseren kalles bevisst ikke herfra (step-up-vakten begrenser hvem som får kalle den), og `wpsecfix8-mode-hygiene.test.ts` låser at reglene er like.
   { name: "JARVIS_COMMS_QUIET_HOURS", processes: API_ONLY, mode: (env) => (env["JARVIS_COMMS_QUIET_HOURS"]?.trim() === "off" ? "off" : "on") }

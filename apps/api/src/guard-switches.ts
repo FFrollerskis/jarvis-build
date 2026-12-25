@@ -31,11 +31,6 @@ export function environmentMode(env: Env): string {
   return isProductionEnv(env["JARVIS_ENV"]) ? "production" : "not_production";
 }
 
-/** `JARVIS_EV_PREAPPROVED_FAILOVER` (lemper: leverandørbytte/gjenoppkobling kan skje uten eier): kun `true` (store/små bokstaver og omsluttende blanke tillatt) slår på. ÉN kilde for `evolution-source.ts` og oversikten. */
-export function evFailoverPreapproved(env: Env): boolean {
-  return (env["JARVIS_EV_PREAPPROVED_FAILOVER"] ?? "").trim().toLowerCase() === "true";
-}
-
 /**
  * En rad som leses `invalid` (ukjent verdi) skal aldri finnes i en prosess som kjører. De flerverdige flaggene stopper i sine egne lesere; dette er kontrollen der ingen egen leser kjører
  * (api uten database, tool-ledger-avstemmingen i worker, migrate). Kalles ETTER de egne leserne, så deres feilkoder vinner. Kaster med bryternavnene, aldri verdiene.
