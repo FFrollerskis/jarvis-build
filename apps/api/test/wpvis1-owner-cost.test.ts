@@ -383,9 +383,10 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
   const AI_VENDOR = "vis1-aileverandor";
   const LINK_MODEL = "vis1-lenket-modell";
   const BUY_MODEL = "vis1-innkjopsmodell";
-  /** Forventede beløp. `mapped`: forpliktelse med `source_model_or_service`; `linked`: kun koblet via en AI-kostpost; `shared`: uten AI-kobling. */
-  const ORE = { mapped: 777_700, linked: 888_800, shared: 666_600, aiBuy: 555_500, openBuy: 444_400, sharedBuy: 333_300, linkCost: 22_222 };
-  const ids = { mapped: "", linked: "", shared: "", aiBuy: "", openBuy: "", sharedBuy: "" };
+  const UNUSED_MODEL = "vis1-ubrukt-modell";
+  /** Forventede beløp. `mapped`: forpliktelse med `source_model_or_service` og en koblet post; `mappedOnly`: mapping uten noen post ennå; `linked`: kun koblet via en AI-kostpost; `shared`: uten AI-kobling. */
+  const ORE = { mapped: 777_700, mappedOnly: 999_100, linked: 888_800, shared: 666_600, aiBuy: 555_500, openBuy: 444_400, sharedBuy: 333_300, linkCost: 22_222 };
+  const ids = { mapped: "", mappedOnly: "", linked: "", shared: "", aiBuy: "", openBuy: "", sharedBuy: "" };
   type Commitment = { commitment_id: string };
   type Item = { procurement_item_id: string };
 
@@ -403,6 +404,7 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
     const commit = async (vendor_name: string, expected_amount_ore: number, source_mapping: Record<string, unknown>) =>
       (await service.createCommitment(SF6_OWNER_TENANT, "business", { vendor_name, description: `${vendor_name}-abonnement`, cadence: "monthly", expected_amount_ore, start_date: "2030-01-01", source_mapping })).commitment_id;
     ids.mapped = await commit(`${AI_VENDOR}-a`, ORE.mapped, { source_model_or_service: CLOUD_MODEL });
+    ids.mappedOnly = await commit(`${AI_VENDOR}-d`, ORE.mappedOnly, { source_model_or_service: UNUSED_MODEL });
     ids.linked = await commit(`${AI_VENDOR}-b`, ORE.linked, { source_model_or_service: LINK_MODEL });
     ids.shared = await commit("vis1-felles", ORE.shared, {});
     const today = new Date().toISOString().slice(0, 10);
@@ -415,7 +417,7 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
     // `linked` mister mapping-regelen etter avstemmingen: kun koblingen til kostposten står igjen. Markedsføringsposten kobles til den delte forpliktelsen.
     await service.updateCommitment(SF6_OWNER_TENANT, "business", ids.linked, { source_mapping: {} });
     await adminPool.query("UPDATE finance_spend_records SET recurring_commitment_id = $1 WHERE spend_record_id = 'vis1-sr-mkt'", [ids.shared]);
-    await adminPool.query(`UPDATE finance_recurring_commitments SET anomaly_flags = '["MISSING_EXPECTED_SPEND","DUPLICATE_RECURRING_CHARGE"]'::jsonb WHERE commitment_id = ANY($1)`, [[ids.mapped, ids.linked, ids.shared]]);
+    await adminPool.query(`UPDATE finance_recurring_commitments SET anomaly_flags = '["MISSING_EXPECTED_SPEND","DUPLICATE_RECURRING_CHARGE"]'::jsonb WHERE commitment_id = ANY($1)`, [[ids.mapped, ids.mappedOnly, ids.linked, ids.shared]]);
     await adminPool.query(`UPDATE finance_procurement_items SET anomaly_flags = '["MISSING_EXPECTED_SPEND"]'::jsonb WHERE procurement_item_id = ANY($1)`, [[ids.aiBuy, ids.openBuy, ids.sharedBuy]]);
     await adminPool.query(
       `UPDATE finance_spend_records SET anomaly_flags = '["UNEXPECTED_SPEND","AMOUNT_DEVIATION","SOURCE_CORRECTION_CONFLICT"]'::jsonb WHERE tenant_id = $1 AND (spend_record_id = 'vis1-sr-mkt' OR source_model_or_service = $2)`,
@@ -443,11 +445,11 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
   });
 
   it("eieren ser alle forpliktelser og anskaffelser som før: lister, oppslag og avvik", async () => {
-    expect(await commitments(owner)).toEqual(expect.arrayContaining([ids.mapped, ids.linked, ids.shared]));
+    expect(await commitments(owner)).toEqual(expect.arrayContaining([ids.mapped, ids.mappedOnly, ids.linked, ids.shared]));
     expect(await items(owner)).toEqual(expect.arrayContaining([ids.aiBuy, ids.openBuy, ids.sharedBuy]));
-    for (const commitment_id of [ids.mapped, ids.linked, ids.shared]) expect((await spend(owner, "get_recurring_commitment", { commitment_id })).data).toMatchObject({ commitment_id });
+    for (const commitment_id of [ids.mapped, ids.mappedOnly, ids.linked, ids.shared]) expect((await spend(owner, "get_recurring_commitment", { commitment_id })).data).toMatchObject({ commitment_id });
     expect((await spend(owner, "get_procurement_item", { procurement_item_id: ids.aiBuy })).data).toMatchObject({ procurement_item_id: ids.aiBuy, status: "fulfilled" });
-    expect(await anomalyIds(owner)).toEqual({ commitments: [ids.mapped, ids.linked, ids.shared].sort(), items: [ids.aiBuy, ids.openBuy, ids.sharedBuy].sort() });
+    expect(await anomalyIds(owner)).toEqual({ commitments: [ids.mapped, ids.mappedOnly, ids.linked, ids.shared].sort(), items: [ids.aiBuy, ids.openBuy, ids.sharedBuy].sort() });
   });
 
   it("medlem og delegert identitet ser aldri det AI-koblede; et skjult id svarer nøyaktig som et ukjent; øvrige poster er uendret", async () => {
@@ -455,13 +457,14 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
       const listed = await commitments(who);
       expect(listed, label).toContain(ids.shared);
       expect(listed, label).not.toContain(ids.mapped);
+      expect(listed, label).not.toContain(ids.mappedOnly);
       expect(listed, label).not.toContain(ids.linked);
       expect(await commitments(who, { state: "active" }), label).toEqual([ids.shared]);
       const bought = await items(who);
       expect(bought, label).toEqual(expect.arrayContaining([ids.openBuy, ids.sharedBuy]));
       expect(bought, label).not.toContain(ids.aiBuy);
       expect(await items(who, { status: "fulfilled" }), label).toEqual([ids.sharedBuy]);
-      for (const [action, key, hidden] of [["get_recurring_commitment", "commitment_id", ids.mapped], ["get_recurring_commitment", "commitment_id", ids.linked], ["get_procurement_item", "procurement_item_id", ids.aiBuy]] as const) {
+      for (const [action, key, hidden] of [["get_recurring_commitment", "commitment_id", ids.mapped], ["get_recurring_commitment", "commitment_id", ids.mappedOnly], ["get_recurring_commitment", "commitment_id", ids.linked], ["get_procurement_item", "procurement_item_id", ids.aiBuy]] as const) {
         const result = await spend(who, action, { [key]: hidden });
         expect(result, `${label} ${action}`).toEqual(await spend(who, action, { [key]: "vis1-finnes-ikke" }));
         expect(result.data, `${label} ${action}`).toBeNull();
@@ -472,7 +475,7 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
       const everything = JSON.stringify([
         await spend(who, "list_recurring_commitments"), await spend(who, "list_procurement_items"), await spend(who, "list_unresolved_spend_anomalies")
       ]);
-      for (const secret of [AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, "anthropic", String(ORE.mapped), String(ORE.linked), String(ORE.aiBuy)]) expect(everything, `${label}: ${secret}`).not.toContain(secret);
+      for (const secret of [AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, UNUSED_MODEL, "anthropic", String(ORE.mapped), String(ORE.mappedOnly), String(ORE.linked), String(ORE.aiBuy)]) expect(everything, `${label}: ${secret}`).not.toContain(secret);
     }
   });
 
@@ -484,7 +487,7 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
       loops = await service.listOpenLoops(SF6_OWNER_TENANT, "business", "open");
     });
     /** Beløpene slik tekstene skriver dem (`formatMoney`), og leverandør-/modellnavnene. */
-    const aiStrings = () => [formatMoney(CLOUD_ORE), formatMoney(ORE.mapped), formatMoney(ORE.linked), formatMoney(ORE.aiBuy), AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, "anthropic"];
+    const aiStrings = () => [formatMoney(CLOUD_ORE), formatMoney(ORE.mapped), formatMoney(ORE.mappedOnly), formatMoney(ORE.linked), formatMoney(ORE.aiBuy), AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, UNUSED_MODEL, "anthropic"];
     const expectNoAi = (value: unknown, label: string): void => {
       const text = JSON.stringify(value);
       for (const secret of aiStrings()) expect(text, `${label}: ${secret}`).not.toContain(secret);
@@ -494,15 +497,15 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
 
     it("AI-postenes sløyfer har peker-id, men verken beløp, navn eller beskrivelse", () => {
       const ai = [
-        ...loopsFor("finance_spend_record_id", cloudRecordId), ...loopsFor("finance_recurring_commitment_id", ids.mapped),
+        ...loopsFor("finance_spend_record_id", cloudRecordId), ...loopsFor("finance_recurring_commitment_id", ids.mapped), ...loopsFor("finance_recurring_commitment_id", ids.mappedOnly),
         ...loopsFor("finance_recurring_commitment_id", ids.linked), ...loopsFor("finance_procurement_item_id", ids.aiBuy)
       ];
       expect(ai.map((l) => l.loop_type).sort()).toEqual([
-        "finance_procurement_missing", "finance_recurring_charge_duplicate", "finance_recurring_charge_duplicate", "finance_recurring_charge_missing",
-        "finance_recurring_charge_missing", "finance_spend_amount_deviation", "finance_spend_correction_conflict", "finance_spend_unexpected"
+        "finance_procurement_missing", "finance_recurring_charge_duplicate", "finance_recurring_charge_duplicate", "finance_recurring_charge_duplicate", "finance_recurring_charge_missing",
+        "finance_recurring_charge_missing", "finance_recurring_charge_missing", "finance_spend_amount_deviation", "finance_spend_correction_conflict", "finance_spend_unexpected"
       ]);
       for (const loop of ai) expectNoAi([loop.reason, loop.next_action], loop.loop_type);
-      for (const loop of ai) expect(text(loop), loop.loop_type).toMatch(new RegExp(`${cloudRecordId}|${ids.mapped}|${ids.linked}|${ids.aiBuy}`));
+      for (const loop of ai) expect(text(loop), loop.loop_type).toMatch(new RegExp(`${cloudRecordId}|${ids.mapped}|${ids.mappedOnly}|${ids.linked}|${ids.aiBuy}`));
     });
 
     it("øvrige sløyfer er uendret: beløpet og navnet står som før", () => {
