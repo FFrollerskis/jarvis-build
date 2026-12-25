@@ -38,9 +38,16 @@ const SECRET_WORDS: ReadonlySet<string> = new Set([
 const STRONG_WORDS: ReadonlySet<string> = new Set(["password", "passwd", "pwd", "passord", "passphrase", "kodeord", "hemmelighet", "secret", "pin", "otp", "cvv", "cvc", "apikey", "privatekey", "secretkey", "accesskey", "signingkey", "encryptionkey", "masterkey"]);
 /** `<x>_key` er en hemmelig nøkkel når `<x>` er et av disse (`id_key`, `cache_key`, `primary_key`, `sort_key` er det IKKE). Norsk `nøkkel` er også her (`api_nøkkel`, `privat_nøkkel`). */
 const KEY_QUALIFIERS: ReadonlySet<string> = new Set([
-  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp",
+  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp", "stripe", "jwt", "crypto", "cipher",
   "privat", "hemmelig", "signering", "signerings", "kryptering", "krypterings", "tilgang", "tilgangs", "lisens", "hoved", "klient", "delt", "tjeneste", "sesjon", "sesjons"
 ]);
+/** WP-SECFIX14: ledd etter `<kvalifikator>_key` som ikke endrer hva verdien er: miljø, versjon, rolle, id og koding (`encryption_key_v2`, `stripe_key_test`, `api_key_id`). */
+const KEY_TAILS: ReadonlySet<string> = new Set([
+  "live", "test", "prod", "production", "staging", "stage", "dev", "sandbox", "old", "new", "current", "previous", "next", "primary", "secondary", "backup", "rotated", "private", "id", "sid", "b64", "base64", "hex", "pem", "raw"
+]);
+/** En nøkkel-id (`…_key_id`) er vanligvis en referanse, men ikke i miljøvariabelform (`AWS_KEY_ID`) eller for tilgangsnøkler (`access_key_id`): der er den legitimasjon, unntatt for disse (databasenøkler og offentlige nøkler). */
+const PLAIN_KEY_ID_OWNERS: ReadonlySet<string> = new Set(["public", "primary", "foreign", "sort", "idempotency", "cache", "device", "partition"]);
+const ENV_KEY_ID = /^[A-Z][A-Z0-9_]{0,110}_KEY_ID$/;
 /** `<x>_nøkkel` er IKKE hemmelig for disse (databasenøkler, sorterings-/cache-nøkler), selv om bare `nøkkel` er det (norsk `nøkkel` ≈ legitimasjon i denne konteksten). */
 const NON_SECRET_NOR_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["primær", "primar", "fremmed", "sorterings", "sortering", "sort", "cache", "partisjons", "partisjon", "unik", "id", "primary", "foreign", "idempotens", "idempotency"]);
 const NOR_KEY_WORDS: ReadonlySet<string> = new Set(["nøkkel", "nøkler", "nøkkelen", "nøklene"]);
@@ -79,6 +86,23 @@ function baseWord(word: string): string {
 const NOT_SECRET: KeyClass = { secret: false, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
 
 /**
+ * WP-SECFIX14: `<kvalifikator>_key` (også `service_role_key`), eventuelt med ledd bak (`KEY_TAILS`, `v2`, årstall). Med `id` bak teller bare miljøvariabelen `…_KEY_ID` og tilgangsnøkler; da er verdien hemmelig, men ikke
+ * sterk (tall og korte verdier røres ikke).
+ */
+function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean } | null {
+  let at = words.length - 1;
+  let id = false;
+  while (at > 0 && (KEY_TAILS.has(words[at] as string) || /^v?\d+$/.test(words[at] as string))) {
+    id ||= words[at] === "id" || words[at] === "sid";
+    at -= 1;
+  }
+  if (at < 1 || words[at] !== "key") return null;
+  const owner = words[at - 1] as string;
+  if (id) return owner === "access" || (ENV_KEY_ID.test(rawKey) && !PLAIN_KEY_ID_OWNERS.has(owner)) ? { id } : null;
+  return KEY_QUALIFIERS.has(owner) || (owner === "role" && words[at - 2] === "service") ? { id } : null;
+}
+
+/**
  * En nøkkel er en hemmelighet når det siste (meningsbærende) ordet SELV er et hemmelighetsord: `db_password`, `client_secret`, `access_token`, `x-api-key`, `Authorization`, `private_key_pem`. En nøkkel der hemmelighetsordet står
  * foran noe annet beskriver noe RELATERT til hemmeligheten, ikke selve verdien (`credential_binding: "owner_bound"`, `secret_manager`, `token_endpoint`, `password_reset_url`) og redigeres ikke - ellers ville enum- og
  * metadatafelt (og connector-manifester) bli ødelagt. Teller-/metadatanøkler (`token_count`, `expires_at`, `secret_name` ...) er trygge uansett.
@@ -95,6 +119,8 @@ export function classifyKey(rawKey: string): KeyClass {
   if (RECOVERY_SECRET_TAILS.has(tail2)) return { secret: true, strong: true, safe: false, metadata: false, proseOk: false, authHeader: false };
   // hemmelige URL-er (`webhook_url`, `signed_url`): «url» er ellers et metadataord
   if ((lastWord === "url" || lastWord === "uri") && words.length >= 2 && SECRET_URL_QUALIFIERS.has(words[words.length - 2] as string)) return { secret: true, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
+  const key = qualifiedKey(words, rawKey);
+  if (key !== null) return { secret: true, strong: !key.id, safe: false, metadata: false, proseOk: false, authHeader: false };
   let end = words.length;
   // N11: også et rent tallord bakerst (`password_12`, `api_key_2`, `secret_1`) er en nummerering av nøkkelen, ikke en del av navnet
   while (end > 1 && (VALUE_WORDS.has(words[end - 1] as string) || /^\d{1,2}$/.test(words[end - 1] as string))) end -= 1;

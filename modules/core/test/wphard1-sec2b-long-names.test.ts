@@ -248,8 +248,11 @@ describe("(2) presisjon og den pinnede grensen", () => {
     expect(scanForSecrets(`{"${"a".repeat(130)}_key": "${HEX64}"}`).text).toContain(HEX64);
   });
 
+  // WP-SECFIX14: `…_master_key` redigeres nå på navnet alene, uansett form. Grensene til blob-regelen prøves derfor med et langt navn som ikke er et nøkkelnavn.
+  const BLOB_ONLY_NAME = LOST_ON_MAIN[4] as string; // application_server_side_salt
+
   it("(review B, L8) verdien må avsluttes: tre `=` (`<b64>===`) og en hex-verdi etterfulgt av flere løpertegn er IKKE en blob (lik `secret_blob`), mens `==` redigeres helt", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = BLOB_ONLY_NAME;
     const three = `${name}: ${B64}===`;
     expect(scanForSecrets(three).text).toBe(three);
     const two = `${name}: ${B64.slice(0, 43)}==`;
@@ -259,7 +262,7 @@ describe("(2) presisjon og den pinnede grensen", () => {
   });
 
   it("verdiens nedre grense er 32 tegn (hex og base64): 32 redigeres, 31 ikke; og en verdi LIMT på nøkkelordet (`…_key<verdi>`) er ett ord, ikke en nøkkel + verdi", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = BLOB_ONLY_NAME;
     expect(scanForSecrets(`${name}: ${HEX64.slice(0, 32)}`).text).not.toContain(HEX64.slice(0, 32));
     expect(scanForSecrets(`${name}: ${HEX64.slice(0, 31)}`).text).toBe(`${name}: ${HEX64.slice(0, 31)}`);
     expect(scanForSecrets(`${name}: ${B64.slice(0, 32)}`).text).not.toContain(B64.slice(0, 32));

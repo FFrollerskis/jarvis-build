@@ -60,6 +60,10 @@ interface PatternDef {
   readonly special?: "private_key";
   /** Verdien leses i kode rett etter treffet, ikke i regexen (se `spoken_code` og `codeValueEnd`). */
   readonly codeValue?: true;
+  /** WP-SECFIX14: regelen legger bare til spenn. Den eier ingen tegn og forkastes ikke av eierskap, så ingen annen regel får mindre å si av den; spennene slås sammen (eldre typer beholder navnet). */
+  readonly additive?: true;
+  /** Billig forhåndssjekk: uten dette kan regelen ikke treffe. */
+  readonly guard?: RegExp;
 }
 
 // Leverandørfakta (token-formater) er `unverified` til offisiell dokumentasjon er lest (D-41). WP-SEC2: docs-vertene var utilgjengelige (nettverket blokkerte dem), så ALLE nye formater under er `unverified`.
@@ -134,6 +138,31 @@ function longNameBlobSkip(m: RegExpExecArray): boolean {
 
 /** Tilfeldig kropp: både sifre, små og store bokstaver (base62). En vanlig identifikator/et ord har det aldri. */
 const mixedRandom = (text: string): boolean => /\d/.test(text) && /[a-z]/.test(text) && /[A-Z]/.test(text);
+
+/**
+ * WP-SECFIX14: nøkkelnavn med ledd etter KEY (`encryption_key_v2`, `SIGNING_KEY_BASE64`, `stripe_live_key`, `service_role_key`, `…_KEY_ID`). Ledd som sier at verdien er en sti, en grense, et tidspunkt eller liknende
+ * (`…_key_path`, `…_key_length`, `…_key_expires_at`) hopper over; korte ord teller bare etter et skille (`_at`), ellers ville `format` og `admin` truffet. Lineær: hvert forsøk leser høyst noen titalls tegn etter nøkkelordet.
+ */
+/** `=`, `:`, `=>` og `:=` mellom navn og verdi (verdien begynner da etter hele tegnet, så en allerede redigert verdi gjenkjennes). */
+const ASSIGN_SIGN = "(?:=>|:=|[:=])";
+const KEY_DETAIL =
+  "path|paths|filepath|file|directory|prefix|length|size|bytes|count|type|name|names|version|days|seconds|minutes|hours|date|expires|expiry|expiresat|createdat|updatedat|rotatedat|rotation|algorithm|slots|script|field|column|actions|header|error|errors|missing|required|enabled|disabled|pattern|regex|" +
+  "fingerprint|hash|digest|checksum|status|state|source|provider|label|format|hint|policy|limit|configured|exists|present|[_.-](?:at|min|max|len|dir|ref|uri|url|ttl|alg|mode|kind|last4)";
+const NAMED_KEY = new RegExp(
+  `(?:(?:ENCRYPTION|ENCRYPT|SIGNING|MASTER|ACCESS|LICENSE|SERIAL|SERVICE|SESSION|HMAC|WEBHOOK|CLIENT|SHARED|BEARER|SSH|DEPLOY|GPG|PGP|JWT|CRYPTO|CIPHER)[_-]?|(?:STRIPE|SERVICE[_-]?ROLE)[A-Za-z0-9_.-]{0,24}?)KEY(?!WORD|BOARD|STROKE)(?![A-Za-z0-9_.-]{0,40}?(?:${KEY_DETAIL})(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]{0,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`,
+  "gid"
+);
+/** Miljøvariabler med store bokstaver: `…_KEY_<mer>` uansett forledd (`AWS_KEY_ID`, `PAYMENT_KEY_CURRENT`), unntatt de samme detaljleddene. */
+const ENV_KEY_DETAIL =
+  "PREFIX|PATH|PATHS|FILE|DIR|DIRECTORY|ROOT|NAME|NAMES|MAX|MIN|LEN|LENGTH|SIZE|BYTES|RE|REGEX|PATTERN|SCRIPT|SLOTS|COUNT|TTL|TYPE|ALG|ALGORITHM|URL|URI|REF|HEADER|FIELD|COLUMN|ACTIONS|ERROR|MISSING|REQUIRED|ENABLED|DISABLED|MODE|ROTATION|EXPIRES|EXPIRY|DAYS|SECONDS|MS|MINUTES|HOURS|DATE|AT|VERSION|FINGERPRINT|HASH|DIGEST|CHECKSUM|STATUS|STATE|SOURCE|PROVIDER|KIND|LABEL|FORMAT|HINT|POLICY|LIMIT|PRESENT|EXISTS|CONFIGURED|PREFIXES|FOOTER|DOMAIN|FRAGMENTS|DENY|SQL|MISMATCH|INVALID|ENV|SEPARATOR|CHARS|LIST|SET|MAP|FIELDS|PATTERNS";
+// `GIT_CONFIG_KEY_0` er gits egen tabellform (navnet på en innstilling), ikke en nøkkel.
+const ENV_KEY_TAIL = new RegExp(`(?<=[A-Z0-9])(?<!GIT_CONFIG)_KEY_(?!(?:[A-Z0-9]{1,32}_){0,6}(?:${ENV_KEY_DETAIL})(?![A-Z0-9_]))[A-Z0-9_]{1,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`, "gd");
+/** Plassholdere (`${KEY}`, `<din nøkkel>`, `xxxxxx`) og typenavn i kode (`signingKey: string`) er ingen verdi; skilletegn bak teller ikke. */
+const TYPE_NAME = /^(?:string|number|boolean|object|unknown|undefined|Buffer|KeyObject|CryptoKey|Uint8Array)(?:\[\])?$/;
+const noValue = (m: RegExpExecArray): boolean => {
+  const value = (m[1] as string).replace(/[;,.)]+$/, "");
+  return PLACEHOLDER.test(value) || TYPE_NAME.test(value);
+};
 
 const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "private_key", special: "private_key" },
@@ -231,14 +260,22 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // `database_encryption_master_key: <hex>`, `cloudflare_zone_signing_key = <base64>`, `…_hmac`/`…_salt`/`…_seed`/`…_pepper`. Denne regelen tar nøyaktig dem: NAVNET må starte der en løper starter (`(?<![A-Za-z0-9+/_.-])`: ÉN start pr løper, så
   // `key-key-key-…===` gir ikke O(N) starter), er 24-127 tegn av løperklassen (`[A-Za-z0-9+/_.-]`, samme klasse som lookbehind-en, så også `secret/data/prod/master_key`) rett FØR nøkkelordet (dekker 24-127 av tegnene foran nøkkelordet; lookbehind-en over dekker 0-23, og over 127 er den pinnede grensen), og nøkkelordet må stå SIST i navnet rett før verdien
   // (`:`/`=`/`=>`/`is`/`er` eller bare blank, som `secret_blob`). Prefikset er BEGRENSET (`{24,127}`): høyst ca. 100 baktrackingtrinn pr løper. Avveining (pinnet i `wphard1-sec2b-long-names.test.ts` (2)): et nøkkelord bak >= 128 tegn av løperklassen fanges IKKE av denne regelen, og heller ikke av `NAVN=verdi`-/nøkkelnavn-reglene (målt: `<130 tegn>_key: <hex>` lekker, også som JSON-nøkkel); kjente, praktisk talt ikke-forekommende navnelengder.
-  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip }
+  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip },
+  // WP-SECFIX14: nøkkelnavn med ledd etter KEY (se `NAMED_KEY`). Sist i listen, så de eldre typene beholder navnet når spennene slås sammen.
+  { kind: "named_secret", additive: true, guard: /key/i, re: NAMED_KEY, group: 1, skip: noValue },
+  { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 1, skip: noValue }
 ];
 
 /** Tegnene som avslutter verdien i `spoken_code` (se `codeValueEnd`). */
 const CODE_VALUE_END = /[\s"',.;]/;
 
-/** Dedikert kortnummerpass (Luhn) - kjøres sist. Regelen er IKKE utvidet i WP-SEC2 (kun innsnevret: en UUID er aldri et kortnummer, se `insideUuid`). */
+/**
+ * Dedikert kortnummerpass (Luhn) - kjøres sist. Regelen er IKKE utvidet i WP-SEC2 (kun innsnevret: en UUID er aldri et kortnummer, se `insideUuid`). WP-SECFIX14: i tillegg søkes kort skrevet slik kort skrives, eller i grupper på minst
+ * fire sifre, fra HVERT sifferløp med utstedersiffer (`writtenCardsIn`), også når en annen regel har tatt begynnelsen: `CARD_RE` tar det lengste treffet og går forbi resten når Luhn ikke går opp.
+ */
 const CARD_RE = /\b(?:\d[ -]?){13,19}\b/g;
+/** Utstedersifrene de store kortnettverkene bruker (2200-2204, 2221-2720, 30, 34-39, 4, 5, 6): kreves for nummer blant andre tall, så årstall, telefonlister og ordrenumre sjelden regnes som kort. */
+const CARD_ISSUER = /^(?:4|5|6|3[04-9]|2(?:20[0-4]|22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720))/;
 const UUID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const isHexOrHyphen = (c: number): boolean => c === 0x2d || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
 
@@ -288,6 +325,8 @@ const KIND_ORDER: ReadonlyMap<string, number> = (() => {
   order.set("card_number", PATTERNS.length);
   return order;
 })();
+/** Lavest av alle: et `additive` spenn gir aldri et annet funn navnet (se `PatternDef.additive`). */
+const ADDITIVE_ORDER = PATTERNS.length + 1;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Klemt visning (K2a): prefiks-forankrede regler som «vandrer» over blanke mellom token-tegn
@@ -350,7 +389,7 @@ const SQUEEZE_RULES: ReadonlyArray<SqueezeRule> = [
   { kind: "enrollment_ticket", prefix: /enr_/g, body: isAlnumDashUnderscore, min: 30, max: 200 },
   { kind: "google_oauth_token", prefix: /ya29\./g, body: isAlnumDashUnderscore, min: 20, max: 400 }
 ];
-const SQUEEZE_LOOSE_PREFIX = /g\s*h\s*[pousr]\s*_|g\s*i\s*t\s*h\s*u\s*b\s*_\s*p\s*a\s*t|s\s*k\s*-|x\s*o\s*x|A\s*K\s*I\s*A|A\s*S\s*I\s*A|e\s*y\s*J|-----\s*B\s*E\s*G\s*I\s*N|S\s*G\s*\.|n\s*p\s*m\s*_|g\s*l\s*[a-z]{2,5}\s*-|h\s*f\s*_|[spr]\s*k\s*_\s*(?:l\s*i\s*v\s*e|t\s*e\s*s\s*t)\s*_|w\s*h\s*s\s*e\s*c\s*_|x\s*a\s*p\s*p\s*-|A\s*I\s*z\s*a|(?:\d\s*){8}:|e\s*n\s*r\s*_|y\s*a\s*2\s*9\s*\./;
+const SQUEEZE_LOOSE_PREFIX = /g\s*h\s*[pousr]\s*_|g\s*i\s*t\s*h\s*u\s*b\s*_\s*p\s*a\s*t|s\s*k\s*-|x\s*o\s*x|A\s*K\s*I\s*A|A\s*S\s*I\s*A|e\s*y\s*J|-(?:\s*-){4}\s*B\s*E\s*G\s*I\s*N|S\s*G\s*\.|n\s*p\s*m\s*_|g\s*l\s*[a-z]{2,5}\s*-|h\s*f\s*_|[spr]\s*k\s*_\s*(?:l\s*i\s*v\s*e|t\s*e\s*s\s*t)\s*_|w\s*h\s*s\s*e\s*c\s*_|x\s*a\s*p\s*p\s*-|A\s*I\s*z\s*a|(?:\d\s*){8}:|e\s*n\s*r\s*_|y\s*a\s*2\s*9\s*\./;
 const PEM_SQUEEZED_HEADER = /-----BEGIN[A-Z0-9]*PRIVATEKEY(?:BLOCK)?-----/g;
 const BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
@@ -600,7 +639,7 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
     const next = PATTERNS[p + 1];
     const re = def.re as RegExp;
     re.lastIndex = 0;
-    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    for (let m = def.guard === undefined || def.guard.test(text) ? re.exec(text) : null; m !== null; m = re.exec(text)) {
       if (m[0].length === 0) {
         re.lastIndex += 1;
         continue;
@@ -630,6 +669,10 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
       const g = m.indices?.[def.group];
       if (g === undefined) continue;
       if (text.startsWith("[REDACTED", g[0])) continue; // allerede redigert (idempotent)
+      if (def.additive === true) {
+        out.push({ start: origStart(view, g[0]), end: origEnd(view, g[1] - 1), kind: def.kind, order: ADDITIVE_ORDER });
+        continue;
+      }
       const c = def.claim === undefined ? undefined : m.indices?.[def.claim];
       place(def.kind, g[0], g[1], false, c === undefined ? g[0] : c[0], c === undefined ? g[1] : c[1]);
     }
@@ -644,6 +687,8 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
     if (insideUuid(text, m.index, m.index + m[0].length)) continue;
     place("card_number", m.index, m.index + m[0].length, true);
   }
+  // WP-SECFIX14: og kort skrevet blant andre tall (CVV/utløp bak, korte tall foran) og i grupper en annen regel har tatt begynnelsen av, fra hvert sifferløp.
+  for (const span of writtenCardsIn(view, Number.POSITIVE_INFINITY, (at) => claimed[at] !== 0 && claimed[at] !== KIND_IDS.get("card_number"))) out.push(span);
   // A-M1: ikke-ASCII tekst får ett pass til mot råteksten (se `scanWindow`-kommentaren); spennene er i originalkoordinater i begge passene.
   if (!raw && view.map !== null) scanWindow(source, ws, we, isLast, { openKey: false, openAt: 0 }, options, out, true);
 }
@@ -689,17 +734,26 @@ export function scanWrittenCards(input: string, startBefore = input.length): Sec
   return [...out, ...raw.filter((span) => !found.has(`${span.start}:${span.end}`))];
 }
 
-function writtenCardsIn(view: ScanView, startBefore: number): SecretSpan[] {
+/** Grupper på minst fire sifre (4-4-8, 8-8, 6-13 …). Brukes bare av deteksjonspasset (`taken` gitt). */
+const GROUPS_OF_FOUR = /^\d{4,}(?:[ -]\d{4,}){0,4}$/;
+
+/**
+ * `taken` (WP-SECFIX14, skannerens eget deteksjonspass): kort begynner med et utstedersiffer, grupper på minst fire sifre regnes også, UUID-er hoppes over og alle treff tas (overlapp slås sammen; heller litt for mye enn en rest
+ * igjen). `taken(i)` sier om en annen regel har tatt tegnet `i`: et treff som begynner der (en kode limt til et kort), droppes når et annet treff begynner utenfor og dekker resten av det.
+ */
+function writtenCardsIn(view: ScanView, startBefore: number, taken?: (at: number) => boolean): SecretSpan[] {
   const { text } = view;
+  const detect = taken !== undefined;
   const runs = [...text.matchAll(DIGIT_RUN)].map((m) => ({ start: m.index, end: m.index + m[0].length, digits: m[0] }));
-  const order = KIND_ORDER.get("card_number") as number;
-  const out: SecretSpan[] = [];
+  const found: Array<{ start: number; end: number }> = [];
   let covered = 0;
   for (let i = 0; i < runs.length; i += 1) {
-    const { start } = runs[i] as (typeof runs)[number];
+    const { start, digits: first } = runs[i] as (typeof runs)[number];
     if (origStart(view, start) >= startBefore) break;
+    // Alle skrivemåtene begynner med minst fire sifre og et utstedersiffer: andre løp prøves ikke (billig og lineært på tekst med mange korte tall).
+    if (detect && !(first.length >= 4 && CARD_ISSUER.test(first))) continue;
     let digits = "";
-    let found = -1;
+    let end = -1;
     for (let j = i; j < runs.length; j += 1) {
       const run = runs[j] as (typeof runs)[number];
       // Mer enn ett tegn mellom to grupper: ikke samme nummer (hvilket tegn det er, avgjør CARD_WRITTEN).
@@ -707,11 +761,27 @@ function writtenCardsIn(view: ScanView, startBefore: number): SecretSpan[] {
       digits += run.digits;
       if (digits.length > 19) break;
       // Alle skrivemåtene har minst 13 sifre.
-      if (CARD_WRITTEN.test(text.slice(start, run.end)) && luhnValid(digits)) found = run.end;
+      const candidate = text.slice(start, run.end);
+      const written = CARD_WRITTEN.test(candidate) || (detect && digits.length >= 13 && GROUPS_OF_FOUR.test(candidate));
+      if (written && luhnValid(digits) && !(detect && insideUuid(text, start, run.end))) end = run.end;
     }
-    if (found === -1 || (start < covered && SEQUENCE_GOES_ON.test(text.slice(found, found + 6)))) continue;
-    covered = found;
-    out.push({ start: origStart(view, start), end: origEnd(view, found - 1), kind: "card_number", order });
+    if (end === -1 || (!detect && start < covered && SEQUENCE_GOES_ON.test(text.slice(end, end + 6)))) continue;
+    covered = end;
+    found.push({ start, end });
+  }
+  const order = KIND_ORDER.get("card_number") as number;
+  const out: SecretSpan[] = [];
+  for (let i = 0; i < found.length; i += 1) {
+    const { start, end } = found[i] as (typeof found)[number];
+    let sewn = false;
+    if (taken?.(start) === true) {
+      for (let j = i + 1; j < found.length && !sewn; j += 1) {
+        const next = found[j] as (typeof found)[number];
+        if (next.start >= end) break;
+        sewn = next.end >= end && !taken(next.start);
+      }
+    }
+    if (!sewn) out.push({ start: origStart(view, start), end: origEnd(view, end - 1), kind: "card_number", order });
   }
   return out;
 }

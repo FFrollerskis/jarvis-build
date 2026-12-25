@@ -1,0 +1,200 @@
+import { describe, expect, it } from "vitest";
+import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
+import { scanForSecrets } from "../src/services/secret-scan.ts";
+
+/**
+ * WP-SECFIX14: kortnumre redigeres også når det står andre tall foran eller bak, og når gruppene står etter et navn. Testnumrene består Luhn og er satt sammen ved kjøring (ingen ekte kort).
+ */
+const luhn = (digits: string): boolean => {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let n = digits.charCodeAt(i) - 48;
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+};
+
+/** Testnumre i vanlige skrivemåter (gruppene skrives med mellomrom). */
+const CARDS: ReadonlyArray<[string, string]> = [
+  ["16 sifre i firergrupper", ["4111", "1111", "1111", "1111"].join(" ")],
+  ["16 sifre sammenhengende", ["4111", "1111", "1111", "1111"].join("")],
+  ["16 sifre med bindestrek", ["4111", "1111", "1111", "1111"].join("-")],
+  ["15 sifre (4-6-5)", ["3782", "822463", "10005"].join(" ")],
+  ["14 sifre (4-6-4)", ["3056", "930902", "5904"].join(" ")],
+  ["13 sifre (4-4-5)", ["4222", "2222", "22222"].join(" ")],
+  ["19 sifre", ["4111", "1111", "1111", "1110", "005"].join(" ")],
+  ["2-serien", ["2221", "0000", "0000", "0009"].join(" ")]
+];
+const VISA = CARDS[0]![1];
+
+/** Sifrene i kortet finnes ikke igjen i utdata (hverken første eller siste åtte). */
+const expectGone = (out: string, card: string, note: string): void => {
+  const digits = card.replace(/\D/g, "");
+  const left = out.replace(/\D/g, "");
+  expect(left.includes(digits.slice(0, 8)), `${note}: ${out}`).toBe(false);
+  expect(left.includes(digits.slice(-8)), `${note}: ${out}`).toBe(false);
+};
+
+describe("kortnummer med tilleggsfelt etter", () => {
+  const AFTER: ReadonlyArray<[string, string]> = [
+    ["tre sifre", " 123"],
+    ["ett siffer", " 7"],
+    ["fire sifre", " 4821"],
+    ["utløp med skråstrek", " 12/27"],
+    ["utløp med mellomrom", " 12 27"],
+    ["utløp med fire årssifre", " 12/2027"],
+    ["utløp og tre sifre", " 12/27 123"],
+    ["to tallfelt", " 123 456"],
+    ["bindestrek og tre sifre", "-123"],
+    ["komma, utløp og tre sifre", ", 12/27, 123"],
+    ["tall og tekst", " 123 takk"],
+    ["skråstrek og tre sifre", " / 123"]
+  ];
+  it.each(CARDS)("%s", (_name, card) => {
+    for (const [label, after] of AFTER) {
+      for (const before of ["", "kort ", "Nummeret er: "]) {
+        const text = `${before}${card}${after}`;
+        const r = scanForSecrets(text);
+        expect(r.findings.map((f) => f.kind), `${label}: ${text}`).toContain("card_number");
+        expectGone(r.text, card, label);
+        expect(r.text.startsWith(before), label).toBe(true);
+      }
+    }
+  });
+});
+
+describe("kortnummer etter andre tall", () => {
+  const BEFORE: readonly string[] = ["1 ", "12 ", "123 ", "99999 ", "2026 ", "kl 12 ", "12/27 ", "rad 7-", "12 34 "];
+  it.each(CARDS)("%s", (_name, card) => {
+    for (const before of BEFORE) {
+      const text = `${before}${card} takk`;
+      const r = scanForSecrets(text);
+      expect(r.findings.map((f) => f.kind), text).toContain("card_number");
+      expectGone(r.text, card, before);
+      expect(r.text.endsWith("takk")).toBe(true);
+    }
+  });
+
+  /** Tallet foran er valgt slik at tallet og de tre første gruppene består Luhn (og ikke hele rekken): slutten av kortet må likevel med. */
+  const lead = (): string => {
+    const first12 = VISA.replaceAll(" ", "").slice(0, 12);
+    for (let n = 10; n < 100; n += 1) if (luhn(`${n}${first12}`) && !luhn(`${n}${VISA.replaceAll(" ", "")}`)) return String(n);
+    throw new Error("no lead");
+  };
+  const char = (codePoint: number): string => String.fromCodePoint(codePoint);
+  const SEPARATORS: ReadonlyArray<[string, string]> = [
+    ["fast mellomrom", char(0xa0)],
+    ["smalt fast mellomrom", char(0x202f)],
+    ["tallmellomrom", char(0x2007)],
+    ["ideografisk mellomrom", char(0x3000)],
+    ["ikke-brytende bindestrek", char(0x2011)],
+    ["tankestrek", char(0x2013)],
+    ["minustegn", char(0x2212)],
+    ["fullbredde bindestrek", char(0xff0d)]
+  ];
+  it.each(SEPARATORS)("siste gruppe skilt med %s: hele nummeret redigeres", (_name, sep) => {
+    const tail = `${VISA.slice(0, 14)}${sep}${VISA.slice(15)}`;
+    const text = `${lead()} ${tail} takk`;
+    const r = scanForSecrets(text);
+    expect(r.findings.map((f) => f.kind), text).toContain("card_number");
+    expect(r.text, text).not.toContain("1111");
+    expect(r.text).not.toContain("4111");
+    expect(r.text.endsWith("takk")).toBe(true);
+  });
+
+  it.each(SEPARATORS)("tall foran og %s med tall etter kortet", (_name, sep) => {
+    const text = `${lead()} ${VISA}${sep}99999 takk`;
+    const r = scanForSecrets(text);
+    expect(r.text, text).not.toContain("1111");
+    expect(r.text.endsWith("takk")).toBe(true);
+  });
+});
+
+describe("kortnummer i uvanlige grupper etter et navn", () => {
+  const groups = (digits: string, ...sizes: number[]): string => {
+    let at = 0;
+    return sizes.map((size) => digits.slice(at, (at += size))).join(" ");
+  };
+  const D16 = VISA.replaceAll(" ", "");
+  const D19 = CARDS[6]![1].replaceAll(" ", "");
+  const GROUPED: ReadonlyArray<[string, string]> = [
+    ["4-4-8", groups(D16, 4, 4, 8)],
+    ["8-8", groups(D16, 8, 8)],
+    ["6-13", groups(D19, 6, 13)],
+    ["4-12", groups(D16, 4, 12)],
+    ["4-6-6", groups(D16, 4, 6, 6)],
+    ["10-6", groups(D16, 10, 6)]
+  ];
+  const NAMES: ReadonlyArray<string> = [
+    "password: ",
+    "passordet er ",
+    "secret: ",
+    "PASSWORD=",
+    "api_key=",
+    "client_secret: ",
+    "pin er ",
+    "bankid-kode er ",
+    "Authorization: ",
+    "Authorization: Basic ",
+    "password: token: ",
+    '"secret": "kort": "',
+    "Cookie: a="
+  ];
+  it.each(GROUPED)("%s: ingen del av nummeret står igjen", (_name, card) => {
+    for (const name of NAMES) {
+      for (const after of ["", " takk", " 123", " 12/27"]) {
+        const text = `${name}${card}${after}`;
+        const r = scanForSecrets(text);
+        expectGone(r.text, card, text);
+      }
+    }
+  });
+
+  it.each(GROUPED.slice(0, 3))("%s etter et navn i et strukturert felt", (_name, card) => {
+    for (const value of [`password: ${card}`, `pin er ${card} 123`]) {
+      const r = scanStructuredForSecrets({ a: "x", b: value, c: "y" });
+      expectGone(JSON.stringify(r.value), card, value);
+    }
+  });
+});
+
+describe("samme resultat ved gjentatt skanning", () => {
+  it.each(CARDS)("%s", (_name, card) => {
+    for (const text of [`kort ${card} 123`, `12 ${card} 12/27`, `password: ${card}`, `${card} 12 27 takk`]) {
+      const once = scanForSecrets(text).text;
+      expect(scanForSecrets(once).text, text).toBe(once);
+    }
+  });
+});
+
+describe("vanlige tall er uendret", () => {
+  it.each([
+    "Møtet er 2026-12-24 15:32:01",
+    "2026-12-24T15:32:01.123456+01:00",
+    "24.12.2026 kl 10 til 12",
+    "Ring +47 912 34 567 eller 48 76 54 32 1",
+    "Telefon 0047 91 23 45 67",
+    "Beløp kr 4 500 000,00 (inkl. mva 900 000)",
+    "Kontonummer 1503 12 34567 og org.nr. 923 456 789",
+    "Ordre 2026-001234 og 2026-001235, faktura 100200300",
+    "UUID 11111111-2222-3333-4444-555555555555",
+    "id=123e4567-e89b-12d3-a456-426614174000",
+    "IPv4 192.168.100.200 port 8080",
+    "Ordrenummer 123456 7890123 sendt",
+    "Årene 2019 2020 2021 2022 2023 er fine",
+    "Versjon 4.5.6 bygget 1766620800 ms"
+  ])("%s", (text) => {
+    expect(scanForSecrets(text).findings).toEqual([]);
+  });
+
+  it("en dato etter et kort blir stående", () => {
+    const date = "2026-12-24";
+    expect(scanForSecrets(`kort ${VISA} ${date}`).text).toContain(date);
+  });
+});

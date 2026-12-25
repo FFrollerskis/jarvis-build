@@ -1,0 +1,144 @@
+import { describe, expect, it } from "vitest";
+import { classifyKey } from "../src/services/secret-scan-keys.ts";
+import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
+import { scanForSecrets } from "../src/services/secret-scan.ts";
+
+/**
+ * WP-SECFIX14: nøkkelnavn med ledd etter KEY (kryptering, signering, hovednøkkel, Stripe, service-role) og navn som slutter på `_KEY_ID`. Verdiene er satt sammen ved kjøring og ligner ikke noe leverandørformat.
+ */
+const VALUE = ["abc123", "xyz789", "QRS"].join("");
+
+describe("fritekst: NAVN=verdi der navnet har ledd etter KEY", () => {
+  it.each([
+    "ENCRYPTION_KEY_V2",
+    "SIGNING_KEY_BASE64",
+    "MASTER_KEY_HEX",
+    "STRIPE_KEY_LIVE",
+    "STRIPE_RESTRICTED_KEY",
+    "AWS_KEY_ID",
+    "AWS_ACCESS_KEY_ID",
+    "HIGGSFIELD_KEY_ID",
+    "PAYMENT_KEY_CURRENT",
+    "SERVICE_ROLE_KEY_OLD",
+    "encryption_key",
+    "encryption_key_v2",
+    "signing_key",
+    "signingKeyLive",
+    "masterKey",
+    "stripeKey",
+    "stripe_live_key",
+    "service_role_key",
+    "serviceRoleKey",
+    "aws_access_key_id",
+    "accessKeyId",
+    "jwt_key",
+    "hmacKey",
+    "webhook_key",
+    "session_key"
+  ])("%s", (name) => {
+    for (const assign of ["=", ": ", " = ", ':"', "='"]) {
+      const text = `${name}${assign}${VALUE}`;
+      const r = scanForSecrets(text);
+      expect(r.text, text).not.toContain(VALUE);
+      expect(r.findings.length, text).toBeGreaterThan(0);
+      expect(r.text.startsWith(name), text).toBe(true);
+    }
+  });
+
+  // Navnene settes sammen ved kjøring, så hemmelighetsskanningen av repoet ikke leser dem som `navn = verdi`.
+  it.each([["SIGNING", "KEY", "BASE64"].join("_"), ["encryption", "key", "v2"].join("_")])("%s: anførselstegnet rundt verdien står", (name) => {
+    for (const q of ['"', "'", "`"]) {
+      expect(scanForSecrets(`${name}: ${q}${VALUE}${q}`).text).toBe(`${name}: ${q}[REDACTED:named_secret]${q}`);
+    }
+  });
+
+  it.each(["ENCRYPTION_KEY_V2", "stripe_live_key"])("%s midt i en linje og flere på samme linje", (name) => {
+    const r = scanForSecrets(`export ${name}=${VALUE} && run --x ${name}=${VALUE};`);
+    expect(r.text).not.toContain(VALUE);
+  });
+
+  it.each([
+    `IDEMPOTENCY_KEY_MAX_BYTES=200000`,
+    `OBJECT_KEY_MAX_LENGTH: 1024000`,
+    `HELD_SUMMARY_KEY_PREFIX=held:summary:`,
+    `OBJECT_KEY_ROOT=/var/lib/objects`,
+    `REQUIRED_KEY_ACTIONS=create,update,delete`,
+    `signing_key_path=/etc/jarvis/signing`,
+    `master_key_rotation_date: 2026-12-24`,
+    `encryption_key_length: 1048576`,
+    `access_key_expires_at: 2026-12-24T10:00:00Z`,
+    `stripe_keyboard_layout: nordisk-qwerty`,
+    `primary_key: rad-nummer-1`,
+    `idempotency_key: utsending-2026-12`,
+    `cache_key=tenant:42:summary`,
+    `sort_key: etternavn,fornavn`,
+    `monkey=banan-banan`,
+    `object_key_ref=mappe/fil.pdf`,
+    `encryption_key=\${ENCRYPTION_KEY}`,
+    `signing_key: <din-nokkel-her>`,
+    `master_key = xxxxxxxxxxxx`
+  ])("vanlig konfigurasjon og prosa er uendret: %s", (text) => {
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+});
+
+describe("JSON og strukturerte felt", () => {
+  it.each([
+    "service_role_key",
+    "serviceRoleKey",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "encryption_key_v2",
+    "ENCRYPTION_KEY_V2",
+    "signing_key_live",
+    "master_key_base64",
+    "stripe_key",
+    "stripeKey",
+    "stripe_key_test",
+    "aws_access_key_id",
+    "AWS_ACCESS_KEY_ID",
+    "accessKeyId",
+    "AWS_KEY_ID",
+    "HIGGSFIELD_KEY_ID",
+    "api_key_prod",
+    "signing_key_private",
+    "encryptionKeyV2",
+    "master_key_2025",
+    "jwt_key"
+  ])("%s", (name) => {
+    expect(classifyKey(name).secret, name).toBe(true);
+    const text = `{"${name}":"${VALUE}"}`;
+    expect(scanForSecrets(text).text, text).not.toContain(VALUE);
+    const nested = scanStructuredForSecrets({ config: { [name]: VALUE, note: "uendret" } });
+    expect(JSON.stringify(nested.value), name).not.toContain(VALUE);
+    expect(JSON.stringify(nested.value)).toContain("uendret");
+  });
+
+  it.each([
+    "primary_key",
+    "primary_key_id",
+    "sort_key",
+    "cache_key_v2",
+    "idempotency_key_id",
+    "device_key_id",
+    "public_key_id",
+    "PUBLIC_KEY_ID",
+    "DEVICE_KEY_ID",
+    "api_key_id",
+    "signing_key_id",
+    "secret_key_name",
+    "signing_key_ref",
+    "access_key_expires_at",
+    "private_key_fingerprint",
+    "approver_key_fingerprint",
+    "role_key",
+    "object_key",
+    "key_id"
+  ])("%s er ikke en hemmelighet", (name) => {
+    expect(classifyKey(name).secret, name).toBe(false);
+  });
+
+  it("korte verdier og tall under navn som slutter på en id røres ikke", () => {
+    expect(scanForSecrets('{"aws_access_key_id":"k1"}').text).toBe('{"aws_access_key_id":"k1"}');
+    expect(scanStructuredForSecrets({ aws_access_key_id: 42 }).value).toEqual({ aws_access_key_id: 42 });
+  });
+});

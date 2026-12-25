@@ -26,6 +26,8 @@ export const STRUCTURED_JOIN_MAX_CHARS = 1_048_576;
 const NAMED = "[REDACTED:named_secret]";
 /** Alt utenfor synlig ASCII (+ linjeskift/tabulator): kan skjule en BEGIN-linje (fullbredde, nullbredde). */
 const NON_ASCII = /[^\x20-\x7e\n\t\r]/;
+/** «BEGIN», også med blanke eller linjeskift mellom bokstavene (lineær: én kjøring per B). */
+const BEGIN_HINT = /B\s*E\s*G\s*I\s*N/;
 const LIMIT = "[REDACTED:structure_limit]";
 
 interface State {
@@ -65,10 +67,10 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
     at += t.length + 1;
   }
   const spans: SecretSpan[] = scanSecretSpans(texts.join("\n"), { noUnterminatedKey: true });
-  // En privat nøkkel uten avslutning i EN del gir ikke noe spenn i den limte teksten (den ville spist alle søsken): hver del med BEGIN skannes for seg.
+  // En privat nøkkel uten avslutning i EN del gir ikke noe spenn i den limte teksten (den ville spist alle søsken): hver del med BEGIN (også med blanke mellom bokstavene) skannes for seg.
   texts.forEach((t, i) => {
     // A-L3: også en SKJULT/fullbredde BEGIN (`BE<ZWSP>GIN`, `－－－ＢＥＧＩＮ`) - rå tekst kan ikke avgjøre det, så all ikke-ASCII-tekst skannes for seg.
-    if (!t.includes("BEGIN") && !NON_ASCII.test(t)) return;
+    if (!BEGIN_HINT.test(t) && !NON_ASCII.test(t)) return;
     for (const s of scanSecretSpans(t)) spans.push({ ...s, start: s.start + (offsets[i] as number), end: s.end + (offsets[i] as number) });
   });
   if (spans.length === 0) return [...texts];
