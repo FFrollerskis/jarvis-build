@@ -534,6 +534,8 @@ export async function runPlatformSecretsCli(argv: readonly string[], deps: CliDe
   if (!opened.ok) {
     if (opened.problems.includes("JARVIS_PLATFORM_VAULT:off")) {
       io.err("plattformregisteret er DORMANT: JARVIS_PLATFORM_VAULT er ikke `on`. Ingenting er gjort. Se docs/runbooks/WPMC5A_PLATFORM_SECRETS.md.");
+    } else if (opened.problems.includes("JARVIS_PLATFORM_VAULT:invalid")) {
+      io.err("plattformregisteret er DORMANT: JARVIS_PLATFORM_VAULT har en ugyldig verdi (kun `on`, `off`, tom eller usatt), og api, worker og migrate nekter å starte med den. Ingenting er gjort. Se docs/runbooks/WPSECFIX8_MODE_HYGIENE.md.");
     } else {
       io.err(`plattformregisteret er feilkonfigurert eller utilgjengelig: ${opened.problems.join(", ")}`);
     }

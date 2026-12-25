@@ -7,12 +7,16 @@
  * Fail closed overalt: en ukjent tilstand, rolle eller verdi gir aldri mer tilgang enn en kjent, og ugyldig input gir en avvisningskode - aldri en stille korreksjon.
  */
 import { z } from "zod";
+import { guardSwitchState, type GuardSwitchSpec } from "./guard-switch.ts";
 
-/** Flagget som slår på alt MC-2 gjør ved kjøring. Kun den EKSAKTE verdien `true` (ingen trim, ingen store bokstaver): alt annet er AV og identisk med main. */
+/** Flagget som slår på alt MC-2 gjør ved kjøring. Kun den EKSAKTE verdien `true` (ingen trim, ingen store bokstaver) slår på, `false`, tom og usatt er AV (identisk med main), og ALT annet stopper oppstarten (WP-SECFIX8). */
 export const MC_MEMBERSHIP_V2_ENV = "JARVIS_MC_MEMBERSHIP_V2";
 
+export const MC_MEMBERSHIP_V2_SWITCH: GuardSwitchSpec = Object.freeze({ name: MC_MEMBERSHIP_V2_ENV, on: Object.freeze(["true"]), off: Object.freeze(["false"]), fallback: "off" as const });
+
+/** Ren predikat (`invalid` er `false`): oppstartsinngangene nekter en ugyldig verdi med `assertGuardSwitches`, så en kjørende prosess har aldri en. */
 export function membershipV2Enabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-  return env[MC_MEMBERSHIP_V2_ENV] === "true";
+  return guardSwitchState(env, MC_MEMBERSHIP_V2_SWITCH) === "on";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

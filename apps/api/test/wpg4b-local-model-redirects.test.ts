@@ -98,7 +98,8 @@ describe("vakt AV (ingen opsjon): som main - omdirigeringen foelges", () => {
 describe("kobling: `localModelNoRedirect` (kun eksakt `on`) og api/worker gir opsjonen til ALLE lokale kall", () => {
   it("opsjonen = vakten er PAA (kun den eksakte verdien `on`)", () => {
     expect(localModelNoRedirect({ JARVIS_LOCAL_MODEL_URL_GUARD: "on" })).toBe(true);
-    for (const v of [undefined, "", "off", "true", "1", "ON", " on", "on "]) expect(localModelNoRedirect({ JARVIS_LOCAL_MODEL_URL_GUARD: v }), String(v)).toBe(false);
+    for (const v of [undefined, "", "off"]) expect(localModelNoRedirect({ JARVIS_LOCAL_MODEL_URL_GUARD: v }), String(v)).toBe(false);
+    for (const v of ["true", "1", "ON", " on", "on "]) expect(() => localModelNoRedirect({ JARVIS_LOCAL_MODEL_URL_GUARD: v }), String(v)).toThrow("guard_switch_invalid"); // WP-SECFIX8
     expect(localModelNoRedirect({})).toBe(false);
     expect(localModelNoRedirect({ JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on" })).toBe(false); // tailnet-flagget alene slaar ikke paa vakten
   });

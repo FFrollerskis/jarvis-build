@@ -31,6 +31,9 @@ og en test låser at id-ene under henger sammen med denne filen.
 
 ## 1. Flagg (alle AV som standard; kun eksakt `on`)
 
+`JARVIS_PERSONAL_HOME_CRITICAL` er i tillegg en vernebryter (WP-SECFIX8, `WPSECFIX8_MODE_HYGIENE.md`): kun `on`, `off` eller
+tom; enhver annen verdi stopper oppstarten.
+
 | Navn | Standard | Virkning |
 |---|---|---|
 | `JARVIS_PERSONAL_HOME_CRITICAL` | AV | Registrerer `home-assistant.critical_*` + `read_critical_state` og ruten `/personal/actions/*` (domene `home`); fjerner de gamle uherdede `lock_set`/`alarm_set` |

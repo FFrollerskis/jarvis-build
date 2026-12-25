@@ -94,8 +94,8 @@ const ON = { JARVIS_MC_ORG_SESSIONS: "true", JARVIS_MC_MEMBERSHIP_V2: "true" };
 const explode = new Proxy({}, { get() { throw new Error("databasen skal ikke røres uten flagget"); } }) as unknown as pg.Pool;
 
 describe("B: flagg AV leser ingenting og gir tomme objekter", () => {
-  it("usatt, tom og alle nesten-sanne verdier er AV: samme frosne tomme runtime, ingen databasebruk, selv med ugyldig step-up-verdi og uten medlemskap v2", async () => {
-    const values = ["", "TRUE", "True", " true", "true ", "1", "on", "yes", "false"];
+  it("usatt, tom og `false` er AV: samme frosne tomme runtime, ingen databasebruk, selv med ugyldig step-up-verdi og uten medlemskap v2", async () => {
+    const values = ["", "false"];
     for (const env of [{}, ...values.map((v) => ({ JARVIS_MC_ORG_SESSIONS: v, JARVIS_MC_SWITCH_STEPUP: "ugyldig" }))]) {
       const rt = await startOrgSessions({ pool: explode, env });
       expect(rt, JSON.stringify(env)).toBe(ORG_SESSIONS_OFF);
@@ -107,6 +107,14 @@ describe("B: flagg AV leser ingenting og gir tomme objekter", () => {
     }
     expect(Object.isFrozen(ORG_SESSIONS_OFF)).toBe(true);
     expect(Object.isFrozen(ORG_SESSIONS_OFF.grants)).toBe(true);
+  });
+
+  it("alle nesten-sanne verdier STOPPER oppstarten før databasen, i api (startOrgSessions) og worker (assertOrgSessionsConfig) (WP-SECFIX8)", async () => {
+    for (const raw of ["TRUE", "True", " true", "true ", "1", "on", "yes"]) {
+      const env = { JARVIS_MC_ORG_SESSIONS: raw, JARVIS_MC_MEMBERSHIP_V2: "true" };
+      await expect(startOrgSessions({ pool: explode, env }), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_MC_ORG_SESSIONS/);
+      expect(() => assertOrgSessionsConfig(env), raw).toThrow(/guard_switch_invalid.*JARVIS_MC_ORG_SESSIONS/);
+    }
   });
 
   it("orgSessionsOrExit og orgSessionsConfigOrExit uten flagg avslutter aldri", async () => {

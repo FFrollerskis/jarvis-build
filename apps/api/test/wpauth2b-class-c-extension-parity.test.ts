@@ -17,11 +17,19 @@ import { productionClassCUniverse } from "./support/class-c-universe.ts";
 const ADAPTER_KEYS_NEEDING_EXTENSIONS = ["github.comment_on_issue", "drive.untrash"];
 
 describe("API/worker-parity: adapterne og utvidelsesverktøyene følger samme flagg", () => {
-  it("for hver verdi (inkl. store/små bokstaver, blanke og ukjente) er adapterne på hvis og bare hvis utvidelsesverktøyene er det", () => {
-    for (const value of [undefined, "", " ", "off", " OFF ", "observe", " Observe", "enforce", " ENFORCE ", "bogus", "1", "true", "enforced"]) {
+  it("for hver gyldig verdi (inkl. store/små bokstaver og blanke) er adapterne på hvis og bare hvis utvidelsesverktøyene er det", () => {
+    for (const value of [undefined, "", " ", "off", " OFF ", "observe", " Observe", "enforce", " ENFORCE "]) {
       const env = value === undefined ? {} : { [CLASS_C_PIPELINE_FLAG]: value };
       const adaptersOn = createClassCWiring(env).options.classCPipeline !== undefined;
       expect(classCExtensionsEnabled(env), JSON.stringify(value)).toBe(adaptersOn);
+    }
+  });
+
+  it("en ukjent verdi gir aldri en halv tilstand: koblingen kaster (oppstarten stopper, WP-SECFIX8 H1) og verktøyene registreres ikke", () => {
+    for (const value of ["bogus", "1", "true", "enforced"]) {
+      const env = { [CLASS_C_PIPELINE_FLAG]: value };
+      expect(() => createClassCWiring(env), value).toThrow(/^jarvis_class_c_pipeline_invalid:/);
+      expect(classCExtensionsEnabled(env), value).toBe(false);
     }
   });
 
@@ -31,7 +39,7 @@ describe("API/worker-parity: adapterne og utvidelsesverktøyene følger samme fl
     for (const key of ["github.comment_on_issue", "vercel.upsert_env", "drive.untrash"]) expect(text, key).toContain(`"${key}"`);
     expect(on.options.classCPipeline?.adapterKeys()).toHaveLength(28);
     const off = createClassCWiring({});
-    expect(off).toEqual({ options: {}, log: null, invalid: false });
+    expect(off).toEqual({ options: {}, log: null });
   });
 });
 

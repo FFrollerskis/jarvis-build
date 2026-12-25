@@ -1,4 +1,4 @@
-import type { IdentityContext } from "@jarvis/contracts";
+import { assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type IdentityContext } from "@jarvis/contracts";
 import type { FastIntent, MessageStore, MessageTaint } from "@jarvis/core";
 import { RESTRICTED_TURN_REASON, type FinanceExecutionLock } from "@jarvis/tool-gateway";
 import { servedByCloudModel } from "./cloud-tool-screen.ts";
@@ -6,9 +6,9 @@ import { servedByCloudModel } from "./cloud-tool-screen.ts";
 /**
  * WP-N1 (Q-66/JARVIS-101 + Q-64 pkt 3): «begrenset»-merking av samtalehistorikken og utførelseslås for `finance`/`finance_*` mot skymodeller.
  *
- * ÉN flaggparser (som `parseCommsConfig`): INGEN annen kode leser `JARVIS_RESTRICTED_CONTEXT_GUARD` direkte fra miljøet (låst av `wpn1-guard-env.test.ts`). Kun den EKSAKTE verdien `on` slår det på (true/1/ON/mellomrom er AV).
+ * ÉN flaggparser (som `parseCommsConfig`): INGEN annen kode leser `JARVIS_RESTRICTED_CONTEXT_GUARD` direkte fra miljøet (låst av `wpn1-guard-env.test.ts`). Kun den EKSAKTE verdien `on` slår det på; `off`, tom og usatt er AV; ALT annet (true/1/ON/mellomrom) stopper oppstarten (WP-SECFIX8).
  * Flagget styrer tre ting, alle uendret fra main når det er AV: (1) samtalemotoren merker låste turer (`messages.restricted`), (2) klassifiseringen leser merket, (3) ToolGateway nekter `finance`/`finance_*` når turen
- * betjenes av en skymodell. Flagget står KUN i `SERVICE_ENV.api` (worker/voice/browser/migrate leser det aldri).
+ * betjenes av en skymodell. api får flagget for alle tre; worker får det KUN for (3), utførelseslåsen (WP-SECFIX8 H4) - voice/browser/migrate leser det aldri.
  */
 export const RESTRICTED_CONTEXT_GUARD_FLAG = "JARVIS_RESTRICTED_CONTEXT_GUARD";
 
@@ -16,8 +16,12 @@ export interface RestrictedContextGuardConfig {
   enabled: boolean;
 }
 
+export const RESTRICTED_CONTEXT_GUARD_SWITCH: GuardSwitchSpec = Object.freeze({ name: RESTRICTED_CONTEXT_GUARD_FLAG, on: Object.freeze(["on"]), off: Object.freeze(["off"]), fallback: "off" as const });
+
+/** Kaster `GuardSwitchInvalidError` ved en verdi utenfor `on`/`off`/tom: en skrivefeil skal aldri stille slå av merkingen og finanslåsen. */
 export function parseRestrictedContextGuard(env: Readonly<Record<string, string | undefined>> = process.env): RestrictedContextGuardConfig {
-  return { enabled: env[RESTRICTED_CONTEXT_GUARD_FLAG] === "on" };
+  assertGuardSwitches(env, [RESTRICTED_CONTEXT_GUARD_SWITCH]);
+  return { enabled: guardSwitchState(env, RESTRICTED_CONTEXT_GUARD_SWITCH) === "on" };
 }
 
 /**

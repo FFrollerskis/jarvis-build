@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { DEVICE_TRUST_DENIAL_REASONS } from "./device-trust.ts";
+import { guardSwitchState, type GuardSwitchSpec } from "./guard-switch.ts";
 import { AuthStrengthSchema, POLICY_VERSION_MAX } from "./identity.ts";
 import { MC_MEMBERSHIP_V2_ENV, membershipUsabilityFromWindow, orgLifecycleCapabilities } from "./organization.ts";
 
@@ -16,11 +17,14 @@ type Env = Readonly<Record<string, string | undefined>>;
 // Flagg og konfigurasjon (K9)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Flagget som slår på alt MC-3 gjør ved kjøring. Kun den EKSAKTE verdien `true` (ingen trim, ingen store bokstaver): alt annet er AV og identisk med main. Leses ÉN gang per prosess (`apps/api/src/org-sessions-wiring.ts`). */
+/** Flagget som slår på alt MC-3 gjør ved kjøring. Kun den EKSAKTE verdien `true` (ingen trim, ingen store bokstaver) slår på, `false`, tom og usatt er AV (identisk med main), og ALT annet stopper oppstarten (WP-SECFIX8). Leses ÉN gang per prosess (`apps/api/src/org-sessions-wiring.ts`). */
 export const MC_ORG_SESSIONS_ENV = "JARVIS_MC_ORG_SESSIONS";
 
+export const MC_ORG_SESSIONS_SWITCH: GuardSwitchSpec = Object.freeze({ name: MC_ORG_SESSIONS_ENV, on: Object.freeze(["true"]), off: Object.freeze(["false"]), fallback: "off" as const });
+
+/** Ren predikat (`invalid` er `false`): oppstartsinngangene nekter en ugyldig verdi med `assertGuardSwitches`. */
 export function orgSessionsEnabled(env: Env = process.env): boolean {
-  return env[MC_ORG_SESSIONS_ENV] === "true";
+  return guardSwitchState(env, MC_ORG_SESSIONS_SWITCH) === "on";
 }
 
 /** Valgfri skjerping: `always` krever step-up (signert enhetsøkt) for HVER org-switch, også til eierens egne organisasjoner. Alt annet enn `always` er standard (en ukjent verdi er en ugyldig konfigurasjon når flagget er PÅ). */
