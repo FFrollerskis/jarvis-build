@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
+import { redactForLog, redactLogText, scanForSecrets, scanSecretSpans } from "../src/services/secret-scan.ts";
 
 /**
  * WP-SECFIX14: kortnumre redigeres også når det står andre tall foran eller bak, og når gruppene står etter et navn. Testnumrene består Luhn og er satt sammen ved kjøring (ingen ekte kort).
@@ -196,6 +196,23 @@ describe("lange rekker med tall", () => {
     expect(flagged(8, 1000, 999999)).toBeLessThan(250);
   });
 
+  // Uten unntaket for fortløpende tall er andelene 78 % og 97 %; med det er de som i skanneren før denne pakken (36 % og 57 %).
+  it("åtte og tjue fortløpende firesifrede tall holder seg under taket", () => {
+    const rising = (count: number): number => {
+      let seed = 7;
+      let hits = 0;
+      for (let i = 0; i < 1000; i += 1) {
+        seed = (seed * 48271) % 2147483647;
+        const first = 3000 + (seed % 4000);
+        const row = Array.from({ length: count }, (_, k) => first + k).join(" ");
+        if (scanForSecrets(`verdier: ${row}`).findings.length > 0) hits += 1;
+      }
+      return hits;
+    };
+    expect(rising(8)).toBeLessThan(450);
+    expect(rising(20)).toBeLessThan(680);
+  });
+
   it("en portliste står uendret", () => {
     const text = "for port in 22 53 80 111 139 443 445 2049 3306 5000 5001 5432 8080 9999; do";
     expect(scanForSecrets(text).text).toBe(text);
@@ -214,6 +231,92 @@ describe("lange rekker med tall", () => {
     const r = scanForSecrets(text);
     expect(r.findings.map((f) => f.kind), text).toContain("card_number");
     expectGone(r.text, VISA, text);
+  });
+});
+
+describe("fortløpende rekker av firesifrede tall", () => {
+  /** Tall fra og med `first`, med disse stegene mellom. */
+  const numbers = (first: number, steps: readonly number[]): number[] => steps.reduce((row, step) => [...row, (row.at(-1) as number) + step], [first]);
+  /** Fire firesifrede tall fra 4000-serien og opp med disse stegene som går opp i kontrollsifferet, og som ikke gjør det sammen med `lead` foran (da finner den vanlige lesningen av hele rekken ingenting). */
+  const four = (lead: string, steps: readonly number[]): string => {
+    for (let first = 4000; first < 6000; first += 1) {
+      const row = numbers(first, steps);
+      if (row.some((n) => String(n).length !== 4)) continue;
+      if (luhn(row.join("")) && !luhn(`${lead}${row.join("")}`)) return row.join(" ");
+    }
+    throw new Error("no row");
+  };
+
+  it.each([
+    [1, 1, 1],
+    [1, 2, 3],
+    [10, 10, 10],
+    [100, 100, 100]
+  ])("steg %i, %i og %i oppover etter et annet tall: står uendret", (...steps) => {
+    const text = `verdier: 7 ${four("7", steps)}`;
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it.each([
+    ["like grupper", [0, 0, 0]],
+    ["synkende", [-1, -1, -1]],
+    ["steg over hundre", [101, 101, 101]],
+    ["bare de første gruppene stiger", [1, 1, 500]],
+    ["bare de siste gruppene stiger", [500, 1, 1]]
+  ])("%s etter et annet tall: redigeres", (_name, steps) => {
+    const row = four("7", steps);
+    expectGone(scanForSecrets(`verdier: 7 ${row}`).text, row, row);
+  });
+
+  it("like grupper i et kjent testnummer etter et annet tall: redigeres", () => {
+    const card = Array.from({ length: 4 }, () => "4242").join(" ");
+    expectGone(scanForSecrets(`verdier: 7 ${card}`).text, card, card);
+  });
+
+  it("en lang rekke der bare et utsnitt lenger ut går opp: står uendret", () => {
+    let first = 3400;
+    const row = (): number[] => numbers(first, Array.from({ length: 7 }, () => 1));
+    const valid = (offset: number): boolean => luhn(row().slice(offset, offset + 4).join(""));
+    while (valid(0) || valid(4) || ![1, 2, 3].some(valid)) first += 1;
+    const text = `verdier: ${row().join(" ")}`;
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it("rekkens fire første, med mer bak, redigeres", () => {
+    let first = 4000;
+    const row = (): number[] => numbers(first, [1, 1, 1]);
+    while (!luhn(row().join(""))) first += 1;
+    let tail = 10;
+    while (luhn(`${row().join("")}${tail}`)) tail += 1;
+    const start = row().join(" ");
+    expectGone(scanForSecrets(`verdier: ${start} ${tail}`).text, start, start);
+  });
+
+  it("fortløpende tall rett etter et kort regnes ikke som et kort", () => {
+    // Tallet foran gjør at den vanlige lesningen ikke starter på nytt ved tallene etter kortet. Uten kortdata, som ellers redigerer tallene rett etter et kort.
+    let first = 4000;
+    const row = (): number[] => numbers(first, [1, 1, 1]);
+    const last = VISA.slice(-4);
+    while (!luhn(row().join("")) || luhn(`${last}${row().slice(0, 3).join("")}`)) first += 1;
+    const text = `77777 ${VISA} ${row().join(" ")}`;
+    const found = scanSecretSpans(text, { cardData: false }).filter((span) => span.kind === "card_number");
+    expect(found.map((span) => text.slice(span.start, span.end))).toEqual([VISA]);
+  });
+
+  it("fortløpende tall rett foran et kort etter mange korte tall: kortet redigeres", () => {
+    let first = 4000;
+    const row = (): number[] => numbers(first, [1, 1, 1]);
+    while (!luhn(row().join(""))) first += 1;
+    const text = `11 22 33 44 55 66 77 ${row().join(" ")} ${VISA} 1500`;
+    expectGone(scanForSecrets(text).text, VISA, text);
+  });
+
+  it("andre gruppestørrelser enn fire omfattes ikke av unntaket", () => {
+    let first = 40000;
+    const row = (): number[] => numbers(first, [1, 1]);
+    while (!luhn(row().join("")) || luhn(`12${row().join("")}`)) first += 1;
+    const five = row().join(" ");
+    expectGone(scanForSecrets(`verdier: 12 ${five}`).text, five, five);
   });
 });
 
@@ -283,6 +386,15 @@ describe("kortnummer på linjer med andre tall", () => {
         }
       }
     }
+  });
+
+  it("to kort etter hverandre bak mange korte tall, med et firesifret tall etter: begge er kort", () => {
+    // Uten kortdata (slik den strukturerte skanningen gjør noen ganger), som ellers redigerer sifrene rett etter det første kortet.
+    const text = `11 22 33 44 55 66 77 ${VISA} ${VISA} 1500`;
+    const found = scanSecretSpans(text, { cardData: false }).filter((span) => span.kind === "card_number");
+    const exposed = [...text].filter((_c, at) => !found.some((span) => span.start <= at && at < span.end)).join("");
+    expectGone(exposed, VISA, text);
+    for (const out of sinks(text)) expectGone(out, VISA, text);
   });
 
   it("andre grupperinger enn fire og fire midt i en lang rekke", () => {

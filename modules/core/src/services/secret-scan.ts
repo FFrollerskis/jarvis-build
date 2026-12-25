@@ -879,7 +879,8 @@ const CARD_GROUPED = /^(?:\d{8}[ -]\d{8}|\d{4}[ -]\d{12}|\d{4}[ -]\d{4}[ -]\d{8}
 
 /**
  * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset. Ved tvil tas det: rekken starter med kortet eller det står rett etter et annet, eller det er
- * skrevet slik et kort skrives (unntatt et utsnitt inne i en blandet liste med mange korte tall foran). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Lineær: høyst noen titalls tegn per prøve.
+ * skrevet slik et kort skrives (unntatt et utsnitt inne i en blandet liste med mange korte tall foran). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Unntak: firesifrede tall som stiger med 1-100 fra gruppe til
+ * gruppe (fortløpende id-er, porter, postnumre) tas bare når de står først i rekken. Lineær: høyst noen titalls tegn per prøve.
  */
 function rowFilter(text: string, starts: readonly number[], ends: readonly number[]): (i: number, j: number) => boolean {
   const count = starts.length;
@@ -917,6 +918,17 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
     for (let k = i; k <= j; k += 1) if (size(k) !== 4) return false;
     return four(i - 2) && four(i - 1) && four(j + 1);
   };
+  /** Bare firesifrede grupper, hver 1-100 høyere enn den forrige. */
+  const rising = (i: number, j: number): boolean => {
+    let previous = 0;
+    for (let k = i; k <= j; k += 1) {
+      if (size(k) !== 4) return false;
+      const value = Number(text.slice(starts[k] as number, ends[k] as number));
+      if (k > i && (value - previous < 1 || value - previous > 100)) return false;
+      previous = value;
+    }
+    return true;
+  };
   const fits = (i: number, j: number): boolean => {
     if (before[i] === 0 || accepted[i - 1] === 1) return true;
     const candidate = text.slice(starts[i] as number, ends[j] as number);
@@ -935,7 +947,8 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
   return (i, j) => {
     const ok = fits(i, j);
     if (ok) accepted[j] = 1;
-    return ok;
+    // En fortløpende rekke meldes bare når den står først, men et kort som står rett etter den, regnes fortsatt som «rett etter et annet».
+    return ok && (before[i] === 0 || !rising(i, j));
   };
 }
 
