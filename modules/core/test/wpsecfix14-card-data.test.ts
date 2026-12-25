@@ -297,6 +297,31 @@ describe("flere kortlesninger av samme tall", () => {
   });
 });
 
+describe("vinduet rundt et kort og antall linjeskift", () => {
+  // Fyllteksten er ca. 180 tegn uten tall og uten merkelapper.
+  const FILL = "og så videre ".repeat(14);
+
+  it("merkede felt et stykke foran nummeret redigeres", () => {
+    gone(`Sikkerhetskode ${CVV} ${FILL}${VISA}`, CVV);
+    gone(`Utløper ${SLASH} ${FILL}${VISA}`, SLASH);
+  });
+
+  it("merkede felt et stykke bak nummeret redigeres", () => {
+    gone(`kort ${VISA} ${FILL}sikkerhetskode ${CVV}`, CVV);
+    gone(`kort ${VISA} ${FILL}utløper ${SLASH}`, SLASH);
+  });
+
+  it.each(["\n", "\r\n", "\\n"])("to linjeskift (%j) mellom nummeret og tallet: tallet redigeres", (br) => {
+    gone(`kort ${VISA}${br}${br}${CVV}`, CVV);
+  });
+
+  it.each(["\n", "\r\n", "\\n"])("tre linjeskift (%j) mellom nummeret og tallet: tallet står", (br) => {
+    const out = scanForSecrets(`kort ${VISA}${br}${br}${br}${CVV}`).text;
+    expect(out, out).toContain(CVV);
+    expect(out, out).toContain(CARD);
+  });
+});
+
 describe("andre tall ved et kortnummer beholdes", () => {
   it.each([
     "2026-12-24",
