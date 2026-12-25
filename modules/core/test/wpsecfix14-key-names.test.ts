@@ -176,6 +176,12 @@ describe("tilleggsregelen fjerner aldri et funn", () => {
     }
   });
 
+  it("alt under navnet redigeres også i lister og via toJSON", () => {
+    for (const input of [{ stripe_key: [VALUE, "a"] }, { stripe_key: { toJSON: () => VALUE } }, { stripe_key: { deep: [{ text: VALUE }] } }]) {
+      expect(JSON.stringify(scanStructuredForSecrets(input).value), Object.keys(input).join()).not.toContain(VALUE);
+    }
+  });
+
   it("funnene telles én gang per redigert verdi", () => {
     const akia = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
     expect(scanStructuredForSecrets({ stripe_key: akia, note: "uendret" }).findings).toEqual([{ kind: "named_secret", count: 1 }]);
