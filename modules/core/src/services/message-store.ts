@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { IdentityContext } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, type IdentityContext } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { scanForSecrets } from "./secret-scan.ts";
@@ -26,6 +26,12 @@ export interface StoredMessage {
   taint_sources?: string[];
   /** WP-SECFIX5 (F9-1, P10): raden kommer fra talekanalen (`identity.channel === "voice"`) og er IKKE eier-skrevet tekst: en bevist enhet er ikke en bevist taler. */
   spoken?: boolean;
+  /** WP-SECFIX16: kanalen raden ble skrevet på (kun andre kanaler enn eierflatene). `null`/utelatt = eierflate. */
+  channel?: string | null;
+  /** WP-SECFIX16: svaret bygger på data fra en tilkoblet tjeneste (migrasjon 315). */
+  connector_data?: boolean;
+  /** WP-SECFIX16: svaret ble til i en tur på SECRET_RESTRICTED, uansett begrenset-vakten (migrasjon 315). */
+  turn_restricted?: boolean;
 }
 
 /** WP-SECFIX5: proveniens ved lagring. `sources` er verktøy-id-ene som taintet turen (formen sjekkes i `save`; alt annet droppes - aldri rå tekst). Selve tilstedeværelsen av `taint` merker raden. */
@@ -60,8 +66,11 @@ export class MessageStore {
    *
    * WP-SECFIX5b: `opts.contextReset` (KUN eksakt `true`: den sikre retningen er å beholde konteksten) gjør raden til en kontekstgrense («ny samtale»). Kun samtalemotoren setter den; databasen avviser den på alt annet enn
    * en skrevet, umerket brukerrad (migrasjon 314). En egen revisjonsrad `conversation.context_reset` (kun meldings-id) skrives i samme transaksjon.
+   *
+   * WP-SECFIX16 (migrasjon 315): `opts.connectorData` og `opts.turnRestricted` (fail-closed som over) bærer nivået videre i historikken. Kanalen avledes av `identity.channel` og lagres kun for andre kanaler enn eierflatene
+   * (eierflatene har SQL og revisjonsrad NØYAKTIG som før; `NULL` = eierflate).
    */
-  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean } = {}): Promise<string> {
+  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean } = {}): Promise<string> {
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
     const restricted = opts?.restricted !== undefined && opts.restricted !== false;
     // WP-SECFIX5: fail-closed på samme måte - ethvert `taint`-valg (også et uten gyldige kilder) merker raden; `spoken` kommer fra kanalen.
@@ -69,26 +78,34 @@ export class MessageStore {
     const taintSources = tainted ? sanitizeTaintSources(opts.taint?.sources as ReadonlyArray<unknown> | undefined) : [];
     const spoken = identity.channel === "voice";
     const contextReset = opts?.contextReset === true;
+    // WP-SECFIX16: samme fail-closed normalisering; kanalen kommer fra den autentiserte økten, som `spoken`.
+    const connectorData = opts?.connectorData !== undefined && opts.connectorData !== false;
+    const turnRestricted = opts?.turnRestricted !== undefined && opts.turnRestricted !== false;
+    const channel = OWNER_STEP_UP_CHANNELS.has(identity.channel) ? null : identity.channel;
     // WP-SEC2 (K7b, JARVIS-013): ALL meldingstekst (også assistent-/verktøy-/systemrader, ikke bare eierens) skannes før den lagres. Brukermeldingen er allerede redigert av samtalemotoren (idempotent); uten funn lagres teksten BYTE-IDENTISK.
     const scanned = scanForSecrets(content);
     const stored = scanned.text;
     const redactedKinds = scanned.findings.map((f) => f.kind);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const messageId = `msg-${randomUUID()}`;
-      if (tainted || spoken || contextReset) {
+      if (tainted || spoken || contextReset || channel !== null || connectorData || turnRestricted) {
         // Kolonnelisten bygges av FASTE tekststykker (aldri av data); `restricted`-stykket er det samme som i den begrensede grenen under.
         const columns = ["message_id", "tenant_id", "session_id", "role", "content"];
         const values = ["$1", "$2", "$3", "$4", "$5"];
         const params: unknown[] = [messageId, identity.tenant_id, identity.session_id, role, stored];
         if (restricted) { columns.push("restricted"); values.push("true"); }
-        if (tainted) { columns.push("tainted", "taint_sources"); values.push("true", "$6"); params.push(taintSources); }
+        if (tainted) { columns.push("tainted", "taint_sources"); values.push("true", `$${params.push(taintSources)}`); }
         if (spoken) { columns.push("spoken"); values.push("true"); }
         if (contextReset) { columns.push("context_reset"); values.push("true"); }
+        if (channel !== null) { columns.push("channel"); values.push(`$${params.push(channel)}`); }
+        if (connectorData) { columns.push("connector_data"); values.push("true"); }
+        if (turnRestricted) { columns.push("turn_restricted"); values.push("true"); }
         await client.query(`INSERT INTO messages (${columns.join(", ")}) VALUES (${values.join(", ")})`, params);
         await writeAudit(client, identity, {
           type: "message.saved",
           payload: {
             role, ...(restricted ? { restricted: true } : {}), ...(tainted ? { tainted: true, taint_sources: taintSources } : {}), ...(spoken ? { spoken: true } : {}),
+            ...(connectorData ? { connector_data: true } : {}), ...(turnRestricted ? { turn_restricted: true } : {}),
             ...(redactedKinds.length > 0 ? { secret_redacted: redactedKinds } : {})
           }
         });
@@ -147,7 +164,7 @@ export class MessageStore {
     if (opts.acrossReset === true) return this.historyAcrossResets(identity, limit);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );
@@ -161,7 +178,7 @@ export class MessageStore {
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       // Dobbelt vindu: hver «ny samtale» tar to rader (kommando og kvittering) som fjernes. Det holder for inntil `limit`/2 slike utvekslinger blant de nyeste radene; flere gir færre eldre rader, og etter `limit` på rad er ingen igjen.
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit * 2]
       );
