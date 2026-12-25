@@ -105,6 +105,7 @@ interface WireOpts {
   pool?: pg.Pool;
   stripe?: StripeFake;
   fiken?: FikenFake;
+  submitTiming?: { idempotencyWindowMs: number };
   stripeCredentials?: StripeCredentials | null;
   audit?: FinanceOrgPort["audit"];
   signalSink?: FinanceOrgPort["signals"];
@@ -125,7 +126,7 @@ function wire(tenant: string, opts: WireOpts = {}): World {
   const finance = new FinanceService(
     pool, () => fiken, { getCredentials: async () => creds }, () => stripe, () => "whsec-fixture", () => tenant,
     { getCredentials: async () => vippsCreds }, () => vipps, () => "vipps-fixture", () => tenant,
-    undefined, undefined, undefined, undefined, port === undefined ? {} : { orgFinance: port }
+    undefined, undefined, undefined, undefined, { ...(port === undefined ? {} : { orgFinance: port }), ...(opts.submitTiming === undefined ? {} : { submitTiming: opts.submitTiming }) }
   );
   const table: Record<string, string> = { JARVIS_STRIPE_SECRET_KEY: "sk_test_fixture_not_real", JARVIS_FIKEN_REFRESH_TOKEN: "t-fixture", JARVIS_BUSINESS_INTERNAL_TOKEN: "internal-sentinel" };
   const policy = new PolicyGateway({
@@ -708,7 +709,9 @@ describe("periodenøkkelen er den samme for summen og vurderingen", () => {
     ["kun sendt-tidspunkt nå", "state = 'submitted', submitted_at = now()", true],
     ["kun oppgjørs-tidspunkt nå", "state = 'settled', settled_at = now()", true],
     ["første forsøk forrige måned, oppgjort nå", `state = 'settled', first_submit_attempt_at = ${lastMonth}, settled_at = now()`, false],
-    ["ingen tidsstempel", "state = 'settled'", true]
+    ["ingen tidsstempel", "state = 'settled'", true],
+    ["første forsøk forrige måned, sendt-tidspunktet fornyet nå", `state = 'submitted', first_submit_attempt_at = ${lastMonth}, submitted_at = now()`, false],
+    ["første forsøk nå, sendt-tidspunktet forrige måned", `state = 'submitted', first_submit_attempt_at = now(), submitted_at = ${lastMonth}`, true]
   ] as Array<[string, string, boolean]>)("%s: telles i inneværende måned=%s", async (_label, set, counted) => {
     const tenant = await freshTenant("key");
     const w = wire(tenant);
@@ -769,8 +772,8 @@ describe("generisk avbrytelse av en betalingsintensjon (kun der ingen penger kan
     const tenant = await freshTenant("cancel-sent");
     const w = wire(tenant);
     await putBudget(tenant, { hard: 1_000 });
-    const sent = await makeIntent(w, 1_000);
-    expect((await send(w, sent)).state).toBe("provider_acknowledged");
+    const sent = await makeIntent(w, 1_000, { provider: "neonomics" });
+    await force(sent.payment_intent_id, "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'ACCP', first_submit_attempt_at = now()");
     await expect(cancel(w, sent)).rejects.toMatchObject(refusal);
     const viaGateway = await gatewayRun(w, "cancel_payment_intent", sent);
     expect(viaGateway).toEqual({ ok: false, reason: "tool_failed:kan_ikke_avbryte: Penger kan fortsatt flyttes. Avbryt hos leverandør/bank først." });
@@ -787,15 +790,17 @@ describe("generisk avbrytelse av en betalingsintensjon (kun der ingen penger kan
     ["utkast med et ubekreftet forsøk", "first_submit_attempt_at = now()"],
     ["utkast med referanse hos leverandøren", "provider_ref = 'ref-fixture'"],
     ["leverandøren har meldt noe annet", "anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb"],
-    ["bekreftet med åpen status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'ACCP'"],
-    ["bekreftet uten status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture'"],
-    ["bekreftet uten referanse", "state = 'provider_acknowledged', provider_status = 'CANC'"],
-    ["avsluttet status, men leverandøren har meldt noe annet", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'CANC', anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb"],
-    ["avsluttet status med leverandørkonflikt", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'TERMINATED', anomaly_flags = '[\"PROVIDER_STATE_CONFLICT\"]'::jsonb"]
-  ])("%s: avvises og raden er urørt", async (_label, set) => {
+    ["bekreftet med åpen status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'ACCP'", "neonomics"],
+    ["bekreftet uten status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture'", "neonomics"],
+    ["bekreftet uten referanse", "state = 'provider_acknowledged', provider_status = 'CANC'", "neonomics"],
+    ["bokføring bekreftet uten referanse", "state = 'provider_acknowledged'"],
+    ["bokføring med konflikt", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb"],
+    ["avsluttet status, men leverandøren har meldt noe annet", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'CANC', anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb", "neonomics"],
+    ["avsluttet status med leverandørkonflikt", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'TERMINATED', anomaly_flags = '[\"PROVIDER_STATE_CONFLICT\"]'::jsonb", "vipps"]
+  ] as Array<[string, string, string?]>)("%s: avvises og raden er urørt", async (_label, set, provider) => {
     const tenant = await freshTenant("cancel-no");
     const w = wire(tenant);
-    const intent = await makeIntent(w, 100);
+    const intent = await makeIntent(w, 100, provider === undefined ? {} : { provider });
     await force(intent.payment_intent_id, set);
     const before = await intentRow(intent.payment_intent_id);
     await expect(cancel(w, intent)).rejects.toMatchObject(refusal);
@@ -818,5 +823,103 @@ describe("generisk avbrytelse av en betalingsintensjon (kun der ingen penger kan
       await force(done.payment_intent_id, `state = '${state}', first_submit_attempt_at = now()`);
       await expect(cancel(w, done)).rejects.toMatchObject({ name: "InvalidPaymentIntentTransitionError" });
     }
+  });
+});
+
+describe("lokal lukking av en innkreving med ukjent utfall (først etter nytt-forsøk-vinduet)", () => {
+  const cancel = (w: World, intent: PaymentIntent) => w.finance.cancelPaymentIntent(w.tenant, "business", intent.payment_intent_id, OWNER);
+  const refusal = { name: "PaymentCancelNeedsProviderError" };
+  async function unknownDraft(w: World, provider: string, age: string | null, extra = "", flags: string[] = ["SUBMIT_OUTCOME_UNKNOWN"]): Promise<PaymentIntent> {
+    const intent = await makeIntent(w, 900, { provider });
+    await force(intent.payment_intent_id, `${age === null ? "" : `first_submit_attempt_at = now() - interval '${age}', `}anomaly_flags = '${JSON.stringify(flags)}'::jsonb${extra}`);
+    return intent;
+  }
+  const summaries = async (intent: PaymentIntent) =>
+    (await admin.query("SELECT summary FROM payment_intent_events WHERE payment_intent_id = $1 AND event_type = 'cancelled'", [intent.payment_intent_id])).rows.map((r) => (r as { summary: string }).summary);
+
+  it.each(["stripe", "vipps"])("%s: før vinduet avslås; etter vinduet lukkes den, flagget beholdes og hendelsen sier ærlig at utfallet er ukjent", async (provider) => {
+    const tenant = await freshTenant("close");
+    const w = wire(tenant);
+    const early = await unknownDraft(w, provider, "22 hours 59 minutes");
+    await expect(cancel(w, early)).rejects.toMatchObject(refusal);
+    expect((await intentRow(early.payment_intent_id))["state"]).toBe("draft");
+    const late = await unknownDraft(w, provider, "23 hours 1 minute");
+    await expect(send(w, late)).rejects.toThrow("submit_window_expired_reconcile_required");
+    const closed = await cancel(w, late);
+    expect(closed.state).toBe("cancelled");
+    expect(closed.anomaly_flags).toEqual(["SUBMIT_OUTCOME_UNKNOWN"]);
+    expect(await summaries(late)).toEqual(["Lukket lokalt: utfallet hos leverandøren er UKJENT og må kontrolleres der"]);
+    expect(w.stripe.createCalls).toHaveLength(0);
+    expect(w.vipps.createCalls).toHaveLength(0);
+  });
+
+  it("etter vinduet avslås fortsatt: leverandørreferanse, konflikt, ukjent forsøkstidspunkt og leverandører som ikke er innkreving", async () => {
+    const tenant = await freshTenant("close-no");
+    const w = wire(tenant);
+    const unknown = ["SUBMIT_OUTCOME_UNKNOWN"];
+    const cases: Array<[string, string | null, string, string[]]> = [
+      ["stripe", "48 hours", ", provider_ref = 'ref-fixture'", unknown],
+      ["stripe", "48 hours", "", [...unknown, "WEBHOOK_STATE_CONFLICT"]],
+      ["vipps", "48 hours", "", [...unknown, "PROVIDER_STATE_CONFLICT"]],
+      ["stripe", null, "", unknown],
+      ["fiken", "48 hours", "", unknown],
+      ["neonomics", "48 hours", "", unknown]
+    ];
+    for (const [provider, age, extra, flags] of cases) {
+      const intent = await unknownDraft(w, provider, age, extra, flags);
+      const before = await intentRow(intent.payment_intent_id);
+      await expect(cancel(w, intent), `${provider} ${age} ${extra} ${flags.join()}`).rejects.toMatchObject(refusal);
+      expect(await intentRow(intent.payment_intent_id)).toEqual(before);
+    }
+  });
+
+  it("vinduet er det tjenesten selv bruker for et nytt forsøk", async () => {
+    const tenant = await freshTenant("close-window");
+    const w = wire(tenant, { submitTiming: { idempotencyWindowMs: 60 * 60 * 1000 } });
+    expect((await cancel(w, await unknownDraft(w, "stripe", "2 hours"))).state).toBe("cancelled");
+    await expect(cancel(w, await unknownDraft(w, "stripe", "30 minutes"))).rejects.toMatchObject(refusal);
+  });
+});
+
+describe("lokal avbrytelse av en bokføring i Fiken", () => {
+  const cancel = (w: World, intent: PaymentIntent) => w.finance.cancelPaymentIntent(w.tenant, "business", intent.payment_intent_id, OWNER);
+
+  it("en bekreftet Fiken-postering kan avbrytes; raden teller fortsatt, og hendelsen sier at bilaget må håndteres i Fiken", async () => {
+    const tenant = await freshTenant("fiken-cancel");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 1_000 });
+    const booked = await makeIntent(w, 1_000);
+    expect((await send(w, booked)).state).toBe("provider_acknowledged");
+    expect(await gatewayRun(w, "cancel_payment_intent", booked)).toMatchObject({ ok: true });
+    const row = await intentRow(booked.payment_intent_id);
+    expect(row["state"]).toBe("cancelled");
+    expect(row["provider_ref"]).not.toBeNull();
+    const events = await admin.query("SELECT summary FROM payment_intent_events WHERE payment_intent_id = $1 AND event_type = 'cancelled'", [booked.payment_intent_id]);
+    expect(events.rows).toEqual([{ summary: "Kansellert lokalt: bilaget i Fiken består og må håndteres i Fiken" }]);
+    expect(await verdictOf(send(w, await makeIntent(w, 1)))).toBe("budget_exceeded");
+    // et gjentatt kall gjør ingenting: ingen ny hendelse, samme tidspunkt
+    const again = await cancel(w, booked);
+    expect(again.state).toBe("cancelled");
+    expect(String(again.cancelled_at)).toBe(String(row["cancelled_at"]));
+    expect((await admin.query("SELECT count(*)::int AS n FROM payment_intent_events WHERE payment_intent_id = $1 AND event_type = 'cancelled'", [booked.payment_intent_id])).rows[0]).toEqual({ n: 1 });
+  });
+
+  it("et ukjent utfall i Fiken avslås med en tekst som gjelder bokføring", async () => {
+    const tenant = await freshTenant("fiken-unknown");
+    const fiken = new FikenFake();
+    const w = wire(tenant, { fiken });
+    const booked = await makeIntent(w, 100);
+    fiken.fail = () => new Error("socket reset before response");
+    await expect(send(w, booked)).rejects.toMatchObject({ name: "ProviderOutcomeUnknownError" });
+    await expect(cancel(w, booked)).rejects.toMatchObject({ name: "PaymentCancelNeedsProviderError" });
+    expect(await gatewayRun(w, "cancel_payment_intent", booked)).toEqual({ ok: false, reason: "tool_failed:kan_ikke_avbryte: Utfallet i Fiken er ukjent. Kontroller bilaget i Fiken først." });
+  });
+
+  it("verktøyteksten beskriver når den lokale avbrytelsen tillates", () => {
+    const w = wire("t-verktoytekst");
+    const tool = firstWaveTools({ finance: new FinanceTransport(w.finance, { getCredentials: async () => fikenCreds }) }).find((t) => t.tool_id === "finance" && t.action === "cancel_payment_intent")!;
+    expect(tool.description).not.toContain("kun gyldig fra draft");
+    for (const part of ["LOKALT", "aldri er forsøkt sendt", "meldt avsluttet", "Fiken", "Stripe/Vipps", "nytt-forsøk-vinduet", "Ellers avslås den"]) expect(tool.description, part).toContain(part);
+    expect(tool.rollback_procedure).not.toContain("ALDRI innsendt");
   });
 });

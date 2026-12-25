@@ -10,7 +10,7 @@ import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
 import { fikenPostingDescription } from "./reconciliation.ts";
 import { ProviderResponseInvalidError } from "./provider-response.ts";
-import { assertValidPaymentIntentTransition, canTransitionPaymentIntent, isTerminalPaymentIntentState, moneyMayStillMove, PaymentCancelNeedsProviderError } from "./state-machine.ts";
+import { assertValidPaymentIntentTransition, canTransitionPaymentIntent, isTerminalPaymentIntentState, localCancelBasis, LOCAL_CANCEL_SUMMARIES, PaymentCancelNeedsProviderError, type LocalCancelBasis } from "./state-machine.ts";
 import { FikenTransport, type FikenGeneralJournalEntryInput, type FikenJournalEntry } from "./fiken-transport.ts";
 import { StripeTransport, type StripeBalanceObject, type StripePaymentIntentObject, type StripeRefundObject } from "./stripe-transport.ts";
 import { verifyStripeWebhookSignature, parseStripeEventEnvelope } from "./stripe-webhook.ts";
@@ -1165,9 +1165,14 @@ export class FinanceService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
-      // Avbrytelsen er KUN lokal (ingen leverandørkall): for en ikke-avsluttet intensjon tillates den derfor bare der ingen penger kan flyttes.
+      if (current.state === "cancelled") return current; // idempotent: ingen ny hendelse (den ville kunne motsi den første)
+      // Avbrytelsen er KUN lokal (ingen leverandørkall): se `localCancelBasis` for når en ikke-avsluttet intensjon tillates.
+      let basis: LocalCancelBasis = "never_sent";
       if (!isTerminalPaymentIntentState(current.state)) {
-        if (moneyMayStillMove(current)) throw new PaymentCancelNeedsProviderError(paymentIntentId);
+        const ages = await readSubmitAges(client, "payment_intents", tenantId, paymentIntentId);
+        const allowed = localCancelBasis(current, classifyFreshSubmit(ages, true, this.submitTiming) === "reconcile_required");
+        if (allowed === null) throw new PaymentCancelNeedsProviderError(paymentIntentId, current.provider);
+        basis = allowed;
         if (current.provider === "vipps") {
           const funds = await this.capturedFundsStatus(client, tenantId, paymentIntentId);
           if (funds !== "none") throw new CancelBlockedByCapturesError(paymentIntentId, funds);
@@ -1178,8 +1183,7 @@ export class FinanceService {
         `UPDATE payment_intents SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE tenant_id = $1 AND payment_intent_id = $2 RETURNING *`,
         [tenantId, paymentIntentId]
       );
-      const summary = current.state === "provider_acknowledged" ? "Kansellert lokalt (leverandøren har meldt betalingen avsluttet)" : "Kansellert (aldri innsendt)";
-      await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary, actor_person_id: actorPersonId ?? null, metadata: {} });
+      await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary: LOCAL_CANCEL_SUMMARIES[basis], actor_person_id: actorPersonId ?? null, metadata: {} });
       return rows[0] as PaymentIntent;
     });
   }
