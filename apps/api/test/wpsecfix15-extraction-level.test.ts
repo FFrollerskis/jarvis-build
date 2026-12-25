@@ -83,14 +83,15 @@ type Adapter = ModelProviderAdapter & { requests: ModelRequest[] };
 type Step = { tool: string; args: Record<string, unknown> };
 
 /** Chat: gjør kallene i `script` og svarer så med tekst. Uttrekk (`structured_schema`): ett faktum lik eierens melding, så det spores til eierens ord. */
-function adapter(name: string, model: string, script: () => Step[], up: () => boolean): Adapter {
+function adapter(name: string, model: string, script: () => Step[], up: () => boolean, facts = true): Adapter {
   const requests: ModelRequest[] = [];
   const next = (req: ModelRequest): ModelResult => {
     requests.push(JSON.parse(JSON.stringify(req)) as ModelRequest);
     const usage = { input_tokens: 1, output_tokens: 1 };
     if (req.structured_schema !== undefined) {
       const said = String(req.messages[0]?.content ?? "");
-      return { text: "", structured_output: { candidates: [{ type: "preference", subject: `eieren.${name}.${requests.length}`, content: said, confidence: 0.95 }] }, provider: name, model, usage, latency_ms: 1 } as unknown as ModelResult;
+      const candidates = facts ? [{ type: "preference", subject: `eieren.${name}.${requests.length}`, content: said, confidence: 0.95 }] : [];
+      return { text: "", structured_output: { candidates }, provider: name, model, usage, latency_ms: 1 } as unknown as ModelResult;
     }
     const step = req.tools === undefined ? undefined : script()[req.tool_exchanges?.length ?? 0];
     if (step) {
@@ -122,8 +123,11 @@ interface TurnOptions {
   meta?: { text: string; spaces: string[]; sensitivities: string[] };
   /** Verktøyutvalget: `finance` = den ekte `selectSurfaceTools` over et finansverktøy og minnesøket; ellers minnesøket alene. */
   select?: "finance";
-  council?: boolean;
+  /** `unconfigured`: forslagsutvalget finnes, men rådet gjør det ikke. */
+  council?: boolean | "unconfigured";
   contextThrows?: boolean;
+  /** Uttrekket gir ingen fakta (bare episoden lagres). */
+  noFacts?: boolean;
 }
 
 interface Turn {
@@ -143,8 +147,8 @@ async function runTurn(identity: IdentityContext, text: string, options: TurnOpt
   const spies = [vi.spyOn(console, "log").mockImplementation((line: unknown) => { logged.push(String(line)); }), vi.spyOn(console, "error").mockImplementation(() => undefined), vi.spyOn(console, "warn").mockImplementation(() => undefined)];
   try {
     const script = options.script ?? [];
-    const cloud = adapter("anthropic", ROUTE.model, () => script, () => options.cloudUp ?? true);
-    const local = adapter("gemma_local", "llama3.1:8b", () => script, () => options.localUp ?? true);
+    const cloud = adapter("anthropic", ROUTE.model, () => script, () => options.cloudUp ?? true, !options.noFacts);
+    const local = adapter("gemma_local", "llama3.1:8b", () => script, () => options.localUp ?? true, !options.noFacts);
     const gateway = new ModelGateway({ pool: fakeCostPool(), trace: new MemoryTraceSink(), providers: [cloud, local] });
     const levels: Array<string | undefined> = [];
     const writer = new MemoryWriter(app, embeddings, new LlmExtractionAdapter({ complete: async (input: CompleteInput) => { levels.push(input.sensitivity); return gateway.complete(input); } }), policy);
@@ -174,15 +178,15 @@ async function runTurn(identity: IdentityContext, text: string, options: TurnOpt
       } as never,
       ...(options.guard ? { restrictedContextGuard: true } : {}),
       ...(options.route ? { toolTurnRoute: ROUTE } : {}),
-      ...(options.council ? {
+      ...(options.council === true ? {
         council: {
           run: async (input: { sensitivity?: string }) => {
             councilLevels.push(input.sensitivity);
             return { council_id: "council-15", decision: "Rådets vurdering", consensus_status: "CONSENSUS", supporting_models: ["gemma_local"], dissenting_models: [], key_evidence: [], key_disagreements: [], risk_summary: "", confidence: 80, recommended_action: "", provenance: { council_id: "council-15" } };
           }
-        } as never,
-        councilProposals: { actionsFor: () => ({ actions: [], min_sensitivity: SECRET }), submit: async () => ({ ok: false, reason: "confirmation_unavailable" }) } as never
+        } as never
       } : {}),
+      ...(options.council ? { councilProposals: { actionsFor: () => ({ actions: [], min_sensitivity: SECRET }), submit: async () => ({ ok: false, reason: "confirmation_unavailable" }) } as never } : {}),
       tools: {
         definitions: surface.map((m) => m.def),
         executorFor: (who: IdentityContext, turn?: TurnContext) => new MeshToolExecutor(toolGateway, who, 20_000, surface, turn, { manifest, confirmations }),
@@ -279,6 +283,45 @@ describe("turens nivå følger med til minneuttrekket (standardoppsett, vakten a
     expect(turn.levels).toEqual([SECRET]);
     expect(extractionsIn(turn.cloud)).toEqual([]);
     expect(await stored("merke-raad")).toMatchObject({ items: ["special"] });
+  });
+
+  it("forslagsutvalget krever lokale modeller, men rådet er ikke konfigurert: uttrekket holder seg lokalt likevel", async () => {
+    const identity = await session("s15-uten-raad");
+    const turn = await runTurn(identity, "Bruk AI-rådet: husk at vi flytter møtet til fredag, merke-uten-raad.", { council: "unconfigured" });
+    expect(turn.councilLevels).toEqual([]);
+    expect(turn.levels).toEqual([SECRET]);
+    expect(extractionsIn(turn.cloud)).toEqual([]);
+    expect(await stored("merke-uten-raad")).toMatchObject({ items: ["special"] });
+  });
+
+  it("uttrekket gir ingen fakta: episoden fra en begrenset tur lagres likevel som special", async () => {
+    const identity = await session("s15-bare-episode");
+    await runTurn(identity, "Møtet er flyttet til fredag, merke-bare.", { meta: { text: "- (minne) en privat ting", spaces: ["personal"], sensitivities: ["special"] }, noFacts: true });
+    expect(await stored("merke-bare")).toEqual({ items: [], episodes: ["special"] });
+    const audit = await admin.query("SELECT payload->>'sensitivity' AS level FROM audit_events WHERE tenant_id = $1 AND session_id = $2 AND type = 'memory.episode'", [TENANT, identity.session_id]);
+    expect(audit.rows).toEqual([{ level: "special" }]);
+  });
+
+  it("samme ytring først i en vanlig og så i en begrenset tur: den eksisterende episoden heves", async () => {
+    const identity = await session("s15-igjen");
+    const text = "Møtet er flyttet til fredag, merke-igjen.";
+    await runTurn(identity, text, { noFacts: true });
+    expect(await stored("merke-igjen")).toEqual({ items: [], episodes: ["normal"] });
+    await runTurn(identity, text, { meta: { text: "- (minne) en privat ting", spaces: ["personal"], sensitivities: ["special"] }, noFacts: true });
+    expect(await stored("merke-igjen")).toEqual({ items: [], episodes: ["special"] });
+  });
+
+  it("finansverktøy arvet fra en eldre melding låser turen, skyvarianten svarer: uttrekket holder turens nivå", async () => {
+    const identity = await session("s15-arvet");
+    const messages = new MessageStore(app);
+    for (const [said, answer] of [["Hvor mye gjeld har jeg i Stripe?", "Her er oversikten."], ["hva kan du gjøre akkurat nå?", "Litt av hvert."], ["takk skal du ha", "Bare hyggelig."]]) {
+      await messages.save(identity, "user", said!);
+      await messages.save(identity, "assistant", answer!);
+    }
+    const turn = await runTurn(identity, "og hva tenker du, merke-arvet?", { select: "finance", route: true });
+    expect(turn.logged.join("\n")).toContain("q51_cloud_variant_without_sensitive_messages");
+    expect(turn.levels).toEqual([SECRET]);
+    expect(extractionsIn(turn.cloud)).toEqual([]);
   });
 
   it("turen feilet før nivået var avgjort: strengest", async () => {

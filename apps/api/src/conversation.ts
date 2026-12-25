@@ -528,7 +528,7 @@ export class ConversationEngine {
           // WP-N1, WP-SECFIX15: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata, historikk). Uttrekket venter til turen er ferdig og går aldri lavere enn den, med eller uten vakten.
           // En tur som feilet før nivået var avgjort (og enhver feilet tur med vakten på) regnes som SECRET_RESTRICTED.
           const completed = await turnDone;
-          const locked = marker?.locked === true || turn.restricted === true || turn.memory_floor === "special";
+          const locked = turn.restricted === true || turn.memory_floor === "special"; // markøren setter `turn.restricted` når den låser
           const secret = locked || turnLevel === "SECRET_RESTRICTED" || (!completed && (marker !== undefined || turnLevel === undefined));
           const min_sensitivity = secret ? ("SECRET_RESTRICTED" as const) : floor;
           // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
