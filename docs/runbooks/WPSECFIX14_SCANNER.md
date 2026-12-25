@@ -47,6 +47,8 @@ Den eneste merkbare økningen er lange rekker av firesifrede tall, som tilfeldig
 
 Alle nye stier er lineære. Målt på 400 000 tegn: verste kjente form tar 180 ms (før 84 ms); vanlig tekst 66 ms (før 50 ms).
 
-## 6. Drift
+## 6. Drift, eierhandlinger og tilbakerulling
 
-Ingenting å konfigurere og ingenting å migrere. Endringen tas i bruk ved neste utrulling av koden. Data som allerede er lagret, skannes ikke på nytt.
+- Ingen eierhandlinger: ingenting å konfigurere og ingenting å migrere. Endringen tas i bruk ved neste utrulling av koden. Data som allerede er lagret, skannes ikke på nytt.
+- `NOT VERIFIED`: observasjon av redigering i ekte logg, minne og revisjon etter utrulling.
+- Tilbakerulling: revertér merge-committen (kun kode, ingen data endres). Det åpner hullene i §1 igjen.
