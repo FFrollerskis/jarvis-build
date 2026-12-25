@@ -245,7 +245,8 @@ describe("kortnummer på linjer med andre tall", () => {
     ["1001 1002 1003 1004 ", " 1500", []],
     ["1001 1002 1003 1004 1005 1006 ", "", []],
     ["24.12.2026 ", " 1230 1500 2000 1001 1002", []],
-    ["101 1001 1002 1003 ", " 1500", []]
+    ["101 1001 1002 1003 ", " 1500", []],
+    ["1042 ", " 1230 1500 2000 1001 1002", []]
   ];
   const sinks = (text: string): string[] => [scanForSecrets(text).text, redactForLog(text), redactLogText(text), JSON.stringify(scanStructuredForSecrets({ linje: text }).value)];
 

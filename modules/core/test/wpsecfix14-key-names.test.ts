@@ -210,7 +210,30 @@ describe("kodeuttrykk og kodekonstanter er uendret", () => {
     line("JWT_KEY_ISSUER", "=", "https://auth.example.test"),
     line("sessionKey", ": ", '"current-user"'),
     line("const sharedKey", " = ", '"caller-chosen-shared-key";'),
-    line("JSON.stringify({ hmac_key", ": ", "body(20) })")
+    line("JSON.stringify({ hmac_key", ": ", "body(20) })"),
+    line("const signingKey", " = ", "keys[0];"),
+    line("const signingKey", " = ", "this.keys[current];"),
+    line("const signingKey", " = ", "keyStore[versionId].value;"),
+    line("const signingKey", " = ", "keys?.[0];"),
+    line("const signingKey", " = ", "keys![0];"),
+    line("signing_key", " = ", 'os.environ["SIGNING_KEY"]'),
+    line("const clientKey", " = ", "req.headers['x-client-key'];"),
+    line("const webhookKey", " = ", 'process.env["WEBHOOK_KEY"];'),
+    line("session_key", ": ", "Optional[str] = None"),
+    line("session_key", ": ", "Optional[Dict[str, str]]"),
+    line("access_key", ": ", "list[bytes]"),
+    line("masterKey", ": ", "Uint8Array<ArrayBufferLike>;"),
+    line("masterKey", ": ", "Int32Array[];"),
+    line("signingKey", ": ", "Ed25519PrivateKey,"),
+    line("let signing_key", " = ", "SigningKey::from_bytes(&bytes);"),
+    line("let session_key", " = ", "config::SIGNING_KEY;"),
+    line("let master_key", " = ", "Vec::<u8>::with_capacity(32);"),
+    line("let hmac_key", " = ", "Hmac::<Sha256>::new_from_slice(k)?;"),
+    line("sshKey", ": ", "~/.ssh/id_ed25519"),
+    line("deploy_key", ": ", "keys/deploy.pub"),
+    line("client_key", ": ", "/etc/ssl/private/client.key"),
+    line("ssh_key", ": ", "./deploy/prod.pem"),
+    line("signing_key", ": ", "../certs/signing")
   ])("%s", (text) => {
     expect(scanForSecrets(text).text).toBe(text);
   });
@@ -225,10 +248,26 @@ describe("kodeuttrykk og kodekonstanter er uendret", () => {
     line("encryptionKey", " = ", "correct-horse-battery-staple"),
     line("stripe_live_key", "=", `${VALUE};`),
     line("const accessKey", " = ", `"${VALUE}(x)";`),
-    line("hmac_key", ": ", `${VALUE}.${VALUE}`)
+    line("hmac_key", ": ", `${VALUE}.${VALUE}`),
+    line("signing_key", "=", `pass[${VALUE}`),
+    line("signing_key", "=", `a::${VALUE}`),
+    line("signing_key", "=", `~/${VALUE}`),
+    line("signing_key", "=", `./${VALUE}`),
+    line("signing_key", "=", `${VALUE}.key`),
+    line("signing_key", ": ", `${VALUE}[0]`),
+    line("signing_key", ": ", `${VALUE}<x>`)
   ])("en bokstavelig nøkkelverdi fanges fortsatt: %s", (text) => {
     expect(scanForSecrets(text).text).not.toContain(VALUE);
     expect(scanForSecrets(text).text).not.toContain("horse-battery");
+  });
+
+  it.each([
+    line("signing_key", "=", "SuperSecretPassphrase"),
+    line("encryption_key", " = ", "MoonlightSonata[2"),
+    line("signing_key", "=", "topp.keyhole-Moonlight")
+  ])("verdi uten tilfeldige ledd fanges fortsatt: %s", (text) => {
+    const value = text.slice(text.indexOf("=") + 1).trim();
+    expect(scanForSecrets(text).text).not.toContain(value);
   });
 });
 

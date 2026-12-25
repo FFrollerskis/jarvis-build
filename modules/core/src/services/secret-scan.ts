@@ -172,10 +172,12 @@ const ENV_KEY_DETAIL =
 // `GIT_CONFIG_KEY_0` er gits egen tabellform (navnet på en innstilling), ikke en nøkkel.
 const ENV_KEY_TAIL = new RegExp(`(?<=[A-Z0-9])(?<!GIT_CONFIG)_KEY_(?!(?:[A-Z0-9]{1,32}_){0,6}(?:${ENV_KEY_DETAIL})(?![A-Z0-9_]))(?<tail>[A-Z0-9_]{1,64})\\s*${ASSIGN_SIGN}\\s*["'\`]?(?<value>[^\\s"'\`]{6,})`, "gd");
 
-/** Ser verdien tilfeldig ut: store, små og sifre i minst 12 tegn, eller en klump på minst 8 med både bokstaver og sifre. */
+/** Et ledd (en sammenhengende klump av bokstaver og sifre) på minst 8 med begge deler. */
+const randomPart = (value: string): boolean => value.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
+/** Ser verdien tilfeldig ut: store, små og sifre i minst 12 tegn, eller et slikt ledd. */
 const looksRandom = (value: string): boolean => {
   const solid = value.replace(/[^A-Za-z0-9]/g, "");
-  return (solid.length >= 12 && mixedRandom(solid)) || value.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
+  return (solid.length >= 12 && mixedRandom(solid)) || randomPart(value);
 };
 /** Plassholdere (`${KEY}`, `<din nøkkel>`, `xxxxxx`) og typenavn i kode (`signingKey: string`) er ingen verdi. */
 const TYPE_NAME = /^(?:string|number|boolean|object|unknown|undefined|Buffer|KeyObject|CryptoKey|Uint8Array)(?:\[\])?$/;
@@ -187,15 +189,25 @@ const CODE_MEMBER = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){1,8}!?
 const CODE_VARIABLE = /^(?:[a-z]{1,60}(?:[A-Z][a-z]{0,60}){1,10}|[A-Z]{1,40}(?:_[A-Z0-9]{1,40}){1,12})$/;
 /** En typeannotasjon etter `:` (`TestKey`, `KeyUsage[]`, `ReadonlySet<string>`). */
 const CODE_TYPE = /^(?:[A-Z][a-z]{1,40}(?:[A-Z][a-z]{0,40}){1,8}|[A-Za-z]{1,60}(?=<|\[\]))(?:<\S{0,200})?(?:\[\]){0,4}$/;
+/** Typenavn med tall etter `:`: bare kjente lengder og kurver, ellers ville et tilfeldig ord med sifre passert. */
+const CODE_TYPE_SIZED = /^(?:(?:Uint8Clamped|BigInt64|BigUint64|Uint(?:8|16|32)|Int(?:8|16|32)|Float(?:32|64))Array|(?:Ed|X)(?:25519|448)(?:Private|Public)Key)(?:<\S{0,200})?(?:\[\]){0,4}$/;
+/** Oppslag (`keys[0]`, `os.environ["X"]`, `Optional[str]`): et navn rett fulgt av `[`. */
+const CODE_INDEX = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,8}(?:!|\?\.)?\[/;
+/** Sti i et navnerom (`config::KEY`, `SigningKey::from_bytes(…)`). */
+const CODE_SCOPE = /^[A-Za-z_$][\w$]{0,80}::/;
+/** En filsti (`~/…`, `./…`, `../…`) eller et nøkkelfilnavn (`.pem`, `.key`, `.pub`). */
+const CODE_FILE = /^(?:~\/|\.{1,2}\/)|\.(?:pem|key|pub)$/;
 /** Ord i liten skrift med skilletegn mellom (`current-user`, `jarvis.session`): et navn, ikke en nøkkel. */
 const SLUG = /^[a-z]{1,40}(?:[-_.:/][a-z]{1,40}){1,10}[-_.:/]?$/;
 
 const isCodeExpression = (value: string, input: string, at: number): boolean => {
   if (CODE_LITERAL.test(value) || CODE_CALL.test(value) || (CODE_VARIABLE.test(value) && !looksRandom(value))) return true;
+  if (CODE_INDEX.test(value) && !looksRandom(value)) return true;
+  if ((CODE_SCOPE.test(value) || CODE_FILE.test(value)) && !randomPart(value)) return true;
   if (CODE_MEMBER.test(value)) return !value.split(/\??\./).some(looksRandom);
   let sign = at - 1;
   while (sign >= 0 && " \t".includes(input.charAt(sign))) sign -= 1;
-  return input.charAt(sign) === ":" && CODE_TYPE.test(value);
+  return input.charAt(sign) === ":" && (CODE_TYPE.test(value) || CODE_TYPE_SIZED.test(value));
 };
 
 /**
@@ -896,18 +908,18 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
   const size = (k: number): number => (ends[k] as number) - (starts[k] as number);
   /** Et årstall ved et ett- eller tosifret tall (`24.12.2026`, `24-12-2026`, `2026-12-24`) er del av en dato, ikke et ledd i en tallrekke. */
   const dateYear = (k: number): boolean => (text.startsWith("19", starts[k]) || text.startsWith("20", starts[k])) && (size(k - 1) <= 2 || size(k + 1) <= 2);
-  /** Antall firesifrede løp på rad (høyst to) fra `from` i retning `step`, innen rekken `row`. */
+  /** Antall firesifrede løp på rad (høyst to, det holder) fra `from` i retning `step`, innen rekken `row`. */
   const fours = (from: number, step: number, row: number): number => {
     let n = 0;
     for (let k = from; n < 2 && first[k] === row && size(k) === 4 && !dateYear(k); k += step) n += 1;
     return n;
   };
-  /** Bare firesifrede grupper i en lang rekke, med minst tre firesifrede tall til sammen på sidene (høyst to telles på hver, så det står noe på begge). */
+  /** Bare firesifrede grupper i en lang rekke, med minst to firesifrede tall foran og minst ett bak. */
   const listSlice = (i: number, j: number): boolean => {
     const row = first[i] as number;
     if ((last[i] as number) - row - (j - i) < LIST_MIN_OUTSIDE) return false;
     for (let k = i; k <= j; k += 1) if (size(k) !== 4) return false;
-    return fours(i - 1, -1, row) + fours(j + 1, 1, row) >= 3;
+    return fours(i - 1, -1, row) >= 2 && fours(j + 1, 1, row) >= 1;
   };
   const fits = (i: number, j: number): boolean => {
     if (before[i] === 0 || accepted[i - 1] === 1) return true;
