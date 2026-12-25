@@ -1770,9 +1770,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // allowlist, ingen ny autorisasjonsmekanisme her.
     executive: { gateway: toolGateway },
     confirmations: confirmationStore,
+    chatJobs,
     // WP-MC7b: inngangen for signerte godkjenninger finnes KUN når authority v2 håndhever (`enforce`); av/observe: identisk med main.
     ...(authorityV2.mode === "enforce" ? { signedApprovalIngress: true as const } : {}),
-    chatJobs,
     // WP-D2 (JARVIS-044/Q-48): eier-ruten for å opprette en bedrifts-tenant er AV som standard - kun eksakt `true` åpner den (ellers 404). Ingenting provisjoneres automatisk.
     ...(process.env["JARVIS_BUSINESS_TENANT_PROVISIONING"] === "true" ? { businessTenants: { pool } } : {}),
     // WP-MC2 (HF3 MC-2): provisjoneringsrutens to ekstra felt (tenant_owner, legal) og vakten mot en ekstern tenant i owner_tenants - tom uten JARVIS_MC_MEMBERSHIP_V2.

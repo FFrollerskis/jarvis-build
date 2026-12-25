@@ -48,8 +48,9 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
     expect(count(MAIN, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);
     expect(MAIN.indexOf("new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity)")).toBeLessThan(MAIN.indexOf("authorityV2.applyToDevices(deviceRegistry);"));
-    // grants, policy, classD, applyToDevices - ingen annen bruk (ingen rå lesing av delene andre steder)
-    expect(count(MAIN, /authorityV2\./g)).toBe(4);
+    // grants, policy, classD, applyToDevices + WP-MC7b sin signeringsinngang (kun modusen, kun `enforce`) - ingen annen bruk (ingen rå lesing av delene andre steder)
+    expect(count(MAIN, /\.\.\.\(authorityV2\.mode === "enforce" \? \{ signedApprovalIngress: true as const \} : \{\}\),/g)).toBe(1);
+    expect(count(MAIN, /authorityV2\./g)).toBe(5);
     expect(MAIN).not.toContain(FLAG);
   });
 
