@@ -1,4 +1,6 @@
-import type { PaymentIntentState } from "./types.ts";
+import { FINANCE_ORG_COLLECTION_PROVIDERS } from "@jarvis/contracts";
+import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import type { PaymentIntent, PaymentIntentState, PaymentProvider } from "./types.ts";
 
 /**
  * Deterministisk Payment Intent-lifecycle. INGEN LLM avgjør om en
@@ -53,4 +55,48 @@ export function assertValidPaymentIntentTransition(from: PaymentIntentState, to:
 
 export function isTerminalPaymentIntentState(state: PaymentIntentState): boolean {
   return state === "settled" || state === "failed" || state === "cancelled";
+}
+
+/** Leverandørens egne SLUTTstatuser der ingen penger (lenger) kan flyttes: Stripe `canceled`, Vipps `CANCELLED`/`TERMINATED`/`EXPIRED`/`ABORTED`, Neonomics `CANC`/`RJCT`. Alt annet, også ingen status, regnes som åpent. */
+export const PROVIDER_TERMINAL_NO_MONEY_STATUSES: readonly string[] = ["canceled", "CANC", "RJCT", "CANCELLED", "TERMINATED", "EXPIRED", "ABORTED"];
+
+/** Hvorfor en lokal avbrytelse tillates; styrer hva hendelsen sier. Ingen av dem gjør noe hos leverandøren. */
+export type LocalCancelBasis = "never_sent" | "provider_closed" | "collection_outcome_unknown" | "fiken_posting";
+
+export const LOCAL_CANCEL_SUMMARIES: Readonly<Record<LocalCancelBasis, string>> = {
+  never_sent: "Kansellert (aldri innsendt)",
+  provider_closed: "Kansellert lokalt (leverandøren har meldt betalingen avsluttet)",
+  collection_outcome_unknown: "Lukket lokalt: utfallet hos leverandøren er UKJENT og må kontrolleres der",
+  fiken_posting: "Kansellert lokalt: bilaget i Fiken består og må håndteres i Fiken"
+};
+
+/**
+ * Når en ikke-avsluttet intensjon kan avbrytes LOKALT (`null` = avslå, feil lukket). Et utkast som aldri er forsøkt sendt, og en bekreftet betaling leverandøren selv har meldt avsluttet: ingen penger kan flyttes. To bevisste unntak:
+ * en innkreving (penger INN, telles aldri) med ukjent utfall og uten referanse, ETTER nytt-forsøk-vinduet (den kan da verken sendes på nytt eller avstemmes), og en bekreftet Fiken-postering (Fiken melder ingen sluttstatus; raden
+ * teller fortsatt i budsjettet). Motstridende leverandørmelding (`WEBHOOK_STATE_CONFLICT`/`PROVIDER_STATE_CONFLICT`) avslås alltid.
+ */
+export function localCancelBasis(
+  intent: Pick<PaymentIntent, "state" | "provider" | "provider_ref" | "provider_status" | "first_submit_attempt_at" | "anomaly_flags">,
+  retryWindowExpired: boolean
+): LocalCancelBasis | null {
+  const flags: readonly string[] = intent.anomaly_flags ?? [];
+  if (flags.includes("WEBHOOK_STATE_CONFLICT") || flags.includes("PROVIDER_STATE_CONFLICT")) return null;
+  if (intent.state === "draft") {
+    if (intent.provider_ref !== null) return null;
+    if (intent.first_submit_attempt_at === null && !flags.includes("SUBMIT_OUTCOME_UNKNOWN")) return "never_sent";
+    return retryWindowExpired && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(intent.provider) ? "collection_outcome_unknown" : null;
+  }
+  if (intent.state !== "provider_acknowledged" || intent.provider_ref === null) return null;
+  if (PROVIDER_TERMINAL_NO_MONEY_STATUSES.includes(intent.provider_status ?? "")) return "provider_closed";
+  return intent.provider === "fiken" ? "fiken_posting" : null;
+}
+
+/** Den lokale avbrytelsen stopper ingenting hos en leverandør. Meldingene er holdt under gatewayens 80 tegn. */
+export class PaymentCancelNeedsProviderError extends PolicyDeniedError {
+  constructor(readonly paymentIntentId: string, provider?: PaymentProvider) {
+    super(provider === "fiken"
+      ? "kan_ikke_avbryte: Utfallet i Fiken er ukjent. Kontroller bilaget i Fiken først."
+      : "kan_ikke_avbryte: Penger kan fortsatt flyttes. Avbryt hos leverandør/bank først.");
+    this.name = "PaymentCancelNeedsProviderError";
+  }
 }

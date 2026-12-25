@@ -1,6 +1,6 @@
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
 import { adoptCallSignal, type ToolTransport } from "@jarvis/tool-gateway";
-import type { FinanceService, FikenCredentialsProvider } from "./service.ts";
+import type { FinanceService, FikenCredentialsProvider, SubmitPaymentIntentOptions } from "./service.ts";
 import type { FinanceReconciliationService } from "./reconciliation.ts";
 import type { CreatePaymentIntentInput, PaymentIntentState, PaymentProvider } from "./types.ts";
 
@@ -27,11 +27,11 @@ export class FinanceTransport implements ToolTransport {
    * WP-FIN2 (D-486, K2): gatewayen gir kallsignalet BÅDE som 5. parameter og som ambient kontekst (`invokeWithCallSignal`); `adoptCallSignal` gjør argumentet til det ambiente kallsignalet også for en
    * kaller som bare gir argumentet (tester/skript), slik at finanstransportene (`financeFetch`) alltid ser samme avbrudd.
    */
-  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, _context?: unknown, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
-    return adoptCallSignal(signal, () => this.dispatch(action, parameters));
+  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, context?: unknown, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
+    return adoptCallSignal(signal, () => this.dispatch(action, parameters, context));
   }
 
-  private async dispatch(action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> {
+  private async dispatch(action: string, parameters: Record<string, JsonValue>, context?: unknown): Promise<{ external_id?: string; data?: JsonValue }> {
     const tenantId = requireString(parameters, "tenant_id");
     const memorySpace = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
     const actorPersonId = parameters["actor_person_id"] !== undefined ? String(parameters["actor_person_id"]) : undefined;
@@ -85,7 +85,7 @@ export class FinanceTransport implements ToolTransport {
         // er eierens eksplisitte kvittering; er verdien noe annet enn en streng-liste, feiler kallet lukket i stedet for å tolkes som «ingen kvittert».
         const row = await this.service.submitPaymentIntent(
           tenantId, memorySpace, requireString(parameters, "payment_intent_id"), this.credentialsProvider, actorPersonId,
-          { duplicateGuard: { confirmedDuplicateOf: optionalStringArray(parameters, "confirm_possible_duplicate_of") } }
+          { duplicateGuard: { confirmedDuplicateOf: optionalStringArray(parameters, "confirm_possible_duplicate_of") }, ...correlationOf(context) }
         );
         return { external_id: row.payment_intent_id, data: row as unknown as JsonValue };
       }
@@ -191,4 +191,14 @@ function requireNumber(parameters: Record<string, JsonValue>, key: string): numb
     throw new Error(`finance_missing_parameter:${key}`);
   }
   return value;
+}
+
+/** WP-MC10: person, sesjon og enhet fra gatewayens BETRODDE kontekst (aldri fra `parameters`), kun til revisjonen. */
+function correlationOf(context: unknown): Pick<SubmitPaymentIntentOptions, "correlation"> {
+  const identity = (context as { identity?: { person_id?: unknown; session_id?: unknown; device_id?: unknown } } | null | undefined)?.identity;
+  const personId = typeof identity?.person_id === "string" ? identity.person_id : undefined;
+  const sessionId = typeof identity?.session_id === "string" ? identity.session_id : undefined;
+  const deviceId = typeof identity?.device_id === "string" ? identity.device_id : undefined;
+  if (personId === undefined && sessionId === undefined && deviceId === undefined) return {};
+  return { correlation: { ...(personId !== undefined ? { personId } : {}), ...(sessionId !== undefined ? { sessionId } : {}), ...(deviceId !== undefined ? { deviceId } : {}) } };
 }

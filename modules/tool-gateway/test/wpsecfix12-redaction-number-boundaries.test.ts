@@ -21,6 +21,7 @@ const CODE = "[REDACTED:spoken_code]";
 const NAMED = "[REDACTED:named_secret]";
 const SPOKEN = "[REDACTED:spoken_password]";
 const CARD = "[REDACTED:card_number]";
+const DATA = "[REDACTED:card_data]";
 const char = (codePoint: number): string => String.fromCodePoint(codePoint);
 /** Utsnittet fra andre gruppe pluss «2026» består Luhn. */
 const YEAR_TRAP = grouped("4006", "1111", "1111", "0004");
@@ -40,9 +41,9 @@ describe("tall etter en verdi sys ikke sammen med den", () => {
   it.each([
     // Slutten av verdien og tallet etter til sammen består Luhn: tallet står.
     [`token=${VALUE}-2032 440789614308`, `token=${NAMED} 440789614308`],
-    // Verdien er selv et kortnummer: det redigeres, men ikke tallet etter det.
-    [`token=${SOLID13} 105`, `token=${NAMED} 105`]
-  ])("tallet etter verdien står: %s", (text, expected) => {
+    // Verdien er selv et kortnummer: et tresifret tall rett etter det kan være sikkerhetskoden og redigeres også (WP-SECFIX14).
+    [`token=${SOLID13} 105`, `token=${NAMED} ${DATA}`]
+  ])("tallet etter verdien: %s", (text, expected) => {
     expect(redact(text)).toBe(expected);
   });
 
@@ -131,8 +132,8 @@ describe("et ekte kortnummer redigeres fortsatt", () => {
     expect(redact(`Password: required 12 ${VISA}`)).toBe(`Password: required 12 ${CARD}`);
   });
 
-  it("et nummer i verdien som ikke er skrevet som et kort, beholdes også når et sydd nummer etter det forkastes", () => {
-    expect(redact(`token=${["4222", "222222222"].join("-")} 105`)).toBe(`token=${NAMED} 105`);
+  it("et nummer i verdien som ikke er skrevet som et kort, sys ikke sammen med tallet etter det; tallet kan være en sikkerhetskode og redigeres for seg", () => {
+    expect(redact(`token=${["4222", "222222222"].join("-")} 105`)).toBe(`token=${NAMED} ${DATA}`);
   });
 
   it("et funn etter verdien (kort eller tokenformat) holder ikke på et navnefunn som forkastes", () => {
