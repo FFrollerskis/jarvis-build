@@ -47,15 +47,29 @@ const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
 const RESTRICTED_JOBS: readonly string[] = ["fast.delegate.finance"];
 const LOCAL_LOG = "d449_fast_delegate_local";
 /**
- * WP-SECFIX16 (bevisst, uten flagg): svaret bærer nivået videre i historikken (`turnRestricted` i en SECRET_RESTRICTED-tur, `connectorData` etter et verktøykall med eierens data), så `messages.save` får et fjerde argument.
- * Kun disse web-scenariene (tale er allerede merket); modellkall, innhold, svar, logger, minne, jobber og råd er byte-identiske med main.
+ * WP-SECFIX16 (bevisst, uten flagg): svaret bærer nivået videre i historikken (`turnRestricted` i en SECRET_RESTRICTED-tur eller når den sendte historikken har en begrenset rad, `connectorData` etter et verktøykall eller en
+ * hurtigrapport med eierens data), så `messages.save` får et fjerde argument. Kun disse web-scenariene (tale er allerede merket); modellkall, innhold, svar, logger, minne, jobber og råd er byte-identiske med main.
  */
 const LEVELLED_REPLIES: readonly string[] = [
   "empty.finance", "clean.finance", "fin_recent.finance", "fin_recent.memory", "fin_recent.plain", "fin_recent.follow", "fin_old.finance", "fin_tail.finance", "fin_tail.memory", "fin_tail.plain", "fin_tail.follow",
   "health_recent.finance", "health_recent.memory", "health_recent.plain", "health_recent.follow", "secret_recent.finance", "secret_recent.memory", "secret_recent.plain", "secret_recent.follow",
   "restricted_neutral_recent.finance", "restricted_neutral_old.finance", "business.finance", "pr_then_clean.finance", "fast.slo", "fast.cost", "fast.value", "fast.cost.after_fin", "fast.value.after_restricted", "fast.delegate.finance",
   "council.explicit.finance", "council.unconfigured.finance", "error.cloud_timeout.variant", "error.local_bad_request.finance", "error.two_failures", "daycap.github.fin", "route_off.github", "memory.health_space.github",
-  "memory.special.github", "roundcalls.github", "roundcalls.memory_local"
+  "memory.special.github", "roundcalls.github", "roundcalls.memory_local",
+  // En begrenset rad i den sendte historikken arves av svaret.
+  "restricted_neutral_recent.github", "restricted_neutral_recent.email", "restricted_neutral_recent.memory", "restricted_neutral_recent.plain", "restricted_neutral_recent.follow",
+  "restricted_neutral_old.github", "restricted_neutral_old.email", "restricted_neutral_old.memory", "restricted_neutral_old.plain", "restricted_neutral_old.follow",
+  "error.budget.restricted_prior", "error.cloud_timeout.variant.restricted", "memory.personal.after_restricted",
+  // Hurtigrapport med tjenestedata.
+  "fast.evolution"
+];
+/** WP-SECFIX16 (bevisst, uten flagg): i en begrenset tur merkes også brukerraden `turn_restricted` (begge flater, samme scenarier). Merkingen er ikke med i `events`. */
+const TURN_MARKED: readonly string[] = [
+  "empty.finance", "clean.finance", "fin_recent.finance", "fin_recent.memory", "fin_recent.plain", "fin_recent.follow", "fin_old.finance", "fin_tail.finance", "fin_tail.memory", "fin_tail.plain", "fin_tail.follow",
+  "health_recent.finance", "health_recent.memory", "health_recent.plain", "health_recent.follow", "secret_recent.finance", "secret_recent.memory", "secret_recent.plain", "secret_recent.follow",
+  "restricted_neutral_recent.finance", "restricted_neutral_old.finance", "business.finance", "pr_then_clean.finance", "fast.status", "fast.selfdiag", "fast.slo", "fast.cost", "fast.value", "fast.cost.after_fin",
+  "fast.value.after_restricted", "fast.delegate.finance", "council.explicit.finance", "council.unconfigured.finance", "error.cloud_timeout.variant", "error.local_bad_request.finance", "error.two_failures",
+  "daycap.github.fin", "route_off.github", "memory.health_space.github", "memory.special.github"
 ];
 
 const spokenLocalJob = (main: Observation): Observation => {
@@ -89,7 +103,8 @@ const expectedFor = (id: string, channel: ChannelName): Observation => {
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
   const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;
   const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id) || LEVELLED_REPLIES.includes(id);
-  return marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
+  const levelled = marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
+  return TURN_MARKED.includes(id) ? { ...levelled, turn_marks: 1 } : levelled;
 };
 
 afterEach(() => vi.restoreAllMocks());

@@ -347,7 +347,9 @@ describe("C: historikkens merker leses", () => {
     const o = await runScenario({ id: "t", text: ASKS["plain"]!, prior: HISTORIES["restricted_neutral_recent"]! }, "web", { guard: "explicit-false" });
     expect(o.marks).toBe(0);
     expect(o.gateway[0]!.sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY"); // merket ignoreres helt: ren prat uten minne er PUBLIC, som på main
-    expect(o.saved.every((s) => !s.restricted && s.argc === 3)).toBe(true);
+    // WP-SECFIX16 (uten flagg, kun lagring): svaret gitt med en merket rad i historikken arver nivået (fjerde argument), aldri `restricted`; brukerraden og rutingen er uendret.
+    expect(o.saved.map((s) => [s.role, s.argc, s.restricted])).toEqual([["user", 3, false], ["assistant", 4, false]]);
+    expect(o.turn_marks).toBeUndefined();
   });
 });
 
@@ -407,12 +409,13 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
     expect(rawAssistantSaves).toBe(2); // saveAssistant sine to grener: med opsjoner (restricted, taint, connectorData, turnRestricted - WP-SECFIX16), ellers tre argumenter.
     expect([...source.matchAll(/messages\.save\(identity, "user"/g)]).toHaveLength(1);
     const body = source.slice(source.indexOf("private async saveAssistant"));
-    expect(body.slice(0, 1900)).toContain("...(restricted ? { restricted: true as const } : {})");
-    expect(body.slice(0, 1900)).toContain("...(taint ? { taint } : {})");
-    expect(body.slice(0, 1900)).toContain("...(turn.connector_data === true ? { connectorData: true as const } : {})");
-    expect(body.slice(0, 1900)).toContain("...(!restricted && turn.memory_floor === \"special\" ? { turnRestricted: true as const } : {})");
-    expect(body.slice(0, 1900)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
-    expect(body.slice(0, 1900)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
+    expect(body.slice(0, 2100)).toContain("...(restricted ? { restricted: true as const } : {})");
+    expect(body.slice(0, 2100)).toContain("...(taint ? { taint } : {})");
+    expect(body.slice(0, 2100)).toContain("...(turn.connector_data === true ? { connectorData: true as const } : {})");
+    expect(body.slice(0, 2100)).toContain("const levelled = turn.memory_floor === \"special\" || turn.history_marked === true;");
+    expect(body.slice(0, 2100)).toContain("...(!restricted && levelled ? { turnRestricted: true as const } : {})");
+    expect(body.slice(0, 2100)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
+    expect(body.slice(0, 2100)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
     expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(8); // hurtigbane, svar, budsjettstopp, Claude-kreditten, avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
     for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker, turn\);$/); // hvert kall gir markøren og turen (taint, SECFIX5 P1) videre
   });

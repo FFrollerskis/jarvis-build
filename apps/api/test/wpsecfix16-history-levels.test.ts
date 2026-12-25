@@ -5,7 +5,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, createPool, runMigrations } from "@jarvis/core";
+import { ContextBuilder, MessageStore, createPool, runMigrations, withTenantTransaction, type FastIntent } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
 import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
@@ -116,7 +116,29 @@ function fakeCostPool(): pg.Pool {
   return { connect: async () => client } as unknown as pg.Pool;
 }
 
-interface Ask { channel?: Channel; tool?: string; reply?: string; provider?: string }
+interface Ask { channel?: Channel; tool?: string; reply?: string; provider?: string; /** Modellen svikter etter at verktøyet er kjørt: turen får ikke noe svar. */ failAfterTool?: boolean; /** Denne leverandøren svarer ikke i turen. */ failProvider?: string }
+
+interface ChatOptions {
+  guard?: boolean; paid?: boolean; rejectTools?: boolean;
+  /** Verktøyets svar per `tjeneste.handling` (standard: en nøytral liste). */
+  outputs?: ReadonlyMap<string, unknown>;
+  /** En jobb som `jobbstatus` finner (med resultat), og om den er begrenset. */
+  job?: { restricted: boolean; result?: Record<string, unknown> };
+  council?: boolean;
+  /** Brukerraden lar seg ikke merke. */
+  markFails?: boolean;
+  /** Rapportverktøyene bak hurtigkommandoene kan ikke leses. */
+  unreadableReports?: boolean;
+}
+
+const lastUserText = (req: ModelRequest): string => String([...req.messages].reverse().find((m) => m.role === "user")?.content ?? "");
+
+const councilStub = {
+  run: async () => ({
+    council_id: "council-16", decision: "Rådets vurdering", consensus_status: "CONSENSUS", supporting_models: ["anthropic"], dissenting_models: [], key_evidence: [], key_disagreements: [], risk_summary: "", confidence: 80,
+    recommended_action: "", provenance: { council_id: "council-16", full_council: false, requested_members: [], unavailable_members: [], round1: [], round2: [], round3: [], synthesis_provider: "anthropic" }
+  })
+};
 
 /** Gyldige, syntetiske verdier for verktøyets påkrevde felt (gatewayen validerer argumentene mot skjemaet). */
 function argsFor(schema: Record<string, unknown> | undefined): Record<string, unknown> {
@@ -129,7 +151,7 @@ function argsFor(schema: Record<string, unknown> | undefined): Record<string, un
 }
 
 /** Én økt gjennom den ekte motoren. `paid: false` = bare lokal og gratis sky; `rejectTools` = den lokale modellen avviser verktøy. */
-function chat(session: string, opts: { guard?: boolean; paid?: boolean; rejectTools?: boolean } = {}) {
+function chat(session: string, opts: ChatOptions = {}) {
   const calls: Call[] = [];
   const executed: string[] = [];
   const failing = new Set<string>();
@@ -141,6 +163,8 @@ function chat(session: string, opts: { guard?: boolean; paid?: boolean; rejectTo
   const usage = { input_tokens: 1, output_tokens: 1 };
   const next = (provider: string, model: string, req: ModelRequest): ModelResult => {
     calls.push({ provider, system: String(req.system ?? ""), messages: req.messages.map((m) => ({ role: m.role, content: String(m.content) })) });
+    if (plan.failProvider === provider) throw new ProviderError(provider, "timeout", "syntetisk tidsavbrudd");
+    if (plan.failAfterTool && (req.tool_exchanges ?? []).length > 0) throw new ProviderError(provider, "server", "syntetisk feil");
     if (opts.rejectTools && provider === "gemma_local" && req.tools && req.tools.length > 0) throw new ProviderError(provider, "bad_request", "does not support tools");
     const wanted = plan.tool ? nameOf(plan.tool) : undefined;
     const offered = wanted ? req.tools?.find((t) => t.name === wanted) : undefined;
@@ -149,8 +173,15 @@ function chat(session: string, opts: { guard?: boolean; paid?: boolean; rejectTo
     }
     return { text: plan.reply ?? "ok", provider, model, usage, latency_ms: 1 } as unknown as ModelResult;
   };
+  // Et modellkall kan holdes igjen (`hold`), så en annen tur kan skje mens dette pågår.
+  const held = new Map<string, { arrived: () => void; released: Promise<void> }>();
+  const serve = async (name: string, model: string, req: ModelRequest): Promise<ModelResult> => {
+    const gate = held.get(lastUserText(req));
+    if (gate) { gate.arrived(); await gate.released; }
+    return next(name, model, req);
+  };
   const adapter = (name: string, model: string, up: () => boolean): ModelProviderAdapter =>
-    ({ name, model, available: up, complete: async (r: ModelRequest) => next(name, model, r), stream: async (r: ModelRequest) => next(name, model, r) }) as unknown as ModelProviderAdapter;
+    ({ name, model, available: up, complete: async (r: ModelRequest) => serve(name, model, r), stream: async (r: ModelRequest) => serve(name, model, r) }) as unknown as ModelProviderAdapter;
   const gateway = new ModelGateway({
     pool: fakeCostPool(), trace: new MemoryTraceSink(),
     providers: [adapter("gemma_local", "gemma-local", () => local.up), adapter(FREE, "gemma-4-26b-a4b-it", () => true), ...(paid ? [adapter("anthropic", ROUTE.model, () => true)] : [])]
@@ -161,12 +192,24 @@ function chat(session: string, opts: { guard?: boolean; paid?: boolean; rejectTo
       const key = `${req.tool_id}.${req.action}`;
       if (failing.has(key)) return { ok: false as const, reason: "connector_unavailable" };
       executed.push(key);
-      return { ok: true as const, data: { items: [{ name: "oppføring" }] }, output_trust: trustOf.get(key) ?? "untrusted", deduplicated: false };
+      return { ok: true as const, data: opts.outputs?.get(key) ?? { items: [{ name: "oppføring" }] }, output_trust: trustOf.get(key) ?? "untrusted", deduplicated: false };
     }
   } as unknown as ToolGateway;
+  const store = new MessageStore(app);
+  if (opts.markFails) store.markTurnRestricted = async () => false;
+  const job = opts.job;
+  const report = (text: string) => ({ run: async () => (opts.unreadableReports ? null : text) });
   const engine = new ConversationEngine({
-    messages: new MessageStore(app), context: new ContextBuilder(app), gateway,
-    tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
+    messages: store, context: new ContextBuilder(app), gateway,
+    tasks: {
+      create: async () => ({ ok: true, value: { task_id: "t-2" } }),
+      cancel: async () => ({ ok: true, value: { cancelled: true, outcome: "cancelled" } }),
+      get: async (_i: unknown, id: string) => ({ ok: true, value: { task_id: id, status: "completed", ...(job?.result ? { result: job.result } : {}) } })
+    } as unknown as TaskService,
+    selfDiagnosis: report("Selvdiagnose, merke-1652."), sloReport: report("Tjenestemål, merke-1653."), evolutionReport: report("Evolusjon, merke-1654."), valueReport: report("Bruk, merke-1655."),
+    worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
+    ...(job ? { jobOrigin: { isRestricted: async () => job.restricted } } : {}),
+    ...(opts.council ? { council: councilStub } : {}),
     ...(paid ? { toolTurnRoute: ROUTE } : {}),
     newConversationAllowed: () => true,
     costReport: { run: async () => "Rapport klar, merke-1626." },
@@ -189,6 +232,15 @@ function chat(session: string, opts: { guard?: boolean; paid?: boolean; rejectTo
   } as never);
   return {
     local, calls, executed, failing, ingests, delegations,
+    /** Holder modellkallet for denne meldingen til `release()`; `reached` er løst når kallet er kommet dit. */
+    hold(text: string): { reached: Promise<void>; release: () => void } {
+      let arrived!: () => void;
+      let release!: () => void;
+      const reached = new Promise<void>((resolve) => { arrived = resolve; });
+      const released = new Promise<void>((resolve) => { release = resolve; });
+      held.set(text, { arrived, released });
+      return { reached, release };
+    },
     async say(text: string, ask: Ask = {}): Promise<{ reply: string; routed: string; calls: Call[] }> {
       plan = ask;
       const from = calls.length;
@@ -556,6 +608,196 @@ describe("B: andre kanaler får ikke med begrensede meldinger fra eierflatene", 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// B. Spørsmålet i en begrenset tur
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const userMarks = async (session: string): Promise<Array<{ content: string; turn_restricted: boolean }>> =>
+  (await admin.query("SELECT content, turn_restricted FROM messages WHERE session_id = $1 AND role = 'user' ORDER BY created_at, message_id", [session])).rows as Array<{ content: string; turn_restricted: boolean }>;
+const BY_CONTEXT = `${MEMORY_ASK}: hva vet du?`;
+
+describe("B: spørsmålet i en begrenset tur holdes unna andre kanaler", () => {
+  it.each([false, true])("tur uten svar: konteksten og minneuttrekket (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard });
+      await expect(s.say(`${MEMORY_ASK}: hva står i kalenderen i morgen?`, { tool: "calendar.list_events", failAfterTool: true })).rejects.toThrow();
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user"]);
+      expect((await userMarks(session)).map((r) => r.turn_restricted)).toEqual([true]);
+      const turn = await s.say("takk", { channel: "voice" });
+      expect(seen(turn.calls)).not.toContain(MEMORY_ASK);
+      expect(turn.calls[0]!.system).toContain(NOTE);
+      await vi.waitFor(() => expect(s.ingests.some((i) => i.text === "takk")).toBe(true));
+      expect(JSON.stringify(s.ingests.find((i) => i.text === "takk")!.opts.recent_turns ?? [])).not.toContain(MEMORY_ASK);
+    });
+  });
+
+  it.each([false, true])("samtidig tur på en annen kanal (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const s = chat(await newSession(), { guard });
+      const gate = s.hold(BY_CONTEXT);
+      const web = s.say(BY_CONTEXT);
+      await gate.reached;
+      const turn = await s.say("takk", { channel: "voice" });
+      gate.release();
+      await web;
+      expect(seen(turn.calls)).not.toContain(MEMORY_ASK);
+      expect(turn.calls[0]!.system).toContain(NOTE);
+    });
+  });
+
+  it.each([false, true])("jobblevering mellom spørsmål og svar (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard });
+      const gate = s.hold(BY_CONTEXT);
+      const web = s.say(BY_CONTEXT, { reply: "Her er merke-1631." });
+      await gate.reached;
+      await deliver(session, "Rapporten er klar, merke-1632.");
+      gate.release();
+      await web;
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user", "assistant", "assistant"]);
+      const turn = await s.say("takk", { channel: "voice" });
+      expect(seen(turn.calls)).not.toContain(MEMORY_ASK);
+      expect(seen(turn.calls)).not.toContain("merke-1631");
+    });
+  });
+});
+
+/** Alle stedene en tur blir begrenset. `ask` er turens melding, `setup` det som må ligge i samtalen først. */
+const RESTRICTION_PLACES: ReadonlyArray<readonly [string, { ask: string; turn?: Ask; options?: ChatOptions; setup?: (s: Chat) => Promise<void>; rejects?: boolean }]> = [
+  ["rutingen (minnetreff)", { ask: BY_CONTEXT }],
+  ["rutingen (egne ord)", { ask: "jeg har fått diagnosen migrene" }],
+  ["hurtigkommando", { ask: "run-rate" }],
+  ["bakgrunnsjobb", { ask: `${MEMORY_ASK}: oppsummer uka i bakgrunnen` }],
+  ["minnetreff lest av lokal modell", { ask: "søk i minnet etter hytta", turn: { tool: "memory.search" }, options: { outputs: new Map([["memory.search", [{ space: "personal", sensitivity: "special", subject: "x", content: "y" }]]]) } }],
+  ["begrenset jobb lest av lokal modell", { ask: "hva er status på jobben?", turn: { tool: "tasks.get_task_status" }, options: { paid: false, outputs: new Map([["tasks.get_task_status", { job: { task_id: "t-1", status: "completed", restricted: true } }]]) } }],
+  ["jobbstatus-kommandoen", { ask: "jobbstatus t-1", options: { job: { restricted: true, result: { sammendrag: "merke-1633" } } } }],
+  ["rådet uten oppsett", { ask: "bruk AI-rådet: jeg har fått diagnosen migrene, hva bør jeg gjøre?" }],
+  ["rådet", { ask: "bruk AI-rådet: jeg har fått diagnosen migrene, hva bør jeg gjøre?", options: { council: true } }],
+  ["reserven etter en skyvariant", { ask: "vis selskapene", turn: { tool: "business.find_companies", failProvider: "anthropic" }, setup: async (s) => { await s.say("jeg har fått diagnosen migrene", { reply: "Notert." }); } }]
+];
+
+describe("B: brukerraden merkes på hvert sted en tur blir begrenset, uansett vakt", () => {
+  it.each(RESTRICTION_PLACES.flatMap(([name, c]) => [[name, false, c] as const, [name, true, c] as const]))("%s (vakt %s)", async (_name, guard, c) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { ...c.options, guard });
+      await c.setup?.(s);
+      await s.say(c.ask, { ...c.turn });
+      expect((await userMarks(session)).at(-1)).toEqual({ content: c.ask, turn_restricted: true });
+    });
+  });
+
+  it.each([false, true])("en vanlig tur og en trygg skyvariant merker ikke brukerraden (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard });
+      await s.say("hei på deg");
+      await s.say("jeg har fått diagnosen migrene", { reply: "Notert." });
+      const turn = await s.say("vis selskapene", { tool: "business.find_companies" });
+      expect(providersOf(turn.calls)).toEqual(["anthropic"]);
+      expect((await userMarks(session)).map((r) => r.turn_restricted)).toEqual([false, true, false]);
+    });
+  });
+
+  it.each([false, true])("kan raden ikke merkes, stopper turen før noe modellkall eller jobb (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const s = chat(await newSession(), { guard, markFails: true });
+      await expect(s.say(BY_CONTEXT)).rejects.toThrow("restricted_marking_failed");
+      expect(s.calls).toEqual([]);
+      await expect(s.say(`${MEMORY_ASK}: oppsummer uka i bakgrunnen`)).rejects.toThrow("restricted_marking_failed");
+      expect(s.delegations).toEqual([]);
+    });
+  });
+});
+
+describe("B: et svar gitt med en begrenset melding i konteksten merkes også (kun lagring)", () => {
+  const stored = async (session: string, piece: string): Promise<Array<{ turn_restricted: boolean; restricted: boolean }>> =>
+    (await admin.query("SELECT turn_restricted, restricted FROM messages WHERE session_id = $1 AND role = 'assistant' AND content LIKE $2", [session, `%${piece}%`])).rows as Array<{ turn_restricted: boolean; restricted: boolean }>;
+
+  it.each([["web", false], ["web", true], ["voice", false], ["voice", true]] as const)("fra %s (vakt %s): svaret vises ikke på andre kanaler, og rutingen er uendret", async (channel, guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard });
+      await s.say(BY_CONTEXT, { reply: "Her er merke-1640.", channel });
+      // Uten vakten rutes turen som før (kun lagringen endres; uten lokal modell går småprat fortsatt til gratis sky). Med vakten låser den merkede historikken turen lokalt, også som før.
+      s.local.up = guard;
+      const next = await s.say("takk", { reply: "Som sagt: merke-1641.", channel });
+      s.local.up = true;
+      expect(seen(next.calls)).toContain("merke-1640");
+      expect(providersOf(next.calls)).toEqual(guard ? ["gemma_local"] : [FREE]);
+      const [row] = await stored(session, "merke-1641");
+      expect(row!.turn_restricted || row!.restricted).toBe(true);
+      // Skyv den første turen ut av det nylige vinduet, så det ikke er halen som skjuler svaret.
+      await s.say("ok", { channel });
+      await s.say("fint", { channel });
+      const other = await s.say("takk", { channel: "telegram" });
+      expect(seen(other.calls)).not.toMatch(/merke-164[01]/);
+    });
+  });
+
+  it("etter «ny samtale» merkes ingenting videre", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      await s.say(BY_CONTEXT, { reply: "Her er merke-1642." });
+      await s.say("ny samtale");
+      await s.say("takk", { reply: "Vær så god, merke-1643." });
+      expect(await stored(session, "merke-1643")).toEqual([{ turn_restricted: false, restricted: false }]);
+    });
+  });
+});
+
+describe("A: kvitteringer og hurtigkommandoer", () => {
+  it("kvitteringen for et minneforslag hever ikke nivået", async () => {
+    await quiet(async () => {
+      const s = chat(await newSession());
+      await connectorTurn(s, ["memory.propose", "husk at jeg liker grønn te"], "merke-1650");
+      s.local.up = false;
+      expect(providersOf((await s.say("takk")).calls)).toEqual([FREE]);
+    });
+  });
+
+  /** Hver hurtigintensjon: meldingen, og om svaret gjengir data fra en tjeneste. En ny intensjon kompilerer ikke før den står her. */
+  const FAST: Readonly<Record<FastIntent["kind"], readonly [string, boolean]>> = {
+    system_status: ["status", true], self_diagnosis: ["hva er galt med deg", true], slo_report: ["hvor bra yter du", true], evolution_report: ["hvordan utvikler du deg", true],
+    cost_report: ["run-rate", true], value_report: ["min bruk", true], task_status: ["jobbstatus t-1", true], delegate_background: ["oppsummer uka i bakgrunnen", false],
+    create_task: ["opprett jobb: lag en liste", false], cancel_task: ["avbryt jobb t-1", false], help: ["hjelp", false], new_conversation: ["ny samtale", false], home_light: ["skru på lyset", false]
+  };
+  const job = { restricted: false, result: { sammendrag: "merke-1651" } };
+
+  it.each(Object.entries(FAST))("%s: svaret merkes som tjenestedata bare når det gjengir noe slikt", async (_kind, [text, data]) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { job });
+      await s.say(text);
+      const rows = (await admin.query("SELECT connector_data FROM messages WHERE session_id = $1 AND role = 'assistant'", [session])).rows as Array<{ connector_data: boolean }>;
+      expect(rows).toEqual([{ connector_data: data }]);
+    });
+  });
+
+  it("en jobbstatus uten resultat, og en rapport som ikke kan leses, merkes ikke", async () => {
+    await quiet(async () => {
+      for (const [text, options] of [["jobbstatus t-1", { job: { restricted: false } }], ["hva er galt med deg", { unreadableReports: true }]] as const) {
+        const session = await newSession();
+        await chat(session, options).say(text);
+        const rows = (await admin.query("SELECT connector_data FROM messages WHERE session_id = $1 AND role = 'assistant'", [session])).rows;
+        expect(rows, text).toEqual([{ connector_data: false }]);
+      }
+    });
+  });
+
+  it("småprat etter en selvdiagnose går aldri til gratis skymodell", async () => {
+    await quiet(async () => {
+      const s = chat(await newSession());
+      expect((await s.say("hva er galt med deg")).reply).toContain("merke-1652");
+      s.local.up = false;
+      const turn = await s.say("takk");
+      expect(providersOf(turn.calls)).toEqual(["anthropic"]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Lagring (migrasjon 315)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 describe("lagring: kanal og nivåmerker settes kun ved innsetting", () => {
@@ -579,9 +821,32 @@ describe("lagring: kanal og nivåmerker settes kun ved innsetting", () => {
     expect(history.map((m) => [m.channel, m.connector_data, m.turn_restricted])).toEqual([[null, false, false], ["voice", false, false], ["telegram", true, true], [null, false, false]]);
   });
 
-  it("app-rollen kan ikke endre kolonnene etter innsetting", async () => {
-    for (const column of ["channel = NULL", "connector_data = false", "turn_restricted = false"]) {
+  it("app-rollen kan ikke endre kanalen eller tjenestemerket etter innsetting", async () => {
+    for (const column of ["channel = NULL", "connector_data = false"]) {
       await expect(app.query(`UPDATE messages SET ${column} WHERE session_id = 's-16-finnes-ikke'`), column).rejects.toThrow(/permission denied/);
     }
+  });
+
+  it("markTurnRestricted merker kun egen tenant og sesjon, én gang, og revisjonen bærer bare meldings-id-en", async () => {
+    const session = await newSession();
+    const other = await newSession();
+    const store = new MessageStore(app);
+    const id = await store.save(identityOf(session, "web"), "user", "innhold");
+    expect(await store.markTurnRestricted(identityOf(other, "web"), id)).toBe(false);
+    expect(await store.markTurnRestricted(identityOf(session, "web"), "msg-finnes-ikke")).toBe(false);
+    expect(await store.markTurnRestricted(identityOf(session, "web"), id)).toBe(true);
+    expect(await store.markTurnRestricted(identityOf(session, "web"), id)).toBe(true);
+    const marks = (await admin.query("SELECT payload FROM audit_events WHERE type = 'message.turn_restricted_marked' AND session_id = $1", [session])).rows as Array<{ payload: unknown }>;
+    expect(marks.map((r) => r.payload)).toEqual([{ message_id: id }]);
+    expect((await admin.query("SELECT turn_restricted, restricted FROM messages WHERE message_id = $1", [id])).rows).toEqual([{ turn_restricted: true, restricted: false }]);
+  });
+
+  it("merket er enveis: verken app-rollen eller en superbruker kan fjerne det", async () => {
+    const session = await newSession();
+    const id = await new MessageStore(app).save(identityOf(session, "web"), "assistant", "svar", { turnRestricted: true });
+    const clear = "UPDATE messages SET turn_restricted = false WHERE message_id = $1";
+    await expect(admin.query(clear, [id])).rejects.toThrow(/messages_turn_restricted_monotonic/);
+    await expect(withTenantTransaction(app, T, (c) => c.query(clear, [id]))).rejects.toThrow(/messages_turn_restricted_monotonic/);
+    expect((await admin.query("SELECT turn_restricted FROM messages WHERE message_id = $1", [id])).rows).toEqual([{ turn_restricted: true }]);
   });
 });

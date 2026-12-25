@@ -122,7 +122,9 @@ export function buildEngine(opts: BuildOptions): Built {
       // Som `MessageStore` (WP-SECFIX16): kanalen lagres kun for andre kanaler enn eierflatene.
       store.push({ role, content, ...(OWNER_STEP_UP_CHANNELS.has(id.channel) ? {} : { channel: id.channel }) });
       if (opts.afterUserSave !== undefined && role === "user") store.push({ role: "assistant", content: opts.afterUserSave });
+      return `u${store.length}`;
     },
+    markTurnRestricted: async () => true,
     history: async (_id: IdentityContext, limit = 20) => { if (opts.historyThrows) throw new Error("db nede"); return rows(limit); }
   } as unknown as MessageStore;
   const context = { build: async () => ({ history: rows(20), open_tasks: [] }) } as unknown as ContextBuilder;

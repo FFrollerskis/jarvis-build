@@ -101,7 +101,8 @@ describe("A: executive.get_value_report er ren lesing på chat-flaten - og ingen
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 describe("B: hurtigbanen «hva har du hjulpet meg med» går via Tool Gateway-verktøyet og aldri via modellen", () => {
-  const fakePool = (): pg.Pool => ({ connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release: () => undefined }) }) as unknown as pg.Pool;
+  // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+  const fakePool = (): pg.Pool => ({ connect: async () => ({ query: async (sql: string) => ({ rows: [], rowCount: typeof sql === "string" && sql.includes("SET turn_restricted") ? 1 : 0 }), release: () => undefined }) }) as unknown as pg.Pool;
   const identity: IdentityContext = { person_id: "p1", tenant_id: "t1", memory_space_id: "personal", session_id: "s1", device_id: "d1", channel: "web", auth_strength: "active" };
 
   function engine(valueReport: { run(identity: IdentityContext): Promise<string | null> } | undefined): { engine: ConversationEngine; modelCalls: string[]; trace: MemoryTraceSink } {
