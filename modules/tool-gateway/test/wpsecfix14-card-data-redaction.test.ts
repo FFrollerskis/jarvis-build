@@ -53,4 +53,22 @@ describe("utløp og sikkerhetskode i fritekst fra leverandøren", () => {
     const text = "Ordre 987 ble sendt 2026-12-24 kl 15:32 for 500 kr";
     expect(redact(text)).toBe(text);
   });
+
+  it.each<[string, string]>([
+    ["2026-12-24 ", ""],
+    ["24-12-2026 ", " 1230 1500"],
+    ["ordre 12345678 ", ` ${SLASH} ${CVV}`],
+    ["tlf +47 91 23 45 67 ", ` ${SLASH}`],
+    ["0047 9123 4567 ", " 1500"],
+    ["1042 ", " 1230 1500 2000"]
+  ])("nummer på en linje med andre tall, linje %#", (before, after) => {
+    for (const card of [VISA, `${VISA.replaceAll(" ", "").slice(0, 8)} ${VISA.replaceAll(" ", "").slice(8)}`]) {
+      const out = redact(`${before}${card}${after}`);
+      const left = out.replace(/\D/g, "");
+      expect(left, out).not.toContain(card.replace(/\D/g, "").slice(0, 8));
+      expect(left, out).not.toContain(card.replace(/\D/g, "").slice(-8));
+      expect(out, out).not.toContain(CVV);
+      expect(out, out).not.toContain(SLASH);
+    }
+  });
 });

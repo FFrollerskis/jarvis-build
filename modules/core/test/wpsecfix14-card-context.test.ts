@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { scanForSecrets } from "../src/services/secret-scan.ts";
+import { redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
 
 /**
  * WP-SECFIX14: kortnumre redigeres også når det står andre tall foran eller bak, og når gruppene står etter et navn. Testnumrene består Luhn og er satt sammen ved kjøring (ingen ekte kort).
@@ -214,6 +214,74 @@ describe("lange rekker med tall", () => {
     const r = scanForSecrets(text);
     expect(r.findings.map((f) => f.kind), text).toContain("card_number");
     expectGone(r.text, VISA, text);
+  });
+});
+
+describe("kortnummer på linjer med andre tall", () => {
+  const solid = VISA.replaceAll(" ", "");
+  const group = (...sizes: number[]): string => {
+    let at = 0;
+    return sizes.map((size) => solid.slice(at, (at += size))).join(" ");
+  };
+  const SHAPES: readonly string[] = [VISA, CARDS[3]![1], group(8, 8), group(4, 4, 8), group(4, 12)];
+  const CODE = "987";
+  const EXPIRY = ["12", "27"].join("/");
+  /** [foran, bak, det i tillegg til nummeret som ikke skal stå igjen] */
+  const LINES: ReadonlyArray<[string, string, readonly string[]]> = [
+    ["2026-12-24 ", "", []],
+    ["24-12-2026 ", " 1230 1500", []],
+    ["2026-12-24 10 ", ` ${EXPIRY} ${CODE}`, [EXPIRY, CODE]],
+    ["ordre 12345678 ", ` ${EXPIRY} ${CODE}`, [EXPIRY, CODE]],
+    ["ref 1234567 ", " takk", []],
+    ["tlf +47 91 23 45 67 ", ` ${EXPIRY}`, [EXPIRY]],
+    ["ring 912 34 567 ", "", []],
+    ["0047 9123 4567 ", " 1500", []],
+    ["1234 5678 ", ` 12 27 ${CODE}`, [CODE]],
+    ["1042 ", " 1230 1500 2000", []],
+    ["3 ", ` 1230 1500 2000 ${CODE}`, []],
+    ["24.12.2026 ", " 1230 1500 2000", []],
+    ["0047 9123 4567 ", " 2026-12-24", []],
+    ["linje 4 7 24-12-2026 ", " 1230 1500", []],
+    ["1001 1002 1003 1004 ", " 1500", []],
+    ["1001 1002 1003 1004 1005 1006 ", "", []],
+    ["24.12.2026 ", " 1230 1500 2000 1001 1002", []],
+    ["101 1001 1002 1003 ", " 1500", []]
+  ];
+  const sinks = (text: string): string[] => [scanForSecrets(text).text, redactForLog(text), redactLogText(text), JSON.stringify(scanStructuredForSecrets({ linje: text }).value)];
+
+  it.each(LINES)("linje %#", (before, after, rest) => {
+    for (const card of SHAPES) {
+      const text = `${before}${card}${after}`;
+      expect(scanForSecrets(text).findings.map((f) => f.kind), text).toContain("card_number");
+      for (const out of sinks(text)) {
+        expectGone(out, card, text);
+        for (const part of rest) expect(out, text).not.toContain(part);
+      }
+    }
+  });
+
+  it("to kort etter hverandre med tall rundt", () => {
+    for (const before of ["", "2026-12-24 ", "ordre 12345678 "]) {
+      for (const [after, gone] of [[" 1230 1500", "1500"], [` 1230 ${CODE}`, CODE]] as const) {
+        const text = `${before}${VISA} ${VISA}${after}`;
+        for (const out of sinks(text)) {
+          expectGone(out, VISA, text);
+          if (before === "ordre 12345678 ") expect(out, text).not.toContain(gone);
+        }
+      }
+    }
+  });
+
+  it("andre grupperinger enn fire og fire midt i en lang rekke", () => {
+    for (const card of [group(8, 8), group(4, 4, 8), group(4, 12), CARDS[3]![1]]) {
+      const text = `0047 9123 4567 ${card} 1230 1500 2000`;
+      for (const out of sinks(text)) expectGone(out, card, text);
+    }
+  });
+
+  it("en portliste med små tall mellom de store står uendret", () => {
+    const text = "for port in 22 53 80 111 139 443 25 3306 4001 5000 5001 5432 8080 9999; do";
+    expect(scanForSecrets(text).text).toBe(text);
   });
 });
 

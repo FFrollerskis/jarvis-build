@@ -859,10 +859,15 @@ const CARD_CONTEXT = /kort|card|pan\b|visa|master ?card|amex|diners|passord|pass
 const ROW_LEAD_DIGITS = 6;
 const ROW_TAIL_DIGITS = 10;
 const ROW_TAIL_GROUPS = 3;
+/** Så mange andre tall må stå i rekken før et utsnitt av den regnes som en del av en liste. */
+const LIST_MIN_OUTSIDE = 6;
+
+/** Grupperinger utover `CARD_WRITTEN` som et kort også kan skrives i (8-8, 4-12, 4-4-8, 6-10, 6-13, 10-6, 4-6-6). */
+const CARD_GROUPED = /^(?:\d{8}[ -]\d{8}|\d{4}[ -]\d{12}|\d{4}[ -]\d{4}[ -]\d{8}|\d{6}[ -](?:\d{10}|\d{13})|\d{10}[ -]\d{6}|\d{4}[ -]\d{6}[ -]\d{6})$/;
 
 /**
- * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset: rekken starter med kortet, er ett kort med tall ved siden av, eller har kort-, navn- eller
- * PIN-kontekst foran. Ellers er det en liste med tall (porter, beløp, nummer), og da regnes ikke hvert utsnitt som et kort. Lineær: én gjennomgang over løpene, konteksten leses høyst en gang per rekke.
+ * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset. Ved tvil tas det: rekken starter med kortet eller det står rett etter et annet, eller det er
+ * skrevet slik et kort skrives (unntatt et utsnitt inne i en lang liste med firesifrede tall, som ikke kan skilles fra et kort). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Lineær: høyst noen titalls tegn per prøve.
  */
 function rowFilter(text: string, starts: readonly number[], ends: readonly number[]): (i: number, j: number) => boolean {
   const count = starts.length;
@@ -887,8 +892,27 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
     from = to + 1;
   }
   const context = new Map<number, boolean>();
-  return (i, j) => {
-    if (before[i] === 0) return true;
+  const accepted = new Uint8Array(count);
+  const size = (k: number): number => (ends[k] as number) - (starts[k] as number);
+  /** Et årstall ved et ett- eller tosifret tall (`24.12.2026`, `24-12-2026`, `2026-12-24`) er del av en dato, ikke et ledd i en tallrekke. */
+  const dateYear = (k: number): boolean => (text.startsWith("19", starts[k]) || text.startsWith("20", starts[k])) && (size(k - 1) <= 2 || size(k + 1) <= 2);
+  /** Antall firesifrede løp på rad (høyst to) fra `from` i retning `step`, innen rekken `row`. */
+  const fours = (from: number, step: number, row: number): number => {
+    let n = 0;
+    for (let k = from; n < 2 && first[k] === row && size(k) === 4 && !dateYear(k); k += step) n += 1;
+    return n;
+  };
+  /** Bare firesifrede grupper i en lang rekke, med minst tre firesifrede tall til sammen på sidene (høyst to telles på hver, så det står noe på begge). */
+  const listSlice = (i: number, j: number): boolean => {
+    const row = first[i] as number;
+    if ((last[i] as number) - row - (j - i) < LIST_MIN_OUTSIDE) return false;
+    for (let k = i; k <= j; k += 1) if (size(k) !== 4) return false;
+    return fours(i - 1, -1, row) + fours(j + 1, 1, row) >= 3;
+  };
+  const fits = (i: number, j: number): boolean => {
+    if (before[i] === 0 || accepted[i - 1] === 1) return true;
+    const candidate = text.slice(starts[i] as number, ends[j] as number);
+    if ((CARD_WRITTEN.test(candidate) || CARD_GROUPED.test(candidate)) && !listSlice(i, j)) return true;
     const tail = (total[i] as number) - (before[j] as number) - ((ends[j] as number) - (starts[j] as number));
     if ((before[i] as number) <= ROW_LEAD_DIGITS && tail <= ROW_TAIL_DIGITS && (last[i] as number) - j <= ROW_TAIL_GROUPS) return true;
     const head = first[i] as number;
@@ -899,6 +923,11 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
       context.set(head, found);
     }
     return found;
+  };
+  return (i, j) => {
+    const ok = fits(i, j);
+    if (ok) accepted[j] = 1;
+    return ok;
   };
 }
 
