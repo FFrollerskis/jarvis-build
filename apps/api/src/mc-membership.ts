@@ -1,11 +1,11 @@
 import type pg from "pg";
-import { ExternalTenantInOwnerTenantsError, membershipV2Enabled } from "@jarvis/contracts";
+import { ExternalTenantInOwnerTenantsError, MC_MEMBERSHIP_V2_SWITCH, assertGuardSwitches, membershipV2Enabled } from "@jarvis/contracts";
 import {
   assertOwnerTenantsNotExternal, createOrgWriteGate, findBusinessTenantsWithoutOrgProfile, setBusinessTenantCatalogFilter, type IdentityServiceOptions, type OrgWriteGate
 } from "@jarvis/core";
 
 /**
- * WP-MC2 (HF3 MC-2, OS6/OS10/PC-2): oppstarten av organisasjonsmodellen i api- OG worker-prosessen, KUN med `JARVIS_MC_MEMBERSHIP_V2=true` (eksakt; alt annet er AV).
+ * WP-MC2 (HF3 MC-2, OS6/OS10/PC-2): oppstarten av organisasjonsmodellen i api- OG worker-prosessen, KUN med `JARVIS_MC_MEMBERSHIP_V2=true` (eksakt; `false`, tom og usatt er AV; alt annet stopper oppstarten, WP-SECFIX8).
  *
  * AV: ingenting skjer - ingen databaselesing, ingen endring, og alle tre delene under er tomme objekter (som spres inn i `IdentityService`/`ToolGateway`/`ApiDeps` uten effekt), så prosessen er identisk med main.
  * ADVARSEL (AV = main): med flagget AV kjøres INGEN vakt mot en ekstern tenant i `owner_tenants`. Å slå flagget AV for å rulle tilbake fjerner vakten (docs/runbooks/WPMC2_ORG_SCHEMA.md §10); fjern da eksterne tenanter fra `JARVIS_OWNER_EXTRA_TENANTS`.
@@ -38,7 +38,10 @@ export interface McMembershipStartupArgs {
 
 /** Kaster ved et brudd på vakten eller en databasefeil (kalleren avgjør hva det betyr; `mcMembershipV2OrExit` stopper prosessen). Uten flagget leses ingenting. */
 export async function startMcMembershipV2(args: McMembershipStartupArgs): Promise<McMembershipRuntime> {
-  if (!membershipV2Enabled(args.env ?? process.env)) return MC_MEMBERSHIP_OFF;
+  const env = args.env ?? process.env;
+  // WP-SECFIX8: en skrivefeil i flagget stopper oppstarten (vakten mot eksterne tenanter skal ikke forsvinne stille).
+  assertGuardSwitches(env, [MC_MEMBERSHIP_V2_SWITCH]);
+  if (!membershipV2Enabled(env)) return MC_MEMBERSHIP_OFF;
   await assertOwnerTenantsNotExternal(args.pool, args.ownerTenants);
   const missing = await findBusinessTenantsWithoutOrgProfile(args.pool);
   const log = args.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));

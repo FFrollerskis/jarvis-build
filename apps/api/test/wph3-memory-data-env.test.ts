@@ -72,10 +72,10 @@ describe("main.ts: tjenesten og koblingen bygges KUN under flagget, og AV er ide
     expect(MAIN).toContain('import { ErasureService } from "@jarvis/erasure";');
   });
 
-  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:`, predikatet brukes ellers bare av jobblesingen og «ny samtale», og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
+  it("H3 la IKKE til en ny eier-port i main.ts: fortsatt nøyaktig to `ownerGate:`, predikatet brukes ellers bare av jobblesingen, «ny samtale» og kostbeløp til eieren, og ingen egen eier- eller step-up-sammenligning i de nye filene", () => {
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
-    // WP-SECFIX6 (R10) og WP-SECFIX5b: de to andre bruksstedene er `TaskService`-lesingen (`mayReadAllTasks`) og kontekstgrensens `newConversationAllowed` (låst av `e1-review-m3-owner-gate.test.ts`); ingen av dem er en port for minnerutene.
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
+    // WP-SECFIX6 (R10), WP-SECFIX5b og WP-VIS1: de andre bruksstedene er `TaskService`-lesingen (`mayReadAllTasks`), kontekstgrensens `newConversationAllowed` (låst av `e1-review-m3-owner-gate.test.ts`) og `isCostOwner`; ingen av dem er en port for minnerutene.
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(5);
     expect(MAIN.match(/newConversationAllowed: ownerPredicate\(ownerAuthority\),/g)).toHaveLength(1);
     for (const [name, source] of [["memory-data-routes.ts", ROUTES], ["memory-data.ts", SERVICE]] as const) {
       expect(source, name).not.toMatch(/ownerPredicate|resolveAuthorityMode|"SOVEREIGN"|owner_person_id|ownerGate/);

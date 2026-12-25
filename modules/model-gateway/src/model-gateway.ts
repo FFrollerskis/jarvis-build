@@ -24,6 +24,7 @@ import { classifyCompletionOutcome, computeAdaptiveRetryMaxTokens, type Completi
 import { CapabilityRegistry, type ModelCapability } from "./capability-registry.ts";
 import { ProviderHealthTracker, type ProviderHealthDetail, type ProviderHealthDetails, type ProviderHealthState } from "./provider-health.ts";
 import { AiRouter, LocalModelUnavailableError, NoEligibleProviderError, PaidModelsDisabledError, type RouteInput, type RoutePlan } from "./router.ts";
+import { maxSensitivity } from "./content-sensitivity.ts";
 import { meshToolsVerifiedFromEnv } from "./mesh-verification.ts";
 import { assertExplicitPricing, costOre as computeCostOre, DEFAULT_PRICING, type PricingTable } from "./pricing.ts";
 import { modelCatalogFromEnv, type CatalogModel, type ModelTier } from "./model-catalog.ts";
@@ -88,18 +89,28 @@ function resolveTimeoutMs(requested: number | undefined): number | undefined {
   return requested;
 }
 
-/** Tydelig, maskinlesbar feil når budsjettet stopper kall (akseptanse 5). */
+/** Teksten for et budsjettstopp. `amount` (« (123 kr)», eller tom) er eierens månedsforbruk og er derfor utelatt i selve feilmeldingen. */
+const budgetStopText = (level: "needs_approval" | "hard_blocked", amount: string): string =>
+  level === "hard_blocked"
+    ? `Månedsbudsjettet (hardgrense) er brukt opp${amount}. Nye modellkall nektes til grensen heves med signert overstyring.`
+    : `Månedsforbruket${amount} krever aktiv godkjenning før flere modellkall.`;
+
+/**
+ * Tydelig, maskinlesbar feil når budsjettet stopper kall (akseptanse 5). WP-VIS1: meldingen har ALDRI beløpet (den havner i jobbers `tasks.last_error`, briefer og logger, som andre enn eieren kan lese);
+ * den som vet at mottakeren er eieren, bruker `messageWithAmount()`.
+ */
 export class BudgetExceededError extends Error {
   constructor(
     readonly level: "needs_approval" | "hard_blocked",
     readonly spent_ore: number
   ) {
-    super(
-      level === "hard_blocked"
-        ? `Månedsbudsjettet (hardgrense) er brukt opp (${(spent_ore / 100).toFixed(0)} kr). Nye modellkall nektes til grensen heves med signert overstyring.`
-        : `Månedsforbruket (${(spent_ore / 100).toFixed(0)} kr) krever aktiv godkjenning før flere modellkall.`
-    );
+    super(budgetStopText(level, ""));
     this.name = "BudgetExceededError";
+  }
+
+  /** Meldingen med månedsforbruket: KUN til eierens egen visning. */
+  messageWithAmount(): string {
+    return budgetStopText(this.level, ` (${(this.spent_ore / 100).toFixed(0)} kr)`);
   }
 }
 
@@ -256,6 +267,11 @@ export interface ToolLoopOptions {
    * (kun chatten bruker den), så øvrige verktøyløkker er uendret.
    */
   localStickiness?: boolean;
+  /**
+   * WP-SECFIX13: nivået løkken ikke får rute lavere enn fra og med neste runde (`undefined` = uendret). Leses før HVER runde, så en privat kilde lest i en runde hever nivået for de påfølgende modellkallene
+   * (blant annet krever en gratis, delt skymodell et uttrykkelig PUBLIC-nivå). Kan bare heve, aldri senke. Utelatt = uendret løkke.
+   */
+  sensitivityFloor?: () => DataSensitivity | undefined;
 }
 
 /** Minimal, deterministisk JSON-Schema-validering (§25): required + ukjente felter. */
@@ -1227,8 +1243,10 @@ export class ModelGateway {
         ...(withTools ? { tools: opts.tools } : {}),
         ...(exchanges.length > 0 ? { tool_exchanges: exchanges } : {})
       };
+      const floor = opts.sensitivityFloor?.();
       const roundInput: CompleteInput = {
         ...input,
+        ...(floor !== undefined ? { sensitivity: maxSensitivity(input.sensitivity, floor) } : {}),
         required_capabilities: [...(input.required_capabilities ?? []), "tool_calling"],
         request,
         ...(lockedToLocal ? this.localOnlyRouting(input) : {})

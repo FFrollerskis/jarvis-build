@@ -161,6 +161,8 @@ export function buildEngine(opts: BuildOptions): Built {
     messages, context, gateway,
     tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
     toolTurnRoute: opts.toolTurnRoute === undefined ? route : opts.toolTurnRoute,
+    // WP-VIS1: selen er eierens samtale (som i drift, der eier-predikatet avgjør om kostbeløp vises).
+    isOwnerIdentity: () => true,
     ...(opts.dayCap ? { toolTurnDayCap: opts.dayCap } : {}),
     ...(memory ? { memory } : {}),
     tools: {

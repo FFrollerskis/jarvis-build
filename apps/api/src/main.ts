@@ -9,8 +9,7 @@ import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
-import type { IdentityContext } from "@jarvis/contracts";
-import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { ownerBriefReader, ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustOrExit } from "./device-trust-wiring.ts";
@@ -185,7 +184,10 @@ import { createControlCenterRegistry, ownerPredicate, registerControlCenters } f
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
 import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
-import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
+import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
+import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { assertNoInvalidGuardModes } from "./guard-switches.ts";
+import { securityEventsGuardMode } from "./mc-security-events.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
@@ -197,7 +199,14 @@ import { executiveDrainTick, underBrake, underBrakeDaily } from "./kill-switch-b
 const port = envPort("JARVIS_API_PORT", 3010);
 
 async function buildDeps(): Promise<ApiDeps | undefined> {
+  // WP-SECFIX8 (H2): en skrivefeil i en boolsk vernebryter stopper oppstarten FØR noe annet (også helse-modus uten database).
+  assertRuntimeGuardSwitches(process.env);
+  // WP-SECFIX8 (H3): ÉN oppstartslinje med navn og effektiv modus for alle vernebrytere; det samme øyeblikksbildet går til eierens `/infra/status`.
+  const guardSwitches = effectiveGuardModes(process.env, "api", [securityEventsGuardMode(process.env)]);
+  console.log(JSON.stringify({ msg: "guard_switch_modes", process: "api", modes: guardSwitches }));
   if (!process.env["JARVIS_DB_PASSWORD"] && !process.env["JARVIS_DB_HOST"]) {
+    // Uten database kjører ingen av modus-leserne under: en rad lest som `invalid` stopper her i stedet.
+    assertNoInvalidGuardModes(guardSwitches);
     console.log(JSON.stringify({ msg: "ingen databasekonfig - starter i helse-modus" }));
     return undefined;
   }
@@ -267,6 +276,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
+  // WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i worker-main.ts. Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster HER og stopper oppstarten.
+  const classCWiring = createClassCWiring(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
   const toolLedgerConfig = parseLedgerReconcileConfig(process.env);
   // BO-09: Langfuse-sink når konfigurert (D-27), ellers JSONL - samme mesh-observability overalt.
@@ -392,6 +403,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   }), 30_000).unref();
   // Gjennomgang av PR #316 (M-2): ÉN eier-autoritetskonfigurasjon, delt av Policy Gateway og kontrollsentrene (eier-porten og Authority Center), så de aldri kan være uenige om hvem eieren er.
   const ownerAuthority: AuthorityConfig = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
+  // WP-VIS1: kostbeløp (budsjettstopp og dagstaksmerknad, i chat og jobber) vises kun eieren - samme predikat og authority som ellers.
+  const isCostOwner = ownerPredicate(ownerAuthority);
   // WP-K (D-471, JARVIS-053): varig policy-journal (AV som standard; `JARVIS_POLICY_AUDIT_SINK=db` skriver hver avgjørelse til `policy_decisions`). En sink-feil kan aldri endre en avgjørelse (telt og vist i
   // Autoritet-senteret); uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før (byte-identisk oppførsel).
   const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
@@ -527,8 +540,6 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const infisicalSecretProvider = new InfisicalSecretProvider();
   // WP-MC5b (K4): med enforce får leseren et EKSPLISITT, validert miljø i stedet for INFISICAL_ENV eller dev; AV og observe: no-op (miljøet er som før).
   vaultV2.bindLegacyProvider(infisicalSecretProvider);
-  // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling. Modus AV (standard) sender ingen option = gatewayen er identisk med main; samme kobling som i worker-main.ts.
-  const classCWiring = createClassCWiring(process.env);
   // Task #121 (D-214): hevet ut til en navngitt konstant (tidligere anonym
   // inline i ToolGateway-konstruktøren) - `SelfModificationService` sin
   // `resolveGitToken` gjenbruker DENNE SAMME kjeden (Infisical PRIMÆR,
@@ -561,7 +572,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...connections.gateway,
     ...classCWiring.options
   });
-  if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+  if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
   // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV).
   connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
   connections.start();
@@ -902,8 +913,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   };
   // D-416: chat og agenter er to løp - delegerte bakgrunnsjobber (kø), levering av resultat tilbake til samtalen (melding + Telegram).
   const chatJobs = new ChatJobs(pool, {
-    // WP-N1 (F-A2): en levering fra en jobb startet av en LÅST tur (`restricted_origin` i kontrakten) lagres begrenset - KUN med vakten på. Flagg AV (eller uten merket) = det opprinnelige TRE-argumentskallet (kolonnen settes aldri).
-    saveMessage: createDeliverySaver(new MessageStore(pool), restrictedContextGuard.enabled),
+    // WP-N1 (F-A2), WP-SECFIX13 (D-378): leveringen av en begrenset jobb lagres begrenset - uansett begrenset-vakten. Ellers er kallet uendret.
+    saveMessage: createDeliverySaver(new MessageStore(pool)),
     notify: (text) => sendTelegram(`🔔 ${text}`),
     log: (event) => console.log(JSON.stringify(event))
   });
@@ -1396,8 +1407,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // finnes KUN med JARVIS_KNOWLEDGE_CLAIM_WRITES=on, og står uansett på ingen modellflate.
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledgeRetriever, knowledgeClaims), { claimWrites: knowledgeClaimWrites }),
       // D-416: delegeringsnivået (opprett lesende bakgrunnsjobb / les jobbstatus) over SAMME `taskService` (policy + kontraktsregler).
-      // WP-N1 (F2-B1): med vakten på holder `get_task_status` tittel/resultat/feil fra en jobb startet fra en LÅST tur tilbake fra skymodeller. Vakten AV: nøyaktig konstruksjonen fra før N1 (ingen nytt argument).
-      ...tasksDelegateToolDefinitions(restrictedContextGuard.enabled ? new TasksDelegateTransport(taskService, chatJobs, withholdsRestrictedJobFromCloud) : new TasksDelegateTransport(taskService, chatJobs)),
+      // WP-N1 (F2-B1), WP-SECFIX13 (D-378): `get_task_status` holder tittel/resultat/feil fra en begrenset jobb tilbake fra skymodeller - uansett begrenset-vakten (standarden i transporten).
+      ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
       // D-421 (UA0-RUNRATE): run-rate og connector maintenance ledger (kun lesing for modellen; skriving via dashbord-ruten).
       ...runRateToolDefinitions(new RunRateTransport(new RunRateService(pool))),
       // WP-E1 (UA-5): de kontrollerte skymålene (Cloudflare nå; Langfuse/Infisical/Postgres-drift legges til i samme fabrikk). SOVENDE uten credential;
@@ -1488,6 +1499,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       gateway,
       toolTurnRoute: jobToolTurnRoute,
       toolTurnDayCap: jobToolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+      isOwnerTask: (task) => isCostOwner(jobIdentityFor(ownerIdentity, task.contract)),
       tools: {
         all: modelToolSurface,
         // D-351: 4000 → 20_000 (se mesh-bridge.ts sitt filhode for host-målt begrunnelse).
@@ -1560,13 +1572,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     trace,
     toolTurnRoute,
     toolTurnDayCap: toolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+    isOwnerIdentity: isCostOwner,
     chatCandidates,
     // WP-SECFIX5b: kun eieren (ikke en delegert identitet) kan starte «ny samtale», og kun med egne skrevne ord (motoren sjekker begge deler).
     newConversationAllowed: ownerPredicate(ownerAuthority),
-    // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = motoren er identisk med main (kolonnen settes aldri, merker i historikken ignoreres).
+    // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = brukerrader merkes aldri og merker i historikken ignoreres (unntatt jobbinnhold, WP-SECFIX13).
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),
-    // WP-N1 (F2-B1b): hurtigbanens `jobbstatus <id>` låser turen når jobben ble startet fra en LÅST tur. KUN med vakten på.
-    ...(restrictedContextGuard.enabled ? { jobOrigin: { isRestricted: (identity: Parameters<ChatJobs["isRestrictedOrigin"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) } } : {}),
+    // WP-N1 (F2-B1b), WP-SECFIX13: hurtigbanens `jobbstatus <id>` merker turen når jobben er begrenset - uansett vakt (med vakten på låses også brukermeldingen).
+    jobOrigin: { isRestricted: (identity: Parameters<ChatJobs["isRestrictedOrigin"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) },
     // EV-1 (D-412): hurtigbanens selvdiagnose går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.
     selfDiagnosis: {
       async run(identity, opts) {
@@ -1616,7 +1629,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
           // D-449 (Q-50): hurtigbanen bruker ingen modell - oppgaveteksten ER eierens egne ord (ordrett). Eneste sted `contentOrigin` settes, og KUN når samtalemotoren har avgjort at chatten ville latt en
           // verktøytur gå til sky (eierens ruteoverstyring, de siste meldingene, minnerom og innlimt tekst, se `delegationCloudDecision`). Uten merket (eller `servingModel`) kjører jobben lokalt.
           ...(options?.cloudAllowed === true ? { contentOrigin: "owner_direct" as const } : {}),
-          // WP-N1 (F-A2): samtalemotoren har avgjort at ruten er LÅST til SECRET_RESTRICTED (kun med vakten på) - leveringen av jobbresultatet lagres da begrenset (`restricted_origin` i kontrakten). Uten merket: ingen ny nøkkel.
+          // WP-N1 (F-A2): samtalemotoren har avgjort at ruten er LÅST til SECRET_RESTRICTED - leveringen av jobbresultatet lagres da begrenset (`restricted_origin` i kontrakten). Uten merket: ingen ny nøkkel.
           ...(options?.restricted === true ? { restrictedOrigin: true as const } : {})
         });
         if (!result.ok) return null;
@@ -1722,6 +1735,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     emergencyBrake: { killSwitch, pool },
     // WP-S1: modusen og blokkerte flagg vises (kun for eieren) i `/infra/status`.
     stepUpBinding: describeStepUpBinding(stepUpGate),
+    guardSwitches,
     identity: identityService,
     devices: deviceService,
     grants: grantService,
@@ -1827,16 +1841,16 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     2_000
   ).unref();
 
-  // Kredittlinjen i briefen er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant.
-  const claudeBudgetBriefVisibleTo = (id: IdentityContext): boolean => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id && id.delegation_id === undefined;
+  // Driftslinjene i briefen (planleggeren og Claude-kreditten) er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant.
+  const ownerBriefVisibleTo = ownerBriefReader(owner);
 
   const dailyBrief = new DailyBrief([
     tasksSource(pool),
-    schedulerSource(pool, (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id),
+    schedulerSource(pool, ownerBriefVisibleTo),
     buildStatusSource(toolGateway),
     emailSource(toolGateway), calendarSource(toolGateway),
     // WP-B4 (D-476): ÉN linje om Claude-kreditten i den daglige briefen - kun med JARVIS_CLAUDE_BUDGET_USD (uten flagget er kildelisten uendret).
-    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: claudeBudgetBriefVisibleTo })] : [])
+    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: ownerBriefVisibleTo })] : [])
   ], pool);
   const aiMeshText = async () => {
     const mesh = gateway.meshStatus();

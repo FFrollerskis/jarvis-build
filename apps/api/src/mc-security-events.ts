@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { SecurityEventsFlagInvalidError, securityEventsFlagState } from "@jarvis/contracts";
+import { MC_SECEVENTS_ENV, SecurityEventsFlagInvalidError, securityEventsFlagState } from "@jarvis/contracts";
 import { IndependentChannelAlertSink, NoopSecurityEventRecorder, SecurityEventRecorder, asSecurityStoreError, type SecurityEventRecorderPort } from "@jarvis/core";
 import { createSecurityAlertChannel } from "./security-alert-channel.ts";
 
@@ -27,6 +27,11 @@ export interface McSecurityEventsRuntime {
 
 const NOOP_STOP = (): void => undefined;
 export const MC_SECURITY_EVENTS_OFF: McSecurityEventsRuntime = Object.freeze({ enabled: false, recorder: new NoopSecurityEventRecorder(), stop: NOOP_STOP });
+
+/** WP-SECFIX8 (H3): navn og effektiv modus til oversikten over vernebrytere (fortsatt den ENE lesingen av flagget; aldri verdien). */
+export function securityEventsGuardMode(env: Readonly<Record<string, string | undefined>> = process.env): { name: string; mode: "on" | "off" | "invalid" } {
+  return { name: MC_SECEVENTS_ENV, mode: securityEventsFlagState(env) };
+}
 
 /** Utboks-sveipets periode (ms). */
 export const SECURITY_OUTBOX_SWEEP_MS = 60_000;

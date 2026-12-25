@@ -1,3 +1,4 @@
+import { assertGuardSwitches, guardSwitchState, type GuardSwitchSpec } from "@jarvis/contracts";
 import { embeddingEndpointFromEnv, type EmbeddingEnv } from "@jarvis/memory";
 import { DEFAULT_PROFILES, demoteLocalProfileToCloud, type ModelProfile } from "@jarvis/model-gateway";
 import {
@@ -9,7 +10,7 @@ import {
  * peker utenfor det lokale nettet (feiltastet vert, en offentlig tjeneste, en omdirigert DNS-oppføring) ville fortsatt regnes som LOKAL, og SECRET_RESTRICTED-innhold (helse, økonomi, kamera-avledet) ville blitt sendt dit.
  *
  * Denne filen er den ENE, flaggstyrte parseren og håndhevelsen:
- *  - `JARVIS_LOCAL_MODEL_URL_GUARD=on` (kun den eksakte verdien; AV som standard = identisk med main: ingenting leses, ingenting endres, ingenting logges).
+ *  - `JARVIS_LOCAL_MODEL_URL_GUARD=on` (kun den eksakte verdien; `off`/tom/usatt er AV = identisk med main: ingenting leses, ingenting endres, ingenting logges; ALT annet stopper oppstarten, WP-SECFIX8).
  *  - `JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE=on`: tailnet (CGNAT 100.64/10 og `*.ts.net`) regnes som lokalt - eierens eget lukkede nett (samme avveining som `JARVIS_VISION_ALLOW_TAILSCALE` i G3, men modell-nøytralt navn slik at
  *    workeren ikke trenger visjonsflagg). Uten den avvises tailnet-adresser.
  *  - For hver konfigurert identitet (URL satt) kjøres G3-vakten (`local-endpoint-guard.ts`, UENDRET delt kode): syntaks ved oppstart, og navneoppløsning ved oppstart (en offentlig oppløsning avviser). En ugyldig/offentlig URL
@@ -37,15 +38,21 @@ export interface LocalModelEndpointGuardConfig {
   allowTailscale: boolean;
 }
 
-/** ÉN flaggparser (kun eksakt `on`; `true`/`1`/`ON`/mellomrom er AV). Ingen annen kode leser disse miljøvariablene (låst av `wpg4b-local-model-guard.test.ts`). */
+export const LOCAL_MODEL_URL_GUARD_SWITCH: GuardSwitchSpec = Object.freeze({ name: LOCAL_MODEL_URL_GUARD_FLAG, on: Object.freeze(["on"]), off: Object.freeze(["off"]), fallback: "off" as const });
+
+/**
+ * ÉN flaggparser. Vakten: `on`, `off`, tom eller usatt - alt annet KASTER (`GuardSwitchInvalidError`), en skrivefeil skal aldri slå av URL-kontrollen. Tailnet-flagget er en LØSNING av vakten (kun eksakt `on`; alt annet gir den strengere
+ * oppførselen) og kaster derfor ikke. Ingen annen kode leser disse miljøvariablene (låst av `wpg4b-local-model-guard.test.ts`).
+ */
 export function parseLocalModelEndpointGuard(env: Readonly<Record<string, string | undefined>> = process.env): LocalModelEndpointGuardConfig {
-  return { enabled: env[LOCAL_MODEL_URL_GUARD_FLAG] === "on", allowTailscale: env[LOCAL_MODEL_ALLOW_TAILSCALE_FLAG] === "on" };
+  assertGuardSwitches(env, [LOCAL_MODEL_URL_GUARD_SWITCH]);
+  return { enabled: guardSwitchState(env, LOCAL_MODEL_URL_GUARD_SWITCH) === "on", allowTailscale: env[LOCAL_MODEL_ALLOW_TAILSCALE_FLAG] === "on" };
 }
 
 /**
  * WP-G4b fiks-runde 1 (FIX-5, review B L1): med vakten PÅ følger lokale modellkall (de tre chat-identitetene i `LOCAL_MODEL_ENDPOINTS` og minnets Ollama-embedding) ALDRI en omdirigering (`redirect: "error"`): en 307/308 fra den lokale URL-en ville
  * ellers sendt forespørselskroppen (modellinnhold, inkl. helse/økonomi) videre til `Location`. Komposisjonsrotene (api og worker) gir denne verdien som konstruktøropsjonen `noRedirect`; AV (standard) = ingen `redirect`-nøkkel = main-atferd.
- * Kun den eksakte flaggverdien `on` slår på (samme parser som vakten).
+ * Kun den eksakte flaggverdien `on` slår på, og en ugyldig verdi kaster (samme parser som vakten).
  */
 export function localModelNoRedirect(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   return parseLocalModelEndpointGuard(env).enabled;

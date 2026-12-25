@@ -237,7 +237,9 @@ const SENSITIVITY_OVERRIDES: Record<string, Sensitivity> = {
   // ved utførelse (som Verdi-senteret).
   [k("executive", "get_evolution_center")]: "restricted",
   // Gjennomgang av PR #324 (L4): driftsstatus har hendelsestitler med repo/gren, jobbnavn og skymål-tilstand - eierens driftsbilde, aldri «public» (og strømmer til modellen som betjener turen).
-  [k("executive", "get_infra_status")]: "private"
+  [k("executive", "get_infra_status")]: "private",
+  // WP-SECFIX13: svaret kan bære avkortede leverandørfeil (`external-text-fields.ts`), og handlingen står på bakgrunnsflaten - en jobb som har lest den er minst PRIVATE.
+  [k("executive", "get_capability_status")]: "private"
 };
 
 function inferSensitivity(tool_id: string): Sensitivity {
@@ -245,6 +247,11 @@ function inferSensitivity(tool_id: string): Sensitivity {
   if (PRIVATE_NAMESPACES.has(tool_id)) return "private";
   if (["business", "support", "contract", "agreements", "growth", "product", "operations", "github", "jira", "linear", "trello", "todoist", "hubspot", "pipedrive"].includes(tool_id)) return "business";
   return "public";
+}
+
+/** WP-SECFIX13: følsomhetsmerket for det en handling leser - samme utledning som manifestet, så jobbens verktøyløkke og manifestet aldri kan være uenige. */
+export function toolDataSensitivity(tool_id: string, action: string): Sensitivity {
+  return SENSITIVITY_OVERRIDES[k(tool_id, action)] ?? inferSensitivity(tool_id);
 }
 
 function inferCost(tool_id: string, effect: Effect): CostKind {
@@ -376,7 +383,7 @@ export function buildToolManifest(defs: ReadonlyArray<ToolDefinition>): ToolMani
       risk,
       effect,
       data_zone: inferDataZone(def.tool_id),
-      sensitivity: SENSITIVITY_OVERRIDES[key] ?? inferSensitivity(def.tool_id),
+      sensitivity: toolDataSensitivity(def.tool_id, def.action),
       cost: inferCost(def.tool_id, effect),
       network: inferNetwork(def.tool_id, def),
       idempotency: risk === "D" || effect === "pay" || effect === "send" ? "required" : effect === "read" ? "none" : "recommended",

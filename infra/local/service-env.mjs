@@ -63,7 +63,7 @@ export const CORE_ENV = [
   "JARVIS_BRIEF_HOUR",
   "JARVIS_BROWSER_GATEWAY_BASE_URL",
   "JARVIS_BROWSER_GATEWAY_TOKEN_SECRET",
-  // WP-AUTH2a (JARVIS-014): modus for deterministisk klasse C-behandling i ToolGateway (`off` standard, `observe`, `enforce`; alt annet = off). api OG worker bruker samme gateway-kode og leser samme bryter. Ingen hemmeligheter.
+  // WP-AUTH2a (JARVIS-014): modus for deterministisk klasse C-behandling i ToolGateway (`off` standard, `observe`, `enforce`; en ukjent verdi stopper oppstarten, WP-SECFIX8). api OG worker bruker samme gateway-kode og leser samme bryter. Ingen hemmeligheter.
   "JARVIS_CLASS_C_PIPELINE",
   // WP-G2c (D-483, JARVIS-113 d): tidsavbrudd (ms) for å få en forbindelse fra den delte DB-poolen (`createPool`, 0 = ingen grense, standard 30000). Ikke-hemmelig; api, worker og migrate lager hver sin pool.
   "JARVIS_DB_CONNECT_TIMEOUT_MS",
@@ -535,8 +535,8 @@ export const SERVICE_ENV = {
     // JARVIS_SITUATION_SIGNALS er hovedbryter, de begrensede kildene helse og kamera har hvert sitt eksplisitte flagg), api-only. Ingen hemmeligheter - kun flagg og tall (vakt: `wpg4-flags-wiring.test.ts`).
     "JARVIS_SITUATION_SIGNALS", "JARVIS_SITUATION_HOME", "JARVIS_SITUATION_VISION", "JARVIS_SITUATION_HEALTH", "JARVIS_SITUATION_INCIDENTS", "JARVIS_SITUATION_MODEL_ASSIST", "JARVIS_SITUATION_FEEDBACK",
     "JARVIS_SITUATION_BUS_INTERVAL_SECONDS", "JARVIS_SITUATION_LOG_RETENTION_DAYS",
-    // WP-N1 (Q-66, JARVIS-101): «begrenset»-merking av samtalehistorikken (messages.restricted) og utførelseslås for finance/finance_* mot skymodeller (Q-64 pkt 3). AV som standard (kun eksakt «on»), api-only,
-    // ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og flagget ville vært stille virkningsløst (vakt: `wpn1-guard-env.test.ts`).
+    // WP-N1 (Q-66, JARVIS-101): «begrenset»-merking av samtalehistorikken (messages.restricted) og utførelseslås for finance/finance_* mot skymodeller (Q-64 pkt 3). AV som standard (kun eksakt «on»; en annen verdi stopper oppstarten),
+    // ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og flagget ville vært stille virkningsløst (vakt: `wpn1-guard-env.test.ts`). Workeren får flagget for utførelseslåsen (se `worker` under).
     "JARVIS_RESTRICTED_CONTEXT_GUARD",
     // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming/utløp av verktøy-ledgeren (TTL-er og klokkeslett for sveipet; selve flagget `JARVIS_TOOL_LEDGER_RECONCILE` står i CORE_ENV: worker leser det for å binde ferdigstillingen) og eierens kø/avgjørelse
     // (`/tool-ledger/`). AV som standard (kun eksakt «on»), TTL-ene og klokkeslettet er api-only (sveipet og rutene kjører i api-prosessen). Ingen hemmeligheter - kun flagg og tall.
@@ -576,7 +576,9 @@ export const SERVICE_ENV = {
     // (vakthunden kjører kun i worker; api har sin egen JARVIS_UPTIME_HEARTBEAT_URL). URL-en er en kapabilitet (nøkkelen står ofte i stien) og logges aldri. Se docs/runbooks/WPOPS2A_WATCHDOG.md.
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC",
     // WP-H3 (HF1-rest): worker-registeret - samme variabler som i api (API/worker-parity) + `JARVIS_BUILD_SHA` (bygg-/commit-feltet i registeret; api har den fra før). AV som standard; ingen hemmeligheter.
-    "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS", "JARVIS_BUILD_SHA"],
+    "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS", "JARVIS_BUILD_SHA",
+    // WP-SECFIX8 (H4): samme finanslås i workerens ToolGateway som i api (API/worker-parity) - uten linjen her nådde en `on` i `.env` aldri workeren. Flagget, ingen hemmelighet.
+    "JARVIS_RESTRICTED_CONTEXT_GUARD"],
   // migrate: engangs-jobb med ADMIN-rollen (CREATE ROLE/EXTENSION/RLS) - IKKE en runtime-tjeneste. Får den distinkte
   // runtime-rollens passord for å opprette rollen, men ingen connector-/modellnøkler.
   // WP-MC5a: + bryteren og plattformens EGNE nøkler (`PLATFORM_ENV`) - kun her, aldri i en runtime-tjeneste. Uten `JARVIS_PLATFORM_VAULT=on` gjør migrate ingenting av det og leser ingen av nøklene.

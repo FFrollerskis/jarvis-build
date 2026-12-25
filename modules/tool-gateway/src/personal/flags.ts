@@ -7,6 +7,8 @@
  * Navnene MÅ stå i `SERVICE_ENV.api` (`infra/local/service-env.mjs`) og i den genererte compose-blokken, ellers når en verdi i `.env` aldri containeren og flagget er stille virkningsløst. En vakttest
  * (`wpg2-flags-wiring.test.ts`) låser at hvert navn her står begge steder - og at ingen av dem er satt som standard.
  */
+import type { GuardSwitchSpec } from "@jarvis/contracts";
+
 export const PERSONAL_FLAG_NAMES = {
   /** P1a: kritiske hjemmehandlinger (lås, alarm, garasjeport/cover, ventil, bryter, scene/skript, klima-modus) med mål-allowlist, klasse D-kjede, readback og journal. */
   homeCritical: "JARVIS_PERSONAL_HOME_CRITICAL",
@@ -59,6 +61,12 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function personalFlagOn(env: Env, name: PersonalFlagName): boolean {
   return env[name] === "on";
 }
+
+/**
+ * WP-SECFIX8: `homeCritical` er en vernebryter (på bytter de gamle, uherdede lås/alarm-verktøyene mot de herdede), så en skrivefeil skal aldri stille slå herdingen av. Gyldig: eksakt `on` (på), `off` (av), tom/usatt (av);
+ * alt annet stopper oppstarten (`assertRuntimeGuardSwitches`). `personalFlagOn` er uendret.
+ */
+export const PERSONAL_HOME_CRITICAL_SWITCH: GuardSwitchSpec = Object.freeze({ name: PERSONAL_FLAG_NAMES.homeCritical, on: Object.freeze(["on"]), off: Object.freeze(["off"]), fallback: "off" as const });
 
 /** Alle navn som må videresendes til api-containeren (flagg + ikke-hemmelig konfigurasjon + vault-referansene som api-prosessen leser). Brukes av vakttesten. */
 export const PERSONAL_API_ENV_NAMES: readonly string[] = [

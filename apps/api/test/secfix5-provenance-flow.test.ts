@@ -337,7 +337,7 @@ describe("P1 + P2 + P4c for jobbleveringer: leveringen (alltid merket) gjør nes
     await queue.enqueue(TENANT, job);
     expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(job.task_id);
     await queue.complete(TENANT, job.task_id, "w-1", { text: "Leverandør A sitt kontonummer er 1234 56 78901" });
-    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app), false) });
+    const jobs = new ChatJobs(app, { saveMessage: createDeliverySaver(new MessageStore(app)) });
     expect(await jobs.sweepDeliveries({ ...identityOf("brief"), channel: "system" } as IdentityContext)).toBe(1);
     expect((await rowsOf("s-delivery")).map((r) => [r.role, r.tainted, r.taint_sources])).toEqual([["assistant", true, ["tasks.job_delivery"]]]);
 

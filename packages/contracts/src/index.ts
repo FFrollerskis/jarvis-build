@@ -19,6 +19,8 @@ export * from "./device-kind.ts";
 export * from "./stepup-binding.ts";
 export * from "./mobility.ts";
 export * from "./env.ts";
+// WP-SECFIX8: felles tre-tilstands parser for boolske vernebrytere (ugyldig verdi stopper oppstarten).
+export * from "./guard-switch.ts";
 export * from "./owner-config.ts";
 export * from "./organization.ts";
 // WP-MC3 (HF3 MC-3): org-sesjoner (grant + membership-epoke + policy_version), step-up for org-switch og IdP-degradert regel. DORMANT bak JARVIS_MC_ORG_SESSIONS.

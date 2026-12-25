@@ -115,8 +115,10 @@ describe("flatene (brief, varsler, kontrollsenter) lages kun når flagget er på
   const aiCenter = read("apps/api/src/control-center/ai.ts");
 
   it("daglig brief: kilden legges til via betinget spread bak samme konfig - uten flagget er kildelisten uendret, og kilden finnes kun ett sted", () => {
-    expect(main).toContain("...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: claudeBudgetBriefVisibleTo })] : [])");
-    expect(main).toContain("const claudeBudgetBriefVisibleTo = (id: IdentityContext): boolean => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id && id.delegation_id === undefined;");
+    expect(main).toContain("...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: ownerBriefVisibleTo })] : [])");
+    expect(main).toContain("const ownerBriefVisibleTo = ownerBriefReader(owner);");
+    // leseren: kun eierens egen, ikke-delegerte identitet i eierens tenant
+    expect(read("apps/api/src/owner.ts")).toContain("return (identity) => identity.person_id === owner.owner_person_id && identity.tenant_id === owner.tenant_id && identity.delegation_id === undefined;");
     expect((main.match(/claudeBudgetBriefSource\(/g) ?? []).length).toBe(1);
     const brief = main.slice(main.indexOf("const dailyBrief = new DailyBrief(["), main.indexOf("], pool);", main.indexOf("const dailyBrief = new DailyBrief([")));
     // de eksisterende fem kildene står først og uendret

@@ -29,10 +29,11 @@ describe("main.ts: konfigurasjon, rute og jobb", () => {
   it("rute-deps settes KUN når flagget er på (betinget spread, ellers er `toolLedger` helt fraværende), og main.ts bygger ALDRI en egen eier-port for dem (`ownerGate` er alltid `ownerPredicate(ownerAuthority)`: server-rutene + OIDC-koblingene fra WP-MC1a, ingen tredje)", () => {
     expect(MAIN).toMatch(/\.\.\.\(toolLedgerConfig\.enabled \? \{ toolLedger: \{ pool, gateway: toolGateway \} \} : \{\}\),/);
     expect([...MAIN.matchAll(/toolLedger:/g)]).toHaveLength(1);
-    // WP-MC1a: to `ownerGate`-forbrukere av det SAMME predikatet (se `e1-review-m3-owner-gate`); ledger-rutene bruker server-portens `ownerGate`, aldri en egen. WP-SECFIX6 (R10) og WP-SECFIX5b: predikatet brukes i tillegg kun av jobblesingen og «ny samtale».
+    // WP-MC1a: to `ownerGate`-forbrukere av det SAMME predikatet (se `e1-review-m3-owner-gate`); ledger-rutene bruker server-portens `ownerGate`, aldri en egen. WP-SECFIX6 (R10), WP-SECFIX5b og WP-VIS1: predikatet brukes i tillegg kun av jobblesingen, «ny samtale» og kostbeløp til eieren.
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
     expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(4);
+    // WP-VIS1: den femte forekomsten er `isCostOwner` (kostbeløp til eieren); `ownerGate:` er fortsatt nøyaktig to (se over).
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(5);
     expect(MAIN.match(/newConversationAllowed: ownerPredicate\(ownerAuthority\),/g)).toHaveLength(1);
   });
 

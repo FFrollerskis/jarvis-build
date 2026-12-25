@@ -212,7 +212,8 @@ export class RunRateTransport implements ToolTransport {
 }
 
 export function runRateToolDefinitions(transport: RunRateTransport): ToolDefinition[] {
-  const common = { tool_id: "run_rate", scopes: ["run_rate.read"] as string[], credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", transport, timeout_ms: 15_000, reversible: true, idempotent_external: true, output_trust: "internal" as const };
+  // WP-VIS1 (R15): kostnadsoversikten, vedlikeholdsloggen og skrivingen er eierens: `owner_only` nekter alle andre enn den autentiserte eieren (med eier-bindingen aktiv), uansett inngang (dashbord, chat, jobb). RLS skiller bare tenanter.
+  const common = { tool_id: "run_rate", scopes: ["run_rate.read"] as string[], credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", transport, timeout_ms: 15_000, reversible: true, idempotent_external: true, output_trust: "internal" as const, owner_only: true };
   return [
     {
       ...common, action: "get_cost_overview",
@@ -231,8 +232,6 @@ export function runRateToolDefinitions(transport: RunRateTransport): ToolDefinit
         connector_id: z.string().min(1).max(80), event_kind: z.enum(MAINTENANCE_KINDS), minutes: z.number().int().min(0).max(100000),
         reason: z.string().min(1).max(500), occurred_at: z.string().datetime().optional()
       }),
-      // WP-SECFIX6 (R15): en eier-handling (eierens vedlikeholdsregister); `owner_only` nekter alle andre enn den autentiserte eieren (med eier-bindingen aktiv), også via `/runrate/maintenance`.
-      owner_only: true,
       capability_class: "B", rollback_procedure: "append-only: registrer en korrigerende rad", rate_limit_per_minute: 20
     }
   ];

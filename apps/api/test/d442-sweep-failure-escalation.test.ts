@@ -376,6 +376,7 @@ describe("D-442: main.ts forkaster aldri et sveipresultat (kildenivå-vakt, main
   it("morgenbriefen har scheduler-kilden (eier-begrenset) - uten den vises aldri en jobb som ga opp", () => {
     const start = mainSource.indexOf("new DailyBrief([");
     const block = mainSource.slice(start, mainSource.indexOf("], pool)", start));
-    expect(block).toMatch(/schedulerSource\(pool, \(id\) => id\.person_id === owner\.owner_person_id && id\.tenant_id === owner\.tenant_id\)/);
+    expect(block).toContain("schedulerSource(pool, ownerBriefVisibleTo),");
+    expect(mainSource).toContain("const ownerBriefVisibleTo = ownerBriefReader(owner);"); // leseren selv: `wpvis1-owner-cost`
   });
 });

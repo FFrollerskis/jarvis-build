@@ -2,12 +2,13 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
-import type { IdentityContext, JsonValue } from "@jarvis/contracts";
+import type { IdentityContext, JobContract, JsonValue } from "@jarvis/contracts";
 import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
-import type { TaskService } from "@jarvis/tasks";
+import { jobSensitivity, type TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { financeIntentOptions } from "./control-center/shared.ts";
+import { JOB_DELIVERY_TAINT_SOURCE, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 
 /**
  * D-416: chat og agenter er to løp. Chatten legger en oppgave i den durable jobbkøen (`TaskService.submit`, klasse B) og svarer med en gang;
@@ -100,16 +101,16 @@ export interface DelegatedJobView {
   /** WP-SECFIX5: `true` KUN når leveringen aldri kan lykkes (revisjonsraden `chat_job.delivery_undeliverable`); `delivered` er da `false`. Utelatt ellers. Resultatet kan fortsatt leses med jobbstatus. */
   delivery_failed?: true;
   /**
-   * WP-N1 (fiks-runde 2, F2-B1): `true` KUN når tittel, resultat og feil er holdt tilbake fra en skymodell fordi jobben ble startet fra en LÅST tur (`restricted_origin`; D-378). Utelatt ellers - et view som ikke er holdt tilbake er
-   * byte-likt det fra før N1 (også med begrenset-vakten AV).
+   * WP-N1 (fiks-runde 2, F2-B1): `true` KUN når tittel, resultat og feil er holdt tilbake fra en skymodell fordi jobben er begrenset (se `holdsRestrictedContent`; D-378). Utelatt ellers - et view som ikke er holdt tilbake er
+   * byte-likt det fra før N1.
    */
   withheld?: true;
   /** WP-N1 (F2-B1): kort norsk forklaring, kun sammen med `withheld`. Uten sifre, id-er, tellinger og leverandørnavn. */
   note_no?: string;
   /**
-   * WP-N1 (fiks-runde 3, R3-1): TRUSTED boolean. `true` KUN i det UHOLDTE, modellvendte viewet (en LOKAL modell, begrenset-vakten på) for en jobb startet fra en LÅST tur - det lokale svaret kan gjengi resultatet, så samtalemotoren
-   * (`trackedExecutor`) låser turen når en `tasks.get_task_status`-output bærer feltet. Settes av `present` fra kontraktens `restricted_origin` (trusted kode) - aldri fra tittel, resultat, feil eller parametere. Utelatt ellers: eierens ruter,
-   * vakten AV, jobber uten merket og det tilbakeholdte skyviewet har ikke feltet.
+   * WP-N1 (fiks-runde 3, R3-1): TRUSTED boolean. `true` KUN i det UHOLDTE, modellvendte viewet (en LOKAL modell) for en begrenset jobb - det lokale svaret kan gjengi resultatet, så samtalemotoren
+   * (`trackedExecutor`) merker turen når en `tasks.get_task_status`-output bærer feltet. Settes av `present` fra trusted kode (`holdsRestrictedContent`) - aldri fra parametere. Utelatt ellers: eierens ruter,
+   * ubegrensede jobber og det tilbakeholdte skyviewet har ikke feltet.
    */
   restricted?: true;
 }
@@ -128,6 +129,8 @@ interface JobRow {
   restricted_origin?: string | null;
   /** WP-SECFIX5: finnes revisjonsraden for en levering som aldri kan lykkes (kun lest av `list` og `get`). */
   undeliverable?: boolean | null;
+  /** WP-SECFIX13: jobbkontrakten, lest kun til `isRestrictedJob`; `toView` ignorerer feltet. */
+  contract?: Pick<JobContract, "goal" | "allowed_memory_spaces" | "input"> | null;
 }
 
 const iso = (d: Date | string): string => (d instanceof Date ? d.toISOString() : new Date(d).toISOString());
@@ -178,8 +181,8 @@ function withheldView(r: JobRow): DelegatedJobView {
 }
 
 /**
- * WP-N1 (F2-B1): `opts.withholdRestricted` er KUN satt av `TasksDelegateTransport` når begrenset-vakten er på og kallet betjenes av en skymodell/ukjent modell. Uten valget er alt som før N1.
- * WP-N1 (R3-1): `opts.markRestricted` er KUN satt av transporten når vakten er på og kallet betjenes av en LOKAL modell: viewet er det fulle, men en jobb med `restricted_origin` får den trusted booleanen `restricted: true`.
+ * WP-N1 (F2-B1): `opts.withholdRestricted` er KUN satt av `TasksDelegateTransport` når kallet betjenes av en skymodell/ukjent modell. Uten valget er alt som før N1.
+ * WP-N1 (R3-1): `opts.markRestricted` er KUN satt av transporten når kallet betjenes av en LOKAL modell: viewet er det fulle, men en begrenset jobb får den trusted booleanen `restricted: true`.
  */
 export interface JobViewOptions {
   withholdRestricted?: true;
@@ -188,10 +191,26 @@ export interface JobViewOptions {
 /** WP-SECFIX5b: svaret bygger på begrensede data (trusted felt satt av executive) - like begrenset som en jobb startet fra en låst tur. Samme tekstform som SQL-en i `isRestrictedOrigin` (`->>` gir 'true'). */
 const restrictedResult = (r: JobRow): boolean => r.result?.restricted === true || r.result?.restricted === "true";
 
+/**
+ * WP-SECFIX13 (D-378): begrenset jobb = startet fra en begrenset tur, merket av executive, eller med en kontrakt (prompt, tittel, minnerom, oppgitt nivå) som er `SECRET_RESTRICTED` - samme klassifisering som workeren.
+ * Kontrakten dekker feilede og avbrutte jobber, som ikke har noe resultatmerke. Brukes gjennom `holdsRestrictedContent`.
+ */
+const isRestrictedJob = (r: JobRow): boolean =>
+  r.restricted_origin === "true" || restrictedResult(r) || (r.contract != null && jobSensitivity(r.contract).sensitivity === "SECRET_RESTRICTED");
+
+/**
+ * WP-SECFIX13: avgjør hva som holdes unna en skymodell (view), varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`: en begrenset jobb, eller resultat/feil som klassifiseres `SECRET_RESTRICTED`
+ * (hele teksten, samme klassifisering som chatten; tittel og prompt dekkes av kontrakten).
+ */
+function holdsRestrictedContent(r: JobRow): boolean {
+  if (isRestrictedJob(r)) return true;
+  const texts = [typeof r.result?.text === "string" ? r.result.text : "", r.last_error ?? ""];
+  return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
+}
+
 function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView {
-  if (r.restricted_origin === "true" || restrictedResult(r)) {
-    if (opts?.withholdRestricted === true) return withheldView(r);
-    if (opts?.markRestricted === true) return { ...toView(r), restricted: true as const };
+  if ((opts?.withholdRestricted === true || opts?.markRestricted === true) && holdsRestrictedContent(r)) {
+    return opts.withholdRestricted === true ? withheldView(r) : { ...toView(r), restricted: true as const };
   }
   return toView(r);
 }
@@ -200,15 +219,15 @@ const DELEGATED = `contract->'input'->'data'->>'delegated_from_chat' = 'true'`;
 
 /**
  * WP-SECFIX5 (P1, F3-3): kilden en jobblevering merkes med i samtalen (`messages.taint_sources`). Jobbens resultat er DATA (kan stamme fra ubetrodd innhold, og modellen skrev det) - en levering lagres derfor ALLTID merket, uansett
- * utfall (ferdig/feilet/avbrutt) og uansett begrenset-vakten. Neste tur i økten starter da tainted, og minneuttrekket får aldri leveringen som kontekst. Et navn i samme form som en verktøy-id, aldri tekst.
+ * utfall (ferdig/feilet/avbrutt) og uansett begrenset-vakten. Neste tur i økten starter da tainted, og minneuttrekket får aldri leveringen som kontekst.
  */
-export const JOB_DELIVERY_TAINT_SOURCE = "tasks.job_delivery";
+export { JOB_DELIVERY_TAINT_SOURCE };
 const DELIVERY_TAINT: MessageTaint = { sources: [JOB_DELIVERY_TAINT_SOURCE] };
 
 export interface ChatJobsOptions {
   /**
-   * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med når jobben ble startet fra en tur som var LÅST til SECRET_RESTRICTED (`restricted_origin` i kontrakten): leveringen
-   * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur. Uten merket i kontrakten (og alltid med begrenset-vakten AV) kalles den med TRE argumenter, som før N1.
+   * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med for en jobb med begrenset innhold (`holdsRestrictedContent`): leveringen
+   * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur - også med begrenset-vakten AV (WP-SECFIX13).
    */
   saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }): Promise<unknown>;
   /** Valgfritt varsel (Telegram) - best effort, feil stopper aldri leveringen. */
@@ -223,7 +242,7 @@ export class ChatJobs {
   async list(identity: Pick<IdentityContext, "tenant_id" | "person_id">, limit = 10, opts?: JobViewOptions): Promise<DelegatedJobView[]> {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
       client.query<JobRow>(
-        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at,
+        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
                 EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks
@@ -239,7 +258,7 @@ export class ChatJobs {
   async get(identity: Pick<IdentityContext, "tenant_id" | "person_id">, taskId: string, opts?: JobViewOptions): Promise<DelegatedJobView | null> {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
       client.query<JobRow>(
-        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at,
+        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
                 EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks WHERE task_id = $1 AND owner_person_id = $2 AND ${DELEGATED}`,
@@ -250,15 +269,15 @@ export class ChatJobs {
   }
 
   /**
-   * WP-N1 (F2-B1b): ble jobben startet fra en LÅST tur (kontraktens `restricted_origin`, satt av trusted kode)? Brukes av hurtigbanens `jobbstatus <id>` (kun med begrenset-vakten på) til å låse turen FØR jobbens resultat gjengis i et svar
-   * som ellers ville ligget umerket i historikken. Leser kun nøkkelen (aldri innhold); en ukjent jobb gir `false` (det finnes ikke noe å holde tilbake). Gjelder alle jobber i tenanten (RLS), ikke bare delegerte: en innsendt jobb med nøkkelen
-   * kan bare gjøre svaret MER begrenset. WP-SECFIX5b: også et resultat executive merket `restricted` (svaret bygger på begrensede data) teller.
+   * WP-N1 (F2-B1b): bærer jobben begrenset innhold (`holdsRestrictedContent`)? Brukes av hurtigbanens `jobbstatus <id>` til å merke turen når jobbens resultat gjengis i et svar, som ellers ville ligget umerket i historikken.
+   * Navnet er fra før WP-SECFIX13: ikke bare opphavet teller, også resultatmerket, kontrakten og teksten. En ukjent jobb gir `false` (det finnes ikke noe å holde tilbake). Gjelder alle jobber i tenanten (RLS), ikke bare delegerte:
+   * en innsendt jobb kan bare gjøre svaret MER begrenset.
    */
   async isRestrictedOrigin(identity: Pick<IdentityContext, "tenant_id">, taskId: string): Promise<boolean> {
     const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
-      client.query<{ restricted: boolean | null }>(`SELECT (contract->'input'->'data'->>'restricted_origin') = 'true' OR (result->>'restricted') = 'true' AS restricted FROM tasks WHERE task_id = $1`, [taskId])
+      client.query<JobRow>(`SELECT result, last_error, contract, contract->'input'->'data'->>'restricted_origin' AS restricted_origin FROM tasks WHERE task_id = $1`, [taskId])
     );
-    return res.rows[0]?.restricted === true;
+    return res.rows[0] !== undefined && holdsRestrictedContent(res.rows[0]);
   }
 
   async activeCount(identity: Pick<IdentityContext, "tenant_id" | "person_id">): Promise<number> {
@@ -280,7 +299,7 @@ export class ChatJobs {
   async sweepDeliveries(base: IdentityContext): Promise<number> {
     const pending = await withTenantTransaction(this.pool, base.tenant_id, (client) =>
       client.query<JobRow & { provenance: string | null; restricted_origin: string | null }>(
-        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at,
+        `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->>'provenance' AS provenance,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin
            FROM tasks
@@ -298,14 +317,15 @@ export class ChatJobs {
       if (claimed.rowCount === 0) continue;
       const sessionId = row.provenance?.startsWith("chat:") ? row.provenance.slice("chat:".length) : undefined;
       let text: string;
+      let restricted: boolean;
       try {
         // WP-SECFIX5: også visningen bygges her inne - et kast etter at jobben er tatt skal frigi den, ikke miste leveringen.
         text = renderDelivery(toView(row));
-        // WP-N1 (F-A2): en jobb startet fra en LÅST tur (`restricted_origin`, satt av `TasksDelegateTransport` fra trusted kode) leveres begrenset. Kun eksakt `true` (JSON-teksten «true») teller; uten merket er kallet NØYAKTIG som før N1.
-        // WP-SECFIX5b: det samme gjelder et svar executive merket som bygget på begrensede data - gjentar det innholdet uten ord klassifisereren kjenner, holdes det likevel utenfor sky som historikk.
+        // WP-N1 (F-A2), WP-SECFIX13: én avgjørelse for både lagringen og varselet. Hele resultatet klassifiseres, ikke bare forhåndsvisningen som leveres, så verken leveringen eller et lokalt svar bygd på den følger historikken til skyen.
+        restricted = holdsRestrictedContent(row);
         // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
-          if (row.restricted_origin === "true" || restrictedResult(row)) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
+          if (restricted) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
           else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
         }
         delivered += 1;
@@ -327,13 +347,23 @@ export class ChatJobs {
         continue;
       }
       if (this.options.notify) {
-        await this.options.notify(clipUtf16Safe(text, 900)).catch((error: unknown) =>
+        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En jobb med begrenset innhold varsles derfor uten innhold.
+        const sent = restricted
+          ? this.options.notify(restrictedDeliveryNotice(row.status))
+          : this.options.notify(clipUtf16Safe(text, 900));
+        await sent.catch((error: unknown) =>
           this.options.log?.({ msg: "chat_job_notify_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) })
         );
       }
     }
     return delivered;
   }
+}
+
+/** WP-SECFIX13: varselet for en begrenset jobb bærer bare utfallet - verken tittel, resultat eller feil, og lover ikke hvor resultatet vises. */
+function restrictedDeliveryNotice(status: DelegatedJobView["status"]): string {
+  const outcome = status === "completed" ? "er ferdig" : status === "cancelled" ? "ble avbrutt" : "feilet";
+  return `En bakgrunnsjobb ${outcome}. Se jobbstatus i Jarvis.`;
 }
 
 /** Deterministisk norsk leveringstekst. Resultatet er DATA fra jobben (kan stamme fra ubetrodd innhold) - aldri instruks. */
@@ -353,13 +383,13 @@ const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as 
  */
 export class TasksDelegateTransport implements ToolTransport {
   /**
-   * `withholdRestrictedFromCloud` (WP-N1, F2-B1): vakt-styrt «skal en jobb startet fra en LÅST tur holdes tilbake fra DENNE modellen?» - satt av `main.ts` KUN når begrenset-vakten er på (samme mønster som `withholdFinanceFromCloud`). Utelatt
-   * (vakten AV) = `get_task_status` er NØYAKTIG som før N1 (samme kall mot `ChatJobs`, samme view). Svaret er `true` for sky og alt ukjent (fail-closed); `false` uten `servingModel` (eierens ruter) og for en lokal modell.
+   * `withholdRestrictedFromCloud` (WP-N1, F2-B1): «skal en begrenset jobb holdes tilbake fra DENNE modellen?». WP-SECFIX13 (D-378): standarden gjelder uansett begrenset-vakten - `true` for sky og alt ukjent (fail-closed);
+   * `false` uten `servingModel` (eierens ruter) og for en lokal modell.
    */
   constructor(
     private readonly tasks: Pick<TaskService, "submit">,
     private readonly jobs: ChatJobs,
-    private readonly withholdRestrictedFromCloud?: (model: { provider: string; model: string } | undefined) => boolean
+    private readonly withholdRestrictedFromCloud: (model: { provider: string; model: string } | undefined) => boolean = withholdsRestrictedJobFromCloud
   ) {}
 
   async invoke(action: string, parameters: Record<string, JsonValue>, _credential: string, context?: ToolInvocationContext): Promise<{ data?: JsonValue }> {
@@ -422,14 +452,13 @@ export class TasksDelegateTransport implements ToolTransport {
       return { data: { started: true, task_id: result.value.task_id, title, cloud_tool_turns: cloudToolTurns, message: "Jobben kjører i bakgrunnen. Si til Tobias at du gir beskjed i chatten når den er ferdig - han kan fortsette å snakke med deg." } };
     }
     if (action === "get_task_status") {
-      // WP-N1 (F2-B1): resultatet av en jobb startet fra en LÅST tur nås ellers av en skymodell (leveringsmeldingen merkes, men dette verktøyet leste jobben rått). Holdes tilbake VED UTFØRELSE, som utførelseslåsen for finans.
-      // WP-N1 (R3-1): en LOKAL modell får fortsatt det fulle viewet (D-378 pkt 2), men en jobb med `restricted_origin` bærer den trusted booleanen `restricted: true`, så samtalemotoren låser turen (svaret kan gjengi resultatet).
-      // Eierens ruter (ingen `servingModel`) og vakten AV (ingen predikat) får NØYAKTIG det gamle viewet og kallformen (to argumenter).
+      // WP-N1 (F2-B1): resultatet av en begrenset jobb nås ellers av en skymodell (dette verktøyet leser jobben rått). Holdes tilbake VED UTFØRELSE, som utførelseslåsen for finans.
+      // WP-N1 (R3-1): en LOKAL modell får fortsatt det fulle viewet (D-378 pkt 2), men en begrenset jobb bærer den trusted booleanen `restricted: true`, så samtalemotoren merker turen (svaret kan gjengi resultatet).
+      // Eierens ruter (ingen `servingModel`) får NØYAKTIG det gamle viewet og kallformen (to argumenter).
       const model = context?.servingModel;
-      const withhold = this.withholdRestrictedFromCloud?.(model) === true;
-      const opts: JobViewOptions | undefined = withhold
+      const opts: JobViewOptions | undefined = this.withholdRestrictedFromCloud(model)
         ? { withholdRestricted: true }
-        : this.withholdRestrictedFromCloud !== undefined && model !== undefined
+        : model !== undefined
           ? { markRestricted: true }
           : undefined;
       const id = parameters["task_id"];

@@ -1,11 +1,11 @@
 import type pg from "pg";
-import { orgSessionsConfigProblems, orgSessionsEnabled, switchStepUpMode, type IdpHealthSource, type StepUpBindingMode } from "@jarvis/contracts";
+import { MC_ORG_SESSIONS_SWITCH, assertGuardSwitches, orgSessionsConfigProblems, orgSessionsEnabled, switchStepUpMode, type IdpHealthSource, type StepUpBindingMode } from "@jarvis/contracts";
 import { OrgSessionService, type CompanyLockService, type DeviceService, type IdentityService, type SessionGrantService, type SessionService } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 import type { OrgSessionsApiDeps } from "./org-session-routes.ts";
 
 /**
- * WP-MC3 (HF3 MC-3, K9): oppstarten av org-sesjoner i api- OG worker-prosessen, KUN med `JARVIS_MC_ORG_SESSIONS=true` (eksakt; alt annet er AV). Flagget leses ÉN gang per prosess, her.
+ * WP-MC3 (HF3 MC-3, K9): oppstarten av org-sesjoner i api- OG worker-prosessen, KUN med `JARVIS_MC_ORG_SESSIONS=true` (eksakt; `false`, tom og usatt er AV; alt annet stopper oppstarten, WP-SECFIX8). Flagget leses ÉN gang per prosess, her.
  *
  * AV: ingenting skjer - ingen databaselesing, ingen endring, og begge delene under er tomme objekter (som spres inn i `SessionGrantService` og `ApiDeps` uten effekt), så prosessen er identisk med main (ingen ny rute, `issueOn`/`verify` kjører de gamle setningene).
  * PÅ: (1) konfigurasjonen kontrolleres (krever `JARVIS_MC_MEMBERSHIP_V2=true`; ukjent `JARVIS_MC_SWITCH_STEPUP` stopper oppstarten) - api OG worker nekter å starte med en tydelig melding (kun kodene, aldri verdier); (2) api sjekker at migrasjon 162 er kjørt
@@ -40,8 +40,9 @@ export class OrgSessionsConfigError extends Error {
   }
 }
 
-/** Ren kontroll av miljøet (ingen database): kaster `OrgSessionsConfigError` ved PÅ uten medlemskap v2 PÅ eller en ukjent step-up-verdi. AV kaster aldri. */
+/** Ren kontroll av miljøet (ingen database): kaster ved en ugyldig flaggverdi (`GuardSwitchInvalidError`) og `OrgSessionsConfigError` ved PÅ uten medlemskap v2 PÅ eller en ukjent step-up-verdi. AV kaster aldri. */
 export function assertOrgSessionsConfig(env: Readonly<Record<string, string | undefined>> = process.env): void {
+  assertGuardSwitches(env, [MC_ORG_SESSIONS_SWITCH]);
   const problems = orgSessionsConfigProblems(env);
   if (problems.length > 0) throw new OrgSessionsConfigError(problems);
 }
@@ -59,6 +60,8 @@ export interface OrgSessionsStartupArgs {
 /** Kaster ved en ugyldig konfigurasjon eller en manglende migrasjon (kalleren avgjør hva det betyr; `orgSessionsOrExit` stopper prosessen). Uten flagget leses ingenting. */
 export async function startOrgSessions(args: OrgSessionsStartupArgs): Promise<OrgSessionsRuntime> {
   const env = args.env ?? process.env;
+  // WP-SECFIX8: en skrivefeil i flagget stopper oppstarten før noe annet, også når den ville tolkes som AV.
+  assertGuardSwitches(env, [MC_ORG_SESSIONS_SWITCH]);
   if (!orgSessionsEnabled(env)) return ORG_SESSIONS_OFF;
   assertOrgSessionsConfig(env);
   // Migrasjon 162: kolonnene finnes? En feil her (42703) betyr at `migrate` ikke er kjørt; aldri tolket som «alt i orden».

@@ -74,12 +74,14 @@ describe("B: alle modellløkker går via executorFor -> MeshToolExecutor", () =>
 });
 
 describe("C: wrapperne erstatter aldri den indre executoren", () => {
-  it("de tre executor-wrapperne i produksjon (trackedExecutor i conversation.ts og executive.ts, cloudScreenedExecutor) kaller alltid `inner`/`screened`", () => {
+  it("executor-wrapperne i produksjon (trackedExecutor i conversation.ts og executive.ts, nivåsporingen i executive.ts, cloudScreenedExecutor) kaller alltid `inner`/`screened`", () => {
     expect(code(read("apps/api/src/cloud-tool-screen.ts"))).toContain("await inner.execute(call, ctx)");
     expect(code(read("apps/api/src/conversation.ts"))).toContain("await inner.execute(call, ctx)");
     expect(code(read("apps/api/src/executive.ts"))).toContain("screened.execute(call, callCtx)");
+    // WP-SECFIX13: nivåsporingen (hva verktøyrunden har lest) ligger innerst i executive og sender alltid kallet videre uendret.
+    expect(code(read("apps/api/src/executive.ts"))).toContain("return inner.execute(call, callCtx);");
     // ingen annen implementasjon av ToolExecutor.execute i api-koden (utenom golden-suite sin gullkontroll og kall-videreformidlingen i worker-main)
-    expect(countBy(/\bexecute:\s*async\s*\(call/g)).toEqual({ "apps/api/src/cloud-tool-screen.ts": 1, "apps/api/src/conversation.ts": 1, "apps/api/src/executive.ts": 1 });
+    expect(countBy(/\bexecute:\s*async\s*\(call/g)).toEqual({ "apps/api/src/cloud-tool-screen.ts": 1, "apps/api/src/conversation.ts": 1, "apps/api/src/executive.ts": 2 });
   });
 });
 

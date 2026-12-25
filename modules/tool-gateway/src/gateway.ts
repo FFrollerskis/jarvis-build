@@ -388,6 +388,11 @@ export interface ToolInvocationContext {
    * som den er og skriver aldri en rotasjon fra den tilbake til det globale navnet (`per-org-credentials.ts`).
    */
   credential_source?: CredentialSource;
+  /**
+   * WP-VIS1: satt KUN for en definisjon med `owner_aware` når kalleren består gatewayens eier-prøve (den samme som `owner_only`: `credentialBinding`, eierens person, en av eierens tenanter, ingen delegasjon).
+   * Settes KUN av gatewayen, aldri fra `parameters`; ellers fraværende. En transport som leser merket utelater eierens opplysninger uten det (fail-closed, også uten `credentialBinding`).
+   */
+  callerIsOwner?: true;
 }
 
 /**
@@ -564,6 +569,11 @@ export interface ToolDefinition {
    */
   owner_only?: boolean;
   /**
+   * WP-VIS1: transporten leverer eierens opplysninger sammen med tenantens delte data og må vite om kalleren er eieren. Gatewayen setter da `callerIsOwner` i konteksten (samme prøve som `owner_only`).
+   * Utelatt = konteksten er uendret.
+   */
+  owner_aware?: boolean;
+  /**
    * WP-G4b K1 (Q-75 pkt 11, JARVIS-115 m, D-484): eksplisitt, BEGRUNNET samtykke til at handlingen kan BINDES til autonom ACT (`situation_autonomy_policies`) og utføres av situasjonsmotoren uten et menneske i løkka.
    * DEFAULT-DENY: utelatt = IKKE bindbar. Bindingen avvises ved bind-tid og nektes ved utførelse; de fysiske navnerommene (`home-assistant`, `car`) er stengt uansett hva som står her.
    * Se `autonomy-bindable.ts` for begrunnelsen, kravene og de manifestinvariantene som feller en feilmerket definisjon. Påvirker ikke hvordan handlingen utføres (risikoklasse, step-up, D-kjede) - kun OM den kan bindes.
@@ -663,6 +673,9 @@ function keyReuseDetail(
     stored_tool_id: stored.tool_id.slice(0, 80), stored_action: stored.action.slice(0, 80), stored_status: stored.status
   };
 }
+
+/** WP-SECFIX13: verktøy som søker eller skriver i identitetens minnerom. En jobb når dem bare i et rom kontrakten gir. */
+export const MEMORY_SCOPED_TOOL_IDS: readonly string[] = Object.freeze(["memory", "knowledge"]);
 
 /**
  * Del 3: `allowed_tools`-oppføring = `tool_id` (alle handlinger i verktøyet) ELLER `tool_id.action` (kun den handlingen).
@@ -1048,6 +1061,10 @@ export class ToolGateway {
       if (typeof space === "string" && !request.jobContract.allowed_memory_spaces.includes(space)) {
         return deny("job_memory_space_not_allowed");
       }
+      // WP-SECFIX13: minneverktøyene søker og skriver i IDENTITETENS minnerom (ikke i et parameter), så det er rommet selv kontrakten må gi.
+      if (MEMORY_SCOPED_TOOL_IDS.includes(request.tool_id) && !request.jobContract.allowed_memory_spaces.includes(request.identity.memory_space_id)) {
+        return deny("job_memory_space_not_allowed");
+      }
     }
     // Eier-tilkoblede leverandør-credentials kan bare brukes av den autentiserte eieren i eierens tenant (aldri en annen person/tenant/delegat).
     if (binding && definition.credential_ref !== "" && !binding.internalRefs.has(definition.credential_ref) && !isOwner) {
@@ -1173,6 +1190,7 @@ export class ToolGateway {
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
+      ...(definition.owner_aware === true && isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
       ...corr
     };

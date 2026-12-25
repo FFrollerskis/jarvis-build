@@ -29,22 +29,18 @@ describe("fabrikken: modus -> option", () => {
     expect(CLASS_C_PIPELINE_FLAG).toBe(FLAG);
   });
 
-  it("AV (usatt, tom, off og enhver ukjent verdi): ingen option, ingen logg - og en ukjent verdi meldes som ugyldig (aldri en stille enforce)", () => {
+  it("AV (usatt, tom og off): ingen option, ingen logg - og en ukjent verdi KASTER (WP-SECFIX8 H1: aldri en stille off eller en stille enforce)", () => {
     for (const raw of [undefined, "", "off", " OFF "]) {
-      expect(createClassCWiring(raw === undefined ? {} : { [FLAG]: raw }), String(raw)).toEqual({ options: {}, log: null, invalid: false });
+      expect(createClassCWiring(raw === undefined ? {} : { [FLAG]: raw }), String(raw)).toEqual({ options: {}, log: null });
     }
-    for (const raw of ["enfroce", "on", "true", "1"]) {
-      const w = createClassCWiring({ [FLAG]: raw });
-      expect(w.options, raw).toEqual({});
-      expect(w.invalid).toBe(true);
-      expect(w.log).toMatchObject({ msg: "class_c_pipeline_mode_invalid", flag: FLAG, effective_mode: "off" });
+    for (const raw of ["enfroce", "enforced", "on", "true", "1"]) {
+      expect(() => createClassCWiring({ [FLAG]: raw }), raw).toThrow(/^jarvis_class_c_pipeline_invalid:/);
     }
   });
 
   it("observe/enforce: pipelinen har akkurat de 28 adapterne (8 fra AUTH2a + 17 + 3 fra AUTH2b), i riktig modus, og loggen bærer kun navn", () => {
     for (const mode of ["observe", "enforce"] as const) {
       const w = createClassCWiring({ [FLAG]: mode });
-      expect(w.invalid).toBe(false);
       expect(w.options.classCPipeline?.mode).toBe(mode);
       expect(w.options.classCPipeline?.adapterKeys()).toEqual(EIGHT);
       expect(w.log).toEqual({ msg: "class_c_pipeline", mode, adapters: EIGHT });

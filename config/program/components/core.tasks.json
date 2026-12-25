@@ -21,8 +21,8 @@
     "files": [
       "modules/tasks/src/index.ts"
     ],
-    "fingerprint": "sha256:e888ef1fabbb19485390d8b8610cb5ea19cb933b922d858b34f2dec5127f496d",
-    "changed_at": "2026-12-23T22:50:24.718Z"
+    "fingerprint": "sha256:6dc6ea73889164eef9b3405507afea55f2bd22e9d20fb326ca598c92972c20c2",
+    "changed_at": "2026-12-25T04:27:17.209Z"
   },
   "code_paths": [
     "infra/job-runner",
@@ -63,6 +63,11 @@
     },
     {
       "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.model-gateway",
       "min": "0.1.0",
       "max": "0.x"
     },

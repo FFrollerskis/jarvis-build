@@ -102,6 +102,7 @@ describe("D-449: det skymodellens adapter faktisk mottar (ekte ModelGateway + ve
     expect(cloud.requests.length).toBe(0);
     expect(local.requests.length).toBe(2);
     expect(seenByProvider(local)).toContain(SECRET);
+    expect(result["restricted"]).toBe(true);
   });
 
   it("uten skyflagg i kontrakten: ordinær lokal rute, adapteren for skyen kalles aldri", async () => {

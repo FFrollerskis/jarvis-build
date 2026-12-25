@@ -151,8 +151,8 @@ export interface RunOptions {
   /** `markRestricted` kaster. */
   markThrows?: boolean;
   /**
-   * WP-N1 (R3-2): `jobOrigin` for hurtigbanens `jobbstatus <id>` - KUN med vakten PÅ (`main.ts` kobler den alltid da; flagg AV har aldri `jobOrigin`). `unrestricted` (standard) = jobben er ikke fra en låst tur, `restricted` = den er det,
-   * `omit` = feilkoblet motor uten `jobOrigin` (fail-closed: turen låses).
+   * WP-N1 (R3-2): `jobOrigin` for hurtigbanens `jobbstatus <id>` (`main.ts` kobler den uansett vakt, WP-SECFIX13). `unrestricted` (standard) = jobben er ikke fra en låst tur, `restricted` = den er det,
+   * `omit` = feilkoblet motor uten `jobOrigin` (fail-closed med vakten på: turen låses).
    */
   jobOrigin?: "unrestricted" | "restricted" | "omit";
 }
@@ -248,6 +248,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     return { text: `svar ${index}`, usage: { input_tokens: 1, output_tokens: 1 }, provider, model: "m" };
   };
   const gatewayFake = {
+    // Motoren spør om noe er konfigurert før en begrenset tur uten lokal modell får det tydelige svaret (PCFIX2); som gatewayen, ett konfigurert medlem.
+    providerOverview: () => [{ provider: "gemma_local", configured: true }],
     complete: (input: CompleteInput) => serve("complete", input),
     stream: (input: CompleteInput, onEvent?: (e: StreamEvent) => void) => serve("stream", input, onEvent),
     completeWithTools: (input: CompleteInput, toolOptions?: { executor?: ToolExecutor; tools?: Array<{ name: string }>; localStickiness?: boolean; onEvent?: (e: StreamEvent) => void }) => serve("completeWithTools", input, toolOptions?.onEvent, toolOptions)
@@ -275,8 +277,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
   const spyLog = vi.spyOn(console, "log").mockImplementation((line?: unknown) => { pushLog(logs, line); });
   const spyErr = vi.spyOn(console, "error").mockImplementation((line?: unknown) => { pushLog(logs, line); });
   const guardOptions = options.guard === true ? { restrictedContextGuard: true } : options.guard === "explicit-false" ? { restrictedContextGuard: false } : {};
-  // Som `main.ts`: `jobOrigin` finnes kun med vakten på (flagg AV: aldri, så motoren er lik main).
-  const jobOriginOptions = options.guard === true && options.jobOrigin !== "omit" ? { jobOrigin: { isRestricted: async () => options.jobOrigin === "restricted" } } : {};
+  // Som `main.ts` (WP-SECFIX13): `jobOrigin` kobles uansett vakt. Standard er en vanlig jobb, så flagg AV gir samme observasjon som main.
+  const jobOriginOptions = options.jobOrigin !== "omit" ? { jobOrigin: { isRestricted: async () => options.jobOrigin === "restricted" } } : {};
   const engine = new ConversationEngine({
     messages, context, gateway: gatewayFake,
     tasks: {
@@ -287,6 +289,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     worker: {} as unknown as InProcessWorker,
     trace: new MemoryTraceSink(),
     toolTurnRoute: scenario.toolRoute === false ? null : ROUTE,
+    // WP-VIS1: baselinen er eierens opplevelse (som i drift, der eier-predikatet avgjør): kostbeløp står i svaret.
+    isOwnerIdentity: () => true,
     ...(scenario.dayCapReached ? { toolTurnDayCap: { cap_ore: 3000, spentToday: async () => 3000 } } : {}),
     ...(council ? { council } : {}),
     memory,
