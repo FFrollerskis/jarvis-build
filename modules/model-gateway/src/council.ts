@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { EventWriter, withTenantTransaction } from "@jarvis/core";
+import { EventWriter, redactForLog, withTenantTransaction } from "@jarvis/core";
 import type { DataSensitivity, JsonValue } from "@jarvis/contracts";
-import { ModelGateway, type CompleteInput } from "./model-gateway.ts";
+import { BudgetExceededError, ModelGateway, type CompleteInput } from "./model-gateway.ts";
+import { ClaudeBudgetBlockedError } from "./claude-budget-enforcer.ts";
 import { envPositiveInt } from "@jarvis/provider-adapters";
 import { isSensitivityEligible } from "./router.ts";
 import { renderProposalPrompt, reviewCouncilProposal, type CouncilProposal, type CouncilProposalReview, type ProposableAction } from "./council-proposal.ts";
@@ -125,7 +126,11 @@ export interface CouncilResult {
 
 /** "Alle fem må svare" ble eksplisitt krevd, men minst ett medlem manglet/feilet round 1 - fail-closed, aldri en falsk full Council. */
 export class IncompleteCouncilError extends Error {
-  constructor(readonly unavailable: Array<{ provider: string; reason: string }>) {
+  constructor(
+    readonly unavailable: Array<{ provider: string; reason: string }>,
+    /** PCFIX2: budsjettstoppet som holdt et medlem tilbake (månedsbudsjettet går foran Claude-kreditten), ellers udefinert. Kalleren sier budsjettmeldingen i stedet for «ingen svar». */
+    readonly budgetStop?: BudgetExceededError | ClaudeBudgetBlockedError
+  ) {
     super(`incomplete_council: mangler [${unavailable.map((u) => `${u.provider}:${u.reason}`).join(",")}]`);
     this.name = "IncompleteCouncilError";
   }
@@ -508,23 +513,30 @@ export class AiCouncil {
       })
     );
     const round1: CouncilRoundAnswer[] = [];
+    let budgetStop: BudgetExceededError | ClaudeBudgetBlockedError | undefined;
     round1Settled.forEach((settled, i) => {
       const provider = members[i] as string;
       if (settled.status === "fulfilled") {
         round1.push(settled.value);
       } else {
-        unavailable.push({ provider, reason: (settled.reason as Error).message.slice(0, 120) });
+        const cause: unknown = settled.reason;
+        if (cause instanceof BudgetExceededError) budgetStop = cause;
+        else if (cause instanceof ClaudeBudgetBlockedError) budgetStop ??= cause;
+        // PCFIX2: kun skannet, avkortet tekst - leverandørens feiltekst kan bære en nøkkel, og årsaken lagres også i hendelsen.
+        unavailable.push({ provider, reason: redactForLog(cause instanceof Error ? cause.message : cause, 120) });
       }
     });
+    // PCFIX2: hvorfor hvert medlem ikke svarte (tidligere usynlig i loggen).
+    for (const { provider, reason } of unavailable) console.warn(JSON.stringify({ msg: "council_member_failed", council_id: councilId, provider, error: reason }));
 
     if (input.requireAllFive && unavailable.length > 0) {
       await this.persistEvent(input, councilId, "council_incomplete", { unavailable });
-      throw new IncompleteCouncilError(unavailable);
+      throw new IncompleteCouncilError(unavailable, budgetStop);
     }
     await this.persistEvent(input, councilId, "council_round_1", { round1, unavailable });
 
     if (round1.length === 0) {
-      throw new IncompleteCouncilError(unavailable.length > 0 ? unavailable : [{ provider: "*", reason: "no_member_responded" }]);
+      throw new IncompleteCouncilError(unavailable.length > 0 ? unavailable : [{ provider: "*", reason: "no_member_responded" }], budgetStop);
     }
 
     // RUNDE 2 (kryss-kritikk): hvert medlem får de ANDRE medlemmenes runde-1-
