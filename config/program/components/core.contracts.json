@@ -29,6 +29,7 @@
       "packages/contracts/src/device-proof.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
+      "packages/contracts/src/finance-org.ts",
       "packages/contracts/src/git-credential.ts",
       "packages/contracts/src/github-repo.ts",
       "packages/contracts/src/guard-switch.ts",

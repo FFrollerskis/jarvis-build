@@ -37,6 +37,7 @@
       "card_events",
       "card_spend_policies",
       "card_transactions",
+      "finance_budgets",
       "finance_kill_switch",
       "finance_procurement_items",
       "finance_reconciliation_findings",
@@ -69,7 +70,8 @@
       "045_finance_vendor_registry.sql",
       "099_finance_d_chain.sql",
       "100_finance_reconciliation.sql",
-      "101_finance_money_columns_immutable.sql"
+      "101_finance_money_columns_immutable.sql",
+      "178_finance_budgets.sql"
     ],
     "services": [],
     "files": []
