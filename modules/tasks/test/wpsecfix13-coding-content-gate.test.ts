@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -132,4 +134,16 @@ describe("hele veien: innsending, kø og worker", () => {
     expect(row.last_error?.startsWith(REFUSED)).toBe(true);
     expect(seen).toEqual(UNTOUCHED);
   }, 60_000);
+});
+
+describe("kjøretidsavhengigheter", () => {
+  it("hver verdi-import fra @jarvis/* i src står i dependencies (imagene installerer med --prod, så devDependencies finnes ikke der)", () => {
+    const src = fileURLToPath(new URL("../src/", import.meta.url));
+    const declared = Object.keys((JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as { dependencies: Record<string, string> }).dependencies);
+    const imported = readdirSync(src).filter((file) => file.endsWith(".ts")).flatMap((file) =>
+      [...readFileSync(join(src, file), "utf8").matchAll(/^(?:import|export) (?!type\b)[^;]*?from "(@jarvis\/[a-z0-9-]+)/gm)].map((match) => match[1]!)
+    );
+    expect(imported).toContain("@jarvis/model-gateway");
+    expect(imported.filter((name) => !declared.includes(name))).toEqual([]);
+  });
 });
