@@ -530,6 +530,18 @@ describe("B: andre kanaler får ikke med begrensede meldinger fra eierflatene", 
     });
   });
 
+  it.each(["voice", "watch"] as const)("%s: minneuttrekket får de siste SYNLIGE turene også når utelatte meldinger ligger imellom", async (channel) => {
+    await quiet(async () => {
+      const s = chat(await newSession());
+      await s.say("hei på deg", { reply: "hei, merke-1623." });
+      for (const n of [1, 2, 3]) await s.say(`${MEMORY_ASK} ${n}: hva vet du?`, { reply: `Her er merke-162${n + 3}.` });
+      await s.say("jeg liker grønn te", { channel });
+      await vi.waitFor(() => expect(s.ingests).toHaveLength(5));
+      const recent = (s.ingests[4]!.opts.recent_turns ?? []).map((t) => t.content);
+      expect(recent).toEqual(["hei på deg", "hei, merke-1623."]);
+    });
+  });
+
   it("delegering fra en annen kanal avgjøres uten dem; fra web uendret", async () => {
     await quiet(async () => {
       const ask = "tenk litt på middagsplanen for uka i bakgrunnen";
