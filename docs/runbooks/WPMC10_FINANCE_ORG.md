@@ -21,7 +21,14 @@ Koblet:
 - `modules/tool-gateway/src/finance-class-d.ts`: valideringen avviser kun `deny`.
 - Eier-CLI: `apps/api/src/finance-budget-cli.ts`, `apps/api/src/finance-budget-main.ts`, `ops/nas/finance-budget.sh`.
 
-**Uavhengig av flagget:** den generiske, lokale `finance.cancel_payment_intent` avbryter kun en intensjon der ingen penger kan flyttes: et utkast som aldri er forsøkt sendt, eller en bekreftet betaling leverandøren selv har meldt avsluttet (`canceled`, `CANC`, `RJCT`, `CANCELLED`, `TERMINATED`, `EXPIRED`, `ABORTED`; Vipps-captures stopper også). Sendt, reservert, ukjent utfall og motstridende leverandørmelding avvises (`kan_ikke_avbryte: ...`): avbryt hos leverandør eller bank først. `finance_vipps` har egen avbrytelse hos leverandøren.
+**Uavhengig av flagget:** den generiske `finance.cancel_payment_intent` er KUN lokal (ingenting gjøres hos leverandøren) og tillates for:
+
+- et utkast som aldri er forsøkt sendt;
+- en bekreftet betaling leverandøren selv har meldt avsluttet (`canceled`, `CANC`, `RJCT`, `CANCELLED`, `TERMINATED`, `EXPIRED`, `ABORTED`; Vipps-captures stopper likevel);
+- en bekreftet Fiken-postering: Fiken melder ingen sluttstatus, bilaget består og håndteres i Fiken, og raden teller fortsatt i budsjettet;
+- et Stripe/Vipps-utkast med ukjent utfall og uten leverandørreferanse, ETTER nytt-forsøk-vinduet (23 t fra første forsøk): hendelsen sier at utfallet er ukjent og må kontrolleres hos leverandøren, og flagget beholdes.
+
+Alt annet avvises (`kan_ikke_avbryte: ...`), blant annet sendt/reservert, ukjent utfall ellers og motstridende leverandørmelding. Gjentatt avbrytelse av en kansellert intensjon gjør ingenting. `finance_vipps` har egen avbrytelse hos leverandøren.
 
 Skript som bygger `FinanceService` uten porten (`modules/finance/scripts/*-live.ts`, `modules/finance/scripts/stripe-real-payment-acceptance.ts`, `modules/executive/scripts/d174-executive-control-surface-live.ts`) håndhever ikke budsjettet: de er manuelle verifiseringsskript, ikke produksjonsveier.
 
@@ -65,7 +72,7 @@ Regler:
 
 - Gjeldende budsjett = høyeste versjon pr `budget_id` med status `active`. ALLE treffende budsjetter må holde. Ingen budsjettrad = ingen grense, også i `enforce`.
 - Treff: leverandør og kategori må passe (NULL treffer alt). Kategorien er de fire første sifrene i kontokoden på formen `6000` eller `6000:10001`.
-- **Forbruk** = sum `amount_ore` for tenantens utbetalingsintensjoner (alle memory spaces; innkreving hos `stripe`/`vipps` telles aldri) i periodens valuta og omfang, i tilstandene `submitted`, `provider_acknowledged` og `settled`, pluss utfall der penger fortsatt kan flyttes: utkast eller kansellert med `SUBMIT_OUTCOME_UNKNOWN`, utkast med et første forsøk, `failed` eller kansellert med `WEBHOOK_STATE_CONFLICT`, og kansellert med referanse hos leverandøren uten sluttstatusen i punkt 2. Intensjonen som sendes telles ikke to ganger (et nytt forsøk nektes aldri av eget beløp).
+- **Forbruk** = sum `amount_ore` for tenantens utbetalingsintensjoner (alle memory spaces; innkreving hos `stripe`/`vipps` telles aldri) i periodens valuta og omfang, i tilstandene `submitted`, `provider_acknowledged` og `settled`, pluss utfall der penger fortsatt kan flyttes: utkast eller kansellert med `SUBMIT_OUTCOME_UNKNOWN`, utkast med et første forsøk, `failed` eller kansellert med `WEBHOOK_STATE_CONFLICT`, og kansellert med referanse hos leverandøren uten sluttstatusen i punkt 2 (også en lokalt avbrutt Fiken-postering). Intensjonen som sendes telles ikke to ganger (et nytt forsøk nektes aldri av eget beløp).
 - **Periode**: nøkkelen er `COALESCE(first_submit_attempt_at, submitted_at, settled_at, cancelled_at, failed_at)`; en forpliktet intensjon uten noe av dem telles i inneværende periode. En intensjon som alt har et tidsstempel veies mot DEN perioden.
 - **Gjeldende budsjett gjelder ved utførelsen**: senkes taket etter at en betaling er opprettet eller bedt om, nektes den ved utførelsen uten leverandørkall. Utveien er å heve eller pensjonere budsjettet (ny versjon).
 - **Grensen**: forbruk + beløp > hardt tak nekter (likt er tillatt). Over mykt tak gir signalet `budget_soft_limit` og ingen nekt.
@@ -150,7 +157,7 @@ PARTIAL:
 - Historikk i en annen valuta eller med uleselig kategori telles ikke i forbruket.
 - Refusjoner reduserer ikke forbruket.
 - Intensjoner uten noen av tidsstemplene i punkt 4 telles i hver inneværende periode.
-- En intensjon med ukjent utfall eller en som er sendt kan ikke avbrytes lokalt (avvises; ingen egen lukkekommando i del a). Den teller i perioden den ble forsøkt sendt til leverandøren har meldt utfallet.
+- En sendt/reservert intensjon og et ukjent utfall hos Fiken/Neonomics kan ikke avbrytes lokalt (avvises; ingen egen lukkekommando i del a). Den teller i perioden den ble forsøkt sendt til leverandøren har meldt utfallet. En Stripe/Vipps-intensjon som står igjen i `submitted` etter et avbrutt kall har heller ingen lokal utvei.
 - Signalene er kun logglinjer (ingen hendelse i Security Event Plane).
 
 DEFERRED:
