@@ -491,6 +491,10 @@ describe("overlappende og sammenlimte treff", () => {
     expect(r.text).not.toContain("4111");
   });
 
+  it("to kort rett etter hverandre gir én markør", () => {
+    expect(scanForSecrets(`${VISA} ${VISA}`).text).toBe("[REDACTED:card_number]");
+  });
+
   it("et kort etter et passordnavn redigeres i sin helhet", () => {
     const groups = fours(withCheck("411112345500000")).split(" ");
     let tail = 1000;
