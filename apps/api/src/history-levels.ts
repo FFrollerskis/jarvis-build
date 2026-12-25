@@ -4,6 +4,7 @@
  *  2. Et svar bygget på data fra en tilkoblet tjeneste holder senere turer på minst PRIVATE (se `toolResultCarriesOwnerData`).
  */
 import { OWNER_STEP_UP_CHANNELS, type IdentityContext } from "@jarvis/contracts";
+import type { MessageStore } from "@jarvis/core";
 import { withholdSensitiveMessages } from "@jarvis/model-gateway";
 import { stripSystemNotes } from "./tool-turn-route.ts";
 
@@ -15,7 +16,7 @@ export interface ChannelRow {
   content: string;
   /** `messages.restricted` (merket av vakten eller av en begrenset jobb). */
   restricted?: boolean;
-  /** `messages.turn_restricted`: svaret ble til i en tur på SECRET_RESTRICTED, uansett vakt. */
+  /** `messages.turn_restricted`: raden hører til en begrenset tur (spørsmålet eller svaret), uansett vakt. */
   turn_restricted?: boolean;
   /** `messages.channel`: kanalen raden ble skrevet på. `null` = eierflate (eller eldre rad). */
   channel?: string | null;
@@ -39,9 +40,31 @@ export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityCont
   return { rows: visible, hidden: rows.length - visible.length };
 }
 
-/** Resultater fra disse bærer ikke eierens private data: offentlige oppslag og kvitteringen for en startet bakgrunnsjobb. Alt annet, også statusverktøy og ukjente, regnes som eierens data (fail-closed). */
+/**
+ * Brukerraden i en turen som behandles som begrenset merkes `turn_restricted`, så en annen kanal ikke får den med, heller ikke når turen ender uten svar, en annen tur går samtidig eller andre rader lander mellom
+ * spørsmål og svar. Gjelder uansett vakt. Ingen virkning på eierflatene (verken ruting eller visning leser merket der). Fail-closed: kan raden ikke merkes, feiler turen.
+ */
+export class UserRowRestriction {
+  private marked = false;
+
+  constructor(
+    private readonly store: Pick<MessageStore, "markTurnRestricted">,
+    private readonly identity: IdentityContext,
+    private readonly userMessageId: unknown
+  ) {}
+
+  /** Kalles etter hvert sted der turen kan bli begrenset (samme betingelse som resten av turen bruker: `restricted` eller minnegulvet `special`). */
+  async follow(turn: { restricted?: true; memory_floor?: string }): Promise<void> {
+    if (this.marked || (turn.restricted !== true && turn.memory_floor !== "special")) return;
+    if (typeof this.userMessageId !== "string" || this.userMessageId === "") throw new Error("restricted_marking_no_message_id");
+    if ((await this.store.markTurnRestricted(this.identity, this.userMessageId)) !== true) throw new Error("restricted_marking_failed");
+    this.marked = true;
+  }
+}
+
+/** Resultater fra disse bærer ikke eierens private data: offentlige oppslag og kvitteringer for en startet bakgrunnsjobb og et minneforslag. Alt annet, også statusverktøy og ukjente, regnes som eierens data (fail-closed). */
 export const PUBLIC_RESULT_SERVICES: readonly string[] = ["brave_search", "tavily", "exa", "google_maps", "google_places", "google_routes"];
-export const PUBLIC_RESULT_ACTIONS: readonly string[] = ["tasks.delegate_background_task"];
+export const PUBLIC_RESULT_ACTIONS: readonly string[] = ["tasks.delegate_background_task", "memory.propose"];
 
 /** `source` er `<tjeneste>.<handling>` satt av executoren (aldri av modellen). */
 export function toolResultCarriesOwnerData(source: string | undefined): boolean {

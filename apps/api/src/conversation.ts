@@ -38,7 +38,7 @@ import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, scr
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
-import { HIDDEN_ON_CHANNEL_NOTE, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
+import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
 import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
 
 export interface ConversationDeps {
@@ -202,7 +202,12 @@ type HistoryRow = {
   taint_sources?: ReadonlyArray<string>;
   /** WP-SECFIX16: svaret bygger på data fra en tilkoblet tjeneste (`messages.connector_data`). Krysser aldri til modellen. */
   connector_data?: true;
+  /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`), uansett vakt. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
+  marked?: true;
 };
+
+/** Turbildet med det eneste tillegget motoren selv bruker: `history_marked` = noe av det som ble sendt til modellen var begrenset. */
+type LevelledTurn = TurnContext & { history_marked?: true };
 
 /** WP-N1: kun `role` og `content` går til modellen. Et `restricted`-merke er intern tilstand og skal aldri krysse grensen til en leverandør (verken som felt eller som innhold). */
 const wireMessages = (rows: ReadonlyArray<HistoryRow>): Array<{ role: HistoryRow["role"]; content: string }> => rows.map(({ role, content }) => ({ role, content }));
@@ -511,7 +516,7 @@ export class ConversationEngine {
     // Del 3: flaten (web/voice/telegram/background) styrer hvilke verktøy og skriveveier som finnes. Telegram er READ-ONLY inntil signert
     // godkjenning finnes (chat-id alene er ikke nok autoritet for skriving) - derfor ingen minneskriving fra Telegram.
     const surface = surfaceForChannel(identity.channel);
-    const turn = createTurnContext(surface, text);
+    const turn: LevelledTurn = createTurnContext(surface, text);
     // Del 3: ingen minneskriving av en melding som inneholdt en hemmelighet; lange/innlimte tekster (e-post, dokumenter) regnes ikke
     // som eierens egne ord (JARVIS-013) og går via karantene i stedet for å bli aktivt, betrodd minne.
     const routed = fastRoute(text);
@@ -525,6 +530,8 @@ export class ConversationEngine {
     // WP-N1: markøren finnes KUN med vakten på. Brukermeldingen lagres før rutingen er kjent og merkes først når turen er avgjort låst (`lock()`).
     const marker = this.deps.restrictedContextGuard === true ? new RestrictedTurnMarker(this.deps.messages, identity, userMessageId) : undefined;
     marker?.attachTurn(turn); // WP-N1 (F-A2): en turbilde-markering `restricted` følger låsen (kun med vakten på)
+    // WP-SECFIX16 (uansett vakt): brukerraden merkes `turn_restricted` så snart turen blir begrenset (kalles etter hvert sted det kan skje).
+    const userRow = new UserRowRestriction(this.deps.messages, identity, userMessageId);
 
     // D-283: skriver eierens RÅ ord til minnet, UAVHENGIG av rute (rask bane/
     // Council/modell) - alle tre grener representerer noe eieren faktisk sa.
@@ -567,7 +574,8 @@ export class ConversationEngine {
       if (marker && FAST_INTENT_RESTRICTED[intent.kind]) await marker.lock([`fast_intent:${intent.kind}`]);
       // WP-SECFIX16: svaret bærer nivået videre også uten vakten, så andre kanaler ikke får det med.
       if (FAST_INTENT_RESTRICTED[intent.kind]) turn.memory_floor = "special";
-      const result = await this.handleFastIntent(identity, intent, text, surface, provider, marker, turn, resetApplied);
+      await userRow.follow(turn);
+      const result = await this.handleFastIntent(identity, intent, text, surface, provider, userRow, marker, turn, resetApplied);
       await this.deps.trace.record({
         trace_id: `trace-${randomUUID()}`,
         kind: "fast_route",
@@ -652,7 +660,7 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn);
+        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn, userRow);
         if (!("fallThrough" in outcome)) return outcome;
         councilFloor = outcome.floor;
       }
@@ -793,6 +801,7 @@ export class ConversationEngine {
       if (primaryView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special";
       // WP-SECFIX13 (D-378): står en lest, begrenset rad i det som sendes (uten vakten: kun jobbinnhold, se `readsRestrictedMark`), er turen begrenset - svaret lagres slik, så innholdet ikke følger historikken til skyen.
       if (primaryView.history.some((m) => m.restricted === true)) turn.restricted = true;
+      await userRow.follow(turn);
       // WP-D4 (JARVIS-033): standardkjeden (hard liste, failover inne i gatewayen - hver port gjelder per medlem) og sporet over hvem som feilet før noen svarte, til merknaden bak svaret.
       const chat = this.deps.chatCandidates ?? DEFAULT_CHAT_CANDIDATES;
       const reserveFailed = new Set<string>();
@@ -880,6 +889,7 @@ export class ConversationEngine {
           else if (marker && !servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) await marker.lock([`tool_output:${out.source ?? "screened"}`]);
           // WP-SECFIX13 (D-378): det samme uten vakten: har en lokal modell lest minne- eller kunnskapstreff skyen ikke ville fått, lagres modellens senere minneforslag i turen som `special`.
           if (!servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) turn.memory_floor = "special";
+          await userRow.follow(turn);
           return shown;
         }
       });
@@ -907,6 +917,7 @@ export class ConversationEngine {
         );
       const callGateway = (callInput: typeof input, view: TurnView = primaryView) => {
         lastSensitivity = callInput.sensitivity;
+        if (view.history.some((m) => m.marked === true)) turn.history_marked = true;
         return this.deps.tools && view.toolDefinitions.length > 0
           ? this.deps.gateway.completeWithTools(callInput, {
               tools: view.toolDefinitions,
@@ -929,6 +940,7 @@ export class ConversationEngine {
         if (marker && cloudVariant !== undefined && fullView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") await marker.lock(fullView.sensitivityDecision.reasons);
         if (cloudVariant !== undefined && fullView.sensitivityDecision.sensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special";
         if (cloudVariant !== undefined && fullView.history.some((m) => m.restricted === true)) turn.restricted = true;
+        await userRow.follow(turn);
       };
       const toFullView = <T extends typeof input>(i: T): T =>
         cloudVariant === undefined ? i : { ...i, sensitivity: sensitivityDecision.sensitivity, request: { ...i.request, messages: wireMessages(fullView.history) } };
@@ -1100,7 +1112,8 @@ export class ConversationEngine {
     offer: ProposalOffer,
     onToken: ((t: string) => void) | undefined,
     marker: RestrictedTurnMarker | undefined,
-    turn: TurnContext
+    turn: LevelledTurn,
+    userRow: UserRowRestriction
   ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene, eller forslagsveiens finanslås, PCFIX2) - fail-closed: da merkes både meldingen og denne beskjeden.
@@ -1109,6 +1122,7 @@ export class ConversationEngine {
         turn.memory_floor = "special";
         if (marker) await marker.lock(["council:unconfigured"]);
       }
+      await userRow.follow(turn);
       return this.blockedCouncilReply(identity, "AI-rådet er ikke konfigurert i denne kjøringen.", onToken, marker, turn);
     }
     const proposals = this.deps.councilProposals;
@@ -1120,6 +1134,7 @@ export class ConversationEngine {
     // (Rådet får aldri samtalehistorikken, kun meldingen, så en merket historikk løfter ikke rådet.)
     if (councilSensitivity === "SECRET_RESTRICTED") turn.memory_floor = "special"; // WP-SECFIX15: minneuttrekket av en slik tur holder seg lokalt
     if (marker && councilSensitivity === "SECRET_RESTRICTED") await marker.lock(["council:SECRET_RESTRICTED"]);
+    await userRow.follow(turn);
     let result: CouncilResult;
     try {
       result = await this.deps.council.run({
@@ -1226,7 +1241,7 @@ export class ConversationEngine {
    * WP-N1: lagrer et assistentsvar for turen. Er turen begrenset (låst med vakten på, eller `turn.restricted` - WP-SECFIX13: jobbinnhold, uansett vakt) lagres svaret BEGRENSET fra første stund; ellers er kallet NØYAKTIG det
    * samme som før N1 (tre argumenter, kolonnen settes aldri). Alle assistentlagringer i denne klassen går via denne ene metoden (låst av `wpn1-engine-guard.test.ts`).
    */
-  private async saveAssistant(identity: IdentityContext, content: string, marker: RestrictedTurnMarker | undefined, turn: TurnContext): Promise<void> {
+  private async saveAssistant(identity: IdentityContext, content: string, marker: RestrictedTurnMarker | undefined, turn: LevelledTurn): Promise<void> {
     // WP-SECFIX5 (P1): bygde turen på ubetrodd innhold (en lest kilde, en talt melding, eller en merket rad i historikken), lagres svaret MERKET med navnene på kildene (aldri tekst), så neste tur starter tainted (P2).
     // En ren tur er uendret: kallet er NØYAKTIG det samme som før (tre argumenter, ingen nye kolonner).
     let taint = taintProvenanceOf(turn);
@@ -1237,12 +1252,13 @@ export class ConversationEngine {
     if (jobSource !== undefined && !(taint?.sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source))) {
       taint = { sources: [jobSource, ...(taint?.sources ?? []).slice(0, 15)] };
     }
-    // WP-SECFIX16 (uten flagg): nivået raden bærer videre - data fra en tilkoblet tjeneste, og en tur på SECRET_RESTRICTED som ikke allerede merkes begrenset.
+    // WP-SECFIX16 (uten flagg): nivået raden bærer videre - data fra en tilkoblet tjeneste, og en begrenset tur (eller et svar gitt med en begrenset rad i konteksten) som ikke allerede merkes `restricted`.
+    const levelled = turn.memory_floor === "special" || turn.history_marked === true;
     const options = {
       ...(restricted ? { restricted: true as const } : {}),
       ...(taint ? { taint } : {}),
       ...(turn.connector_data === true ? { connectorData: true as const } : {}),
-      ...(!restricted && turn.memory_floor === "special" ? { turnRestricted: true as const } : {})
+      ...(!restricted && levelled ? { turnRestricted: true as const } : {})
     };
     if (Object.keys(options).length > 0) await this.deps.messages.save(identity, "assistant", content, options);
     else await this.deps.messages.save(identity, "assistant", content);
@@ -1260,7 +1276,7 @@ export class ConversationEngine {
     surface: Surface;
     provider: string | undefined;
     override: RoutingOverrideIntent | null;
-    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string>; spoken?: boolean; connector_data?: boolean }>;
+    historyRows: ReadonlyArray<{ role: string; content: string; restricted?: boolean; tainted?: boolean; taint_sources?: ReadonlyArray<string>; spoken?: boolean; connector_data?: boolean; turn_restricted?: boolean }>;
     /** WP-SECFIX5b: vinduet «som om ny samtale ikke var gitt». Radene bak grensen sendes ALDRI til en modell og gir ingen taint; kun låseavgjørelsen regner med dem. */
     lockRows?: ReadonlyArray<LockRow>;
     touchMemory: boolean;
@@ -1279,7 +1295,8 @@ export class ConversationEngine {
         role, content,
         ...(readsRestrictedMark(m, guardOn) ? { restricted: true as const } : {}),
         ...(m.tainted === true ? { tainted: true as const, taint_sources: Array.isArray(m.taint_sources) ? m.taint_sources : [] } : {}),
-        ...(m.connector_data === true ? { connector_data: true as const } : {})
+        ...(m.connector_data === true ? { connector_data: true as const } : {}),
+        ...(m.restricted === true || m.turn_restricted === true ? { marked: true as const } : {})
       }];
     });
     // WP-SECFIX5 (P2): ligger det en MERKET rad blant radene som kan sendes til modellen (hele det siste vinduet, før D-384-oppdelingen - en lokal reserve får hele historikken), starter turen tainted.
@@ -1511,6 +1528,7 @@ export class ConversationEngine {
     text: string,
     surface: Surface,
     provider: string | undefined,
+    userRow: UserRowRestriction,
     marker?: RestrictedTurnMarker,
     turn?: TurnContext,
     resetApplied = false
@@ -1525,6 +1543,8 @@ export class ConversationEngine {
         const text = this.deps.selfDiagnosis ? await this.deps.selfDiagnosis.run(identity, { brief: intent.kind === "system_status" }).catch(() => null) : null;
         // WP-SECFIX5 (P1): selvdiagnosen gjengir verktøyoutput (bl.a. leverandørfeil og jobbers siste feil) - svaret lagres merket med kilden, slik som `jobbstatus` under.
         if (text !== null) turn?.taint.mark("untrusted_output:executive.get_self_diagnosis");
+        // WP-SECFIX16: en rapport med tjenestedata (her og i rapportene under) holder senere turer på minst PRIVATE, som et svar etter det tilsvarende verktøykallet.
+        if (text !== null && turn) turn.connector_data = true;
         return {
           reply: text ?? "Jeg kan ikke lese selvdiagnosen akkurat nå (verktøyet svarte ikke eller ble avslått), så jeg vil ikke påstå at alt er bra.",
           routed: "fast"
@@ -1532,19 +1552,23 @@ export class ConversationEngine {
       }
       case "slo_report": {
         const text = this.deps.sloReport ? await this.deps.sloReport.run(identity).catch(() => null) : null;
+        if (text !== null && turn) turn.connector_data = true;
         return { reply: text ?? "Jeg kan ikke lese tjenestemålene akkurat nå, så jeg vil ikke påstå at ytelsen er bra.", routed: "fast" };
       }
       case "evolution_report": {
         const text = this.deps.evolutionReport ? await this.deps.evolutionReport.run(identity).catch(() => null) : null;
+        if (text !== null && turn) turn.connector_data = true;
         return { reply: text ?? "Jeg kan ikke lese evolusjonsportene akkurat nå, så jeg vil ikke påstå at utviklingen min er i orden.", routed: "fast" };
       }
       case "cost_report": {
         const text = this.deps.costReport ? await this.deps.costReport.run(identity).catch(() => null) : null;
+        if (text !== null && turn) turn.connector_data = true;
         return { reply: text ?? "Jeg kan ikke lese kostnadene akkurat nå, så jeg vil ikke gjette på hva jeg koster.", routed: "fast" };
       }
       case "value_report": {
         // WP-C4: aldri en hardkodet «jeg har hjulpet deg masse» - kun tallene verktøyet leverte (eller ærlig at de ikke kan leses).
         const text = this.deps.valueReport ? await this.deps.valueReport.run(identity).catch(() => null) : null;
+        if (text !== null && turn) turn.connector_data = true;
         return { reply: text ?? "Jeg kan ikke lese verdi- og bruksrapporten akkurat nå, så jeg vil ikke gjette på hva jeg har hjulpet deg med.", routed: "fast" };
       }
       case "delegate_background": {
@@ -1556,6 +1580,7 @@ export class ConversationEngine {
         if (marker && cloud.restricted === true) await marker.lock(["fast_intent:delegate_background"]);
         // WP-SECFIX13 (D-378): samme regel som verktøyveien (`MeshToolExecutor`): en låst tur eller turens minnegulv gir jobben `restricted_origin`, uansett vakt.
         if (turn && cloud.restricted === true) turn.memory_floor = "special";
+        if (turn) await userRow.follow(turn); // WP-SECFIX16: før jobben startes, så en kastet merking ikke etterlater en kjørende jobb (som F-A6)
         const restrictedJob = turn?.restricted === true || turn?.memory_floor === "special";
         const started = this.deps.delegateBackground
           ? await this.deps.delegateBackground.run(identity, intent.prompt, { cloudAllowed: cloud.allowed, ...(restrictedJob ? { restricted: true as const } : {}) }).catch(() => null)
@@ -1609,10 +1634,12 @@ export class ConversationEngine {
           // Turen merkes kun når svaret faktisk gjengir noe fra jobben.
           if (turn && result.value.result) turn.restricted = true;
           if (marker) await marker.lock(["fast_intent:task_status"]);
+          if (turn) await userRow.follow(turn);
         }
         const res = result.value.result ? ` Resultat: ${JSON.stringify(result.value.result)}` : "";
         // WP-SECFIX5 (P1): et gjengitt jobbresultat er DATA fra jobben (kan stamme fra ubetrodd innhold) - svaret lagres merket med kilden, så neste tur starter tainted. En status uten resultat gjengir ingenting fra jobben og lagres umerket.
         if (result.value.result) turn?.taint.mark("untrusted_output:tasks.get_task_status");
+        if (result.value.result && turn) turn.connector_data = true; // WP-SECFIX16: jobbresultatet kan bære data fra en tjeneste
         return { reply: `Jobb ${result.value.task_id}: ${result.value.status}.${res}`, routed: "fast" };
       }
       case "home_light": {

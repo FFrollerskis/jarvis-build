@@ -156,6 +156,29 @@ export class MessageStore {
   }
 
   /**
+   * WP-SECFIX16: samme som `markRestricted`, for `turn_restricted` (uansett begrenset-vakten). Idempotent og enveis, kun egen tenant og sesjon, revisjon kun med meldings-id-en.
+   * Returnerer `true` når meldingen finnes i egen tenant/sesjon og nå er (eller allerede var) merket, `false` når den ikke finnes der.
+   */
+  async markTurnRestricted(identity: IdentityContext, messageId: string): Promise<boolean> {
+    return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
+      const updated = await client.query(
+        `UPDATE messages SET turn_restricted = true
+          WHERE message_id = $1 AND tenant_id = $2 AND session_id = $3 AND turn_restricted = false`,
+        [messageId, identity.tenant_id, identity.session_id]
+      );
+      if ((updated.rowCount ?? 0) > 0) {
+        await writeAudit(client, identity, { type: "message.turn_restricted_marked", payload: { message_id: messageId } });
+        return true;
+      }
+      const existing = await client.query(
+        `SELECT 1 FROM messages WHERE message_id = $1 AND tenant_id = $2 AND session_id = $3`,
+        [messageId, identity.tenant_id, identity.session_id]
+      );
+      return (existing.rowCount ?? 0) > 0;
+    });
+  }
+
+  /**
    * De siste `limit` meldingene i sesjonen, eldste først. WP-SECFIX5b: kun rader ETTER den nyeste «ny samtale»-grensen (kommandoraden regnes ikke med); alt kontekstbygging går gjennom denne. Ingenting slettes.
    * `acrossReset: true` (kun til låseavgjørelser, se `HistoryOptions`) leser på tvers av grensene, uten kommandoradene og svaret rett etter hver av dem. Begge former ligger i ÉN setning hver, uten nye utdatakolonner.
    * Grensen kuttes i koden (radene kommer nyeste først), ikke med en delspørring: en delspørring i WHERE måtte lese og forkaste alle radene bak en nylig grense.
