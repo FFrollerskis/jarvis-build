@@ -28,6 +28,8 @@ export interface ExecutiveHandlerOptions {
   toolTurnRoute?: { provider: string; model?: string } | null;
   /** D-432/D-449: samme dagstak som chatten (øre per døgn, tenant-bred). Nådd eller ulesbart tak = jobben kjører lokalt med en merknad i svaret (aldri ubegrenset sky). */
   toolTurnDayCap?: { cap_ore: number; spentToday(tenantId: string): Promise<number> } | null;
+  /** WP-VIS1: er jobben eierens (`ownerPredicate` på jobbens identitet)? Dagstakets beløp står KUN i merknaden til eierens jobb; utelatt = aldri beløp. */
+  isOwnerTask?: (task: ClaimedTask) => boolean;
 }
 
 /** D-449: hvilken rute et verktøykjøring faktisk tok. `default` = uendret ruting (ingen skyrute forespurt). */
@@ -177,7 +179,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           }
           if (capped && dayCap !== null) {
             route = "local_cap";
-            notes.push(jobDayCapNote(dayCap.cap_ore));
+            notes.push(jobDayCapNote(opts.isOwnerTask?.(task) === true ? dayCap.cap_ore : undefined));
             result = await opts.gateway.completeWithTools(meshInput, defaultLoop);
           } else {
             // Samme inputform som chatten: ingen `paid_models_allowed`-nekt (kontraktens `false` gjelder lokal-først-ruten), men en HARD preferanse for skyleverandøren og modellen.

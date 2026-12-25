@@ -335,7 +335,9 @@ describe("G (D-127): finance-avledede open loops overflater i Business OS-briefe
     ];
     const item = allBuckets.find((i) => i.source === "business-open-loops" && i.title.includes("finance_spend_unexpected"));
     expect(item).toBeTruthy();
-    expect(item?.why).toContain("Utgift på");
+    // WP-VIS1: AI-leverandørkost (`model_cost`) er eierens; den tenant-delte briefen sier hva som skjedde, aldri beløpet eller at det er AI-kost.
+    expect(item?.why).toBe("En utgift skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert");
+    expect(JSON.stringify([item?.title, item?.why, item?.action])).not.toMatch(/123,45|ai_api_cost|model_cost/);
     // høy prioritet (finance_spend_unexpected er "high") -> ikke i FYI-boetta.
     expect(artifact.fyi.find((i) => i.ref === item?.ref)).toBeUndefined();
   });

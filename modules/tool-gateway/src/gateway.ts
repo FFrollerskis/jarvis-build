@@ -388,6 +388,11 @@ export interface ToolInvocationContext {
    * som den er og skriver aldri en rotasjon fra den tilbake til det globale navnet (`per-org-credentials.ts`).
    */
   credential_source?: CredentialSource;
+  /**
+   * WP-VIS1: satt KUN for en definisjon med `owner_aware` når kalleren består gatewayens eier-prøve (den samme som `owner_only`: `credentialBinding`, eierens person, en av eierens tenanter, ingen delegasjon).
+   * Settes KUN av gatewayen, aldri fra `parameters`; ellers fraværende. En transport som leser merket utelater eierens opplysninger uten det (fail-closed, også uten `credentialBinding`).
+   */
+  callerIsOwner?: true;
 }
 
 /**
@@ -563,6 +568,11 @@ export interface ToolDefinition {
    * ikke gatewayen eieren, og flagget har ingen effekt - som resten av eier-bindingen). Avslag: `owner_only`. Gatewayens egne preflight-/readback-lesinger går direkte via transporten og påvirkes ikke.
    */
   owner_only?: boolean;
+  /**
+   * WP-VIS1: transporten leverer eierens opplysninger sammen med tenantens delte data og må vite om kalleren er eieren. Gatewayen setter da `callerIsOwner` i konteksten (samme prøve som `owner_only`).
+   * Utelatt = konteksten er uendret.
+   */
+  owner_aware?: boolean;
   /**
    * WP-G4b K1 (Q-75 pkt 11, JARVIS-115 m, D-484): eksplisitt, BEGRUNNET samtykke til at handlingen kan BINDES til autonom ACT (`situation_autonomy_policies`) og utføres av situasjonsmotoren uten et menneske i løkka.
    * DEFAULT-DENY: utelatt = IKKE bindbar. Bindingen avvises ved bind-tid og nektes ved utførelse; de fysiske navnerommene (`home-assistant`, `car`) er stengt uansett hva som står her.
@@ -1173,6 +1183,7 @@ export class ToolGateway {
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
+      ...(definition.owner_aware === true && isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
       ...corr
     };

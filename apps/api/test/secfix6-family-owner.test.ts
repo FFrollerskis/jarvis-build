@@ -105,11 +105,10 @@ const REVERSE = new RegExp(`${OWNERISH}\\s*(?:===|!==)\\s*${SUBJECT}`);
 
 /**
  * Sammenligninger av en identitets `person_id` mot en eier uten `delegation_id` i de fem linjene de står i, og hvorfor hver er akseptert. Familie-flaten (rute og tjeneste) står IKKE her: den kreves ikke-delegert.
- * Oppføringene under er ikke eier-porter for forespørsler (bakgrunnskilde, oppgavens eget eierskap) eller er latente og følges opp separat (ingen produksjonssti setter `delegation_id` på en grant-identitet i dag):
+ * Oppføringene under er ikke eier-porter for forespørsler (oppgavens eget eierskap) eller er latente og følges opp separat (ingen produksjonssti setter `delegation_id` på en grant-identitet i dag):
  * `DEFERRED` = ikke endret i WP-SECFIX6.
  */
 const ACCEPTED: ReadonlyArray<{ file: string; snippet: string; why: string }> = [
-  { file: "apps/api/src/main.ts", snippet: "schedulerSource(pool, (id) => id.person_id === owner.owner_person_id", why: "bakgrunnskilde for planlagte kjøringer: identitetene bygges av lagrede oppgaverader, ikke av et forespørselsgrant" },
   { file: "modules/tasks/src/task-service.ts", snippet: "if (contract.owner_person_id !== identity.person_id)", why: "oppgavekontraktens eier mot kalleren (eierskap til egen kontrakt), ikke en eier-port; delegert innsending avvises tidligere i `submit` (R9)" },
   { file: "modules/self-modification/src/service.ts", snippet: "if (identity.person_id !== this.deps.ownerPersonId)", why: "DEFERRED: tjenestens egen eier-sjekk; nås kun via eier-ruter og verktøy med eier-port, og ingen produksjonssti setter `delegation_id` på en grant-identitet" },
   { file: "modules/situations/src/service.ts", snippet: "identity.person_id !== this.recoveryAuthority.owner_person_id", why: "DEFERRED: gjenopprettingsautoritet i situasjonsmotoren; samme begrunnelse som over" },

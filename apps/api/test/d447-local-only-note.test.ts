@@ -37,6 +37,7 @@ function build(opts: {
     messages: new MessageStore(fakePool()), context: new ContextBuilder(fakePool()), gateway,
     tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
     toolTurnRoute: opts.route === undefined ? route : opts.route,
+    isOwnerIdentity: () => true,
     ...(opts.dayCap !== undefined ? { toolTurnDayCap: opts.dayCap } : {}),
     tools: {
       definitions: opts.tools.map(def),

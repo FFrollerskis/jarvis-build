@@ -88,18 +88,28 @@ function resolveTimeoutMs(requested: number | undefined): number | undefined {
   return requested;
 }
 
-/** Tydelig, maskinlesbar feil når budsjettet stopper kall (akseptanse 5). */
+/** Teksten for et budsjettstopp. `amount` (« (123 kr)», eller tom) er eierens månedsforbruk og er derfor utelatt i selve feilmeldingen. */
+const budgetStopText = (level: "needs_approval" | "hard_blocked", amount: string): string =>
+  level === "hard_blocked"
+    ? `Månedsbudsjettet (hardgrense) er brukt opp${amount}. Nye modellkall nektes til grensen heves med signert overstyring.`
+    : `Månedsforbruket${amount} krever aktiv godkjenning før flere modellkall.`;
+
+/**
+ * Tydelig, maskinlesbar feil når budsjettet stopper kall (akseptanse 5). WP-VIS1: meldingen har ALDRI beløpet (den havner i jobbers `tasks.last_error`, briefer og logger, som andre enn eieren kan lese);
+ * den som vet at mottakeren er eieren, bruker `messageWithAmount()`.
+ */
 export class BudgetExceededError extends Error {
   constructor(
     readonly level: "needs_approval" | "hard_blocked",
     readonly spent_ore: number
   ) {
-    super(
-      level === "hard_blocked"
-        ? `Månedsbudsjettet (hardgrense) er brukt opp (${(spent_ore / 100).toFixed(0)} kr). Nye modellkall nektes til grensen heves med signert overstyring.`
-        : `Månedsforbruket (${(spent_ore / 100).toFixed(0)} kr) krever aktiv godkjenning før flere modellkall.`
-    );
+    super(budgetStopText(level, ""));
     this.name = "BudgetExceededError";
+  }
+
+  /** Meldingen med månedsforbruket: KUN til eierens egen visning. */
+  messageWithAmount(): string {
+    return budgetStopText(this.level, ` (${(this.spent_ore / 100).toFixed(0)} kr)`);
   }
 }
 

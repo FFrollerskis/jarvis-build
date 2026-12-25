@@ -9,8 +9,7 @@ import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
-import type { IdentityContext } from "@jarvis/contracts";
-import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { ownerBriefReader, ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustOrExit } from "./device-trust-wiring.ts";
@@ -404,6 +403,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   }), 30_000).unref();
   // Gjennomgang av PR #316 (M-2): ÉN eier-autoritetskonfigurasjon, delt av Policy Gateway og kontrollsentrene (eier-porten og Authority Center), så de aldri kan være uenige om hvem eieren er.
   const ownerAuthority: AuthorityConfig = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
+  // WP-VIS1: kostbeløp (budsjettstopp og dagstaksmerknad, i chat og jobber) vises kun eieren - samme predikat og authority som ellers.
+  const isCostOwner = ownerPredicate(ownerAuthority);
   // WP-K (D-471, JARVIS-053): varig policy-journal (AV som standard; `JARVIS_POLICY_AUDIT_SINK=db` skriver hver avgjørelse til `policy_decisions`). En sink-feil kan aldri endre en avgjørelse (telt og vist i
   // Autoritet-senteret); uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før (byte-identisk oppførsel).
   const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
@@ -1498,6 +1499,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       gateway,
       toolTurnRoute: jobToolTurnRoute,
       toolTurnDayCap: jobToolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+      isOwnerTask: (task) => isCostOwner(jobIdentityFor(ownerIdentity, task.contract)),
       tools: {
         all: modelToolSurface,
         // D-351: 4000 → 20_000 (se mesh-bridge.ts sitt filhode for host-målt begrunnelse).
@@ -1570,6 +1572,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     trace,
     toolTurnRoute,
     toolTurnDayCap: toolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+    isOwnerIdentity: isCostOwner,
     chatCandidates,
     // WP-SECFIX5b: kun eieren (ikke en delegert identitet) kan starte «ny samtale», og kun med egne skrevne ord (motoren sjekker begge deler).
     newConversationAllowed: ownerPredicate(ownerAuthority),
@@ -1838,16 +1841,16 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     2_000
   ).unref();
 
-  // Kredittlinjen i briefen er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant.
-  const claudeBudgetBriefVisibleTo = (id: IdentityContext): boolean => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id && id.delegation_id === undefined;
+  // Driftslinjene i briefen (planleggeren og Claude-kreditten) er eierens: kun eierens egen, ikke-delegerte identitet i eierens tenant.
+  const ownerBriefVisibleTo = ownerBriefReader(owner);
 
   const dailyBrief = new DailyBrief([
     tasksSource(pool),
-    schedulerSource(pool, (id) => id.person_id === owner.owner_person_id && id.tenant_id === owner.tenant_id),
+    schedulerSource(pool, ownerBriefVisibleTo),
     buildStatusSource(toolGateway),
     emailSource(toolGateway), calendarSource(toolGateway),
     // WP-B4 (D-476): ÉN linje om Claude-kreditten i den daglige briefen - kun med JARVIS_CLAUDE_BUDGET_USD (uten flagget er kildelisten uendret).
-    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: claudeBudgetBriefVisibleTo })] : [])
+    ...(claudeBudgetConfig !== null ? [claudeBudgetBriefSource({ pool, config: claudeBudgetConfig, visibleTo: ownerBriefVisibleTo })] : [])
   ], pool);
   const aiMeshText = async () => {
     const mesh = gateway.meshStatus();

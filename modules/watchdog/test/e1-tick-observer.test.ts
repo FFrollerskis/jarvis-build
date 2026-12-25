@@ -1,5 +1,6 @@
+import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
-import { MemoryAlertSink, Watchdog, type HealthCheck, type WatchdogTickReport } from "../src/watchdog.ts";
+import { MemoryAlertSink, Watchdog, costExplosionCheck, costWarningCheck, type HealthCheck, type WatchdogTickReport } from "../src/watchdog.ts";
 
 /**
  * WP-E1 (JARVIS-068): vakthundens tikk-observatør (leveres til incident-produsenten). Hvert FULLFØRT tikk rapporterer ALLE sjekker (ok og feil); et hoppet overlappende tikk rapporterer ingenting
@@ -55,6 +56,21 @@ describe("Watchdog: tikk-observatør", () => {
     release();
     await first;
     expect(reports).toHaveLength(1);
+  });
+
+  it("WP-VIS1: kostnadssjekkenes beløp går i varselet til eieren, aldri i tikk-rapporten (hendelsene den blir til leses også av medlemmer)", async () => {
+    const client = { query: async (sql: string) => (/sum\(amount_ore\)/.test(sql) ? { rows: [{ spent: 123_456 }] } : { rows: [] }), release: () => undefined };
+    const pool = { connect: async () => client } as unknown as pg.Pool;
+    const brake = { isActiveDurable: async () => false, activateDurable: async () => undefined } as never;
+    const sink = new MemoryAlertSink();
+    const wd = new Watchdog(sink, killSwitch, 5000);
+    wd.register(costExplosionCheck(pool, brake, "eier", "t", 100_000));
+    wd.register(costWarningCheck(pool, "t", 50_000));
+    const reports: WatchdogTickReport[] = [];
+    wd.setObserver((r) => { reports.push(r); });
+    await wd.tick();
+    expect(sink.alerts.map((a) => a.message)).toEqual(["kill switch aktivert (1235 kr)", "månedlig kostnad er over varselgrensen (500 kr)"]);
+    expect(reports[0]!.results.map((r) => r.message)).toEqual(["kill switch aktivert", "månedlig kostnad er over varselgrensen"]);
   });
 
   it("en observatør som kaster eller avviser påvirker verken varsling eller tikkets resultat", async () => {

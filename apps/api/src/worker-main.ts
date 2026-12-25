@@ -57,6 +57,7 @@ import { assertNoInvalidGuardModes } from "./guard-switches.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
+import { ownerPredicate } from "./control-center/register.ts";
 import { createJobModelRelayFromEnv, installJobModelRelayDrain } from "./job-model-relay.ts";
 import {
   AnthropicAdapter,
@@ -266,7 +267,8 @@ try {
   failStartup(err);
 }
 // v4.0 sovereign-owner (BO-11.1 §2-funn): samme authority-wiring som api -
-// uten denne kjørte workeren i legacy SCOPED-modus for owners D-kall.
+// uten denne kjørte workeren i legacy SCOPED-modus for owners D-kall. WP-VIS1: samme konfigurasjon avgjør også om en jobb er eierens (dagstaksmerknadens beløp).
+const workerAuthority = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
 const policy = new PolicyGateway({
   devices: deviceRegistry,
   nonces: new PgApprovalStore(pool),
@@ -275,10 +277,7 @@ const policy = new PolicyGateway({
   controls: ownerControls,
   infraGate,
   infraToolIds,
-  authority: {
-    owner_person_id: owner.owner_person_id,
-    owner_tenants: ownerTenants
-  },
+  authority: workerAuthority,
   // WP-MC7: authority v2-gaten (`{}` med flagget AV = identisk med main).
   ...authorityV2.policy,
   ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
@@ -800,6 +799,8 @@ worker.register(
     gateway,
     toolTurnRoute: jobToolTurnRoute,
     toolTurnDayCap: jobToolTurnRoute !== null && jobToolTurnDailyCapOre > 0 ? { cap_ore: jobToolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
+    // WP-VIS1: dagstakets beløp står bare i merknaden til eierens egen jobb (samme regel som api-workeren).
+    isOwnerTask: (task) => ownerPredicate(workerAuthority)(jobIdentityFor(workerIdentity, task.contract)),
     // D-351: 4000 → 20_000 (se mesh-bridge.ts sitt filhode for host-målt begrunnelse) - SAMME
     // grense som api-workeren (main.ts) bruker, uendret "identisk oppførsel"-presedens.
     // Del 3 (JARVIS-005/012): per-jobb identitet fra kontrakten, bakgrunnsflate, manifest + kontrakt håndhevet i gatewayen (API/worker-parity).
