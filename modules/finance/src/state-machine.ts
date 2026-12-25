@@ -1,4 +1,5 @@
-import type { PaymentIntentState } from "./types.ts";
+import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import type { PaymentIntent, PaymentIntentState } from "./types.ts";
 
 /**
  * Deterministisk Payment Intent-lifecycle. INGEN LLM avgjør om en
@@ -53,4 +54,27 @@ export function assertValidPaymentIntentTransition(from: PaymentIntentState, to:
 
 export function isTerminalPaymentIntentState(state: PaymentIntentState): boolean {
   return state === "settled" || state === "failed" || state === "cancelled";
+}
+
+/** Leverandørens egne SLUTTstatuser der ingen penger (lenger) kan flyttes: Stripe `canceled`, Vipps `CANCELLED`/`TERMINATED`/`EXPIRED`/`ABORTED`, Neonomics `CANC`/`RJCT`. Alt annet, også ingen status, regnes som åpent. */
+export const PROVIDER_TERMINAL_NO_MONEY_STATUSES: readonly string[] = ["canceled", "CANC", "RJCT", "CANCELLED", "TERMINATED", "EXPIRED", "ABORTED"];
+
+/**
+ * Kan penger fortsatt flyttes for en betaling som ikke er avsluttet? `false` KUN for et utkast som aldri er forsøkt sendt, og for en bekreftet betaling leverandøren selv har meldt avsluttet. En sendt eller reservert innsending,
+ * et utkast med ukjent utfall, og en motstridende leverandørmelding (`WEBHOOK_STATE_CONFLICT`/`PROVIDER_STATE_CONFLICT`) er `true` (feil lukket).
+ */
+export function moneyMayStillMove(intent: Pick<PaymentIntent, "state" | "provider_ref" | "provider_status" | "first_submit_attempt_at" | "anomaly_flags">): boolean {
+  const flags: readonly string[] = intent.anomaly_flags ?? [];
+  if (flags.includes("WEBHOOK_STATE_CONFLICT") || flags.includes("PROVIDER_STATE_CONFLICT")) return true;
+  if (intent.state === "draft") return intent.provider_ref !== null || intent.first_submit_attempt_at !== null || flags.includes("SUBMIT_OUTCOME_UNKNOWN");
+  if (intent.state === "provider_acknowledged") return intent.provider_ref === null || !PROVIDER_TERMINAL_NO_MONEY_STATUSES.includes(intent.provider_status ?? "");
+  return true;
+}
+
+/** Den lokale avbrytelsen stopper ingenting hos en leverandør, så den tillates kun der ingen penger kan flyttes. Meldingen er holdt under gatewayens 80 tegn. */
+export class PaymentCancelNeedsProviderError extends PolicyDeniedError {
+  constructor(readonly paymentIntentId: string) {
+    super("kan_ikke_avbryte: Penger kan fortsatt flyttes. Avbryt hos leverandør/bank først.");
+    this.name = "PaymentCancelNeedsProviderError";
+  }
 }

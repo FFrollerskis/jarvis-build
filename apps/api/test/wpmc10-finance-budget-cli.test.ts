@@ -62,7 +62,7 @@ describe("A: bruksfeil før databasen (exit 2)", () => {
     [["publish", "--tenant", "t-xx", "--budget", "Stor", "--period", "month", "--currency", "NOK", "--hard", "1"], /--budget må være/],
     [["publish", "--tenant", "t-xx", "--budget", "b", "--period", "day", "--currency", "NOK", "--hard", "1"], /--period må være/],
     [["publish", "--tenant", "t-xx", "--budget", "b", "--period", "month", "--currency", "nok", "--hard", "1"], /--currency må være/],
-    [publish("t-xx", ["--provider", "annet"]), /--provider må være/], [publish("t-xx", ["--category", "60:1"]), /--category må være/], [publish("t-xx", ["--category", "6000:1"]), /--category må være/],
+    [publish("t-xx", ["--provider", "annet"]), /--provider må være fiken, neonomics/], [publish("t-xx", ["--provider", "stripe"]), /innkreving fra kunde/], [publish("t-xx", ["--provider", "vipps"]), /innkreving fra kunde/], [publish("t-xx", ["--category", "60:1"]), /--category må være/], [publish("t-xx", ["--category", "6000:1"]), /--category må være/],
     [["publish", "--tenant", "t-xx", "--budget", "b", "--period", "month", "--currency", "NOK", "--hard", "-1"], /--hard må være/],
     [["publish", "--tenant", "t-xx", "--budget", "b", "--period", "month", "--currency", "NOK", "--hard", "1.5"], /--hard må være/],
     [["publish", "--tenant", "t-xx", "--budget", "b", "--period", "month", "--currency", "NOK", "--hard", "007"], /--hard må være/],
@@ -155,10 +155,10 @@ describe("B: publish, retire og show", () => {
 
   it("advarsler: overlappende annen valuta, hardt tak 0, uten leverandør og kategori uten fiken", async () => {
     const id = await tenant();
-    await cli(["publish", "--tenant", id, "--budget", "eur", "--period", "month", "--currency", "EUR", "--hard", "5", "--provider", "stripe", "--confirm", id]);
+    await cli(["publish", "--tenant", id, "--budget", "eur", "--period", "month", "--currency", "EUR", "--hard", "5", "--provider", "neonomics", "--confirm", id]);
     const overlap = await cli(publish(id));
     expect(overlap.out).toContain("ADVARSEL: budsjettet eur har valutaen EUR");
-    expect(overlap.out).toContain("uten --provider");
+    expect(overlap.out).toContain("uten --provider telles alle utbetalingsleverandører (fiken, neonomics)");
     const disjoint = await cli(publish(id, ["--provider", "fiken"]));
     expect(disjoint.out).not.toContain("budsjettet eur");
     const zero = await cli(["publish", "--tenant", id, "--budget", "stopp", "--period", "month", "--currency", "EUR", "--hard", "0"]);

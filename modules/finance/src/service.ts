@@ -10,7 +10,7 @@ import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
 import { fikenPostingDescription } from "./reconciliation.ts";
 import { ProviderResponseInvalidError } from "./provider-response.ts";
-import { assertValidPaymentIntentTransition, canTransitionPaymentIntent, isTerminalPaymentIntentState } from "./state-machine.ts";
+import { assertValidPaymentIntentTransition, canTransitionPaymentIntent, isTerminalPaymentIntentState, moneyMayStillMove, PaymentCancelNeedsProviderError } from "./state-machine.ts";
 import { FikenTransport, type FikenGeneralJournalEntryInput, type FikenJournalEntry } from "./fiken-transport.ts";
 import { StripeTransport, type StripeBalanceObject, type StripePaymentIntentObject, type StripeRefundObject } from "./stripe-transport.ts";
 import { verifyStripeWebhookSignature, parseStripeEventEnvelope } from "./stripe-webhook.ts";
@@ -504,9 +504,11 @@ export class FinanceService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const check = await buildSubmitIntentCheck(client, tenantId, paymentIntentId, this.submitTiming);
       if (check === null || org === undefined) return check;
-      // WP-MC10: ikke-autoritativ kopi, kun for intensjoner som faktisk kan sendes (aldri i readbacken etter en vellykket innsending).
+      // WP-MC10: ikke-autoritativ kopi, kun for intensjoner som faktisk kan sendes (aldri i readbacken etter en vellykket innsending). Når nødbryteren eller en uavklart reservasjon er grunnen, vurderes budsjettet ikke (og meldes ikke).
       const intent = check.payment_intent;
       if (intent.state !== "draft" && !(intent.state === "submitted" && !intent.provider_ref)) return check;
+      if (check.checks.kill_switch_active || (check.checks.reservation !== "none" && check.checks.reservation !== "resumable")) return check;
+      if (financeOrgActionClass("finance", "submit_payment_intent", intent.provider) !== "spend") return check;
       return { ...check, checks: { ...check.checks, org_finance: await preflightOrgBudget(client, org, tenantId, intent) } };
     });
   }
@@ -642,7 +644,7 @@ export class FinanceService {
 
       // WP-MC10 (del a): org-budsjettet, AUTORITATIVT og for ALLE kallere, FØR noe leverandørkall (også ved gjenopptakelse: egen rad er holdt utenfor summen, så en retry nektes aldri av sitt eget beløp). Alltid etter duplikatlåsen
       // (fast låserekkefølge). Et avslag committer en urørt intensjon og kastes etterpå; revisjonen skrives når transaksjonen er ferdig.
-      if (org !== undefined && financeOrgActionClass("finance", "submit_payment_intent") === "spend") {
+      if (org !== undefined && financeOrgActionClass("finance", "submit_payment_intent", current.provider) === "spend") {
         const judged = await reserveAgainstOrgBudget(client, tenantId, current);
         judgements.push(judged);
         if (judged.kind === "deny" && org.mode === "enforce") return { kind: "blocked", error: new FinanceOrgBudgetDeniedError(judged.refusal.code) };
@@ -1163,12 +1165,21 @@ export class FinanceService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
+      // Avbrytelsen er KUN lokal (ingen leverandørkall): for en ikke-avsluttet intensjon tillates den derfor bare der ingen penger kan flyttes.
+      if (!isTerminalPaymentIntentState(current.state)) {
+        if (moneyMayStillMove(current)) throw new PaymentCancelNeedsProviderError(paymentIntentId);
+        if (current.provider === "vipps") {
+          const funds = await this.capturedFundsStatus(client, tenantId, paymentIntentId);
+          if (funds !== "none") throw new CancelBlockedByCapturesError(paymentIntentId, funds);
+        }
+      }
       assertValidPaymentIntentTransition(current.state, "cancelled");
       const { rows } = await client.query(
         `UPDATE payment_intents SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE tenant_id = $1 AND payment_intent_id = $2 RETURNING *`,
         [tenantId, paymentIntentId]
       );
-      await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary: "Kansellert (aldri innsendt)", actor_person_id: actorPersonId ?? null, metadata: {} });
+      const summary = current.state === "provider_acknowledged" ? "Kansellert lokalt (leverandøren har meldt betalingen avsluttet)" : "Kansellert (aldri innsendt)";
+      await insertEvent(client, tenantId, memorySpace, { payment_intent_id: paymentIntentId, event_type: "cancelled", summary, actor_person_id: actorPersonId ?? null, metadata: {} });
       return rows[0] as PaymentIntent;
     });
   }

@@ -12,13 +12,14 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools, type ClassDNotification, type ClassDNotifier } from "@jarvis/tool-gateway";
 import {
   FinanceOrgBudgetDeniedError, FinanceService, FinanceTransport, PgFinanceOrgAuditSink, PossibleDuplicatePaymentError,
-  type FikenCredentials, type FinanceOrgPort, type PaymentIntent, type StripeCredentials
+  type FikenCredentials, type FinanceOrgPort, type PaymentIntent, type StripeCredentials, type VippsCredentials
 } from "../src/index.ts";
-import { FikenFake, StripeFake } from "./wpf1-fakes.ts";
+import { FikenFake, StripeFake, VippsFake, timeoutError } from "./wpf1-fakes.ts";
 
 /**
  * WP-MC10 del a: org-budsjettet INNE i finanskjeden, mot ekte embedded Postgres (runtime-rollen er NOSUPERUSER/NOBYPASSRLS), ekte FinanceService og (der det gjelder) ekte ToolGateway med klasse D-pipeline.
  * Kun leverandørgrensen er faket (antall kall telles). Alt er syntetisk. Sesjonens tidssone er bevisst IKKE UTC, så periodene må være UTC uansett.
+ * Forbruk er utbetalinger (Fiken/Neonomics); Stripe og Vipps er innkreving fra kunde og veies ikke.
  */
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -27,6 +28,7 @@ let poolB: pg.Pool;
 
 const stripeCreds: StripeCredentials = { secretKey: "sk_test_fixture_not_real" };
 const fikenCreds: FikenCredentials = { refreshToken: "t-fixture", companySlug: "firma" };
+const vippsCreds: VippsCredentials = { clientId: "c", clientSecret: "s-fixture", subscriptionKey: "k", merchantSerialNumber: "1", environment: "test" };
 const OWNER = "person-wpmc10-owner";
 const RT = "jarvis_wpmc10_rt";
 
@@ -89,6 +91,7 @@ interface World {
   finance: FinanceService;
   gateway: ToolGateway;
   stripe: StripeFake;
+  vipps: VippsFake;
   fiken: FikenFake;
   signals: FinanceOrgSignal[];
   notifier: FakeNotifier;
@@ -101,6 +104,7 @@ interface WireOpts {
   mode?: "off" | "observe" | "enforce";
   pool?: pg.Pool;
   stripe?: StripeFake;
+  fiken?: FikenFake;
   stripeCredentials?: StripeCredentials | null;
   audit?: FinanceOrgPort["audit"];
   signalSink?: FinanceOrgPort["signals"];
@@ -109,7 +113,8 @@ interface WireOpts {
 function wire(tenant: string, opts: WireOpts = {}): World {
   const pool = opts.pool ?? poolA;
   const stripe = opts.stripe ?? new StripeFake();
-  const fiken = new FikenFake();
+  const fiken = opts.fiken ?? new FikenFake();
+  const vipps = new VippsFake();
   const signals: FinanceOrgSignal[] = [];
   const notifier = new FakeNotifier();
   const mode = opts.mode ?? "enforce";
@@ -119,7 +124,8 @@ function wire(tenant: string, opts: WireOpts = {}): World {
   const creds = opts.stripeCredentials === undefined ? stripeCreds : opts.stripeCredentials;
   const finance = new FinanceService(
     pool, () => fiken, { getCredentials: async () => creds }, () => stripe, () => "whsec-fixture", () => tenant,
-    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, port === undefined ? {} : { orgFinance: port }
+    { getCredentials: async () => vippsCreds }, () => vipps, () => "vipps-fixture", () => tenant,
+    undefined, undefined, undefined, undefined, port === undefined ? {} : { orgFinance: port }
   );
   const table: Record<string, string> = { JARVIS_STRIPE_SECRET_KEY: "sk_test_fixture_not_real", JARVIS_FIKEN_REFRESH_TOKEN: "t-fixture", JARVIS_BUSINESS_INTERNAL_TOKEN: "internal-sentinel" };
   const policy = new PolicyGateway({
@@ -131,12 +137,13 @@ function wire(tenant: string, opts: WireOpts = {}): World {
   });
   for (const tool of firstWaveTools({ finance: new FinanceTransport(finance, { getCredentials: async () => fikenCreds }) })) gateway.register(tool);
   const identity: IdentityContext = { person_id: OWNER, tenant_id: tenant, memory_space_id: "business", session_id: `sess-${tenant}`, device_id: "dev-pc", channel: "web", auth_strength: "signed" };
-  return { finance, gateway, stripe, fiken, signals, notifier, identity, tenant, port };
+  return { finance, gateway, stripe, vipps, fiken, signals, notifier, identity, tenant, port };
 }
 
 const makeIntent = (w: World, amount: number, extra: Record<string, unknown> = {}, space: "business" | "health" | "personal" = "business"): Promise<PaymentIntent> =>
   w.finance.createPaymentIntent(w.tenant, space, {
-    idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10", amount_ore: amount, vendor_name: `Kunde ${randomUUID().slice(0, 8)}`, account_code: "6540", provider: "stripe", ...extra
+    idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10", amount_ore: amount, vendor_name: `Motpart ${randomUUID().slice(0, 8)}`, account_code: "6540", provider: "fiken",
+    counter_account_code: "1920", vendor_provider_ref: "kontakt-1", ...extra
   } as never);
 
 const send = (w: World, intent: PaymentIntent, space: "business" | "health" | "personal" = "business") =>
@@ -174,7 +181,7 @@ describe("flagg av = main: ingen spørring, blokk, revisjon eller signal", () =>
       const check = await w.finance.checkSubmitPaymentIntent(tenant, "business", a.payment_intent_id);
       expect(Object.hasOwn(check!.checks, "org_finance")).toBe(false);
       expect(await verdictOf(send(w, a))).toBe("ok");
-      expect(w.stripe.createCalls).toHaveLength(1);
+      expect(w.fiken.calls).toBe(1);
       expect(w.signals).toEqual([]);
       expect(await auditRows(tenant)).toEqual([]);
     } finally {
@@ -193,7 +200,7 @@ describe("grunnregler (enforce)", () => {
     const over = await makeIntent(w, 1);
     expect(await verdictOf(send(w, over))).toBe("budget_exceeded");
     expect(await intentRow(over.payment_intent_id)).toMatchObject({ state: "draft", submitted_at: null, first_submit_attempt_at: null, provider_ref: null });
-    expect(w.stripe.createCalls).toHaveLength(2);
+    expect(w.fiken.calls).toBe(2);
     // feilen kalleren ser er KUN klientkoden
     await expect(send(w, over)).rejects.toMatchObject({ name: "FinanceOrgBudgetDeniedError", message: "finance_budget_exceeded" });
   });
@@ -216,26 +223,36 @@ describe("grunnregler (enforce)", () => {
     const w = wire(tenant);
     await putBudget(tenant, { budget_id: "fiken", provider: "fiken", hard: 10_000 });
     await putBudget(tenant, { budget_id: "kat", category: "6800", hard: 500 });
-    // stripe-historikk teller verken mot fiken-budsjettet eller mot 6800
-    expect(await verdictOf(send(w, await makeIntent(w, 50_000, { account_code: "6540" })))).toBe("ok");
-    const fiken = (amount: number, account: string) => makeIntent(w, amount, { provider: "fiken", account_code: account, counter_account_code: "1920", vendor_provider_ref: "kontakt-1" });
+    // historikk hos en annen leverandør teller verken mot fiken-budsjettet eller mot 6800
+    const bank = await makeIntent(w, 50_000, { provider: "neonomics" });
+    await force(bank.payment_intent_id, "state = 'provider_acknowledged', first_submit_attempt_at = now()");
+    const fiken = (amount: number, account: string) => makeIntent(w, amount, { account_code: account });
     expect(await verdictOf(send(w, await fiken(400, "6800:10001")))).toBe("ok");
     expect(await verdictOf(send(w, await fiken(101, "6800")))).toBe("budget_exceeded");
     expect(await verdictOf(send(w, await fiken(100, "6800")))).toBe("ok");
     expect(await verdictOf(send(w, await fiken(9_400, "6540")))).toBe("ok");
     expect(await verdictOf(send(w, await fiken(101, "6540")))).toBe("budget_exceeded");
-    // en stripe-betaling treffes ikke av fiken-budsjettet, og en annen kategori ikke av 6800
-    expect(await verdictOf(send(w, await makeIntent(w, 50_000, { account_code: "6540" })))).toBe("ok");
+    // en betaling hos en annen leverandør treffes ikke av fiken-budsjettet, og en annen kategori ikke av 6800
+    const other = await makeIntent(w, 50_000, { provider: "neonomics" });
+    expect((await w.finance.checkSubmitPaymentIntent(tenant, "business", other.payment_intent_id))!.checks.org_finance).toMatchObject({ verdict: "allow" });
+  });
+
+  it("et kategoribudsjett for en annen leverandør nekter ikke en betaling med en konto som ikke kan leses", async () => {
+    const tenant = await freshTenant("cat-other");
+    const w = wire(tenant);
+    await putBudget(tenant, { provider: "fiken", category: "6540", hard: 1 });
+    const bank = await makeIntent(w, 100, { provider: "neonomics", account_code: "kategori-tag" });
+    expect((await w.finance.checkSubmitPaymentIntent(tenant, "business", bank.payment_intent_id))!.checks.org_finance).toEqual({ v: 1, mode: "enforce", verdict: "allow", code: null });
+    expect(w.signals).toEqual([]);
   });
 
   it("en kategori-grense med en konto som ikke kan leses som konto nektes (budget_category_unreadable)", async () => {
     const tenant = await freshTenant("cat");
     const w = wire(tenant);
     await putBudget(tenant, { category: "6540", hard: 1_000_000 });
-    const free = await makeIntent(w, 100, { account_code: "kategori-tag" });
+    const free = await makeIntent(w, 100, { provider: "neonomics", account_code: "kategori-tag" });
     expect(await verdictOf(send(w, free))).toBe("budget_category_unreadable");
     expect((await intentRow(free.payment_intent_id))["state"]).toBe("draft");
-    expect(w.stripe.createCalls).toHaveLength(0);
   });
 
   it("(iii) valuta som avviker fra et treffende budsjett, en BU-scopet rad og et ulesbart budsjett nektes (feil lukket)", async () => {
@@ -259,7 +276,7 @@ describe("grunnregler (enforce)", () => {
       const intent = await makeIntent(c, 100);
       expect(await verdictOf(send(c, intent))).toBe("budget_unreadable");
       expect((await intentRow(intent.payment_intent_id))["state"]).toBe("draft");
-      expect(c.stripe.createCalls).toHaveLength(0);
+      expect(c.fiken.calls).toBe(0);
     } finally {
       await admin.query("GRANT SELECT ON finance_budgets TO jarvis_app");
     }
@@ -268,7 +285,8 @@ describe("grunnregler (enforce)", () => {
   it("historikk i en annen valuta veksles ikke og telles ikke (dokumentert begrensning)", async () => {
     const tenant = await freshTenant("hist-cur");
     const w = wire(tenant);
-    expect(await verdictOf(send(w, await makeIntent(w, 900, { currency: "EUR" })))).toBe("ok");
+    const foreign = await makeIntent(w, 900, { currency: "EUR", provider: "neonomics" });
+    await force(foreign.payment_intent_id, "state = 'settled', first_submit_attempt_at = now(), settled_at = now()");
     await putBudget(tenant, { hard: 1_000 });
     expect(await verdictOf(send(w, await makeIntent(w, 1_000)))).toBe("ok");
   });
@@ -283,11 +301,16 @@ describe("forbruket: tilstander, perioder, rom og utfall", () => {
     ["utkast med ubekreftet forsøk", "first_submit_attempt_at = now()", true],
     ["utkast med ukjent utfall-flagg", "anomaly_flags = '[\"SUBMIT_OUTCOME_UNKNOWN\"]'::jsonb", true],
     ["avbrutt med ukjent utfall", "state = 'cancelled', cancelled_at = now(), anomaly_flags = '[\"SUBMIT_OUTCOME_UNKNOWN\"]'::jsonb", true],
+    ["avbrutt, men leverandøren har meldt noe annet", "state = 'cancelled', cancelled_at = now(), anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb", true],
+    ["avbrutt lokalt med referanse hos leverandøren uten status", "state = 'cancelled', cancelled_at = now(), provider_ref = 'ref-fixture'", true],
+    ["avbrutt lokalt med referanse og åpen status", "state = 'cancelled', cancelled_at = now(), provider_ref = 'ref-fixture', provider_status = 'ACCP'", true],
+    ...["canceled", "CANC", "CANCELLED", "TERMINATED", "EXPIRED", "ABORTED", "RJCT"].map((status): [string, string, boolean] =>
+      [`avbrutt hos leverandøren (${status})`, `state = 'cancelled', cancelled_at = now(), provider_ref = 'ref-fixture', provider_status = '${status}'`, false]),
     ["feilet, men leverandøren meldte vellykket", "state = 'failed', failed_at = now(), anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb", true],
     ["urørt utkast", "purpose = purpose", false],
     ["avbrutt uten ukjent utfall", "state = 'cancelled', cancelled_at = now()", false],
     ["feilet uten konflikt", "state = 'failed', failed_at = now()", false]
-  ] as const)("%s: telles=%s", async (_label, set, counted) => {
+  ] as Array<[string, string, boolean]>)("%s: telles=%s", async (_label, set, counted) => {
     const tenant = await freshTenant("state");
     const w = wire(tenant);
     const old = await makeIntent(w, 1_000);
@@ -333,34 +356,36 @@ describe("forbruket: tilstander, perioder, rom og utfall", () => {
     expect((await admin.query("SELECT count(*)::int AS n FROM payment_intent_events WHERE payment_intent_id = $1 AND memory_space_id <> 'business'", [last.payment_intent_id])).rows[0].n).toBe(0);
   });
 
-  it("ukjent utfall teller alltid (mot andre), og retry/lease-fornyelse av en reservert intensjon nektes ikke av sitt eget beløp", async () => {
+  it("ukjent utfall teller alltid (mot andre), et nytt forsøk sender ingenting, og et eget tidligere forsøk telles ikke to ganger", async () => {
     const tenant = await freshTenant("unknown");
-    const stripe = new StripeFake();
-    const w = wire(tenant, { stripe });
+    const fiken = new FikenFake();
+    const w = wire(tenant, { fiken });
     await putBudget(tenant, { hard: 10_000 });
     const a = await makeIntent(w, 8_000);
-    stripe.fail = () => new Error("socket reset before response");
+    fiken.fail = () => new Error("socket reset before response");
     await expect(send(w, a)).rejects.toMatchObject({ name: "ProviderOutcomeUnknownError" });
-    expect(await intentRow(a.payment_intent_id)).toMatchObject({ state: "draft" });
-    stripe.fail = null;
+    expect(await intentRow(a.payment_intent_id)).toMatchObject({ state: "submitted" });
+    fiken.fail = null;
     // en annen betaling ser det ukjente utfallet
     expect(await verdictOf(send(w, await makeIntent(w, 2_001)))).toBe("budget_exceeded");
-    // samme intensjon på nytt: egen rad er holdt utenfor summen
-    expect((await send(w, a)).state).toBe("provider_acknowledged");
-    // lease utløpt, fortsatt `submitted` uten leverandørreferanse (gjenopptakelse)
+    // samme intensjon på nytt: avstemming kreves, ingenting sendes, raden teller fortsatt
+    await expect(send(w, a)).rejects.toThrow("submit_outcome_unknown_reconcile_required");
+    expect(fiken.calls).toBe(1);
+    expect(await verdictOf(send(w, await makeIntent(w, 2_001)))).toBe("budget_exceeded");
+    // et utkast med et tidligere forsøk sendes med sitt eget beløp holdt utenfor summen
     const b = await makeIntent(w, 2_000);
-    await force(b.payment_intent_id, "state = 'submitted', submitted_at = now() - interval '1 hour', first_submit_attempt_at = now() - interval '1 hour'");
+    await force(b.payment_intent_id, "first_submit_attempt_at = now() - interval '1 hour'");
     expect((await send(w, b)).state).toBe("provider_acknowledged");
   });
 
   it("et avvist leverandørkall (not_executed) teller ikke", async () => {
     const tenant = await freshTenant("notexec");
-    const stripe = new StripeFake();
-    const w = wire(tenant, { stripe });
+    const fiken = new FikenFake();
+    const w = wire(tenant, { fiken });
     await putBudget(tenant, { hard: 1_000 });
-    stripe.fail = () => Object.assign(new Error("stripe_bad_request"), { status: 400 });
-    await expect(send(w, await makeIntent(w, 1_000))).rejects.toThrow("stripe_bad_request");
-    stripe.fail = null;
+    fiken.fail = () => Object.assign(new Error("fiken_bad_request"), { status: 400 });
+    await expect(send(w, await makeIntent(w, 1_000))).rejects.toThrow("fiken_bad_request");
+    fiken.fail = null;
     expect(await verdictOf(send(w, await makeIntent(w, 1_000)))).toBe("ok");
   });
 });
@@ -384,9 +409,9 @@ describe("(vi) org-isolasjon", () => {
 describe("(i) samtidighet: to som hver for seg går, men ikke sammen", () => {
   it("nøyaktig ÉN lykkes (to pooler, reservasjonen bremset av en trigger); den andre nektes og forblir utkast; ett leverandørkall", async () => {
     const tenant = await freshTenant("race");
-    const stripe = new StripeFake();
-    const w1 = wire(tenant, { pool: poolA, stripe });
-    const w2 = wire(tenant, { pool: poolB, stripe });
+    const fiken = new FikenFake();
+    const w1 = wire(tenant, { pool: poolA, fiken });
+    const w2 = wire(tenant, { pool: poolB, fiken });
     await putBudget(tenant, { hard: 10_000 });
     const a = await makeIntent(w1, 6_000);
     const b = await makeIntent(w1, 6_001);
@@ -399,7 +424,7 @@ describe("(i) samtidighet: to som hver for seg går, men ikke sammen", () => {
     try {
       const results = await Promise.all([verdictOf(send(w1, a)), verdictOf(send(w2, b))]);
       expect(results.sort()).toEqual(["budget_exceeded", "ok"]);
-      expect(stripe.createCalls).toHaveLength(1);
+      expect(fiken.calls).toBe(1);
       const states = [(await intentRow(a.payment_intent_id))["state"], (await intentRow(b.payment_intent_id))["state"]].sort();
       expect(states).toEqual(["draft", "provider_acknowledged"]);
     } finally {
@@ -410,12 +435,11 @@ describe("(i) samtidighet: to som hver for seg går, men ikke sammen", () => {
 
   it("fast låserekkefølge (intensjon, duplikatlås, budsjettlås): samtidige duplikater og ulike betalinger via begge veier gir ingen vranglås", async () => {
     const tenant = await freshTenant("locks");
-    const stripe = new StripeFake();
-    const w1 = wire(tenant, { pool: poolA, stripe });
-    const w2 = wire(tenant, { pool: poolB, stripe });
+    const w1 = wire(tenant, { pool: poolA });
+    const w2 = wire(tenant, { pool: poolB });
     await putBudget(tenant, { hard: 1_000_000 });
     const guard = (w: World, i: PaymentIntent, ack: string[] = []) =>
-      w.finance.submitPaymentIntent(tenant, "business", i.payment_intent_id, { getCredentials: async () => null }, OWNER, { duplicateGuard: { confirmedDuplicateOf: ack } });
+      w.finance.submitPaymentIntent(tenant, "business", i.payment_intent_id, { getCredentials: async () => fikenCreds }, OWNER, { duplicateGuard: { confirmedDuplicateOf: ack } });
     for (let round = 0; round < 4; round += 1) {
       const vendor = `Dobbel ${randomUUID().slice(0, 6)}`;
       const a = await makeIntent(w1, 500, { vendor_name: vendor });
@@ -477,8 +501,7 @@ describe("(ii) revisjon og signaler", () => {
 
   it("(vii) mykt tak krysset = signal og ingen nekt; eksakt på mykt tak er ikke krysset; avvist reservasjon gir intet mykt signal", async () => {
     const tenant = await freshTenant("soft");
-    const stripe = new StripeFake();
-    const w = wire(tenant, { stripe });
+    const w = wire(tenant);
     await putBudget(tenant, { budget_id: "mykt", hard: 10_000, soft: 1_000 });
     expect(await verdictOf(send(w, await makeIntent(w, 1_000)))).toBe("ok");
     expect(w.signals).toEqual([]);
@@ -486,8 +509,8 @@ describe("(ii) revisjon og signaler", () => {
     expect(w.signals).toMatchObject([{ type: "budget_soft_limit", stage: "reservation", mode: "enforce", code: null, budget_id: "mykt" }]);
     expect(await auditRows(tenant)).toEqual([]);
     w.signals.length = 0;
-    const noCreds = wire(tenant, { stripeCredentials: null });
-    await expect(send(noCreds, await makeIntent(noCreds, 1))).rejects.toMatchObject({ name: "StripeCredentialsUnavailableError" });
+    const noCreds = wire(tenant);
+    await expect(noCreds.finance.submitPaymentIntent(tenant, "business", (await makeIntent(noCreds, 1)).payment_intent_id, { getCredentials: async () => null }, OWNER)).rejects.toMatchObject({ name: "FikenCredentialsUnavailableError" });
     expect(noCreds.signals).toEqual([]);
   });
 });
@@ -495,31 +518,29 @@ describe("(ii) revisjon og signaler", () => {
 describe("(v) observe endrer aldri utfallet", () => {
   it("samme utfall som AV (sendt, ett leverandørkall), men en would_deny-revisjon og et signal; også når reservasjonen rulles tilbake overlever revisjonen", async () => {
     const tenant = await freshTenant("observe");
-    const stripe = new StripeFake();
-    const w = wire(tenant, { mode: "observe", stripe });
+    const w = wire(tenant, { mode: "observe" });
     await putBudget(tenant, { budget_id: "tak", hard: 100 });
     const intent = await makeIntent(w, 5_000);
     expect(await verdictOf(send(w, intent))).toBe("ok");
-    expect(stripe.createCalls).toHaveLength(1);
+    expect(w.fiken.calls).toBe(1);
     expect(await auditRows(tenant)).toMatchObject([{ type: "finance_org.would_deny", decision: "would_deny", reason: "budget_exceeded" }]);
     expect(w.signals).toMatchObject([{ type: "budget_denied", mode: "observe" }]);
 
-    const rolled = wire(tenant, { mode: "observe", stripeCredentials: null });
+    const rolled = wire(tenant, { mode: "observe" });
     const second = await makeIntent(rolled, 6_000);
-    await expect(send(rolled, second)).rejects.toMatchObject({ name: "StripeCredentialsUnavailableError" });
+    await expect(rolled.finance.submitPaymentIntent(tenant, "business", second.payment_intent_id, { getCredentials: async () => null }, OWNER)).rejects.toMatchObject({ name: "FikenCredentialsUnavailableError" });
     expect((await intentRow(second.payment_intent_id))["state"]).toBe("draft");
     expect((await auditRows(tenant)).filter((r) => r.payload["payment_intent_id"] === second.payment_intent_id)).toHaveLength(1);
   });
 
   it("et ulesbart budsjett forgifter ikke transaksjonen i observe (betalingen går som uten budsjett)", async () => {
     const tenant = await freshTenant("obs-broken");
-    const stripe = new StripeFake();
-    const w = wire(tenant, { mode: "observe", stripe });
+    const w = wire(tenant, { mode: "observe" });
     await putBudget(tenant, { hard: 1_000_000 });
     await admin.query("REVOKE SELECT ON finance_budgets FROM jarvis_app");
     try {
       expect(await verdictOf(send(w, await makeIntent(w, 100)))).toBe("ok");
-      expect(stripe.createCalls).toHaveLength(1);
+      expect(w.fiken.calls).toBe(1);
     } finally {
       await admin.query("GRANT SELECT ON finance_budgets TO jarvis_app");
     }
@@ -540,7 +561,7 @@ describe("forhåndsvisningen og gatewayen (klasse D-kjeden)", () => {
     expect(check!.checks.org_finance).toEqual({ v: 1, mode: "enforce", verdict: "deny", code: "finance_budget_exceeded" });
     expect(JSON.stringify(check!.checks.org_finance)).not.toContain("100");
     expect(await viaGateway(w, intent)).toEqual({ ok: false, reason: "preflight_invalid:finance_budget_exceeded" });
-    expect(w.stripe.createCalls).toHaveLength(0);
+    expect(w.fiken.calls).toBe(0);
     expect(w.signals.filter((s) => s.stage === "preflight").length).toBeGreaterThan(0);
   });
 
@@ -552,7 +573,7 @@ describe("forhåndsvisningen og gatewayen (klasse D-kjeden)", () => {
     const check = await w.finance.checkSubmitPaymentIntent(tenant, "business", intent.payment_intent_id);
     expect(check!.checks.org_finance).toEqual({ v: 1, mode: "observe", verdict: "would_deny", code: "finance_budget_exceeded" });
     expect((await viaGateway(w, intent)).ok).toBe(true);
-    expect(w.stripe.createCalls).toHaveLength(1);
+    expect(w.fiken.calls).toBe(1);
     // gatewayens sesjon og enhet følger med til revisjonen
     expect(await auditRows(tenant)).toMatchObject([{ type: "finance_org.would_deny", session_id: `sess-${tenant}`, device_id: "dev-pc", person_id: OWNER }]);
     // blokken finnes ikke for en intensjon som ikke lenger kan sendes (readback)
@@ -567,6 +588,235 @@ describe("forhåndsvisningen og gatewayen (klasse D-kjeden)", () => {
     const check = await w.finance.checkSubmitPaymentIntent(tenant, "business", intent.payment_intent_id);
     expect(check!.checks.org_finance).toEqual({ v: 1, mode: "enforce", verdict: "allow", code: null });
     expect((await viaGateway(w, intent)).ok).toBe(true);
+    expect(w.fiken.calls).toBe(1);
+  });
+});
+
+// Nye regler: retning (innkreving veies ikke), lokal avbrytelse, periodenøkkelen, rekkefølgen mellom portene.
+const lease = "state = 'submitted', submitted_at = now() - interval '1 hour', first_submit_attempt_at = now() - interval '1 hour'";
+const gatewayRun = (w: World, action: string, intent: PaymentIntent) =>
+  w.gateway.execute({ identity: w.identity, tool_id: "finance", action, parameters: { tenant_id: w.tenant, payment_intent_id: intent.payment_intent_id }, idempotency_key: `k-${randomUUID()}` });
+
+describe("retning: innkreving fra kunde (Stripe, Vipps) er ikke forbruk", () => {
+  it.each(["enforce", "observe"] as const)("%s: sendes uansett tak, uten blokk, revisjon, signal eller budsjettlåsing, og teller ikke mot utbetalinger", async (mode) => {
+    const tenant = await freshTenant("inbound");
+    const w = wire(tenant, { mode });
+    await putBudget(tenant, { hard: 1, soft: 0 });
+    for (const provider of ["stripe", "vipps"] as const) {
+      const collect = await makeIntent(w, 50_000, { provider });
+      expect(Object.hasOwn((await w.finance.checkSubmitPaymentIntent(tenant, "business", collect.payment_intent_id))!.checks, "org_finance"), provider).toBe(false);
+      expect((await send(w, collect)).state, provider).toBe("provider_acknowledged");
+    }
     expect(w.stripe.createCalls).toHaveLength(1);
+    expect(w.vipps.createCalls).toHaveLength(1);
+    expect(w.signals).toEqual([]);
+    expect(await auditRows(tenant)).toEqual([]);
+    // en utbetaling innenfor taket ser ingenting av innkrevingen
+    await putBudget(tenant, { hard: 100 });
+    expect(await verdictOf(send(w, await makeIntent(w, 100)))).toBe("ok");
+  });
+
+  it("en innkreving med ukjent utfall eller en gjenopptakelse veies heller ikke (også etter at taket er senket)", async () => {
+    const tenant = await freshTenant("inbound-resume");
+    const stripe = new StripeFake();
+    const w = wire(tenant, { stripe });
+    await putBudget(tenant, { hard: 1_000_000 });
+    const collect = await makeIntent(w, 5_000, { provider: "stripe" });
+    stripe.fail = timeoutError;
+    await expect(send(w, collect)).rejects.toMatchObject({ name: "ProviderOutcomeUnknownError" });
+    stripe.fail = null;
+    const resumed = await makeIntent(w, 5_000, { provider: "stripe" });
+    await force(resumed.payment_intent_id, lease);
+    await putBudget(tenant, { hard: 1 });
+    const preview = await w.finance.checkSubmitPaymentIntent(tenant, "business", resumed.payment_intent_id);
+    expect(preview!.checks.reservation).toBe("resumable");
+    expect(Object.hasOwn(preview!.checks, "org_finance")).toBe(false);
+    expect((await send(w, collect)).state).toBe("provider_acknowledged");
+    expect((await send(w, resumed)).state).toBe("provider_acknowledged");
+    expect(w.signals).toEqual([]);
+    expect(await verdictOf(send(w, await makeIntent(w, 1)))).toBe("ok");
+    expect(await verdictOf(send(w, await makeIntent(w, 1)))).toBe("budget_exceeded");
+  });
+});
+
+describe("gjeldende budsjett gjelder når betalingen utføres", () => {
+  it("senket budsjett nekter et nytt forsøk uten leverandørkall; heves (eller pensjoneres) budsjettet, går det gjennom", async () => {
+    const tenant = await freshTenant("lowered");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 10_000 });
+    const b = await makeIntent(w, 2_000);
+    await force(b.payment_intent_id, "first_submit_attempt_at = now() - interval '1 hour'");
+    await putBudget(tenant, { hard: 1_000 });
+    expect(await verdictOf(send(w, b))).toBe("budget_exceeded");
+    expect(w.fiken.calls).toBe(0);
+    await putBudget(tenant, { hard: 1_000, status: "retired" });
+    expect(await verdictOf(send(w, b))).toBe("ok");
+    expect(w.fiken.calls).toBe(1);
+  });
+
+  it("finansnødbryteren vinner også i reservasjonen: ingen budsjettrevisjon eller signal", async () => {
+    const tenant = await freshTenant("kill");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 100 });
+    const b = await makeIntent(w, 101);
+    await w.finance.enableKillSwitch(tenant, OWNER, "test");
+    await expect(send(w, b)).rejects.toMatchObject({ name: "FinanceKillSwitchActiveError" });
+    expect(await auditRows(tenant)).toEqual([]);
+    expect(w.signals).toEqual([]);
+  });
+
+  it("forhåndsvisningen melder ikke budsjettavslag når nødbryteren eller en uavklart reservasjon er grunnen", async () => {
+    const tenant = await freshTenant("preview-order");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 100 });
+    const stuck = await makeIntent(w, 101);
+    await force(stuck.payment_intent_id, lease);
+    const unresolved = await w.finance.checkSubmitPaymentIntent(tenant, "business", stuck.payment_intent_id);
+    expect(unresolved!.checks.reservation).toBe("reconcile_required");
+    expect(Object.hasOwn(unresolved!.checks, "org_finance")).toBe(false);
+    const blocked = await makeIntent(w, 101);
+    await w.finance.enableKillSwitch(tenant, OWNER, "test");
+    const check = await w.finance.checkSubmitPaymentIntent(tenant, "business", blocked.payment_intent_id);
+    expect(check!.checks.kill_switch_active).toBe(true);
+    expect(Object.hasOwn(check!.checks, "org_finance")).toBe(false);
+    expect(w.signals).toEqual([]);
+  });
+
+  it("et avslag i reservasjonen rører ikke connector-helsen", async () => {
+    const tenant = await freshTenant("health");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 100 });
+    const b = await makeIntent(w, 101);
+    const real = w.finance.checkSubmitPaymentIntent.bind(w.finance);
+    w.finance.checkSubmitPaymentIntent = async (...args) => {
+      const check = await real(...args);
+      if (check) delete (check.checks as { org_finance?: unknown }).org_finance;
+      return check;
+    };
+    expect(await gatewayRun(w, "submit_payment_intent", b)).toEqual({ ok: false, reason: "tool_failed:finance_budget_exceeded" });
+    expect(w.gateway.health.get("finance")).toBeUndefined();
+    expect(w.fiken.calls).toBe(0);
+  });
+});
+
+describe("periodenøkkelen er den samme for summen og vurderingen", () => {
+  const lastMonth = "(date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC'";
+
+  it.each([
+    ["kun sendt-tidspunkt forrige måned", `state = 'submitted', submitted_at = ${lastMonth}`, false],
+    ["kun oppgjørs-tidspunkt forrige måned", `state = 'settled', settled_at = ${lastMonth}`, false],
+    ["kun sendt-tidspunkt nå", "state = 'submitted', submitted_at = now()", true],
+    ["kun oppgjørs-tidspunkt nå", "state = 'settled', settled_at = now()", true],
+    ["første forsøk forrige måned, oppgjort nå", `state = 'settled', first_submit_attempt_at = ${lastMonth}, settled_at = now()`, false],
+    ["ingen tidsstempel", "state = 'settled'", true]
+  ] as Array<[string, string, boolean]>)("%s: telles i inneværende måned=%s", async (_label, set, counted) => {
+    const tenant = await freshTenant("key");
+    const w = wire(tenant);
+    const old = await makeIntent(w, 1_000);
+    await force(old.payment_intent_id, set);
+    await putBudget(tenant, { hard: 1_000 });
+    expect(await verdictOf(send(w, await makeIntent(w, 1)))).toBe(counted ? "budget_exceeded" : "ok");
+  });
+
+  it("et forsøk fra forrige periode veies mot DEN perioden (både forhåndsvisningen og reservasjonen), ikke mot inneværende", async () => {
+    const full = await freshTenant("resume-old-full");
+    const w = wire(full);
+    const spentThen = await makeIntent(w, 900);
+    await force(spentThen.payment_intent_id, `state = 'settled', first_submit_attempt_at = ${lastMonth}`);
+    await putBudget(full, { hard: 1_000 });
+    const pending = await makeIntent(w, 200);
+    await force(pending.payment_intent_id, `first_submit_attempt_at = ${lastMonth}`);
+    expect((await w.finance.checkSubmitPaymentIntent(full, "business", pending.payment_intent_id))!.checks.org_finance).toMatchObject({ verdict: "deny" });
+    expect(await verdictOf(send(w, pending))).toBe("budget_exceeded");
+    expect(w.fiken.calls).toBe(0);
+
+    const room = await freshTenant("resume-old-room");
+    const v = wire(room);
+    const spentNow = await makeIntent(v, 900);
+    await force(spentNow.payment_intent_id, "state = 'settled', first_submit_attempt_at = now()");
+    const noStamp = await makeIntent(v, 900);
+    await force(noStamp.payment_intent_id, "state = 'settled'");
+    await putBudget(room, { hard: 2_000 });
+    const older = await makeIntent(v, 1_200);
+    await force(older.payment_intent_id, `first_submit_attempt_at = ${lastMonth}`);
+    expect((await v.finance.checkSubmitPaymentIntent(room, "business", older.payment_intent_id))!.checks.org_finance).toMatchObject({ verdict: "allow" });
+    expect(await verdictOf(send(v, older))).toBe("ok");
+    // nytt utkast uten forsøk veies mot inneværende måned (900 + 900 uten tidsstempel + 201 > 2000)
+    expect(await verdictOf(send(v, await makeIntent(v, 201)))).toBe("budget_exceeded");
+  });
+});
+
+describe("generisk avbrytelse av en betalingsintensjon (kun der ingen penger kan flyttes)", () => {
+  const cancel = (w: World, intent: PaymentIntent) => w.finance.cancelPaymentIntent(w.tenant, "business", intent.payment_intent_id, OWNER);
+  const refusal = { name: "PaymentCancelNeedsProviderError" };
+
+  it("urørt utkast og en betaling leverandøren har avsluttet kan avbrytes; avbrytelsen teller ikke i budsjettet", async () => {
+    const tenant = await freshTenant("cancel-ok");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 1_000 });
+    expect((await cancel(w, await makeIntent(w, 900))).state).toBe("cancelled");
+    for (const status of ["canceled", "CANC", "CANCELLED", "TERMINATED", "EXPIRED", "ABORTED", "RJCT"]) {
+      const sent = await makeIntent(w, 900);
+      await force(sent.payment_intent_id, `state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = '${status}', first_submit_attempt_at = now()`);
+      expect((await cancel(w, sent)).state, status).toBe("cancelled");
+      const events = await admin.query("SELECT summary FROM payment_intent_events WHERE payment_intent_id = $1 AND event_type = 'cancelled'", [sent.payment_intent_id]);
+      expect(events.rows, status).toEqual([{ summary: "Kansellert lokalt (leverandøren har meldt betalingen avsluttet)" }]);
+    }
+    expect(await verdictOf(send(w, await makeIntent(w, 1_000)))).toBe("ok");
+  });
+
+  it("sendt og bekreftet (penger kan flyttes) avvises med et tydelig avslag; status, budsjett og connector-helse er uendret", async () => {
+    const tenant = await freshTenant("cancel-sent");
+    const w = wire(tenant);
+    await putBudget(tenant, { hard: 1_000 });
+    const sent = await makeIntent(w, 1_000);
+    expect((await send(w, sent)).state).toBe("provider_acknowledged");
+    await expect(cancel(w, sent)).rejects.toMatchObject(refusal);
+    const viaGateway = await gatewayRun(w, "cancel_payment_intent", sent);
+    expect(viaGateway).toEqual({ ok: false, reason: "tool_failed:kan_ikke_avbryte: Penger kan fortsatt flyttes. Avbryt hos leverandør/bank først." });
+    expect(w.gateway.health.get("finance")).toBeUndefined();
+    expect((await intentRow(sent.payment_intent_id))["state"]).toBe("provider_acknowledged");
+    expect(await verdictOf(send(w, await makeIntent(w, 1)))).toBe("budget_exceeded");
+  });
+
+  it.each([
+    ["innsending i gang", "state = 'submitted', submitted_at = now(), first_submit_attempt_at = now()"],
+    ["ukjent utfall hos en leverandør uten idempotens", "state = 'submitted', first_submit_attempt_at = now(), anomaly_flags = '[\"SUBMIT_OUTCOME_UNKNOWN\"]'::jsonb"],
+    ["utkast med ukjent utfall", "first_submit_attempt_at = now(), anomaly_flags = '[\"SUBMIT_OUTCOME_UNKNOWN\"]'::jsonb"],
+    ["utkast med flagget alene", "anomaly_flags = '[\"SUBMIT_OUTCOME_UNKNOWN\"]'::jsonb"],
+    ["utkast med et ubekreftet forsøk", "first_submit_attempt_at = now()"],
+    ["utkast med referanse hos leverandøren", "provider_ref = 'ref-fixture'"],
+    ["leverandøren har meldt noe annet", "anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb"],
+    ["bekreftet med åpen status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'ACCP'"],
+    ["bekreftet uten status", "state = 'provider_acknowledged', provider_ref = 'ref-fixture'"],
+    ["bekreftet uten referanse", "state = 'provider_acknowledged', provider_status = 'CANC'"],
+    ["avsluttet status, men leverandøren har meldt noe annet", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'CANC', anomaly_flags = '[\"WEBHOOK_STATE_CONFLICT\"]'::jsonb"],
+    ["avsluttet status med leverandørkonflikt", "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'TERMINATED', anomaly_flags = '[\"PROVIDER_STATE_CONFLICT\"]'::jsonb"]
+  ])("%s: avvises og raden er urørt", async (_label, set) => {
+    const tenant = await freshTenant("cancel-no");
+    const w = wire(tenant);
+    const intent = await makeIntent(w, 100);
+    await force(intent.payment_intent_id, set);
+    const before = await intentRow(intent.payment_intent_id);
+    await expect(cancel(w, intent)).rejects.toMatchObject(refusal);
+    expect(await intentRow(intent.payment_intent_id)).toEqual(before);
+  });
+
+  it("oppgjorte captures (Vipps) stopper avbrytelsen selv om statusen er avsluttet; en oppgjort eller feilet intensjon gir den vanlige overgangsfeilen", async () => {
+    const tenant = await freshTenant("cancel-captures");
+    const w = wire(tenant);
+    const vipps = await makeIntent(w, 1_000, { provider: "vipps" });
+    await force(vipps.payment_intent_id, "state = 'provider_acknowledged', provider_ref = 'ref-fixture', provider_status = 'TERMINATED', first_submit_attempt_at = now()");
+    await admin.query(
+      "INSERT INTO vipps_captures (capture_id, tenant_id, memory_space_id, payment_intent_id, idempotency_key, state, amount_ore, currency) VALUES ($1, $2, 'business', $3, $4, 'settled', 500, 'NOK')",
+      [`cap-${randomUUID()}`, tenant, vipps.payment_intent_id, `k-${randomUUID()}`]
+    );
+    await expect(cancel(w, vipps)).rejects.toMatchObject({ name: "CancelBlockedByCapturesError" });
+    expect((await intentRow(vipps.payment_intent_id))["state"]).toBe("provider_acknowledged");
+    for (const state of ["settled", "failed"]) {
+      const done = await makeIntent(w, 100);
+      await force(done.payment_intent_id, `state = '${state}', first_submit_attempt_at = now()`);
+      await expect(cancel(w, done)).rejects.toMatchObject({ name: "InvalidPaymentIntentTransitionError" });
+    }
   });
 });

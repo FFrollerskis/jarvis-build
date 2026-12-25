@@ -1,16 +1,18 @@
 import type pg from "pg";
 import {
-  FINANCE_BUDGET_ACCOUNT_PATTERN, FinanceBudgetSchema, MemorySpaceSchema, financeBudgetCategoryOf,
+  FINANCE_BUDGET_ACCOUNT_PATTERN, FINANCE_ORG_COLLECTION_PROVIDERS, FinanceBudgetSchema, MemorySpaceSchema, financeBudgetCategoryOf,
   type FinanceBudget, type FinanceBudgetPeriod
 } from "@jarvis/contracts";
 import { judgeSpend, selectBudgets, type BudgetCandidate, type BudgetJudgement, type BudgetSpend } from "./org-budget.ts";
+import { PROVIDER_TERMINAL_NO_MONEY_STATUSES } from "./state-machine.ts";
 
 /**
  * WP-MC10 del a: LESINGEN til org-budsjettet (ren beslutning i `org-budget.ts`). Alt leses pr avgjørelse, INGEN prosess-lokal cache (en foreldet rad ville vært en åpen feil for penger). Kalleren eier transaksjonen; `jarvis.tenant_id` er satt.
  *
- * FORBRUKET (det Jarvis selv har forpliktet seg til): `submitted`, `provider_acknowledged`, `settled` pluss utfall som KAN ha gått gjennom (et ubekreftet utkast, en avbrutt intensjon med ukjent utfall, en feilet intensjon leverandøren siden har
- * meldt vellykket). Periodetidspunktet er det FØRSTE innsendingsforsøket (`first_submit_attempt_at`, ikke leasen `submitted_at`); en forpliktet rad uten tidsstempel telles i INNEVÆRENDE periode. UTC-kalender, databasens klokke. Beløp er
- * `bigint` hele veien. Refusjoner trekkes ikke fra, og innbetalinger/captures telles aldri. Eksterne kostposter (`finance_spend_records`) er IKKE med (DEFERRED).
+ * FORBRUKET (det Jarvis selv har forpliktet seg til): `submitted`, `provider_acknowledged`, `settled` pluss utfall som KAN ha gått gjennom (et ubekreftet utkast, en feilet intensjon leverandøren siden har meldt vellykket, og en avbrutt intensjon
+ * med ukjent utfall, motstridende leverandørmelding eller referanse hos leverandøren uten sluttstatus der). Periodetidspunktet er det FØRSTE innsendingsforsøket (`first_submit_attempt_at`, ikke leasen `submitted_at`; ellers sendt, oppgjort, avbrutt
+ * eller feilet-tidspunktet); en rad uten noe av dem telles i INNEVÆRENDE periode. En intensjon som alt har et slikt tidspunkt veies mot DEN perioden. UTC-kalender, databasens klokke. Beløp er `bigint` hele veien. Innkreving fra kunde
+ * (`FINANCE_ORG_COLLECTION_PROVIDERS`), refusjoner og innbetalinger/captures telles aldri. Eksterne kostposter (`finance_spend_records`) er IKKE med (DEFERRED).
  */
 
 /** Rommene leses i to deler: helse blandes aldri med andre rom i én spørring. Uten begge ville en betaling i et annet rom vært usynlig for taket. */
@@ -35,34 +37,39 @@ export async function readCurrentBudgets(client: pg.PoolClient, tenantId: string
     }));
 }
 
-async function spentUnder(client: pg.PoolClient, tenantId: string, budget: FinanceBudget, excludeIntentId: string): Promise<bigint> {
+/** Periodenøkkelen: når pengene ble forpliktet (første forsøk først). Brukes BÅDE for radene som telles og for intensjonen som veies, så de aldri havner i ulik periode. */
+const periodKeyOf = (alias: string): string => ["first_submit_attempt_at", "submitted_at", "settled_at", "cancelled_at", "failed_at"].map((c) => `${alias}.${c}`).join(", ");
+
+async function spentUnder(client: pg.PoolClient, tenantId: string, budget: FinanceBudget, excludeIntentId: string, judgedKey: string | null): Promise<bigint> {
   const { rows } = await client.query(
     `SELECT COALESCE(sum(p.amount_ore), 0)::text AS spent
        FROM payment_intents p
       WHERE p.tenant_id = $1 AND p.payment_intent_id <> $2 AND p.currency = $3
+        AND NOT (p.provider = ANY($9::text[]))
         AND ($4::text IS NULL OR p.provider = $4::text)
         AND ($5::text IS NULL OR substring(p.account_code from $6::text) = $5::text)
         AND (p.state IN ('submitted', 'provider_acknowledged', 'settled')
              OR (p.state = 'draft' AND (p.first_submit_attempt_at IS NOT NULL OR p.anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN'))
-             OR (p.state = 'cancelled' AND p.anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN')
+             OR (p.state = 'cancelled' AND (p.anomaly_flags ?| ARRAY['SUBMIT_OUTCOME_UNKNOWN', 'WEBHOOK_STATE_CONFLICT']
+                                            OR (p.provider_ref IS NOT NULL AND NOT (COALESCE(p.provider_status, '') = ANY($10::text[])))))
              OR (p.state = 'failed' AND p.anomaly_flags ? 'WEBHOOK_STATE_CONFLICT'))
-        AND (COALESCE(p.first_submit_attempt_at, p.cancelled_at, p.failed_at) IS NULL
-             OR (COALESCE(p.first_submit_attempt_at, p.cancelled_at, p.failed_at) >= (date_trunc($7::text, now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
-                 AND COALESCE(p.first_submit_attempt_at, p.cancelled_at, p.failed_at) < ((date_trunc($7::text, now() AT TIME ZONE 'UTC') + $8::interval) AT TIME ZONE 'UTC')))`,
-    [tenantId, excludeIntentId, budget.currency, budget.provider, budget.category, FINANCE_BUDGET_ACCOUNT_PATTERN, budget.period, PERIOD_STEPS[budget.period]]
+        AND COALESCE(${periodKeyOf("p")}, now()) >= (date_trunc($7::text, COALESCE($11::timestamptz, now()) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+        AND COALESCE(${periodKeyOf("p")}, now()) < ((date_trunc($7::text, COALESCE($11::timestamptz, now()) AT TIME ZONE 'UTC') + $8::interval) AT TIME ZONE 'UTC')`,
+    [tenantId, excludeIntentId, budget.currency, budget.provider, budget.category, FINANCE_BUDGET_ACCOUNT_PATTERN, budget.period, PERIOD_STEPS[budget.period],
+      FINANCE_ORG_COLLECTION_PROVIDERS, PROVIDER_TERMINAL_NO_MONEY_STATUSES, judgedKey]
   );
   return BigInt((rows[0] as { spent: string }).spent);
 }
 
 /** Summen pr budsjett over ALLE rom. Settet leses, byttes og settes tilbake i samme transaksjon (ved feil ruller savepointet det tilbake). */
-export async function readSpends(client: pg.PoolClient, tenantId: string, budgets: readonly FinanceBudget[], excludeIntentId: string): Promise<BudgetSpend[]> {
+export async function readSpends(client: pg.PoolClient, tenantId: string, budgets: readonly FinanceBudget[], excludeIntentId: string, judgedKey: string | null = null): Promise<BudgetSpend[]> {
   if (budgets.length === 0) return [];
   const setSpaces = (value: string): Promise<unknown> => client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", [value]);
   const before = (await client.query("SELECT current_setting('jarvis.memory_spaces', true) AS spaces")).rows[0] as { spaces: string | null };
   const totals = budgets.map(() => 0n);
   for (const partition of SPACE_PARTITIONS) {
     await setSpaces(partition);
-    for (const [index, budget] of budgets.entries()) totals[index] = (totals[index] as bigint) + await spentUnder(client, tenantId, budget, excludeIntentId);
+    for (const [index, budget] of budgets.entries()) totals[index] = (totals[index] as bigint) + await spentUnder(client, tenantId, budget, excludeIntentId, judgedKey);
   }
   await setSpaces(before.spaces ?? "");
   return budgets.map((budget, index) => ({ budget, spentMinor: totals[index] as bigint }));
@@ -94,9 +101,11 @@ export async function judgeOrgBudget(client: pg.PoolClient, tenantId: string, in
       amountMinor: BigInt(String(intent.amount_ore)), currency: intent.currency, provider: intent.provider, category: financeBudgetCategoryOf(intent.account_code)
     };
     const selection = selectBudgets(budgets, candidate);
+    // En intensjon med et tidligere forsøk veies mot DEN perioden (samme nøkkel som summen), ellers mot inneværende. Leses i intensjonens eget rom, før rommene byttes i `readSpends`.
+    const key = (await client.query(`SELECT COALESCE(${periodKeyOf("p")})::text AS key FROM payment_intents p WHERE p.tenant_id = $1 AND p.payment_intent_id = $2`, [tenantId, intent.payment_intent_id])).rows[0] as { key: string | null } | undefined;
     const judged: BudgetJudgement = selection.refusal !== null
       ? { kind: "deny", refusal: selection.refusal }
-      : judgeSpend(await readSpends(client, tenantId, selection.matching, intent.payment_intent_id), candidate.amountMinor);
+      : judgeSpend(await readSpends(client, tenantId, selection.matching, intent.payment_intent_id, key?.key ?? null), candidate.amountMinor);
     await client.query("RELEASE SAVEPOINT org_budget");
     return judged;
   } catch (err) {

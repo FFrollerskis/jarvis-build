@@ -7,6 +7,7 @@ import { FinanceReconciliationService, FinanceService, FinanceTransport, StripeF
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools, type ClassDNotification, type ClassDNotifier, type ToolTransport } from "@jarvis/tool-gateway";
 import { ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
+import { FikenFake } from "../../../modules/finance/test/wpf1-fakes.ts";
 import { authorityV2ForProcess } from "../src/authority-v2-wiring.ts";
 import { connectorCatalogFromRegistry } from "../src/connections-catalog.ts";
 import { runConnectionsCli } from "../src/connections-cli.ts";
@@ -23,6 +24,7 @@ import { createApiServer, type ApiDeps } from "../src/server.ts";
  *  A. enforce: innenfor budsjett utføres nøyaktig én gang med null avslagsrader; over budsjett nekter forhåndsvisning, forespørsel OG utførelse (også etter at bekreftelsen alt finnes og når preflighten er hoppet over).
  *  B. observe: SAMME utfall som AV, `finance_org.would_deny` skrives. AV: ingen rader, ingen signaler, ingen blokk.
  *  C. forrang: nødbryteren, MC-6a-tilbakekallingen og MC-7-avslaget vinner over budsjettet (budsjettet evalueres ikke engang).
+ * Forbruket her er Fiken-posteringer (utgående). En Stripe-innsending er innkreving fra kunde og berøres ikke av budsjettet (egen test i A).
  * Koblingen i `main.ts`/`worker-main.ts` selv er dekket av `wpmc10-finance-org-wiring.test.ts`. IKKE bevist her: en ekte leverandør (BLOCKED_EXTERNAL) eller en kjørende compose-stack.
  */
 const OWNER = "person-mc10flow-owner";
@@ -77,6 +79,7 @@ const notifier: ClassDNotifier = { ready: () => true, notify: async (_n: ClassDN
 interface Process {
   readonly url: string;
   readonly stripe: StripeFake;
+  readonly fiken: FikenFake;
   readonly finance: FinanceService;
   readonly gateway: ToolGateway;
   readonly killSwitch: KillSwitch;
@@ -98,8 +101,9 @@ async function startProcess(tenantId: string, env: Record<string, string>): Prom
   runtimes.push(connections);
   const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: OWNER, tenants: [tenantId] }, env);
   const stripe = new StripeFake();
+  const fiken = new FikenFake();
   const finance = new FinanceService(
-    pool, undefined, { getCredentials: async () => ({ secretKey: "sk_test_fixture_not_real" }) }, () => stripe, () => "whsec-fixture", () => tenantId,
+    pool, () => fiken, { getCredentials: async () => ({ secretKey: "sk_test_fixture_not_real" }) }, () => stripe, () => "whsec-fixture", () => tenantId,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
     financeOrg.serviceOptions
   );
@@ -144,7 +148,7 @@ async function startProcess(tenantId: string, env: Record<string, string>): Prom
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
   const process_: Process = {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stripe, finance, gateway, killSwitch, startupLines, identity,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stripe, fiken, finance, gateway, killSwitch, startupLines, identity,
     logs: () => printed.filter((line) => line["tenant_id"] === tenantId),
     get blindPreflight() { return state.blind; },
     set blindPreflight(value: boolean) { state.blind = value; }
@@ -162,9 +166,10 @@ const preview = (p: Process, id: string) => post(p, "/finance/actions", { grant_
 const request = (p: Process, id: string) => post(p, "/finance/actions", { grant_token: "owner", action: "request", parameters: { tool: "finance.submit_payment_intent", payment_intent_id: id } });
 const approve = (p: Process, confirmationId: string) => post(p, "/confirmations", { grant_token: "owner", action: "decide", parameters: { confirmation_id: confirmationId, decision: "approve" } });
 
-async function intent(p: Process, amountOre: number): Promise<string> {
+async function intent(p: Process, amountOre: number, extra: Record<string, unknown> = {}): Promise<string> {
   const created = await p.finance.createPaymentIntent(p.identity.tenant_id, "business", {
-    idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10 flyt", amount_ore: amountOre, vendor_name: `Motpart ${randomUUID().slice(0, 8)} AS`, account_code: "kategori", provider: "stripe"
+    idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10 flyt", amount_ore: amountOre, vendor_name: `Motpart ${randomUUID().slice(0, 8)} AS`, account_code: "6540", provider: "fiken",
+    counter_account_code: "1920", vendor_provider_ref: "kontakt-1", ...extra
   } as never);
   return created.payment_intent_id;
 }
@@ -195,7 +200,7 @@ describe("A: enforce - eierens vei fra CLI-budsjett til utført eller nektet bet
     const done = await approve(p, confirmationOf(req));
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(data(done)).toMatchObject({ executed: true, result: { ok: true } });
-    expect(p.stripe.created).toHaveLength(1);
+    expect(p.fiken.calls).toBe(1);
     expect(await stateOf(first)).toBe("provider_acknowledged");
     expect(await orgAudit(t)).toEqual([]);
     // utført ÉN gang og revidert som all annen klasse D (ledgeren og revisjonsraden), uten noe budsjettavslag
@@ -210,7 +215,7 @@ describe("A: enforce - eierens vei fra CLI-budsjett til utført eller nektet bet
     const refused = await request(p, over);
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ error: "not_submittable", reason: "finance_budget_exceeded" });
-    expect(p.stripe.created).toHaveLength(1);
+    expect(p.fiken.calls).toBe(1);
     expect(await stateOf(over)).toBe("draft");
     // forhåndsvisningen er ikke autoritativ: den skriver ingen revisjon, kun signal (preflight)
     expect(await orgAudit(t)).toEqual([]);
@@ -240,7 +245,7 @@ describe("A: enforce - eierens vei fra CLI-budsjett til utført eller nektet bet
     expect(reserved.status).toBe(409);
     expect((data(reserved)["result"] as Json)["ok"]).toBe(false);
     expect(String((data(reserved)["result"] as Json)["reason"])).toContain("finance_budget_exceeded");
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
     expect(await stateOf(one)).toBe("draft");
     expect(await stateOf(two)).toBe("draft");
     expect(await orgAudit(t)).toEqual([expect.objectContaining({ type: "finance_org.denied", person_id: OWNER, reason: "budget_exceeded", payload: expect.objectContaining({ payment_intent_id: two, budget_id: "drift" }) })]);
@@ -253,7 +258,25 @@ describe("A: enforce - eierens vei fra CLI-budsjett til utført eller nektet bet
     const id = await intent(p, 10_000);
     const result = await p.gateway.execute({ identity: p.identity, tool_id: "finance", action: "submit_payment_intent", parameters: { tenant_id: t, payment_intent_id: id }, idempotency_key: `direct-${randomUUID()}` });
     expect(result).toMatchObject({ ok: false, reason: "preflight_invalid:finance_budget_exceeded" });
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
+  });
+
+  it("Stripe-innsending er innkreving fra kunde: over budsjettet går den gjennom uten budsjettblokk, revisjon eller signal (presiserer L4)", async () => {
+    const t = await tenant();
+    const p = await startProcess(t, ENFORCE);
+    await budget(p, "1");
+    const id = await intent(p, 10_000, { provider: "stripe", account_code: "kategori" });
+    const seen = await preview(p, id);
+    expect(data(seen)).toMatchObject({ allowed: true, reason: null });
+    expect("org_finance" in (data(seen)["state"] as { checks: Json }).checks).toBe(false);
+    const req = await request(p, id);
+    const done = await approve(p, confirmationOf(req));
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(p.stripe.created).toHaveLength(1);
+    expect(p.fiken.calls).toBe(0);
+    expect(await stateOf(id)).toBe("provider_acknowledged");
+    expect(await orgAudit(t)).toEqual([]);
+    expect(p.logs().filter((l) => l["msg"] === "mc_finance_org_signal")).toEqual([]);
   });
 });
 
@@ -270,7 +293,7 @@ describe("B: observe og AV - ingen atferdsendring", () => {
     const req = await request(p, id);
     const done = await approve(p, confirmationOf(req));
     expect(done.status, JSON.stringify(done.body)).toBe(200);
-    expect(p.stripe.created).toHaveLength(1);
+    expect(p.fiken.calls).toBe(1);
     expect(await stateOf(id)).toBe("provider_acknowledged");
     const rows = await orgAudit(t);
     if (mode === "off") {
@@ -297,7 +320,7 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     const result = await submit(p, id);
     expect(result).toMatchObject({ ok: false, reason: "preflight_invalid:finance_kill_switch_active" });
     expect(await orgAudit(t)).toEqual([]);
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
     expect(await stateOf(id)).toBe("draft");
   });
 
@@ -316,12 +339,12 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     const reqB = await request(pb, foreign);
     expect(reqB.status, JSON.stringify(reqB.body)).toBe(200);
     expect((await approve(pa, confirmationOf(reqB))).status).toBe(404);
-    expect(pa.stripe.created).toHaveLength(0);
-    expect(pb.stripe.created).toHaveLength(0);
+    expect(pa.fiken.calls).toBe(0);
+    expect(pb.fiken.calls).toBe(0);
     expect(await stateOf(foreign)).toBe("draft");
     expect(await orgAudit(a)).toEqual([]);
     expect((await approve(pb, confirmationOf(reqB))).status).toBe(200);
-    expect(pb.stripe.created).toHaveLength(1);
+    expect(pb.fiken.calls).toBe(1);
   });
 
   it("mottakerpolicy: org A sin leverandørbinding godkjenner aldri org B sin betaling (§21: feil orgs mottakerpolicy kan aldri brukes), også med budsjettet PÅ", async () => {
@@ -333,10 +356,10 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     await budget(pb, "1000000");
     const ref = "cus_mc10_shared";
     const vendorA = (await pa.finance.createVendor(a, "business", "Felles leverandør", OWNER)).vendor_id;
-    await pa.finance.bindVendorProvider(a, "business", vendorA, "stripe", ref, OWNER);
+    await pa.finance.bindVendorProvider(a, "business", vendorA, "fiken", ref, OWNER);
     const vendorB = (await pb.finance.createVendor(b, "business", "Felles leverandør", OWNER)).vendor_id;
     const create = async (p: Process, vendorId: string) => (await p.finance.createPaymentIntent(p.identity.tenant_id, "business", {
-      idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10 flyt", amount_ore: 10_000, vendor_name: "Felles leverandør", vendor_id: vendorId, vendor_provider_ref: ref, account_code: "kategori", provider: "stripe"
+      idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10 flyt", amount_ore: 10_000, vendor_name: "Felles leverandør", vendor_id: vendorId, vendor_provider_ref: ref, account_code: "6540", counter_account_code: "1920", provider: "fiken"
     } as never)).payment_intent_id;
 
     // org A sin leverandør finnes ikke for org B
@@ -346,11 +369,11 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     const denied = await submit(pb, foreignRef);
     expect(denied.ok).toBe(false);
     expect((denied as { reason: string }).reason).toBe("preflight_invalid:vendor_binding_invalid:binding_mismatch");
-    expect(pb.stripe.created).toHaveLength(0);
+    expect(pb.fiken.calls).toBe(0);
     expect(await stateOf(foreignRef)).toBe("draft");
     // KONTROLL: hos org A, som har bundet referansen, går den samme betalingen gjennom
     expect(await submit(pa, await create(pa, vendorA))).toMatchObject({ ok: true });
-    expect(pa.stripe.created).toHaveLength(1);
+    expect(pa.fiken.calls).toBe(1);
   });
 
   it("nødbryteren i policy (PolicyGateway): grunnen er nødbryteren, ikke budsjettet, og budsjettet leses ikke", async () => {
@@ -368,10 +391,10 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     expect(String((result as { reason: string }).reason)).not.toContain("budget");
     expect(p.logs().filter((l) => l["msg"] === "mc_finance_org_signal")).toHaveLength(signalsBefore);
     expect(await orgAudit(t)).toEqual([]);
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
   });
 
-  it("MC-6a: en tilbakekalt Stripe-tilkobling gir connection_unavailable (budsjettet vurderes ikke)", async () => {
+  it("MC-6a: en tilbakekalt Fiken-tilkobling gir connection_unavailable (budsjettet vurderes ikke)", async () => {
     const t = await tenant();
     const env = { ...ENFORCE, JARVIS_MC_CONNECTIONS: "enforce", JARVIS_ENV: "prod" };
     const p = await startProcess(t, env);
@@ -382,9 +405,9 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
       expect(code, out.join("\n")).toBe(0);
       return out.join("\n");
     };
-    const registered = await run(["register", "--tenant", t, "--environment", "prod", "--mode", "restricted_finance", "--connector", "stripe", "--label", "acct_mc10", "--data-class", "SECRET_RESTRICTED", "--confirm", t]);
+    const registered = await run(["register", "--tenant", t, "--environment", "prod", "--mode", "restricted_finance", "--connector", "fiken", "--label", "acct_mc10", "--data-class", "SECRET_RESTRICTED", "--confirm", t]);
     const connectionId = (/registrert (conn_[a-z2-7]{26})/.exec(registered) as RegExpExecArray)[1] as string;
-    await run(["link", "--tenant", t, "--connection", connectionId, "--secret-ref", await kit.secretRef(t, "prod", "stripe"), "--confirm", connectionId]);
+    await run(["link", "--tenant", t, "--connection", connectionId, "--secret-ref", await kit.secretRef(t, "prod", "fiken"), "--confirm", connectionId]);
     await run(["verify", "--tenant", t, "--connection", connectionId, "--outcome", "verified", "--expires", new Date(Date.now() + 30 * 86_400_000).toISOString(), "--confirm", connectionId]);
     await run(["activate", "--tenant", t, "--connection", connectionId, "--confirm", connectionId]);
     const id = await intent(p, 10_000);
@@ -395,7 +418,7 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     expect(await submit(p, id)).toMatchObject({ ok: false, reason: "connection_unavailable" });
     expect(p.logs().filter((l) => l["msg"] === "mc_finance_org_signal")).toHaveLength(signalsBefore);
     expect(await orgAudit(t)).toEqual([]);
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
   });
 
   it("MC-7: policyen nekter klasse D - authority-avslaget vinner over budsjettet", async () => {
@@ -419,6 +442,6 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     expect((result as { reason: string }).reason).toBe("action_not_permitted");
     expect(p.logs().filter((l) => l["msg"] === "mc_finance_org_signal")).toEqual([]);
     expect(await orgAudit(t)).toEqual([]);
-    expect(p.stripe.created).toHaveLength(0);
+    expect(p.fiken.calls).toBe(0);
   });
 });

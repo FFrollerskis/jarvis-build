@@ -55,10 +55,21 @@ export const FINANCE_ORG_ACTION_CLASS: Readonly<Record<string, FinanceOrgActionC
   "finance_vipps.submit_capture": "inflow"
 });
 
-/** Klassen for en handling, eller `null` når handlingen ikke er en pengehandling. Slår kun opp EGNE nøkler. */
-export function financeOrgActionClass(toolId: string, action: string): FinanceOrgActionClass | null {
+/**
+ * Leverandørene der `finance.submit_payment_intent` er INNKREVING fra en kunde: pengene går INN til org-en (Stripe PaymentIntent uten mottakerkonto; Vipps ePayment, der kunden bekrefter). Innkreving er ikke forbruk og telles aldri
+ * mot, og nektes aldri av, et budsjett (presiserer L4). LUKKET liste: en ny leverandør regnes som utgående (`spend`) til den står her.
+ */
+export const FINANCE_ORG_COLLECTION_PROVIDERS = ["stripe", "vipps"] as const;
+
+/**
+ * Klassen for en handling, eller `null` når handlingen ikke er en pengehandling. Slår kun opp EGNE nøkler. `provider` avgjør retningen for intensjonsinnsendingen (se `FINANCE_ORG_COLLECTION_PROVIDERS`);
+ * uten leverandør gjelder den strenge klassen (`spend`).
+ */
+export function financeOrgActionClass(toolId: string, action: string, provider?: string): FinanceOrgActionClass | null {
   const key = `${toolId}.${action}`;
-  return Object.hasOwn(FINANCE_ORG_ACTION_CLASS, key) ? (FINANCE_ORG_ACTION_CLASS[key] as FinanceOrgActionClass) : null;
+  if (!Object.hasOwn(FINANCE_ORG_ACTION_CLASS, key)) return null;
+  if (key === "finance.submit_payment_intent" && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(provider ?? "")) return "inflow";
+  return FINANCE_ORG_ACTION_CLASS[key] as FinanceOrgActionClass;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

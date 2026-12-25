@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   APPROVAL_BINDING_RULES,
   FINANCE_BUDGET_MAX_LIMIT_MINOR,
+  FINANCE_BUDGET_PROVIDERS,
   FINANCE_ORG_ACTION_CLASS,
+  FINANCE_ORG_COLLECTION_PROVIDERS,
   FINANCE_ORG_CLIENT_CODES,
   FINANCE_ORG_DENY_CODES,
   FinanceBudgetSchema,
@@ -55,6 +57,18 @@ describe("klassifiseringen av pengehandlinger (L4)", () => {
     expect(financeOrgActionClass("finance", "get_balance")).toBeNull();
     expect(financeOrgActionClass("constructor", "toString")).toBeNull();
     expect(financeOrgActionClass("__proto__", "x")).toBeNull();
+  });
+
+  it("retningen: intensjonsinnsending hos Stripe/Vipps er innkreving (`inflow`), hos alle andre (også ukjent/uoppgitt) forbruk; andre handlinger er uavhengige av leverandør", () => {
+    expect([...FINANCE_ORG_COLLECTION_PROVIDERS]).toEqual(["stripe", "vipps"]);
+    for (const provider of FINANCE_ORG_COLLECTION_PROVIDERS) {
+      expect(FINANCE_BUDGET_PROVIDERS as readonly string[]).toContain(provider);
+      expect(financeOrgActionClass("finance", "submit_payment_intent", provider), provider).toBe("inflow");
+    }
+    for (const provider of [undefined, "", "fiken", "neonomics", "wallester", "Stripe", "stripe "]) expect(financeOrgActionClass("finance", "submit_payment_intent", provider), String(provider)).toBe("spend");
+    expect(financeOrgActionClass("finance_stripe", "submit_refund", "stripe")).toBe("refund_bounded");
+    expect(financeOrgActionClass("finance_vipps", "submit_capture", "fiken")).toBe("inflow");
+    expect(financeOrgActionClass("finance", "get_balance", "stripe")).toBeNull();
   });
 });
 

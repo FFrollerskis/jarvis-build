@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import {
-  FINANCE_BUDGET_CATEGORY_RE, FINANCE_BUDGET_CURRENCY_RE, FINANCE_BUDGET_ID_RE, FINANCE_BUDGET_MAX_LIMIT_MINOR, FINANCE_BUDGET_PERIODS, FINANCE_BUDGET_PROVIDERS, MC_FINANCE_ORG_ENV,
+  FINANCE_BUDGET_CATEGORY_RE, FINANCE_BUDGET_CURRENCY_RE, FINANCE_BUDGET_ID_RE, FINANCE_BUDGET_MAX_LIMIT_MINOR, FINANCE_BUDGET_PERIODS, FINANCE_BUDGET_PROVIDERS, FINANCE_ORG_COLLECTION_PROVIDERS, MC_FINANCE_ORG_ENV,
   type FinanceBudgetPeriod, type FinanceBudgetProvider
 } from "@jarvis/contracts";
 import {
@@ -47,6 +47,8 @@ const SPECS: Readonly<Record<string, Spec>> = {
   retire: { flags: ["tenant", "budget", "confirm"], required: ["tenant", "budget"] }
 };
 
+/** Utbetalingsleverandørene et budsjett faktisk kan gjelde: innkreving fra kunde telles og nektes aldri, så et slikt budsjett ville stått stille. */
+const SPEND_PROVIDERS: readonly string[] = FINANCE_BUDGET_PROVIDERS.filter((p) => !(FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(p));
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const AMOUNT_PATTERN = /^(0|[1-9][0-9]{0,15})$/;
 const BUSINESS_UNIT_REFUSAL = "--business-unit støttes ikke: betalingsintensjonene har intet BU-attributt, så et BU-budsjett kan ikke håndheves (WP-MC10 L5, DEFERRED). Uten et BU-attributt ville grensen stått stille uhåndhevet.";
@@ -87,7 +89,9 @@ function validateValues(flags: Record<string, string>): void {
   if (flags["budget"] !== undefined && !FINANCE_BUDGET_ID_RE.test(flags["budget"])) bad("--budget må være a-z, 0-9, bindestrek og understrek (1-64 tegn)");
   if (flags["period"] !== undefined && !(FINANCE_BUDGET_PERIODS as readonly string[]).includes(flags["period"])) bad(`--period må være ${FINANCE_BUDGET_PERIODS.join(", ")}`);
   if (flags["currency"] !== undefined && !FINANCE_BUDGET_CURRENCY_RE.test(flags["currency"])) bad("--currency må være tre store bokstaver (f.eks. NOK)");
-  if (flags["provider"] !== undefined && !(FINANCE_BUDGET_PROVIDERS as readonly string[]).includes(flags["provider"])) bad(`--provider må være ${FINANCE_BUDGET_PROVIDERS.join(", ")}`);
+  const provider = flags["provider"];
+  if (provider !== undefined && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(provider)) bad(`--provider ${provider} er innkreving fra kunde (penger inn) og telles aldri mot et forbruksbudsjett; gyldige: ${SPEND_PROVIDERS.join(", ")}`);
+  if (provider !== undefined && !SPEND_PROVIDERS.includes(provider)) bad(`--provider må være ${SPEND_PROVIDERS.join(", ")}`);
   if (flags["category"] !== undefined && !FINANCE_BUDGET_CATEGORY_RE.test(flags["category"])) bad("--category må være en firesifret hovedkonto");
   for (const key of ["hard", "soft"]) {
     const value = flags[key];
@@ -117,7 +121,7 @@ export function budgetWarnings(next: Pick<PublishFinanceBudgetInput, "budget_id"
   }
   if (next.hard_limit_minor === 0n) warnings.push("ADVARSEL: hardt tak 0 stopper ALLE betalinger i omfanget.");
   if (next.provider === null) {
-    warnings.push("MERK: uten --provider telles alle leverandører, så en bankbetaling OG bokføringen av samme utgift kan telles to ganger. Vurder ett budsjett pr leverandør.");
+    warnings.push(`MERK: uten --provider telles alle utbetalingsleverandører (${SPEND_PROVIDERS.join(", ")}), så en bankbetaling OG bokføringen av samme utgift kan telles to ganger. Vurder ett budsjett pr leverandør. Innkreving (${FINANCE_ORG_COLLECTION_PROVIDERS.join(", ")}) telles aldri.`);
   }
   if (next.category !== null && next.provider !== "fiken") {
     warnings.push("MERK: en kategori-grense krever en konto på formen 6000 eller 6000:10001. Betalinger med en annen kategorikode (tillatt hos andre enn Fiken) nektes i enforce (budget_category_unreadable).");
