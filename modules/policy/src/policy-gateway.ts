@@ -1,16 +1,22 @@
 import { randomUUID } from "node:crypto";
 import {
+  APPROVAL_V2_CONTRACT_VERSION,
   APPROVAL_V2_REASON_PREFIX,
   AUTHORITY_RESOLVE_REASON_PREFIX,
   IdentityContextSchema,
   ToolCallSchema,
   approvalV2StoredReason,
+  hashApprovalParameters,
+  requestDigest,
+  type ApprovalRequestV2,
   type IdentityContext,
+  type JsonValue,
   type ToolCall
 } from "@jarvis/contracts";
 import { verifyApproval } from "./approval-verifier.ts";
 import { resolveAuthorityMode, type AuthorityConfig, type AuthorityMode, type OwnerControls } from "./authority.ts";
 import { clientSafeStoredReason, type ApprovalV2Context, type AuthorityV2Gate } from "./authority-v2/gate.ts";
+import { approvalRequirements } from "./authority-v2/resolver.ts";
 import type { DeviceRegistry } from "./device-registry.ts";
 import type { InfraExecutionGate } from "./infra-execution-gate.ts";
 import { KillSwitch } from "./kill-switch.ts";
@@ -44,6 +50,10 @@ export interface AuthorizationResult {
    * `commit()` sitt returformat er bevisst uendret.
    */
   commit_decision_id?: string;
+  /**
+   * WP-MC7b: satt KUN når avslaget er at en v2-godkjenning mangler (`enforce`): det kalleren skal få signert. Kalleren gir den videre kun til den innloggede forespørreren.
+   */
+  approval_request?: ApprovalRequestV2;
 }
 
 export interface AuthorizationRequest {
@@ -388,7 +398,9 @@ export class PolicyGateway {
     context: ApprovalV2Context
   ): Promise<AuthorizationResult> {
     if (request.approval === undefined) {
-      return this.finish(request, "DENY", await gate.approvalRequired(request, identity, toolCall, context));
+      const denied = this.finish(request, "DENY", await gate.approvalRequired(request, identity, toolCall, context));
+      const approvalRequest = approvalRequestFor(request, identity, toolCall, context, denied.reason);
+      return approvalRequest === undefined ? denied : { ...denied, approval_request: approvalRequest };
     }
     const check = await gate.verifyApproval(request, identity, toolCall, context);
     if (!check.valid) {
@@ -509,6 +521,40 @@ export class PolicyGateway {
  */
 function outwardReason(reason: string): string {
   return reason.startsWith(AUTHORITY_RESOLVE_REASON_PREFIX) || reason.startsWith(APPROVAL_V2_REASON_PREFIX) ? clientSafeStoredReason(reason) : reason;
+}
+
+/**
+ * WP-MC7b: det som skal signeres (samme funksjoner som verifikatoren bruker, og samme `binding` fra den lukkede ekstraktoren). Parametre uten en digest (ikke ren JSON) kan aldri få en gyldig godkjenning: da gis ingen gjenstand.
+ */
+function approvalRequestFor(
+  request: AuthorizationRequest, identity: IdentityContext, toolCall: ToolCall, context: ApprovalV2Context, reason: string
+): ApprovalRequestV2 | undefined {
+  const parameters = toolCall.parameters as Record<string, JsonValue>;
+  let request_digest: string;
+  try {
+    request_digest = requestDigest({
+      tool_id: toolCall.tool_id, action: toolCall.action, parameters, tenant_id: identity.tenant_id, person_id: identity.person_id,
+      ...(request.digestExcludeParameters !== undefined ? { exclude_parameters: request.digestExcludeParameters } : {})
+    });
+  } catch {
+    return undefined;
+  }
+  const binding = context.decision.binding;
+  return {
+    contract_version: APPROVAL_V2_CONTRACT_VERSION,
+    tool_id: toolCall.tool_id,
+    action: toolCall.action,
+    parameters_hash: hashApprovalParameters(parameters),
+    request_digest,
+    tenant_id: identity.tenant_id,
+    person_id: identity.person_id,
+    policy_version: context.policy_version,
+    amount: binding?.amount ?? null,
+    currency: binding?.currency ?? null,
+    target: binding?.target ?? null,
+    ...approvalRequirements(context.policy, binding, context.decision.pc1),
+    reason
+  };
 }
 
 /**

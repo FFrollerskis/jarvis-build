@@ -54,7 +54,8 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 
 - SYS1a hadde to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
   hostede verter rutes av preloaden) og Telegram Bot API. SYS2a la til verktøykall i modell-fakeen (`script({ kind: "tool_calls", ... })`), Google
-  (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). Hver fake modellerer KUN det
+  (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). WP-MC7b la til Stripe
+  (`vendors/stripe.ts`: kun `POST`/`GET /v1/refunds`). Hver fake modellerer KUN det
   produksjonskodens egen transport sender og leser; filhodet sier hva som er lest i koden, hva som er sitert fra leverandørens dokumentasjon (med URL, lesedato og
   ordrett sitat) og hva som er `NOT VERIFIED`. En fake beviser vår side av kontrakten, aldri leverandørens oppførsel.
 - Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
@@ -256,7 +257,7 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 - `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilene `voice` og `full` finnes ikke (`profile_missing`). En ny tjeneste
   (voice-gateway, browser-gateway) trenger en ny `ServiceName`, en oppføring i `SERVICE_ENV` og en spawn-vei i `ProcessManager`; flytradene for dem står
   `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
-- SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub; resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
+- SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub, WP-MC7b la til Stripe (kun refusjonsveien); resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
 - Ikke gjort her og utsatt: sperre på OS-nivå (se over), tidshook som flytter Postgres, og opprydding av gamle `jarvis-sys-*`-mapper etter en SIGKILL.
 - **Flytfilvakten er navnebasert (utsatt, delta-review 2):** `flow-file-rules.ts` feller de vanlige formene (tidlig eller betinget retur, `try`, hjelper,
   `afterAll`, to `describe`-blokker, kommentar eller streng i stedet for kall), men ikke en bevisst indirekte bruk av `flow` (alias, destrukturering, `bind`,
@@ -267,8 +268,10 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 
 ### Kjente hull (SYS2a: kjerneflyter)
 
-CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad). PO-01 står `planned`: de ekte prosessene har ikke en produksjonsinngang for signerte godkjenningsobjekter til
-klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). At klasse D uten godkjenning og step-up nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05.
+CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad). MC-04 (WP-MC7b) er `tested`: signert godkjenning v2 gjennom ekte api-prosesser i `enforce` (se
+`docs/runbooks/WPMC7_AUTHORITY_V2.md` §7.1). PO-01 står fortsatt `planned`: raden gjelder profilen uten flagg, og der har de ekte prosessene ingen produksjonsinngang for signerte
+godkjenningsobjekter til klasse D (inngangen fra WP-MC7b finnes bare med `JARVIS_MC_AUTHORITY_V2=enforce`; uten flagg er `approval` et ukjent felt). At klasse D uten godkjenning og step-up
+nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05; samme egenskaper for godkjenning v2 i `enforce` er bevist i MC-04.
 
 - **Daglige jobber og klokkeslett.** Api-et har rundt 28 `DailyScheduler`-jobber som tar igjen dagens kjøringer ved første tikk, 60 s etter oppstart. En flyt som varer lenger enn ett minutt
   får da støy som avhenger av klokkeslettet (stderr og utgående kall). CH-07, EV-02 og PO-05 kaller derfor `settleDailySchedulers(system.db.adminPool)` før `startApi()` (rader i `scheduler_state` markert
@@ -309,6 +312,19 @@ klasse D, så flyten kan ikke kjøres uten en produksjonsendring (egen pakke). A
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.
+
+### Kjente hull (SYS3a: identitetsflyter)
+
+MC-01, MC-02 og MC-03 er `tested` (hver grønn tre ganger på rad). Flytene ligger i `test/flows/identity/`. MC-04 ble `tested` i WP-MC7b, som la til produksjonsinngangen for signerte godkjenningsobjekter
+(se «Kjente hull (SYS2a: kjerneflyter)» over). MC-05 står `planned`: de ekte prosessene mangler en inngang flyten trenger (en kilde til maskinidentiteter for org-hvelvet, `BLOCKED_EXTERNAL` i
+`docs/runbooks/WPMC5B_VAULT_V2.md`), og raden kan ikke settes `tested` uten en produksjonsendring i en egen pakke.
+
+- **MC-01** beviser binding ved utstedelse, tilbakekall og rotasjon; grensen for gjenbruk av et grant står i D-131.
+- **MC-02** bruker de ekte CLI-ene for å opprette organisasjoner og endre tilstand. Medlemskap legges inn med admin-SQL (det finnes ingen CLI for å legge til et medlem). Skriveporten for en
+  suspendert organisasjon kjøres i api-prosessen; workerens ledning til den er bare vist i oppstartslogg og kildetekstvakt (bakgrunnsjobber har kun lese-verktøy).
+- **MC-03** kjører `observe` og `enforce` som to api-prosesser mot samme database, ikke som en omstart med nytt flagg. Flyten dekker ikke signering av klasse D-godkjenninger
+  (`PARTIAL` til MC-7, se `docs/runbooks/WPMC4A_DEVICE_TRUST.md`) og ikke posture-evidens (ingen api-rute tar den imot).
+- **Harness:** `runAdminCli` (ekte eier-CLI-er) og `allowRefusedCli` (en eier-CLI som med vilje avvises; virker kun på engangsprosessene av tjenesten `migrate`, aldri på api eller worker, og er selvtestet).
 
 ### Kjente hull (ruter)
 

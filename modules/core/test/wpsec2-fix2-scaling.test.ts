@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { SECRET_KINDS, redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { bestCpuMs, doubling, isSuperLinear, repeatedTo, scalingFinding } from "./support/scaling.ts";
+import { bestCpuMs, growth, isSuperLinear, repeatedTo, scalingFinding } from "./support/scaling.ts";
 import { pemBegin } from "./support/secret-fixtures.ts";
 
 /**
  * WP-SEC2 fiks-runde 2 (N1/N2): SKALERINGSFUZZ for ALLE regler. Fiks-runde 1 påsto «alt lineært, ingen ReDoS» uten å måle det med dobling av størrelsen, og delta-reviewen fant to KVADRATISKE regler (`secret_blob` og `jwt`: en
  * ubegrenset tegnklasse som kan STARTE inne i en lang løper av samme klasse, så hver start baktracker O(N)) mens fiks-runden i tillegg hevet skanne-takene (policy-sink 64 KiB -> 1 MiB, `redactForLog` 64 KiB -> 8 MiB).
  *
- * Testen måler IKKE veggklokke mot en fast grense (skjørt på en delt maskin), men FORHOLDET t(2N)/t(N) i CPU-tid (`support/scaling.ts`): lineær ≈ 2, kvadratisk ≈ 4, grense `MAX_DOUBLING_RATIO` (2,5).
+ * Testen måler IKKE veggklokke mot en fast grense (skjørt på en delt maskin), men FORHOLDET t(4N)/t(N) i CPU-tid (`support/scaling.ts`): lineær ≈ 4, kvadratisk ≈ 16, grense `MAX_GROWTH_RATIO` (8).
  * Matrisen er motiv (et prefiks/skille fra hver regel) x skille (det som står mellom gjentakelsene) x hale (en avslutning som får et treff til å feile ETTER en lang løper). `SECRET_KINDS` tvinger frem minst ett motiv per
  * regeltype: en ny regel uten motiv feller testen. Ingen hemmeligheter står i kilden (kun prefikser; PEM-overskriften bygges sammensatt).
  *
@@ -61,19 +61,20 @@ const MOTIFS: Readonly<Record<string, readonly string[]>> = {
   spoken_password: ["passord er ", "password: ", "kodeord "],
   spoken_code: ["pin ", "pin er ", "bankid-kode "],
   secret_blob: ["key", "token", "secret", "password", "passord", "nøkkelen", "hemmelighet", "signature", "hmac", "my key is "],
-  card_number: ["4111111111111111", "4111-1111-1111-1111-", "1234 5678 9012 3456 "]
+  card_number: ["4111111111111111", "4111-1111-1111-1111-", "1234 5678 9012 3456 "],
+  card_data: ["cvv ", "cvv:", "cvc-kode er ", "[REDACTED:card_number] "] // korttette former måles ved 100 000 tegn i `wpsecfix14-scaling.test.ts`
 };
 /** Generelle motiver som ikke hører til én regeltype (skilletegn, anførselstegn, korte rester). */
 const GENERAL_MOTIFS: readonly string[] = ["a b ", "a.", "1/", "\\", '"', "'", '\\"', "x=", "x:", "x: ", "https://", "://a:", "a_", "-", "="];
 const SEPARATORS: readonly string[] = ["", "-", "_", ".", "/", "=", " ", "\n", "a", ZWSP];
 const TAILS: readonly string[] = ["", "==="];
 /**
- * Størrelsene i matrisen (5 000 -> 10 000 tegn): lineær tid på 10 000 tegn er under 1-2 ms, mens de to kvadratiske reglene fiks-runde 1 etterlot (`secret_blob`, `jwt`) brukte 25-110 ms og klemt-visning-formen `e y J` 50-100 ms
- * (reproduserbart rødt mot `a7215ac9`, se runbook §6). Den store inngangen (`MIN_MEASURABLE_MS` = 2 ms) er over støynivået for alle kjente former; høyere nivåer måles i egne tester under.
+ * Størrelsene i matrisen (5 000 -> 20 000 tegn): ved 10 000 tegn brukte de to kvadratiske reglene fiks-runde 1 etterlot (`secret_blob`, `jwt`) 25-110 ms og klemt-visning-formen `e y J` 50-100 ms (reproduserbart rødt mot
+ * `a7215ac9`, se runbook §6), altså flere hundre ms ved 20 000, mens lineær tid er få ms. Under `MIN_MEASURABLE_MS` (10 ms) på den store inngangen regnes forholdet som støy; høyere nivåer måles i egne tester under.
  */
 const SMALL = 5000;
 
-describe("N1: skaleringsfuzz - ingen regel er superlineær (forhold t(2N)/t(N) < 2,5 i CPU-tid)", () => {
+describe("N1: skaleringsfuzz - ingen regel er superlineær (forhold t(4N)/t(N) < 8 i CPU-tid)", () => {
   it("motivtabellen dekker HVER regeltype skanneren kan rapportere (en ny regel uten adversarielt motiv feller testen)", () => {
     expect([...Object.keys(MOTIFS)].sort()).toEqual([...SECRET_KINDS].sort());
     for (const [kind, motifs] of Object.entries(MOTIFS)) expect(motifs.length, kind).toBeGreaterThan(0);
@@ -109,12 +110,12 @@ describe("N1: skaleringsfuzz - ingen regel er superlineær (forhold t(2N)/t(N) <
       ["eyJ- + !", (n) => repeatedTo("eyJ-", n, "!")]
     ];
     for (const [label, make] of cases) {
-      const d = doubling(scanForSecrets, make, 16_000, 5);
+      const d = growth(scanForSecrets, make, 16_000, 5);
       expect(isSuperLinear(d), `${label}: ${d.small.toFixed(1)} -> ${d.large.toFixed(1)} ms CPU (forhold ${d.ratio.toFixed(1)})`).toBe(false);
     }
   }, 120_000);
 
-  it("høyere størrelsesnivå (64 000 -> 128 000 tegn) for de adversarielle formene, også de med blanke mellom token-tegn (klemt visning)", () => {
+  it("høyere størrelsesnivå (64 000 -> 256 000 tegn) for de adversarielle formene, også de med blanke mellom token-tegn (klemt visning)", () => {
     const shapes: Array<[string, (n: number) => string]> = [
       ["key- + ===", (n) => repeatedTo("key-", n, "===")],
       ["eyJ-", (n) => repeatedTo("eyJ-", n)],
@@ -183,7 +184,7 @@ describe("N1: skaleringsfuzz - ingen regel er superlineær (forhold t(2N)/t(N) <
 
 describe("N2: KONSTANTEN - de verste klemt-visning-formene koster høyst 20x en prosa-baseline (CPU-forhold, ikke veggklokke)", () => {
   /**
-   * Forholdet t(2N)/t(N) over fanger ikke en regel som er lineær men dyr: `e y J\n`xN var lineær, men 10-19 s/MB (290x prosa) fordi hvert av N/6 prefikser leste opptil 4096 tegn. Her måles CPU-tiden for formen mot CPU-tiden for engelsk
+   * Forholdet t(4N)/t(N) over fanger ikke en regel som er lineær men dyr: `e y J\n`xN var lineær, men 10-19 s/MB (290x prosa) fordi hvert av N/6 prefikser leste opptil 4096 tegn. Her måles CPU-tiden for formen mot CPU-tiden for engelsk
    * prosa av samme størrelse i samme prosess (forholdet er stabilt mot en travel maskin; absolutte ms er det ikke). Etter fiks-runde 2 er verste kjente klemt-visning-form ca. 8x prosa; 20x er over støynivået og under alle former uten forhåndssjekkene (`a b sk-`: ca. 40x uten dem; `e y J\n`: ca. 290x).
    */
   const SIZE = 262_144;

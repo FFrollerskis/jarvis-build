@@ -60,6 +60,7 @@ const BASE_BACKOFF_MS = 500;
 import { toOreInteger } from "./ore.ts";
 
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
+import { classifyProviderFailure, keepUnresolvedAttempt } from "./submit-guard.ts";
 import { ProviderResponseInvalidError, expectArray, expectCurrency, expectId, expectMinorUnits, expectRecord, expectStatus, optionalId, optionalStatus, optionalText, readJsonBody, type ResponseContext } from "./provider-response.ts";
 
 import { clipRedacted } from "@jarvis/core";
@@ -164,28 +165,34 @@ export class StripeTransport {
 
   private async request(ctx: ResponseContext, method: string, path: string, form?: Record<string, string | number | boolean | Record<string, string | boolean> | undefined>, idempotencyKey?: string): Promise<unknown> {
     let lastError: StripeApiError | null = null;
+    let unresolved: unknown; // WP-FINFIX1: et forsøk uten entydig svar (5xx/408/409) oppheves aldri av en senere avvisning i samme kall (se `keepUnresolvedAttempt`)
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      // WP-FIN2 (K2): `financeFetch` kaller `throwIfAborted()` FØR forespørselen og setter taket sammen med gatewayens kallsignal.
-      const response = await financeFetch(`${STRIPE_API_BASE}${path}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${this.secretKey}`,
-          "content-type": "application/x-www-form-urlencoded",
-          accept: "application/json",
-          ...(idempotencyKey !== undefined ? { "idempotency-key": idempotencyKey } : {})
-        },
-        ...(form !== undefined ? { body: encodeStripeForm(form) } : {})
-      });
-      if (response.ok) {
-        // WP-FIN2 (K7): kroppen valideres strengt av den aktuelle metoden (aldri `as T` uten feltsjekk).
-        return readJsonBody(response, ctx);
+      try {
+        // WP-FIN2 (K2): `financeFetch` kaller `throwIfAborted()` FØR forespørselen og setter taket sammen med gatewayens kallsignal.
+        const response = await financeFetch(`${STRIPE_API_BASE}${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${this.secretKey}`,
+            "content-type": "application/x-www-form-urlencoded",
+            accept: "application/json",
+            ...(idempotencyKey !== undefined ? { "idempotency-key": idempotencyKey } : {})
+          },
+          ...(form !== undefined ? { body: encodeStripeForm(form) } : {})
+        });
+        if (response.ok) {
+          // WP-FIN2 (K7): kroppen valideres strengt av den aktuelle metoden (aldri `as T` uten feltsjekk).
+          return readJsonBody(response, ctx);
+        }
+        const rawBody = await response.text().catch(() => "");
+        const { summary, errorType } = classifyStripeErrorBody(rawBody);
+        const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
+        lastError = new StripeApiError(`stripe_api_failed_${response.status}:${summary}`, response.status, retryable, errorType);
+        if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
+        if (classifyProviderFailure(lastError) === "unknown") unresolved = lastError;
+        await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
+      } catch (err) {
+        throw keepUnresolvedAttempt(unresolved, err);
       }
-      const rawBody = await response.text().catch(() => "");
-      const { summary, errorType } = classifyStripeErrorBody(rawBody);
-      const retryable = RETRYABLE_HTTP_STATUS.has(response.status) && isRetrySafe(method, response.status, idempotencyKey !== undefined);
-      lastError = new StripeApiError(`stripe_api_failed_${response.status}:${summary}`, response.status, retryable, errorType);
-      if (!retryable || attempt === MAX_ATTEMPTS) throw lastError;
-      await financeBackoff(BASE_BACKOFF_MS * 2 ** (attempt - 1));
     }
     throw lastError ?? new StripeApiError("stripe_api_failed_unknown", 0, false, null);
   }

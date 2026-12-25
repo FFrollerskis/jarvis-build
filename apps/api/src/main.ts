@@ -17,6 +17,7 @@ import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
+import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
@@ -258,6 +259,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC4b (HF3 MC-4 del b): Company Lock, prompt-vern og andre-enhet-kilde - KUN med JARVIS_MC_COMPANY_LOCK=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller PÅ uten org-sesjoner stopper oppstarten, api og worker, kun koden i meldingen). PÅ krever migrasjon 168.
   // Lock-tjenesten er en avhengighet til org-sesjonene og startes derfor først. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny SQL i utstedelse, verify eller org-switch, ingen prompt-ledger).
   const companyLock = await companyLockOrExit(pool, process.env);
+  // WP-MC10 (HF3 MC-10 del a): org-budsjett i finanskjeden - KUN med JARVIS_MC_FINANCE_ORG=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten), og PÅ krever migrasjon 178.
+  // AV: ingen databaselesing og ingen port til FinanceService (identisk med main: ingen ny spørring, blokk, lås, revisjon eller signal).
+  const financeOrg = await financeOrgOrExit(pool, process.env);
   const orgSessions = await orgSessionsOrExit(pool, process.env, undefined, companyLock.service);
   // WP-MC4a (HF3 MC-4 del a): device trust (tilstanden trusted/limited/revoked, posture-evidens og nedgradering) - KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (ÉN ny variabel, leses ÉN gang her). En ukjent verdi stopper oppstarten (api og worker; kun koden i meldingen),
   // og PÅ krever migrasjon 163. AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL i utstedelse eller verify, ingen nye verktøy).
@@ -765,7 +769,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const financeService = new FinanceService(
     pool, undefined, stripeCredentialsProvider, undefined, stripeWebhookSecretProvider, stripeTenantResolver,
     vippsCredentialsProvider, undefined, vippsWebhookSecretProvider, vippsTenantResolver,
-    neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver
+    neonomicsCredentialsProvider, undefined, neonomicsWebhookApiKeyProvider, neonomicsTenantResolver,
+    financeOrg.serviceOptions
   );
   const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
   const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
@@ -1772,6 +1777,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     executive: { gateway: toolGateway },
     confirmations: confirmationStore,
     chatJobs,
+    // WP-MC7b: inngangen for signerte godkjenninger finnes KUN når authority v2 håndhever (`enforce`); av/observe: identisk med main.
+    ...(authorityV2.mode === "enforce" ? { signedApprovalIngress: true as const } : {}),
     // WP-D2 (JARVIS-044/Q-48): eier-ruten for å opprette en bedrifts-tenant er AV som standard - kun eksakt `true` åpner den (ellers 404). Ingenting provisjoneres automatisk.
     ...(process.env["JARVIS_BUSINESS_TENANT_PROVISIONING"] === "true" ? { businessTenants: { pool } } : {}),
     // WP-MC2 (HF3 MC-2): provisjoneringsrutens to ekstra felt (tenant_owner, legal) og vakten mot en ekstern tenant i owner_tenants - tom uten JARVIS_MC_MEMBERSHIP_V2.

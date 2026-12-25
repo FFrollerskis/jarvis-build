@@ -1,0 +1,159 @@
+import type pg from "pg";
+import {
+  clientSafeFinanceOrgReason,
+  type FinanceOrgCheckBlock, type FinanceOrgDenyCode, type FinanceOrgSignal, type FinanceOrgSignalSink
+} from "@jarvis/contracts";
+import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import type { BudgetJudgement } from "./org-budget.ts";
+import { judgeOrgBudget, lockOrgBudget, type BudgetIntent } from "./org-budget-store.ts";
+
+/**
+ * WP-MC10 del a: PORTEN mellom finanstjenesten og org-budsjettet. Uten porten (flagget `JARVIS_MC_FINANCE_ORG` AV) skjer INGEN spørring, blokk, lås, revisjon eller signal. Dette er ikke en ny pengeport (L1): den sitter inne i den
+ * eksisterende reservasjonstransaksjonen i `FinanceService.submitPaymentIntent`, etter nødbryteren og de andre vaktene, og kan bare skjerpe. `observe` vurderer og reviderer, men endrer aldri utfallet.
+ */
+
+/** Revisjonsraden for et avslag (eller et `observe`-avslag): faste felt og koder, ALDRI beløp, grense, mottaker eller leverandørreferanse. */
+export interface FinanceOrgAuditRecord {
+  readonly type: "finance_org.denied" | "finance_org.would_deny";
+  readonly tenant_id: string;
+  readonly person_id: string;
+  readonly session_id?: string;
+  readonly device_id?: string;
+  readonly payment_intent_id: string;
+  readonly code: FinanceOrgDenyCode;
+  readonly budget_id?: string;
+  readonly version?: number;
+}
+
+export interface FinanceOrgAuditSink {
+  record(record: FinanceOrgAuditRecord): Promise<void>;
+}
+
+/** Egen transaksjon UTENFOR reservasjonen: raden overlever at reservasjonen rulles tilbake eller nektes. */
+export class PgFinanceOrgAuditSink implements FinanceOrgAuditSink {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async record(record: FinanceOrgAuditRecord): Promise<void> {
+    await withTenantTransaction(this.pool, record.tenant_id, (client) =>
+      writeAudit(client, {
+        tenant_id: record.tenant_id, person_id: record.person_id,
+        ...(record.session_id !== undefined ? { session_id: record.session_id } : {}),
+        ...(record.device_id !== undefined ? { device_id: record.device_id } : {})
+      }, {
+        type: record.type, decision: record.type === "finance_org.denied" ? "deny" : "would_deny", reason: record.code,
+        tool_id: "finance", action: "submit_payment_intent", capability_class: "D",
+        payload: {
+          code: record.code, payment_intent_id: record.payment_intent_id,
+          ...(record.budget_id !== undefined ? { budget_id: record.budget_id } : {}),
+          ...(record.version !== undefined ? { version: record.version } : {})
+        }
+      })
+    );
+  }
+}
+
+export interface FinanceOrgPort {
+  readonly mode: "observe" | "enforce";
+  readonly audit: FinanceOrgAuditSink;
+  readonly signals: FinanceOrgSignalSink;
+}
+
+/** Jarvis' eget avslag (ikke en leverandørfeil: connector-helsen røres ikke). Meldingen er KUN klientkoden; den interne koden er i `denyCode`. */
+export class FinanceOrgBudgetDeniedError extends PolicyDeniedError {
+  constructor(readonly denyCode: FinanceOrgDenyCode) {
+    super(clientSafeFinanceOrgReason(denyCode));
+    this.name = "FinanceOrgBudgetDeniedError";
+  }
+}
+
+/** Hvem og hva avgjørelsen gjelder (kun pekere). */
+export interface OrgBudgetSubject {
+  readonly tenantId: string;
+  readonly paymentIntentId: string;
+  readonly actorPersonId?: string;
+  readonly sessionId?: string;
+  readonly deviceId?: string;
+}
+
+/** Aktøren er den betrodde identiteten når den finnes, ellers `actorPersonId` (som gatewayen uansett krever lik identiteten). */
+export function orgBudgetSubject(
+  tenantId: string, paymentIntentId: string, actorPersonId: string | undefined, correlation: { personId?: string; sessionId?: string; deviceId?: string } | undefined
+): OrgBudgetSubject {
+  const actor = correlation?.personId ?? actorPersonId;
+  return {
+    tenantId, paymentIntentId,
+    ...(actor !== undefined ? { actorPersonId: actor } : {}),
+    ...(correlation?.sessionId !== undefined ? { sessionId: correlation.sessionId } : {}),
+    ...(correlation?.deviceId !== undefined ? { deviceId: correlation.deviceId } : {})
+  };
+}
+
+/** Et signal som ikke kan sendes endrer aldri avgjørelsen. */
+function emit(org: FinanceOrgPort, signal: FinanceOrgSignal): void {
+  try {
+    org.signals.emit(signal);
+  } catch {
+    console.error(JSON.stringify({ msg: "finance_org_signal_failed", type: signal.type }));
+  }
+}
+
+/** AUTORITATIV vurdering i reservasjonstransaksjonen: tenantlåsen FØR lesingen, så to samtidige innsendinger aldri begge slipper gjennom samme rest. */
+export async function reserveAgainstOrgBudget(client: pg.PoolClient, tenantId: string, intent: BudgetIntent): Promise<BudgetJudgement> {
+  await lockOrgBudget(client, tenantId);
+  return judgeOrgBudget(client, tenantId, intent);
+}
+
+/** IKKE-autoritativ kopi til forhåndsvisningen (`checks.org_finance`): ingen lås, ingen revisjon, kun klientkode. */
+export async function preflightOrgBudget(client: pg.PoolClient, org: FinanceOrgPort, tenantId: string, intent: BudgetIntent): Promise<FinanceOrgCheckBlock> {
+  const judged = await judgeOrgBudget(client, tenantId, intent);
+  if (judged.kind === "allow") return { v: 1, mode: org.mode, verdict: "allow", code: null };
+  const { code, budgetId } = judged.refusal;
+  emit(org, {
+    type: "budget_denied", stage: "preflight", mode: org.mode, tenant_id: tenantId, payment_intent_id: intent.payment_intent_id, code,
+    ...(budgetId !== undefined ? { budget_id: budgetId } : {}), at_ms: Date.now()
+  });
+  return { v: 1, mode: org.mode, verdict: org.mode === "enforce" ? "deny" : "would_deny", code: clientSafeFinanceOrgReason(code) };
+}
+
+/**
+ * Kjører reservasjonstransaksjonen og rapporterer budsjettvurderingen ETTER at den er commitet eller rullet tilbake (aldri en ekstra tilkobling mens reservasjonen holder radlåsen). Uten port er dette kun `run()`.
+ */
+export async function reportingOrgBudget<T>(org: FinanceOrgPort | undefined, judgements: readonly BudgetJudgement[], subject: OrgBudgetSubject, run: () => Promise<T>): Promise<T> {
+  let committed = false;
+  try {
+    const result = await run();
+    committed = true;
+    return result;
+  } finally {
+    const [judged] = judgements;
+    if (org !== undefined && judged !== undefined) await reportOrgBudget(org, judged, subject, committed);
+  }
+}
+
+/**
+ * Etter transaksjonen: avslag (og `observe`-avslag) revideres og signaliseres; kryssede myke tak signaliseres KUN når reservasjonen ble committet. En feil i revisjonsskriveren endrer aldri avgjørelsen (den logges som en kode).
+ */
+async function reportOrgBudget(org: FinanceOrgPort, judged: BudgetJudgement, subject: OrgBudgetSubject, committed: boolean): Promise<void> {
+  const base = { stage: "reservation" as const, mode: org.mode, tenant_id: subject.tenantId, payment_intent_id: subject.paymentIntentId };
+  if (judged.kind === "allow") {
+    if (!committed) return;
+    for (const soft of judged.softCrossed) emit(org, { ...base, type: "budget_soft_limit", code: null, budget_id: soft.budgetId, at_ms: Date.now() });
+    return;
+  }
+  const { code, budgetId, version } = judged.refusal;
+  emit(org, { ...base, type: "budget_denied", code, ...(budgetId !== undefined ? { budget_id: budgetId } : {}), at_ms: Date.now() });
+  try {
+    await org.audit.record({
+      type: org.mode === "enforce" ? "finance_org.denied" : "finance_org.would_deny",
+      tenant_id: subject.tenantId, person_id: subject.actorPersonId ?? "system",
+      ...(subject.sessionId !== undefined ? { session_id: subject.sessionId } : {}),
+      ...(subject.deviceId !== undefined ? { device_id: subject.deviceId } : {}),
+      payment_intent_id: subject.paymentIntentId, code,
+      ...(budgetId !== undefined ? { budget_id: budgetId } : {}),
+      ...(version !== undefined ? { version } : {})
+    });
+  } catch {
+    console.error(JSON.stringify({ msg: "finance_org_audit_write_failed" }));
+  }
+}

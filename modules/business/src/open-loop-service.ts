@@ -686,15 +686,23 @@ export class OpenLoopService {
         const reason = isMismatch
           ? `Betalingsintensjon "${row.purpose}" (${formatMoney(row.amount_ore, row.currency)} til ${row.vendor_name}) er avstemt som IKKE samsvarende med Fiken sin bokførte post`
           : `Betalingsintensjon "${row.purpose}" (${formatMoney(row.amount_ore, row.currency)} til ${row.vendor_name}) har uløste avvik: ${row.anomaly_flags.join(", ")}`;
+        // WP-FINFIX1: en avsluttet intensjon kan aldri sendes på nytt - teksten om innsending gjelder kun ventende rader.
+        const beforeSubmit = `Løs avvik før innsending for betalingsintensjon ${row.payment_intent_id}`;
+        const closed = row.state === "settled" || row.state === "failed" || row.state === "cancelled";
+        const anomalyAction = closed ? `Kontroller avviket hos leverandøren for avsluttet betalingsintensjon ${row.payment_intent_id}` : beforeSubmit;
         const result = await upsertOpenLoop(client, {
           open_loop_id: `biz-ol-${randomUUID()}`, tenant_id: tenantId, memory_space: memorySpace,
           company_id: null, contact_id: null, opportunity_id: null, lead_id: null, followup_id: null,
           activity_id: null, ticket_id: null, contract_id: null, campaign_id: null, payment_intent_id: row.payment_intent_id,
           loop_type: loopType, detection_key: detectionKey, reason,
-          next_action: isMismatch ? `Undersøk avstemmingsavvik for betalingsintensjon ${row.payment_intent_id}` : `Løs avvik før innsending for betalingsintensjon ${row.payment_intent_id}`,
+          next_action: isMismatch ? `Undersøk avstemmingsavvik for betalingsintensjon ${row.payment_intent_id}` : anomalyAction,
           priority: isMismatch ? "high" : "normal", owner_person_id: row.owner_person_id, due_at: null
         });
         if (result === "inserted") detected++; else updated++;
+        // Ny deteksjon skriver ikke over neste handling (eieren kan ha satt sin egen): bare den genererte teksten byttes når intensjonen er avsluttet.
+        if (closed) {
+          await client.query(`UPDATE business_open_loops SET next_action = $3 WHERE tenant_id = $1 AND detection_key = $2 AND next_action = $4`, [tenantId, detectionKey, anomalyAction, beforeSubmit]);
+        }
       }
       const autoResolvedAnomaly = await autoResolveStale(client, tenantId, "payment_intent_anomaly", currentKeys.filter((k) => k.startsWith("payment_intent_anomaly:")));
       const autoResolvedMismatch = await autoResolveStale(client, tenantId, "payment_intent_reconciliation_mismatch", currentKeys.filter((k) => k.startsWith("payment_intent_reconciliation_mismatch:")));

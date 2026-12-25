@@ -49,7 +49,7 @@ const STATE_NO: Readonly<Record<string, string>> = {
 };
 const FINDING_KIND_NO: Readonly<Record<string, string>> = {
   provider_amount_mismatch: "beløp avviker fra leverandøren", provider_currency_mismatch: "valuta avviker fra leverandøren", provider_ref_missing: "leverandørreferanse mangler",
-  submit_outcome_unknown: "utfall av innsending er ukjent", over_refunded: "refundert mer enn innbetalt", over_captured: "belastet mer enn autorisert",
+  submit_outcome_unknown: "utfall av innsending er ukjent", closed_intent_provider_activity: "leverandørkonflikt på avbrutt intensjon", over_refunded: "refundert mer enn innbetalt", over_captured: "belastet mer enn autorisert",
   possible_duplicate_payment: "mulig dobbeltbetaling", settled_unreconciled: "oppgjort men ikke avstemt", webhook_rejected: "avvist leverandørvarsel", webhook_unprocessed: "ubehandlet leverandørvarsel",
   fiken_posting_missing: "bilag mangler i Fiken", fiken_posting_unlinked: "Fiken-bilag uten intensjon", fiken_posting_mismatch: "Fiken-bilag avviker"
 };

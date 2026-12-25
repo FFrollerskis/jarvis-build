@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import { DEVICE_TRUST_AUDIT_TYPES, isSafeTrustId, isStoredId } from "@jarvis/contracts";
-import { clipRedacted, fingerprintPem, listAllTenantIds, withTenantTransaction, writeAudit, type DeviceService, type SessionGrantService } from "@jarvis/core";
+import { CONFIRMATION_IN_FLIGHT_SQL, clipRedacted, fingerprintPem, listAllTenantIds, withTenantTransaction, writeAudit, type DeviceService, type SessionGrantService } from "@jarvis/core";
 import { assertOwnerControlAuthorized, type OwnerControlAuthority } from "@jarvis/policy";
 
 /**
@@ -18,7 +18,7 @@ import { assertOwnerControlAuthorized, type OwnerControlAuthority } from "@jarvi
  *  1. nøkler: `DeviceService.revokeDeviceKeyOn` (nøkkelen fjernes og avtrykket lagres, som `revoke_device`); databasevakten (migrasjon 163) setter `trust_state = revoked` med årsaken `revoke_all`, hvem og korrelasjon og skriver `device.trust_changed`.
  *    Enheter UTEN nøkkel som ikke er tilbakekalt (frø-/plassholderrader som aldri kan bevise noe) røres ikke og telles som `devices_keyless_skipped`.
  *  2. grants: `SessionGrantService.revokeForDeviceOn` per enhet, PLUSS en sveip over personens (eller tenantens) gjenværende grants (MC-3 I2: et grant for en annen enhet i samme (tenant, person) overlevde før `startSegmentOn`-lukkingen av sesjonen).
- *  3. ventende bekreftelser (`action_confirmations`): `pending`/`approved` uten forbruk settes til `expired` (ikke `rejected`: en avvist bekreftelse blokkerer en ny forespørsel) for personen, for enhetene (opphav og godkjenner) eller, for `tenant`, alle.
+ *  3. ventende bekreftelser (`action_confirmations`): `pending`/`approved` uten forbruk, og kort under behandling (tatt, men uten utfall; WP-MC7b), settes til `expired` (ikke `rejected`: en avvist bekreftelse blokkerer en ny forespørsel) for personen, for enhetene (opphav og godkjenner) eller, for `tenant`, alle.
  *     Signerte godkjenningsobjekter (klasse D) er strukturelt døde: godkjennerens nøkkel er borte, så `approverFor` gir ingen godkjenner og nonce kan aldri forbrukes.
  *  4. ubrukte innrullingsbilletter (`device_enrollment_tickets`): settes som brukt FØRST (før enhetene låses), så en samtidig BILLETT-innrulling enten er ferdig før enhetene leses (og tilbakekalles) eller feiler på billetten. En samtidig `device_proof`-innrulling bruker ingen
  *    billett og fanges av en annen mekanisme (fiks-runde 1, B-M1): enhetene låses i TO omganger (`lockDevices`), se under.
@@ -125,9 +125,9 @@ const TENANT_EXISTS_SQL = "SELECT 1 FROM tenants WHERE tenant_id = $1";
 const GRANTS_PERSON_SQL = "UPDATE session_grants SET revoked_at = now() WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL";
 const GRANTS_TENANT_SQL = "UPDATE session_grants SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL";
 const CONFIRMATIONS_PERSON_SQL = `UPDATE action_confirmations SET status = 'expired'
-   WHERE tenant_id = $1 AND status IN ('pending', 'approved') AND consumed_at IS NULL
+   WHERE tenant_id = $1 AND ((status IN ('pending', 'approved') AND consumed_at IS NULL) OR (${CONFIRMATION_IN_FLIGHT_SQL}))
      AND (person_id = $2 OR device_id = ANY($3::text[]) OR decided_via_device_id = ANY($3::text[]))`;
-const CONFIRMATIONS_TENANT_SQL = "UPDATE action_confirmations SET status = 'expired' WHERE tenant_id = $1 AND status IN ('pending', 'approved') AND consumed_at IS NULL";
+const CONFIRMATIONS_TENANT_SQL = `UPDATE action_confirmations SET status = 'expired' WHERE tenant_id = $1 AND ((status IN ('pending', 'approved') AND consumed_at IS NULL) OR (${CONFIRMATION_IN_FLIGHT_SQL}))`;
 
 const zero = (): RevokeAllCounts => ({ devices_revoked: 0, devices_already_revoked: 0, devices_keyless_skipped: 0, grants_revoked: 0, confirmations_expired: 0, enrollment_tickets_invalidated: 0 });
 function add(into: RevokeAllCounts, from: RevokeAllCounts): void {

@@ -7,6 +7,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "../services/audit-writer.ts";
+import { CONFIRMATION_IN_FLIGHT_SQL } from "../services/confirmation-store.ts";
 import { containsSecret } from "../services/secret-scan.ts";
 import { newConnectionId } from "./id.ts";
 import { ConnectionInvalidator } from "./invalidation.ts";
@@ -537,7 +538,7 @@ export class ConnectionRegistry {
     const person = row.delegated_person_id;
     const confirmations = await client.query(
       `UPDATE action_confirmations SET status = 'expired'
-        WHERE tenant_id = $1 AND status IN ('pending', 'approved') AND consumed_at IS NULL AND executed_at IS NULL AND tool_id = ANY($2::text[]) AND ($3::text IS NULL OR person_id = $3)`,
+        WHERE tenant_id = $1 AND ((status IN ('pending', 'approved') AND consumed_at IS NULL AND executed_at IS NULL) OR (${CONFIRMATION_IN_FLIGHT_SQL})) AND tool_id = ANY($2::text[]) AND ($3::text IS NULL OR person_id = $3)`,
       [row.tenant_id, toolIds, person]
     );
     const jobs = await client.query(

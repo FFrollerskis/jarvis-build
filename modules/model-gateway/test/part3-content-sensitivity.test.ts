@@ -105,6 +105,14 @@ describe("Q-49: gjeld og BIC uten falske positiver", () => {
     expect(classifyContentSensitivity({ texts: [text] }).sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY");
   });
 
+  it("et testkortnummer på en linje med andre tall gir bare lokal modell", () => {
+    const card = ["4111", "1111", "1111", "1111"].join(" ");
+    for (const [before, after] of [["2026-12-24 ", ""], ["ordre 12345678 ", ""], ["tlf +47 91 23 45 67 ", ""], ["1042 ", " 1230 1500 2000"]]) {
+      const text = `${before}${card}${after}`;
+      expect(classifyContentSensitivity({ texts: [text] }).sensitivity, text).toBe("SECRET_RESTRICTED");
+    }
+  });
+
   it("de øvrige sterke økonomiordene er uendret (saldo, lønn, lån, inntekt, formue, iban, kontonummer)", () => {
     for (const text of ["saldoen min", "lønnen min", "lånet mitt", "inntekten i fjor", "formuen vår", "iban NO9386011117947", "kontonummer 1234.56.78901"]) {
       expect(classifyContentSensitivity({ texts: [text] }).sensitivity, text).toBe("SECRET_RESTRICTED");

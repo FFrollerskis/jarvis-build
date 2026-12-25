@@ -134,7 +134,7 @@ export class SystemDb {
     return { JARVIS_DB_USER: this.runtimeUser, JARVIS_DB_PASSWORD: this.runtimePassword };
   }
 
-  #cliEnv(owner: { tenantId: string; personId: string; name: string }): Record<string, string> {
+  #cliEnv(owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}): Record<string, string> {
     return buildServiceEnv({
       service: "migrate",
       profile: this.#deps.profile,
@@ -145,18 +145,19 @@ export class SystemDb {
         ...this.runtimeServiceEnv(),
         JARVIS_TENANT_ID: owner.tenantId,
         JARVIS_OWNER_PERSON_ID: owner.personId,
-        JARVIS_OWNER_NAME: owner.name
+        JARVIS_OWNER_NAME: owner.name,
+        ...flags
       }
     });
   }
 
-  async #runCli(entry: string, args: readonly string[], owner: { tenantId: string; personId: string; name: string }): Promise<string> {
+  async #runCli(entry: string, args: readonly string[], owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}): Promise<string> {
     this.#cliCount += 1;
     const name = `${entry.replace(/-main\.ts$/, "")}-${this.#cliCount}`;
     const cwd = join(this.#deps.tmp, `cwd-${name}`);
     await mkdir(cwd, { recursive: true });
     await mkdir(join(this.#deps.tmp, "home"), { recursive: true });
-    const proc: ManagedProcess = this.#deps.procs.create({ name, service: "migrate", entry, args, env: this.#cliEnv(owner), cwd });
+    const proc: ManagedProcess = this.#deps.procs.create({ name, service: "migrate", entry, args, env: this.#cliEnv(owner, flags), cwd });
     await proc.start();
     let exit: { code: number | null; signal: NodeJS.Signals | null };
     try {
@@ -169,6 +170,14 @@ export class SystemDb {
     await proc.stop();
     if (exit.code !== 0) throw new Error(`cli_failed:${entry}:exit=${exit.code}\n${proc.tail(2500)}`);
     return proc.output();
+  }
+
+  /**
+   * En av de ekte eier-CLI-ene (`apps/api/src/<entry>`) med nøyaktig den env-en eieren har på NAS (migrate-tjenesten: admin-database + eier-konfig), pluss radens flagg.
+   * `buildServiceEnv` nekter alt som ikke står i `SERVICE_ENV.migrate`. Returnerer utdataene; en annen avslutningskode enn 0 kaster med halen av utdataene.
+   */
+  async runAdminCli(input: { entry: string; args: readonly string[]; flags?: Readonly<Record<string, string>> }): Promise<string> {
+    return this.#runCli(input.entry, input.args, this.owner, input.flags ?? {});
   }
 
   /** Den ekte `migrate`-tjenesten: migrasjoner, eier-seed (tenant/person/enheter/memory space) og runtime-rolle. */
