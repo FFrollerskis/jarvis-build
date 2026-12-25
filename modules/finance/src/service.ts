@@ -2303,10 +2303,10 @@ export class FinanceService {
         // stemmer med lukkingen (se under) - aldri til å endre tilstand, referanse eller status. Hendelser om avsluttet betaling stemmer med lukkingen og behandles som før.
         let afterLocalClose = false;
         if (!intentRow && VIPPS_STATUS_TO_JARVIS_STATE[envelope.name] !== "cancelled") {
-          const closed = await client.query(
-            `SELECT * FROM payment_intents WHERE payment_intent_id = $1 AND provider = 'vipps' AND state = 'cancelled' AND provider_ref IS NULL FOR UPDATE`, [envelope.reference]
-          );
-          intentRow = closed.rows[0] as PaymentIntent | undefined;
+          // Raden låses FØR tilstanden leses: en lukking som ennå ikke er committet ventes ut i stedet for at raden filtreres bort.
+          const candidate = await client.query(`SELECT * FROM payment_intents WHERE payment_intent_id = $1 AND provider = 'vipps' AND provider_ref IS NULL FOR UPDATE`, [envelope.reference]);
+          const row = candidate.rows[0] as PaymentIntent | undefined;
+          intentRow = row?.state === "cancelled" ? row : undefined;
           afterLocalClose = intentRow !== undefined;
         }
         if (!intentRow) {

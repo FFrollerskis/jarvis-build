@@ -547,6 +547,39 @@ describe("en sen Vipps-hendelse for en lukket rad flagger konflikten og endrer a
     expect(await findingKinds(id)).toEqual([]);
   });
 
+  it("en hendelse som kommer mens lukkingen ennå ikke er committet venter på den og flagges", async () => {
+    const w = services();
+    const { payment_intent_id: id } = await makeIntent(w.finance, "vipps");
+    await forceIntent(id, reservedUnanswered(24));
+    /** Sant når en databaseøkt venter på en lås mens den kjører en setning som ligner mønsteret. */
+    const lockWaiter = async (like: string): Promise<boolean> =>
+      (await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1", [like])).rows.length > 0;
+    const until = async (condition: () => Promise<boolean>) => {
+      for (let n = 0; !(await condition()); n++) { if (n > 2_000) throw new Error("until_timeout"); await sleep(5); }
+    };
+    // Lukkingen holdes åpen etter at raden er oppdatert: hendelsesloggen er låst til leveringen er kommet fram til raden.
+    const holder = await admin.connect();
+    let delivered = false;
+    let blocked = false;
+    let closing!: Promise<PaymentIntent>;
+    let delivery!: ReturnType<typeof ingest>;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE payment_intent_events IN EXCLUSIVE MODE");
+      closing = w.finance.cancelVippsPayment(TENANT, "business", id);
+      await until(() => lockWaiter("INSERT INTO payment_intent_events%"));
+      delivery = ingest(w, event(id, "AUTHORIZED")).finally(() => { delivered = true; });
+      await until(async () => delivered || lockWaiter("SELECT * FROM payment_intents%FOR UPDATE%"));
+      blocked = !delivered;
+    } finally {
+      await holder.query("COMMIT");
+      holder.release();
+    }
+    expect((await closing).state).toBe("cancelled");
+    expect([blocked, (await delivery).status]).toEqual([true, "processed"]);
+    expect((await intentRow(id)).anomaly_flags).toContain("PROVIDER_STATE_CONFLICT");
+  });
+
   it("en rad lukket som aldri innsendt flagges og vises i avstemmingen når leverandøren likevel melder aktivitet", async () => {
     const w = services();
     const intent = await makeIntent(w.finance, "vipps");
