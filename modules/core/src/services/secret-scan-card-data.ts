@@ -90,6 +90,8 @@ type Range = [number, number];
 
 /** Høyst så mange felt i rekkefølge etter et kort eller et funnet felt (utløp, kode og et par til): en lang tallrekke etter kortet redigeres ikke i sin helhet. */
 const MAX_FIELDS = 4;
+/** Merket i `seen` for der et nytt kort begynner: større enn ethvert antall felt, så ingen rekke går inn i det. */
+const CARD_START = 255;
 
 /** `text` med kortene byttet ut med `~` (samme posisjoner): et felt limt til et kort med strek (`12/27-4111…`) er ellers en del av en lengre tallrekke. */
 function blankCards(text: string, cards: readonly Range[]): string {
@@ -104,7 +106,11 @@ function blankCards(text: string, cards: readonly Range[]): string {
   return out + text.slice(at);
 }
 
-/** Feltene rett etter `from`, etter hverandre. `seen` markerer posisjonene som alt er prøvd (1) og der et nytt kort begynner (2): der stopper rekken, for det kortet har sine egne felt. `original` er teksten før kortene ble byttet ut. */
+/**
+ * Feltene rett etter `from`, etter hverandre. Der et nytt kort begynner (`CARD_START`) stopper rekken, for det kortet har sine egne felt. Ellers holder `seen` det største antallet felt det er lett etter fra hver posisjon (0: ikke prøvd), og en
+ * posisjon prøves på nytt bare når det er flere igjen enn sist: hvert startsted får dermed hele sin egen rekke, også når en rekke fra et overlappende treff foran alt har brukt opp sine der. Høyst `MAX_FIELDS` prøver per posisjon, så arbeidet
+ * er lineært. `original` er teksten før kortene ble byttet ut.
+ */
 function adjacent(text: string, original: string, from: number, found: Range[], seen: Uint8Array): void {
   let pos = from;
   TRACK.lastIndex = from;
@@ -113,13 +119,13 @@ function adjacent(text: string, original: string, from: number, found: Range[], 
     found.push(track.indices![1] as Range);
     return;
   }
-  for (let fields = 0; fields < MAX_FIELDS && pos < text.length && seen[pos] === 0; fields += 1) {
-    seen[pos] = 1;
+  for (let left = MAX_FIELDS; left > 0 && pos < text.length && (seen[pos] as number) < left; left -= 1) {
+    seen[pos] = left;
     GAP.lastIndex = pos;
     const gap = (GAP.exec(text) as RegExpExecArray)[0];
     const at = pos + gap.length;
     const lines = gap.match(LINE_BREAKS)?.length ?? 0;
-    if (lines > 2 || seen[at] === 2 || (gap.length === 0 && /[\p{L}\p{N}]/u.test(original.charAt(at - 1)))) return;
+    if (lines > 2 || seen[at] === CARD_START || (gap.length === 0 && /[\p{L}\p{N}]/u.test(original.charAt(at - 1)))) return;
     COLUMNS.lastIndex = at;
     const record = COLUMNS.exec(text);
     ADJACENT.lastIndex = at;
@@ -191,8 +197,13 @@ function scanView(view: ScanView, anchors: readonly CardAnchor[], out: CardAncho
   const after = cards.map(([, end]) => end);
   nearby(masked, found, after);
   const seen = new Uint8Array(text.length + 1);
-  for (const [start] of primary) seen[start] = 2;
-  for (const from of after) adjacent(masked, text, from, found, seen);
+  for (const [start] of primary) seen[start] = CARD_START;
+  // Også originalen: blankingen av et overlappende treff kan ta med feltene rett etter et annet.
+  const unblanked = seen.slice();
+  for (const from of after) {
+    adjacent(masked, text, from, found, seen);
+    adjacent(text, text, from, found, unblanked);
+  }
   for (const [from, to] of found) out.push({ start: origStart(view, from), end: origEnd(view, to - 1) });
 }
 

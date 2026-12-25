@@ -49,6 +49,16 @@ describe("utløp og sikkerhetskode i fritekst fra leverandøren", () => {
     }
   });
 
+  it("utløp og kode blant andre tall", () => {
+    let third = 9000;
+    while (!luhn(`12345678${third}${VISA.slice(0, 4)}`)) third += 1;
+    for (const before of [`ref 7 ${[6009, 6010, 6011, 6012].join(" ")}`, `1234 5678 ${third}`]) {
+      const out = redact(`${before} ${VISA} ${["11", "34"].join(" ")} ${CVV}`);
+      expect(out, out).not.toContain("11 34");
+      expect(out, out).not.toContain(CVV);
+    }
+  });
+
   it("vanlige tall i teksten ellers står", () => {
     const text = "Ordre 987 ble sendt 2026-12-24 kl 15:32 for 500 kr";
     expect(redact(text)).toBe(text);

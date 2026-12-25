@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { scanForSecrets } from "../src/services/secret-scan.ts";
+import { isCardNumber, scanForSecrets } from "../src/services/secret-scan.ts";
 import { repeatedTo, scalingFinding } from "./support/scaling.ts";
 
 /**
@@ -12,6 +12,14 @@ const SIZE = 100_000;
 const RUNS = 3;
 const J = (...parts: string[]): string => parts.join("");
 const HEADER = J("-----BEGIN ", "PRIVATE ", "KEY-----");
+/** Fire grupper med utstedersiffer som går opp i kontrollsifferet. Også hver forskyvning med en hel gruppe går da opp, så en gjentakelse gir et treff ved hvert sifferløp. */
+const PERIOD = ((): string => {
+  for (let d = 0; d < 10; d += 1) {
+    const digits = `400050004000500${d}`;
+    if (isCardNumber(digits)) return (digits.match(/.{4}/g) as string[]).join(" ");
+  }
+  throw new Error("no check digit");
+})();
 
 const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
   ["firergrupper med utstedersiffer", (n) => repeatedTo("4000 ", n)],
@@ -50,6 +58,10 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
   ["kort og lange blanke etter merkelapp", (n) => `4111111111111111 ${repeatedTo(`utløper${" ".repeat(40)}`, n)}`],
   ["kort og skråstreker", (n) => `4111111111111111 ${repeatedTo("1/27 ", n)}`],
   ["poster med kort og felt", (n) => repeatedTo("4111111111111111,7,27,987,", n)],
+  ["overlappende kort ved hvert sifferløp", (n) => repeatedTo(`${PERIOD} `, n)],
+  ["overlappende kort med felt mellom", (n) => repeatedTo(`${PERIOD} ${PERIOD} 12/27 987 `, n)],
+  ["passordnavn foran overlappende kort", (n) => repeatedTo(`password: ${PERIOD} ${PERIOD} `, n)],
+  ["kort og en lang rekke fortløpende tall", (n) => `4111111111111111 ${Array.from({ length: Math.floor(n / 5) }, (_, i) => String(1000 + (i % 9000))).join(" ")}`],
   // Målt ved 200 000 -> 800 000 tegn: forholdet ved de minste størrelsene påvirkes av minnehåndteringen ved to pass, selv om veksten er lineær.
   ["usynlige tegn mellom kort og tall", (n) => repeatedTo(`4111111111111111${String.fromCodePoint(0x2060)} 987 `, n), 2 * SIZE],
   ["kort og lange rekker usynlige tegn", (n) => `4111111111111111 ${repeatedTo(`123${String.fromCodePoint(0x2060).repeat(190)}`, n)}`],

@@ -879,8 +879,8 @@ const CARD_GROUPED = /^(?:\d{8}[ -]\d{8}|\d{4}[ -]\d{12}|\d{4}[ -]\d{4}[ -]\d{8}
 
 /**
  * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset. Ved tvil tas det: rekken starter med kortet eller det står rett etter et annet, eller det er
- * skrevet slik et kort skrives (unntatt et utsnitt inne i en blandet liste med mange korte tall foran). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Unntak: firesifrede tall som stiger med 1-100 fra gruppe til
- * gruppe (fortløpende id-er, porter, postnumre) tas bare når de står først i rekken. Lineær: høyst noen titalls tegn per prøve.
+ * skrevet slik et kort skrives (unntatt et utsnitt inne i en blandet liste med mange korte tall foran). Ellers: få tall rundt, eller et kort-, navn- eller PIN-ord foran. Unntak: så lenge det ikke er funnet et kort lenger foran i teksten,
+ * tas firesifrede tall som stiger med 1-100 fra gruppe til gruppe (fortløpende id-er, porter, postnumre) bare når de står først i rekken. Lineær: høyst noen titalls tegn per prøve.
  */
 function rowFilter(text: string, starts: readonly number[], ends: readonly number[]): (i: number, j: number) => boolean {
   const count = starts.length;
@@ -944,11 +944,14 @@ function rowFilter(text: string, starts: readonly number[], ends: readonly numbe
     }
     return found;
   };
+  let carded = false;
   return (i, j) => {
     const ok = fits(i, j);
     if (ok) accepted[j] = 1;
-    // En fortløpende rekke meldes bare når den står først, men et kort som står rett etter den, regnes fortsatt som «rett etter et annet».
-    return ok && (before[i] === 0 || !rising(i, j));
+    // En fortløpende rekke meldes bare når den står først, eller når et kort alt er funnet i teksten (tallene etter kan da være utløp og kode). Et kort som står rett etter en rekke, regnes fortsatt som «rett etter et annet».
+    const reported = ok && (carded || before[i] === 0 || !rising(i, j));
+    carded ||= reported;
+    return reported;
   };
 }
 
@@ -991,10 +994,13 @@ function writtenCardsIn(view: ScanView, startBefore: number, taken?: (at: number
     const { start, end } = found[i] as (typeof found)[number];
     let sewn = false;
     if (taken?.(start) === true) {
+      // Første siffer den andre regelen ikke har tatt: det neste treffet må begynne der eller før, ellers ville sifre mellom dem blitt stående.
+      let open = start;
+      while (open < end && (taken(open) || !isDigit(text.charCodeAt(open)))) open += 1;
       for (let j = i + 1; j < found.length && !sewn; j += 1) {
         const next = found[j] as (typeof found)[number];
         if (next.start >= end) break;
-        sewn = next.end >= end && !taken(next.start);
+        sewn = next.end >= end && next.start <= open && !taken(next.start);
       }
     }
     if (!sewn) out.push({ start: origStart(view, start), end: origEnd(view, end - 1), kind: "card_number", order });

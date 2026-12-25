@@ -292,7 +292,7 @@ describe("fortløpende rekker av firesifrede tall", () => {
     expectGone(scanForSecrets(`verdier: ${start} ${tail}`).text, start, start);
   });
 
-  it("fortløpende tall rett etter et kort regnes ikke som et kort", () => {
+  it("med et kort foran i teksten regnes også fortløpende tall etter det", () => {
     // Tallet foran gjør at den vanlige lesningen ikke starter på nytt ved tallene etter kortet. Uten kortdata, som ellers redigerer tallene rett etter et kort.
     let first = 4000;
     const row = (): number[] => numbers(first, [1, 1, 1]);
@@ -300,7 +300,7 @@ describe("fortløpende rekker av firesifrede tall", () => {
     while (!luhn(row().join("")) || luhn(`${last}${row().slice(0, 3).join("")}`)) first += 1;
     const text = `77777 ${VISA} ${row().join(" ")}`;
     const found = scanSecretSpans(text, { cardData: false }).filter((span) => span.kind === "card_number");
-    expect(found.map((span) => text.slice(span.start, span.end))).toEqual([VISA]);
+    expect(found.map((span) => text.slice(span.start, span.end))).toEqual([VISA, row().join(" ")]);
   });
 
   it("fortløpende tall rett foran et kort etter mange korte tall: kortet redigeres", () => {
@@ -411,6 +411,60 @@ describe("kortnummer på linjer med andre tall", () => {
   });
 });
 
+describe("utløp og kode blant andre tall", () => {
+  const sinks = (text: string): string[] => [scanForSecrets(text).text, redactForLog(text), redactLogText(text), JSON.stringify(scanStructuredForSecrets({ linje: text }).value), JSON.stringify(scanStructuredForSecrets({ a: text, b: "x" }).value)];
+  const CODE = "987";
+  const EXPIRY = ["11", "34"].join(" ");
+  /** Andre tall som gir overlappende treff med kortet. */
+  const three = (): string => {
+    for (let third = 9000; third < 10_000; third += 1) if (luhn(`12345678${third}${VISA.slice(0, 4)}`)) return `1234 5678 ${third}`;
+    throw new Error("no numbers");
+  };
+
+  it("kort med overlappende treff: utløp og kode redigeres", () => {
+    // Kort og måned velges slik at kortet og tallene rundt gir flere overlappende treff.
+    const pick = (): { card: string; month: string } => {
+      for (let n = 0; n < 1000; n += 1) {
+        const card = withCheck(`41115500${String(n).padStart(4, "0")}000`);
+        for (let m = 1; m <= 12; m += 1) {
+          const month = String(m).padStart(2, "0");
+          const rest = `${card.slice(4)}${month}`;
+          if (luhn(rest) && !luhn(`${rest}33`) && !luhn(`${rest}33${CODE}`)) return { card: fours(card), month };
+        }
+      }
+      throw new Error("no card");
+    };
+    const { card, month } = pick();
+    const text = `${three()} ${card} ${month} 33 ${CODE}`;
+    for (const out of sinks(text)) {
+      expectGone(out, card, text);
+      expect(out, text).not.toMatch(/(?<!\d)33(?!\d)/);
+      expect(out, text).not.toContain(CODE);
+    }
+  });
+
+  it("kort og nummererte verdier i samme tekst: utløp og kode redigeres", () => {
+    let first = 6000;
+    const row = (): number[] => [first, first + 1, first + 2, first + 3];
+    while (!luhn(row().join(""))) first += 1;
+    const text = `kort ${VISA}, ref 7 ${row().join(" ")} ${EXPIRY} ${CODE}`;
+    for (const out of sinks(text)) {
+      expectGone(out, VISA, text);
+      expect(out, text).not.toContain(EXPIRY);
+      expect(out, text).not.toContain(CODE);
+    }
+  });
+
+  it.each([`ref 7 ${[6009, 6010, 6011, 6012].join(" ")}`, three(), `ordre ${three()}`])("tilfelle %#: kort, utløp og kode redigeres", (before) => {
+    const text = `${before} ${VISA} ${EXPIRY} ${CODE}`;
+    for (const out of sinks(text)) {
+      expectGone(out, VISA, text);
+      expect(out, text).not.toContain(EXPIRY);
+      expect(out, text).not.toContain(CODE);
+    }
+  });
+});
+
 describe("samme resultat ved gjentatt skanning", () => {
   it.each(CARDS)("%s", (_name, card) => {
     for (const text of [`kort ${card} 123`, `12 ${card} 12/27`, `password: ${card}`, `${card} 12 27 takk`]) {
@@ -435,6 +489,16 @@ describe("overlappende og sammenlimte treff", () => {
     const r = scanForSecrets(`${lead} ${VISA} 123`);
     expect(r.text).not.toContain("1111");
     expect(r.text).not.toContain("4111");
+  });
+
+  it("et kort etter et passordnavn redigeres i sin helhet", () => {
+    const groups = fours(withCheck("411112345500000")).split(" ");
+    let tail = 1000;
+    while (!luhn(`${groups[2]}${groups[3]}6789${tail}`)) tail += 1;
+    const text = `password: ${groups.join(" ")} 6789 ${tail}`;
+    for (const out of [scanForSecrets(text).text, redactForLog(text), JSON.stringify(scanStructuredForSecrets({ linje: text }).value)]) {
+      for (const group of groups) expect(out, text).not.toContain(group);
+    }
   });
 
   it("en kode foran et kort gir en markør for koden og en for kortet", () => {
