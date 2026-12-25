@@ -176,6 +176,47 @@ describe("kortnummer rett etter en bokstavelig linjeskift-kode", () => {
   });
 });
 
+describe("lange rekker med tall", () => {
+  /** Andel rekker (av 1000) med minst ett funn. Tallene lages med en fast rekkefølge, så resultatet er det samme hver gang. */
+  const flagged = (count: number, low: number, high: number): number => {
+    let seed = 7;
+    const next = (): number => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    let hits = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      const row = Array.from({ length: count }, () => String(Math.floor(low + next() * (high - low)))).join(" ");
+      if (scanForSecrets(`verdier: ${row}`).findings.length > 0) hits += 1;
+    }
+    return hits;
+  };
+
+  // Uten regelen er andelene 38 %, 68 % og 36 %; skanneren før denne pakken har ca. 20 %, 43 % og 21 %.
+  it("ti og tjue firesifrede tall og blandede tall ligger nær nivået før", () => {
+    expect(flagged(10, 1000, 9999)).toBeLessThan(240);
+    expect(flagged(20, 1000, 9999)).toBeLessThan(470);
+    expect(flagged(8, 1000, 999999)).toBeLessThan(250);
+  });
+
+  it("en portliste står uendret", () => {
+    const text = "for port in 22 53 80 111 139 443 445 2049 3306 5000 5001 5432 8080 9999; do";
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  const DIGITS = VISA.replaceAll(" ", "");
+  const UNUSUAL = `${DIGITS.slice(0, 4)} ${DIGITS.slice(4, 8)} ${DIGITS.slice(8)}`;
+
+  it.each([
+    ["kortet først i en lang rekke", `${UNUSUAL} 101 102 103 104 105 106`],
+    ["radnummer foran og utløp og kode bak", `12 34 ${UNUSUAL} 12 2027 987`],
+    ["årstall og radnummer foran", `2026 12 ${UNUSUAL} 987`],
+    ["med kortord foran en lang rekke", `kortnummer 101 102 103 104 ${UNUSUAL} takk`],
+    ["med passordord foran en lang rekke", `passord: 101 102 103 104 ${UNUSUAL}`]
+  ])("%s: nummeret redigeres", (_name, text) => {
+    const r = scanForSecrets(text);
+    expect(r.findings.map((f) => f.kind), text).toContain("card_number");
+    expectGone(r.text, VISA, text);
+  });
+});
+
 describe("samme resultat ved gjentatt skanning", () => {
   it.each(CARDS)("%s", (_name, card) => {
     for (const text of [`kort ${card} 123`, `12 ${card} 12/27`, `password: ${card}`, `${card} 12 27 takk`]) {

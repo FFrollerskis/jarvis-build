@@ -853,6 +853,55 @@ export function scanWrittenCards(input: string, startBefore = input.length): Sec
 /** Grupper på minst fire sifre (4-4-8, 8-8, 6-13 …). Brukes bare av deteksjonspasset (`taken` gitt). */
 const GROUPS_OF_FOUR = /^\d{4,}(?:[ -]\d{4,}){0,4}$/;
 
+/** Ord foran en tallrekke som sier at den kan være et kort eller en hemmelighet. */
+const CARD_CONTEXT = /kort|card|pan\b|visa|master ?card|amex|diners|passord|password|secret|token|authorization|key|nøkkel|\bpin/i;
+/** Så mange sifre foran et kort, og så mange sifre og grupper bak, kan tall ved ett kort være (radnummer eller årstall foran; utløp og kode bak). */
+const ROW_LEAD_DIGITS = 6;
+const ROW_TAIL_DIGITS = 10;
+const ROW_TAIL_GROUPS = 3;
+
+/**
+ * En rekke er sifferløp skilt med ett mellomrom eller én bindestrek. Sier om et kort fra løp `i` til og med `j` kan tas i deteksjonspasset: rekken starter med kortet, er ett kort med tall ved siden av, eller har kort-, navn- eller
+ * PIN-kontekst foran. Ellers er det en liste med tall (porter, beløp, nummer), og da regnes ikke hvert utsnitt som et kort. Lineær: én gjennomgang over løpene, konteksten leses høyst en gang per rekke.
+ */
+function rowFilter(text: string, starts: readonly number[], ends: readonly number[]): (i: number, j: number) => boolean {
+  const count = starts.length;
+  const first = new Int32Array(count);
+  const last = new Int32Array(count);
+  const before = new Int32Array(count);
+  const total = new Int32Array(count);
+  for (let from = 0; from < count; ) {
+    let to = from;
+    let sum = 0;
+    for (;;) {
+      first[to] = from;
+      before[to] = sum;
+      sum += (ends[to] as number) - (starts[to] as number);
+      if (to + 1 >= count || (starts[to + 1] as number) !== (ends[to] as number) + 1 || !" -".includes(text.charAt(ends[to] as number))) break;
+      to += 1;
+    }
+    for (let k = from; k <= to; k += 1) {
+      last[k] = to;
+      total[k] = sum;
+    }
+    from = to + 1;
+  }
+  const context = new Map<number, boolean>();
+  return (i, j) => {
+    if (before[i] === 0) return true;
+    const tail = (total[i] as number) - (before[j] as number) - ((ends[j] as number) - (starts[j] as number));
+    if ((before[i] as number) <= ROW_LEAD_DIGITS && tail <= ROW_TAIL_DIGITS && (last[i] as number) - j <= ROW_TAIL_GROUPS) return true;
+    const head = first[i] as number;
+    let found = context.get(head);
+    if (found === undefined) {
+      const at = starts[head] as number;
+      found = CARD_CONTEXT.test(text.slice(Math.max(0, at - 60), at));
+      context.set(head, found);
+    }
+    return found;
+  };
+}
+
 /**
  * `taken` (WP-SECFIX14, skannerens eget deteksjonspass): kort begynner med et utstedersiffer, grupper på minst fire sifre regnes også, UUID-er hoppes over og alle treff tas (overlapp slås sammen; heller litt for mye enn en rest
  * igjen). `taken(i)` sier om en annen regel har tatt tegnet `i`: et treff som begynner der (en kode limt til et kort), droppes når et annet treff begynner utenfor og dekker resten av det.
@@ -861,6 +910,7 @@ function writtenCardsIn(view: ScanView, startBefore: number, taken?: (at: number
   const { text } = view;
   const detect = taken !== undefined;
   const { starts, ends } = digitRuns(text);
+  const fits = detect ? rowFilter(text, starts, ends) : () => true;
   const found: Array<{ start: number; end: number }> = [];
   let covered = 0;
   for (let i = 0; i < starts.length; i += 1) {
@@ -879,7 +929,7 @@ function writtenCardsIn(view: ScanView, startBefore: number, taken?: (at: number
       // Alle skrivemåtene har minst 13 sifre.
       const candidate = text.slice(start, runEnd);
       const written = CARD_WRITTEN.test(candidate) || (detect && digits.length >= 13 && GROUPS_OF_FOUR.test(candidate));
-      if (written && luhnValid(digits) && !(detect && insideUuid(text, start, runEnd))) end = runEnd;
+      if (written && luhnValid(digits) && !(detect && insideUuid(text, start, runEnd)) && fits(i, j)) end = runEnd;
     }
     if (end === -1 || (!detect && start < covered && SEQUENCE_GOES_ON.test(text.slice(end, end + 6)))) continue;
     covered = end;
