@@ -52,9 +52,8 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','tenant-a'), ('person-tobias','tenant-b');
     INSERT INTO tasks (task_id, tenant_id, owner_person_id, goal, contract, status)
-      VALUES ('task-open','tenant-a','person-tobias','skriv tilbud til Dennis','{}'::jsonb,'created'),
-             ('task-fail','tenant-a','person-tobias','deploy nettside','{}'::jsonb,'failed'),
-             ('task-b','tenant-b','person-tobias','B-hemmelig oppgave','{}'::jsonb,'created');
+      SELECT t.task_id, t.tenant_id, 'person-tobias', t.goal, jsonb_build_object('goal', t.goal, 'allowed_memory_spaces', jsonb_build_array('personal'), 'input', jsonb_build_object('data', jsonb_build_object())), t.status
+        FROM (VALUES ('task-open','tenant-a','skriv tilbud til Dennis','created'), ('task-fail','tenant-a','deploy nettside','failed'), ('task-b','tenant-b','B-hemmelig oppgave','created')) AS t(task_id, tenant_id, goal, status);
   `);
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_test", password: "pw2" });
 

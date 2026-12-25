@@ -358,18 +358,24 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
     expect(server).toContain("...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})");
   });
 
-  it("`restricted_origin` skrives kun av TasksDelegateTransport (fra konteksten, aldri fra parametere) og leses kun i ChatJobs (sveipet, tilbakehold i list/get, isRestrictedOrigin) med eksakt true", () => {
+  it("`restricted_origin` skrives kun av TasksDelegateTransport (fra konteksten, aldri fra parametere) og leses kun til avgjørelsen om begrenset innhold (ChatJobs og dagsbriefen) med eksakt true", () => {
     const chatJobs = code(readFileSync(fileURLToPath(new URL("../src/chat-jobs.ts", import.meta.url)), "utf8"));
+    const jobContent = code(readFileSync(`${root}modules/tasks/src/job-content.ts`, "utf8"));
+    const brief = code(readFileSync(`${root}modules/tool-gateway/src/daily-brief.ts`, "utf8"));
     expect(chatJobs).toContain("...(context?.restrictedOrigin === true ? { restricted_origin: true } : {})");
-    expect(chatJobs).toContain('r.restricted_origin === "true"');
-    // F2-B1: nøkkelen leses nå også av `ChatJobs.list/get` (tilbakehold ved utførelse) og `isRestrictedOrigin` (hurtigbanen), så antallet pinnes per rolle i stedet for som ett sumtall: ÉN skriving, ÉN eksakt-«true»-lesing (`isRestrictedJob`,
-    // WP-SECFIX13: eneste definisjon av en begrenset jobb) og FIRE SQL-uttrekk (list, get, isRestrictedOrigin, sveipet). En ny skriving eller en ny lesing bryter tallene og må vurderes.
+    expect(jobContent).toContain('r.restricted_origin === "true"');
+    // WP-SECFIX15: avgjørelsen ligger i `@jarvis/tasks` (`holdsRestrictedContent`), delt med dagsbriefen: ÉN skriving, ÉN eksakt-«true»-lesing, FIRE SQL-uttrekk i ChatJobs (list, get, isRestrictedOrigin, sveipet) og ETT i dagsbriefen.
+    // En ny skriving, en ny leser eller en ny fil bryter tallene og må vurderes.
+    expect(files.filter((f) => /\brestricted_origin\b/.test(code(readFileSync(f, "utf8")))).map((f) => f.slice(root.length)).sort())
+      .toEqual(["apps/api/src/chat-jobs.ts", "modules/tasks/src/job-content.ts", "modules/tool-gateway/src/daily-brief.ts"]);
     expect(chatJobs.match(/restricted_origin:\s*true/g)).toHaveLength(1);
-    expect(chatJobs.match(/restricted_origin === "true"/g)).toHaveLength(1);
+    expect(chatJobs).not.toContain('restricted_origin === "true"');
+    expect(jobContent.match(/restricted_origin === "true"/g)).toHaveLength(1);
     expect(chatJobs.match(/->>'restricted_origin'/g)).toHaveLength(4);
-    // Leveringen (lagring og varsel, én avgjørelse), visningen og `jobbstatus`-merkingen bruker `holdsRestrictedContent` (opphav, merke og kontrakt via `isRestrictedJob`, pluss teksten i resultat/feil); `isRestrictedJob` kalles bare derfra.
-    expect(chatJobs.match(/isRestrictedJob\(/g)).toHaveLength(1);
-    expect(chatJobs.match(/holdsRestrictedContent\(/g)).toHaveLength(4);
+    expect(brief.match(/->>'restricted_origin'/g)).toHaveLength(1);
+    // Leveringen (lagring og varsel, én avgjørelse), visningen og `jobbstatus`-merkingen bruker den delte avgjørelsen, og dagsbriefen det samme.
+    expect(chatJobs.match(/holdsRestrictedContent\(/g)).toHaveLength(3);
+    expect(brief.match(/holdsRestrictedContent\(/g)).toHaveLength(1);
     expect(chatJobs).toContain("restricted = holdsRestrictedContent(row);");
     const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
     expect(main).toContain("saveMessage: createDeliverySaver(new MessageStore(pool))");

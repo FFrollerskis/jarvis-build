@@ -9,6 +9,7 @@ export * from "./git-auth.ts";
 export * from "./git-policy.ts";
 export * from "./coding.ts";
 export * from "./job-sensitivity.ts";
+export * from "./job-content.ts";
 export * from "./job-model-relay.ts";
 export * from "./job-output-guard.ts";
 export * from "./coding-agent-eval.ts";
