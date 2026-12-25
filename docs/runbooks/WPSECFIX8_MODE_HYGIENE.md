@@ -46,7 +46,8 @@ effekt og vises `off` i oversikten (`WPG2_PERSONAL.md`).
 
 **Nytt:** en ukjent verdi stopper også der ingen egen leser kjører: api uten database (helse-modus) og worker (ledger-
 avstemmingen) med `guard_mode_invalid: <navn>`, og `migrate` (`JARVIS_MC_VAULT_V2`/`_CONNECTIONS`) før database og
-migreringer.
+migreringer. Kjent begrensning (`PARTIAL`): i helse-modus meldes en ugyldig `JARVIS_CLAUDE_BUDGET_USD` under
+radnavnet `JARVIS_CLAUDE_BUDGET_HARD_STOP`.
 
 ## 4. Brytere som bevisst IKKE stopper oppstarten
 

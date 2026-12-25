@@ -2,6 +2,7 @@
 import {
   GuardSwitchInvalidError, MC_CONNECTIONS_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_VAULT_V2_ENV, assertGuardSwitches, connectionsMode, guardSwitchState, vaultV2Mode, type GuardSwitchSpec
 } from "@jarvis/contracts";
+import { redactForLog } from "@jarvis/core";
 import { PLATFORM_VAULT_SWITCH } from "./platform-vault-wiring.ts";
 import { isProductionEnv } from "./seed.ts";
 
@@ -68,7 +69,7 @@ export function guardModesOrExit(modes: Readonly<Record<string, string>>, exitCo
   try {
     assertNoInvalidGuardModes(modes);
   } catch (err) {
-    console.error(JSON.stringify({ msg: "guard_mode_invalid_refusing_to_start", detail: (err as Error).message }));
+    console.error(JSON.stringify({ msg: "guard_mode_invalid_refusing_to_start", detail: redactForLog(err, 400) }));
     process.exit(exitCode);
   }
 }
