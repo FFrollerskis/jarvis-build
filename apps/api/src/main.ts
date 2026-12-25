@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
-import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerBriefReader, ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
@@ -108,7 +108,7 @@ import {
   KnowledgeSearchTransport, knowledgeToolDefinitions,
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
-  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, surfaceForChannel, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
+  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
@@ -1747,8 +1747,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // gjenkjent en nonce utstedt av `/devices/challenge`/`/session/authorize`).
     channelAuthority: new ChannelSessionAuthority(authorityDeps),
     brief: {
-      // WP-SECFIX15: POST /brief er eierens egen lokale flate og viser alt; en tale- eller Telegram-økt får samme nøytrale utgave som Telegram (`BriefViewOptions`).
-      generate: (identity) => dailyBrief.generate(identity as never, { ownerLocal: surfaceForChannel((identity as { channel: string }).channel) === "web_chat" }),
+      // WP-SECFIX15: POST /brief viser alt kun for eierens egne kanaler (`OWNER_STEP_UP_CHANNELS`); tale, Telegram, klokke og meldingsplattformer får samme nøytrale utgave som Telegram (`BriefViewOptions`).
+      generate: (identity) => dailyBrief.generate(identity as never, { ownerLocal: OWNER_STEP_UP_CHANNELS.has((identity as { channel: string }).channel) }),
       render: (artifact) => DailyBrief.render(artifact as never)
     },
     sessions: sessionService,

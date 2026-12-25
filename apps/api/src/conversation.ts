@@ -1201,8 +1201,7 @@ export class ConversationEngine {
     // En ren tur er uendret: kallet er NØYAKTIG det samme som før (tre argumenter, ingen nye kolonner).
     let taint = taintProvenanceOf(turn);
     const restricted = marker?.locked === true || turn.restricted === true;
-    // Uten vakten leses merket kun på rader med en jobbkilde (`readsRestrictedMark`), og WP-SECFIX15: en jobbkilde holder senere turer på jobbens nivå (`resolveTurnRouting`). Mangler den blant kildene, legges den på - først blant høyst
-    // 16, så lagringen ikke kutter den bort.
+    // Jobbkilden (leses av `readsRestrictedMark` uten vakten og av `resolveTurnRouting`, WP-SECFIX15) legges til når den mangler, først blant høyst 16.
     const jobSource = JOB_CONTENT_TAINT_SOURCES.find((source) => turn.taint.reasons.includes(`${HISTORY_TAINT_PREFIX}${source}`) || turn.taint.reasons.includes(`untrusted_output:${source}`))
       ?? (restricted && marker === undefined ? JOB_DELIVERY_TAINT_SOURCE : undefined);
     if (jobSource !== undefined && !(taint?.sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source))) {

@@ -24,19 +24,22 @@ const PG_PW = `pg-${randomBytes(9).toString("hex")}`;
 const TENANT = "tenant-secfix15-brief";
 const OWNER = "person-secfix15-brief";
 const DEVICE = "dev-secfix15-brief";
+const WATCH = "dev-secfix15-watch";
+type Channel = "web" | "voice" | "watch";
 const NEUTRAL = "Bakgrunnsjobb (begrenset)";
 const HEALTH = "Jeg fikk diagnosen migrene i går.";
 const mark = (kind: string): string => `${kind}-${randomBytes(4).toString("hex")}`;
 
-/** Jobbene: fire med begrenset innhold, hver av sin grunn, og én vanlig. `goal`/`error` er unike merker. */
+/** Jobbene: fire med begrenset innhold, hver av sin grunn, én raden ikke kan klassifiseres for (holdes tilbake, uten å velte briefen) og én vanlig. `goal`/`error` er unike merker. */
 const JOBS = {
   origin: { goal: mark("mala"), error: mark("feila"), prompt: "hei", data: { restricted_origin: true }, result: null as null | Record<string, unknown> },
   contract: { goal: mark("malb"), error: mark("feilb"), prompt: HEALTH, data: {}, result: null },
   lastError: { goal: mark("malc"), error: `${HEALTH} ${mark("feilc")}`, prompt: "hei", data: {}, result: null },
   marked: { goal: mark("mald"), error: mark("feild"), prompt: "hei", data: {}, result: { restricted: true } as Record<string, unknown> },
+  unreadable: { goal: mark("malf"), error: mark("feilf"), prompt: "hei", data: {}, result: null },
   ordinary: { goal: mark("male"), error: mark("feile"), prompt: "hei", data: {}, result: null }
 };
-const RESTRICTED = [JOBS.origin, JOBS.contract, JOBS.lastError, JOBS.marked];
+const RESTRICTED = [JOBS.origin, JOBS.contract, JOBS.lastError, JOBS.marked, JOBS.unreadable];
 
 let stopPg: (() => Promise<void>) | undefined;
 let child: ChildProcess | undefined;
@@ -65,11 +68,11 @@ async function post(path: string, body: unknown): Promise<{ status: number; body
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-async function authorize(channel: "web" | "voice"): Promise<void> {
-  const issued = await post("/devices/challenge", { device_id: DEVICE, purpose: "session" });
+async function authorize(channel: Channel, device = DEVICE): Promise<void> {
+  const issued = await post("/devices/challenge", { device_id: device, purpose: "session" });
   const challenge = issued.body["challenge"] as string;
   const signature = signDeviceProof(keys.privateKey, { purpose: "session", challenge });
-  const r = await post("/session/authorize", { channel, person_id: OWNER, tenant_id: TENANT, device_id: DEVICE, memory_space: "personal", device_proof: { challenge, signature } });
+  const r = await post("/session/authorize", { channel, person_id: OWNER, tenant_id: TENANT, device_id: device, memory_space: "personal", device_proof: { challenge, signature } });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   grants[channel] = (r.body["grant"] as { grant_token: string }).grant_token;
 }
@@ -88,6 +91,8 @@ async function failedJob(job: (typeof JOBS)[keyof typeof JOBS]): Promise<void> {
   expect(submit.status, JSON.stringify(submit.body)).toBe(200);
   const updated = await admin.query("UPDATE tasks SET status = 'failed', last_error = $2, result = $3, finished_at = now() WHERE task_id = $1", [taskId, job.error, job.result === null ? null : JSON.stringify(job.result)]);
   expect(updated.rowCount).toBe(1);
+  // Et minnerom som ikke kan leses: klassifiseringen av kontrakten kaster.
+  if (job === JOBS.unreadable) await admin.query("UPDATE tasks SET contract = jsonb_set(contract, '{allowed_memory_spaces}', '{}'::jsonb) WHERE task_id = $1", [taskId]);
 }
 
 /** Erstatter `fetch` mot Telegram i API-prosessen: ett `/brief` fra eieren når utløserfilen finnes, og alt som sendes skrives til utboksen. */
@@ -159,10 +164,12 @@ beforeAll(async () => {
     INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ('sp-secfix15','${TENANT}','personal') ON CONFLICT DO NOTHING;
   `);
   await seedOwner(admin, { tenant_id: TENANT, owner_person_id: OWNER, owner_display_name: "Owner" });
-  await admin.query(
-    "INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'x', $4, 'web_browser', 'trusted_provisioning')",
-    [DEVICE, TENANT, OWNER, keys.publicKey.export({ type: "spki", format: "pem" }).toString()]
-  );
+  for (const [device, kind] of [[DEVICE, "web_browser"], [WATCH, "watch"]]) {
+    await admin.query(
+      "INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'x', $4, $5, 'trusted_provisioning')",
+      [device, TENANT, OWNER, keys.publicKey.export({ type: "spki", format: "pem" }).toString(), kind]
+    );
+  }
 
   const work = await mkdtemp(join(tmpdir(), "jarvis-secfix15brief-"));
   outbox = join(work, "sendt.jsonl");
@@ -205,6 +212,7 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${port}`;
   await authorize("web");
   await authorize("voice");
+  await authorize("watch", WATCH);
   for (const job of Object.values(JOBS)) await failedJob(job);
 }, 420_000);
 
@@ -220,7 +228,7 @@ afterAll(async () => {
   await stopPg?.();
 }, 120_000);
 
-const httpBrief = async (channel: "web" | "voice"): Promise<{ raw: string; rendered: string }> => {
+const httpBrief = async (channel: Channel): Promise<{ raw: string; rendered: string }> => {
   const res = await post("/brief", { grant_token: grants[channel] });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return { raw: JSON.stringify(res.body), rendered: String(res.body["rendered"]) };
@@ -238,6 +246,12 @@ describe("dagsbriefen og jobber med begrenset innhold (ekte main.ts)", () => {
 
   it("POST /brief med tale-grant (kan leses høyt): nøytral tittel og ingen feiltekst for begrensede jobber", async () => {
     const { raw } = await httpBrief("voice");
+    expectNeutral(raw);
+    expect(raw).toContain(JOBS.ordinary.error);
+  }, 60_000);
+
+  it("POST /brief med klokke-grant (ikke en eierkanal): det samme", async () => {
+    const { raw } = await httpBrief("watch");
     expectNeutral(raw);
     expect(raw).toContain(JOBS.ordinary.error);
   }, 60_000);

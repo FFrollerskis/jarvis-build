@@ -53,6 +53,15 @@ export interface BriefArtifact {
   source_errors: Array<{ source: string; error: string }>;
 }
 
+/** En rad som ikke kan klassifiseres, holdes tilbake (fail-closed) i stedet for å velte briefen. */
+const mustWithhold = (row: JobContentRow): boolean => {
+  try {
+    return holdsRestrictedContent(row);
+  } catch {
+    return true;
+  }
+};
+
 /** Jarvis-oppgaver: overdue/due/åpne/blocked - direkte fra tasks under RLS. Bare den innloggedes EGNE jobber: RLS skiller tenanter, ikke personer i samme tenant. */
 export function tasksSource(pool: pg.Pool): BriefSource {
   return {
@@ -67,7 +76,7 @@ export function tasksSource(pool: pg.Pool): BriefSource {
       return (rows.rows as Array<JobContentRow & { task_id: string; goal: string; status: string; deadline: string | null; created_at: Date }>).map((t) => {
         const overdue = t.deadline !== null && new Date(t.deadline).getTime() < Date.now();
         // WP-SECFIX15: samme avgjørelse som chattens jobbverktøy og leveringer (`holdsRestrictedContent`).
-        const withheld = view?.ownerLocal !== true && holdsRestrictedContent(t);
+        const withheld = view?.ownerLocal !== true && mustWithhold(t);
         return {
           source: "jarvis-tasks", ref: t.task_id,
           title: `${t.status === "failed" ? "FEILET" : overdue ? "OVERDUE" : t.status}: ${withheld ? WITHHELD_JOB_TITLE : t.goal}`,

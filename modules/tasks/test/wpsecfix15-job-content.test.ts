@@ -27,7 +27,7 @@ describe("holdsRestrictedContent", () => {
     expect(holdsRestrictedContent(row(overrides))).toBe(true);
   });
 
-  it("en rad som ikke kan leses, regnes som begrenset (fail-closed)", () => {
-    expect(holdsRestrictedContent(row({ contract: { goal: "x", allowed_memory_spaces: ["personal"] } as unknown as Contract }))).toBe(true);
+  it("en rad som ikke kan klassifiseres, kaster (leveringen frigir den da, dagsbriefen holder den tilbake)", () => {
+    expect(() => holdsRestrictedContent(row({ contract: { goal: "x", allowed_memory_spaces: ["personal"] } as unknown as Contract }))).toThrow();
   });
 });

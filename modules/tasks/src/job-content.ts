@@ -23,14 +23,11 @@ const restrictedResult = (r: JobContentRow): boolean => r.result?.restricted ===
 
 /**
  * Begrenset jobb = startet fra en begrenset tur, merket av executive, eller med en kontrakt (prompt, tittel, minnerom, oppgitt nivå) som er `SECRET_RESTRICTED` - samme klassifisering som workeren. Kontrakten dekker
- * feilede og avbrutte jobber, som ikke har noe resultatmerke. I tillegg klassifiseres resultatet og feilen (hele teksten, som i chatten). En rad som ikke kan leses, regnes som begrenset (fail-closed).
+ * feilede og avbrutte jobber, som ikke har noe resultatmerke. I tillegg klassifiseres resultatet og feilen (hele teksten, som i chatten). Kaster for en rad som ikke kan klassifiseres: leveringen frigir den da uten melding og
+ * varsel, og dagsbriefen holder den tilbake.
  */
 export function holdsRestrictedContent(r: JobContentRow): boolean {
-  try {
-    if (r.restricted_origin === "true" || restrictedResult(r) || (r.contract != null && jobSensitivity(r.contract).sensitivity === "SECRET_RESTRICTED")) return true;
-    const texts = [typeof r.result?.text === "string" ? r.result.text : "", r.last_error ?? ""];
-    return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
-  } catch {
-    return true;
-  }
+  if (r.restricted_origin === "true" || restrictedResult(r) || (r.contract != null && jobSensitivity(r.contract).sensitivity === "SECRET_RESTRICTED")) return true;
+  const texts = [typeof r.result?.text === "string" ? r.result.text : "", r.last_error ?? ""];
+  return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
 }
