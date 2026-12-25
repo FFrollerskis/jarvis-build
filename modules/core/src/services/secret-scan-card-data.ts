@@ -172,11 +172,14 @@ function scanView(view: ScanView, anchors: readonly CardAnchor[], out: CardAncho
   const found: Range[] = [];
   const inView = (at: number): number => (map === null ? at : lowerBound(map, at));
   const cards = anchors.map((anchor): Range => [inView(anchor.start), inView(anchor.end)]);
-  const masked = blankCards(text, cards);
+  // Kort-treffene kan overlappe (nummeret og måneden bak kan sammen også bestå kontrollsifferet): bare ikke-overlappende treff, de som slutter først, blankes og stopper en rekke, ellers skjules feltene bak. Feltene leses etter alle slutter.
+  const primary: Range[] = [];
+  for (const card of [...cards].sort((a, b) => a[1] - b[1] || a[0] - b[0])) if (card[0] >= (primary.at(-1)?.[1] ?? 0)) primary.push(card);
+  const masked = blankCards(text, primary);
   const after = cards.map(([, end]) => end);
   nearby(masked, found, after);
   const seen = new Uint8Array(text.length + 1);
-  for (const [start] of cards) seen[start] = 2;
+  for (const [start] of primary) seen[start] = 2;
   for (const from of after) adjacent(masked, text, from, found, seen);
   for (const [from, to] of found) out.push({ start: origStart(view, from), end: origEnd(view, to - 1) });
 }

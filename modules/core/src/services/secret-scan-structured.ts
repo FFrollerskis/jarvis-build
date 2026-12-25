@@ -1,4 +1,4 @@
-import { isCardNumber, mergeSecretSpans, notifySecretScanRedactions, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
+import { isCardNumber, mergeSecretSpans, notifySecretScanRedactions, scanCardData, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
 import { CARD_MARKER } from "./secret-scan-card-data.ts";
 import { classifyKey, isAuthCredential, isBenignSecretValue } from "./secret-scan-keys.ts";
 import { redactCardFields } from "./secret-scan-card-fields.ts";
@@ -50,6 +50,27 @@ const bump = (state: State, kind: string, n = 1): void => {
 const startsWithMarker = (text: string): boolean => text.startsWith("[REDACTED");
 
 /**
+ * Utløp og kode lest i hver tekst for seg, med tekstens egne kort (til objekter, der de ikke leses på tvers av feltene). Leses fra originalteksten FØR spennene slås sammen: et overlappende kort-treff kan ellers ha tatt måneden,
+ * og da finnes ikke mønsteret igjen i utdataene. `spans` og `offsets` er i den limte tekstens koordinater. Lineær: ett gjennomløp over kortene.
+ */
+function cardDataPerText(spans: readonly SecretSpan[], texts: readonly string[], offsets: readonly number[]): SecretSpan[] {
+  const cards = spans.filter((s) => s.kind === "card_number").sort((a, b) => a.start - b.start);
+  const out: SecretSpan[] = [];
+  let next = 0;
+  texts.forEach((t, i) => {
+    const from = offsets[i] as number;
+    const own: SecretSpan[] = [];
+    while (next < cards.length && (cards[next] as SecretSpan).start < from) next += 1;
+    for (; next < cards.length && (cards[next] as SecretSpan).start < from + t.length; next += 1) {
+      const card = cards[next] as SecretSpan;
+      own.push({ ...card, start: card.start - from, end: Math.min(card.end - from, t.length) });
+    }
+    if (own.length > 0) for (const s of scanCardData(t, own)) out.push({ ...s, start: s.start + from, end: s.end + from });
+  });
+  return out;
+}
+
+/**
  * Skanner en gruppe søsken-strenger sammen (se 1. over). Returnerer nye tekster i samme rekkefølge. `replaced` er delene kalleren uansett erstatter helt (WP-SECFIX14): de er med som sammenheng for de andre,
  * men funn bare i dem telles ikke.
  */
@@ -87,6 +108,7 @@ function scanSiblings(texts: readonly string[], state: State, replaced: Readonly
     if (!BEGIN_HINT.test(t) && !NON_ASCII.test(t)) return;
     for (const s of scanSecretSpans(t)) spans.push({ ...s, start: s.start + (offsets[i] as number), end: s.end + (offsets[i] as number) });
   });
+  if (keyed) for (const s of cardDataPerText(spans, texts, offsets)) spans.push(s);
   if (spans.length === 0) return [...texts];
   const merged = mergeSecretSpans(spans);
   const ranges: Array<Array<{ start: number; end: number; kind: string }>> = texts.map(() => []);

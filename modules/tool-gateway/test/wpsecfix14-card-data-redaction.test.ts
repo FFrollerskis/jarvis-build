@@ -40,6 +40,15 @@ describe("utløp og sikkerhetskode i fritekst fra leverandøren", () => {
     expect(out, out).not.toContain(SLASH);
   });
 
+  it("utløp og kode også når gruppene bak nummeret kan leses som et kort til", () => {
+    const repeated = ["4444", "4444", "4444", "0008"].join(" ");
+    for (const after of ["12/27 123", "12 27 123"]) {
+      const out = redact(`kort ${repeated} ${after}`).replaceAll("[REDACTED:card_number]", "").replaceAll("[REDACTED:card_data]", "");
+      expect(out, out).not.toContain("27");
+      expect(out, out).not.toContain("123");
+    }
+  });
+
   it("vanlige tall i teksten ellers står", () => {
     const text = "Ordre 987 ble sendt 2026-12-24 kl 15:32 for 500 kr";
     expect(redact(text)).toBe(text);

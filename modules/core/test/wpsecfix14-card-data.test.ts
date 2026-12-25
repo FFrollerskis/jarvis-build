@@ -155,6 +155,66 @@ describe("merkede tillegg", () => {
   });
 });
 
+describe("flere kortlesninger av samme tall", () => {
+  // Gruppene bak nummeret kan sammen med måneden også bestå kontrollsifferet. Utløp og kode skal redigeres likevel.
+  const REPEATED = ["4444", "4444", "4444", "0008"].join(" ");
+  const BODY: ReadonlyArray<[string, string, string]> = [
+    ["skråstrek", `12/27 123`, "27"],
+    ["mellomrom", `12 27 123`, "27"],
+    ["bindestrek", `12-27 123`, "27"],
+    ["annen måned", `04/29 750`, "29"]
+  ];
+  const clean = (out: string, year: string, code: string): void => {
+    const rest = out.replaceAll(CARD, "").replaceAll(DATA, "");
+    expect(rest, out).not.toContain(year);
+    expect(rest, out).not.toContain(code);
+  };
+
+  it.each(BODY)("%s: tekst, lister og objekter", (_name, after, year) => {
+    const code = after.slice(-3);
+    const text = `${REPEATED} ${after}`;
+    clean(scanForSecrets(text).text, year, code);
+    clean(redactForLog(text), year, code);
+    for (const value of [{ reason: text, note: "x" }, { reason: text }, [text, "x"], { a: { reason: text, note: "" } }]) clean(JSON.stringify(scanStructuredForSecrets(value).value), year, code);
+  });
+
+  it("samme for mange ulike nummer og månedsformer", () => {
+    let seed = 7;
+    const next = (bound: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % bound;
+    };
+    const luhnCard = (): string => {
+      const body = `4${Array.from({ length: 14 }, () => next(10)).join("")}`;
+      for (let d = 0; d < 10; d += 1) {
+        let sum = 0;
+        for (let i = 0; i < 16; i += 1) {
+          let n = Number(`${body}${d}`[15 - i]);
+          if (i % 2 === 1) n = n * 2 > 9 ? n * 2 - 9 : n * 2;
+          sum += n;
+        }
+        if (sum % 10 === 0) return (`${body}${d}`.match(/.{4}/g) as string[]).join(" ");
+      }
+      throw new Error("no check digit");
+    };
+    const failed: string[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      const card = luhnCard();
+      const month = String(1 + next(12)).padStart(2, "0");
+      const year = String(27 + next(8));
+      const code = String(100 + next(900));
+      for (const sep of ["/", " ", "-"]) {
+        const text = `${card} ${month}${sep}${year} ${code}`;
+        for (const out of [scanForSecrets(text).text, JSON.stringify(scanStructuredForSecrets({ reason: text, note: "x" }).value)]) {
+          const rest = out.replaceAll(CARD, "").replaceAll(DATA, "");
+          if (rest.includes(year) || rest.includes(code)) failed.push(`${text} -> ${out}`);
+        }
+      }
+    }
+    expect(failed.slice(0, 5)).toEqual([]);
+  });
+});
+
 describe("andre tall ved et kortnummer beholdes", () => {
   it.each([
     "2026-12-24",
