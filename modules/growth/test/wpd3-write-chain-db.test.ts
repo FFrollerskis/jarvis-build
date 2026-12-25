@@ -1685,3 +1685,52 @@ describe("V6: WP-P3 fiks-runde 1 - en NY journalrad som møter en eksisterende l
     expect(gMut()).toHaveLength(1);
   });
 });
+
+describe("W: WP-SECFIX12 - 503 i transportens egen forlesing (ingen POST) er FAILED, aldri ukjent utfall", () => {
+  /** Fra lesing nr. 2 av `match` svarer leverandøren 503 (også på nye forsøk): nr. 1 er gatewayens preflight, fra nr. 2 er det transportens egen forlesing rett før POST-en. */
+  const flakyPreRead = (server: FakeVendor, match: (path: string) => boolean, extra: (path: string, method: string) => { json: unknown } | null = () => null) => {
+    const original = server.handler;
+    let reads = 0;
+    server.handler = (r) => {
+      if (r.method === "GET" && match(r.path)) {
+        reads += 1;
+        if (reads >= 2) return { status: 503, json: { error: { message: "unavailable" } } };
+      }
+      return extra(r.path, r.method) ?? original(r);
+    };
+    return () => { server.handler = original; };
+  };
+  const status = async (key: string) => (await adminPool.query(`SELECT status FROM tool_executions WHERE tenant_id = '${A}' AND idempotency_key = $1`, [key])).rows[0]?.status as string | undefined;
+
+  it("meta create_ad: FAILED, ingen POST, ledger `failed`", async () => {
+    const restore = flakyPreRead(meta, (path) => path.endsWith("/60010/ads"));
+    const key = uniq("w-meta");
+    try {
+      const res = await m("create_ad", { ad_set_id: "60010", name: "Annonse W", page_id: "1234567890", link: "https://example.test/w", message: "Hei", headline: "Tittel" }, { idempotency_key: key });
+      expect(res.outcome).toBe("FAILED");
+      expect(res.reason).toContain("503");
+      expect(mMut()).toHaveLength(0);
+      expect(await status(key)).toBe("failed");
+      expect(notifications).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gbp create_local_post (klasse D): FAILED, ingen POST, intet ukjent-varsel", async () => {
+    gbp.reset();
+    const path = "/accounts/1111/locations/123456789/localPosts";
+    const restore = flakyPreRead(gbp, (p) => p === path, (p, method) => (p === path ? { json: method === "GET" ? {} : { name: `${path}/1` } } : null));
+    const key = uniq("w-gbp");
+    try {
+      const res = await run({ provider: "google_business_profile", action: "create_local_post", parameters: { account_id: "1111", location_id: "123456789", summary: "Hei fra W" }, idempotency_key: key });
+      expect(res.outcome).toBe("FAILED");
+      expect(res.reason).toContain("503");
+      expect(gbp.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+      expect(await status(key)).toBe("failed");
+      expect(notifications).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+});

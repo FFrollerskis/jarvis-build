@@ -1,4 +1,5 @@
 import { FINANCE_WITHHELD_REASON, isUnknownOutcomeReason } from "./gateway.ts";
+import { REDACTION_WRITEBACK_REASON } from "./overwrite-actions.ts";
 import { serviceLabel } from "./tool-catalog.ts";
 import type { Surface } from "./tool-manifest.ts";
 
@@ -187,6 +188,13 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
       return {
         message: `Kallet til ${svc}${act} hadde feil eller manglende felt. Les skjemaet (påkrevde felt og typer) og prøv én gang til med riktige verdier - ellers spør Tobias om det som mangler.`,
         retry: "with_corrected_parameters"
+      };
+    case REDACTION_WRITEBACK_REASON:
+      return {
+        message:
+          `${svc}${act} ble stoppet: teksten inneholder en redigeringsmarkør ([REDACTED:…]) fra en tidligere lesing. Jarvis fjernet en hemmelighet før du så teksten, så den ekte verdien er ikke i det du har, ` +
+          "og å skrive teksten tilbake ville slettet originalen. Ikke prøv igjen; si det til Tobias og be ham gjøre endringen i tjenesten, eller skriv ny tekst uten den redigerte delen hvis den ikke skal bevares.",
+        retry: "never", fix_location: "owner_message"
       };
     case "preflight_target_not_found":
       return { message: `Målet for ${svc}${act} finnes ikke (sjekk id/rom/navn med en lese-handling først).`, retry: "with_corrected_parameters" };

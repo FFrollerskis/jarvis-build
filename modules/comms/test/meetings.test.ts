@@ -221,8 +221,9 @@ describe("D: godkjenning av forpliktelser og sletting", () => {
     expect(await count("comms_meetings")).toBe((await db.admin.query(`SELECT count(*)::int AS n FROM comms_meetings WHERE tenant_id = $1`, [TENANT_A])).rows[0].n);
     expect((await db.admin.query(`SELECT count(*)::int AS n FROM comms_meeting_participants WHERE meeting_id = $1`, [meetingId])).rows[0]).toEqual({ n: 0 });
     expect((await db.admin.query(`SELECT count(*)::int AS n FROM comms_meeting_commitments WHERE meeting_id = $1`, [meetingId])).rows[0]).toEqual({ n: 0 });
+    // Møtet er borte (handlingen slettet det), så ledgeren svarer med det lagrede utfallet (WP-SECFIX12 R3) - aldri en ny sletting.
     const again = await act("meeting_delete", { meeting_id: meetingId }, idem);
-    expect(again.ok).toBe(false);
+    expect(again).toMatchObject({ ok: true, deduplicated: true });
   });
 
   it("B-M4: en godkjent forpliktelse rammes inn som UBETRODD utdrag i oppfølgingen (fast prefiks, sitattegn som teksten selv ikke kan lukke) - den leses aldri som en instruksjon av brief/chat", async () => {

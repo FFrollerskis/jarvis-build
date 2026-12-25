@@ -158,7 +158,7 @@ function assertResourceName(name: string): void {
 
 function reject(res: { status: number; json: Record<string, unknown> | null }): never {
   const status = rec(res.json?.["error"])?.["status"];
-  throw new ProviderRejectedError("google_contacts", status === undefined ? `http_${res.status}` : safeVendorCode(status));
+  throw new ProviderRejectedError("google_contacts", status === undefined ? `http_${res.status}` : safeVendorCode(status), res.status);
 }
 
 /** Ventetid etter oppvarmingskallet før første søk (Googles eksempel venter noen sekunder på at den late cachen oppdateres). UVERIFISERT hvor lenge som trengs i praksis; konfigurerbar og 0 i testene. */
@@ -236,9 +236,9 @@ export class GoogleContacts {
   async update(refreshToken: string, input: z.infer<typeof ContactsUpdateSchema>): Promise<ContactView> {
     assertResourceName(input.resource_name);
     const fresh = await this.call("GET", `/${input.resource_name}?personFields=${READ_FIELDS}`, refreshToken);
-    if (fresh.status === 404) throw new ProviderRejectedError("google_contacts", "not_found");
+    if (fresh.status === 404) throw new ProviderRejectedError("google_contacts", "not_found", 404);
     if (fresh.status >= 400) return reject(fresh);
-    if (fresh.json?.["etag"] !== input.etag) throw new ProviderRejectedError("google_contacts", "etag_conflict");
+    if (fresh.json?.["etag"] !== input.etag) throw new ProviderRejectedError("google_contacts", "etag_conflict", 409);
     const fields = WRITE_FIELDS.filter((f) => (f === "names" ? input.given_name !== undefined || input.family_name !== undefined : f === "emailAddresses" ? input.emails !== undefined : f === "phoneNumbers" ? input.phones !== undefined : input.organization !== undefined));
     // Google krever kildens etag i `metadata.sources` (verifisert) - tas fra den ferske lesingen, aldri fra eieren. Selve feltene er flettet inn i den ferske kontakten (B-M1), ikke bygget fra en lossy visning.
     const body = { ...mergedBody(fresh.json, input), etag: input.etag, ...(fresh.json["metadata"] !== undefined ? { metadata: fresh.json["metadata"] } : {}) };

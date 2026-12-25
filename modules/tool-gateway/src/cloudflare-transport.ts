@@ -2,6 +2,7 @@ import type { JsonValue } from "@jarvis/contracts";
 import { OUTCOME_UNKNOWN_PREFIX, type ToolTransport } from "./gateway.ts";
 import { abortableSleep, throwIfAborted } from "./call-signal.ts";
 import { guardedFetch, isRetrySafeStatus } from "./url-safety.ts";
+import { withoutMutationEffect } from "./transport-errors.ts";
 import { redactVendorText, vendorText, vendorTimestamp } from "./vendor-text.ts";
 import {
   CLOUDFLARE_ZONE_SETTING_IDS,
@@ -566,7 +567,8 @@ export class CloudflareTransport implements ToolTransport {
   // ---------------------------------------------------------------- DNS-skriving
 
   private async createDnsRecord(parameters: Record<string, JsonValue>, credential: string): Promise<{ external_id?: string; data?: JsonValue }> {
-    const { zoneId, zoneName } = await this.writableZone(parameters, credential);
+    // WP-SECFIX12: forlesingene før POST-en merkes, så en 5xx i dem ikke leses som at posten kan være opprettet (samme i `createWafRule`).
+    const { zoneId, zoneName } = await withoutMutationEffect(() => this.writableZone(parameters, credential));
     const type = assertDnsType(parameters["type"]);
     const name = assertDnsName(parameters["name"]);
     assertNameWithinZone(name, zoneName);
@@ -581,7 +583,8 @@ export class CloudflareTransport implements ToolTransport {
     // Idempotent opprettelse: finnes en IDENTISK post allerede (type+navn+innhold), returneres den uten nytt POST (Cloudflare ville avvist duplikatet).
     // Gjennomgang av PR #324 (L7): INGEN `external_id` - Jarvis opprettet ingenting, så det finnes ingen «opprettet ressurs» kompensasjonen kan slette. (Tidligere ble den eksisterende postens id journalført som `external_id`;
     // oppsto den mellom preflight og dette kallet (en tredjepart), sto den ikke i før-tilstanden, og recovery slettet en post Jarvis aldri opprettet.) `already_existed: true` følger i stedet med i journalens kvittering.
-    const existing = ((await this.findDns({ zone_id: zoneId, type, name }, credential, "find")).data as unknown as { records: NormalizedDnsRecord[] }).records
+    const found = await withoutMutationEffect(() => this.findDns({ zone_id: zoneId, type, name }, credential, "find"));
+    const existing = (found.data as unknown as { records: NormalizedDnsRecord[] }).records
       .find((r) => r.content !== null && dnsContentMatches(type, content, r.content));
     if (existing) return { data: json({ ...existing, already_existed: true }) };
     const env = (await this.call("POST", `/zones/${zoneId}/dns_records`, credential, { body }))!;
@@ -657,9 +660,9 @@ export class CloudflareTransport implements ToolTransport {
   }
 
   private async createWafRule(parameters: Record<string, JsonValue>, credential: string): Promise<{ external_id?: string; data?: JsonValue }> {
-    const { zoneId } = await this.writableZone(parameters, credential);
+    const { zoneId } = await withoutMutationEffect(() => this.writableZone(parameters, credential));
     const input = this.wafInput(parameters, false);
-    const before = await this.entrypoint(zoneId, input.phase, credential);
+    const before = await withoutMutationEffect(() => this.entrypoint(zoneId, input.phase, credential));
     const description = input.description ?? "";
     const duplicate = before.rules.find((r) => r.action === input.action && r.expression === input.expression && r.description === description);
     // L7: samme prinsipp som for DNS - en identisk regel som fantes fra før er ikke noe Jarvis opprettet, så ingen `external_id` (recovery kan aldri slette den).

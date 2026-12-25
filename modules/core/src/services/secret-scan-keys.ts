@@ -180,7 +180,8 @@ const PLACEHOLDER_FORMS: ReadonlyArray<{ re: RegExp; check: (inner: string) => b
   { re: /^\{([^{}\r\n]{1,48})\}/, check: (s) => PLACEHOLDER_WORDS.test(s) || IDENT_NAME.test(s) },
   { re: /^\[([^[\]\r\n]{1,48})\]/, check: (s) => PLACEHOLDER_WORDS.test(s) },
   { re: /^%([A-Za-z_][A-Za-z0-9_]{0,40})%/, check: (s) => IDENT_NAME.test(s) },
-  { re: /^(%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?[sdvqxXfeg])/, check: () => true }, // printf-format (`Authorization: Bearer %s`)
+  // printf-format (`Authorization: Bearer %s`). Bredden begynner på 1-9: flaggene tar alt av `0`, så flagg og bredde kan ikke dele en rekke nuller på mange måter (det ga kvadratisk tid). Samme språk som `\d*`.
+  { re: /^(%(?:\d+\$)?[-+ #0]*(?:[1-9]\d*)?(?:\.\d+)?[sdvqxXfeg])/, check: () => true },
   { re: /^(\{\d{0,3}\})/, check: () => true }, // `{}` / `{0}` (format-streng)
   { re: /^(\$\d{1,2})(?![A-Za-z0-9_])/, check: () => true }, // `$1` (posisjonsargument)
   { re: /^<([^<>\r\n]{1,48})(?=\r?\n|$)/, check: (s) => PLACEHOLDER_WORDS.test(s) }, // `<private app-` (plassholderen brytes over linjeskift i en kommentar)

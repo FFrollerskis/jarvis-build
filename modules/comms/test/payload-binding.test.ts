@@ -110,8 +110,8 @@ interface Prepared {
 }
 interface Scenario {
   readonly action: string;
-  /** `deduplicated`: gjenspilling gir lagret resultat. `target_gone`: klasse D med `preflight_requires_target` - målet er borte, så gjenspillingen avslås av preflighten (aldri en ny sletting). */
-  readonly replay: "deduplicated" | "target_gone";
+  /** Gjenspilling gir lagret resultat, også for klasse D der handlingen selv har fjernet målet (WP-SECFIX12 R3: ledgeren svarer, aldri en ny sletting). */
+  readonly replay: "deduplicated";
   prepare(): Promise<Prepared>;
 }
 
@@ -161,8 +161,8 @@ const SCENARIOS: readonly Scenario[] = [
     }
   },
   {
-    // WP-G1c K5: eierens angre av en feilregistrert STOP (klasse D). Gjenspilling etter vellykket angre = målet er borte (`preflight_target_not_found`, som meeting_delete/contacts_delete); ulik nyttelast med samme nøkkel UTFØRES.
-    action: "lift_owner_opt_out", replay: "target_gone",
+    // WP-G1c K5: eierens angre av en feilregistrert STOP (klasse D). Gjenspilling etter vellykket angre svares fra ledgeren (målet er borte, som meeting_delete/contacts_delete); ulik nyttelast med samme nøkkel UTFØRES.
+    action: "lift_owner_opt_out", replay: "deduplicated",
     async prepare() {
       const nums = [chain.phone(), chain.phone()];
       const hashes = nums.map((n) => optOutHash(TENANT_A, "sms", n));
@@ -220,7 +220,7 @@ const SCENARIOS: readonly Scenario[] = [
     }
   },
   {
-    action: "contacts_delete", replay: "target_gone",
+    action: "contacts_delete", replay: "deduplicated",
     async prepare() {
       const ids = [`5${++seq}1`, `5${seq}2`];
       const deleted = new Set<string>();
@@ -298,7 +298,7 @@ const SCENARIOS: readonly Scenario[] = [
     }
   },
   {
-    action: "meeting_delete", replay: "target_gone",
+    action: "meeting_delete", replay: "deduplicated",
     async prepare() {
       const m1 = await meetingIdOf(`md1${uniq()}`);
       const m2 = await meetingIdOf(`md2${uniq()}`);
@@ -321,8 +321,7 @@ describe("B: alle 14 ikke-journalførte skrivehandlinger - gjenspilling er `dedu
       expect(await p.effects()).toBe(1);
       // (b) gjenspilling med LIK nyttelast: ingen ny effekt
       const replay = await chain.act(scenario.action, p.a, k);
-      if (scenario.replay === "deduplicated") expect(replay, `gjenspilling: ${JSON.stringify(replay)}`).toMatchObject({ ok: true, deduplicated: true });
-      else expect(replay).toEqual({ ok: false, status: "failed", reason: "preflight_target_not_found" });
+      expect(replay, `gjenspilling: ${JSON.stringify(replay)}`).toMatchObject({ ok: true, deduplicated: true });
       expect(await p.effects(), "gjenspillingen skal ikke gi ny effekt").toBe(1);
       // (c) ULIK nyttelast, samme nøkkel: en uavhengig forespørsel som UTFØRES (aldri en stille ikke-handling)
       const second = await chain.act(scenario.action, p.b, k);
@@ -331,7 +330,7 @@ describe("B: alle 14 ikke-journalførte skrivehandlinger - gjenspilling er `dedu
       expect(await p.effects()).toBe(2);
       // og B er nå selv en ekte gjenspilling
       const again = await chain.act(scenario.action, p.b, k);
-      if (scenario.replay === "deduplicated") expect(again).toMatchObject({ ok: true, deduplicated: true });
+      expect(again).toMatchObject({ ok: true, deduplicated: true });
       expect(await p.effects()).toBe(2);
     });
   }
