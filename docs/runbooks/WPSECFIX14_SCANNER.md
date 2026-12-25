@@ -10,6 +10,7 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 |---|---|---|
 | Kortnummer med andre tall ved siden av (sikkerhetskode, utløp, korte tall foran) | eget deteksjonspass fra hvert sifferløp; selve nummeret redigeres | `wpsecfix14-card-context.test.ts` |
 | Kortnummer med uvanlig gruppering, også etter navn, PIN, `Authorization` og nøstede navn | grupper på minst fire sifre regnes som kort | samme |
+| Kort, utløp og sikkerhetskode i loggtekst (`redactLogText`) | bestemmes av originalteksten og redigeres sammen med de andre funnene | `wpsecfix14-card-context.test.ts` |
 | Kortnummer rett etter en bokstavelig linjeskift- eller tabulatorkode (`\n`, `\r`, `\t`) i serialisert tekst | koden regnes som skille, så hele nummeret redigeres | samme |
 | Lange tallrekker skilt med mellomrom eller bindestrek | ved tvil redigeres det: et utsnitt regnes som kort når rekken begynner med det, det står rett etter et annet kort, eller det er skrevet slik et kort skrives (unntak: inne i en blandet liste med mange korte tall foran); andre grupperinger bare når få tall står ved siden av eller et ord for kort, passord, nøkkel eller PIN står foran. Unntak: så lenge det ikke er funnet et kort lenger foran i teksten, regnes fortløpende firesifrede tall (stiger med 1-100 fra gruppe til gruppe) bare som kort når de står først i rekken | samme |
 | Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | egen funntype `card_data`: feltene rett etter nummeret (også eksportkolonner og over høyst to linjeskift), merkede felt (norske og engelske navn, bestemt form, vanlige omskrivninger, CCV, CID, PIN uten skilletegn, tabell- og fet skrift) og skrått utløp i et vindu rundt kortet, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
@@ -24,7 +25,7 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 
 - Tilleggsspennene (også alle `card_data`) eier ingen tegn og endrer ikke hvor søket fortsetter, så de eldre reglene får aldri mindre å si.
 - Navn som bare tilleggsreglene gjør hemmelige (`KeyClass.base` satt), erstattes først etter at søskenfeltene er skannet, så sammenhengen de gir naboene er den samme som før.
-- Kontrollert med differensialtest mot skanneren fra `main`: 120 000 tilfeldige og fiendtlige tekster og 6 000 strukturer, ingen tegn den gamle redigerte står igjen.
+- Kontrollert med differensialtest mot skanneren fra `main`: 120 000 tilfeldige og fiendtlige tekster og 6 000 strukturer, ingen tegn den gamle redigerte står igjen; loggredaksjonen på samme måte med 100 000 linjer.
 
 Når en regel endres: kjør differensialtesten på nytt. En regel som gjør et navn eller en verdi hemmelig kan ellers fjerne et funn et annet sted.
 
@@ -76,7 +77,7 @@ Med et kort i samme linje (110 000 linjer, 10 000 per form), andel linjer der et
 
 ## 5. Ytelse
 
-Alle nye stier vokser lineært: for de tregeste formene er tiden målt ved 200 000 til 1 600 000 tegn og følger størrelsen (ved dobling ca. 1,7-2,4 ganger, enkeltutslag opp mot 3 på en belastet maskin). Verste målte form på 400 000 tegn tar ca. 200-300 ms (`main` ca. 40-100 ms). Tekster tett med kort og tilleggsfelt tar opptil ca. 6 ganger så lang tid som før, vanlig tekst ca. 40-60 ms (før ca. 25-50 ms). Målt på en delt maskin, så tallene er omtrentlige. Skaleringstestene måler CPU-tid ved N og 4N tegn og regner et forhold over 8 som superlineært (lineært ca. 4, kvadratisk ca. 16); et utslag bekreftes med flere målinger.
+Alle nye stier vokser lineært: for de tregeste formene er tiden målt ved 200 000 til 1 600 000 tegn og følger størrelsen (ved dobling ca. 1,7-2,4 ganger, enkeltutslag opp mot 3 på en belastet maskin). Verste målte form på 400 000 tegn tar ca. 200-300 ms (`main` ca. 40-100 ms). Tekster tett med kort og tilleggsfelt tar opptil ca. 6 ganger så lang tid som før, vanlig tekst ca. 40-60 ms (før ca. 25-50 ms). Loggtekst der de lokale mønstrene slår til, skannes også i originalen og tar ca. 1,5-3,5 ganger så lang tid som å skanne bare den redigerte teksten (400 000 tegn: ca. 60-200 ms). Målt på en delt maskin, så tallene er omtrentlige. Skaleringstestene måler CPU-tid ved N og 4N tegn og regner et forhold over 8 som superlineært (lineært ca. 4, kvadratisk ca. 16); et utslag bekreftes med flere målinger.
 
 ## 6. Drift, eierhandlinger og tilbakerulling
 
