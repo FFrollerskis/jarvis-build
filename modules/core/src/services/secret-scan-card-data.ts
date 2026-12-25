@@ -51,16 +51,21 @@ const TRACK = /(?:[=D]|\^[A-Z0-9 /.'-]{2,26}\^)(\d{7,60})/dy;
 /** Over et linjeskift tas feltet bare når linjen ikke har annet enn tall og skilletegn etter det. */
 const LINE_REST = /[ \t,;.)\]}"'>*_|-]{0,20}(?=[\r\n\u2028\u2029\d~]|$)/y;
 
-const MONTH_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:month|mm|måned|maned|mnd)|month|måned)";
-const YEAR_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:year|yyyy|yy|år)|year)";
+const MONTH_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:month|mm|måned(?:en)?|maned(?:en)?|mnd)|month|måned(?:en)?)";
+const YEAR_LABEL = "(?:(?:card[ _-]?)?(?:exp(?:iry|iration|ires)?|utløps?|utlops?)[ _-]?(?:year|yyyy|yy|år(?:et)?)|year)";
 const EXPIRY_LABEL =
-  "(?:(?:card[ _-]?)?(?:expiry|expiration|expires?|exp)(?:[ _-]?(?:date|on|end))?|utløpsdato|utløper|utløp|utlopsdato|utloper|utlop|utl|gyldig(?:[ _-]?(?:til(?: og med)?|t\\.?o\\.?m))?|valid(?:[ _-]?(?:thru|through|until|to))?|good[ _-]?thru|mm ?/ ?(?:yyyy|yy|åå))";
-const CVV_LABEL = "(?:cv[vc]2?|cv2|csc|cvn|(?:card[ _-]?)?(?:security[ _-]?(?:code|number)|verification[ _-]?(?:code|value|number))|card[ _-]?code|sikkerhetskode|sikkerhetsnummer|kontrollsiffer|kontrollkode)";
-/** Mellom navnet og verdien: skilletegn (også `]`/`%5D` fra skjemakoding som `card[exp_month]=11`), og eventuelt «er»/«is». */
-const CONNECTOR = "(?:%5[Dd]|\\])?[ \\t\\r\\n\"'\\\\:=>.(-]{0,8}(?:(?:er|is)[ \\t\\r\\n\"':=]{1,8})?";
+  "(?:(?:card[ _-]?)?(?:expiry|expiration|expires?|exp)(?:[ _-]?(?:date|on|end))?|utløpsdato(?:en)?|utløper|utløp|utlopsdato(?:en)?|utloper|utlop|utl|gyldig(?:[ _-]?(?:til(?: og med)?|t\\.?o\\.?m))?|gyldighet(?:en)?|valid(?:[ _-]?(?:thru|through|until|to))?|good[ _-]?thru|mm ?/ ?(?:yyyy|yy|åå))";
+/** Bestemt form og flertall på norsk, og vanlige omskrivninger (`koden på baksiden`, `tresifret kode`). */
+const CVV_LABEL =
+  "(?:cv[vc]2?|cv2|csc|cvn|(?:card[ _-]?)?(?:security[ _-]?(?:code|number)s?|verification[ _-]?(?:code|value|number)s?)|card[ _-]?codes?|sikkerhetskode(?:n|r|ne)?|sikkerhetsnummer(?:et)?|kontrollsiffer(?:et)?|kontrollkode(?:n)?|(?:tre|fire|three|four|[34])[ -]?(?:sifre(?:t|de)|digit)[ -]?(?:(?:sikkerhets|security)[ -]?)?(?:kode(?:n)?|code|nummer(?:et)?|number|tall(?:et)?)|bak(?:siden|sida|[ -]?på)(?:[ -]+(?:av[ -]+)?(?:kortet|card))?|(?:code|digits)[ -]+on[ -]+the[ -]+back(?:[ -]+of[ -]+(?:(?:the|your)[ -]+)?card)?)";
+/** Ledd mellom navnet og verdien: «-koden», «nr.», «dato», en parentes, «din» eller «på kortet». */
+const FILLER =
+  "(?:[ ._-]{0,2}(?:kode(?:n)?|code|nummer(?:et)?|number|tall(?:et)?|nr\\.?|dato(?:en)?|date))?(?:[ ]{0,3}\\([^()\\r\\n]{0,30}\\))?(?:[ ]+(?:din|ditt|mitt|min))?(?:[ ]+(?:for|på|of|on|til)(?:[ ]+(?:the|your|my|this))?[ ]+(?:card|kort(?:et)?))?";
+/** Skilletegnene mellom navnet og verdien (også `]`/`%5D` fra skjemakoding som `card[exp_month]=11`), og eventuelt «er»/«is». */
+const CONNECTOR = "(?:%5[Dd]|\\])?[ \\t\\r\\n\"'\\\\:=>.()\\[\\]{}-]{0,8}(?:(?:er|is)[ \\t\\r\\n\"':=]{1,8})?";
 const LABELLED = new RegExp(
   // Forhåndstesten på første bokstav holder søket billig på tekst uten merkelapper.
-  `(?=[ceugkmsvy])(?:(?<![a-zæøå])|(?<=%5b))(?:(?<month>${MONTH_LABEL})|(?<year>${YEAR_LABEL})|(?<expiry>${EXPIRY_LABEL})|(?<cvv>${CVV_LABEL}))(?![a-zæøå])(?:[ _-]?(?:kode|code|nummer|number))?${CONNECTOR}`,
+  `(?=[bcdefgkmstuvy34])(?:(?<![a-zæøå])|(?<=%5b))(?:(?<month>${MONTH_LABEL})|(?<year>${YEAR_LABEL})|(?<expiry>${EXPIRY_LABEL})|(?<cvv>${CVV_LABEL}))(?![a-zæøå])${FILLER}${CONNECTOR}`,
   "giu"
 );
 const LABEL_VALUE: Readonly<Record<string, RegExp>> = {

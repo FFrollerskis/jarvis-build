@@ -123,7 +123,34 @@ describe("merkede tillegg", () => {
     gone(text, ...parts);
   });
 
-  it.each([`cvv ${CVV}`, `CVC: ${CVV}`, `cvv2=${CVV4}`, `CVC-kode er ${CVV}`, `"cvv": ${CVV}`, `12cvv ${CVV}`])("sikkerhetskode med merkelapp redigeres også uten kortnummer: %s", (text) => {
+  it.each([
+    [`${VISA}, sikkerhetskoden er ${CVV}`, [CVV]],
+    [`${VISA} og sikkerhetsnummeret er ${CVV}`, [CVV]],
+    [`${VISA}. CVC-koden er ${CVV}`, [CVV]],
+    [`${VISA}, cvv-tallet ${CVV}`, [CVV]],
+    [`${VISA}, kontrollsifferet er ${CVV} og kontrollkoden er ${CVV4}`, [CVV, CVV4]],
+    [`${VISA} og koden på baksiden er ${CVV}`, [CVV]],
+    [`${VISA}, de tre sifrene bak på kortet er ${CVV}`, [CVV]],
+    [`${VISA} med tresifret kode ${CVV}`, [CVV]],
+    [`${VISA}, the code on the back of the card is ${CVV}`, [CVV]],
+    [`${VISA} 3-digit security code ${CVV}`, [CVV]],
+    [`${VISA} security codes: ${CVV}`, [CVV]],
+    [`${VISA} utløpsdatoen er ${MM}${YY}`, [`${MM}${YY}`]],
+    [`${VISA} utløpsmåneden er ${MM} og utløpsåret 20${YY}`, [`er ${MM} `, `20${YY}`]],
+    [`${VISA}, gyldigheten er ${MM}${YY}`, [`${MM}${YY}`]],
+    [`${VISA}, sikkerhetskode (CVV): ${CVV}`, [CVV]],
+    [`${VISA}, CVV (3 siffer): ${CVV}`, [CVV]],
+    [`${VISA} CVV nr. ${CVV}`, [CVV]],
+    [`${VISA}, sikkerhetskoden din er ${CVV}`, [CVV]],
+    [`${VISA} the security code for your card is ${CVV}`, [CVV]],
+    [`${VISA} CVV for kortet: ${CVV}`, [CVV]],
+    [`${VISA} Exp.dato ${MM}.${YY}`, [`${MM}.${YY}`]],
+    [`${VISA}, tallet (sikkerhetsnummer) ${CVV}`, [CVV]]
+  ])("vanlige bøyningsformer og omskrivninger: %s", (text, parts) => {
+    gone(text, ...parts);
+  });
+
+  it.each([`cvv ${CVV}`, `CVC: ${CVV}`, `cvv2=${CVV4}`, `CVC-kode er ${CVV}`, `CVC-koden er ${CVV}`, `cvv-tallet: ${CVV}`, `CVV nr. ${CVV}`, `CVV (3 siffer): ${CVV}`, `cvc-koden din er ${CVV}`, `CVV på kortet er ${CVV}`, `the CVC for your card is ${CVV}`, `"cvv": ${CVV}`, `12cvv ${CVV}`])("sikkerhetskode med merkelapp redigeres også uten kortnummer: %s", (text) => {
     gone(text, CVV4.slice(0, 3));
   });
 });

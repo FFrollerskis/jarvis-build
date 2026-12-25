@@ -8,10 +8,12 @@ import { repeatedTo, scalingFinding } from "./support/scaling.ts";
  * (se `support/scaling.ts`).
  */
 const SIZE = 100_000;
+/** Antall målinger ved første gangs måling (minste tid teller): ett enkelt utslag fra minnehåndtering skal ikke gi falskt funn. Grensen for forholdet er uendret. */
+const RUNS = 3;
 const J = (...parts: string[]): string => parts.join("");
 const HEADER = J("-----BEGIN ", "PRIVATE ", "KEY-----");
 
-const TEXTS: ReadonlyArray<[string, (n: number) => string]> = [
+const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
   ["firergrupper med utstedersiffer", (n) => repeatedTo("4000 ", n)],
   ["korte sifferløp", (n) => repeatedTo("4 ", n)],
   ["13-sifrede grupper", (n) => repeatedTo("4111111111111 ", n)],
@@ -48,7 +50,8 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string]> = [
   ["kort og lange blanke etter merkelapp", (n) => `4111111111111111 ${repeatedTo(`utløper${" ".repeat(40)}`, n)}`],
   ["kort og skråstreker", (n) => `4111111111111111 ${repeatedTo("1/27 ", n)}`],
   ["poster med kort og felt", (n) => repeatedTo("4111111111111111,7,27,987,", n)],
-  ["usynlige tegn mellom kort og tall", (n) => repeatedTo(`4111111111111111${String.fromCodePoint(0x2060)} 987 `, n)],
+  // Målt ved 200 000 -> 400 000 tegn: ved 100 000 ligger forholdet nær grensen (minnehåndtering ved to pass), selv om veksten er lineær opp til 800 000.
+  ["usynlige tegn mellom kort og tall", (n) => repeatedTo(`4111111111111111${String.fromCodePoint(0x2060)} 987 `, n), 2 * SIZE],
   ["kort og lange rekker usynlige tegn", (n) => `4111111111111111 ${repeatedTo(`123${String.fromCodePoint(0x2060).repeat(190)}`, n)}`],
   ["magnetstripespor uten slutt", (n) => repeatedTo("B4111111111111111^NAVN^", n)],
   ["mange cvv-merkelapper", (n) => repeatedTo("cvv 987 og litt tekst imellom ", n)],
@@ -56,8 +59,8 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string]> = [
 ];
 
 describe("skanningen vokser lineært for de nye formene", () => {
-  it.each(TEXTS)("%s", (name, make) => {
-    expect(scalingFinding(name, (t) => scanForSecrets(t), make, SIZE)).toBeNull();
+  it.each(TEXTS)("%s", (name, make, size) => {
+    expect(scalingFinding(name, (t) => scanForSecrets(t), make, size ?? SIZE, RUNS)).toBeNull();
   });
 });
 
@@ -68,7 +71,7 @@ describe("søskenfelt vokser lineært", () => {
     ["B-er uten E", (n: number) => repeatedTo(`B${" ".repeat(50)}`, n)],
     ["kort og koder", (n: number) => repeatedTo("4111 1111 1111 1111 987 ", n)]
   ] as ReadonlyArray<[string, (n: number) => string]>)("%s", (name, make) => {
-    expect(scalingFinding(name, (t) => scanStructuredForSecrets({ a: "x", b: t, c: "y" }), make, SIZE)).toBeNull();
+    expect(scalingFinding(name, (t) => scanStructuredForSecrets({ a: "x", b: t, c: "y" }), make, SIZE, RUNS)).toBeNull();
   });
 
   it.each([
@@ -76,6 +79,6 @@ describe("søskenfelt vokser lineært", () => {
     ["mange rader med kort", (n: number) => Array.from({ length: n / 100 }, () => ["4111 1111 1111 1111", "11/29", "987"])],
     ["mange tekstfelt ved et kort", (n: number) => ({ number: "4111111111111111", rader: Array.from({ length: n / 40 }, () => ({ tekst: "utløper 11/29" })) })]
   ] as ReadonlyArray<[string, (n: number) => unknown]>)("strukturert: %s", (name, make) => {
-    expect(scalingFinding(name, (t) => scanStructuredForSecrets(JSON.parse(t)), (n) => JSON.stringify(make(n)), SIZE)).toBeNull();
+    expect(scalingFinding(name, (t) => scanStructuredForSecrets(JSON.parse(t)), (n) => JSON.stringify(make(n)), SIZE, RUNS)).toBeNull();
   });
 });

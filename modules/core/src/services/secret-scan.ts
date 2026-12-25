@@ -276,10 +276,10 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // WP-SECFIX14: nøkkelnavn med ledd etter KEY (se `NAMED_KEY`). Sist i listen, så de eldre typene beholder navnet når spennene slås sammen.
   { kind: "named_secret", additive: true, guard: /key/i, re: NAMED_KEY, group: 1, skip: noValue },
   { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 1, skip: noValue },
-  // WP-SECFIX14: en merket sikkerhetskode (CVV/CVC) er sensitiv også uten kortnummer ved siden av (kortnummernære felt for øvrig: `secret-scan-card-data.ts`).
-  // Magnetstripespor 1 (`B<nummer>^NAVN^utløp/data`): nummeret står limt til bokstaven, så kortreglene ser det ikke; hele sporet fjernes.
+  // WP-SECFIX14: magnetstripespor 1 (`B<nummer>^NAVN^utløp/data`): nummeret står limt til bokstaven, så hele sporet fjernes her.
   { kind: "card_data", additive: true, guard: /\^/, re: /(?<![A-Za-z0-9])(%?[Bb]\d{13,19}\^[^^\r\n]{2,26}\^\d{4,60})/dg, group: 1 },
-  { kind: "card_data", additive: true, guard: /cv[vc]/i, re: /(?:(?<![A-Za-z])[Cc][Vv][VvCc]|(?<=%5[Bb])[Cc][Vv][VvCc]|(?<=[a-z])C[Vv][VvCc])2?(?:[ _-]?(?:[Kk]ode|[Cc]ode|[Nn]ummer|[Nn]umber))?(?:%5[Dd]|\])?[ \t"'\\]{0,4}(?:(?:er|is)[ \t]{1,4}|[:=>]{1,2})?[ \t"'\\]{0,4}(\d{3,4})(?!\d|[.,]\d)/dg, group: 1 }
+  // En merket sikkerhetskode (CVV/CVC) er sensitiv også uten kortnummer ved siden av (kortnummernære felt for øvrig: `secret-scan-card-data.ts`).
+  { kind: "card_data", additive: true, guard: /cv[vc]/i, re: /(?:(?<![A-Za-z])[Cc][Vv][VvCc]|(?<=%5[Bb])[Cc][Vv][VvCc]|(?<=[a-z])C[Vv][VvCc])2?(?:[ ._-]{0,2}(?:[Kk]oden?|[Cc]ode|[Nn]ummer(?:et)?|[Nn]umber|[Tt]all(?:et)?|[Nn]r\.?))?(?:[ ]{0,3}\([^()\r\n]{0,30}\))?(?:[ ]+(?:din|ditt|mitt|min))?(?:[ ]+(?:for|på|of|on|til)(?:[ ]+(?:the|your|my|this))?[ ]+(?:card|kort(?:et)?))?(?:%5[Dd]|\])?[ \t"'\\)\]]{0,4}(?:(?:er|is)[ \t]{1,4}|[:=>]{1,2})?[ \t"'\\]{0,4}(\d{3,4})(?!\d|[.,]\d)/dg, group: 1 }
 ];
 
 /** Tegnene som avslutter verdien i `spoken_code` (se `codeValueEnd`). */

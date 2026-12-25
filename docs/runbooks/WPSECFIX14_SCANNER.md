@@ -10,7 +10,7 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 |---|---|---|
 | Kortnummer med andre tall ved siden av (sikkerhetskode, utløp, korte tall foran) | eget deteksjonspass fra hvert sifferløp; selve nummeret redigeres | `wpsecfix14-card-context.test.ts` |
 | Kortnummer med uvanlig gruppering, også etter navn, PIN, `Authorization` og nøstede navn | grupper på minst fire sifre regnes som kort | samme |
-| Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | redigeres med egen funntype `card_data`: feltene rett etter nummeret, merkede felt og skrått utløp i et vindu rundt kortet, utløps- og kodefelt etter feltnavn i strukturerte verdier, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
+| Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | redigeres med egen funntype `card_data`: feltene rett etter nummeret, merkede felt (norske og engelske navn, også bestemt form og vanlige omskrivninger) og skrått utløp i et vindu rundt kortet, utløps- og kodefelt etter feltnavn i strukturerte verdier, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
 | Kortnummer lagret som tall i et kortfelt | redigeres som kortnummer | samme |
 | Nøkkelnavn med ledd etter KEY og miljøvariabler på formen `…_KEY_<ledd>` | tilleggsregler for fritekst, JSON og strukturerte felt | `wpsecfix14-key-names.test.ts` |
 | Strukturerte nøkkelnavn med ledd for miljø, kopi eller versjon bak et hemmelighetsord | samme klasse som uten leddet | `wpsecfix14-key-tails.test.ts` |
