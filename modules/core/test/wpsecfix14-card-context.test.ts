@@ -566,3 +566,32 @@ describe("vanlige tall er uendret", () => {
     }
   });
 });
+
+describe("kort og kortdata i loggtekst", () => {
+  const CODE = "987";
+  const EXPIRY = ["11", "34"].join(" ");
+  const wide = (value: string): string => value.replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)));
+  const gone = (text: string): void => {
+    const out = redactLogText(text);
+    for (const group of VISA.split(" ")) for (const part of [group, wide(group)]) expect(out, text).not.toContain(part);
+    for (const part of [CODE, EXPIRY]) expect(out, text).not.toContain(part);
+  };
+
+  it.each(["password: ", "token: ", "API_KEY: ", "API_KEY=", "Bearer "])("tilfelle %#: kort, utløp og kode redigeres", (before) => {
+    gone(`${before}${VISA} ${EXPIRY} ${CODE}`);
+    gone(`${before}${wide(VISA)} ${CODE}`);
+  });
+
+  it("utløp og kode på neste linje redigeres", () => {
+    gone(`Authorization: ${VISA}\n${EXPIRY} ${CODE}`);
+  });
+
+  it("utløp og kode etter andre tall redigeres", () => {
+    gone(`password: ${VISA} ${[3016, 3017, 3018, 3019].join(" ")} ${EXPIRY} ${CODE}`);
+  });
+
+  it("markørene følger typen", () => {
+    expect(redactLogText(`password: ${VISA} 12/27 ${CODE}`)).toBe("password: [REDACTED] [REDACTED:card_number] [REDACTED:card_data]");
+    expect(redactLogText(`Authorization: ${VISA}\n12/27 ${CODE}`)).toBe("Authorization: [REDACTED]\n[REDACTED:card_data]");
+  });
+});

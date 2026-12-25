@@ -1101,7 +1101,7 @@ export function clipRedacted(text: string, max: number): string {
 /**
  * WP-SEC2 (K7d): ÉN felles loggredaksjon for driftstekst (`incidents/redact.ts` og `tool-gateway/docker-transport.ts` hadde hver sin kopi av disse mønstrene). De lokale formene (`Bearer <hva som helst>`, hele
  * `Authorization:`-linjen, `NAVN=verdi` der navnet har TOKEN/KEY/SECRET/PASSWORD/PASSWD/CREDENTIAL) er bevart, og resultatet går alltid gjennom sentralen til slutt - så redaksjonen er aldri svakere enn `scanForSecrets`.
- * Navneprefikset/-suffikset er BEGRENSET (`{0,64}`, som i sentralen): uten tak er `[A-Z0-9_]*` + nøkkelord kvadratisk på lange løper.
+ * Navneprefikset/-suffikset er BEGRENSET (`{0,64}`, som i sentralen): uten tak er `[A-Z0-9_]*` + nøkkelord kvadratisk på lange løper. Mønstrene må ikke skille mellom sifre (se `cardRemains`).
  */
 const LOG_LOCAL_PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string; /** Billig forhåndssjekk: mønsteret kan ikke treffe uten dette (hopper over det dyre mønsteret på tekst som ikke har noe å redigere). */ guard: RegExp }> = [
   { re: /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replacement: "Bearer [REDACTED]", guard: /bearer/i },
@@ -1113,10 +1113,50 @@ const LOG_LOCAL_PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string; /** B
   { re: /((?:[A-Z0-9_]{0,64}(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]{0,64})\s*[:=]\s*)(\S+)/gi, replacement: "$1[REDACTED]", guard: /[:=]/ }
 ];
 
-export function redactLogText(text: string): string {
+function applyLogPatterns(text: string): string {
   let result = text;
   for (const { re, replacement, guard } of LOG_LOCAL_PATTERNS) if (guard.test(result)) result = result.replace(re, replacement);
-  return scanForSecrets(result).text;
+  return result;
+}
+
+/** Tegn fra det private området, ett per type, brukt i kopien i `cardRemains`. */
+const PRIVATE_USE = 0xe000;
+
+/**
+ * Det som står igjen i `local` (etter de lokale mønstrene) av kortene og kortdataene `cards` i originalen `text`. Mønstrene skiller ikke mellom sifre, så brukt på en kopi der hvert slikt siffer er byttet med et annet, gir de en like lang
+ * tekst som bare skiller seg fra `local` i tegnene som står igjen. Andre tegn utenfor ASCII (brede sifre o.l.) byttes med tegn fra det private området.
+ */
+function cardRemains(text: string, local: string, cards: readonly SecretSpan[]): SecretSpan[] {
+  // Uten kort spares et ekstra pass av de lokale mønstrene.
+  if (cards.length === 0) return [];
+  let marked = "";
+  let at = 0;
+  for (const { start, end, kind } of mergeSecretSpans(cards)) {
+    const step = kind === "card_number" ? 1 : 2;
+    marked += text.slice(at, start) + text.slice(start, end).replace(/[0-9]|[^ -~\s]/g, (c) => (c >= "0" && c <= "9" ? String((Number(c) + step) % 10) : String.fromCharCode(PRIVATE_USE + step)));
+    at = end;
+  }
+  const other = applyLogPatterns(marked + text.slice(at));
+  const out: SecretSpan[] = [];
+  for (let i = 0; i < local.length; i += 1) {
+    const code = other.charCodeAt(i);
+    if (code === local.charCodeAt(i)) continue;
+    const step = code > PRIVATE_USE ? code - PRIVATE_USE : (code - local.charCodeAt(i) + 10) % 10;
+    const kind = step === 1 ? "card_number" : "card_data";
+    const last = out[out.length - 1];
+    // Grupper i samme nummer slås sammen til ett spenn.
+    if (last !== undefined && last.kind === kind && /^[ ./-]{0,3}$/.test(local.slice(last.end, i))) last.end = i + 1;
+    else out.push({ start: i, end: i + 1, kind, order: step === 1 ? (KIND_ORDER.get("card_number") as number) : ADDITIVE_ORDER });
+  }
+  return out;
+}
+
+/** Kort og kortdata bestemmes av originalteksten: det som står igjen av dem etter de lokale mønstrene, redigeres sammen med sentralens funn. */
+export function redactLogText(text: string): string {
+  const local = applyLogPatterns(text);
+  if (local === text) return scanForSecrets(text).text;
+  const cards = scanSecretSpans(text).filter((span) => span.kind === "card_number" || span.kind === "card_data");
+  return applySecretSpans(local, [...scanSecretSpans(local), ...cardRemains(text, local, cards)]).text;
 }
 
 // eslint-disable-next-line no-control-regex -- kontrolltegn i en loggmelding er nettopp det som skal bort

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { isCardNumber, scanForSecrets } from "../src/services/secret-scan.ts";
+import { isCardNumber, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
 import { repeatedTo, scalingFinding } from "./support/scaling.ts";
 
 /**
@@ -79,6 +79,18 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
 describe("skanningen vokser lineært for de nye formene", () => {
   it.each(TEXTS)("%s", (name, make, size) => {
     expect(scalingFinding(name, (t) => scanForSecrets(t), make, size ?? SIZE, RUNS)).toBeNull();
+  });
+});
+
+describe("loggredaksjonen vokser lineært", () => {
+  const card = "4111 1111 1111 1111";
+  const wide = card.replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)));
+  it.each([
+    ["mange kort etter navn", (n: number) => repeatedTo(`password: ${card} 987 `, n)],
+    ["mange kort med brede sifre etter navn", (n: number) => repeatedTo(`token: ${wide} 987 `, n)],
+    ["ett navn foran overlappende kort", (n: number) => `token: ${repeatedTo(`${PERIOD} `, n)}`]
+  ] as ReadonlyArray<[string, (n: number) => string]>)("%s", (name, make) => {
+    expect(scalingFinding(name, (t) => redactLogText(t), make, SIZE, RUNS)).toBeNull();
   });
 });
 
