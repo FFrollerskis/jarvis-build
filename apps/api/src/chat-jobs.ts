@@ -327,13 +327,30 @@ export class ChatJobs {
         continue;
       }
       if (this.options.notify) {
-        await this.options.notify(clipUtf16Safe(text, 900)).catch((error: unknown) =>
+        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En begrenset jobb (opphav, resultat eller tekst) varsles derfor uten innhold; leveringen ligger i chatten.
+        const notice = isRestrictedDelivery(row) ? restrictedDeliveryNotice(row.status, sessionId !== undefined) : clipUtf16Safe(text, 900);
+        await this.options.notify(notice).catch((error: unknown) =>
           this.options.log?.({ msg: "chat_job_notify_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) })
         );
       }
     }
     return delivered;
   }
+}
+
+/** WP-SECFIX13: startet fra en låst tur, merket begrenset av executive, eller tittel/resultat/feil som klassifiseres `SECRET_RESTRICTED` (samme klassifisering som chatten). */
+function isRestrictedDelivery(row: JobRow): boolean {
+  // Opphav og resultatmerke leses med samme regel som visningen (`present`), så det finnes bare ett sted å endre den.
+  if (present(row, { markRestricted: true }).restricted === true) return true;
+  const texts = [row.goal, typeof row.result?.text === "string" ? row.result.text : "", row.last_error ?? ""];
+  return classifyContentSensitivity({ texts }).sensitivity === "SECRET_RESTRICTED";
+}
+
+/** WP-SECFIX13: varselet for en begrenset jobb bærer bare utfallet - verken tittel, resultat eller feil. */
+function restrictedDeliveryNotice(status: DelegatedJobView["status"], inChat: boolean): string {
+  const outcome = status === "completed" ? "er ferdig" : status === "cancelled" ? "ble avbrutt" : "feilet";
+  if (!inChat) return `En bakgrunnsjobb ${outcome}. Se jobbstatus i Jarvis.`;
+  return `En bakgrunnsjobb ${outcome}. ${status === "completed" ? "Resultatet" : "Detaljene"} ligger i chatten.`;
 }
 
 /** Deterministisk norsk leveringstekst. Resultatet er DATA fra jobben (kan stamme fra ubetrodd innhold) - aldri instruks. */
