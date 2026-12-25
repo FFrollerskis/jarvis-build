@@ -109,6 +109,10 @@ const BASELINE_REASON: Record<string, string> = {
   // (skannet for hemmeligheter). `created_by` bærer `person:<id>`/`system:<kilde>` i klartekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) -
   // dette er en oppføring i GJELDSREGISTERET, ikke en løsning: policyhistorikken er revisjonsbevis for hvilken policy som ga lov, og sletting er en eierbeslutning sammen med `audit_events`.
   authority_policies: "APPEND_ONLY_EVIDENCE",
+  // WP-MC10 (HF3 MC-10 del a, migrasjon 178): org-budsjettene er versjonerte, uforanderlige rader (append-only trigger, også for admin) i et lukket format (tall, valutakode, leverandør, hovedkonto, periode, status; aldri personinnhold). `created_by`
+  // bærer `person:<id>`/`system:<kilde>` i klartekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) - dette er en oppføring i GJELDSREGISTERET, ikke en
+  // løsning: historikken er revisjonsbevis for hvilket tak som gjaldt da en betaling ble nektet, og sletting er en eierbeslutning sammen med `audit_events`.
+  finance_budgets: "APPEND_ONLY_EVIDENCE",
   // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168; DORMANT bak JARVIS_MC_COMPANY_LOCK / JARVIS_MC_RECOVERY): lock-policyene er versjonerte, uforanderlige rader (append-only trigger, også for admin; runtime har kun SELECT) i et lukket format; prompt-ledgeren er append-only
   // (kun faste koder, godkjenner-id, verktøy/handling og en SHA-256 av parametrene, aldri innhold); gjenopprettingsforespørslene og varslene er en tilstandsmaskin uten sletting (DELETE/TRUNCATE avvises av trigger, også for admin), og godkjenningene
   // og suksesjonsfullmaktene er uforanderlige rader. PRESIS: ingen av tabellene er dekket av en erasure-plan eller slettes av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; person-id-er og `person:<id>`-referanser står i klartekst) -
