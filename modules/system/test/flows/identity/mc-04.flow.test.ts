@@ -208,6 +208,8 @@ describe(`${flow.id} authority v2: signert godkjenning gjennom ekte api-prosess,
       amount: 12_500,
       currency: "NOK",
       target: binding.expected_recipient,
+      distinct_device_required: false,
+      max_ttl_ms: 300_000,
       reason: "approval_required"
     });
     expect(posts()).toBe(1);
@@ -314,7 +316,7 @@ describe(`${flow.id} authority v2: signert godkjenning gjennom ekte api-prosess,
     const towardsB = signApproval({
       contract_version: 2, ...LISTED, parameters_hash: hashApprovalParameters(parameters),
       request_digest: requestDigest({ ...LISTED, parameters, tenant_id: owner.tenantId, person_id: owner.personId }),
-      tenant_id: owner.tenantId, person_id: owner.personId, policy_version: 2, amount: null, currency: null, target: tenantB.tenantId, reason: "approval_required"
+      tenant_id: owner.tenantId, person_id: owner.personId, policy_version: 2, amount: null, currency: null, target: tenantB.tenantId, distinct_device_required: false, max_ttl_ms: 300_000, reason: "approval_required"
     });
     for (const extra of [{}, { approval: towardsB }]) {
       const res = await call("enforce", extra);

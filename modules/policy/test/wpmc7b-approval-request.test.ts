@@ -2,17 +2,20 @@ import { sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   APPROVAL_V2_CONTRACT_VERSION,
+  APPROVAL_V2_MAX_TTL_MS,
+  OWNER_DEFAULT_POLICY,
   approvalV2SigningBytes,
   hashApprovalParameters,
   requestDigest,
   type ApprovalRequestV2,
   type ApprovalV2Payload,
+  type AuthorityPolicy,
   type JsonValue,
   type SignedApprovalV2,
   type ToolCall
 } from "@jarvis/contracts";
 import { type AuthorizationRequest, type AuthorizationResult, type PolicyGateway } from "../src/index.ts";
-import { ACTORS, NOW, PAYMENT, RECIPIENT, TENANT_B, makeWorld, paymentParams, type Actor, type World } from "./support/mc7-harness.ts";
+import { ACTORS, NOW, PAYMENT, POLICY_B, POLICY_B_NEXT, RECIPIENT, TENANT_A, TENANT_B, derivePolicy, makeWorld, paymentParams, policyRecord, type Actor, type World } from "./support/mc7-harness.ts";
 
 /**
  * WP-MC7b: når (og kun når) en v2-godkjenning mangler i `enforce`, får kalleren tilbake DET SOM SKAL SIGNERES (`approval_request`), beregnet av serveren. Signatøren trenger ingenting annet enn denne gjenstanden (ikke parametrene) og sin egen enhet.
@@ -26,7 +29,7 @@ const TRANSFER_TO_B = tc("finance", "transfer_between_entities", "D", { target_t
 const req = (world: World, actor: Actor, toolCall: ToolCall, extra: Partial<AuthorizationRequest> = {}): AuthorizationRequest => ({ identity: world.identity(actor), toolCall, ...extra });
 
 /** Klient-siden: bygger v2-nyttelasten KUN av `approval_request` (+ egen enhet, nonce og tid) og signerer med enhetens nøkkel. */
-function signFromRequest(world: World, approver: Actor, request: ApprovalRequestV2, nonce: string): SignedApprovalV2 {
+function signFromRequest(world: World, approver: Actor, request: ApprovalRequestV2, nonce: string, ttlMs = 60_000): SignedApprovalV2 {
   const payload: ApprovalV2Payload = {
     contract_version: APPROVAL_V2_CONTRACT_VERSION,
     tool_id: request.tool_id,
@@ -43,7 +46,7 @@ function signFromRequest(world: World, approver: Actor, request: ApprovalRequest
     target: request.target,
     second_device_evidence: null,
     issued_at: NOW.toISOString(),
-    expires_at: new Date(NOW.getTime() + 60_000).toISOString(),
+    expires_at: new Date(NOW.getTime() + ttlMs).toISOString(),
     nonce
   };
   return { ...payload, signature: sign(null, approvalV2SigningBytes(payload), world.keyFor(approver).privateKey).toString("base64") };
@@ -56,7 +59,7 @@ async function missing(gateway: PolicyGateway, request: AuthorizationRequest): P
 }
 
 describe("approval_request når en v2-godkjenning mangler (enforce)", () => {
-  it("klasse D pengehandling: nøyaktig de serverberegnede feltene, og ingen policy-, rolle- eller TTL-detaljer", async () => {
+  it("klasse D pengehandling: nøyaktig de serverberegnede feltene, og ingen roller eller grenser", async () => {
     const world = makeWorld();
     const result = await missing(world.policyGateway("enforce"), req(world, ACTORS.bOwner, PAY));
     expect(result.approval_request).toEqual({
@@ -71,8 +74,49 @@ describe("approval_request når en v2-godkjenning mangler (enforce)", () => {
       amount: 12_500,
       currency: "NOK",
       target: RECIPIENT,
+      distinct_device_required: false,
+      max_ttl_ms: APPROVAL_V2_MAX_TTL_MS,
       reason: "approval_required"
     });
+  });
+
+  it("klasse D uten beløp eller mål: bindingen er null (aldri tom streng eller 0), og en godkjenning signert KUN av `approval_request` tillates", async () => {
+    const world = makeWorld();
+    const gateway = world.policyGateway("enforce");
+    const door = tc("home-assistant", "unlock_front_door", "D", { door: "front" });
+    const request = (await missing(gateway, req(world, ACTORS.bOwner, door))).approval_request as ApprovalRequestV2;
+    expect([request.amount, request.currency, request.target]).toEqual([null, null, null]);
+    const approval = signFromRequest(world, ACTORS.bOwner, request, "nonce-mc7b-0000000000002");
+    expect(await gateway.authorize(req(world, ACTORS.bOwner, door, { approval }))).toMatchObject({ decision: "ALLOW" });
+  });
+
+  it("`distinct_device_required` er det verifikatoren krever: alltid-regelen, en truffet beløpsterskel eller PC-1 (ellers false)", async () => {
+    const need = async (actor: Actor, call: ToolCall, patchB: (draft: AuthorityPolicy) => void, patchA?: (draft: AuthorityPolicy) => void): Promise<boolean | undefined> => {
+      const world = makeWorld({ policyB: derivePolicy(POLICY_B, patchB) });
+      if (patchA !== undefined) world.facts.setPolicy(policyRecord(derivePolicy(OWNER_DEFAULT_POLICY, patchA), 1, TENANT_A));
+      return (await missing(world.policyGateway("enforce"), req(world, actor, call))).approval_request?.distinct_device_required;
+    };
+    const threshold = (at: number) => (draft: AuthorityPolicy): void => {
+      draft.thresholds = [{ currency: "NOK", at_least_minor: at, approver_roles: ["owner", "finance"], require_distinct_device: true }];
+    };
+    const crossEntity = (draft: AuthorityPolicy): void => { draft.cross_entity.require_distinct_device = true; };
+    expect(await need(ACTORS.bOwner, PAY, () => undefined)).toBe(false);
+    expect(await need(ACTORS.bOwner, PAY, (draft) => { draft.approval.distinct_device_always = true; })).toBe(true);
+    expect(await need(ACTORS.bOwner, PAY, threshold(12_500))).toBe(true);
+    expect(await need(ACTORS.bOwner, PAY, threshold(12_501))).toBe(false);
+    expect(await need(ACTORS.bOwner, PAY, crossEntity)).toBe(false);
+    expect(await need(ACTORS.aOwner, TRANSFER_TO_B, () => undefined, crossEntity)).toBe(true);
+  });
+
+  it("`max_ttl_ms` er det verifikatoren håndhever: en signatur med akkurat den levetiden tillates, 1 ms mer nektes", async () => {
+    const world = makeWorld({ policyB: POLICY_B_NEXT });
+    const gateway = world.policyGateway("enforce");
+    const request = (await missing(gateway, req(world, ACTORS.bOwner, PAY))).approval_request as ApprovalRequestV2;
+    expect(request.max_ttl_ms).toBe(120_000);
+    const tooLong = signFromRequest(world, ACTORS.bFin, request, "nonce-mc7b-0000000000003", request.max_ttl_ms + 1);
+    expect(await gateway.authorize(req(world, ACTORS.bOwner, PAY, { approval: tooLong }))).toMatchObject({ decision: "DENY", reason: "approval_invalid" });
+    const exact = signFromRequest(world, ACTORS.bFin, request, "nonce-mc7b-0000000000004", request.max_ttl_ms);
+    expect(await gateway.authorize(req(world, ACTORS.bOwner, PAY, { approval: exact }))).toMatchObject({ decision: "ALLOW" });
   });
 
   it("signatøren kan signere av `approval_request` ALENE, og den signerte godkjenningen tillates én gang", async () => {

@@ -16,6 +16,7 @@ import {
 import { verifyApproval } from "./approval-verifier.ts";
 import { resolveAuthorityMode, type AuthorityConfig, type AuthorityMode, type OwnerControls } from "./authority.ts";
 import { clientSafeStoredReason, type ApprovalV2Context, type AuthorityV2Gate } from "./authority-v2/gate.ts";
+import { approvalRequirements } from "./authority-v2/resolver.ts";
 import type { DeviceRegistry } from "./device-registry.ts";
 import type { InfraExecutionGate } from "./infra-execution-gate.ts";
 import { KillSwitch } from "./kill-switch.ts";
@@ -551,6 +552,7 @@ function approvalRequestFor(
     amount: binding?.amount ?? null,
     currency: binding?.currency ?? null,
     target: binding?.target ?? null,
+    ...approvalRequirements(context.policy, binding, context.decision.pc1),
     reason
   };
 }
