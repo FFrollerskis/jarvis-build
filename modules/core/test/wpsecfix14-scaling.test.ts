@@ -4,7 +4,7 @@ import { scanForSecrets } from "../src/services/secret-scan.ts";
 import { repeatedTo, scalingFinding } from "./support/scaling.ts";
 
 /**
- * WP-SECFIX14: skanneren kjøres på fritekst utenfra, så de nye reglene (kortsøk fra hvert sifferløp, navn med ledd etter KEY, nøkkeloverskrifter med mellomrom) må vokse lineært. CPU-tid måles ved 100 000 og 200 000 tegn
+ * WP-SECFIX14: skanneren kjøres på fritekst utenfra, så de nye reglene (kortsøk fra hvert sifferløp, navn med ledd etter KEY, nøkkeloverskrifter med mellomrom) må vokse lineært. CPU-tid måles ved 100 000 og 400 000 tegn
  * (se `support/scaling.ts`).
  */
 const SIZE = 100_000;
@@ -50,7 +50,7 @@ const TEXTS: ReadonlyArray<[string, (n: number) => string, number?]> = [
   ["kort og lange blanke etter merkelapp", (n) => `4111111111111111 ${repeatedTo(`utløper${" ".repeat(40)}`, n)}`],
   ["kort og skråstreker", (n) => `4111111111111111 ${repeatedTo("1/27 ", n)}`],
   ["poster med kort og felt", (n) => repeatedTo("4111111111111111,7,27,987,", n)],
-  // Målt ved 200 000 -> 400 000 tegn: ved 100 000 ligger forholdet nær grensen (minnehåndtering ved to pass), selv om veksten er lineær opp til 800 000.
+  // Målt ved 200 000 -> 800 000 tegn: forholdet ved de minste størrelsene påvirkes av minnehåndteringen ved to pass, selv om veksten er lineær.
   ["usynlige tegn mellom kort og tall", (n) => repeatedTo(`4111111111111111${String.fromCodePoint(0x2060)} 987 `, n), 2 * SIZE],
   ["kort og lange rekker usynlige tegn", (n) => `4111111111111111 ${repeatedTo(`123${String.fromCodePoint(0x2060).repeat(190)}`, n)}`],
   ["magnetstripespor uten slutt", (n) => repeatedTo("B4111111111111111^NAVN^", n)],
