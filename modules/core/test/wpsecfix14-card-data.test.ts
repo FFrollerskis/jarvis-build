@@ -404,6 +404,30 @@ describe("strukturerte felt med kortnummer", () => {
     for (const [key, value] of Object.entries(input)) if (key !== "number") expect(out[key], key).toEqual(value);
   });
 
+  it.each([
+    { card_number: SOLID, details: { month: Number(MM), year: 2000 + Number(YY), code: CVV } },
+    { card_number: VISA, card: { month: MM, year: YY, code: Number(CVV) } },
+    { card_number: Number(SOLID), details: { month: Number(MM), year: 2000 + Number(YY), code: CVV } },
+    { kortnummer: SOLID, kortdetaljer: { exp_month: MM, exp_year: YY, kode: CVV } },
+    { betaling: { card_number: SOLID, detaljer: { måned: MM, år: YY, kode: CVV } } }
+  ])("kortfelt i et underobjekt ved kortnummeret redigeres: %j", (input) => {
+    const out = json(input);
+    for (const part of [`:${MM},`, `:"${MM}"`, `20${YY}`, `"${YY}"`, CVV]) expect(out, out).not.toContain(part);
+  });
+
+  const RECORD = { month: Number(MM), year: 2000 + Number(YY), code: "200" };
+  it.each([
+    ["uten måned og år", { card_number: SOLID, details: { code: "200" } }, ["details"]],
+    ["uten år", { card_number: SOLID, details: { month: Number(MM), code: "200" } }, ["details"]],
+    ["ikke et kortfeltnavn", { card_number: SOLID, billing: RECORD }, ["billing"]],
+    ["ikke ved siden av kortet", { card_number: SOLID, order: { details: RECORD } }, ["order"]],
+    ["en kode utenfor kortverdiene", { card_number: SOLID, details: { month: 13, year: 2000 + Number(YY), code: "200" } }, ["details"]],
+    ["uten kort", { order_number: "A-1", details: RECORD }, ["details"]]
+  ] as ReadonlyArray<[string, Record<string, unknown>, readonly string[]]>)("andre underobjekter står: %s", (_name, input, keys) => {
+    const out = scanStructuredForSecrets(input).value as Record<string, unknown>;
+    for (const key of keys) expect(out[key], key).toEqual(input[key]);
+  });
+
   it("måned og år i et annet objekt enn kortnummeret står", () => {
     const order = { month: Number(MM), year: 2000 + Number(YY) };
     const out = scanStructuredForSecrets({ order, payment: { number: SOLID } }).value as Record<string, unknown>;
