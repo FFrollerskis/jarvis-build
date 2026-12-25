@@ -82,6 +82,12 @@ describe("EV-7 avhengighetsporten: enhver avhengighetsendring er E2", () => {
     expect(typo.proceed_to_owner).toBe(false);
     const git = evaluateDependencyChange(before, { ...before, dependencies: { ...before.dependencies, thing: "github:someone/thing" } });
     expect(git.flags).toContain("non_registry_source:thing");
+    // Alle skriptene som kjøres ved installasjon (også de sjeldnere og det eldre `prepublish`) krever eierens oppmerksomhet; et annet skript gjør det ikke.
+    for (const hookName of ["preinstall", "install", "postinstall", "prepare", "preprepare", "postprepare", "prepublish", "pnpm:devPreinstall"]) {
+      const v = evaluateDependencyChange(before, { ...before, scripts: { ...before.scripts, [hookName]: "node x.js" } });
+      expect([v.flags, v.needs_owner_review], hookName).toEqual([[`install_script_changed:${hookName}`], true]);
+    }
+    expect(evaluateDependencyChange(before, { ...before, scripts: { ...before.scripts, prepack: "node x.js", build: "node x.js" } }).flags).toEqual([]);
     const hook = evaluateDependencyChange(before, { ...before, scripts: { ...before.scripts, postinstall: "node x.js" } });
     expect(hook.flags).toContain("install_script_changed:postinstall");
     expect(hook.change_class).toBe("E2");

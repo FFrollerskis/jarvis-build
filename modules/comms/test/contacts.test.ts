@@ -297,8 +297,8 @@ describe("B: skriving - create/update (klasse C) og delete (klasse D)", () => {
     expect(r.ok && r.external_id).toBe("people/c51");
     expect(calls.map((c) => c.method)).toEqual(["GET", "DELETE", "GET"]);
     const replay = await act("contacts_delete", { resource_name: "people/c51" }, idem);
-    // Gatewayens eksisterende semantikk for `preflight_requires_target`: målet er borte, så en gjenspilling får `preflight_target_not_found` (aldri en ny sletting) - samme som comms.delete_message.
-    expect(replay).toEqual({ ok: false, status: "failed", reason: "preflight_target_not_found" });
+    // Målet er borte (handlingen slettet det), så ledgeren svarer med det lagrede utfallet (WP-SECFIX12 R3) - aldri en ny sletting.
+    expect(replay).toMatchObject({ ok: true, deduplicated: true });
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     calls = [];
     handler = () => jsonRes({ error: { code: 404, status: "NOT_FOUND" } }, 404);

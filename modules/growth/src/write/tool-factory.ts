@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { JsonValue } from "@jarvis/contracts";
 import {
-  OUTCOME_UNKNOWN_PREFIX, abortableSleep, adoptCallSignal, afterAcceptedMutation, type ToolDefinition, type ToolInvocationContext, type ToolTransport
+  OUTCOME_UNKNOWN_PREFIX, abortableSleep, adoptCallSignal, afterAcceptedMutation, withoutMutationEffect, type ToolDefinition, type ToolInvocationContext, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { authorizeGrowthTarget, type GrowthProvider, type GrowthWriteConfig } from "./config.ts";
 import { zRecord, type Params } from "./validators.ts";
@@ -167,7 +167,8 @@ export abstract class GrowthWriteTransportBase implements ToolTransport {
     if (op.risk === "A") return { data: await this.withKillSwitch(await this.readState(action, p, auth), tenantId) };
 
     const stateAction = op.stateAction as string;
-    const before = await this.withKillSwitch(await this.readState(stateAction, p, auth), tenantId);
+    // WP-SECFIX12: forlesingen merkes - ingenting er skrevet ennå, så en 5xx eller brutt forbindelse her er ikke et ukjent utfall.
+    const before = await this.withKillSwitch(await withoutMutationEffect(() => this.readState(stateAction, p, auth)), tenantId);
     if (before === null || (op.targetCheck && !op.targetCheck(before, p))) throw new Error(`${this.label}_target_not_found`);
     // SAMME validator som gatewayens preflight - kjøres på ferske data rett før mutasjonen (forsvar i dybden; transporten kan også nås uten gatewayen i skript).
     const invalid = composeValidator(op)(before, p);

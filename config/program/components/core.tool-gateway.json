@@ -19,8 +19,8 @@
     "files": [
       "modules/tool-gateway/src/index.ts"
     ],
-    "fingerprint": "sha256:0699123a96c412e49bcd6bfb832fe7247e141a39972dd6db729bd723105c025f",
-    "changed_at": "2026-12-17T14:11:12.300Z"
+    "fingerprint": "sha256:bd75ff4883f466983643aedd8821fb8b76b841bae911525573f9ea8bab2d1523",
+    "changed_at": "2026-12-24T11:36:49.267Z"
   },
   "code_paths": [
     "modules/tool-gateway"

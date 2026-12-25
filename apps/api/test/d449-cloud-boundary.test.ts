@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import type { JobContract } from "@jarvis/contracts";
 import { MemoryTraceSink, ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
-import type { ModelProviderAdapter, ModelRequest, ModelResult, ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
+import { ProviderError, type ModelProviderAdapter, type ModelRequest, type ModelResult, type ToolCallRequest, type ToolResultMessage } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import type { MeshToolMapping } from "@jarvis/tool-gateway";
 import { executiveHandler } from "../src/executive.ts";
@@ -114,5 +114,41 @@ describe("D-449: det skymodellens adapter faktisk mottar (ekte ModelGateway + ve
     await handler(noFlag, ctx);
     expect(cloud.requests.length).toBe(0);
     expect(local.requests.length).toBe(2);
+  });
+
+  /** En innsendt jobb (`POST /tasks/submit`): ingen betalingsnekt og ingen chat-markører, så ruteren kan velge en skymodell. */
+  const submitted = { ...task, contract: { ...task.contract, input: { data: { prompt: "oppsummer hva du vet om hobbyene mine", purpose: "BACKGROUND", sensitivity: "PRIVATE", tools: true }, trust_level: "internal", provenance: "api" } } } as unknown as ClaimedTask;
+
+  it("innsendt jobb som en skymodell betjener: special-/relasjonstreffet holdes tilbake også uten skyruten, og jobben får merknaden", async () => {
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const cloud = scripted("anthropic", "claude-sonnet-5-5");
+    const gateway = new ModelGateway({ pool: fakePool(), trace: new MemoryTraceSink(), providers: [cloud] });
+    const handler = executiveHandler({ gateway, tools: { all: TOOLS, executorFor: () => executor } });
+    const result = await handler(submitted, ctx);
+    expect(result["provider"]).toBe("anthropic");
+    expect(cloud.requests.length).toBe(2);
+    expect(seenByProvider(cloud)).toContain("Liker å gå på ski");
+    expect(seenByProvider(cloud)).not.toContain(SECRET);
+    expect(String(result["text"]).startsWith("(Deler av minnesøket ble holdt tilbake fra skymodellen")).toBe(true);
+  });
+
+  it("innsendt jobb der den lokale modellen tok første runde: løkken blir lokal, så skyen aldri får det uskjermede resultatet", async () => {
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const cloud = scripted("anthropic", "claude-sonnet-5-5");
+    const local = scripted("local_llm", "llama3.1:8b");
+    const first = local.complete.bind(local);
+    let rounds = 0;
+    (local as { complete: ModelProviderAdapter["complete"] }).complete = async (...args) => {
+      if (++rounds > 1) throw new ProviderError("local_llm", "timeout", "lokal modell svarer ikke");
+      return first(...args);
+    };
+    const gateway = new ModelGateway({ pool: fakePool(), trace: new MemoryTraceSink(), providers: [local, cloud] });
+    const handler = executiveHandler({ gateway, tools: { all: TOOLS, executorFor: () => executor } });
+    await handler(submitted, ctx).catch(() => undefined);
+    errorSpy.mockRestore();
+    expect(rounds).toBeGreaterThan(1);
+    expect(seenByProvider(cloud)).not.toContain(SECRET);
+    expect(cloud.requests.length).toBe(0);
   });
 });

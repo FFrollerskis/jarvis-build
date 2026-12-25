@@ -385,11 +385,11 @@
       "id": "core:MessageStore.history",
       "kind": "context",
       "file": "modules/core/src/services/message-store.ts",
-      "symbols": ["MessageStore.history"],
+      "symbols": ["MessageStore.history", "MessageStore.historyAcrossResets", "MessageStore.lastContextReset"],
       "guard_entries": [],
       "scope": ["tenant"],
       "status": "PARTIAL",
-      "reason": "RLS_ONLY: spoerringen leser paa sesjons-id uten tenant-betingelse, og raden bærer ingen tenant-kolonne. SQL-teksten og spoerringsrekkefoelgen er pinnet som flagg-AV-paritet mot main (modules/core/test/wpn1-message-store-sql.test.ts), et grunnlag som ikke skal oppdateres i dette arbeidspakke-omfanget. Hullet er festet av en TRIPWIRE-test (mc8b-context-retrieval-isolation.test.ts).",
+      "reason": "RLS_ONLY: spoerringene leser paa sesjons-id (historikk uten tenant-betingelse, og radene bærer ingen tenant-kolonne). `lastContextReset` (WP-SECFIX5b) har i tillegg eksplisitt tenant-filter og gir kun et tidspunkt. SQL-teksten er pinnet (modules/core/test/wpn1-message-store-sql.test.ts). Hullet er festet av en TRIPWIRE-test (mc8b-context-retrieval-isolation.test.ts).",
       "followup": "Oppdater det pinnede grunnlaget (eierbeslutning) og koble RetrievalGuard med tenant_id i SELECT; snu TRIPWIRE-testen.",
       "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
     },
@@ -561,7 +561,7 @@
     {
       "file": "modules/memory/src/retention-sweep.ts",
       "reason_code": "SWEEP_MAINTENANCE",
-      "justification": "Retensjonskandidater for sletting (id-er), brukt av sveipet selv.",
+      "justification": "Retensjonskandidater for sletting (id-er), brukt av sveipet selv; teksten leses kun for aa holde special-rader utenfor, og returneres ikke.",
       "symbols": ["findEpisodicCandidates"]
     },
     {

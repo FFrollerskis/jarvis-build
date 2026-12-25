@@ -62,13 +62,39 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
     }
   });
 
-  it("history(): SQL-teksten er ENESTE avvik fra main (kolonnene restricted, tainted, taint_sources og spoken er med) - dokumentert forskjell som krever migrasjon 140 og 304 (WP-SECFIX5); WHERE/ORDER BY/LIMIT er uendret", async () => {
+  const sel = (l: Array<{ text: string }>): string => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
+
+  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources, spoken og context_reset (migrasjon 140, 304 og 314); WHERE, ORDER BY/LIMIT og parametrene er uendret (grensen kuttes i koden, ingen delspørring)", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20);
     await new MainMessageStore(b.pool).history(identity, 20);
-    const sel = (l: Array<{ text: string }>) => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken FROM"));
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
     expect(a.log.map((l) => l.params)).toEqual(b.log.map((l) => l.params)); // parametrene er like
+  });
+
+  it("history(): radene kommer nyeste først og kuttes ved den første grensen; kolonnen context_reset lekker ikke ut", async () => {
+    const rows = [
+      { message_id: "m4", role: "user", content: "nyest", created_at: "4", context_reset: false },
+      { message_id: "m3", role: "assistant", content: "kvittering", created_at: "3", context_reset: false },
+      { message_id: "m2", role: "user", content: "ny samtale", created_at: "2", context_reset: true },
+      { message_id: "m1", role: "user", content: "gammel", created_at: "1", context_reset: false }
+    ];
+    const client = { query: async (text: string) => ({ rows: text.startsWith("SELECT message_id") ? rows.map((r) => ({ ...r })) : [], rowCount: 0 }), release: () => undefined };
+    const out = await new MessageStore({ connect: async () => client } as unknown as pg.Pool).history(identity, 20);
+    expect(out.map((r) => r.content)).toEqual(["kvittering", "nyest"]);
+    expect(out.every((r) => !("context_reset" in r))).toBe(true);
+  });
+
+  it("history({ acrossReset: true }) (kun låser): samme lesing med dobbelt vindu; kommandoradene og kvitteringene fjernes i koden", async () => {
+    const a = recorder();
+    const b = recorder();
+    await new MessageStore(a.pool).history(identity, 20, { acrossReset: true });
+    await new MainMessageStore(b.pool).history(identity, 20);
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
+    expect(a.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 40]);
+    const c = recorder();
+    await new MessageStore(c.pool).history(identity, 20, { acrossReset: false });
+    expect(c.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 20]);
   });
 });

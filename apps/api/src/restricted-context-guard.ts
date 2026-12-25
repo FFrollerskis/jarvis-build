@@ -107,7 +107,9 @@ export const FAST_INTENT_RESTRICTED: Readonly<Record<FastIntent["kind"], boolean
   create_task: false,
   cancel_task: false,
   help: false,
-  home_light: false
+  home_light: false,
+  // WP-SECFIX5b: «ny samtale» bærer ingen data (svaret er en fast setning); låsen fra tidligere rader løftes ikke av den.
+  new_conversation: false
 };
 
 /**

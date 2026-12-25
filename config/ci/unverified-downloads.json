@@ -1,0 +1,46 @@
+{
+  "schema": "ci-unverified-downloads/v1",
+  "comment": "WP-OPS2b (B5): nedlastinger i Dockerfiler som IKKE verifiseres med sha256sum -c. Ratchetten krymper bare (ops/ci/lib/downloads.mjs, ops/ci/test/downloads.test.mjs): en ny uverifisert kilde feiler, og en oppføring som ikke lenger finnes feiler som foreldet. Alt her er PARTIAL: ingen sjekksum publisert av oppstrøms selv er funnet og lest. En selvberegnet sjekksum er en pinning, ikke en verifisering.",
+  "entries": [
+    {
+      "file": "infra/local/voice-gateway.Dockerfile",
+      "kind": "download",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+      "pinned_by": "ingen: grenen main flyter",
+      "status": "PARTIAL",
+      "reason": "Talegjenkjenningsmodellen (ca. 466 MB) hentes fra en flytende gren uten sjekksum. Ingen oppstrøms-publisert sjekksum er funnet; å pinne til en revisjon og verifisere mot en sjekksum fra modellens eier er en egen, nettverksavhengig oppgave (EV7/EV8-oppfølging) og krever at verten kan leses."
+    },
+    {
+      "file": "infra/local/voice-gateway.Dockerfile",
+      "kind": "download",
+      "url": "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz",
+      "pinned_by": "utgivelsestagg 2023.11.14-2 (ikke innhold)",
+      "status": "PARTIAL",
+      "reason": "Syntesemotorens binær hentes fra en versjonert utgivelse, men uten sjekksum; en utgivelsestagg garanterer ikke innholdet. Ingen oppstrøms-publisert sjekksum er funnet og lest i denne pakken."
+    },
+    {
+      "file": "infra/local/voice-gateway.Dockerfile",
+      "kind": "download",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx",
+      "pinned_by": "tagg v1.0.0 (ikke innhold)",
+      "status": "PARTIAL",
+      "reason": "Stemmemodellen hentes fra en tagg uten sjekksum. Ingen oppstrøms-publisert sjekksum er funnet og lest; en selvberegnet sjekksum ville vært en pinning, ikke en verifisering."
+    },
+    {
+      "file": "infra/local/voice-gateway.Dockerfile",
+      "kind": "download",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx.json",
+      "pinned_by": "tagg v1.0.0 (ikke innhold)",
+      "status": "PARTIAL",
+      "reason": "Stemmens konfigurasjonsfil hentes fra en tagg uten sjekksum. Ingen oppstrøms-publisert sjekksum er funnet og lest; samme avgrensning som for selve stemmemodellen."
+    },
+    {
+      "file": "infra/local/voice-gateway.Dockerfile",
+      "kind": "git_clone",
+      "url": "https://github.com/ggml-org/whisper.cpp.git",
+      "pinned_by": "tagg v1.9.4 (ikke commit)",
+      "status": "PARTIAL",
+      "reason": "Kildekoden for talegjenkjenningen klones fra en tagg, ikke en commit-SHA; en tagg kan flyttes av eieren av depotet. Å pinne til en commit krever et oppslag mot depotet og en bevisst oppdatering ved versjonsbytte."
+    }
+  ]
+}

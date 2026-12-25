@@ -31,6 +31,12 @@ export interface StoredMessage {
 /** WP-SECFIX5: proveniens ved lagring. `sources` er verktøy-id-ene som taintet turen (formen sjekkes i `save`; alt annet droppes - aldri rå tekst). Selve tilstedeværelsen av `taint` merker raden. */
 export interface MessageTaint { sources: ReadonlyArray<string> }
 
+/**
+ * WP-SECFIX5b: valg for `history()`. Standard leser kun rader ETTER den nyeste «ny samtale»-grensen i sesjonen. `acrossReset: true` er KUN til låseavgjørelser (begrenset data løftes ikke av grensen):
+ * radene «som om grensen aldri var gitt», dvs. uten kommandoradene og svaret rett etter hver av dem. Slike rader sendes ALDRI til en modell.
+ */
+export interface HistoryOptions { acrossReset?: boolean }
+
 const TAINT_SOURCE_SHAPE = /^(?:[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}|input:[a-z]{1,16})$/;
 const MAX_TAINT_SOURCES = 16;
 
@@ -51,21 +57,25 @@ export class MessageStore {
    *
    * WP-SECFIX5 (P1, P10): `opts.taint` (alt unntatt `undefined`/`null`, fail-closed) merker raden `tainted` med kildene (verktøy-id-er, aldri rå tekst). `spoken` avledes IKKE av kalleren: raden er talt når `identity.channel` er `voice`
    * (kanalen kommer fra den autentiserte økten, ikke fra et valg kalleren kan glemme). En umerket rad fra en ikke-talt kanal har SQL og revisjonsrad NØYAKTIG som før.
+   *
+   * WP-SECFIX5b: `opts.contextReset` (KUN eksakt `true`: den sikre retningen er å beholde konteksten) gjør raden til en kontekstgrense («ny samtale»). Kun samtalemotoren setter den; databasen avviser den på alt annet enn
+   * en skrevet, umerket brukerrad (migrasjon 314). En egen revisjonsrad `conversation.context_reset` (kun meldings-id) skrives i samme transaksjon.
    */
-  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint } = {}): Promise<string> {
+  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean } = {}): Promise<string> {
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
     const restricted = opts?.restricted !== undefined && opts.restricted !== false;
     // WP-SECFIX5: fail-closed på samme måte - ethvert `taint`-valg (også et uten gyldige kilder) merker raden; `spoken` kommer fra kanalen.
     const tainted = opts?.taint !== undefined && opts.taint !== null;
     const taintSources = tainted ? sanitizeTaintSources(opts.taint?.sources as ReadonlyArray<unknown> | undefined) : [];
     const spoken = identity.channel === "voice";
+    const contextReset = opts?.contextReset === true;
     // WP-SEC2 (K7b, JARVIS-013): ALL meldingstekst (også assistent-/verktøy-/systemrader, ikke bare eierens) skannes før den lagres. Brukermeldingen er allerede redigert av samtalemotoren (idempotent); uten funn lagres teksten BYTE-IDENTISK.
     const scanned = scanForSecrets(content);
     const stored = scanned.text;
     const redactedKinds = scanned.findings.map((f) => f.kind);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const messageId = `msg-${randomUUID()}`;
-      if (tainted || spoken) {
+      if (tainted || spoken || contextReset) {
         // Kolonnelisten bygges av FASTE tekststykker (aldri av data); `restricted`-stykket er det samme som i den begrensede grenen under.
         const columns = ["message_id", "tenant_id", "session_id", "role", "content"];
         const values = ["$1", "$2", "$3", "$4", "$5"];
@@ -73,6 +83,7 @@ export class MessageStore {
         if (restricted) { columns.push("restricted"); values.push("true"); }
         if (tainted) { columns.push("tainted", "taint_sources"); values.push("true", "$6"); params.push(taintSources); }
         if (spoken) { columns.push("spoken"); values.push("true"); }
+        if (contextReset) { columns.push("context_reset"); values.push("true"); }
         await client.query(`INSERT INTO messages (${columns.join(", ")}) VALUES (${values.join(", ")})`, params);
         await writeAudit(client, identity, {
           type: "message.saved",
@@ -81,6 +92,7 @@ export class MessageStore {
             ...(redactedKinds.length > 0 ? { secret_redacted: redactedKinds } : {})
           }
         });
+        if (contextReset) await writeAudit(client, identity, { type: "conversation.context_reset", payload: { message_id: messageId } });
         return messageId;
       }
       if (restricted) {
@@ -126,14 +138,49 @@ export class MessageStore {
     });
   }
 
-  async history(identity: IdentityContext, limit = 20): Promise<StoredMessage[]> {
+  /**
+   * De siste `limit` meldingene i sesjonen, eldste først. WP-SECFIX5b: kun rader ETTER den nyeste «ny samtale»-grensen (kommandoraden regnes ikke med); alt kontekstbygging går gjennom denne. Ingenting slettes.
+   * `acrossReset: true` (kun til låseavgjørelser, se `HistoryOptions`) leser på tvers av grensene, uten kommandoradene og svaret rett etter hver av dem. Begge former ligger i ÉN setning hver, uten nye utdatakolonner.
+   * Grensen kuttes i koden (radene kommer nyeste først), ikke med en delspørring: en delspørring i WHERE måtte lese og forkaste alle radene bak en nylig grense.
+   */
+  async history(identity: IdentityContext, limit = 20, opts: HistoryOptions = {}): Promise<StoredMessage[]> {
+    if (opts.acrossReset === true) return this.historyAcrossResets(identity, limit);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );
-      return (result.rows as StoredMessage[]).reverse();
+      const newest = result.rows as Array<StoredMessage & { context_reset?: boolean }>;
+      const boundary = newest.findIndex((row) => row.context_reset === true);
+      return (boundary === -1 ? newest : newest.slice(0, boundary)).reverse().map(({ context_reset: _reset, ...row }) => row);
+    });
+  }
+
+  private async historyAcrossResets(identity: IdentityContext, limit: number): Promise<StoredMessage[]> {
+    return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
+      // Dobbelt vindu: hver «ny samtale» tar to rader (kommando og kvittering) som fjernes. Det holder for inntil `limit`/2 slike utvekslinger blant de nyeste radene; flere gir færre eldre rader, og etter `limit` på rad er ingen igjen.
+      const result = await client.query(
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset FROM messages
+         WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
+        [identity.session_id, limit * 2]
+      );
+      const rows = (result.rows as Array<StoredMessage & { context_reset: boolean }>).reverse();
+      // Kvitteringen (svaret rett etter kommandoen) er umerket; en merket eller begrenset rad på den plassen (f.eks. en jobblevering) er en vanlig rad og tas med.
+      const isReceipt = (row: StoredMessage, index: number): boolean => row.role === "assistant" && rows[index - 1]?.context_reset === true && row.restricted !== true && row.tainted !== true;
+      const kept = rows.filter((row, index) => !row.context_reset && !isReceipt(row, index));
+      return kept.slice(-limit).map(({ context_reset: _reset, ...row }) => row);
+    });
+  }
+
+  /** WP-SECFIX5b: tidspunktet (tekst, full presisjon) for den nyeste grensen i egen sesjon og tenant, eller `null`. Brukes til å holde minneepisoder fra før grensen ute av kontekstblokken. */
+  async lastContextReset(identity: IdentityContext): Promise<string | null> {
+    return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
+      const result = await client.query(
+        "SELECT created_at::text AS at FROM messages WHERE session_id = $1 AND tenant_id = $2 AND context_reset ORDER BY created_at DESC, message_id DESC LIMIT 1",
+        [identity.session_id, identity.tenant_id]
+      );
+      return (result.rows[0] as { at: string } | undefined)?.at ?? null;
     });
   }
 }

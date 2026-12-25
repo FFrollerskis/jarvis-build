@@ -1,6 +1,6 @@
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import type { NormalizedDnsRecord, NormalizedRule, ToolGateway } from "@jarvis/tool-gateway";
-import { dnsContentMatches } from "@jarvis/tool-gateway";
+import { containsRedactionMarker, dnsContentMatches } from "@jarvis/tool-gateway";
 import type { InfraExecution, RecoveryStatus } from "./types.ts";
 
 /**
@@ -31,6 +31,10 @@ type Json = Record<string, JsonValue>;
 
 const failed = (reason: string, extra: Record<string, unknown> = {}): CloudflareRecoveryOutcome => ({ status: "FAILED", result: { reason, ...extra } });
 const unknown = (reason: string): CloudflareRecoveryOutcome => ({ status: "UNKNOWN", result: { reason } });
+// WP-SECFIX12 (R4): et øyeblikksbilde med en redigeringsmarkør er ikke den ekte verdien. Da sammenlignes det ikke (to ulike verdier kan se like ut) og skrives aldri tilbake til leverandøren.
+const REDACTED_SNAPSHOT = "snapshot_contains_redaction_marker";
+const dnsRedacted = (r: NormalizedDnsRecord): boolean => containsRedactionMarker([r.type, r.name, r.content, r.comment]);
+const ruleRedacted = (r: NormalizedRule): boolean => containsRedactionMarker([r.action, r.expression, r.description, r.ratelimit]);
 const asObj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
 async function read(ctx: CloudflareRecoveryContext, action: string, parameters: Json): Promise<{ ok: true; data: unknown } | { ok: false; reason: string }> {
@@ -96,6 +100,7 @@ const undoUpdateDns: Strategy = async (ctx) => {
   const recordId = typeof j.requested["record_id"] === "string" ? j.requested["record_id"] : null;
   const before = j.exec.before_state as unknown as NormalizedDnsRecord | null;
   if (!recordId || !before || typeof before.content !== "string") return unknown("no_before_state_captured");
+  if (dnsRedacted(before)) return failed(REDACTED_SNAPSHOT);
   const current = await read(ctx, "get_dns_record", { zone_id: j.zone, record_id: recordId });
   if (!current.ok) return failed(current.reason);
   if (current.data === null) return failed("record_missing_since_execution");
@@ -123,6 +128,7 @@ const undoDeleteDns: Strategy = async (ctx) => {
   if (!j) return unknown("execution_journal_missing");
   const before = j.exec.before_state as unknown as NormalizedDnsRecord | null;
   if (!before || typeof before.type !== "string" || typeof before.name !== "string" || typeof before.content !== "string") return unknown("no_before_state_captured");
+  if (dnsRedacted(before)) return failed(REDACTED_SNAPSHOT);
   const existing = await read(ctx, "find_dns_records", { zone_id: j.zone, type: before.type, name: before.name });
   if (!existing.ok) return failed(existing.reason);
   const match = ((asObj(existing.data)?.["records"] as NormalizedDnsRecord[] | undefined) ?? []).find((r) => r.content !== null && dnsContentMatches(before.type as string, before.content as string, r.content));
@@ -173,6 +179,7 @@ const undoUpdateRule: Strategy = async (ctx) => {
   const ruleId = typeof j.requested["rule_id"] === "string" ? j.requested["rule_id"] : null;
   const beforeRule = ruleId ? rulesOf(j.exec.before_state).find((r) => r.id === ruleId) : undefined;
   if (!phase || !ruleId || !beforeRule || beforeRule.action === null || beforeRule.expression === null) return unknown("no_before_state_captured");
+  if (ruleRedacted(beforeRule)) return failed(REDACTED_SNAPSHOT);
   const current = await read(ctx, "get_ruleset", { zone_id: j.zone, phase });
   if (!current.ok) return failed(current.reason);
   const now = rulesOf(current.data).find((r) => r.id === ruleId);
@@ -200,6 +207,7 @@ const undoDeleteRule: Strategy = async (ctx) => {
   // Regler med skip/execute-parametere (action_parameters m.m.) kan ikke gjenskapes via den smale create-handlingen - ærlig PARTIAL med snapshotet, ikke en lavere versjon av regelen.
   // M4: felt som var for store til å bevares i snapshotet (`extra_omitted`) kan heller ikke gjenskapes.
   if (Object.keys(beforeRule.extra ?? {}).length > 0 || (beforeRule.extra_omitted?.length ?? 0) > 0) return { status: "PARTIAL", result: { reason: "rule_has_unmodelled_fields_manual_restore_required", snapshot: beforeRule } };
+  if (ruleRedacted(beforeRule)) return failed(REDACTED_SNAPSHOT);
   const current = await read(ctx, "get_ruleset", { zone_id: j.zone, phase });
   if (!current.ok) return failed(current.reason);
   const match = rulesOf(current.data).find((r) => sameRule(beforeRule, r));
@@ -222,6 +230,7 @@ const undoZoneSetting: Strategy = async (ctx) => {
   const settingId = typeof j.requested["setting_id"] === "string" ? j.requested["setting_id"] : null;
   const before = asObj(j.exec.before_state);
   if (!settingId || !before || typeof before["value"] !== "string") return unknown("no_before_state_captured");
+  if (containsRedactionMarker(before["value"])) return failed(REDACTED_SNAPSHOT);
   const current = await read(ctx, "get_zone_setting", { zone_id: j.zone, setting_id: settingId });
   if (!current.ok) return failed(current.reason);
   const now = asObj(current.data);

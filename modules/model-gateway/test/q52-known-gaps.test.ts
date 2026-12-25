@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyContentSensitivity } from "../src/content-sensitivity.ts";
+import { COMBINED_PATTERNS } from "../src/health-debt-patterns.ts";
 
 /**
  * Q-52 (funnet av den uavhengige gjennomgangen av Q-50, målt 2026-10-08): sensitivitetsklassifiseringen er STIKKORDSBASERT, og ordforrådet var smalt - «økonomi/helse forblir lokale» gjelder bare for ordene mønstrene
@@ -131,12 +132,127 @@ describe("Gjennomgang av WP-A (D-451): Jarvis' egen driftsprat om «helse» er i
 });
 
 describe("gjennomgang av WP-A (D-451): klassifiseringen er lineær på lange, fiendtlige tekster", () => {
+  const timed = (text: string, label: string): void => {
+    const started = Date.now();
+    classifyContentSensitivity({ texts: [text] });
+    expect(Date.now() - started, label).toBeLessThan(1500);
+  };
+
   it("500 KB med gjentatte teknisk-helse-, HIV- og bindestrekmønstre klassifiseres på under 1,5 sekunder hver (ingen kvadratisk/katastrofal backtracking)", () => {
     for (const unit of ["system", "systemhelse ", "helse-", "helsen til ", "tilkobling-helse", "lege-", "a.b.", "hiv ", "har ", "connector-helse helse-sjekk helsen til systemet "]) {
-      const text = unit.repeat(Math.ceil(500_000 / unit.length));
-      const started = Date.now();
-      classifyContentSensitivity({ texts: [text] });
-      expect(Date.now() - started, unit).toBeLessThan(1500);
+      timed(unit.repeat(Math.ceil(500_000 / unit.length)), unit);
+    }
+  });
+
+  it("WP-SENS1: 500 KB med lange ord, tallrekker og gjentatte innganger til helse-/gjeldsmønstrene er også lineære", () => {
+    // «a», «1» og «1.» er enkeltstående ord/tall: et `[a-zæøå]*`- eller `\d+`-mønster uten lookbehind blir kvadratisk på dem.
+    for (const unit of [
+      "a", "å", "1", "1 ", "1.", "medisin", "betennelse", "skylder ", "skylder a b c d ", "owe 1 000 ", "jeg tar ", "tar 1 mg ", "1 mg ", "sprøyte ", "ta sprøytene ", "på Ullevål ", "på Haukeland time ",
+      "fra Aker ", "har MS ", "MS-en min ", "fikk påvist en ", "jeg er veldig ", "mamma er diagnostisert ", "vondt i ", "har hodepine ", "klarer ikke ", "ikke råd til ", "henvisning til ", "lagt inn på ",
+      "kreft", "sykdom ", "infeksjon", "operasjon ", "jeg har brukket ", "ta livet ", "jeg skal ha ", "keep up with ", "banken krever ", "jeg er helt ", "kjempe", "har kul i "
+    ]) {
+      timed(unit.repeat(Math.ceil(500_000 / unit.length)), unit);
+    }
+  });
+
+  it("WP-SENS1: lange tomrom og lange løp rett etter et utløsende ord er lineære", () => {
+    timed(`skylder${" ".repeat(500_000)}5`, "tomrom etter skylder");
+    timed(`tar ${"1".repeat(500_000)}`, "tallrekke etter tar");
+    timed(`tar ${"1.".repeat(250_000)}`, "tall med punktum etter tar");
+    timed(`på ${"a".repeat(500_000)}`, "langt ord etter på");
+    timed(`owe ${"x ".repeat(250_000)}`, "mange ord etter owe");
+  });
+
+  it("WP-SENS1 fiksrunde 1: gjentatte innganger til de nye mønstrene er lineære ved både 100 000 og 400 000 tegn", () => {
+    const units = [
+      "Jeg har hatt ", "fikk påvist mye ", "Jeg fikk positiv ", "testen min var ", "operasjon på ", "mistet barnet ", "lost the ", "tok abort ", "tar noe ", "det er ikke ", "sovepille ", "møtet var en ",
+      "bruker insomnia ", "Insomnia ", "Jeg har ms ", "Jeg går på dps ", "skylder Ola ", "behind on ", "ligger etter med ", "Jeg kan ikke betale ", "I am so broke ", "filed for ", "banken avslo ", "wages are ", "feil "
+    ];
+    for (const length of [100_000, 400_000]) {
+      for (const unit of units) timed(unit.repeat(Math.ceil(length / unit.length)), `${unit}×${length}`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 1: et langt sammenhengende løp rett etter en inngang er lineært ved både 100 000 og 400 000 tegn", () => {
+    const heads = ["Jeg har time på ", "Jeg går på ", "Jeg har en ", "tok ", "behind on ", "fikk påvist ", "fikk påvist spor av ", "skylder Ola ", "my i have a ", "filed for ", "var en ", "rene "];
+    for (const length of [100_000, 400_000]) {
+      for (const head of heads) {
+        timed(head + "a".repeat(length), `${head}+a×${length}`);
+        timed(head + "feil".repeat(length / 4), `${head}+feil×${length}`);
+      }
+    }
+  });
+
+  it("WP-SENS1: hvert sammensatte mønster er under V8s grense på 20 KB (over den prøves det uten forhåndsfiltrering på hver tegnposisjon)", () => {
+    for (const pattern of COMBINED_PATTERNS) expect(pattern.source.length, pattern.source.slice(0, 80)).toBeLessThan(20_000);
+  });
+
+  it("WP-SENS1 fiksrunde 2: lange tomrom og løp etter «fikk påvist», «sovepille», «dårlig råd fra» og «the» er lineære", () => {
+    const heads = [
+      "fikk påvist ", "fikk påvist en ", "fikk påvist mye ", "fikk påvist at ", "fikk påvist problemer med ", "fikk påvist problemer med å ", "fikk påvist problemer med det ", "fikk påvist problemer i venstre ",
+      "fikk påvist avvik på MR ", "fikk påvist asbestholdige ", "fikk påvist skade på ", "sovepille av en ", "Møtet i går er ", "Møtet virker som ", "jeg har dårlig råd fra ", "jeg har dårlig råd fra i ",
+      "owe the ", "owe them the 2024 ", "Jeg er vorte ", "Han vart testa "
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "feil ".repeat(80_000), `${head}+feil`);
+      // bindestreker gir mange «ordstarter» i «at»-vinduet
+      timed(head + "a-".repeat(200_000), `${head}+a-`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 3: tallrekker med tusenskille, «skade på» + gjenstand og linjeskift etter «rent» er lineære", () => {
+    const heads = [
+      "skylder advokaten i denne saken ", "skylder 1 000 ", "fikk påvist skade på bilen ", "fikk påvist skade på bilen på venstre ", "fikk påvist en typefeil i ", "behind on my rent ", "jeg har dårlig råd fra en ",
+      "fikk påvist at vi "
+    ];
+    for (const head of heads) {
+      timed(head + "000 ".repeat(100_000), `${head}+000`);
+      timed(head + "1 000 ".repeat(80_000), `${head}+1 000`);
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "\n".repeat(400_000), `${head}+linjeskift`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 4: nivåbetegnelser, nynorske verb og kroppsord og etterslepsord er lineære", () => {
+    const heads = [
+      "fikk påvist skade på disk ", "fikk påvist skade på disken i ", "fikk påvist skade på disk L4", "fikk påvist problemer med disk ", "fikk påvist problemer med å ", "fikk påvist problemer med å svelg",
+      "fikk påvist problemer med høyrs", "fikk påvist avvik i lung", "fikk påvist at sonen ", "operasjon på det eine ", "ligger etter med regnings", "ligger etter med betalingsforplikt"
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "L4 ".repeat(130_000), `${head}+L4`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 5: nye kroppsord, nivåbetegnelser, stedsuttrykk, nivåvakten i parentes og etterslepsformer er lineære", () => {
+    const heads = [
+      "fikk påvist problemer i L4", "fikk påvist problemer i L4-", "fikk påvist problemer i nivå L", "fikk påvist problemer i kromosom", "fikk påvist problemer i brca", "fikk påvist problemer i celleprøv", "fikk påvist problemer i mammogra",
+      "fikk påvist problemer i venstre h", "fikk påvist problemer inne ", "fikk påvist problemer nederst ", "fikk påvist skade på disk (", "fikk påvist skade på disk (i ", "fikk påvist at koden L4",
+      "ligger litt litt litt etter med ", "er veldig veldig veldig bakpå med ", "er etter med strømregning", "can't make ", "struggling to pay ", "ikke penger til "
+    ];
+    for (const head of heads) {
+      timed(head + " ".repeat(400_000), `${head}+tomrom`);
+      timed(head + "a".repeat(400_000), `${head}+a`);
+      timed(head + "L4 ".repeat(130_000), `${head}+L4`);
+      timed(head + "a-".repeat(200_000), `${head}+a-`);
+      timed(head.repeat(Math.ceil(400_000 / head.length)), `${head}×`);
+    }
+  });
+
+  it("WP-SENS1 fiksrunde 1: lange løp av funnord etter «fikk påvist», med og uten kroppsdel til slutt, er lineære", () => {
+    const stems = ["fukt", "fuktskade", "skadedyr", "muggsopp", "svakhet", "mangel", "sprekkdannelse", "feil-", "bygg", "el", "sopp "];
+    for (const length of [100_000, 400_000]) {
+      for (const stem of stems) {
+        const run = stem.repeat(Math.ceil(length / stem.length));
+        timed(`fikk påvist ${run}`, `${stem}×${length}`);
+        timed(`fikk påvist ${run} i hjertet`, `${stem}×${length} i hjertet`);
+      }
     }
   });
 });

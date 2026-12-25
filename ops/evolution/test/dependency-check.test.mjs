@@ -19,6 +19,15 @@ describe("checkDependencyChanges", () => {
     expect(renderDependencyCheckNo(r)).toBe("Ingen avhengighetsendringer.");
   });
 
+  it("packageManager vurderes også uten supply-filene: ugyldig verdi avvises og endring er E2", () => {
+    const at = (value) => ({ "package.json": { ...pkg({ zod: "^3.25.76" }), packageManager: value } });
+    const invalid = checkDependencyChanges(at("pnpm@9.15.9"), at("pnpm@npm:zz@1.0.0"));
+    expect(invalid).toMatchObject({ ok: false, change_class: "E2", exit_code: 1, rejected: ["package.json"], owner_review: [], supply_analyzed: false, supply_changed: false });
+    expect(renderDependencyCheckNo(invalid)).toContain("AVVIST (ugyldig packageManager): package.json");
+    const changed = checkDependencyChanges(at("pnpm@9.15.9"), at("pnpm@9.15.8"));
+    expect(changed).toMatchObject({ ok: true, change_class: "E2", exit_code: 1, rejected: [], owner_review: ["package.json"] });
+  });
+
   it("enhver avhengighetsendring er E2 (eier-godkjenning), men ikke avvist uten mistanke", () => {
     const r = checkDependencyChanges({ "modules/a/package.json": pkg({ zod: "^3.0.0" }) }, { "modules/a/package.json": pkg({ zod: "^3.25.0", pg: "^8.16.3" }) });
     expect(r.change_class).toBe("E2");
@@ -160,7 +169,8 @@ describe("M3 b: alle felt som kan endre hva som installeres er avhengighetsendri
       "bundleDependencies: true": [base, { ...base, bundleDependencies: true }, "(alle) [bundledDependencies]"],
       "pnpm.patchedDependencies": [base, { ...base, pnpm: { ...base.pnpm, patchedDependencies: { "zod@3.25.0": "patches/zod.patch" } } }, "zod@3.25.0 [pnpm.patchedDependencies]"],
       "pnpm.onlyBuiltDependencies (utvidet)": [{ ...base, pnpm: { ...base.pnpm, onlyBuiltDependencies: ["esbuild"] } }, { ...base, pnpm: { ...base.pnpm, onlyBuiltDependencies: ["esbuild", "evil-postinstall"] } }, "evil-postinstall [pnpm.onlyBuiltDependencies]"],
-      "pnpm.packageExtensions": [base, { ...base, pnpm: { ...base.pnpm, packageExtensions: { "react-dom": { dependencies: { evil: "1.0.0" } } } } }, "react-dom>dependencies>evil [pnpm.packageExtensions]"]
+      "pnpm.packageExtensions": [base, { ...base, pnpm: { ...base.pnpm, packageExtensions: { "react-dom": { dependencies: { evil: "1.0.0" } } } } }, "react-dom>dependencies>evil [pnpm.packageExtensions]"],
+      "pnpm.configDependencies": [base, { ...base, pnpm: { ...base.pnpm, configDependencies: { "my-config": "1.0.0" } } }, "my-config [pnpm.configDependencies]"]
     };
     for (const [label, [before, after, expected]] of Object.entries(cases)) {
       const v = evaluateDependencyChange(before, after);
@@ -184,6 +194,13 @@ describe("M3 b: alle felt som kan endre hva som installeres er avhengighetsendri
     expect(renderDependencyCheckNo(r)).toContain("KREVER EIERENS OPPMERKSOMHET");
   });
 
+  it("pnpm.configDependencies (lastes før installasjonen og kan hente en pnpmfile) krever alltid eierens oppmerksomhet", () => {
+    const after = { ...base, pnpm: { ...base.pnpm, configDependencies: { "my-config": "1.0.0" } } };
+    const r = checkDependencyChanges({ "package.json": base }, { "package.json": after });
+    expect(r).toMatchObject({ exit_code: 1, owner_review: ["package.json"], rejected: [] });
+    expect(r.changed[0].verdict.flags).toContain("override_changed:pnpm.configDependencies:my-config");
+  });
+
   it("en ordinær registerendring (ingen flagg) er E2 med exit 0 - kontrakten er uendret", () => {
     const r = checkDependencyChanges({ "package.json": pkg({ zod: "^3.0.0" }) }, { "package.json": pkg({ zod: "^3.25.0", pg: "^8.16.3" }) });
     expect(r).toMatchObject({ ok: true, change_class: "E2", exit_code: 0, owner_review: [] });
@@ -195,10 +212,35 @@ describe("M3 c: typosquat-vakten", () => {
 
   it("et scopet navn hvis uscopede del er et populært navn er en lookalike, med mindre scopet er pakkens kjente (@evil/lodash avvises, @types/lodash ikke)", () => {
     expect(flagsFor({ "@evil/lodash": "^4.17.21" })).toEqual(["possible_typosquat:@evil/lodash~lodash"]);
-    expect(flagsFor({ "@evil/lodahs": "^4.17.21" })).toEqual(["possible_typosquat:@evil/lodahs~lodash"]);
     for (const ok of ["@types/lodash", "@types/react", "@types/node", "@types/pg", "@testing-library/react", "@emotion/react"]) expect(flagsFor({ [ok]: "^1.0.0" }), ok).toEqual([]);
-    // Et kjent scope unnskylder kun et EXAKT treff - en skrivefeil under @types er fortsatt en skrivefeil.
-    expect(flagsFor({ "@types/lodahs": "^1.0.0" })).toEqual(["possible_typosquat:@types/lodahs~lodash"]);
+    // Nær-treff gjelder kun navn UTEN scope (ellers flagges vanlige, ekte pakker). Prisen, sagt åpent: `@evil/lodahs` flagges ikke på navnet (det vises fortsatt som ny avhengighet i rapporten).
+    for (const scoped of ["@pinojs/redact", "@eslint/eslintrc", "@evil/lodahs", "@types/lodahs"]) expect(flagsFor({ [scoped]: "^1.0.0" }), scoped).toEqual([]);
+  });
+
+  it("alias `x-cjs -> x` er en vanlig form og gir intet alias-funn; alt annet gjør det fortsatt", () => {
+    for (const [name, spec] of [["string-width-cjs", "npm:string-width@^4.2.0"], ["strip-ansi-cjs", "npm:strip-ansi@^6.0.1"], ["@scope/x-cjs", "npm:@scope/x@1.0.0"]]) {
+      expect(evaluateDependencyChange({}, { dependencies: { [name]: spec } }).flags, name).toEqual([]);
+    }
+    for (const [name, spec, target] of [["string-width", "npm:string-width-cjs@1.0.0", "string-width-cjs"], ["lodash-cjs", "npm:evil@1.0.0", "evil"], ["x-cjs", "npm:y@1.0.0", "y"], ["x-esm", "npm:x@1.0.0", "x"]]) {
+      expect(evaluateDependencyChange({}, { dependencies: { [name]: spec } }).flags, name).toContain(`alias_to_other_package:${name}->${target}`);
+    }
+    // Målet sjekkes fortsatt for navnelikhet.
+    expect(evaluateDependencyChange({}, { dependencies: { "lodahs-cjs": "npm:lodahs@1.0.0" } }).flags).toEqual(["possible_typosquat:lodahs~lodash"]);
+  });
+
+  it("`x-cjs`-unntaket gjelder kun et NYTT navn: et navn som alt sto der som noe annet, byttes ikke ut stille", () => {
+    const flagsOf = (before, after) => evaluateDependencyChange(before, after).flags;
+    const flag = "alias_to_other_package:x-cjs->x";
+    expect(flagsOf({ dependencies: { "x-cjs": "1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ devDependencies: { "x-cjs": "1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ dependencies: { "x-cjs": "npm:y@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    expect(flagsOf({ peerDependencies: { "x-cjs": "1.0.0" } }, { peerDependencies: { "x-cjs": "1.0.0" }, dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([flag]);
+    // Samme alias i ny versjon eller flyttet mellom seksjoner er ingen utbytting.
+    expect(flagsOf({ dependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.1.0" } })).toEqual([]);
+    expect(flagsOf({ devDependencies: { "x-cjs": "npm:x@1.0.0" } }, { dependencies: { "x-cjs": "npm:x@1.0.0" } })).toEqual([]);
+    // `bundledDependencies` oppgir kun navnet, ikke et mål, og teller ikke som «noe annet».
+    const bundled = (version) => ({ dependencies: { "x-cjs": `npm:x@${version}` }, bundledDependencies: ["x-cjs"] });
+    expect(flagsOf(bundled("1.0.0"), bundled("1.1.0"))).toEqual([]);
   });
 
   it("editeringsavstand 2 gjelder for navn på minst 6 tegn (lodahs), 1 for kortere (raect slipper, reakt avvises)", () => {
@@ -335,11 +377,13 @@ describe("M3 e: kjøring via symlink og exit-kontrakten", () => {
     expect(bad.stderr).toContain("package.json");
   });
 
-  it("--help gir bruksteksten med exit-kontrakten og sier at skriptet ikke er koblet til CI", () => {
+  it("--help gir bruksteksten med exit-kontrakten og sier NØYAKTIG hva som er koblet: port i gates.json, i Actions først når eieren slår Actions på (WP-OPS2b)", () => {
     const r = cli(SCRIPT, process.cwd(), "--help");
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("0 = ingen funn, 1 = funn");
     expect(r.stdout).toContain("2 = bruksfeil");
-    expect(r.stdout).toContain("ikke koblet til CI");
+    expect(r.stdout).toContain("Port i config/ci/gates.json");
+    expect(r.stdout).toContain("kjører i GitHub Actions først når eieren slår Actions på");
+    expect(r.stdout).not.toContain("ikke koblet til CI");
   });
 });

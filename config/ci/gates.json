@@ -1,0 +1,151 @@
+{
+  "schema": "ci-gates/v1",
+  "jobs": {
+    "build-test": { "timeout_minutes": 270 },
+    "windows-git-auth": { "timeout_minutes": 30 },
+    "gitleaks": { "timeout_minutes": 40 }
+  },
+  "gates": [
+    {
+      "id": "dependency-check",
+      "title": "Avhengighetsendringer mot basen (EV-7: pakker, lockfile, workspace, .npmrc)",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": ["git_base_ref"],
+      "timeout_minutes": 5,
+      "on": ["pull_request", "local"],
+      "ci": {
+        "step_name": "Dependency check (EV-7)",
+        "if": "github.event_name == 'pull_request'",
+        "env": { "JARVIS_CI_BASE_REF": "refs/remotes/origin/${{ github.base_ref }}" }
+      }
+    },
+    {
+      "id": "backup-tooling-present",
+      "title": "Sikkerhetskopiverktøy (age og PostgreSQL-klient) finnes på PATH",
+      "argv": ["node", "ops/ci/check-tools.mjs", "age", "age-keygen", "pg_dump", "pg_restore", "pg_dumpall", "psql"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 2,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Backup tooling present (age + PostgreSQL client)" }
+    },
+    {
+      "id": "containment",
+      "title": "Containment-invarianter (JARVIS-001/002/008/009/080/089)",
+      "argv": ["pnpm", "check:containment"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 5,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Containment invariants (JARVIS-001/002/008/009/080/089)", "replaces": "pnpm check:containment" }
+    },
+    {
+      "id": "program-index-report",
+      "title": "Programindeks: 0 funn og dom OK (report-modus returnerer ellers exit 0 selv med funn)",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "packages/contracts/scripts/program-index.ts", "report"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 5,
+      "on": ["push", "pull_request", "local"],
+      "metrics": [{ "name": "findings", "regex": "^Funn: (\\d+) ", "absent_means": null }],
+      "ratchet": { "metric": "findings", "max": 0 },
+      "ci": { "step_name": "Program index report (0 findings)" }
+    },
+    {
+      "id": "schema-classes",
+      "title": "Skjemaklassifisering (full mot embedded Postgres; --static som rot)",
+      "argv": ["pnpm", "check:schema-classes"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": ["non_root"],
+      "fallback": { "when_unmet": ["non_root"], "argv": ["pnpm", "check:schema-classes", "--static"] },
+      "timeout_minutes": 20,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Schema classes" }
+    },
+    {
+      "id": "lint",
+      "title": "Lint (eslint)",
+      "argv": ["pnpm", "lint"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 20,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Lint", "replaces": "pnpm lint" }
+    },
+    {
+      "id": "typecheck",
+      "title": "Typecheck (alle arbeidsområder)",
+      "argv": ["pnpm", "typecheck"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 30,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Typecheck", "replaces": "pnpm typecheck" }
+    },
+    {
+      "id": "test",
+      "title": "Hele testsuiten (vitest); krever ikke-rot, git-historikk, origin/main og backup-verktøyene (ellers hoppes tester stille over)",
+      "argv": ["pnpm", "test"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": ["non_root", "git_history", "git_base_ref", "tool:age", "tool:age-keygen", "tool:pg_dump", "tool:pg_restore", "tool:pg_dumpall", "tool:psql"],
+      "timeout_minutes": 240,
+      "on": ["push", "pull_request", "local"],
+      "metrics": [{ "name": "tests_passed", "regex": "^\\s*Tests\\s+.*?(\\d+) passed", "absent_means": null }],
+      "ci": { "step_name": "Test", "replaces": "pnpm test" }
+    },
+    {
+      "id": "test-system",
+      "title": "Systemflyter (SYS1a: ekte api- og worker-prosesser mot ekte Postgres); kun lokalt, ingen CI-kobling",
+      "argv": ["pnpm", "test:system"],
+      "job": null,
+      "status": "active",
+      "blocking": true,
+      "needs": ["non_root"],
+      "timeout_minutes": 30,
+      "on": ["local"],
+      "metrics": [{ "name": "tests_passed", "regex": "^\\s*Tests\\s+.*?(\\d+) passed", "absent_means": null }]
+    },
+    {
+      "id": "windows-git-auth",
+      "title": "Windows git credential-helper autentiseringsregresjon (D-103 HOST-FIX v2); node direkte (pnpm er en .cmd)",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "modules/tasks/test/git-auth.test.ts", "modules/tasks/test/git-credential-isolation.test.ts"],
+      "job": "windows-git-auth",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 15,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Windows git credential-helper autentiseringsregresjon (D-103 HOST-FIX v2)", "replaces": "pnpm exec vitest run modules/tasks/test/git-auth.test.ts modules/tasks/test/git-credential-isolation.test.ts" }
+    },
+    {
+      "id": "gitleaks",
+      "title": "Hemmelighetsskanning av hele git-historikken (gitleaks)",
+      "argv": ["gitleaks", "detect", "--source", ".", "--no-banner", "--no-color", "--redact", "-v"],
+      "job": "gitleaks",
+      "status": "active",
+      "blocking": true,
+      "needs": ["git_history"],
+      "timeout_minutes": 20,
+      "on": ["push", "pull_request", "local"],
+      "metrics": [{ "name": "leaks", "regex": "leaks found: (\\d+)", "absent_means": 0 }],
+      "ci": { "step_name": "Gitleaks (secret-skanning av hele historikken)", "replaces": "./gitleaks detect --source . --no-banner -v" }
+    }
+  ]
+}
