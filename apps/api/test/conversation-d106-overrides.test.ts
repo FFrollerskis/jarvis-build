@@ -633,6 +633,7 @@ describe("D-106 HOST-FIX: automatisk høy-innvirkning-klassifisering trigger Cou
   }): ConversationEngine {
     const pool = fakePool();
     const gateway = {
+      providerOverview: () => [{ provider: "gemma_local", configured: true }],
       complete: async (input: CompleteInput) => {
         opts.onComplete?.(input);
         return { text: "uten verktøy", usage: { input_tokens: 1, output_tokens: 1 }, provider: "gemma_local", model: "m" };
@@ -687,13 +688,13 @@ describe("D-106 HOST-FIX: automatisk høy-innvirkning-klassifisering trigger Cou
     expect(completeCalled).toBe(false);
   });
 
-  it("Z2 (D-380): andre feil enn bad_request (f.eks. timeout) nedgraderes ikke", async () => {
+  it("Z2 (D-380): andre feil enn bad_request (f.eks. timeout) nedgraderes ikke; en SECRET_RESTRICTED-tur får det tydelige svaret", async () => {
     let completeCalled = false;
     const engine = toolEngine({
       withTools: async () => { throw new ProviderError("gemma_local", "timeout", "gemma_local_timeout"); },
       onComplete: () => { completeCalled = true; }
     });
-    await expect(engine.handle(identity, "hei")).rejects.toBeInstanceOf(ProviderError);
+    expect(await engine.handle(identity, "hei")).toMatchObject({ routed: "blocked", reply: expect.stringMatching(/^Dette kan bare besvares av en lokal modell/) });
     expect(completeCalled).toBe(false);
   });
   it("X2 (D-381): valgte finans-verktøy løfter en ellers uskyldig tur til SECRET_RESTRICTED FØR første modellkall (aldri sky for verktøyresultatet)", async () => {

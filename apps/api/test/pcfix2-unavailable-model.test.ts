@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { ChannelSessionAuthority, IdentityService, SessionGrantService, SessionService } from "@jarvis/core";
@@ -8,9 +8,10 @@ import {
   classifyContentSensitivity, classifyDecisionImportance
 } from "@jarvis/model-gateway";
 import type { PolicyGateway } from "@jarvis/policy";
-import type { ModelProviderAdapter, ModelRequest, ToolDefinition } from "@jarvis/provider-adapters";
+import { ProviderError, type ModelProviderAdapter, type ModelRequest, type ToolDefinition } from "@jarvis/provider-adapters";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
 import { SURFACE_LIMITS } from "@jarvis/tool-gateway";
+import { parseChatCandidates } from "../src/chat-candidates.ts";
 import { ConversationEngine, looksLikePastedContent, type ConversationDeps } from "../src/conversation.ts";
 import { createApiServer } from "../src/server.ts";
 
@@ -20,6 +21,7 @@ import { createApiServer } from "../src/server.ts";
  *  2. En SECRET_RESTRICTED-tur uten lokal modell gir et tydelig norsk svar, ikke 500; `503 model_not_configured` kun når ingen modell finnes.
  *  3. En ugyldig syntese (`CouncilSynthesisError`) faller til vanlig samtale ved automatisk råd, og gir et tydelig svar når eieren ba om rådet.
  *  4. Et budsjettstopp inne i rådet vises som budsjettmeldingen (beløpet kun til eieren), aldri «fikk ingen svar» eller 500.
+ *  5. En konfigurert, men FEILENDE lokal modell og en leverandørfeil i syntesen gir også tydelige svar; logger bærer bare koder eller skannet tekst, og et feilende forslagsutvalg låser turen på finansordene.
  */
 const CLOUD = ["anthropic", "openai", "gemini", "kimi", "gemma_hosted"];
 const identity: IdentityContext = { person_id: "p1", tenant_id: "t-pcfix2", memory_space_id: "personal", session_id: "s1", device_id: "d1", channel: "web", auth_strength: "active" };
@@ -34,7 +36,7 @@ const FINANCE = "hva er saldoen min?";
 /** Ingen leverandørnavn, ingen interne koder eller unntaksnavn i det eieren ser. */
 const INTERNAL = /anthropic|openai|gemini|gemma|kimi|ollama|local_llm|no_eligible|preference|incomplete_council|no_member|override_|synthesis|sensitiv|Error|internal/i;
 
-const RESTRICTED_NO_LOCAL = "Dette kan bare besvares av en lokal modell, og ingen kunne brukes for denne meldingen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
+const RESTRICTED_NO_LOCAL = "Dette kan bare besvares av en lokal modell, og ingen kunne ta denne forespørselen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
 const INVALID_REPLY = "AI-rådet klarte ikke å sette sammen en gyldig vurdering, så det er ikke laget noen konklusjon. Du kan prøve igjen, eller stille spørsmålet uten å be om rådet.";
 const BUDGET_PREFIX = "Modellkall stoppet av budsjettvakten: ";
 
@@ -44,8 +46,10 @@ const fakePool = (spent: () => number = () => 0): pg.Pool => {
   return { connect: async () => client, query } as unknown as pg.Pool;
 };
 
-/** `synthesis` styrer rådets syntesekall: uten = vanlig tekstsvar (rådets medlemmer får da «invalid_json_shape», som i dag). */
-function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig"): { adapter: ModelProviderAdapter; calls: ModelRequest[] } {
+type Failure = ProviderError["kind"] | "tomt";
+
+/** `synthesis` styrer rådets syntesekall: uten = vanlig tekstsvar (rådets medlemmer får da «invalid_json_shape», som i dag). `failure` får HVERT kall til adapteren til å feile (eller svare tomt). */
+function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig" | "feiler", failure?: { kind: Failure; text?: string }): { adapter: ModelProviderAdapter; calls: ModelRequest[] } {
   const calls: ModelRequest[] = [];
   const answer = (request: ModelRequest): string => {
     const system = request.system ?? "";
@@ -61,6 +65,9 @@ function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig
     available: () => configured,
     complete: async (request, onToken) => {
       calls.push(request);
+      if (failure?.kind === "tomt") return { text: "", usage: { input_tokens: 1, output_tokens: 1 }, provider: name, model: `${name}-test` };
+      if (failure) throw new ProviderError(name, failure.kind, `${name}_${failure.kind}${failure.text ?? ""}`);
+      if (synthesis === "feiler" && /syntetiserer/.test(request.system ?? "")) throw new ProviderError(name, "server", `${name}_server`);
       const text = answer(request);
       onToken?.(text);
       return { text, usage: { input_tokens: 1, output_tokens: 1 }, provider: name, model: `${name}-test` };
@@ -71,16 +78,18 @@ function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig
 
 interface Row { id: string; role: "user" | "assistant"; content: string; restricted: boolean }
 type HarnessOptions = {
-  cloud?: boolean; local?: boolean; guard?: boolean; noCouncil?: boolean; council?: ConversationDeps["council"]; synthesis?: "gyldig" | "ugyldig"; spent?: (calls: number) => number; deps?: Partial<ConversationDeps>; gateway?: ConversationDeps["gateway"];
+  cloud?: boolean; local?: boolean; guard?: boolean; noCouncil?: boolean; council?: ConversationDeps["council"]; synthesis?: "gyldig" | "ugyldig" | "feiler"; spent?: (calls: number) => number; deps?: Partial<ConversationDeps>; gateway?: ConversationDeps["gateway"];
+  fail?: Record<string, { kind: Failure; text?: string }>; unconfigured?: string[]; prior?: Array<{ role: "user" | "assistant"; content: string }>;
 };
 
 function harness(options: HarnessOptions = {}) {
-  const adapters = [...CLOUD.map((name) => fake(name, options.cloud === true, options.synthesis)), fake("local_llm", options.local !== false, options.synthesis)];
+  const configured = (name: string, wanted: boolean): boolean => wanted && !options.unconfigured?.includes(name);
+  const adapters = [...CLOUD, "local_llm"].map((name) => fake(name, configured(name, name === "local_llm" ? options.local !== false : options.cloud === true), options.synthesis, options.fail?.[name]));
   const callCount = (): number => adapters.reduce((n, a) => n + a.calls.length, 0);
   const pool = fakePool(() => options.spent?.(callCount()) ?? 0);
   const gateway = options.gateway ?? new ModelGateway({ pool, trace: new MemoryTraceSink(), providers: adapters.map((a) => a.adapter) });
   const trace = new MemoryTraceSink();
-  const rows: Row[] = [];
+  const rows: Row[] = (options.prior ?? []).map((m, i) => ({ id: `p${i}`, restricted: false, ...m }));
   const messages = {
     save: async (_identity: unknown, role: Row["role"], content: string, extra?: { restricted?: boolean }) => {
       const id = `m${rows.length}`;
@@ -107,6 +116,7 @@ function harness(options: HarnessOptions = {}) {
     engine, rows, trace,
     cloudCalls: () => callsTo(CLOUD),
     localCalls: () => callsTo(["local_llm"]),
+    requestsTo: (name: string): ModelRequest[] => adapters.find((a) => a.adapter.name === name)?.calls ?? [],
     allCalls: callCount,
     suppressed: () => trace.spans.filter((s) => s.kind === "council_suppressed").map((s) => s.name)
   };
@@ -237,7 +247,7 @@ describe("forslagsveiens finanslås gjelder også når rådet hoppes over", () =
     expect(h.cloudCalls()).toBe(1);
   });
 
-  it("feiler utvalget, er det ingen lås (som før) - og feilen logges", async () => {
+  it("feiler utvalget for en melding uten finansord, er det ingen lås (som før) - og feilen logges", async () => {
     const { gate } = lockingGate("kast");
     const h = harness({ cloud: true, deps: { councilProposals: gate, councilAutoLimiter: new CouncilAutoTriggerLimiter(0) } });
     await h.engine.handle(identity, HIGH_IMPACT);
@@ -480,5 +490,196 @@ describe("budsjettstopp inne i rådet bærer budsjettmeldingen", () => {
       await expect(h.engine.handle(identity, text), text).rejects.toThrow("noe annet");
       expect(h.suppressed(), text).toEqual([]);
     }
+  });
+});
+
+/** Bygges sammensatt ved kjøring (ikke en nøkkel i kildekoden). */
+const FAKE_KEY = ["sk", "ant", "api03", "A".repeat(48)].join("-");
+const allLogs = (): string => JSON.stringify([...warn.mock.calls, ...errorLog.mock.calls]);
+const listTool: ToolDefinition = { name: "tasks__list", description: "liste", input_schema: { type: "object", properties: {} } };
+const toolStub = (onExecute: () => void = () => undefined): NonNullable<ConversationDeps["tools"]> => ({
+  definitions: [listTool],
+  executorFor: () => ({ execute: async () => { onExecute(); return { output: { ok: true } } as never; } }),
+  select: ({ surface }) => ({ definitions: [listTool], limits: SURFACE_LIMITS[surface], tool_ids: ["tasks"] })
+});
+const localChain = (): Partial<ConversationDeps> => ({ chatCandidates: parseChatCandidates("local_llm", undefined) });
+
+describe("SECRET_RESTRICTED når den konfigurerte lokale modellen feiler: samme tydelige svar, aldri 500", () => {
+  // Feil som straffer helsen tar den lokale ut etter tre på rad (kretsbryteren); et tomt svar gjør det ikke, så den spørres hver tur.
+  it.each([
+    ["network", true], ["timeout", true], ["server", true], ["auth", true], ["bad_request", true], ["stream_interrupted", true], ["tomt", false]
+  ] as const)("%s: tydelig svar tur etter tur, før og etter kretsbryterpausen, uten skykall", async (kind, opensBreaker) => {
+    const h = harness({ cloud: true, fail: { local_llm: { kind } } });
+    const localCalls: number[] = [];
+    for (let turn = 0; turn < 4; turn += 1) {
+      expect(await h.engine.handle(identity, HEALTH), `tur ${turn}`).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+      localCalls.push(h.localCalls());
+    }
+    expect(h.cloudCalls()).toBe(0);
+    if (opensBreaker) expect(localCalls[3]).toBe(localCalls[2]);
+    else expect(localCalls[3]).toBeGreaterThan(localCalls[2]!);
+  });
+
+  it("også når den feilende lokale modellen er et ledd i chattekjeden (omkjøringen finner ingen andre)", async () => {
+    const h = harness({ cloud: true, deps: localChain(), fail: { local_llm: { kind: "network" } } });
+    expect(await h.engine.handle(identity, HEALTH)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    expect(h.cloudCalls()).toBe(0);
+  });
+
+  it("en lokal modell som avviser verktøy og så feiler uten dem: samme svar, ingen verktøy utført", async () => {
+    let executed = 0;
+    const h = harness({ cloud: true, deps: { ...localChain(), tools: toolStub(() => { executed += 1; }) }, fail: { local_llm: { kind: "bad_request" } } });
+    expect(await h.engine.handle(identity, FINANCE)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    expect(h.localCalls()).toBeGreaterThanOrEqual(2); // med verktøy, så uten (D-380)
+    expect(h.cloudCalls()).toBe(0);
+    expect(executed).toBe(0);
+  });
+
+  it("HTTP: JSON 200 og SSE token+done, ingen error-event", async () => {
+    const fail = { local_llm: { kind: "network" as const } };
+    const json = await ask(await serve(harness({ cloud: true, fail }).engine), FINANCE);
+    expect(json.status).toBe(200);
+    expect(await json.json()).toMatchObject({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    const sse = await (await ask(await serve(harness({ cloud: true, fail }).engine), FINANCE, "text/event-stream")).text();
+    expect(sse).toContain("event: token");
+    expect(sse).toContain("event: done");
+    expect(sse).not.toContain("event: error");
+  });
+
+  it.each([
+    { label: "standardkjeden (siste reserve)", deps: {} },
+    { label: "lokal modell i chattekjeden", deps: localChain() }
+  ])("ikke-begrensede turer er uendret ($label): den opprinnelige leverandørfeilen kommer tilbake", async ({ deps }) => {
+    const h = harness({ deps, fail: { local_llm: { kind: "network" } } });
+    await expect(h.engine.handle(identity, ROUTINE)).rejects.toMatchObject({ name: "ProviderError", provider: "local_llm", kind: "network" });
+  });
+
+  it("en avbrutt tur beholder avbrudds-svaret, ikke modellbeskjeden", async () => {
+    const h = harness({ deps: localChain(), fail: { local_llm: { kind: "cancelled" } } });
+    expect(await h.engine.handle(identity, HEALTH)).toMatchObject({ routed: "model", cancelled: true });
+  });
+
+  it("en skyleverandørs feil får ikke modellbeskjeden (ruten skal aldri ha nådd skyen)", async () => {
+    const gateway = {
+      providerOverview: () => [{ provider: "anthropic", configured: true }],
+      complete: async () => { throw new ProviderError("anthropic", "network", "nett"); }
+    } as unknown as ConversationDeps["gateway"];
+    await expect(harness({ gateway }).engine.handle(identity, FINANCE)).rejects.toMatchObject({ provider: "anthropic" });
+  });
+
+  it("årsaken i loggen er skannet: en nøkkel i leverandørens feiltekst skrives aldri ut", async () => {
+    const h = harness({ cloud: true, fail: { local_llm: { kind: "bad_request", text: ` Authorization: ${FAKE_KEY}` } } });
+    await h.engine.handle(identity, HEALTH);
+    expect(warned("pcfix2_restricted_turn_no_local_model")).toHaveLength(1);
+    expect(JSON.stringify(warned("pcfix2_restricted_turn_no_local_model"))).toContain("local_llm_bad_request");
+    expect(allLogs()).not.toContain(FAKE_KEY);
+  });
+});
+
+describe("skyvarianten (tidligere meldinger holdt tilbake) med en lokal reserve ingen kan ta", () => {
+  const PRIOR = [{ role: "user" as const, content: "Saldoen min er 45 000 kr" }, { role: "assistant" as const, content: "Det er notert." }];
+  const ASK = "list åpne oppgaver i testprosjektet";
+  const route = { toolTurnRoute: { provider: "anthropic", model: "claude-sonnet-5-5" }, tools: toolStub() };
+
+  it.each([false, true].flatMap((guard) => [
+    { guard, label: "skyruten får nettfeil", options: { fail: { anthropic: { kind: "network" as const } } }, cloudCalls: 2 },
+    { guard, label: "skyruten er ikke satt opp", options: { unconfigured: ["anthropic"] }, cloudCalls: 0 }
+  ]))("$label (vakt $guard): tydelig svar, turen holdt lokal", async ({ guard, options, cloudCalls }) => {
+    const h = harness({ cloud: true, local: false, guard, prior: PRIOR, deps: route, ...options });
+    expect(await h.engine.handle(identity, ASK)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    expect(h.cloudCalls()).toBe(cloudCalls);
+    expect(JSON.stringify(h.requestsTo("anthropic"))).not.toContain("45 000");
+    expect(h.rows.slice(2).map((r) => [r.role, r.restricted])).toEqual([["user", guard], ["assistant", guard]]);
+  });
+});
+
+describe("leverandørfeil i syntesen", () => {
+  it("automatisk råd: faller til vanlig samtale, sporet, og loggen bærer bare leverandør og type", async () => {
+    const h = harness({ cloud: true, synthesis: "feiler" });
+    const reply = await h.engine.handle(identity, HIGH_IMPACT);
+    expect(reply.routed).toBe("model");
+    expect(reply.reply).toMatch(/^svar fra /);
+    expect(h.suppressed()).toEqual(["synthesis_unavailable"]);
+    const logged = warned("pcfix2_council_synthesis_unavailable");
+    expect(logged).toHaveLength(1);
+    expect(Object.keys(logged[0]!).sort()).toEqual(["kind", "msg", "provider"]);
+    expect(logged[0]!["kind"]).toBe("server");
+  });
+
+  it("eksplisitt «bruk AI-rådet»: tydelig svar, JSON 200 og SSE done", async () => {
+    const h = harness({ cloud: true, synthesis: "feiler" });
+    expect(await h.engine.handle(identity, EXPLICIT)).toEqual({ reply: INVALID_REPLY, routed: "blocked" });
+    expect(h.suppressed()).toEqual([]);
+    expect((await ask(await serve(harness({ cloud: true, synthesis: "feiler" }).engine), EXPLICIT)).status).toBe(200);
+    const sse = await (await ask(await serve(harness({ cloud: true, synthesis: "feiler" }).engine), EXPLICIT, "text/event-stream")).text();
+    expect(sse).toContain("event: done");
+    expect(sse).not.toContain("event: error");
+  });
+
+  const errors: Array<{ label: string; error: () => Error }> = [
+    { label: "leverandørfeil", error: () => new ProviderError("openai", "server", "x") },
+    { label: "ingen kvalifisert leverandør igjen", error: () => new NoEligibleProviderError("x") }
+  ];
+
+  it.each(errors.flatMap((e) => [false, true].map((guard) => ({ ...e, guard }))))("$label (vakt $guard): finanslåsen følger med gjennomfallet", async ({ error, guard }) => {
+    const { gate } = lockingGate();
+    const h = harness({ cloud: true, guard, council: failingCouncil(error), deps: { councilProposals: gate } });
+    expect((await h.engine.handle(identity, HIGH_IMPACT)).reply).toMatch(/^svar fra local_llm/);
+    expect(h.cloudCalls()).toBe(0);
+    expect(h.suppressed()).toEqual(["synthesis_unavailable"]);
+  });
+
+  it.each(errors)("$label: bestilt råd får det tydelige svaret", async ({ error }) => {
+    const h = harness({ cloud: true, council: failingCouncil(error) });
+    expect(await h.engine.handle(identity, EXPLICIT)).toEqual({ reply: INVALID_REPLY, routed: "blocked" });
+  });
+
+  it("uten NOEN konfigurert modell kastes rutefeilen fortsatt videre (503)", async () => {
+    const h = harness({ local: false, council: failingCouncil(() => new NoEligibleProviderError("x")) });
+    await expect(h.engine.handle(identity, EXPLICIT)).rejects.toBeInstanceOf(NoEligibleProviderError);
+  });
+
+  it("ugyldig syntese logger kun en feilkode, aldri modellens egne strenger", async () => {
+    const marker = "modellens-egen-streng";
+    const h = harness({ council: failingCouncil(() => new CouncilSynthesisError(`'${marker}' er klassifisert men svarte aldri i runde 3`)) });
+    await h.engine.handle(identity, HIGH_IMPACT);
+    expect(warned("pcfix2_council_synthesis_invalid")).toEqual([{ msg: "pcfix2_council_synthesis_invalid", code: "council_synthesis_invalid" }]);
+    expect(allLogs()).not.toContain(marker);
+  });
+});
+
+describe("feiler forslagsutvalget, låser finansordene turen likevel", () => {
+  const FINANCE_WORD = "Stor beslutning: bør vi bygge om arkitekturen for abonnementet i testprosjektet?";
+  const CENTER_WORD = "Stor beslutning: bør vi bygge om arkitekturen for verdisenteret i testprosjektet?";
+  const failingGate = (): Partial<ConversationDeps> => ({ councilProposals: lockingGate("kast").gate, councilAutoLimiter: new CouncilAutoTriggerLimiter(0) });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("setningene utløser det de skal: høy innvirkning, ikke begrenset på innholdet alene", () => {
+    for (const text of [FINANCE_WORD, CENTER_WORD]) {
+      expect(classifyDecisionImportance(text).decision_importance, text).toBe("HIGH_IMPACT_DECISION");
+      expect(classifyContentSensitivity({ texts: [text] }).sensitivity, text).toBe("PUBLIC_OR_LOW_SENSITIVITY");
+    }
+  });
+
+  it.each([[false], [true]])("finansord (vakt %s): turen holdes lokal", async (guard) => {
+    // Kontroll: uten forslagsveien går samme tur til skyen.
+    const open = harness({ cloud: true, guard, deps: { councilAutoLimiter: new CouncilAutoTriggerLimiter(0) } });
+    await open.engine.handle(identity, FINANCE_WORD);
+    expect(open.cloudCalls()).toBe(1);
+    const h = harness({ cloud: true, guard, deps: failingGate() });
+    await h.engine.handle(identity, FINANCE_WORD);
+    expect(h.cloudCalls()).toBe(0);
+    expect(h.localCalls()).toBe(1);
+    expect(h.rows.map((r) => r.restricted)).toEqual([guard, guard]);
+  });
+
+  it("ordene til et påslått, sky-tilbakeholdt kontrollsenter teller også (samme regel som delegerte jobber)", async () => {
+    const off = harness({ cloud: true, deps: failingGate() });
+    await off.engine.handle(identity, CENTER_WORD);
+    expect(off.cloudCalls()).toBe(1);
+    vi.stubEnv("JARVIS_CONTROL_CENTER_VALUE", "on");
+    const on = harness({ cloud: true, deps: failingGate() });
+    await on.engine.handle(identity, CENTER_WORD);
+    expect(on.cloudCalls()).toBe(0);
   });
 });

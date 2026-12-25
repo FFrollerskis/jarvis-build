@@ -31,9 +31,10 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { createTurnContext, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
+import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { FAST_INTENT_RESTRICTED, RestrictedTurnMarker, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
@@ -216,14 +217,14 @@ type ToolSelection = ReturnType<NonNullable<NonNullable<ConversationDeps["tools"
 /** PCFIX1: svaret når eieren ba om AI-rådet og ingen medlemmer kunne svare. Uten leverandørnavn og uten ord sensitivitetsklassifiseringen reagerer på (teksten lagres i samtalen). */
 const COUNCIL_NO_ANSWER_REPLY = "AI-rådet fikk ingen svar, så det er ikke laget noen vurdering. Ingen av rådets modeller kunne brukes for denne meldingen. Du kan stille spørsmålet uten å be om rådet.";
 
-/** PCFIX2: svaret når eieren ba om AI-rådet, medlemmene svarte, men syntesen var ugyldig. Samme krav som over. */
+/** PCFIX2: svaret når eieren ba om AI-rådet, medlemmene svarte, men syntesen var ugyldig eller fikk ikke svar fra noen leverandør. Samme krav som over. */
 const COUNCIL_INVALID_SYNTHESIS_REPLY = "AI-rådet klarte ikke å sette sammen en gyldig vurdering, så det er ikke laget noen konklusjon. Du kan prøve igjen, eller stille spørsmålet uten å be om rådet.";
 
-/** PCFIX2: en SECRET_RESTRICTED-tur ingen lokal modell kunne ta (ikke satt opp, nede, eller eieren valgte en skymodell). Samme krav som over. */
-const RESTRICTED_NO_LOCAL_REPLY = "Dette kan bare besvares av en lokal modell, og ingen kunne brukes for denne meldingen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
+/** PCFIX2: en SECRET_RESTRICTED-tur ingen lokal modell svarte på (ingen kvalifisert, den lokale feilet, eller eieren valgte en skymodell). Gis ikke når turen ble avbrutt, tekst alt er strømmet eller et verktøy er utført. Samme krav som over. */
+const RESTRICTED_NO_LOCAL_REPLY = "Dette kan bare besvares av en lokal modell, og ingen kunne ta denne forespørselen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
 
 /**
- * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, ugyldig syntese eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
+ * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, syntesen feilet eller var ugyldig, eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
  * chatten aldri sender turen til skyen når rådet ikke kunne; lavere nivåer klassifiserer chatten selv.
  */
 interface CouncilFallThrough {
@@ -1000,16 +1001,12 @@ export class ConversationEngine {
         onToken?.(reply);
         return { reply, routed: "blocked" };
       }
-      // PCFIX2: en begrenset tur ingen lokal modell kunne ta får et tydelig svar - aldri 500, og aldri et skykall (ruteren har alt stengt skyen). Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt
-      // strømmet eller utført, ville et ferdig svar vært usant: da kastes feilen som før.
-      if (
-        lastSensitivity === "SECRET_RESTRICTED" &&
-        (err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError) &&
-        partial.trim() === "" &&
-        !toolsExecuted &&
-        this.hasConfiguredModel()
-      ) {
-        console.warn(JSON.stringify({ msg: "pcfix2_restricted_turn_no_local_model", error: redactForLog(err.message, 200) }));
+      // PCFIX2: en begrenset tur ingen lokal modell svarte på (ingen kvalifisert, eller den lokale leverandøren feilet, uansett feiltype) får et tydelig svar - aldri 500, og aldri et skykall (ruteren har alt stengt skyen). En avbrutt tur og
+      // en skyleverandørs feil behandles som før. Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt strømmet eller utført, ville et ferdig svar vært usant: da behandles feilen som før.
+      const noLocalAnswer =
+        err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || (err instanceof ProviderError && err.kind !== "cancelled" && !servedByCloudModel(err)) ? err : undefined;
+      if (noLocalAnswer !== undefined && lastSensitivity === "SECRET_RESTRICTED" && partial.trim() === "" && !toolsExecuted && this.hasConfiguredModel()) {
+        console.warn(JSON.stringify({ msg: "pcfix2_restricted_turn_no_local_model", error: redactForLog(noLocalAnswer.message, 200) }));
         await this.saveAssistant(identity, RESTRICTED_NO_LOCAL_REPLY, marker, turn);
         onToken?.(RESTRICTED_NO_LOCAL_REPLY);
         return { reply: RESTRICTED_NO_LOCAL_REPLY, routed: "blocked" };
@@ -1080,16 +1077,19 @@ export class ConversationEngine {
         }
       });
     } catch (err) {
-      // PCFIX1/PCFIX2: tre kjente utfall uten vurdering får et tydelig svar (eller faller gjennom når klassifisereren utløste rådet); alle andre feil kastes videre, som før.
+      // PCFIX1/PCFIX2: kjente utfall uten vurdering får et tydelig svar (eller faller gjennom når klassifisereren utløste rådet); alle andre feil kastes videre, som før.
       //  - ingen medlemmer svarte (f.eks. bare en lokal modell, som ikke sitter i rådet). Uten NOEN konfigurert modell kastes feilen videre (server.ts gir 503 model_not_configured);
       //  - budsjettstopp (pakket i den, eller rett fra syntesen): budsjettmeldingen, ikke «fikk ingen svar»;
-      //  - ugyldig syntese.
+      //  - ugyldig syntese;
+      //  - syntesen fikk ikke svar: medlemmenes egne feil fanges inne i rådet, så en leverandør- eller rutefeil herfra er syntesens. Logges kun med koder.
       const budgetStop = err instanceof IncompleteCouncilError ? err.budgetStop : err instanceof BudgetExceededError || err instanceof ClaudeBudgetBlockedError ? err : undefined;
-      const known = budgetStop ? "budget_stop" : err instanceof CouncilSynthesisError ? "synthesis_invalid" : err instanceof IncompleteCouncilError ? "no_member_responded" : undefined;
-      if (known === undefined || (err instanceof IncompleteCouncilError && !this.hasConfiguredModel())) throw err;
-      if (err instanceof CouncilSynthesisError) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_invalid", error: redactForLog(err.message, 200) }));
+      const unanswered = err instanceof ProviderError || err instanceof NoEligibleProviderError;
+      const known = budgetStop ? "budget_stop" : err instanceof CouncilSynthesisError ? "synthesis_invalid" : unanswered ? "synthesis_unavailable" : err instanceof IncompleteCouncilError ? "no_member_responded" : undefined;
+      if (known === undefined || ((err instanceof IncompleteCouncilError || err instanceof NoEligibleProviderError) && !this.hasConfiguredModel())) throw err;
+      if (err instanceof CouncilSynthesisError) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_invalid", code: "council_synthesis_invalid" }));
+      if (unanswered) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_unavailable", ...(err instanceof ProviderError ? { provider: err.provider, kind: err.kind } : { kind: "no_eligible_provider" }) }));
       if (triggerSource === "explicit_user") {
-        const reply = budgetStop ? this.budgetStopReply(identity, budgetStop) : known === "synthesis_invalid" ? COUNCIL_INVALID_SYNTHESIS_REPLY : COUNCIL_NO_ANSWER_REPLY;
+        const reply = budgetStop ? this.budgetStopReply(identity, budgetStop) : known === "no_member_responded" ? COUNCIL_NO_ANSWER_REPLY : COUNCIL_INVALID_SYNTHESIS_REPLY;
         return this.blockedCouncilReply(identity, reply, onToken, marker, turn);
       }
       // D-395: en automatisk klassifisering skal ikke erstatte svaret med en feil. (Etter et budsjettstopp gjør chatten sin egen budsjettsjekk og sier fra hvis den også stoppes.)
@@ -1135,7 +1135,7 @@ export class ConversationEngine {
 
   /**
    * WP-D4: forslagsveiens utvalg for meldingen (hvilke handlinger rådet kan foreslå, og om utvalget låser turen, D-381). Tomt uten `councilProposals` og for innlimt/ekstern tekst (ikke eierens egne ord, JARVIS-013, taint: rådet kan vurdere den, men
-   * legger aldri frem en handling som bygger på den). En feil i utvalget gir ingen forslagsvei og ingen lås (som før) - aldri en feilet tur.
+   * legger aldri frem en handling som bygger på den). En feil i utvalget gir ingen forslagsvei og aldri en feilet tur. Da vet vi ikke om utvalget ville låst turen, så finansordene (samme regel som delegerte jobber, D-381-paritet) låser den.
    */
   private proposalOffer(surface: Surface, text: string): ProposalOffer {
     const proposals = this.deps.councilProposals;
@@ -1144,7 +1144,7 @@ export class ConversationEngine {
       return proposals.actionsFor({ surface, text });
     } catch (err) {
       console.error(JSON.stringify({ msg: "council_proposal_actions_failed", error: err instanceof Error ? scanForSecrets(err.message).text.slice(0, 160) : "ukjent feil" }));
-      return { actions: [] };
+      return financeToolIntent(text, financeIntentOptions()) ? { actions: [], min_sensitivity: "SECRET_RESTRICTED" } : { actions: [] };
     }
   }
 

@@ -35,6 +35,12 @@ const CHANNELS: ChannelName[] = ["web", "voice"];
  *  2. En TALT bakgrunnsbestilling kjører alltid lokalt: svaret får tale-merknaden, jobben får aldri sky-flagget, og lokal-loggen skrives.
  *  3. Talt tekst med bestillingen MIDT i setningen hurtigrutes ikke (`SPOKEN_MID_SENTENCE`: modelltur, egen sjekk i testen).
  */
+/**
+ * PCFIX2 (bevisst, avgrenset): i en SECRET_RESTRICTED-tur der den lokale modellen feiler, kaster motoren ikke lenger (500 hos kalleren), men lagrer og returnerer det tydelige norske svaret. Kun disse tre observasjonene; utover den ekstra
+ * assistentraden er de identiske med main (modellkall, merking, logger, minne, jobber).
+ */
+const LOCAL_FAILURE_REPLIES: readonly string[] = ["error.local_bad_request.finance/voice", "error.two_failures/web", "error.two_failures/voice"];
+const NO_LOCAL_REPLY = "Dette kan bare besvares av en lokal modell, og ingen kunne ta denne forespørselen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
 const DIAGNOSIS_REPLIES: readonly string[] = ["fast.status", "fast.selfdiag"];
 const SPOKEN_MID_SENTENCE: readonly string[] = ["fast.delegate.override"];
 const LOCAL_LOG = "d449_fast_delegate_local";
@@ -53,8 +59,20 @@ const spokenLocalJob = (main: Observation): Observation => {
   };
 };
 
+const localFailureReply = (main: Observation): Observation => {
+  const row = { role: "assistant" as const, content: NO_LOCAL_REPLY };
+  return {
+    ...main,
+    result: { reply: NO_LOCAL_REPLY, routed: "blocked" },
+    saved: [...main.saved, { ...row, argc: 3, restricted: false }],
+    events: [...main.events, "save:assistant"],
+    rows_after: [...main.rows_after, row]
+  };
+};
+
 const expectedFor = (id: string, channel: ChannelName): Observation => {
-  const main = byId.get(id)![channel];
+  const recorded = byId.get(id)![channel];
+  const main = LOCAL_FAILURE_REPLIES.includes(`${id}/${channel}`) ? localFailureReply(recorded) : recorded;
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
   const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id);
   return marked ? { ...spoken, saved: spoken.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : spoken;
