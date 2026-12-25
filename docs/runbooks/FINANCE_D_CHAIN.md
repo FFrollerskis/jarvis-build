@@ -106,7 +106,7 @@ Avstemmingen (§6) viser alle slike intensjoner som `submit_outcome_unknown`, og
 
 ## 5. Aktivering per leverandør (alle `BLOCKED_EXTERNAL` til eieren leverer credentials)
 
-Uten credentials er alt dormant: handlingene gir `credential_unavailable` (fail-closed), sveipene er no-op, webhook-ruter gir `503 not_configured`. Verdier legges i `.env` / SOPS - **aldri** i kode, logger eller chat.
+Uten credentials er alt dormant: handlingene gir `credential_unavailable` (fail-closed), sveipene er no-op, og webhook-rutene svarer utad på samme måte som ved ugyldig signatur eller nøkkel (WP-SECFIX6, D-556): Stripe `400`, Vipps, Neonomics og Wallester `401`. At oppsettet mangler står bare i loggen (`finance_webhook_refused` med `reason: "not_configured"`); den tidligere ordlyden `503 not_configured` gjelder ikke lenger. Verdier legges i `.env` / SOPS - **aldri** i kode, logger eller chat.
 
 | Leverandør | Variabler (se `.env.example`) | Webhook (eier registrerer hos leverandøren) | Eierhandling |
 |---|---|---|---|
