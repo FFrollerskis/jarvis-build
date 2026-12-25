@@ -1564,7 +1564,7 @@ export class ConversationEngine {
           : marker !== undefined || result.value.result?.["restricted"] === true;
         // WP-SECFIX15: på tale, Telegram og klokke gis bare status. Svaret gjengir ingenting fra jobben, så det er ingenting å merke.
         if (restrictedJob && !showsRestrictedJobContent(identity.channel)) {
-          return { reply: `Jobb ${result.value.task_id}: ${result.value.status}. Resultatet er begrenset og vises ikke her. Se jobben på web eller app.`, routed: "fast" };
+          return { reply: `Jobb ${result.value.task_id}: ${result.value.status}. Innholdet er begrenset og vises ikke her. Se jobben på web eller app.`, routed: "fast" };
         }
         if (restrictedJob) {
           // Turen merkes kun når svaret faktisk gjengir noe fra jobben.
