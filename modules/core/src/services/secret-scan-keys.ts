@@ -97,6 +97,9 @@ const NOT_SECRET: KeyClass = { secret: false, strong: false, safe: false, metada
 /** Ledd som bare sier hvilket miljø, hvilken kopi eller versjon det er (`prod`, `old`, `v2`, årstall). */
 const isCopyWord = (word: string): boolean => COPY_TAILS.has(word) || /^v?\d+$/.test(word);
 
+/** WP-SECFIX14: ledd bak KEY som ikke endrer hva verdien er (miljø, versjon, kopi, id, koding); andre ledd (`_KEY_THEME`) kan være vanlig kode. */
+export const isKeyTailWord = (word: string): boolean => KEY_TAILS.has(word) || isCopyWord(word);
+
 /**
  * WP-SECFIX14: `<kvalifikator>_key` (også `service_role_key`), eventuelt med ledd mellom eieren og `key` (`signing_prod_key`, `stripe_live_key`) og bak (`KEY_TAILS`, `v2`, årstall). Med `id` bak teller bare miljøvariabelen
  * `…_KEY_ID` og tilgangsnøkler; da er verdien hemmelig, men ikke sterk (tall og korte verdier røres ikke).

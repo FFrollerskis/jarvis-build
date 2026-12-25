@@ -1,5 +1,5 @@
 import { SCAN_OVERLAP_CHARS, SCAN_WINDOW_CHARS, buildView, isWordChar, origEnd, origStart, squeezeView, windowStarts, type ScanView, type Squeezed } from "./secret-scan-view.ts";
-import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue, type KeyClass } from "./secret-scan-keys.ts";
+import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue, isKeyTailWord, keyWords, type KeyClass } from "./secret-scan-keys.ts";
 import { CARD_MARKER, cardDataRanges, type CardDataOptions } from "./secret-scan-card-data.ts";
 
 /**
@@ -163,23 +163,58 @@ const KEY_DETAIL =
 /** Ledd for miljø, kopi eller versjon mellom eieren og KEY (`signing_prod_key`, `apiStagingKey`). */
 const KEY_COPY = "(?:(?:LIVE|TEST|TESTING|PROD|PRODUCTION|STAGING|STAGE|DEV|DEVELOPMENT|SANDBOX|QA|UAT|PREPROD|LOCAL|DEMO|BETA|OLD|NEW|CURRENT|PREVIOUS|PREV|NEXT|PRIMARY|SECONDARY|BACKUP|ROTATED|V?\\d{1,4})[_-]?)";
 const NAMED_KEY = new RegExp(
-  `(?:(?:ENCRYPTION|ENCRYPT|SIGNING|MASTER|ACCESS|LICENSE|SERIAL|SERVICE|SESSION|HMAC|WEBHOOK|CLIENT|SHARED|BEARER|SSH|DEPLOY|GPG|PGP|JWT|CRYPTO|CIPHER)[_-]?${KEY_COPY}{0,3}|(?:API|PRIVATE)[_-]?${KEY_COPY}{1,3}|(?:STRIPE|SERVICE[_-]?ROLE)[A-Za-z0-9_.-]{0,24}?)KEY(?!WORD|BOARD|STROKE)(?![A-Za-z0-9_.-]{0,40}?(?:${KEY_DETAIL})(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]{0,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`,
+  `(?:(?:(?<weak>SESSION|CLIENT|SERVICE|SHARED)|ENCRYPTION|ENCRYPT|SIGNING|MASTER|ACCESS|LICENSE|SERIAL|HMAC|WEBHOOK|BEARER|SSH|DEPLOY|GPG|PGP|JWT|CRYPTO|CIPHER)[_-]?${KEY_COPY}{0,3}|(?:API|PRIVATE)[_-]?${KEY_COPY}{1,3}|(?:STRIPE|SERVICE[_-]?ROLE)[A-Za-z0-9_.-]{0,24}?)KEY(?!WORD|BOARD|STROKE)(?![A-Za-z0-9_.-]{0,40}?(?:${KEY_DETAIL})(?![A-Za-z0-9_.-]))(?<tail>[A-Za-z0-9_.-]{0,64})\\s*${ASSIGN_SIGN}\\s*["'\`]?(?<value>[^\\s"'\`]{6,})`,
   "gid"
 );
 /** Miljøvariabler med store bokstaver: `…_KEY_<mer>` uansett forledd (`AWS_KEY_ID`, `PAYMENT_KEY_CURRENT`), unntatt de samme detaljleddene. */
 const ENV_KEY_DETAIL =
   "PREFIX|PATH|PATHS|FILE|DIR|DIRECTORY|ROOT|NAME|NAMES|MAX|MIN|LEN|LENGTH|SIZE|BYTES|RE|REGEX|PATTERN|SCRIPT|SLOTS|COUNT|TTL|TYPE|ALG|ALGORITHM|URL|URI|REF|HEADER|FIELD|COLUMN|ACTIONS|ERROR|MISSING|REQUIRED|ENABLED|DISABLED|MODE|ROTATION|EXPIRES|EXPIRY|DAYS|SECONDS|MS|MINUTES|HOURS|DATE|AT|VERSION|FINGERPRINT|HASH|DIGEST|CHECKSUM|STATUS|STATE|SOURCE|PROVIDER|KIND|LABEL|FORMAT|HINT|POLICY|LIMIT|PRESENT|EXISTS|CONFIGURED|PREFIXES|FOOTER|DOMAIN|FRAGMENTS|DENY|SQL|MISMATCH|INVALID|ENV|SEPARATOR|CHARS|LIST|SET|MAP|FIELDS|PATTERNS";
 // `GIT_CONFIG_KEY_0` er gits egen tabellform (navnet på en innstilling), ikke en nøkkel.
-const ENV_KEY_TAIL = new RegExp(`(?<=[A-Z0-9])(?<!GIT_CONFIG)_KEY_(?!(?:[A-Z0-9]{1,32}_){0,6}(?:${ENV_KEY_DETAIL})(?![A-Z0-9_]))[A-Z0-9_]{1,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`, "gd");
-/** Plassholdere (`${KEY}`, `<din nøkkel>`, `xxxxxx`) og typenavn i kode (`signingKey: string`) er ingen verdi; skilletegn bak teller ikke. */
+const ENV_KEY_TAIL = new RegExp(`(?<=[A-Z0-9])(?<!GIT_CONFIG)_KEY_(?!(?:[A-Z0-9]{1,32}_){0,6}(?:${ENV_KEY_DETAIL})(?![A-Z0-9_]))(?<tail>[A-Z0-9_]{1,64})\\s*${ASSIGN_SIGN}\\s*["'\`]?(?<value>[^\\s"'\`]{6,})`, "gd");
+
+/** Ser verdien tilfeldig ut: store, små og sifre i minst 12 tegn, eller en klump på minst 8 med både bokstaver og sifre. */
+const looksRandom = (value: string): boolean => {
+  const solid = value.replace(/[^A-Za-z0-9]/g, "");
+  return (solid.length >= 12 && mixedRandom(solid)) || value.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
+};
+/** Plassholdere (`${KEY}`, `<din nøkkel>`, `xxxxxx`) og typenavn i kode (`signingKey: string`) er ingen verdi. */
 const TYPE_NAME = /^(?:string|number|boolean|object|unknown|undefined|Buffer|KeyObject|CryptoKey|Uint8Array)(?:\[\])?$/;
-const noValue = (m: RegExpExecArray): boolean => {
-  const raw = m[1] as string;
+// Kodeuttrykk (kalles bare for verdier uten anførselstegn). Alle er forankret i begge ender av det de leser og har avgrensede ledd (lineært).
+const CODE_LITERAL = /^(?:[[{(]|\/\^)/;
+const CODE_CALL = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,8}!?\(/;
+const CODE_MEMBER = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){1,8}!?$/;
+/** En variabel (`accessKeyFromEnv`) eller konstant (`DEFAULT_SIGNING_KEY`). */
+const CODE_VARIABLE = /^(?:[a-z]{1,60}(?:[A-Z][a-z]{0,60}){1,10}|[A-Z]{1,40}(?:_[A-Z0-9]{1,40}){1,12})$/;
+/** En typeannotasjon etter `:` (`TestKey`, `KeyUsage[]`, `ReadonlySet<string>`). */
+const CODE_TYPE = /^(?:[A-Z][a-z]{1,40}(?:[A-Z][a-z]{0,40}){1,8}|[A-Za-z]{1,60}(?=<|\[\]))(?:<\S{0,200})?(?:\[\]){0,4}$/;
+/** Ord i liten skrift med skilletegn mellom (`current-user`, `jarvis.session`): et navn, ikke en nøkkel. */
+const SLUG = /^[a-z]{1,40}(?:[-_.:/][a-z]{1,40}){1,10}[-_.:/]?$/;
+
+const isCodeExpression = (value: string, input: string, at: number): boolean => {
+  if (CODE_LITERAL.test(value) || CODE_CALL.test(value) || (CODE_VARIABLE.test(value) && !looksRandom(value))) return true;
+  if (CODE_MEMBER.test(value)) return !value.split(/\??\./).some(looksRandom);
+  let sign = at - 1;
+  while (sign >= 0 && " \t".includes(input.charAt(sign))) sign -= 1;
+  return input.charAt(sign) === ":" && CODE_TYPE.test(value);
+};
+
+/**
+ * Tilleggsreglene for navn med KEY (`NAMED_KEY`/`ENV_KEY_TAIL`) hopper over det som ikke er en nøkkelverdi: plassholdere, typenavn og maler, kodeuttrykk uten anførselstegn, ledd bak KEY som ikke sier miljø eller versjon
+ * (`_KEY_THEME`) med en verdi som ikke ser tilfeldig ut, og (bare for `session`/`client`/`service`/`shared` uten ledd bak) navn av ord. Skilletegn bak verdien teller ikke.
+ */
+const notKeyValue = (m: RegExpExecArray): boolean => {
+  const groups = m.groups as Record<string, string | undefined>;
+  const raw = groups["value"] as string;
   // Skilletegnene i slutten tas bakfra: et `[…]+$`-uttrykk ville prøvd fra hver posisjon i en lang rekke (kvadratisk).
   let end = raw.length;
   while (end > 0 && ";,.)".includes(raw.charAt(end - 1))) end -= 1;
   const value = raw.slice(0, end);
-  return PLACEHOLDER.test(value) || TYPE_NAME.test(value);
+  if (PLACEHOLDER.test(value) || TYPE_NAME.test(value) || value.includes("${")) return true;
+  const at = (m.indices as RegExpIndicesArray).groups?.["value"]?.[0] as number;
+  if (!"\"'`".includes(m.input.charAt(at - 1)) && isCodeExpression(value, m.input, at)) return true;
+  const tail = keyWords(groups["tail"] as string);
+  if (!tail.every(isKeyTailWord)) return !looksRandom(value);
+  return groups["weak"] !== undefined && tail.length === 0 && SLUG.test(value);
 };
 
 const PATTERNS: ReadonlyArray<PatternDef> = [
@@ -280,8 +315,8 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // (`:`/`=`/`=>`/`is`/`er` eller bare blank, som `secret_blob`). Prefikset er BEGRENSET (`{24,127}`): høyst ca. 100 baktrackingtrinn pr løper. Avveining (pinnet i `wphard1-sec2b-long-names.test.ts` (2)): et nøkkelord bak >= 128 tegn av løperklassen fanges IKKE av denne regelen, og heller ikke av `NAVN=verdi`-/nøkkelnavn-reglene (målt: `<130 tegn>_key: <hex>` lekker, også som JSON-nøkkel); kjente, praktisk talt ikke-forekommende navnelengder.
   { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip },
   // WP-SECFIX14: nøkkelnavn med ledd etter KEY (se `NAMED_KEY`). Sist i listen, så de eldre typene beholder navnet når spennene slås sammen.
-  { kind: "named_secret", additive: true, guard: /key/i, re: NAMED_KEY, group: 1, skip: noValue },
-  { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 1, skip: noValue },
+  { kind: "named_secret", additive: true, guard: /key/i, re: NAMED_KEY, group: 3, skip: notKeyValue },
+  { kind: "named_secret", additive: true, guard: /_KEY_/, re: ENV_KEY_TAIL, group: 2, skip: notKeyValue },
   // WP-SECFIX14: magnetstripespor 1 (`B<nummer>^NAVN^utløp/data`): nummeret står limt til bokstaven, så hele sporet fjernes her.
   { kind: "card_data", additive: true, guard: /\^/, re: /(?<![A-Za-z0-9])(%?[Bb]\d{13,19}\^[^^\r\n]{2,26}\^\d{4,60})/dg, group: 1 },
   // En merket sikkerhetskode (CVV/CVC) er sensitiv også uten kortnummer ved siden av (kortnummernære felt for øvrig: `secret-scan-card-data.ts`).

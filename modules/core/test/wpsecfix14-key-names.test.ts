@@ -174,6 +174,64 @@ describe("ledd for miljø, versjon og kopi mellom eier og key", () => {
   });
 });
 
+// Linjene settes sammen ved kjøring, så hemmelighetsskanningen av repoet ikke leser dem som `navn = verdi`.
+const line = (name: string, sign: string, rest: string): string => `${name}${sign}${rest}`;
+
+describe("kodeuttrykk og kodekonstanter er uendret", () => {
+  it.each([
+    line("const sessionKey", " = ", "buildSessionKey(userId);"),
+    line("const accessKey", " = ", "props.accessKey;"),
+    line("const signingKey", " = ", "await importKey(raw);"),
+    line("encryptionKey", ": ", "process.env.ENCRYPTION_KEY!,"),
+    line("  masterKey", ": ", "deriveKey(passphrase, salt),"),
+    line("const sharedKey", " = ", "ecdh.computeSecret(peer);"),
+    line("const serviceKey", " = ", "`svc:${tenantId}`;"),
+    line("clientKey", ": ", "clientKeyFromHeaders(req),"),
+    line("const webhookKey", " = ", "`webhook:${provider}`;"),
+    line("bearerKey", ": ", "authorization.slice(7),"),
+    line("const deployKey", " = ", "fs.readFileSync(path);"),
+    line("cipherKey", " = ", "options?.cipherKey;"),
+    line("licenseKey", ": ", "input.licenseKey,"),
+    line("accessKey", " = ", "accessKeyFromEnv;"),
+    line("const signing_key", " = ", "load_signing_key(path)"),
+    line("const clientKey", " = ", 'createHmac("sha256", salted).update("Client Key").digest();'),
+    line("const REVIEWED_KEY_EXPRESSIONS", ": ", "ReviewedKeyExpression[] = ["),
+    line("const ADDED_KEY_QUALIFIERS", ": ", 'ReadonlySet<string> = new Set(["stripe"]);'),
+    line("  private signingKey", ": ", "TestKey;"),
+    line("const ENV_KEY_ID", " = ", "/^[A-Z][A-Z0-9_]{0,110}_KEY_ID$/;"),
+    line("const READ_KEY_RECORD", " = ", "`(async () => {"),
+    line("const STORAGE_KEY_THEME", " = ", '"theme-preference";'),
+    line("CACHE_KEY_USERS", " = ", '"users:list"'),
+    line("const SORT_KEY_ASC", " = ", '"created_at";'),
+    line("FOREIGN_KEY_COLUMNS", ": ", '"customer_id"'),
+    line("export const HELD_SUMMARY_KEY_TAG", " = ", '"situation-held-summary:";'),
+    line("SHORTCUT_KEY_BINDINGS", "=", "ctrl+shift+p"),
+    line("REDIS_KEY_NAMESPACE", "=", "jarvis:prod"),
+    line("JWT_KEY_ISSUER", "=", "https://auth.example.test"),
+    line("sessionKey", ": ", '"current-user"'),
+    line("const sharedKey", " = ", '"caller-chosen-shared-key";'),
+    line("JSON.stringify({ hmac_key", ": ", "body(20) })")
+  ])("%s", (text) => {
+    expect(scanForSecrets(text).text).toBe(text);
+  });
+
+  it.each([
+    line("signing_key", "=", VALUE),
+    line("masterKey", ": ", `"${VALUE}"`),
+    line("sessionKey", ": ", `"${VALUE}"`),
+    line("STORAGE_KEY_THEME", "=", VALUE),
+    line("STORAGE_KEY_THEME", " = ", `"${VALUE}"`),
+    line("SIGNING_KEY_PROD", "=", "correct-horse-battery-staple"),
+    line("encryptionKey", " = ", "correct-horse-battery-staple"),
+    line("stripe_live_key", "=", `${VALUE};`),
+    line("const accessKey", " = ", `"${VALUE}(x)";`),
+    line("hmac_key", ": ", `${VALUE}.${VALUE}`)
+  ])("en bokstavelig nøkkelverdi fanges fortsatt: %s", (text) => {
+    expect(scanForSecrets(text).text).not.toContain(VALUE);
+    expect(scanForSecrets(text).text).not.toContain("horse-battery");
+  });
+});
+
 describe("tilleggsregelen fjerner aldri et funn", () => {
   const CODE = ["4800", "00"].join("");
 
