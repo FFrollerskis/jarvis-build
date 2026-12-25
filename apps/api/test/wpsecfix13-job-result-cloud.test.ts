@@ -381,6 +381,24 @@ describe("leveringen og svar bygd på den holdes utenfor skyen uten begrenset-va
     } finally { restore(); }
   });
 
+  it.each<[string, string[], string[]]>([
+    ["to regelbaserte kommandoer skyver også de merkede radene ut", ["hei", "hjelp", "hjelp", "videre"], ["SECRET_RESTRICTED", "PUBLIC_OR_LOW_SENSITIVITY"]],
+    ["en kommando før «ny samtale»: bare den første meldingen etterpå er lokal", ["hjelp", "ny samtale", "hei", "takk"], ["SECRET_RESTRICTED", "PUBLIC_OR_LOW_SENSITIVITY"]],
+    ["en senere følsom melding henter de merkede radene inn igjen, og kjeden starter på nytt", ["hei", "hjelp", "hjelp", "videre", "Jeg har diabetes", "takk", "hei", "og"], ["SECRET_RESTRICTED", "PUBLIC_OR_LOW_SENSITIVITY", "SECRET_RESTRICTED", "SECRET_RESTRICTED", "SECRET_RESTRICTED", "SECRET_RESTRICTED"]]
+  ])("%s", async (_name, texts, levels) => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      await complete(await startJob(c, session, "executive"), "executive");
+      await sweep(c, session);
+      const s = seen();
+      const say = engine(session, c, s);
+      for (const text of texts) await say(text);
+      expect(s.calls.map((call) => call.sensitivity)).toEqual(levels);
+    } finally { restore(); }
+  });
+
   it("en lokal modell leser en begrenset jobb: turens minnegulv settes, svaret merkes, og neste skytur går uten det", async () => {
     const restore = quiet();
     try {

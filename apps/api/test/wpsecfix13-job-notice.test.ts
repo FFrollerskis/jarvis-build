@@ -140,6 +140,25 @@ describe("begrenset jobb: Telegram får et kort varsel uten innhold, chatten få
   });
 });
 
+describe("en jobb der klassifiseringen kaster", () => {
+  it("frigis uten melding og varsel, og neste jobb leveres", async () => {
+    const broken = contract({ title: "Rapport merke-uleselig" });
+    await finish(broken, { ok: { text: "Svaret merke-uleselig." } });
+    // minnerom som ikke kan leses: klassifiseringen av kontrakten kaster, visningen gjør det ikke
+    await admin.query("UPDATE tasks SET contract = jsonb_set(contract, '{allowed_memory_spaces}', '{}'::jsonb) WHERE task_id = $1", [broken.task_id]);
+    await finish(contract({ title: "Rapport om hytta" }), { ok: { text: "Uka har tre møter." } });
+    try {
+      const { notified, saved } = await sweep();
+      expect(saved.map((s) => [s.text.includes("Uka har tre møter."), s.restricted])).toEqual([[true, false]]);
+      expect(notified).toEqual([clipUtf16Safe(saved[0]!.text, 900)]);
+      expect(JSON.stringify([notified, saved])).not.toContain("merke-uleselig");
+      expect((await admin.query("SELECT delivered_at FROM tasks WHERE task_id = $1", [broken.task_id])).rows).toEqual([{ delivered_at: null }]);
+    } finally {
+      await admin.query("UPDATE tasks SET delivered_at = now() WHERE task_id = $1", [broken.task_id]); // senere sveip skal ikke møte den
+    }
+  });
+});
+
 describe("ufarlige jobber: varselet er uendret", () => {
   it("leveringsteksten (avkortet) går til Telegram som før", async () => {
     await finish(contract({ title: "Rapport om hytta" }), { ok: { text: "Uka har tre møter." } });
