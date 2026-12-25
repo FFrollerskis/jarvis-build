@@ -156,6 +156,24 @@ describe("JSON og strukturerte felt", () => {
   });
 });
 
+describe("ledd for miljø, versjon og kopi mellom eier og key", () => {
+  const NAMES = ["signing_prod_key", "encryption_live_key", "master_dev_key", "api_prod_key", "private_test_key", "webhook_v2_key", "signingProdKey", "apiStagingKey", "stripe_live_key", "SIGNING_PROD_KEY", "service_role_live_key", "access_old_key", "hmac_backup_key"];
+
+  it.each(NAMES)("%s", (name) => {
+    expect(classifyKey(name).secret, name).toBe(true);
+    for (const text of [`${name}=${VALUE}`, `${name}: "${VALUE}"`, `{"${name}":"${VALUE}"}`, `export ${name} = ${VALUE};`]) expect(scanForSecrets(text).text, text).not.toContain(VALUE);
+    const nested = scanStructuredForSecrets({ config: { [name]: VALUE, note: "uendret" } });
+    expect(JSON.stringify(nested.value), name).not.toContain(VALUE);
+    expect(JSON.stringify(nested.value)).toContain("uendret");
+  });
+
+  it.each(["sort_prod_key", "cache_live_key", "public_test_key", "primary_key", "object_dev_key", "user_prod_key", "signing_prod_key_path", "api_live_keyboard"])("%s er ikke en hemmelighet", (name) => {
+    expect(classifyKey(name).secret, name).toBe(false);
+    const text = `${name}=${["mappe", "liste"].join("-")}`;
+    expect(scanForSecrets(text).text, text).toBe(text);
+  });
+});
+
 describe("tilleggsregelen fjerner aldri et funn", () => {
   const CODE = ["4800", "00"].join("");
 

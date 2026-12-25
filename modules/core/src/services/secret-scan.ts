@@ -160,8 +160,10 @@ const ASSIGN_SIGN = "(?:=>|:=|[:=])";
 const KEY_DETAIL =
   "path|paths|filepath|file|directory|prefix|length|size|bytes|count|type|name|names|version|days|seconds|minutes|hours|date|expires|expiry|expiresat|createdat|updatedat|rotatedat|rotation|algorithm|slots|script|field|column|actions|header|error|errors|missing|required|enabled|disabled|pattern|regex|" +
   "fingerprint|hash|digest|checksum|status|state|source|provider|label|format|hint|policy|limit|configured|exists|present|[_.-](?:at|min|max|len|dir|ref|uri|url|ttl|alg|mode|kind|last4)";
+/** Ledd for miljø, kopi eller versjon mellom eieren og KEY (`signing_prod_key`, `apiStagingKey`). */
+const KEY_COPY = "(?:(?:LIVE|TEST|TESTING|PROD|PRODUCTION|STAGING|STAGE|DEV|DEVELOPMENT|SANDBOX|QA|UAT|PREPROD|LOCAL|DEMO|BETA|OLD|NEW|CURRENT|PREVIOUS|PREV|NEXT|PRIMARY|SECONDARY|BACKUP|ROTATED|V?\\d{1,4})[_-]?)";
 const NAMED_KEY = new RegExp(
-  `(?:(?:ENCRYPTION|ENCRYPT|SIGNING|MASTER|ACCESS|LICENSE|SERIAL|SERVICE|SESSION|HMAC|WEBHOOK|CLIENT|SHARED|BEARER|SSH|DEPLOY|GPG|PGP|JWT|CRYPTO|CIPHER)[_-]?|(?:STRIPE|SERVICE[_-]?ROLE)[A-Za-z0-9_.-]{0,24}?)KEY(?!WORD|BOARD|STROKE)(?![A-Za-z0-9_.-]{0,40}?(?:${KEY_DETAIL})(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]{0,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`,
+  `(?:(?:ENCRYPTION|ENCRYPT|SIGNING|MASTER|ACCESS|LICENSE|SERIAL|SERVICE|SESSION|HMAC|WEBHOOK|CLIENT|SHARED|BEARER|SSH|DEPLOY|GPG|PGP|JWT|CRYPTO|CIPHER)[_-]?${KEY_COPY}{0,3}|(?:API|PRIVATE)[_-]?${KEY_COPY}{1,3}|(?:STRIPE|SERVICE[_-]?ROLE)[A-Za-z0-9_.-]{0,24}?)KEY(?!WORD|BOARD|STROKE)(?![A-Za-z0-9_.-]{0,40}?(?:${KEY_DETAIL})(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]{0,64}\\s*${ASSIGN_SIGN}\\s*["'\`]?([^\\s"'\`]{6,})`,
   "gid"
 );
 /** Miljøvariabler med store bokstaver: `…_KEY_<mer>` uansett forledd (`AWS_KEY_ID`, `PAYMENT_KEY_CURRENT`), unntatt de samme detaljleddene. */

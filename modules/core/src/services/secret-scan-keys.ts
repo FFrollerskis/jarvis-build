@@ -94,9 +94,12 @@ function baseWord(word: string): string {
 
 const NOT_SECRET: KeyClass = { secret: false, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
 
+/** Ledd som bare sier hvilket miljø, hvilken kopi eller versjon det er (`prod`, `old`, `v2`, årstall). */
+const isCopyWord = (word: string): boolean => COPY_TAILS.has(word) || /^v?\d+$/.test(word);
+
 /**
- * WP-SECFIX14: `<kvalifikator>_key` (også `service_role_key`), eventuelt med ledd bak (`KEY_TAILS`, `v2`, årstall). Med `id` bak teller bare miljøvariabelen `…_KEY_ID` og tilgangsnøkler; da er verdien hemmelig, men ikke
- * sterk (tall og korte verdier røres ikke).
+ * WP-SECFIX14: `<kvalifikator>_key` (også `service_role_key`), eventuelt med ledd mellom eieren og `key` (`signing_prod_key`, `stripe_live_key`) og bak (`KEY_TAILS`, `v2`, årstall). Med `id` bak teller bare miljøvariabelen
+ * `…_KEY_ID` og tilgangsnøkler; da er verdien hemmelig, men ikke sterk (tall og korte verdier røres ikke).
  */
 function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean } | null {
   let at = words.length - 1;
@@ -106,9 +109,11 @@ function qualifiedKey(words: readonly string[], rawKey: string): { id: boolean }
     at -= 1;
   }
   if (at < 1 || words[at] !== "key") return null;
-  const owner = words[at - 1] as string;
+  let first = at - 1;
+  while (first > 0 && isCopyWord(words[first] as string)) first -= 1;
+  const owner = words[first] as string;
   if (id) return owner === "access" || (ENV_KEY_ID.test(rawKey) && !PLAIN_KEY_ID_OWNERS.has(owner)) ? { id } : null;
-  return KEY_QUALIFIERS.has(owner) || ADDED_KEY_QUALIFIERS.has(owner) || (owner === "role" && words[at - 2] === "service") ? { id } : null;
+  return KEY_QUALIFIERS.has(owner) || ADDED_KEY_QUALIFIERS.has(owner) || (owner === "role" && words[first - 1] === "service") ? { id } : null;
 }
 
 /**
@@ -133,7 +138,7 @@ export function classifyKey(rawKey: string): KeyClass {
  */
 function tailedClass(words: readonly string[]): KeyClass | null {
   let end = words.length;
-  while (end > 1 && (COPY_TAILS.has(words[end - 1] as string) || /^v?\d+$/.test(words[end - 1] as string))) end -= 1;
+  while (end > 1 && isCopyWord(words[end - 1] as string)) end -= 1;
   if (end === words.length) return null;
   const tail = words[end] as string;
   if (end === 1 && ((words[0] === "token" && tail === "next") || ((words[0] === "auth" || words[0] === "pass") && (tail === "test" || tail === "testing")))) return null;
