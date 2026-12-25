@@ -27,6 +27,9 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
   let foreign: OwnerDevice;
   /** Laptopens grant utstedt i observe før nedgraderingen (brukes mot enforce etterpå). */
   let laptopGrant = "";
+  /** Enheter en allerede innrullert enhet har vitnet inn (i observe og i enforce): også disse hører til «alle enheter». */
+  let vouchedObserve: OwnerDevice;
+  let vouchedPhone: OwnerDevice;
 
   const enroll = (deviceId: string, tenant: TenantSeed = owner): Promise<OwnerDevice> => OwnerDevice.enroll({ baseUrl: enforce.baseUrl, db: system.db, tenant, deviceId });
   const trustCli = (args: readonly string[]): Promise<string> => system.db.runAdminCli({ entry: "device-trust-main.ts", args });
@@ -50,6 +53,18 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     expect(res.status, res.text).toBe(403);
     expect(res.body).toMatchObject({ error: "identity_denied", reason });
   };
+  /** `/session/authorize` avslår med NØYAKTIG denne koden (en 429 eller en annen feil skal aldri telle som avslag). */
+  const expectAuthorizeRefused = async (device: OwnerDevice, reason: string): Promise<void> => {
+    const res = await device.tryAuthorize();
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.status, res.text).toBe(403);
+      expect(JSON.parse(res.text)).toEqual({ ok: false, reason });
+    }
+  };
+  const surfaces = (rows: readonly Row[]): Set<unknown> => new Set(rows.map((r) => (r["payload"] as { surface?: unknown }).surface));
+  /** Eierens enheter med levende nøkkel. */
+  const liveDevices = async (): Promise<Row[]> => (await system.rows.of("devices", owner.tenantId)).filter((r) => r["public_key_pem"] !== null && r["revoked_at"] === null);
   /** En enhet uten billett, klar til å bli vitnet for av en allerede innrullert enhet. */
   const newcomer = (deviceId: string): OwnerDevice => OwnerDevice.candidate({ baseUrl: enforce.baseUrl, db: system.db, tenant: owner, deviceId });
   const keyed = async (deviceId: string): Promise<number> => (await system.rows.of("devices", owner.tenantId, { column: "device_id", value: deviceId })).filter((r) => r["public_key_pem"] !== null).length;
@@ -116,11 +131,15 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     expect(wouldDeny.length).toBeGreaterThan(0);
     expect(wouldDeny.every((r) => r["decision"] === "ALLOW")).toBe(true);
     // Begge flatene måler: det gamle grantet (verify) og det nye enhetsbeviset (issue).
-    expect(new Set(wouldDeny.map((r) => (r["payload"] as { surface?: unknown }).surface))).toEqual(new Set(["verify", "issue"]));
-    // Også «legg til enhet fra denne» virker som før.
-    const vouched = await vouch(laptopObserve, newcomer("dev-mc03-vouched-observe"));
+    expect(surfaces(wouldDeny)).toEqual(new Set(["verify", "issue"]));
+    // Også «legg til enhet fra denne» virker som før, og måles som sin egen flate (enroll).
+    vouchedObserve = newcomer("dev-mc03-vouched-observe");
+    const vouched = await vouch(laptopObserve, vouchedObserve);
     expect(vouched.status, vouched.text).toBe(200);
     expect(await keyed("dev-mc03-vouched-observe")).toBe(1);
+    const afterVouch = await auditRows("device.trust_would_deny", LAPTOP);
+    expect(surfaces(afterVouch)).toEqual(new Set(["verify", "issue", "enroll"]));
+    expect(afterVouch.every((r) => r["decision"] === "ALLOW")).toBe(true);
     expect(await auditRows("device.trust_denied", LAPTOP)).toEqual([]);
   });
 
@@ -140,21 +159,26 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     expect(denied.length).toBeGreaterThan(0);
     expect(denied.at(-1)).toMatchObject({ decision: "DENY", reason: "device_trust_limited" });
     const vouched = await vouch(laptopEnforce, newcomer("dev-mc03-vouched-enforce"));
-    expect(vouched.status, vouched.text).not.toBe(200);
+    expect(vouched.status, vouched.text).toBe(403);
+    expect(vouched.body).toEqual({ ok: false, reason: "authorizing_device_proof_invalid" });
     expect(vouched.text).not.toMatch(/limited|posture|trust/);
     expect(await keyed("dev-mc03-vouched-enforce")).toBe(0);
-    expect((await auditRows("device.trust_denied", LAPTOP)).map((r) => (r["payload"] as { surface?: unknown }).surface)).toContain("enroll");
+    expect(surfaces(await auditRows("device.trust_denied", LAPTOP))).toContain("enroll");
     // Den andre eier-enheten er ikke rammet: den kan fortsatt chatte og vitne for en ny enhet.
     expect((await chat(phone, phone.grantToken as string)).status).toBe(200);
-    const fromPhone = await vouch(phone, newcomer("dev-mc03-vouched-phone"));
+    vouchedPhone = newcomer("dev-mc03-vouched-phone");
+    const fromPhone = await vouch(phone, vouchedPhone);
     expect(fromPhone.status, fromPhone.text).toBe(200);
     expect(await keyed("dev-mc03-vouched-phone")).toBe(1);
   });
 
   flow.step("enforce stenger ikke eieren ute: med ALLE enheter nedgradert virker fortsatt CLI-gjenopprettingen og en ny billett-innrulling", async () => {
-    await setTrust(PHONE, "limited");
-    expect((await phone.tryAuthorize()).ok).toBe(false);
-    expect((await laptop.via(enforce.baseUrl).tryAuthorize()).ok).toBe(false);
+    // ALLE eierens enheter nedgraderes, også de vitnede: ingen betrodd enhet er igjen å komme inn med.
+    for (const row of await liveDevices()) if (row["trust_state"] !== "limited") await setTrust(String(row["device_id"]), "limited");
+    expect((await liveDevices()).map((r) => [r["device_id"], r["trust_state"]]).sort()).toEqual(
+      [LAPTOP, PHONE, "dev-mc03-vouched-observe", "dev-mc03-vouched-phone"].map((id) => [id, "limited"])
+    );
+    for (const device of [phone, laptop.via(enforce.baseUrl), vouchedObserve, vouchedPhone]) await expectAuthorizeRefused(device, "reauthorization_required");
 
     // Vei 1: en ny enhet med billett fra CLI-en (ingen sesjon nødvendig) får full (signed) sesjon i enforce og kan styre.
     const recovery = await enroll(RECOVERY);
@@ -185,8 +209,8 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     expect(row["revoked_at"]).not.toBeNull();
     await expectCliRefused(() => setTrust(LAPTOP, "trusted"));
     expect(await deviceRow(LAPTOP)).toMatchObject({ trust_state: "revoked" });
-    expect((await laptopEnforce.tryAuthorize()).ok).toBe(false);
-    expect((await laptop.via(observe.baseUrl).tryAuthorize()).ok).toBe(false);
+    await expectAuthorizeRefused(laptopEnforce, "device_proof_invalid");
+    await expectAuthorizeRefused(laptop.via(observe.baseUrl), "device_proof_invalid");
   });
 
   flow.negative("«logg ut alle» krever bekreftelsen, og tar alle eierens enheter, grants og ubrukte billetter, men ingen annen tenant", async () => {
@@ -198,7 +222,8 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     const parameters = { scope: "person", person_id: owner.personId, reason: "sys flyt" };
 
     const unconfirmed = await mutate(phone, "revoke_all_devices", { ...parameters, confirm: "ja" });
-    expect(unconfirmed.status).not.toBe(200);
+    expect(unconfirmed.status, unconfirmed.text).toBe(403);
+    expect(unconfirmed.body).toEqual({ error: "tool_denied", reason: "invalid_parameters" });
     expect((await chat(tabletObserve, tabletGrant)).status).toBe(200);
     expect(await deviceRow(TABLET)).toMatchObject({ revoked_at: null });
 
@@ -213,7 +238,8 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     // En billett utstedt FØR knappen kan ikke brukes etterpå.
     const pending = OwnerDevice.candidate({ baseUrl: enforce.baseUrl, db: system.db, tenant: owner, deviceId: "dev-mc03-pending" });
     const registered = await pending.registerWithTicket(pendingTicket);
-    expect(registered.status).not.toBe(200);
+    expect(registered.status, registered.text).toBe(403);
+    expect(registered.body).toEqual({ ok: false, reason: "enrollment_ticket_invalid" });
     expect((await system.rows.of("devices", owner.tenantId, { column: "device_id", value: "dev-mc03-pending" })).filter((r) => r["public_key_pem"] !== null)).toEqual([]);
     expect((await chat(foreign, await foreign.authorize())).status).toBe(200);
     expect(await deviceRow(FOREIGN, tenantB)).toMatchObject({ trust_state: "trusted", revoked_at: null });
@@ -226,7 +252,7 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     const other = await enroll("dev-mc03-after-revoke-2");
     const revoke = await mutate(fresh, "revoke_device", { device_id: "dev-mc03-after-revoke-2", reason: "sys flyt" });
     expect(revoke.status, revoke.text).toBe(200);
-    expect((await other.tryAuthorize()).ok).toBe(false);
+    await expectAuthorizeRefused(other, "device_proof_invalid");
   });
 
   flow.tenantProbe("en annen tenants enheter, tillit og historikk påvirkes aldri, og CLI-en kan ikke nå dem via eierens tenant", async () => {

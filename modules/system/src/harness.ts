@@ -203,11 +203,11 @@ export class System {
 
   /**
    * En eier-CLI som MED VILJE avvises (annen avslutningskode enn 0, med forklaringen på stderr) tillates her, med årsak: den navngitte prosessens
-   * feillinjer og dødsfall er da ventet. Gjelder kun den prosessen, ukjent navn kaster, og utgående trafikk og hemmelighetsskanningen
-   * (`assertClean`) kontrolleres fortsatt for den.
+   * feillinjer og dødsfall er da ventet. Gjelder KUN engangs-CLI-er (tjenesten `migrate`), aldri api eller worker; ukjent navn kaster, og utgående
+   * trafikk og hemmelighetsskanningen (`assertClean`) kontrolleres fortsatt for den.
    */
   allowRefusedCli(name: string, reason: string): void {
-    this.procs.get(name);
+    if (this.procs.get(name).spec.service !== "migrate") throw new Error(`cli_refusal_allow_only_for_cli:${name}`);
     if (reason.trim().length < 12) throw new Error(`cli_refusal_allow_needs_reason:${name}`);
     this.#refusedCli.add(name);
   }

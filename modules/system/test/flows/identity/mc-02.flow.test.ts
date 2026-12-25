@@ -105,6 +105,15 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
     return list;
   };
   const chatStatus = (device: OwnerDevice, grant: string) => device.chat("status", { grant });
+  /** `/session/authorize` rett mot organisasjonen avslås med NØYAKTIG denne koden (en 429 eller en annen feil skal aldri telle som avslag). */
+  const expectAuthorizeRefused = async (device: OwnerDevice, reason: string): Promise<void> => {
+    const res = await device.tryAuthorize({ memorySpace: "business" });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.status, res.text).toBe(403);
+      expect(JSON.parse(res.text)).toEqual({ ok: false, reason });
+    }
+  };
   /** Et grant som ikke lenger gjelder: 403 med den grove koden klienten får (aldri hvorfor). */
   const expectGrantDead = async (device: OwnerDevice, grant: string): Promise<void> => {
     const res = await chatStatus(device, grant);
@@ -241,9 +250,11 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
     expect(forged.status).toBe(400);
     expect(forged.body).toMatchObject({ error: "identity_field_forbidden", field: "person_id" });
     const inQuery = await main.post(`/session/switch-org?tenant_id=${ORG_X}`, { grant_token: sourceGrant, target_tenant_id: ORG_A });
-    expect(inQuery.status).toBe(400);
+    expect(inQuery.status, inQuery.text).toBe(400);
+    expect(inQuery.body).toMatchObject({ error: "identity_field_forbidden", field: "tenant_id" });
     const listQuery = await main.get(`/me/memberships?tenant_id=${ORG_X}`, { authorization: `Bearer ${sourceGrant}` });
-    expect(listQuery.status).toBe(400);
+    expect(listQuery.status, listQuery.text).toBe(400);
+    expect(listQuery.body).toMatchObject({ error: "identity_field_forbidden", field: "tenant_id" });
     const unknownGrant = await main.post("/session/switch-org", { grant_token: `ukjent-${"g".repeat(40)}`, target_tenant_id: ORG_A });
     expect(unknownGrant.status).toBe(403);
     expect(unknownGrant.body).toMatchObject({ error: "identity_denied" });
@@ -259,7 +270,7 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
 
     await memberStatus(ORG_A, member.personId, "suspended");
     await expectGrantDead(memberInA, first);
-    expect((await memberInA.tryAuthorize({ memorySpace: "business" })).ok).toBe(false);
+    await expectAuthorizeRefused(memberInA, "unknown_membership");
     expect((await memberships(memberDevice, memberSource)).map((m) => m.tenant_id)).toEqual([member.tenantId]);
     expectSwitchDenied(await switchOrg(memberDevice, memberSource, ORG_A));
     expect((await denialReasons(member.tenantId)).at(-1)).toBe("target_membership_unusable");
@@ -271,7 +282,7 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
 
     await memberStatus(ORG_A, member.personId, "revoked");
     await expectGrantDead(memberInA, second);
-    expect((await memberInA.tryAuthorize({ memorySpace: "business" })).ok).toBe(false);
+    await expectAuthorizeRefused(memberInA, "unknown_membership");
     expect((await memberships(memberDevice, memberSource)).map((m) => m.tenant_id)).toEqual([member.tenantId]);
     expectSwitchDenied(await switchOrg(memberDevice, memberSource, ORG_A));
     // Medlemmets egen tenant og eierens grant i A er urørt.
@@ -284,7 +295,7 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
     expect(Number((await membership(ORG_A, member.personId))["membership_epoch"])).toBe(epoch + 3);
   });
 
-  flow.negative("en suspendert organisasjon tar ikke imot nye oppgaver, og en arkivert organisasjon har ingen sesjoner", async () => {
+  flow.negative("en suspendert organisasjon tar ikke imot nye oppgaver eller skrivende verktøy, og en arkivert organisasjon har ingen sesjoner", async () => {
     const submit = (taskId: string) =>
       inB.post("/tasks/submit", {
         grant_token: grantB,
@@ -304,9 +315,20 @@ describe(`${flow.id} org-bytte: medlemskap, switch-org, grant per organisasjon o
           max_steps: 1
         }
       });
+    // Skriveporten i verktøylaget (api-prosessen): den samme skrivende handlingen slipper forbi porten mens organisasjonen er aktiv og nektes i porten når den er suspendert.
+    const write = () => inB.post("/executive/mutate", { grant_token: grantB, action: "resolve_situation", parameters: { situation_id: "sit-sys-mc02-finnes-ikke" } });
+    const gateDenials = async (): Promise<number> => (await audit(ORG_B, "tool.denied")).filter((r) => r["reason"] === "org_write_denied:suspended").length;
+    // Aktiv: handlingen kommer helt fram til transporten (den finnes bare ikke noen slik situasjon), altså forbi porten.
+    const open = await write();
+    expect(open.body).toMatchObject({ error: "tool_denied", reason: expect.stringContaining("situation_not_found") });
+    expect(await gateDenials()).toBe(0);
     const accepted = await submit("task-sys-mc02-active");
     expect(accepted.status, accepted.text).toBe(200);
     await lifecycle(ORG_B, "suspended");
+    const closed = await write();
+    expect(closed.status, closed.text).toBe(403);
+    expect(closed.body).toEqual({ error: "tool_denied", reason: "org_write_denied:suspended" });
+    expect(await gateDenials()).toBe(1);
     const refused = await submit("task-sys-mc02-suspended");
     expect(refused.status).toBe(403);
     expect(refused.body).toMatchObject({ error: "task_rejected", reason: "org_write_denied:suspended" });
