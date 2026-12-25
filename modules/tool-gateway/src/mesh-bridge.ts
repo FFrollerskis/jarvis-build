@@ -1,11 +1,11 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
+import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
-import type { TurnContext } from "./turn-context.ts";
+import { jobMemorySpace, type TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
 import { explainToolFailure, type ToolFailureContext } from "./tool-failure.ts";
 import { configuredGithubRepo, githubRepoLockViolation } from "./github-repo-lock.ts";
@@ -658,8 +658,11 @@ export class MeshToolExecutor {
 /**
  * Del 3 (JARVIS-005/012): skjemaene en delegert jobb får se = kun mappinger kontrakten eksplisitt tillater (`tool_id` eller
  * `tool_id.action`) OG som bakgrunnsflaten har tildelt. Samme regel håndheves igjen ved utførelse (gateway + executor).
+ * WP-SECFIX13: minneverktøy tilbys bare når kontrakten gir et gyldig minnerom.
  */
-export function filterMeshToolsForJob(mappings: ReadonlyArray<MeshToolMapping>, contract: Pick<JobContract, "allowed_tools">): MeshToolMapping[] {
+export function filterMeshToolsForJob(mappings: ReadonlyArray<MeshToolMapping>, contract: Pick<JobContract, "allowed_tools" | "allowed_memory_spaces">): MeshToolMapping[] {
   const granted = new Set(SURFACE_TOOL_GRANTS.background.map((g) => `${g.tool_id}.${g.action}`));
-  return mappings.filter((m) => granted.has(`${m.tool_id}.${m.action}`) && jobContractAllows(contract.allowed_tools, m.tool_id, m.action));
+  const hasSpace = jobMemorySpace(contract) !== undefined;
+  return mappings.filter((m) => granted.has(`${m.tool_id}.${m.action}`) && jobContractAllows(contract.allowed_tools, m.tool_id, m.action)
+    && (hasSpace || !MEMORY_SCOPED_TOOL_IDS.includes(m.tool_id)));
 }
