@@ -16,6 +16,7 @@ import { seedOwner } from "../src/seed.ts";
 /**
  * WP-SECFIX8, flyttest gjennom EKTE `main.ts` og `worker-main.ts` (egne prosesser, ekte Postgres, ekte HTTP).
  *
+ *  H1: en ukjent `JARVIS_CLASS_C_PIPELINE` avslutter både api og worker (kode 1, feilkoden i loggen); `observe` kommer i gang. Fanger en av røttene feilen og faller tilbake til AV, blir testen rød.
  *  H5 (F6 INFO-6): demo-enheten `dev-web` (seedet når `JARVIS_ENV` ikke er produksjon) kan hverken BRUKES eller INNRULLERES uten eierbillett: den har ingen nøkkel, så ingen økt, ingen taleøkt, ingen rolle som vitne, ingen
  *      re-nøkling med en annen enhets bevis, ingen innrulling uten eller med feil billett; positiv kontroll: eierens billett for nettopp `dev-web` virker. I produksjon seedes den ikke.
  *  H3: oppstartslinjen og eierens `/infra/status.guard_switches` viser de samme navnene og modusene (en bryter som er av vises `off`); en annen grant-innehaver ser ikke feltet.
@@ -41,6 +42,8 @@ let pgPort = 0;
 let baseUrl = "";
 let apiLog = "";
 let workerLog = "";
+/** Miljøet begge prosessene starter med (mot testdatabasen). */
+let common: NodeJS.ProcessEnv = {};
 const children: ChildProcess[] = [];
 const web = { id: "web-sf8", person: OWNER, keys: newKeys() };
 const memberDevice = { id: "web-sf8-m", person: MEMBER, keys: newKeys() };
@@ -58,21 +61,31 @@ async function freePort(): Promise<string> {
   });
 }
 
-/** Starter en inngang og venter på ferdigfrasen; hele loggen samles til den avsluttes. */
-async function start(entry: string, env: NodeJS.ProcessEnv, readyPhrase: string): Promise<{ child: ChildProcess; log: () => string }> {
+/** Starter en inngang og venter til den skriver ferdigfrasen, avslutter (all utdata lest) eller fristen går ut; hele loggen samles til den avsluttes. */
+async function launch(entry: string, env: NodeJS.ProcessEnv, readyPhrase: string): Promise<{ child: ChildProcess; log: () => string }> {
   const cwd = await mkdtemp(join(tmpdir(), "jarvis-sf8-"));
   const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", entry)], { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   let log = "";
+  let closed = false;
   const onData = (buf: Buffer): void => {
     log += buf.toString();
   };
   child.stdout?.on("data", onData);
   child.stderr?.on("data", onData);
+  child.once("close", () => {
+    closed = true;
+  });
   const t0 = Date.now();
-  while (!log.includes(readyPhrase) && child.exitCode === null && Date.now() - t0 < 150_000) await new Promise((r) => setTimeout(r, 200));
-  if (!log.includes(readyPhrase)) throw new Error(`${entry} startet ikke (exit ${String(child.exitCode)}):\n${log.slice(-2500)}`);
+  while (!log.includes(readyPhrase) && !closed && Date.now() - t0 < 150_000) await new Promise((r) => setTimeout(r, 200));
   return { child, log: () => log };
+}
+
+/** `launch`, men krever at prosessen kom i gang. */
+async function start(entry: string, env: NodeJS.ProcessEnv, readyPhrase: string): Promise<{ child: ChildProcess; log: () => string }> {
+  const run = await launch(entry, env, readyPhrase);
+  if (!run.log().includes(readyPhrase)) throw new Error(`${entry} startet ikke (exit ${String(run.child.exitCode)}):\n${run.log().slice(-2500)}`);
+  return run;
 }
 
 async function killAndWait(child: ChildProcess): Promise<void> {
@@ -167,7 +180,7 @@ beforeAll(async () => {
     );
   }
   const port = await freePort();
-  const common: NodeJS.ProcessEnv = {
+  common = {
     PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? tmpdir(), JARVIS_ENV: "dev",
     JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: String(pgPort), JARVIS_DB_NAME: DB, JARVIS_DB_USER: RT_USER, JARVIS_DB_PASSWORD: RT_PW, JARVIS_DB_ADMIN_USER: "postgres",
     JARVIS_TENANT_ID: TENANT, JARVIS_OWNER_PERSON_ID: OWNER, JARVIS_OWNER_NAME: "Flow",
@@ -261,6 +274,28 @@ describe("H3: eierens oversikt over vernebrytere", () => {
     expect(member.status).toBe(200);
     expect(member.body).not.toHaveProperty("guard_switches");
   });
+});
+
+describe("H1: en ukjent klasse C-modus stopper api og worker (ekte prosesser mot databasen)", () => {
+  const ROOTS = [
+    { name: "api", entry: "main.ts", ready: "jarvis-api listening", extra: async (): Promise<NodeJS.ProcessEnv> => ({ JARVIS_API_PORT: await freePort() }) },
+    { name: "worker", entry: "worker-main.ts", ready: "jarvis-worker started", extra: async (): Promise<NodeJS.ProcessEnv> => ({}) }
+  ];
+
+  for (const root of ROOTS) {
+    it(`${root.name}: ukjent verdi avslutter med kode 1 og navngir feilen; prosessen kommer aldri i gang`, async () => {
+      const run = await launch(root.entry, { ...common, ...(await root.extra()), JARVIS_CLASS_C_PIPELINE: "enforced" }, root.ready);
+      expect(run.log()).not.toContain(root.ready);
+      expect(run.child.exitCode, run.log().slice(-2500)).toBe(1);
+      expect(run.log()).toContain("jarvis_class_c_pipeline_invalid");
+    }, 200_000);
+
+    it(`${root.name}: positiv kontroll - observe kommer i gang`, async () => {
+      const run = await start(root.entry, { ...common, ...(await root.extra()), JARVIS_CLASS_C_PIPELINE: "observe" }, root.ready);
+      expect(run.log()).not.toContain("jarvis_class_c_pipeline_invalid");
+      await killAndWait(run.child);
+    }, 200_000);
+  }
 });
 
 describe("H4: workeren har flagget og lås-konfigurasjonen", () => {
