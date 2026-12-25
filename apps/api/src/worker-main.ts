@@ -162,7 +162,8 @@ try {
 }
 // WP-G4b fiks-runde 1 (FIX-5): samme som i apps/api/src/main.ts: med vakten PÅ følger lokale modellkall aldri en omdirigering; AV = main-atferd.
 const noRedirect = localModelNoRedirect(process.env);
-const workerTrace = traceSinkFromEnv("var/worker-traces.jsonl");
+// PCFIX1: samme oppsett som api-et - compose setter JARVIS_TRACE_FILE til tmpfs (/tmp), rotfs er skrivebeskyttet.
+const workerTrace = traceSinkFromEnv(process.env["JARVIS_TRACE_FILE"] ?? "var/worker-traces.jsonl");
 const claudeBudget = claudeBudgetConfig === null ? undefined : new ClaudeBudgetEnforcer({ config: claudeBudgetConfig, pool, trace: workerTrace, actor_person_id: owner.owner_person_id, owner_tenant_id: owner.tenant_id });
 const gateway = new ModelGateway({
   pool,
