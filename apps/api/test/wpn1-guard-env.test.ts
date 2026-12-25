@@ -15,21 +15,20 @@ const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 const COMPOSE = read("infra/local/docker-compose.yml");
 const FLAG = "JARVIS_RESTRICTED_CONTEXT_GUARD";
 
-describe("flagget når api-containeren (og ingen andre)", () => {
+describe("flagget når api- og worker-containeren (og ingen andre)", () => {
   it("konstanten er det eksakte navnet", () => {
     expect(RESTRICTED_CONTEXT_GUARD_FLAG).toBe(FLAG);
   });
 
-  it("står i SERVICE_ENV.api - og ikke i worker, voice, browser eller migrate (kun api leser det)", () => {
-    expect(SERVICE_ENV.api).toContain(FLAG);
-    expect((SERVICE_ENV.api as string[]).filter((n) => n === FLAG)).toHaveLength(1);
-    for (const service of ["worker", "voice", "browser", "migrate"] as const) expect(SERVICE_ENV[service], service).not.toContain(FLAG);
+  it("står i SERVICE_ENV.api og .worker (utførelseslåsen, WP-SECFIX8 H4) - og ikke i voice, browser eller migrate", () => {
+    for (const service of ["api", "worker"] as const) expect((SERVICE_ENV[service] as string[]).filter((n) => n === FLAG), service).toHaveLength(1);
+    for (const service of ["voice", "browser", "migrate"] as const) expect(SERVICE_ENV[service], service).not.toContain(FLAG);
   });
 
-  it("compose har nøyaktig én videresendingslinje (tom standard = AV), generert fra manifestet, og kun i api-blokken", () => {
+  it("compose har nøyaktig to videresendingslinjer (tom standard = AV), generert fra manifestet: en i api-blokken og en i worker-blokken", () => {
     const lines = COMPOSE.split("\n").filter((l) => l.trim().startsWith(`${FLAG}:`));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]!.trim()).toBe(`${FLAG}: "\${${FLAG}:-}"`);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line.trim()).toBe(`${FLAG}: "\${${FLAG}:-}"`);
   });
 
   it("er ikke en hemmelighet (står ikke i NEVER_IN_RUNTIME) og er dokumentert i .env.example som AV", () => {
@@ -41,12 +40,18 @@ describe("flagget når api-containeren (og ingen andre)", () => {
 });
 
 describe("parseren: kun den EKSAKTE verdien «on» slår det på", () => {
-  it("on = på; alt annet er AV (også true/1/ON/On/mellomrom/tom/ukjent/usatt)", () => {
+  it("on = på; off, tom og usatt = AV", () => {
     expect(parseRestrictedContextGuard({ [FLAG]: "on" })).toEqual({ enabled: true });
-    for (const value of ["", " ", "off", "ON", "On", "true", "1", " on", "on ", "yes", "enabled", "on\n", undefined]) {
+    for (const value of ["", "off", undefined]) {
       expect(parseRestrictedContextGuard({ [FLAG]: value }), JSON.stringify(value)).toEqual({ enabled: false });
     }
     expect(parseRestrictedContextGuard({})).toEqual({ enabled: false });
+  });
+
+  it("alt annet (true/1/ON/On/mellomrom/ukjent) KASTER: en skrivefeil skal aldri stille slå av merkingen og finanslåsen (WP-SECFIX8)", () => {
+    for (const value of [" ", "ON", "On", "true", "false", "1", " on", "on ", "yes", "enabled", "on\n"]) {
+      expect(() => parseRestrictedContextGuard({ [FLAG]: value }), JSON.stringify(value)).toThrow("guard_switch_invalid");
+    }
   });
 
   it("standardmiljøet (process.env) uten flagget gir AV", () => {
@@ -80,6 +85,14 @@ describe("ingen direkte flaggavlesing utenfor parseren", () => {
     expect(hits.sort()).toEqual(["apps/api/src/restricted-context-guard.ts", "infra/local/service-env.mjs"]);
   });
 
+  it("worker-main.ts leser flagget KUN via parseren og kobler utførelseslåsen til sin ToolGateway - kun når flagget er på (WP-SECFIX8 H4)", () => {
+    const worker = read("apps/api/src/worker-main.ts");
+    expect(worker).not.toContain(FLAG);
+    expect(worker).toContain("parseRestrictedContextGuard(process.env)");
+    expect(worker).toMatch(/\.\.\.\(restrictedContextGuard\.enabled \? \{ financeExecutionLock: FINANCE_EXECUTION_LOCK \} : \{\}\)/);
+    expect(worker.match(/financeExecutionLock/g)).toHaveLength(1);
+  });
+
   it("main.ts leser flagget KUN via parseren (ingen process.env[...GUARD] eller bokstavelig navn), og sender den ferdig avgjorte verdien til gatewayen (utførelseslåsen) - kun når flagget er på", () => {
     const main = read("apps/api/src/main.ts");
     expect(main).not.toMatch(/process\.env\[\s*["']JARVIS_RESTRICTED/);
@@ -95,7 +108,7 @@ describe("ingen direkte flaggavlesing utenfor parseren", () => {
     const main = read("apps/api/src/main.ts");
     expect(main.match(/withholdFinanceFromCloud/g)).toHaveLength(1);
     expect(main).toMatch(/\.\.\.\(restrictedContextGuard\.enabled \? \{ withholdFinanceFromCloud: true \} : \{\}\)/);
-    expect(read("apps/api/src/worker-main.ts")).not.toContain("withholdFinanceFromCloud"); // worker: flagget er api-only
+    expect(read("apps/api/src/worker-main.ts")).not.toContain("withholdFinanceFromCloud"); // worker registrerer kun `get_capability_status` (formes av det sentrale modellskopet), ikke kontrollflaten
   });
 });
 
@@ -113,10 +126,10 @@ describe("F2-A3: ÉN lokalitetsregel - executive-tjenestens `servedLocally` er `
     expect(code(read("apps/api/src/worker-main.ts"))).not.toContain("servedLocally");
   });
 
-  it("kun fem produksjonsfiler i apps/api/src bruker `servedByCloudModel` i kode (definisjonen, prediktatet, samtalemotoren, ruten for kostnadsnotatet og kostnadsvisningen `run-rate.ts`: kun visningens «lokal»-merke, ingen tilgangsbeslutning, WP-G4b L3) - en ny bruker må vurderes mot låsen, ikke kopieres inn", () => {
+  it("kun seks produksjonsfiler i apps/api/src bruker `servedByCloudModel` i kode (definisjonen, prediktatet, samtalemotoren, jobbhandleren `executive.ts`: samme skjerm av verktøyresultater per kall som chatten (WP-SECFIX5b), ruten for kostnadsnotatet og kostnadsvisningen `run-rate.ts`: kun visningens «lokal»-merke, ingen tilgangsbeslutning, WP-G4b L3) - en ny bruker må vurderes mot låsen, ikke kopieres inn", () => {
     const dir = join(ROOT, "apps/api/src");
     const users = sourceFiles(dir).filter((f) => code(readFileSync(f, "utf8")).includes("servedByCloudModel")).map((f) => f.slice(dir.length + 1)).sort();
-    expect(users).toEqual(["cloud-tool-screen.ts", "conversation.ts", "restricted-context-guard.ts", "run-rate.ts", "tool-turn-route.ts"]);
+    expect(users).toEqual(["cloud-tool-screen.ts", "conversation.ts", "executive.ts", "restricted-context-guard.ts", "run-rate.ts", "tool-turn-route.ts"]);
   });
 });
 

@@ -185,6 +185,9 @@ import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./contro
 import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
+import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { assertNoInvalidGuardModes } from "./guard-switches.ts";
+import { securityEventsGuardMode } from "./mc-security-events.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
@@ -196,7 +199,14 @@ import { executiveDrainTick, underBrake, underBrakeDaily } from "./kill-switch-b
 const port = envPort("JARVIS_API_PORT", 3010);
 
 async function buildDeps(): Promise<ApiDeps | undefined> {
+  // WP-SECFIX8 (H2): en skrivefeil i en boolsk vernebryter stopper oppstarten FØR noe annet (også helse-modus uten database).
+  assertRuntimeGuardSwitches(process.env);
+  // WP-SECFIX8 (H3): ÉN oppstartslinje med navn og effektiv modus for alle vernebrytere; det samme øyeblikksbildet går til eierens `/infra/status`.
+  const guardSwitches = effectiveGuardModes(process.env, "api", [securityEventsGuardMode(process.env)]);
+  console.log(JSON.stringify({ msg: "guard_switch_modes", process: "api", modes: guardSwitches }));
   if (!process.env["JARVIS_DB_PASSWORD"] && !process.env["JARVIS_DB_HOST"]) {
+    // Uten database kjører ingen av modus-leserne under: en rad lest som `invalid` stopper her i stedet.
+    assertNoInvalidGuardModes(guardSwitches);
     console.log(JSON.stringify({ msg: "ingen databasekonfig - starter i helse-modus" }));
     return undefined;
   }
@@ -266,6 +276,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
+  // WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i worker-main.ts. Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster HER og stopper oppstarten.
+  const classCWiring = createClassCWiring(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
   const toolLedgerConfig = parseLedgerReconcileConfig(process.env);
   // BO-09: Langfuse-sink når konfigurert (D-27), ellers JSONL - samme mesh-observability overalt.
@@ -528,8 +540,6 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const infisicalSecretProvider = new InfisicalSecretProvider();
   // WP-MC5b (K4): med enforce får leseren et EKSPLISITT, validert miljø i stedet for INFISICAL_ENV eller dev; AV og observe: no-op (miljøet er som før).
   vaultV2.bindLegacyProvider(infisicalSecretProvider);
-  // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling. Modus AV (standard) sender ingen option = gatewayen er identisk med main; samme kobling som i worker-main.ts.
-  const classCWiring = createClassCWiring(process.env);
   // Task #121 (D-214): hevet ut til en navngitt konstant (tidligere anonym
   // inline i ToolGateway-konstruktøren) - `SelfModificationService` sin
   // `resolveGitToken` gjenbruker DENNE SAMME kjeden (Infisical PRIMÆR,
@@ -562,7 +572,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...connections.gateway,
     ...classCWiring.options
   });
-  if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+  if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
   // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV).
   connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
   connections.start();
@@ -832,7 +842,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     msg: memoryEmbedding.model === "local-hash-v1" ? "memory_embedding_fallback_hash_no_semantics" : "memory_embedding_provider",
     model: memoryEmbedding.model, dim: memoryEmbedding.dim, locality: memoryEmbedding.locality
   }));
-  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding);
+  // WP-SECFIX5b: eierens «ny samtale» holder også episodene fra før grensen (i samme samtale) ute av kontekstblokken; lagrede fakta og andre samtaler er uendret.
+  const boundaryStore = new MessageStore(pool);
+  const memoryRetriever = new MemoryRetriever(pool, memoryEmbedding, { conversationBoundary: (identity) => boundaryStore.lastContextReset(identity) });
   // WP-D1 (UA-2, JARVIS-060): kunnskapslaget (`KnowledgeRetriever`) er nå koblet til chatten som `knowledge.search` (chattens lese-nivå, klasse A, ubetrodd output). SAMME lokale
   // embedding-leverandør som minnet og kunnskaps-synken (en sky-provider er avvist ved oppstart av `MemoryWriter`/`MemoryRetriever`; vektorer fra en annen modell filtreres bort i søket).
   const knowledgeRetriever = new KnowledgeRetriever(pool, memoryEmbedding);
@@ -1562,6 +1574,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     toolTurnDayCap: toolTurnRoute !== null && toolTurnDailyCapOre > 0 ? { cap_ore: toolTurnDailyCapOre, spentToday: (tenantId) => dailySpentOre(pool, tenantId) } : null,
     isOwnerIdentity: isCostOwner,
     chatCandidates,
+    // WP-SECFIX5b: kun eieren (ikke en delegert identitet) kan starte «ny samtale», og kun med egne skrevne ord (motoren sjekker begge deler).
+    newConversationAllowed: ownerPredicate(ownerAuthority),
     // WP-N1 (Q-66/JARVIS-101): «begrenset»-merking av låste turer + lesing av merket. KUN med flagget på; utelatt = motoren er identisk med main (kolonnen settes aldri, merker i historikken ignoreres).
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),
     // WP-N1 (F2-B1b): hurtigbanens `jobbstatus <id>` låser turen når jobben ble startet fra en LÅST tur. KUN med vakten på.
@@ -1721,6 +1735,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     emergencyBrake: { killSwitch, pool },
     // WP-S1: modusen og blokkerte flagg vises (kun for eieren) i `/infra/status`.
     stepUpBinding: describeStepUpBinding(stepUpGate),
+    guardSwitches,
     identity: identityService,
     devices: deviceService,
     grants: grantService,

@@ -70,10 +70,14 @@ const ignoreMissing = (err: unknown): void => {
   if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
 };
 
-/** Lokal JSONL-fil (git-ignorert var/-katalog). Enkel, grep-bar, portabel. Størrelsesbasert rotasjon (se `JsonlRotation`). */
+/**
+ * Lokal JSONL-fil (git-ignorert var/-katalog). Enkel, grep-bar, portabel. Størrelsesbasert rotasjon (se `JsonlRotation`).
+ * Feil i observability skal aldri stoppe samtalen (samme regel som `LangfuseTraceSink`): `record` avviser aldri; en skrivefeil logges én gang per feilperiode (kun feilkoden, aldri teksten - den bærer stien).
+ */
 export class JsonlTraceSink implements TraceSink {
   private dirReady = false;
   private size: number | undefined;
+  private failing = false;
   /** Skrivinger serialiseres: rotasjon og append må aldri flettes sammen. */
   private chain: Promise<void> = Promise.resolve();
   private readonly rotation: JsonlRotation;
@@ -86,9 +90,20 @@ export class JsonlTraceSink implements TraceSink {
   }
 
   record(span: TraceSpan): Promise<void> {
-    const run = this.chain.then(() => this.write(span));
-    this.chain = run.catch(() => undefined);
+    const run = this.chain.then(() => this.write(span)).then(
+      () => { this.failing = false; },
+      (err: unknown) => { this.reportFailure(err); }
+    );
+    this.chain = run;
     return run;
+  }
+
+  private reportFailure(err: unknown): void {
+    // Neste forsøk lager mappen på nytt (stien kan ha blitt skrivbar, eller mappen kan ha blitt borte, i mellomtiden).
+    this.dirReady = false;
+    if (this.failing) return;
+    this.failing = true;
+    console.error(JSON.stringify({ msg: "trace_write_failed", error: (err as NodeJS.ErrnoException).code ?? (err as Error).name }));
   }
 
   private async write(span: TraceSpan): Promise<void> {

@@ -179,10 +179,12 @@ describe("D: oppstarten gir samme port til verktøykall og rute, og installerer 
 
   it("AV: ingenting installeres (tenant-katalogen er uendret) og alle tre delene er tomme objekter; en mislykket oppstart installerer heller ikke noe", async () => {
     const suspended = await tenantWithGrant("suspended");
-    for (const env of [{}, { JARVIS_MC_MEMBERSHIP_V2: "TRUE" }, { JARVIS_MC_MEMBERSHIP_V2: " true" }, { JARVIS_MC_MEMBERSHIP_V2: "1" }]) {
+    for (const env of [{}, { JARVIS_MC_MEMBERSHIP_V2: "false" }]) {
       const runtime = await startMcMembershipV2({ pool: app, ownerTenants: [], env, log: quiet });
       expect(runtime).toBe(MC_MEMBERSHIP_OFF);
     }
+    // WP-SECFIX8: en skrivefeil avviser oppstarten (ingenting installeres)
+    for (const raw of ["TRUE", " true", "1"]) await expect(startMcMembershipV2({ pool: app, ownerTenants: [], env: { JARVIS_MC_MEMBERSHIP_V2: raw }, log: quiet }), raw).rejects.toThrow("guard_switch_invalid");
     expect(await listBusinessTenantIds(app, 1000)).toContain(suspended.tenant);
     // ekstern tenant i owner_tenants: vakten kaster FØR filteret installeres
     const ext = await tenantWithGrant("active");

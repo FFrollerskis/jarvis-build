@@ -72,9 +72,10 @@ describe("N-2: `classCPipeline` i kontekstverdien leses av nøyaktig én transpo
     const setters = codeLinesMentioning(text, "classCPipeline: ").filter((line) => !/classCPipeline\??: ClassCPipeline\b/.test(line));
     expect(setters).toEqual(["const mutationContext: ToolInvocationContext = classCRun !== null && classCRun.mode === \"enforce\" ? { ...invocationContext, classCPipeline: \"enforce\" } : invocationContext;"]);
     expect(codeLinesMentioning(text, "classCPipeline?: \"")).toEqual(["classCPipeline?: \"enforce\";"]); // feltets type (ikke gateway-optionen `classCPipeline?: ClassCPipeline`) tillater ikke engang observe
-    // mutasjonskallet bruker `mutationContext`; lesingene (`invokeRead`/`classCRead`) bruker den vanlige konteksten
-    expect(text).toContain("invokeWithCallSignal(definition.transport, request.action, request.parameters, credential, mutationContext, signal)");
-    const readCalls = text.split("\n").filter((line) => line.includes("invokeRead(definition"));
+    // mutasjonskallet bruker `mutationContext`; lesingene (`invokeRead`/`classCRead`) bruker den vanlige konteksten. `vendor.transport` er definisjonens transport, eventuelt pakket i credential-redigeringen (WP-SECFIX12), aldri en annen.
+    expect(codeLinesMentioning(text, "guardTransport(")).toEqual(["transport: literals.length === 0 ? definition.transport : guardTransport(definition.transport, literals),"]);
+    expect(text).toContain("invokeWithCallSignal(vendor.transport, request.action, request.parameters, credential, mutationContext, signal)");
+    const readCalls = text.split("\n").filter((line) => line.includes("invokeRead(vendor"));
     expect(readCalls.length).toBeGreaterThan(0);
     for (const line of readCalls) { expect(line).toContain("invocationContext"); expect(line).not.toContain("mutationContext"); }
   });

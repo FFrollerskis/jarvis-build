@@ -39,9 +39,13 @@ const on = { JARVIS_LOCAL_MODEL_URL_GUARD: "on" };
 const SECRET = ["ikke", "en", "ekte", "verdi"].join("-");
 
 describe("A: flaggparseren - kun den eksakte verdien `on`", () => {
-  it("AV som standard; `true`/`1`/`ON`/mellomrom/tom er AV; flaggene er uavhengige", () => {
+  it("AV som standard (tom og `off`); vakten KASTER ved en skrivefeil (WP-SECFIX8), tailnet-løsningen gir alltid den strenge oppførselen; flaggene er uavhengige", () => {
     expect(parseLocalModelEndpointGuard({})).toEqual({ enabled: false, allowTailscale: false });
-    for (const v of ["true", "1", "ON", " on", "on ", "yes", "", "off"]) expect(parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_URL_GUARD: v, JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: v }), JSON.stringify(v)).toEqual({ enabled: false, allowTailscale: false });
+    for (const v of ["", "off"]) expect(parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_URL_GUARD: v, JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: v }), JSON.stringify(v)).toEqual({ enabled: false, allowTailscale: false });
+    for (const v of ["true", "1", "ON", " on", "on ", "yes"]) {
+      expect(() => parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_URL_GUARD: v }), JSON.stringify(v)).toThrow(/guard_switch_invalid.*JARVIS_LOCAL_MODEL_URL_GUARD/);
+      expect(parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: v }), JSON.stringify(v)).toEqual({ enabled: false, allowTailscale: false });
+    }
     expect(parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_URL_GUARD: "on" })).toEqual({ enabled: true, allowTailscale: false });
     expect(parseLocalModelEndpointGuard({ JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on" })).toEqual({ enabled: false, allowTailscale: true });
   });

@@ -45,7 +45,7 @@ Mapping mot gap-analysen: VT2 (platform-vault + register) og VT3 (risikobasert r
 
 ## 4. Bryteren og hva hver prosess gjør
 
-`JARVIS_PLATFORM_VAULT`: KUN den eksakte verdien `on` slår noe på. Usatt, tom, `off`, `ON`, ` on`, `true` og skrivefeil er AV. **AV = ingen oppstartsvakt, ingen pool, ingen lesing av plattformnøkler (heller ikke om de skulle stå i miljøet), ingen logglinje og ingen nye oppstartskrav** (migrasjonene 172/173 kjører derimot uavhengig av bryteren: tabellene og klynge-rollen `jarvis_platform` opprettes alltid, expand-only og ubrukt, så AV er identisk i atferd, ikke byte-lik på databasenivå): atferden er identisk med før pakken (differensialtest i `mc5a-platform-vault-wiring.test.ts` B med en pool som kaster ved all tilgang). Eneste lesing av bryteren i `apps/api/src` er `platform-vault-wiring.ts` (en test låser det).
+`JARVIS_PLATFORM_VAULT`: KUN den eksakte verdien `on` slår noe på; usatt, tom og `off` er AV. Alt annet (`ON`, ` on`, `true`, skrivefeil) stopper oppstarten av api, worker og migrate (WP-SECFIX8; `WPSECFIX8_MODE_HYGIENE.md`), og plattform-CLI-en svarer DORMANT (exit 5). **AV = ingen oppstartsvakt, ingen pool, ingen lesing av plattformnøkler (heller ikke om de skulle stå i miljøet), ingen logglinje og ingen nye oppstartskrav** (migrasjonene 172/173 kjører derimot uavhengig av bryteren: tabellene og klynge-rollen `jarvis_platform` opprettes alltid, expand-only og ubrukt, så AV er identisk i atferd, ikke byte-lik på databasenivå): atferden er identisk med før pakken (differensialtest i `mc5a-platform-vault-wiring.test.ts` B med en pool som kaster ved all tilgang). Eneste lesing av bryteren i `apps/api/src` er `platform-vault-wiring.ts` (en test låser det).
 
 | Prosess | Bryter AV | Bryter PÅ |
 |---|---|---|

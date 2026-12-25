@@ -32,6 +32,7 @@ import {
   COMMS_CONTACT_READ_ACTIONS, COMMS_KNOWN_ACTIONS, COMMS_MEETING_READ_ACTIONS, COMMS_READ_ACTIONS, COMMS_VENDOR_READ_ACTIONS, WEBHOOK_MAX_BYTES_BY_PROVIDER as COMMS_WEBHOOK_MAX_BYTES_BY_PROVIDER, executeCommsOwnerAction, previewCommsSend,
   type CommsWebhookProvider, type CommsWebhookService, type OutboundFunnel, type PreSignatureRejection
 } from "@jarvis/comms";
+import { IncompleteCouncilError, LocalModelUnavailableError, NoEligibleProviderError } from "@jarvis/model-gateway";
 import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
@@ -257,6 +258,8 @@ export interface ApiDeps {
    * (nøkkelen `stepup_binding`); utelatt = nøkkelen finnes ikke i svaret (identisk med main).
    */
   stepUpBinding?: StepUpBindingStatus;
+  /** WP-SECFIX8 (H3): navn og EFFEKTIV modus for alle vernebrytere (aldri verdier). Vises i `/infra/status` KUN for den suverene eieren; utelatt = ingen nøkkel. */
+  guardSwitches?: Readonly<Record<string, string>>;
   /**
    * WP-D3 (UA-4 Growth, D-459): eier-rutene for SKRIVING mot annonse-/analyseplattformene (`POST /growth/mutate`), lesing (`/growth/read`), journal (`/growth/writes/list`) og eksperimentregisteret
    * (`/growth/experiments`). DORMANT: uten verdien svarer rutene 404; `main.ts` setter den KUN når `JARVIS_GROWTH_WRITE_PLATFORMS` er ikke-tom (skriving) eller `JARVIS_GROWTH_EXPERIMENTS=on` (eksperimenter).
@@ -382,6 +385,15 @@ interface BriefBody {
 /** Nøkkel-hvitelistene for de to kroppene - alt annet er fail-closed avvist. */
 const CHAT_BODY_KEYS = ["grant_token", "message", "provider"] as const;
 const BRIEF_BODY_KEYS = ["grant_token"] as const;
+
+// PCFIX1: uten noen modell (ny installasjon) skal eieren få en forklarende 503, ikke 500 `internal_error`. Fast tekst: aldri leverandørnavn eller intern feiltekst.
+const MODEL_NOT_CONFIGURED = "model_not_configured";
+const MODEL_NOT_CONFIGURED_MESSAGE = "Ingen språkmodell er satt opp ennå, så jeg kan ikke svare. Eieren må legge inn en modellnøkkel eller adressen til en lokal modell.";
+
+/** Feilen er at ingen modelleverandør i det hele tatt er konfigurert; alt annet (også «satt opp, men ikke brukbar for denne turen») er uendret. */
+function isModelNotConfigured(err: unknown, conversation: ConversationEngine): boolean {
+  return (err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || err instanceof IncompleteCouncilError) && !conversation.hasConfiguredModel();
+}
 
 /**
  * D-199: `/executive/query` sin egen, EKSPLISITTE hvitelilste - kun de to
@@ -1335,14 +1347,22 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         console.error(JSON.stringify({
           msg: "chat_stream_error", session_id: sessionId, error: (err as Error).message
         }));
-        send("error", { message: "Noe gikk galt under generering. Prøv igjen." });
+        send("error", isModelNotConfigured(err, deps.conversation)
+          ? { error: MODEL_NOT_CONFIGURED, message: MODEL_NOT_CONFIGURED_MESSAGE }
+          : { message: "Noe gikk galt under generering. Prøv igjen." });
       }
       res.end();
       return;
     }
 
-    const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider);
-    return json(res, 200, { ...result, session_id: sessionId });
+    try {
+      const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider);
+      return json(res, 200, { ...result, session_id: sessionId });
+    } catch (err) {
+      if (!isModelNotConfigured(err, deps.conversation)) throw err;
+      console.error(JSON.stringify({ msg: "chat_model_not_configured", session_id: sessionId }));
+      return json(res, 503, { error: MODEL_NOT_CONFIGURED, message: MODEL_NOT_CONFIGURED_MESSAGE, request_id: requestIdOf(res) });
+    }
   }
 
   if (deps.brief && req.method === "POST" && url.pathname === "/brief") {
@@ -2901,7 +2921,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         frozen_connectors: frozen,
         frozen_connectors_readable: frozenReadable,
         // WP-S1: modus og blokkerte flagg er en eier-opplysning (de røper hvilke høyrisiko-kapabiliteter som er forsøkt slått på): kun for den suverene eieren, og kun når `main.ts` har gitt den (aldri for en annen grant).
-        ...(isOwner && deps.stepUpBinding !== undefined ? { stepup_binding: { ...deps.stepUpBinding, legacy_label_step_up_devices: unreviewedStepUpDevices } satisfies StepUpBindingLiveStatus } : {})
+        ...(isOwner && deps.stepUpBinding !== undefined ? { stepup_binding: { ...deps.stepUpBinding, legacy_label_step_up_devices: unreviewedStepUpDevices } satisfies StepUpBindingLiveStatus } : {}),
+        // WP-SECFIX8 (H3): hvilke vern som faktisk er på (eier-opplysning, som stepup_binding over).
+        ...(isOwner && deps.guardSwitches !== undefined ? { guard_switches: deps.guardSwitches } : {})
       });
     }
   }

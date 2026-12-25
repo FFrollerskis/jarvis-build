@@ -92,6 +92,8 @@ describe("A: bruk, DORMANT og feilkonfigurasjon (ingenting åpnes uten bryteren)
       const r = await cli(["status"], { JARVIS_PLATFORM_VAULT: raw });
       expect(r.code, raw).toBe(5);
       expect(r.err).toMatch(/DORMANT/);
+      // WP-SECFIX8 (H2): en skrivefeil meldes som ugyldig verdi (api, worker og migrate nekter å starte med den), ikke som «ikke slått på».
+      expect(r.err.includes("ugyldig verdi"), raw).toBe(raw === "ON" || raw === "true");
     }
     expect(await count("SELECT count(*) AS n FROM platform_secret_registry")).toBe(0);
   });

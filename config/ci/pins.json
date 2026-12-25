@@ -1,0 +1,34 @@
+{
+  "schema": "ci-pins/v1",
+  "looked_up": "2026-12-17",
+  "note": "Pinner bevarer det flytende `@v4` pekte på da oppslaget ble gjort (ingen versjonshopp). Hver `uses:` i ci.yml-forslaget må være `owner/repo@<40 hex> # <versjon>` og lik en rad her; verktøyet under lastes ned og sjekkes med `sha256sum -c` mot utgiverens EGEN sjekksumfil. Å heve en pinne er en egen, gjennomgått endring.",
+  "actions": {
+    "actions/checkout": {
+      "sha": "11d5960a326750d5838078e36cf38b85af677262",
+      "version": "v4.4.0",
+      "floating_tag": "v4",
+      "source": "git ls-remote https://github.com/actions/checkout.git refs/tags/v4 refs/tags/v4.4.0 (begge peker på denne commiten; lett tagg)"
+    },
+    "actions/setup-node": {
+      "sha": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "version": "v4.4.0",
+      "floating_tag": "v4",
+      "source": "git ls-remote https://github.com/actions/setup-node.git refs/tags/v4 refs/tags/v4.4.0 (begge peker på denne commiten; lett tagg)"
+    },
+    "pnpm/action-setup": {
+      "sha": "b906affcce14559ad1aafd4ab0e942779e9f58b1",
+      "version": "v4.3.0",
+      "floating_tag": "v4",
+      "source": "git ls-remote https://github.com/pnpm/action-setup.git refs/tags/v4^{} refs/tags/v4.3.0^{} (annotert tagg: den PEELEDE commiten er pinnet, ikke tagg-objektet; en nyere v4.4.0 finnes, men er ikke det `@v4` pekte på)"
+    }
+  },
+  "tools": {
+    "gitleaks": {
+      "version": "8.24.3",
+      "asset": "gitleaks_8.24.3_linux_x64.tar.gz",
+      "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz",
+      "sha256": "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c",
+      "source": "utgivelsens egen sjekksumfil gitleaks_8.24.3_checksums.txt (samme release); tarballen ble lastet ned og `sha256sum -c` ga OK"
+    }
+  }
+}

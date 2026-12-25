@@ -264,10 +264,11 @@ describe("C: terminate / cancel / vacuum gjennom hele klasse D-kjeden", () => {
     const key = uniq("idem");
     const first = await run(h, "terminate_backend", params, key);
     expect(first.ok).toBe(true);
-    // Preflight kjøres FØR ledger-dedupe (gatewayens rekkefølge): økten er borte, så en retry nektes som «finnes ikke» - aldri en ny terminering.
-    // (`executeCloudMutation` svarer en retry med den eksisterende journalraden før gatewayen nås.)
+    // Økten er borte (handlingen fjernet den), så forhåndssjekken finner den ikke. Ledgeren har EKSAKT denne forespørselen og svarer med det lagrede utfallet (WP-SECFIX12 R3) - aldri en ny terminering.
     const again = await run(h, "terminate_backend", params, key);
-    expect(again).toEqual({ ok: false, reason: "preflight_target_not_found" });
+    expect(again).toMatchObject({ ok: true, deduplicated: true });
+    // En annen forespørsel på samme nøkkel avvises som før.
+    expect(await run(h, "terminate_backend", { ...params, backend_start: "2020-01-01T00:00:00.000000Z" }, key)).toEqual({ ok: false, reason: "preflight_target_not_found" });
     expect(h.spy.calls.filter((c) => c === "terminate_backend")).toHaveLength(1);
     expect(h.notifications).toHaveLength(1);
   });

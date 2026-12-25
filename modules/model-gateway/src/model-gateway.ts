@@ -28,7 +28,7 @@ import { meshToolsVerifiedFromEnv } from "./mesh-verification.ts";
 import { assertExplicitPricing, costOre as computeCostOre, DEFAULT_PRICING, type PricingTable } from "./pricing.ts";
 import { modelCatalogFromEnv, type CatalogModel, type ModelTier } from "./model-catalog.ts";
 import { describeTask, HeuristicRoutingAdvisor, selectModelForTier, type RoutingAdvisor } from "./routing-advisor.ts";
-import type { TraceSink } from "./trace.ts";
+import type { TraceSink, TraceSpan } from "./trace.ts";
 import { CLAUDE_BUDGET_PROVIDER, type BudgetOrigin } from "./claude-budget.ts";
 import { estimateFailedCallOre, type ClaudeBudgetEnforcer, type PacingRoundContext, type PacingTicket } from "./claude-budget-enforcer.ts";
 import { JOB_RELAY_PROVIDER, JobRelay, type JobRelayCall, type JobRelayGuards, type JobRelayJob, type JobRelayReply, type JobRelayTimings } from "./job-relay.ts";
@@ -603,6 +603,15 @@ export class ModelGateway {
   }
 
 
+  /** Sporskriving er observability: en feil i sinken skal aldri erstatte en budsjettstopp eller kaste et modellråd. Kun feilkoden logges. */
+  private async recordTraceSafely(span: TraceSpan): Promise<void> {
+    try {
+      await this.opts.trace.record(span);
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "model_trace_failed", kind: span.kind, error: (err as NodeJS.ErrnoException).code ?? (err as Error).name }));
+    }
+  }
+
   /**
    * D-399 (modellrådgiver): velger MODELL innenfor ruterens primære leverandør. Leverandørvalget (sensitivitet, betalte modeller, helse, capabilities) er allerede gjort av ruteren og
    * røres ikke; her velges billigste valgbare katalogmodell som holder for oppgaven. `shadow` logger kun hva som VILLE skjedd. Feil i rådgivningen faller alltid tilbake til ruterens plan.
@@ -623,7 +632,7 @@ export class ModelGateway {
         ...(maxTier !== undefined ? { maxTier } : {})
       });
       const wouldChange = selection !== null && selection.model !== primary.model;
-      await this.opts.trace.record({
+      await this.recordTraceSafely({
         trace_id: traceId, kind: "model_advice", name: `advice_${this.advisorMode}`, tenant_id: input.tenant_id,
         ...(input.session_id !== undefined ? { session_id: input.session_id } : {}),
         ...(input.task_id !== undefined ? { task_id: input.task_id } : {}),
@@ -759,7 +768,7 @@ export class ModelGateway {
 
     const budget = await this.guard.evaluate(input.tenant_id);
     if (budget.level === "hard_blocked" || budget.level === "needs_approval") {
-      await this.opts.trace.record({
+      await this.recordTraceSafely({
         trace_id: traceId,
         kind: "budget",
         name: `budget_${budget.level}`,

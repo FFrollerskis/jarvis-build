@@ -147,7 +147,10 @@ export function formatReport(run: ProgramRun, maxFindings = 60): string {
   for (const [rule, n] of [...byRule].sort()) lines.push(`  ${rule}: ${n}`);
   for (const f of run.findings.slice(0, maxFindings)) lines.push(`  - ${f.id}: ${f.message}`);
   if (run.findings.length > maxFindings) lines.push(`  ... og ${run.findings.length - maxFindings} til (bruk --json)`);
-  lines.push(run.verdict.ok ? "Dom: OK" : `Dom: RØD - ${run.verdict.failures.join(" | ")}`);
+  // WP-SECFIX8 (INFO-9): i report-modus feiler ikke nye funn bygget, men dommen skal aldri lese som en ren «OK» når det finnes slike.
+  const fresh = run.baseline.new_findings.length;
+  const okText = run.mode.mode === "report" && fresh > 0 ? `Dom: OK (rapportmodus, ${fresh} ${fresh === 1 ? "nytt funn" : "nye funn"})` : "Dom: OK";
+  lines.push(run.verdict.ok ? okText : `Dom: RØD - ${run.verdict.failures.join(" | ")}`);
   if (run.mode.mode === "report" && run.baseline.new_findings.length > 0) lines.push("(report-modus: nye funn feiler ikke bygget; sett guard.mode til enforce i config/program/manifest.json for å håndheve)");
   return lines.join("\n");
 }

@@ -42,7 +42,18 @@ describe("A: bryteren (kun eksakt `on`)", () => {
 });
 
 describe("B: flagg AV er identisk med før (ingen pool, ingen miljølesing utover bryteren, ingen logg)", () => {
-  const OFF_VALUES = [undefined, "", "off", "ON", "true", "1", " on"];
+  // WP-SECFIX8: kun disse er AV; «nesten på»-verdiene er ugyldige og stopper oppstarten (egen test under).
+  const OFF_VALUES = [undefined, "", "off"];
+  const INVALID_VALUES = ["ON", "true", "1", " on", "onn"];
+
+  it("ugyldige verdier: guard, bootstrap og CLI-kjøringen avviser uten å røre pool eller miljø", async () => {
+    for (const raw of INVALID_VALUES) {
+      const env = { ...PLATFORM_ENV_VALUES, [FLAG]: raw };
+      await expect(guardTenantRuntimeFromPlatform(noTouchPool(), env), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_PLATFORM_VAULT/);
+      await expect(bootstrapPlatformRole(noTouchPool(), env), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_PLATFORM_VAULT/);
+      expect(await openPlatformRuntime(env), raw).toEqual({ ok: false, problems: ["JARVIS_PLATFORM_VAULT:invalid"] });
+    }
+  });
   it("guard: returnerer null uten ett eneste databasekall - selv om plattformnøklene står i miljøet (AV leser dem ikke engang)", async () => {
     for (const raw of OFF_VALUES) {
       const pool = countingPool();

@@ -13,11 +13,14 @@
 // Direkte (utvikling):
 //   node --experimental-transform-types src/org-admin-main.ts <kommando> ...
 import "./normalize-env.ts";
-import { membershipV2Enabled } from "@jarvis/contracts";
+import { MC_MEMBERSHIP_V2_SWITCH, membershipV2Enabled } from "@jarvis/contracts";
 import { adminConfigFromEnv, createPool } from "@jarvis/core";
+import { guardSwitchesOrExit } from "./guard-switches.ts";
 import { ownerConfigOrExit } from "./owner.ts";
 import { runOrgAdminCli } from "./org-admin-cli.ts";
 
+// WP-SECFIX8: en skrivefeil i medlemskapsflagget stopper CLI-en (kode 2) FØR database - aldri stille «uten håndheving».
+guardSwitchesOrExit(process.env, [MC_MEMBERSHIP_V2_SWITCH], 2);
 // Eier fra validert konfig (fail closed uten) - samme kilde som seed og provisjonering.
 const ownerConfig = ownerConfigOrExit();
 const adminPool = createPool(adminConfigFromEnv());

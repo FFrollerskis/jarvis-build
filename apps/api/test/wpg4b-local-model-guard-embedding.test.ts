@@ -110,12 +110,19 @@ describe("kun nar embedding-leverandoren faktisk er Ollama; flagg AV = som main"
     }
   });
 
-  it("flagg AV (alt unntatt eksakt `on`): ingenting leses, ingenting kastes, ingenting logges - ogsa med offentlig embedding-URL", async () => {
-    for (const v of [undefined, "", "off", "true", "1", "ON", " on"]) {
+  it("flagg AV (usatt, tom, `off`): ingenting leses, ingenting kastes, ingenting logges - ogsa med offentlig embedding-URL", async () => {
+    for (const v of [undefined, "", "off"]) {
       const lines: unknown[] = [];
       const env: Record<string, string | undefined> = { ...embedding("http://8.8.8.8:11434"), ...(v === undefined ? {} : { JARVIS_LOCAL_MODEL_URL_GUARD: v }) };
       expect(await enforceLocalModelEndpoints(env, { lookup: noLookup, profiles: profilesCopy(), log: (l) => lines.push(l) }), String(v)).toBeNull();
       expect(lines).toEqual([]);
+    }
+  });
+
+  it("en skrivefeil i vaktflagget KASTER før noe leses (WP-SECFIX8)", async () => {
+    for (const v of ["true", "1", "ON", " on"]) {
+      const env = { ...embedding("http://8.8.8.8:11434"), JARVIS_LOCAL_MODEL_URL_GUARD: v };
+      await expect(enforceLocalModelEndpoints(env, { lookup: noLookup, profiles: profilesCopy() }), v).rejects.toThrow("guard_switch_invalid");
     }
   });
 });

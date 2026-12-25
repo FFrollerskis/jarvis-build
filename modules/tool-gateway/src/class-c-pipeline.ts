@@ -28,6 +28,7 @@ import type { JsonValue } from "@jarvis/contracts";
 import { isSelfRecoveryAction } from "@jarvis/policy";
 import { abortableSleep } from "./call-signal.ts";
 import { isClassDExempt, isNotFoundError } from "./class-d-pipeline.ts";
+import { containsRedactionMarker } from "./credential-redaction.ts";
 import type { ToolDefinition } from "./gateway.ts";
 import { redactVendorText } from "./vendor-text.ts";
 
@@ -45,8 +46,8 @@ const READ_BUDGET_EXCEEDED = "read_budget_exceeded";
 
 /**
  * `off` ved manglende/tom verdi (flagg AV er standard). Konvensjonen for flerverdige modus-flagg på main er trim + små bokstaver (`JARVIS_MODEL_ADVISOR`, `JARVIS_KNOWLEDGE_ENTITY_LLM`, `JARVIS_POLICY_AUDIT_SINK`,
- * `JARVIS_TOOL_CALL_ABORT`); streng `===` gjelder kun boolske `on`-flagg. `invalid` er sann for en ikke-tom verdi som ikke er off/observe/enforce, og tolkes da som `off` (aldri en gjetning mot enforce):
- * oppstarten melder en slik skrivefeil høyt (`class_c_pipeline_mode_invalid`).
+ * `JARVIS_TOOL_CALL_ABORT`); streng `===` gjelder kun boolske `on`-flagg. `invalid` er sann for en ikke-tom verdi som ikke er off/observe/enforce; `mode` er da `off` (aldri en gjetning mot enforce), men
+ * oppstarten STOPPER (`createClassCWiring` kaster, WP-SECFIX8 H1): en skrivefeil skal aldri slå etterkontrollen stille av.
  */
 export function parseClassCMode(raw: string | undefined | null): { mode: ClassCMode; invalid: boolean } {
   if (raw === undefined || raw === null) return { mode: "off", invalid: false };
@@ -739,7 +740,8 @@ export class ClassCRun {
         steps: (cleaned.value as unknown as { steps: ClassCRollbackStep[] }).steps,
         note: (cleaned.value as unknown as { note: string }).note,
         ref: `crb-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}`,
-        complete: invalid === null && cleaned.lossless,
+        // Et trinn med en redigeringsmarkør ville skrevet markøren tilbake i stedet for den gamle verdien: planen er da ikke komplett.
+        complete: invalid === null && cleaned.lossless && !containsRedactionMarker(draft.steps),
         registered: invalid === null ? draft.steps.map((step) => (isRegistered === undefined ? false : isRegistered(step.tool_id, step.action))) : [],
         invalid
       };

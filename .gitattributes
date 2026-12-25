@@ -1,0 +1,16 @@
+# LF i arbeidskopien overalt, også med core.autocrlf=true på Windows: bash, cron/systemd og containerne (COPY fra arbeidskopien, sjekksummer/fingeravtrykk) feiler eller leser feil med CRLF.
+* text=auto eol=lf
+
+# Aldri opp til autodeteksjon: det bash, Postgres, Docker og compose leser.
+*.sh text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.env* text eol=lf
+Dockerfile* text eol=lf
+*.Dockerfile text eol=lf
+*.dockerfile text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+crontab.example text eol=lf
+.dockerignore text eol=lf

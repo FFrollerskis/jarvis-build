@@ -165,7 +165,8 @@ describe("tainted tur: eierens ord lagres ordrett", () => {
 
 describe("følsomhetsgulvet: emnet modellen foreslo senker aldri nivået", () => {
   it.each([
-    ["helse.tilstand", "ryggen", "husk at jeg har vondt i ryggen om natta", "Eieren har vondt i ryggen om natta"],
+    // Ordene er bevisst nøytrale for tekstklassifiseringen: det er emnet som skal heve nivået.
+    ["helse.tilstand", "vinduet", "husk at jeg sover med vinduet åpent om natta", "Eieren sover med vinduet åpent om natta"],
     ["lønn.eier", "Havgull", "husk at jeg får nitti i uka hos Havgull", "Jeg får nitti i uka hos Havgull"]
   ])("%s: lagres som special og holdes tilbake fra skyen", async (subject, marker, words, content) => {
     await suggest(words, { subject, content });
@@ -182,24 +183,24 @@ describe("følsomhetsgulvet: emnet modellen foreslo senker aldri nivået", () =>
   });
 
   it("en gjentakelse med et helseemne hever raden som finnes, og senker den aldri igjen", async () => {
-    const words = "husk at jeg får vondt i nakken av den gamle puta";
-    await suggest(words, { subject: "eieren.pute", content: "Jeg får vondt i nakken av puta" });
-    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "normal" }]);
-    await suggest(words, { subject: "helse.nakke", content: "Jeg får vondt i nakken av puta" });
-    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "special" }]);
-    await suggest(words, { subject: "eieren.pute", content: "Jeg får vondt i nakken av puta" });
-    expect(await activeTrusted("nakken")).toMatchObject([{ sensitivity: "special" }]);
+    const words = "husk at jeg bytter til den gamle nakkeputa i kveld";
+    await suggest(words, { subject: "eieren.pute", content: "Jeg bytter til nakkeputa" });
+    expect(await activeTrusted("nakkeputa")).toMatchObject([{ sensitivity: "normal" }]);
+    await suggest(words, { subject: "helse.nakke", content: "Jeg bytter til nakkeputa" });
+    expect(await activeTrusted("nakkeputa")).toMatchObject([{ sensitivity: "special" }]);
+    await suggest(words, { subject: "eieren.pute", content: "Jeg bytter til nakkeputa" });
+    expect(await activeTrusted("nakkeputa")).toMatchObject([{ sensitivity: "special" }]);
   });
 
   it("uttrekket: et emne som byttes fordi det bærer et tall eieren ikke skrev, teller fortsatt i følsomheten", async () => {
-    extraction.candidates = [candidate("helse.tilstand.2031", "Jeg har vondt i hofta om natta")];
+    extraction.candidates = [candidate("helse.tilstand.2031", "Jeg sover med sokker om natta")];
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      await writer.ingestText(identity, { kind: "conversation", ref: "conv-words-1", trust: "trusted" }, "Jeg har vondt i hofta om natta");
+      await writer.ingestText(identity, { kind: "conversation", ref: "conv-words-1", trust: "trusted" }, "Jeg sover med sokker om natta");
     } finally {
       quiet.mockRestore();
     }
-    const [row] = await activeTrusted("hofta");
+    const [row] = await activeTrusted("sokker");
     expect(row!.subject).toMatch(/^utsagn\./);
     expect(row!.sensitivity).toBe("special");
   });

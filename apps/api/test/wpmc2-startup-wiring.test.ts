@@ -111,8 +111,8 @@ const ON = { JARVIS_MC_MEMBERSHIP_V2: "true" };
 describe("B: flagg AV leser ingenting og gir tomme objekter", () => {
   const explode = new Proxy({}, { get() { throw new Error("databasen skal ikke røres uten flagget"); } }) as unknown as pg.Pool;
 
-  it("usatt, tom og alle nesten-sanne verdier er AV: samme frosne tomme runtime, ingen databasebruk", async () => {
-    for (const env of [{}, { JARVIS_MC_MEMBERSHIP_V2: "" }, { JARVIS_MC_MEMBERSHIP_V2: "TRUE" }, { JARVIS_MC_MEMBERSHIP_V2: "True" }, { JARVIS_MC_MEMBERSHIP_V2: " true" }, { JARVIS_MC_MEMBERSHIP_V2: "true " }, { JARVIS_MC_MEMBERSHIP_V2: "1" }, { JARVIS_MC_MEMBERSHIP_V2: "on" }, { JARVIS_MC_MEMBERSHIP_V2: "yes" }]) {
+  it("usatt, tom og `false` er AV: samme frosne tomme runtime, ingen databasebruk", async () => {
+    for (const env of [{}, { JARVIS_MC_MEMBERSHIP_V2: "" }, { JARVIS_MC_MEMBERSHIP_V2: "false" }]) {
       const rt = await startMcMembershipV2({ pool: explode, ownerTenants: [TEN.ext], env });
       expect(rt, JSON.stringify(env)).toBe(MC_MEMBERSHIP_OFF);
       expect(rt.enabled).toBe(false);
@@ -124,6 +124,12 @@ describe("B: flagg AV leser ingenting og gir tomme objekter", () => {
     }
     expect(Object.isFrozen(MC_MEMBERSHIP_OFF)).toBe(true);
     expect(Object.isFrozen(MC_MEMBERSHIP_OFF.gateway)).toBe(true);
+  });
+
+  it("alle nesten-sanne verdier STOPPER oppstarten før databasen (WP-SECFIX8: aldri stille AV)", async () => {
+    for (const raw of ["TRUE", "True", " true", "true ", "1", "on", "yes"]) {
+      await expect(startMcMembershipV2({ pool: explode, ownerTenants: [TEN.ext], env: { JARVIS_MC_MEMBERSHIP_V2: raw } }), raw).rejects.toThrow(/guard_switch_invalid.*JARVIS_MC_MEMBERSHIP_V2/);
+    }
   });
 
   it("mcMembershipV2OrExit uten flagg avslutter aldri og returnerer det tomme runtime-et", async () => {

@@ -243,6 +243,8 @@ Så kortet «Venter på din godkjenning» → «Godkjenn og utfør» (utføres i
 - et delt eller degradert råd (SPLIT/DEGRADED) legger ikke frem noe å godkjenne; innlimt tekst (e-post, dokumenter) gir aldri et forslag; finanshandlinger gjør rådet `SECRET_RESTRICTED` (kun lokale modeller);
 - et avvist forslag legges ikke frem igjen så lenge avvisningen er gyldig (15 minutter); et forslag som ikke kan legges frem sies ærlig («Ingenting er utført»).
 
+**Når ingen rådsmedlem kan svare** (kun `local_llm`/Ollama satt opp, som ikke sitter i rådet, eller helse/økonomi som skymedlemmene ikke får lese): et råd klassifisereren utløste selv, faller gjennom til vanlig samtale (sporhendelse `council_suppressed`, årsak `no_member_responded`; helse/økonomi holdes fortsatt lokalt), og «bruk AI-rådet» får et tydelig norsk svar (`routed: "blocked"`). Uten noen modell satt opp: 503 `model_not_configured` som før.
+
 ## 11. Hva som fortsatt IKKE er bevist etter at du har kjørt dette
 
 - Kvalitet er ikke målt (kun tilgjengelighet, latens og kostnad). Kostnad for embeddings og tale er ikke med.

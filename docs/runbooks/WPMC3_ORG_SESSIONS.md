@@ -115,7 +115,7 @@ Ren funksjon i `packages/contracts/src/org-session.ts`, tabelltestet rad for rad
 
 ## 6. Flagg og oppstart
 
-- **`JARVIS_MC_ORG_SESSIONS`**: kun den **eksakte** verdien `true` slår på (ingen trim, ingen store bokstaver; `TRUE`, ` true`, `1`, `on` er AV). Leses ett sted per prosess (`orgSessionsEnabled`, `apps/api/src/org-sessions-wiring.ts`; api og worker).
+- **`JARVIS_MC_ORG_SESSIONS`**: kun den **eksakte** verdien `true` slår på (ingen trim, ingen store bokstaver). `false`, tom og usatt er AV; alt annet (`TRUE`, ` true`, `1`, `on`, skrivefeil) **stopper oppstarten** (WP-SECFIX8, `WPSECFIX8_MODE_HYGIENE.md`). Leses ett sted per prosess (`orgSessionsEnabled`, `apps/api/src/org-sessions-wiring.ts`; api og worker).
 - **`JARVIS_MC_SWITCH_STEPUP`** (valgfri skjerping): `always` = step-up for HVER switch. Tom/`default`/usatt = tabellen i §4. Enhver annen verdi er en **ugyldig konfigurasjon** når flagget er PÅ (en feilskrevet skjerping ville ellers i stillhet gitt den løsere standarden).
 - **PÅ krever medlemskap v2 PÅ** (flagget `JARVIS_MC_MEMBERSHIP_V2`, eksakt `true`; epoken og livssyklusen sesjonene bindes til finnes bare da). `api` og `worker` **nekter å starte** (exit 1, `mc_org_sessions_config_invalid_refusing_to_start`, kun problemkoder, aldri verdier) ved ugyldig konfigurasjon. `api` sjekker i tillegg at kolonnene fra 162 finnes (ellers `mc_org_sessions_startup_failed_refusing_to_start`: kjør `migrate`).
   Loggen ved vellykket oppstart er `mc_org_sessions_enabled` (med `switch_stepup` og `idp_health_port`).

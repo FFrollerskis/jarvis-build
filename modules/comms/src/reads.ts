@@ -25,7 +25,7 @@ const asRecord = (value: unknown): Record<string, unknown> | null => (typeof val
 function reject(provider: string, res: { status: number; json: Record<string, unknown> | null }, path: readonly string[]): never {
   let cursor: unknown = res.json;
   for (const key of path) cursor = asRecord(cursor)?.[key];
-  throw new ProviderRejectedError(provider, cursor === undefined ? `http_${res.status}` : safeVendorCode(cursor));
+  throw new ProviderRejectedError(provider, cursor === undefined ? `http_${res.status}` : safeVendorCode(cursor), res.status);
 }
 
 export class VendorReads {

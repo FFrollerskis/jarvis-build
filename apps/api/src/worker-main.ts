@@ -50,7 +50,10 @@ import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@ja
 import { GoogleAdsTransport, GrowthService, GrowthTransport, MetaAdsTransport, marketingMemoryBriefSource } from "@jarvis/growth";
 import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { FINANCE_EXECUTION_LOCK, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
+import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
+import { assertNoInvalidGuardModes } from "./guard-switches.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { EXECUTIVE_DRAIN_LOG_EVERY_MS, executiveDrainTick, underBrake } from "./kill-switch-brake.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
@@ -95,6 +98,14 @@ function failStartup(err: unknown): never {
   console.error(JSON.stringify({ msg: "jarvis-worker startup_failed", error: (err as Error).message }));
   process.exit(1);
 }
+// WP-SECFIX8 (H2): samme kontroll som api - en skrivefeil i en boolsk vernebryter stopper workeren FØR noe annet.
+try {
+  assertRuntimeGuardSwitches(process.env);
+} catch (err) {
+  failStartup(err);
+}
+// WP-SECFIX8 (H3): samme oppstartslinje som api (navn og effektiv modus, aldri verdier).
+console.log(JSON.stringify({ msg: "guard_switch_modes", process: "worker", modes: effectiveGuardModes(process.env, "worker") }));
 try {
   assertRuntimeCredentialsConfigured();
 } catch (err) {
@@ -121,6 +132,13 @@ const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
 // WP-T1 (JARVIS-102): samme oppstartsvakt som api - en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper workeren (tom/usatt = off).
 try {
   assertRequestDigestModeValid(process.env);
+} catch (err) {
+  failStartup(err);
+}
+// WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i main.ts (API/worker-parity). Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster og stopper workeren.
+let classCWiring: ReturnType<typeof createClassCWiring>;
+try {
+  classCWiring = createClassCWiring(process.env);
 } catch (err) {
   failStartup(err);
 }
@@ -163,7 +181,8 @@ try {
 }
 // WP-G4b fiks-runde 1 (FIX-5): samme som i apps/api/src/main.ts: med vakten PÅ følger lokale modellkall aldri en omdirigering; AV = main-atferd.
 const noRedirect = localModelNoRedirect(process.env);
-const workerTrace = traceSinkFromEnv("var/worker-traces.jsonl");
+// PCFIX1: samme oppsett som api-et - compose setter JARVIS_TRACE_FILE til tmpfs (/tmp), rotfs er skrivebeskyttet.
+const workerTrace = traceSinkFromEnv(process.env["JARVIS_TRACE_FILE"] ?? "var/worker-traces.jsonl");
 const claudeBudget = claudeBudgetConfig === null ? undefined : new ClaudeBudgetEnforcer({ config: claudeBudgetConfig, pool, trace: workerTrace, actor_person_id: owner.owner_person_id, owner_tenant_id: owner.tenant_id });
 const gateway = new ModelGateway({
   pool,
@@ -241,6 +260,12 @@ await deviceRegistry.refresh().catch((err) => {
 // En sink-feil kan aldri endre en avgjørelse (telt i `policy.auditStats()` og sinkens egen statistikk). Uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før.
 const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
 if (policyAuditSink) installPolicyAuditDrain(policyAuditSink);
+// WP-SECFIX8: en rad lest som `invalid` stopper workeren også for flagg ingen egen leser her kontrollerer (avstemmingen av verktøy-ledgeren, som api allerede avviser). Etter de egne leserne, så deres feilkoder vinner.
+try {
+  assertNoInvalidGuardModes(effectiveGuardModes(process.env, "worker"));
+} catch (err) {
+  failStartup(err);
+}
 // v4.0 sovereign-owner (BO-11.1 §2-funn): samme authority-wiring som api -
 // uten denne kjørte workeren i legacy SCOPED-modus for owners D-kall. WP-VIS1: samme konfigurasjon avgjør også om en jobb er eierens (dagstaksmerknadens beløp).
 const workerAuthority = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
@@ -257,8 +282,10 @@ const policy = new PolicyGateway({
   ...authorityV2.policy,
   ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
 });
-// WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling, samme kobling som i main.ts (API/worker-parity). Modus AV (standard) sender ingen option = gatewayen er identisk med main.
-const classCWiring = createClassCWiring(process.env);
+// WP-SECFIX8 (H4): samme finanslås som api - en bakgrunnsjobb som vinner kø-racet i workeren skal ikke nå finansverktøy mot en skymodell (samme flagg, samme parser, samme lokalitetsregel).
+// Leses her, før hemmelighetskjeden: kilde-vaktene krever at ingenting annet står mellom den og `ToolGateway`-konstruksjonen.
+const restrictedContextGuard = parseRestrictedContextGuard(process.env);
+console.log(JSON.stringify({ msg: "restricted_context_guard", enabled: restrictedContextGuard.enabled }));
 // D-181 (BLOCKER B1, D184): hoistet til en NAVNGITT konstant (var tidligere
 // inline i ToolGateway-konstruksjonen) slik at NØYAKTIG SAMME
 // `SecretProvider`-instans også kan injiseres i `WatchdogEmergencyAlertSink`
@@ -287,6 +314,8 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
   classDPipeline: { enforce: true, ...authorityV2.classD },
   credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
+  // WP-N1 (K6) + WP-SECFIX8 (H4): utførelseslåsen for finance/finance_* mot skymodeller, ordrett som i main.ts (paritetsvakten i wpsecfix8-root-parity.test.ts).
+  ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
   // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2 (API/worker-parity).
   ...mcMembership.gateway,
   // WP-MC5b: per-org credential-oppløsning (kun med JARVIS_MC_VAULT_V2=observe/enforce; tomt objekt ellers; API/worker-parity).
@@ -295,7 +324,7 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...connections.gateway,
   ...classCWiring.options
 });
-if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
 // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV; API/worker-parity).
 connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
 connections.start();
