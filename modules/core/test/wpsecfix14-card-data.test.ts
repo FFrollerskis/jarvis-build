@@ -173,6 +173,8 @@ describe("flere skrivemåter for merkede tillegg ved et kort", () => {
     [`kort ${VISA} **CVC:** ${CVV}`, [CVV]],
     [`kort ${VISA}. ${CVV}`, [CVV]],
     [`kort ${VISA}. ${SLASH}. ${CVV}.`, [SLASH, CVV]],
+    [`kort ${VISA}.${CVV}`, [CVV]],
+    [`kort ${VISA}.${SLASH}`, [SLASH]],
     [escaped(`Kort ${VISA}\n${CVV}`), [CVV]],
     [escaped(`Kort ${VISA}\n${SLASH}\n${CVV}`), [SLASH, CVV]],
     [escaped(`Kort:\n${VISA}\nCVC\n${CVV}`), [CVV]],

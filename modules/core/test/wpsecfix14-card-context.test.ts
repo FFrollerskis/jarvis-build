@@ -298,7 +298,9 @@ describe("vanlige tall er uendret", () => {
     // Dagen velges slik at nummeret og dagen sammen består kontrollsifferet.
     const solid = VISA.replaceAll(" ", "");
     const day = Array.from({ length: 28 }, (_, i) => String(i + 1).padStart(2, "0")).find((d) => luhn(`${solid}${d}`)) as string;
-    const out = scanForSecrets(`kort ${solid} ${day}.10.2028 kl 12`).text;
-    expect(out, out).toContain(".10.2028 kl 12");
+    for (const year of ["2028", "28"]) {
+      const out = scanForSecrets(`kort ${solid} ${day}.10.${year} kl 12`).text;
+      expect(out, out).toContain(`.10.${year} kl 12`);
+    }
   });
 });

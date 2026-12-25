@@ -43,8 +43,8 @@ const NEAR_EXPIRY = `(?:${MONTH} ?[/-] ?(?:20)?\\d{2}(?= ?[/:-] ?\\d{3,4}(?![\\d
 /** Sikkerhetskode rett etter kortet: tre eller fire sifre som ikke er del av et annet tall, en dato, et desimaltall eller et beløp. */
 const NEAR_CVV = `\\d{3,4}(?!,\\d{1,2}(?![\\d/.-]| ?/)|,\\d{3},\\d{3})${CONTINUES}${UNITS}`;
 
-/** Skilletegn mellom nummeret og feltene (bredt nok til kolonner), også bokstavelige `\n`, `\r` og `\t` i serialisert tekst. Et punktum rett foran et siffer er ikke et skille (dato, desimaltall). */
-const GAP = /(?:\\[nrt]|\.(?!\d)|[ \t\r\n\u2028\u2029,;:|/\\()[\]{}<>="'*_#·•-]){0,200}/y;
+/** Skilletegn mellom nummeret og feltene (bredt nok til kolonner), også bokstavelige `\n`, `\r` og `\t` i serialisert tekst. Et punktum foran resten av en punktumdato (`.10.2028`) er ikke et skille. */
+const GAP = /(?:\\[nrt]|\.(?!\d{2}\.\d{2})|[ \t\r\n\u2028\u2029,;:|/\\()[\]{}<>="'*_#·•-]){0,200}/y;
 const LINE_BREAKS = /\n|\u2028|\u2029|\\n/g;
 /** Tegnene visningen fjerner (usynlige tegn, kontrolltegn, kombinerende merker …): i originalen skiller de tallene. Linjeskift og tabulator er synlige skiller og beholdes. */
 const INVISIBLE = new RegExp(DROPPED.source, "gu");
