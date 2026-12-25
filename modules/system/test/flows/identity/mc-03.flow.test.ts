@@ -1,0 +1,221 @@
+import { afterAll, beforeAll, describe, expect } from "vitest";
+import { OwnerDevice, System, defineFlow, type ApiHandle, type ManagedProcess, type Row, type TenantSeed } from "../../../src/index.ts";
+
+/**
+ * MC-03: device trust, observe til enforce. To ekte api-prosesser (`observe` og `enforce`) mot SAMME database, worker med `enforce`, enheter innrullert med billett fra den ekte CLI-en.
+ * Nedgradering og gjenoppretting skjer med eier-CLI-en (`device-trust-main.ts`, admin-database, ingen sesjon), tilbakekalling og «logg ut alle» med eierens egne verktøy gjennom
+ * `/executive/mutate`. Eierens gjenopprettingsvei (billett + CLI) skal virke selv når ingen eksisterende enhet kommer inn.
+ */
+const flow = defineFlow("MC-03");
+
+const PHONE = "dev-mc03-phone";
+const LAPTOP = "dev-mc03-laptop";
+const FOREIGN = "dev-mc03-b";
+const TABLET = "dev-mc03-tablet";
+const RECOVERY = "dev-mc03-recovery";
+
+describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall, «logg ut alle» og gjenoppretting`, () => {
+  let system: System;
+  let observe: ApiHandle;
+  let enforce: ApiHandle;
+  let worker: ManagedProcess;
+  let owner: TenantSeed;
+  let tenantB: TenantSeed;
+  let phone: OwnerDevice;
+  let laptop: OwnerDevice;
+  let foreign: OwnerDevice;
+  /** Laptopens grant utstedt i observe før nedgraderingen (brukes mot enforce etterpå). */
+  let laptopGrant = "";
+
+  const enroll = (deviceId: string, tenant: TenantSeed = owner): Promise<OwnerDevice> => OwnerDevice.enroll({ baseUrl: enforce.baseUrl, db: system.db, tenant, deviceId });
+  const trustCli = (args: readonly string[]): Promise<string> => system.db.runAdminCli({ entry: "device-trust-main.ts", args });
+  const setTrust = (deviceId: string, to: "limited" | "trusted", tenant: TenantSeed = owner): Promise<string> =>
+    trustCli(["set-state", "--tenant", tenant.tenantId, "--device", deviceId, "--to", to, "--confirm", tenant.tenantId]);
+  const deviceRow = async (deviceId: string, tenant: TenantSeed = owner): Promise<Row> => (await system.rows.of("devices", tenant.tenantId, { column: "device_id", value: deviceId }))[0] as Row;
+  const auditRows = async (type: string, deviceId?: string, tenant: TenantSeed = owner): Promise<Row[]> =>
+    (await system.rows.audit(tenant.tenantId)).filter((r) => r["type"] === type && (deviceId === undefined || r["device_id"] === deviceId));
+  const grantCount = async (deviceId: string): Promise<number> => (await system.rows.of("session_grants", owner.tenantId, { column: "device_id", value: deviceId })).length;
+  /** CLI-en skal avvise handlingen (kode 3): dødsfallet er ventet og tillates for akkurat den CLI-prosessen, aldri for en annen. */
+  const expectCliRefused = async (run: () => Promise<string>): Promise<void> => {
+    const before = new Set(system.procs.list().map((p) => p.spec.name));
+    await expect(run()).rejects.toThrow(/cli_failed:device-trust-main\.ts:exit=3/);
+    const added = system.procs.list().filter((p) => !before.has(p.spec.name));
+    expect(added).toHaveLength(1);
+    system.allowRefusedCli((added[0] as ManagedProcess).spec.name, "eier-CLI-en avviste handlingen med vilje (avslutningskode 3)");
+  };
+  const chat = (device: OwnerDevice, grant: string) => device.chat("status", { grant });
+  const expectDenied = async (device: OwnerDevice, grant: string, reason: string): Promise<void> => {
+    const res = await chat(device, grant);
+    expect(res.status, res.text).toBe(403);
+    expect(res.body).toMatchObject({ error: "identity_denied", reason });
+  };
+  const mutate = (device: OwnerDevice, action: string, parameters: Record<string, unknown>) =>
+    device.post("/executive/mutate", { grant_token: device.grantToken, action, parameters });
+
+  beforeAll(async () => {
+    system = await System.create({ label: "mc03" });
+    owner = system.db.owner;
+    tenantB = await system.db.addTenant("b");
+    observe = await system.startApi({ name: "api-observe", flags: { JARVIS_MC_DEVICE_TRUST: "observe" } });
+    enforce = await system.startApi({ name: "api-enforce", flags: { JARVIS_MC_DEVICE_TRUST: "enforce" } });
+    worker = await system.startWorker({ flags: { JARVIS_MC_DEVICE_TRUST: "enforce" } });
+    phone = await enroll(PHONE);
+    laptop = await enroll(LAPTOP);
+    foreign = await enroll(FOREIGN, tenantB);
+  });
+
+  afterAll(async () => {
+    try {
+      await system?.stop();
+    } finally {
+      flow.assertObligations();
+    }
+  });
+
+  flow.step("begge modusene kjører med hver sin api-prosess, og en betrodd, innrullert enhet får samme utfall i begge", async () => {
+    for (const proc of [observe.proc, enforce.proc]) expect(proc.output()).toContain("mc_device_trust_enabled");
+    expect(worker.output()).not.toContain("refusing_to_start");
+    for (const id of [PHONE, LAPTOP]) {
+      expect(await deviceRow(id)).toMatchObject({ trust_state: "trusted", trust_state_source: "default", trust_reason_code: "initial_enrollment", device_kind_source: "enrollment_ticket" });
+    }
+    const phoneGrant = await phone.authorize();
+    expect((await chat(phone, phoneGrant)).status).toBe(200);
+    const laptopObserve = laptop.via(observe.baseUrl);
+    laptopGrant = await laptopObserve.authorize();
+    expect((await chat(laptopObserve, laptopGrant)).status).toBe(200);
+  });
+
+  flow.step("observe: en nedgradert enhet virker nøyaktig som før, og kun «ville nektet» revideres", async () => {
+    await setTrust(LAPTOP, "limited");
+    expect(await deviceRow(LAPTOP)).toMatchObject({ trust_state: "limited", trust_state_source: "owner", trust_reason_code: "owner_downgraded" });
+    const changed = await auditRows("device.trust_changed", LAPTOP);
+    expect(changed.at(-1)?.["payload"]).toMatchObject({ from: "trusted", to: "limited" });
+
+    const laptopObserve = laptop.via(observe.baseUrl);
+    expect((await chat(laptopObserve, laptopGrant)).status).toBe(200);
+    const fresh = await laptopObserve.authorize();
+    expect((await chat(laptopObserve, fresh)).status).toBe(200);
+    const wouldDeny = await auditRows("device.trust_would_deny", LAPTOP);
+    expect(wouldDeny.length).toBeGreaterThan(0);
+    expect(wouldDeny.every((r) => r["decision"] === "ALLOW")).toBe(true);
+    expect(await auditRows("device.trust_denied", LAPTOP)).toEqual([]);
+  });
+
+  flow.negative("enforce: det utstedte grantet og et nytt enhetsbevis fra den nedgraderte enheten nektes uten å røpe hvorfor, andre enheter er urørte", async () => {
+    const laptopEnforce = laptop.via(enforce.baseUrl);
+    await expectDenied(laptopEnforce, laptopGrant, "reauthorization_required");
+    const before = await grantCount(LAPTOP);
+    const refused = await laptopEnforce.tryAuthorize();
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.status).toBe(403);
+      expect(refused.text).toContain("reauthorization_required");
+      expect(refused.text).not.toMatch(/limited|posture|trust/);
+    }
+    expect(await grantCount(LAPTOP)).toBe(before);
+    const denied = await auditRows("device.trust_denied", LAPTOP);
+    expect(denied.length).toBeGreaterThan(0);
+    expect(denied.at(-1)).toMatchObject({ decision: "DENY", reason: "device_trust_limited" });
+    // Den andre eier-enheten er ikke rammet.
+    expect((await chat(phone, phone.grantToken as string)).status).toBe(200);
+  });
+
+  flow.step("enforce stenger ikke eieren ute: med ALLE enheter nedgradert virker fortsatt CLI-gjenopprettingen og en ny billett-innrulling", async () => {
+    await setTrust(PHONE, "limited");
+    expect((await phone.tryAuthorize()).ok).toBe(false);
+    expect((await laptop.via(enforce.baseUrl).tryAuthorize()).ok).toBe(false);
+
+    // Vei 1: en ny enhet med billett fra CLI-en (ingen sesjon nødvendig) får full (signed) sesjon i enforce og kan styre.
+    const recovery = await enroll(RECOVERY);
+    const recoveryGrant = await recovery.authorize();
+    expect((await chat(recovery, recoveryGrant)).status).toBe(200);
+    // Vei 2: gjenoppretting av den gamle enheten med NAS-CLI-en (admin-database, ingen sesjon).
+    await setTrust(PHONE, "trusted");
+    await setTrust(LAPTOP, "trusted");
+    expect(await deviceRow(LAPTOP)).toMatchObject({ trust_state: "trusted", trust_reason_code: "owner_restored" });
+    const laptopEnforce = laptop.via(enforce.baseUrl);
+    const laptopAgain = await laptopEnforce.authorize();
+    expect((await chat(laptopEnforce, laptopAgain)).status).toBe(200);
+    // Grantet fra før nedgraderingen ble aldri tilbakekalt; `verify` vurderer tilstanden slik den er nå.
+    expect((await chat(laptopEnforce, laptopGrant)).status).toBe(200);
+    expect((await chat(phone, await phone.authorize())).status).toBe(200);
+  });
+
+  flow.negative("tilbakekall av en enhet dreper grantet i begge moduser og er endelig: ingen gjenoppretting, ingen ny sesjon", async () => {
+    const laptopEnforce = laptop.via(enforce.baseUrl);
+    const grant = await laptopEnforce.authorize();
+    expect((await chat(laptopEnforce, grant)).status).toBe(200);
+    const revoke = await mutate(phone, "revoke_device", { device_id: LAPTOP, reason: "sys flyt" });
+    expect(revoke.status, revoke.text).toBe(200);
+    await expectDenied(laptopEnforce, grant, "grant_revoked");
+    await expectDenied(laptop.via(observe.baseUrl), grant, "grant_revoked");
+    const row = await deviceRow(LAPTOP);
+    expect(row).toMatchObject({ public_key_pem: null, trust_state: "revoked", trust_state_source: "revocation", trust_reason_code: "key_revoked" });
+    expect(row["revoked_at"]).not.toBeNull();
+    await expectCliRefused(() => setTrust(LAPTOP, "trusted"));
+    expect(await deviceRow(LAPTOP)).toMatchObject({ trust_state: "revoked" });
+    expect((await laptopEnforce.tryAuthorize()).ok).toBe(false);
+    expect((await laptop.via(observe.baseUrl).tryAuthorize()).ok).toBe(false);
+  });
+
+  flow.negative("«logg ut alle» krever bekreftelsen, og tar alle eierens enheter, grants og ubrukte billetter, men ingen annen tenant", async () => {
+    const tablet = await enroll(TABLET);
+    const tabletObserve = tablet.via(observe.baseUrl);
+    const tabletGrant = await tabletObserve.authorize();
+    const pendingTicket = await system.db.issueEnrollmentTicket({ tenantId: owner.tenantId, personId: owner.personId, deviceId: "dev-mc03-pending", kind: "api_client" });
+    const phoneGrant = await phone.authorize();
+    const parameters = { scope: "person", person_id: owner.personId, reason: "sys flyt" };
+
+    const unconfirmed = await mutate(phone, "revoke_all_devices", { ...parameters, confirm: "ja" });
+    expect(unconfirmed.status).not.toBe(200);
+    expect((await chat(tabletObserve, tabletGrant)).status).toBe(200);
+    expect(await deviceRow(TABLET)).toMatchObject({ revoked_at: null });
+
+    const done = await mutate(phone, "revoke_all_devices", { ...parameters, confirm: "REVOKE_ALL_DEVICES" });
+    expect(done.status, done.text).toBe(200);
+    await expectDenied(phone, phoneGrant, "grant_revoked");
+    await expectDenied(tabletObserve, tabletGrant, "grant_revoked");
+    const live = (await system.rows.of("devices", owner.tenantId)).filter((r) => r["public_key_pem"] !== null);
+    expect(live).toEqual([]);
+    expect(await deviceRow(TABLET)).toMatchObject({ trust_state: "revoked", trust_reason_code: "revoke_all" });
+    expect((await auditRows("owner_controls.devices_revoked_all")).length).toBeGreaterThan(0);
+    // En billett utstedt FØR knappen kan ikke brukes etterpå.
+    const pending = OwnerDevice.candidate({ baseUrl: enforce.baseUrl, db: system.db, tenant: owner, deviceId: "dev-mc03-pending" });
+    const registered = await pending.registerWithTicket(pendingTicket);
+    expect(registered.status).not.toBe(200);
+    expect((await system.rows.of("devices", owner.tenantId, { column: "device_id", value: "dev-mc03-pending" })).filter((r) => r["public_key_pem"] !== null)).toEqual([]);
+    expect((await chat(foreign, await foreign.authorize())).status).toBe(200);
+    expect(await deviceRow(FOREIGN, tenantB)).toMatchObject({ trust_state: "trusted", revoked_at: null });
+  });
+
+  flow.step("gjenopprettingsveien etter «logg ut alle»: ny billett fra CLI-en gir en ny enhet full kontroll i enforce", async () => {
+    const fresh = await enroll("dev-mc03-after-revoke");
+    const grant = await fresh.authorize();
+    expect((await chat(fresh, grant)).status).toBe(200);
+    const other = await enroll("dev-mc03-after-revoke-2");
+    const revoke = await mutate(fresh, "revoke_device", { device_id: "dev-mc03-after-revoke-2", reason: "sys flyt" });
+    expect(revoke.status, revoke.text).toBe(200);
+    expect((await other.tryAuthorize()).ok).toBe(false);
+  });
+
+  flow.tenantProbe("en annen tenants enheter, tillit og historikk påvirkes aldri, og CLI-en kan ikke nå dem via eierens tenant", async () => {
+    // CLI-en ser kun enheter i tenanten den får: B sin enhet finnes ikke i eierens.
+    await expectCliRefused(() => setTrust(FOREIGN, "limited", owner));
+    expect(await deviceRow(FOREIGN, tenantB)).toMatchObject({ trust_state: "trusted", trust_reason_code: "initial_enrollment" });
+    expect(await auditRows("device.trust_changed", FOREIGN, tenantB)).toEqual([]);
+    expect(await auditRows("device.trust_changed", FOREIGN, owner)).toEqual([]);
+    expect(await auditRows("owner_controls.devices_revoked_all", undefined, tenantB)).toEqual([]);
+    expect(await system.rows.visibleTo(tenantB.tenantId, "device_trust_events")).toEqual([]);
+    // B får en egen historikk (CLI mot B sin egen tenant), så begge tenants har rader å isolere.
+    await setTrust(FOREIGN, "limited", tenantB);
+    await setTrust(FOREIGN, "trusted", tenantB);
+    const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
+    expect(report.violations).toEqual([]);
+    for (const table of ["audit_events", "devices", "session_grants", "device_trust_events"]) expect(report.proven, table).toContain(table);
+  });
+
+  flow.step("ingen feil, lekkasje eller utgående trafikk i noen av prosessene", async () => {
+    expect(await system.startupFailures()).toEqual([]);
+    await system.assertClean();
+  });
+});
