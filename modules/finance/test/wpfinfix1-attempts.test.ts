@@ -15,7 +15,7 @@ import { BankingService } from "../src/banking-service.ts";
 import { NeonomicsPaymentAuthorizationRequiredError, type NeonomicsGateway } from "../src/neonomics-transport.ts";
 import { StripeTransport } from "../src/stripe-transport.ts";
 import { VippsTransport } from "../src/vipps-transport.ts";
-import { FikenFake, Gate, StripeFake, VippsFake, http, timeoutError } from "./wpf1-fakes.ts";
+import { FikenFake, StripeFake, VippsFake, http, timeoutError } from "./wpf1-fakes.ts";
 
 /**
  * WP-FINFIX1: innsendings- og refusjonskjeden mot ekte embedded Postgres (runtime-rollen er NOSUPERUSER/NOBYPASSRLS). Kun leverandørgrensen er faket.
