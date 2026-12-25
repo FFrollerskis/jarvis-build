@@ -320,7 +320,7 @@ De kan ikke settes `tested` uten en produksjonsendring i en egen pakke.
 - **MC-02** bruker de ekte CLI-ene for å opprette organisasjoner og endre tilstand. Medlemskap legges inn med admin-SQL (det finnes ingen CLI for å legge til et medlem).
 - **MC-03** kjører `observe` og `enforce` som to api-prosesser mot samme database, ikke som en omstart med nytt flagg. Flyten dekker ikke signering av klasse D-godkjenninger
   (`PARTIAL` til MC-7, se `docs/runbooks/WPMC4A_DEVICE_TRUST.md`) og ikke posture-evidens (ingen api-rute tar den imot).
-- **Harness:** `runAdminCli` (ekte eier-CLI-er), `allowRefusedCli` (en CLI som med vilje avvises; ikke statisk begrenset, på linje med `allowProcessExit`) og `vouchFor` (innrulling vitnet av en annen enhet).
+- **Harness:** `runAdminCli` (ekte eier-CLI-er) og `allowRefusedCli` (en CLI som med vilje avvises; ikke statisk begrenset, på linje med `allowProcessExit`).
 
 ### Kjente hull (ruter)
 

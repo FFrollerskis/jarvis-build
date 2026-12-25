@@ -1,3 +1,4 @@
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, type ApiHandle, type ManagedProcess, type Row, type TenantSeed } from "../../../src/index.ts";
 
@@ -52,6 +53,19 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
   /** En enhet uten billett, klar til å bli vitnet for av en allerede innrullert enhet. */
   const newcomer = (deviceId: string): OwnerDevice => OwnerDevice.candidate({ baseUrl: enforce.baseUrl, db: system.db, tenant: owner, deviceId });
   const keyed = async (deviceId: string): Promise<number> => (await system.rows.of("devices", owner.tenantId, { column: "device_id", value: deviceId })).filter((r) => r["public_key_pem"] !== null).length;
+  /** `by` vitner for `candidate` (`device_proof`-innrulling): utfordring for formålet `enroll`, og signaturen er bundet til den NYE nøkkelen. */
+  const vouch = async (by: OwnerDevice, candidate: OwnerDevice) => {
+    const issued = await by.post("/devices/challenge", { device_id: by.deviceId, purpose: "enroll" });
+    const challenge = (issued.body as { challenge?: unknown } | undefined)?.challenge;
+    if (typeof challenge !== "string") return issued;
+    const signature = signDeviceProof(by.key.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(candidate.key.publicKeyPem) });
+    return by.post("/devices/register", {
+      tenant_id: owner.tenantId,
+      person_id: owner.personId,
+      device: { device_id: candidate.deviceId, public_key_pem: candidate.key.publicKeyPem },
+      enrollment: { kind: "device_proof", authorizing_device_id: by.deviceId, challenge, signature }
+    });
+  };
   const mutate = (device: OwnerDevice, action: string, parameters: Record<string, unknown>) =>
     device.post("/executive/mutate", { grant_token: device.grantToken, action, parameters });
 
@@ -104,7 +118,7 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     // Begge flatene måler: det gamle grantet (verify) og det nye enhetsbeviset (issue).
     expect(new Set(wouldDeny.map((r) => (r["payload"] as { surface?: unknown }).surface))).toEqual(new Set(["verify", "issue"]));
     // Også «legg til enhet fra denne» virker som før.
-    const vouched = await laptopObserve.vouchFor(newcomer("dev-mc03-vouched-observe"));
+    const vouched = await vouch(laptopObserve, newcomer("dev-mc03-vouched-observe"));
     expect(vouched.status, vouched.text).toBe(200);
     expect(await keyed("dev-mc03-vouched-observe")).toBe(1);
     expect(await auditRows("device.trust_denied", LAPTOP)).toEqual([]);
@@ -125,14 +139,14 @@ describe(`${flow.id} device trust observe til enforce: nedgradering, tilbakekall
     const denied = await auditRows("device.trust_denied", LAPTOP);
     expect(denied.length).toBeGreaterThan(0);
     expect(denied.at(-1)).toMatchObject({ decision: "DENY", reason: "device_trust_limited" });
-    const vouched = await laptopEnforce.vouchFor(newcomer("dev-mc03-vouched-enforce"));
+    const vouched = await vouch(laptopEnforce, newcomer("dev-mc03-vouched-enforce"));
     expect(vouched.status, vouched.text).not.toBe(200);
     expect(vouched.text).not.toMatch(/limited|posture|trust/);
     expect(await keyed("dev-mc03-vouched-enforce")).toBe(0);
     expect((await auditRows("device.trust_denied", LAPTOP)).map((r) => (r["payload"] as { surface?: unknown }).surface)).toContain("enroll");
     // Den andre eier-enheten er ikke rammet: den kan fortsatt chatte og vitne for en ny enhet.
     expect((await chat(phone, phone.grantToken as string)).status).toBe(200);
-    const fromPhone = await phone.vouchFor(newcomer("dev-mc03-vouched-phone"));
+    const fromPhone = await vouch(phone, newcomer("dev-mc03-vouched-phone"));
     expect(fromPhone.status, fromPhone.text).toBe(200);
     expect(await keyed("dev-mc03-vouched-phone")).toBe(1);
   });
