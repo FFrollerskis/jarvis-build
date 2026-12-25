@@ -673,7 +673,8 @@ const RESTRICTION_PLACES: ReadonlyArray<readonly [string, { ask: string; turn?: 
   ["jobbstatus-kommandoen", { ask: "jobbstatus t-1", options: { job: { restricted: true, result: { sammendrag: "merke-1633" } } } }],
   ["rådet uten oppsett", { ask: "bruk AI-rådet: jeg har fått diagnosen migrene, hva bør jeg gjøre?" }],
   ["rådet", { ask: "bruk AI-rådet: jeg har fått diagnosen migrene, hva bør jeg gjøre?", options: { council: true } }],
-  ["reserven etter en skyvariant", { ask: "vis selskapene", turn: { tool: "business.find_companies", failProvider: "anthropic" }, setup: async (s) => { await s.say("jeg har fått diagnosen migrene", { reply: "Notert." }); } }]
+  ["reserven etter en skyvariant", { ask: "vis selskapene", turn: { tool: "business.find_companies", failProvider: "anthropic" }, setup: async (s) => { await s.say("jeg har fått diagnosen migrene", { reply: "Notert." }); } }],
+  ["reserven etter en skyvariant uten verktøykall", { ask: "vis selskapene", turn: { failProvider: "anthropic" }, setup: async (s) => { await s.say("jeg har fått diagnosen migrene", { reply: "Notert." }); } }]
 ];
 
 describe("B: brukerraden merkes på hvert sted en tur blir begrenset, uansett vakt", () => {
@@ -732,6 +733,15 @@ describe("B: et svar gitt med en begrenset melding i konteksten merkes også (ku
       await s.say("fint", { channel });
       const other = await s.say("takk", { channel: "telegram" });
       expect(seen(other.calls)).not.toMatch(/merke-164[01]/);
+    });
+  });
+
+  it("en rad merket restricted (uten turn_restricted) arves også uten vakten", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      await new MessageStore(app).save(identityOf(session, "web"), "user", "merke-1644", { restricted: true });
+      await chat(session, { guard: false }).say("takk", { reply: "Vær så god, merke-1645." });
+      expect(await stored(session, "merke-1645")).toEqual([{ turn_restricted: true, restricted: false }]);
     });
   });
 
