@@ -11,7 +11,7 @@ Gjelder `modules/core/src/services/secret-scan.ts`, `secret-scan-keys.ts`, `secr
 | Kortnummer med andre tall ved siden av (sikkerhetskode, utløp, korte tall foran) | eget deteksjonspass fra hvert sifferløp; selve nummeret redigeres | `wpsecfix14-card-context.test.ts` |
 | Kortnummer med uvanlig gruppering, også etter navn, PIN, `Authorization` og nøstede navn | grupper på minst fire sifre regnes som kort | samme |
 | Kortnummer rett etter en bokstavelig linjeskift- eller tabulatorkode (`\n`, `\r`, `\t`) i serialisert tekst | koden regnes som skille, så hele nummeret redigeres | samme |
-| Lange tallrekker skilt med mellomrom eller bindestrek | ved tvil redigeres det: et utsnitt regnes som kort når rekken begynner med det, det står rett etter et annet kort, eller det er skrevet slik et kort skrives (unntak: inne i en blandet liste med mange korte tall foran); andre grupperinger bare når få tall står ved siden av eller et ord for kort, passord, nøkkel eller PIN står foran | samme |
+| Lange tallrekker skilt med mellomrom eller bindestrek | ved tvil redigeres det: et utsnitt regnes som kort når rekken begynner med det, det står rett etter et annet kort, eller det er skrevet slik et kort skrives (unntak: inne i en blandet liste med mange korte tall foran); andre grupperinger bare når få tall står ved siden av eller et ord for kort, passord, nøkkel eller PIN står foran. Unntak: fortløpende firesifrede tall (stiger med 1-100 fra gruppe til gruppe) regnes bare som kort når de står først i rekken | samme |
 | Utløp og sikkerhetskode (CVV/CVC) ved et kortnummer | egen funntype `card_data`: feltene rett etter nummeret (også eksportkolonner og over høyst to linjeskift), merkede felt (norske og engelske navn, bestemt form, vanlige omskrivninger, CCV, CID, PIN uten skilletegn, tabell- og fet skrift) og skrått utløp i et vindu rundt kortet, magnetstripedata | `wpsecfix14-card-data.test.ts`, `modules/tool-gateway/test/wpsecfix14-card-data-redaction.test.ts` |
 | Kortfelt i strukturerte verdier | utløps- og kodefelt etter feltnavn når verdien har et kort; måned og år i samme objekt som kortnummeret; `code`/`kode` og måned/år i et underobjekt ved kortnummeret som har både måned og år (navnene `details`, `detaljer`, `card`, `kort`, eventuelt med `details`, `detaljer`, `info` eller `data` bak) | `wpsecfix14-card-data.test.ts` |
 | Kortnummer lagret som tall i et kortfelt | redigeres som kortnummer | samme |
@@ -61,6 +61,10 @@ Målt på 220 000 syntetiske linjer med vanlige tall (20 000 per kategori), anta
 | sum | 5 665 (2,6 %) | 7 328 (3,3 %) |
 
 Økningen er i rekker av tall, der et utsnitt tilfeldigvis kan bestå kontrollsifferet. Et kort i en rekke av firesifrede tall kan ikke skilles fra rekken, så ved tvil redigeres det: av 1 000 linjer med 10 eller 20 firesifrede tall flagges ca. 32 % og 63 % (før ca. 20 % og 43 %). Blandede lister med mange korte tall foran (f.eks. porter) står.
+
+Fortløpende rekker (id-er, porter, postnumre: tall som stiger med 1-100) flagges like ofte som før pakken: av 1 000 linjer med 8 eller 20 tall i rekkefølge fra 3000-6999 ca. 38 % og 58 %. Utsnitt lenger ut i en slik rekke regnes ikke som kort, bare rekkens første.
+
+Følge for brukeren når en linje flagges: teksten behandles som `SECRET_RESTRICTED` (bare lokal modell), tallene lagres redigert, og sluk som avviser hemmeligheter (f.eks. utgående meldinger med `content_contains_secret`) kan avvise den.
 
 Med et kort i samme linje (110 000 linjer, 10 000 per form), andel linjer der et vanlig tall maskeres:
 
