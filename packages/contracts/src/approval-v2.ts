@@ -194,6 +194,27 @@ export function signApprovalV2(privateKey: KeyObject, input: ApprovalV2SignInput
 /** Lengste levetid en v2-godkjenning kan ha uansett policy (samme tak som v1). En policy kan kun stramme inn. */
 export const APPROVAL_V2_MAX_TTL_MS = APPROVAL_MAX_TTL_MS;
 
+/**
+ * WP-MC7b: det som skal signeres når en handling krever en v2-godkjenning og ingen fulgte med (`enforce`). Beregnet av serveren (hashene og bindingen kommer fra den LUKKEDE ekstraktoren, aldri fra en klientpåstand), gis KUN til den innloggede kalleren som eier
+ * forespørselen, og bærer ingen policy-, rolle- eller levetidsdetaljer. Signatøren legger til egen person og enhet, utstedt/utløp og nonce og signerer `approvalV2SigningBytes`. Dette er ikke en godkjenning og gir ingen rettighet.
+ */
+export interface ApprovalRequestV2 {
+  readonly contract_version: typeof APPROVAL_V2_CONTRACT_VERSION;
+  readonly tool_id: string;
+  readonly action: string;
+  readonly parameters_hash: string;
+  readonly request_digest: string;
+  readonly tenant_id: string;
+  /** Den forespørrende personen (godkjenningens `person_id`). */
+  readonly person_id: string;
+  readonly policy_version: number;
+  readonly amount: number | null;
+  readonly currency: string | null;
+  readonly target: string | null;
+  /** Den klientsikre årsaken (samme som avslagets `reason`). */
+  readonly reason: string;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Beløp/valuta/mål: LUKKET, kode-eid ekstraktor pr (verktøy, handling)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

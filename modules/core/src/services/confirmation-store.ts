@@ -451,6 +451,30 @@ export class ConfirmationStore {
   }
 
   /**
+   * WP-MC7b: `approveAndTake` forbrukte bekreftelsen, men INGENTING ble utført fordi en signert godkjenning manglet. Da settes den tilbake til ventende (samme utløp og binding), så eieren kan godkjenne igjen med signatur.
+   * KUN samme person og tenant, KUN `consumed` uten utførelsesresultat, og aldri når enheten som laget eller besluttet den er tilbakekalt i mellomtiden. Nye godkjenninger går gjennom de samme kontrollene (grant, step-up, policy).
+   */
+  async restoreUnexecuted(decider: Pick<IdentityContext, "tenant_id" | "person_id" | "device_id">, confirmationId: string): Promise<boolean> {
+    return withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
+      const updated = await client.query(
+        `UPDATE action_confirmations c
+            SET status = 'pending', decided_at = NULL, decided_by_person_id = NULL, decided_via_device_id = NULL, consumed_at = NULL
+          WHERE c.confirmation_id = $1 AND c.tenant_id = $2 AND c.person_id = $3 AND c.status = 'consumed' AND c.executed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.tenant_id = c.tenant_id AND d.device_id = ANY(ARRAY[c.device_id, c.decided_via_device_id]) AND d.revoked_at IS NOT NULL)`,
+        [confirmationId, decider.tenant_id, decider.person_id]
+      );
+      const ok = (updated.rowCount ?? 0) === 1;
+      if (ok) {
+        await writeAudit(client, { tenant_id: decider.tenant_id, person_id: decider.person_id, ...(decider.device_id ? { device_id: decider.device_id } : {}) }, {
+          type: "confirmation.restored",
+          payload: { confirmation_id: confirmationId, reason: "approval_required" }
+        });
+      }
+      return ok;
+    });
+  }
+
+  /**
    * Eierens beslutning. KUN samme person som bekreftelsen gjelder (aldri en annen), kun mens den er pending og ikke utløpt.
    * Kalles utelukkende fra grant-autentisert rute - aldri fra modell/verktøy.
    */
