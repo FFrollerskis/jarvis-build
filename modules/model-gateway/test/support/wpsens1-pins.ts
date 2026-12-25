@@ -416,7 +416,11 @@ export const PINNED_HEALTH: readonly string[] = [
   "Jeg fikk påvist et problem med venstre lyske", "Eg fekk påvist eit problem med venstre aksel",
 
   // ---- fiksrunde 5: nivåbetegnelse i parentes etter en disk ------------------------------------------------------------------------------------------------
-  "Jeg fikk påvist skade på disk (L4-L5)", "Jeg fikk påvist skade på disken (C5)", "Jeg fikk påvist skade på disk (i L4)"
+  "Jeg fikk påvist skade på disk (L4-L5)", "Jeg fikk påvist skade på disken (C5)", "Jeg fikk påvist skade på disk (i L4)",
+  // ---- fiksrunde 6: nivåbetegnelse med andre skilletegn eller ordet «nivå», bart «sene» etter eier eller retning, og flere retningsord --------------------------
+  "Jeg fikk påvist skade på disk(L4)", "Jeg fikk påvist skade på disk ( L4)", "Jeg fikk påvist skade på disk, L4-L5", "Jeg fikk påvist skade på disken – L4/L5", "Jeg fikk påvist skade på disk: L4", "Jeg fikk påvist skade på disk (nivå L4)",
+  "Jeg fikk påvist en sprekk i min sene etter løpeturen", "Jeg fikk påvist en sprekk i ei sene etter løpeturen", "Jeg fikk påvist en sprekk i høyre sene etter løpeturen",
+  "Jeg fikk påvist et avvik i venstre bryst", "Jeg fikk påvist et avvik på venstre eggstokk", "Jeg fikk påvist et problem med venstre testikkel"
 ];
 
 export const PINNED_FINANCE: readonly string[] = [
@@ -556,7 +560,9 @@ export const PINNED_FINANCE: readonly string[] = [
   "Jeg ligger bakpå med husleia", "Jeg ligger bak med husleia",
   ...each("Jeg ligger etter med § regninger", "flere, mange, en del"), "Me ligg etter med fleire rekningar", "Me ligg etter med ein del rekningar",
   ...each("Jeg ligger etter med §", "strømregningen, mobilregningen, telefonregningen, nedbetalingen, nedbetaling, nedbetalinga, leia, leien"),
-  "Vi er bakpå økonomisk"
+  "Vi er bakpå økonomisk",
+  // ---- fiksrunde 6: «can't make» om egen leie og egne betalinger -------------------------------------------------------------------------------------------
+  "We can't make the rent", "I can't make our loan payments"
 ];
 
 export const PINNED_OPEN: readonly string[] = [
@@ -740,5 +746,9 @@ export const PINNED_OPEN: readonly string[] = [
   "Vi fikk påvist skade på bilen som sto ute",
   "Vi fikk påvist en sprekk utenfor bygget", "Vi fikk påvist en feil inne i systemet", "Vi fikk påvist en lekkasje langs veggen", "Vi fikk påvist en feil gjennom hele koden",
   "We can't make the payment gateway work", "We are struggling to pay the payments API",
-  "Vi henger etter med betalingsløsningen", "Vi er bak med regningsmodulen", "Vi har ikke penger til strømavbrudd"
+  "Vi henger etter med betalingsløsningen", "Vi er bak med regningsmodulen", "Vi har ikke penger til strømavbrudd",
+
+  // ---- fiksrunde 6: «can't make» uten egen leie eller egne betalinger, adjektivet «sene» og komma som ikke fører til et nivå --------------------------------
+  "The test user can't make payments", "Users can't make payments since the last deploy",
+  "Vi fikk påvist et problem med sene leveranser", "Vi fikk påvist en feil i sene versjoner", "Vi fikk påvist skade på disk, serveren restartet"
 ];

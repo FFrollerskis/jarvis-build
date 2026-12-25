@@ -153,9 +153,9 @@ const BUILDING_DEFECT =
  * Hele uttrykket forbrukes (også «sopp i kjelleren» og «asbestholdig puss»), så kroppssjekken etterpå ser det som kommer etter («… i lungene»).
  */
 const TECHNICAL_DEFECT = `(?:(?:(?:skrive|taste|trykk|stave|regne|syntaks|logikk|maskin|motor)-?feil(?:en|a|ene|ane)?|${DEFECT_PREFIX}-?(?:${DEFECT_NOUN}|${ROT})|${ROT}|${SPECIFIC_DEFECT})(?![a-zæøå])|${BUILDING_DEFECT}|sopp\\s+i\\s+(?:kjelleren|veggen|taket|huset|bygget|badet|loftet|gulvet|grunnmuren|boligen|leiligheten))`;
-/** Sener, leddbånd, brusk og ledd. */
+/** Sener, leddbånd, brusk og ledd. Bart «sene» teller etter en eier eller retning eller sist i leddet, så «sene leveranser» (adjektivet) ikke regnes med. */
 const SINEWS_AND_JOINTS =
-  "sene(?:n|ne)?|sena|senane|akilles[a-zæøå]*|leddb(?:å|a)nd(?:et|ene|a)?|brusk(?:en)?|menisk(?:en|er|ene|ar|ane)?|korsb(?:å|a)nd(?:et|ene)?|(?:kne|hofte|skulder|ankel|hånd|finger|kjeve)ledd(?:et|ene|a)?";
+  "sene(?:n|ne)|(?<=(?<![a-zæøå])(?:en|ei|ein|min|mi|venstre|vinstre|høyre|høgre)\\s{1,3})sene|sene(?=\\s{0,3}(?:[.!?,;)]|$))|sena|senane|akilles[a-zæøå]*|leddb(?:å|a)nd(?:et|ene|a)?|brusk(?:en)?|menisk(?:en|er|ene|ar|ane)?|korsb(?:å|a)nd(?:et|ene)?|(?:kne|hofte|skulder|ankel|hånd|finger|kjeve)ledd(?:et|ene|a)?";
 /** Skjelett og lemmer utover de faste kroppsdelene. */
 const MORE_BONES = "kneskål(?:a|en|ene)?|skulderblad(?:et|a|ene)?|(?:hæl|hale|kjeve)bein[a-zæøå]*|hæl(?:en|ene)?|lysk(?:en|a)|(?:under|over)arm(?:en|ene)?";
 /** Organer, kjertler og store blodårer. */
@@ -178,11 +178,11 @@ const ACTIVITY = "(?:gå|stå|sov[ea]|husk[ea]|hugs[ea]|snakk[ea]|svelgj?[ea]|se
 /** Ubestemte former av funksjoner, etter eier eller alene («mitt syn», «problemer med pust»). */
 const FUNCTION_WORD = "(?:syn|hørsel|hukommelse|korttidsminne|langtidsminne|balanse|pust|søvn|talen)";
 // «(?=\S)» etter `\s+`: uten den prøves hele den lange alternativlisten for hvert tomrom ved backtracking.
-const NOT_IN_THE_BODY = `(?!\\s+(?=\\S)(?:med\\s+å\\s+(?=\\S)${ACTIVITY}|(?:i|på|med|ved|rundt|kring|omkring|under|bak|attom|over|mellom|imellom|inni|inne\\s+i|innanfor|utenfor|utanfor|gjennom|langs|(?:nederst|øverst)\\s+i|innvendig\\s+i|fra|frå|nær|etter)\\s+(?=\\S)${SITE_ARTICLE}(?:(?:${SIDE}\\s+(?=\\S))?(?:${HEALTH_SITE}|${LIMB}|${FUNCTION_WORD})|${SIDE}\\s+(?=\\S)(?:side|sida|siden|ankel|h(?:å|a)ndledd|finger|tommel|stortå|tå|legg|kjeve|lyske|aksel)))(?![a-zæøå])(?!\\s+av\\s))`;
+const NOT_IN_THE_BODY = `(?!\\s+(?=\\S)(?:med\\s+å\\s+(?=\\S)${ACTIVITY}|(?:i|på|med|ved|rundt|kring|omkring|under|bak|attom|over|mellom|imellom|inni|inne\\s+i|innanfor|utenfor|utanfor|gjennom|langs|(?:nederst|øverst)\\s+i|innvendig\\s+i|fra|frå|nær|etter)\\s+(?=\\S)${SITE_ARTICLE}(?:(?:${SIDE}\\s+(?=\\S))?(?:${HEALTH_SITE}|${LIMB}|${FUNCTION_WORD})|${SIDE}\\s+(?=\\S)(?:side|sida|siden|ankel|h(?:å|a)ndledd|finger|tommel|stortå|tå|legg|kjeve|lyske|aksel|bryst|testikkel|eggstokk)))(?![a-zæøå])(?!\\s+av\\s))`;
 /** Gjenstander for «skade på …» («båtbeinet» og «diskusen» er helse). Vindu, gulv, motor og grunnmur bare i bestemt form («motor cortex», «gulv og vegger i bekkenet»). En kroppsdel etter («skade på gulvet i underlivet») opphever unntaket. */
 const DAMAGED_THING = "(?:(?:bil|tak|hus|vegg|bygg|leilighet|telefon|skjerm|båt|disk|utstyr)(?:en|et|a|ene|er|ar|ane)?|(?:vindu|gulv)(?:et|ene)|(?:motor|grunnmur)(?:en|ene|ane)|(?:bil|front|side|bak)?rut(?:a|e|en|er|ene|ar|ane))";
-/** En nivåbetegnelse rett etter, også i parentes («disk L4-L5», «disken i C5», «disk (L4)»), er en virvelskive i ryggen, ikke en datadisk. */
-const NOT_A_VERTEBRA = "(?!\\s+\\(?(?:(?:i|på|ved|mellom)\\s+)?(?:l|c|s|th)\\d)";
+/** En nivåbetegnelse rett etter, også i parentes, etter komma, kolon eller tankestrek og med «nivå» foran («disk L4-L5», «disken i C5», «disk (nivå L4)»), er en virvelskive i ryggen, ikke en datadisk. */
+const NOT_A_VERTEBRA = "(?!(?:\\s+|\\s*[(\\[,:–-]\\s*)(?:(?:i|på|ved|mellom|nivå)\\s+)?(?:l|c|s|th)\\d)";
 /** Bestemte former av ting som kan ha en feil eller skade: «at …» åpnes bare når leddsetningen nevner en av dem. */
 const BUILT_THING =
   "(?:koden|kodebasen|systemet|hovedsystemet|serveren|databasen|programmet|appen|applikasjonen|løsningen|nettsiden|skriptet|anlegget|taket|veggen|huset|bygget|bygningen|gulvet|vinduet|kjelleren|loftet|badet|grunnmuren|boligen|leiligheten|røret|rørene|bilen|motoren|pipa|pipen|terrassen|garasjen|fasaden|vaskerommet|kjøkkenet|sikringsskapet)";
@@ -363,7 +363,7 @@ const DEBT_PHRASES: readonly RegExp[] = [
   rx(`${B}(?:(?:my|our|his|her|car|home|bank)\\s+loans?|(?:took|take|taken|taking)\\s+(?:out\\s+)?a\\s+loan)${E}`),
   // etterslep og manglende betaling («behind on the payments API» og «betalingsløsningen» er programvare; bare på samme linje, ellers kunne neste linje skjule utsagnet)
   rx(
-    `${B}(?:behind\\s+(?:on|with)|(?:can(?:not|'t|’t)|struggling\\s+to|unable\\s+to)\\s+(?:pay|afford)|can(?:not|'t|’t)\\s+make)\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
+    `${B}(?:(?:behind\\s+(?:on|with)|(?:can(?:not|'t|’t)|struggling\\s+to|unable\\s+to)\\s+(?:pay|afford))\\s+(?:(?:my|the|our)\\s+)?(?:rent|bills?|payments?|loans?)|can(?:not|'t|’t)\\s+make\\s+(?:(?:my|our)\\s+(?:rent|bills?|payments?|loans?)|(?:the\\s+)?rent))${E}(?![ \\t-]{0,3}(?:api|service|integration|gateway|module|system|page|flow|feature|branch|processing|processor|platform|endpoint|docs?|code|pipeline|project|team|form|refactor|migration))`
   ),
   rx(`${B}(?:jeg|eg|vi|me)\\s+(?:klarer|greier|klarar|klarte|greide|greidde)\\s+(?:ikke|ikkje)\\s+(?:å\\s+)?betal[ea]`),
   rx(
