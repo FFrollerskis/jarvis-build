@@ -298,3 +298,8 @@ f78a96d10dc8d773cbae351cd8d3bef70e9e91a1:docs/runbooks/WPSECFIX10_GATEWAY_HARDEN
 #  - apps/api/test/secfix6-route-gates.test.ts (commit a0b340e3, linje 205): en idempotensnokkel i en testkropp med en tydelig syntetisk verdi («execution-key-0001»).
 # Verdien er byttet mot en nøytral i senere commit (4dca94a6; kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
 a0b340e34878ce47a1fb6d129a200774be87ca5b:apps/api/test/secfix6-route-gates.test.ts:generic-api-key:205
+
+# WP-OPS2b: en VERIFISERT falsk positiv på en annen gren enn main (regelen generic-api-key), målt i en full klone med alle grener. Verdien er syntetisk.
+#  - lead-notes/B4-review.md (grenen claude/lead-notes-2026-11): en notatlinje som gjengir en syntetisk testfixtur.
+# Historikken omskrives aldri, og gitleaks skanner alle grener, derfor fingeravtrykk.
+f91cf4e8992ab32bc58cac78b2c26e8f5e030f18:lead-notes/B4-review.md:generic-api-key:18
