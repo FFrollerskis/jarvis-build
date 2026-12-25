@@ -1977,7 +1977,7 @@ export function firstWaveTools(
       description: "Send en betalingsintensjon til intensjonens leverandør (Fiken-postering, Stripe PaymentIntent, Vipps-betaling, Neonomics bankbetaling) - fail-closed mot kill switch/feil tilstand/beløp/valuta/konto/leverandør/duplikat FØR noe providerkall, aldri en ny leverandørhandling ved retry",
       input_schema: record({
         tenant_id: z.string(), memory_space: z.string().optional(), payment_intent_id: z.string(), actor_person_id: z.string().optional(),
-        // Eierens eksplisitte kvittering på at en mulig duplikat (samme leverandør/beløp/valuta/provider siste døgn) er kontrollert - id-ene fra avslaget `possible_duplicate_of:<id>`.
+        // Eierens eksplisitte kvittering på at en mulig duplikat (samme leverandør/beløp/valuta/provider: sendt eller lukket siste døgn, eller med ukjent utfall) er kontrollert - id-ene fra avslaget `possible_duplicate_of:<id>`.
         confirm_possible_duplicate_of: z.array(z.string().min(1).max(100)).max(10).optional(),
         ...BOUND_EXPECTATION
       }),

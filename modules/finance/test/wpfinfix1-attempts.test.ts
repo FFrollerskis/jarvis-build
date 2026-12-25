@@ -597,13 +597,59 @@ describe("en sen Vipps-hendelse for en lukket rad flagger konflikten og endrer a
   });
 });
 
-describe("en lukket rad teller fortsatt som mulig duplikat i vaktens vindu", () => {
+describe("duplikatvakten: lukkede rader og utkast med ukjent utfall teller som mulig duplikat", () => {
   const vendorName = () => `Motpart ${randomUUID()}`;
   const candidatesOf = async (w: ReturnType<typeof services>, id: string): Promise<string[]> =>
     (await w.finance.checkSubmitPaymentIntent(TENANT, "business", id))!.checks.duplicate_candidates.map((c) => c.payment_intent_id);
   const guarded = (w: ReturnType<typeof services>, id: string, confirmed: string[] = []) =>
     w.finance.submitPaymentIntent(TENANT, "business", id, { getCredentials: async () => fikenCreds }, undefined, { duplicateGuard: { confirmedDuplicateOf: confirmed } });
   const providerCalls = (w: ReturnType<typeof services>) => w.stripe.createCalls.length + w.vipps.createCalls.length + w.fiken.calls;
+  /** En ekte ubesvart innsending: raden går tilbake til utkast med flagget. */
+  const unanswered = async (w: ReturnType<typeof services>, provider: "stripe" | "vipps", vendor_name: string): Promise<string> => {
+    const { payment_intent_id: id } = await makeIntent(w.finance, provider, { vendor_name });
+    const fake = provider === "stripe" ? w.stripe : w.vipps;
+    fake.fail = timeoutError;
+    await expect(submit(w.finance, id)).rejects.toMatchObject({ name: "ProviderOutcomeUnknownError" });
+    fake.fail = null;
+    expect((await intentRow(id)).state).toBe("draft");
+    return id;
+  };
+
+  it.each(["stripe", "vipps"] as const)("%s: utkast med ukjent utfall - en identisk ny stoppes til eieren kvitterer, uansett alder", async (provider) => {
+    const w = services();
+    const vendor_name = vendorName();
+    const first = await unanswered(w, provider, vendor_name);
+    await forceIntent(first, `created_at = ${hoursAgo(240)}, first_submit_attempt_at = ${hoursAgo(240)}`);
+    const second = await makeIntent(w.finance, provider, { vendor_name });
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([first]);
+    const calls = providerCalls(w);
+    await expect(guarded(w, second.payment_intent_id)).rejects.toMatchObject({ name: "PossibleDuplicatePaymentError" });
+    expect(providerCalls(w)).toBe(calls);
+    expect((await guarded(w, second.payment_intent_id, [first])).state).toBe("provider_acknowledged");
+  });
+
+  it("utkast uten flagg teller ikke, og intensjonens eget utkast regnes aldri", async () => {
+    const w = services();
+    const vendor_name = vendorName();
+    await makeIntent(w.finance, "stripe", { vendor_name });
+    const second = await makeIntent(w.finance, "stripe", { vendor_name });
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([]);
+    const own = await unanswered(w, "stripe", vendorName());
+    expect(await candidatesOf(w, own)).toEqual([]);
+    expect((await guarded(w, own)).state).toBe("provider_acknowledged");
+  });
+
+  it("utkast med ukjent utfall som lukkes lokalt: deretter gjelder ett døgn fra lukkingen", async () => {
+    const w = services();
+    const vendor_name = vendorName();
+    const first = await unanswered(w, "vipps", vendor_name);
+    await forceIntent(first, `created_at = ${hoursAgo(240)}, first_submit_attempt_at = ${hoursAgo(240)}`);
+    expect((await w.finance.cancelVippsPayment(TENANT, "business", first)).state).toBe("cancelled");
+    const second = await makeIntent(w.finance, "vipps", { vendor_name });
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([first]);
+    await forceIntent(first, `cancelled_at = ${hoursAgo(25)}`);
+    expect(await candidatesOf(w, second.payment_intent_id)).toEqual([]);
+  });
 
   it.each(["stripe", "vipps"] as const)("%s: lukket med ukjent utfall - en identisk ny stoppes til eieren kvitterer", async (provider) => {
     const w = services();

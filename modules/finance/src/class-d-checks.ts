@@ -97,14 +97,16 @@ async function vendorBindingStatus(client: pg.PoolClient, tenantId: string, inte
 /**
  * Predikatet for «mulig duplikat» (delt av den tidlige validatoren og av vakten inne i reservasjonen - EN definisjon, aldri to som kan drifte fra hverandre):
  * ANDRE intensjoner mot samme leverandørtype med samme beløp, valuta og leverandørnavn som allerede er sendt (siste døgn) eller står fast som
- * «innsending startet, utfall ukjent» (uansett alder - de kan ha gått gjennom). Lukkede rader der noe kan ha skjedd teller også: en avbrutt bekreftet Fiken-postering (bilaget består,
- * samme døgn fra innsendingen) og en rad lukket med ukjent utfall (et døgn fra lukkingen). Parametre: $1 tenant, $2 egen intensjon, $3 provider, $4 beløp, $5 valuta, $6 leverandørnavn.
+ * «innsending startet, utfall ukjent» (uansett alder - de kan ha gått gjennom): reservert uten svar, eller tilbake i utkast med flagget `SUBMIT_OUTCOME_UNKNOWN` (Stripe/Vipps).
+ * Lukkede rader der noe kan ha skjedd teller også: en avbrutt bekreftet Fiken-postering (bilaget består, samme døgn fra innsendingen) og en rad lukket med ukjent utfall (et døgn fra
+ * lukkingen). Parametre: $1 tenant, $2 egen intensjon, $3 provider, $4 beløp, $5 valuta, $6 leverandørnavn.
  */
 const DUPLICATE_PREDICATE = `tenant_id = $1 AND payment_intent_id <> $2 AND provider = $3 AND amount_ore = $4 AND currency = $5
         AND lower(btrim(vendor_name)) = lower(btrim($6))
         AND (
           ((state IN ('submitted', 'provider_acknowledged', 'settled') OR (state = 'cancelled' AND provider = 'fiken' AND provider_ref IS NOT NULL))
             AND (state = 'submitted' OR COALESCE(submitted_at, created_at) > now() - interval '24 hours'))
+          OR (state = 'draft' AND anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN')
           OR (state = 'cancelled' AND anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN' AND cancelled_at > now() - interval '24 hours')
         )`;
 
