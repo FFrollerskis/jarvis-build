@@ -7,8 +7,10 @@
 | Punkt | Endring | Hvor |
 |---|---|---|
 | Finanslås uten råd | Forslagsveiens `SECRET_RESTRICTED` (D-381) gjelder turen også når rådet hoppes over: taket for automatisk råd er brukt opp, eieren sa «ikke bruk AI-rådet», eller rådet er ikke konfigurert. Utvalget spørres bare når rådet ville kjørt, og bare én gang. Med begrenset-vakten av gjelder låsen bare denne turen. | `apps/api/src/conversation.ts` (`proposalOffer`, `handleScanned`) |
-| Ingen lokal modell | En `SECRET_RESTRICTED`-tur ingen lokal modell kan ta, får et norsk svar (`routed: "blocked"`) i stedet for 500, så lenge noe ikke alt er strømmet eller utført. Uten noen modell satt opp: 503 `model_not_configured`. | `conversation.ts` (`RESTRICTED_NO_LOCAL_REPLY`) |
-| Ugyldig syntese | Automatisk råd faller gjennom til vanlig samtale (`council_suppressed`, `synthesis_invalid`); bestilt råd får et tydelig svar. | `conversation.ts` (`runCouncil`) |
+| Ingen lokal modell | En `SECRET_RESTRICTED`-tur ingen lokal modell svarer på (ingen kvalifisert, eller den lokale feiler: nettfeil, tidsavbrudd, serverfeil, tomt svar, 400 og andre leverandørfeil, før og etter kretsbryteren) får et norsk svar (`routed: "blocked"`) i stedet for 500, så lenge turen ikke er avbrutt og tekst ikke alt er strømmet eller et verktøy utført. Uten noen modell satt opp: 503 `model_not_configured`. | `conversation.ts` (`RESTRICTED_NO_LOCAL_REPLY`) |
+| Ugyldig eller ubesvart syntese | Automatisk råd faller gjennom til vanlig samtale (`council_suppressed`, `synthesis_invalid`, eller `synthesis_unavailable` når syntesen ikke får svar av noen leverandør); bestilt råd får et tydelig svar. Loggen har kun koder (feilkode, eller leverandør og feiltype), aldri modellens tekst. | `conversation.ts` (`runCouncil`) |
+| Utvalgsfeil | Kaster forslagsutvalget, låser finansordene (`financeToolIntent`, samme regel som delegerte jobber) turen likevel. | `conversation.ts` (`proposalOffer`) |
+| Leverandørnavn | Et `provider`-felt i et medlems JSON-svar overstyrer ikke lenger systemets navn. | `council.ts` (runde 1 og 3) |
 | Budsjettstopp i rådet | Budsjettmeldingen i stedet for «fikk ingen svar»; beløpet kun til eieren. | `modules/model-gateway/src/council.ts` (`IncompleteCouncilError.budgetStop`), `conversation.ts` (`budgetStopReply`) |
 | Logg | Én `council_member_failed`-linje per medlem og runde, med leverandør og skannet, avkortet årsak. | `council.ts` (`warnMemberFailure`) |
 
@@ -18,14 +20,14 @@ Se også `AI_MESH_ACCEPTANCE.md` §10 og `WPN1_RESTRICTED_HISTORY.md` (tabellen 
 
 Ingen påkrevde. Valgfri kontroll (`NOT VERIFIED`):
 
-1. Stopp den lokale modellen og still et helsespørsmål: etter noen feilede forsøk (kretsbryteren) skal svaret være «Dette kan bare besvares av en lokal modell …», ikke en feil. Start modellen igjen etterpå.
+1. Stopp den lokale modellen og still et helsespørsmål (vent gjerne ut tidsavbruddet): svaret skal være «Dette kan bare besvares av en lokal modell …» fra første forsøk, ikke en feil. Start modellen igjen etterpå.
 2. Med rådsnøkler og et budsjett som er brukt opp: «bruk AI-rådet: …» skal gi budsjettmeldingen.
 
 ## 3. Kjente grenser
 
-- En lokal modell som feiler med en vanlig leverandørfeil (før kretsbryteren har tatt den ut) gir fortsatt en feil til kalleren. Turen går aldri til sky.
-- En leverandørfeil i selve syntesesteget gir fortsatt en feil (500).
-- Kaster forslagsutvalget, settes ingen finanslås fra utvalget (som før); meldingen klassifiseres fortsatt på innholdet.
+- Er tekst alt strømmet eller et verktøy utført når den lokale modellen feiler, gjelder dagens feil- og avbruddsveier (et ferdig svar ville vært usant).
+- Reserven etter en feilet skyrute for verktøy prøver kun `gemma_local`/`gemma_hosted` (D-431, uendret): med bare `local_llm` får en slik begrenset tur det norske svaret selv om `local_llm` kunne svart.
+- Feiler forslagsutvalget, fanges kun finansordene (helse og annet klassifiseres på innholdet, som før).
 - Med begrenset-vakten av følger finanslåsen verken med til minneuttrekket eller neste tur (som før).
 
 ## 4. NOT VERIFIED
