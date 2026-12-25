@@ -324,6 +324,35 @@ describe("C: forrang - de andre portene vinner over budsjettet", () => {
     expect(pb.stripe.created).toHaveLength(1);
   });
 
+  it("mottakerpolicy: org A sin leverandørbinding godkjenner aldri org B sin betaling (§21: feil orgs mottakerpolicy kan aldri brukes), også med budsjettet PÅ", async () => {
+    const a = await tenant();
+    const b = await tenant();
+    const pa = await startProcess(a, ENFORCE);
+    const pb = await startProcess(b, ENFORCE);
+    await budget(pa, "1000000");
+    await budget(pb, "1000000");
+    const ref = "cus_mc10_shared";
+    const vendorA = (await pa.finance.createVendor(a, "business", "Felles leverandør", OWNER)).vendor_id;
+    await pa.finance.bindVendorProvider(a, "business", vendorA, "stripe", ref, OWNER);
+    const vendorB = (await pb.finance.createVendor(b, "business", "Felles leverandør", OWNER)).vendor_id;
+    const create = async (p: Process, vendorId: string) => (await p.finance.createPaymentIntent(p.identity.tenant_id, "business", {
+      idempotency_key: `idem-${randomUUID()}`, purpose: "WPMC10 flyt", amount_ore: 10_000, vendor_name: "Felles leverandør", vendor_id: vendorId, vendor_provider_ref: ref, account_code: "kategori", provider: "stripe"
+    } as never)).payment_intent_id;
+
+    // org A sin leverandør finnes ikke for org B
+    await expect(create(pb, vendorA)).rejects.toThrow(/vendor/i);
+    // org B sin egen leverandør med org A sin bundne referanse er ubundet for org B: nektet, ingen leverandørkall
+    const foreignRef = await create(pb, vendorB);
+    const denied = await submit(pb, foreignRef);
+    expect(denied.ok).toBe(false);
+    expect((denied as { reason: string }).reason).toBe("preflight_invalid:vendor_binding_invalid:binding_mismatch");
+    expect(pb.stripe.created).toHaveLength(0);
+    expect(await stateOf(foreignRef)).toBe("draft");
+    // KONTROLL: hos org A, som har bundet referansen, går den samme betalingen gjennom
+    expect(await submit(pa, await create(pa, vendorA))).toMatchObject({ ok: true });
+    expect(pa.stripe.created).toHaveLength(1);
+  });
+
   it("nødbryteren i policy (PolicyGateway): grunnen er nødbryteren, ikke budsjettet, og budsjettet leses ikke", async () => {
     const t = await tenant();
     const p = await startProcess(t, ENFORCE);
