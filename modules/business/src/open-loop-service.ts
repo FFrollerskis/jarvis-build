@@ -717,19 +717,19 @@ export class OpenLoopService {
    */
   async detectUnexpectedSpend(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceSpendRecordAnomaly(tenantId, memorySpace, "UNEXPECTED_SPEND", "finance_spend_unexpected", "high",
-      (row) => `Utgift${sharedAmountText(row)} (${row.category}) skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert`,
+      (row) => `${sharedSpendSubject(row)} skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert`,
       (row) => `Gjennomgå uventet utgift ${row.spend_record_id}`);
   }
 
   async detectSpendAmountDeviation(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceSpendRecordAnomaly(tenantId, memorySpace, "AMOUNT_DEVIATION", "finance_spend_amount_deviation", "normal",
-      (row) => `Utgift${sharedAmountText(row)} (${row.category}) avviker fra tilknyttet forpliktelses forventede beløp utover toleransen`,
+      (row) => `${sharedSpendSubject(row)} avviker fra tilknyttet forpliktelses forventede beløp utover toleransen`,
       (row) => `Undersøk beløpsavvik for utgift ${row.spend_record_id}`);
   }
 
   async detectSpendCorrectionConflicts(tenantId: string, memorySpace: MemorySpace): Promise<SweepResult> {
     return this.surfaceSpendRecordAnomaly(tenantId, memorySpace, "SOURCE_CORRECTION_CONFLICT", "finance_spend_correction_conflict", "high",
-      (row) => `Kilden korrigerte utgift ${row.spend_record_id} (${row.category}) ETTER at posten allerede var avstemt - uløst konflikt, IKKE stille overskrevet`,
+      (row) => `Kilden korrigerte utgift ${row.spend_record_id}${sharesSpendDetails(row) ? ` (${row.category})` : ""} ETTER at posten allerede var avstemt - uløst konflikt, IKKE stille overskrevet`,
       (row) => `Løs kildekorreksjonskonflikt for utgift ${row.spend_record_id}`);
   }
 
@@ -1310,11 +1310,15 @@ interface SpendRecordAnomalyRow {
 }
 
 /**
- * WP-VIS1: løkkene er tenantens delte data (de vises også for medlemmer, i situasjoner og briefer). AI-leverandørkost er eierens, så beløpet står kun for en markedsføringspost
- * (fail-closed for enhver annen kildefamilie). Eieren leser beløpet med `get_spend_record`.
+ * WP-VIS1: løkkene er tenantens delte data (de vises også for medlemmer, i situasjoner og briefer). AI-leverandørkost er eierens: beløp og kategori står kun for en markedsføringspost (fail-closed for enhver annen
+ * kildefamilie), så ingen tekst sier at en annen post er AI-kost. Eieren leser detaljene med `get_spend_record`.
  */
-function sharedAmountText(row: SpendRecordAnomalyRow): string {
-  return row.source_family === "marketing" ? ` på ${formatMoney(row.amount_ore, row.currency)}` : "";
+function sharesSpendDetails(row: SpendRecordAnomalyRow): boolean {
+  return row.source_family === "marketing";
+}
+
+function sharedSpendSubject(row: SpendRecordAnomalyRow): string {
+  return sharesSpendDetails(row) ? `Utgift på ${formatMoney(row.amount_ore, row.currency)} (${row.category})` : "En utgift";
 }
 
 interface CommitmentAnomalyRow {

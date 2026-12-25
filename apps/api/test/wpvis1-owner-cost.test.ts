@@ -486,8 +486,8 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
       await service.runSweep(SF6_OWNER_TENANT, "business");
       loops = await service.listOpenLoops(SF6_OWNER_TENANT, "business", "open");
     });
-    /** Beløpene slik tekstene skriver dem (`formatMoney`), og leverandør-/modellnavnene. */
-    const aiStrings = () => [formatMoney(CLOUD_ORE), formatMoney(ORE.mapped), formatMoney(ORE.mappedOnly), formatMoney(ORE.linked), formatMoney(ORE.aiBuy), AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, UNUSED_MODEL, "anthropic"];
+    /** Beløpene slik tekstene skriver dem (`formatMoney`), leverandør-/modellnavnene og kategorien/kildefamilien som sier at det er AI-kost. */
+    const aiStrings = () => [formatMoney(CLOUD_ORE), formatMoney(ORE.mapped), formatMoney(ORE.mappedOnly), formatMoney(ORE.linked), formatMoney(ORE.aiBuy), AI_VENDOR, CLOUD_MODEL, LINK_MODEL, BUY_MODEL, UNUSED_MODEL, "anthropic", "ai_api_cost", "model_cost"];
     const expectNoAi = (value: unknown, label: string): void => {
       const text = JSON.stringify(value);
       for (const secret of aiStrings()) expect(text, `${label}: ${secret}`).not.toContain(secret);
@@ -508,11 +508,21 @@ describe("F: det AI-koblede i registeret er eierens (forpliktelser, anskaffelser
       for (const loop of ai) expect(text(loop), loop.loop_type).toMatch(new RegExp(`${cloudRecordId}|${ids.mapped}|${ids.mappedOnly}|${ids.linked}|${ids.aiBuy}`));
     });
 
+    it("AI-postens avvikstekster er nøytrale: verken beløp, kategori eller annet som sier at det er AI-kost", () => {
+      const reasons = loopsFor("finance_spend_record_id", cloudRecordId).map((l) => [l.loop_type, l.reason]).sort();
+      expect(reasons).toEqual([
+        ["finance_spend_amount_deviation", "En utgift avviker fra tilknyttet forpliktelses forventede beløp utover toleransen"],
+        ["finance_spend_correction_conflict", `Kilden korrigerte utgift ${cloudRecordId} ETTER at posten allerede var avstemt - uløst konflikt, IKKE stille overskrevet`],
+        ["finance_spend_unexpected", "En utgift skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert"]
+      ]);
+    });
+
     it("øvrige sløyfer er uendret: beløpet og navnet står som før", () => {
       const amount = formatMoney(MARKETING_ORE, "NOK");
       expect(loopsFor("finance_spend_record_id", "vis1-sr-mkt").map((l) => l.loop_type).sort()).toEqual(["finance_spend_amount_deviation", "finance_spend_correction_conflict", "finance_spend_unexpected"]);
       expect(loopsFor("finance_spend_record_id", "vis1-sr-mkt").find((l) => l.loop_type === "finance_spend_unexpected")?.reason).toBe(`Utgift på ${amount} (marketing_spend) skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert`);
       expect(loopsFor("finance_spend_record_id", "vis1-sr-mkt").find((l) => l.loop_type === "finance_spend_amount_deviation")?.reason).toBe(`Utgift på ${amount} (marketing_spend) avviker fra tilknyttet forpliktelses forventede beløp utover toleransen`);
+      expect(loopsFor("finance_spend_record_id", "vis1-sr-mkt").find((l) => l.loop_type === "finance_spend_correction_conflict")?.reason).toBe("Kilden korrigerte utgift vis1-sr-mkt (marketing_spend) ETTER at posten allerede var avstemt - uløst konflikt, IKKE stille overskrevet");
       expect(loopsFor("finance_recurring_commitment_id", ids.shared).find((l) => l.loop_type === "finance_recurring_charge_missing")?.reason).toBe(`Forpliktelse "vis1-felles-abonnement" til vis1-felles (${formatMoney(ORE.shared, "NOK")}) har uteblitt lenger enn forventet belastningsvindu`);
       for (const [id, ore, vendor] of [[ids.openBuy, ORE.openBuy, "vis1-felles-ukoblet"], [ids.sharedBuy, ORE.sharedBuy, "vis1-felles-oppfylt"]] as const) {
         const reason = loopsFor("finance_procurement_item_id", id)[0]?.reason ?? "";

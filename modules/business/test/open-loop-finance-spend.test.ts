@@ -234,6 +234,28 @@ describe("G: runSweep inkluderer de fem finans-utgifts-reglene (Q-27-trygg full 
   });
 });
 
+describe("J: sløyfeteksten skrives om ved neste deteksjon", () => {
+  /** En eldre tekst med beløp og kategori, som stod lagret før tekstene ble nøytrale for AI-kost. */
+  const OLDER = "Utgift på 50,00 NOK (ai_api_cost) skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert";
+
+  it("en lagret eldre tekst byttes med dagens ved neste sveip, også på en lukket sløyfe når avviket fortsatt finnes", async () => {
+    const id = await insertSpendRecord(TENANT_A, { anomalyFlags: ["UNEXPECTED_SPEND", "AMOUNT_DEVIATION", "SOURCE_CORRECTION_CONFLICT"] });
+    await openLoops.runSweep(TENANT_A, "business");
+    const dismissed = (await openLoops.listOpenLoops(TENANT_A, "business", "open")).find((l) => l.finance_spend_record_id === id && l.loop_type === "finance_spend_amount_deviation");
+    await openLoops.resolveOpenLoop(TENANT_A, "business", dismissed!.open_loop_id, "dismissed_by_owner", "dismissed");
+    await adminPool.query("UPDATE business_open_loops SET reason = $2 WHERE finance_spend_record_id = $1", [id, OLDER]);
+
+    await openLoops.runSweep(TENANT_A, "business");
+
+    const rows = (await adminPool.query("SELECT loop_type, status, reason FROM business_open_loops WHERE finance_spend_record_id = $1 ORDER BY loop_type", [id])).rows;
+    expect(rows.map((r) => [r.loop_type, r.status, r.reason])).toEqual([
+      ["finance_spend_amount_deviation", "resolved", "En utgift avviker fra tilknyttet forpliktelses forventede beløp utover toleransen"],
+      ["finance_spend_correction_conflict", "open", `Kilden korrigerte utgift ${id} ETTER at posten allerede var avstemt - uløst konflikt, IKKE stille overskrevet`],
+      ["finance_spend_unexpected", "open", "En utgift skjedde etter at en tilknyttet forpliktelse ble satt på pause/kansellert"]
+    ]);
+  });
+});
+
 describe("H: tenant-isolasjon", () => {
   it("TENANT_B faar ALDRI et open loop for TENANT_A sin utgiftspost", async () => {
     const id = await insertSpendRecord(TENANT_A, { anomalyFlags: ["UNEXPECTED_SPEND"] });
