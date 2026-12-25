@@ -129,6 +129,11 @@ export interface ApiDeps {
    * aldri modellen. Uten verdien svarer ruten 404.
    */
   confirmations?: ConfirmationStore;
+  /**
+   * WP-MC7b: inngangen for signerte godkjenninger (authority v2 i `enforce`). Med den tar `/executive/query`, `/executive/mutate` og godkjenningen i `/confirmations` et valgfritt `approval` (videresendt uendret til ToolGateway), og en manglende godkjenning
+   * svares med `approval_request`. Utelatt (standard): kroppen og svarene er som før (`approval` er et ukjent felt).
+   */
+  signedApprovalIngress?: boolean;
   /** D-416: eierens delegerte bakgrunnsjobber (liste/status) for chat-UI-et. Uten verdien svarer `/chat/jobs` 404. */
   chatJobs?: ChatJobs;
   /**
@@ -615,6 +620,24 @@ function grantBodyOrReject<K extends readonly string[]>(res: ServerResponse, raw
     return null;
   }
   return obj;
+}
+
+/** WP-MC7b: med `signedApprovalIngress` har de tre rutene ETT valgfritt felt til (`approval`); uten den er kroppen nøyaktig som før (`approval` er et ukjent felt). */
+function approvalBodyKeys(deps: ApiDeps): readonly string[] {
+  return deps.signedApprovalIngress === true ? [...EXECUTIVE_QUERY_BODY_KEYS, "approval"] : EXECUTIVE_QUERY_BODY_KEYS;
+}
+
+/**
+ * WP-MC7b: den framlagte godkjenningen, klar til å spres inn i `execute()` (videresendes UENDRET). Noe annet enn et objekt kan aldri være en godkjenning: 400 FØR grant løses og FØR en bekreftelse forbrukes. Sender svaret selv og returnerer null.
+ */
+function approvalFromBody(res: ServerResponse, body: Record<string, unknown>): { approval?: unknown } | null {
+  const approval = body["approval"];
+  if (approval === undefined) return {};
+  if (typeof approval !== "object" || approval === null || Array.isArray(approval)) {
+    json(res, 400, { error: "malformed_request", reason: "approval_malformed", request_id: requestIdOf(res) });
+    return null;
+  }
+  return { approval };
 }
 
 
@@ -1392,7 +1415,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // UANSETT FØR selve `toolGateway.execute()`-kallet - identisk rekkefølge
     // som `/chat`.
     const raw: unknown = await readBodyOrUndefined(req);
-    const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
+    const parsedBody = grantBodyOrReject(res, raw, approvalBodyKeys(deps));
     if (!parsedBody) return;
     if (typeof parsedBody["action"] !== "string") {
       return json(res, 400, { error: "malformed_request", reason: "grant_malformed", request_id: requestIdOf(res) });
@@ -1401,6 +1424,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (!(EXECUTIVE_QUERY_ACTIONS as readonly string[]).includes(action)) {
       return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
     }
+    const given = approvalFromBody(res, parsedBody);
+    if (!given) return;
     const parameters =
       typeof parsedBody["parameters"] === "object" && parsedBody["parameters"] !== null && !Array.isArray(parsedBody["parameters"])
         ? (parsedBody["parameters"] as Record<string, JsonValue>)
@@ -1411,10 +1436,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
     const result = await deps.executive.gateway.execute({
-      identity: resolved.identity, tool_id: "executive", action, parameters
+      identity: resolved.identity, tool_id: "executive", action, parameters, ...given
     });
     if (!result.ok) {
-      return json(res, 403, { error: "tool_denied", reason: result.reason });
+      return json(res, 403, { error: "tool_denied", reason: result.reason, ...(result.approval_request !== undefined ? { approval_request: result.approval_request } : {}) });
     }
     return json(res, 200, { ok: true, data: result.data, session_id: resolved.identity.session_id });
   }
@@ -1700,7 +1725,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // Del 3: eierens bekreftelser for tainted handlinger. SAMME grant-rekkefølge som /memory/proposals. `decide` gjelder KUN
     // bekreftelser for samme person som grantet, kun mens de er pending og ikke utløpt (se ConfirmationStore.decide).
     const raw: unknown = await readBodyOrUndefined(req);
-    const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
+    const parsedBody = grantBodyOrReject(res, raw, approvalBodyKeys(deps));
     if (!parsedBody) return;
     if (typeof parsedBody["action"] !== "string" || !(CONFIRMATION_ACTIONS as readonly string[]).includes(parsedBody["action"])) {
       return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
@@ -1710,6 +1735,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       typeof parsedBody["parameters"] === "object" && parsedBody["parameters"] !== null && !Array.isArray(parsedBody["parameters"])
         ? (parsedBody["parameters"] as Record<string, JsonValue>)
         : {};
+    const given = approvalFromBody(res, parsedBody);
+    if (!given) return;
+    // WP-MC7b: en godkjenning hører KUN til `decide` + `approve` (den eneste stien som utfører); ellers ville den blitt ignorert i det stille.
+    if (given.approval !== undefined && !(action === "decide" && parameters["decision"] === "approve")) {
+      return json(res, 400, { error: "malformed_request", reason: "approval_not_applicable" });
+    }
     const resolved = await resolveFromGrant(deps, parsedBody["grant_token"] as string, res);
     if (!resolved.ok) {
       if (resolved.responded) return;
@@ -1741,10 +1772,17 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         action: taken.action,
         parameters: taken.parameters,
         idempotency_key: `confirmation:${taken.confirmation_id}`,
+        ...given,
         // WP-N1 (F2-A1): en delegert bakgrunnsjobb godkjent fra en kort opprettet i en LÅST tur utføres med `restrictedOrigin` (kortets `restricted_turn`, satt av trusted kode) - ellers mister kontrakten `restricted_origin` og leveringen lagres umerket.
         // Kort uten grunnen (alle kort med begrenset-vakten AV) gir NØYAKTIG kallet fra før N1.
         ...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})
       });
+      // WP-MC7b: manglet en signert godkjenning, er INGENTING utført. Da brennes ikke bekreftelsen: den settes tilbake til ventende, og kalleren (som eier den) får det som skal signeres.
+      if (!result.ok && result.approval_request !== undefined && (await deps.confirmations.restoreUnexecuted(resolved.identity, id))) {
+        return json(res, 409, {
+          ok: false, data: { confirmation_id: id, decision, executed: false, tool: `${taken.tool_id}.${taken.action}`, result: { ok: false, reason: result.reason } }, approval_request: result.approval_request
+        });
+      }
       const stored: JsonValue = result.ok
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
@@ -1863,7 +1901,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // "finance" direkte) - executive-laget videresender selv, nøstet, med
     // UENDRET identitet (§2 i design-notatet).
     const raw: unknown = await readBodyOrUndefined(req);
-    const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
+    const parsedBody = grantBodyOrReject(res, raw, approvalBodyKeys(deps));
     if (!parsedBody) return;
     if (typeof parsedBody["action"] !== "string") {
       return json(res, 400, { error: "malformed_request", reason: "grant_malformed", request_id: requestIdOf(res) });
@@ -1872,6 +1910,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (!executiveMutateActionKnown(action, deps.executive.gateway)) {
       return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
     }
+    const given = approvalFromBody(res, parsedBody);
+    if (!given) return;
     const parameters =
       typeof parsedBody["parameters"] === "object" && parsedBody["parameters"] !== null && !Array.isArray(parsedBody["parameters"])
         ? (parsedBody["parameters"] as Record<string, JsonValue>)
@@ -1887,10 +1927,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, 403, { error: "step_up_required", reason: stepUp });
     }
     const result = await deps.executive.gateway.execute({
-      identity: resolved.identity, tool_id: "executive", action, parameters
+      identity: resolved.identity, tool_id: "executive", action, parameters, ...given
     });
     if (!result.ok) {
-      return json(res, 403, { error: "tool_denied", reason: result.reason });
+      return json(res, 403, { error: "tool_denied", reason: result.reason, ...(result.approval_request !== undefined ? { approval_request: result.approval_request } : {}) });
     }
     return json(res, 200, { ok: true, data: result.data, session_id: resolved.identity.session_id });
   }
