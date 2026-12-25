@@ -84,7 +84,8 @@ export function tasksSource(pool: pg.Pool): BriefSource {
           at: String(t.created_at),
           score: t.status === "failed" ? 85 : overdue ? 90 : t.status === "running" ? 40 : 55,
           why: t.status === "failed" ? "jobb feilet og trenger oppfølging" : overdue ? "fristen er passert" : "åpen jobb",
-          action: t.status === "failed" ? `undersøk jobbstatus ${t.task_id}` : `jobbstatus ${t.task_id}`
+          // Holdes innholdet tilbake her, gir `jobbstatus` det heller ikke i samme kanal: pek til eierens egne flater.
+          action: `${t.status === "failed" ? "undersøk " : ""}jobbstatus ${t.task_id}${withheld ? " på web eller app" : ""}`
         };
       });
     }

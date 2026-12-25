@@ -37,7 +37,7 @@ import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, scr
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
-import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
+import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob } from "./restricted-context-guard.ts";
 
 export interface ConversationDeps {
   messages: MessageStore;
@@ -224,6 +224,9 @@ const COUNCIL_INVALID_SYNTHESIS_REPLY = "AI-rådet klarte ikke å sette sammen e
 /** PCFIX2: en SECRET_RESTRICTED-tur ingen lokal modell svarte på (ingen kvalifisert, den lokale feilet, eller eieren valgte en skymodell). Gis ikke når turen ble avbrutt, tekst alt er strømmet eller et verktøy er utført. Samme krav som over. */
 const RESTRICTED_NO_LOCAL_REPLY = "Dette kan bare besvares av en lokal modell, og ingen kunne ta denne forespørselen. Sett opp en lokal modell, eller prøv igjen om litt uten å velge en bestemt modell.";
 
+/** WP-SECFIX15: svaret når turen holdes unna gratis sky bare fordi historikken gjengir en bakgrunnsjobb, og ingen lokal modell svarte. Samme krav som over. */
+const JOB_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder et svar fra en bakgrunnsjobb, så den sendes ikke til gratis skymodell, og den lokale modellen kunne ikke svare nå. Prøv igjen om litt, eller skriv «ny samtale» for å fortsette uten jobbsvaret.";
+
 /**
  * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, syntesen feilet eller var ugyldig, eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
  * chatten aldri sender turen til skyen når rådet ikke kunne; lavere nivåer klassifiserer chatten selv.
@@ -267,6 +270,8 @@ interface TurnRouting {
    * (regnes likevel som tainted, fail-closed). Turen starter tainted når denne finnes (`markHistoryTaint`), så en handling i dette kallet krever ny bekreftelse selv om den ubetrodde lesingen skjedde i en tidligere tur.
    */
   historyTaint?: string[];
+  /** WP-SECFIX15: turen er bare over det laveste nivået fordi historikken gjengir en bakgrunnsjobb (til et tydelig svar når ingen lokal modell svarer, se catch). */
+  jobFloor: boolean;
 }
 
 /** Del 3 (JARVIS-013): innlimt/ekstern tekst (lang, flere e-post-/dokument-headere, store kodeblokker) er ikke eierens egne ord. */
@@ -644,6 +649,7 @@ export class ConversationEngine {
     let partial = "";
     // PCFIX2: nivået på det siste modellkallet og om noe verktøy er utført - til et ærlig svar når ingen lokal modell kunne ta en begrenset tur (se catch).
     let lastSensitivity: DataSensitivity | undefined;
+    let jobFloor = false; // WP-SECFIX15: se `TurnRouting.jobFloor`
     // D-380: sporer om noe verktøy faktisk ble utført, så en nedgradering (se under) aldri skjer etter en sideeffekt.
     let toolsExecuted = false;
     try {
@@ -658,6 +664,7 @@ export class ConversationEngine {
       for (const source of routing.historyTaint ?? []) if (JOB_CONTENT_TAINT_SOURCES.includes(source)) turn.taint.mark(`${HISTORY_TAINT_PREFIX}${source}`);
       const { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision } = routing;
       turnLevel = sensitivityDecision.sensitivity; // WP-SECFIX15: minneuttrekket går aldri lavere enn dette
+      jobFloor = routing.jobFloor;
       const memoryContext = memoryMeta.text;
       const personality = this.loadPersonality();
       // D-383: katalogen over tjenester på denne flaten + hvordan handlinger fungerer; D-382: tale får en egen, muntlig stil.
@@ -1031,11 +1038,13 @@ export class ConversationEngine {
       // (ruteren har alt stengt skyen, og `not_configured` slås opp før kallet). En avbrutt tur (også når adapteren melder en annen feiltype) og en skyleverandørs feil behandles som før. Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt strømmet eller utført, ville et ferdig svar vært usant: da behandles feilen som før.
       const noLocalAnswer =
         err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || (err instanceof ProviderError && (err.kind === "not_configured" || (err.kind !== "cancelled" && !servedByCloudModel(err)))) ? err : undefined;
-      if (noLocalAnswer !== undefined && signal?.aborted !== true && lastSensitivity === "SECRET_RESTRICTED" && partial.trim() === "" && !toolsExecuted && this.hasConfiguredModel()) {
+      // WP-SECFIX15: det samme når turen bare er hevet fordi historikken gjengir en bakgrunnsjobb (gratis sky er da stengt) - ellers får Telegram ingenting.
+      const noLocalReply = lastSensitivity === "SECRET_RESTRICTED" ? RESTRICTED_NO_LOCAL_REPLY : jobFloor ? JOB_CONTEXT_NO_LOCAL_REPLY : undefined;
+      if (noLocalAnswer !== undefined && signal?.aborted !== true && noLocalReply !== undefined && partial.trim() === "" && !toolsExecuted && this.hasConfiguredModel()) {
         console.warn(JSON.stringify({ msg: "pcfix2_restricted_turn_no_local_model", error: redactForLog(noLocalAnswer.message, 200) }));
-        await this.saveAssistant(identity, RESTRICTED_NO_LOCAL_REPLY, marker, turn);
-        onToken?.(RESTRICTED_NO_LOCAL_REPLY);
-        return { reply: RESTRICTED_NO_LOCAL_REPLY, routed: "blocked" };
+        await this.saveAssistant(identity, noLocalReply, marker, turn);
+        onToken?.(noLocalReply);
+        return { reply: noLocalReply, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,
@@ -1327,7 +1336,7 @@ export class ConversationEngine {
       !carriedLocks && sensitivityDecision.sensitivity === "SECRET_RESTRICTED" && useTools && input.floor === undefined
         ? this.cloudVariantFor({ surface, text, fullHistory, history, memoryMeta, ownerRowsOf })
         : undefined;
-    return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [], ...(historyTaint !== undefined ? { historyTaint } : {}) };
+    return { memoryMeta, history, usingDefaultGemmaPreference, selection, toolDefinitions, useTools, sensitivityDecision, jobFloor: withJobLevel.sensitivity !== classified.sensitivity, ...(cloudVariant ? { cloudVariant } : {}), ambiguousTerms: baseline.ambiguous_terms ?? [], ...(historyTaint !== undefined ? { historyTaint } : {}) };
   }
 
   /**
@@ -1553,6 +1562,10 @@ export class ConversationEngine {
         const restrictedJob = this.deps.jobOrigin
           ? await this.deps.jobOrigin.isRestricted(identity, intent.task_id).catch(() => true)
           : marker !== undefined || result.value.result?.["restricted"] === true;
+        // WP-SECFIX15: på tale, Telegram og klokke gis bare status. Svaret gjengir ingenting fra jobben, så det er ingenting å merke.
+        if (restrictedJob && !showsRestrictedJobContent(identity.channel)) {
+          return { reply: `Jobb ${result.value.task_id}: ${result.value.status}. Resultatet er begrenset og vises ikke her. Se jobben på web eller app.`, routed: "fast" };
+        }
         if (restrictedJob) {
           // Turen merkes kun når svaret faktisk gjengir noe fra jobben.
           if (turn && result.value.result) turn.restricted = true;

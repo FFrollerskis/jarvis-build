@@ -339,6 +339,15 @@ describe("turens nivå følger med til minneuttrekket (standardoppsett, vakten a
     expect(await stored("merke-vakt")).toEqual({ items: ["special"], episodes: ["special"] });
   });
 
+  it("vakten på: en tur som feilet etter at nivået var avgjort regnes som SECRET_RESTRICTED (turen kan ha rukket å lese noe den ikke fikk merket)", async () => {
+    const identity = await session("s15-vakt-feil");
+    const turn = await runTurn(identity, "Husk at møtet er flyttet til fredag, merke-vakt-feil.", { guard: true, localUp: false, cloudUp: false });
+    expect(turn.failed).toBe(true);
+    expect(turn.ingests[0]).toMatchObject({ min_sensitivity: SECRET });
+    expect(turn.ingests[0]).not.toHaveProperty("sensitivity_floor");
+    expect(turn.levels).toEqual([SECRET]);
+  });
+
   /** En merket rad blant de siste, uten ord klassifisereren kjenner: skyvarianten utelater den, og uttrekket (som får de siste turene) må holde seg lokalt. */
   const markedRows = async (identity: IdentityContext): Promise<void> => {
     const messages = new MessageStore(app);

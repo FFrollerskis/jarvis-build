@@ -8,7 +8,7 @@ import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gate
 import { WITHHELD_JOB_TITLE, holdsRestrictedContent, type TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { financeIntentOptions } from "./control-center/shared.ts";
-import { JOB_DELIVERY_TAINT_SOURCE, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
+import { JOB_DELIVERY_TAINT_SOURCE, showsRestrictedJobContent, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 
 /**
  * D-416: chat og agenter er to løp. Chatten legger en oppgave i den durable jobbkøen (`TaskService.submit`, klasse B) og svarer med en gang;
@@ -163,8 +163,12 @@ export const WITHHELD_JOB_NOTE_NO =
   "Innholdet i denne bakgrunnsjobben (tittel, resultat og eventuell feil) er begrenset og holdes tilbake fra denne modellen, fordi jobben bygger på innhold som holdes lokalt. " +
   "Si det kort til Tobias, uten å gjette på innholdet. Resultatet kommer i chatten når jobben er ferdig, og han kan spørre den lokale modellen om det.";
 
+/** WP-SECFIX15: merknaden når kanalen (tale, Telegram, klokke, meldingsplattform) ikke er eierens egen flate. */
+export const WITHHELD_JOB_CHANNEL_NOTE_NO =
+  "Innholdet i denne bakgrunnsjobben (tittel, resultat og eventuell feil) er begrenset og vises ikke på denne kanalen. Si det kort, uten å gjette på innholdet. Eieren kan se det på web eller app.";
+
 /** WP-N1 (F2-B1): status og tidspunkter kan vises; tittel, resultat og feil (tekst fra den låste turen) gjør det ikke. */
-function withheldView(r: JobRow): DelegatedJobView {
+function withheldView(r: JobRow, note: string): DelegatedJobView {
   return {
     task_id: r.task_id,
     title: WITHHELD_JOB_TITLE,
@@ -175,22 +179,28 @@ function withheldView(r: JobRow): DelegatedJobView {
     finished_at: r.finished_at === null ? null : iso(r.finished_at),
     ...deliveryStatus(r),
     withheld: true,
-    note_no: WITHHELD_JOB_NOTE_NO
+    note_no: note
   };
 }
 
 /**
- * WP-N1 (F2-B1): `opts.withholdRestricted` er KUN satt av `TasksDelegateTransport` når kallet betjenes av en skymodell/ukjent modell. Uten valget er alt som før N1.
+ * WP-N1 (F2-B1): `opts.withholdRestricted` er satt når kallet betjenes av en skymodell/ukjent modell, eller (WP-SECFIX15, `otherChannel`) kanalen ikke er eierens egen flate. Uten valget er alt som før N1.
  * WP-N1 (R3-1): `opts.markRestricted` er KUN satt av transporten når kallet betjenes av en LOKAL modell: viewet er det fulle, men en begrenset jobb får den trusted booleanen `restricted: true`.
  */
 export interface JobViewOptions {
   withholdRestricted?: true;
   markRestricted?: true;
+  otherChannel?: true;
+}
+/** WP-SECFIX15: visningsvalget for en kanal som ikke er eierens egen flate; `undefined` for eierens flater (uendret). */
+export function channelJobViewOptions(channel: IdentityContext["channel"]): JobViewOptions | undefined {
+  return showsRestrictedJobContent(channel) ? undefined : { withholdRestricted: true, otherChannel: true };
 }
 /** WP-SECFIX13: hva som er begrenset avgjøres av `holdsRestrictedContent` (`@jarvis/tasks`, delt med dagsbriefen): view til skymodell, varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`. */
 function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView {
   if ((opts?.withholdRestricted === true || opts?.markRestricted === true) && holdsRestrictedContent(r)) {
-    return opts.withholdRestricted === true ? withheldView(r) : { ...toView(r), restricted: true as const };
+    if (opts.withholdRestricted !== true) return { ...toView(r), restricted: true as const };
+    return withheldView(r, opts.otherChannel === true ? WITHHELD_JOB_CHANNEL_NOTE_NO : WITHHELD_JOB_NOTE_NO);
   }
   return toView(r);
 }
@@ -434,13 +444,10 @@ export class TasksDelegateTransport implements ToolTransport {
     if (action === "get_task_status") {
       // WP-N1 (F2-B1): resultatet av en begrenset jobb nås ellers av en skymodell (dette verktøyet leser jobben rått). Holdes tilbake VED UTFØRELSE, som utførelseslåsen for finans.
       // WP-N1 (R3-1): en LOKAL modell får fortsatt det fulle viewet (D-378 pkt 2), men en begrenset jobb bærer den trusted booleanen `restricted: true`, så samtalemotoren merker turen (svaret kan gjengi resultatet).
-      // Eierens ruter (ingen `servingModel`) får NØYAKTIG det gamle viewet og kallformen (to argumenter).
+      // Eierens ruter (ingen `servingModel`) får NØYAKTIG det gamle viewet og kallformen (to argumenter). WP-SECFIX15: på tale, Telegram, klokke og meldingsplattformer holdes en begrenset jobb tilbake uansett modell.
       const model = context?.servingModel;
-      const opts: JobViewOptions | undefined = this.withholdRestrictedFromCloud(model)
-        ? { withholdRestricted: true }
-        : model !== undefined
-          ? { markRestricted: true }
-          : undefined;
+      const opts: JobViewOptions | undefined = channelJobViewOptions(identity.channel)
+        ?? (this.withholdRestrictedFromCloud(model) ? { withholdRestricted: true } : model !== undefined ? { markRestricted: true } : undefined);
       const id = parameters["task_id"];
       if (typeof id === "string" && id.length > 0) {
         const job = opts ? await this.jobs.get(identity, id, opts) : await this.jobs.get(identity, id);

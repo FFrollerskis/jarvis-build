@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { JobContractSchema, type IdentityContext, type JobContract } from "@jarvis/contracts";
 import { ContextBuilder, MessageStore, PgApprovalStore, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { MemoryTraceSink, ModelGateway } from "@jarvis/model-gateway";
+import { MemoryTraceSink, ModelGateway, classifyContentSensitivity } from "@jarvis/model-gateway";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import type { ModelProviderAdapter, ModelRequest, ModelResult, ToolCallRequest } from "@jarvis/provider-adapters";
 import { PgTaskQueue, type InProcessWorker, type TaskService } from "@jarvis/tasks";
@@ -76,8 +76,8 @@ function chain() {
 }
 type Chain = ReturnType<typeof chain>;
 
-/** Delegerer en jobb fra chatten og fullfører den med et vanlig (ikke begrenset) svar. */
-async function finishedJob(c: Chain, session: string): Promise<string> {
+/** Delegerer en jobb fra chatten og fullfører den med et vanlig (ikke begrenset) svar, eller det gitte. */
+async function finishedJob(c: Chain, session: string, text: string = RESULT): Promise<string> {
   const r = await c.gateway.execute({
     identity: identity(session), tool_id: "tasks", action: "delegate_background_task",
     parameters: { title: "Ukerapport", prompt: "Lag en kort rapport om uken", use_tools: true } as never,
@@ -86,7 +86,7 @@ async function finishedJob(c: Chain, session: string): Promise<string> {
   expect(r.ok).toBe(true);
   const taskId = c.submitted.at(-1)!.task_id;
   expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(taskId);
-  await queue.complete(T, taskId, "w-1", { text: RESULT });
+  await queue.complete(T, taskId, "w-1", { text });
   return taskId;
 }
 
@@ -113,19 +113,21 @@ function fakeCostPool(): pg.Pool {
   return { connect: async () => client } as unknown as pg.Pool;
 }
 
-/** ÉN økt gjennom den ekte samtalemotoren; den lokale modellen kan slås av og på. */
-function chat(session: string, c: Chain, opts: { guard?: boolean } = {}) {
+/** ÉN økt gjennom den ekte samtalemotoren; den lokale modellen kan slås av og på. `paid: false` = bare lokal og gratis sky er satt opp. */
+function chat(session: string, c: Chain, opts: { guard?: boolean; paid?: boolean; channel?: IdentityContext["channel"] } = {}) {
   const calls: Call[] = [];
   const local = { up: true };
+  const paid = opts.paid !== false;
   const gateway = new ModelGateway({
     pool: fakeCostPool(), trace: new MemoryTraceSink(),
-    providers: [adapter("gemma_local", "gemma-local", () => local.up, calls), adapter(FREE, "gemma-4-26b-a4b-it", () => true, calls), adapter("anthropic", ROUTE.model, () => true, calls)]
+    providers: [adapter("gemma_local", "gemma-local", () => local.up, calls), adapter(FREE, "gemma-4-26b-a4b-it", () => true, calls), ...(paid ? [adapter("anthropic", ROUTE.model, () => true, calls)] : [])]
   });
   const surface = resolveModelToolSurface(c.gateway, { onlyRegistered: true, includeChatDelegateTier: true });
+  const who = { ...identity(session), channel: opts.channel ?? ("web" as const) };
   const e = new ConversationEngine({
     messages: new MessageStore(app), context: new ContextBuilder(app), gateway,
     tasks: { get: async (_i: unknown, taskId: string) => { const t = await queue.get(T, taskId); return t ? { ok: true, value: t } : { ok: false, reason: "task_not_found" }; } } as unknown as TaskService,
-    worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(), toolTurnRoute: ROUTE, newConversationAllowed: () => true,
+    worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(), ...(paid ? { toolTurnRoute: ROUTE } : {}), newConversationAllowed: () => true,
     jobOrigin: { isRestricted: (i: IdentityContext, id: string) => c.jobs.isRestrictedOrigin(i, id) },
     ...(opts.guard ? { restrictedContextGuard: true } : {}),
     tools: {
@@ -142,10 +144,10 @@ function chat(session: string, c: Chain, opts: { guard?: boolean } = {}) {
     local,
     calls,
     /** Kjører turen og gir tilbake svaret og leverandørkallene den gjorde. */
-    async say(text: string): Promise<{ reply: string; calls: Call[] }> {
+    async say(text: string): Promise<{ reply: string; routed: string; calls: Call[] }> {
       const from = calls.length;
-      const result = await e.handle(identity(session), text);
-      return { reply: result.reply, calls: calls.slice(from) };
+      const result = await e.handle(who, text);
+      return { reply: result.reply, routed: result.routed, calls: calls.slice(from) };
     }
   };
 }
@@ -289,6 +291,73 @@ describe("et privat jobbsvar holder sitt nivå i samtalen", () => {
       const turn = await s.say("takk");
       expect(providersOf(turn.calls)).toEqual([FREE]);
       expect(turn.calls[0]!.content).not.toContain(MARKER);
+    } finally { restore(); }
+  });
+});
+
+const NO_LOCAL_JOB_REPLY = "Samtalen inneholder et svar fra en bakgrunnsjobb, så den sendes ikke til gratis skymodell, og den lokale modellen kunne ikke svare nå. Prøv igjen om litt, eller skriv «ny samtale» for å fortsette uten jobbsvaret.";
+
+describe("bare gratis sky, og den lokale modellen er nede etter en levering", () => {
+  it.each(["telegram", "web"] as const)("%s: et tydelig svar i stedet for stillhet, og «ny samtale» virker", async (channel) => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      await finishedJob(c, session);
+      await sweep(c, session);
+      const s = chat(session, c, { channel, paid: false });
+      s.local.up = false;
+      const turn = await s.say("takk");
+      expect({ reply: turn.reply, routed: turn.routed }).toEqual({ reply: NO_LOCAL_JOB_REPLY, routed: "blocked" });
+      expect(turn.calls.filter((call) => call.provider === FREE)).toEqual([]);
+      expect(classifyContentSensitivity({ texts: [NO_LOCAL_JOB_REPLY] }).sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY");
+      await s.say("ny samtale");
+      expect(providersOf((await s.say("takk")).calls)).toEqual([FREE]);
+    } finally { restore(); }
+  });
+});
+
+describe("tasks.get_task_status følger kanalen for en begrenset jobb", () => {
+  const LOCAL = { provider: "gemma_local", model: "gemma-local" };
+  const SECRET_TEXT = `Jeg fikk diagnosen migrene i går, ${MARKER}-s.`;
+  type View = { task_id: string; title: string; result_text: string | null; withheld?: boolean; restricted?: boolean; note_no?: string };
+  const read = async (c: Chain, session: string, channel: IdentityContext["channel"], parameters: Record<string, unknown>, servingModel?: typeof LOCAL) => {
+    const r = await c.gateway.execute({ identity: { ...identity(session), channel }, tool_id: "tasks", action: "get_task_status", parameters: parameters as never, idempotency_key: `k-${randomUUID()}`, ...(servingModel ? { servingModel } : {}) });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    return (r as unknown as { data: { job?: View; jobs?: View[] } }).data;
+  };
+  /** Én begrenset og én vanlig jobb i samme kø. */
+  const two = async (c: Chain, session: string) => ({ secret: await finishedJob(c, session, SECRET_TEXT), plain: await finishedJob(c, session) });
+
+  it.each(["telegram", "voice", "watch", "slack", "system"] as const)("%s: heller ikke en lokal modell får innholdet; en vanlig jobb er uendret", async (channel) => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      const ids = await two(c, session);
+      for (const servingModel of [LOCAL, ROUTE, undefined]) {
+        const job = (await read(c, session, channel, { task_id: ids.secret }, servingModel)).job!;
+        expect(job, JSON.stringify(servingModel)).toMatchObject({ task_id: ids.secret, result_text: null, withheld: true });
+        expect(JSON.stringify(job)).not.toContain("migrene");
+        expect(job.note_no).toContain("web eller app");
+        expect((await read(c, session, channel, { task_id: ids.plain }, servingModel)).job).toMatchObject({ result_text: RESULT });
+      }
+      const listed = (await read(c, session, channel, {}, LOCAL)).jobs!;
+      expect(listed.find((j) => j.task_id === ids.secret)).toMatchObject({ withheld: true, result_text: null });
+      expect(listed.find((j) => j.task_id === ids.plain)).toMatchObject({ result_text: RESULT });
+      expect(JSON.stringify(listed)).not.toContain("migrene");
+    } finally { restore(); }
+  });
+
+  it.each(["web", "desktop", "api", "mobile"] as const)("%s: eierens egen flate får det fulle innholdet (lokal modell: merket)", async (channel) => {
+    const restore = quiet();
+    try {
+      const c = chain();
+      const session = await newSession();
+      const ids = await two(c, session);
+      expect((await read(c, session, channel, { task_id: ids.secret }, LOCAL)).job).toMatchObject({ result_text: SECRET_TEXT, restricted: true });
+      expect((await read(c, session, channel, { task_id: ids.secret })).job).toMatchObject({ result_text: SECRET_TEXT });
+      expect((await read(c, session, channel, {}, LOCAL)).jobs!.find((j) => j.task_id === ids.secret)).toMatchObject({ result_text: SECRET_TEXT, restricted: true });
     } finally { restore(); }
   });
 });

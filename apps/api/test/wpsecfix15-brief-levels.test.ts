@@ -32,12 +32,12 @@ const mark = (kind: string): string => `${kind}-${randomBytes(4).toString("hex")
 
 /** Jobbene: fire med begrenset innhold, hver av sin grunn, én raden ikke kan klassifiseres for (holdes tilbake, uten å velte briefen) og én vanlig. `goal`/`error` er unike merker. */
 const JOBS = {
-  origin: { goal: mark("mala"), error: mark("feila"), prompt: "hei", data: { restricted_origin: true }, result: null as null | Record<string, unknown> },
-  contract: { goal: mark("malb"), error: mark("feilb"), prompt: HEALTH, data: {}, result: null },
-  lastError: { goal: mark("malc"), error: `${HEALTH} ${mark("feilc")}`, prompt: "hei", data: {}, result: null },
-  marked: { goal: mark("mald"), error: mark("feild"), prompt: "hei", data: {}, result: { restricted: true } as Record<string, unknown> },
-  unreadable: { goal: mark("malf"), error: mark("feilf"), prompt: "hei", data: {}, result: null },
-  ordinary: { goal: mark("male"), error: mark("feile"), prompt: "hei", data: {}, result: null }
+  origin: { id: "", goal: mark("mala"), error: mark("feila"), prompt: "hei", data: { restricted_origin: true }, result: null as null | Record<string, unknown> },
+  contract: { id: "", goal: mark("malb"), error: mark("feilb"), prompt: HEALTH, data: {}, result: null },
+  lastError: { id: "", goal: mark("malc"), error: `${HEALTH} ${mark("feilc")}`, prompt: "hei", data: {}, result: null },
+  marked: { id: "", goal: mark("mald"), error: mark("feild"), prompt: "hei", data: {}, result: { restricted: true } as Record<string, unknown> },
+  unreadable: { id: "", goal: mark("malf"), error: mark("feilf"), prompt: "hei", data: {}, result: null },
+  ordinary: { id: "", goal: mark("male"), error: mark("feile"), prompt: "hei", data: {}, result: null }
 };
 const RESTRICTED = [JOBS.origin, JOBS.contract, JOBS.lastError, JOBS.marked, JOBS.unreadable];
 
@@ -77,38 +77,47 @@ async function authorize(channel: Channel, device = DEVICE): Promise<void> {
   grants[channel] = (r.body["grant"] as { grant_token: string }).grant_token;
 }
 
-/** Oppretter jobben via den ekte ruten (workeren eier køen, så API-et kjører den ikke) og setter den så som feilet. */
-async function failedJob(job: (typeof JOBS)[keyof typeof JOBS]): Promise<void> {
+/** Oppretter jobben via den ekte ruten (workeren eier køen, så API-et kjører den ikke). */
+async function submitJob(goal: string, prompt: string, data: Record<string, unknown>): Promise<string> {
   const taskId = `task-secfix15-${randomBytes(4).toString("hex")}`;
   const submit = await post("/tasks/submit", {
     grant_token: grants["web"],
     contract: {
-      task_id: taskId, owner_person_id: OWNER, tenant_id: TENANT, goal: job.goal, acceptance_criteria: ["ok"],
-      input: { data: { prompt: job.prompt, ...job.data }, trust_level: "internal", provenance: "test" }, allowed_tools: [], allowed_memory_spaces: ["personal"],
+      task_id: taskId, owner_person_id: OWNER, tenant_id: TENANT, goal, acceptance_criteria: ["ok"],
+      input: { data: { prompt, ...data }, trust_level: "internal", provenance: "test" }, allowed_tools: [], allowed_memory_spaces: ["personal"],
       allowed_network_targets: [], agent_profile: "executive", model_budget_ore: 100, retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 2
     }
   });
   expect(submit.status, JSON.stringify(submit.body)).toBe(200);
+  return taskId;
+}
+
+/** Oppretter jobben og setter den så som feilet. */
+async function failedJob(job: (typeof JOBS)[keyof typeof JOBS]): Promise<void> {
+  const taskId = await submitJob(job.goal, job.prompt, job.data);
+  job.id = taskId;
   const updated = await admin.query("UPDATE tasks SET status = 'failed', last_error = $2, result = $3, finished_at = now() WHERE task_id = $1", [taskId, job.error, job.result === null ? null : JSON.stringify(job.result)]);
   expect(updated.rowCount).toBe(1);
   // Et minnerom som ikke kan leses: klassifiseringen av kontrakten kaster.
   if (job === JOBS.unreadable) await admin.query("UPDATE tasks SET contract = jsonb_set(contract, '{allowed_memory_spaces}', '{}'::jsonb) WHERE task_id = $1", [taskId]);
 }
 
-/** Erstatter `fetch` mot Telegram i API-prosessen: ett `/brief` fra eieren når utløserfilen finnes, og alt som sendes skrives til utboksen. */
+/** Erstatter `fetch` mot Telegram i API-prosessen: hver linje i utløserfilen blir én melding fra eieren (i rekkefølge), og alt som sendes skrives til utboksen. */
 const FAKE_TELEGRAM = `
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const real = globalThis.fetch;
 const chat = Number(process.env.JARVIS_TELEGRAM_CHAT_ID);
-let served = false;
+let served = 0;
 const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (!url.startsWith("https://api.telegram.org/")) return real(input, init);
   if (url.includes("/getUpdates")) {
-    if (served || !existsSync(process.env.SECFIX15_TRIGGER)) return json({ ok: true, result: [] });
-    served = true;
-    return json({ ok: true, result: [{ update_id: 1, message: { message_id: 1, chat: { id: chat, type: "private" }, from: { id: chat }, text: "/brief" } }] });
+    const file = process.env.SECFIX15_TRIGGER;
+    const lines = existsSync(file) ? readFileSync(file, "utf8").split("\\n").filter((line) => line !== "") : [];
+    if (served >= lines.length) return json({ ok: true, result: [] });
+    served += 1;
+    return json({ ok: true, result: [{ update_id: served, message: { message_id: served, chat: { id: chat, type: "private" }, from: { id: chat }, text: lines[served - 1] } }] });
   }
   if (url.includes("/sendMessage")) appendFileSync(process.env.SECFIX15_OUTBOX, JSON.stringify(JSON.parse(String(init?.body ?? "{}"))) + "\\n");
   return json({ ok: true, result: { message_id: 2 } });
@@ -128,7 +137,7 @@ async function briefsSent(count: number, timeoutMs: number): Promise<string> {
   }
 }
 
-/** Ingen av merkene fra de begrensede jobbene (tittel eller feil) står i teksten, mens den vanlige jobben vises som før og de begrensede har nøytral tittel. */
+/** Ingen av merkene fra de begrensede jobbene (tittel eller feil) står i teksten, mens den vanlige jobben vises som før og de begrensede har nøytral tittel og en handling som peker til web eller app. */
 function expectNeutral(text: string): void {
   for (const job of RESTRICTED) {
     expect(text).not.toContain(job.goal);
@@ -137,6 +146,9 @@ function expectNeutral(text: string): void {
   expect(text).not.toContain("migrene");
   expect(text).toContain(JOBS.ordinary.goal);
   expect(text).toContain(`FEILET: ${NEUTRAL}`);
+  expect(text).toContain(`undersøk jobbstatus ${JOBS.ordinary.id}`);
+  expect(text).not.toContain(`undersøk jobbstatus ${JOBS.ordinary.id} på web eller app`);
+  expect(text).toContain(`jobbstatus ${JOBS.origin.id} på web eller app`);
 }
 
 beforeAll(async () => {
@@ -257,7 +269,7 @@ describe("dagsbriefen og jobber med begrenset innhold (ekte main.ts)", () => {
   }, 60_000);
 
   it("Telegram-kommandoen /brief: nøytral tittel for begrensede jobber", async () => {
-    await writeFile(trigger, "1");
+    await writeFile(trigger, "/brief\n");
     expectNeutral(await briefsSent(1, 45_000));
   }, 60_000);
 
@@ -265,4 +277,77 @@ describe("dagsbriefen og jobber med begrenset innhold (ekte main.ts)", () => {
     const all = await briefsSent(2, 150_000);
     expectNeutral(all);
   }, 180_000);
+});
+
+describe("jobbstatus og /chat/jobs på kanaler som ikke er eierens egen flate (ekte main.ts)", () => {
+  /** To ferdige chat-jobber: resultatet til den ene er begrenset av klassifiseringen. */
+  const DONE = { secret: { id: "", goal: mark("malg"), text: `${HEALTH} ${mark("svarg")}` }, plain: { id: "", goal: mark("malh"), text: mark("svarh") } };
+  const secretPart = (): string => DONE.secret.text.split(" ").at(-1)!;
+
+  beforeAll(async () => {
+    for (const job of Object.values(DONE)) {
+      job.id = await submitJob(job.goal, "hei", {});
+      const updated = await admin.query(
+        "UPDATE tasks SET status = 'completed', result = $2, finished_at = now(), contract = jsonb_set(contract, '{input,data,delegated_from_chat}', 'true') WHERE task_id = $1",
+        [job.id, JSON.stringify({ text: job.text })]
+      );
+      expect(updated.rowCount).toBe(1);
+    }
+  }, 60_000);
+
+  const status = async (channel: Channel, id: string): Promise<string> => {
+    const r = await post("/chat", { grant_token: grants[channel], message: `jobbstatus ${id}` });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return String(r.body["reply"]);
+  };
+  type Job = { task_id: string; title: string; result_text: string | null; withheld?: boolean };
+  const jobsFor = async (channel: Channel): Promise<{ raw: string; secret: Job; plain: Job }> => {
+    const r = await post("/chat/jobs", { grant_token: grants[channel] });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const jobs = (r.body["data"] as { jobs: Job[] }).jobs;
+    return { raw: JSON.stringify(r.body), secret: jobs.find((j) => j.task_id === DONE.secret.id)!, plain: jobs.find((j) => j.task_id === DONE.plain.id)! };
+  };
+
+  it("POST /chat/jobs med web-grant: fullt innhold", async () => {
+    const { secret, plain } = await jobsFor("web");
+    expect(secret).toMatchObject({ title: DONE.secret.goal, result_text: DONE.secret.text });
+    expect(plain).toMatchObject({ result_text: DONE.plain.text });
+  }, 60_000);
+
+  it.each(["voice", "watch"] as const)("POST /chat/jobs med %s-grant: nøytral visning av den begrensede, den vanlige uendret", async (channel) => {
+    const { raw, secret, plain } = await jobsFor(channel);
+    expect(raw).not.toContain(secretPart());
+    expect(raw).not.toContain("migrene");
+    expect(raw).not.toContain(DONE.secret.goal);
+    expect(secret).toMatchObject({ title: NEUTRAL, result_text: null, withheld: true });
+    expect(plain).toMatchObject({ title: DONE.plain.goal, result_text: DONE.plain.text });
+  }, 60_000);
+
+  it("jobbstatus med web-grant: fullt resultat", async () => {
+    expect(await status("web", DONE.secret.id)).toContain(secretPart());
+  }, 60_000);
+
+  it.each(["voice", "watch"] as const)("jobbstatus med %s-grant: bare status, ingen resultattekst; en vanlig jobb er uendret", async (channel) => {
+    const reply = await status(channel, DONE.secret.id);
+    expect(reply).not.toContain(secretPart());
+    expect(reply).not.toContain("migrene");
+    expect(reply).toContain(`Jobb ${DONE.secret.id}: completed.`);
+    expect(reply).toContain("web eller app");
+    expect(await status(channel, DONE.plain.id)).toContain(DONE.plain.text);
+  }, 60_000);
+
+  it("jobbstatus over Telegram: det samme", async () => {
+    await writeFile(trigger, `/brief\njobbstatus ${DONE.secret.id}\njobbstatus ${DONE.plain.id}\n`);
+    const started = Date.now();
+    let replies: string[] = [];
+    while (replies.length < 2 && Date.now() - started < 60_000) {
+      await new Promise((r) => setTimeout(r, 500));
+      replies = (await sent()).filter((text) => text.startsWith(`Jobb ${DONE.secret.id}:`) || text.startsWith(`Jobb ${DONE.plain.id}:`));
+    }
+    expect(replies).toHaveLength(2);
+    expect(replies[0]).toContain("web eller app");
+    expect(replies[0]).not.toContain("migrene");
+    expect(replies[1]).toContain(DONE.plain.text);
+    expect((await sent()).join("\n")).not.toContain(secretPart());
+  }, 90_000);
 });
