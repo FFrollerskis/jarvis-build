@@ -61,3 +61,5 @@ export * from "./task-family.ts";
 export * from "./learning-phases.ts";
 // WP-EV11 (HF2 EV-11, PCF-6-10): utfalls- og evidenslageret (lukkede ordforråd, poster uten fritekst, lese- og skriveporter, tverr-rom deny-all). DORMANT bak JARVIS_EV_OUTCOME_LEDGER. Importerer aldri modulen.
 export * from "./outcome-ledger.ts";
+// WP-MC10 (HF3 MC-10 del a): org-bundet finansbudsjett (flagg, koder, klassifisering, budsjettform). DORMANT bak JARVIS_MC_FINANCE_ORG.
+export * from "./finance-org.ts";
