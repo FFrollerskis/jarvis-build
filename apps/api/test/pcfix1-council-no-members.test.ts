@@ -4,7 +4,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { ChannelSessionAuthority, IdentityService, SessionGrantService, SessionService } from "@jarvis/core";
 import {
-  AiCouncil, CouncilAutoTriggerLimiter, CouncilSynthesisError, IncompleteCouncilError, MemoryTraceSink, ModelGateway, classifyContentSensitivity, classifyDecisionImportance
+  AiCouncil, CouncilAutoTriggerLimiter, IncompleteCouncilError, MemoryTraceSink, ModelGateway, classifyContentSensitivity, classifyDecisionImportance
 } from "@jarvis/model-gateway";
 import type { PolicyGateway } from "@jarvis/policy";
 import type { ModelProviderAdapter, ModelRequest, ToolDefinition } from "@jarvis/provider-adapters";
@@ -271,11 +271,12 @@ describe("uendret", () => {
     expect(await res.json()).toMatchObject({ error: "model_not_configured" });
   });
 
-  it("en annen rådsfeil (ugyldig syntese) svelges ikke, verken ved automatisk eller eksplisitt utløsning", async () => {
-    const council = { run: async () => { throw new CouncilSynthesisError("x"); } } as unknown as AiCouncil;
+  // PCFIX2: en ugyldig syntese har fått sin egen vei (pcfix2-unavailable-model.test.ts); andre feil svelges fortsatt ikke.
+  it("en annen rådsfeil svelges ikke, verken ved automatisk eller eksplisitt utløsning", async () => {
+    const council = { run: async () => { throw new Error("uventet rådsfeil"); } } as unknown as AiCouncil;
     for (const text of [HIGH_IMPACT, EXPLICIT]) {
       const h = harness({ council });
-      await expect(h.engine.handle(identity, text), text).rejects.toBeInstanceOf(CouncilSynthesisError);
+      await expect(h.engine.handle(identity, text), text).rejects.toThrow("uventet rådsfeil");
       expect(h.suppressed(), text).toEqual([]);
     }
   });

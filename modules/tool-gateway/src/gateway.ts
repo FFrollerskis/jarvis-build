@@ -674,6 +674,9 @@ function keyReuseDetail(
   };
 }
 
+/** WP-SECFIX13: verktøy som søker eller skriver i identitetens minnerom. En jobb når dem bare i et rom kontrakten gir. */
+export const MEMORY_SCOPED_TOOL_IDS: readonly string[] = Object.freeze(["memory", "knowledge"]);
+
 /**
  * Del 3: `allowed_tools`-oppføring = `tool_id` (alle handlinger i verktøyet) ELLER `tool_id.action` (kun den handlingen).
  * Tom liste tillater ingenting.
@@ -1056,6 +1059,10 @@ export class ToolGateway {
     if (request.jobContract) {
       const space = request.parameters["memory_space"] ?? request.parameters["memory_space_id"];
       if (typeof space === "string" && !request.jobContract.allowed_memory_spaces.includes(space)) {
+        return deny("job_memory_space_not_allowed");
+      }
+      // WP-SECFIX13: minneverktøyene søker og skriver i IDENTITETENS minnerom (ikke i et parameter), så det er rommet selv kontrakten må gi.
+      if (MEMORY_SCOPED_TOOL_IDS.includes(request.tool_id) && !request.jobContract.allowed_memory_spaces.includes(request.identity.memory_space_id)) {
         return deny("job_memory_space_not_allowed");
       }
     }

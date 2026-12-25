@@ -14,6 +14,8 @@ import { STARTED, baseIdentity as base, buildEngine as build, captureLogs, type 
  */
 const PR_ASK = "list åpne PR-er på tsworkflow/jarvisbuild";
 const BG = " i bakgrunnen";
+/** WP-SECFIX13 (D-378): er avgjørelsen LÅST til SECRET_RESTRICTED (eller uleselig), får jobben `restricted` også uten begrenset-vakten. */
+const LOCKED_LOCAL = { cloudAllowed: false, restricted: true };
 
 type Meta = { text: string; spaces: string[]; sensitivities: string[] };
 
@@ -83,7 +85,8 @@ describe("D-449: paritet - hurtigbanen og chatten treffer samme ruteavgjørelse 
       await fast.engine.handle(base, `${c.message}${BG}`, undefined, undefined, c.provider);
       expect(fast.runs, "hurtigbanen må ha delegert").toHaveLength(1);
       expect(fast.captured, "hurtigbanen bruker ingen modell").toHaveLength(0);
-      expect(fast.runs[0]!.options, "hurtigbanens avgjørelse").toEqual({ cloudAllowed: chatCloud });
+      // WP-SECFIX13: var chatturen SECRET_RESTRICTED, er jobben begrenset; ellers er alternativene NØYAKTIG { cloudAllowed }.
+      expect(fast.runs[0]!.options, "hurtigbanens avgjørelse").toEqual(chat.captured[0]!.sensitivity === "SECRET_RESTRICTED" ? { cloudAllowed: chatCloud, restricted: true } : { cloudAllowed: chatCloud });
     });
   }
 });
@@ -105,7 +108,7 @@ describe("D-449: hurtigbanens øvrige regler", () => {
 
     const voice = build({});
     const spoken = await voice.engine.handle({ ...base, channel: "voice" }, `${ask}${BG}`);
-    expect(voice.runs[0]!.options).toEqual({ cloudAllowed: false });
+    expect(voice.runs[0]!.options).toEqual(LOCKED_LOCAL);
     // WP-SECFIX5: en talt bestilling kjører alltid lokalt, og svaret sier hvordan en sky-jobb startes (ingen kategorier, ikke innholdet).
     expect(spoken.reply).toBe(`${STARTED}${spokenJobNote()}`);
     expect(stripSystemNotes(spoken.reply)).toBe(STARTED);
@@ -124,7 +127,7 @@ describe("D-449: hurtigbanens øvrige regler", () => {
     capture();
     const t = build({});
     const result = await t.engine.handle(base, `Finn alle e-postene fra banken forrige måned og oppsummer dem${BG}`);
-    expect(t.runs[0]!.options).toEqual({ cloudAllowed: false });
+    expect(t.runs[0]!.options).toEqual(LOCKED_LOCAL);
     expect(result.reply).toContain("meldingen peker på økonomitjenester");
   });
 
@@ -141,7 +144,7 @@ describe("D-449: hurtigbanens øvrige regler", () => {
     for (const failing of [{ historyThrows: true }, { metaThrows: true }] as const) {
       const t = build({ ...failing });
       const result = await t.engine.handle(base, `${PR_ASK}${BG}`);
-      expect(t.runs[0]!.options, JSON.stringify(failing)).toEqual({ cloudAllowed: false });
+      expect(t.runs[0]!.options, JSON.stringify(failing)).toEqual(LOCKED_LOCAL);
       expect(result.reply).toContain("samtalen kunne ikke kontrolleres");
     }
   });
@@ -230,7 +233,7 @@ describe("D-449 gjennomgang nr. 4: hurtigbanen er aldri løsere enn chatten", ()
   it("linjeskift endrer verktøyutvalget: «hvor lang tid tar det⏎dit i bakgrunnen» arver finansverktøy fra eierens tidligere melding, som chatten gjør", async () => {
     const { chat, fast } = await bothWays({ chat: "hvor lang tid tar det\ndit", fast: "hvor lang tid tar det\ndit i bakgrunnen", prior: [BANK_PRIOR, ...filler(4)] });
     expect(goesCloud(chat.captured[0]), "chatten").toBe(false);
-    expect(fast.runs[0]!.options).toEqual({ cloudAllowed: false });
+    expect(fast.runs[0]!.options).toEqual(LOCKED_LOCAL);
   });
 
   it("en leveringsmelding som lagres rett etter eierens melding forskyver ikke eier-vinduet (siste BRUKERrad omskrives, ikke siste rad)", async () => {
@@ -239,7 +242,7 @@ describe("D-449 gjennomgang nr. 4: hurtigbanen er aldri løsere enn chatten", ()
     for (const afterUserSave of [undefined, delivery]) {
       const { chat, fast } = await bothWays({ chat: "og den neste da?", fast: `og den neste da?${BG}`, prior, ...(afterUserSave ? { afterUserSave } : {}) });
       expect(goesCloud(chat.captured[0]), `chatten (${afterUserSave ? "med levering" : "uten"})`).toBe(false);
-      expect(fast.runs[0]!.options, `hurtigbanen (${afterUserSave ? "med levering" : "uten"})`).toEqual({ cloudAllowed: false });
+      expect(fast.runs[0]!.options, `hurtigbanen (${afterUserSave ? "med levering" : "uten"})`).toEqual(LOCKED_LOCAL);
     }
   });
 

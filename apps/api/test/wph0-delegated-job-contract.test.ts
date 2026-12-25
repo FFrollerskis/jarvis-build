@@ -56,7 +56,7 @@ describe("delegert jobbkontrakt: executive er kun lese-handlingen bakgrunnsflate
     const { allowed_tools } = await delegatedContract();
     const before = ["email", "calendar", "github", "memory", "executive"]; // kontrakten før L-7
     const mappings = allMeshTools(gw);
-    const names = (allowed: string[]) => filterMeshToolsForJob(mappings, { allowed_tools: allowed }).map((m) => `${m.tool_id}.${m.action}`).sort();
+    const names = (allowed: string[]) => filterMeshToolsForJob(mappings, { allowed_tools: allowed, allowed_memory_spaces: ["personal"] }).map((m) => `${m.tool_id}.${m.action}`).sort();
     expect(names(allowed_tools)).toEqual(names(before));
     expect(names(allowed_tools)).toContain("executive.get_capability_status");
     expect(names(allowed_tools)).toContain("memory.search");

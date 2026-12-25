@@ -10,12 +10,17 @@ import { OBJECT_ID_PATTERN, resolveBaseSha, scanJobChanges } from "./job-change-
 import { scanJobEnvInSandbox } from "./job-env-scan.ts";
 import { assertModelRelayReady, type CodingModelRelay, type CodingModelRelaySession } from "./job-model-relay.ts";
 import { createJobOutputGuard, jobOutputLeakError } from "./job-output-guard.ts";
+import { jobSensitivity } from "./job-sensitivity.ts";
 import {
   GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, GitPolicyError, assertJobBranch, assertRepoAllowed, assertTestCommand
 } from "./git-policy.ts";
 import { publishPullRequestForCodingJob, type PrPublishingGateway } from "./pr-publisher.ts";
 import type { ExecResult, SandboxRunner } from "./sandbox.ts";
 import type { TaskHandler } from "./worker.ts";
+
+/** WP-SECFIX13: jobbens feilmelding når innholdet bare kan behandles lokalt (lagres i `tasks.last_error`; ordlyden må ikke selv klassifiseres som begrenset). */
+export const CODING_RESTRICTED_CONTENT_ERROR =
+  "coding_job_restricted_content: Kodejobben ble ikke startet: målet ser ut til å inneholde opplysninger som bare kan behandles av en lokal modell, og kodeagenten kjører i skyen. Formuler målet uten slike opplysninger og opprett jobben på nytt.";
 
 /** `GIT_GRAPH_ENV` som `NAVN=verdi`-argumenter til `env` (host-modus, der env per kall ikke kan settes gjennom runneren). */
 const GIT_GRAPH_ENV_ARGV: readonly string[] = Object.entries(GIT_GRAPH_ENV).map(([name, value]) => `${name}=${value}`);
@@ -262,6 +267,10 @@ export function createCodingHandler(deps: {
     const input = task.contract.input.data as { repo_url?: string; test_command?: string[] };
     if (!input.repo_url) {
       throw new Error("coding_job_missing_repo_url");
+    }
+    // WP-SECFIX13: kodeagenten kjører i skyen og får jobbens mål. Samme nivåregel som executive (oppgitt nivå, tittel, prompt, minnerom): begrenset innhold starter aldri jobben - før policy, credential, sandbox og agent.
+    if (jobSensitivity(task.contract).sensitivity === "SECRET_RESTRICTED") {
+      throw new Error(CODING_RESTRICTED_CONTENT_ERROR);
     }
     const branch = `jarvis/${task.task_id}`;
     if (PROTECTED_BRANCHES.has(branch)) {

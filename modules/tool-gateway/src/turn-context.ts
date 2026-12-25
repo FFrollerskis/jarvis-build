@@ -49,10 +49,15 @@ export interface TurnContext {
   /** Samlede verktøykall så langt i turen. */
   calls: { total: number };
   /**
-   * WP-N1 (fiks-runde 1, F-A2): `true` når samtalemotoren har låst turen til SECRET_RESTRICTED (D-378: helse/finans, kun lokal modell) OG begrenset-vakten (WP-N1-flagget) er på. Settes KUN av trusted kode (samtalemotoren,
-   * aldri modellen/verktøyet); `MeshToolExecutor` sender det videre som `restrictedOrigin` til hvert verktøykall, så en bakgrunnsjobb som delegeres fra en LÅST tur kan få leveringen sin lagret begrenset. Utelatt = som før N1.
+   * WP-N1 (fiks-runde 1, F-A2): `true` når turen er begrenset: samtalemotoren har låst den til SECRET_RESTRICTED (D-378: helse/finans, kun lokal modell) med begrenset-vakten (WP-N1-flagget) på, eller - uansett vakt, WP-SECFIX13 -
+   * turen bygger på en begrenset bakgrunnsjobb. Settes KUN av trusted kode (samtalemotoren, aldri modellen/verktøyet). `MeshToolExecutor` sender `restrictedOrigin` videre til verktøykallene i en begrenset tur (denne eller `memory_floor`).
    */
   restricted?: true;
+  /**
+   * WP-SECFIX13 (D-378): turen har innhold som bare kan gå til lokal modell (tekst, historikk, minne eller et verktøytreff skyen ikke ville fått). Minneforslag modellen gjør med verktøyet i en slik tur lagres aldri lavere enn dette,
+   * så de heller ikke går til en skymodell senere, og en bakgrunnsjobb delegert i turen får `restricted_origin`. Uavhengig av begrenset-vakten. Settes KUN av trusted kode (samtalemotoren), aldri av modellen eller verktøyet.
+   */
+  memory_floor?: "special";
 }
 
 /** Kanaler der selve inputen er upålitelig fra første stund (tale-transkripsjon: STT-feil, omgivelser, andres stemmer). */
@@ -476,21 +481,27 @@ export interface FinanceIntentOptions {
 
 const JOB_MEMORY_SPACES = ["personal", "business", "project", "health", "home", "guest", "shared"] as const;
 
+/** WP-SECFIX13: kontraktens første gyldige minnerom. `undefined` = jobben har ikke fått noe rom, og får da ingen minnetilgang. */
+export function jobMemorySpace(contract: { allowed_memory_spaces: readonly string[] }): (typeof JOB_MEMORY_SPACES)[number] | undefined {
+  return contract.allowed_memory_spaces.find((s): s is (typeof JOB_MEMORY_SPACES)[number] => (JOB_MEMORY_SPACES as readonly string[]).includes(s));
+}
+
 /**
  * Del 3 (JARVIS-005/012): identiteten en delegert jobb handler med kommer fra den SIGNERTE kontrakten (som `TaskService.submit` har
  * bundet til den grant-autentiserte personen/tenanten) - aldri en fast worker-/system-identitet og aldri modellargumenter.
- * Memory space = kontraktens første tillatte rom (ellers `project`); `session_id` er unikt per jobb.
+ * Memory space = kontraktens første tillatte rom; `session_id` er unikt per jobb. WP-SECFIX13: uten tillatt rom bærer identiteten
+ * `guest` KUN fordi identiteten må ha et gyldig rom - det gir ingen tilgang: minneverktøyene tilbys ikke (`filterMeshToolsForJob`)
+ * og gatewayen avviser dem for en jobb uten rommet i kontrakten.
  */
 export function jobIdentityFor<T extends { memory_space_id: string; session_id: string; person_id: string; tenant_id: string }>(
   base: T,
   contract: { owner_person_id: string; tenant_id: string; task_id: string; allowed_memory_spaces: readonly string[] }
 ): T {
-  const space = contract.allowed_memory_spaces.find((s): s is (typeof JOB_MEMORY_SPACES)[number] => (JOB_MEMORY_SPACES as readonly string[]).includes(s));
   return {
     ...base,
     person_id: contract.owner_person_id,
     tenant_id: contract.tenant_id,
-    memory_space_id: space ?? "project",
+    memory_space_id: jobMemorySpace(contract) ?? "guest",
     session_id: `job:${contract.task_id}`
   };
 }

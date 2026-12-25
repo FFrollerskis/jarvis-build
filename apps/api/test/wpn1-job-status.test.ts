@@ -16,14 +16,15 @@ import { PgTaskQueue, type InProcessWorker, type TaskService } from "@jarvis/tas
 import { MeshToolExecutor, SURFACE_LIMITS, ToolGateway, allMeshTools, resolveModelToolSurface } from "@jarvis/tool-gateway";
 import { ChatJobs, TasksDelegateTransport, WITHHELD_JOB_NOTE_NO, WITHHELD_JOB_TITLE, tasksDelegateToolDefinitions } from "../src/chat-jobs.ts";
 import { ConversationEngine } from "../src/conversation.ts";
-import { toolOutputBearsRestrictedJob, withholdsRestrictedJobFromCloud } from "../src/restricted-context-guard.ts";
+import { toolOutputBearsRestrictedJob } from "../src/restricted-context-guard.ts";
 
 /**
  * WP-N1 (fiks-runde 2, F2-B1 / reviewer B NF-1): RESULTATET av en bakgrunnsjobb startet fra en LÅST tur nådde fortsatt skymodeller. Leveringsmeldingen ble merket (F-A2), men
  *  (a) `tasks.get_task_status` (ChatJobs.get/list -> `result_text`/`error`/`title`) ga teksten fra den lokale modellen til et sky-stemplet kall, også via ekte `MeshToolExecutor`, og
  *  (b) hurtigbanens `jobbstatus <id>` gjengav resultatet i et svar som ble lagret UMERKET (`task_status: false`) og fulgte med historikken til neste skytur.
  * Fiks: (a) med vakten PÅ holdes tittel/resultat/feil tilbake VED UTFØRELSE for sky/ukjent modell (`withheld: true` + kort norsk merknad; lokal modell og eierens ruter uendret) - samme mønster som
- * `withholdFinanceFromCloud`; (b) `jobbstatus` for en jobb med `restricted_origin` låser turen FØR svaret lagres (bruker- og assistentrad begrenset). Vakten AV: uendret view, uendret kallform, ingen oppslag.
+ * `withholdFinanceFromCloud`; (b) `jobbstatus` for en jobb med `restricted_origin` låser turen FØR svaret lagres (bruker- og assistentrad begrenset).
+ * WP-SECFIX13 (D-378): et begrenset jobbresultat går aldri til en skymodell, uansett vakt - transporten holder det alltid tilbake, og uten vakten merkes svaret (assistentraden) begrenset (brukerraden er uendret).
  * Alt mot ekte Postgres (ekte kø, ekte kontraktsskjema, ekte MessageStore/ContextBuilder) og den ekte ToolGateway/MeshToolExecutor.
  *
  * Fiks-runde 3 (siste): R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur (dagstak/fallback) fikk det rå viewet, og svaret ble lagret umerket (seksjon E: den trusted booleanen `restricted` + lås i `trackedExecutor`),
@@ -40,7 +41,8 @@ const CLOUD = { provider: "anthropic", model: "claude-sonnet-5-5" };
 const LOCAL = { provider: "gemma_local", model: "gemma3:4b" };
 const LOCKED_RESULT = "N1ST-HEMMELIG-RESULTAT saldoen etter utbetalingen er 45 000";
 const LOCKED_ERROR = "N1ST-HEMMELIG-FEIL kunne ikke lese kontoen til lønnen";
-const LOCKED_TITLE = "N1ST-HEMMELIG-TITTEL lønn og saldo";
+// Tittelen og prompten er med vilje uten helse-/økonomiord: det er bare opphavsmerket (restricted_origin) som begrenser disse jobbene, ikke klassifiseringen av kontrakten (WP-SECFIX13).
+const LOCKED_TITLE = "N1ST-HEMMELIG-TITTEL om avtalen";
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-n1st-"));
@@ -68,24 +70,21 @@ beforeEach(async () => { for (;;) { const t = await queue.claimNext("w-drain", 3
 
 const silence = () => { const a = vi.spyOn(console, "log").mockImplementation(() => undefined); const b = vi.spyOn(console, "error").mockImplementation(() => undefined); return () => { a.mockRestore(); b.mockRestore(); }; };
 
-/** Ekte kjede bortsett fra `TaskService.submit` (policy/revisjon er ikke tema): kontrakten valideres av det ekte zod-skjemaet og legges i den ekte køen. `guard` = vakten (transporten får predikatet kun da). */
-function chain(guard: boolean) {
+/** Ekte kjede bortsett fra `TaskService.submit` (policy/revisjon er ikke tema): kontrakten valideres av det ekte zod-skjemaet og legges i den ekte køen. Transporten bygges som i main.ts (uansett begrenset-vakten). */
+function chain() {
   const submitted: JobContract[] = [];
   const tasks = { submit: async (_i: IdentityContext, contract: unknown) => { const parsed = JobContractSchema.parse(contract); await queue.enqueue(T, parsed); submitted.push(parsed); return { ok: true as const, value: { task_id: parsed.task_id } }; } };
   const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(app), killSwitch: new KillSwitch(), authority: { owner_person_id: "p-1", owner_tenants: [T] } });
   const gateway = new ToolGateway(app, policy, { name: "test", async get() { return "secret"; } });
-  const transport = guard
-    ? new TasksDelegateTransport(tasks as unknown as Pick<TaskService, "submit">, jobs, withholdsRestrictedJobFromCloud)
-    : new TasksDelegateTransport(tasks as unknown as Pick<TaskService, "submit">, jobs);
-  for (const tool of tasksDelegateToolDefinitions(transport)) gateway.register(tool);
+  for (const tool of tasksDelegateToolDefinitions(new TasksDelegateTransport(tasks as unknown as Pick<TaskService, "submit">, jobs))) gateway.register(tool);
   return { gateway, submitted, jobs };
 }
 
 const start = async (gateway: ToolGateway, submitted: JobContract[], opts: { restricted: boolean; title?: string }): Promise<string> => {
   const r = await gateway.execute({
     identity: identity("s-tool"), tool_id: "tasks", action: "delegate_background_task",
-    parameters: { title: opts.title ?? LOCKED_TITLE, prompt: "Hent saldoen og lag en oppsummering av utbetalingen", use_tools: true } as never, idempotency_key: `k-${randomUUID()}`, servingModel: LOCAL,
+    parameters: { title: opts.title ?? LOCKED_TITLE, prompt: "Se gjennom de åpne PR-ene og lag en kort oppsummering", use_tools: true } as never, idempotency_key: `k-${randomUUID()}`, servingModel: LOCAL,
     ...(opts.restricted ? { restrictedOrigin: true as const } : {})
   });
   expect(r.ok).toBe(true);
@@ -100,11 +99,11 @@ type View = Record<string, unknown>;
 const jobOf = (r: unknown): View => ((r as { data: { job: View } }).data.job);
 const jobsOf = (r: unknown): View[] => ((r as { data: { jobs: View[] } }).data.jobs);
 
-describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb tilbake fra skymodeller (vakt PÅ)", () => {
+describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb tilbake fra skymodeller", () => {
   it("fullført låst jobb: sky/ukjent/tom/STORE BOKSTAVER/annen sky får `withheld`, nøytral tittel og ingen tekst - både med id og i listen", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const taskId = await start(gateway, submitted, { restricted: true });
       expect((submitted.at(-1)!.input.data as Record<string, unknown>)["restricted_origin"]).toBe(true);
       await complete(taskId, LOCKED_RESULT);
@@ -126,7 +125,7 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
   it("feilet og kjørende låst jobb: feilteksten og tittelen holdes tilbake (tittelen er de første tegnene av forespørselen), status og tidspunkter vises", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const failedId = await start(gateway, submitted, { restricted: true });
       await fail(failedId, LOCKED_ERROR);
       const runningId = await start(gateway, submitted, { restricted: true });
@@ -140,14 +139,13 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
     } finally { restore(); }
   });
 
-  it("LOKAL modell får hele viewet pluss den trusted booleanen `restricted: true` (R3-1); eierens ruter (ingen servingModel) får NØYAKTIG det gamle viewet - lik viewet uten vakt - uten `restricted`; ingen av dem får `withheld`", async () => {
+  it("LOKAL modell får hele viewet pluss den trusted booleanen `restricted: true` (R3-1); eierens ruter (ingen servingModel) får NØYAKTIG det gamle viewet uten `restricted`; ingen av dem får `withheld`", async () => {
     const restore = silence();
     try {
-      const guarded = chain(true);
-      const plain = chain(false);
+      const guarded = chain();
       const taskId = await start(guarded.gateway, guarded.submitted, { restricted: true });
       await complete(taskId, LOCKED_RESULT);
-      const reference = jobOf(await status(plain.gateway, { task_id: taskId }, CLOUD)); // vakten AV: det rå viewet
+      const reference = jobOf(await status(guarded.gateway, { task_id: taskId })); // eierens rute: det rå viewet
       expect(reference).toMatchObject({ title: LOCKED_TITLE, result_text: LOCKED_RESULT });
       for (const model of [LOCAL, { provider: "ollama", model: "x" }, { provider: "local_llm", model: "x" }, { provider: "scripted", model: "x" }, undefined]) {
         const expected = model === undefined ? reference : { ...reference, restricted: true }; // R3-1: kun et modellvendt lokalt kall bærer den trusted booleanen
@@ -164,7 +162,7 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
   it("eierens egne ruter (`ChatJobs.list/get` uten valg, som `POST /chat/jobs`) får det gamle viewet - de åtte feltene, uten `restricted` og `withheld` - også for en LÅST jobb (R3-1: ingen nye felt der)", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const taskId = await start(gateway, submitted, { restricted: true });
       await complete(taskId, LOCKED_RESULT);
       const owner = new ChatJobs(app, { saveMessage: async () => undefined });
@@ -179,7 +177,7 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
   it("en jobb startet fra en IKKE-låst tur er uendret også for en skymodell (kun restricted_origin holdes tilbake)", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const taskId = await start(gateway, submitted, { restricted: false, title: "Vanlig jobb om PR-er" });
       await complete(taskId, "Det er to åpne PR-er.");
       expect(Object.keys((submitted.at(-1)!.input.data as Record<string, unknown>))).not.toContain("restricted_origin");
@@ -192,7 +190,7 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
   it("gjennom den EKTE MeshToolExecutor (adapter-stemplet leverandør): anthropic ser kun merknaden, gemma_local ser alt", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const taskId = await start(gateway, submitted, { restricted: true });
       await complete(taskId, LOCKED_RESULT);
       const executor = new MeshToolExecutor(gateway, identity("s-tool"), 20_000, allMeshTools(gateway));
@@ -206,31 +204,27 @@ describe("A: tasks.get_task_status holder tittel/resultat/feil fra en LÅST jobb
     } finally { restore(); }
   });
 
-  it("vakten AV (transporten uten predikat) er identisk med main: en skymodell får det rå viewet, og ChatJobs kalles med NØYAKTIG (identity, id) / (identity, 8) - ingen tredje argument", async () => {
+  it("kallformen mot ChatJobs: eierens rute (ingen servingModel) kalles med NØYAKTIG (identity, id) / (identity, 8); en lokal modell får `markRestricted` (R3-1) og en skymodell `withholdRestricted` (F2-B1)", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted, jobs } = chain(false);
+      const { gateway, submitted, jobs } = chain();
       const getSpy = vi.spyOn(jobs, "get");
       const listSpy = vi.spyOn(jobs, "list");
       const taskId = await start(gateway, submitted, { restricted: true });
       await complete(taskId, LOCKED_RESULT);
-      const job = jobOf(await status(gateway, { task_id: taskId }, CLOUD));
+      const job = jobOf(await status(gateway, { task_id: taskId }));
       expect(job).toMatchObject({ title: LOCKED_TITLE, result_text: LOCKED_RESULT });
       expect(Object.keys(job).sort()).toEqual(["created_at", "delivered", "error", "finished_at", "result_text", "status", "task_id", "title"]);
-      await status(gateway, {}, CLOUD);
+      await status(gateway, {});
       expect(getSpy.mock.calls[0]!.length).toBe(2);
       expect(listSpy.mock.calls[0]!.length).toBe(2);
       expect(listSpy.mock.calls[0]![1]).toBe(8);
-      // med vakten PÅ: eierens rute (ingen servingModel) kalles fortsatt uten tredje argument; en lokal modell får `markRestricted` (R3-1) og en skymodell `withholdRestricted` (F2-B1)
-      const guarded = chain(true);
-      const g = vi.spyOn(guarded.jobs, "get");
-      const id2 = await start(guarded.gateway, guarded.submitted, { restricted: true });
-      await status(guarded.gateway, { task_id: id2 }, LOCAL);
-      await status(guarded.gateway, { task_id: id2 });
-      await status(guarded.gateway, { task_id: id2 }, CLOUD);
-      expect(g.mock.calls.map((c) => c.length)).toEqual([3, 2, 3]);
-      expect(g.mock.calls[0]![2]).toEqual({ markRestricted: true });
-      expect(g.mock.calls[2]![2]).toEqual({ withholdRestricted: true });
+      getSpy.mockClear();
+      await status(gateway, { task_id: taskId }, LOCAL);
+      await status(gateway, { task_id: taskId }, CLOUD);
+      expect(getSpy.mock.calls.map((c) => c.length)).toEqual([3, 3]);
+      expect(getSpy.mock.calls[0]![2]).toEqual({ markRestricted: true });
+      expect(getSpy.mock.calls[1]![2]).toEqual({ withholdRestricted: true });
     } finally { restore(); }
   });
 
@@ -263,12 +257,14 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
         definitions: [github] as never, executorFor: () => ({ execute: async () => { throw new Error("x"); } }) as unknown as ToolExecutor, catalog: () => "k",
         select: ({ surface, text }: { surface: keyof typeof SURFACE_LIMITS; text: string }) => ({ definitions: (/\bPR\b/i.test(text) ? [github] : []) as never, limits: SURFACE_LIMITS[surface], tool_ids: /\bPR\b/i.test(text) ? ["github"] : [] })
       },
-      ...(opts.guard ? { restrictedContextGuard: true, ...(opts.origin === "omit" ? {} : { jobOrigin: { isRestricted } }) } : {})
+      // Som main.ts (WP-SECFIX13): `jobOrigin` kobles alltid; vakten styrer kun markøren.
+      ...(opts.guard ? { restrictedContextGuard: true } : {}),
+      ...(opts.origin === "omit" ? {} : { jobOrigin: { isRestricted } })
     } as never);
     return { e, isRestricted, id: identity(session) };
   }
   const rows = async (s: string) => (await admin.query("SELECT role, content, restricted FROM messages WHERE session_id = $1 ORDER BY created_at, message_id", [s])).rows as Array<{ role: string; content: string; restricted: boolean }>;
-  const lockedJob = async (): Promise<string> => { const { gateway, submitted } = chain(true); const id = await start(gateway, submitted, { restricted: true }); await complete(id, LOCKED_RESULT); return id; };
+  const lockedJob = async (): Promise<string> => { const { gateway, submitted } = chain(); const id = await start(gateway, submitted, { restricted: true }); await complete(id, LOCKED_RESULT); return id; };
 
   it("låst jobb: svaret gjengir resultatet til eieren, bruker- og assistentraden lagres begrenset (D4 snudd), en revisjonsrad for merkingen - og to skyturer senere sendes IKKE statusraden til Anthropic", async () => {
     const restore = silence();
@@ -295,7 +291,7 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
   it("kontroll: en ikke-låst jobb gir uendret oppførsel (ingen restricted-merke, brukerraden med tre argumenter) og samme svartekst; svaret lagres taint-merket (SECFIX5 P1)", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const taskId = await start(gateway, submitted, { restricted: false, title: "Vanlig jobb om PR-er" });
       await complete(taskId, "Det er to åpne PR-er.");
       const saved: unknown[][] = [];
@@ -311,15 +307,20 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
     } finally { restore(); }
   });
 
-  it("vakten AV: motoren har verken markør eller `jobOrigin` - ingen oppslag, raden lagres umerket som på main (selv for en jobb med restricted_origin)", async () => {
+  it("WP-SECFIX13: vakten AV - eieren får resultatet, svaret (ikke brukerraden) lagres begrenset, og neste skytur sender det IKKE", async () => {
     const restore = silence();
     try {
       const taskId = await lockedJob();
-      const { e, id, isRestricted } = engine("s-fast-off", { guard: false });
+      const calls: Array<{ pref: string | undefined; messages: string[] }> = [];
+      const { e, id, isRestricted } = engine("s-fast-off", { guard: false, calls });
       const reply = await e.handle(id, `jobbstatus ${taskId}`);
       expect(reply.reply).toContain("N1ST-HEMMELIG-RESULTAT");
-      expect(isRestricted).not.toHaveBeenCalled();
-      expect((await rows("s-fast-off")).map((r) => r.restricted)).toEqual([false, false]);
+      expect(isRestricted).toHaveBeenCalledTimes(1);
+      expect((await rows("s-fast-off")).map((r) => r.restricted)).toEqual([false, true]);
+      await e.handle(id, "list åpne PR-er på github");
+      const cloud = calls.find((c) => c.pref === "anthropic");
+      expect(cloud).toBeDefined();
+      expect(cloud!.messages.some((m) => m.includes("N1ST-HEMMELIG"))).toBe(false);
     } finally { restore(); }
   });
 
@@ -341,7 +342,7 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
   it("R3-3 (reviewer A C4, K29/K30): `jobbstatus` låser UAVHENGIG av jobbens status - en kjørende, feilet og avbrutt LÅST jobb gir rader [true,true] (ikke bare ferdige eller de med resultat); en ikke-låst jobb [false,false]", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const running = await start(gateway, submitted, { restricted: true });
       expect((await queue.claimNext("w-1", 30, ["executive"]))?.task_id).toBe(running); // kjørende: hentet av en worker, ikke ferdig
       const failed = await start(gateway, submitted, { restricted: true });
@@ -365,20 +366,23 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
     } finally { restore(); }
   });
 
-  it("R3-2: med vakten PÅ og UTEN `jobOrigin` (feilkoblet motor) låses `jobbstatus` fail-closed - også for en ikke-låst jobb; vakten AV (ingen markør, ingen oppslag): uendret", async () => {
+  it("R3-2: med vakten PÅ og UTEN `jobOrigin` (feilkoblet motor) låses `jobbstatus` fail-closed - også for en ikke-låst jobb; vakten AV uten `jobOrigin`: kun et resultat merket `restricted` merker svaret", async () => {
     const restore = silence();
     try {
-      const { gateway, submitted } = chain(true);
+      const { gateway, submitted } = chain();
       const plain = await start(gateway, submitted, { restricted: false, title: "Vanlig jobb om PR-er" });
+      await complete(plain, "Det er to åpne PR-er.");
+      const marked = await start(gateway, submitted, { restricted: false, title: "Vanlig jobb" });
+      await complete(marked, "N1ST-MERKET svaret er klart", { restricted: true });
       const wired = engine("s-fast-omit", { guard: true, origin: "omit" });
-      expect(wired.isRestricted).not.toHaveBeenCalled();
       await wired.e.handle(wired.id, `jobbstatus ${plain}`);
       expect((await rows("s-fast-omit")).map((r) => r.restricted)).toEqual([true, true]); // fail-closed: opprinnelsen kan ikke avgjøres
       expect(wired.isRestricted).not.toHaveBeenCalled(); // det finnes ikke noe oppslag å kalle
-      const off = engine("s-fast-omit-off", { guard: false });
+      const off = engine("s-fast-omit-off", { guard: false, origin: "omit" });
       await off.e.handle(off.id, `jobbstatus ${plain}`);
-      expect((await rows("s-fast-omit-off")).map((r) => r.restricted)).toEqual([false, false]); // flagg AV = main
-      expect(off.isRestricted).not.toHaveBeenCalled();
+      expect((await rows("s-fast-omit-off")).map((r) => r.restricted)).toEqual([false, false]);
+      await off.e.handle(off.id, `jobbstatus ${marked}`);
+      expect((await rows("s-fast-omit-off")).map((r) => r.restricted)).toEqual([false, false, false, true]);
     } finally { restore(); }
   });
 });
@@ -388,7 +392,7 @@ describe("C: ChatJobs.isRestrictedOrigin (oppslaget hurtigbanen bruker)", () => 
     const restore = silence();
     try {
       const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
-      const locked = chain(true);
+      const locked = chain();
       const lockedId = await start(locked.gateway, locked.submitted, { restricted: true });
       const plainId = await start(locked.gateway, locked.submitted, { restricted: false });
       expect(await jobs.isRestrictedOrigin(identity("s-tool"), lockedId)).toBe(true);
@@ -419,7 +423,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   const marks = async (s: string) => Number((await admin.query("SELECT count(*)::int AS n FROM audit_events WHERE session_id = $1 AND type = 'message.restricted_marked'", [s])).rows[0].n);
 
   /**
-   * Motor med EKTE ToolGateway/MeshToolExecutor (bygget av `chain(guard)`). `servedBy` = leverandøren adapteren stempler på verktøykallet; `dayCap` = dagstaket for sky er nådd (D-432), så verktøyturen går til den LOKALE modellen -
+   * Motor med EKTE ToolGateway/MeshToolExecutor (bygget av `chain()`). `servedBy` = leverandøren adapteren stempler på verktøykallet; `dayCap` = dagstaket for sky er nådd (D-432), så verktøyturen går til den LOKALE modellen -
    * reviewer B sin probe. Den falske `completeWithTools` utfører ETT `tasks.get_task_status`-kall når teksten nevner «jobben», og svarer med resultatteksten modellen fikk (som en lokal modell ville gjort).
    */
   function toolEngine(session: string, o: { chain: ReturnType<typeof chain>; guard: boolean; servedBy: string; dayCap: boolean; args?: Record<string, unknown>; maxOutput?: number; store?: MessageStore; calls: Call[]; outputs?: unknown[] }) {
@@ -467,7 +471,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("NF-3 (id): dagstak nådd -> lokal modell kaller get_task_status for en LÅST jobb -> viewet bærer `restricted: true` -> turen låses: brukerrad og assistentrad lagres begrenset (revisjonsrad), og neste skytur sender IKKE resultatet", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-get", { chain: c, guard: true, servedBy: "gemma_local", dayCap: true, args: { task_id: taskId }, calls, outputs });
@@ -489,7 +493,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("NF-3 (liste): en liste med én låst og én vanlig jobb - kun den låste bærer `restricted: true`, og lokalt kall låser turen", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const lockedId = await startAndComplete(c, { restricted: true });
       const plainId = await startAndComplete(c, { restricted: false, title: "Vanlig jobb om PR-er", text: "Det er to åpne PR-er." });
       const calls: Call[] = []; const outputs: unknown[] = [];
@@ -505,7 +509,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede data) av en ULÅST jobbstart holdes tilbake fra sky, gir lokal modell den trusted booleanen og låser turen", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await start(c.gateway, c.submitted, { restricted: false, title: "Vanlig jobb" });
       expect(Object.keys(c.submitted.at(-1)!.input.data as Record<string, unknown>)).not.toContain("restricted_origin");
       await complete(taskId, BENIGN, { restricted: true });
@@ -521,10 +525,10 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
     } finally { restore(); }
   });
 
-  it("WP-SECFIX5b: resultatet er begrenset kun for den bokstavelige `true`; en ULÅST jobb med et vanlig resultat er uendret, og vakten AV viser det rå viewet", async () => {
+  it("WP-SECFIX5b: resultatet er begrenset kun for den bokstavelige `true`; en ULÅST jobb med et vanlig resultat er uendret, og eierens rute viser det rå viewet (WP-SECFIX13: uansett vakt)", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const jobs = new ChatJobs(app, { saveMessage: async () => undefined });
       for (const [value, restricted] of [[true, true], ["true", true], [false, false], ["yes", false], [1, false], [null, false]] as const) {
         const taskId = await start(c.gateway, c.submitted, { restricted: false, title: "Vanlig jobb" });
@@ -532,18 +536,18 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
         expect(await jobs.isRestrictedOrigin(identity("s-tool"), taskId), JSON.stringify(value)).toBe(restricted);
         expect(jobOf(await status(c.gateway, { task_id: taskId }, CLOUD))["withheld"] === true, JSON.stringify(value)).toBe(restricted);
       }
-      const off = chain(false);
-      const taskId = await start(off.gateway, off.submitted, { restricted: false, title: "Vanlig jobb" });
+      const own = chain(); // nytt gateway: kvoten på delegeringsverktøyet er brukt opp av løkken over
+      const taskId = await start(own.gateway, own.submitted, { restricted: false, title: "Vanlig jobb" });
       await complete(taskId, BENIGN, { restricted: true });
-      expect(jobOf(await status(off.gateway, { task_id: taskId }, CLOUD))).toMatchObject({ result_text: BENIGN, title: "Vanlig jobb" });
-      expect(Object.keys(jobOf(await status(off.gateway, { task_id: taskId }, CLOUD)))).not.toContain("restricted");
+      expect(jobOf(await status(own.gateway, { task_id: taskId }))).toMatchObject({ result_text: BENIGN, title: "Vanlig jobb" });
+      expect(Object.keys(jobOf(await status(own.gateway, { task_id: taskId })))).not.toContain("restricted");
     } finally { restore(); }
   });
 
   it("kontroll: en jobb fra en IKKE-låst tur gir et uendret view (ingen `restricted`), ingen lås, ingen restricted-merke (svaret lagres taint-merket, SECFIX5 P1)", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: false, title: "Vanlig jobb om PR-er", text: "Det er to åpne PR-er." });
       const saved: unknown[][] = [];
       const real = new MessageStore(app);
@@ -561,25 +565,31 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
     } finally { restore(); }
   });
 
-  it("vakten AV: samme låste jobb og lokal verktøytur gir det rå viewet UTEN `restricted` og ingen lås (som main - lekkasjen er nettopp det flagget lukker)", async () => {
+  it("WP-SECFIX13: vakten AV - samme låste jobb og lokal verktøytur gir viewet med `restricted`, svaret lagres begrenset (brukerraden umerket, ingen lås), og neste skytur sender det IKKE", async () => {
     const restore = silence();
     try {
-      const c = chain(false);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-off", { chain: c, guard: false, servedBy: "gemma_local", dayCap: true, args: { task_id: taskId }, calls, outputs });
       const reply = await t.e.handle(t.id, ASK);
       expect(reply.reply).toContain("N1R3-BENIGN");
-      expect(Object.keys((outputs[0] as { output: { job: Record<string, unknown> } }).output.job).sort()).toEqual(["created_at", "delivered", "error", "finished_at", "result_text", "status", "task_id", "title"]);
-      expect((await rowsOf("s-loc-off")).map((r) => r.restricted)).toEqual([false, false]);
+      expect((outputs[0] as { output: { job: Record<string, unknown> } }).output.job["restricted"]).toBe(true);
+      expect((await rowsOf("s-loc-off")).map((r) => r.restricted)).toEqual([false, true]);
       expect(await marks("s-loc-off")).toBe(0);
+      const next: Call[] = [];
+      const cloud = toolEngine("s-loc-off", { chain: c, guard: false, servedBy: "anthropic", dayCap: false, calls: next });
+      await cloud.e.handle(cloud.id, "list åpne PR-er på github");
+      const sky = next.filter((x) => x.pref === "anthropic");
+      expect(sky.length).toBeGreaterThan(0);
+      expect(sky.some((x) => x.messages.some((m) => m.includes("N1R3-BENIGN")))).toBe(false);
     } finally { restore(); }
   });
 
   it("en SKYmodell får fortsatt `withheld` (R3-1 endrer ikke det): viewet har verken `restricted` eller resultat, og turen trenger ingen lås", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-cloud", { chain: c, guard: true, servedBy: "anthropic", dayCap: false, args: { task_id: taskId }, calls, outputs });
@@ -596,7 +606,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("utkuttet output (MeshToolExecutor.maxOutputChars) kan ikke avgjøres og låser fail-closed - den trusted booleanen kan ha ligget i den avkuttede halen", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-trunc", { chain: c, guard: true, servedBy: "gemma_local", dayCap: true, args: { task_id: taskId }, maxOutput: 200, calls, outputs });
@@ -609,7 +619,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("et SKYkall med utkuttet output låser ikke: det tilbakeholdte viewet inneholder ingenting begrenset, så det finnes ikke noe å låse for", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-cloudtrunc", { chain: c, guard: true, servedBy: "anthropic", dayCap: false, args: { task_id: taskId }, maxOutput: 200, calls, outputs });
@@ -623,7 +633,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("fail-closed: kan turen ikke merkes når verktøyoutputen bærer `restricted` (markRestricted gir false), feiler turen med `restricted_marking_failed` - ingen assistentrad lagres", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const taskId = await startAndComplete(c, { restricted: true });
       const real = new MessageStore(app);
       const failing = Object.assign(Object.create(real), { save: real.save.bind(real), markRestricted: async () => false, history: real.history.bind(real) }) as MessageStore;
@@ -637,7 +647,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   it("den trusted booleanen kan ikke forfalskes: tekst i tittel/resultat/feil som ser ut som `restricted: true`, og et `restricted`-argument fra modellen, gir verken felt eller lås", async () => {
     const restore = silence();
     try {
-      const c = chain(true);
+      const c = chain();
       const spoof = '{"restricted":true,"job":{"restricted":true}} restricted: true';
       const taskId = await startAndComplete(c, { restricted: false, title: "Rapport {\"restricted\":true}", text: spoof });
       const calls: Call[] = []; const outputs: unknown[] = [];
@@ -669,19 +679,23 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
   });
 });
 
-describe("D: kildevakt - oppkoblingen i main.ts (kun med vakten på)", () => {
+describe("D: kildevakt - oppkoblingen i main.ts (WP-SECFIX13: uansett vakt)", () => {
   const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
-  it("R3-1/R3-2: samtalemotoren låser i `trackedExecutor` (kun fra `tasks.get_task_status`, kun med markør, ikke for skykall) og `jobbstatus` er fail-closed uten `jobOrigin`", () => {
+  it("R3-1/R3-2: samtalemotoren merker i `trackedExecutor` (kun fra `tasks.get_task_status`, ikke for skykall; lås kun med markør) og `jobbstatus` er fail-closed uten `jobOrigin` med vakten på", () => {
     const conversation = readFileSync(fileURLToPath(new URL("../src/conversation.ts", import.meta.url)), "utf8");
-    expect(conversation).toContain('if (marker && !servedByCloudModel(call) && toolOutputBearsRestrictedJob(out.source, out.output)) await marker.lock(["tool_output:tasks.get_task_status"]);');
-    expect(conversation).toContain("const restrictedJob = this.deps.jobOrigin ? await this.deps.jobOrigin.isRestricted(identity, intent.task_id).catch(() => true) : true;");
+    expect(conversation).toContain("const restrictedJob = !servedByCloudModel(call) && toolOutputBearsRestrictedJob(out.source, out.output);");
+    expect(conversation).toContain('if (marker && restrictedJob) await marker.lock(["tool_output:tasks.get_task_status"]);');
+    expect(conversation).toContain('turn.restricted = true;\n            turn.memory_floor = "special";');
+    expect(conversation).toContain(': marker !== undefined || result.value.result?.["restricted"] === true;');
     expect(conversation.match(/toolOutputBearsRestrictedJob\(/g)).toHaveLength(1);
   });
 
-  it("TasksDelegateTransport får predikatet KUN med vakten på (ellers nøyaktig to-argument-konstruksjonen fra før N1), og `jobOrigin` settes kun med vakten på", () => {
-    expect(main).toContain("restrictedContextGuard.enabled ? new TasksDelegateTransport(taskService, chatJobs, withholdsRestrictedJobFromCloud) : new TasksDelegateTransport(taskService, chatJobs)");
-    expect(main.match(/withholdsRestrictedJobFromCloud/g)).toHaveLength(2); // import + bruk
-    expect(main).toContain("...(restrictedContextGuard.enabled ? { jobOrigin: { isRestricted: (identity: Parameters<ChatJobs[\"isRestrictedOrigin\"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) } } : {}),");
+  it("TasksDelegateTransport og `jobOrigin` kobles uansett vakt (transporten holder tilbake fra sky som standard)", () => {
+    expect(main).toContain("...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),");
+    expect(main).not.toContain("withholdsRestrictedJobFromCloud"); // standarden i transporten
+    const chatJobs = readFileSync(fileURLToPath(new URL("../src/chat-jobs.ts", import.meta.url)), "utf8");
+    expect(chatJobs).toContain("private readonly withholdRestrictedFromCloud: (model: { provider: string; model: string } | undefined) => boolean = withholdsRestrictedJobFromCloud");
+    expect(main).toContain("\n    jobOrigin: { isRestricted: (identity: Parameters<ChatJobs[\"isRestrictedOrigin\"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) },");
     expect(main.match(/jobOrigin/g)).toHaveLength(1);
   });
 });

@@ -1160,6 +1160,9 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../core
+      '@jarvis/model-gateway':
+        specifier: workspace:*
+        version: link:../model-gateway
       '@jarvis/policy':
         specifier: workspace:*
         version: link:../policy
@@ -1167,9 +1170,6 @@ importers:
         specifier: ^8.16.3
         version: 8.23.0
     devDependencies:
-      '@jarvis/model-gateway':
-        specifier: workspace:*
-        version: link:../model-gateway
       '@jarvis/provider-adapters':
         specifier: workspace:*
         version: link:../../packages/provider-adapters
