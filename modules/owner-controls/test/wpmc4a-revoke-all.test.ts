@@ -387,9 +387,10 @@ describe("F: nonce og godkjenning kan ikke brukes etterpå", () => {
       const store = new ConfirmationStore(app);
       // en nøkkelløs enhet tilbakekalles ikke, så kun sveipet (ikke enhetskontrollen i gjenopprettingen) kan stoppe kortet
       const who = { tenant_id: w.t1, person_id: OWNER, device_id: w.d.d3keyless };
-      const take = async (x: number): Promise<string> => {
-        const created = await store.requestPending({ tool_id: "tool-a", action: "act", parameters: { x } }, who, ["wpmc7b"]);
-        expect(await store.approveAndTake(who, created.confirmation_id)).not.toBeNull();
+      const other = { tenant_id: w.t1, person_id: OTHER, device_id: w.d.q1 };
+      const take = async (x: number, card = who, decider = card): Promise<string> => {
+        const created = await store.requestPending({ tool_id: "tool-a", action: "act", parameters: { x } }, card, ["wpmc7b"]);
+        expect(await store.approveAndTake(decider, created.confirmation_id)).not.toBeNull();
         return created.confirmation_id;
       };
       const inFlight = await take(10);
@@ -397,11 +398,16 @@ describe("F: nonce og godkjenning kan ikke brukes etterpå", () => {
       await store.recordResult(who, executed, { ok: true });
       const expired = await take(12);
       await admin.query("UPDATE action_confirmations SET expires_at = now() - interval '1 second' WHERE confirmation_id = $1", [expired]);
+      // en annen persons kort under behandling: på egen enhet (utenfor omfang person), og besluttet via en av eierens enheter (som tilbakekalles)
+      const othersOwn = await take(13, other);
+      const viaRevoked = await take(14, other, { ...other, device_id: w.d.d1 });
       const result = await service.revokeAllDevices(scope === "person" ? request(w) : tenantRequest(w));
-      expect(result.totals.confirmations_expired).toBe((scope === "person" ? 3 : 5) + 1);
+      expect(result.totals.confirmations_expired).toBe(scope === "person" ? 3 + 2 : 5 + 3);
       const statusOf = async (id: string) => (await admin.query("SELECT status FROM action_confirmations WHERE confirmation_id = $1", [id])).rows[0].status as string;
-      expect([await statusOf(inFlight), await statusOf(executed), await statusOf(expired)]).toEqual(["expired", "consumed", "consumed"]);
+      expect([await statusOf(inFlight), await statusOf(executed), await statusOf(expired), await statusOf(othersOwn), await statusOf(viaRevoked)]).toEqual(["expired", "consumed", "consumed", scope === "person" ? "consumed" : "expired", "expired"]);
       expect(await store.restoreUnexecuted(who, inFlight)).toBe(false);
+      // kortet utenfor omfanget er fortsatt under behandling og kan settes tilbake
+      expect(await store.restoreUnexecuted(other, othersOwn)).toBe(scope === "person");
       // et sveipet kort telles ikke på nytt, og et senere nei rører det ikke
       expect((await service.revokeAllDevices(scope === "person" ? request(w) : tenantRequest(w))).totals.confirmations_expired).toBe(0);
       expect(await store.decide(who, inFlight, "reject")).toBe(false);

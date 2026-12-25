@@ -212,7 +212,7 @@ export interface ApprovalRequestV2 {
   readonly amount: number | null;
   readonly currency: string | null;
   readonly target: string | null;
-  /** Godkjenningen må komme fra en ANNEN enhet enn den forespørrende (verifikatorens krav; uten en andre-enhetskilde avslås den). */
+  /** Godkjenningen må bære bevis fra en andre enhet, en ANNEN enn den GODKJENNENDE (verifikatorens krav; med MC-4b-kilden heller ikke enheten som startet forespørselen). Uten en andre-enhetskilde avslås den. */
   readonly distinct_device_required: boolean;
   /** Lengste levetid (utløpt minus utstedt, ms) verifikatoren godtar. */
   readonly max_ttl_ms: number;

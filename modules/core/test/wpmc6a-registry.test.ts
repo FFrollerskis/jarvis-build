@@ -442,6 +442,26 @@ describe("D: tilbakekalling invalidererer det som hviler på tilkoblingen (K5)",
     expect(await store.restoreUnexecuted(who, inFlight)).toBe(false);
   });
 
+  it("WP-MC7b: en delegert tilkobling utløper bare personens egne kort under behandling; en annen persons kort kan fortsatt settes tilbake", async () => {
+    const p = await member(A);
+    const q = await member(A);
+    const row = await newConn({ mode: "delegated_user", connector_id: "gmail", data_class: "PRIVATE", delegated_person_id: p, account_label: label() });
+    const store = new ConfirmationStore(db.app);
+    const whoOf = (person: string) => ({ tenant_id: A, person_id: person, device_id: "dev-mc7b" });
+    const take = async (person: string): Promise<string> => {
+      const created = await store.requestPending({ tool_id: "email", action: "send", parameters: { person } }, whoOf(person), ["wpmc7b"]);
+      expect(await store.approveAndTake(whoOf(person), created.confirmation_id)).not.toBeNull();
+      return created.confirmation_id;
+    };
+    const mine = await take(p);
+    const theirs = await take(q);
+    const res = await registry.suspend(A, row.connection_id, "member_unusable", "system:connection_sweep");
+    expect(res.dependents).toMatchObject({ confirmations_expired: 1 });
+    expect([await confStatus(mine), await confStatus(theirs)]).toEqual(["expired", "consumed"]);
+    expect(await store.restoreUnexecuted(whoOf(q), theirs)).toBe(true);
+    expect(await store.restoreUnexecuted(whoOf(p), mine)).toBe(false);
+  });
+
   it("revoke: hendelse + revisjon (med tellinger) + signal etter commit; ventende OG godkjente-men-ikke-utførte bekreftelser for connectorens verktøy utløper, alt annet røres ikke", async () => {
     const owner = await member(A);
     const row = await activeConn({ connector_id: "google_calendar", account_label: label() });
