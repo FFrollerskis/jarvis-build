@@ -49,7 +49,7 @@ const fakePool = (spent: () => number = () => 0): pg.Pool => {
 type Failure = ProviderError["kind"] | "tomt";
 
 /** `synthesis` styrer rådets syntesekall: uten = vanlig tekstsvar (rådets medlemmer får da «invalid_json_shape», som i dag). `failure` får HVERT kall til adapteren til å feile (eller svare tomt). */
-function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig" | "feiler", failure?: { kind: Failure; text?: string }): { adapter: ModelProviderAdapter; calls: ModelRequest[] } {
+function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig" | "feiler", failure?: { kind: Failure; text?: string; before?: () => void }): { adapter: ModelProviderAdapter; calls: ModelRequest[] } {
   const calls: ModelRequest[] = [];
   const answer = (request: ModelRequest): string => {
     const system = request.system ?? "";
@@ -65,6 +65,7 @@ function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig
     available: () => configured,
     complete: async (request, onToken) => {
       calls.push(request);
+      failure?.before?.();
       if (failure?.kind === "tomt") return { text: "", usage: { input_tokens: 1, output_tokens: 1 }, provider: name, model: `${name}-test` };
       if (failure) throw new ProviderError(name, failure.kind, `${name}_${failure.kind}${failure.text ?? ""}`);
       if (synthesis === "feiler" && /syntetiserer/.test(request.system ?? "")) throw new ProviderError(name, "server", `${name}_server`);
@@ -79,7 +80,7 @@ function fake(name: string, configured: boolean, synthesis?: "gyldig" | "ugyldig
 interface Row { id: string; role: "user" | "assistant"; content: string; restricted: boolean }
 type HarnessOptions = {
   cloud?: boolean; local?: boolean; guard?: boolean; noCouncil?: boolean; council?: ConversationDeps["council"]; synthesis?: "gyldig" | "ugyldig" | "feiler"; spent?: (calls: number) => number; deps?: Partial<ConversationDeps>; gateway?: ConversationDeps["gateway"];
-  fail?: Record<string, { kind: Failure; text?: string }>; unconfigured?: string[]; prior?: Array<{ role: "user" | "assistant"; content: string }>;
+  fail?: Record<string, { kind: Failure; text?: string; before?: () => void }>; unconfigured?: string[]; prior?: Array<{ role: "user" | "assistant"; content: string }>; paused?: string[]; pauseUnreadable?: boolean;
 };
 
 function harness(options: HarnessOptions = {}) {
@@ -87,7 +88,9 @@ function harness(options: HarnessOptions = {}) {
   const adapters = [...CLOUD, "local_llm"].map((name) => fake(name, configured(name, name === "local_llm" ? options.local !== false : options.cloud === true), options.synthesis, options.fail?.[name]));
   const callCount = (): number => adapters.reduce((n, a) => n + a.calls.length, 0);
   const pool = fakePool(() => options.spent?.(callCount()) ?? 0);
-  const gateway = options.gateway ?? new ModelGateway({ pool, trace: new MemoryTraceSink(), providers: adapters.map((a) => a.adapter) });
+  const pausedProviders = async () => { if (options.pauseUnreadable) throw new Error("syntetisk lesefeil"); return new Set(options.paused); };
+  const pause = options.paused || options.pauseUnreadable ? { providerPause: { pausedProviders } } : {};
+  const gateway = options.gateway ?? new ModelGateway({ pool, trace: new MemoryTraceSink(), providers: adapters.map((a) => a.adapter), ...pause });
   const trace = new MemoryTraceSink();
   const rows: Row[] = (options.prior ?? []).map((m, i) => ({ id: `p${i}`, restricted: false, ...m }));
   const messages = {
@@ -559,6 +562,38 @@ describe("SECRET_RESTRICTED når den konfigurerte lokale modellen feiler: samme 
     expect(await h.engine.handle(identity, HEALTH)).toMatchObject({ routed: "model", cancelled: true });
   });
 
+  it.each([["strømmet", true], ["uten strøm", false]])("klienten avbrøt og den lokale modellen feiler etterpå (%s): ingen modellbeskjed", async (_label, streaming) => {
+    const onToken = streaming ? () => undefined : undefined;
+    const controller = new AbortController();
+    const h = harness({ deps: localChain(), fail: { local_llm: { kind: "network", before: () => controller.abort() } } });
+    await expect(h.engine.handle(identity, HEALTH, onToken, controller.signal)).rejects.toMatchObject({ provider: "local_llm", kind: "network" });
+    expect(h.rows.map((r) => r.content)).toEqual([HEALTH]);
+    // Kontroll: et signal som ikke er avbrutt endrer ingenting.
+    const open = harness({ deps: localChain(), fail: { local_llm: { kind: "network" } } });
+    expect(await open.engine.handle(identity, HEALTH, onToken, new AbortController().signal)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+  });
+
+  it.each([
+    { label: "frasen «bruk claude»", ask: `bruk claude: ${FINANCE}`, provider: undefined, streaming: false },
+    { label: "frasen «bruk claude», strømmet", ask: `bruk claude: ${FINANCE}`, provider: undefined, streaming: true },
+    { label: "valgt modell i kallet", ask: FINANCE, provider: "anthropic", streaming: false }
+  ])("eierens valgte skymodell er satt på pause ($label): samme tydelige svar, ingen modellkall", async ({ ask, provider, streaming }) => {
+    const h = harness({ cloud: true, paused: ["anthropic"] });
+    expect(await h.engine.handle(identity, ask, streaming ? () => undefined : undefined, undefined, provider)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    expect(h.allCalls()).toBe(0);
+  });
+
+  it("eierens pause kan ikke leses (alt er stengt): samme tydelige svar for en begrenset tur, ingen modellkall", async () => {
+    const h = harness({ deps: localChain(), pauseUnreadable: true });
+    expect(await h.engine.handle(identity, HEALTH)).toEqual({ reply: RESTRICTED_NO_LOCAL, routed: "blocked" });
+    expect(h.allCalls()).toBe(0);
+  });
+
+  it("en pauset skymodell for en vanlig tur er uendret (feilen kastes videre)", async () => {
+    const h = harness({ cloud: true, paused: ["anthropic"] });
+    await expect(h.engine.handle(identity, `bruk claude: ${ROUTINE}`)).rejects.toMatchObject({ provider: "anthropic", kind: "not_configured" });
+  });
+
   it("en skyleverandørs feil får ikke modellbeskjeden (ruten skal aldri ha nådd skyen)", async () => {
     const gateway = {
       providerOverview: () => [{ provider: "anthropic", configured: true }],
@@ -632,6 +667,13 @@ describe("leverandørfeil i syntesen", () => {
   it.each(errors)("$label: bestilt råd får det tydelige svaret", async ({ error }) => {
     const h = harness({ cloud: true, council: failingCouncil(error) });
     expect(await h.engine.handle(identity, EXPLICIT)).toEqual({ reply: INVALID_REPLY, routed: "blocked" });
+  });
+
+  it.each([["automatisk", HIGH_IMPACT], ["bestilt", EXPLICIT]])("et avbrutt kall i rådet (%s) er ikke en ubesvart syntese: feilen kastes videre", async (_label, text) => {
+    const h = harness({ cloud: true, council: failingCouncil(() => new ProviderError("openai", "cancelled", "avbrutt")) });
+    await expect(h.engine.handle(identity, text)).rejects.toMatchObject({ kind: "cancelled" });
+    expect(h.suppressed()).toEqual([]);
+    expect(warned("pcfix2_council_synthesis_unavailable")).toEqual([]);
   });
 
   it("uten NOEN konfigurert modell kastes rutefeilen fortsatt videre (503)", async () => {

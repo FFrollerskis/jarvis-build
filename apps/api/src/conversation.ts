@@ -1001,11 +1001,11 @@ export class ConversationEngine {
         onToken?.(reply);
         return { reply, routed: "blocked" };
       }
-      // PCFIX2: en begrenset tur ingen lokal modell svarte på (ingen kvalifisert, eller den lokale leverandøren feilet, uansett feiltype) får et tydelig svar - aldri 500, og aldri et skykall (ruteren har alt stengt skyen). En avbrutt tur og
-      // en skyleverandørs feil behandles som før. Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt strømmet eller utført, ville et ferdig svar vært usant: da behandles feilen som før.
+      // PCFIX2: en begrenset tur ingen lokal modell svarte på (ingen kvalifisert, den lokale leverandøren feilet, uansett feiltype, eller eierens valg kan ikke brukes: `not_configured`, f.eks. pauset) får et tydelig svar - aldri 500, og aldri et skykall
+      // (ruteren har alt stengt skyen, og `not_configured` slås opp før kallet). En avbrutt tur (også når adapteren melder en annen feiltype) og en skyleverandørs feil behandles som før. Uten NOEN konfigurert modell kastes feilen videre (503 model_not_configured). Er noe alt strømmet eller utført, ville et ferdig svar vært usant: da behandles feilen som før.
       const noLocalAnswer =
-        err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || (err instanceof ProviderError && err.kind !== "cancelled" && !servedByCloudModel(err)) ? err : undefined;
-      if (noLocalAnswer !== undefined && lastSensitivity === "SECRET_RESTRICTED" && partial.trim() === "" && !toolsExecuted && this.hasConfiguredModel()) {
+        err instanceof NoEligibleProviderError || err instanceof LocalModelUnavailableError || (err instanceof ProviderError && (err.kind === "not_configured" || (err.kind !== "cancelled" && !servedByCloudModel(err)))) ? err : undefined;
+      if (noLocalAnswer !== undefined && signal?.aborted !== true && lastSensitivity === "SECRET_RESTRICTED" && partial.trim() === "" && !toolsExecuted && this.hasConfiguredModel()) {
         console.warn(JSON.stringify({ msg: "pcfix2_restricted_turn_no_local_model", error: redactForLog(noLocalAnswer.message, 200) }));
         await this.saveAssistant(identity, RESTRICTED_NO_LOCAL_REPLY, marker, turn);
         onToken?.(RESTRICTED_NO_LOCAL_REPLY);
@@ -1083,7 +1083,7 @@ export class ConversationEngine {
       //  - ugyldig syntese;
       //  - syntesen fikk ikke svar: medlemmenes egne feil fanges inne i rådet, så en leverandør- eller rutefeil herfra er syntesens. Logges kun med koder.
       const budgetStop = err instanceof IncompleteCouncilError ? err.budgetStop : err instanceof BudgetExceededError || err instanceof ClaudeBudgetBlockedError ? err : undefined;
-      const unanswered = err instanceof ProviderError || err instanceof NoEligibleProviderError;
+      const unanswered = (err instanceof ProviderError && err.kind !== "cancelled") || err instanceof NoEligibleProviderError;
       const known = budgetStop ? "budget_stop" : err instanceof CouncilSynthesisError ? "synthesis_invalid" : unanswered ? "synthesis_unavailable" : err instanceof IncompleteCouncilError ? "no_member_responded" : undefined;
       if (known === undefined || ((err instanceof IncompleteCouncilError || err instanceof NoEligibleProviderError) && !this.hasConfiguredModel())) throw err;
       if (err instanceof CouncilSynthesisError) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_invalid", code: "council_synthesis_invalid" }));
