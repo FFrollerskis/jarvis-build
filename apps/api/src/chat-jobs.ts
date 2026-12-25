@@ -119,7 +119,7 @@ interface JobRow {
   task_id: string;
   goal: string;
   status: DelegatedJobView["status"];
-  /** WP-SECFIX5b: `restricted` settes av executive når nivået bak svaret er SECRET_RESTRICTED (prompt, tittel, minnerom eller lest data) - se `restrictedResult`. */
+  /** WP-SECFIX5b: `restricted` settes av executive når nivået bak svaret er SECRET_RESTRICTED (prompt, tittel, minnerom eller lest data) - se `holdsRestrictedContent`. */
   result: { text?: unknown; restricted?: unknown } | null;
   last_error: string | null;
   created_at: Date | string;
@@ -129,7 +129,7 @@ interface JobRow {
   restricted_origin?: string | null;
   /** WP-SECFIX5: finnes revisjonsraden for en levering som aldri kan lykkes (kun lest av `list` og `get`). */
   undeliverable?: boolean | null;
-  /** WP-SECFIX13: jobbkontrakten, lest kun til `isRestrictedJob`; `toView` ignorerer feltet. */
+  /** WP-SECFIX13: jobbkontrakten, lest kun til `holdsRestrictedContent`; `toView` ignorerer feltet. */
   contract?: Pick<JobContract, "goal" | "allowed_memory_spaces" | "input"> | null;
 }
 
