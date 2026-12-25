@@ -381,6 +381,33 @@ describe("F: nonce og godkjenning kan ikke brukes etterpå", () => {
     expect((await admin.query("SELECT status FROM action_confirmations WHERE confirmation_id = ANY($1)", [[a.confirmation_id, b.confirmation_id]])).rows.map((r) => r.status)).toEqual(["expired", "expired"]);
   });
 
+  for (const scope of ["person", "tenant"] as const) {
+    it(`WP-MC7b (${scope}): et kort under behandling (tatt, ikke utført) utløper også og kan aldri gjenopplives; utført og utløpt kort røres ikke`, async () => {
+      const w = await world();
+      const store = new ConfirmationStore(app);
+      // en nøkkelløs enhet tilbakekalles ikke, så kun sveipet (ikke enhetskontrollen i gjenopprettingen) kan stoppe kortet
+      const who = { tenant_id: w.t1, person_id: OWNER, device_id: w.d.d3keyless };
+      const take = async (x: number): Promise<string> => {
+        const created = await store.requestPending({ tool_id: "tool-a", action: "act", parameters: { x } }, who, ["wpmc7b"]);
+        expect(await store.approveAndTake(who, created.confirmation_id)).not.toBeNull();
+        return created.confirmation_id;
+      };
+      const inFlight = await take(10);
+      const executed = await take(11);
+      await store.recordResult(who, executed, { ok: true });
+      const expired = await take(12);
+      await admin.query("UPDATE action_confirmations SET expires_at = now() - interval '1 second' WHERE confirmation_id = $1", [expired]);
+      const result = await service.revokeAllDevices(scope === "person" ? request(w) : tenantRequest(w));
+      expect(result.totals.confirmations_expired).toBe((scope === "person" ? 3 : 5) + 1);
+      const statusOf = async (id: string) => (await admin.query("SELECT status FROM action_confirmations WHERE confirmation_id = $1", [id])).rows[0].status as string;
+      expect([await statusOf(inFlight), await statusOf(executed), await statusOf(expired)]).toEqual(["expired", "consumed", "consumed"]);
+      expect(await store.restoreUnexecuted(who, inFlight)).toBe(false);
+      // et sveipet kort telles ikke på nytt, og et senere nei rører det ikke
+      expect((await service.revokeAllDevices(scope === "person" ? request(w) : tenantRequest(w))).totals.confirmations_expired).toBe(0);
+      expect(await store.decide(who, inFlight, "reject")).toBe(false);
+    });
+  }
+
   it("et signert klasse D-godkjenningsobjekt fra en tilbakekalt enhet er dødt (approverFor gir ingen godkjenner), og noncen er aldri forbrukt", async () => {
     const w = await world();
     const registry = new PgDeviceRegistry(app);

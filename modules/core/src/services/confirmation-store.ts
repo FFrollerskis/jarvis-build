@@ -147,6 +147,12 @@ export interface PendingConfirmation {
   created_at: string;
 }
 
+/**
+ * WP-MC7b: et kort «under behandling»: `approveAndTake` har tatt det (den ene setningen setter `decided_at` og `consumed_at`, så de er like), og det har ennå ikke et utfall (kallet kjøres nå, eller kortet settes tilbake).
+ * Eierens nei og alle stopp- og tilbakekallingssveip MÅ nå også disse: status bort fra `consumed` betyr at `restoreUnexecuted` aldri kan gjenopplive kortet. Kort forbrukt av utføreren (`checkAndConsume`) og utførte kort er historikk.
+ */
+export const CONFIRMATION_IN_FLIGHT_SQL = "status = 'consumed' AND executed_at IS NULL AND decided_at = consumed_at AND expires_at > now()";
+
 interface Row {
   confirmation_id: string;
   binding_hash: string;
@@ -435,18 +441,29 @@ export class ConfirmationStore {
         action: row.action,
         payload: { confirmation_id: row.confirmation_id, binding_hash: row.binding_hash, executes: true }
       });
-      await this.promptGuard?.outcomeOn(client, decider.tenant_id, row.confirmation_id, "approved");
+      // Prompt-utfallet settes IKKE her: først når kallet faktisk er kjørt (`recordResult`). Manglet det en signatur, gjenopprettes kortet, og et senere nei eller utløp skal fortsatt kjøle ned.
       return { confirmation_id: row.confirmation_id, tool_id: row.tool_id, action: row.action, parameters: row.parameters, taint_reasons: Array.isArray(row.taint_reasons) ? row.taint_reasons : [] };
     });
   }
 
-  /** D-382: resultatet av utførelsen lagres på bekreftelsen (sporbarhet; vises i chat/dashbord). */
-  async recordResult(decider: Pick<IdentityContext, "tenant_id">, confirmationId: string, result: JsonValue): Promise<void> {
+  /**
+   * D-382: resultatet av utførelsen lagres på bekreftelsen (sporbarhet; vises i chat/dashbord). WP-MC7b: prompt-utfallet «godkjent» settes HER; `ran: false` = kallet ble avslått uten å kjøre, og gir intet utfall.
+   * Et kort som ble avvist eller sveipet mens det ble utført, men likevel lyktes, står som `consumed` (historikken skal være sann).
+   */
+  async recordResult(decider: Pick<IdentityContext, "tenant_id">, confirmationId: string, result: JsonValue, options: { readonly ran?: boolean } = {}): Promise<void> {
     await withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
       await client.query(
-        `UPDATE action_confirmations SET result = $2, executed_at = now() WHERE confirmation_id = $1 AND tenant_id = $3`,
+        `UPDATE action_confirmations
+            SET result = $2, executed_at = now(), status = CASE WHEN ($2::jsonb ->> 'ok') = 'true' AND status IN ('rejected', 'expired') THEN 'consumed' ELSE status END
+          WHERE confirmation_id = $1 AND tenant_id = $3`,
         [confirmationId, JSON.stringify(result), decider.tenant_id]
       );
+    });
+    const guard = this.promptGuard;
+    if (guard === undefined || options.ran === false) return;
+    // Egen transaksjon: kallet ER kjørt og resultatet er lagret, så en ledger-feil må aldri ta det med seg. Uten «godkjent» kjøles agentstien heller ned fra utløpet (strengere, aldri løsere).
+    await withTenantTransaction(this.pool, decider.tenant_id, (client) => guard.outcomeOn(client, decider.tenant_id, confirmationId, "approved")).catch((err: unknown) => {
+      console.error(JSON.stringify({ msg: "confirmation_prompt_outcome_failed", error: err instanceof Error ? err.name : "non_error" }));
     });
   }
 
@@ -476,29 +493,34 @@ export class ConfirmationStore {
 
   /**
    * Eierens beslutning. KUN samme person som bekreftelsen gjelder (aldri en annen), kun mens den er pending og ikke utløpt.
+   * WP-MC7b: et NEI når også et kort under behandling (`CONFIRMATION_IN_FLIGHT_SQL`): det blir `rejected` og kan aldri gjenopplives. Svaret er da `"in_progress"`, fordi en allerede startet utførelse ikke kan angres.
    * Kalles utelukkende fra grant-autentisert rute - aldri fra modell/verktøy.
    */
   async decide(
     decider: Pick<IdentityContext, "tenant_id" | "person_id" | "device_id">,
     confirmationId: string,
     decision: "approve" | "reject"
-  ): Promise<boolean> {
+  ): Promise<boolean | "in_progress"> {
     return withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
+      // Ett UPDATE for begge tilfellene: et samtidig uttak eller en gjenoppretting kan aldri komme mellom to setninger. `consumed_at` er satt bare for et kort som var tatt.
       const updated = await client.query(
         `UPDATE action_confirmations
             SET status = $4, decided_at = now(), decided_by_person_id = $2, decided_via_device_id = $5
-          WHERE confirmation_id = $1 AND tenant_id = $3 AND person_id = $2 AND status = 'pending' AND expires_at > now()`,
+          WHERE confirmation_id = $1 AND tenant_id = $3 AND person_id = $2
+            AND ((status = 'pending' AND expires_at > now()) OR ($4 = 'rejected' AND ${CONFIRMATION_IN_FLIGHT_SQL}))
+        RETURNING consumed_at IS NOT NULL AS in_flight`,
         [confirmationId, decider.person_id, decider.tenant_id, decision === "approve" ? "approved" : "rejected", decider.device_id ?? null]
       );
       const ok = (updated.rowCount ?? 0) === 1;
+      const inFlight = (updated.rows[0] as { in_flight: boolean } | undefined)?.in_flight === true;
       if (ok) {
         await writeAudit(client, { tenant_id: decider.tenant_id, person_id: decider.person_id, ...(decider.device_id ? { device_id: decider.device_id } : {}) }, {
           type: `confirmation.${decision === "approve" ? "approved" : "rejected"}`,
-          payload: { confirmation_id: confirmationId }
+          payload: { confirmation_id: confirmationId, ...(inFlight ? { in_flight: true } : {}) }
         });
         await this.promptGuard?.outcomeOn(client, decider.tenant_id, confirmationId, decision === "approve" ? "approved" : "rejected");
       }
-      return ok;
+      return inFlight ? "in_progress" : ok;
     });
   }
 }

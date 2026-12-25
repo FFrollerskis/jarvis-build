@@ -1786,14 +1786,16 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const stored: JsonValue = result.ok
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
-      await deps.confirmations.recordResult(resolved.identity, id, stored);
+      // `ran: false`: manglet signaturen, ble ingenting kjørt (kortet kunne ikke settes tilbake, f.eks. avvist eller tilbakekalt i mellomtiden), så prompt-utfallet skal ikke bli «godkjent».
+      await deps.confirmations.recordResult(resolved.identity, id, stored, { ran: result.ok || result.approval_request === undefined });
       return json(res, result.ok ? 200 : 409, {
         ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored }
       });
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);
     if (!ok) return json(res, 404, { error: "not_pending", reason: "confirmation_not_pending_or_expired" });
-    return json(res, 200, { ok: true, data: { confirmation_id: id, decision } });
+    // WP-MC7b: nei-et kom mens en godkjenning var under behandling. Det er lagret (kortet kan aldri gjenopplives), men en allerede startet utførelse kan ikke angres.
+    return json(res, 200, { ok: true, data: { confirmation_id: id, decision, ...(ok === "in_progress" ? { approval_in_progress: true } : {}) } });
   }
 
   if (deps.executive && deps.confirmations && deps.owner && req.method === "POST" && url.pathname === "/finance/actions") {

@@ -378,7 +378,7 @@ describe("D: observe skriver bevis og nekter aldri", () => {
 });
 
 describe("E: utfallene i ledgeren", () => {
-  it("godkjent (decide), avvist (decide) og tatt (approveAndTake) får ÉN utfallsrad hver; et nytt forsøk på samme kort gir ingen ny rad", async () => {
+  it("godkjent (decide), avvist (decide) og utført (approveAndTake + recordResult) får ÉN utfallsrad hver; et nytt forsøk på samme kort gir ingen ny rad", async () => {
     const s = await scene("elevated");
     const a = await propose(s, callOf(1));
     const b = await propose(s, callOf(2));
@@ -389,6 +389,7 @@ describe("E: utfallene i ledgeren", () => {
     expect(await decideAs(s, b.confirmation_id, "reject")).toBe(true);
     const taken = await s.store.approveAndTake({ tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device }, c.confirmation_id);
     expect(taken?.confirmation_id).toBe(c.confirmation_id);
+    await s.store.recordResult({ tenant_id: s.org.tenant }, c.confirmation_id, { ok: true });
     const byCard = (await eventsOf(s.org.tenant)).filter((e) => e.kind !== "issued").map((e) => [e.confirmation_id, e.kind]);
     expect(byCard).toEqual(expect.arrayContaining([[a.confirmation_id, "approved"], [b.confirmation_id, "rejected"], [c.confirmation_id, "approved"]]));
     expect(byCard).toHaveLength(3);
@@ -414,6 +415,47 @@ describe("E: utfallene i ledgeren", () => {
       + JSON.stringify(await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.prompt_issued)) + JSON.stringify(s.sink.signals);
     expect(everything).not.toContain("dette-er-et-privat-notat");
     expect(everything).not.toContain("privat");
+  });
+});
+
+describe("E2: WP-MC7b - «godkjent» settes først når kallet faktisk kjøres, aldri ved uttaket", () => {
+  const take = async (s: Scene, n: number) => {
+    const out = await propose(s, callOf(n));
+    if (!out.ok) throw new Error("forventet ok");
+    const who = { tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device };
+    expect(await s.store.approveAndTake(who, out.confirmation_id)).not.toBeNull();
+    return { id: out.confirmation_id, who, expiresMs: Date.parse(out.expires_at) };
+  };
+  const outcomesOf = async (tenant: string): Promise<Array<[string | null, string]>> => (await eventsOf(tenant)).filter((e) => e.kind !== "issued").map((e) => [e.confirmation_id, e.kind]);
+
+  it("uttak uten utførelse (manglende signatur, gjenopprettet): ingen utfallsrad, så et senere nei registreres og kjøler ned agentstien", async () => {
+    const s = await scene("elevated");
+    const { id, who } = await take(s, 1);
+    expect(await outcomesOf(s.org.tenant)).toEqual([]);
+    expect(await s.store.restoreUnexecuted(who, id)).toBe(true);
+    expect(await decideAs(s, id, "reject")).toBe(true);
+    expect(await outcomesOf(s.org.tenant)).toEqual([[id, "rejected"]]);
+    s.clock.ms += sec(400);
+    expect(await propose(s, callOf(2))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+  });
+
+  it("gjenopprettet og ubesvart: nedkjølingen regnes fra utløpet (det ligger ingen «godkjent» igjen)", async () => {
+    const s = await scene("elevated");
+    const { id, who, expiresMs } = await take(s, 1);
+    expect(await s.store.restoreUnexecuted(who, id)).toBe(true);
+    s.clock.ms = expiresMs + sec(10);
+    expect(await propose(s, callOf(2))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+  });
+
+  it("`recordResult` setter «godkjent» når kallet er kjørt (også når det feilet), men ikke med `ran: false`", async () => {
+    const s = await scene("elevated");
+    const failed = await take(s, 1);
+    await s.store.recordResult(failed.who, failed.id, { ok: false, reason: "provider_error" });
+    const refused = await take(s, 2);
+    await s.store.recordResult(refused.who, refused.id, { ok: false, reason: "approval_required" }, { ran: false });
+    expect(await outcomesOf(s.org.tenant)).toEqual([[failed.id, "approved"]]);
+    const stored = (await admin.query("SELECT result, executed_at IS NOT NULL AS recorded FROM action_confirmations WHERE confirmation_id = $1", [refused.id])).rows[0];
+    expect(stored).toEqual({ result: { ok: false, reason: "approval_required" }, recorded: true });
   });
 });
 

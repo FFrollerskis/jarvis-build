@@ -16,6 +16,7 @@ const state = {
   taken: [] as string[],
   restored: [] as string[],
   recorded: [] as Array<{ id: string; result: unknown }>,
+  ran: [] as Array<boolean | undefined>,
   restoreWorks: true,
   authStrength: "signed"
 };
@@ -54,8 +55,8 @@ function makeDeps(ingress: boolean): ApiDeps {
         state.taken.splice(state.taken.indexOf(id), 1);
         return true;
       },
-      recordResult: async (_who: unknown, id: string, result: unknown) => { state.recorded.push({ id, result }); },
-      decide: async () => true
+      recordResult: async (_who: unknown, id: string, result: unknown, options?: { ran?: boolean }) => { state.recorded.push({ id, result }); state.ran.push(options?.ran); },
+      decide: async (_who: unknown, id: string) => (id === "conf-busy" ? "in_progress" : id !== "conf-gone")
     }
   } as unknown as ApiDeps;
 }
@@ -72,7 +73,7 @@ async function start(ingress: boolean): Promise<string> {
 
 beforeAll(async () => { on = await start(true); off = await start(false); });
 afterAll(async () => { for (const close of servers) await close(); });
-beforeEach(() => { state.calls.length = 0; state.taken.length = 0; state.restored.length = 0; state.recorded.length = 0; state.restoreWorks = true; state.authStrength = "signed"; });
+beforeEach(() => { state.calls.length = 0; state.taken.length = 0; state.restored.length = 0; state.recorded.length = 0; state.ran.length = 0; state.restoreWorks = true; state.authStrength = "signed"; });
 
 async function post(base: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "grant", ...body }) });
@@ -137,6 +138,21 @@ describe("/confirmations (inngangen på)", () => {
     expect(res.status).toBe(409);
     expect(res.body).toEqual({ ok: false, data: { confirmation_id: "conf-2", decision: "approve", executed: true, tool: "todoist.needs_approval", result: { ok: false, reason: "approval_required" } } });
     expect(state.recorded).toEqual([{ id: "conf-2", result: { ok: false, reason: "approval_required" } }]);
+    // ingenting ble kjørt: ledgeren får ikke «godkjent»
+    expect(state.ran).toEqual([false]);
+  });
+
+  it("et kall som faktisk kjøres (med eller uten suksess) lagres med `ran` sann, så utfallet settes", async () => {
+    await post(on, "/confirmations", approve("conf-plain"));
+    await post(on, "/confirmations", { ...approve("conf-3b"), approval: { ...SIGNED, signature: "annen" } });
+    expect(state.ran).toEqual([true, true]);
+  });
+
+  it("nei mens en godkjenning er under behandling sier det (200 med `approval_in_progress`); ellers er svaret som før, og et ukjent kort gir 404", async () => {
+    const reject = (id: string) => post(on, "/confirmations", { action: "decide", parameters: { confirmation_id: id, decision: "reject" } });
+    expect(await reject("conf-busy")).toEqual({ status: 200, body: { ok: true, data: { confirmation_id: "conf-busy", decision: "reject", approval_in_progress: true } } });
+    expect(await reject("conf-idle")).toEqual({ status: 200, body: { ok: true, data: { confirmation_id: "conf-idle", decision: "reject" } } });
+    expect((await reject("conf-gone")).status).toBe(404);
   });
 
   it("en ugyldig godkjenning forbruker som før (ingen gjenoppretting), og uten `approval_request`", async () => {

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ConfirmationStore, createPool, runMigrations, type CanonicalCall } from "@jarvis/core";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ConfirmationStore, createPool, runMigrations, type CanonicalCall, type PromptGuardPort } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
 /**
@@ -125,5 +125,95 @@ describe("restoreUnexecuted", () => {
     expect(await store.restoreUnexecuted(owner, creatorRevoked)).toBe(false);
     expect((await statusOf(deciderRevoked)).status).toBe("consumed");
     expect((await statusOf(creatorRevoked)).status).toBe("consumed");
+  });
+});
+
+describe("eierens nei mens kortet er under behandling", () => {
+  const rejectionsOf = async (id: string): Promise<unknown[]> => (await adminPool.query("SELECT payload FROM audit_events WHERE type = 'confirmation.rejected' AND payload->>'confirmation_id' = $1", [id])).rows.map((r) => r.payload);
+
+  it("nei på et tatt, uutført kort lagres («in_progress»): kortet blir aldri gjenopplivet og kan aldri tas igjen", async () => {
+    const id = await takenConfirmation();
+    expect(await store.decide(owner, id, "reject")).toBe("in_progress");
+    expect((await statusOf(id)).status).toBe("rejected");
+    expect(await rejectionsOf(id)).toEqual([{ confirmation_id: id, in_flight: true }]);
+    expect(await store.restoreUnexecuted(owner, id)).toBe(false);
+    expect(await store.approveAndTake(owner, id)).toBeNull();
+    expect((await store.listPending(owner)).map((c) => c.confirmation_id)).not.toContain(id);
+  });
+
+  it("nei og gjenoppretting samtidig: uansett rekkefølge ender kortet avvist", async () => {
+    for (let round = 0; round < 4; round += 1) {
+      const id = await takenConfirmation();
+      const restore = (): Promise<unknown> => store.restoreUnexecuted(owner, id);
+      const reject = (): Promise<unknown> => store.decide(owner, id, "reject");
+      await Promise.all(round % 2 === 0 ? [restore(), reject()] : [reject(), restore()]);
+      expect((await statusOf(id)).status, `runde ${round}`).toBe("rejected");
+    }
+  });
+
+  it("nei på et ventende kort er `true`; på et utført, utløpt, fremmed, allerede avvist eller utførerforbrukt kort `false`, og et `approve` rammer aldri et kort under behandling", async () => {
+    const pending = await store.requestPending(call(), owner, ["wpmc7b"]);
+    expect(await store.decide(owner, pending.confirmation_id, "reject")).toBe(true);
+    expect(await rejectionsOf(pending.confirmation_id)).toEqual([{ confirmation_id: pending.confirmation_id }]);
+    expect(await store.decide(owner, pending.confirmation_id, "reject")).toBe(false);
+
+    const executed = await takenConfirmation();
+    await store.recordResult(owner, executed, { ok: true });
+    expect(await store.decide(owner, executed, "reject")).toBe(false);
+
+    const expired = await takenConfirmation();
+    await adminPool.query("UPDATE action_confirmations SET expires_at = now() - interval '1 second' WHERE confirmation_id = $1", [expired]);
+    expect(await store.decide(owner, expired, "reject")).toBe(false);
+    const stalePending = await store.requestPending(call(), owner, ["wpmc7b"]);
+    await adminPool.query("UPDATE action_confirmations SET expires_at = now() - interval '1 second' WHERE confirmation_id = $1", [stalePending.confirmation_id]);
+    expect(await store.decide(owner, stalePending.confirmation_id, "reject")).toBe(false);
+
+    const foreign = await takenConfirmation();
+    expect(await store.decide({ ...owner, person_id: OTHER }, foreign, "reject")).toBe(false);
+    expect(await store.decide(owner, foreign, "approve")).toBe(false);
+    expect((await statusOf(foreign)).status).toBe("consumed");
+
+    const executorCall = call();
+    const byExecutor = await store.checkAndConsume(executorCall, owner, ["wpmc7b"]);
+    const bid = (byExecutor as { confirmation_id: string }).confirmation_id;
+    expect(await store.decide(owner, bid, "approve")).toBe(true);
+    expect((await store.checkAndConsume(executorCall, owner, ["wpmc7b"])).ok).toBe(true);
+    expect(await store.decide(owner, bid, "reject")).toBe(false);
+    expect((await statusOf(bid)).status).toBe("consumed");
+  });
+
+  it("en feil i prompt-ledgeren etter at kallet er kjørt tar aldri med seg utførelsesresultatet (logges kun med feilnavnet)", async () => {
+    const failing = new ConfirmationStore(appPool, undefined, { outcomeOn: async (client: pg.PoolClient) => { await client.query("SELECT 1 / 0"); } } as unknown as PromptGuardPort);
+    const id = await takenConfirmation();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await failing.recordResult(owner, id, { ok: true });
+      const logged = spy.mock.calls.flat().join(" ");
+      expect(logged).toContain("confirmation_prompt_outcome_failed");
+      expect(logged).not.toContain("division");
+      // uten vakt (flagget AV) er det ingenting å registrere og ingenting å logge
+      spy.mockClear();
+      await store.recordResult(owner, await takenConfirmation(), { ok: true });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statusOf(id)).toMatchObject({ status: "consumed", executed: true });
+  });
+
+  it("lyktes utførelsen likevel (etter nei eller et sveip), står kortet `consumed` med resultatet (historikken er sann); feilet den, står det `rejected`", async () => {
+    const swept = await takenConfirmation();
+    // det et stopp- eller tilbakekallingssveip skriver
+    await adminPool.query("UPDATE action_confirmations SET status = 'expired' WHERE confirmation_id = $1", [swept]);
+    await store.recordResult(owner, swept, { ok: true });
+    expect(await statusOf(swept)).toMatchObject({ status: "consumed", executed: true });
+    const succeeded = await takenConfirmation();
+    expect(await store.decide(owner, succeeded, "reject")).toBe("in_progress");
+    await store.recordResult(owner, succeeded, { ok: true, data: null });
+    expect(await statusOf(succeeded)).toMatchObject({ status: "consumed", executed: true });
+    const failed = await takenConfirmation();
+    expect(await store.decide(owner, failed, "reject")).toBe("in_progress");
+    await store.recordResult(owner, failed, { ok: false, reason: "provider_error" });
+    expect(await statusOf(failed)).toMatchObject({ status: "rejected", executed: true });
   });
 });
