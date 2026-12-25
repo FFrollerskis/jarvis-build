@@ -17,18 +17,18 @@ De tvetydige ordene fra D-450 (skatt, konto, penger, økonomi, operasjon, behand
 
 - byggord, kjente sammensetninger (jordfeil, typefeil, minnelekkasje, fuktskade, setningssprekk …) og råte, også med beskrivende ord foran;
 - funnord uten forledd (feil, problem, svakhet, mangel, lekkasje, sprekk) bare med artikkel, antall eller «elektrisk» foran;
-- «skade på» en gjenstand: bil, tak, hus, vegg, bygg, leilighet, telefon, skjerm, båt, disk, utstyr og rute, samt vindu, gulv, motor og grunnmur, men de fire siste bare i bestemt form («motor cortex» og «gulv og vegger i bekkenet» låses). Følger en nivåbetegnelse («disk L4-L5»), er det en virvelskive og setningen låses;
+- «skade på» en gjenstand: bil, tak, hus, vegg, bygg, leilighet, telefon, skjerm, båt, disk, utstyr og rute, samt vindu, gulv, motor og grunnmur, men de fire siste bare i bestemt form («motor cortex» og «gulv og vegger i bekkenet» låses). Følger en nivåbetegnelse, også i parentes («disk L4-L5», «disken (C5)»), er det en virvelskive og setningen låses;
 - «at …» bare når leddsetningen nevner en bygg- eller teknikkting, ingen kroppsdel eller funksjon står i nærheten og det ikke står en person rett etter «at» (jeg, eg, han, hun, vi, me, dei, barna, borna, ungene, ungane, sonen, mamma …, min, hans …; «de» regnes ikke, det er også en artikkel).
 
-De tre første punktene gjelder bare når funnet ikke er i/på/ved/etter … en kroppsdel, et organ, en funksjon eller et hjelpemiddel (bokmål og nynorsk, også etter «med å»): «skade på gulvet i underlivet», «en typefeil i DNA-et mitt», «asbestholdig puss i lungene» og «sopp i taket i munnen» låses.
+De tre første punktene gjelder bare når funnet ikke er i/på/ved/etter/utenfor/gjennom … en kroppsdel, et organ, en funksjon, en prøve eller et hjelpemiddel (bokmål og nynorsk, også etter «med å» og med en retning foran en ubestemt form): «skade på gulvet i underlivet», «en typefeil i DNA-et mitt», «asbestholdig puss i lungene» og «sopp i taket i munnen» låses.
 
 Nynorsk «ein» er ikke et forledd som fritar et funn: etter «ein» låses det, også når ordet bak er et byggord.
 
-Strengeste regel gir noen falske treff: «store mangler ved boligen», «alvorlige feil i koden», «skade på bilen på venstre side», «at vi har fukt i kjelleren» og byggfunn med «ein» foran låses, og det samme gjør «at …» uten en kjent bygg- eller teknikkting.
+Strengeste regel gir noen falske treff: «store mangler ved boligen», «alvorlige feil i koden», «skade på bilen på venstre side», «at vi har fukt i kjelleren» og byggfunn med «ein» foran låses, og det samme gjør «at …» uten en kjent bygg- eller teknikkting. Kroppsord og nivåbetegnelser brukt om teknikk, og ord med to betydninger, kan også låse, det samme kan betalingsfraser om programvare som ikke står på unntakslisten.
 
 Kjente grenser (beskrevet som kategorier, uten eksempler, fordi repoet er offentlig):
 
-- **Funnunntaket er en svarteliste.** Det som ikke står på listene, kan bli regnet som et bygg- eller teknikkfunn: andre kroppsdeler (blant annet sener, leddbånd og brusk), andre preposisjoner og stedsuttrykk, andre verb etter «med å», andre betegnelser på personer i «at …», og fagkoder eller nivåbetegnelser utenom disk-tilfellene over.
+- **Funnunntaket er en svarteliste.** Det som ikke står på listene, kan bli regnet som et bygg- eller teknikkfunn. Listene dekker fortsatt ikke: prøver og undersøkelser utover de oppførte; rus, psyke og seksuell funksjon utover de oppførte ordene; sammensatte og ubestemte kroppsord; andre preposisjoner og stedsuttrykk; andre verb etter «med å»; andre betegnelser på personer i «at …»; og andre fagkoder enn de oppførte nivåbetegnelsene.
 - **Bilder og faste uttrykk.** Uttrykk om noe kjedelig eller om at noe ikke er viktig fjernes før helsemønstrene prøves. Et ekte utsagn i samme setning, eller en formulering som likner uttrykket, kan dermed forbli ulåst.
 - **Gjeld og betaling.** Et beløp uten enhet etter et henvisningsord leses som en henvisning. Et betalingsutsagn rett foran et programvareord på samme linje leses som programvare. «Dårlig råd fra» et ord som begynner som en kjent kilde leses som råd fra andre. Etterslep formulert på andre måter enn de oppførte fanges ikke.
 
