@@ -28,6 +28,8 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { PROVIDER_VERIFICATION_COLUMNS, parseProviderRowsForEvaluation } from "../connections/store.ts";
+import { orgFactsDbLimits, timeboxedPool } from "../org-runtime/timebox.ts";
+import { AI_EGRESS_GATE_TIMEOUT_MS } from "./gate.ts";
 import { containsSecret } from "../services/secret-scan.ts";
 import { writeAudit } from "../services/audit-writer.ts";
 
@@ -168,8 +170,15 @@ export async function readAiEgressFacts(client: pg.PoolClient, query: { readonly
   };
 }
 
+/**
+ * Portens lesing. Serveren avbryter låsventing og lange setninger (`lock_timeout`/`statement_timeout`, samme innpakning som `org-runtime`), så en tabellås aldri holder tilkoblinger etter at porten har gitt opp.
+ */
 export class PgAiEgressReader {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.pool = timeboxedPool(pool, orgFactsDbLimits(AI_EGRESS_GATE_TIMEOUT_MS));
+  }
 
   async facts(query: { readonly tenant_id: string; readonly provider_id: string; readonly service: AiEgressService }): Promise<AiEgressFacts> {
     return withTenantTransaction(this.pool, query.tenant_id, (client) => readAiEgressFacts(client, query));

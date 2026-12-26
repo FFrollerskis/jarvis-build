@@ -2,8 +2,8 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AiEgressCheck } from "@jarvis/contracts";
 import {
-  AiEgressGate, AiEgressStoreError, PgAiEgressAuditSink, PgAiEgressReader, appendOrgModelPolicy, listAiProviderRegistry, listOrgModelPolicies, listSubprocessors, publishRegistryVersion, publishSubprocessorVersion,
-  withTenantTransaction
+  AI_EGRESS_AUDIT_WAIT_MS, AI_EGRESS_GATE_TIMEOUT_MS, AiEgressGate, AiEgressStoreError, PgAiEgressAuditSink, PgAiEgressReader, appendOrgModelPolicy, listAiProviderRegistry, listOrgModelPolicies, listSubprocessors, publishRegistryVersion,
+  publishSubprocessorVersion, withTenantTransaction
 } from "../src/index.ts";
 import { ConnectionsKit } from "./support/connections-db.ts";
 
@@ -381,5 +381,50 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect((await g.authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" })).block).toBe(true);
     expect(log.at(-1)).toBe("[jarvis] ai_egress_audit_failed surface=model_gateway provider=hermes");
     expect(log.join(" ")).not.toContain("boom");
+    const thrower = new AiEgressGate({ mode: "enforce", reader: reader(), audit: { record: () => { throw new Error("boom"); } }, log: (l) => void log.push(l) });
+    expect((await thrower.authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" })).block).toBe(true);
   });
+});
+
+describe("D: porten holder aldri noen ventende lenge", () => {
+  const timed = async <T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> => {
+    const started = Date.now();
+    const value = await work();
+    return { value, ms: Date.now() - started };
+  };
+  const never = (): Promise<never> => new Promise<never>(() => undefined);
+
+  it("standardfristene: enforce høyst 2 s til sammen (fakta + revisjon), observe høyst 250 ms for hver - også når verken lesing eller skriving svarer", async () => {
+    expect(AI_EGRESS_GATE_TIMEOUT_MS + AI_EGRESS_AUDIT_WAIT_MS).toBeLessThanOrEqual(2_000);
+    const hung = (mode: "observe" | "enforce") => new AiEgressGate({ mode, reader: { facts: never }, audit: { record: never }, log: () => undefined });
+    const enforce = await timed(() => hung("enforce").authorize(llm(A, "openai"), { tenant_id: A }, { surface: "model_gateway" }));
+    expect(enforce.value).toMatchObject({ block: true, reason: "egress_unavailable" });
+    expect(enforce.ms).toBeGreaterThanOrEqual(1_400);
+    expect(enforce.ms).toBeLessThan(2_800);
+    const observe = await timed(() => hung("observe").authorize(llm(A, "openai"), { tenant_id: A }, { surface: "model_gateway" }));
+    expect(observe.value.block).toBe(false);
+    expect(observe.ms).toBeLessThan(1_000);
+  }, 30_000);
+
+  it("tabellås i databasen: enforce nekter eksterne innen fristen, observe merkes knapt, og serveren avbryter den ventende lesingen (ingen tilkobling holdes)", async () => {
+    const t = await freshTenant();
+    const holder = await kit.db.admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE model_provider_registry IN ACCESS EXCLUSIVE MODE");
+      const observed = await timed(() => gate("observe").authorize(llm(t, "openai"), { tenant_id: t }, { surface: "model_gateway" }));
+      expect(observed.value.block).toBe(false);
+      expect(observed.ms).toBeLessThan(1_000);
+      const denied = await timed(() => gate("enforce").authorize(llm(t, "openai"), { tenant_id: t }, { surface: "model_gateway" }));
+      expect(denied.value).toMatchObject({ block: true, reason: "egress_unavailable" });
+      expect(denied.ms).toBeLessThan(2_800);
+      // Lås-/setningsgrensen (lock_timeout 750 ms) har avbrutt lesingene: ingen økt står og venter på låsen.
+      await new Promise((r) => setTimeout(r, 1_000));
+      const waiting = await kit.db.admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+      expect(waiting.rows[0]?.n).toBe(0);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+  }, 60_000);
 });

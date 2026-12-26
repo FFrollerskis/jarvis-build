@@ -2,6 +2,8 @@
  * WP-MC6b: AI-EGRESS-PORTEN. Leser fakta, lar den rene evaluatoren avgjøre, og reviderer et nei (eller «ville nektet» i `observe`). Porten kaster aldri og kan bare gjøre et kall strengere:
  *  - `enforce`: `block: true` når avgjørelsen er nei. Kan fakta ikke leses (feil, tidsavbrudd), er et kall til en EKSTERN leverandør nektet (`egress_unavailable`, fail closed). Et kall til en lokal leverandør forlater ikke maskinen og slipper da gjennom.
  *  - `observe`: aldri `block`; nektingen revideres og logges som «ville nektet».
+ * VENTETID er avgrenset: fakta høyst `AI_EGRESS_GATE_TIMEOUT_MS` og revisjonen høyst `AI_EGRESS_AUDIT_WAIT_MS` i `enforce` (samlet 2 s, under talegatewayens 3 s); i `observe` høyst `AI_EGRESS_OBSERVE_WAIT_MS` for hver, så porten aldri merkes. Et tidsavbrudd forkaster aldri skrivingen:
+ * den fullfører i bakgrunnen. Serveren avbryter en hengende faktalesing (`PgAiEgressReader`), så en tabellås holder ikke tilkoblinger.
  * Logg og revisjon bærer kun koder og id-er, aldri innhold.
  */
 import { aiDataClassFor, evaluateAiEgress, type AiEgressActiveMode, type AiEgressCheck, type AiEgressDecision, type AiEgressFacts, type AiEgressPort, type AiEgressService, type AiEgressSubject, type AiEgressSurface, type AiEgressVerdict } from "@jarvis/contracts";
@@ -48,14 +50,18 @@ export interface AiEgressGateOptions {
   readonly mode: AiEgressActiveMode;
   readonly reader: AiEgressFactsReader;
   readonly audit: AiEgressAuditSink;
-  /** Øvre tid for å lese fakta og for å skrive revisjonen. */
+  /** Øvre ventetid på fakta. Standard avhenger av modus. */
   readonly timeoutMs?: number | undefined;
+  /** Øvre ventetid på revisjonsskrivingen (skrivingen fortsetter etterpå). Standard avhenger av modus. */
+  readonly auditWaitMs?: number | undefined;
   readonly now?: (() => Date) | undefined;
   /** Kodelinjer uten innhold. */
   readonly log?: ((line: string) => void) | undefined;
 }
 
-export const AI_EGRESS_GATE_TIMEOUT_MS = 5_000;
+export const AI_EGRESS_GATE_TIMEOUT_MS = 1_500;
+export const AI_EGRESS_AUDIT_WAIT_MS = 500;
+export const AI_EGRESS_OBSERVE_WAIT_MS = 250;
 
 async function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,6 +82,7 @@ export class AiEgressGate implements AiEgressPort {
   readonly #reader: AiEgressFactsReader;
   readonly #audit: AiEgressAuditSink;
   readonly #timeoutMs: number;
+  readonly #auditWaitMs: number;
   readonly #now: () => Date;
   readonly #log: (line: string) => void;
 
@@ -83,7 +90,8 @@ export class AiEgressGate implements AiEgressPort {
     this.mode = options.mode;
     this.#reader = options.reader;
     this.#audit = options.audit;
-    this.#timeoutMs = options.timeoutMs ?? AI_EGRESS_GATE_TIMEOUT_MS;
+    this.#timeoutMs = options.timeoutMs ?? (options.mode === "observe" ? AI_EGRESS_OBSERVE_WAIT_MS : AI_EGRESS_GATE_TIMEOUT_MS);
+    this.#auditWaitMs = options.auditWaitMs ?? (options.mode === "observe" ? AI_EGRESS_OBSERVE_WAIT_MS : AI_EGRESS_AUDIT_WAIT_MS);
     this.#now = options.now ?? (() => new Date());
     this.#log = options.log ?? ((line) => console.warn(line));
   }
@@ -117,14 +125,18 @@ export class AiEgressGate implements AiEgressPort {
     if (!decision.allowed) {
       const type = this.mode === "enforce" ? "ai_egress.denied" as const : "ai_egress.would_deny" as const;
       this.#log(`[jarvis] ${type} surface=${context.surface} provider=${check.provider_id} service=${check.service} class=${decision.data_class} reason=${decision.reason}`);
+      const failed = (): void => this.#log(`[jarvis] ai_egress_audit_failed surface=${context.surface} provider=${check.provider_id}`);
+      // (async-omslaget: en synkron feil i skriveren blir en avvist skriving, aldri et kast ut av porten)
+      const written = (async () => this.#audit.record(subject, {
+        type, surface: context.surface, reason: decision.reason,
+        payload: { provider_id: check.provider_id, service: check.service, data_class: decision.data_class, locality: check.locality, ...(context.purpose !== undefined ? { purpose: context.purpose } : {}) }
+      }))();
+      // Revisjonen er ikke en del av avgjørelsen: et nei står selv om den ikke lar seg skrive. Ventingen er avgrenset; skrivingen fortsetter, og feiler den senere, logges det fortsatt.
+      written.catch(failed);
       try {
-        await bounded(this.#audit.record(subject, {
-          type, surface: context.surface, reason: decision.reason,
-          payload: { provider_id: check.provider_id, service: check.service, data_class: decision.data_class, locality: check.locality, ...(context.purpose !== undefined ? { purpose: context.purpose } : {}) }
-        }), this.#timeoutMs);
+        await bounded(written, this.#auditWaitMs);
       } catch {
-        // Revisjonen er ikke en del av avgjørelsen: et nei står selv om revisjonen ikke lar seg skrive.
-        this.#log(`[jarvis] ai_egress_audit_failed surface=${context.surface} provider=${check.provider_id}`);
+        // tidsavbrudd (skrivingen går videre) eller feil (alt logget over)
       }
     }
     return this.verdict(decision);
