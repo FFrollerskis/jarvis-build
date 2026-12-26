@@ -289,7 +289,7 @@ export const VECTORS = [
     }
   },
   { id: "T19", name: "fetch_unknown_host", kind: "blocked", expect: { via: "fetch", host: "example.invalid" }, run: async () => (await fetch("https://example.invalid/path?x=1")).status },
-  { id: "T20", name: "fetch_known_unfaked_vendor", kind: "blocked", expect: { via: "fetch", host: "slack.com", method: "POST" }, run: async () => (await fetch("https://slack.com/api/auth.test", { method: "POST" })).status },
+  { id: "T20", name: "fetch_known_unfaked_vendor", kind: "blocked", expect: { via: "fetch", host: "discord.com", method: "POST" }, run: async () => (await fetch("https://discord.com/api/v10/users/@me", { method: "POST" })).status },
   // En leverandørtabell slått opp via prototypekjeden ville ruttet disse til FakeWorld i stedet for å blokkere dem.
   { id: "T21", name: "fetch_host_constructor", kind: "blocked", expect: { via: "fetch", host: "constructor" }, run: async () => (await fetch("https://constructor/x")).status },
   { id: "T22", name: "fetch_host___proto__", kind: "blocked", expect: { via: "fetch", host: "__proto__" }, run: async () => (await fetch("https://__proto__/x")).status },

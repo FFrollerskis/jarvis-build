@@ -8,6 +8,7 @@
  * SYS1a fakes: `model` (OpenAI-kompatibel `/v1/chat/completions`: OpenAI, Kimi, Hermes + lokale URL-er rett mot FakeWorld) og `telegram` (Bot API).
  * SYS2a fakes: `google` (token-utveksling, Gmail- og Calendar-lesing) og `github` (REST-lesing: repo-metadata, pull requests, issues).
  * WP-MC7b: `stripe` (kun refusjonsveien).
+ * WP-SYS5: `slack` og `twilio` (kun comms-adapternes sendevei).
  * Resten er planlagt for SYS1b og senere (se docs/runbooks/SYSTEM_FLOWS.md, «Begrensninger»).
  */
 export interface KnownHost {
@@ -29,9 +30,9 @@ export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
   "generativelanguage.googleapis.com": todo("GeminiAdapter/GemmaHostedAdapter :generateContent (SYS1b)"),
   // Meldinger og varsler (modules/tool-gateway live-transports, modules/comms)
   "api.telegram.org": { vendor: "telegram", source: "TelegramTransport + Telegram-poller" },
-  "slack.com": todo("SlackTransport, comms reads"),
+  "slack.com": { vendor: "slack", source: "comms SlackAdapter (send, slett, history/replies); SlackTransport (notify) bruker samme chat.postMessage" },
   "discord.com": todo("comms adapters"),
-  "api.twilio.com": todo("comms/sms"),
+  "api.twilio.com": { vendor: "twilio", source: "comms TwilioSmsAdapter (Messages.json); resten er ikke modellert" },
   "api.telnyx.com": todo("comms/sms"),
   "graph.facebook.com": todo("WhatsApp/Meta Graph"),
   "graph.microsoft.com": todo("Microsoft Graph"),
