@@ -1,4 +1,4 @@
-// Gjenanvender slettinger i en database gjenopprettet UTENFOR BackupService (pg_dump). Kjøres FØR appen startes mot basen (docs/DATA_ERASURE.md §8). Exit 0 = gjennomført og registrert i revisjonsloggen;
+// Gjenanvender slettinger i en database gjenopprettet UTENFOR BackupService (fra en databasedump). Kjøres FØR appen startes mot basen (docs/DATA_ERASURE.md §8). Exit 0 = gjennomført og registrert i revisjonsloggen;
 // alt annet = gjenopprettingen er IKKE fullført og ingenting er endret.
 //
 //   node --experimental-transform-types modules/watchdog/scripts/reapply-erasures.ts --ledger-db <database> | --ledger-backup <mappe> | --no-newer-ledger

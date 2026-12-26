@@ -184,7 +184,7 @@ export async function applyErasureLedger(client: pg.PoolClient, ledger: ErasureL
   return { ledger: ledger.kind, erasures_reapplied: pending.length, rows_removed: rowsRemoved, knowledge_documents_removed: knowledge.removed };
 }
 
-/** For en database som er gjenopprettet utenfor `BackupService` (pg_dump): samme gjenanvendelse i en egen transaksjon. Kaster (og endrer ingenting) hvis noe feiler. */
+/** For en database som er gjenopprettet utenfor `BackupService` (fra en databasedump): samme gjenanvendelse i en egen transaksjon. Kaster (og endrer ingenting) hvis noe feiler. */
 export async function reapplyErasuresToRestoredDatabase(targetPool: pg.Pool, source: ErasureLedgerSource | undefined): Promise<ErasureReapplyReport> {
   const ledger = await readErasureLedger(source);
   const client = await targetPool.connect();
