@@ -5,7 +5,7 @@ import { orTsQuery, queryTerms, withMemoryTransaction, type EmbeddingProvider } 
 import type { KnowledgeSourceKind } from "@jarvis/tool-gateway";
 import { documentsMentioning, loadEntitiesForDocuments, mentionTargets } from "./entity-graph.ts";
 import { extractSnippet, neutralizeUntrustedText, sourceKindOf, sourceTypeOf, truncateText, TITLE_MAX_CHARS, URI_MAX_CHARS, type KnowledgeHit } from "./knowledge-hits.ts";
-import { classifyKnowledgeSensitivity, knowledgeIsProtected, parseKnowledgeSensitivity, parseKnowledgeTrustLevel } from "./sensitivity.ts";
+import { classifyKnowledgeSensitivity, knowledgeDocumentIsProtected, knowledgeIsProtected, parseKnowledgeSensitivity, parseKnowledgeTrustLevel } from "./sensitivity.ts";
 
 /** UA-2 P0 §6: hvert retrieval-resultat kan spores tilbake til original kilde - aldri modellgenerert. */
 export interface KnowledgeProvenance {
@@ -50,6 +50,10 @@ export interface KnowledgeHitSearchOptions {
 /** Hvor mange kandidater hver gren (fulltekst/vektor) henter før fusjonen. */
 const CANDIDATE_LIMIT = 60;
 const MAX_HITS = 10;
+/** WP-SECFIX19: utenfor eierens kanaler leses så mange ganger flere kandidater per gren FØR beskyttede tas ut (bundet; flere skjulte treff enn dette kan fortsatt fortrenge åpne, runbook WPSECFIX5 §4d). */
+const RESTRICTED_CANDIDATE_FACTOR = 10;
+/** WP-SECFIX19: hvor mange dokumenter som leses med innhold om gangen når beskyttelsen avgjøres. */
+const OPENNESS_BATCH = 50;
 
 /**
  * UA-2 P0 §8: FTS + vector hybrid retrieval (graph-retrieval er IKKE bygget -
@@ -89,6 +93,9 @@ export class KnowledgeRetriever {
     const queryVector = await this.embeddings.embed(options.query);
     // WP-MC8b (DA2): kandidatene valideres mot forespurt tenant + autoriserte rom FØR fusjon og begrensning (fremmede rader kan aldri ta plassen til egne eller telles med).
     const scope: RetrievalScope = { entry: "knowledge:KnowledgeRetriever.search", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
+    // WP-SECFIX19: utenfor eierens kanaler leses flere kandidater per gren, så beskyttede (som tas ut under) ikke fortrenger de åpne. Eierens kanaler har uendrede spørringer.
+    const restricted = !channelShowsProtectedData(identity.channel);
+    const candidateLimit = restricted ? CANDIDATE_LIMIT * RESTRICTED_CANDIDATE_FACTOR : CANDIDATE_LIMIT;
 
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const fts = await client.query(
@@ -97,7 +104,7 @@ export class KnowledgeRetriever {
                 ts_rank(fts, plainto_tsquery('norwegian', $1)) AS fts_rank
          FROM knowledge_documents
          WHERE deleted = false AND fts @@ plainto_tsquery('norwegian', $1)
-         ORDER BY fts_rank DESC LIMIT 60`,
+         ORDER BY fts_rank DESC${restricted ? ", knowledge_document_id" : ""} LIMIT ${candidateLimit}`,
         [options.query]
       );
 
@@ -111,7 +118,7 @@ export class KnowledgeRetriever {
          FROM knowledge_embeddings e
          JOIN knowledge_documents d ON d.knowledge_document_id = e.knowledge_document_id
          WHERE d.deleted = false AND e.model = $2 AND e.dim = $3${pgv ? " AND e.vec IS NOT NULL" : ""} AND ${simExpr} >= 0.4
-         ORDER BY sim DESC LIMIT 60`,
+         ORDER BY sim DESC${restricted ? ", d.knowledge_document_id" : ""} LIMIT ${candidateLimit}`,
         // D-396 (JARVIS-031): kun vektorer fra SAMME embedding-modell/dimensjon som spørringen - to ulike modeller har ikke sammenlignbare rom
         // (cosine mellom dem er meningsløst og, med pgvector, en dimensjonsfeil). Dokumenter embeddet med en annen modell finnes fortsatt via FTS.
         [vecArg, this.embeddings.model, this.embeddings.dim]
@@ -147,6 +154,12 @@ export class KnowledgeRetriever {
       for (const row of this.guard.admit(fts.rows as Array<Record<string, unknown>>, scope)) upsert(row, "fts");
       for (const row of this.guard.admit(vec.rows as Array<Record<string, unknown>>, scope)) upsert(row, "vec");
 
+      // WP-SECFIX19: utenfor eierens kanaler aldri beskyttede dokumenter, og de tas ut FØR normaliseringen (ellers flytter de poengene til de åpne).
+      if (restricted) {
+        for (const [id, entry] of byId) {
+          if (knowledgeDocumentIsProtected({ space: entry.space, stored: entry.stored, title: entry.title, content: entry.content, uri: entry.provenance.canonical_uri })) byId.delete(id);
+        }
+      }
       const maxFts = Math.max(0.001, ...[...byId.values()].map((e) => e.fts_rank));
       for (const entry of byId.values()) {
         // Enkel fusion: 0.5 FTS + 0.5 vektor (§8 - "ryddig hybrid ranking",
@@ -154,12 +167,7 @@ export class KnowledgeRetriever {
         // provenance for klienten å selv vurdere, §6).
         entry.score = 0.5 * (entry.fts_rank / maxFts) + 0.5 * entry.sim;
       }
-      // WP-SECFIX19: utenfor eierens kanaler aldri beskyttede dokumenter (og de tar ikke plass fra de åpne).
-      const restricted = !channelShowsProtectedData(identity.channel);
-      const hiddenHere = (e: { space: string; stored: unknown; title: string; content: string; provenance: KnowledgeProvenance }): boolean =>
-        restricted && knowledgeIsProtected(e.space, parseKnowledgeSensitivity(e.stored) ?? "sensitive", [e.title, e.content, e.provenance.canonical_uri]);
       return [...byId.values()]
-        .filter((e) => !hiddenHere(e))
         .sort((a, b) => b.score - a.score)
         .slice(0, limit)
         .map((entry) => ({
@@ -192,6 +200,10 @@ export class KnowledgeRetriever {
     // WP-MC8b (DA2): kandidater (fulltekst/vektor/entitetsfilter) og detaljradene valideres mot forespurt tenant + autoriserte rom FØR rangering, begrensning og retur.
     const scope: RetrievalScope = { entry: "knowledge:KnowledgeRetriever.searchHits", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
 
+    // WP-SECFIX19: utenfor eierens kanaler leses flere kandidater, og lik rang ordnes på id, så de åpne treffene ikke avhenger av hvilke skjulte som finnes. Eierens kanaler har uendrede spørringer.
+    const restricted = !channelShowsProtectedData(identity.channel);
+    const candidateLimit = restricted ? CANDIDATE_LIMIT * RESTRICTED_CANDIDATE_FACTOR : CANDIDATE_LIMIT;
+
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const scores = new Map<string, { fts: number; sim: number }>();
 
@@ -209,7 +221,6 @@ export class KnowledgeRetriever {
         mentionIds = [...allowedIds];
         if (mentionIds.length === 0) return [];
         mentionCounts = new Map(linked.filter((d) => allowedIds.has(d.knowledge_document_id)).map((d) => [d.knowledge_document_id, d.mention_count]));
-        for (const id of mentionIds) scores.set(id, { fts: 0, sim: 0 });
       }
 
       // Felles tilleggsfiltre (kildetype og entitetsfilter) med løpende parameternummer etter de faste parameterne.
@@ -227,20 +238,17 @@ export class KnowledgeRetriever {
         return { sql, params };
       };
 
+      let ftsRows: Array<{ knowledge_document_id: string; fts_rank: number | string }> = [];
       if (tsQuery !== "") {
         const f = filters("source_type", "knowledge_document_id", 2);
         const fts = await client.query(
           `SELECT knowledge_document_id, tenant_id, memory_space_id, ts_rank_cd(fts, to_tsquery('norwegian', $1)) AS fts_rank
              FROM knowledge_documents
             WHERE deleted = false AND fts @@ to_tsquery('norwegian', $1)${f.sql}
-            ORDER BY fts_rank DESC LIMIT ${CANDIDATE_LIMIT}`,
+            ORDER BY fts_rank DESC${restricted ? ", knowledge_document_id" : ""} LIMIT ${candidateLimit}`,
           [tsQuery, ...f.params]
         );
-        for (const row of this.guard.admit(fts.rows as Array<{ knowledge_document_id: string; fts_rank: number | string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#fts" })) {
-          const entry = scores.get(row.knowledge_document_id) ?? { fts: 0, sim: 0 };
-          entry.fts = Number(row.fts_rank);
-          scores.set(row.knowledge_document_id, entry);
-        }
+        ftsRows = this.guard.admit(fts.rows as typeof ftsRows, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#fts" });
       }
 
       const pgv = await this.usesPgVector(client);
@@ -252,11 +260,25 @@ export class KnowledgeRetriever {
            FROM knowledge_embeddings e
            JOIN knowledge_documents d ON d.knowledge_document_id = e.knowledge_document_id
           WHERE d.deleted = false AND e.model = $2 AND e.dim = $3${pgv ? " AND e.vec IS NOT NULL" : ""} AND ${simExpr} >= 0.4${vf.sql}
-          ORDER BY sim DESC LIMIT ${CANDIDATE_LIMIT}`,
+          ORDER BY sim DESC${restricted ? ", d.knowledge_document_id" : ""} LIMIT ${candidateLimit}`,
         // D-396 (JARVIS-031): kun vektorer fra SAMME embedding-modell/dimensjon som spørringen.
         [vecArg, this.embeddings.model, this.embeddings.dim, ...vf.params]
       );
-      for (const row of this.guard.admit(vec.rows as Array<{ knowledge_document_id: string; sim: number | string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#vector" })) {
+      let vecRows = this.guard.admit(vec.rows as Array<{ knowledge_document_id: string; sim: number | string }>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#vector" });
+      if (restricted) {
+        // Beskyttede dokumenter tas ut av hver gren FØR normalisering og grenser: ellers flytter de `maxFts` og plassene, og poengene (som modellen ser) røper at noe skjult traff.
+        const open = await this.openDocumentIds(client, scope, [...new Set([...(mentionIds ?? []), ...ftsRows.map((r) => r.knowledge_document_id), ...vecRows.map((r) => r.knowledge_document_id)])]);
+        mentionIds = mentionIds?.filter((id) => open.has(id));
+        ftsRows = ftsRows.filter((r) => open.has(r.knowledge_document_id)).slice(0, CANDIDATE_LIMIT);
+        vecRows = vecRows.filter((r) => open.has(r.knowledge_document_id)).slice(0, CANDIDATE_LIMIT);
+      }
+      for (const id of mentionIds ?? []) scores.set(id, { fts: 0, sim: 0 });
+      for (const row of ftsRows) {
+        const entry = scores.get(row.knowledge_document_id) ?? { fts: 0, sim: 0 };
+        entry.fts = Number(row.fts_rank);
+        scores.set(row.knowledge_document_id, entry);
+      }
+      for (const row of vecRows) {
         const entry = scores.get(row.knowledge_document_id) ?? { fts: 0, sim: 0 };
         entry.sim = Number(row.sim);
         scores.set(row.knowledge_document_id, entry);
@@ -264,29 +286,25 @@ export class KnowledgeRetriever {
       if (scores.size === 0) return [];
 
       const maxFts = Math.max(0.001, ...[...scores.values()].map((e) => e.fts));
-      const ordered = [...scores.entries()]
+      const ranked = [...scores.entries()]
         .map(([id, e]) => ({ id, score: 0.5 * (e.fts / maxFts) + 0.5 * e.sim }))
-        .sort((a, b) => b.score - a.score || (mentionCounts?.get(b.id) ?? 0) - (mentionCounts?.get(a.id) ?? 0) || a.id.localeCompare(b.id));
+        .sort((a, b) => b.score - a.score || (mentionCounts?.get(b.id) ?? 0) - (mentionCounts?.get(a.id) ?? 0) || a.id.localeCompare(b.id))
+        .slice(0, limit);
 
-      // WP-SECFIX19: utenfor eierens kanaler holdes beskyttede treff unna FØR begrensningen, så de ikke tar plassen fra de åpne; detaljene leses da i bolker til nok åpne treff er funnet. Eierens kanaler leser kun den første bolken.
-      const restricted = !channelShowsProtectedData(identity.channel);
+      const details = await client.query(
+        `SELECT knowledge_document_id, tenant_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
+           FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])`,
+        [ranked.map((r) => r.id)]
+      );
+      const byId = new Map(this.guard.admit(details.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#details" }).map((row) => [row["knowledge_document_id"] as string, row]));
       const hits: KnowledgeHit[] = [];
-      for (let start = 0; start < ordered.length && hits.length < limit; start += limit) {
-        const batch = ordered.slice(start, start + limit);
-        const details = await client.query(
-          `SELECT knowledge_document_id, tenant_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
-             FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])`,
-          [batch.map((r) => r.id)]
-        );
-        const byId = new Map(this.guard.admit(details.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#details" }).map((row) => [row["knowledge_document_id"] as string, row]));
-        for (const { id, score } of batch) {
-          const row = byId.get(id);
-          if (!row || hits.length === limit) continue;
-          const hit = this.toHit(row, score, terms);
-          if (restricted && knowledgeIsProtected(hit.memory_space, hit.sensitivity, [hit.uri])) continue;
-          hits.push(hit);
-        }
-        if (!restricted) break;
+      for (const { id, score } of ranked) {
+        const row = byId.get(id);
+        if (!row) continue;
+        const hit = this.toHit(row, score, terms);
+        // Utenfor eierens kanaler sjekkes også det som faktisk leveres: et dokument endret mellom de to lesingene slipper ikke gjennom.
+        if (restricted && knowledgeIsProtected(hit.memory_space, hit.sensitivity, [hit.uri])) continue;
+        hits.push(hit);
       }
       // Entitetsgrafen: hvilke entiteter hvert treff nevner (tom når grafen er av/ikke bygget for dokumentet).
       const entities = await loadEntitiesForDocuments(client, identity.tenant_id, options.spaces, hits.map((h) => h.document_id), this.guard);
@@ -298,6 +316,21 @@ export class KnowledgeRetriever {
       }
       return hits;
     });
+  }
+
+  /** WP-SECFIX19: hvilke kandidater som kan vises utenfor eierens kanaler (leses i bolker, så innholdet til mange dokumenter ikke holdes samtidig). En kandidat som ikke leses, regnes som beskyttet. */
+  private async openDocumentIds(client: pg.PoolClient, scope: RetrievalScope, ids: readonly string[]): Promise<Set<string>> {
+    const open = new Set<string>();
+    for (let start = 0; start < ids.length; start += OPENNESS_BATCH) {
+      const result = await client.query(
+        "SELECT knowledge_document_id, tenant_id, memory_space_id, title, content, canonical_uri, sensitivity FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])",
+        [ids.slice(start, start + OPENNESS_BATCH)]
+      );
+      for (const row of this.guard.admit(result.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#open" })) {
+        if (!knowledgeDocumentIsProtected({ space: String(row["memory_space_id"]), stored: row["sensitivity"], title: row["title"], content: row["content"], uri: row["canonical_uri"] })) open.add(String(row["knowledge_document_id"]));
+      }
+    }
+    return open;
   }
 
   private toHit(row: Record<string, unknown>, score: number, terms: readonly string[]): KnowledgeHit {

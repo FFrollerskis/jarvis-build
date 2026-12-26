@@ -45,6 +45,15 @@ export function knowledgeIsProtected(space: string, stored: KnowledgeSensitivity
   return classifyKnowledgeSensitivity({ memory_space: space, texts, floor: stored }).sensitivity === "special";
 }
 
+/**
+ * WP-SECFIX19: det samme for et helt dokument, som søketreffet avgjør det: lagret merke (mangler det, `sensitive`), tittel og innhold etter dagens ordforråd, og adressen. Brukes også når et annet svar siterer
+ * dokumentet (påstandsevidens).
+ */
+export function knowledgeDocumentIsProtected(doc: { space: string; stored: unknown; title: unknown; content: unknown; uri: unknown }): boolean {
+  const { sensitivity } = classifyKnowledgeSensitivity({ memory_space: doc.space, texts: [String(doc.title ?? ""), String(doc.content ?? "")], floor: parseKnowledgeSensitivity(doc.stored) ?? "sensitive" });
+  return knowledgeIsProtected(doc.space, sensitivity, [String(doc.uri ?? "")]);
+}
+
 export interface KnowledgeSensitivityDecision {
   sensitivity: KnowledgeSensitivity;
   /** Kategorier (aldri tekst) som løftet nivået - samme `reasons` som `classifyContentSensitivity`. */

@@ -27,7 +27,7 @@ import { CLAIMS19, MARK19, OTHER_CHANNELS19, OWNER19, T19, identityFor, resetAcc
  * slike rader), verken til kontekstblokken, verktøysvar eller hurtigsvar. Modellen får en kort, nøytral linje - ALLTID på slike kanaler, i samme form enten noe ble holdt unna eller ikke. Ekte ConversationEngine, ModelGateway,
  * MessageStore, MemoryRetriever, KnowledgeRetriever, påstandstjeneste og verktøy gjennom ToolGateway/MeshToolExecutor mot embedded Postgres; bare modellleverandøren er skriptet. Syntetiske data (`support/secfix19-world.ts`).
  */
-const NOTE = "Noe lagret informasjon kan være utelatt på denne kanalen. Gjelder spørsmålet slikt, si at det kan sjekkes i appen, og ikke gjett.";
+const NOTE = "Noe lagret informasjon kan være utelatt på denne kanalen. Gjelder spørsmålet slikt, si at det kan sjekkes i appen, og ikke gjett. Påstå aldri at noe ikke er lagret.";
 
 /** Tekst fra beskyttede rader, alle lag. Ingen av dem skal forekomme utenfor eierens kanaler. */
 const PROTECTED_TEXTS = [
@@ -39,6 +39,9 @@ const leaked = (value: unknown): string[] => PROTECTED_TEXTS.filter((t) => JSON.
 /** Det åpne i eierens personlige rom: det en annen kanal skal få med (og bare det). */
 const OPEN_MEMORY = ["ep19-coffee", "mi19-client", "mi19-coffee", "mi19-press", "sum19-open"];
 const OPEN_DOCS = ["kd19-client", "kd19-coffee", "kd19-entity"];
+
+const EMPTY_TENANT = "t-secfix19-empty";
+const embeddings = new LocalHashEmbedding();
 
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -61,7 +64,9 @@ beforeAll(async () => {
   await admin.query("CREATE ROLE jarvis_secfix19c LOGIN PASSWORD 'pw2'; GRANT jarvis_app TO jarvis_secfix19c;");
   app = createPool({ ...base, user: "jarvis_secfix19c", password: "pw2" });
   await seedRetrievalWorld(admin, app);
-  const embeddings = new LocalHashEmbedding();
+  // En eier uten noen lagrede data, til sammenligningen «skjult eller ingenting».
+  await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1,'tom','person')", [EMPTY_TENANT]);
+  await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1,$2)", [OWNER19, EMPTY_TENANT]);
   retriever = new MemoryRetriever(app, embeddings);
   knowledge = new KnowledgeRetriever(app, embeddings);
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() });
@@ -99,6 +104,77 @@ const context = (channel: Channel19, space: MemorySpace = "personal", text = MAR
 const level = (text: string, meta: { text: string; spaces: string[]; sensitivities: string[] }) =>
   classifyContentSensitivity({ texts: [text, meta.text], memory_spaces: meta.spaces, memory_sensitivities: meta.sensitivities }).sensitivity;
 
+// Midlertidige rader (IKKE i den delte verdenen). Alle id-er inneholder `-tmp-` og fjernes av `removeTmp`.
+const addVector = async (kind: "item" | "episode" | "summary", id: string, space: MemorySpace, text: string): Promise<void> => {
+  await admin.query("INSERT INTO memory_vectors (ref_kind, ref_id, tenant_id, space, model, dim, embedding) VALUES ($1,$2,$3,$4,$5,$6,$7)", [kind, id, T19, space, embeddings.model, embeddings.dim, await embeddings.embed(text)]);
+};
+
+async function addItem(id: string, content: string, opts: { sensitivity?: "normal" | "special"; keywords?: string[]; status?: "active" | "quarantined" } = {}): Promise<void> {
+  await admin.query(
+    `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity, importance, status, keywords)
+     VALUES ($1,$2,'personal',$3,'semantic',$1,$4,'src19-conv', now() - interval '1 day', now() - interval '30 days', 'trusted', $5, 5, $6, $7)`,
+    [id, T19, OWNER19, content, opts.sensitivity ?? "normal", opts.status ?? "active", opts.keywords ?? []]
+  );
+  if ((opts.status ?? "active") === "active") await addVector("item", id, "personal", content);
+}
+
+async function addEpisode(id: string, content: string, sensitivity: "normal" | "special"): Promise<void> {
+  await admin.query(
+    `INSERT INTO memory_episodes (episode_id, tenant_id, space, owner_person_id, session_id, channel, role, content, content_hash, observed_at, sensitivity, trust_level)
+     VALUES ($1,$2,'personal',$3,'s19-web','web','user',$4,$5, now() - interval '1 day', $6, 'trusted')`,
+    [id, T19, OWNER19, content, `h-${id}`, sensitivity]
+  );
+  await addVector("episode", id, "personal", content);
+}
+
+async function addSummary(id: string, content: string, evidence: string[]): Promise<void> {
+  await admin.query("INSERT INTO summaries (summary_id, tenant_id, space, scope, scope_key, content, evidence_item_ids, generated_by) VALUES ($1,$2,'personal','daily',$1,$3,$4,'template')", [id, T19, content, evidence]);
+  await addVector("summary", id, "personal", content);
+}
+
+async function addVersion(itemId: string, content: string, changeKind: "superseded" | "conflict"): Promise<void> {
+  await admin.query(
+    `INSERT INTO memory_versions (memory_item_id, tenant_id, space, version, subject, content, valid_from, valid_to, change_kind)
+     VALUES ($1,$2,'personal',1,'emne',$3, now() - interval '20 days', now() - interval '10 days', $4)`,
+    [itemId, T19, content, changeKind]
+  );
+}
+
+async function addDocument(id: string, content: string, sensitivity: "normal" | "sensitive" | "special", opts: { vector?: boolean; title?: string } = {}): Promise<void> {
+  await admin.query(
+    `INSERT INTO knowledge_documents (knowledge_document_id, tenant_id, memory_space_id, source_type, source_instance_id, external_id, canonical_uri, title, content, content_type, content_hash, sensitivity)
+     VALUES ($1,$2,'personal','obsidian','vault-19',$1,'obsidian://vault/'||$1,$3,$4,'text/markdown','h-'||$1,$5)`,
+    [id, T19, opts.title ?? "Notat", content, sensitivity]
+  );
+  if (opts.vector === true) {
+    await admin.query("INSERT INTO knowledge_embeddings (knowledge_document_id, tenant_id, memory_space_id, model, dim, embedding) VALUES ($1,$2,'personal',$3,$4,$5)", [id, T19, embeddings.model, embeddings.dim, await embeddings.embed(content)]);
+  }
+}
+
+async function removeTmp(): Promise<void> {
+  await admin.query("DELETE FROM memory_links WHERE tenant_id = $1 AND (from_item_id LIKE '%-tmp-%' OR to_item_id LIKE '%-tmp-%')", [T19]);
+  await admin.query("DELETE FROM memory_vectors WHERE tenant_id = $1 AND ref_id LIKE '%-tmp-%'", [T19]);
+  // Versjonsloggen er append-only; bare slettejobben (samme innstilling) får rydde, og testen rydder sine egne rader.
+  const client = await admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL jarvis.erasure_in_progress = 'true'");
+    await client.query("DELETE FROM memory_versions WHERE tenant_id = $1 AND memory_item_id LIKE '%-tmp-%'", [T19]);
+    await client.query("COMMIT");
+  } finally {
+    client.release();
+  }
+  await admin.query("DELETE FROM memory_items WHERE tenant_id = $1 AND memory_item_id LIKE '%-tmp-%'", [T19]);
+  await admin.query("DELETE FROM memory_episodes WHERE tenant_id = $1 AND episode_id LIKE '%-tmp-%'", [T19]);
+  await admin.query("DELETE FROM summaries WHERE tenant_id = $1 AND summary_id LIKE '%-tmp-%'", [T19]);
+  await admin.query("DELETE FROM knowledge_links WHERE tenant_id = $1 AND knowledge_document_id LIKE '%-tmp-%'", [T19]);
+  await admin.query("DELETE FROM knowledge_embeddings WHERE tenant_id = $1 AND knowledge_document_id LIKE '%-tmp-%'", [T19]);
+  await admin.query("DELETE FROM knowledge_documents WHERE tenant_id = $1 AND knowledge_document_id LIKE '%-tmp-%'", [T19]);
+}
+
+/** Id, hvordan den kom med og poenget (fire desimaler: ferskheten endrer seg bittelitt mellom to kall). */
+const shape = (rows: ReadonlyArray<{ memory_item_id: string; via?: string; score: number }>) => rows.map((r) => ({ id: r.memory_item_id, via: r.via, score: r.score.toFixed(4) }));
+
 describe("WP-SECFIX19 B: minnesøket og kontekstblokken utenfor eierens kanaler", () => {
   it.each(OTHER_CHANNELS19)("%s: personlig rom gir bare de åpne radene, helse-rommet ingenting, forretningsrommet det åpne", async (channel) => {
     const personal = await search(channel, "personal");
@@ -119,8 +195,10 @@ describe("WP-SECFIX19 B: minnesøket og kontekstblokken utenfor eierens kanaler"
     expect(meta.withheld_restricted).toBeGreaterThan(0);
     // Nivået følger det som faktisk vises (den åpne kundeteksten), ikke det som ble holdt unna.
     expect(level(MARK19, meta)).toBe("BUSINESS_CONFIDENTIAL");
+    // Helse-rommet har ingenting å vise her, men turen rutes ikke lavere enn før.
     const health = await context(channel, "health");
-    expect(health).toMatchObject({ text: NOTE, spaces: [], sensitivities: [], profile_included: false, item_count: 0 });
+    expect(health).toMatchObject({ text: NOTE, spaces: ["health"], sensitivities: [], profile_included: false, item_count: 0 });
+    expect(level(MARK19, health)).toBe("SECRET_RESTRICTED");
   });
 
   it("kommende forpliktelser: bare den åpne; merket `special` og helsetekst lagret som `normal` holdes ute", async () => {
@@ -209,12 +287,27 @@ describe("WP-SECFIX19 B2: svaret på en annen kanal er det samme enten noe er sk
   });
 
   it.each(["voice", "telegram"] as const)("%s: kontekstblokken er lik (kun tellingen, som ikke når modellen, skiller)", async (channel) => {
+    const emptyOwner = (space: MemorySpace) => retriever.contextWithMeta({ ...identityFor(channel, space), tenant_id: EMPTY_TENANT }, MARK19, { touch: false });
     const hidden = await context(channel, "health");
-    const empty = await context(channel, "home");
+    const empty = await emptyOwner("health");
     expect(hidden.withheld_restricted).toBeGreaterThan(0);
     expect(empty.withheld_restricted).toBe(0);
     expect(visible(hidden)).toEqual(visible(empty));
-    expect(empty).toMatchObject({ text: NOTE, spaces: [], sensitivities: [], profile_included: false, item_count: 0 });
+    expect(empty).toMatchObject({ text: NOTE, spaces: ["health"], sensitivities: [], profile_included: false, item_count: 0 });
+    // Et vanlig rom med bare skjulte rader svarer som det samme rommet uten noe.
+    try {
+      await admin.query(
+        `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity, importance, status)
+         VALUES ('mi19-tmp-home', $1, 'home', $2, 'semantic', 'emne', 'Rolig notat om kolibri.', 'src19-conv', now(), now(), 'trusted', 'special', 5, 'active')`,
+        [T19, OWNER19]
+      );
+      const hiddenHome = await context(channel, "home");
+      expect(hiddenHome.withheld_restricted).toBeGreaterThan(0);
+      expect(visible(hiddenHome)).toEqual(visible(await emptyOwner("home")));
+      expect(hiddenHome).toMatchObject({ text: NOTE, spaces: [], sensitivities: [] });
+    } finally {
+      await removeTmp();
+    }
   });
 
   it.each(["voice", "telegram"] as const)("%s: minnesøket og kunnskapssøket svarer likt", async (channel) => {
@@ -393,6 +486,159 @@ describe("WP-SECFIX19 D: kunnskap, påstander og forslag gjennom ToolGateway", (
   });
 });
 
+describe("WP-SECFIX19 G: skjulte rader endrer verken utvalg, rekkefølge eller poeng", () => {
+  const RESTRICTED = ["voice", "telegram"] as const;
+
+  it("mange høyt rangerte skjulte treff i alle lag: samme rader, rekkefølge, poeng og kontekstblokk", async () => {
+    await resetAccess(admin);
+    const measure = async () => Promise.all(RESTRICTED.map(async (channel) => ({ rows: shape(await search(channel, "personal", { limit: 8 })), block: (await context(channel)).text })));
+    const before = await measure();
+    expect(before[0]?.rows.map((r) => r.id).sort()).toEqual(OPEN_MEMORY);
+    try {
+      for (let n = 0; n < 45; n += 1) await addItem(`mi19-tmp-h${n}`, `kolibri kolibri kolibri nummer ${n}.`, { sensitivity: "special" });
+      for (let n = 0; n < 45; n += 1) await addEpisode(`ep19-tmp-h${n}`, `kolibri kolibri kolibri igjen ${n}.`, "special");
+      for (let n = 0; n < 12; n += 1) await addSummary(`sum19-tmp-h${n}`, `Dagssammendrag: kolibri kolibri kolibri ${n}.`, ["mi19-meds"]);
+      // Forutsetningen: de skjulte rangerer øverst på eierflaten.
+      expect((await search("web", "personal", { limit: 8 })).filter((r) => r.memory_item_id.includes("-tmp-h")).length).toBeGreaterThan(4);
+      expect(await measure()).toEqual(before);
+    } finally {
+      await removeTmp();
+      await resetAccess(admin);
+    }
+  });
+
+  it("lenkeutvidelsen: mange skjulte lenker fortrenger ikke den åpne", async () => {
+    try {
+      // Id-ene sorterer FØR den åpne lenken, så et tak uten filtrering først ville tatt bare skjulte.
+      for (let n = 0; n < 8; n += 1) {
+        await addItem(`mi19-a-tmp-${n}`, `Notat nummer ${n}.`, { sensitivity: "special" });
+        await admin.query("INSERT INTO memory_links (tenant_id, space, from_item_id, to_item_id, kind, score, created_by) VALUES ($1,'personal','mi19-coffee',$2,'similar',0.9,'seed')", [T19, `mi19-a-tmp-${n}`]);
+      }
+      const rows = await search("voice", "personal", { limit: 8 });
+      expect(rows.find((r) => r.memory_item_id === "mi19-press")?.via).toBe("link");
+      expect(rows.map((r) => r.memory_item_id).filter((id) => id.includes("-tmp-"))).toEqual([]);
+    } finally {
+      await removeTmp();
+    }
+  });
+
+  it("tidssøket: mange skjulte historiske versjoner fortrenger ikke den åpne", async () => {
+    try {
+      for (let n = 0; n < 12; n += 1) {
+        await addItem(`mi19-a-tmp-v${n}`, `Notat nummer ${n}.`, { sensitivity: "special" });
+        await addVersion(`mi19-a-tmp-v${n}`, `Gammel tekst ${n} om onsdager, kolibri.`, "superseded");
+      }
+      await addItem("mi19-tmp-hist", "Eieren synger i kor.");
+      await addVersion("mi19-tmp-hist", "Eieren sang på onsdager, kolibri.", "superseded");
+      const rows = await search("voice", "personal", { query: "onsdager kolibri", timeref: new Date(Date.now() - 15 * 86_400_000), limit: 8 });
+      expect(rows.filter((r) => r.source.ref.endsWith("(v1)")).map((r) => r.memory_item_id)).toEqual(["mi19-tmp-hist"]);
+    } finally {
+      await removeTmp();
+    }
+  });
+
+  it("kunnskapssøket: høyt rangerte skjulte dokumenter endrer verken utvalg, rekkefølge eller poeng", async () => {
+    const measure = async () => ({
+      hits: (await knowledge.searchHits(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 10 })).map((h) => [h.document_id, h.score]),
+      legacy: (await knowledge.search(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 10 })).map((h) => [h.knowledge_document_id, h.score.toFixed(6)])
+    });
+    try {
+      await addDocument("kd19-tmp-open", "kolibri i hagen om sommeren, kolibri.", "sensitive", { vector: true });
+      const before = await measure();
+      expect(before.hits.map(([id]) => id)).toContain("kd19-tmp-open");
+      // Flere skjulte enn den vanlige kandidatgrensen (60), alle høyere rangert i begge grener.
+      for (let n = 0; n < 70; n += 1) await addDocument(`kd19-tmp-h${n}`, "kolibri ".repeat(30).trim(), "special", { vector: true });
+      expect((await knowledge.searchHits(identityFor("web"), { query: MARK19, spaces: ["personal"], limit: 10 })).filter((h) => h.document_id.startsWith("kd19-tmp-h")).length).toBeGreaterThan(5);
+      expect(await measure()).toEqual(before);
+    } finally {
+      await removeTmp();
+    }
+  });
+
+  it("kunnskapssøket med `mentions`: skjulte dokumenter som nevner entiteten tar ingen plass", async () => {
+    try {
+      for (let n = 0; n < 3; n += 1) {
+        await addDocument(`kd19-a-tmp-${n}`, "Rolig tekst.", "special");
+        await admin.query("INSERT INTO knowledge_links (tenant_id, memory_space_id, knowledge_document_id, entity_id, method) VALUES ($1,'personal',$2,'ke19-org','deterministic')", [T19, `kd19-a-tmp-${n}`]);
+      }
+      // Søketeksten treffer ingen dokumenter: rekkefølgen avgjøres av id, der de skjulte kommer først.
+      expect(docIds(await knowledge.searchHits(identityFor("voice"), { query: "zzzukjent", spaces: ["personal"], mentions: "Eksempel AS", limit: 1 }))).toEqual(["kd19-entity"]);
+    } finally {
+      await removeTmp();
+    }
+  });
+});
+
+describe("WP-SECFIX19 H: rader beskyttet kun av lagret merke, nøkkelord eller en tidligere versjon", () => {
+  it("minne og ytring: innholdet er harmløst, merket eller nøkkelordet holder dem unna", async () => {
+    try {
+      await addItem("mi19-tmp-mark", "Plantene vannes om kvelden.", { sensitivity: "special" });
+      await addItem("mi19-tmp-kw", "Plantene står i vinduet.", { keywords: ["diagnose"] });
+      await addEpisode("ep19-tmp-mark", "Plantene fikk ny jord.", "special");
+      await addItem("mi19-tmp-open", "Plantene er grønne.");
+      const all = ["ep19-tmp-mark", "mi19-tmp-kw", "mi19-tmp-mark", "mi19-tmp-open"];
+      const found = async (channel: Channel19) => idsOf(await search(channel, "personal", { query: "plantene", limit: 10 })).filter((id) => id.includes("-tmp-"));
+      expect(await found("web")).toEqual(all);
+      expect(await found("voice")).toEqual(["mi19-tmp-open"]);
+      const block = (await context("voice", "personal", "plantene")).text;
+      expect(block).toContain("Plantene er grønne.");
+      for (const text of ["vannes om kvelden", "i vinduet", "ny jord"]) expect(block).not.toContain(text);
+    } finally {
+      await removeTmp();
+    }
+  });
+
+  it("forslag: nøkkelord, lagret merke og en beskyttet tidligere versjon holdes unna listen; tallet teller bare de åpne", async () => {
+    try {
+      await addItem("mi19-tmp-p-mark", "Vil ha grønne planter.", { sensitivity: "special", status: "quarantined" });
+      await addItem("mi19-tmp-p-kw", "Vil ha røde planter.", { keywords: ["diagnose"], status: "quarantined" });
+      await addItem("mi19-tmp-p-hist", "Vil ha blå planter.", { status: "quarantined" });
+      await addVersion("mi19-tmp-p-hist", "Time hos psykolog om planter.", "conflict");
+      await addItem("mi19-tmp-p-open", "Vil ha gule planter.", { status: "quarantined" });
+      const web = (await tool(identityFor("web"), "memory", "list_proposals", {})) as Array<{ memory_item_id: string }>;
+      expect(web.map((r) => r.memory_item_id).filter((id) => id.includes("-tmp-")).sort()).toEqual(["mi19-tmp-p-hist", "mi19-tmp-p-kw", "mi19-tmp-p-mark", "mi19-tmp-p-open"]);
+      const voice = (await tool(identityFor("voice"), "memory", "list_proposals", {})) as { results: Array<{ memory_item_id: string; total_open: number }> };
+      expect(voice.results.map((r) => r.memory_item_id).sort()).toEqual(["mi19-prop-open", "mi19-tmp-p-open"]);
+      expect(voice.results.every((r) => r.total_open === 2)).toBe(true);
+    } finally {
+      await removeTmp();
+    }
+  });
+});
+
+describe("WP-SECFIX19 I: påstandsevidens fra et beskyttet kunnskapsdokument", () => {
+  it("leveres ikke utenfor eierens kanaler (merket, eldre merke med helsetekst, slettet dokument); resten av påstanden gjør det", async () => {
+    const service = new ClaimVerificationService(app);
+    const { claim } = await service.registerClaim(identityFor("web"), "personal", { claim_text: "Kolibri liker nektar." });
+    try {
+      await service.startResearch(identityFor("web"), "personal", claim.claim_id);
+      // Påstandstjenesten krever id-er på formen `kd-…`.
+      await addDocument("kd-tmp-marked-19", "Rolig tekst.", "special");
+      await addDocument("kd-tmp-stale-19", "Legen noterte en diagnose.", "sensitive");
+      await addDocument("kd-tmp-gone-19", "Rolig tekst.", "sensitive");
+      await addDocument("kd-tmp-fine-19", "Rolig tekst.", "sensitive");
+      const add = (source_ref: string, excerpt: string, knowledge_document_id?: string) =>
+        service.addEvidence(identityFor("web"), "personal", claim.claim_id, { stance: "supports", source_ref, excerpt, ...(knowledge_document_id ? { knowledge_document_id } : {}) });
+      await add("kd-tmp-marked-19", "Utdrag en.", "kd-tmp-marked-19");
+      await add("kd-tmp-stale-19", "Utdrag to.", "kd-tmp-stale-19");
+      await add("kd-tmp-gone-19", "Utdrag tre.", "kd-tmp-gone-19");
+      await add("kd-tmp-fine-19", "Utdrag fire.", "kd-tmp-fine-19");
+      await add("https://eksempel.invalid/nektar", "Utdrag fem.");
+      await admin.query("DELETE FROM knowledge_documents WHERE knowledge_document_id = 'kd-tmp-gone-19'");
+      const report = async (channel: Channel19) => (await tool(identityFor(channel), "knowledge", "get_claim_status", { claim_id: claim.claim_id })) as { claim: { independent_support: number; evidence: Array<{ excerpt: string }> } };
+      const web = await report("web");
+      expect(web.claim.evidence.map((e) => e.excerpt).sort()).toEqual(["Utdrag en.", "Utdrag fem.", "Utdrag fire.", "Utdrag to.", "Utdrag tre."]);
+      const voice = await report("voice");
+      expect(voice.claim.evidence.map((e) => e.excerpt).sort()).toEqual(["Utdrag fem.", "Utdrag fire."]);
+      expect(voice.claim.independent_support).toBe(web.claim.independent_support);
+      expect(JSON.stringify(voice)).not.toContain("kd-tmp-marked-19");
+    } finally {
+      await admin.query("DELETE FROM claim_verifications WHERE claim_id = $1", [claim.claim_id]);
+      await removeTmp();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // E. Gjennom samtalemotoren
 
@@ -478,6 +724,16 @@ describe("WP-SECFIX19 E: samtalemotoren med ekte minne, kunnskap og verktøy", (
     expect(turn.seen).toContain("medisin for søvnen");
     expect(turn.seen).not.toContain(NOTE);
   });
+
+  it("instruksen ved tomt søk: bare eierflaten ber modellen si at noe ikke er lagret", async () => {
+    const owner = "si ærlig at du ikke har det lagret";
+    expect((await converse("web", "Hva vet du om kolibri?")).seen).toContain(owner);
+    for (const channel of ["voice", "telegram"] as const) {
+      const turn = await converse(channel, "Hva vet du om kolibri?");
+      expect(turn.seen).not.toContain(owner);
+      expect(turn.seen).toContain("ikke finner det på denne kanalen");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -549,6 +805,14 @@ describe("WP-SECFIX19 F: en vanlig talt tur får samme nivå og samme leverandø
     expect(before.withLine).toBe(false);
     expect(now.levels.length).toBeGreaterThan(0);
     expect({ providers: now.providers, levels: now.levels, routed: now.routed }).toEqual({ providers: before.providers, levels: before.levels, routed: before.routed });
+  });
+
+  it("helse-rommet rutes ikke lavere enn før, selv uten noe i minneblokken: lokal modell, ellers ingen", async () => {
+    const down = await routingOf("med-linjen", { space: "health", localUp: false, tools: false });
+    expect(down).toMatchObject({ providers: [], routed: "blocked" });
+    expect([...new Set(down.levels)]).toEqual(["SECRET_RESTRICTED"]);
+    const up = await routingOf("med-linjen", { space: "health", localUp: true, tools: true });
+    expect(up).toMatchObject({ providers: ["gemma_local"], levels: ["SECRET_RESTRICTED"] });
   });
 
   it("et tomt rom går fortsatt til gratis skymodell; kontrollen: et helseord i linjen ville løftet nivået", async () => {

@@ -101,8 +101,8 @@
       "id": "knowledge:KnowledgeRetriever.searchHits",
       "kind": "retriever",
       "file": "modules/knowledge/src/retriever.ts",
-      "symbols": ["KnowledgeRetriever.searchHits"],
-      "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#details"],
+      "symbols": ["KnowledgeRetriever.searchHits", "KnowledgeRetriever.openDocumentIds"],
+      "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#open", "knowledge:KnowledgeRetriever.searchHits#details"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]

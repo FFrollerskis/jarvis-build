@@ -64,7 +64,7 @@ export function channelShowsProtectedData(channel: string): boolean {
  * Den korte, nøytrale linjen modellen får på en slik kanal. Den følger ALLTID med minneblokken, minnesøket, forslagslisten og kunnskapssøket der, uansett om noe faktisk ble holdt unna, så svaret ikke avhenger av
  * hva som er lagret. Uten innhold og uten ord som løfter følsomhetsnivået: ruteren klassifiserer den sammen med minneteksten.
  */
-export const PROTECTED_DATA_HIDDEN_NOTE = "Noe lagret informasjon kan være utelatt på denne kanalen. Gjelder spørsmålet slikt, si at det kan sjekkes i appen, og ikke gjett.";
+export const PROTECTED_DATA_HIDDEN_NOTE = "Noe lagret informasjon kan være utelatt på denne kanalen. Gjelder spørsmålet slikt, si at det kan sjekkes i appen, og ikke gjett. Påstå aldri at noe ikke er lagret.";
 
 /**
  * Enhetstype -> kanalene serveren tillater at typen autoriserer. Begrunnelsene (kodebevis i runbooken §2):

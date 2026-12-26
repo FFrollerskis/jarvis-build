@@ -51,7 +51,7 @@ export interface SearchOptions {
   touch?: boolean;
   /** WP-SECFIX5b: hold verbatim-episoder fra ÉN samtale til og med et tidspunkt ute (eierens «ny samtale»). Andre lag og andre samtaler berøres ikke. */
   excludeEpisodes?: { session_id: string; up_to: string };
-  /** WP-SECFIX19: kalles med ANTALLET rader (aldri innhold) som ble holdt unna kanalen (`channelShowsProtectedData`); aldri på eierens kanaler. Kun til tellingen i `contextWithMeta`, aldri til noe modellen ser. */
+  /** WP-SECFIX19: kalles med ANTALLET kandidater (aldri innhold) som ble holdt unna kanalen (`channelShowsProtectedData`); aldri på eierens kanaler. Kun til tellingen i `contextWithMeta`, aldri til noe modellen ser. */
   onHiddenOnChannel?: (count: number) => void;
 }
 
@@ -84,6 +84,14 @@ const UPCOMING_CANDIDATES = 100;
 const RRF_K = 60;
 const RECENCY_HALF_LIFE_DAYS = 90;
 const LEG_LIMIT = 40;
+const SUMMARY_LEG_LIMIT = 10;
+const LINK_LIMIT = 6;
+const VERSION_LEG_LIMIT = 10;
+/**
+ * WP-SECFIX19: utenfor eierens kanaler leses så mange ganger flere kandidater per bein (fortsatt bundet) FØR filtreringen, så skjulte rader ikke fortrenger de åpne. Treffer det enda flere skjulte enn dette,
+ * kan de fortsatt gjøre det (runbook WPSECFIX5 §4d).
+ */
+const RESTRICTED_CANDIDATE_FACTOR = 10;
 
 const TYPE_LABEL: Readonly<Record<string, string>> = {
   semantic: "fakta", episodic: "hendelse", preference: "preferanse", procedure: "rutine", relation: "relasjon",
@@ -219,11 +227,15 @@ export class MemoryRetriever {
     const queryVector = await this.queryVector(options.query);
     // WP-MC8b (DA2): hver rad fra hvert ledd valideres mot forespurt tenant + autoriserte spaces FØR den rangeres, utvides eller returneres. RLS er primærgrensen; dette er det andre laget (fail-closed).
     const scope: RetrievalScope = { entry: "memory:MemoryRetriever.search", tenantId: identity.tenant_id, spaces: options.spaces, actorPersonId: identity.person_id, sessionId: identity.session_id };
+    // WP-SECFIX19: utenfor eierens kanaler leses flere kandidater, og lik skår ordnes på id, så resultatet for de åpne radene ikke avhenger av hvilke skjulte som finnes. Eierens kanaler har uendrede spørringer.
+    const restricted = !channelShowsProtectedData(identity.channel);
+    const cap = (ownerLimit: number): number => (restricted ? ownerLimit * RESTRICTED_CANDIDATE_FACTOR : ownerLimit);
+    const tie = (column: string): string => (restricted ? `, ${column}` : "");
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const timeref = options.timeref ?? null;
       const pgv = await hasPgVector(client, this.pool);
       const byId = new Map<string, Scored>();
-      const legs: string[][] = [];
+      const legs: Array<{ ids: string[]; cap: number }> = [];
 
       const upsert = (row: Record<string, unknown>, kind: RetrievedKind): string => {
         const id = String(row["id"]);
@@ -271,10 +283,10 @@ export class MemoryRetriever {
               WHERE m.status = 'active'
                 AND ($2::timestamptz IS NULL OR (m.valid_from <= $2 AND (m.valid_to IS NULL OR m.valid_to > $2)))
                 AND (m.fts @@ to_tsquery('norwegian', $1) OR m.keywords_fts @@ to_tsquery('simple', $1))
-              ORDER BY rank DESC LIMIT ${LEG_LIMIT}`,
+              ORDER BY rank DESC${tie("m.memory_item_id")} LIMIT ${cap(LEG_LIMIT)}`,
             [tsq, timeref]
           );
-          legs.push(leg(fts.rows, "item"));
+          legs.push({ ids: leg(fts.rows, "item"), cap: LEG_LIMIT });
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
@@ -288,10 +300,10 @@ export class MemoryRetriever {
               WHERE v.ref_kind = 'item' AND v.model = $2 AND v.dim = $3 AND m.status = 'active'
                 AND ($4::timestamptz IS NULL OR (m.valid_from <= $4 AND (m.valid_to IS NULL OR m.valid_to > $4)))
                 AND ${sim} >= $5
-              ORDER BY sim DESC LIMIT ${LEG_LIMIT}`,
+              ORDER BY sim DESC${tie("m.memory_item_id")} LIMIT ${cap(LEG_LIMIT)}`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity]
           );
-          legs.push(leg(vec.rows, "item"));
+          legs.push({ ids: leg(vec.rows, "item"), cap: LEG_LIMIT });
         }
       }
 
@@ -310,10 +322,10 @@ export class MemoryRetriever {
                FROM memory_episodes e
               WHERE e.status = 'active' AND e.fts @@ to_tsquery('norwegian', $1)
                 AND ($2::timestamptz IS NULL OR e.observed_at <= $2)${behind("$3", "$4")}
-              ORDER BY rank DESC LIMIT ${LEG_LIMIT}`,
+              ORDER BY rank DESC${tie("e.episode_id")} LIMIT ${cap(LEG_LIMIT)}`,
             [tsq, timeref, ...cutArgs]
           );
-          legs.push(leg(fts.rows, "episode"));
+          legs.push({ ids: leg(fts.rows, "episode"), cap: LEG_LIMIT });
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
@@ -325,10 +337,10 @@ export class MemoryRetriever {
               WHERE v.ref_kind = 'episode' AND v.model = $2 AND v.dim = $3 AND e.status = 'active'
                 AND ($4::timestamptz IS NULL OR e.observed_at <= $4)
                 AND ${sim} >= $5${behind("$6", "$7")}
-              ORDER BY sim DESC LIMIT ${LEG_LIMIT}`,
+              ORDER BY sim DESC${tie("e.episode_id")} LIMIT ${cap(LEG_LIMIT)}`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, timeref, this.embeddings.minSimilarity, ...cutArgs]
           );
-          legs.push(leg(vec.rows, "episode"));
+          legs.push({ ids: leg(vec.rows, "episode"), cap: LEG_LIMIT });
         }
       }
 
@@ -342,10 +354,10 @@ export class MemoryRetriever {
                     ts_rank_cd(s.fts, to_tsquery('norwegian', $1)) AS rank
                FROM summaries s
               WHERE s.fts @@ to_tsquery('norwegian', $1)
-              ORDER BY rank DESC LIMIT 10`,
+              ORDER BY rank DESC${tie("s.summary_id")} LIMIT ${cap(SUMMARY_LEG_LIMIT)}`,
             [tsq]
           );
-          legs.push(leg(fts.rows, "summary"));
+          legs.push({ ids: leg(fts.rows, "summary"), cap: SUMMARY_LEG_LIMIT });
         }
         if (queryVector) {
           const sim = similaritySql(this.embeddings, pgv, "$1");
@@ -355,16 +367,30 @@ export class MemoryRetriever {
                     'internal' AS trust_level, 'summary' AS source_kind, s.scope_key AS source_ref, s.tenant_id AS tenant_id, ${sim} AS sim
                FROM memory_vectors v JOIN summaries s ON s.summary_id = v.ref_id
               WHERE v.ref_kind = 'summary' AND v.model = $2 AND v.dim = $3 AND ${sim} >= $4
-              ORDER BY sim DESC LIMIT 10`,
+              ORDER BY sim DESC${tie("s.summary_id")} LIMIT ${cap(SUMMARY_LEG_LIMIT)}`,
             [vectorArg(pgv, queryVector), this.embeddings.model, this.embeddings.dim, this.embeddings.minSimilarity]
           );
-          legs.push(leg(vec.rows, "summary"));
+          legs.push({ ids: leg(vec.rows, "summary"), cap: SUMMARY_LEG_LIMIT });
         }
       }
 
+      // ---- WP-SECFIX19: utenfor eierens kanaler tas beskyttede kandidater ut av hvert bein FØR fusjonen. Ellers flytter de plassene og `maxRrf` for de åpne, og skåren (som modellen ser) røper at noe skjult traff. ----
+      let hidden = 0;
+      if (restricted) {
+        const open = await this.openCandidates(client, scope, [...byId.values()]);
+        hidden = byId.size - open.size;
+        const kept = new Map<string, Scored>();
+        for (const entry of legs) {
+          entry.ids = entry.ids.filter((id) => open.has(id)).slice(0, entry.cap);
+          for (const id of entry.ids) kept.set(id, byId.get(id) as Scored);
+        }
+        byId.clear();
+        for (const [id, entry] of kept) byId.set(id, entry);
+      }
+
       // ---- Fusjon: reciprocal rank fusion (robust mot ulike skalaer i ts_rank/cosinus) ----
-      for (const leg of legs) {
-        leg.forEach((id, index) => {
+      for (const { ids } of legs) {
+        ids.forEach((id, index) => {
           const entry = byId.get(id);
           if (entry) entry.rrf += 1 / (RRF_K + index + 1);
         });
@@ -379,13 +405,7 @@ export class MemoryRetriever {
         const trustBonus = entry.source.trust_level === "trusted" ? 0.05 : 0;
         entry.score = 0.6 * relevance + 0.2 * recency + 0.2 * (entry.importance / 10) + trustBonus;
       }
-      // WP-SECFIX19: utenfor eierens kanaler rangeres og utvides det aldri med beskyttede rader, så de verken tar plassen til de åpne, vises eller regnes som brukt. `hidden` teller dem som ellers var blitt vist.
-      const restricted = !channelShowsProtectedData(identity.channel);
-      let hidden = 0;
-      const sorted = [...byId.values()].sort((a, b) => b.score - a.score);
-      const open = restricted ? await this.openCandidates(client, scope, sorted) : undefined;
-      if (open) hidden += sorted.slice(0, limit).filter((e) => !open.has(e.memory_item_id)).length;
-      let ranked: Scored[] = (open ? sorted.filter((e) => open.has(e.memory_item_id)) : sorted).slice(0, limit);
+      let ranked: Scored[] = [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 
       // ---- Relasjons- og lenkeutvidelse (1 hopp): items som deler entiteter eller er lenket til topptreffene ----
       const topItemIds = ranked.filter((r) => r.kind === "item").slice(0, 3).map((r) => r.memory_item_id);
@@ -412,19 +432,20 @@ export class MemoryRetriever {
                SELECT l.from_item_id, 'link'::text FROM memory_links l WHERE l.to_item_id = ANY($1)
              ) x
              JOIN memory_items m ON m.memory_item_id = x.memory_item_id AND m.status = 'active'
-             JOIN memory_sources s ON s.source_id = m.source_id
-            LIMIT 6`,
+             JOIN memory_sources s ON s.source_id = m.source_id${restricted ? "\n            ORDER BY id" : ""}
+            LIMIT ${cap(LINK_LIMIT)}`,
           [topItemIds]
         );
-        const linked = this.guard.admit(related.rows as Row[], scope);
-        const openLinked = restricted ? await this.openItemIds(client, scope, linked.map((r) => String(r["id"]))) : undefined;
+        let linked = this.guard.admit(related.rows as Row[], scope);
+        if (restricted) {
+          const openLinked = await this.openItemIds(client, scope, linked.map((r) => String(r["id"])));
+          const open = linked.filter((r) => openLinked.has(String(r["id"])));
+          hidden += linked.length - open.length;
+          linked = open.slice(0, LINK_LIMIT);
+        }
         for (const row of linked) {
           const id = String(row["id"]);
           if (!byId.has(id) && ranked.length < limit + 3) {
-            if (openLinked && !openLinked.has(id)) {
-              hidden += 1;
-              continue;
-            }
             upsert(row, "item");
             const entry = byId.get(id) as Scored;
             entry.score = 0.15;
@@ -445,18 +466,20 @@ export class MemoryRetriever {
              JOIN memory_items m ON m.memory_item_id = v.memory_item_id
              JOIN memory_sources s ON s.source_id = m.source_id
             WHERE v.valid_from <= $1 AND v.valid_to > $1 AND v.change_kind = 'superseded'
-              AND to_tsvector('norwegian', v.subject || ' ' || v.content) @@ to_tsquery('norwegian', $2)
-            LIMIT 10`,
+              AND to_tsvector('norwegian', v.subject || ' ' || v.content) @@ to_tsquery('norwegian', $2)${restricted ? "\n            ORDER BY v.memory_item_id, v.version" : ""}
+            LIMIT ${cap(VERSION_LEG_LIMIT)}`,
           [options.timeref, tsq]
         );
         // Både versjonsraden (innholdet) og item-raden (metadata) må tilhøre forespurt tenant og et autorisert space.
         const ownVersions = this.guard.admit(this.guard.admit(versions.rows as Row[], { ...scope, entry: "memory:MemoryRetriever.search#versions" }, { spaceOf: (r) => r["version_space"] }), { ...scope, entry: "memory:MemoryRetriever.search#versions_item" }, { tenantOf: (r) => r["item_tenant_id"] });
-        const openVersioned = restricted ? await this.openItemIds(client, scope, ownVersions.map((r) => String(r["memory_item_id"]))) : undefined;
-        for (const row of ownVersions) {
-          if (openVersioned && !openVersioned.has(String(row["memory_item_id"]))) {
-            hidden += 1;
-            continue;
-          }
+        let shownVersions = ownVersions;
+        if (restricted) {
+          const openVersioned = await this.openItemIds(client, scope, ownVersions.map((r) => String(r["memory_item_id"])));
+          const open = ownVersions.filter((r) => openVersioned.has(String(r["memory_item_id"])));
+          hidden += ownVersions.length - open.length;
+          shownVersions = open.slice(0, VERSION_LEG_LIMIT);
+        }
+        for (const row of shownVersions) {
           ranked.push({
             tenant_id: String(row["tenant_id"]),
             memory_item_id: String(row["memory_item_id"]),
@@ -632,7 +655,8 @@ export class MemoryRetriever {
     const channelNote = restricted ? PROTECTED_DATA_HIDDEN_NOTE : "";
     const withheldTotal = withheld + upcomingWithheld + hidden;
     if (lines.length === 0 && hitLines.length === 0) {
-      return { text: channelNote, spaces: [], sensitivities: [], withheld_restricted: withheldTotal, profile_included: false, item_count: 0 };
+      // I helse-rommet holdes alt unna på slike kanaler, men turen skal ikke rutes lavere enn før: rommet oppgis uansett hva som er lagret (samme ruting som når minnet vises).
+      return { text: channelNote, spaces: restricted && space === "health" ? [space] : [], sensitivities: [], withheld_restricted: withheldTotal, profile_included: false, item_count: 0 };
     }
     const header = hitLines.length > 0 ? `Relevant minne (med kilde):\n${hitLines.join("\n")}` : "";
     const text = [lines.join("\n"), header, channelNote].filter((s) => s.length > 0).join("\n\n");

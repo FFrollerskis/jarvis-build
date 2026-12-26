@@ -9,6 +9,7 @@ import { normalizeKeywords, type ExistingMemoryHint, type ExtractionAdapter, typ
 import { withMemoryTransaction } from "./spaces.ts";
 import { compileMemoryProfile } from "./profile.ts";
 import { ownerSupport } from "./owner-support.ts";
+import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { hasPgVector, similaritySql, upsertVector, vectorArg } from "./vectors.ts";
 
 export interface SourceRef {
@@ -674,21 +675,23 @@ export class MemoryWriter {
   /** Åpne (karantene-)forslag fra `memory.propose` for eierens space - kun lesing, kun forslag (kilde `tool`). */
   async listProposals(identity: IdentityContext): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
     const space = identity.memory_space_id as MemorySpace;
-    // WP-SECFIX19: utenfor eierens kanaler listes aldri beskyttede forslag (helse-rommet, `special` eller slik tekst), og `total_open` teller bare dem som kan vises (hele den begrensede køen leses da, så tallet stemmer).
+    // WP-SECFIX19: utenfor eierens kanaler listes aldri beskyttede forslag (helse-rommet, `special` eller slik tekst, også i tidligere versjoner, samme regel som søket), og `total_open` teller bare dem som kan vises
+    // (hele den begrensede køen leses da, så tallet stemmer). Eierens spørring er uendret.
     const restricted = !channelShowsProtectedData(identity.channel);
+    const versionsColumn = restricted ? ", (SELECT array_agg(v.subject || ' ' || v.content) FROM memory_versions v WHERE v.memory_item_id = m.memory_item_id) AS previous" : "";
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const result = await client.query(
         // `total_open`: antallet ÅPNE forslag for personen (ikke bare de 50 som vises).
-        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at, count(*) OVER ()::int AS total_open, m.keywords, m.sensitivity
+        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at, count(*) OVER ()::int AS total_open, m.keywords, m.sensitivity${versionsColumn}
            FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
           WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3
             AND m.status = 'quarantined' AND s.kind IN ('tool', 'conversation')
           ORDER BY m.observed_at DESC LIMIT ${restricted ? MAX_OPEN_PROPOSALS : PROPOSALS_SHOWN}`,
         [identity.tenant_id, space, identity.person_id]
       );
-      type Row = { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string; total_open: number; keywords: string[] | null; sensitivity: ItemSensitivity };
+      type Row = { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string; total_open: number; keywords: string[] | null; sensitivity: ItemSensitivity; previous?: string[] | null };
       const rows = result.rows as Row[];
-      const isOpen = (r: Row): boolean => stricterItemSensitivity(r.sensitivity, itemSensitivity(space, { subject: r.subject, content: [r.content, ...(r.keywords ?? [])].join("\n") })) !== "special";
+      const isOpen = (r: Row): boolean => !excludedFromSummaries(space, { subject: r.subject, content: r.content, keywords: r.keywords, previous: r.previous ?? [], sensitivity: r.sensitivity });
       const shown = restricted ? rows.filter(isOpen) : rows;
       return shown.slice(0, PROPOSALS_SHOWN).map((r) => ({
         memory_item_id: r.memory_item_id, subject: r.subject, content: r.content, type: r.type,
