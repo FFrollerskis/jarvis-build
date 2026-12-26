@@ -257,7 +257,10 @@ CREATE POLICY audit_chain_genesis_tenant ON audit_chain_genesis
   USING (tenant_id = current_setting('jarvis.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
 
--- Runtime: lese og sette inn kjede og sjekkpunkter, kun lese genesis. Aldri UPDATE, DELETE, TRUNCATE, REFERENCES eller TRIGGER.
+-- Runtime: lese og sette inn kjede og sjekkpunkter, kun lese genesis. Aldri UPDATE, DELETE, TRUNCATE, REFERENCES eller TRIGGER. Drift-vern (samme mønster som 174): ALT fjernes fra PUBLIC og app-/definer-rollene FØR de tillatte
+-- rettighetene gis, så en tidligere `ALTER DEFAULT PRIVILEGES` aldri kan gi bredere tilgang (en no-op uten drift).
+REVOKE ALL ON TABLE audit_event_chain, audit_checkpoints, audit_chain_genesis FROM PUBLIC;
+REVOKE ALL ON TABLE audit_event_chain, audit_checkpoints, audit_chain_genesis FROM jarvis_app, jarvis_definer;
 GRANT SELECT, INSERT ON audit_event_chain TO jarvis_app;
 GRANT SELECT, INSERT ON audit_checkpoints TO jarvis_app;
 GRANT SELECT ON audit_chain_genesis TO jarvis_app;

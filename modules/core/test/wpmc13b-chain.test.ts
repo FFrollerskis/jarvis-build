@@ -22,6 +22,8 @@ async function migrateWithout180(admin: import("pg").Pool): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "mc13b-mig-"));
   for (const name of await readdir(MIGRATIONS)) if (!name.startsWith("180_")) await copyFile(join(MIGRATIONS, name), join(dir, name));
   await runMigrations(admin, dir);
+  // Drift en eksisterende database kan ha: en operatør har gitt appen ALLE rettigheter på nye tabeller. Migrasjon 180 skal likevel ikke gi runtime mer enn den selv gir.
+  await admin.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO jarvis_app");
   await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${LEGACY_TENANT}', 'Gammel', 'person')`);
   await admin.query(`INSERT INTO audit_events (tenant_id, person_id, type, payload) SELECT '${LEGACY_TENANT}', 'system', 'memory.add', '{}'::jsonb FROM generate_series(1, 3)`);
 }
@@ -208,6 +210,7 @@ describe("C: samtidighet (mange skrivere, ingen hull, ingen gafler)", () => {
       await holder.query("BEGIN");
       await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jarvis_audit_chain:' || $1, 0))", [T_A]);
       const before = Number((await db.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1", [T_A])).rows[0].n);
+      expect((await db.admin.query("SELECT proconfig FROM pg_proc WHERE proname = 'jarvis_audit_chain_next'")).rows[0].proconfig).toContain("lock_timeout=30s");
       await db.admin.query("ALTER FUNCTION jarvis_audit_chain_next(bigint, text) SET lock_timeout = '500ms'");
       await expect(writeRows(db, T_A, ["memory.add"])).rejects.toThrow(/lock timeout/);
       expect(Number((await db.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1", [T_A])).rows[0].n)).toBe(before);
@@ -227,6 +230,15 @@ describe("D: runtime-rollen kan ikke endre eller forfalske kjeden", () => {
   beforeAll(async () => {
     await writeRows(db, T_A, ["memory.add", "memory.update"]);
     await writeRows(db, T_B, ["memory.add"]);
+  });
+
+  it("rettighetene alene (uten triggerne) gir runtime verken UPDATE, DELETE eller TRUNCATE, heller ikke når en tidligere ALTER DEFAULT PRIVILEGES ville gitt dem", async () => {
+    for (const table of ["audit_event_chain", "audit_checkpoints", "audit_chain_genesis"]) {
+      const r = await db.admin.query(
+        "SELECT has_any_column_privilege('jarvis_mc13b_rt', $1, 'UPDATE') AS u, has_table_privilege('jarvis_mc13b_rt', $1, 'DELETE') AS d, has_table_privilege('jarvis_mc13b_rt', $1, 'TRUNCATE') AS t", [table]);
+      expect(r.rows[0], table).toEqual({ u: false, d: false, t: false });
+    }
+    expect((await db.admin.query("SELECT has_table_privilege('jarvis_mc13b_rt', 'audit_chain_genesis', 'INSERT') AS i")).rows[0].i).toBe(false);
   });
 
   it("ingen UPDATE, DELETE eller TRUNCATE på kjede, sjekkpunkter eller genesis; genesis kan ikke settes inn", async () => {
