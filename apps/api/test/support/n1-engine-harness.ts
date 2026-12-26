@@ -91,6 +91,8 @@ export interface Observation {
   tool_results: Array<{ tool: string; success: boolean }>;
   /** Antall ganger motoren ga executoren et turbilde med `restricted: true` (F-A2). Finnes KUN når > 0 (med flagg AV er observasjonen som på main). */
   tool_turn_restricted?: number;
+  /** WP-SECFIX16: antall merkinger av brukerraden `turn_restricted` (uansett vakt). Finnes KUN når > 0; ikke med i `events`. */
+  turn_marks?: number;
 }
 
 export const baseIdentity: IdentityContext = { person_id: "p1", tenant_id: "t1", memory_space_id: "personal", session_id: "s1", device_id: "d1", channel: "web", auth_strength: "active" };
@@ -150,6 +152,8 @@ export interface RunOptions {
   markResult?: boolean;
   /** `markRestricted` kaster. */
   markThrows?: boolean;
+  /** WP-SECFIX16: hva `markTurnRestricted` svarer (standard `true`). */
+  turnMarkResult?: boolean;
   /**
    * WP-N1 (R3-2): `jobOrigin` for hurtigbanens `jobbstatus <id>` (`main.ts` kobler den uansett vakt, WP-SECFIX13). `unrestricted` (standard) = jobben er ikke fra en låst tur, `restricted` = den er det,
    * `omit` = feilkoblet motor uten `jobOrigin` (fail-closed med vakten på: turen låses).
@@ -159,7 +163,8 @@ export interface RunOptions {
 
 /** Kjører ÉN tur og returnerer alt som kan observeres utenfra. Samme kode kjøres mot main (baseline) og mot dette treet. */
 export async function runScenario(scenario: Scenario, channel: ChannelName, options: RunOptions = {}): Promise<Observation> {
-  const store: Array<{ id: string; role: "user" | "assistant"; content: string; restricted: boolean }> = (scenario.prior ?? []).map((m, i) => ({ id: `pre-${i}`, role: m.role, content: m.content, restricted: m.restricted === true }));
+  const store: Array<{ id: string; role: "user" | "assistant"; content: string; restricted: boolean; turn_restricted?: true }> = (scenario.prior ?? []).map((m, i) => ({ id: `pre-${i}`, role: m.role, content: m.content, restricted: m.restricted === true }));
+  let turnMarks = 0;
   const saved: Observation["saved"] = [];
   const events: string[] = [];
   const gateway: GatewayCall[] = [];
@@ -170,7 +175,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
   const toolResults: Observation["tool_results"] = [];
   let marks = 0;
   let nextId = 0;
-  const rows = (limit: number) => store.slice(-limit).map((m) => ({ message_id: m.id, role: m.role, content: m.content, created_at: "2026-11-22T08:00:00.000Z", restricted: m.restricted }));
+  // WP-SECFIX16: historikken regnes som skrevet på den flaten scenariet kjøres på (som `MessageStore`: kanalen lagres kun for andre kanaler enn eierflatene). Kanalregelen selv testes i `wpsecfix16-history-levels.test.ts`.
+  const rows = (limit: number) => store.slice(-limit).map((m) => ({ message_id: m.id, role: m.role, content: m.content, created_at: "2026-11-22T08:00:00.000Z", restricted: m.restricted, ...(m.turn_restricted ? { turn_restricted: true } : {}), ...(channel === "web" ? {} : { channel }) }));
 
   const messages = {
     save: async (...args: unknown[]) => {
@@ -188,6 +194,13 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
       const row = store.find((m) => m.id === id);
       if (row && options.markResult !== false) row.restricted = true;
       return options.markResult === false ? false : row !== undefined;
+    },
+    markTurnRestricted: async (_identity: unknown, id: string) => {
+      const row = store.find((m) => m.id === id);
+      if (row === undefined || options.turnMarkResult === false) return false;
+      turnMarks += 1;
+      row.turn_restricted = true;
+      return true;
     },
     history: async (_identity: unknown, limit = 20) => rows(limit)
   } as unknown as ConstructorParameters<typeof ConversationEngine>[0]["messages"];
@@ -332,7 +345,7 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     spyErr.mockRestore();
   }
   const rowsAfter: Row[] = store.map((m) => ({ role: m.role, content: m.content, ...(m.restricted ? { restricted: true } : {}) }));
-  return { result, gateway, saved, events, rows_after: rowsAfter, marks, tokens, council: councilCalls, logs, ingest, delegate, tool_results: toolResults, ...(turnRestricted > 0 ? { tool_turn_restricted: turnRestricted } : {}) };
+  return { result, gateway, saved, events, rows_after: rowsAfter, marks, tokens, council: councilCalls, logs, ingest, delegate, tool_results: toolResults, ...(turnRestricted > 0 ? { tool_turn_restricted: turnRestricted } : {}), ...(turnMarks > 0 ? { turn_marks: turnMarks } : {}) };
 }
 
 function pushLog(logs: string[], line: unknown): void {

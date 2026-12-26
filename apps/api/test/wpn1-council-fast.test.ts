@@ -27,6 +27,7 @@ function store(prior: Array<{ role: string; content: string; restricted: boolean
       if (mark === "false") return false;
       const r = rows.find((m) => m.id === id); if (r) r.restricted = true; return r !== undefined;
     },
+    markTurnRestricted: async (_i: unknown, id: string) => rows.some((m) => m.id === id),
     history: async () => rows.map((m) => ({ message_id: m.id, role: m.role, content: m.content, created_at: "t", restricted: m.restricted }))
   };
   return { rows, events, messages };
@@ -201,6 +202,7 @@ describe("E: kun eksakt `true` er et merke på lesesiden - også i motoren (revi
     const messages = {
       save: async () => "new-1",
       markRestricted: async () => { marks += 1; return true; },
+      markTurnRestricted: async () => true,
       history: async () => [...rows, { message_id: "c", role: "user", content: "hva synes du om været", created_at: "t", restricted: false }]
     };
     const serve = async (input: CompleteInput) => { calls.push(input); return { text: "ok", usage: { input_tokens: 1, output_tokens: 1 }, provider: "gemma_local", model: "m" }; };

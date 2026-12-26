@@ -303,7 +303,8 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
       expect((await rows("s-fast-plain")).map((r) => r.restricted)).toEqual([false, false]);
       // SECFIX5 (P1): brukerraden er uendret (tre argumenter); svaret gjengir et jobbresultat (data fra jobben) og lagres derfor merket - kun taint-opsjonen, ingen restricted-merke.
       expect(saved.map((a) => a.length)).toEqual([3, 4]);
-      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] } });
+      // WP-SECFIX16 (uten flagg): jobbresultatet er data fra en tjeneste, så svaret bærer også tjenestemerket.
+      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] }, connectorData: true });
     } finally { restore(); }
   });
 
@@ -560,7 +561,7 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
       expect((await rowsOf("s-loc-plain")).map((r) => r.restricted)).toEqual([false, false]);
       // SECFIX5 (P1): verktøyets jobbresultat er ubetrodd output, så svaret lagres merket (kun taint-opsjonen, ingen restricted-merke); brukerraden er uendret.
       expect(saved.map((a) => a.length)).toEqual([3, 4]);
-      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] } });
+      expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] }, connectorData: true }); // WP-SECFIX16: jobbresultatet kommer fra et verktøy med eierens data
       expect(await marks("s-loc-plain")).toBe(0);
     } finally { restore(); }
   });

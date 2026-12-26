@@ -58,6 +58,10 @@ export interface TurnContext {
    * så de heller ikke går til en skymodell senere, og en bakgrunnsjobb delegert i turen får `restricted_origin`. Uavhengig av begrenset-vakten. Settes KUN av trusted kode (samtalemotoren), aldri av modellen eller verktøyet.
    */
   memory_floor?: "special";
+  /**
+   * WP-SECFIX16: svaret i turen bygger på data fra en tilkoblet tjeneste (et verktøykall i turen, eller et slikt svar i historikken). Lagres på svaret, så senere turer holdes på minst PRIVATE. Settes KUN av samtalemotoren.
+   */
+  connector_data?: true;
 }
 
 /** Kanaler der selve inputen er upålitelig fra første stund (tale-transkripsjon: STT-feil, omgivelser, andres stemmer). */

@@ -75,11 +75,12 @@ describe("A: migrasjon 140 - skjema, rettigheter og vakter", () => {
     expect(policies.rows).toEqual([{ policyname: "messages_tenant_isolation", cmd: "ALL" }]);
   });
 
-  it("app-rollen kan oppdatere KUN kolonnen restricted (ikke innhold, rolle, sesjon, tenant, id eller tid); DELETE er uendret (kun sletting etter DATA_ERASURE, 018) og TRUNCATE finnes ikke", async () => {
+  it("app-rollen kan oppdatere KUN kolonnene restricted og turn_restricted (ikke innhold, rolle, sesjon, tenant, id eller tid); DELETE er uendret (kun sletting etter DATA_ERASURE, 018) og TRUNCATE finnes ikke", async () => {
     const colPriv = async (column: string): Promise<boolean> =>
       (await admin.query("SELECT has_column_privilege('jarvis_app', 'messages', $1, 'UPDATE') AS ok", [column])).rows[0].ok as boolean;
     expect(await colPriv("restricted")).toBe(true);
-    for (const column of ["content", "role", "session_id", "tenant_id", "message_id", "created_at"]) expect(await colPriv(column), column).toBe(false);
+    expect(await colPriv("turn_restricted")).toBe(true); // migrasjon 315 (WP-SECFIX16), også enveis
+    for (const column of ["content", "role", "session_id", "tenant_id", "message_id", "created_at", "channel", "connector_data"]) expect(await colPriv(column), column).toBe(false);
     const table = async (priv: string): Promise<boolean> => (await admin.query("SELECT has_table_privilege('jarvis_app', 'messages', $1) AS ok", [priv])).rows[0].ok as boolean;
     expect(await table("UPDATE")).toBe(false); // tabell-nivå UPDATE finnes ikke - kun kolonne-nivå
     expect(await table("DELETE")).toBe(true); // fra 018 (erasure) - IKKE endret av 140; en begrenset melding kan fortsatt slettes (se testen under)
@@ -88,13 +89,13 @@ describe("A: migrasjon 140 - skjema, rettigheter og vakter", () => {
     expect((await rowOf("m-legacy"))?.content).toBe("gammel rad");
   });
 
-  it("R08: INGEN annen rolle (heller ikke PUBLIC) har UPDATE-rett på messages: kolonne-ACL-ene og tabell-ACL-en listet direkte fra katalogen - kun jarvis_app på kolonnen restricted (+ eieren)", async () => {
+  it("R08: INGEN annen rolle (heller ikke PUBLIC) har UPDATE-rett på messages: kolonne-ACL-ene og tabell-ACL-en listet direkte fra katalogen - kun jarvis_app på kolonnene restricted og turn_restricted (+ eieren)", async () => {
     const writes = (acl: string[] | null): string[] => (acl ?? []).filter((item) => /^[^=]*=[a-zA-Z*]*w[a-zA-Z*]*\//.test(item)); // UPDATE = «w»; tom grantee = PUBLIC
     const cols = (await admin.query(`SELECT attname, attacl::text[] AS acl FROM pg_attribute WHERE attrelid = 'public.messages'::regclass AND attnum > 0 AND NOT attisdropped`)).rows as Array<{ attname: string; acl: string[] | null }>;
     expect(cols.map((c) => c.attname)).toContain("restricted");
     for (const c of cols) {
       const granted = writes(c.acl);
-      if (c.attname === "restricted") expect(granted.map((g) => g.split("=")[0]).sort(), "restricted").toEqual(["jarvis_app"]);
+      if (c.attname === "restricted" || c.attname === "turn_restricted") expect(granted.map((g) => g.split("=")[0]).sort(), c.attname).toEqual(["jarvis_app"]);
       else expect(granted, c.attname).toEqual([]);
     }
     const tableAcl = (await admin.query(`SELECT relacl::text[] AS acl FROM pg_class WHERE oid = 'public.messages'::regclass`)).rows[0].acl as string[] | null;

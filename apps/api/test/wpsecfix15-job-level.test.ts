@@ -295,7 +295,8 @@ describe("et privat jobbsvar holder sitt nivå i samtalen", () => {
   });
 });
 
-const NO_LOCAL_JOB_REPLY = "Samtalen inneholder et svar fra en bakgrunnsjobb, så den sendes ikke til gratis skymodell, og den lokale modellen kunne ikke svare nå. Prøv igjen om litt, eller skriv «ny samtale» for å fortsette uten jobbsvaret.";
+// WP-SECFIX16: teksten er sann også ved eierens eget modellvalg og uten betalte modeller.
+const NO_LOCAL_JOB_REPLY = "Samtalen inneholder et svar fra en bakgrunnsjobb, så den sendes ikke til gratis skymodell, og ingen modell kunne ta denne forespørselen. Prøv igjen om litt uten å velge en bestemt modell, eller skriv «ny samtale» for å fortsette uten jobbsvaret.";
 
 describe("bare gratis sky, og den lokale modellen er nede etter en levering", () => {
   it.each(["telegram", "web"] as const)("%s: et tydelig svar i stedet for stillhet, og «ny samtale» virker", async (channel) => {

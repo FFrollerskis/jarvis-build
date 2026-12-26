@@ -105,8 +105,9 @@ describe("flagg PÅ mot ekte Postgres", () => {
         { role: "assistant", content: expect.stringContaining("svar uten stikkord"), restricted: true }
       ]);
       const audit = (await admin.query("SELECT type, payload::text AS p FROM audit_events WHERE session_id = 's-on' AND type LIKE 'message.%' ORDER BY audit_id")).rows as Array<{ type: string; p: string }>;
-      expect(audit.map((a) => a.type)).toEqual(["message.saved", "message.restricted_marked", "message.saved"]);
-      expect(audit[2]!.p).toContain('"restricted": true');
+      // WP-SECFIX16: brukerraden får også nivåmerket `turn_restricted` (uten vakt), med egen revisjonsrad uten innhold.
+      expect(audit.map((a) => a.type)).toEqual(["message.saved", "message.restricted_marked", "message.turn_restricted_marked", "message.saved"]);
+      expect(audit[3]!.p).toContain('"restricted": true');
       for (const a of audit) expect(a.p).not.toContain("kontoen");
 
       const second = await e.handle(identity("s-on"), "list åpne PR-er på github");

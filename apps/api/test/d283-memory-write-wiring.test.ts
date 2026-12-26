@@ -25,7 +25,8 @@ const fakeWorker = {} as unknown as InProcessWorker;
 
 function fakePool(): pg.Pool {
   const client = {
-    query: async () => ({ rows: [], rowCount: 0 }),
+    // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+    query: async (sql: string) => ({ rows: [], rowCount: typeof sql === "string" && sql.includes("SET turn_restricted") ? 1 : 0 }),
     release: () => undefined
   };
   return { connect: async () => client } as unknown as pg.Pool;

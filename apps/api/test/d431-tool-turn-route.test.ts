@@ -13,7 +13,8 @@ import { DEFAULT_TOOL_TURN_ROUTE, parseToolTurnRoute } from "../src/tool-turn-ro
  * SECRET_RESTRICTED, aldri over en eksplisitt eier-override, og en fallback til lokal arver aldri skymodellens navn.
  */
 const fakePool = (): pg.Pool => {
-  const client = { query: async () => ({ rows: [], rowCount: 0 }), release: () => undefined };
+  // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+  const client = { query: async (sql: string) => ({ rows: [], rowCount: typeof sql === "string" && sql.includes("SET turn_restricted") ? 1 : 0 }), release: () => undefined };
   return { connect: async () => client } as unknown as pg.Pool;
 };
 const identity: IdentityContext = { person_id: "p1", tenant_id: "t1", memory_space_id: "personal", session_id: "s1", device_id: "d1", channel: "web", auth_strength: "active" };
