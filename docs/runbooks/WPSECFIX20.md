@@ -17,12 +17,15 @@ Status: **BYGGET OG KOBLET (`WIRED`)**, ikke verifisert på NAS/host (`NOT VERIF
 - Telefon til klokke virker som før så lenge telefonen er innrullet med verifisert type.
 - Den nye raden registrerer godkjenneren (`devices.approved_by_device_id`).
 - **Tilbakekall** av en enhet (alle veier: eierens tilbakekall, «logg ut alle enheter», avslutning av familiemedlemskap) tilbakekaller også, transitivt og i samme transaksjon, enhetene den har godkjent og deres grants. Hver får revisjonsraden `device.revoked_via_approver`, og svaret lister dem i `also_revoked_device_ids`.
+- Eieren ser dette **før** handlingen (bekreftelsesvinduet i dashbordet, verktøytekstene og kontrollsenterets beskrivelse) og listen **etterpå** i dashbordet. **`DEFERRED`:** vinduet lister ikke de konkrete enhetene på forhånd (dashbordet har ingen lesevei for godkjenner-lenkene), og kontrollsenteret og eierflaten viser ikke listen etterpå.
+- **Ved mistanke om at en enhet eller nøkkelen er kompromittert: tilbakekall enheten.** Et nøkkelbytte med ny eierbillett er ikke nok: enhetene den har godkjent beholdes og forblir aktive. Tilbakekalling tar dem med.
 - En **ny eierbillett** (eller betrodd provisjonering) på en slik enhet nullstiller lenken: eieren har godkjent den på nytt, og den følger ikke lenger den gamle godkjenneren. Alle tilbakekalte enheter må rulles inn med **ny nøkkel** og billett.
 - Eldre rader (før migrasjon 316) har ingen lenke og påvirkes ikke av kaskaden. Godkjenneren står i `device.enrolled`-revisjonen (`authorizing_device_id`) hvis noe skal ryddes for hånd.
 
 ### Taleøkten
 
-- Voice Gateway revaliderer talegrantet mot Core (`POST /voice/session/validate`) mens lyd flyter (bekreftelsen er aldri eldre enn 7 sekunder) og **alltid før lyd sendes til STT**.
+- Voice Gateway revaliderer talegrantet mot Core (`POST /voice/session/validate`) mens lyd flyter (bekreftelsen er aldri eldre enn 7 sekunder, målt med monoton klokke), **alltid før lyd sendes til STT** og før «test stemmen» sender tekst til TTS.
+- VAD-en måler talepauser på når lydrammene **kom**, så en treg revalidering verken kutter eller limer sammen ytringer.
 - Tilbakekalt eller utløpt grant eller enhet, fjernet medlemskap og låst sesjon gir `voice_authority_revoked`. Får gatewayen ikke et klart svar fra Core, gir det `voice_authority_unavailable`. Begge river sesjonen (fail closed), på samme måte som ved utløp.
 - Ruten er en ren lesing (ingen ny sesjon, intet grant, ingen «sist brukt»-oppdatering: en stille, åpen mikrofon utsetter ikke bedriftslåsens inaktivitetsgrense) og har en egen rategrense (1200 per minutt per klient-IP, `voiceValidatePerIpPerMinute`), så den verken spiser av eller sultes av gatewayens øvrige kall.
 - Kostnad: ett kall per omtrent 7 sekunder per aktiv forbindelse, pluss to per ytring.
