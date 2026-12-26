@@ -1755,14 +1755,13 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (typeof id !== "string" || id.length === 0 || id.length > 100 || (decision !== "approve" && decision !== "reject")) {
       return json(res, 400, { error: "malformed_request", reason: "decision_malformed" });
     }
+    if (decision === "approve") {
+      // WP-SECFIX20: å GODKJENNE krever eierens step-up (enhetssignert økt fra en eier-kanal, samme regel som for penger) for ETHVERT verktøy, FØR bekreftelsen leses eller forbrukes - også uten utfører, siden
+      // en godkjent bekreftelse utføres ved neste kall. Å avvise (reduserer risiko) og å liste er uendret og tillatt fra alle kanaler. ToolGateway håndhever `step_up_required`-verktøy på nytt ved utførelsen.
+      const stepUp = stepUpDenial(resolved.identity, "approve_confirmation");
+      if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
+    }
     if (decision === "approve" && deps.executive) {
-      // WP-F1 (D-462): godkjenning av en handling som flytter penger (`ToolDefinition.step_up_required`) krever eierens step-up - en enhetssignert økt fra en
-      // eier-kanal - FØR bekreftelsen forbrukes. (Avvisning er unntatt: den reduserer risiko.) ToolGateway håndhever det samme på nytt ved utførelsen.
-      const pending = await deps.confirmations.peekPending(resolved.identity, id);
-      if (pending && deps.executive.gateway.get(pending.tool_id, pending.action)?.step_up_required === true) {
-        const stepUp = stepUpDenial(resolved.identity, "approve_finance_action");
-        if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
-      }
       // D-382: godkjenning UTFØRER kallet i deterministisk kode - samme ToolGateway (policy, kill switch, klasse D-pipeline, audit) som
       // alt annet, med eierens grant-identitet og bekreftelses-id som idempotensnøkkel (aldri dobbel utførelse).
       const taken = await deps.confirmations.approveAndTake(resolved.identity, id);

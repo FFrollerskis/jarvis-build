@@ -1863,6 +1863,8 @@
     const body = await res.json().catch(() => ({}));
     // WP-MC7b: mangler signaturen, er ingenting utført og bekreftelsen venter fortsatt - ikke en feil i rutinen.
     if (res.status === 409 && body.approval_request) return { approval_required: true };
+    // WP-SECFIX20: å godkjenne krever en enhetssignert økt fra en eierflate - ingenting er utført, og bekreftelsen venter fortsatt.
+    if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -1991,6 +1993,11 @@
       .then((data) => {
         if (data && data.approval_required) {
           confirmationsResultEl.textContent = "Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.";
+          btn.disabled = false;
+          return;
+        }
+        if (data && data.step_up_required) {
+          confirmationsResultEl.textContent = "Godkjenning krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er utført, og bekreftelsen venter fortsatt.";
           btn.disabled = false;
           return;
         }
