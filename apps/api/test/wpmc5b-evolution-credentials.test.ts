@@ -250,8 +250,8 @@ describe("kildevakt: wiring i main.ts er liten, isolert og uten ny planlegger", 
   it("rotasjonsmalingen rir pa det EKSISTERENDE daglige credential-sveipet: ett kall, ETTER helsesveipet (i finally: kjorer selv om helsesveipet feiler; A-L9), i samme callback; ingen ny DailyScheduler", () => {
     expect(MAIN.match(/vaultV2\.rotationSweep\(/g)?.length).toBe(1);
     const sweepJob = MAIN.indexOf('"connector-health-sweep"');
-    // WP-MC9 del b: kallet er en løkke over org-runtimens rotasjonsmål (AV = kun eierens primærtenant, se wpmc9-startup-wiring); fortsatt ETT kallsted, etter helsesveipet, i samme finally.
-    const call = MAIN.indexOf("for (const tenantId of await orgRuntime.rotationTargets(owner.tenant_id)) await vaultV2.rotationSweep(tenantId);");
+    // WP-MC9 del b: kallet går over org-runtimens rotasjonsmål (`sweepRotationTargets`; AV = kun eierens primærtenant, se wpmc9-startup-wiring); fortsatt ETT kallsted, etter helsesveipet, i samme finally.
+    const call = MAIN.indexOf("await sweepRotationTargets(orgRuntime, (tenantId) => vaultV2.rotationSweep(tenantId), owner.tenant_id);");
     const health = MAIN.indexOf("await runConnectorHealthSweep(toolGateway, ownerIdentity)");
     expect(sweepJob).toBeGreaterThan(-1);
     expect(health).toBeGreaterThan(sweepJob);

@@ -3,6 +3,7 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { BusinessEventSyncService, BusinessService, OpenLoopService, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants } from "@jarvis/business";
 import { ConversationGraphService, ConversationGraphSyncService, runConversationGraphSyncForAllTenants } from "@jarvis/conversation-graph";
 import { ConnectionRegistry, SecretRefRegistry, currentOrgRuntime, inOrgRuntime, setBusinessTenantCatalogFilter } from "@jarvis/core";
+import { FinanceReconciliationService, runFinanceReconciliationForAllTenants } from "@jarvis/finance";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DomainPauseRegistry, SituationEngine, runSituationSweepForAllTenants } from "@jarvis/situations";
 import { SupportEmailService, SupportService, runSupportInboxSyncForAllTenants } from "@jarvis/support";
@@ -11,6 +12,7 @@ import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3
 import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { connectorCatalogFromRegistry } from "../src/connections-catalog.ts";
 import { startConnections, type ConnectionsRuntime } from "../src/connections-wiring.ts";
+import { financeAlertNotifier } from "../src/finance-alert-notifier.ts";
 import { startMcMembershipV2, type McMembershipRuntime } from "../src/mc-membership.ts";
 import { startOrgRuntime, type OrgRuntimeRuntime } from "../src/org-runtime-wiring.ts";
 import { startVaultV2, type VaultV2Runtime } from "../src/vault-v2-wiring.ts";
@@ -21,7 +23,8 @@ import { startVaultV2, type VaultV2Runtime } from "../src/vault-v2-wiring.ts";
  *  Kryss-pakke: samme flyt med MC2 (medlemskap v2), MC6a (tilkoblinger) og MC5b (hvelv v2) PÅ samtidig: en org med kun tilbakekalt tilkobling ekskluderes, en suspendert org listes ikke.
  *  F2: verktøykall i A sin kontekst med identitet for B nektes i api- OG worker-komposisjonen.
  *  F3: rotasjonsmålingen går over hver eierkontrollerte org (ekstern og suspendert ikke).
- *  Kartlegging: de fem sveipene som gjør verktøykall kjøres for en eierkontrollert org med porten i `observe`; HVER `org_runtime.would_deny` listes (forventet: ingen) og hvert kall må bære iterasjonens egen tenant.
+ *  Kartlegging: de seks sveipene som gjør verktøykall kjøres for en eierkontrollert org med porten i `observe`; HVER `org_runtime.would_deny` listes (forventet: ingen). Fem av dem må bære iterasjonens egen
+ *  tenant; finansavstemmingens varsel går til eieren og sendes derfor UTENFOR org-konteksten.
  */
 const OWNER = "person-mc9flow";
 const P = "t-mc9f-p";
@@ -34,6 +37,14 @@ const ALL = [P, A, B, C, D];
 const OWNER_TENANTS = [P, A, C, D];
 const ownerIdentity: IdentityContext = { person_id: OWNER, tenant_id: P, memory_space_id: "business", session_id: "sess-mc9flow", device_id: "dev-mc9flow", channel: "api", auth_strength: "active" };
 const briefIdentity = (tenantId: string): IdentityContext => ({ ...ownerIdentity, tenant_id: tenantId });
+
+/** Et ferskt, avvist webhook-event gir ett avstemmingsfunn (advarsel) for tenanten. */
+const seedFinding = (tenant: string, eventId: string): Promise<unknown> => db.admin.query(
+  "INSERT INTO stripe_webhook_events (stripe_event_id, tenant_id, event_type, status, stripe_created_at, error_message) VALUES ($1, $2, 'payment_intent.succeeded', 'rejected', now(), 'syntetisk')", [eventId, tenant]
+);
+/** Avstemmingssveipet slik `main.ts` komponerer det: tjenesten med eier-varsleren (eierens identitet på primærtenanten). */
+const reconcileSweep = (gateway: ToolGateway, failures?: Parameters<typeof runFinanceReconciliationForAllTenants>[2]) =>
+  runFinanceReconciliationForAllTenants(db.app, new FinanceReconciliationService(db.app, { notifier: financeAlertNotifier(gateway, () => ownerIdentity) }), failures);
 
 let db: Mc3Db;
 const cleanups: Array<() => void> = [];
@@ -218,8 +229,33 @@ describe("F3: rotasjonsmålingen per eierkontrollert org", () => {
   });
 });
 
+describe("finansavstemmingens varsel: eieren varsles også for andre orger enn primærtenanten", () => {
+  it("enforce: funnet i A varsles (porten nekter ikke), og sveipet bokfører ingen feil", async () => {
+    const composed = await compose("enforce", "api", { membership: true });
+    await seedFinding(A, "evt_mc9f_enforce");
+    const recorded: unknown[] = [];
+    const out = await reconcileSweep(composed.gateway, { record: (tenant: string, what: unknown) => { recorded.push([tenant, String(what)]); } } as never);
+    expect(recorded).toEqual([]);
+    expect(out[A]).toMatchObject({ findings_new: 1, notified: true });
+    // varselet bærer eierens identitet og går utenfor org-konteksten
+    expect(notifications()).toEqual([{ tool: "telegram.notify", identity: P, context: undefined, ok: true }]);
+    expect(transportCalls).toEqual(["telegram.notify"]);
+  });
+
+  it("et nektet varselkall er en FEIL i notifieren (aldri «sendt»); et vellykket kall klippes og får en idempotensnøkkel per kjøring", async () => {
+    const calls: Array<{ tool_id: string; parameters: unknown; idempotency_key?: string }> = [];
+    let ok = false;
+    const gateway = { execute: async (input: { tool_id: string; parameters: unknown; idempotency_key?: string }) => { calls.push(input); return ok ? { ok: true } : { ok: false, reason: "org_runtime_scope_mismatch" }; } };
+    const alert = financeAlertNotifier(gateway as never, () => ownerIdentity);
+    await expect(alert.notify({ run_id: "run-1", text: "a".repeat(5000) } as never)).rejects.toThrow("notify_failed:org_runtime_scope_mismatch");
+    ok = true;
+    await expect(alert.notify({ run_id: "run-2", text: "kort" } as never)).resolves.toBeUndefined();
+    expect(calls.map((c) => [c.tool_id, c.idempotency_key, (c.parameters as { message: string }).message.length])).toEqual([["telegram", "finance-reconcile:run-1", 3900], ["telegram", "finance-reconcile:run-2", 4]]);
+  });
+});
+
 describe("kartlegging: sveipene som gjør verktøykall, porten i observe, eierkontrollert org", () => {
-  it("brief, situasjon og de tre Q-48-sveipene: alle kall bærer iterasjonens egen tenant og ingen org_runtime.would_deny skrives", async () => {
+  it("brief, situasjon, de tre Q-48-sveipene og finansavstemmingen: ingen org_runtime.would_deny, og kallene bærer riktig tenant", async () => {
     await db.admin.query(
       `INSERT INTO business_open_loops (open_loop_id, tenant_id, memory_space_id, loop_type, detection_key, reason, priority, detection_method, confidence)
        VALUES ('ol-mc9f', $1, 'business', 'overdue_followup', 'k-mc9f', 'syntetisk løkke', 'high', 'deterministic', 0.95)`, [A]
@@ -246,6 +282,10 @@ describe("kartlegging: sveipene som gjør verktøykall, porten i observe, eierko
       // observe: utfallet er uendret for alle, og HVERT kall bærer tenanten til iterasjonen det skjedde i
       expect(list.filter((c) => c.context !== c.identity), name).toEqual([]);
     }
+    // finansavstemmingen: varselet til eieren har eierens identitet og sendes utenfor org-konteksten
+    await seedFinding(A, "evt_mc9f_map");
+    await measure("finance-reconcile-sweep", () => reconcileSweep(composed.gateway));
+    expect(perSweep["finance-reconcile-sweep"]).toEqual([{ tool: "telegram.notify", identity: P, context: undefined, ok: true }]);
     const would = (await db.admin.query("SELECT tenant_id, tool_id, action, reason FROM audit_events WHERE type = 'org_runtime.would_deny' ORDER BY audit_id")).rows;
     console.log(JSON.stringify({ msg: "mc9b_observe_mapping", calls: Object.fromEntries(Object.entries(perSweep).map(([n, l]) => [n, l.map((c) => `${c.tool}@${c.identity}:${c.ok ? "ok" : "denied"}`)])), would_deny: would.slice(before) }));
     expect(would.slice(before)).toEqual([]);

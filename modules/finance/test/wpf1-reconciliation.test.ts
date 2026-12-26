@@ -5,6 +5,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SweepFailureCollector } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { withMemoryTransaction } from "@jarvis/memory";
@@ -188,6 +189,7 @@ let appPool: pg.Pool;
 const TENANT = "tenant-wpf1-rec";
 const TENANT_B = "tenant-wpf1-rec-b";
 const TENANT_EMPTY = "tenant-wpf1-rec-empty";
+const TENANT_C = "tenant-wpf1-rec-c";
 let finance: FinanceService;
 
 beforeAll(async () => {
@@ -201,7 +203,7 @@ beforeAll(async () => {
   await runMigrations(adminPool);
   await adminPool.query("CREATE ROLE jarvis_wpf1_rec LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await adminPool.query("GRANT jarvis_app TO jarvis_wpf1_rec");
-  await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'WPF1 rec', 'business'), ('${TENANT_B}', 'WPF1 rec B', 'business'), ('${TENANT_EMPTY}', 'WPF1 rec tom', 'business')`);
+  await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'WPF1 rec', 'business'), ('${TENANT_B}', 'WPF1 rec B', 'business'), ('${TENANT_EMPTY}', 'WPF1 rec tom', 'business'), ('${TENANT_C}', 'WPF1 rec C', 'business')`);
   appPool = createPool({ ...base, user: "jarvis_wpf1_rec", password: "pw2" });
   finance = new FinanceService(appPool);
 }, 240_000);
@@ -386,9 +388,77 @@ describe("D: lokale funn - registrert, flagget, varslet én gang, idempotent, au
     expect((await findings(tenant)).some((f) => f["subject_id"] === bad)).toBe(true);
     const run = (await sql("SELECT summary FROM finance_reconciliation_runs WHERE run_id = $1", [report.run_id]))[0]!["summary"] as Record<string, unknown>;
     expect(run["notified"]).toBe(false);
-    expect((await new FinanceReconciliationService(appPool).reconcileFinance(tenant)).notified).toBeNull(); // ingen NYE funn => ingenting å varsle
+    // ingen NYE funn, men det uleverte varselet står fortsatt: kjøringen viser det (notified=false), regner det aldri som sendt
+    expect((await new FinanceReconciliationService(appPool).reconcileFinance(tenant)).notified).toBe(false);
     await sql("UPDATE finance_reconciliation_findings SET status = 'resolved' WHERE tenant_id = $1", [tenant]);
     expect((await new FinanceReconciliationService(appPool).reconcileFinance(tenant)).notified).toBe(false); // gjenåpnet funn, men ingen varsler koblet
+  });
+
+  const pendingOf = async (runId: string): Promise<unknown> => (await sql("SELECT summary->'pending_alert' AS p FROM finance_reconciliation_runs WHERE run_id = $1", [runId]))[0]!["p"];
+  const badIntent = (ref: string): Promise<string> => intent(TENANT_C, {}, `state = 'provider_acknowledged', provider_ref = '${ref}', provider_reported_amount_ore = 1, provider_reported_currency = 'NOK'`);
+
+  it("et feilet varsel regnes aldri som sendt: neste kjøring sender det (uten nye funn), og deretter ikke igjen", async () => {
+    const notifier = new FakeNotifier();
+    notifier.fail = true;
+    const svc = new FinanceReconciliationService(appPool, { notifier });
+    await badIntent("pi_retry");
+    const first = await svc.reconcileFinance(TENANT_C);
+    expect(first).toMatchObject({ findings_new: 1, notified: false });
+    expect(await pendingOf(first.run_id)).toHaveLength(1);
+
+    notifier.fail = false;
+    const second = await svc.reconcileFinance(TENANT_C);
+    expect(second).toMatchObject({ findings_new: 0, notified: true });
+    expect(notifier.sent).toHaveLength(1);
+    expect(notifier.sent[0]!.text).toContain(first.new_findings[0]!.summary);
+    expect([await pendingOf(first.run_id), await pendingOf(second.run_id)]).toEqual([null, null]); // flyttet til siste kjøring og tømt da det kom frem
+
+    expect((await svc.reconcileFinance(TENANT_C)).notified).toBeNull();
+    expect(notifier.sent).toHaveLength(1);
+  });
+
+  it("utsatt varsel som aldri ble sendt (prosessen døde mellom skriving og sending): neste kjøring sender det", async () => {
+    const notifier = new FakeNotifier();
+    const svc = new FinanceReconciliationService(appPool, { notifier });
+    await badIntent("pi_defer");
+    const deferred = await svc.reconcileFinance(TENANT_C, "business", "sweep", { deferAlert: true });
+    expect([deferred.notified, notifier.sent.length]).toEqual([null, 0]);
+    expect((await svc.reconcileFinance(TENANT_C)).notified).toBe(true);
+    expect(notifier.sent).toHaveLength(1);
+  });
+
+  it("et funn som lukkes før varselet kom frem, varsles ikke lenger", async () => {
+    const notifier = new FakeNotifier();
+    notifier.fail = true;
+    const svc = new FinanceReconciliationService(appPool, { notifier });
+    const id = await badIntent("pi_gone");
+    const first = await svc.reconcileFinance(TENANT_C);
+    expect(first.notified).toBe(false);
+    await sql("UPDATE payment_intents SET provider_reported_amount_ore = 10000 WHERE payment_intent_id = $1", [id]);
+    notifier.fail = false;
+    const second = await svc.reconcileFinance(TENANT_C);
+    expect(second).toMatchObject({ findings_resolved: 1, notified: null });
+    expect(notifier.sent).toHaveLength(0);
+    expect([await pendingOf(first.run_id), await pendingOf(second.run_id)]).toEqual([null, null]); // det lukkede funnet fjernes fra listen (den vokser ikke)
+  });
+
+  it("sveipet: et ulevert varsel gjør sveipet mislykket (nytt forsøk), en eierpause gjør det ikke, og neste forsøk leverer det", async () => {
+    const notifier = new FakeNotifier();
+    const svc = new FinanceReconciliationService(appPool, { notifier });
+    await badIntent("pi_sweep");
+    const failing = async (message: string) => {
+      notifier.notify = async () => { throw new Error(message); };
+      const failures = new SweepFailureCollector();
+      const results = await runFinanceReconciliationForAllTenants(appPool, svc, failures);
+      return { notified: results[TENANT_C]!.notified, failed: failures.failures.filter((f) => f.tenant_id === TENANT_C), skipped: failures.skipped.filter((f) => f.tenant_id === TENANT_C) };
+    };
+    expect(await failing("notify_failed:telegram_down")).toEqual({ notified: false, failed: [{ tenant_id: TENANT_C, scope: "notify", error: "notify_failed:telegram_down" }], skipped: [] });
+    expect(await failing("notify_failed:kill_switch_active")).toMatchObject({ notified: false, failed: [], skipped: [{ tenant_id: TENANT_C }] });
+    const sent: string[] = [];
+    notifier.notify = async (a) => { if (a.tenant_id === TENANT_C) sent.push(a.text); };
+    const failures = new SweepFailureCollector();
+    expect((await runFinanceReconciliationForAllTenants(appPool, svc, failures))[TENANT_C]!.notified).toBe(true);
+    expect([sent.length, failures.failures.filter((f) => f.tenant_id === TENANT_C)]).toEqual([1, []]);
   });
 
   it("to samtidige kjøringer for samme tenant: serialisert (rådgivende lås), ingen duplikate funn, begge fullføres", async () => {

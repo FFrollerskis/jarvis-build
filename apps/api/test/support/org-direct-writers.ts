@@ -27,7 +27,7 @@ export interface OrgWriterEntry {
 }
 
 /** Ungated-ruter i dag. Nye skrivere må få port (eller begrunnet endring av tallet i review); tallet skal ned over tid. */
-export const UNGATED_BASELINE = 46;
+export const UNGATED_BASELINE = 45;
 
 const SERVER = "apps/api/src/server.ts";
 const post = (path: string, status: OrgWriterStatus, evidence?: OrgWriterEvidence): OrgWriterEntry => ({ route: `POST ${path}`, status, ...(evidence !== undefined ? { evidence } : {}) });
@@ -47,6 +47,7 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   comms("slack"), comms("meta"), comms("twilio"), comms("telnyx"),
   post("/chat", "port", { inRoute: "conversation", file: "modules/core/src/services/message-store.ts", needle: "assertOrgDirectWrite(identity.tenant_id, \"chat_message\")" }),
   post("/tasks/submit", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),
+  post("/incidents/repair", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),
 
   viaGateway("/runrate/maintenance", "gateway.execute("),
   viaGateway("/owner-controls/connector-credentials", "gateway.execute("),
@@ -82,8 +83,8 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   ...group("ungated", [
     // bekreftelser, finans og brief skriver egne rader direkte (virkningen går likevel via gatewayen der det finnes en)
     "/brief", "/confirmations", "/finance/actions",
-    // hendelser og deployment-inntak (`/incidents/repair` kaller TaskService.submit direkte, uten om `/tasks/submit`-porten)
-    "/incidents/create", "/incidents/evidence/add", "/incidents/transition", "/incidents/evidence/acquire_logs", "/incidents/diagnosis/create", "/incidents/repair", "/deployments/ingest/github",
+    // hendelser og deployment-inntak
+    "/incidents/create", "/incidents/evidence/add", "/incidents/transition", "/incidents/evidence/acquire_logs", "/incidents/diagnosis/create", "/deployments/ingest/github",
     "/tool-ledger/resolve",
     "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/retention/set", "/vision/capture/request", "/vision/capture/pending", "/vision/capture/upload",
     "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass", "/situations/signals/feedback", "/situations/signals/rule-tuning/reset",

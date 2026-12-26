@@ -64,7 +64,7 @@ describe("(1) oppfølgingspush og klasse D-varsling kutter aldri midt i et surro
 });
 
 describe("(2) kildevakt: tekst som blir verktøyparameter kuttes aldri med rå .slice/.substring (bruk clipUtf16Safe)", () => {
-  const FILES = ["apps/api/src/main.ts", "apps/api/src/follow-up-push.ts", "apps/api/src/chat-jobs.ts", "modules/tool-gateway/src/class-d-pipeline.ts", "modules/situations/src/service.ts"];
+  const FILES = ["apps/api/src/main.ts", "apps/api/src/finance-alert-notifier.ts", "apps/api/src/follow-up-push.ts", "apps/api/src/chat-jobs.ts", "modules/tool-gateway/src/class-d-pipeline.ts", "modules/situations/src/service.ts"];
   it("`parameters: { …slice(` finnes ikke i de kjente stedene, og de bruker clipUtf16Safe", () => {
     for (const file of FILES) {
       const text = readFileSync(join(root, file), "utf8");
@@ -73,7 +73,8 @@ describe("(2) kildevakt: tekst som blir verktøyparameter kuttes aldri med rå .
       expect(text, file).toContain("clipUtf16Safe(");
     }
     const main = readFileSync(join(root, "apps/api/src/main.ts"), "utf8");
-    expect(main).toContain("message: clipUtf16Safe(text, 3900)");
+    // WP-MC9: finansavstemmingens varsel (main.ts sin notifier) bor i finance-alert-notifier.ts
+    expect(readFileSync(join(root, "apps/api/src/finance-alert-notifier.ts"), "utf8")).toContain("message: clipUtf16Safe(text, 3900)");
     expect(main).toContain("prompt: clipUtf16Safe(prompt, 2000)");
     expect(readFileSync(join(root, "apps/api/src/chat-jobs.ts"), "utf8")).toContain("notify(clipUtf16Safe(text, 900))");
   });

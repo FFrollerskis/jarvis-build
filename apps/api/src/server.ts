@@ -795,6 +795,15 @@ function requestIdOf(res: ServerResponse): string {
   return typeof header === "string" ? header : "unknown";
 }
 
+/** Skriveporten kan ikke lese organisasjonens tilstand: fortsatt fail-closed, men en MIDLERTIDIG feil (503), aldri «ingen skrivetilgang» (403). */
+const orgWriteUnavailable = (reason: string): boolean => reason === "org_write_gate_unavailable";
+
+/** Avslaget fra skriveporten: 403 med den lukkede koden, eller 503 når tilstanden ikke kan leses. */
+function orgWriteRefusal(res: ServerResponse, reason: string, deniedCode: string, requestId: string): void {
+  if (orgWriteUnavailable(reason)) json(res, 503, { error: "temporarily_unavailable", reason, request_id: requestId });
+  else json(res, 403, { error: deniedCode, reason, request_id: requestId });
+}
+
 /**
  * Rate limits (JARVIS-063). Per-IP FØR autentisering, per-device ETTER at
  * grantet er løst. Tallene er bevisst romslige for én eier med noen få
@@ -921,11 +930,11 @@ export function createApiServer(deps?: ApiDeps): Server {
         }
         return;
       }
-      // WP-MC9 del d: en direkte skriving (webhook, chat, minne) i en organisasjon uten skrivetilgang. Webhooks får 503 uten org-tilstand i svaret (leverandøren prøver igjen, V7); øvrige ruter 403 med den lukkede koden.
+      // WP-MC9 del d: en direkte skriving (webhook, chat, minne) i en organisasjon uten skrivetilgang. Webhooks får 503 uten org-tilstand i svaret (leverandøren prøver igjen, V7); øvrige ruter 403 med den lukkede koden (503 når tilstanden ikke kan leses).
       if (err instanceof OrgDirectWriteDeniedError) {
         if (res.headersSent) res.end();
         else if (err.source.endsWith("_webhook")) json(res, 503, { error: "temporarily_unavailable", request_id: requestId });
-        else json(res, 403, { error: err.code, reason: err.reason, request_id: requestId });
+        else orgWriteRefusal(res, err.reason, err.code, requestId);
         return;
       }
       console.error(JSON.stringify({ msg: "route_unhandled_error", request_id: requestId, path, error: err.message }));
@@ -1391,7 +1400,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
           msg: "chat_stream_error", session_id: sessionId, error: (err as Error).message
         }));
         // WP-MC9 del d: organisasjon uten skrivetilgang (meldingen ble ikke lagret): lukket kode i stedet for den generiske teksten.
-        send("error", err instanceof OrgDirectWriteDeniedError ? { error: err.code, reason: err.reason, message: "Organisasjonen har ikke skrivetilgang nå." } : isModelNotConfigured(err, deps.conversation)
+        send("error", err instanceof OrgDirectWriteDeniedError ? (orgWriteUnavailable(err.reason)
+          ? { error: "temporarily_unavailable", reason: err.reason, message: "Midlertidig feil. Prøv igjen." }
+          : { error: err.code, reason: err.reason, message: "Organisasjonen har ikke skrivetilgang nå." }) : isModelNotConfigured(err, deps.conversation)
           ? { error: MODEL_NOT_CONFIGURED, message: MODEL_NOT_CONFIGURED_MESSAGE }
           : { message: "Noe gikk galt under generering. Prøv igjen." });
       }
@@ -2168,7 +2179,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
     if (orgWriteGate !== undefined) {
       const gate = await orgWriteGate(authed.identity.tenant_id);
-      if (gate.denied) return json(res, 403, { error: "task_rejected", reason: gate.reason, request_id: requestIdOf(res) });
+      if (gate.denied) return orgWriteRefusal(res, gate.reason, "task_rejected", requestIdOf(res));
     }
     const result = await deps.tasks.submit(authed.identity, authed.body["contract"]);
     if (!result.ok) {
@@ -2874,6 +2885,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (!(await requireOwner(res, deps, authed.identity, { tool_id: "incidents", action: "repair" }))) return;
       const repairStepUp = stepUpDenial(authed.identity, "incident_repair");
       if (repairStepUp) return json(res, 403, { error: "step_up_required", reason: repairStepUp, request_id: requestIdOf(res) });
+      // WP-MC9 del d: samme port som `/tasks/submit` (reparasjonen går rett til `TaskService`): en organisasjon uten skrivetilgang får ingen betalt kodejobb.
+      const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
+      if (orgWriteGate !== undefined) {
+        const gate = await orgWriteGate(authed.identity.tenant_id);
+        if (gate.denied) return orgWriteRefusal(res, gate.reason, "repair_task_rejected", requestIdOf(res));
+      }
       const incident = await service.getIncident(
         authed.identity.tenant_id, authed.identity.memory_space_id, fieldString(authed.body, "incident_id")
       );

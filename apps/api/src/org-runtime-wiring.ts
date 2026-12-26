@@ -190,6 +190,20 @@ async function boundedRotationTargets(deps: RotationDeps, fallback: string): Pro
   }
 }
 
+/** Oppstartsprober for migrasjon 160 og 175 (og SELECT-rettighetene): en manglende tabell eller rettighet er aldri «alt i orden». Eneste lesing i denne filen; returnerer ingen rader (`LIMIT 0`). */
+const SCHEMA_PROBES: readonly string[] = [
+  "SELECT kind FROM tenants LIMIT 0",
+  "SELECT ownership_relation, lifecycle_state FROM organizations LIMIT 0",
+  "SELECT connection_id, tenant_id, environment, connector_id, status FROM service_connections LIMIT 0"
+];
+
+/** Den daglige vault-rotasjonsmålingen (kallstedet i main.ts): HVERT rotasjonsmål i rekkefølge (eierens primærtenant først), én om gangen. */
+export async function sweepRotationTargets(
+  runtime: Pick<OrgRuntimeRuntime, "rotationTargets">, rotationSweep: (tenantId: string) => Promise<unknown>, ownerTenantId: string
+): Promise<void> {
+  for (const tenantId of await runtime.rotationTargets(ownerTenantId)) await rotationSweep(tenantId);
+}
+
 /** Kaster ved ugyldig konfigurasjon eller en manglende forutsetning (`orgRuntimeOrExit` stopper prosessen). Uten flagget leses ingenting og ingenting installeres. */
 export async function startOrgRuntime(args: OrgRuntimeStartupArgs): Promise<OrgRuntimeRuntime> {
   const env = args.env ?? process.env;
@@ -199,10 +213,7 @@ export async function startOrgRuntime(args: OrgRuntimeStartupArgs): Promise<OrgR
   if (!config.ok) throw new OrgRuntimeStartupError(config.problems);
   if (config.mode === "off") return ORG_RUNTIME_OFF;
   const { mode, environment } = config;
-  // Migrasjon 160 og 175 (og SELECT-rettighetene): en manglende tabell eller rettighet er aldri «alt i orden».
-  await args.pool.query("SELECT kind FROM tenants LIMIT 0");
-  await args.pool.query("SELECT ownership_relation, lifecycle_state FROM organizations LIMIT 0");
-  await args.pool.query("SELECT connection_id, tenant_id, environment, connector_id, status FROM service_connections LIMIT 0");
+  for (const sql of SCHEMA_PROBES) await args.pool.query(sql);
   if (mode === "enforce") {
     // V4: en business-tenant uten org-profil har ukjent eierskap og ville mistet sveipene. Samme vindu (200) som sveipene ser.
     const missing = await findBusinessTenantsWithoutOrgProfile(args.pool);

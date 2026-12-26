@@ -18,10 +18,11 @@ import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { financeOrgOrExit } from "./finance-org-wiring.ts";
+import { financeAlertNotifier } from "./finance-alert-notifier.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
-import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
+import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -800,14 +801,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // credentials (`checks.fiken = skipped_no_credentials`); varsler eieren via den eksisterende Telegram-banen i ToolGateway (feil gjøres synlig, rulles aldri tilbake).
   const financeReconciliation = new FinanceReconciliationService(pool, {
     fiken: createFikenPostingReader(fikenCredentialsProvider),
-    notifier: {
-      async notify({ run_id, text }) {
-        const sent = await toolGateway.execute({
-          identity: ownerIdentity as never, tool_id: "telegram", action: "notify", parameters: { message: clipUtf16Safe(text, 3900) }, idempotency_key: `finance-reconcile:${run_id}`
-        });
-        if (!sent.ok) throw new Error(`notify_failed:${sent.reason}`);
-      }
-    }
+    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never)
   });
   // D-97: sentralisert GitHub rate-limit-kontroller - Postgres-baaret delt
   // tilstand (SHARED_RUNTIME, deles med worker-main.ts sin egen instans over
@@ -2310,7 +2304,7 @@ porter: se docs/RUNTIME_GATES.md`;
         console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
       }
     } finally {
-      for (const tenantId of await orgRuntime.rotationTargets(owner.tenant_id)) await vaultV2.rotationSweep(tenantId);
+      await sweepRotationTargets(orgRuntime, (tenantId) => vaultV2.rotationSweep(tenantId), owner.tenant_id);
     }
   });
   // WP-E1 (UA-5, JARVIS-068): deterministiske incident-produsenter - bakgrunnsjobber som gir opp, feilede utrullinger, brutte tjenestemål, sviktende tilkoblinger, mislykkede infra-handlinger og

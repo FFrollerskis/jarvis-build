@@ -274,7 +274,7 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
     expect(await denials()).toEqual([]);
   });
 
-  it("suspendert org: 503 uten org-tilstand i svaret, ingen rader, ett avslag per levering i orgens tenant (kun kilde); avmeldingen (STOP) venter til org-en er aktiv igjen", async () => {
+  it("suspendert org: 503 uten org-tilstand i svaret, ingen innholdsrader, ett avslag per levering i orgens tenant (kun kilde); avmeldingen (STOP) registreres likevel med en gang", async () => {
     await move("suspended");
     const held: Array<{ c: Case; sent: Sent; before: number }> = [];
     const optOuts = await count("comms_recipient_opt_outs");
@@ -286,15 +286,16 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
       expect(reply.status, `${c.name}: ${reply.text}`).toBe(503);
       expect(stable(reply), c.name).toEqual({ status: 503, body: { error: "temporarily_unavailable" } });
       expect(typeof reply.body["request_id"], c.name).toBe("string");
-      expect(await count(c.table), c.name).toBe(before);
+      // meta-leveringen ER en STOP: kun den beskyttende skrivingen (avmeldingen og hendelsen den beviser)
+      expect(await count(c.table), c.name).toBe(c.name === "meta" ? before + 1 : before);
       const rows = await denials();
       expect(rows.length, c.name).toBe(seen + 1);
       expect(rows.at(-1), c.name).toEqual({ reason: "org_write_denied:suspended", source: c.source, person_id: "system", decision: "DENY", payload: { source: c.source } });
       held.push({ c, sent, before });
     }
-    expect(await count("comms_recipient_opt_outs")).toBe(optOuts);
+    expect(await count("comms_recipient_opt_outs")).toBe(optOuts + 1);
 
-    // reaktivering: leverandørens NYE forsøk (samme forespørsel) behandles
+    // reaktivering: leverandørens NYE forsøk (samme forespørsel) behandles; STOP-en er allerede kjent og dobles ikke
     await move("active");
     for (const { c, sent, before } of held) {
       const reply = await send(on, sent);
@@ -302,6 +303,85 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
       expect(await count(c.table), c.name).toBe(before + 1);
     }
     expect(await count("comms_recipient_opt_outs")).toBe(optOuts + 1);
+  });
+
+  /** Meta-batch: én melding per [avsender, id, tekst]. */
+  const metaBatch = (messages: ReadonlyArray<readonly [string, string, string]>): Sent => {
+    const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba-mc9d", changes: [{ field: "messages", value: {
+      messaging_product: "whatsapp", metadata: { display_phone_number: "4791000000", phone_number_id: PHONE_NUMBER_ID },
+      messages: messages.map(([from, id, text]) => ({ from, id, timestamp: String(nowSec()), type: "text", text: { body: text } }))
+    } }] }] });
+    return { path: "/webhooks/comms/meta", body, headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", META_SECRET).update(body).digest("hex")}` } };
+  };
+  const optRows = async (): Promise<Array<{ status: string; recipient_hash: string }>> =>
+    (await admin.query("SELECT status, recipient_hash FROM comms_recipient_opt_outs WHERE tenant_id = $1 ORDER BY created_at, opt_out_id", [T_ORG])).rows;
+  const storedContent = async (): Promise<number> =>
+    ((await admin.query("SELECT count(*)::int AS n FROM comms_inbound_events WHERE tenant_id = $1 AND content_excerpt IS NOT NULL", [T_ORG])).rows[0] as { n: number }).n;
+  const receipts = async (): Promise<number> => count("comms_inbound_receipts");
+
+  it("suspendert org, en batch med STOP, en vanlig melding og START: kun STOP skrives (med mottaket til START bokført); ingen annen innholdsskriving", async () => {
+    await move("suspended");
+    try {
+      const n = unique();
+      const before = { events: await count("comms_inbound_events"), optOuts: (await optRows()).length, content: await storedContent(), receipts: await receipts() };
+      const reply = await send(on, metaBatch([
+        [`4791${n}0001`, `wamid-mc9d-batch-${n}-a`, "STOP"], [`4791${n}0002`, `wamid-mc9d-batch-${n}-b`, "mc9d vanlig melding"], [`4791${n}0003`, `wamid-mc9d-batch-${n}-c`, "START"]
+      ]));
+      expect(reply.status, reply.text).toBe(503);
+      expect({ events: await count("comms_inbound_events"), optOuts: (await optRows()).length, content: await storedContent(), receipts: await receipts() })
+        .toEqual({ events: before.events + 1, optOuts: before.optOuts + 1, content: before.content, receipts: before.receipts + 1 });
+      // WhatsApp-nøkler lagres hashet; den eneste nye raden fra batchen er STOP-en (ingen tekst, ingen identitet), aldri meldingen eller START-en
+      const keys = ["a", "b", "c"].map((x) => `wa:msg:sha256:${createHash("sha256").update(`wamid-mc9d-batch-${n}-${x}`).digest("hex")}`);
+      expect((await admin.query("SELECT event_key, kind, content_excerpt, identity_id FROM comms_inbound_events WHERE tenant_id = $1 AND event_key = ANY($2)", [T_ORG, keys])).rows)
+        .toEqual([{ event_key: keys[0], kind: "opt_out", content_excerpt: null, identity_id: null }]);
+    } finally {
+      await move("active");
+    }
+  });
+
+  it("rekkefølgen holder: en START mottatt før en STOP (begge mens org-en var suspendert) opphever den ikke når START-en leveres på nytt", async () => {
+    // tie-margin 0, så KUN mottaksrekkefølgen avgjør (ellers ville marginen skjule en tapt rekkefølge i en rask test)
+    const service = new CommsWebhookService({
+      store: new CommsStore(app, undefined, { startTieMarginMs: 0 }), graph: new ConversationGraphService(app),
+      config: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "whatsapp", JARVIS_COMMS_WEBHOOKS: "meta", JARVIS_COMMS_TENANT_ID: T_ORG }),
+      secrets: { get: async (ref) => (ref === WEBHOOK_SECRET_REFS.meta ? META_SECRET : null) }, clock: () => new Date()
+    });
+    const handle = (sent: Sent): Promise<unknown> => service.handle("meta", { method: "POST", headers: sent.headers, rawBody: Buffer.from(sent.body), pathAndQuery: sent.path, query: new URLSearchParams() });
+    const n = unique();
+    const from = `4792${n}0001`;
+    const start = metaBatch([[from, `wamid-mc9d-order-${n}-start`, "START"]]);
+    const stopWord = metaBatch([[from, `wamid-mc9d-order-${n}-stop`, "STOP"]]);
+    await move("suspended");
+    const before = (await optRows()).length;
+    try {
+      await expect(handle(start)).rejects.toBeInstanceOf(OrgDirectWriteDeniedError);
+      await expect(handle(stopWord)).rejects.toBeInstanceOf(OrgDirectWriteDeniedError);
+      expect((await optRows()).length).toBe(before + 1);
+    } finally {
+      await move("active");
+    }
+    await expect(handle(start)).resolves.toMatchObject({ status: 200, body: { events: { opt_ins: 1 } } });
+    expect((await optRows()).slice(before).map((r) => r.status)).toEqual(["active"]);
+  });
+
+  it("feiler den beskyttende skrivingen, svarer tjenesten fortsatt med avslaget (leverandøren prøver igjen), og feilen logges", async () => {
+    const warned: Array<Record<string, unknown>> = [];
+    const store = new CommsStore(app);
+    store.recordInbound = async () => { throw new Error("syntetisk_skrivefeil"); };
+    const service = new CommsWebhookService({
+      store, graph: new ConversationGraphService(app),
+      config: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "whatsapp", JARVIS_COMMS_WEBHOOKS: "meta", JARVIS_COMMS_TENANT_ID: T_ORG }),
+      secrets: { get: async (ref) => (ref === WEBHOOK_SECRET_REFS.meta ? META_SECRET : null) }, clock: () => new Date(), warn: (event) => warned.push(event)
+    });
+    const n = unique();
+    const sent = metaBatch([[`4793${n}0001`, `wamid-mc9d-fail-${n}`, "STOP"]]);
+    await move("suspended");
+    try {
+      await expect(service.handle("meta", { method: "POST", headers: sent.headers, rawBody: Buffer.from(sent.body), pathAndQuery: sent.path, query: new URLSearchParams() })).rejects.toBeInstanceOf(OrgDirectWriteDeniedError);
+      expect(warned).toEqual([{ msg: "comms_stop_registration_failed", provider: "meta", error: "syntetisk_skrivefeil" }]);
+    } finally {
+      await move("active");
+    }
   });
 
   it("feil signatur til en suspendert org: SAMME svar som uten porten (ingen org-tilstand lekkes) og ingen revisjonsrad", async () => {
@@ -372,9 +452,10 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
     }
   });
 
-  it("en database-feil i porten stenger skrivingen (fail closed): webhook gir 503 og ingen rader", async () => {
+  it("en database-feil i porten stenger skrivingen (fail closed) som midlertidig feil: webhook og chat gir 503, og kun STOP-en skrives", async () => {
     const pool = createPool({ host: "127.0.0.1", port: 1, database: "none", user: "none", password: "none" });
     const { createOrgWriteGate } = await import("@jarvis/core");
+    const token = await authorize(on);
     setOrgDirectWritePort({ pool: app, gate: createOrgWriteGate(pool) });
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -382,9 +463,19 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
         const before = await count(c.table);
         const reply = await send(on, c.make());
         expect(reply.status, `${c.name}: ${reply.text}`).toBe(503);
-        expect(await count(c.table), c.name).toBe(before);
+        // meta-leveringen er en STOP: den beskyttende skrivingen skjer også når porten ikke kan lese
+        expect(await count(c.table), c.name).toBe(c.name === "meta" ? before + 1 : before);
       }
       expect((await denials()).at(-1)?.reason).toBe("org_write_gate_unavailable");
+      const messages = await count("messages");
+      const reply = await chat(on, token, "hei mens porten ikke kan lese");
+      expect(reply.status, reply.text).toBe(503);
+      expect(stable(reply)).toEqual({ status: 503, body: { error: "temporarily_unavailable", reason: "org_write_gate_unavailable" } });
+      const stream = await chat(on, token, "hei igjen", true);
+      expect(stream.text).toContain("event: error");
+      expect(stream.text).toContain("temporarily_unavailable");
+      expect(stream.text).not.toContain("org_write_denied");
+      expect(await count("messages")).toBe(messages);
     } finally {
       spy.mockRestore();
       await pool.end().catch(() => undefined);

@@ -6,7 +6,7 @@ import type { IdentityContext } from "@jarvis/contracts";
 import { SWEEP_REGISTRY, currentOrgRuntime, inOrgRuntime, sweepTargets } from "@jarvis/core";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import {
-  ORG_RUNTIME_OFF, OrgRuntimeStartupError, ROTATION_TARGET_LIMIT, orgRuntimeConfig, orgRuntimeOrExit, startOrgRuntime, type OrgRuntimeRuntime, type OrgRuntimeStartupArgs
+  ORG_RUNTIME_OFF, OrgRuntimeStartupError, ROTATION_TARGET_LIMIT, orgRuntimeConfig, orgRuntimeOrExit, startOrgRuntime, sweepRotationTargets, type OrgRuntimeRuntime, type OrgRuntimeStartupArgs
 } from "../src/org-runtime-wiring.ts";
 
 /**
@@ -93,16 +93,16 @@ describe("A: kildevakter", () => {
   it("main.ts: ÉN oppstart (api) etter tilkoblingene og FØR ToolGateway; ÉN spredning etter `...connections.gateway` og før `...classCWiring.options`; rotasjonssveipet går over rotationTargets; flagget leses aldri rått", () => {
     const call = 'const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });';
     expect(MAIN.split(call).length - 1).toBe(1);
-    expect(count(MAIN, /import \{ orgRuntimeOrExit \} from "\.\/org-runtime-wiring\.ts";/g)).toBe(1);
+    expect(count(MAIN, /import \{ orgRuntimeOrExit, sweepRotationTargets \} from "\.\/org-runtime-wiring\.ts";/g)).toBe(1);
     expect(count(MAIN, /orgRuntimeOrExit\(/g)).toBe(1);
     expect(MAIN.indexOf("const connections = await connectionsOrExit(")).toBeLessThan(MAIN.indexOf(call));
     expect(MAIN.indexOf(call)).toBeLessThan(MAIN.indexOf("new ToolGateway("));
     expect(count(MAIN, /\.\.\.orgRuntime\.gateway,/g)).toBe(1);
     expect(MAIN.indexOf("...connections.gateway,")).toBeLessThan(MAIN.indexOf("...orgRuntime.gateway,"));
     expect(MAIN.indexOf("...orgRuntime.gateway,")).toBeLessThan(MAIN.indexOf("...classCWiring.options"));
-    expect(count(MAIN, /for \(const tenantId of await orgRuntime\.rotationTargets\(owner\.tenant_id\)\) await vaultV2\.rotationSweep\(tenantId\);/g)).toBe(1);
+    expect(count(MAIN, /await sweepRotationTargets\(orgRuntime, \(tenantId\) => vaultV2\.rotationSweep\(tenantId\), owner\.tenant_id\);/g)).toBe(1);
     expect(count(MAIN, /vaultV2\.rotationSweep\(/g)).toBe(1);
-    expect(count(MAIN, /orgRuntime\./g)).toBe(2);
+    expect(count(MAIN, /orgRuntime\./g)).toBe(1);
     expect(MAIN).not.toContain(FLAG);
   });
 
@@ -352,6 +352,16 @@ describe("E2: rotasjonsmålene", () => {
     // en fallback som selv er en business-tenant tas med én gang
     expect(await runtime.rotationTargets(B2)).toEqual([B2, B1]);
     expect(ROTATION_TARGET_LIMIT).toBe(25);
+  });
+
+  it("sveipet (main.ts) måler HVERT mål i rekkefølge, ikke bare eierens tenant; uten runtime (AV) kun eierens", async () => {
+    const swept: string[] = [];
+    const record = async (tenantId: string): Promise<void> => { swept.push(tenantId); };
+    await sweepRotationTargets(await start(), record, P);
+    expect(swept).toEqual([P, B1, B2]);
+    swept.length = 0;
+    await sweepRotationTargets(ORG_RUNTIME_OFF, record, P);
+    expect(swept).toEqual([P]);
   });
 
   it("taket teller med fallback; en uleselig tenant utelates og telles", async () => {

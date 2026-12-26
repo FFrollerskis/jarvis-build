@@ -283,7 +283,8 @@ const CASES: readonly Case[] = [
   {
     name: "finance-reconcile-sweep", catalog: "business", run: async (h) => {
       const out = await runFinanceReconciliationForAllTenants(h.pool, fake({
-        reconcileFinance: async (t: string) => { h.hit(t); return { run_id: "run-fixture", checks: {}, findings_open: 0, findings_new: 0, findings_reopened: 0, findings_resolved: 0, notified: false }; }
+        reconcileFinance: async (t: string) => { h.hit(t); return { run_id: "run-fixture", checks: {}, findings_open: 0, findings_new: 0, findings_reopened: 0, findings_resolved: 0, notified: null }; },
+        deliverPendingAlert: async () => ({ notified: null })
       }), h.failures);
       return { out, failed: h.collected(), rows: Object.keys(out) };
     }
