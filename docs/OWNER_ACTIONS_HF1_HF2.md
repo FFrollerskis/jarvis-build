@@ -550,3 +550,31 @@ Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkeføl
 - **Bør du vite (atferd som gjelder uten bryter):** nødbremsen stopper nå også worker-køen og kunnskapssynken, også etter en kostnadsnødstopp, som slår bremsen på igjen så lenge månedssummen er over grensen (`WPSECFIX4_KILL_SWITCH_ROUTES.md` §7); et 5xx-svar på en ikke-idempotent skriving blir «ukjent» (avstem hos leverandøren før en ny nøkkel); frys av `github` stopper alle kodejobber; hurtigbanens «jobbstatus» og «avbryt jobb» gjelder nå bare dine egne jobber, også for deg (D-570; valget står i Q-121 pkt 5); etter en tur med ubetrodd innhold følger merket økten til «ny samtale»; og andre medlemmer ser ikke lenger AI-kostnad.
 - **NAS-punkter fra tidligere bølger** som bare krevde NAS-verifisering, kan oppfylles med en kjøring på din PC (D-550; for vilkår i tidligere D-beslutninger gjelder det bare D-497 punkt 5, D-477 punkt 10 og D-547).
 - **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
+
+## 18. Bølge 11 (2026-12-26): ni pakker er merget til `main` (`4a77e6dd`), og eierens trinn
+
+Alt under er bygget og MERGET til `main` (`4a77e6dd`; siste PR er #111) av lead under den stående fullmakten (D-497), og er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Pakkene er PCFIX2, SECFIX13, SECFIX14, MC10a, SYS3a, SECFIX15, FINFIX1, MC7b og SECFIX16 (D-572 til D-580). Kjør `migrate` ved oppgradering: migrasjonene 178 og 315 er forover-only. Den ene nye bryteren, `JARVIS_MC_FINANCE_ORG`, er `off` som standard. NAS-kjøringer er valgfrie (D-550).
+
+### 18.1 Lead har gjort (ingen handling fra deg)
+
+| # | Hva | Hvor |
+|---|---|---|
+| L39 | Bygget, gjennomgått og merget ni pakker til `main` (PR #103 til #111, 2026-12-25 og 2026-12-26; to-forelder-merge): PCFIX2, SECFIX13 til SECFIX16, MC10a, SYS3a, FINFIX1 og MC7b. Ingenting er kjørt på din PC eller NAS, og ingen ekte leverandørkonto er brukt. | D-572 til D-580; `docs/CLOSURE_MATRIX_HF1_HF2.md` §19; `docs/remediation/FINDINGS_LEDGER.md` (JARVIS-201 til 207) |
+| L40 | Førte pakkene inn i fellesdokumentene (WP-DOCW11, docs bølge 11): beslutningene D-572 til D-580, JARVIS-201 til JARVIS-207 og oppdaterte rader, lukkingsmatrisen §19 og disse radene. PR-tekstene reiser ingen nye spørsmål til deg, så spørsmålsregisteret er uendret. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/CLOSURE_MATRIX_HF1_HF2.md` |
+
+### 18.2 Eier må gjøre
+
+Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkefølgen i pakkens runbook. PC-verifisering er nok (D-550).
+
+| # | Handling | Type | Låser opp |
+|---|---|---|---|
+| N79 | **WP-FINFIX1 (D-578; JARVIS-205): betalinger med ukjent utfall.** [runbooks/WPFINFIX1_BETALINGSREGLER.md](runbooks/WPFINFIX1_BETALINGSREGLER.md) §2: ser du `UTFALL UKJENT` eller en lukket intensjon med ukjent utfall, kontroller hos Stripe, Vipps eller banken FØR du oppretter en ny betaling; kontroller Neonomics-utkast fra før endringen i banken før ny innsending; rader uten lokal utvei disponeres manuelt ([runbooks/FINANCE_D_CHAIN.md](runbooks/FINANCE_D_CHAIN.md) §4). | HANDLING | At ingen betaling sendes to ganger fordi utfallet var ukjent |
+| N80 | **WP-MC10a (D-575): org-budsjett i finanskjeden (valgfritt, AV).** [runbooks/WPMC10_FINANCE_ORG.md](runbooks/WPMC10_FINANCE_ORG.md) §9, i denne rekkefølgen: (1) `migrate` (178); (2) publiser budsjettene med eier-CLI-en, dry-run først og så `--confirm` (§8; uten budsjett nektes ingenting); (3) `JARVIS_MC_FINANCE_ORG=observe`, start api og worker på nytt og se at begge logger `mc_finance_org_enabled`; (4) les `finance_org.would_deny`; (5) sett `enforce` og prøv en liten betaling med forhåndsvisningen. | HANDLING + BESLUTNING | Et budsjettak pr. organisasjon for `finance.submit_payment_intent`, håndhevet før leverandørkallet |
+| N81 | **WP-SECFIX15 og SECFIX16 (D-577 og D-580; JARVIS-204 og JARVIS-207): nivå og kanal (valgfri kontroll).** [runbooks/WPSECFIX5_PROVENANCE.md](runbooks/WPSECFIX5_PROVENANCE.md) §9 trinn 10 og 11 (oppdiktede data): se at talekanalen og Telegram ikke gjengir begrenset innhold, og at svar med data fra tilkoblede tjenester ikke går til gratis skymodell. | VERT + GJENNOMGANG | At du har sett på egen maskin at innholdet holder nivå og kanal |
+
+### 18.3 Det som gjelder uendret eller utvidet fra tidligere bølger
+
+- **E1 (signering av konstitusjonen) er uendret** fra §16.3: du signerer først etter at utvidelsen av selvmodifikasjonens beskyttede stier er merget; lead bestiller den.
+- **E9 (utvidet):** den nye bryteren `JARVIS_MC_FINANCE_ORG` står `off`; `enforce` slås ikke PÅ i produksjon eller for en ekstern organisasjon før trinnene i N80 er gjort. `JARVIS_MC_AUTHORITY_V2=enforce` slås fortsatt ikke PÅ i produksjon før runbook `WPMC7_AUTHORITY_V2.md` §14 trinn 3 og 4 er gjort, og uten en signeringsklient (`DEFERRED`, D-579) kan en handling som krever v2, i praksis ikke godkjennes i `enforce`.
+- **Bør du vite (atferd som gjelder uten bryter):** svar bygget på data fra tilkoblede tjenester og jobbsvar holdes unna gratis skymodell til «ny samtale», og begrensede meldinger følger ikke med til turer fra andre kanaler (SECFIX15 og SECFIX16); jobbinnhold holdes begrenset hele veien, og kodejobber med begrenset innhold starter ikke (SECFIX13); hemmelighetsskanneren redigerer mer (SECFIX14); et betalingskall uten svar er et ukjent utfall, og lokal avbrytelse av en betaling er strengere (FINFIX1 og MC10a); ditt nei mens et bekreftelseskort utføres, lagres (MC7b); og en tur der AI-rådet eller den lokale modellen ikke kan brukes, får samme vern og et tydelig svar (PCFIX2; valgfri kontroll i `WPPCFIX2_UNAVAILABLE_MODEL.md` §2).
+- **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.

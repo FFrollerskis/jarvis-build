@@ -326,7 +326,7 @@ MC-01, MC-02 og MC-03 er `tested` (hver grønn tre ganger på rad). Flytene ligg
 - **MC-02** bruker de ekte CLI-ene for å opprette organisasjoner og endre tilstand. Medlemskap legges inn med admin-SQL (det finnes ingen CLI for å legge til et medlem). Skriveporten for en
   suspendert organisasjon kjøres i api-prosessen; workerens ledning til den er bare vist i oppstartslogg og kildetekstvakt (bakgrunnsjobber har kun lese-verktøy).
 - **MC-03** kjører `observe` og `enforce` som to api-prosesser mot samme database, ikke som en omstart med nytt flagg. Flyten dekker ikke signering av klasse D-godkjenninger
-  (`PARTIAL` til MC-7, se `docs/runbooks/WPMC4A_DEVICE_TRUST.md`) og ikke posture-evidens (ingen api-rute tar den imot).
+  (lukket bak `JARVIS_MC_AUTHORITY_V2=enforce` siden MC-7, D-517; se `docs/runbooks/WPMC4A_DEVICE_TRUST.md`) og ikke posture-evidens (ingen api-rute tar den imot).
 - **Harness:** `runAdminCli` (ekte eier-CLI-er) og `allowRefusedCli` (en eier-CLI som med vilje avvises; virker kun på engangsprosessene av tjenesten `migrate`, aldri på api eller worker, og er selvtestet).
 
 ### Kjente hull (SYS5: kommunikasjonsflyter)
