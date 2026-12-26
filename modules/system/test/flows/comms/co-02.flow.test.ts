@@ -153,6 +153,8 @@ describe(`${flow.id} morgenbrief til Telegram: leveres, prøves på nytt etter f
   }, 60_000);
 
   flow.step("omstart av api-et: tidsplanleggeren kjører igjen (kontrolljobben claimes på nytt), men briefen sendes ikke på nytt", async () => {
+    // Claimet gjøres gammelt, ellers ville leasen alene hindret en ny sending: da er det fullført-merket som må gjøre det.
+    await sql("UPDATE scheduler_state SET claimed_at = now() - interval '1 day' WHERE job_name = 'daily-brief'");
     const before = await briefRow();
     const sentBefore = system.vendors.telegram.sent.length;
     await sql("DELETE FROM scheduler_state WHERE job_name = $1", [CONTROL_JOB]);
