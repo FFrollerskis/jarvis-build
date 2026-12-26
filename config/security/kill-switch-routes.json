@@ -13,6 +13,7 @@
   "routes": [
     { "route": "POST /session/authorize", "class": "exempt", "file": "apps/api/src/server.ts", "why": "Sesjonsutstedelse fra enhetsbevis; blir den nektet mens bremsen er på, er eieren utestengt fra å slå bremsen av. Ingen effekt utenfor databasen." },
     { "route": "POST /voice/session/authorize", "class": "exempt", "file": "apps/api/src/server.ts", "why": "Samme som /session/authorize for talekanalen (egen autoritet)." },
+    { "route": "POST /voice/session/validate", "class": "read", "file": "apps/api/src/server.ts", "why": "Voice Gateway spør om et talegrant fortsatt gjelder (mens lyd flyter og før STT). Leser kun; ingen ny økt, intet grant." },
     { "route": "POST /devices/challenge", "class": "exempt", "file": "apps/api/src/server.ts", "why": "Engangs-utfordring for enhetsbevis; forutsetning for å få en sesjon. Ingen effekt utenfor databasen." },
     { "route": "POST /devices/register", "class": "exempt", "file": "apps/api/src/server.ts", "why": "Innrullering med engangsbillett (ingen grant); registrerer kun en enhet i databasen." },
     { "route": "POST /session/switch-org", "class": "exempt", "file": "apps/api/src/org-session-routes.ts", "why": "Bytte av organisasjonssesjon (kun med org-sesjoner på); samme begrunnelse som sesjonsutstedelse." },
@@ -210,6 +211,7 @@
   "route_auth": {
     "POST /session/authorize": "anonym",
     "POST /voice/session/authorize": "anonym",
+    "POST /voice/session/validate": "grant",
     "POST /devices/challenge": "anonym",
     "POST /devices/register": "anonym",
     "POST /chat/jobs": "grant",
@@ -374,7 +376,7 @@
     "POST /tool-ledger/resolve": "eierporten i ruten og i tjenesten; step-up er klassebevisst i tjenesten (klasse C/D og ukjent verktøy krever enhetssignert økt, A/B holder med eierporten)",
     "POST /owner/business-tenants": "eier-sammenligning i ruten mot den konfigurerte eieren (ikke delegert); step-up",
     "POST /finance/actions": "eier-sammenligning i ruten mot den konfigurerte eieren (ikke delegert); step-up",
-    "POST /confirmations": "bekreftelsesobjektet er bundet til identiteten som ba om det; step-up for handlinger som flytter penger",
+    "POST /confirmations": "bekreftelsesobjektet er bundet til identiteten som ba om det; godkjenning krever step-up for alle verktøy, avslag og liste er lov fra alle kanaler",
     "POST /executive/query": "gatewayen avgjør per verktøy; eierlesingene er owner_only (R1)",
     "POST /value/query": "verktøyet get_value_report er owner_only (R15): gatewayen nekter alle andre enn eieren med tool_denied/owner_only",
     "POST /control/centers": "gatewayens parameterAuthorizer (eier og signert økt)",

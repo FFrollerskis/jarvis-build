@@ -68,6 +68,7 @@ function splitCore(chatUrl: string, timeouts?: { turnTimeoutMs?: number }): Core
   const http = new HttpCoreClient(chatUrl, timeouts);
   return {
     authorizeVoiceSession: (evidence) => scripted.authorizeVoiceSession(evidence),
+    validateSession: () => scripted.validateSession(),
     chat: (identity, message) => http.chat(identity, message),
     chatStream: (identity, message, onEvent, signal) => http.chatStream(identity, message, onEvent, signal)
   };

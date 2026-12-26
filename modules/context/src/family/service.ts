@@ -342,18 +342,24 @@ export class FamilyService {
     // LØKKE til ingen aktive enheter står igjen (delta-review B NY2-1, R-C): en `device_proof`-innrullering holder den autoriserende enhetens radlås (`FOR UPDATE`) mens den setter inn en NY enhet; fjerningen venter på den låsen, og enheten som innrulleringen så committer
     // fantes ikke i første listing. Listingen gjentas derfor etter hver runde (en ny setning får et nytt øyeblikksbilde i READ COMMITTED) til den er tom. Løkken terminerer: billettene er konsumert, og en enhet kan bare autorisere en ny innrullering så lenge nøkkelen er aktiv - den er låst og
     // tilbakekalt av oss, så bare innrulleringer som allerede hadde låst en autoriserende enhet FØR vi nådde den kan legge til én til (hver er én kort transaksjon).
-    let devicesRevoked = 0;
+    // Settet (ikke antall rader pr runde): enheter en tilbakekalt enhet har godkjent, tilbakekalles i samme kall (WP-SECFIX20) og skal telles én gang, enten listingen så dem eller ikke.
+    const revokedDevices = new Set<string>();
     let grantsRevoked = 0;
     for (;;) {
-      const owned = await client.query(`SELECT device_id FROM devices WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL ORDER BY device_id`, [actor.tenant_id, personId]);
+      // WP-SECFIX20: ALLE radene låses her (stigende `device_id`): tilbakekallingen av en enhet tar også enhetene den har godkjent, og de skal allerede være låst i felles rekkefølge med innrullingen.
+      const owned = await client.query(`SELECT device_id FROM devices WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL ORDER BY device_id FOR UPDATE`, [actor.tenant_id, personId]);
       if (owned.rows.length === 0) break;
       for (const row of owned.rows as Array<{ device_id: string }>) {
-        await this.devices.revokeDeviceKeyOn(client, { tenant_id: actor.tenant_id, device_id: row.device_id }, `family_member_${status}`);
+        const outcome = await this.devices.revokeDeviceWithDependentsOn(client, { tenant_id: actor.tenant_id, device_id: row.device_id }, `family_member_${status}`, this.now().getTime());
+        revokedDevices.add(row.device_id);
+        for (const dependent of outcome.dependents) {
+          revokedDevices.add(dependent.device_id);
+          grantsRevoked += dependent.revoked_grants;
+        }
         grantsRevoked += await this.grants.revokeForDeviceOn(client, actor.tenant_id, row.device_id, this.now().getTime());
       }
-      devicesRevoked += owned.rows.length;
     }
-    return { devices_revoked: devicesRevoked, grants_revoked: grantsRevoked, tickets_consumed: tickets.rowCount ?? 0 };
+    return { devices_revoked: revokedDevices.size, grants_revoked: grantsRevoked, tickets_consumed: tickets.rowCount ?? 0 };
   }
 
   async removeMember(actor: FamilyActor, personId: string): Promise<void> {

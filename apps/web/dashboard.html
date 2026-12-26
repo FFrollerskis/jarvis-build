@@ -826,7 +826,7 @@
     unfreeze_connector: { label: "Opphev frys av connector", class: "C", desc: "Opphev frys for ÉN navngitt connector/tool_id (gjennomslag til owner_controls.unfreeze_connector)", rollback: "Frys på nytt via freeze_connector" },
     revoke_credential: { label: "Tilbakekall credential", class: "C", desc: "Tilbakekall ÉN navngitt credential_ref umiddelbart (gjennomslag til owner_controls.revoke_credential)", rollback: "Gjenopprett via restore_credential" },
     restore_credential: { label: "Gjenopprett credential", class: "C", desc: "Gjenopprett ÉN navngitt, tidligere tilbakekalt credential_ref (gjennomslag til owner_controls.restore_credential)", rollback: "Tilbakekall på nytt via revoke_credential" },
-    revoke_device: { label: "Tilbakekall enhet", class: "C", desc: "Tilbakekall ALLE utestående session_grants for ÉN navngitt enhet umiddelbart (gjennomslag til owner_controls.revoke_device)", rollback: "Enheten må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device" },
+    revoke_device: { label: "Tilbakekall enhet", class: "C", desc: "Tilbakekall den navngitte enheten umiddelbart: nøkkelen og alle utestående session_grants (gjennomslag til owner_controls.revoke_device). Enheter som er lagt til ved godkjenning fra den, tas med (og videre i kjeden).", rollback: "Enheten, og enhetene som tas med, må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device" },
     enable_finance_kill_switch: { label: "Aktiver finans-nødbryter", class: "D", desc: "Stans ALLE spend-muliggjørende finans-/kort-handlinger for tenanten umiddelbart (gjennomslag til finance.enable_kill_switch)", rollback: "Opphev via disable_finance_kill_switch" },
     disable_finance_kill_switch: { label: "Opphev finans-nødbryter", class: "D", desc: "Opphev finans-nødbryteren (gjennomslag til finance.disable_kill_switch)", rollback: "Aktiver på nytt via enable_finance_kill_switch" }
   };
@@ -878,6 +878,12 @@
     });
   }
 
+  // WP-SECFIX20: enhetene som ble tilbakekalt MED (lagt til ved godkjenning fra den navngitte) står i resultatet, aldri bare «OK.». Kun `textContent` (ingen HTML-tolkning).
+  function mutationResultText(data) {
+    const also = data && Array.isArray(data.also_revoked_device_ids) ? data.also_revoked_device_ids : [];
+    return also.length === 0 ? "OK." : "OK. Også tilbakekalt (lagt til ved godkjenning fra den, og videre i kjeden): " + also.join(", ");
+  }
+
   /**
    * Felles hjelper for HVER av de 12 mutasjonsknappene: vis
    * `openConfirmModal()`, avbryt stille ved "Avbryt", ellers `mutateExecutive()`
@@ -891,8 +897,8 @@
     if (triggerBtn) triggerBtn.disabled = true;
     if (resultEl) resultEl.textContent = "Utfører …";
     try {
-      await mutateExecutive(action, parameters);
-      if (resultEl) resultEl.textContent = "OK.";
+      const data = await mutateExecutive(action, parameters);
+      if (resultEl) resultEl.textContent = mutationResultText(data);
       await loadAll();
     } catch (err) {
       if (resultEl) resultEl.textContent = "Feil: " + err.message;
@@ -1863,6 +1869,8 @@
     const body = await res.json().catch(() => ({}));
     // WP-MC7b: mangler signaturen, er ingenting utført og bekreftelsen venter fortsatt - ikke en feil i rutinen.
     if (res.status === 409 && body.approval_request) return { approval_required: true };
+    // WP-SECFIX20: å godkjenne krever en enhetssignert økt fra en eierflate - ingenting er utført, og bekreftelsen venter fortsatt.
+    if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -1991,6 +1999,11 @@
       .then((data) => {
         if (data && data.approval_required) {
           confirmationsResultEl.textContent = "Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.";
+          btn.disabled = false;
+          return;
+        }
+        if (data && data.step_up_required) {
+          confirmationsResultEl.textContent = "Godkjenning krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er utført, og bekreftelsen venter fortsatt.";
           btn.disabled = false;
           return;
         }

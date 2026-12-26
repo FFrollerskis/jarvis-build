@@ -41,6 +41,8 @@ export interface VoiceLimits {
   /** Token bucket for alle ANDRE meldinger (start, voice_sample, replay_final, voice_settings, ugyldig JSON): billige å sende, men dyre å utføre. */
   controlPerSecond: number;
   controlBurst: number;
+  /** WP-SECFIX20: «test stemmen» gir et eget bekreftelseskall til Core. Pr. forbindelse: høyst én om gangen og minst så mange ms (monoton klokke) mellom. */
+  voiceSampleMinIntervalMs: number;
   /**
    * FIX-3 (F3): byte-rate-bøtte for DEKODET lyd per tilkobling. Legitim lyd er PCM16 16 kHz mono = 32 000 byte/s i sanntid (nettleser og
    * satellitt); 64 KiB/s er 2x sanntid, og burst 512 KiB (16 s lyd) dekker innhenting etter en nettverksstans. Før var det kun rammegrensen
@@ -68,6 +70,10 @@ export interface VoiceLimits {
   idleTimeoutMs: number;
   /** Maks varighet (ms) for en tilkobling uten bevist enhet (en bevist sesjon har grant-levetiden, 15 min). */
   maxUnprovenSessionMs: number;
+  /**
+   * WP-SECFIX20: mens lyd flyter i en bevist sesjon er Cores bekreftelse av grantet aldri eldre enn dette (ms); tilbakekall og nektelse river strømmen innen omtrent det pluss Core-fristen. Kan bare gjøres STRENGERE (klemt til 7 000 ms).
+   */
+  authorityMaxAgeMs: number;
   /** Ping-intervall (ms); et uteblitt pong innen neste intervall terminerer tilkoblingen (halvåpne tilkoblinger). */
   pingIntervalMs: number;
   /** `ws.bufferedAmount` over dette (byte) = langsom forbruker: TTS avbrytes og tilkoblingen lukkes med 1013. */
@@ -101,6 +107,7 @@ export const DEFAULT_VOICE_LIMITS: Readonly<VoiceLimits> = Object.freeze({
   audioBurst: 200,
   controlPerSecond: 5,
   controlBurst: 20,
+  voiceSampleMinIntervalMs: 1_000,
   audioBytesPerSecond: 64 * 1024,
   audioByteBurst: 512 * 1024,
   maxTurnBytes: 2 * 1024 * 1024,
@@ -110,6 +117,7 @@ export const DEFAULT_VOICE_LIMITS: Readonly<VoiceLimits> = Object.freeze({
   pingPongBurst: 10,
   idleTimeoutMs: 120_000,
   maxUnprovenSessionMs: 30 * 60_000,
+  authorityMaxAgeMs: 7_000,
   pingIntervalMs: 30_000,
   maxBufferedBytes: 1024 * 1024,
   maxQueuedMessages: 256,

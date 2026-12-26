@@ -75,6 +75,7 @@
     { "method": "POST", "path": "/vision/cameras/list", "status": 404, "error": "not_found", "gate": "JARVIS_VISION_ENABLED" },
     { "method": "GET", "path": "/voice", "status": 200 },
     { "method": "POST", "path": "/voice/session/authorize", "status": 403 },
+    { "method": "POST", "path": "/voice/session/validate", "status": 401, "error": "grant_required" },
     { "method": "POST", "path": "/webhooks/comms/meta", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },
     { "method": "POST", "path": "/webhooks/comms/slack", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },
     { "method": "POST", "path": "/webhooks/comms/telnyx", "status": 404, "error": "not_found", "gate": "JARVIS_COMMS_WEBHOOKS" },

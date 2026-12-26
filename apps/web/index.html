@@ -522,6 +522,12 @@
         buttons.forEach((b) => { b.disabled = false; });
         return;
       }
+      // WP-SECFIX20: å godkjenne krever en enhetssignert økt fra en eierflate - ingenting er utført, og bekreftelsen venter fortsatt.
+      if (res.status === 403 && body.error === "step_up_required") {
+        result.textContent = "Godkjenning krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er utført, og bekreftelsen venter fortsatt.";
+        buttons.forEach((b) => { b.disabled = false; });
+        return;
+      }
       if (!res.ok && !(body && body.data && body.data.executed)) throw new Error((body && (body.reason || body.error)) || String(res.status));
       if (decision === "reject") {
         result.textContent = body.data && body.data.approval_in_progress ? "Avvist. En godkjenning var allerede under behandling, så handlingen kan likevel ha blitt utført." : "Avvist.";

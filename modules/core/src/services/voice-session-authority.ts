@@ -1,6 +1,13 @@
-import { VoiceAuthorizationEvidenceSchema, type VoiceAuthorizationResult } from "@jarvis/contracts";
+import { VoiceAuthorizationEvidenceSchema, type SessionGrantDenialReason, type VoiceAuthorizationResult } from "@jarvis/contracts";
+import { withTenantTransaction } from "../db/pool.ts";
 import { authorizeProvenDevice, type DeviceAuthorityDeps } from "./device-authority.ts";
 import type { DeviceService } from "./device-service.ts";
+import type { IdentityDenialReason } from "./identity-service.ts";
+
+/** WP-SECFIX20: svaret på «gjelder dette talegrantet fortsatt?». Aldri en ny autoritet. */
+export type VoiceSessionValidation =
+  | { ok: true; expires_at_ms: number }
+  | { ok: false; reason: SessionGrantDenialReason | IdentityDenialReason | "channel_not_voice" };
 
 /**
  * D-123 (UA-7, FJERDE slice) - Q-32 punkt (2): den betrodde server-side
@@ -74,6 +81,31 @@ export interface VoiceSessionAuthorityDeps extends DeviceAuthorityDeps {
 
 export class VoiceSessionAuthority {
   constructor(private readonly deps: VoiceSessionAuthorityDeps) {}
+
+  /**
+   * WP-SECFIX20: gjelder et utstedt talegrant FORTSATT? Voice Gateway spør mens lyd flyter og før lyd går til STT. Ren lesing: ingen ny sesjon, intet grant, ingen «sist brukt» (en åpen mikrofon skal ikke
+   * holde sesjonen aktiv). Sjekkene er grantets egen verifisering (tilbakekall, utløp, enhetens nøkkel, kanal, tillit, org, lås) og person/tenant/enhet/space-sjekken `resolveIdentity()` bruker, uten dens
+   * ALLOW-revisjon. Kun talegrant.
+   */
+  async validateVoiceGrant(grantToken: unknown, nowMs: number = Date.now()): Promise<VoiceSessionValidation> {
+    const verified = await this.deps.grants.verify(grantToken, nowMs, { passive: true });
+    if (!verified.ok) {
+      return { ok: false, reason: verified.reason };
+    }
+    const grant = verified.grant;
+    if (grant.channel !== "voice") {
+      return { ok: false, reason: "channel_not_voice" };
+    }
+    const check = await withTenantTransaction(this.deps.pool, grant.tenant_id, (client) =>
+      this.deps.identity.checkAuthorizationOn(client, {
+        person_id: grant.person_id,
+        tenant_id: grant.tenant_id,
+        memory_space: grant.memory_space,
+        device_id: grant.device_id
+      })
+    );
+    return check.ok ? { ok: true, expires_at_ms: grant.expires_at_ms } : { ok: false, reason: check.reason };
+  }
 
   /**
    * Avgjør om et talebevis gir en betrodd sesjons-/space-autoritet.

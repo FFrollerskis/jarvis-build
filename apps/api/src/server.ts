@@ -807,14 +807,23 @@ export interface ApiRateLimits {
   authPerIpPerMinute: number;
   /** Grant-beskyttede kontrollruter per enhet per minutt. */
   perDevicePerMinute: number;
+  /**
+   * WP-SECFIX20: revalidering av talegrant (`VOICE_VALIDATE_PATH`) per klient-IP per minutt, i EGEN bøtte: trafikken verken spiser av eller sultes av gatewayens øvrige kall. Romslig for maks antall
+   * taleforbindelser (16) som snakker uavbrutt: ett kall per ~7 s per forbindelse og to per ytring.
+   */
+  voiceValidatePerIpPerMinute: number;
 }
 
-const DEFAULT_RATE_LIMITS: ApiRateLimits = { perIpPerMinute: 600, authPerIpPerMinute: 30, perDevicePerMinute: 120 };
+const DEFAULT_RATE_LIMITS: ApiRateLimits = { perIpPerMinute: 600, authPerIpPerMinute: 30, perDevicePerMinute: 120, voiceValidatePerIpPerMinute: 1_200 };
+
+/** WP-SECFIX20: ren lese-rute for Voice Gateway (se `VoiceSessionAuthority.validateVoiceGrant`). */
+const VOICE_VALIDATE_PATH = "/voice/session/validate";
 
 interface RateLimiters {
   ip: RateLimiter;
   auth: RateLimiter;
   device: RateLimiter;
+  voiceValidate: RateLimiter;
 }
 
 const AUTH_ROUTES: ReadonlySet<string> = new Set([
@@ -864,7 +873,8 @@ function limitersFor(limits: ApiRateLimits): RateLimiters {
   return {
     ip: new RateLimiter(limits.perIpPerMinute, minute),
     auth: new RateLimiter(limits.authPerIpPerMinute, minute),
-    device: new RateLimiter(limits.perDevicePerMinute, minute)
+    device: new RateLimiter(limits.perDevicePerMinute, minute),
+    voiceValidate: new RateLimiter(limits.voiceValidatePerIpPerMinute, minute)
   };
 }
 
@@ -886,10 +896,12 @@ export function createApiServer(deps?: ApiDeps): Server {
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
     registerBrakeRoute(res, req.method, path);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    // WP-SECFIX20: talegatewayens revalidering har egen bøtte (bare når talerutene er koblet; ellers er stien en vanlig 404 innenfor den generelle grensen).
+    const general = deps?.voiceAuthority !== undefined && path === VOICE_VALIDATE_PATH ? limiters.voiceValidate : limiters.ip;
+    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
-      res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
+      res.setHeader("retry-after", String(general.retryAfterSeconds(peer)));
       return json(res, 429, { error: "rate_limited", request_id: requestId });
     }
     void route(req, res, deps).catch((err: Error) => {
@@ -1755,14 +1767,13 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (typeof id !== "string" || id.length === 0 || id.length > 100 || (decision !== "approve" && decision !== "reject")) {
       return json(res, 400, { error: "malformed_request", reason: "decision_malformed" });
     }
+    if (decision === "approve") {
+      // WP-SECFIX20: å GODKJENNE krever eierens step-up (enhetssignert økt fra en eier-kanal, samme regel som for penger) for ETHVERT verktøy, FØR bekreftelsen leses eller forbrukes - også uten utfører, siden
+      // en godkjent bekreftelse utføres ved neste kall. Å avvise (reduserer risiko) og å liste er uendret og tillatt fra alle kanaler. ToolGateway håndhever `step_up_required`-verktøy på nytt ved utførelsen.
+      const stepUp = stepUpDenial(resolved.identity, "approve_confirmation");
+      if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
+    }
     if (decision === "approve" && deps.executive) {
-      // WP-F1 (D-462): godkjenning av en handling som flytter penger (`ToolDefinition.step_up_required`) krever eierens step-up - en enhetssignert økt fra en
-      // eier-kanal - FØR bekreftelsen forbrukes. (Avvisning er unntatt: den reduserer risiko.) ToolGateway håndhever det samme på nytt ved utførelsen.
-      const pending = await deps.confirmations.peekPending(resolved.identity, id);
-      if (pending && deps.executive.gateway.get(pending.tool_id, pending.action)?.step_up_required === true) {
-        const stepUp = stepUpDenial(resolved.identity, "approve_finance_action");
-        if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
-      }
       // D-382: godkjenning UTFØRER kallet i deterministisk kode - samme ToolGateway (policy, kill switch, klasse D-pipeline, audit) som
       // alt annet, med eierens grant-identitet og bekreftelses-id som idempotensnøkkel (aldri dobbel utførelse).
       const taken = await deps.confirmations.approveAndTake(resolved.identity, id);
@@ -2096,6 +2107,26 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const body: unknown = await readBodyOrUndefined(req);
     const result = await deps.voiceAuthority.authorize(body);
     return json(res, result.ok ? 200 : 403, result);
+  }
+
+  if (deps.voiceAuthority && req.method === "POST" && url.pathname === "/voice/session/validate") {
+    // WP-SECFIX20: Voice Gateway spør om et talegrant FORTSATT gjelder (mens lyd flyter og før STT). Ren lesing i Core: ingen ny sesjon, intet grant, ingen «sist brukt»; identiteten kommer KUN fra grantet.
+    const body = await readBodyOrUndefined(req);
+    const record = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+    // Samme kode som de andre grant-rutene: identitet i kroppen avvises FØR formkontrollen (identiteten kommer kun fra grantet).
+    const forbidden = FORBIDDEN_IDENTITY_BODY_KEYS.find((key) => record !== undefined && key in record);
+    if (forbidden !== undefined) {
+      return json(res, 400, { error: "identity_field_forbidden", field: forbidden, request_id: requestIdOf(res) });
+    }
+    const token = record?.["grant_token"];
+    if (typeof token !== "string" || token.length === 0) {
+      return json(res, 401, { error: "grant_required", request_id: requestIdOf(res) });
+    }
+    if (Object.keys(record ?? {}).length !== 1) {
+      return json(res, 400, { error: "malformed_request", reason: "unknown_field", request_id: requestIdOf(res) });
+    }
+    const result = await deps.voiceAuthority.validateVoiceGrant(token);
+    return json(res, result.ok ? 200 : 403, result.ok ? result : { ok: false, reason: clientSafeGrantReason(result.reason) });
   }
 
   if (deps.tasks && req.method === "POST" && url.pathname === "/tasks/submit") {

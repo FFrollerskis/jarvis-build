@@ -24,6 +24,43 @@ export function fingerprintPem(pem: string): string {
 }
 
 /**
+ * Tilbakekaller alle utestående grants for én enhet (`SessionGrantService.revokeForDeviceOn` og kaskaden under bruker DENNE ene setningen; den ligger her fordi `session-grant-service.ts` allerede importerer fra denne filen).
+ */
+export async function revokeGrantsForDeviceOn(client: pg.PoolClient, tenantId: string, deviceId: string, nowMs: number = Date.now()): Promise<number> {
+  const result = await client.query(
+    `UPDATE session_grants SET revoked_at = to_timestamp($3 / 1000.0)
+        WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL`,
+    [tenantId, deviceId, nowMs]
+  );
+  return result.rowCount ?? 0;
+}
+
+/** WP-SECFIX20: en enhet som ble tilbakekalt fordi enheten som godkjente den, ble tilbakekalt. */
+export interface DependentRevocation {
+  device_id: string;
+  revoked_grants: number;
+}
+
+export interface DeviceRevocationOutcome {
+  /** `false` = rotenheten finnes ikke i tenanten (ingenting er gjort). */
+  found: boolean;
+  /** Etterkommerne som ble tilbakekalt nå (transitivt; aldri rotenheten selv). */
+  dependents: DependentRevocation[];
+}
+
+/** Revisjonstype og fast årsakskode for enheter tilbakekalt fordi godkjenneren ble tilbakekalt. */
+export const DEVICE_REVOKED_VIA_APPROVER = "device.revoked_via_approver";
+export const APPROVER_REVOKED_REASON = "approver_revoked";
+
+/** Alle enheter en rotenhet har godkjent, transitivt (`UNION` stopper også en tenkt sykel). */
+const DEPENDENTS_SQL = `WITH RECURSIVE dependents (device_id) AS (
+      SELECT device_id FROM devices WHERE tenant_id = $1 AND approved_by_device_id = $2
+      UNION
+      SELECT d.device_id FROM devices d JOIN dependents p ON d.approved_by_device_id = p.device_id WHERE d.tenant_id = $1
+    )
+    SELECT device_id FROM dependents`;
+
+/**
  * JARVIS-051: eneste nøkkeltype verifikatoren faktisk kan verifisere er Ed25519. Tidligere
  * ble enhver gyldig PEM akseptert ved innrullering, og en RSA-enhet leste senere som en
  * «ugyldig signatur» - en feil som først viste seg ved bruk. Validert nå, ved innrullering.
@@ -189,6 +226,10 @@ export interface RegisterDeviceInput {
    * «lavtillits-enhet kan ikke re-nøkle høytillits-enhet». Utelatt = som før (innsetting eller oppdatering).
    */
   insert_only?: boolean;
+  /**
+   * WP-SECFIX20: enheten som godkjente denne med et enhetsbevis (samme person og tenant; databasen håndhever det). Utelatt/`null` = eierbillett eller betrodd provisjonering: en eventuell tidligere lenke brytes, fordi eieren har godkjent enheten på nytt.
+   */
+  approved_by_device_id?: string | null;
 }
 
 export interface LockedDeviceKey {
@@ -262,15 +303,16 @@ export class DeviceService {
         ? "ON CONFLICT (device_id) DO NOTHING"
         : `ON CONFLICT (device_id) DO UPDATE
            SET public_key_pem = EXCLUDED.public_key_pem, kind = EXCLUDED.kind,
-               device_kind = EXCLUDED.device_kind, device_kind_source = EXCLUDED.device_kind_source
+               device_kind = EXCLUDED.device_kind, device_kind_source = EXCLUDED.device_kind_source,
+               approved_by_device_id = EXCLUDED.approved_by_device_id
          WHERE devices.tenant_id = EXCLUDED.tenant_id AND devices.person_id = EXCLUDED.person_id
            AND devices.revoked_at IS NULL`;
       result = await client.query(
-        `INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source, approved_by_device_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ${conflict}
          RETURNING device_id`,
-        [device.device_id, principal.tenant_id, principal.person_id, device.kind, canonicalPem, resolved.device_kind, resolved.device_kind_source]
+        [device.device_id, principal.tenant_id, principal.person_id, device.kind, canonicalPem, resolved.device_kind, resolved.device_kind_source, device.approved_by_device_id ?? null]
       );
     } catch (err) {
       // En kolliderende rad i en ANNEN tenant er ikke synlig under RLS, så
@@ -327,6 +369,70 @@ export class DeviceService {
    * ikke finnes i tenanten; er den allerede revokert er kallet idempotent (`true`).
    */
   async revokeDeviceKeyOn(
+    client: pg.PoolClient,
+    principal: { tenant_id: string; device_id: string },
+    reason: string
+  ): Promise<boolean> {
+    return (await this.revokeDeviceWithDependentsOn(client, principal, reason)).found;
+  }
+
+  /**
+   * WP-SECFIX20: tilbakekall av enheten OG, transitivt og i SAMME transaksjon, alle enheter den har godkjent (`approved_by_device_id`): nøkkel (med ledgeren), grants og en revisjonsrad for hver. ALLE tilbakekallingsveier
+   * går gjennom denne (`revokeDeviceKeyOn` kaller den; en kildevakt sikrer at ingen andre skriver `revoked_at`). Rotenhetens egne grants er kallerens ansvar (`SessionGrantService.revokeForDeviceOn`), som før. Er rotenheten
+   * alt tilbakekalt, tas levende etterkommere likevel med.
+   */
+  async revokeDeviceWithDependentsOn(
+    client: pg.PoolClient,
+    principal: { tenant_id: string; device_id: string },
+    reason: string,
+    nowMs: number = Date.now()
+  ): Promise<DeviceRevocationOutcome> {
+    const dependentIds = await this.lockWithDependentsOn(client, principal);
+    if (!(await this.revokeOneKeyOn(client, principal, reason))) return { found: false, dependents: [] };
+    const dependents: DependentRevocation[] = [];
+    if (dependentIds.length === 0) return { found: true, dependents };
+    const rows = await client.query(
+      `SELECT device_id, person_id, approved_by_device_id, (revoked_at IS NOT NULL) AS revoked FROM devices
+        WHERE tenant_id = $1 AND device_id = ANY($2::text[]) ORDER BY device_id`,
+      [principal.tenant_id, dependentIds]
+    );
+    for (const row of rows.rows as Array<{ device_id: string; person_id: string; approved_by_device_id: string; revoked: boolean }>) {
+      if (row.revoked) continue;
+      await this.revokeOneKeyOn(client, { tenant_id: principal.tenant_id, device_id: row.device_id }, APPROVER_REVOKED_REASON);
+      const grants = await revokeGrantsForDeviceOn(client, principal.tenant_id, row.device_id, nowMs);
+      await writeAudit(
+        client,
+        { tenant_id: principal.tenant_id, person_id: row.person_id, device_id: row.device_id },
+        {
+          type: DEVICE_REVOKED_VIA_APPROVER,
+          decision: "ALLOW",
+          reason: APPROVER_REVOKED_REASON,
+          payload: { approved_by_device_id: row.approved_by_device_id, revoked_device_id: principal.device_id, revoked_grants: grants }
+        }
+      );
+      dependents.push({ device_id: row.device_id, revoked_grants: grants });
+    }
+    return { found: true, dependents };
+  }
+
+  /**
+   * Låser (`FOR UPDATE`, stigende `device_id`, felles rekkefølge med innrulling og de andre tilbakekallingsveiene) rotenheten og alle etterkommere, og returnerer etterkommernes id-er. Gjentas til ingen nye dukker opp: en innrulling
+   * godkjent av en enhet i settet holder godkjennerens radlås til den har committet, så neste omgang (ny setning = nytt øyeblikksbilde i READ COMMITTED) ser den nye raden, og en omgang uten nye er beviset på at settet er komplett. Siste
+   * lesing er gjort ETTER at alt er låst, så en samtidig ny eierbillett (som bryter en lenke) er med.
+   */
+  private async lockWithDependentsOn(client: pg.PoolClient, principal: { tenant_id: string; device_id: string }): Promise<string[]> {
+    const locked = new Set<string>();
+    for (;;) {
+      const found = await client.query(DEPENDENTS_SQL, [principal.tenant_id, principal.device_id]);
+      const dependents = (found.rows as Array<{ device_id: string }>).map((r) => r.device_id);
+      const fresh = [principal.device_id, ...dependents].filter((id) => !locked.has(id));
+      if (fresh.length === 0) return dependents;
+      await client.query(`SELECT device_id FROM devices WHERE tenant_id = $1 AND device_id = ANY($2::text[]) ORDER BY device_id FOR UPDATE`, [principal.tenant_id, fresh]);
+      for (const id of fresh) locked.add(id);
+    }
+  }
+
+  private async revokeOneKeyOn(
     client: pg.PoolClient,
     principal: { tenant_id: string; device_id: string },
     reason: string
