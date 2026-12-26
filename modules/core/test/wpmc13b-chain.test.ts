@@ -80,6 +80,31 @@ describe("A: oppgradering fra en database med rader fra før", () => {
   });
 });
 
+describe("A2: rader eldre enn kjeden er forankret i genesis", () => {
+  const legacyIds = async (): Promise<string[]> =>
+    (await db.admin.query("SELECT audit_id::text AS id FROM audit_events WHERE tenant_id = $1 AND audit_id <= (SELECT legacy_max_audit_id FROM audit_chain_genesis WHERE tenant_id = $1) ORDER BY audit_events.audit_id", [LEGACY_TENANT])).rows.map((r) => r.id as string);
+  const withoutGuard = async (sql: string, values: unknown[]): Promise<void> => {
+    await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
+    try {
+      await db.admin.query(sql, values);
+    } finally {
+      await db.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
+    }
+  };
+  const codes = async (options: Parameters<typeof verifyAuditTenant>[2] = {}): Promise<string[]> => (await verifyAuditTenant(db.app, LEGACY_TENANT, options)).violations.map((v) => v.code);
+
+  it("endret, slettet og tillagt rad eldre enn kjeden meldes (antall og digest), også når porsjonene er små", async () => {
+    const [first, second] = await legacyIds();
+    expect(await codes({ batchSize: 2 })).toEqual([]);
+    await withoutGuard("UPDATE audit_events SET reason = 'endret' WHERE audit_id = $1", [second]);
+    expect(await codes()).toEqual(["legacy_mismatch"]);
+    await withoutGuard("UPDATE audit_events SET reason = NULL WHERE audit_id = $1", [second]);
+    expect(await codes()).toEqual([]);
+    await withoutGuard("DELETE FROM audit_events WHERE audit_id = $1", [first]);
+    expect(await codes()).toEqual(["legacy_mismatch"]);
+  });
+});
+
 describe("B: domener, sekvenser og hash", () => {
   it("domenet følger typen; hvert (tenant, domene) har egen sekvens fra 1 og egen lenke", async () => {
     await writeRows(db, T_A, ["memory.add", "security.test", "deploy.started", "recovery.requested", "memory.update", "idp_link_created"]);
@@ -107,6 +132,23 @@ describe("B: domener, sekvenser og hash", () => {
     expect(columns.rows.map((r) => r.column_name).sort()).toEqual([...AUDIT_HASHED_COLUMNS].sort());
   });
 
+  it("æraen inngår: samme kalenderfelt før og etter vår tidsregning gir ulik tekst og ulik hash", async () => {
+    const text = (await db.admin.query<{ a: string; b: string }>("SELECT jarvis_audit_at_text('2026-01-02 03:04:05.123456+00'::timestamptz) AS a, jarvis_audit_at_text('2026-01-02 03:04:05.123456+00 BC'::timestamptz) AS b")).rows[0]!;
+    expect(text.a).not.toBe(text.b);
+    const tenant = "t-era";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'E', 'person')", [tenant]);
+    await writeRows(db, tenant, ["memory.add"]);
+    const id = (await chainRows(db.admin, tenant))[0]!.audit_id;
+    const before = (await db.admin.query<{ f: string }>("SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS f FROM audit_events WHERE audit_id = $1", [id])).rows[0]!.f;
+    await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
+    try {
+      await db.admin.query("UPDATE audit_events SET at = $2::timestamptz WHERE audit_id = $1", [id, `${before}+00 BC`]);
+    } finally {
+      await db.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
+    }
+    expect((await verifyAuditTenant(db.app, tenant)).violations.map((v) => v.code)).toEqual(["event_hash_mismatch"]);
+  });
+
   it("TS-speilet og databaseformelen gir samme hash for vanskelige verdier (unicode, linjeskift, NULL mot tom streng, store tall, nøstet jsonb)", async () => {
     const weird = ["", "-1:", "æøå \u{1F600}", "a:b\nc\"d\\e", "%s $1 'x'", " ".repeat(3), "x".repeat(5000)];
     for (let i = 0; i < weird.length; i += 1) {
@@ -117,8 +159,9 @@ describe("B: domener, sekvenser og hash", () => {
         [T_B, "p", v, JSON.stringify({ z: v, a: { n: 1.5, big: null } }).replace('"big":null', '"big":12345678901234567890.123456789'), `2026-01-0${i + 1}T03:04:05.123456+02:00`]
       );
     }
+    await db.admin.query("INSERT INTO audit_events (tenant_id, person_id, type, at) VALUES ($1, 'p', 'memory.add', '0044-03-15 12:00:00.000001+00 BC')", [T_B]);
     const rows = await chainRows(db.admin, T_B);
-    expect(rows.length).toBeGreaterThanOrEqual(weird.length);
+    expect(rows.length).toBeGreaterThanOrEqual(weird.length + 1);
     for (const row of rows) {
       expect(auditEventHash(row.prev_hash, row.chain_seq, row.audit_domain, await hashFields(row.audit_id)), `rad ${row.audit_id}`).toBe(row.event_hash);
     }
@@ -205,6 +248,109 @@ describe("C: samtidighet (mange skrivere, ingen hull, ingen gafler)", () => {
     expect(await chainRows(db.admin, "t-multi-a")).toHaveLength(2);
   });
 
+  const advisoryWaiters = async (): Promise<number> => (await db.admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows[0].n as number;
+  const until = async (condition: () => Promise<boolean>): Promise<void> => {
+    for (let i = 0; i < 200; i += 1) {
+      if (await condition()) return;
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    throw new Error("tidsavbrudd");
+  };
+
+  it("to transaksjoner som skriver i to tenanter i motsatt rekkefølge blir begge ferdige", async () => {
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-order-a', 'OA', 'person'), ('t-order-b', 'OB', 'person')");
+    const holder = await db.admin.connect();
+    const first = await db.app.connect();
+    const second = await db.app.connect();
+    const open = async (client: typeof first, order: readonly string[]): Promise<void> => {
+      await client.query("BEGIN");
+      for (const tenant of order) {
+        await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+        await writeAudit(client, { tenant_id: tenant, person_id: P_A }, { type: "memory.add" });
+      }
+    };
+    try {
+      await open(first, ["t-order-a", "t-order-b"]);
+      await open(second, ["t-order-b", "t-order-a"]);
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jarvis_audit_chain:t-order-a', 0))");
+      const a = first.query("COMMIT").then(() => "ok", (e: { code?: string }) => e.code ?? "feil");
+      await until(async () => (await advisoryWaiters()) === 1);
+      const b = second.query("COMMIT").then(() => "ok", (e: { code?: string }) => e.code ?? "feil");
+      await until(async () => (await advisoryWaiters()) === 2);
+      await holder.query("ROLLBACK");
+      expect(await Promise.all([a, b])).toEqual(["ok", "ok"]);
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+      first.release(true);
+      second.release(true);
+    }
+    for (const tenant of ["t-order-a", "t-order-b"]) {
+      linked(await chainRows(db.admin, tenant));
+      expect(await verifyAuditTenant(db.app, tenant)).toMatchObject({ violation_count: 0, checked: 2 });
+    }
+  }, 60_000);
+
+  it("kjeding skjer ved COMMIT: en åpen transaksjon holder ingen lås for andre skrivere i samme tenant", async () => {
+    expect((await db.admin.query("SELECT tgdeferrable, tginitdeferred FROM pg_trigger WHERE tgname = 'audit_events_chain_trg'")).rows[0]).toEqual({ tgdeferrable: true, tginitdeferred: true });
+    const open = await db.app.connect();
+    try {
+      await open.query("BEGIN");
+      await open.query("SELECT set_config('jarvis.tenant_id', $1, true)", [T_A]);
+      await writeAudit(open, { tenant_id: T_A, person_id: P_A }, { type: "memory.add" });
+      const other = await db.app.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query("SET LOCAL lock_timeout = '2s'");
+        await other.query("SELECT set_config('jarvis.tenant_id', $1, true)", [T_A]);
+        await writeAudit(other, { tenant_id: T_A, person_id: P_A }, { type: "memory.add" });
+        await other.query("COMMIT");
+      } finally {
+        other.release(true);
+      }
+      await open.query("COMMIT");
+    } finally {
+      open.release(true);
+    }
+    expect((await verifyAuditTenant(db.app, T_A)).violation_count).toBe(0);
+  });
+
+  it("den utsatte kjedingen setter kalleren tilbake til sin egen tenant-kontekst", async () => {
+    const client = await db.app.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [T_A]);
+      await writeAudit(client, { tenant_id: T_A, person_id: P_A }, { type: "memory.add" });
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [T_B]);
+      await client.query("SET CONSTRAINTS audit_events_chain_trg IMMEDIATE");
+      expect((await client.query("SELECT current_setting('jarvis.tenant_id') AS t")).rows[0].t).toBe(T_B);
+      await client.query("COMMIT");
+    } finally {
+      client.release(true);
+    }
+  });
+
+  it("antall leste revisjonsrader vokser lineært med antall skrevne i en transaksjon", async () => {
+    const tenant = "t-linear";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'L', 'person')", [tenant]);
+    await writeRows(db, tenant, Array.from({ length: 1500 }, () => "memory.add"));
+    await db.admin.query("ANALYZE audit_events, audit_event_chain");
+    const written = 500;
+    const client = await db.app.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      for (let i = 0; i < written; i += 1) await writeAudit(client, { tenant_id: tenant, person_id: P_A }, { type: "memory.add" });
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      const read = (await client.query("SELECT coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) AS n FROM pg_stat_xact_user_tables WHERE relname = 'audit_events'")).rows[0].n as string;
+      expect(Number(read)).toBeLessThan(written * 20);
+      await client.query("COMMIT");
+    } finally {
+      client.release(true);
+    }
+  }, 120_000);
+
   it("en lås som holdes for lenge gir synlig COMMIT-feil i stedet for evig venting, og ingen rad blir stående uten kjede", async () => {
     const holder = await db.admin.connect();
     try {
@@ -278,14 +424,49 @@ describe("D: runtime-rollen kan ikke endre eller forfalske kjeden", () => {
   it("sjekkpunkt-vakten avviser feil rot, feil rekkevidde og feil genesis (også fra runtime med rett SQL)", async () => {
     const rows = (await chainRows(db.admin, T_B)).filter((r) => r.audit_domain === "tenant");
     const last = rows[rows.length - 1]!;
-    const insert = (from: number, to: number, root: string, legacy = 0) =>
-      AS_APP(T_B, "INSERT INTO audit_checkpoints (tenant_id, audit_domain, from_seq, to_seq, root_hash, genesis_legacy_max) VALUES ($1, 'tenant', $2, $3, $4, $5)", [T_B, from, to, root, legacy]);
+    const insert = (from: number, to: number, root: string, legacy = 0, digest = AUDIT_GENESIS_PREV_HASH) =>
+      AS_APP(T_B, "INSERT INTO audit_checkpoints (tenant_id, audit_domain, from_seq, to_seq, root_hash, genesis_legacy_max, genesis_digest) VALUES ($1, 'tenant', $2, $3, $4, $5, $6)", [T_B, from, to, root, legacy, digest]);
     await expect(insert(1, Number(last.chain_seq), "e".repeat(64))).rejects.toThrow(/audit_checkpoint_root/);
     await expect(insert(2, Number(last.chain_seq), last.event_hash)).rejects.toThrow(/audit_checkpoint_range/);
     await expect(insert(1, Number(last.chain_seq) + 5, last.event_hash)).rejects.toThrow(/audit_checkpoint_root/);
     await expect(insert(1, Number(last.chain_seq), last.event_hash, 4)).rejects.toThrow(/audit_checkpoint_genesis/);
+    await expect(insert(1, Number(last.chain_seq), last.event_hash, 0, "1".repeat(64))).rejects.toThrow(/audit_checkpoint_genesis/);
     await insert(1, Number(last.chain_seq), last.event_hash);
     await expect(insert(1, Number(last.chain_seq), last.event_hash)).rejects.toThrow(/audit_checkpoint_range/);
+  });
+
+  it("to samtidige sjekkpunkt-innsettinger på samme scope køes: den andre ser den første og avvises", async () => {
+    const tenant = "t-ckpt";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'K', 'person')", [tenant]);
+    await writeRows(db, tenant, ["memory.add", "memory.add", "memory.add"]);
+    const rows = await chainRows(db.admin, tenant);
+    const insert = "INSERT INTO audit_checkpoints (tenant_id, audit_domain, from_seq, to_seq, root_hash, genesis_legacy_max, genesis_digest) VALUES ($1, 'tenant', 1, $2, $3, 0, $4)";
+    const one = await db.app.connect();
+    const two = await db.app.connect();
+    try {
+      await one.query("BEGIN");
+      await one.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      await one.query(insert, [tenant, 2, rows[1]!.event_hash, AUDIT_GENESIS_PREV_HASH]);
+      await two.query("BEGIN");
+      await two.query("SET LOCAL lock_timeout = '20s'");
+      await two.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      const second = two.query(insert, [tenant, 3, rows[2]!.event_hash, AUDIT_GENESIS_PREV_HASH]).then(() => "lagret", (e: { message: string }) => e.message);
+      await new Promise((done) => setTimeout(done, 300));
+      await one.query("COMMIT");
+      expect(await second).toMatch(/audit_checkpoint_range/);
+    } finally {
+      one.release(true);
+      two.release(true);
+    }
+  });
+
+  it("genesis-funksjonene nektes for en rolle som ikke ser alle revisjonsrader, også med EXECUTE", async () => {
+    await db.admin.query("GRANT EXECUTE ON FUNCTION jarvis_audit_chain_baseline(text), jarvis_audit_chain_rebaseline() TO jarvis_mc13b_rt");
+    try {
+      await expect(AS_APP(T_A, "SELECT jarvis_audit_chain_rebaseline()")).rejects.toThrow(/audit_chain_genesis_requires_rls_bypass/);
+    } finally {
+      await db.admin.query("REVOKE EXECUTE ON FUNCTION jarvis_audit_chain_baseline(text), jarvis_audit_chain_rebaseline() FROM jarvis_mc13b_rt");
+    }
   });
 
   it("append-only gjelder også admin, i vanlig økt og under session_replication_role = replica (alle fire tabeller, alle tre operasjonene)", async () => {

@@ -153,8 +153,8 @@ describe("SQL-skriptet kan ikke skrive", () => {
   it("alle regelnavn som skriptet bruker finnes i MC8a-linten, eller er den ene MC8b-regelen (en skrivefeil kunne aldri matchet et baseline-unntak)", () => {
     const rules = new Set([...code.matchAll(/(?:SELECT|VALUES)\s+'([a-z_]+)'\s*,/g)].map((m) => m[1]).concat([...code.matchAll(/'rule',\s*'([a-z_]+)'/g)].map((m) => m[1])));
     expect(rules.size).toBeGreaterThanOrEqual(18);
-    // regler som ikke finnes i MC8a-linten (atferd og kontroller lagt til av MC8b): `definer_function` (F3), `privileged_login_role` (F5), `probe_unreadable` (F6)
-    const mc8b = new Set(["cross_tenant_read", "definer_function", "privileged_login_role", "probe_unreadable"]);
+    // regler som ikke finnes i MC8a-linten (atferd og kontroller lagt til av MC8b): `definer_function` (F3), `privileged_login_role` (F5), `probe_unreadable` (F6), `audit_guard_missing` (WP-MC13b)
+    const mc8b = new Set(["cross_tenant_read", "definer_function", "privileged_login_role", "probe_unreadable", "audit_guard_missing"]);
     const lint = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "modules", "core", "src", "testing", "schema-classes", "rules.ts"), "utf8");
     const notRules = new Set(["rollback_canary"]); // en teller i `iso_counts` (`INSERT INTO iso_counts SELECT 'rollback_canary', ...`), ikke en regel
     for (const rule of rules) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type pg from "pg";
 import { errorCode, recordAuditViolation, runAuditChainCycle, type AuditCycleResult, type TenantViolations } from "./cycle.ts";
 import type { AuditChainMode } from "./mode.ts";
@@ -6,12 +7,12 @@ import type { CheckpointSigner, CheckpointSink } from "./types.ts";
 /**
  * WP-MC13b (TA2): tidsplanen rundt syklusene i worker. Ingen egne timere: hvert kall til `check()` (vakthundens tikk) starter en forfallen syklus i BAKGRUNNEN og svarer straks med sist kjente status. Sjekkpunkter og
  * verifisering av nye rader minst hver `checkpointIntervalMs` (standard 30 min), full verifisering minst hver `fullIntervalMs` (standard 24 t); `begin()` kjører den første fulle runden. En full runde med feil
- * gjentas ved neste forfall av sjekkpunkt. Funn fra siste fulle runde står til en ny full runde er ren (et tikk kan ikke friskmelde en ødelagt kjede ved å kjøre den korte runden).
+ * gjentas ved neste forfall av sjekkpunkt. Et funn står til en senere FULL runde har verifisert den tenanten rent (verken den korte runden eller en full runde som feilet kan friskmelde en ødelagt kjede).
  */
 export interface AuditChainStatus {
   readonly ok: boolean;
   readonly severity: "info" | "warning" | "critical";
-  /** Teksten til eieren (tenant-id-er og koder, aldri innhold). */
+  /** Teksten til eieren (tenant-id-er og koder, aldri innhold; en id som ikke har en trygg form vises som en hash). */
   readonly message: string;
   /** Teksten til hendelsen (kan leses av medlemmer): uten tenant-id-er. */
   readonly shared_message: string;
@@ -21,6 +22,8 @@ export interface AuditChainMonitorOptions {
   readonly mode: Exclude<AuditChainMode, "off">;
   readonly sink?: CheckpointSink;
   readonly signer?: CheckpointSigner;
+  /** Sendes videre til runden (tak og sidestørrelse for tenantlisten). */
+  readonly maxTenants?: number;
   readonly checkpointIntervalMs?: number;
   readonly fullIntervalMs?: number;
   readonly staleAfterMs?: number;
@@ -39,6 +42,13 @@ interface Completed {
 const MINUTE = 60_000;
 const MAX_REMEMBERED = 1000;
 
+const SAFE_TENANT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+
+/** En tenant-id i en varseltekst: id-er med andre tegn (linjeskift, styretegn) vises som en kort hash. */
+export function auditTenantLabel(tenantId: string): string {
+  return SAFE_TENANT_LABEL.test(tenantId) ? tenantId : `ugyldig-id:${createHash("sha256").update(tenantId, "utf8").digest("hex").slice(0, 8)}`;
+}
+
 function fingerprint(finding: TenantViolations): string {
   return `${finding.tenant_id}|${finding.violations.map((v) => `${v.code}:${v.domain ?? ""}:${v.chain_seq ?? ""}:${v.audit_id ?? ""}`).join(",")}`;
 }
@@ -55,6 +65,8 @@ export class AuditChainMonitor {
   private lastStartedAt: number | null = null;
   private createdAt: number;
   private readonly recorded: string[] = [];
+  /** Åpne funn pr. tenant. */
+  private readonly open = new Map<string, TenantViolations>();
 
   constructor(private readonly pool: pg.Pool, private readonly options: AuditChainMonitorOptions) {
     this.checkpointIntervalMs = options.checkpointIntervalMs ?? 30 * MINUTE;
@@ -97,21 +109,28 @@ export class AuditChainMonitor {
     this.lastStartedAt = startedAt;
     const run = (async () => {
       try {
-        const result = await runAuditChainCycle(this.pool, { full, ...(this.options.sink ? { sink: this.options.sink } : {}), ...(this.options.signer ? { signer: this.options.signer } : {}) });
+        const result = await runAuditChainCycle(this.pool, {
+          full,
+          ...(this.options.sink ? { sink: this.options.sink } : {}),
+          ...(this.options.signer ? { signer: this.options.signer } : {}),
+          ...(this.options.maxTenants === undefined ? {} : { maxTenants: this.options.maxTenants })
+        });
         const completed: Completed = { startedAt, completedAt: this.now(), result };
         if (full) {
           this.lastFull = completed;
           this.lastShort = null;
+          for (const tenantId of result.verified) this.open.delete(tenantId);
         } else this.lastShort = completed;
+        for (const finding of result.findings) this.open.set(finding.tenant_id, finding);
         if (result.truncated) this.log({ msg: "audit_chain_tenant_list_truncated" });
         for (const warning of result.warnings) this.log({ msg: "audit_chain_warning", tenant_id: warning.tenant_id, code: warning.code });
         for (const error of result.errors) this.log({ msg: "audit_chain_cycle_error", tenant_id: error.tenant_id, code: error.code });
         for (const finding of result.findings) await this.report(finding);
       } catch (err) {
         this.log({ msg: "audit_chain_cycle_failed", code: errorCode(err) });
-        const failed: AuditCycleResult = { full, tenants: 0, truncated: false, checked_rows: 0, checkpoints_created: 0, findings: [], warnings: [], errors: [{ tenant_id: null, code: errorCode(err) }] };
+        const failed: AuditCycleResult = { full, tenants: 0, truncated: false, checked_rows: 0, checkpoints_created: 0, verified: [], findings: [], warnings: [], errors: [{ tenant_id: null, code: errorCode(err) }] };
         const completed: Completed = { startedAt, completedAt: this.now(), result: failed };
-        if (full) this.lastFull = { ...completed, result: { ...failed, findings: this.lastFull?.result.findings ?? [] } };
+        if (full) this.lastFull = completed;
         else this.lastShort = completed;
       } finally {
         this.inFlight = null;
@@ -140,9 +159,9 @@ export class AuditChainMonitor {
   }
 
   status(): AuditChainStatus {
-    const findings: TenantViolations[] = [...(this.lastFull?.result.findings ?? []), ...(this.lastShort?.result.findings ?? [])];
+    const findings = [...this.open.values()];
     if (findings.length > 0) {
-      const tenants = [...new Set(findings.map((f) => f.tenant_id))];
+      const tenants = findings.map((f) => auditTenantLabel(f.tenant_id));
       const codes = [...new Set(findings.flatMap((f) => f.violations.map((v) => v.code)))].sort();
       return {
         ok: false,
@@ -159,11 +178,19 @@ export class AuditChainMonitor {
     }
     const newest = Math.max(this.lastFull?.completedAt ?? 0, this.lastShort?.completedAt ?? 0);
     const reference = newest === 0 ? this.createdAt : newest;
-    if (this.now() - reference >= this.staleAfterMs || (this.lastFull !== null && this.now() - this.lastFull.completedAt >= this.fullIntervalMs + this.staleAfterMs)) {
+    if (this.now() - reference >= this.staleAfterMs) {
       return { ok: false, severity: strict, message: "revisjonsverifiseringen er utdatert", shared_message: "revisjonsverifiseringen er utdatert" };
     }
     if (this.lastFull === null) return { ok: false, severity: "warning", message: "revisjonskjeden er ikke verifisert ennå", shared_message: "revisjonskjeden er ikke verifisert ennå" };
-    const warnings = [...new Set(this.lastFull.result.warnings.map((w) => w.code))].sort();
+    if (this.lastFull.result.truncated || this.lastShort?.result.truncated === true) {
+      return { ok: false, severity: strict, message: "revisjonsverifiseringen dekket ikke alle tenanter", shared_message: "revisjonsverifiseringen dekket ikke alle tenanter" };
+    }
+    // Sinkkvitteringen er en tilstand NÅ (kun nyeste runde teller); øvrige advarsler står til neste fulle runde.
+    const latest = this.lastShort ?? this.lastFull;
+    const warnings = [...new Set([
+      ...[...this.lastFull.result.warnings, ...(this.lastShort?.result.warnings ?? [])].filter((w) => w.code !== "sink_unacknowledged"),
+      ...latest.result.warnings.filter((w) => w.code === "sink_unacknowledged")
+    ].map((w) => w.code))].sort();
     if (warnings.length > 0) return { ok: false, severity: strict, message: `revisjonsverifiseringen har advarsler (${warnings.join(", ")})`, shared_message: "revisjonsverifiseringen har advarsler" };
     return { ok: true, severity: "info", message: "revisjonskjeden er verifisert", shared_message: "revisjonskjeden er verifisert" };
   }

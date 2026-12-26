@@ -252,6 +252,19 @@ WHERE t.cls = 'ORG_OWNED' AND t.tbl <> 'tenants'
     WHERE k.conrelid = t.oid AND k.contype = 'f' AND a.attnum = ANY (k.conkey)
       AND (k.confrelid = to_regclass('public.tenants') OR (cardinality(k.conkey) > 1 AND EXISTS (SELECT 1 FROM iso_tbl r WHERE r.oid = k.confrelid AND r.cls = 'ORG_OWNED'))));
 
+-- ---- 5b. revisjonskjedens vern (WP-MC13b, migrasjon 180): finnes kjeden, skal vernetriggerne finnes og være på (append-only-vernet også under replica, altså ENABLE ALWAYS) ---------------------------------
+INSERT INTO iso_v
+SELECT 'audit_guard_missing', x.tbl, x.name || CASE WHEN t.oid IS NULL THEN ':missing' ELSE ':weakened' END
+FROM (VALUES
+  ('audit_events', 'audit_events_append_only', true), ('audit_events', 'audit_events_no_truncate', true), ('audit_events', 'audit_events_chain_trg', false), ('audit_events', 'audit_events_chain_note_trg', false),
+  ('audit_event_chain', 'audit_event_chain_stamp_trg', false), ('audit_event_chain', 'audit_event_chain_no_update_delete', true), ('audit_event_chain', 'audit_event_chain_no_truncate', true),
+  ('audit_checkpoints', 'audit_checkpoints_guard_trg', false), ('audit_checkpoints', 'audit_checkpoints_no_update_delete', true), ('audit_checkpoints', 'audit_checkpoints_no_truncate', true),
+  ('audit_chain_genesis', 'audit_chain_genesis_no_update_delete', true), ('audit_chain_genesis', 'audit_chain_genesis_no_truncate', true)
+) AS x(tbl, name, always)
+LEFT JOIN pg_trigger t ON t.tgrelid = to_regclass(format('public.%I', x.tbl)) AND t.tgname = x.name AND NOT t.tgisinternal
+WHERE to_regclass('public.audit_event_chain') IS NOT NULL
+  AND (t.oid IS NULL OR t.tgenabled::text <> ALL (CASE WHEN x.always THEN ARRAY['A'] ELSE ARRAY['O', 'A'] END));
+
 -- ---- 6. ATFERD: som runtime-rollen, med ekte tenant-kontekster, en tenant som ikke finnes og en tom kontekst -------------------------------------------------
 CREATE TEMP TABLE iso_counts (k text PRIMARY KEY, v bigint NOT NULL) ON COMMIT DROP;
 DO $iso$

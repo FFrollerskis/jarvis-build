@@ -59,6 +59,7 @@ const PINNED = {
   definerAllowlist: [
     "claim_next_task(text,integer,text[])",
     "jarvis_list_all_tenant_ids(integer)",
+    "jarvis_list_audit_tenant_ids(text,integer)",
     "jarvis_list_business_tenant_ids(integer)",
     "jarvis_session_grant_tenant(text)",
     "prune_operational_data(integer,integer,integer,integer,integer,integer)",
@@ -66,6 +67,8 @@ const PINNED = {
   ],
   /** `jarvis_definer` sin tilgang per tabell: hvert privilegium/hver policy i manifestet må stå her (nøyaktig tekst, så en svekket policy er rød). */
   definerAccess: {
+    // WP-MC13b (180): kun tenant_id, kun for revisjonskjedens tenant-oppramsing
+    audit_events: { privileges: ["SELECT(tenant_id)"], policies: ["audit_events_definer_tenant_ids|P|SELECT|using=true|check=-"] },
     approvals: {
       privileges: ["DELETE", "SELECT(expires_at,nonce)"],
       policies: [
@@ -187,14 +190,14 @@ describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av de
     expect(ratchetProblems(MANIFEST)).toEqual([]);
   });
 
-  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 27 unntak (29 ved fryseskillet), 6 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
+  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 27 unntak (29 ved fryseskillet), 7 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
     expect(PINNED.frozenThroughMigration).toBe(148);
     expect(Object.keys(MANIFEST.frozen_migrations)).toHaveLength(121);
     expect(MANIFEST.exceptions.length).toBeLessThanOrEqual(27);
     expect(MANIFEST.exceptions.length).toBe(PINNED.exceptions.length);
     expect(MANIFEST.exception_ceiling).toEqual({ total: 27, per_rule: PINNED.exceptionCeiling.perRule });
     expect(PINNED.baselineTableCount).toBe(Object.values(PINNED.baselineClassCounts).reduce((a, b) => a + b, 0));
-    expect(MANIFEST.definer_allowlist).toHaveLength(6);
+    expect(MANIFEST.definer_allowlist).toHaveLength(7);
     expect(Object.keys(MANIFEST.definer_access).sort()).toEqual(Object.keys(PINNED.definerAccess).sort());
     expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
     expect(MANIFEST.isolation_read_exceptions).toEqual([]);

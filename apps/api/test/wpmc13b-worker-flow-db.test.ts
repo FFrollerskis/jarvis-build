@@ -12,6 +12,7 @@ import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
  * logges). `off`: ingen observerbar forskjell. `observe`/`enforce`: sjekkpunkter og sinkfiler lages, et inngrep i databasen meldes gjennom vakthunden og en sikkerhetsrevisjonsrad. Ugyldig konfigurasjon stopper workeren.
  */
 const WORKER_MAIN = fileURLToPath(new URL("../src/worker-main.ts", import.meta.url));
+const ACK_MAIN = fileURLToPath(new URL("../src/audit-sink-ack-main.ts", import.meta.url));
 /** Hvis testprosessen dør uten å rydde, avslutter barnet seg selv (ingen etterlatte prosesser). */
 const PARENT_WATCH = `data:text/javascript,${encodeURIComponent("const parent = process.ppid; setInterval(() => { if (process.ppid !== parent) process.exit(70); }, 500).unref();")}`;
 const CLEAN = "tenant-mc13b-clean";
@@ -35,18 +36,33 @@ async function until(what: string, condition: () => Promise<boolean> | boolean, 
   }
 }
 
-function spawnWorker(extra: Record<string, string>): ChildProcess {
+function processEnv(extra: Record<string, string>): Record<string, string> {
   const port = (db.appPool as unknown as { options: { port: number } }).options.port;
+  return {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home,
+    JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: String(port), JARVIS_DB_NAME: "jarvis_test", JARVIS_DB_USER: "jarvis_h0", JARVIS_DB_PASSWORD: "pw2",
+    JARVIS_TENANT_ID: CLEAN, JARVIS_OWNER_PERSON_ID: OWNER, JARVIS_OWNER_NAME: "Flyt",
+    JARVIS_WATCHDOG_INTERVAL_MS: "1000",
+    ...extra
+  };
+}
+
+/** Eierens kvittering slik den kjøres: en egen prosess med worker sitt miljø. */
+async function acknowledge(dir: string, args: readonly string[] = []): Promise<{ code: number | null; text: string }> {
+  const proc = spawn(process.execPath, ["--experimental-transform-types", "--import", PARENT_WATCH, ACK_MAIN, ...args], { cwd: home, env: processEnv({ JARVIS_MC_AUDIT_CHECKPOINT_DIR: dir }), stdio: ["ignore", "pipe", "pipe"] });
+  let text = "";
+  const collect = (chunk: Buffer): void => { text += chunk.toString(); };
+  proc.stdout?.on("data", collect);
+  proc.stderr?.on("data", collect);
+  const code = await new Promise<number | null>((done) => { proc.once("exit", (c) => done(c)); });
+  return { code, text };
+}
+
+function spawnWorker(extra: Record<string, string>): ChildProcess {
   output = "";
   const proc = spawn(process.execPath, ["--experimental-transform-types", "--import", PARENT_WATCH, WORKER_MAIN], {
     cwd: home,
-    env: {
-      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home,
-      JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: String(port), JARVIS_DB_NAME: "jarvis_test", JARVIS_DB_USER: "jarvis_h0", JARVIS_DB_PASSWORD: "pw2",
-      JARVIS_TENANT_ID: CLEAN, JARVIS_OWNER_PERSON_ID: OWNER, JARVIS_OWNER_NAME: "Flyt",
-      JARVIS_WATCHDOG_INTERVAL_MS: "1000",
-      ...extra
-    },
+    env: processEnv(extra),
     stdio: ["ignore", "pipe", "pipe"]
   });
   const collect = (chunk: Buffer): void => { output = (output + chunk.toString()).slice(-600_000); };
@@ -123,6 +139,21 @@ describe("den ekte workeren", () => {
     await stopWorker();
   }, 180_000);
 
+  it("eierens kvittering: viser og stopper ved brudd, skriver kun med --confirm og --accept-violations; uten absolutt mappe avvises den", async () => {
+    const dir = join(home, "observe-mappe");
+    expect((await acknowledge("relativ")).code).toBe(2);
+    for (const args of [[], ["--confirm"]]) {
+      const refusedRun = await acknowledge(dir, args);
+      expect(refusedRun.code, refusedRun.text).toBe(1);
+      expect(refusedRun.text).toContain("event_hash_mismatch");
+      await expect(readdir(dir)).rejects.toThrow();
+    }
+    const accepted = await acknowledge(dir, ["--confirm", "--accept-violations"]);
+    expect(accepted.code, accepted.text).toBe(0);
+    expect(await readdir(dir)).toContain(".jarvis-audit-sink.json");
+    expect(await count("SELECT count(*)::text AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [BROKEN])).toBe(1);
+  }, 180_000);
+
   it("observe: rene tenanter får sjekkpunkt og sinkfil; den manipulerte meldes i revisjonen og av vakthunden, og får ikke sjekkpunkt", async () => {
     const dir = join(home, "observe-mappe");
     await startWorker({ JARVIS_MC_AUDIT_CHAIN: "observe", JARVIS_MC_AUDIT_CHECKPOINT_DIR: dir });
@@ -145,7 +176,10 @@ describe("den ekte workeren", () => {
     await startWorker({ JARVIS_MC_AUDIT_CHAIN: "enforce", JARVIS_MC_AUDIT_CHECKPOINT_DIR: dir });
     expect(guardMode()).toBe("enforce");
     await until("nytt sjekkpunkt", async () => (await count("SELECT count(*)::text AS n FROM audit_checkpoints WHERE tenant_id = $1", [CLEAN])) > before, 30_000);
+    // en ukvittert mappe varsles og får ingenting skrevet
+    await until("varsel om ukvittert sink", () => output.includes("sink_unacknowledged"), 30_000);
     await stopWorker();
+    expect((await readdir(dir)).filter((name) => name.endsWith(".jsonl"))).toEqual([]);
     expect(await count("SELECT count(*)::text AS n FROM (SELECT tenant_id, audit_domain, to_seq FROM audit_checkpoints GROUP BY 1, 2, 3 HAVING count(*) > 1) d")).toBe(0);
   }, 180_000);
 

@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  AuditChainConfigError, AuditChainMonitor, FileCheckpointSink, auditChainConfigFromEnv, auditChainMode, runAuditChainCycle, verifyAuditTenant, type TenantViolations
+  AuditChainConfigError, AuditChainMonitor, FileCheckpointSink, acknowledgeCheckpointSink, auditChainConfigFromEnv, auditChainMode, auditTenantLabel, createCheckpoints, enumerateAuditTenants,
+  runAuditChainCycle, verifyAuditTenant, type TenantViolations
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb, T_A, T_B } from "./support/mc13b-db.ts";
 
@@ -25,15 +26,33 @@ afterAll(async () => {
   await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function tamper(tenant: string, column: "reason" | "action", offset = 0): Promise<void> {
-  const rows = (await chainRows(db.admin, tenant)).filter((r) => r.audit_domain === "tenant");
+async function tamper(tenant: string, column: "reason" | "action", offset = 0, on: Mc13bDb = db): Promise<void> {
+  const rows = (await chainRows(on.admin, tenant)).filter((r) => r.audit_domain === "tenant");
   const target = rows.at(-1 - offset)!;
-  await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
+  await on.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
   try {
-    await db.admin.query(`UPDATE audit_events SET ${column} = 'endret-' || $2 WHERE audit_id = $1`, [target.audit_id, String(offset)]);
+    await on.admin.query(`UPDATE audit_events SET ${column} = 'endret-' || $2 WHERE audit_id = $1`, [target.audit_id, String(offset)]);
   } finally {
-    await db.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
+    await on.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
   }
+}
+
+/** Egen database for tester som må se KUN sine egne funn og feil. */
+async function isolated(tenant: string, fn: (own: Mc13bDb) => Promise<void>): Promise<void> {
+  const own = await startMc13bDb("mc13b-isolated");
+  try {
+    await own.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'I', 'person')", [tenant]);
+    await writeRows(own, tenant, ["memory.add"]);
+    await fn(own);
+  } finally {
+    await own.stop();
+  }
+}
+
+async function sinkDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mc13b-cycle-"));
+  dirs.push(dir);
+  return dir;
 }
 
 const violationRows = async (tenant: string): Promise<{ type: string; decision: string; audit_domain: string }[]> =>
@@ -96,30 +115,27 @@ describe("B0: utdatert verifisering (på en urørt database)", () => {
 
 describe("B: runden over alle tenanter", () => {
   it("full runde verifiserer og lager sjekkpunkter og sinkposter for alle tenanter; en kort runde tar bare nye rader", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mc13b-cycle-"));
-    dirs.push(dir);
-    const sink = new FileCheckpointSink(dir);
+    const sink = new FileCheckpointSink(await sinkDir());
+    await acknowledgeCheckpointSink(db.app, sink, { apply: true });
     await writeRows(db, T_A, ["memory.add"]);
     await writeRows(db, T_B, ["memory.add"]);
     const full = await runAuditChainCycle(db.app, { full: true, sink });
     expect(full).toMatchObject({ full: true, findings: [], errors: [], warnings: [], truncated: false });
     expect(full.checked_rows).toBeGreaterThanOrEqual(3);
     expect(full.checkpoints_created).toBeGreaterThanOrEqual(2);
-    expect((await sink.scopes()).length).toBeGreaterThanOrEqual(2);
+    expect((await sink.scopes()).scopes.length).toBeGreaterThanOrEqual(2);
     await writeRows(db, T_A, ["memory.add"]);
     const short = await runAuditChainCycle(db.app, { full: false, sink });
     expect(short).toMatchObject({ full: false, findings: [], errors: [], checked_rows: 0, checkpoints_created: 1 });
   });
 
-  it("en tenant sinken kjenner men katalogen ikke har (tenant-raden mangler) verifiseres likevel, og en tenant med funn får ikke nytt sjekkpunkt", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mc13b-orphan-"));
-    dirs.push(dir);
-    const sink = new FileCheckpointSink(dir);
+  it("en tenant uten rad i tenants verifiseres og sjekkpunktes; når alt er slettet i databasen kjenner kun sinken den", async () => {
+    const sink = new FileCheckpointSink(await sinkDir());
+    await acknowledgeCheckpointSink(db.app, sink, { apply: true });
     await writeRows(db, "t-mc13b-orphan", ["memory.add", "memory.add"]);
-    await runAuditChainCycle(db.app, { full: false, sink });
-    expect((await sink.scopes()).map((s) => s.tenant_id)).not.toContain("t-mc13b-orphan");
-    await (await import("@jarvis/core")).createCheckpoints(db.app, "t-mc13b-orphan");
-    await (await import("@jarvis/core")).syncCheckpointsToSink(db.app, "t-mc13b-orphan", sink);
+    const first = await runAuditChainCycle(db.app, { full: false, sink });
+    expect(first.errors).toEqual([]);
+    expect((await sink.scopes()).scopes.map((s) => s.tenant_id)).toContain("t-mc13b-orphan");
     await tamper("t-mc13b-orphan", "reason", 1);
     await writeRows(db, "t-mc13b-orphan", ["memory.add"]);
     const result = await runAuditChainCycle(db.app, { full: true, sink });
@@ -136,6 +152,90 @@ describe("B: runden over alle tenanter", () => {
     await db.admin.query("ALTER TABLE audit_checkpoints ENABLE ALWAYS TRIGGER audit_checkpoints_no_update_delete");
     const emptied = await runAuditChainCycle(db.app, { full: true, sink });
     expect(emptied.findings.map((f) => `${f.tenant_id}:${f.violations.map((v) => v.code).join(",")}`)).toEqual(["t-mc13b-orphan:sink_beyond_head"]);
+  });
+
+  it("tenantlisten sidedeles uten at noen faller ut (også tom id), og et tak meldes", async () => {
+    await db.app.query("SELECT 1");
+    const client = await db.app.connect();
+    try {
+      // en tom tenant-kontekst gjør at en rad kan få tenant_id '' (RLS slipper den gjennom)
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', '', true)");
+      await client.query("INSERT INTO audit_events (tenant_id, person_id, type) VALUES ('', 'p', 'memory.add')");
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    const expected = (await db.admin.query("SELECT tenant_id FROM tenants UNION SELECT tenant_id FROM audit_events")).rows.map((r) => r.tenant_id as string).sort();
+    expect(expected).toContain("");
+    expect(expected.length).toBeGreaterThanOrEqual(3);
+    for (const pageSize of [1, 2, 1000]) {
+      const listed = await enumerateAuditTenants(db.app, undefined, { pageSize });
+      expect([...listed.tenants].sort()).toEqual(expected);
+      expect(listed.truncated).toBe(false);
+    }
+    const exact = await enumerateAuditTenants(db.app, undefined, { maxTenants: expected.length, pageSize: 2 });
+    expect(exact.truncated).toBe(false);
+    const capped = await enumerateAuditTenants(db.app, undefined, { maxTenants: expected.length - 1, pageSize: 2 });
+    expect(capped.tenants).toHaveLength(expected.length - 1);
+    expect(capped.truncated).toBe(true);
+    await isolated("t-mc13b-cap", async (own) => {
+      const monitor = new AuditChainMonitor(own.app, { mode: "enforce", maxTenants: 1, log: () => undefined });
+      await monitor.begin();
+      expect(monitor.status()).toMatchObject({ ok: false, severity: "critical", message: "revisjonsverifiseringen dekket ikke alle tenanter" });
+    });
+  });
+
+  it("en ukvittert eller tapt sink får ingenting skrevet og varsles; ingenting fylles tilbake", async () => {
+    await isolated("t-mc13b-lost", async (own) => {
+      const dir = await sinkDir();
+      const sink = new FileCheckpointSink(dir);
+      const unacked = await runAuditChainCycle(own.app, { full: true, sink });
+      expect(unacked.warnings).toEqual([{ tenant_id: null, code: "sink_unacknowledged", domain: null }]);
+      expect(unacked.checkpoints_created).toBeGreaterThan(0);
+      expect((await sink.scopes()).scopes).toEqual([]);
+      const clock = fakeClock();
+      for (const [mode, severity] of [["observe", "warning"], ["enforce", "critical"]] as const) {
+        const monitor = new AuditChainMonitor(own.app, { mode, sink, now: clock.now, log: () => undefined });
+        await monitor.begin();
+        expect(monitor.status()).toMatchObject({ ok: false, severity, message: "revisjonsverifiseringen har advarsler (sink_unacknowledged)" });
+      }
+      // etter eierens kvittering er advarselen borte, også i monitoren som ventet på den (en ny kort runde)
+      const monitor = new AuditChainMonitor(own.app, { mode: "enforce", sink, now: clock.now, log: () => undefined });
+      await monitor.begin();
+      await acknowledgeCheckpointSink(own.app, sink, { apply: true });
+      clock.advance(HOUR);
+      await monitor.runDue();
+      expect(monitor.status()).toMatchObject({ ok: true });
+
+      for (const name of await readdir(dir)) if (name.endsWith(".jsonl")) await unlink(join(dir, name));
+      await writeRows(own, "t-mc13b-lost", ["memory.add"]);
+      const lost = await runAuditChainCycle(own.app, { full: true, sink });
+      expect(lost.warnings).toContainEqual({ tenant_id: "t-mc13b-lost", code: "sink_missing", domain: "tenant" });
+      const after = await sink.list("t-mc13b-lost", "tenant");
+      expect(after.records.map((r) => r.from_seq)).not.toContain("1");
+
+      await rm(dir, { recursive: true, force: true });
+      const gone = await runAuditChainCycle(own.app, { full: true, sink });
+      expect(gone.warnings).toEqual([{ tenant_id: null, code: "sink_unacknowledged", domain: null }]);
+      await expect(readdir(dir)).rejects.toThrow();
+    });
+  });
+
+  it("en tenant-id med ugyldige tegn gjengis som en hash i varselet (aldri rå linjeskift)", async () => {
+    expect(auditTenantLabel("t-ok:1.@_-")).toBe("t-ok:1.@_-");
+    for (const id of ["", "a b", "linje\nskift", "x".repeat(129), "æ"]) expect(auditTenantLabel(id)).toMatch(/^ugyldig-id:[0-9a-f]{8}$/);
+    await isolated("t-mc13b-label", async (own) => {
+      await writeRows(own, "bad\nid", ["memory.add", "memory.add"]);
+      await createCheckpoints(own.app, "bad\nid");
+      await tamper("bad\nid", "reason", 0, own);
+      const monitor = new AuditChainMonitor(own.app, { mode: "enforce", log: () => undefined });
+      await monitor.begin();
+      const status = monitor.status();
+      expect(status.severity).toBe("critical");
+      expect(status.message).toContain(auditTenantLabel("bad\nid"));
+      expect(status.message).not.toContain("\n");
+    });
   });
 
   it("en feil hos én tenant stopper ikke de andre, og bare koder rapporteres", async () => {
@@ -229,17 +329,93 @@ describe("C: monitoren", () => {
   });
 
   it("den korte runden finner et inngrep i rader som ikke er sjekkpunktet ennå", async () => {
-    const tenant = "t-mc13b-short";
-    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'S', 'person')", [tenant]);
-    await writeRows(db, tenant, ["memory.add"]);
-    const clock = fakeClock();
-    const monitor = new AuditChainMonitor(db.app, { mode: "observe", now: clock.now, log: () => undefined });
-    await monitor.begin();
-    await writeRows(db, tenant, ["memory.add"]);
-    await tamper(tenant, "reason", 0);
-    clock.advance(HOUR);
-    await monitor.runDue();
-    expect(monitor.status()).toMatchObject({ severity: "critical" });
+    await isolated("t-mc13b-short", async (own) => {
+      const clock = fakeClock();
+      const monitor = new AuditChainMonitor(own.app, { mode: "observe", now: clock.now, log: () => undefined });
+      await monitor.begin();
+      expect(monitor.status().ok).toBe(true);
+      await writeRows(own, "t-mc13b-short", ["memory.add"]);
+      await tamper("t-mc13b-short", "reason", 0, own);
+      clock.advance(HOUR);
+      await monitor.runDue();
+      const status = monitor.status();
+      expect(status).toMatchObject({ ok: false, severity: "critical" });
+      expect(status.message).toContain("event_hash_mismatch");
+      expect(status.message).toContain("t-mc13b-short");
+    });
+  });
+
+  it("en feil i den korte runden vises, og forsvinner først når en runde lykkes", async () => {
+    await isolated("t-mc13b-err", async (own) => {
+      const clock = fakeClock();
+      const monitor = new AuditChainMonitor(own.app, { mode: "enforce", now: clock.now, log: () => undefined });
+      await monitor.begin();
+      expect(monitor.status().ok).toBe(true);
+      await writeRows(own, "t-mc13b-err", ["memory.add"]);
+      await own.admin.query("REVOKE INSERT ON audit_checkpoints FROM jarvis_app");
+      clock.advance(HOUR);
+      await monitor.runDue();
+      expect(monitor.status()).toMatchObject({ ok: false, severity: "critical", message: "revisjonsverifiseringen feilet (42501)" });
+      await own.admin.query("GRANT INSERT ON audit_checkpoints TO jarvis_app");
+      clock.advance(HOUR);
+      await monitor.runDue();
+      expect(monitor.status().ok).toBe(true);
+    });
+  });
+
+  it("en feilet full runde gjentas som FULL runde ved neste forfall (et inngrep i eldre rader finnes da)", async () => {
+    await isolated("t-mc13b-retry", async (own) => {
+      await writeRows(own, "t-mc13b-retry", ["memory.add"]);
+      const clock = fakeClock();
+      const monitor = new AuditChainMonitor(own.app, { mode: "observe", now: clock.now, log: () => undefined });
+      await monitor.begin();
+      await own.admin.query("REVOKE SELECT ON audit_chain_genesis FROM jarvis_app");
+      clock.advance(24 * HOUR);
+      await monitor.runDue();
+      expect(monitor.status().message).toBe("revisjonsverifiseringen feilet (42501)");
+      await own.admin.query("GRANT SELECT ON audit_chain_genesis TO jarvis_app");
+      await tamper("t-mc13b-retry", "reason", 1, own);
+      clock.advance(HOUR);
+      await monitor.runDue();
+      expect(monitor.status()).toMatchObject({ severity: "critical" });
+      expect(monitor.status().message).toContain("event_hash_mismatch");
+    });
+  });
+
+  it("et varsel som ikke lot seg skrive forsøkes igjen ved neste funn", async () => {
+    await isolated("t-mc13b-rec", async (own) => {
+      await writeRows(own, "t-mc13b-rec", ["memory.add"]);
+      await tamper("t-mc13b-rec", "reason", 1, own);
+      const clock = fakeClock();
+      const logs: Record<string, unknown>[] = [];
+      const monitor = new AuditChainMonitor(own.app, { mode: "observe", now: clock.now, log: (e) => logs.push(e) });
+      const rows = async (): Promise<number> => (await own.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE type = 'security.audit_chain_violation'")).rows[0].n;
+      await own.admin.query("REVOKE INSERT ON audit_events FROM jarvis_app");
+      await monitor.begin();
+      expect(logs.some((l) => l["msg"] === "audit_chain_violation_record_failed")).toBe(true);
+      expect(await rows()).toBe(0);
+      await own.admin.query("GRANT INSERT ON audit_events TO jarvis_app");
+      clock.advance(24 * HOUR);
+      await monitor.runDue();
+      expect(await rows()).toBe(1);
+    });
+  });
+
+  it("en full runde som feiler sletter ingen tidligere funn", async () => {
+    await isolated("t-mc13b-keep", async (own) => {
+      await writeRows(own, "t-mc13b-keep", ["memory.add"]);
+      await tamper("t-mc13b-keep", "reason", 1, own);
+      const clock = fakeClock();
+      const monitor = new AuditChainMonitor(own.app, { mode: "observe", now: clock.now, log: () => undefined });
+      await monitor.begin();
+      expect(monitor.status().severity).toBe("critical");
+      await own.admin.query("REVOKE SELECT ON audit_chain_genesis FROM jarvis_app");
+      clock.advance(24 * HOUR);
+      await monitor.runDue();
+      await own.admin.query("GRANT SELECT ON audit_chain_genesis TO jarvis_app");
+      expect(monitor.status()).toMatchObject({ severity: "critical" });
+      expect(monitor.status().message).toContain("event_hash_mismatch");
+    });
   });
 
   it("check() svarer straks og starter runden i bakgrunnen; samtidige kall deler runden", async () => {

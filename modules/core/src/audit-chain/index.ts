@@ -6,3 +6,4 @@ export * from "./checkpoints.ts";
 export * from "./file-sink.ts";
 export * from "./cycle.ts";
 export * from "./monitor.ts";
+export * from "./sink-ack.ts";

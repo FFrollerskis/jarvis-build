@@ -51,7 +51,7 @@ export function auditEventHash(prevHash: string, chainSeq: string, domain: strin
   return hash.digest("hex");
 }
 
-/** SQL-uttrykket som formaterer `at` likt som `jarvis_audit_at_text` (brukt av verifiseringen, uavhengig av databasefunksjonen). `alias` er tabellaliaset. */
+/** SQL-uttrykket som formaterer `at` likt som `jarvis_audit_at_text` (brukt av verifiseringen, uavhengig av databasefunksjonen). `alias` er tabellaliaset. Æraen (AD/BC) er med: år f.Kr. og e.Kr. gir ulik tekst. */
 export function auditAtTextSql(alias: string): string {
-  return `CASE WHEN isfinite(${alias}.at) THEN to_char(${alias}.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE ${alias}.at::text END`;
+  return `CASE WHEN isfinite(${alias}.at) THEN to_char(${alias}.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z" AD') ELSE ${alias}.at::text END`;
 }

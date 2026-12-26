@@ -95,19 +95,32 @@ describe("backup og restore", () => {
     for (const tenant of [T_A, T_B]) expect((await verifyAuditTenant(dst.app, tenant)).violation_count).toBe(0);
   });
 
-  it("en backup fra FØR kjeden: radene merkes som eldre enn kjeden (ikke som manipulasjon), og nye rader kjedes og vernes", async () => {
+  it("en backup fra FØR kjeden: radene merkes som eldre enn kjeden (ikke som manipulasjon), restoren etterlater et spor, og nye rader kjedes og vernes", async () => {
     const dir = await backupDir(src.admin);
     for (const file of ["audit_chain_genesis", "audit_event_chain", "audit_checkpoints"]) await rm(join(dir, `${file}.ndjson`));
     const dst = await fresh("mc13b-bk-old");
     await new BackupService(src.admin).restore(dir, dst.admin);
     const genesis = await dst.admin.query("SELECT tenant_id, source FROM audit_chain_genesis ORDER BY 1");
     expect(genesis.rows).toEqual([{ tenant_id: T_A, source: "restore" }, { tenant_id: T_B, source: "restore" }]);
-    const count = Number((await dst.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1", [T_A])).rows[0].n);
-    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: count, checked: 0 });
+    const legacy = Number((await dst.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND type <> 'security.audit_chain_rebaselined'", [T_A])).rows[0].n);
+    const trace = await dst.admin.query("SELECT tenant_id, person_id, decision, reason, payload FROM audit_events WHERE type = 'security.audit_chain_rebaselined' ORDER BY 1");
+    expect(trace.rows.map((r) => [r.tenant_id, r.person_id, r.reason])).toEqual([[T_A, "system", "restore_without_chain_files"], [T_B, "system", "restore_without_chain_files"]]);
+    expect(trace.rows[0].payload).toEqual({ legacy_rows: legacy });
+    // sporet er selv kjedet (triggerne er på igjen for det)
+    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 1 });
     await writeRows(dst, T_A, ["memory.add"]);
-    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: count, checked: 1 });
+    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 2 });
     await dst.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
     await dst.admin.query("UPDATE audit_events SET reason = 'x' WHERE audit_id = (SELECT max(audit_id) FROM audit_events WHERE tenant_id = $1)", [T_A]);
     expect((await verifyAuditTenant(dst.app, T_A)).violations.map((v) => v.code)).toContain("event_hash_mismatch");
+  });
+
+  it("en backup der bare NOEN av kjedefilene mangler gjenopprettes ikke", async () => {
+    const dir = await backupDir(src.admin);
+    await rm(join(dir, "audit_event_chain.ndjson"));
+    const dst = await fresh("mc13b-bk-partial");
+    await expect(new BackupService(src.admin).restore(dir, dst.admin)).rejects.toThrow("restore_audit_chain_files_incomplete");
+    expect((await dst.admin.query("SELECT count(*)::int AS n FROM audit_events")).rows[0].n).toBe(0);
+    expect((await dst.admin.query("SELECT count(*)::int AS n FROM tenants")).rows[0].n).toBe(0);
   });
 });

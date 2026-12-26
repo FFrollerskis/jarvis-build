@@ -1,10 +1,10 @@
 import { generateKeyPairSync, sign as edSign, verify as edVerify } from "node:crypto";
-import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile, appendFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  FileCheckpointSink, checkpointMessage, createCheckpoints, syncCheckpointsToSink, verifyAuditTenant, type CheckpointSigner
+  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb } from "./support/mc13b-db.ts";
 
@@ -139,13 +139,34 @@ describe("A: inngrep i radene og i kjeden oppdages", () => {
     expect(await codes(tenant, { batchSize: 2 })).toEqual(["event_hash_mismatch@5"]);
   });
 
+  it("rader satt inn utenom identitetskolonnen (audit_id <= 0): runtime nektes, og en rad lagt inn med triggerne slått av meldes", async () => {
+    const tenant = await tenantWith(2);
+    const forge = "INSERT INTO audit_events (audit_id, tenant_id, person_id, type) OVERRIDING SYSTEM VALUE VALUES (-7, $1, 'p', 'memory.add')";
+    await expect(withTenantTransaction(db.app, tenant, (client) => client.query(forge, [tenant]))).rejects.toThrow(/audit_chain_legacy_row/);
+    const admin = await db.admin.connect();
+    try {
+      await admin.query("SET session_replication_role = replica");
+      await admin.query(forge, [tenant]);
+    } finally {
+      await admin.query("RESET session_replication_role");
+      admin.release();
+    }
+    expect(await codes(tenant)).toEqual(expect.arrayContaining(["invalid_audit_id", "legacy_mismatch"]));
+  });
+
   it("en flyttet genesisgrense (skjuler rader) oppdages, og en grense under de kjedede radene gir sjekkpunkt-avvik", async () => {
     const tenant = await tenantWith(3);
     await createCheckpoints(db.app, tenant);
-    await db.admin.query("INSERT INTO audit_chain_genesis (tenant_id, legacy_max_audit_id, source) VALUES ($1, $2, 'restore')", [tenant, await idAt(tenant, 2)]);
+    await db.admin.query(
+      `INSERT INTO audit_chain_genesis (tenant_id, legacy_max_audit_id, legacy_count, legacy_digest, source)
+       SELECT $1, $2::bigint, count(*), encode(sha256(convert_to(string_agg(jarvis_audit_event_hash(repeat('0', 64), 0, 'legacy', e), '' ORDER BY e.audit_id), 'UTF8')), 'hex'), 'restore'
+         FROM audit_events e WHERE e.tenant_id = $1 AND e.audit_id <= $2::bigint`,
+      [tenant, await idAt(tenant, 2)]
+    );
     const found = await codes(tenant);
     expect(found.filter((c) => c === "genesis_inconsistent")).toHaveLength(2);
     expect(found).toContain("genesis_inconsistent@3");
+    expect(found).not.toContain("legacy_mismatch");
   });
 });
 
@@ -166,8 +187,7 @@ describe("B: avkorting og omskriving (hva kjeden alene IKKE beviser, og hva sjek
 
     const external = await tenantWith();
     const sink = new FileCheckpointSink(await sinkDir());
-    await createCheckpoints(db.app, external);
-    await syncCheckpointsToSink(db.app, external, sink);
+    await createCheckpoints(db.app, external, { sink });
     const cut = await idAt(external, 5);
     await attack("DELETE FROM audit_event_chain WHERE audit_id = $1", [cut]);
     await attack("DELETE FROM audit_events WHERE audit_id = $1", [cut]);
@@ -179,8 +199,7 @@ describe("B: avkorting og omskriving (hva kjeden alene IKKE beviser, og hva sjek
   it("omskriving av hele kjeden med riktige hasher: oppdages av sjekkpunktet, og av sinken når også sjekkpunktene skrives om", async () => {
     const tenant = await tenantWith();
     const sink = new FileCheckpointSink(await sinkDir());
-    await createCheckpoints(db.app, tenant);
-    await syncCheckpointsToSink(db.app, tenant, sink);
+    await createCheckpoints(db.app, tenant, { sink });
     await attack("UPDATE audit_events SET reason = 'omskrevet' WHERE audit_id = $1", [await idAt(tenant, 2)]);
     await rewriteChain(tenant, 2);
     // kjeden er internt konsistent igjen ...
@@ -196,12 +215,10 @@ describe("B: avkorting og omskriving (hva kjeden alene IKKE beviser, og hva sjek
     const tenant = await tenantWith(2);
     const sink = new FileCheckpointSink(await sinkDir());
     for (let round = 0; round < 3; round += 1) {
-      await createCheckpoints(db.app, tenant);
-      await syncCheckpointsToSink(db.app, tenant, sink);
+      await createCheckpoints(db.app, tenant, { sink });
       await writeRows(db, tenant, ["memory.add", "memory.add"]);
     }
-    await createCheckpoints(db.app, tenant);
-    await syncCheckpointsToSink(db.app, tenant, sink);
+    await createCheckpoints(db.app, tenant, { sink });
     expect(await codes(tenant, { sink })).toEqual([]);
     await attack("DELETE FROM audit_checkpoints WHERE tenant_id = $1 AND to_seq = 4", [tenant]);
     expect((await codes(tenant)).sort()).toEqual(["checkpoint_gap@5"]);
@@ -231,6 +248,33 @@ describe("C: sjekkpunkter", () => {
     expect((await verifyAuditTenant(db.app, tenant)).violation_count).toBe(0);
   });
 
+  it("en feil fra databasen ved innsetting går videre til kalleren (kun kappløp telles)", async () => {
+    const tenant = await tenantWith(2);
+    await db.admin.query("REVOKE INSERT ON audit_checkpoints FROM jarvis_app");
+    try {
+      await expect(createCheckpoints(db.app, tenant)).rejects.toThrow(/permission denied/);
+    } finally {
+      await db.admin.query("GRANT INSERT ON audit_checkpoints TO jarvis_app");
+    }
+    expect((await createCheckpoints(db.app, tenant)).created).toHaveLength(1);
+  });
+
+  it("en lås som holdes av andre gir en synlig feil i stedet for evig venting", async () => {
+    expect(VERIFY_LOCK_TIMEOUT).toBe("30s");
+    const tenant = await tenantWith(2);
+    const holder = await db.admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE audit_checkpoints IN ACCESS EXCLUSIVE MODE");
+      await expect(verifyAuditTenant(db.app, tenant, { lockTimeout: "300ms" })).rejects.toThrow(/lock timeout/);
+      await expect(createCheckpoints(db.app, tenant, { lockTimeout: "300ms" })).rejects.toThrow(/lock timeout/);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    expect((await verifyAuditTenant(db.app, tenant)).violation_count).toBe(0);
+  });
+
   it("endret forrige sjekkpunkt stopper nye sjekkpunkter for scopet", async () => {
     const tenant = await tenantWith(2);
     await createCheckpoints(db.app, tenant);
@@ -254,6 +298,22 @@ function testSigner(id = "test-signer"): CheckpointSigner {
 }
 
 describe("D: signaturkontraktet (dvale)", () => {
+  it("med signerer meldes usignerte poster nyere enn den nyeste gyldig signerte; en nyere signatur dekker eldre usignerte", async () => {
+    const tenant = await tenantWith(2);
+    const signer = testSigner();
+    await createCheckpoints(db.app, tenant);
+    expect(await verifyAuditTenant(db.app, tenant, { signer })).toMatchObject({ violation_count: 0, warnings: [{ code: "signature_missing", domain: "tenant" }] });
+    await writeRows(db, tenant, ["memory.add"]);
+    await createCheckpoints(db.app, tenant, { signer });
+    expect((await verifyAuditTenant(db.app, tenant, { signer })).warnings).toEqual([]);
+    await writeRows(db, tenant, ["memory.add"]);
+    await createCheckpoints(db.app, tenant);
+    expect((await verifyAuditTenant(db.app, tenant, { signer })).warnings).toEqual([{ code: "signature_missing", domain: "tenant" }]);
+    await writeRows(db, tenant, ["memory.add"]);
+    await createCheckpoints(db.app, tenant, { signer: testSigner("fremmed") });
+    expect((await verifyAuditTenant(db.app, tenant, { signer })).warnings.map((w) => w.code).sort()).toEqual(["signature_missing", "signature_unverifiable"]);
+  });
+
   it("signaturen lagres og etterprøves; uten signerer kun advarsel; endret innhold gir signature_invalid; feil hos signereren gir ingen usignert erstatning", async () => {
     const tenant = await tenantWith(3);
     const signer = testSigner();
@@ -279,46 +339,132 @@ describe("E: filsinken", () => {
     const tenant = await tenantWith(2);
     const dir = await sinkDir();
     const sink = new FileCheckpointSink(join(dir, "inner"));
-    await createCheckpoints(db.app, tenant);
-    expect(await syncCheckpointsToSink(db.app, tenant, sink)).toBe(1);
-    expect(await syncCheckpointsToSink(db.app, tenant, sink)).toBe(0);
+    await createCheckpoints(db.app, tenant, { sink });
     const files = await readdir(join(dir, "inner"));
     expect(files).toHaveLength(1);
     const file = join(dir, "inner", files[0]!);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(await sink.scopes()).toEqual([{ tenant_id: tenant, audit_domain: "tenant" }]);
+    expect((await stat(join(dir, "inner"))).mode & 0o777).toBe(0o700);
+    expect(await sink.scopes()).toEqual({ scopes: [{ tenant_id: tenant, audit_domain: "tenant" }], rejected: 0 });
 
-    // samme grense med en annen rot skrives ikke over
+    // samme grense skrives ikke om igjen, heller ikke med en annen rot
     const [record] = (await sink.list(tenant, "tenant")).records;
-    await sink.append({ ...record!, root_hash: "d".repeat(64) });
+    expect(await sink.append([record!, { ...record!, root_hash: "d".repeat(64) }])).toBe(0);
     expect((await sink.list(tenant, "tenant")).records).toEqual([record]);
 
     // en halv linje (avbrutt skriving) telles som uleselig, neste post får sitt eget linjeskift
     await appendFile(file, '{"tenant_id":"', "utf8");
     await writeRows(db, tenant, ["memory.add"]);
-    await createCheckpoints(db.app, tenant);
-    expect(await syncCheckpointsToSink(db.app, tenant, sink)).toBe(1);
+    await createCheckpoints(db.app, tenant, { sink });
     const listed = await sink.list(tenant, "tenant");
     expect(listed.unreadable).toBe(1);
     expect(listed.records.map((r) => r.to_seq)).toEqual(["2", "3"]);
     expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([{ code: "sink_unreadable", domain: "tenant" }]);
 
     // poster som hører til en annen tenant/domene i filen godtas ikke
-    await writeFile(file, `${JSON.stringify({ ...record, tenant_id: "annen" })}\n${JSON.stringify({ ...record, audit_domain: "security" })}\n${JSON.stringify({ ...record, root_hash: "x" })}\n`, "utf8");
-    expect((await sink.list(tenant, "tenant"))).toEqual({ records: [], unreadable: 3 });
+    await writeFile(file, `${JSON.stringify({ ...record, tenant_id: "annen" })}\n${JSON.stringify({ ...record, audit_domain: "security" })}\n${JSON.stringify({ ...record, root_hash: "x" })}\n${JSON.stringify({ ...record, genesis_digest: "x" })}\n`, "utf8");
+    expect((await sink.list(tenant, "tenant"))).toEqual({ records: [], unreadable: 4 });
   });
 
-  it("en sink som mangler gamle poster gir advarsel, ikke stille reparasjon", async () => {
+  it("en ukvittert sink gir ingen «mangler»-varsler; en kvittert sink varsler ALT som mangler og fylles aldri stille igjen", async () => {
     const tenant = await tenantWith(2);
-    const sink = new FileCheckpointSink(await sinkDir());
+    const dir = await sinkDir();
+    const sink = new FileCheckpointSink(dir);
+    await createCheckpoints(db.app, tenant);
+    await writeRows(db, tenant, ["memory.add"]);
+    expect((await createCheckpoints(db.app, tenant, { sink })).created).toHaveLength(1);
+    expect(await sink.isAcknowledged()).toBe(false);
+    expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([]);
+    await sink.acknowledge();
+    expect(await sink.isAcknowledged()).toBe(true);
+    expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([{ code: "sink_missing", domain: "tenant" }]);
+    await writeRows(db, tenant, ["memory.add"]);
+    await createCheckpoints(db.app, tenant, { sink });
+    expect((await sink.list(tenant, "tenant")).records.map((r) => r.to_seq)).toEqual(["3", "4"]);
+    // hele filen borte: postene fylles ikke tilbake, de varsles
+    for (const name of await readdir(dir)) if (name.endsWith(".jsonl")) await unlink(join(dir, name));
+    expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([{ code: "sink_missing", domain: "tenant" }]);
+    expect((await sink.list(tenant, "tenant")).records).toEqual([]);
+    // en kvitteringsfil med annet innhold teller ikke
+    await writeFile(join(dir, SINK_MARKER), "{}");
+    expect(await sink.isAcknowledged()).toBe(false);
+    await writeFile(join(dir, SINK_MARKER), "ikke json");
+    expect(await sink.isAcknowledged()).toBe(false);
+  });
+
+  it("eierens kvittering: viser først, stopper ved brudd og feil, fyller alt som mangler og etterlater et spor", async () => {
+    const tenant = await tenantWith(2);
+    const dir = await sinkDir();
+    const sink = new FileCheckpointSink(dir);
     await createCheckpoints(db.app, tenant);
     await writeRows(db, tenant, ["memory.add"]);
     await createCheckpoints(db.app, tenant);
-    // sinken startes midt i historikken: kun den nyeste posten finnes
-    const newest = (await db.admin.query("SELECT * FROM audit_checkpoints WHERE tenant_id = $1 ORDER BY to_seq DESC LIMIT 1", [tenant])).rows[0];
-    await sink.append({ tenant_id: tenant, audit_domain: "tenant", from_seq: String(newest.from_seq), to_seq: String(newest.to_seq), root_hash: newest.root_hash, genesis_legacy_max: "0", created_at: "2026-01-01T00:00:00.000000Z", signer_id: null, signature_alg: null, signature: null });
-    expect(await syncCheckpointsToSink(db.app, tenant, sink)).toBe(0);
-    expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([{ code: "sink_missing", domain: "tenant" }]);
+    const rows = async (): Promise<number> => (await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [tenant])).rows[0].n;
+
+    const dry = await acknowledgeCheckpointSink(db.app, sink, { apply: false });
+    expect(dry).toMatchObject({ errors: [], written: 0, was_acknowledged: false, acknowledged: false });
+    expect(dry.missing).toBeGreaterThanOrEqual(2);
+    expect(await sink.isAcknowledged()).toBe(false);
+    expect((await sink.list(tenant, "tenant")).records).toEqual([]);
+
+    // et brudd stopper skriving, også for andre tenanter
+    await attack("UPDATE audit_events SET reason = 'x' WHERE audit_id = $1", [await idAt(tenant, 1)]);
+    const refused = await acknowledgeCheckpointSink(db.app, sink, { apply: true });
+    expect(refused.violations.map((v) => v.tenant_id)).toContain(tenant);
+    expect(refused).toMatchObject({ written: 0, acknowledged: false });
+    expect(await sink.isAcknowledged()).toBe(false);
+    expect((await sink.list(tenant, "tenant")).records).toEqual([]);
+    expect(await rows()).toBe(0);
+
+    // eksplisitt godtatt: skrives, og sporet bærer kodene
+    const accepted = await acknowledgeCheckpointSink(db.app, sink, { apply: true, acceptViolations: true, personId: "p-eier" });
+    expect(accepted).toMatchObject({ errors: [], acknowledged: true });
+    expect(accepted.written).toBeGreaterThanOrEqual(2);
+    expect((await sink.list(tenant, "tenant")).records.map((r) => r.to_seq)).toEqual(["2", "3"]);
+    const trace = (await db.admin.query("SELECT person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [tenant])).rows;
+    expect(trace).toHaveLength(1);
+    expect(trace[0]).toMatchObject({ person_id: "p-eier", payload: { checkpoints_written: 2, accepted_violation_codes: ["event_hash_mismatch"] } });
+
+    // på nytt: ingenting å skrive; godtar eieren bruddet igjen, spores det
+    const again = await acknowledgeCheckpointSink(db.app, sink, { apply: true, acceptViolations: true });
+    expect(again).toMatchObject({ was_acknowledged: true, missing: 0, written: 0, acknowledged: true });
+    expect(await rows()).toBe(2);
+  });
+
+  it("kun navn Jarvis kan ha skrevet leses, og symlenker og mapper andre kan skrive i avvises", async () => {
+    const tenant = await tenantWith(2);
+    const dir = await sinkDir();
+    const sink = new FileCheckpointSink(dir);
+    await createCheckpoints(db.app, tenant, { sink });
+    const own = (await readdir(dir)).find((n) => n.endsWith(".jsonl"))!;
+    // linjeskift i id-en, ikke-kanonisk koding og fremmede navn telles, men gir aldri et scope
+    await writeFile(join(dir, `${Buffer.from("x\ny").toString("base64url")}.tenant.jsonl`), "");
+    await writeFile(join(dir, `${Buffer.from("ab").toString("base64url")}=.tenant.jsonl`), "");
+    await writeFile(join(dir, "notat.jsonl"), "");
+    expect(await sink.scopes()).toEqual({ scopes: [{ tenant_id: tenant, audit_domain: "tenant" }], rejected: 3 });
+
+    const outside = await sinkDir();
+    const target = join(outside, "maal.jsonl");
+    await writeFile(target, await readFile(join(dir, own), "utf8"));
+    await unlink(join(dir, own));
+    await symlink(target, join(dir, own));
+    await expect(sink.list(tenant, "tenant")).rejects.toThrow(/ELOOP/);
+    expect((await verifyAuditTenant(db.app, tenant, { sink })).warnings).toEqual([{ code: "sink_unreadable", domain: "tenant" }]);
+    await writeRows(db, tenant, ["memory.add"]);
+    await expect(createCheckpoints(db.app, tenant, { sink })).rejects.toThrow(/ELOOP/);
+    expect((await readFile(target, "utf8")).split("\n").filter(Boolean)).toHaveLength(1);
+
+    const link = join(outside, "mappe-lenke");
+    await symlink(dir, link);
+    await expect(new FileCheckpointSink(link).checkWritable()).rejects.toThrow("sink_dir_unsafe");
+    await chmod(dir, 0o770);
+    try {
+      await expect(sink.checkWritable()).rejects.toThrow("sink_dir_unsafe");
+      await expect(sink.scopes()).rejects.toThrow("sink_dir_unsafe");
+    } finally {
+      await chmod(dir, 0o700);
+    }
+    await sink.checkWritable();
   });
 
   it("checkWritable feiler lukket når mappen ikke kan skrives til eller ikke er en mappe", async () => {

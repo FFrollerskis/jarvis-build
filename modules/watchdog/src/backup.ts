@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
 import pgRuntime from "pg";
-import { computeErasureFingerprint } from "@jarvis/core";
+import { computeErasureFingerprint, writeAudit } from "@jarvis/core";
 
 /**
  * Logisk backup/restore v1 (Tier 1, DEPLOYMENT §4): app-nivå NDJSON per
@@ -144,6 +144,9 @@ export class BackupService {
     const started = performance.now();
     let rows = 0;
     const files = await readdir(sourceDir);
+    // WP-MC13b: kjedefilene hører sammen (backupen skriver alle tre). Mangler noen av dem, er backupen ufullstendig: ingenting gjenopprettes.
+    const chainFiles = ["audit_chain_genesis", "audit_event_chain", "audit_checkpoints"].filter((table) => files.includes(`${table}.ndjson`)).length;
+    if (chainFiles !== 0 && chainFiles !== 3) throw new Error("restore_audit_chain_files_incomplete");
     const client = await targetPool.connect();
     try {
       await client.query("BEGIN");
@@ -175,8 +178,9 @@ export class BackupService {
         }
       }
       await resetRestoredSequences(client, TIER1_TABLES.filter((table) => files.includes(`${table}.ndjson`)));
-      // WP-MC13b: en backup fra FØR kjeden har revisjonsrader uten kjede: de merkes som eldre enn kjeden (genesis), ellers ville verifiseringen melde dem som brudd.
-      if (files.includes("audit_events.ndjson") && !files.includes("audit_event_chain.ndjson")) await client.query("SELECT jarvis_audit_chain_rebaseline()");
+      // WP-MC13b: en backup uten kjedefiler (fra før kjeden) har revisjonsrader uten kjede: de merkes som eldre enn kjeden (genesis), ellers ville verifiseringen melde dem som brudd. Det skal etterlate et SPOR i loggen:
+      // en restore der kjedefilene mangler (også fordi noen har fjernet dem) skal aldri se ut som en urørt historikk.
+      if (files.includes("audit_events.ndjson") && chainFiles === 0) await recordRebaseline(client);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -185,6 +189,21 @@ export class BackupService {
       client.release();
     }
     return { rows, duration_ms: performance.now() - started };
+  }
+}
+
+/** Setter genesis for gjenopprettede rader uten kjede og skriver en kjedet sikkerhetsrevisjonsrad pr. tenant (triggerne slås på igjen for den raden). */
+async function recordRebaseline(client: pg.PoolClient): Promise<void> {
+  await client.query("SELECT jarvis_audit_chain_rebaseline()");
+  await client.query("SET LOCAL session_replication_role = origin");
+  const rebased = await client.query<{ tenant_id: string; legacy_count: string }>("SELECT tenant_id, legacy_count::text AS legacy_count FROM audit_chain_genesis WHERE source = 'restore' ORDER BY tenant_id");
+  for (const row of rebased.rows) {
+    await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [row.tenant_id]);
+    await writeAudit(client, { tenant_id: row.tenant_id, person_id: "system" }, {
+      type: "security.audit_chain_rebaselined",
+      reason: "restore_without_chain_files",
+      payload: { legacy_rows: Number(row.legacy_count) }
+    });
   }
 }
 

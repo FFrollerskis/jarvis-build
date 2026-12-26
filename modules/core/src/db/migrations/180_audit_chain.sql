@@ -8,10 +8,15 @@
 --     feiler COMMIT (fail closed: ingen handling blir stående uten sin revisjonsrad i kjeden).
 --   * Sekvens, forrige hash og hash regnes i DATABASEN av en BEFORE INSERT-trigger på kjedetabellen, uansett hvem som setter inn: appen kan ikke velge dem.
 --   * Scope = (tenant, domene) der domene er `tenant`, `platform` eller `security` (utledet av `type`). Hvert scope har sin egen sekvens fra 1 og egen hash-kjede.
---   * `audit_chain_genesis` fryser hvor kjeden starter pr. tenant: rader med `audit_id` <= `legacy_max_audit_id` er eldre enn kjeden (PARTIAL: de er ikke beskyttet av den).
+--   * `audit_chain_genesis` fryser hvor kjeden starter pr. tenant: rader med `audit_id` <= `legacy_max_audit_id` er eldre enn kjeden. Antallet og en digest av dem forankres der, så en senere endring, sletting eller
+--     tilføyelse i dette området synes. PARTIAL: en endring gjort FØR genesis ble laget kan ikke oppdages.
+--   * Skriver en transaksjon revisjon i flere tenanter, tas kjedelåsene i fast rekkefølge (ellers kunne to slike transaksjoner vente på hverandre i motsatt rekkefølge).
 --
 -- AVGRENSNING (NOT VERIFIED): hash-kjeden viser endring, fjerning og omrokkering i historikken under hodet. En databaseadministrator kan slå av triggerne og regne om HELE kjeden (og klippe halen); bare eksterne, signerte
 -- sjekkpunkter utenfor databasen beviser noe mot det (se `audit_checkpoints` og runbooken).
+--
+-- HJELPERNE (domene, feltkoding, tidstekst, hash) har BEVISST ingen `SET search_path`: et SET-ledd på en SQL-funksjon hindrer innlining og gjør hver rad flere ganger dyrere. Alt de kaller er skjemakvalifisert, og de
+-- kalles fra funksjoner med låst search_path (begrunnet unntak i `wpshadow1-trigger-search-path.test.ts`).
 --
 -- TIL NESTE MIGRASJON: en migrasjon som setter inn i `audit_events` og ETTERPÅ gjør `ALTER TABLE audit_events` i samme fil feiler («pending trigger events») på grunn av den utsatte triggeren; sett inn SIST.
 -- Ny kolonne på `audit_events` er IKKE med i hashen før hash-formelen får ny versjon (kolonnevakt-testen feller en glemt kolonne).
@@ -45,6 +50,8 @@ CREATE TABLE audit_checkpoints (
   to_seq              bigint NOT NULL,
   root_hash           text NOT NULL CONSTRAINT audit_checkpoints_root_ck CHECK (root_hash ~ '^[0-9a-f]{64}$'),
   genesis_legacy_max  bigint NOT NULL CONSTRAINT audit_checkpoints_genesis_ck CHECK (genesis_legacy_max >= 0),
+  -- Digesten av radene eldre enn kjeden (nuller når tenanten ikke har genesis): inngår i signaturen og i sinken.
+  genesis_digest      text NOT NULL CONSTRAINT audit_checkpoints_digest_ck CHECK (genesis_digest ~ '^[0-9a-f]{64}$'),
   created_at          timestamptz NOT NULL DEFAULT clock_timestamp(),
   -- Signaturfeltene er tomme til en ekstern signerer er valgt (eierbeslutning); alle tre eller ingen.
   signer_id           text CONSTRAINT audit_checkpoints_signer_ck CHECK (signer_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$'),
@@ -59,13 +66,16 @@ CREATE TABLE audit_checkpoints (
 CREATE TABLE audit_chain_genesis (
   tenant_id             text PRIMARY KEY,
   legacy_max_audit_id   bigint NOT NULL CONSTRAINT audit_chain_genesis_max_ck CHECK (legacy_max_audit_id >= 0),
+  -- Antall rader med `audit_id` <= grensen, og sha256 (hex) over hash v1 av hver av dem (forrige = nuller, sekvens 0, domene `legacy`) i `audit_id`-rekkefølge.
+  legacy_count          bigint NOT NULL CONSTRAINT audit_chain_genesis_count_ck CHECK (legacy_count >= 0),
+  legacy_digest         text NOT NULL CONSTRAINT audit_chain_genesis_digest_ck CHECK (legacy_digest ~ '^[0-9a-f]{64}$'),
   created_at            timestamptz NOT NULL DEFAULT clock_timestamp(),
   source                text NOT NULL CONSTRAINT audit_chain_genesis_source_ck CHECK (source IN ('migration', 'restore'))
 );
 
 -- Domene av hendelsestype (brukes kun når en rad kjedes; den lagrede verdien inngår i hashen, så en senere endring av reglene rører ikke gamle kjeder).
 CREATE FUNCTION jarvis_audit_domain(p_type text) RETURNS text
-LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
+LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE
     WHEN p_type ~ '^(security\.|audit\.|recovery\.|recovery_contact\.|succession\.|break_glass\.|incident\.|owner_controls\.|company_lock\.|kill_switch\.|secret\.|device\.trust_|retrieval_isolation_violation$)' THEN 'security'
     WHEN p_type ~ '^(platform\.|deploy\.|backup\.|restore\.|idp\.|idp_link_|vault\.bootstrap|monitoring\.|ops\.|dns\.|system\.|self_modification\.|evolution\.)' THEN 'platform'
@@ -73,30 +83,31 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
   END
 $$;
 
--- Kanonisk feltkoding: lengde i UTF-8-byte, kolon, verdi (NULL = `-1:`). Utvetydig uansett innhold. TS-speil: `modules/core/src/audit-chain/hash.ts`.
+-- Kanonisk feltkoding: lengde i UTF-8-byte, kolon, verdi (NULL = `-1:`). Utvetydig uansett innhold. TS-speil: `modules/core/src/audit-chain/hash.ts`. STABLE (ikke IMMUTABLE) fordi `convert_to` er det: en
+-- IMMUTABLE-merking ville hindret innlining.
 CREATE FUNCTION jarvis_audit_chain_field(p_value text) RETURNS text
-LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT CASE WHEN p_value IS NULL THEN '-1:' ELSE octet_length(convert_to(p_value, 'UTF8'))::text || ':' || p_value END
+LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN p_value IS NULL THEN '-1:' ELSE pg_catalog.octet_length(pg_catalog.convert_to(p_value, 'UTF8'))::text || ':' || p_value END
 $$;
 
--- Tidspunktet som tekst (UTC, mikrosekunder), uavhengig av sesjonens TimeZone og DateStyle.
+-- Tidspunktet som tekst (UTC, mikrosekunder, med æra: år f.Kr. og e.Kr. må gi ulik tekst), uavhengig av sesjonens TimeZone og DateStyle.
 CREATE FUNCTION jarvis_audit_at_text(p_at timestamptz) RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT CASE WHEN isfinite(p_at) THEN to_char(p_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE p_at::text END
+LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN pg_catalog.isfinite(p_at) THEN pg_catalog.to_char(p_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z" AD') ELSE p_at::text END
 $$;
 
 -- Hash-formel v1: sha256 over versjonsmerket, forrige hash, sekvens, domene og ALLE kolonner i `audit_events`.
 CREATE FUNCTION jarvis_audit_event_hash(p_prev text, p_seq bigint, p_domain text, r public.audit_events) RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT encode(sha256(convert_to(
+LANGUAGE sql STABLE AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
       'jarvis-audit-chain-v1'
-      || jarvis_audit_chain_field(p_prev) || jarvis_audit_chain_field(p_seq::text) || jarvis_audit_chain_field(p_domain)
-      || jarvis_audit_chain_field(r.audit_id::text) || jarvis_audit_chain_field(jarvis_audit_at_text(r.at)) || jarvis_audit_chain_field(r.tenant_id)
-      || jarvis_audit_chain_field(r.person_id) || jarvis_audit_chain_field(r.session_id) || jarvis_audit_chain_field(r.device_id)
-      || jarvis_audit_chain_field(r.type) || jarvis_audit_chain_field(r.decision) || jarvis_audit_chain_field(r.reason)
-      || jarvis_audit_chain_field(r.tool_id) || jarvis_audit_chain_field(r.action) || jarvis_audit_chain_field(r.capability_class)
-      || jarvis_audit_chain_field(r.payload::text) || jarvis_audit_chain_field(r.task_id) || jarvis_audit_chain_field(r.trace_id)
-      || jarvis_audit_chain_field(r.actor_kind) || jarvis_audit_chain_field(r.process),
+      || public.jarvis_audit_chain_field(p_prev) || public.jarvis_audit_chain_field(p_seq::text) || public.jarvis_audit_chain_field(p_domain)
+      || public.jarvis_audit_chain_field(r.audit_id::text) || public.jarvis_audit_chain_field(public.jarvis_audit_at_text(r.at)) || public.jarvis_audit_chain_field(r.tenant_id)
+      || public.jarvis_audit_chain_field(r.person_id) || public.jarvis_audit_chain_field(r.session_id) || public.jarvis_audit_chain_field(r.device_id)
+      || public.jarvis_audit_chain_field(r.type) || public.jarvis_audit_chain_field(r.decision) || public.jarvis_audit_chain_field(r.reason)
+      || public.jarvis_audit_chain_field(r.tool_id) || public.jarvis_audit_chain_field(r.action) || public.jarvis_audit_chain_field(r.capability_class)
+      || public.jarvis_audit_chain_field(r.payload::text) || public.jarvis_audit_chain_field(r.task_id) || public.jarvis_audit_chain_field(r.trace_id)
+      || public.jarvis_audit_chain_field(r.actor_kind) || public.jarvis_audit_chain_field(r.process),
     'UTF8')), 'hex')
 $$;
 
@@ -109,14 +120,24 @@ DECLARE
   head_seq bigint;
   head_hash text;
   result public.audit_event_chain;
+  noted text[];
+  lock_key bigint;
 BEGIN
-  SELECT e.* INTO ev FROM public.audit_events e WHERE e.audit_id = p_audit_id AND e.tenant_id = p_tenant;
-  IF NOT FOUND THEN
+  -- Oppslaget går KUN på primærnøkkelen (tenanten sammenlignes etterpå): med tenant i spørringen kan planleggeren velge (tenant_id, at)-indeksen og gå gjennom hele tenantens historikk for hver rad.
+  SELECT e.* INTO ev FROM public.audit_events e WHERE e.audit_id = p_audit_id;
+  IF NOT FOUND OR ev.tenant_id IS DISTINCT FROM p_tenant THEN
     RAISE EXCEPTION 'audit_chain_event_missing: %', p_audit_id USING ERRCODE = 'foreign_key_violation';
   END IF;
   -- Rader fra før kjeden kan ikke kjedes i ettertid (det ville «vaske» en rad inn i historikken).
   IF p_audit_id <= coalesce((SELECT g.legacy_max_audit_id FROM public.audit_chain_genesis g WHERE g.tenant_id = p_tenant), 0) THEN
     RAISE EXCEPTION 'audit_chain_legacy_row: %', p_audit_id USING ERRCODE = 'check_violation';
+  END IF;
+  -- Skriver transaksjonen revisjon i flere tenanter, tas ALLE kjedelåsene her i fast rekkefølge før den første, så to slike transaksjoner aldri venter på hverandre i motsatt rekkefølge.
+  noted := coalesce(nullif(current_setting('jarvis.audit_chain_tenants', true), ''), '{}')::text[];
+  IF cardinality(noted) > 1 THEN
+    FOR lock_key IN SELECT DISTINCT hashtextextended('jarvis_audit_chain:' || n, 0) FROM unnest(noted) AS n ORDER BY 1 LOOP
+      PERFORM pg_advisory_xact_lock(lock_key);
+    END LOOP;
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('jarvis_audit_chain:' || p_tenant, 0));
   result.audit_id := ev.audit_id;
@@ -144,16 +165,40 @@ CREATE TRIGGER audit_event_chain_stamp_trg
   BEFORE INSERT ON audit_event_chain
   FOR EACH ROW EXECUTE FUNCTION jarvis_audit_chain_stamp();
 
+-- Noterer hvilke tenanter transaksjonen skriver revisjon for (kun i transaksjonen), så commit-fasen kan ta kjedelåsene i fast rekkefølge. Kaller kun for en tenant som ikke alt er notert.
+CREATE FUNCTION jarvis_audit_chain_note() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  PERFORM set_config('jarvis.audit_chain_tenants', array_append(coalesce(nullif(current_setting('jarvis.audit_chain_tenants', true), ''), '{}')::text[], NEW.tenant_id)::text, true);
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER audit_events_chain_note_trg
+  BEFORE INSERT ON audit_events
+  FOR EACH ROW
+  WHEN (NOT (NEW.tenant_id = ANY (coalesce(nullif(current_setting('jarvis.audit_chain_tenants', true), ''), '{}')::text[])))
+  EXECUTE FUNCTION jarvis_audit_chain_note();
+
 -- Kjeder hver nye revisjonsrad ved COMMIT. Tenant-konteksten settes til radens tenant i utsatt tid (en transaksjon kan ha byttet tenant etter innsettingen) og tilbakestilles etterpå. Plassholderne under erstattes av
--- `audit_event_chain_stamp_trg`: ingen verdi herfra blir stående.
+-- `audit_event_chain_stamp_trg`: ingen verdi herfra blir stående. Under REPEATABLE READ/SERIALIZABLE ser øyeblikksbildet ikke en lenke bekreftet i mellomtiden: sammenstøtet meldes da som en serialiseringsfeil
+-- (gjør transaksjonen på nytt), ikke som en unik-feil. Unntaksblokken (en undertransaksjon) brukes kun der; skrivere skal ellers være READ COMMITTED.
 CREATE FUNCTION jarvis_audit_chain_enqueue() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   previous_tenant text := current_setting('jarvis.tenant_id', true);
 BEGIN
   PERFORM set_config('jarvis.tenant_id', NEW.tenant_id, true);
-  INSERT INTO public.audit_event_chain (audit_id, tenant_id, audit_domain, chain_seq, prev_hash, event_hash, chained_at)
-  VALUES (NEW.audit_id, NEW.tenant_id, 'tenant', NEW.audit_id, repeat('0', 64), repeat('0', 64), clock_timestamp());
+  IF current_setting('transaction_isolation') IN ('read committed', 'read uncommitted') THEN
+    INSERT INTO public.audit_event_chain (audit_id, tenant_id, audit_domain, chain_seq, prev_hash, event_hash, chained_at)
+    VALUES (NEW.audit_id, NEW.tenant_id, 'tenant', NEW.audit_id, repeat('0', 64), repeat('0', 64), clock_timestamp());
+  ELSE
+    BEGIN
+      INSERT INTO public.audit_event_chain (audit_id, tenant_id, audit_domain, chain_seq, prev_hash, event_hash, chained_at)
+      VALUES (NEW.audit_id, NEW.tenant_id, 'tenant', NEW.audit_id, repeat('0', 64), repeat('0', 64), clock_timestamp());
+    EXCEPTION WHEN unique_violation THEN
+      RAISE EXCEPTION 'audit_chain_concurrent_write: gjør transaksjonen på nytt' USING ERRCODE = 'serialization_failure';
+    END;
+  END IF;
   PERFORM set_config('jarvis.tenant_id', coalesce(previous_tenant, ''), true);
   RETURN NULL;
 END
@@ -170,6 +215,7 @@ DECLARE
   previous_to bigint;
   head_hash text;
   legacy bigint;
+  digest text;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('jarvis_audit_checkpoint:' || NEW.tenant_id || ':' || NEW.audit_domain, 0));
   SELECT max(c.to_seq) INTO previous_to FROM public.audit_checkpoints c WHERE c.tenant_id = NEW.tenant_id AND c.audit_domain = NEW.audit_domain;
@@ -180,8 +226,8 @@ BEGIN
   IF head_hash IS NULL OR head_hash IS DISTINCT FROM NEW.root_hash THEN
     RAISE EXCEPTION 'audit_checkpoint_root: rot-hashen samsvarer ikke med kjeden' USING ERRCODE = 'check_violation';
   END IF;
-  legacy := coalesce((SELECT g.legacy_max_audit_id FROM public.audit_chain_genesis g WHERE g.tenant_id = NEW.tenant_id), 0);
-  IF NEW.genesis_legacy_max IS DISTINCT FROM legacy THEN
+  SELECT g.legacy_max_audit_id, g.legacy_digest INTO legacy, digest FROM public.audit_chain_genesis g WHERE g.tenant_id = NEW.tenant_id;
+  IF NEW.genesis_legacy_max IS DISTINCT FROM coalesce(legacy, 0) OR NEW.genesis_digest IS DISTINCT FROM coalesce(digest, repeat('0', 64)) THEN
     RAISE EXCEPTION 'audit_checkpoint_genesis: genesis samsvarer ikke' USING ERRCODE = 'check_violation';
   END IF;
   NEW.created_at := clock_timestamp();
@@ -217,12 +263,8 @@ ALTER TABLE audit_checkpoints ENABLE ALWAYS TRIGGER audit_checkpoints_no_truncat
 ALTER TABLE audit_chain_genesis ENABLE ALWAYS TRIGGER audit_chain_genesis_no_update_delete;
 ALTER TABLE audit_chain_genesis ENABLE ALWAYS TRIGGER audit_chain_genesis_no_truncate;
 
--- Genesis for gamle rader (under låsen som `CREATE TRIGGER` tok på `audit_events`, så ingen skriver kan smette inn mellom grensen og kjeden).
-INSERT INTO audit_chain_genesis (tenant_id, legacy_max_audit_id, source)
-SELECT tenant_id, max(audit_id), 'migration' FROM audit_events GROUP BY tenant_id;
-
--- Kun for gjenoppretting av en backup fra FØR kjeden (kjører som admin): setter genesis for tenanter som ikke har én eneste kjederad, slik at de gjenopprettede radene vises som «eldre enn kjeden» og ikke som manipulasjon.
-CREATE FUNCTION jarvis_audit_chain_rebaseline() RETURNS bigint
+-- Genesis for tenanter UTEN en eneste kjederad: grensen, antallet og digesten over radene som er eldre enn kjeden. Kun admin (RLS-blind lesing kreves).
+CREATE FUNCTION jarvis_audit_chain_baseline(p_source text) RETURNS bigint
 LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   added bigint;
@@ -230,8 +272,10 @@ BEGIN
   IF row_security_active('public.audit_events') THEN
     RAISE EXCEPTION 'audit_chain_genesis_requires_rls_bypass: kjøres av en rolle som ser alle revisjonsrader';
   END IF;
-  INSERT INTO public.audit_chain_genesis (tenant_id, legacy_max_audit_id, source)
-  SELECT e.tenant_id, max(e.audit_id), 'restore' FROM public.audit_events e
+  INSERT INTO public.audit_chain_genesis (tenant_id, legacy_max_audit_id, legacy_count, legacy_digest, source)
+  SELECT e.tenant_id, greatest(max(e.audit_id), 0), count(*),
+         encode(sha256(convert_to(string_agg(public.jarvis_audit_event_hash(repeat('0', 64), 0, 'legacy', e), '' ORDER BY e.audit_id), 'UTF8')), 'hex'), p_source
+    FROM public.audit_events e
    WHERE NOT EXISTS (SELECT 1 FROM public.audit_event_chain c WHERE c.tenant_id = e.tenant_id)
    GROUP BY e.tenant_id
   ON CONFLICT (tenant_id) DO NOTHING;
@@ -239,7 +283,53 @@ BEGIN
   RETURN added;
 END
 $$;
+REVOKE ALL ON FUNCTION jarvis_audit_chain_baseline(text) FROM PUBLIC;
+
+-- Genesis for gamle rader (under låsen som `CREATE TRIGGER` tok på `audit_events`, så ingen skriver kan smette inn mellom grensen og kjeden).
+SELECT jarvis_audit_chain_baseline('migration');
+
+-- Kun for gjenoppretting av en backup fra FØR kjeden (kjører som admin): de gjenopprettede radene vises som «eldre enn kjeden» og ikke som manipulasjon. Restoren legger selv et spor i revisjonsloggen.
+CREATE FUNCTION jarvis_audit_chain_rebaseline() RETURNS bigint
+LANGUAGE sql VOLATILE SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT public.jarvis_audit_chain_baseline('restore')
+$$;
 REVOKE ALL ON FUNCTION jarvis_audit_chain_rebaseline() FROM PUBLIC;
+
+-- Tenant-oppramsing for kjedens runder: unionen av `tenants` og tenant-id-ene i revisjonsradene (en rad kan bære en tenant uten rad i `tenants`), keyset-sidedelt (`p_after` = siste id, NULL = fra start). Gir KUN id-er.
+-- jarvis-definer: jarvis_list_audit_tenant_ids(text,integer) reason="WP-MC13b: revisjonskjedens runder må finne alle tenant-id-er med revisjonsrader, også uten rad i tenants; returnerer kun tenant_id, sidedelt."
+CREATE FUNCTION jarvis_list_audit_tenant_ids(p_after text, p_limit integer) RETURNS TABLE(tenant_id text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  last_id text := p_after;
+  next_id text;
+  remaining integer := least(greatest(coalesce(p_limit, 500), 1), 1000);
+BEGIN
+  IF last_id IS NULL THEN
+    IF EXISTS (SELECT 1 FROM public.tenants t WHERE t.tenant_id = '') OR EXISTS (SELECT 1 FROM public.audit_events e WHERE e.tenant_id = '') THEN
+      tenant_id := '';
+      RETURN NEXT;
+      remaining := remaining - 1;
+    END IF;
+    last_id := '';
+  END IF;
+  WHILE remaining > 0 LOOP
+    -- ett indeksoppslag pr. kilde og steg (ingen gjennomlesing av hele revisjonsloggen)
+    next_id := least(
+      (SELECT t.tenant_id FROM public.tenants t WHERE t.tenant_id > last_id ORDER BY t.tenant_id LIMIT 1),
+      (SELECT e.tenant_id FROM public.audit_events e WHERE e.tenant_id > last_id ORDER BY e.tenant_id LIMIT 1));
+    EXIT WHEN next_id IS NULL;
+    tenant_id := next_id;
+    RETURN NEXT;
+    last_id := next_id;
+    remaining := remaining - 1;
+  END LOOP;
+END
+$$;
+GRANT SELECT (tenant_id) ON audit_events TO jarvis_definer;
+CREATE POLICY audit_events_definer_tenant_ids ON audit_events FOR SELECT TO jarvis_definer USING (true);
+ALTER FUNCTION jarvis_list_audit_tenant_ids(text, integer) OWNER TO jarvis_definer;
+REVOKE ALL ON FUNCTION jarvis_list_audit_tenant_ids(text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION jarvis_list_audit_tenant_ids(text, integer) TO jarvis_app;
 
 ALTER TABLE audit_event_chain ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_event_chain FORCE ROW LEVEL SECURITY;
