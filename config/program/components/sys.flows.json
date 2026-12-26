@@ -19,8 +19,8 @@
     "files": [
       "modules/system/src/index.ts"
     ],
-    "fingerprint": "sha256:c8cfa2bedee42c25a5bc3c3a5f89f59b45752080446ee6df94ec6481b403296a",
-    "changed_at": "2026-12-17T06:50:55.271Z"
+    "fingerprint": "sha256:8eac350c7721db572509a29ac69eb074b15b9d8750d00e7f690117b26c25c847",
+    "changed_at": "2026-12-26T05:48:12.614Z"
   },
   "code_paths": [
     "config/system",

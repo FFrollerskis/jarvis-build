@@ -55,7 +55,9 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 - SYS1a hadde to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
   hostede verter rutes av preloaden) og Telegram Bot API. SYS2a la til verktøykall i modell-fakeen (`script({ kind: "tool_calls", ... })`), Google
   (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). WP-MC7b la til Stripe
-  (`vendors/stripe.ts`: kun `POST`/`GET /v1/refunds`). Hver fake modellerer KUN det
+  (`vendors/stripe.ts`: kun `POST`/`GET /v1/refunds`). WP-SYS5 la til Slack (`vendors/slack.ts`: `chat.postMessage`, `chat.delete`, `conversations.history`/`replies`),
+  Twilio (`vendors/twilio.ts`: kun `POST .../Messages.json`), Google Contacts-listing (People API, i `vendors/google.ts`) og en feilbryter i Telegram-fakeen
+  (`failNext`). Hver fake modellerer KUN det
   produksjonskodens egen transport sender og leser; filhodet sier hva som er lest i koden, hva som er sitert fra leverandørens dokumentasjon (med URL, lesedato og
   ordrett sitat) og hva som er `NOT VERIFIED`. En fake beviser vår side av kontrakten, aldri leverandørens oppførsel.
 - Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
@@ -257,7 +259,7 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 - `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilene `voice` og `full` finnes ikke (`profile_missing`). En ny tjeneste
   (voice-gateway, browser-gateway) trenger en ny `ServiceName`, en oppføring i `SERVICE_ENV` og en spawn-vei i `ProcessManager`; flytradene for dem står
   `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
-- SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub, WP-MC7b la til Stripe (kun refusjonsveien); resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
+- SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub, WP-MC7b la til Stripe (kun refusjonsveien), WP-SYS5 la til Slack og Twilio (kun meldinger) og Google Contacts-listing; resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
 - Ikke gjort her og utsatt: sperre på OS-nivå (se over), tidshook som flytter Postgres, og opprydding av gamle `jarvis-sys-*`-mapper etter en SIGKILL.
 - **Flytfilvakten er navnebasert (utsatt, delta-review 2):** `flow-file-rules.ts` feller de vanlige formene (tidlig eller betinget retur, `try`, hjelper,
   `afterAll`, to `describe`-blokker, kommentar eller streng i stedet for kall), men ikke en bevisst indirekte bruk av `flow` (alias, destrukturering, `bind`,
@@ -325,6 +327,18 @@ MC-01, MC-02 og MC-03 er `tested` (hver grønn tre ganger på rad). Flytene ligg
 - **MC-03** kjører `observe` og `enforce` som to api-prosesser mot samme database, ikke som en omstart med nytt flagg. Flyten dekker ikke signering av klasse D-godkjenninger
   (`PARTIAL` til MC-7, se `docs/runbooks/WPMC4A_DEVICE_TRUST.md`) og ikke posture-evidens (ingen api-rute tar den imot).
 - **Harness:** `runAdminCli` (ekte eier-CLI-er) og `allowRefusedCli` (en eier-CLI som med vilje avvises; virker kun på engangsprosessene av tjenesten `migrate`, aldri på api eller worker, og er selvtestet).
+
+### Kjente hull (SYS5: kommunikasjonsflyter)
+
+CO-01, CO-02, CO-03, CO-04, CO-05 og CO-07 er `tested` (hver grønn tre ganger på rad). Flytene ligger i `test/flows/comms/`. CO-06 står `planned`: samtaler (`start_call`, klasse D) er koblet, men eierflaten har ingen forhåndsvisning av
+samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs en egen pakke med en produksjonsendring før raden kan settes `tested`.
+
+- **Klokka.** CO-02, CO-05 og CO-07 fyrer intervallene med `proc.fireIntervals` og daterer rader bakover i databasen (Postgres-klokken flyttes ikke). Klokkeslettet for briefen (07:00), timerperiodene og sommertid er ikke bevist.
+- **CO-02** beviser levering, gjenforsøk og ingen duplikat etter omstart for briefen; innholdet er bare sjekket for oppgavekilden.
+- **CO-03** beviser den deklarative kunnskapskilden. Jobbtypen for enkeltstående e-postinntak har ingen produsent.
+- **CO-05:** flyten lager leverandørsignaturene selv (ingen leverandør-fake for inngående trafikk). Varselet går via svarsveipet og oppfølgingsvarselet, begge av som standard; det finnes intet umiddelbart varsel.
+- **CO-07:** møter gir forslag og oppfølginger, ikke minne. Lydtranskripsjon er ikke koblet.
+- **Fakene** (Slack, Twilio, Contacts-listing) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
 
