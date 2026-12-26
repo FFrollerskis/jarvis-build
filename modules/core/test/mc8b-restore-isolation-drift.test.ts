@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_LINT_CONFIG, analyzeMigrations, loadManifest, readMigrationFiles, resolveClasses } from "@jarvis/core/testing";
-import { ISOLATION_SQL_PATH, TRUSTED_ROLES, loadIsolationClasses } from "../../../ops/backup/lib/post-restore-isolation.mjs";
+import { APPEND_ONLY_EVIDENCE_TABLES, ISOLATION_SQL_PATH, TRUSTED_ROLES, loadIsolationClasses } from "../../../ops/backup/lib/post-restore-isolation.mjs";
 
 /**
  * WP-MC8b DA6 (drift): isolasjonsbeviset etter restore (`ops/backup/lib/post-restore-isolation.*`) kan ikke importere MC8a-lintens TypeScript (ops-skriptene kjører uten bygg på NAS-en),
@@ -37,6 +37,12 @@ describe("DA6 drift: ops/backup leser samme klassifisering som MC8a", () => {
     const declared = /current_setting\('jarvis_restore\.trusted_roles', true\)[^\n]*?ARRAY\[([^\]]*)\]/.exec(sql);
     expect(declared, "skriptet må ha en standard for trusted_roles").not.toBeNull();
     expect([...(declared?.[1] ?? "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...TRUSTED_ROLES].sort());
+  });
+
+  it("append-only-unntaket fra `tenant_fk_missing` (WP-MC13b) er SAMME liste i preamblen og i MC8a-linten", () => {
+    expect([...APPEND_ONLY_EVIDENCE_TABLES].sort()).toEqual([...DEFAULT_LINT_CONFIG.appendOnlyEvidenceTables].sort());
+    expect(APPEND_ONLY_EVIDENCE_TABLES.length).toBeGreaterThan(0);
+    expect(readFileSync(ISOLATION_SQL_PATH, "utf8")).toContain("jarvis_restore.append_only_evidence");
   });
 
   it("signaturformene (F8): MC8a leser `p.oid::regprocedure::text` (standard search_path), skriptet `oidvectortypes` under `pg_catalog, pg_temp`; baseline-signaturene er skrevet i den formen begge gir for innebygde typer", () => {

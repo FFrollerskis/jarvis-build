@@ -223,6 +223,8 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/sanitized-export-main.ts": "migrate",
     // WP-EX0b: eier-CLI-en for ekspertregisteret (`ops/nas/expert-registry.sh` -> `docker compose run migrate`) lager en pool som RUNTIME-rollen (aldri admin: importen behandler ubetrodd pakketekst, så RLS og sperrene skal gjelde); den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/expert-registry-main.ts": "migrate",
+    // WP-MC13b: eier-CLI-en for sjekkpunktsinken kjøres i worker-containeren (`docker compose exec worker`, samme bruker, miljø og volum som worker).
+    "apps/api/src/audit-sink-ack-main.ts": "worker",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
     "modules/core/src/db/migrator.ts": "migrate",

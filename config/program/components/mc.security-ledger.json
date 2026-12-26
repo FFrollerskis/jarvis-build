@@ -2,30 +2,54 @@
   "schema_version": "1.0.0",
   "component_id": "mc.security-ledger",
   "title": "Sikkerhetslogg og hash-kjedet revisjon",
-  "summary": "Planlagt sikkerhetshendelsesplan og tamper-evident revisjonskjede over dagens revisjonsrader.",
-  "kind": "planned",
+  "summary": "Hash-kjede over revisjonsradene (bygges alltid av databasen), sjekkpunkter, verifisering, varsel og filsink. Jobbene i worker er bak JARVIS_MC_AUDIT_CHAIN (AV som standard). Ekstern signerer og uforanderlig lagring er DVALE (eierbeslutning).",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF3",
     "subsystem": "MC Sikkerhet",
-    "d_refs": []
+    "d_refs": [
+      "D-497",
+      "D-64"
+    ]
   },
-  "runtime_state": "planned",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/core/src/audit-chain/checkpoints.ts",
+      "modules/core/src/audit-chain/cycle.ts",
+      "modules/core/src/audit-chain/file-sink.ts",
+      "modules/core/src/audit-chain/hash.ts",
+      "modules/core/src/audit-chain/index.ts",
+      "modules/core/src/audit-chain/mode.ts",
+      "modules/core/src/audit-chain/monitor.ts",
+      "modules/core/src/audit-chain/sink-ack.ts",
+      "modules/core/src/audit-chain/types.ts",
+      "modules/core/src/audit-chain/verify.ts"
+    ],
+    "fingerprint": "sha256:46c63cba1f0f9e4de1e9d555e376bc28b5c33935df6f579a489076f37834bd17",
+    "changed_at": "2026-12-26T14:11:53.799Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "apps/api/src/audit-chain-wiring.ts",
+    "apps/api/src/audit-sink-ack-main.ts",
+    "modules/core/src/audit-chain"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "audit_chain_genesis",
+      "audit_checkpoints",
+      "audit_event_chain"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "180_audit_chain.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -33,7 +57,17 @@
   "events_in": [],
   "dependencies": [
     {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.ledgers",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.watchdog",
       "min": "0.1.0",
       "max": "0.x"
     }
@@ -47,8 +81,17 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPMC13B_AUDIT_CHAIN.md"
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-MC13b-ekstern",
+      "note": "Ekstern signerer og uforanderlig lagring, produsent til Security Event Plane og NAS-kjøring gjenstår (eierbeslutning).",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Databasetriggerne i migrasjon 180 kjeder alltid; flagget styrer bare jobbene i worker.",
+    "Kjeden beviser ikke noe mot en databaseadministrator uten eksterne, signerte sjekkpunkter; rader fra før migrasjon 180 er ikke beskyttet."
+  ]
 }

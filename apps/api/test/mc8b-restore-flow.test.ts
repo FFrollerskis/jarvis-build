@@ -222,7 +222,13 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
       exact: true,
       detail: [{ rule: "policy_coverage_missing", table: "audit_events", detail: /^SELECT,INSERT,UPDATE,DELETE$/ }]
     },
+    { name: "DELETE på revisjonskjeden gitt til runtime-rollen (append-only-unntaket fra FK-regelen faller)", apply: ["GRANT DELETE ON audit_event_chain TO jarvis_app"], revert: ["REVOKE DELETE ON audit_event_chain FROM jarvis_app"], rules: ["tenant_fk_missing"], exact: true, detail: [{ rule: "tenant_fk_missing", table: "audit_event_chain", detail: /^$/ }] },
+    { name: "UPDATE på én kolonne i sjekkpunktene gitt til innloggingsrollen (unntaket faller)", apply: [`GRANT UPDATE (root_hash) ON audit_checkpoints TO ${LOGIN}`], revert: [`REVOKE UPDATE (root_hash) ON audit_checkpoints FROM ${LOGIN}`], rules: ["tenant_fk_missing"], exact: true, detail: [{ rule: "tenant_fk_missing", table: "audit_checkpoints", detail: /^$/ }] },
     { name: "TRUNCATE gitt til runtime-rollen", apply: ["GRANT TRUNCATE ON audit_events TO jarvis_app"], revert: ["REVOKE TRUNCATE ON audit_events FROM jarvis_app"], rules: ["app_dangerous_privilege"], exact: true, detail: [{ rule: "app_dangerous_privilege", table: "audit_events", detail: /^TRUNCATE$/ }] },
+    { name: "revisjonskjedens trigger på audit_events slått av (WP-MC13b)", apply: ["ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg"], revert: ["ALTER TABLE audit_events ENABLE TRIGGER audit_events_chain_trg"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_events", detail: /^audit_events_chain_trg:weakened$/ }] },
+    { name: "append-only-vernet på audit_events gjort til ordinær trigger (virker ikke under replica)", apply: ["ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only"], revert: ["ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_events", detail: /^audit_events_append_only:weakened$/ }] },
+    { name: "vakten på sjekkpunktene borte (omdøpt)", apply: ["ALTER TRIGGER audit_checkpoints_guard_trg ON audit_checkpoints RENAME TO mc8b_renamed_guard"], revert: ["ALTER TRIGGER mc8b_renamed_guard ON audit_checkpoints RENAME TO audit_checkpoints_guard_trg"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_checkpoints", detail: /^audit_checkpoints_guard_trg:missing$/ }] },
+    { name: "kjedetabellen borte (omdøpt) mens migrasjon 180 står som anvendt: vernet kreves fortsatt (WP-MC13b)", apply: ["ALTER TABLE audit_event_chain RENAME TO mc8b_chain_gone"], revert: ["ALTER TABLE mc8b_chain_gone RENAME TO audit_event_chain"], rules: ["audit_guard_missing"], detail: [{ rule: "audit_guard_missing", table: "audit_event_chain", detail: /^audit_event_chain_(stamp_trg|no_update_delete|no_truncate):missing$/ }] },
     { name: "tabellen eies av innloggingsrollen", apply: [`ALTER TABLE cost_events OWNER TO ${LOGIN}`], revert: ["ALTER TABLE cost_events OWNER TO postgres"], rules: ["app_dangerous_privilege", "owner_is_runtime"], exact: true, detail: [{ rule: "owner_is_runtime", table: "cost_events", detail: new RegExp(`^${LOGIN}$`) }] },
     { name: "visning i public (omgår RLS med eierens rettigheter)", apply: ["CREATE VIEW public.mc8b_leaky AS SELECT * FROM audit_events"], revert: ["DROP VIEW public.mc8b_leaky"], rules: ["unmanaged_relation"], exact: true, detail: [{ rule: "unmanaged_relation", table: "mc8b_leaky", detail: /^public\.mc8b_leaky:v$/ }] },
     { name: "innloggingsrollen er medlem av superuser-rollen", apply: [`GRANT postgres TO ${LOGIN}`], revert: [`REVOKE postgres FROM ${LOGIN}`], rules: ["runtime_parent_not_allowlisted", "runtime_role_unsafe"], detail: [{ rule: "runtime_role_unsafe", table: null, detail: /^parent:postgres:SUPERUSER/ }] },
@@ -308,6 +314,29 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
       }
     } finally {
       await exec(m.revert);
+    }
+  });
+
+  it("kjedevernet kreves når kjeden finnes ELLER migrasjon 180 står som anvendt; uten begge (en backup fra før kjeden) kreves det ikke", async () => {
+    const guards = async (): Promise<string[]> =>
+      ((await runPostRestoreIsolation(scratchRunner, scratchDb)).violations ?? []).filter((v) => v.rule === "audit_guard_missing").map((v) => `${v.table}:${v.detail}`);
+    const row = (await scratchPool.query("DELETE FROM schema_migrations WHERE name = '180_audit_chain.sql' RETURNING name, checksum")).rows[0] as { name: string; checksum: string | null };
+    try {
+      // kjeden finnes, raden i migrasjonstabellen er borte: vernet kreves fortsatt
+      await exec(["ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg"]);
+      try {
+        expect(await guards()).toEqual(["audit_events:audit_events_chain_trg:weakened"]);
+      } finally {
+        await exec(["ALTER TABLE audit_events ENABLE TRIGGER audit_events_chain_trg"]);
+      }
+      await exec(["ALTER TABLE audit_event_chain RENAME TO mc8b_chain_gone"]);
+      try {
+        expect(await guards()).toEqual([]);
+      } finally {
+        await exec(["ALTER TABLE mc8b_chain_gone RENAME TO audit_event_chain"]);
+      }
+    } finally {
+      await scratchPool.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [row.name, row.checksum]);
     }
   });
 
@@ -559,6 +588,15 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8
       const res = await runPostRestoreIsolation(scratchRunner, db, { config: MINI });
       expect(res.error, res.error).toBeUndefined();
       expect(res.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "tenants" }));
+    });
+  });
+
+  it("en visning public.schema_migrations leses aldri for kjedevernet: beviset kjører ingen kode og flagger visningen (WP-MC13b)", async () => {
+    await withMiniDb("mc8b_migrations_view_db", ["CREATE FUNCTION public.mc8b_applied() RETURNS text LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'mc8b_migrations_view_executed'; END $f$", "CREATE VIEW public.schema_migrations AS SELECT public.mc8b_applied() AS name"], async (db) => {
+      const res = await runPostRestoreIsolation(scratchRunner, db, { config: MINI });
+      expect(res.error, res.error).toBeUndefined();
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "schema_migrations" }));
+      expect(rulesOf(res)).not.toContain("audit_guard_missing");
     });
   });
 

@@ -27,7 +27,15 @@ describe("omgåelser av helseordet «diabetes» klassifiseres som helse (SECRET_
     ["spredt med understrek", "d_i_a_b_e_t_e_s"],
     ["spredt med bindestrek", "d-i-a-b-e-t-e-s"],
     ["spredt med stjerne", "d*i*a*b*e*t*e*s"],
-    ["spredt OG med usynlig tegn", "d i a​ b e t e s"]
+    ["spredt OG med usynlig tegn", "d i a​ b e t e s"],
+    ["reservert ignorerbart kodepunkt (U+2065)", `dia${tag(0x2065)}betes`],
+    ["reservert plass i tagg-blokken (U+E0000)", `dia${tag(0xe0000)}betes`],
+    ["reservert plass etter variasjonsvelgerne (U+E01F0)", `dia${tag(0xe01f0)}betes`],
+    ["ignorerbart spesialtegn (U+FFF0)", `dia${tag(0xfff0)}betes`],
+    ["mongolsk variasjonsvelger (U+180B)", `dia${tag(0x180b)}betes`],
+    ["spredt med kontrolltegn", "diabetes".split("").join(tag(0x01))],
+    ["spredt med C1-kontrolltegn", "diabetes".split("").join(tag(0x85))],
+    ["flere ignorerbare tegn i samme ord", `di${tag(0x2065)}a${tag(0xe0000)}bet${tag(0x2065)}es`]
   ];
   it.each(cases)("%s", (_name, word) => {
     expect(sensitivity(`Pasienten har ${word} type 2 og går til kontroll`)).toBe("SECRET_RESTRICTED");
@@ -36,6 +44,23 @@ describe("omgåelser av helseordet «diabetes» klassifiseres som helse (SECRET_
   it("kontroll: det uskjulte ordet er helse, og en vanlig setning uten helseord er IKKE hevet", () => {
     expect(sensitivity("Pasienten har diabetes type 2")).toBe("SECRET_RESTRICTED");
     expect(sensitivity("Møtet er flyttet til torsdag klokken ti i det store rommet")).toBe("PUBLIC_OR_LOW_SENSITIVITY");
+  });
+});
+
+describe("ingen utgave erstattes av en bredere: et tegn som limer ordet til nabobokstaven skjuler det ikke", () => {
+  const spaced = (word: string): string => word.split("").join(" ");
+  const wide = (word: string): string => word.split("").map((c) => String.fromCodePoint(c.codePointAt(0)! + 0xfee0)).join("");
+  it.each([
+    ["linjeskille (C1) før neste ord", `${spaced("diabetes")}${tag(0x85)}i år`],
+    ["NUL foran spredt ord", `a${tag(0)}${spaced("diabetes")}`],
+    ["filskilletegn etter spredt ord", `${spaced("diabetes")}${tag(0x1c)}a b c`],
+    ["reservert ignorerbart etter spredt ord", `${spaced("diabetes")}${tag(0x2065)}x`],
+    ["bredformat fulgt av reservert ignorerbart", `${wide("kreft")}${tag(0x2065)}x`],
+    ["reservert tegn inne i spredt ord, linjeskille (C1) etter", `d${tag(0x2065)} ${spaced("iabetes")}${tag(0x85)}i år`],
+    ["myk bindestrek i ordet, reservert ignorerbart etter", `kre${tag(0xad)}ft${tag(0x2065)}x`],
+    ["spredt med kontrolltegn, formattegn inntil en bokstav", "diabetes".split("").join(tag(0x01)).replace("b", `b${tag(0xfff9)}`)]
+  ])("%s", (_name, text) => {
+    expect(sensitivity(text)).toBe("SECRET_RESTRICTED");
   });
 });
 

@@ -11,7 +11,7 @@ import ts from "typescript";
  */
 
 export const FANOUT_FN_PATTERN = /^run\w*ForAllTenants$/;
-const CATALOG_FNS: ReadonlySet<string> = new Set(["listBusinessTenantIds", "listAllTenantIds"]);
+const CATALOG_FNS: ReadonlySet<string> = new Set(["listBusinessTenantIds", "listAllTenantIds", "listAuditTenantIds"]);
 /** Et KALL av en katalogfunksjon i SQL (`jarvis_list_..._tenant_..._ids(`): en omtale i en meldingstekst (uten parentes) er ikke en spørring. */
 const CATALOG_SQL = /jarvis_list_[a-z_]*tenant[a-z_]*(?=\s*\()/i;
 

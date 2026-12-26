@@ -38,15 +38,17 @@ export function definerAllowlist(manifest: Manifest, analysis: StaticAnalysis): 
 export async function runSchemaClassChecks(options: CheckOptions): Promise<CheckResult> {
   const { manifest } = options;
   const failures: Violation[] = [];
-  for (const problem of validateManifest(manifest, EXCEPTION_ELIGIBLE_RULES)) {
+  const broken = manifestShapeProblems(manifest).length > 0;
+  const analysis: StaticAnalysis = broken ? { files: [], tables: new Map(), newDefinerNames: new Set(), violations: [] } : analyzeMigrations(options.files, manifest);
+  const classified = broken ? new Set<string>() : new Set(resolveClasses(manifest, analysis, null).classes.keys());
+  for (const problem of validateManifest(manifest, EXCEPTION_ELIGIBLE_RULES, classified)) {
     failures.push({ rule: "manifest_invalid", table: null, detail: problem, message: `Manifestet er ugyldig: ${problem}` });
   }
-  if (manifestShapeProblems(manifest).length > 0) {
+  if (broken) {
     // Strukturelt ødelagt manifest: analysen kan ikke leses videre uten å kaste en tilfeldig `TypeError`. Kun manifestfeilene rapporteres.
     const empty = Object.fromEntries(SCHEMA_CLASSES.map((c) => [c, 0])) as Record<SchemaClass, number>;
-    return { failures, known: [], classes: new Map(), counts: empty, analysis: { files: [], tables: new Map(), newDefinerNames: new Set(), violations: [] }, catalog: null, mode: "static" };
+    return { failures, known: [], classes: new Map(), counts: empty, analysis, catalog: null, mode: "static" };
   }
-  const analysis = analyzeMigrations(options.files, manifest);
   failures.push(...analysis.violations);
 
   let catalog: Catalog | null = null;

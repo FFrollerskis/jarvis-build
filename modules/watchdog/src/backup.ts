@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
 import pgRuntime from "pg";
-import { computeErasureFingerprint } from "@jarvis/core";
+import { computeErasureFingerprint, writeAudit } from "@jarvis/core";
 
 /**
  * Logisk backup/restore v1 (Tier 1, DEPLOYMENT §4): app-nivå NDJSON per
@@ -28,7 +28,8 @@ const TIER1_TABLES = [
   "tenants", "authority_policies", "people", "person_tenants", "organizations", "org_lifecycle_events", "business_units", "secret_refs", "secret_ref_events", "projects", "sites", "rooms",
   "service_connections", "service_connection_events", "provider_verifications", "provider_verification_events",
   "devices", "memory_spaces", "sessions", "messages", "events", "tasks", "capabilities",
-  "approvals", "audit_events", "cost_events", "memory_sources", "memory_items",
+  // WP-MC13b (migrasjon 180): revisjonskjeden, sjekkpunktene og genesis følger revisjonsradene (hentes i samme øyeblikksbilde, se `readAuditTables`); uten dem ville en restore gjøre hele loggen til «rader uten kjede».
+  "approvals", "audit_events", "audit_chain_genesis", "audit_event_chain", "audit_checkpoints", "cost_events", "memory_sources", "memory_items",
   "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
   "embeddings", "decisions", "commitments", "deadlines", "tool_executions", "artifacts",
   "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints",
@@ -96,14 +97,41 @@ export async function resetRestoredSequences(client: pg.PoolClient, restoredTabl
 export class BackupService {
   constructor(private readonly adminPool: pg.Pool) {}
 
+  /**
+   * WP-MC13b: revisjonsradene og kjeden leses i ÉTT øyeblikksbilde (en skriving midt i backupen skal ikke gi falske brudd etter restore), og `payload` leses som tekst: hashene dekker `payload::text`, og en
+   * rundtur via JS-verdier mister f.eks. presisjonen i store tall (samme verdi gir samme tekst etter restore).
+   */
+  private async readAuditTables(): Promise<Array<{ table: string; rows: Record<string, unknown>[] }>> {
+    const client = await this.adminPool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const read = async (table: string, text: string): Promise<{ table: string; rows: Record<string, unknown>[] }> =>
+        ({ table, rows: (await client.query({ text, types: EXACT_TIMESTAMP_TYPES })).rows as Record<string, unknown>[] });
+      const tables = [
+        await read("audit_events", "SELECT *, payload::text AS payload FROM audit_events"),
+        await read("audit_chain_genesis", "SELECT * FROM audit_chain_genesis"),
+        await read("audit_event_chain", "SELECT * FROM audit_event_chain"),
+        await read("audit_checkpoints", "SELECT * FROM audit_checkpoints")
+      ];
+      await client.query("COMMIT");
+      return tables;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async backup(targetDir: string): Promise<{ tables: number; rows: number; duration_ms: number }> {
     // A-M1: les tidsstempler med full presisjon (se `EXACT_TIMESTAMP_TYPES`): samme løkke, men på en pool som gir rå tekst for `timestamp`/`timestamptz`.
     if (!EXACT_POOLS.has(this.adminPool)) return new BackupService(withExactTimestamps(this.adminPool)).backup(targetDir);
     const started = performance.now();
     await mkdir(targetDir, { recursive: true });
     let rows = 0;
+    const audit = await this.readAuditTables();
     for (const table of TIER1_TABLES) {
-      const result = await this.adminPool.query(`SELECT * FROM ${table}`);
+      const result = audit.find((entry) => entry.table === table) ?? (await this.adminPool.query(`SELECT * FROM ${table}`));
       rows += result.rows.length;
       await writeFile(join(targetDir, `${table}.ndjson`),
         result.rows.map((r) => JSON.stringify(r)).join("\n"), "utf8");
@@ -116,6 +144,9 @@ export class BackupService {
     const started = performance.now();
     let rows = 0;
     const files = await readdir(sourceDir);
+    // WP-MC13b: kjedefilene hører sammen (backupen skriver alle tre). Mangler noen av dem, er backupen ufullstendig: ingenting gjenopprettes.
+    const chainFiles = ["audit_chain_genesis", "audit_event_chain", "audit_checkpoints"].filter((table) => files.includes(`${table}.ndjson`)).length;
+    if (chainFiles !== 0 && chainFiles !== 3) throw new Error("restore_audit_chain_files_incomplete");
     const client = await targetPool.connect();
     try {
       await client.query("BEGIN");
@@ -147,6 +178,9 @@ export class BackupService {
         }
       }
       await resetRestoredSequences(client, TIER1_TABLES.filter((table) => files.includes(`${table}.ndjson`)));
+      // WP-MC13b: en backup uten kjedefiler (fra før kjeden) har revisjonsrader uten kjede: de merkes som eldre enn kjeden (genesis), ellers ville verifiseringen melde dem som brudd. Det skal etterlate et SPOR i loggen:
+      // en restore der kjedefilene mangler (også fordi noen har fjernet dem) skal aldri se ut som en urørt historikk.
+      if (files.includes("audit_events.ndjson") && chainFiles === 0) await recordRebaseline(client);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -155,6 +189,21 @@ export class BackupService {
       client.release();
     }
     return { rows, duration_ms: performance.now() - started };
+  }
+}
+
+/** Setter genesis for gjenopprettede rader uten kjede og skriver en kjedet sikkerhetsrevisjonsrad pr. tenant (triggerne slås på igjen for den raden). */
+async function recordRebaseline(client: pg.PoolClient): Promise<void> {
+  await client.query("SELECT jarvis_audit_chain_rebaseline()");
+  await client.query("SET LOCAL session_replication_role = origin");
+  const rebased = await client.query<{ tenant_id: string; legacy_count: string }>("SELECT tenant_id, legacy_count::text AS legacy_count FROM audit_chain_genesis WHERE source = 'restore' ORDER BY tenant_id");
+  for (const row of rebased.rows) {
+    await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [row.tenant_id]);
+    await writeAudit(client, { tenant_id: row.tenant_id, person_id: "system-restore" }, {
+      type: "security.audit_chain_rebaselined",
+      reason: "restore_without_chain_files",
+      payload: { legacy_rows: Number(row.legacy_count) }
+    });
   }
 }
 
