@@ -182,6 +182,9 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
     // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. ÉN klientsikker kode: modellen får veiledning om hva eieren kan gjøre, ikke årsaken bak (status, delegasjon og verifisering ser like ut utenfra).
     case "connection_unavailable":
       return { message: `Tilkoblingen til ${svc} er ikke tilgjengelig for denne organisasjonen akkurat nå. Si det kort til eieren; ikke prøv igjen.`, retry: "never", fix_location: "owner_message" };
+    // WP-MC6b: AI-grensen sa nei FØR noe ble sendt til AI-leverandøren. Ingen detaljer om vilkår/verifisering (eieren ser dem i registeret og revisjonsloggen).
+    case "ai_egress_denied":
+      return { message: `Reglene for AI-grensen tillater ikke å sende dette til ${svc} nå, så ingenting er sendt. Si det kort til Tobias; ikke prøv igjen med samme innhold.`, retry: "never", fix_location: "owner_message" };
     case "rate_limited":
       return { message: `${svc} har nådd kallgrensen for dette minuttet. Svar med det du har og si at det kan prøves igjen om litt.`, retry: "later" };
     case "invalid_parameters":
