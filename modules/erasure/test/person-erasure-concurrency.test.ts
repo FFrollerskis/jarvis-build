@@ -24,40 +24,13 @@ const T2 = "tenant-cc-b";
 const OWNER = "person-cc-owner";
 const PEOPLE = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s"].map((x) => `person-cc-${x}`);
 
-/** Lokal embedding som kan stoppe ETT kall, så en skriver står midt i transaksjonen så lenge testen trenger. */
-class GatedEmbedding implements EmbeddingProvider {
-  private readonly inner = new LocalHashEmbedding();
-  private hold: (() => Promise<void>) | undefined;
-  readonly model = this.inner.model;
-  readonly dim = this.inner.dim;
-  readonly locality = "local" as const;
-  readonly minSimilarity = this.inner.minSimilarity;
-  arm(): { reached: Promise<void>; release: () => void } {
-    let release!: () => void;
-    let arrive!: () => void;
-    const released = new Promise<void>((resolve) => { release = resolve; });
-    const reached = new Promise<void>((resolve) => { arrive = resolve; });
-    this.hold = async () => { arrive(); await released; };
-    return { reached, release };
-  }
-  async embed(text: string): Promise<number[]> {
-    const hold = this.hold;
-    this.hold = undefined;
-    if (hold) await hold();
-    return this.inner.embed(text);
-  }
-  embedBatch(texts: string[]): Promise<number[][]> {
-    return this.inner.embedBatch(texts);
-  }
-}
-
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
 let svc: ErasureService;
 let writer: MemoryWriter;
 let policy: PolicyGateway;
-const embeddings = new GatedEmbedding();
+const embeddings = new LocalHashEmbedding();
 
 const identity = (person: string, tenant = T, space: MemorySpace = "personal"): IdentityContext => ({
   person_id: person, tenant_id: tenant, memory_space_id: space, session_id: `ses-${person}`, device_id: `dev-${person}`, channel: "api", auth_strength: "active"
@@ -76,10 +49,10 @@ const extractor: ExtractionAdapter = {
 
 const count = async (sql: string, params: unknown[] = []): Promise<number> => ((await admin.query<{ n: number }>(sql, params)).rows[0]!.n);
 
-function say(person: string, marker: string, extra: Partial<MemoryCandidate> = {}, opts: Parameters<MemoryWriter["ingestText"]>[3] = {}) {
+function say(person: string, marker: string, extra: Partial<MemoryCandidate> = {}, opts: Parameters<MemoryWriter["ingestText"]>[3] = {}, by: MemoryWriter = writer) {
   const text = `Jeg bruker alltid ${marker} om morgenen.`;
   FACTS.set(text, [{ type: "preference", subject: `vane ${marker}`, content: `Bruker ${marker} om morgenen.`, confidence: 0.9, entities: [], ...extra }]);
-  return writer.ingestText(identity(person), { kind: "conversation", ref: `ses-${person}`, trust: "internal" }, text, opts);
+  return by.ingestText(identity(person), { kind: "conversation", ref: `ses-${person}`, trust: "internal" }, text, opts);
 }
 
 const erase = (scope: ErasureScope, tenant = T) => svc.executeErasure({ scope, requestId: `req-cc-${randomUUID()}`, identity: identity(OWNER, tenant) });
@@ -204,12 +177,24 @@ afterAll(async () => {
 
 describe("sletting og pågående skriving", { timeout: 120_000 }, () => {
   it("en skriving som pågår blir ferdig før slettingen, og slettingen tar den med", async () => {
-    const gate = embeddings.arm();
-    const writing = say("person-cc-a", "zzccfirst");
-    await gate.reached; // skriveren står midt i transaksjonen med episoden
+    let release!: () => void;
+    let arrive!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { arrive = resolve; });
+    let held = false;
+    const slow = steppedWriter(async (text, run) => {
+      if (!held && text.includes("INSERT INTO memory_vectors")) {
+        held = true;
+        arrive();
+        await released;
+      }
+      return run();
+    });
+    const writing = say("person-cc-a", "zzccfirst", {}, {}, slow);
+    await reached; // skriveren står midt i transaksjonen med episoden
     const erasing = erasePerson("person-cc-a");
     await until("slettingen venter på vernet", () => waitingAdvisory("ExclusiveLock"));
-    gate.release();
+    release();
     const [outcomes, result] = await Promise.all([writing, erasing]);
     expect(result.status, result.error).toBe("completed");
     expect(result.record_counts.memory_episodes, "episoden var skrevet og ble slettet").toBe(1);

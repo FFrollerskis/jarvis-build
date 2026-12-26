@@ -84,6 +84,15 @@ export class SummaryService {
         console.error(JSON.stringify({ msg: "memory_summary_llm_failed", day, space, error: (err as Error).message.slice(0, 200) }));
       }
     }
+    // Vektoren beregnes FØR skrivetransaksjonen: den delte slettelåsen holdes aldri mens en (treg) embedding-tjeneste svarer.
+    let vector: number[] | undefined;
+    if (this.options.embeddings && items.length > 0) {
+      try {
+        vector = await this.options.embeddings.embed(content);
+      } catch (err) {
+        console.error(JSON.stringify({ msg: "memory_embedding_failed", model: this.options.embeddings.model, day, error: (err as Error).message.slice(0, 200) }));
+      }
+    }
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       await enterErasureFence(client, identity.tenant_id, mark);
       const existing = await client.query<{ summary_id: string; content: string; evidence_item_ids: string[] }>(
@@ -101,13 +110,8 @@ export class SummaryService {
          DO UPDATE SET content = EXCLUDED.content, evidence_item_ids = EXCLUDED.evidence_item_ids, generated_by = EXCLUDED.generated_by, created_at = now()`,
         [summaryId, identity.tenant_id, space, day, content, items.map((i) => i.memory_item_id), generatedBy]
       );
-      if (this.options.embeddings && items.length > 0) {
-        try {
-          const vector = await this.options.embeddings.embed(content);
-          await upsertVector(client, this.pool, { kind: "summary", id: summaryId, tenantId: identity.tenant_id, space }, this.options.embeddings, vector);
-        } catch (err) {
-          console.error(JSON.stringify({ msg: "memory_embedding_failed", model: this.options.embeddings.model, summary_id: summaryId, error: (err as Error).message.slice(0, 200) }));
-        }
+      if (this.options.embeddings && vector !== undefined) {
+        await upsertVector(client, this.pool, { kind: "summary", id: summaryId, tenantId: identity.tenant_id, space }, this.options.embeddings, vector);
       }
       await writeAudit(client, identity, { type: "memory.summary", payload: { space, day, generated_by: generatedBy, items: items.length } });
       return content;

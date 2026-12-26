@@ -1,0 +1,419 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { itemSensitivity, LlmExtractionAdapter, LocalHashEmbedding, MemoryRetriever, MemoryWriter, SummaryService, type MemoryCandidate } from "@jarvis/memory";
+import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
+import { ErasureService } from "../src/erasure-service.ts";
+import type { ErasureScope } from "../src/scope.ts";
+
+/**
+ * Delte rom (flere personer i samme tenant): en annen persons motstridende utsagn merker begge radene, en «glem» uten egen rad merker den andres faktum uten å ugyldiggjøre det, og en «glem» etter dagskonsolideringen
+ * står seg gjennom en senere sletting. Personlige rom merker aldri andres rader. Ekte Postgres; uttrekket går gjennom den ekte LLM-adapteren med en skriptet modell; syntetiske data.
+ */
+const T = "tenant-rom";
+const A = "person-rom-a";
+const B = "person-rom-b";
+const SHARED: MemorySpace[] = ["business", "project", "shared", "home"];
+const DAY = "2026-01-15";
+
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let app: pg.Pool;
+let svc: ErasureService;
+let writer: MemoryWriter;
+let summaries: SummaryService;
+let policy: PolicyGateway;
+const embeddings = new LocalHashEmbedding();
+
+interface Hint { type: string; subject: string; content: string; archived: boolean }
+type Reply = (find: (needle: string) => Hint) => unknown[];
+/** Modellsvaret per ytring. `find` slår opp raden i hintene slik modellen ville sett dem (feiler testen når den ikke vises). */
+const script = new Map<string, Reply>();
+/** Hintene modellen sist fikk for hver ytring. */
+const seen = new Map<string, Hint[]>();
+
+function hintsIn(system: string): Hint[] {
+  const archivedAt = system.indexOf("ARKIVERTE MINNER");
+  return [...system.matchAll(/^- \[(\w+)\] (.+?) :: (.*)$/gm)].map((m) => ({ type: m[1]!, subject: m[2]!, content: m[3]!, archived: archivedAt >= 0 && m.index > archivedAt }));
+}
+
+const extractor = new LlmExtractionAdapter({
+  async complete(input) {
+    const text = input.request.messages.at(-1)!.content as string;
+    const hints = hintsIn(input.request.system as string);
+    seen.set(text, hints);
+    const find = (needle: string): Hint => {
+      const hit = hints.find((h) => h.content.includes(needle));
+      if (!hit) throw new Error(`hint mangler: ${needle}`);
+      return hit;
+    };
+    return { text: "", structured_output: { candidates: script.get(text)?.(find) ?? [] } };
+  }
+});
+
+const identity = (person: string, space: MemorySpace): IdentityContext => ({
+  person_id: person, tenant_id: T, memory_space_id: space, session_id: `ses-${person}`, device_id: `dev-${person}`, channel: "web", auth_strength: "active"
+});
+
+const rows = async <Row>(sql: string, params: unknown[] = []): Promise<Row[]> => (await admin.query(sql, params)).rows as Row[];
+interface Item { id: string; owner: string; status: string; has_conflict: boolean; content: string }
+const items = (space: MemorySpace, subject: string): Promise<Item[]> =>
+  rows<Item>("SELECT memory_item_id AS id, owner_person_id AS owner, status, has_conflict, content FROM memory_items WHERE tenant_id = $1 AND space = $2 AND split_part(subject, '#', 1) = $3 ORDER BY owner_person_id, subject", [T, space, subject]);
+const crossAudit = (id: string): Promise<Array<{ type: string; person_id: string; payload: unknown }>> =>
+  rows("SELECT type, person_id, payload FROM audit_events WHERE tenant_id = $1 AND type LIKE 'memory.cross_person_%' AND payload->>'memory_item_id' = $2 ORDER BY audit_id", [T, id]);
+const lastInvalidation = async (id: string): Promise<string | undefined> =>
+  (await rows<{ reason: string }>("SELECT payload->>'reason' AS reason FROM audit_events WHERE tenant_id = $1 AND type = 'memory.invalidate' AND payload->>'memory_item_id' = $2 ORDER BY audit_id DESC LIMIT 1", [T, id]))[0]?.reason;
+const episodeLevel = async (person: string, content: string): Promise<string | undefined> =>
+  (await rows<{ s: string }>("SELECT sensitivity AS s FROM memory_episodes WHERE tenant_id = $1 AND owner_person_id = $2 AND content = $3", [T, person, content]))[0]?.s;
+
+const tell = (person: string, space: MemorySpace, subject: string, content: string, extra: Partial<MemoryCandidate> = {}, trust: "trusted" | "untrusted" = "trusted") =>
+  writer.apply(identity(person, space), { kind: trust === "untrusted" ? "tool" : "conversation", ref: trust === "untrusted" ? `memory.propose:ses-${person}` : `ses-${person}`, trust }, { space, type: "semantic", subject, content, confidence: 0.9, entities: [], ...extra });
+const forget = (person: string, space: MemorySpace, subject: string, type: "semantic" | "episodic" = "semantic") => writer.invalidateBySubject(identity(person, space), space, type, subject, "owner_negation");
+const say = (person: string, space: MemorySpace, text: string) => writer.ingestText(identity(person, space), { kind: "conversation", ref: `ses-${person}`, trust: "trusted" }, text);
+
+const found = async (space: MemorySpace, query: string): Promise<Array<{ content: string; has_conflict: boolean }>> =>
+  (await new MemoryRetriever(app, embeddings).search(identity(A, space), { spaces: [space], query, limit: 20 }))
+    .filter((r) => r.kind === "item")
+    .map((r) => ({ content: r.content, has_conflict: r.has_conflict }))
+    .sort((x, y) => x.content.localeCompare(y.content));
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-rooms-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  admin = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  admin.on("error", () => undefined);
+  await runMigrations(admin);
+  await admin.query("CREATE ROLE jarvis_rom LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
+  await admin.query("GRANT jarvis_app TO jarvis_rom");
+  await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'A', 'person')", [T]);
+  for (const space of ["personal", "health", ...SHARED]) await admin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-rom-${space}`, T, space]);
+  for (const person of [A, B]) {
+    await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
+    await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person, T]);
+    await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ($1, $2, $3, 'pc')", [`dev-${person}`, T, person]);
+    await admin.query("INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id, status) VALUES ($1, $2, $3, 'web', $4, 'active')", [`ses-${person}`, T, person, `dev-${person}`]);
+  }
+  app = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_rom", password: "pw2" });
+  policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(), authority: { owner_person_id: A, owner_tenants: [T] } });
+  svc = new ErasureService(app, policy, embeddings);
+  writer = new MemoryWriter(app, embeddings, extractor, policy);
+  summaries = new SummaryService(app, { embeddings });
+}, 240_000);
+
+afterAll(async () => {
+  await app?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+describe("delte rom: motstridende utsagn merkes på begge sider", { timeout: 120_000 }, () => {
+  it.each(SHARED)("%s: den andres utsagn merker begge radene, en senere retting hos den første holder merket, og søket viser begge som omstridt", async (space) => {
+    const first = await tell(A, space, "moterom", "Møterommet er i tredje etasje.");
+    const second = await tell(B, space, "moterom", "Møterommet er i femte etasje.");
+    expect(second).toMatchObject({ op: "ADD", status: "active" });
+    expect(await items(space, "moterom")).toEqual([
+      { id: first.memory_item_id, owner: A, status: "active", has_conflict: true, content: "Møterommet er i tredje etasje." },
+      { id: second.memory_item_id, owner: B, status: "active", has_conflict: true, content: "Møterommet er i femte etasje." }
+    ]);
+    expect(await crossAudit(second.memory_item_id)).toEqual([{ type: "memory.cross_person_conflict", person_id: B, payload: { memory_item_id: second.memory_item_id, conflicts_with: [first.memory_item_id] } }]);
+    await tell(A, space, "moterom", "Møterommet er i andre etasje.", { contradicts_existing: false });
+    expect((await items(space, "moterom")).map((x) => [x.owner, x.has_conflict])).toEqual([[A, true], [B, true]]);
+    expect(await found(space, "Møterommet etasje")).toEqual([
+      { content: "Møterommet er i andre etasje.", has_conflict: true },
+      { content: "Møterommet er i femte etasje.", has_conflict: true }
+    ]);
+  });
+
+  it("samme innhold, en annen type og et utsagn uttrekket sier ikke motsier noe, merkes ikke", async () => {
+    await tell(A, "project", "kantine", "Kantina åpner klokka elleve.");
+    await tell(B, "project", "kantine", "kantina  ÅPNER klokka elleve.");
+    await tell(A, "project", "printer", "Printeren står i gangen.");
+    await tell(B, "project", "printer", "Printeren i gangen har farger.", { contradicts_existing: false });
+    await tell(A, "project", "kopirom", "Kopirommet er låst om natten.", { type: "procedure" });
+    await tell(B, "project", "kopirom", "Kopirommet liker jeg godt.", { type: "preference" });
+    for (const subject of ["kantine", "printer", "kopirom"]) {
+      const both = await items("project", subject);
+      expect(both.map((x) => [x.owner, x.has_conflict]), subject).toEqual([[A, false], [B, false]]);
+      for (const row of both) expect(await crossAudit(row.id)).toEqual([]);
+    }
+  });
+
+  it("en persons eget forslag mot egen rad er ingen motstrid mellom personer; den andres rad om samme emne merkes av forslaget", async () => {
+    await tell(A, "shared", "noekkelskap", "Nøkkelskapet er tomt.");
+    await tell(A, "shared", "noekkelskap", "Nøkkelskapet er fullt.", {}, "untrusted");
+    const own = await items("shared", "noekkelskap");
+    expect(own.map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [A, "quarantined", false]]);
+    for (const row of own) expect(await crossAudit(row.id)).toEqual([]);
+
+    await tell(A, "shared", "postkasse", "Postkassa står ved porten.");
+    await tell(B, "shared", "postkasse", "Postkassa står ved porten.");
+    expect(await tell(B, "shared", "postkasse", "Postkassa står ved døra.", {}, "untrusted")).toMatchObject({ op: "QUARANTINED_CONFLICT" });
+    expect((await items("shared", "postkasse")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true], [B, "quarantined", true]]);
+  });
+
+  it("en oppdatering av egen rad som går fra enighet til uenighet merker begge, også når den første retter", async () => {
+    for (const [subject, writerId] of [["lunsj", B], ["pause", A]] as const) {
+      await tell(A, "project", subject, `Vi tar ${subject} klokka tolv.`);
+      await tell(B, "project", subject, `Vi tar ${subject} klokka tolv.`);
+      expect((await items("project", subject)).map((x) => x.has_conflict), subject).toEqual([false, false]);
+      expect(await tell(writerId, "project", subject, `Vi tar ${subject} klokka ett.`)).toMatchObject({ op: "UPDATE" });
+      expect((await items("project", subject)).map((x) => [x.owner, x.has_conflict]), subject).toEqual([[A, true], [B, true]]);
+    }
+  });
+
+  it("et merket emne merker også et nytt utsagn uten uttrykkelig motstrid; et godkjent forslag finner den andres rad under eget suffiks", async () => {
+    await tell(A, "shared", "vaskerom", "Vaskerommet er i kjelleren.");
+    expect(await forget(B, "shared", "vaskerom")).toMatchObject({ op: "CONFLICT_FLAGGED" });
+    await tell(B, "shared", "vaskerom", "Vaskerommet har to maskiner.", { contradicts_existing: false });
+    expect((await items("shared", "vaskerom")).map((x) => [x.owner, x.has_conflict])).toEqual([[A, true], [B, true]]);
+
+    await tell(A, "shared", "sykkelbod", "Sykkelboden er ved porten.");
+    const proposal = await tell(B, "shared", "sykkelbod", "Sykkelboden er ved porten.", {}, "untrusted");
+    await tell(A, "shared", "sykkelbod", "Sykkelboden er bak huset.", { contradicts_existing: false });
+    expect((await items("shared", "sykkelbod")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", false], [B, "quarantined", false]]);
+    expect(await writer.promoteFromQuarantine(identity(B, "shared"), "shared", proposal.memory_item_id)).toBe(true);
+    expect((await items("shared", "sykkelbod")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true]]);
+  });
+
+  it("et ubetrodd forslag fra den andre merker begge; et forslag som kom før den første skrev, merkes ved godkjenningen", async () => {
+    const fact = await tell(A, "project", "parkering", "Parkering koster femti kroner.");
+    const proposal = await tell(B, "project", "parkering", "Parkering er gratis for alle.", {}, "untrusted");
+    expect(proposal).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect((await items("project", "parkering")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "quarantined", true]]);
+    expect(await crossAudit(proposal.memory_item_id)).toMatchObject([{ payload: { conflicts_with: [fact.memory_item_id] } }]);
+
+    const early = await tell(B, "project", "skap", "Skapet er på rommet innerst.", {}, "untrusted");
+    await tell(A, "project", "skap", "Skapet er ved inngangen.");
+    expect((await items("project", "skap")).map((x) => [x.owner, x.has_conflict])).toEqual([[A, false], [B, false]]);
+    expect(await writer.promoteFromQuarantine(identity(B, "project"), "project", early.memory_item_id)).toBe(true);
+    expect((await items("project", "skap")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true]]);
+  });
+});
+
+describe("delte rom: «glem» uten egen rad", { timeout: 120_000 }, () => {
+  it.each([["shared", A, B], ["home", B, A]] as const)("%s: merker den andres faktum uten å ugyldiggjøre det, med synlig utfall og revisjon", async (space, holder, other) => {
+    const fact = await tell(holder, space, "bilplass", "Bilplass nummer fire er vår.");
+    // Et foreldet slettemerke (en sletting fullført etter at ytringen ble lest) skriver ingenting.
+    await expect(writer.invalidateBySubject(identity(other, space), space, "semantic", "bilplass", "owner_negation", { erasureMark: { person_id: other, completed: -1 } })).rejects.toThrow("erasure_completed_during_write");
+    expect((await items(space, "bilplass")).map((x) => x.has_conflict)).toEqual([false]);
+    expect(await forget(other, space, "bilplass")).toEqual({ op: "CONFLICT_FLAGGED", memory_item_id: fact.memory_item_id });
+    expect(await items(space, "bilplass")).toEqual([{ id: fact.memory_item_id, owner: holder, status: "active", has_conflict: true, content: "Bilplass nummer fire er vår." }]);
+    expect(await crossAudit(fact.memory_item_id)).toEqual([{ type: "memory.cross_person_negation", person_id: other, payload: { memory_item_id: fact.memory_item_id, reason: "owner_negation" } }]);
+  });
+
+  it("med egen rad gjelder «glem» bare den egne; uten noe å glemme er svaret tomt uten revisjon", async () => {
+    const theirs = await tell(A, "project", "kaffekopp", "Koppen står på hylla.");
+    const mine = await tell(B, "project", "kaffekopp", "Koppen står i skuffen.");
+    expect(await forget(B, "project", "kaffekopp")).toEqual({ op: "INVALIDATE", memory_item_id: mine.memory_item_id });
+    expect((await items("project", "kaffekopp")).map((x) => [x.id, x.status])).toEqual([[theirs.memory_item_id, "active"], [mine.memory_item_id, "invalidated"]]);
+    expect(await forget(B, "shared", "finnes.ikke")).toBeNull();
+    await tell(A, "shared", "paraply", "Paraplyen står i gangen.");
+    await forget(A, "shared", "paraply");
+    expect(await forget(B, "shared", "paraply")).toBeNull();
+    // Et ventende forslag er ikke noe glemt: det røres ikke, og det revideres ingen glemsel.
+    const pending = await tell(B, "shared", "stige", "Stigen står ute.", {}, "untrusted");
+    expect(await forget(B, "shared", "stige")).toBeNull();
+    expect((await items("shared", "stige")).map((x) => x.status)).toEqual(["quarantined"]);
+    expect(await lastInvalidation(pending.memory_item_id)).toBeUndefined();
+  });
+
+  it("den andres godkjente forslag om emnet merkes også", async () => {
+    await tell(A, "home", "brevlapp", "Lappen ligger på kjøleskapet.");
+    const proposal = await tell(A, "home", "brevlapp", "Lappen ligger på benken.", {}, "untrusted");
+    expect(await writer.promoteFromQuarantine(identity(A, "home"), "home", proposal.memory_item_id)).toBe(true);
+    expect(await forget(A, "home", "brevlapp")).toMatchObject({ op: "INVALIDATE" });
+    expect(await forget(B, "home", "brevlapp")).toEqual({ op: "CONFLICT_FLAGGED", memory_item_id: proposal.memory_item_id });
+  });
+
+  it("personlige rom: verken motstrid eller «glem» rører andres rader", async () => {
+    for (const space of ["personal", "health"] as const) {
+      const theirs = await tell(A, space, "yndlingsfarge", "Liker blå farge best.");
+      const mine = await tell(B, space, "yndlingsfarge", "Liker grønn farge best.");
+      expect((await items(space, "yndlingsfarge")).map((x) => [x.owner, x.has_conflict]), space).toEqual([[A, false], [B, false]]);
+      for (const id of [theirs.memory_item_id, mine.memory_item_id]) expect(await crossAudit(id), space).toEqual([]);
+      await tell(A, space, "sko", "Har brune sko.");
+      expect(await forget(B, space, "sko"), space).toBeNull();
+      expect((await items(space, "sko")).map((x) => [x.status, x.has_conflict]), space).toEqual([["active", false]]);
+    }
+  });
+});
+
+/** En skriver som stopper rett før den leser andres rader, altså med egen rad skrevet og transaksjonen åpen. */
+function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release: () => void } {
+  let release!: () => void;
+  let arrive!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
+  let held = false;
+  const pool = {
+    connect: async () => {
+      const client = await app.connect();
+      return {
+        query: async (text: string, values?: unknown[]) => {
+          if (!held && text.includes("owner_person_id <> $4")) {
+            held = true;
+            arrive();
+            await released;
+          }
+          return client.query(text, values);
+        },
+        release: (err?: Error) => client.release(err)
+      } as unknown as pg.PoolClient;
+    }
+  } as unknown as pg.Pool;
+  return { writer: new MemoryWriter(pool, embeddings, extractor, policy), reached, release };
+}
+
+async function untilQueued(): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while ((await rows<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n === 0) {
+    if (Date.now() > deadline) throw new Error("skrivingen står ikke i kø");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, () => {
+  it.each(["retting", "godkjenning", "glemsel"] as const)("en %s venter i kø bak en pågående retting av samme felles emne, og begge går gjennom", async (kind) => {
+    const subject = `vakt.${kind}`;
+    await tell(A, "shared", subject, `Vakta for ${kind} begynner klokka sju.`);
+    const proposal = kind === "godkjenning" ? await tell(B, "shared", subject, `Vakta for ${kind} begynner klokka ni.`, {}, "untrusted") : undefined;
+    if (kind === "retting") await tell(B, "shared", subject, `Vakta for ${kind} begynner klokka sju.`);
+    const gate = pausedWriter();
+    const first = gate.writer.apply(identity(A, "shared"), { kind: "conversation", ref: `ses-${A}`, trust: "trusted" }, { space: "shared", type: "semantic", subject, content: `Vakta for ${kind} begynner klokka åtte.`, confidence: 0.9, entities: [] });
+    let second: Promise<unknown>;
+    try {
+      await gate.reached;
+      second = kind === "retting" ? tell(B, "shared", subject, `Vakta for ${kind} begynner klokka ni.`)
+        : kind === "godkjenning" ? writer.promoteFromQuarantine(identity(B, "shared"), "shared", proposal!.memory_item_id)
+          : forget(B, "shared", subject);
+      second.catch(() => undefined);
+      await untilQueued();
+    } finally {
+      gate.release();
+    }
+    await expect(first).resolves.toMatchObject({ op: "UPDATE" });
+    await expect(second).resolves.toBeTruthy();
+    const active = (await items("shared", subject)).filter((x) => x.status === "active");
+    expect(active.map((x) => x.has_conflict)).toEqual(active.map(() => true));
+    expect(active.length).toBe(kind === "glemsel" ? 1 : 2);
+  });
+});
+
+describe("gjennom uttrekket", { timeout: 120_000 }, () => {
+  it("den andre retter og glemmer sitt eget utsagn: emnet vises uten suffiks, det blir aldri en tredje rad, og «glem» treffer egen rad", async () => {
+    const lines = ["Heisen er i tredje oppgang.", "Heisen er i femte oppgang.", "Heisen er i sjette oppgang.", "Glem at heisen er i sjette oppgang."] as const;
+    const add = (subject: string, content: string) => ({ type: "semantic", subject, content, confidence: 0.9 });
+    script.set(lines[0], () => [add("heis.oppgang", lines[0])]);
+    script.set(lines[1], (find) => [add(find("tredje oppgang").subject, lines[1])]);
+    script.set(lines[2], (find) => [add(find("femte oppgang").subject, lines[2])]);
+    script.set(lines[3], (find) => [{ ...add(find("sjette oppgang").subject, "Heisen i sjette oppgang."), op: "INVALIDATE" }]);
+    await say(A, "project", lines[0]);
+    await say(B, "project", lines[1]);
+    await say(B, "project", lines[2]);
+    expect((await items("project", "heis.oppgang")).map((x) => [x.owner, x.content])).toEqual([[A, lines[0]], [B, lines[2]]]);
+    expect(seen.get(lines[2])!.map((h) => h.subject)).toEqual(expect.arrayContaining(["heis.oppgang"]));
+    expect([...seen.values()].flat().filter((h) => h.subject.includes("#person-"))).toEqual([]);
+    expect(await say(B, "project", lines[3])).toEqual([{ op: "INVALIDATE", memory_item_id: expect.any(String) }]);
+    expect((await items("project", "heis.oppgang")).map((x) => [x.owner, x.status])).toEqual([[A, "active"], [B, "invalidated"]]);
+  });
+
+  it("den andre uten egen rad: «glem» merker den førstes faktum, og ytringens episode får faktumets nivå", async () => {
+    const fact = await tell(A, "shared", "nokkel.plass", "Nøkkelen ligger i blomsterpotta.", { sensitivity_floor: "sensitive" });
+    const line = "Glem at nøkkelen ligger i blomsterpotta.";
+    expect(itemSensitivity("shared", { subject: "", content: line })).toBe("normal");
+    script.set(line, (find) => [{ type: "semantic", subject: find("blomsterpotta").subject, content: "Nøkkelen i blomsterpotta.", confidence: 0.9, op: "INVALIDATE" }]);
+    expect(await say(B, "shared", line)).toEqual([{ op: "CONFLICT_FLAGGED", memory_item_id: fact.memory_item_id }]);
+    expect((await items("shared", "nokkel.plass")).map((x) => [x.status, x.has_conflict])).toEqual([["active", true]]);
+    expect(await episodeLevel(B, line)).toBe("sensitive");
+  });
+});
+
+/** Det nattsveipet gjør: dagssammendrag av dagens aktive episodiske minner, så ugyldiggjøring med konsolideringsgrunnen. */
+async function consolidate(space: MemorySpace, day = DAY): Promise<void> {
+  const system = identity("system-memory-retention", space);
+  const active = await rows<{ id: string }>("SELECT memory_item_id AS id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND status = 'active' AND type = 'episodic' ORDER BY created_at", [T, space]);
+  await summaries.generateDaily(system, space, day);
+  for (const row of active) await writer.invalidate(system, space, row.id, "consolidated_into_daily_summary");
+}
+
+describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
+  it("glemselen revideres på den arkiverte raden, så en senere sletting av en annen i samme sammendrag aldri aktiverer den igjen", async () => {
+    const fact = async (person: string, subject: string, content: string, extra: Partial<MemoryCandidate> = {}) =>
+      (await writer.apply(identity(person, "business"), { kind: "conversation", ref: `ses-${person}`, trust: "trusted" }, { space: "business", type: "episodic", subject, content, confidence: 0.9, entities: [], ...extra }, { observedAt: `${DAY}T12:00:00Z` })).memory_item_id;
+    const boat = await fact(A, "baatsalg", "Vi selger seilbåten i mai.", { sensitivity_floor: "sensitive" });
+    const rowboat = await fact(A, "robaat", "Vi har en robåt på land.");
+    const direct = await fact(A, "henger", "Vi låner bort hengeren i juni.");
+    const earlier = await fact(A, "kajakk", "Vi har en kajakk i boden.");
+    const theirs = await fact(B, "verksted", "Jeg besøkte verkstedet i dag.");
+    expect(await forget(A, "business", "kajakk", "episodic")).toMatchObject({ op: "INVALIDATE" });
+    await consolidate("business");
+
+    const line = "Glem at vi selger seilbåten i mai.";
+    expect(itemSensitivity("business", { subject: "", content: line })).toBe("normal");
+    script.set(line, (find) => [{ type: "episodic", subject: find("seilbåten").subject, content: "Salget av seilbåten.", confidence: 0.9, op: "INVALIDATE" }]);
+    expect(await say(A, "business", line)).toEqual([{ op: "INVALIDATE", memory_item_id: boat }]);
+    expect(seen.get(line)!.filter((h) => h.content.includes("seilbåten"))).toEqual([{ type: "episodic", subject: "baatsalg", content: "Vi selger seilbåten i mai.", archived: true }]);
+    expect(seen.get(line)!.filter((h) => h.content.includes("kajakk") || h.content.includes("robåt"))).toEqual([]);
+    expect(await lastInvalidation(boat)).toBe("owner_negation");
+    expect(await episodeLevel(A, line)).toBe("sensitive");
+
+    // Etter glemselen vises raden aldri igjen, og en annens arkiverte faktum vises aldri.
+    const again = "Ta seilbåten og verkstedet ut av minnet.";
+    await say(A, "business", again);
+    expect(seen.get(again)!.filter((h) => h.content.includes("seilbåten") || h.content.includes("verkstedet"))).toEqual([]);
+
+    // Uten uttrekk: samme vei for et arkivert faktum.
+    expect(await forget(A, "business", "henger", "episodic")).toEqual({ op: "INVALIDATE", memory_item_id: direct });
+
+    const scope: ErasureScope = { type: "person", tenant_id: T, person_id: B };
+    const preview = await svc.previewErasure(scope);
+    expect(preview.affected["memory_items_reactivated"]).toBe(1);
+    const result = await svc.executeErasure({ scope, requestId: `req-rom-${randomUUID()}`, identity: identity(A, "personal"), expectedCounts: preview.affected });
+    expect(result.status, result.error).toBe("completed");
+    const state = await rows<{ id: string; status: string }>("SELECT memory_item_id AS id, status FROM memory_items WHERE memory_item_id = ANY($1) ORDER BY subject", [[boat, rowboat, direct, earlier, theirs]]);
+    expect(Object.fromEntries(state.map((x) => [x.id, x.status]))).toEqual({ [boat]: "invalidated", [rowboat]: "active", [direct]: "invalidated", [earlier]: "invalidated" });
+  });
+
+  it("et gammelt arkivert faktum finnes også når personen har mange nyere arkiverte rader", async () => {
+    const day = "2026-02-02";
+    const fact = async (subject: string, content: string) =>
+      (await writer.apply(identity(A, "project"), { kind: "conversation", ref: `ses-${A}`, trust: "trusted" }, { space: "project", type: "episodic", subject, content, confidence: 0.9, entities: [] }, { observedAt: `${day}T12:00:00Z` })).memory_item_id;
+    const old = await fact("kano", "Vi har en kano ved brygga.");
+    for (let n = 0; n < 200; n += 1) await fact(`ting.${n}`, `Vi har en ting nummer ${n} i lageret.`);
+    await consolidate("project", day);
+    const line = "Glem at vi har en kano.";
+    script.set(line, (find) => [{ type: "episodic", subject: find("kano").subject, content: "Kanoen.", confidence: 0.9, op: "INVALIDATE" }]);
+    expect(await say(A, "project", line)).toEqual([{ op: "INVALIDATE", memory_item_id: old }]);
+  });
+});
+
+describe("etter sletting av den andre", { timeout: 120_000 }, () => {
+  it("merket står uten noe av den slettedes tekst, og den førstes faktum er uendret", async () => {
+    const mine = await tell(A, "home", "lager", "Verktøyet ligger i garasjen.");
+    await tell(B, "home", "lager", "Verktøyet ligger på Kvistloftet.");
+    await say(B, "home", "Jeg la verktøyet på Kvistloftet i går.");
+    const gjest = await tell(B, "home", "ved", "Veden står under Kvisttrappa.");
+    expect(await forget(A, "home", "ved")).toEqual({ op: "CONFLICT_FLAGGED", memory_item_id: gjest.memory_item_id });
+    const scope: ErasureScope = { type: "person", tenant_id: T, person_id: B };
+    const result = await svc.executeErasure({ scope, requestId: `req-rom-${randomUUID()}`, identity: identity(A, "personal") });
+    expect(result.status, result.error).toBe("completed");
+    expect(await items("home", "lager")).toEqual([{ id: mine.memory_item_id, owner: A, status: "active", has_conflict: true, content: "Verktøyet ligger i garasjen." }]);
+    for (const sql of [
+      "SELECT 1 FROM memory_items WHERE tenant_id = $1 AND (subject || ' ' || content) ILIKE '%kvist%'",
+      "SELECT 1 FROM memory_versions WHERE tenant_id = $1 AND (subject || ' ' || content) ILIKE '%kvist%'",
+      "SELECT 1 FROM memory_episodes WHERE tenant_id = $1 AND content ILIKE '%kvist%'",
+      "SELECT 1 FROM summaries WHERE tenant_id = $1 AND content ILIKE '%kvist%'",
+      "SELECT 1 FROM memory_profiles WHERE tenant_id = $1 AND content ILIKE '%kvist%'",
+      "SELECT 1 FROM audit_events WHERE tenant_id = $1 AND payload::text ILIKE '%kvist%'"
+    ]) expect((await rows(sql, [T])).length, sql).toBe(0);
+  });
+});

@@ -25,7 +25,8 @@ const PINNED = {
   // 155 etter WP-SECFIX16: `MessageStore.markTurnRestricted` (skrivesti som `markRestricted`: merker et flagg etter oppslag, returnerer ingen rad).
   // 158 etter WP-SECFIX23: sletting på person-omfang (planPersonDerivedInContext, redactTasksOfPerson, collectPersonDerived): id-mengder og tellinger til slettplanleggeren, aldri innhold til en kaller.
   // 161 etter WP-SECFIX23 fiksrunde: tellingen for radene som tømmes i stedet for å slettes (`rewrite`) og to skriveveier som leser for å avgjøre skrivingen (`MemoryWriter.ownSubject`: kun emnenavn; `upsertVector`: finnes raden fortsatt).
-  allowlistSymbolCeiling: 161,
+  // 164 etter WP-SECFIX23 fiksrunde 2: merking av motstrid i delte rom og glemsel uten egen aktiv rad (`rowsOfOthers`, `forgetWithoutActiveRow`: kun sammenligning og id-er) og eierens egne arkiverte rader som hint til uttrekket (`archivedHints`).
+  allowlistSymbolCeiling: 164,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

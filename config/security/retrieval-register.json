@@ -535,6 +535,12 @@
       "symbols": ["MemoryWriter.persistEpisode", "MemoryWriter.invalidateBySubject", "MemoryWriter.relatedHints", "MemoryWriter.semanticNeighbours", "MemoryWriter.apply", "MemoryWriter.invalidate", "MemoryWriter.ownSubject"]
     },
     {
+      "file": "modules/memory/src/memory-writer.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Delte rom og glemsel: andres aktive rader leses kun for aa sammenligne innhold og sette motstridsmerket (kalleren faar bare radens id), og eierens egne arkiverte rader gaar bare til uttrekket som hint (samme nivaafiltrering som oevrige hint).",
+      "symbols": ["MemoryWriter.forgetWithoutActiveRow", "MemoryWriter.rowsOfOthers", "MemoryWriter.archivedHints"]
+    },
+    {
       "file": "modules/memory/src/summaries.ts",
       "reason_code": "WRITE_PATH",
       "justification": "Daglig oppsummering leser episoder for aa avlede og skrive en oppsummering til samme tenant/space; ingen lesing returneres til en kaller.",
