@@ -91,21 +91,21 @@
       "id": "knowledge:KnowledgeRetriever.search",
       "kind": "retriever",
       "file": "modules/knowledge/src/retriever.ts",
-      "symbols": ["KnowledgeRetriever.search"],
+      "symbols": ["KnowledgeRetriever.search", "KnowledgeRetriever.searchOpen"],
       "guard_entries": ["knowledge:KnowledgeRetriever.search"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
-      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "knowledge:KnowledgeRetriever.searchHits",
       "kind": "retriever",
       "file": "modules/knowledge/src/retriever.ts",
-      "symbols": ["KnowledgeRetriever.searchHits", "KnowledgeRetriever.openDocumentIds"],
+      "symbols": ["KnowledgeRetriever.searchHits", "KnowledgeRetriever.openReader"],
       "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#open", "knowledge:KnowledgeRetriever.searchHits#details"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
-      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "knowledge:entity-graph.documentsMentioning",

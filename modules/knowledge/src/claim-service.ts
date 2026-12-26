@@ -21,7 +21,7 @@ import {
   type ReduceResult
 } from "./claim-verification.ts";
 import { neutralizeUntrustedText, truncateText } from "./knowledge-hits.ts";
-import { classifyKnowledgeSensitivity, knowledgeDocumentIsProtected, knowledgeIsProtected, type KnowledgeSensitivity } from "./sensitivity.ts";
+import { ClassificationBudget, classifyKnowledgeSensitivity, knowledgeIsProtected, openDocumentSensitivity, type KnowledgeSensitivity } from "./sensitivity.ts";
 
 /**
  * WP-D1 (UA-2, Q-26 / D-63): persistens og orkestrering rundt den rene verifiseringslogikken i `claim-verification.ts`. Tabellene (`claim_verifications`/`claim_evidence`, migrasjon 088) HOLDER tilstanden;
@@ -594,19 +594,28 @@ export class ClaimVerificationService {
       // Visningen beregnes alltid fra GJENVÆRENDE evidens (se `displayedClaimStatus`) - lesing skriver ingenting.
       const derived = row.status === "UNKNOWN" ? null : reduceClaim({ status: row.status, verified_at: row.verified_at, reverify_by: row.reverify_by }, rows.map(toEngineEvidence), this.policyFor(row), now);
       const shown = rows.slice(0, MAX_EVIDENCE_PER_CLAIM);
-      // WP-SECFIX19: utenfor eierens kanaler merkes evidens som siterer et beskyttet kunnskapsdokument (samme avgjørelse som `knowledge.search`; et dokument som ikke finnes, regnes som beskyttet).
+      // WP-SECFIX19: utenfor eierens kanaler merkes evidens som siterer et beskyttet kunnskapsdokument (samme avgjørelse som `knowledge.search`; et dokument som ikke finnes, regnes som beskyttet). Samme
+      // klassifiseringstak som i søket, på dokumentene i evidensens rekkefølge (nyeste først); det som ikke rekker inn, regnes som beskyttet.
       let protectedEvidence: Set<string> | undefined;
       if (!channelShowsProtectedData(identity.channel)) {
         const documentIds = [...new Set(shown.flatMap((e) => (e.knowledge_document_id === null ? [] : [e.knowledge_document_id])))];
-        const docs = await client.query(
-          "SELECT knowledge_document_id, title, content, canonical_uri, sensitivity FROM knowledge_documents WHERE tenant_id = $1 AND memory_space_id = $2 AND knowledge_document_id = ANY($3::text[])",
+        const sized = await client.query(
+          "SELECT knowledge_document_id, octet_length(title) + octet_length(content) AS bytes FROM knowledge_documents WHERE tenant_id = $1 AND memory_space_id = $2 AND knowledge_document_id = ANY($3::text[]) AND memory_space_id <> 'health' AND sensitivity <> 'special'",
           [identity.tenant_id, space, documentIds]
         );
-        const open = new Set(
-          (docs.rows as Array<{ knowledge_document_id: string; title: string; content: string; canonical_uri: string; sensitivity: string }>)
-            .filter((d) => !knowledgeDocumentIsProtected({ space, stored: d.sensitivity, title: d.title, content: d.content, uri: d.canonical_uri }))
-            .map((d) => d.knowledge_document_id)
-        );
+        const sizes = new Map((sized.rows as Array<{ knowledge_document_id: string; bytes: number }>).map((d) => [d.knowledge_document_id, d.bytes]));
+        const budget = new ClassificationBudget();
+        const open = new Set<string>();
+        for (const id of documentIds) {
+          const size = sizes.get(id);
+          if (size === undefined || !budget.take(size)) continue;
+          const doc = await client.query(
+            "SELECT title, content, canonical_uri, sensitivity FROM knowledge_documents WHERE tenant_id = $1 AND memory_space_id = $2 AND knowledge_document_id = $3",
+            [identity.tenant_id, space, id]
+          );
+          const d = doc.rows[0] as { title: string; content: string; canonical_uri: string; sensitivity: string } | undefined;
+          if (d && openDocumentSensitivity({ space, stored: d.sensitivity, title: d.title, content: d.content, uri: d.canonical_uri })) open.add(id);
+        }
         protectedEvidence = new Set(shown.filter((e) => e.knowledge_document_id !== null && !open.has(e.knowledge_document_id)).map((e) => e.evidence_id));
       }
       return { claim: toClaimView(row, now, derived), evidence: shown.map(toEvidenceView), ...(protectedEvidence ? { protectedEvidence } : {}) };

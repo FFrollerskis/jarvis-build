@@ -46,12 +46,33 @@ export function knowledgeIsProtected(space: string, stored: KnowledgeSensitivity
 }
 
 /**
- * WP-SECFIX19: det samme for et helt dokument, som søketreffet avgjør det: lagret merke (mangler det, `sensitive`), tittel og innhold etter dagens ordforråd, og adressen. Brukes også når et annet svar siterer
- * dokumentet (påstandsevidens).
+ * WP-SECFIX19: merket et helt dokument kan leveres med utenfor eierens kanaler (lagret merke, ellers `sensitive`, tittel og innhold etter dagens ordforråd, og adressen), eller `undefined` når det ikke kan vises der.
+ * Samme avgjørelse for søketreffet og for et svar som siterer dokumentet (påstandsevidens).
  */
-export function knowledgeDocumentIsProtected(doc: { space: string; stored: unknown; title: unknown; content: unknown; uri: unknown }): boolean {
-  const { sensitivity } = classifyKnowledgeSensitivity({ memory_space: doc.space, texts: [String(doc.title ?? ""), String(doc.content ?? "")], floor: parseKnowledgeSensitivity(doc.stored) ?? "sensitive" });
-  return knowledgeIsProtected(doc.space, sensitivity, [String(doc.uri ?? "")]);
+export function openDocumentSensitivity(doc: { space: string; stored: unknown; title: unknown; content: unknown; uri: unknown }): KnowledgeSensitivityDecision | undefined {
+  const decision = classifyKnowledgeSensitivity({ memory_space: doc.space, texts: [String(doc.title ?? ""), String(doc.content ?? "")], floor: parseKnowledgeSensitivity(doc.stored) ?? "sensitive" });
+  return knowledgeIsProtected(doc.space, decision.sensitivity, [String(doc.uri ?? "")]) ? undefined : decision;
+}
+
+/**
+ * WP-SECFIX19: så mange dokumenter og så mange byte (tittel og innhold) klassifiserer en kanal utenfor eierens i ETT søk eller oppslag. Klassifiseringen er ord- og mønstersøk over hele teksten (om lag
+ * 0,4 s per MB), så taket holder svartiden og hendelsesløkken innenfor rimelige grenser også når mange dokumenter må vurderes.
+ */
+export const RESTRICTED_CLASSIFY_MAX_DOCUMENTS = 100;
+export const RESTRICTED_CLASSIFY_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Klassifiseringstaket for ett søk. Det som ikke rekker inn, regnes som beskyttet (fail-closed). */
+export class ClassificationBudget {
+  private documents = 0;
+  private bytes = 0;
+
+  /** Tar plass til ett dokument på `size` byte; `false` (ingenting tas) når det ikke rekker inn. */
+  take(size: number): boolean {
+    if (this.documents >= RESTRICTED_CLASSIFY_MAX_DOCUMENTS || !(this.bytes + size <= RESTRICTED_CLASSIFY_MAX_BYTES)) return false;
+    this.documents += 1;
+    this.bytes += size;
+    return true;
+  }
 }
 
 export interface KnowledgeSensitivityDecision {
