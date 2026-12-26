@@ -33,6 +33,33 @@ async function run(client: pg.PoolClient, mode: Mode, table: string, where: stri
   return r.rowCount ?? 0;
 }
 
+/** Oppdaterer (eller teller) radene som matcher `where`: innhold eller personpeker fjernes fra en rad som BEHOLDES. `set` må gjøre at raden ikke lenger matcher, så tellingen er idempotent. */
+async function rewrite(client: pg.PoolClient, mode: Mode, table: string, set: string, where: string, values: unknown[]): Promise<number> {
+  if (mode === "count") {
+    const r = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`, values);
+    return r.rows[0]!.n;
+  }
+  const r = await client.query(`UPDATE ${table} SET ${set} WHERE ${where}`, values);
+  return r.rowCount ?? 0;
+}
+
+/**
+ * Bekreftelseskortene bærer det som skulle utføres (sammendrag, parametre, resultat). Raden beholdes (revisjonen peker på id-en), innholdet tømmes, og et kort som fortsatt kunne godkjennes eller utføres settes `expired`. Ferdige kort
+ * (utført, avvist, utløpt) beholder status som historikk. `ConfirmationStore.recordResult` skriver aldri et resultat på et tømt kort (`summary ? 'erased'`).
+ */
+async function clearConfirmations(client: pg.PoolClient, mode: Mode, where: string, values: unknown[]): Promise<number> {
+  return rewrite(
+    client, mode, "action_confirmations",
+    "status = CASE WHEN status IN ('pending', 'approved') OR (status = 'consumed' AND executed_at IS NULL) THEN 'expired' ELSE status END, summary = '{\"erased\": true}'::jsonb, parameters = NULL, result = NULL",
+    `${where} AND NOT (summary ? 'erased')`, values
+  );
+}
+
+/** Sammendraget i en selvendringsforespørsel er fritekst fra den som ba om den: fjernes (raden, grenen og PR-nummeret beholdes). */
+async function clearSelfModificationSummaries(client: pg.PoolClient, mode: Mode, where: string, values: unknown[]): Promise<number> {
+  return rewrite(client, mode, "self_modification_requests", `summary = '${REDACTED_TASK_GOAL}'`, `${where} AND summary <> '${REDACTED_TASK_GOAL}'`, values);
+}
+
 /** Alle knowledge_documents-identiteter som matcher `where` - trengs FØR sletting for resurrection-protection-fingerprints (§5). */
 async function gatherKnowledgeIdentities(client: pg.PoolClient, where: string, values: unknown[]): Promise<KnowledgeIdentity[]> {
   const r = await client.query(`SELECT source_type, source_instance_id, external_id FROM knowledge_documents WHERE ${where}`, values);
@@ -560,6 +587,7 @@ export async function planConversation(client: pg.PoolClient, mode: Mode, tenant
   const result = empty();
   const tv = [tenantId, sessionId];
   add(result, "messages", await run(client, mode, "messages", "tenant_id = $1 AND session_id = $2", tv));
+  add(result, "confirmations_content", await clearConfirmations(client, mode, "tenant_id = $1 AND session_id = $2", tv));
   add(result, "sessions", await run(client, mode, "sessions", "tenant_id = $1 AND session_id = $2", tv));
   return result;
 }
@@ -684,6 +712,7 @@ async function planPersonDerivedInContext(client: pg.PoolClient, mode: Mode, res
         OR (ref_kind = 'vision_event' AND (ref_id = ANY($5::text[]) OR ${missing("vision_event_observations", "observation_id")})))`;
   const profiles = `tenant_id = $1 AND (source_item_ids && $2::text[] OR cardinality(source_item_ids) = 0
         OR EXISTS (SELECT 1 FROM unnest(source_item_ids) AS u(item) WHERE NOT EXISTS (SELECT 1 FROM memory_items m WHERE m.tenant_id = memory_profiles.tenant_id AND m.memory_item_id = u.item)))`;
+  add(result, "memory_items_reactivated", await rewrite(client, mode, "memory_items", "status = 'active', valid_to = NULL, updated_at = now()", "tenant_id = $1 AND memory_item_id = ANY($2::text[]) AND status = 'invalidated'", [tenantId, derived.reactivateItemIds]));
   add(result, "memory_vectors", await run(client, mode, "memory_vectors", vectors, [tenantId, derived.itemIds, derived.episodeIds, derived.summaryIds, derived.observationIds]));
   add(result, "memory_profiles", await run(client, mode, "memory_profiles", profiles, [tenantId, derived.itemIds]));
   add(result, "memory_episodes", await run(client, mode, "memory_episodes", "tenant_id = $1 AND episode_id = ANY($2::text[])", [tenantId, derived.episodeIds]));
@@ -695,22 +724,16 @@ async function planPersonDerivedInContext(client: pg.PoolClient, mode: Mode, res
 
 /** Jobbene til personen: raden beholdes (FK og sporbarhet) uten innhold, og kan ikke fortsette. Telles som `tasks_content`, ikke `tasks`: raden slettes ikke. */
 async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<number> {
-  const where = "tenant_id = $1 AND owner_person_id = $2 AND NOT (goal = $3 AND COALESCE(contract->>'erased', '') = 'true' AND result IS NULL AND checkpoint IS NULL AND last_error IS NULL)";
-  const values = [tenantId, personId, REDACTED_TASK_GOAL];
-  if (mode === "count") {
-    const r = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM tasks WHERE ${where}`, values);
-    return r.rows[0]!.n;
-  }
-  const r = await client.query(
-    `UPDATE tasks SET goal = $3, contract = jsonb_strip_nulls(jsonb_build_object('erased', true, 'agent_profile', contract->'agent_profile')),
+  return rewrite(
+    client, mode, "tasks",
+    `goal = $3, contract = jsonb_strip_nulls(jsonb_build_object('erased', true, 'agent_profile', contract->'agent_profile')),
         result = NULL, checkpoint = NULL, last_error = NULL,
         status = CASE WHEN status IN ('completed', 'cancelled') THEN status ELSE 'cancelled' END,
         cancel_requested = cancel_requested OR status IN ('created', 'running', 'paused'),
-        worker_id = NULL, lease_expires_at = NULL, finished_at = COALESCE(finished_at, now()), delivered_at = COALESCE(delivered_at, now())
-      WHERE ${where}`,
-    values
+        worker_id = NULL, lease_expires_at = NULL, finished_at = COALESCE(finished_at, now()), delivered_at = COALESCE(delivered_at, now())`,
+    "tenant_id = $1 AND owner_person_id = $2 AND NOT (goal = $3 AND COALESCE(contract->>'erased', '') = 'true' AND result IS NULL AND checkpoint IS NULL AND last_error IS NULL)",
+    [tenantId, personId, REDACTED_TASK_GOAL]
   );
-  return r.rowCount ?? 0;
 }
 
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
@@ -818,22 +841,35 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     add(result, "vision_rooms", await run(client, mode, "vision_rooms", "tenant_id = $1 AND person_id = $2", ownedValues));
     // WP-G2 (D-464, UA-8): handlingsjournalen er person-eid via `actor_person_id` (RESTRICTIVE memory-space-RLS, derfor HER innenfor `forEachSpaceGroup`).
     add(result, "personal_action_journal", await run(client, mode, "personal_action_journal", "tenant_id = $1 AND actor_person_id = $2", ownedValues));
-    // WP-G2 (D-464, UA-8, 126/127): alt om personen i familiesirkelen. Delinger og delegasjoner der personen er subjekt/seer/prinsipal/agent slettes FØR medlemskapet (FK). Felles innhold (lister, elementer, hendelser) som personen har
-    // opprettet, utført eller som gjelder personen («på vegne av») slettes; en liste personen opprettet tar sine elementer med (sammensatt FK) - bevisst konservativt: sletting skal ikke etterlate pekere til en slettet person.
-    // Invitasjoner knyttet til personen slettes. Gjenværende `added_by_person_id`/`invited_by_person_id` hos ANDRE medlemmer peker kun på sirkelens eier og fjernes først når sirkel-tenanten selv slettes (tenant-scope).
+    // WP-G2 (D-464, UA-8, 126/127): alt om personen i familiesirkelen. Delinger og delegasjoner der personen er subjekt/seer/prinsipal/agent slettes FØR medlemskapet (FK). Av felles innhold slettes det personen la til eller opprettet, og det som gjelder
+    // personen («på vegne av»). ANDRE medlemmers elementer, i en liste personen opprettet eller avkrysset av personen, slettes IKKE: listen anonymiseres (navn og personpeker fjernes) når den fortsatt bærer andres elementer, og en avkryssing eller
+    // avlysning av andres innhold mister personpekeren. Invitasjoner knyttet til personen slettes. Gjenværende `added_by_person_id`/`invited_by_person_id` hos ANDRE medlemmer peker kun på sirkelens eier og fjernes først når sirkel-tenanten slettes.
     add(result, "family_shares", await run(client, mode, "family_shares", "tenant_id = $1 AND (subject_person_id = $2 OR viewer_person_id = $2)", ownedValues));
     add(result, "family_delegations", await run(client, mode, "family_delegations", "tenant_id = $1 AND (principal_person_id = $2 OR agent_person_id = $2)", ownedValues));
+    add(result, "family_list_items", await run(client, mode, "family_list_items", "tenant_id = $1 AND (added_by_person_id = $2 OR on_behalf_of_person_id = $2)", ownedValues));
     add(
       result,
-      "family_list_items",
-      await run(
-        client, mode, "family_list_items",
-        "tenant_id = $1 AND (added_by_person_id = $2 OR on_behalf_of_person_id = $2 OR done_by_person_id = $2 OR list_id IN (SELECT list_id FROM family_lists WHERE tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2)))",
-        ownedValues
+      "family_list_items_unlinked",
+      await rewrite(client, mode, "family_list_items", "done_by_person_id = NULL", "tenant_id = $1 AND done_by_person_id = $2 AND added_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
+    );
+    const ownList = "tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2)";
+    const othersItems = "EXISTS (SELECT 1 FROM family_list_items i WHERE i.tenant_id = family_lists.tenant_id AND i.list_id = family_lists.list_id AND i.added_by_person_id <> $2 AND i.on_behalf_of_person_id IS DISTINCT FROM $2)";
+    add(result, "family_lists", await run(client, mode, "family_lists", `${ownList} AND NOT ${othersItems}`, ownedValues));
+    add(
+      result,
+      "family_lists_anonymized",
+      await rewrite(
+        client, mode, "family_lists",
+        "name = 'Slettet liste', created_by_person_id = CASE WHEN created_by_person_id = $2 THEN 'erased-person' ELSE created_by_person_id END, on_behalf_of_person_id = CASE WHEN on_behalf_of_person_id = $2 THEN NULL ELSE on_behalf_of_person_id END",
+        `${ownList} AND ${othersItems}`, ownedValues
       )
     );
-    add(result, "family_lists", await run(client, mode, "family_lists", "tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2)", ownedValues));
-    add(result, "family_events", await run(client, mode, "family_events", "tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2 OR cancelled_by_person_id = $2)", ownedValues));
+    add(result, "family_events", await run(client, mode, "family_events", "tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2)", ownedValues));
+    add(
+      result,
+      "family_events_unlinked",
+      await rewrite(client, mode, "family_events", "cancelled_by_person_id = 'erased-person'", "tenant_id = $1 AND cancelled_by_person_id = $2 AND created_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
+    );
     add(result, "family_invitations", await run(client, mode, "family_invitations", "tenant_id = $1 AND (invitee_person_id = $2 OR invited_by_person_id = $2 OR decided_by_person_id = $2)", ownedValues));
     add(result, "family_members", await run(client, mode, "family_members", "tenant_id = $1 AND person_id = $2", ownedValues));
     // WP-G4 (D-466, migrasjon 139; delta-review B, INFO-9): signalloggen, modellvurderingene, tilbakemeldingene og abonnementene er person-merket (`person_id`/`actor_person_id`/`created_by_person_id`: avledet av eller eid av personen) og slettes
@@ -847,6 +883,13 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // WP-EX0b (migrasjon 190): personens PRIVATE ekspertpakker (`owner_person_id`, kun satt for scope `private`) ligger i `personal`-rommet bak en RESTRICTIVE memory-space-policy: slettes derfor HER, innenfor `forEachSpaceGroup` (utenfor riktig
     // romkontekst ville spørringen stille funnet 0 rader). Barn før foreldre, hver tabell bundet til personens eksperter; hele kjeder fjernes, aldri deler av en. Selskapets pakker (som personen bare har registrert) slettes ikke her: de er selskapets
     // kunnskap og forsvinner med rom-/tenant-sletting (kjent gap, se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md: `actor_ref` på dem er en pseudonym referanse som ikke omskrives).
+    // Egne mål, beslutninger, risikoer og scenarier UTENFOR virksomhetsrommene (business/project): «egne» = satt som eier, eller registrert av personen uten annen eier. Virksomhetens rom er delte data og beholdes. Nøkkelresultatene først (FK).
+    const ownOutsideBusiness = "tenant_id = $1 AND memory_space_id NOT IN ('business', 'project') AND (owner_person_id = $2 OR (owner_person_id IS NULL AND created_by = $2))";
+    add(result, "goal_key_results", await run(client, mode, "goal_key_results", `tenant_id = $1 AND goal_id IN (SELECT goal_id FROM goals WHERE ${ownOutsideBusiness})`, ownedValues));
+    add(result, "goals", await run(client, mode, "goals", ownOutsideBusiness, ownedValues));
+    add(result, "decision_log", await run(client, mode, "decision_log", ownOutsideBusiness, ownedValues));
+    add(result, "risks", await run(client, mode, "risks", ownOutsideBusiness, ownedValues));
+    add(result, "scenarios", await run(client, mode, "scenarios", ownOutsideBusiness, ownedValues));
     const ownedExperts = "SELECT expert_id FROM experts WHERE tenant_id = $1 AND owner_person_id = $2";
     for (const table of ["expert_version_transitions", "expert_usage_events", "expert_recall_events", "expert_evals", "expert_claims", "expert_sources", "expert_versions"]) {
       add(result, table, await run(client, mode, table, `tenant_id = $1 AND expert_id IN (${ownedExperts})`, ownedValues));
@@ -875,6 +918,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
   const cv = [tenantId, personId];
   add(memory, "artifacts", await run(client, mode, "artifacts", "tenant_id = $1 AND task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2)", cv));
   add(memory, "tasks_content", await redactTasksOfPerson(client, mode, tenantId, personId));
+  add(memory, "self_modification_requests_content", await clearSelfModificationSummaries(client, mode, "coding_tenant_id = $1 AND requested_by_person_id = $2", cv));
+  add(memory, "confirmations_content", await clearConfirmations(client, mode, "tenant_id = $1 AND person_id = $2", cv));
   add(
     memory,
     "messages",
@@ -902,6 +947,8 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
   add(combined, "messages", await run(client, mode, "messages", "tenant_id = $1", [tenantId]));
   add(combined, "sessions", await run(client, mode, "sessions", "tenant_id = $1", [tenantId]));
   add(combined, "artifacts", await run(client, mode, "artifacts", "tenant_id = $1", [tenantId]));
+  add(combined, "self_modification_requests_content", await clearSelfModificationSummaries(client, mode, "coding_tenant_id = $1", [tenantId]));
+  add(combined, "confirmations_content", await clearConfirmations(client, mode, "tenant_id = $1", [tenantId]));
   // UA-6 Finance & Spend Integrity Gateway (D-107): `finance_kill_switch`
   // er IKKE space-skopet (ETT rad per tenant, samme prinsipp som
   // `messages`/`sessions`/`artifacts` over) - registreres derfor her, ikke

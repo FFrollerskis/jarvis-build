@@ -532,7 +532,7 @@
       "file": "modules/memory/src/memory-writer.ts",
       "reason_code": "WRITE_PATH",
       "justification": "Skrivestien leser rader kun for aa avgjoere/utfoere en skriving (duplikatsjekk, naboer for ekstraksjon, versjonering, invalidering); ingen lest rad gis videre til en kaller utover identifikatorer den selv har opprettet.",
-      "symbols": ["MemoryWriter.persistEpisode", "MemoryWriter.invalidateBySubject", "MemoryWriter.relatedHints", "MemoryWriter.semanticNeighbours", "MemoryWriter.apply", "MemoryWriter.invalidate"]
+      "symbols": ["MemoryWriter.persistEpisode", "MemoryWriter.invalidateBySubject", "MemoryWriter.relatedHints", "MemoryWriter.semanticNeighbours", "MemoryWriter.apply", "MemoryWriter.invalidate", "MemoryWriter.ownSubject"]
     },
     {
       "file": "modules/memory/src/summaries.ts",
@@ -545,6 +545,12 @@
       "reason_code": "SCHEMA_PROBE",
       "justification": "Katalogsjekk av om pgvector finnes (ingen tenantdata).",
       "symbols": ["hasPgVector"]
+    },
+    {
+      "file": "modules/memory/src/vectors.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Skriver vektoren kun naar raden den tilhoerer fortsatt finnes (INSERT ... SELECT ... WHERE EXISTS); ingenting returneres til en kaller.",
+      "symbols": ["upsertVector"]
     },
     {
       "file": "modules/memory/src/reembed-sweep.ts",
@@ -928,7 +934,7 @@
       "file": "modules/erasure/src/plan.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
       "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
-      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson"]
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson", "rewrite"]
     },
     {
       "file": "modules/erasure/src/person-derived.ts",

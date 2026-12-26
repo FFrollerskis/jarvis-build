@@ -1,15 +1,15 @@
-// Gjenanvender slettinger i en database gjenopprettet UTENFOR BackupService (fra en databasedump). Kjøres FØR appen startes mot basen (docs/DATA_ERASURE.md §8). Exit 0 = gjennomført og registrert i revisjonsloggen;
-// alt annet = gjenopprettingen er IKKE fullført og ingenting er endret.
+// Gjenanvender slettinger i en database gjenopprettet UTENFOR BackupService (fra en databasedump). Kjøres ETTER `migrate` (som stopper for en ny base) og FØR appen startes mot basen (docs/DATA_ERASURE.md §8). Exit 0 = gjennomført,
+// registrert i revisjonsloggen og basen registrert; alt annet = gjenopprettingen er IKKE fullført og ingenting er endret.
 //
 //   node --experimental-transform-types modules/watchdog/scripts/reapply-erasures.ts --ledger-db <database> | --ledger-backup <mappe> | --no-newer-ledger
 //
-// --ledger-db      en database med NYERE slettejournal enn den gjenopprettede (den gamle basen, eller en nyere dump lastet til en kladdebase på samme server)
+// --ledger-db      en database med NYERE slettejournal enn den gjenopprettede (den gamle basen, eller en nyere dump lastet til en kladdebase på samme server). Kilden må inneholde basens nyeste revisjonsrad og være nyere
 // --ledger-backup  mappen til en nyere logisk sikkerhetskopi
 // --no-newer-ledger  uttrykkelig: det finnes ingen nyere journal (slettinger gjort etter dumpen kan da ha kommet tilbake)
 //
 // Miljø: JARVIS_DB_HOST/PORT/NAME (målbasen) og JARVIS_DB_ADMIN_USER/PASSWORD (samme som `migrate`).
 import { adminConfigFromEnv, createPool } from "@jarvis/core";
-import { reapplyErasuresToRestoredDatabase, type ErasureLedgerSource } from "../src/restore-erasure.ts";
+import { reapplyErasuresToRestoredDatabase, RestoreLedgerCheckError, type ErasureLedgerSource } from "../src/restore-erasure.ts";
 
 const [flag, value, ...rest] = process.argv.slice(2);
 function usage(): never {
@@ -41,7 +41,7 @@ try {
   const message = err instanceof Error ? err.message : "";
   const code = (err as { code?: unknown }).code;
   // Kun feilkoder: en databasefeil kan inneholde verdier fra radene.
-  console.error(JSON.stringify({ msg: "restore_erasure_reapply_failed", reason: /^restore_[a-z_]+$/.test(message) ? message : "unexpected_error", ...(typeof code === "string" ? { code } : {}) }));
+  console.error(JSON.stringify({ msg: "restore_erasure_reapply_failed", reason: /^restore_[a-z_]+$/.test(message) ? message : "unexpected_error", ...(typeof code === "string" ? { code } : {}), ...(err instanceof RestoreLedgerCheckError ? err.freshness : {}) }));
   process.exitCode = 1;
 } finally {
   await target.end();

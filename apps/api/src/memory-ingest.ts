@@ -1,4 +1,5 @@
 import type { DataSensitivity, IdentityContext } from "@jarvis/contracts";
+import type { ErasureMark } from "@jarvis/core";
 import type { MemoryWriter } from "@jarvis/memory";
 
 /**
@@ -18,6 +19,8 @@ export interface MemoryIngestOptions {
   min_sensitivity?: DataSensitivity;
   /** WP-SECFIX15: turen er begrenset: faktaene og episoden lagres aldri lavere enn dette (samme regel som `memory.propose` i turen). */
   sensitivity_floor?: "special";
+  /** Slettingene som var fullført da turen startet: en ny fullført sletting før skrivingen gjør at ingenting lagres. */
+  erasure_mark?: ErasureMark;
 }
 
 /** Kilde-suffikset for talte meldinger: skiller dem fra eierens skrevne samtalekilde (samme mønster som `QUARANTINE_REF_SUFFIX`). */
@@ -31,6 +34,6 @@ export function createMemoryIngest(writer: Pick<MemoryWriter, "ingestText">): (i
       { kind: "conversation", ref: opts?.spoken === true && opts?.pasted !== true ? `${identity.session_id}${SPOKEN_REF_SUFFIX}` : identity.session_id, trust: opts?.pasted || opts?.spoken === true ? "untrusted" : "trusted" },
       text,
       // D-386: foregående turer som DATA til uttrekket (pronomen/svar på spørsmål) + kanal på episoden.
-      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), ...(opts?.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {}), ...(opts?.sensitivity_floor ? { sensitivity_floor: opts.sensitivity_floor } : {}), channel: identity.channel }
+      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), ...(opts?.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {}), ...(opts?.sensitivity_floor ? { sensitivity_floor: opts.sensitivity_floor } : {}), ...(opts?.erasure_mark ? { erasure_mark: opts.erasure_mark } : {}), channel: identity.channel }
     );
 }

@@ -278,6 +278,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen
 - **Tabeller:** `erasure_fingerprints`, `erasure_requests`
 
+### Databaseregistrering (systemmetadata, migrasjon 317)
+
+- **Formål:** Hvilken klynge (systemidentifikator) og database (oid) basen er, så `migrate` kan stoppe for en gjenopprettet base til slettingene er gjenanvendt (`docs/DATA_ERASURE.md` §8).
+- **Memory space/tenant:** system (PLATFORM: ingen tenant-skopet innhold; `jarvis_app` og definer-rollen har ingen tilgang)
+- **Datakategori:** Tekniske systemdata (identifikatorer for klynge og database, tidspunkt) - ingen personopplysninger
+- **Retensjon:** Én rad så lenge databasen finnes; skrives om når slettingene er gjenanvendt i en gjenopprettet base
+- **Eksterne mottakere:** Ingen
+- **Tabeller:** `database_registration`
+
 ### Migrasjonsregister (systemmetadata, WP-H2)
 
 - **Formål:** Hvilke databasemigrasjoner som er anvendt (filnavn, sjekksum, tidspunkt). Migratoren (`modules/core/src/db/migrator.ts`) oppretter tabellen selv - den står ikke i en migrasjonsfil, så D-420-vakten (som leser `CREATE TABLE` i migrasjonene) fanger den ikke. Personvern-senteret (WP-H2) sammenligner derfor mot de LEVENDE tabellene og fant dette hullet.

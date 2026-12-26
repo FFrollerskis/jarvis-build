@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
-import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
+import { insertTaskArtifact, scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
 import { createCleanRepo, readShallowBoundary } from "./job-clean-repo.ts";
@@ -132,14 +132,13 @@ function parseClaudeCodeCliResult(stdout: string): string | null {
 export class ArtifactStore {
   constructor(private readonly pool: pg.Pool) {}
   async save(tenantId: string, taskId: string, kind: string, name: string, content: string): Promise<void> {
-    await withTenantTransaction(this.pool, tenantId, (client) =>
-      client.query(
-        `INSERT INTO artifacts (artifact_id, task_id, tenant_id, kind, name, content)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        // D-394 (JARVIS-069): artefakter (testlogger, diff) er fritekst fra en agent/prosess og kan inneholde hemmeligheter - redigeres FØR lagring. WP-SEC2 (K7b): skann FØRST (inntil 4 MiB), kutt til 100 000 tegn ETTERPÅ.
-        [`art-${randomUUID()}`, taskId, tenantId, kind, name, scanForSecrets(content.length > 4_194_304 ? content.slice(0, 4_194_304) : content).text.slice(0, 100_000)]
-      )
+    // D-394 (JARVIS-069): artefakter (testlogger, diff) er fritekst fra en agent/prosess og kan inneholde hemmeligheter - redigeres FØR lagring. WP-SEC2 (K7b): skann FØRST (inntil 4 MiB), kutt til 100 000 tegn ETTERPÅ.
+    const redacted = scanForSecrets(content.length > 4_194_304 ? content.slice(0, 4_194_304) : content).text.slice(0, 100_000);
+    const written = await withTenantTransaction(this.pool, tenantId, (client) =>
+      insertTaskArtifact(client, { artifactId: `art-${randomUUID()}`, taskId, tenantId, kind, name, content: redacted })
     );
+    // Jobbens innhold er slettet: artefakten fra en kjøring som fortsatt pågikk, lagres ikke.
+    if (!written) console.error(JSON.stringify({ msg: "artifact_skipped_erased_task", task_id: taskId, kind }));
   }
   async list(tenantId: string, taskId: string): Promise<Array<{ kind: string; name: string; content: string }>> {
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>

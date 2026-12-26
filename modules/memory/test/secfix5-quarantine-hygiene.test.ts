@@ -148,13 +148,13 @@ describe("tak på åpne forslag", () => {
 });
 
 describe("søsken-oppslaget gjelder forslagets egen person", () => {
-  it("to personer med likt forslag mot samme faktum får hvert sitt forslag, og hver ser sitt", async () => {
+  it("to personer med likt forslag får hvert sitt, og bare personens eget faktum gir motstrid", async () => {
     const w = writerWith();
     await w.apply(ID, CONVERSATION, item("delt.faktum", "Brukeren liker te"));
     const mine = await w.propose(ID, { subject: "delt.faktum", content: "Brukeren liker saft" });
     const theirs = await w.propose(OTHER, { subject: "delt.faktum", content: "Brukeren liker saft" });
     expect(mine.op).toBe("QUARANTINED_CONFLICT");
-    expect(theirs.op).toBe("QUARANTINED_CONFLICT");
+    expect(theirs).toMatchObject({ op: "ADD", status: "quarantined" });
     expect((theirs as { memory_item_id: string }).memory_item_id).not.toBe((mine as { memory_item_id: string }).memory_item_id);
     expect((await w.listProposals(OTHER)).map((p) => p.memory_item_id)).toContain((theirs as { memory_item_id: string }).memory_item_id);
     expect((await w.propose(OTHER, { subject: "delt.faktum", content: "Brukeren liker saft" })).op).toBe("NOOP");

@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, readErasureMark, sweepTargets, withTenantTransaction } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "./spaces.ts";
 import type { ItemSensitivity, MemoryWriter } from "./memory-writer.ts";
@@ -148,13 +148,16 @@ export async function runMemoryRetentionSweepForAllTenants(
               else byDay.set(candidate.day, [candidate]);
             }
             for (const [day, dayItems] of byDay) {
+              // Merket tas FØR sammendraget: fullføres en sletting underveis, invalideres ingenting (sammendraget kan være slettet, og minnene skal ikke gå tapt med det). Neste kjøring prøver på nytt.
+              const erasureMark = await withTenantTransaction(pool, tenantId, (client) => readErasureMark(client, tenantId));
               await summaries.generateDaily(identity, space as MemorySpace, day);
               for (const candidate of dayItems) {
                 await writer.invalidate(
                   identity,
                   space as MemorySpace,
                   candidate.memory_item_id,
-                  "consolidated_into_daily_summary"
+                  "consolidated_into_daily_summary",
+                  { erasureMark }
                 );
               }
             }

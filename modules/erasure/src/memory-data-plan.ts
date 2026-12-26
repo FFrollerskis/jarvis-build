@@ -21,7 +21,7 @@ import type { ErasureScope } from "./scope.ts";
 export const ERASURE_PLAN_CONTRACT_VERSION = 1;
 export const ERASURE_PLAN_KIND = "jarvis.erasure_plan";
 /** Økes når katalogen under endres på en måte som gjør en tidligere sett plan ugyldig. Inngår i `plan_digest`. */
-export const ERASURE_CATALOGUE_VERSION = 2;
+export const ERASURE_CATALOGUE_VERSION = 3;
 
 /** Tabeller som er AVLEDET av andre rader (slettes sammen med kilden): vektorer, grafer, versjonshistorikk, sammendrag og profiler. Resten med tellinger > 0 er innhold/domenedata. */
 export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
@@ -36,7 +36,8 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
 export type ErasureRetainedId =
   | "append_only_evidence" | "deletion_ledger" | "identity_scaffold" | "memory_source_pointers" | "tasks_and_tool_state" | "external_traces" | "backups" | "crm_core"
   | "identity_links_and_devices" | "secret_pointers_and_recovery" | "infra_and_deploy_journal" | "owner_policies_and_markers" | "short_lived_operational_state"
-  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_shared_data" | "conversation_history" | "tenant_row";
+  | "confirmation_cards" | "confirmation_cards_unscoped" | "self_modification_history"
+  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_business_governance" | "person_scope_shared_data" | "conversation_history" | "tenant_row";
 
 export interface ErasureRetainedEntry {
   id: ErasureRetainedId;
@@ -52,9 +53,24 @@ export interface ErasureRetainedEntry {
 /** Katalogen over det som BEHOLDES etter en bekreftet sletting, og hvorfor. Fast og lukket (se filhodet). */
 export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   {
-    id: "append_only_evidence", tables: ["audit_events", "audit_event_chain", "audit_checkpoints", "audit_chain_genesis", "events", "approvals", "action_confirmations", "cost_events", "policy_decisions"],
-    reason_no: "Revisjons- og bevisspor er append-only i bruk: runtime-rollen har ikke DELETE-rettighet på noen av dem (kontrollert i dekningsvakten), og audit_events og events har i tillegg en trigger som forbyr endring og sletting også for administrator; unntaket er policy_decisions, som en egen retensjonsfunksjon rydder etter 90 dager (standard). De slettes ikke av noe omfang; nyttelasten kan inneholde identifikatorer. Listen er ikke uttømmende: dette er den navngitte «ikke uttømmende»-gruppen, og alle append-only bevistabeller i den begrunnede baselinen i dekningsvakten (APPEND_ONLY_EVIDENCE) beholdes. Vakten feiler hvis en baseline-tabell verken står i en liste her eller hører til denne gruppen. Pseudonymisering ved sletting er en åpen eierbeslutning.",
+    id: "append_only_evidence", tables: ["audit_events", "audit_event_chain", "audit_checkpoints", "audit_chain_genesis", "events", "approvals", "cost_events", "policy_decisions"],
+    reason_no: "Revisjons- og bevisspor er append-only i bruk: runtime-rollen har ikke DELETE-rettighet på noen av dem (kontrollert i dekningsvakten), og audit_events og events har i tillegg en trigger som forbyr endring og sletting også for administrator; unntaket er policy_decisions, som en egen retensjonsfunksjon rydder etter 90 dager (standard). De slettes ikke av noe omfang; nyttelasten kan inneholde identifikatorer og innhold (for eksempel spørsmålene og svarene fra AI-råd og samarbeid i events, som ikke kan slettes). Listen er ikke uttømmende: dette er den navngitte «ikke uttømmende»-gruppen, og alle append-only bevistabeller i den begrunnede baselinen i dekningsvakten (APPEND_ONLY_EVIDENCE) beholdes. Vakten feiler hvis en baseline-tabell verken står i en liste her eller hører til denne gruppen. Pseudonymisering ved sletting er en åpen eierbeslutning.",
     doc: "docs/DATA_ERASURE.md §2 D; modules/erasure/test/d395-erasure-coverage.test.ts (APPEND_ONLY_EVIDENCE)"
+  },
+  {
+    id: "confirmation_cards", tables: ["action_confirmations"], scopes: ["person", "tenant", "conversation"],
+    reason_no: "Bekreftelseskortene beholdes som spor av hva som ble forespurt og besluttet, men innholdet (sammendrag, parametre og resultat) tømmes, og kort som fortsatt kunne godkjennes eller utføres utløper (telles som «confirmations_content»).",
+    doc: "docs/DATA_ERASURE.md §3; modules/erasure/src/plan.ts"
+  },
+  {
+    id: "confirmation_cards_unscoped", tables: ["action_confirmations"], scopes: ["memory_space", "knowledge_source", "knowledge_document"],
+    reason_no: "Bekreftelseskortene har ingen kobling til minneområde eller kunnskapskilde og beholdes uendret, med innholdet. Person-, tenant- eller samtale-omfanget tømmer dem.",
+    doc: "docs/DATA_ERASURE.md §3; modules/erasure/src/plan.ts"
+  },
+  {
+    id: "self_modification_history", tables: ["self_modification_requests"],
+    reason_no: "Selvendringsforespørslene (status, gren og PR-nummer) beholdes i alle omfang. Fritekstsammendraget fjernes ved person- og tenant-sletting (telles som «self_modification_requests_content») og beholdes ellers. Tekst som allerede er sendt til kodeverten (commit og pull request) ligger utenfor databasen og fjernes ikke.",
+    doc: "docs/DATA_ERASURE.md §3; modules/erasure/src/plan.ts"
   },
   {
     id: "deletion_ledger", tables: ["erasure_requests", "erasure_fingerprints"],
@@ -140,21 +156,26 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §3, §10", scopes: ["person"]
   },
   {
+    id: "person_scope_business_governance", tables: ["goals", "goal_key_results", "decision_log", "risks", "scenarios"],
+    reason_no: "Mål (med nøkkelresultater), beslutninger, risikoer og scenarier i virksomhetsrommene (business og project) er virksomhetens data og beholdes, også når personen er eier. Rader andre eier beholdes også. Personens egne utenfor disse rommene slettes.",
+    doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
+  },
+  {
     id: "person_scope_shared_data",
     tables: [
       "bank_account_balances", "bank_accounts", "bank_consents", "bank_transactions", "business_change_log", "business_churn_assessments", "business_open_loops",
       "card_authorizations", "card_events", "card_spend_policies", "card_transactions", "comms_authorized_accounts", "comms_contact_conflicts", "comms_inbound_events",
       "comms_inbound_receipts", "comms_meeting_commitments", "comms_meeting_participants", "comms_meetings", "comms_outbound_log", "comms_recipient_opt_outs",
       "consent_decisions", "consent_enforcement_events", "consent_enforcement_policies", "contract_events", "contract_obligations", "contract_versions", "contracts",
-      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "decision_log", "experts", "finance_kill_switch",
+      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "experts", "finance_kill_switch",
       "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
-      "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "goal_key_results", "goals", "growth_write_journal",
+      "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "growth_write_journal",
       "health_retention_policies", "incident_diagnoses", "incident_evidence", "incidents", "location_retention_policies", "marketing_attributions",
       "marketing_campaign_action_recommendations", "marketing_campaign_events", "marketing_campaign_execution_commands", "marketing_campaign_observations",
       "marketing_campaign_tracking_tags", "marketing_campaigns", "marketing_experiment_observations", "marketing_experiment_outcomes", "marketing_experiment_plans",
       "marketing_experiment_variants", "marketing_experiments", "marketing_spend_events", "neonomics_webhook_events", "operations_runbooks", "operations_task_events",
       "operations_tasks", "operations_vendors", "payment_intent_events", "payment_intents", "product_item_events", "product_items", "product_usage_accounts",
-      "product_usage_events", "provider_cards", "risks", "scenarios", "situation_rule_tuning", "situations", "stripe_refunds", "stripe_webhook_events",
+      "product_usage_events", "provider_cards", "situation_rule_tuning", "situations", "stripe_refunds", "stripe_webhook_events",
       "support_ticket_events", "support_tickets", "vipps_captures", "vipps_refunds", "vipps_webhook_events", "vision_retention_policies", "wallester_webhook_events"
     ],
     reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg og leverandørhendelser) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
@@ -187,6 +208,8 @@ export interface ErasurePlanView {
   /** Tabellene planen dekker for dette omfanget og som er tomme (kun navn). */
   checked_empty: string[];
   totals: { tables_with_rows: number; content_rows: number; derived_rows: number };
+  /** Andres data som gjøres aktive igjen fordi sammendraget som bar dem slettes. Ikke slettede rader, og ikke med i `totals`. */
+  restored: Array<{ table: string; count: number }>;
   /** Deterministiske merknader fra forhåndsvisningen (for eksempel `scope_matches_nothing`). */
   blockers: string[];
   /** Det som beholdes og hvorfor. */
@@ -196,7 +219,7 @@ export interface ErasurePlanView {
 }
 
 const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
-  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata. Virksomhetens delte data, kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
+  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata, og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data, kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
   memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under). Samtalene (økter og meldinger) hører ikke til noe område og beholdes.",
   tenant: "Sletter ALT innhold og alle domenedata i hele tenanten (alle områder), inkludert samtaler og artefakter. Selve tenanten og identitetsradene beholdes. Øktene slettes også: du må logge inn på nytt etterpå.",
   knowledge_source: "Sletter alle dokumenter fra én kunnskapskilde og det som er avledet av dem.",
@@ -206,8 +229,16 @@ const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
 
 const DERIVED_NOTE_NO = "Avledet data (vektorer, entitetsgrafer, versjonshistorikk, sammendrag, profiler, lenker) står som «avledet» i tabelloversikten der planen teller det, og slettes sammen med radene det er avledet av. Lenker mellom minner telles som avledet data (også i person-omfanget, der ett av personens minner er den ene enden); en lenke som ligger i et annet område enn minnet den peker på kan i uvanlige tilfeller bare slettes av kaskaden uten å bli telt. I person-omfanget slettes et sammendrag eller en profil HELT når det bygger på minst ett av personens minner, også om det bygger på andres; avledede rader som peker på noe som ikke finnes lenger, slettes med. Fulltekstindekser er generert av radene og forsvinner med dem.";
 
-/** Nøkler i tellingene som er INNHOLD fjernet fra en rad som beholdes (ikke en slettet rad). */
-export const ERASURE_CONTENT_REMOVAL_KEYS: ReadonlySet<string> = new Set(["tasks_content"]);
+/** Nøkler i tellingene som er INNHOLD eller en personpeker fjernet fra en rad som beholdes (ikke en slettet rad). */
+export const ERASURE_CONTENT_REMOVAL_KEYS: ReadonlySet<string> = new Set([
+  "tasks_content", "confirmations_content", "self_modification_requests_content", "family_list_items_unlinked", "family_lists_anonymized", "family_events_unlinked"
+]);
+
+/** Nøkler i tellingene som GJØR andres data aktive igjen (et dagssammendrag som erstattet dem slettes): ingen sletting. */
+export const ERASURE_RESTORED_KEYS: ReadonlySet<string> = new Set(["memory_items_reactivated"]);
+
+/** Alle nøkler som IKKE teller som slettede rader. */
+export const ERASURE_NON_DELETION_KEYS: ReadonlySet<string> = new Set([...ERASURE_CONTENT_REMOVAL_KEYS, ...ERASURE_RESTORED_KEYS]);
 
 /** Det som beholdes etter en sletting i dette omfanget, med begrunnelse. Planen OG kvitteringen bruker samme liste. */
 export function erasureRetainedFor(scopeType: ErasureScope["type"]): ErasurePlanView["retained"] {
@@ -241,7 +272,8 @@ export function buildErasurePlanView(scope: ErasureScope, preview: Pick<ErasureP
   const affected: Record<string, number> = {};
   for (const [table, count] of Object.entries(preview.affected)) affected[table] = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
   const tables = Object.keys(affected).sort();
-  const deleted: ErasurePlanTable[] = tables
+  const deletions = tables.filter((t) => !ERASURE_RESTORED_KEYS.has(t));
+  const deleted: ErasurePlanTable[] = deletions
     .filter((t) => (affected[t] as number) > 0)
     .map((table) => ({ table, count: affected[table] as number, class: ERASURE_DERIVED_TABLES.has(table) ? "derived" as const : "content" as const }));
   const contentRows = deleted.filter((d) => d.class === "content").reduce((a, d) => a + d.count, 0);
@@ -254,8 +286,9 @@ export function buildErasurePlanView(scope: ErasureScope, preview: Pick<ErasureP
     writes: false,
     explanation_no: SCOPE_EXPLANATION_NO[scope.type],
     deleted,
-    checked_empty: tables.filter((t) => affected[t] === 0),
+    checked_empty: deletions.filter((t) => affected[t] === 0),
     totals: { tables_with_rows: deleted.length, content_rows: contentRows, derived_rows: derivedRows },
+    restored: tables.filter((t) => ERASURE_RESTORED_KEYS.has(t) && (affected[t] as number) > 0).map((table) => ({ table, count: affected[table] as number })),
     blockers: [...preview.blockers],
     retained: erasureRetainedFor(scope.type),
     derived_note_no: DERIVED_NOTE_NO,

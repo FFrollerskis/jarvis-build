@@ -128,8 +128,8 @@ describe("B: dokumentet følger koden", () => {
     expect(wired).toContain(`høyst ${MAX_CLAIM_LINES}`);
     expect(wired).toContain(`høyst ${DAILY_SCHEDULER_MAX_ATTEMPTS} forsøk per dag`);
     expect(wired).toContain(`etter ${DAILY_SCHEDULER_CLAIM_LEASE_MINUTES} minutter`);
-    expect(doc).toContain("endret ikke `ERASURE_CATALOGUE_VERSION` (den er senere hevet til 2");
-    expect(ERASURE_CATALOGUE_VERSION).toBe(2);
+    expect(doc).toContain("endret ikke `ERASURE_CATALOGUE_VERSION` (den er senere hevet til 3");
+    expect(ERASURE_CATALOGUE_VERSION).toBe(3);
   });
 
   it("de lukkede kodene og logglinjene i dokumentet er kodens (hoppe-årsaker, konfigurasjonskoder, oppstarts- og sveipelinjer)", () => {

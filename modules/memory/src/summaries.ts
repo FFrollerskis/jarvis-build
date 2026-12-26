@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
-import { writeAudit } from "@jarvis/core";
+import { enterErasureFence, readErasureMark, writeAudit, type ErasureMark } from "@jarvis/core";
 import { classifyContentSensitivity, maxSensitivity, type CompleteInput } from "@jarvis/model-gateway";
 import type { DataSensitivity } from "@jarvis/contracts";
 import type { EmbeddingProvider } from "./embedding.ts";
@@ -36,15 +36,18 @@ export class SummaryService {
   ) {}
 
   async generateDaily(identity: IdentityContext, space: MemorySpace, day: string): Promise<string> {
-    const rows = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
-      (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
+    // Merket tas FØR minnene leses og gjelder enhver person (sammendraget bygger på flere): fullføres en sletting mens modellen arbeider, skrives ikke sammendraget.
+    let mark: ErasureMark | undefined;
+    const rows = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      mark = await readErasureMark(client, identity.tenant_id);
+      return (await client.query<{ memory_item_id: string; subject: string; content: string; type: string; sensitivity: ItemSensitivity; keywords: string[] | null; previous: string[] | null }>(
         `SELECT m.memory_item_id, m.type, m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous
            FROM memory_items m
           WHERE m.status = 'active' AND m.observed_at::date = $1::date AND m.trust_level <> 'untrusted'
           ORDER BY m.observed_at`,
         [day]
-      )).rows
-    );
+      )).rows;
+    });
     // WP-SECFIX5b: nivået regnes på nytt (det høyeste av lagret og klassifisert) før noe går til en modell, så en eldre, feilmerket rad holdes utenfor også før resensitize-sveipet har kjørt.
     const excluded = new Set(rows.filter((r) => excludedFromSummaries(space, r)).map((r) => r.memory_item_id));
     const items = rows.filter((r) => !excluded.has(r.memory_item_id));
@@ -82,6 +85,7 @@ export class SummaryService {
       }
     }
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      await enterErasureFence(client, identity.tenant_id, mark);
       const existing = await client.query<{ summary_id: string; content: string; evidence_item_ids: string[] }>(
         "SELECT summary_id, content, evidence_item_ids FROM summaries WHERE tenant_id = $1 AND space = $2 AND scope = 'daily' AND scope_key = $3",
         [identity.tenant_id, space, day]

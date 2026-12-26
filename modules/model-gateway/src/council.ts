@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { EventWriter, redactForLog, withTenantTransaction } from "@jarvis/core";
+import { EventWriter, insertTaskArtifact, redactForLog, withTenantTransaction } from "@jarvis/core";
 import type { DataSensitivity, JsonValue } from "@jarvis/contracts";
 import { BudgetExceededError, ModelGateway, type CompleteInput } from "./model-gateway.ts";
 import { ClaudeBudgetBlockedError } from "./claude-budget-enforcer.ts";
@@ -787,11 +787,9 @@ export class AiCouncil {
   private async persistArtifact(input: CouncilInput, councilId: string, result: CouncilResult): Promise<void> {
     if (!this.pool || !input.task_id) return;
     try {
+      const taskId = input.task_id;
       await withTenantTransaction(this.pool, input.tenant_id, (client) =>
-        client.query(
-          `INSERT INTO artifacts (artifact_id, task_id, tenant_id, kind, name, content) VALUES ($1, $2, $3, 'council_result', $4, $5)`,
-          [councilId, input.task_id, input.tenant_id, `AI-råd: ${councilId}`, JSON.stringify(result)]
-        )
+        insertTaskArtifact(client, { artifactId: councilId, taskId, tenantId: input.tenant_id, kind: "council_result", name: `AI-råd: ${councilId}`, content: JSON.stringify(result) })
       );
     } catch (err) {
       // Samme som over - artefakt-lagring er beste-innsats audit, aldri en blokkerende avhengighet (men feilen logges, D-395).

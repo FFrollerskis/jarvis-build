@@ -92,7 +92,9 @@ export class MemorySearchTransport implements ToolTransport {
           quarantined: "Lagret som FORSLAG i karantene. Det brukes ikke som minne før eieren godkjenner det i dashbordet.",
           already_known: "Dette er allerede lagret.",
           previously_rejected: "Dette er avvist tidligere og foreslås ikke på nytt.",
-          dropped: "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
+          dropped: outcome.op === "DROPPED" && outcome.reason === "erasure_completed"
+            ? "Ingenting er lagret: en sletting ble fullført mens forslaget ble behandlet."
+            : "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
         };
         return {
           external_id: outcome.memory_item_id || undefined,

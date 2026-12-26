@@ -628,7 +628,7 @@ export const CI_SOURCE_MAP: readonly CiSourceDef[] = Object.freeze([
     feature_columns: ["status", "created_at", "attempts", "claimed_at", "finished_at", "delivered_at", "not_before", "cancel_requested"],
     raw_columns: ["goal", "contract", "result", "checkpoint", "last_error"],
     retention: { kind: "none_owner_decision", basis_no: "Ingen oppryddingsjobb. Agentprofilen ligger i den rå kontrakten og kan regnes ut som en lukket feature i flukt, uten å lagre kontrakten." },
-    erasure: "operational_debt",
+    erasure: "plan_row",
     copy_rule: "refs_and_features_only"
   }),
   source({

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
-import { containsSecret, writeAudit } from "@jarvis/core";
+import { ErasedDuringWriteError, containsSecret, enterErasureFence, readErasureMark, withTenantTransaction, writeAudit, type ErasureMark } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
@@ -23,8 +23,8 @@ export type ApplyOutcome =
   | { op: "UPDATE"; memory_item_id: string; version: number; conflict: boolean }
   | { op: "QUARANTINED_CONFLICT"; memory_item_id: string; conflicts_with: string }
   | { op: "NOOP"; memory_item_id: string; reason?: "previously_rejected" }
-  /** WP-SECFIX5: forslaget ble ikke lagret fordi forslagskøen er full (revisjonsrad uten innhold). Det finnes ingen rad, så `memory_item_id` er tom. */
-  | { op: "DROPPED"; memory_item_id: ""; reason: "proposal_queue_full" }
+  /** WP-SECFIX5: forslaget ble ikke lagret fordi forslagskøen er full (revisjonsrad uten innhold), eller fordi en sletting ble fullført mens det ble skrevet. Det finnes ingen rad, så `memory_item_id` er tom. */
+  | { op: "DROPPED"; memory_item_id: ""; reason: "proposal_queue_full" | "erasure_completed" }
   | { op: "INVALIDATE"; memory_item_id: string };
 
 interface ItemRow {
@@ -149,17 +149,25 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     text: string,
-    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string; min_sensitivity?: ExtractionContext["min_sensitivity"]; sensitivity_floor?: ItemSensitivity } = {}
+    opts: { recent_turns?: ExtractionContext["recent_turns"]; channel?: string; min_sensitivity?: ExtractionContext["min_sensitivity"]; sensitivity_floor?: ItemSensitivity; erasure_mark?: ErasureMark } = {}
   ): Promise<ApplyOutcome[]> {
     // Del 3 (JARVIS-013): tekst med en kjent hemmelighet lagres ALDRI i minnet (kallere redigerer først; dette er siste forsvar).
     if (containsSecret(text)) return [];
     if (isTrivialUtterance(text)) return [];
     const observedAt = new Date().toISOString();
     const space = identity.memory_space_id as MemorySpace;
+    // Merket tas FØR noe leses (eller gis av kalleren, tatt da turen startet): en sletting som fullføres etterpå gjør at verken ytringen eller fakta fra den lagres.
+    const mark = opts.erasure_mark ?? (await this.erasureMark(identity));
     // WP-SECFIX15: en begrenset tur (`sensitivity_floor`, satt av betrodd kode) lagrer aldri episoden eller faktaene lavere enn gulvet.
-    const episodeId = source.kind === "conversation" && source.trust !== "untrusted"
-      ? await this.persistEpisode(identity, space, text, source.trust, observedAt, opts.channel ?? identity.channel, opts.sensitivity_floor)
-      : undefined;
+    let episodeId: string | undefined;
+    try {
+      episodeId = source.kind === "conversation" && source.trust !== "untrusted"
+        ? await this.persistEpisode(identity, space, text, source.trust, observedAt, opts.channel ?? identity.channel, opts.sensitivity_floor, mark)
+        : undefined;
+    } catch (err) {
+      if (err instanceof ErasedDuringWriteError) return [];
+      throw err;
+    }
     // D-373: kun BETRODDE kilder får se eksisterende minner (ubetrodd innhold skal aldri trekke ut/avsløre autoritativt minne).
     const hints = source.trust === "untrusted" ? [] : await this.relatedHints(identity, text);
     const candidates = await this.extractor.extract(text, identity, source.trust, hints, {
@@ -183,30 +191,37 @@ export class MemoryWriter {
       try {
         if (candidate.op === "INVALIDATE") {
           if (source.trust !== "untrusted") {
-            const out = await this.invalidateBySubject(identity, space, candidate.type, candidate.subject, "owner_negation", utterance);
+            const out = await this.invalidateBySubject(identity, space, candidate.type, candidate.subject, "owner_negation", { ...utterance, erasureMark: mark });
             if (out) outcomes.push(out);
           }
           continue;
         }
-        outcomes.push(await this.apply(identity, applySource, candidate, meta));
+        outcomes.push(await this.apply(identity, applySource, candidate, { ...meta, erasureMark: mark }));
       } catch (err) {
         let failure: unknown = err;
         if ((err as { code?: string }).code === "23505") {
           // Subjekt-race: en annen melding lærte samme (type, subject) mellom oppslaget og INSERT - raden finnes nå, så en ny
           // runde går deterministisk i oppdateringsgrenen i stedet for å miste kandidaten.
           try {
-            outcomes.push(await this.apply(identity, applySource, candidate, meta));
+            outcomes.push(await this.apply(identity, applySource, candidate, { ...meta, erasureMark: mark }));
             continue;
           } catch (retryErr) {
             failure = retryErr;
           }
         }
+        // En sletting ble fullført mens uttrekket kjørte: resten av kandidatene lagres heller ikke.
+        if (failure instanceof ErasedDuringWriteError) break;
         console.error(JSON.stringify({ msg: "memory_candidate_apply_failed", subject: candidate.subject, type: candidate.type, error: (failure as Error).message.slice(0, 200) }));
       }
     }
     // D-386: profilen (alltid-tilstede blokk) rekompileres når et varig faktum ble lagt til/oppdatert/invalidert.
     if (outcomes.some((o) => o.op !== "NOOP" && o.op !== "DROPPED")) await this.recompileProfile(identity.tenant_id, space);
     return outcomes;
+  }
+
+  /** Merke for slettingene som gjelder denne personen (se `erasure-fence.ts`): tas FØR innholdet leses, og kontrolleres i skrivetransaksjonen. */
+  async erasureMark(identity: IdentityContext): Promise<ErasureMark> {
+    return withTenantTransaction(this.pool, identity.tenant_id, (client) => readErasureMark(client, identity.tenant_id, identity.person_id));
   }
 
   /** Billig og deterministisk; en feil her skal aldri velte selve lagringen (nattlig sveip tar det uansett). */
@@ -219,10 +234,11 @@ export class MemoryWriter {
   }
 
   /** D-386: verbatim ytring som episode (dedupe per sesjon på innholdshash). Vektor skrives forsøksvis; feil velter ikke lagringen. */
-  private async persistEpisode(identity: IdentityContext, space: MemorySpace, text: string, trust: TrustLevel, observedAt: string, channel: string, minimum: ItemSensitivity = "normal"): Promise<string> {
+  private async persistEpisode(identity: IdentityContext, space: MemorySpace, text: string, trust: TrustLevel, observedAt: string, channel: string, minimum: ItemSensitivity = "normal", mark?: ErasureMark): Promise<string> {
     const hash = contentHash(text);
     const sensitivity = stricterItemSensitivity(itemSensitivity(space, { subject: "", content: text }), minimum);
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      await enterErasureFence(client, identity.tenant_id, mark);
       const existing = await client.query(
         "SELECT episode_id FROM memory_episodes WHERE tenant_id = $1 AND space = $2 AND session_id = $3 AND content_hash = $4",
         [identity.tenant_id, space, identity.session_id, hash]
@@ -273,13 +289,14 @@ export class MemoryWriter {
   }
 
   /** D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer det aktive minnet for (type, subject). Null når ingen finnes. */
-  async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string } = {}): Promise<ApplyOutcome | null> {
-    const row = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) =>
-      (await client.query(
-        "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND status = 'active'",
-        [identity.tenant_id, space, type, subject]
-      )).rows[0] as { memory_item_id: string } | undefined
-    );
+  async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark } = {}): Promise<ApplyOutcome | null> {
+    const row = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      const own = await this.ownSubject(client, identity, space, type, subject);
+      return (await client.query(
+        "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND owner_person_id = $5 AND status = 'active'",
+        [identity.tenant_id, space, type, own, identity.person_id]
+      )).rows[0] as { memory_item_id: string } | undefined;
+    });
     if (!row) return null;
     return this.invalidate(identity, space, row.memory_item_id, reason, opts);
   }
@@ -349,11 +366,14 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     candidate: MemoryCandidate,
-    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string } = {}
+    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark } = {}
   ): Promise<ApplyOutcome> {
     const space = candidate.space;
+    const mark = meta.erasureMark ?? (await this.erasureMark(identity));
     let raisedToSpecial = false;
     const write = async (client: pg.PoolClient): Promise<ApplyOutcome> => {
+      // Raden slås opp KUN blant personens egne: en annen persons rad skal aldri oppdateres, aktiveres eller trekkes tilbake herfra. Emnet er unikt per (tenant, rom, type) på tvers av personer, så eier en annen det, får personen sitt eget emne.
+      candidate = { ...candidate, subject: await this.ownSubject(client, identity, space, candidate.type, candidate.subject) };
       const sourceId = await this.ensureSource(client, identity.tenant_id, source);
       const observedAt = candidate.observed_at ?? meta.observedAt ?? new Date().toISOString();
 
@@ -375,9 +395,9 @@ export class MemoryWriter {
       const existing = await client.query(
         `SELECT memory_item_id, content, subject, version, valid_from, trust_level, status, sensitivity, source_id
          FROM memory_items
-         WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4
+         WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND owner_person_id = $5
            AND status IN ('active','quarantined','invalidated')`,
-        [identity.tenant_id, space, candidate.type, candidate.subject]
+        [identity.tenant_id, space, candidate.type, candidate.subject, identity.person_id]
       );
       const row = existing.rows[0] as ItemRow | undefined;
 
@@ -403,9 +423,9 @@ export class MemoryWriter {
         const wantedContent = candidate.content.trim().toLowerCase();
         const recent = await client.query(
           `SELECT memory_item_id, content FROM memory_items
-           WHERE tenant_id = $1 AND space = $2 AND type = $3 AND status = 'active'
+           WHERE tenant_id = $1 AND space = $2 AND type = $3 AND owner_person_id = $4 AND status = 'active'
            ORDER BY updated_at DESC LIMIT 500`,
-          [identity.tenant_id, space, candidate.type]
+          [identity.tenant_id, space, candidate.type, identity.person_id]
         );
         const dup = (recent.rows as Array<{ memory_item_id: string; content: string }>).find(
           (r) => r.content.trim().toLowerCase() === wantedContent
@@ -566,6 +586,7 @@ export class MemoryWriter {
       return { op: "UPDATE", memory_item_id: row.memory_item_id, version: newVersion, conflict } as const;
     };
     const outcome = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client): Promise<ApplyOutcome> => {
+      await enterErasureFence(client, identity.tenant_id, mark);
       const written = await write(client);
       // WP-SECFIX5b: episoden av samme ytring får minst faktumets nivå (i SAMME transaksjon), så ordene ikke går til en skymodell etter at faktumet er glemt. Uttrekket oppgir episoden; `memory.propose` finner øktens
       // episoder som støtter innholdet.
@@ -590,8 +611,9 @@ export class MemoryWriter {
     return outcome;
   }
 
-  async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string, opts: { utteranceEpisodeId?: string } = {}): Promise<ApplyOutcome> {
+  async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark } = {}): Promise<ApplyOutcome> {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      await enterErasureFence(client, identity.tenant_id, opts.erasureMark);
       const existing = await client.query(
         `SELECT version, subject, content, valid_from, sensitivity FROM memory_items
          WHERE memory_item_id = $1 AND status = 'active'`,
@@ -648,6 +670,11 @@ export class MemoryWriter {
       type, subject, content, confidence: 0.5,
       ...(floor !== undefined ? { sensitivity_floor: floor } : {})
     };
+    // Ble en sletting fullført mens forslaget ble skrevet, lagres ingenting.
+    const applyOrDrop = (from: SourceRef): Promise<ApplyOutcome> => this.apply(identity, from, candidate).catch((err: unknown) => {
+      if (err instanceof ErasedDuringWriteError) return { op: "DROPPED", memory_item_id: "", reason: "erasure_completed" } as const;
+      throw err;
+    });
     // D-369 (revidert): eieren ba UTTRYKKELIG om dette i samme tur (avgjort deterministisk av kalleren, `ownerStatesMemory`). Da regnes
     // innholdet som eierens egne ord - SAMME tillitsnivå og versjonering som D-283 sin automatiske lagring av eierens meldinger
     // (ADD / UPDATE med bevart historikk og motstrid markert / NOOP), IKKE en karantene-konflikt mot eksisterende minne. Policy
@@ -658,7 +685,8 @@ export class MemoryWriter {
         toolCall: { tool_id: "memory", action: "auto_approve_owner_stated", capability_class: "B", parameters: { subject } }
       });
       if (decision.decision === "ALLOW") {
-        const applied = await this.apply(identity, { kind: "tool", ref: `memory.propose.owner:${identity.session_id}`, trust: "trusted" }, candidate);
+        const applied = await applyOrDrop({ kind: "tool", ref: `memory.propose.owner:${identity.session_id}`, trust: "trusted" });
+        if (applied.op === "DROPPED" && applied.reason === "erasure_completed") return applied;
         await withMemoryTransaction(this.pool, identity.tenant_id, [candidate.space], (client) =>
           writeAudit(client, identity, {
             type: "memory.auto_approved",
@@ -668,7 +696,7 @@ export class MemoryWriter {
         return { ...applied, auto_approved: true };
       }
     }
-    const outcome = await this.apply(identity, { kind: "tool", ref: `memory.propose:${identity.session_id}`, trust: "untrusted" }, candidate);
+    const outcome = await applyOrDrop({ kind: "tool", ref: `memory.propose:${identity.session_id}`, trust: "untrusted" });
     return input.owner_stated === true ? { ...outcome, auto_approved: false } : outcome;
   }
 
@@ -708,6 +736,7 @@ export class MemoryWriter {
     });
     if (decision.decision !== "ALLOW") return false;
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      await enterErasureFence(client, identity.tenant_id);
       const result = await client.query(
         `UPDATE memory_items SET status = 'invalidated', valid_to = now(), updated_at = now()
           WHERE memory_item_id = $1 AND tenant_id = $2 AND space = $3 AND owner_person_id = $4 AND status = 'quarantined'
@@ -740,6 +769,7 @@ export class MemoryWriter {
       return false;
     }
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      await enterErasureFence(client, identity.tenant_id);
       const result = await client.query(
         `UPDATE memory_items SET status = 'active', trust_level = 'internal', updated_at = now()
          WHERE memory_item_id = $1 AND tenant_id = $2 AND owner_person_id = $3 AND status = 'quarantined'
@@ -756,6 +786,21 @@ export class MemoryWriter {
       await writeAudit(client, identity, { type: "memory.promoted", payload: { memory_item_id: itemId } });
       return true;
     });
+  }
+
+  /** Emnet denne personens rad har for (type, emne): egen rad vinner; eier en annen person emnet, brukes et personlig suffiks. */
+  private async ownSubject(client: pg.PoolClient, identity: IdentityContext, space: MemorySpace, type: MemoryType, requested: string): Promise<string> {
+    // Et personlig suffiks i forespørselen (fra et vist emne) regnes på nytt for DENNE personen.
+    const subject = requested.replace(/#person-[0-9a-f]{12}$/, "");
+    const personal = `${subject}#person-${createHash("sha256").update(identity.person_id).digest("hex").slice(0, 12)}`;
+    const rows = (await client.query<{ subject: string; owner_person_id: string }>(
+      "SELECT subject, owner_person_id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = ANY($4::text[])",
+      [identity.tenant_id, space, type, [subject, personal]]
+    )).rows;
+    const mine = (s: string): boolean => rows.some((r) => r.subject === s && r.owner_person_id === identity.person_id);
+    if (mine(subject)) return subject;
+    if (mine(personal)) return personal;
+    return rows.some((r) => r.subject === subject) ? personal : subject;
   }
 
   private async ensureSource(client: pg.PoolClient, tenantId: string, source: SourceRef): Promise<string> {

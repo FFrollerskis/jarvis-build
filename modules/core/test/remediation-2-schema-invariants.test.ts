@@ -168,6 +168,7 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
    */
   const RLS_EXEMPT: Record<string, string> = {
     capabilities: "global kapabilitetsregister (tool_id/action -> klasse), ingen tenant-data; jarvis_app har kun SELECT",
+    database_registration: "PLATFORM (migrasjon 317): klyngeidentitet og database-oid for basen slettingene er bekreftet re-anvendt i, ingen tenant-data; verken jarvis_app eller jarvis_definer har tilgang (kun eierrollen: migrate og gjenopprettingsverktøyet)",
     evolution_change_ledger: "globalt append-only endringsregister for selvendring (EV-0, D-408); hash-kjede + trigger, jarvis_app har kun SELECT/INSERT",
     github_rate_limit_state: "global state per GitHub-credential_ref (infrastruktur), ikke tenant-data",
     owner_control_state: "global eier-kontroll (kill switch/frys/tilbakekalling, D-164) - eierens egen autoritetstilstand, ikke tenant-data",

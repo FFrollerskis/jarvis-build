@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { MemorySpaceSchema, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { findErasureRequest, withTenantTransaction, writeAudit } from "@jarvis/core";
-import { ERASURE_CONTENT_REMOVAL_KEYS, ERASURE_PLAN_CHANGED, buildErasurePlanView, erasureRetainedFor, erasureScopeView, scopeSummary, type ErasurePlanView, type ErasureScope, type ErasureService } from "@jarvis/erasure";
+import { ERASURE_NON_DELETION_KEYS, ERASURE_PLAN_CHANGED, buildErasurePlanView, erasureScopeView, scopeSummary, type ErasurePlanView, type ErasureScope, type ErasureService } from "@jarvis/erasure";
 import type { MemoryExport, MemoryExportScope, MemoryJsonExporter } from "@jarvis/memory";
 
 /**
@@ -102,9 +102,9 @@ function toExportScope(input: MemoryDataScopeInput): MemoryExportScope | null {
   }
 }
 
-/** Antall SLETTEDE rader: innhold fjernet fra en rad som beholdes (`tasks_content`) telles ikke som en slettet rad. */
+/** Antall SLETTEDE rader: innhold fjernet fra en rad som beholdes, og andres minner som gjøres aktive igjen, telles ikke som slettede rader (`ERASURE_NON_DELETION_KEYS`). */
 const sumCounts = (counts: Readonly<Record<string, unknown>>): number =>
-  Object.entries(counts).reduce<number>((a, [table, n]) => a + (!ERASURE_CONTENT_REMOVAL_KEYS.has(table) && typeof n === "number" && Number.isFinite(n) ? n : 0), 0);
+  Object.entries(counts).reduce<number>((a, [table, n]) => a + (!ERASURE_NON_DELETION_KEYS.has(table) && typeof n === "number" && Number.isFinite(n) ? n : 0), 0);
 
 /** Innhold i kvitteringens `scope_summary` er det samme som scope-objektet: sammenlignes kanonisk (nøkler sortert) for å fange en gjenbrukt nøkkel med et annet omfang (gjelder ALLE statuser: fullført, feilet og ventende). */
 function sameScopeSummary(stored: unknown, scope: ErasureScope): boolean {
@@ -198,7 +198,10 @@ export class MemoryDataService {
       const existing = await withTenantTransaction(this.deps.pool, identity.tenant_id, (client) => findErasureRequest(client, identity.tenant_id, ledgerId));
       if (existing !== undefined && !sameScopeSummary(existing.scope_summary, scope)) return { ok: false, status: 409, error: "idempotency_key_scope_mismatch" };
       if (existing?.status === "completed") {
-        return { ok: true, data: { status: "completed", idempotency_key: params.idempotencyKey, idempotent_replay: true, scope: erasureScopeView(scope), record_counts: existing.record_counts, rows_deleted: sumCounts(existing.record_counts), retained: erasureRetainedFor(scope.type), plan_digest: null, note_no: "Slettingen var allerede utført med denne nøkkelen; kvitteringen er returnert uten ny sletting." } };
+        // Kvitteringen viser det som ble lagret da slettingen ble utført (katalogen kan være endret siden). Eldre kvitteringer har ikke listen lagret, og den gjettes ikke fram.
+        const stored = Array.isArray(existing.retained) ? (existing.retained as ErasurePlanView["retained"]) : null;
+        const note = stored === null ? " Listen over det som ble beholdt ble ikke lagret den gangen og vises ikke." : "";
+        return { ok: true, data: { status: "completed", idempotency_key: params.idempotencyKey, idempotent_replay: true, scope: erasureScopeView(scope), record_counts: existing.record_counts, rows_deleted: sumCounts(existing.record_counts), retained: stored ?? [], plan_digest: null, note_no: `Slettingen var allerede utført med denne nøkkelen; kvitteringen er returnert uten ny sletting.${note}` } };
       }
       // 2) FERSK plan + typet bekreftelse. Bundet er omfang + antall per tabell + katalogversjon (digesten), og selve slettingen avbrytes hvis de eksakte slette-antallene avviker fra dem (`expectedCounts`, steg 4). IKKE bundet: hvilke rader (PARTIAL).
       const { view: plan, counts } = await this.currentPlanWithCounts(scope);

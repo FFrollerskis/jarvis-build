@@ -23,11 +23,14 @@
     "changed_at": "2026-12-26T16:56:55.479Z"
   },
   "code_paths": [
+    "modules/core/src/db/database-registration.ts",
+    "modules/core/src/services/erasure-fence.ts",
     "modules/core/src/services/erasure-ledger.ts",
     "modules/erasure"
   ],
   "state_store": {
     "tables": [
+      "database_registration",
       "erasure_fingerprints",
       "erasure_requests"
     ],
@@ -35,7 +38,8 @@
     "runtime_tables": [],
     "migrations": [
       "018_erasure.sql",
-      "062_memory_erasure_bypass.sql"
+      "062_memory_erasure_bypass.sql",
+      "317_erasure_receipt_and_database_registration.sql"
     ],
     "services": [],
     "files": []

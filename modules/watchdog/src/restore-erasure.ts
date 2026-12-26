@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
-import { computeErasureFingerprint, writeAudit } from "@jarvis/core";
-import { ERASURE_CONTENT_REMOVAL_KEYS, ErasureScopeSchema, reapplyErasureScope, type ErasureScope } from "@jarvis/erasure";
+import { computeErasureFingerprint, hasRegistrationTable, registerDatabase, writeAudit } from "@jarvis/core";
+import { ERASURE_NON_DELETION_KEYS, ErasureScopeSchema, reapplyErasureScope, type ErasureScope } from "@jarvis/erasure";
 
 /**
  * Gjenanvendelse av slettinger etter en gjenoppretting (docs/DATA_ERASURE.md §8). En sikkerhetskopi tatt FØR en sletting inneholder fortsatt innholdet: etter lasting utføres derfor alle FULLFØRTE slettinger i den nyeste
@@ -32,6 +32,7 @@ interface LedgerRequest {
   scope_summary: unknown;
   status: string;
   record_counts: unknown;
+  retained?: unknown;
   actor_person_id: string | null;
   actor_device_id: string | null;
   started_at: string;
@@ -53,7 +54,8 @@ export interface ErasureReapplyReport {
   knowledge_documents_removed: number;
 }
 
-const REQUEST_SQL = `SELECT request_id, tenant_id, scope_type, scope_summary, status, record_counts, actor_person_id, actor_device_id, started_at::text AS started_at, completed_at::text AS completed_at
+// `to_jsonb(...)->'retained'`: en journal fra før kolonnen fantes (317) gir NULL i stedet for en feil.
+const REQUEST_SQL = `SELECT request_id, tenant_id, scope_type, scope_summary, status, record_counts, to_jsonb(erasure_requests)->'retained' AS retained, actor_person_id, actor_device_id, started_at::text AS started_at, completed_at::text AS completed_at
   FROM erasure_requests WHERE status = 'completed' ORDER BY erasure_requests.completed_at, request_id`;
 
 async function ledgerFromDatabase(pool: pg.Pool): Promise<ErasureLedger> {
@@ -108,11 +110,11 @@ function scopeOf(request: LedgerRequest): ErasureScope {
 async function copyLedger(client: pg.PoolClient, requests: readonly LedgerRequest[], fingerprints: readonly LedgerFingerprint[]): Promise<void> {
   for (const r of requests) {
     await client.query(
-      `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, record_counts, actor_person_id, actor_device_id, started_at, completed_at)
-       VALUES ($1, $2, $3, $4, 'completed', $5, $6, $7, $8, $9)
-       ON CONFLICT (request_id) DO UPDATE SET status = 'completed', record_counts = EXCLUDED.record_counts, error = NULL, completed_at = EXCLUDED.completed_at
+      `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, record_counts, retained, actor_person_id, actor_device_id, started_at, completed_at)
+       VALUES ($1, $2, $3, $4, 'completed', $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (request_id) DO UPDATE SET status = 'completed', record_counts = EXCLUDED.record_counts, retained = EXCLUDED.retained, error = NULL, completed_at = EXCLUDED.completed_at
          WHERE erasure_requests.status <> 'completed'`,
-      [r.request_id, r.tenant_id, r.scope_type, JSON.stringify(r.scope_summary), JSON.stringify(r.record_counts ?? {}), r.actor_person_id, r.actor_device_id, r.started_at, r.completed_at]
+      [r.request_id, r.tenant_id, r.scope_type, JSON.stringify(r.scope_summary), JSON.stringify(r.record_counts ?? {}), r.retained == null ? null : JSON.stringify(r.retained), r.actor_person_id, r.actor_device_id, r.started_at, r.completed_at]
     );
   }
   for (const f of fingerprints) {
@@ -156,7 +158,7 @@ export async function applyErasureLedger(client: pg.PoolClient, ledger: ErasureL
     const counts = await reapplyErasureScope(client, scopes[index]!);
     const entry = perTenant.get(request.tenant_id) ?? { erasures: 0, rows: 0, requestIds: [] };
     entry.erasures += 1;
-    entry.rows += Object.entries(counts).reduce((sum, [table, n]) => (ERASURE_CONTENT_REMOVAL_KEYS.has(table) ? sum : sum + n), 0);
+    entry.rows += Object.entries(counts).reduce((sum, [table, n]) => (ERASURE_NON_DELETION_KEYS.has(table) ? sum : sum + n), 0);
     entry.requestIds.push(request.request_id);
     perTenant.set(request.tenant_id, entry);
   }
@@ -184,15 +186,77 @@ export async function applyErasureLedger(client: pg.PoolClient, ledger: ErasureL
   return { ledger: ledger.kind, erasures_reapplied: pending.length, rows_removed: rowsRemoved, knowledge_documents_removed: knowledge.removed };
 }
 
-/** For en database som er gjenopprettet utenfor `BackupService` (fra en databasedump): samme gjenanvendelse i en egen transaksjon. Kaster (og endrer ingenting) hvis noe feiler. */
-export async function reapplyErasuresToRestoredDatabase(targetPool: pg.Pool, source: ErasureLedgerSource | undefined): Promise<ErasureReapplyReport> {
+/** Nyeste tidspunkt i journalen og i den gjenopprettede basen (rå tekst fra revisjonsloggen), til utskrift. */
+export interface LedgerFreshness {
+  ledger_newest_at: string | null;
+  target_newest_at: string | null;
+}
+
+/** Journalkilden kan ikke vise at den er nyere enn basen. Meldingen er en fast kode; tidspunktene følger med. */
+export class RestoreLedgerCheckError extends Error {
+  constructor(code: string, readonly freshness: LedgerFreshness) {
+    super(code);
+    this.name = "RestoreLedgerCheckError";
+  }
+}
+
+interface AuditRow {
+  audit_id: string;
+  tenant_id: string;
+  type: string;
+  at: string;
+  process?: string | null;
+}
+
+/** Radene gjenopprettingen selv eller migreringen skriver teller ikke: de finnes ikke i noen annen journal. */
+const OWN_ROW_TYPE = "security.restore_erasures_reapplied";
+const NOT_OWN_ROWS = `type <> '${OWN_ROW_TYPE}' AND (process IS NULL OR process NOT LIKE 'migrate%')`;
+const NEWEST_AUDIT_SQL = `SELECT audit_id::text AS audit_id, tenant_id, type, at::text AS at FROM audit_events WHERE ${NOT_OWN_ROWS} ORDER BY audit_events.audit_id DESC LIMIT 1`;
+
+/**
+ * Journalen må være den gjenopprettede basens egen historie OG gå forbi den: kilden må inneholde basens nyeste revisjonsrad (samme id, tenant, type og tidspunkt) og ha minst én nyere. Ellers er den en tom, fremmed, eldre eller den samme
+ * journalen, og slettinger gjort etter sikkerhetskopien ville kommet tilbake uten at noen fikk vite det.
+ */
+async function assertLedgerCoversTarget(target: pg.PoolClient, source: ErasureLedgerSource): Promise<LedgerFreshness> {
+  const newestInTarget = (await target.query<AuditRow>(NEWEST_AUDIT_SQL)).rows[0];
+  const freshness: LedgerFreshness = { ledger_newest_at: null, target_newest_at: newestInTarget?.at ?? null };
+  if (source.kind === "none") return freshness;
+  let newestInSource: AuditRow | undefined;
+  let contains: (row: AuditRow) => Promise<boolean>;
+  if (source.kind === "database") {
+    newestInSource = (await source.pool.query<AuditRow>(NEWEST_AUDIT_SQL)).rows[0];
+    contains = async (row) =>
+      ((await source.pool.query("SELECT 1 FROM audit_events WHERE audit_id = $1 AND tenant_id = $2 AND type = $3 AND at = $4::timestamptz", [row.audit_id, row.tenant_id, row.type, row.at])).rowCount ?? 0) > 0;
+  } else {
+    const rows = (await ledgerFile<AuditRow>(source.dir, "audit_events")).filter((r) => r.type !== OWN_ROW_TYPE && !String(r.process ?? "").startsWith("migrate"));
+    for (const r of rows) if (newestInSource === undefined || BigInt(r.audit_id) > BigInt(newestInSource.audit_id)) newestInSource = r;
+    contains = async (row) => {
+      const same = rows.find((r) => String(r.audit_id) === row.audit_id && r.tenant_id === row.tenant_id && r.type === row.type);
+      return same !== undefined && (await target.query<{ same: boolean }>("SELECT $1::timestamptz = $2::timestamptz AS same", [same.at, row.at])).rows[0]!.same;
+    };
+  }
+  freshness.ledger_newest_at = newestInSource?.at ?? null;
+  if (newestInTarget === undefined) throw new RestoreLedgerCheckError("restore_target_has_no_audit_rows", freshness);
+  if (!(await contains(newestInTarget))) throw new RestoreLedgerCheckError("restore_erasure_ledger_missing_newest_row", freshness);
+  if (newestInSource === undefined || BigInt(newestInSource.audit_id) <= BigInt(newestInTarget.audit_id)) throw new RestoreLedgerCheckError("restore_erasure_ledger_not_newer", freshness);
+  return freshness;
+}
+
+/**
+ * For en database som er gjenopprettet utenfor `BackupService` (fra en databasedump): samme gjenanvendelse i en egen transaksjon, og basen registreres i SAMME transaksjon (`migrate` nekter ellers, se `database-registration.ts`). Kaster (og
+ * endrer ingenting) hvis noe feiler, herunder at journalkilden ikke kan vise at den er nyere enn basen (`assertLedgerCoversTarget`).
+ */
+export async function reapplyErasuresToRestoredDatabase(targetPool: pg.Pool, source: ErasureLedgerSource | undefined): Promise<ErasureReapplyReport & LedgerFreshness> {
   const ledger = await readErasureLedger(source);
   const client = await targetPool.connect();
   try {
     await client.query("BEGIN");
+    if (!(await hasRegistrationTable(client))) throw new Error("restore_target_not_migrated");
+    const freshness = await assertLedgerCoversTarget(client, source!);
     const report = await applyErasureLedger(client, ledger);
+    await registerDatabase(client);
     await client.query("COMMIT");
-    return report;
+    return { ...report, ...freshness };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;

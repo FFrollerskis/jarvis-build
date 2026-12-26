@@ -76,7 +76,7 @@ describe("erasurePlanDigest: hva digesten faktisk binder (omregnet uavhengig)", 
 
   it("er festet til en gullverdi: endres kontrakts- eller katalogversjonen (eller formatet), må denne endres BEVISST - da er en tidligere sett plan ugyldig", () => {
     expect(ERASURE_PLAN_CONTRACT_VERSION).toBe(1);
-    expect(ERASURE_CATALOGUE_VERSION).toBe(2);
-    expect(erasurePlanDigest(scope, affected)).toBe("d2e0a4edf2b75a32e3064f93bfc451b42a98d6544f72620e49c947b98271f6d2");
+    expect(ERASURE_CATALOGUE_VERSION).toBe(3);
+    expect(erasurePlanDigest(scope, affected)).toBe("0a044de089553c3f5633d7ec5d37b439e02f23c1f08316c62bac21a33b4ff7fa");
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { EventWriter, withTenantTransaction } from "@jarvis/core";
+import { EventWriter, insertTaskArtifact, withTenantTransaction } from "@jarvis/core";
 import type { DataSensitivity, JsonValue, ModelPurpose } from "@jarvis/contracts";
 import { ModelGateway, type CompleteInput } from "./model-gateway.ts";
 import { extractJson } from "./council.ts";
@@ -364,11 +364,9 @@ export class AiCollaboration {
   private async persistArtifact(input: CollaborationInput, collaborationId: string, result: CollaborationResult): Promise<void> {
     if (!this.pool || !input.task_id) return;
     try {
+      const taskId = input.task_id;
       await withTenantTransaction(this.pool, input.tenant_id, (client) =>
-        client.query(
-          `INSERT INTO artifacts (artifact_id, task_id, tenant_id, kind, name, content) VALUES ($1, $2, $3, 'collaboration_result', $4, $5)`,
-          [collaborationId, input.task_id, input.tenant_id, `Samarbeid: ${collaborationId}`, JSON.stringify(result)]
-        )
+        insertTaskArtifact(client, { artifactId: collaborationId, taskId, tenantId: input.tenant_id, kind: "collaboration_result", name: `Samarbeid: ${collaborationId}`, content: JSON.stringify(result) })
       );
     } catch {
       // Samme som over.

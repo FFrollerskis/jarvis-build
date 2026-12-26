@@ -10,10 +10,12 @@ import {
   fillMissingErasureActor,
   findErasureRequest,
   insertPendingErasureRequest,
+  lockErasureFenceForErasure,
   recordErasureFingerprints
 } from "@jarvis/core";
 import { type ErasureScope, scopeSummary } from "./scope.ts";
 import { planScope } from "./plan.ts";
+import { erasureRetainedFor } from "./memory-data-plan.ts";
 import { setErasureInProgress, setTenantOnlyContext } from "./context.ts";
 
 export interface ErasurePreview {
@@ -152,6 +154,8 @@ export class ErasureService {
         await client.query("ROLLBACK");
         return { request_id: requestId, status: "failed", record_counts: {}, idempotent_replay: false, error: `policy_denied:${decision.reason}` };
       }
+      // Vent til skrivinger som allerede pågår er ferdige, og hold nye tilbake til slettingen er ferdig (se `erasure-fence.ts`). Tas FØR noe skrives i denne transaksjonen.
+      await lockErasureFenceForErasure(client, scope.tenant_id);
 
       if (!existing) {
         await insertPendingErasureRequest(client, requestId, scope.tenant_id, scope.type, scopeSummary(scope), {
@@ -184,7 +188,7 @@ export class ErasureService {
           externalId: k.external_id
         }))
       );
-      await completeErasureRequest(client, requestId, plan.recordCounts);
+      await completeErasureRequest(client, requestId, plan.recordCounts, erasureRetainedFor(scope.type));
       await client.query("COMMIT");
       return { request_id: requestId, status: "completed", record_counts: plan.recordCounts, idempotent_replay: false };
     } catch (err) {

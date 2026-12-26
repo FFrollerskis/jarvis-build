@@ -70,7 +70,17 @@ describe("buildErasurePlanView: kontrakt og klassifisering", () => {
   it("bærer kun tabellnavn, antall og fast tekst - ingen innhold, ingen identitet utover omfanget", () => {
     const text = JSON.stringify(plan);
     expect(text).not.toMatch(/Eieren liker/);
-    expect(Object.keys(plan).sort()).toEqual(["blockers", "catalogue_version", "checked_empty", "contract_version", "deleted", "derived_note_no", "explanation_no", "kind", "plan_digest", "retained", "scope", "totals", "writes"]);
+    expect(Object.keys(plan).sort()).toEqual(["blockers", "catalogue_version", "checked_empty", "contract_version", "deleted", "derived_note_no", "explanation_no", "kind", "plan_digest", "restored", "retained", "scope", "totals", "writes"]);
+  });
+
+  it("andres data som gjøres aktive igjen vises for seg: ikke som slettet, ikke i summene og ikke som «sjekket tom»; digesten dekker dem", () => {
+    const view = buildErasurePlanView(PERSON, { affected: { memory_items: 2, memory_items_reactivated: 3, messages: 0 }, blockers: [] });
+    expect(view.restored).toEqual([{ table: "memory_items_reactivated", count: 3 }]);
+    expect(view.deleted.map((d) => d.table)).toEqual(["memory_items"]);
+    expect(view.totals).toEqual({ tables_with_rows: 1, content_rows: 2, derived_rows: 0 });
+    expect(view.checked_empty).toEqual(["messages"]);
+    expect(view.plan_digest).not.toBe(buildErasurePlanView(PERSON, { affected: { memory_items: 2, messages: 0 }, blockers: [] }).plan_digest);
+    expect(buildErasurePlanView(PERSON, { affected: { memory_items_reactivated: 0 }, blockers: [] })).toMatchObject({ restored: [], deleted: [], checked_empty: [] });
   });
 });
 

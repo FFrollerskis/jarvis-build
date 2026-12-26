@@ -9,6 +9,8 @@ export interface PersonDerived {
   entityIds: string[];
   sourceIds: string[];
   observationIds: string[];
+  /** Andres minner som gjøres aktive igjen fordi sammendraget som bar dem slettes (se `collectPersonDerived`). */
+  reactivateItemIds: string[];
 }
 
 /**
@@ -18,6 +20,8 @@ export interface PersonDerived {
  *  - Kilder: samtale- og forslagskildene i disse øktene og kildene personens egne minner bruker, UNNTATT kilder en annen persons minne også bygger på (beslutninger og forpliktelser følger kilden).
  *  - Entiteter: alle i tenanten som INGEN annen persons minne er koblet til (også foreldreløse rester); en entitet andre bruker står.
  *  - Sammendrag: bygger på minst ett av personens minner (også om det bygger på andres), på et minne som ikke finnes lenger, eller har innhold uten kilde.
+ *  - Reaktivering: et dagssammendrag erstatter minnene det bygger på (de ugyldiggjøres). Slettes sammendraget, ville andres minner i det gå tapt: de gjøres derfor aktive igjen, KUN når det SISTE ugyldiggjøringssporet deres er nettopp
+ *    konsolideringen (`consolidated_into_daily_summary`), aldri når eieren har glemt eller avvist minnet senere. Et nytt sveip kan konsolidere dem på nytt, uten personens innhold.
  */
 export async function collectPersonDerived(client: pg.PoolClient, tenantId: string, personId: string, groups: readonly string[][]): Promise<PersonDerived> {
   const column = async (sql: string, values: unknown[]): Promise<string[]> => (await client.query<{ id: string }>(sql, values)).rows.map((row) => row.id);
@@ -55,6 +59,7 @@ export async function collectPersonDerived(client: pg.PoolClient, tenantId: stri
   const sharedEntities = new Set<string>();
   const sharedSources = new Set<string>();
   const summaries = new Set<string>();
+  const reactivate = new Set<string>();
   for (const group of groups) {
     await setSpaceContext(client, tenantId, group);
     for (const id of await column("SELECT entity_id AS id FROM entities WHERE tenant_id = $1", [tenantId])) entities.add(id);
@@ -63,14 +68,30 @@ export async function collectPersonDerived(client: pg.PoolClient, tenantId: stri
       [tenantId, personId]
     )) sharedEntities.add(id);
     for (const id of await column("SELECT DISTINCT source_id AS id FROM memory_items WHERE tenant_id = $1 AND owner_person_id <> $2 AND source_id = ANY($3::text[])", [tenantId, personId, candidateSources])) sharedSources.add(id);
-    for (const id of await column(
+    const groupSummaries = await column(
       `SELECT s.summary_id AS id FROM summaries s
         WHERE s.tenant_id = $1
           AND (s.evidence_item_ids && $2::text[]
                OR EXISTS (SELECT 1 FROM unnest(s.evidence_item_ids) AS u(item) WHERE NOT EXISTS (SELECT 1 FROM memory_items m WHERE m.tenant_id = s.tenant_id AND m.memory_item_id = u.item))
                OR (cardinality(s.evidence_item_ids) = 0 AND s.content NOT LIKE 'Ingen nye minner %'))`,
       [tenantId, itemIds]
-    )) summaries.add(id);
+    );
+    for (const id of groupSummaries) summaries.add(id);
+    // Én gjennomlesning av revisjonssporet for kandidatene (siste ugyldiggjøring per minne), ikke ett oppslag per minne.
+    for (const id of await column(
+      `WITH candidates AS (
+         SELECT m.memory_item_id FROM memory_items m
+          WHERE m.tenant_id = $1 AND m.owner_person_id IS DISTINCT FROM $2 AND m.status = 'invalidated'
+            AND EXISTS (SELECT 1 FROM summaries s WHERE s.tenant_id = $1 AND s.summary_id = ANY($3::text[]) AND m.memory_item_id = ANY(s.evidence_item_ids))
+       ), last_invalidation AS (
+         SELECT DISTINCT ON (a.payload->>'memory_item_id') a.payload->>'memory_item_id' AS item_id, a.payload->>'reason' AS reason
+           FROM audit_events a
+          WHERE a.tenant_id = $1 AND a.type = 'memory.invalidate' AND a.payload->>'memory_item_id' IN (SELECT memory_item_id FROM candidates)
+          ORDER BY a.payload->>'memory_item_id', a.audit_id DESC
+       )
+       SELECT item_id AS id FROM last_invalidation WHERE reason = 'consolidated_into_daily_summary'`,
+      [tenantId, personId, groupSummaries]
+    )) reactivate.add(id);
   }
   return {
     itemIds,
@@ -78,6 +99,7 @@ export async function collectPersonDerived(client: pg.PoolClient, tenantId: stri
     summaryIds: [...summaries],
     entityIds: [...entities].filter((id) => !sharedEntities.has(id)),
     sourceIds: candidateSources.filter((id) => !sharedSources.has(id)),
-    observationIds: [...observations]
+    observationIds: [...observations],
+    reactivateItemIds: [...reactivate]
   };
 }

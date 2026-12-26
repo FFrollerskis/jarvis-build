@@ -259,10 +259,10 @@ describe("B: dokumentet følger koden", () => {
 
   it("det person-omfanget beholder er nøyaktig katalogoppføringene i slettplanen, og minnelagene står som slettet", () => {
     const personOnly = ERASURE_RETAINED.filter((r) => r.scopes !== undefined && r.scopes.length === 1 && r.scopes[0] === "person");
-    expect(personOnly.map((r) => r.id).sort()).toEqual(["person_scope_knowledge", "person_scope_shared_data", "person_scope_tasks", "person_scope_unlinked"]);
+    expect(personOnly.map((r) => r.id).sort()).toEqual(["person_scope_business_governance", "person_scope_knowledge", "person_scope_shared_data", "person_scope_tasks", "person_scope_unlinked"]);
     const para = section(/^## Person-omfanget i sletting/m);
     for (const entry of personOnly) expect(para, entry.id).toContain(`\`${entry.id}\``);
-    for (const t of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "entities", "relations", "decisions", "commitments", "deadlines", "tasks_content"]) expect(para, t).toContain(`\`${t}\``);
+    for (const t of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "entities", "relations", "decisions", "commitments", "deadlines", "tasks_content", "confirmations_content", "self_modification_requests_content", "memory_items_reactivated", "decision_log"]) expect(para, t).toContain(`\`${t}\``);
     const retainedTables = new Set(ERASURE_RETAINED.filter((r) => r.scopes === undefined || r.scopes.includes("person")).flatMap((r) => r.tables));
     for (const t of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "messages", "sessions"]) expect(retainedTables.has(t), t).toBe(false);
   });
