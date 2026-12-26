@@ -23,7 +23,7 @@ import { DISK_PROBE_EVERY_MS, DISK_PROBE_TIMEOUT_MS, WORKER_REGISTRY_ENV, WORKER
  * WP-H3: dokumentvakt for `docs/runbooks/WPH3_MEMORY_CENTER.md`. Runbooken er en del av leveransen (flagg AV -> PÅ, rollback, NAS-trinn, ærlig NOT VERIFIED/DEFERRED/PARTIAL, flyttestens innhold) og skal ikke råtne uten at noe feiler:
  *  A. STRUKTUR OG ÆRLIGHET: seksjonene i fast rekkefølge, statusordene (WIRED/DORMANT/NOT VERIFIED/DEFERRED/PARTIAL/BUILT_UNWIRED), «VERIFIED» kun i nektende sammenhenger, ingen plassholdere, og ingen e-poster/telefon/verter/personnavn/hemmeligheter (offentlig repo).
  *  B. DOKUMENTET FØLGER KODEN: hver sti den nevner finnes; flaggene er kodens konstanter (og står i riktige tjenester); revisjonstyper, rute, verktøy-id, svarkoder, eksportkontrakt, tak, tersklene og fristene er KODENS tall (en endret verdi i koden uten dokumentasjon feller testen);
- *     eksportseksjonene er de kodens eksportør leser; det kjente person-omfanget-gapet er nøyaktig katalogoppføringen i slettplanen.
+ *     eksportseksjonene er de kodens eksportør leser; det person-omfanget beholder er nøyaktig katalogoppføringene i slettplanen.
  *  C. FLYTTESTEN: hver flyt F0-F9 i runbooken finnes i `wph3-flow-composition.test.ts`, og antall tester runbooken oppgir er testfilens antall.
  *  D. NAS-STEGENE er nummerert uten hull og begrenser eksport/sletting til en TEST-tenant med syntetiske data.
  */
@@ -74,7 +74,7 @@ describe("A: struktur og ærlighet", () => {
     const headings = [...doc.matchAll(/^## (.+)$/gm)].map((m) => m[1] as string);
     const expected = [
       /^Funn fra H2-gjennomgangen/, /^Flagg og miljøvariabler/, /^Worker-register \(migrasjon 300\)/, /^Minne-eksport og sletting \(JARVIS-060\): `POST \/owner\/memory-data`$/,
-      /^Funn: person-omfanget dekker ikke alle minnetabeller/, /^Flyttest \(hele sammensetningen/, /^Rulle tilbake$/, /^NAS-verifisering \(NOT VERIFIED/, /^Det som IKKE er koblet/
+      /^Person-omfanget i sletting: hva som slettes og hva som beholdes$/, /^Flyttest \(hele sammensetningen/, /^Rulle tilbake$/, /^NAS-verifisering \(NOT VERIFIED/, /^Det som IKKE er koblet/
     ];
     expect(headings, headings.join(" | ")).toHaveLength(expected.length);
     expected.forEach((re, i) => expect(headings[i], `seksjon ${i + 1}`).toMatch(re));
@@ -257,16 +257,14 @@ describe("B: dokumentet følger koden", () => {
     }
   });
 
-  it("det kjente person-omfanget-gapet er nøyaktig katalogoppføringen i slettplanen (ni tabeller)", () => {
-    const entry = ERASURE_RETAINED.find((r) => r.id === "person_scope_memory_gaps");
-    expect(entry, "katalogoppføringen mangler").toBeDefined();
-    const tables = [...(entry?.tables ?? [])].sort();
-    expect(tables).toEqual(["commitments", "deadlines", "decisions", "entities", "memory_episodes", "memory_profiles", "memory_vectors", "relations", "summaries"]);
-    const para = section(/^## Funn: person-omfanget dekker ikke alle minnetabeller/m);
-    for (const t of tables) expect(para, t).toContain(`\`${t}\``);
-    expect(para).toContain("`person_scope_memory_gaps`");
-    expect(doc).toContain("dekker ikke ni minnetabeller");
-    expect(entry?.scopes).toEqual(["person"]);
+  it("det person-omfanget beholder er nøyaktig katalogoppføringene i slettplanen, og minnelagene står som slettet", () => {
+    const personOnly = ERASURE_RETAINED.filter((r) => r.scopes !== undefined && r.scopes.length === 1 && r.scopes[0] === "person");
+    expect(personOnly.map((r) => r.id).sort()).toEqual(["person_scope_knowledge", "person_scope_shared_data", "person_scope_tasks", "person_scope_unlinked"]);
+    const para = section(/^## Person-omfanget i sletting/m);
+    for (const entry of personOnly) expect(para, entry.id).toContain(`\`${entry.id}\``);
+    for (const t of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "entities", "relations", "decisions", "commitments", "deadlines", "tasks_content"]) expect(para, t).toContain(`\`${t}\``);
+    const retainedTables = new Set(ERASURE_RETAINED.filter((r) => r.scopes === undefined || r.scopes.includes("person")).flatMap((r) => r.tables));
+    for (const t of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "messages", "sessions"]) expect(retainedTables.has(t), t).toBe(false);
   });
 
   it("N4-takene (DPIA-rader, dokumenter per rad, samtidige lesinger) og N6-avkortingen er kodens tall", () => {

@@ -155,7 +155,8 @@ async function planVsExec(label: string, w: MemoryWorld, scope: MemoryDataScopeI
   const hidden = Object.keys(lost).filter((t) => planned[t] === undefined);
   const mismatch = Object.keys(planned).filter((t) => (lost[t] ?? 0) !== planned[t]).map((t) => ({ table: t, planned: planned[t] as number, lost: lost[t] ?? 0 }));
   const retainedNamed = new Set(plan.retained.flatMap((x) => x.tables));
-  const retainedChanged = [...retainedNamed].filter((t) => before[t] !== undefined && (after[t] ?? 0) < (before[t] as number));
+  // en tabell kan stå BÅDE i planen og i det som beholdes (delvis beholdt, f.eks. entiteter andres minner bruker): da er tapet dekket av `mismatch` (planlagt == tapt); tabeller som KUN beholdes, mister ingenting
+  const retainedChanged = [...retainedNamed].filter((t) => planned[t] === undefined && before[t] !== undefined && (after[t] ?? 0) < (before[t] as number));
   const counts: Record<string, number> = res.ok ? res.data.record_counts : {};
   const receiptVsLost = [...new Set([...Object.keys(counts), ...Object.keys(lost)])].filter((t) => (counts[t] ?? 0) !== (lost[t] ?? 0)).map((t) => ({ table: t, receipt: counts[t] ?? 0, lost: lost[t] ?? 0 }));
   const receiptNonZero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));

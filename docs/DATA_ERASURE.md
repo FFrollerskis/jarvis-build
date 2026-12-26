@@ -71,8 +71,10 @@ brukerinnhold (f.eks. en jobbs mål-tekst, eller et verktøykalls faktiske param
 disse har en stabil, strukturert kobling til et konkret `memory_item`/`knowledge_document`/`session_id`
 som denne foundation-versjonen kan bruke til å målrettet slette KUN det relevante innholdet uten å
 risikere å slette urelatert operasjonell historikk. **Ikke dekket av hard-delete i v1** — reelt residual
-gap, dokumentert eksplisitt fremfor skjult. Eneste unntak: full `tenant`-skopet purge sletter
-`artifacts` (som HAR en direkte `tenant_id`-kolonne og et rendyrket `content`-felt, se §3).
+gap, dokumentert eksplisitt fremfor skjult. Unntak: `person`-scope tømmer innholdet i oppgavene personen
+eier (mål, kontrakt, resultat, sjekkpunkt, feiltekst; raden står) og sletter deres `artifacts`, og full
+`tenant`-skopet purge sletter `artifacts` (som HAR en direkte `tenant_id`-kolonne og et rendyrket
+`content`-felt, se §3).
 
 ### D. SECURITY/AUDIT (append-only — strukturelt BLOKKERT for hard-delete i v1)
 
@@ -123,8 +125,10 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
 | `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet |
 | `conversation` | `messages` + `sessions`-raden for én session |
-| `person` | `memory_items` eid av personen (alle spaces) + alle personens conversations (sessions+messages) + personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
+| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
+
+**Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
 
 **Kjent gap:** `knowledge_documents` har ingen person-/subject-kolonne i dagens skjema — `person`-scope
 kan derfor IKKE målrettet slette en gitt persons knowledge-dokumenter (kun kilde-/dokument-/space-nivå).
@@ -265,7 +269,7 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 ## 10. Kjent begrensning / videre arbeid
 
 - `events`/`audit_events`-payload: strukturelt blokkert (append-only trigger), se §2/§10.
-- `tasks`/`tool_executions`-innhold: ikke pålitelig adresserbart, se §2 residual-notat.
+- `tasks`-innhold tømmes av `person`-omfanget (via eieren av oppgaven); `tenant`-omfanget og `tool_executions` tømmes ikke, se §2 residual-notat.
 - Langfuse/lokal trace-fil: ingen purge-integrasjon bygget.
 - `person`-scope dekker ikke knowledge-dokumenter (mangler person-kolonne i skjema).
 - Full juridisk GDPR-vurdering (dataminimering, lovlig grunnlag, DPIA utover dette tekniske notatet) er

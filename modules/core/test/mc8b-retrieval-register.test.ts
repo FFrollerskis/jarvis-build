@@ -23,7 +23,8 @@ const PINNED = {
   // 151 etter flettingen av WP-EV11: to nye lesinger som ikke er retrieval: `readGrowthSources` (innlesing til den nattlige føringen inn i utfallslageret, kun strukturelle kolonner) og `outcomeLedgerDecisionIdsOfPerson` (id-liste i slettplanen).
   // 154 etter WP-UA2a: tre nye interne lesinger i synk-stien (tilstandsrader: `PgKnowledgeSyncStateStore.selectState`; versjonskartet: `KnowledgeSyncService.loadKnownVersions`; verifisering av et uendret-svar: `KnowledgeSyncService.loadStoredForAnswer`).
   // 155 etter WP-SECFIX16: `MessageStore.markTurnRestricted` (skrivesti som `markRestricted`: merker et flagg etter oppslag, returnerer ingen rad).
-  allowlistSymbolCeiling: 155,
+  // 158 etter WP-SECFIX23: sletting på person-omfang (planPersonDerivedInContext, redactTasksOfPerson, collectPersonDerived): id-mengder og tellinger til slettplanleggeren, aldri innhold til en kaller.
+  allowlistSymbolCeiling: 158,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

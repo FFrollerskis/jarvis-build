@@ -214,7 +214,6 @@ const BASELINE_REASON: Record<string, string> = {
   // av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning; de er tomme til en prosess startes med JARVIS_WORKER_REGISTRY=on (DORMANT).
   worker_measurements: "OPERATIONAL",
   worker_registry: "OPERATIONAL",
-  tasks: "OPERATIONAL",
 };
 
 describe("B: dekningsvakt", () => {

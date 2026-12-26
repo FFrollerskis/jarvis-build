@@ -1,6 +1,7 @@
 import type pg from "pg";
 import type { ErasureScope } from "./scope.ts";
 import { ledgerOnlySpaces, partitionSpaces, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
+import { collectPersonDerived, type PersonDerived } from "./person-derived.ts";
 
 export interface KnowledgeIdentity {
   source_type: string;
@@ -668,9 +669,56 @@ async function planOutcomeLedgerOfPerson(client: pg.PoolClient, mode: Mode, resu
   add(result, "outcome_ledger_experiments", await run(client, mode, "outcome_ledger_experiments", "tenant_id = $1 AND actor_person_id = $2", [tenantId, personId]));
 }
 
+/** Markøren en jobbrad får i stedet for målet når personen den tilhører er slettet (raden beholdes for FK og sporbarhet, innholdet er borte). */
+const REDACTED_TASK_GOAL = "[slettet]";
+
+/**
+ * Personens avledede minnedata i ÉN romgruppe. MÅ kjøres FØR minneradene slettes: vektorer og profiler avgjøres også av om raden de peker på finnes (rester etter tidligere slettinger),
+ * så et ferskt oppslag etter at personens rader er borte ville talt annerledes enn forhåndsvisningen.
+ */
+async function planPersonDerivedInContext(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, derived: PersonDerived): Promise<void> {
+  const missing = (kindTable: string, idColumn: string): string => `NOT EXISTS (SELECT 1 FROM ${kindTable} t WHERE t.tenant_id = memory_vectors.tenant_id AND t.${idColumn} = memory_vectors.ref_id)`;
+  const vectors = `tenant_id = $1 AND ((ref_kind = 'item' AND (ref_id = ANY($2::text[]) OR ${missing("memory_items", "memory_item_id")}))
+        OR (ref_kind = 'episode' AND (ref_id = ANY($3::text[]) OR ${missing("memory_episodes", "episode_id")}))
+        OR (ref_kind = 'summary' AND (ref_id = ANY($4::text[]) OR ${missing("summaries", "summary_id")}))
+        OR (ref_kind = 'vision_event' AND (ref_id = ANY($5::text[]) OR ${missing("vision_event_observations", "observation_id")})))`;
+  const profiles = `tenant_id = $1 AND (source_item_ids && $2::text[] OR cardinality(source_item_ids) = 0
+        OR EXISTS (SELECT 1 FROM unnest(source_item_ids) AS u(item) WHERE NOT EXISTS (SELECT 1 FROM memory_items m WHERE m.tenant_id = memory_profiles.tenant_id AND m.memory_item_id = u.item)))`;
+  add(result, "memory_vectors", await run(client, mode, "memory_vectors", vectors, [tenantId, derived.itemIds, derived.episodeIds, derived.summaryIds, derived.observationIds]));
+  add(result, "memory_profiles", await run(client, mode, "memory_profiles", profiles, [tenantId, derived.itemIds]));
+  add(result, "memory_episodes", await run(client, mode, "memory_episodes", "tenant_id = $1 AND episode_id = ANY($2::text[])", [tenantId, derived.episodeIds]));
+  add(result, "summaries", await run(client, mode, "summaries", "tenant_id = $1 AND summary_id = ANY($2::text[])", [tenantId, derived.summaryIds]));
+  add(result, "decisions", await run(client, mode, "decisions", "tenant_id = $1 AND source_id = ANY($2::text[])", [tenantId, derived.sourceIds]));
+  add(result, "commitments", await run(client, mode, "commitments", "tenant_id = $1 AND source_id = ANY($2::text[])", [tenantId, derived.sourceIds]));
+  add(result, "relations", await run(client, mode, "relations", "tenant_id = $1 AND (from_entity = ANY($2::text[]) OR to_entity = ANY($2::text[]) OR source_id = ANY($3::text[]))", [tenantId, derived.entityIds, derived.sourceIds]));
+}
+
+/** Jobbene til personen: raden beholdes (FK og sporbarhet) uten innhold, og kan ikke fortsette. Telles som `tasks_content`, ikke `tasks`: raden slettes ikke. */
+async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<number> {
+  const where = "tenant_id = $1 AND owner_person_id = $2 AND NOT (goal = $3 AND COALESCE(contract->>'erased', '') = 'true' AND result IS NULL AND checkpoint IS NULL AND last_error IS NULL)";
+  const values = [tenantId, personId, REDACTED_TASK_GOAL];
+  if (mode === "count") {
+    const r = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM tasks WHERE ${where}`, values);
+    return r.rows[0]!.n;
+  }
+  const r = await client.query(
+    `UPDATE tasks SET goal = $3, contract = jsonb_strip_nulls(jsonb_build_object('erased', true, 'agent_profile', contract->'agent_profile')),
+        result = NULL, checkpoint = NULL, last_error = NULL,
+        status = CASE WHEN status IN ('completed', 'cancelled') THEN status ELSE 'cancelled' END,
+        cancel_requested = cancel_requested OR status IN ('created', 'running', 'paused'),
+        worker_id = NULL, lease_expires_at = NULL, finished_at = COALESCE(finished_at, now()), delivered_at = COALESCE(delivered_at, now())
+      WHERE ${where}`,
+    values
+  );
+  return r.rowCount ?? 0;
+}
+
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
+  const { rest, health } = partitionSpaces(await tenantSpaces(client, tenantId));
+  const derived = await collectPersonDerived(client, tenantId, personId, [rest, health].filter((group) => group.length > 0));
   const memory = await forEachSpaceGroup(client, tenantId, async () => {
     const result = empty();
+    await planPersonDerivedInContext(client, mode, result, tenantId, derived);
     const ownedSubquery = "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND owner_person_id = $2";
     const ownedValues = [tenantId, personId];
     // WP-H3 fiksrunde 1 (D10d, review A-I2): en lenke (`memory_links`) med ETT av personens minner i en av endene slettes av FK-kaskaden (ON DELETE CASCADE på begge endene) når minnet slettes - men sto verken i planen eller i kvitteringen.
@@ -810,6 +858,13 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     await planOutcomeLedgerOfPerson(client, mode, result, tenantId, personId);
     return result;
   });
+  // Grafens entiteter til slutt: koblingene og relasjonene er slettet i ALLE romgruppene over (en lenke kan ligge i et annet rom enn entiteten, og fremmednøkkelen har ingen kaskade).
+  const graph = await forEachSpaceGroup(client, tenantId, async () => {
+    const result = empty();
+    add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND entity_id = ANY($2::text[])", [tenantId, derived.entityIds]));
+    return result;
+  });
+  for (const [table, n] of Object.entries(graph.recordCounts)) add(memory, table, n);
   // WP-EV11 (F-A10): lagerets lærbare rom uten `memory_spaces`-rad er ikke med i `forEachSpaceGroup` (bygd av `tenantSpaces`); de tas her, ett rom per RLS-kontekst, og summeres inn i samme plan.
   for (const space of ledgerOnlySpaces(await tenantSpaces(client, tenantId))) {
     await setSpaceContext(client, tenantId, [space]);
@@ -818,6 +873,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
 
   await setTenantOnlyContext(client, tenantId);
   const cv = [tenantId, personId];
+  add(memory, "artifacts", await run(client, mode, "artifacts", "tenant_id = $1 AND task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2)", cv));
+  add(memory, "tasks_content", await redactTasksOfPerson(client, mode, tenantId, personId));
   add(
     memory,
     "messages",

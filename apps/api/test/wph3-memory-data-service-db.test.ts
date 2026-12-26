@@ -30,8 +30,9 @@ const W4 = memoryWorld("tenant-ms-4", OWNER, OTHER);
 const W5 = memoryWorld("tenant-ms-5", OWNER, OTHER);
 const W6 = memoryWorld("tenant-ms-6", OWNER, OTHER);
 const W7 = memoryWorld("tenant-ms-7", OWNER, OTHER);
+const W8 = memoryWorld("tenant-ms-8", OWNER, OTHER);
 const FOREIGN = memoryWorld("tenant-ms-x", "person-ms-foreign", "person-ms-foreign2");
-const OWNER_TENANTS = [W1, W2, W3, W4, W5, W6, W7].map((w) => w.tenant);
+const OWNER_TENANTS = [W1, W2, W3, W4, W5, W6, W7, W8].map((w) => w.tenant);
 const NOW = new Date(Date.UTC(2026, 11, 16, 12, 0, 0));
 const idOf = (w: MemoryWorld, person = OWNER, extra: Partial<IdentityContext> = {}): IdentityContext => ({
   person_id: person, tenant_id: w.tenant, memory_space_id: "personal", session_id: "s-ms", device_id: "d-ms", channel: "web", auth_strength: "signed", ...extra
@@ -78,11 +79,11 @@ function auditBlockingPool(pool: pg.Pool, block: { on: boolean }): pg.Pool {
 beforeAll(async () => {
   db = await startH0Db("wph3s");
   const a = db.adminPool;
-  for (const w of [W1, W2, W3, W4, W5, W6, W7, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7, W8, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
   for (const person of [OWNER, OTHER, FOREIGN.owner, FOREIGN.other]) await a.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
-  for (const w of [W1, W2, W3, W4, W5, W6, W7]) for (const person of [OWNER, OTHER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7, W8]) for (const person of [OWNER, OTHER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
   for (const person of [FOREIGN.owner, FOREIGN.other]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [person, FOREIGN.tenant]);
-  for (const w of [W1, W2, W3, W4, W5, W6, W7, FOREIGN]) await seedMemoryWorld(a, w);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7, W8, FOREIGN]) await seedMemoryWorld(a, w);
   policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch, authority: { owner_person_id: OWNER, owner_tenants: OWNER_TENANTS } });
   erasure = new ErasureService(db.appPool, policy, new LocalHashEmbedding());
   service = new MemoryDataService({ pool: db.appPool, exporter: new MemoryJsonExporter(db.appPool, { now: () => NOW }), erasure });
@@ -100,9 +101,10 @@ describe("slettplanen (tørrkjøring)", () => {
     expect(count("memory_items")).toBe(5);
     expect(count("memory_versions")).toBe(1);
     expect([count("memory_item_entities"), count("sessions"), count("messages")]).toEqual([1, 1, 1]);
-    // person-omfanget teller IKKE verbatim-episodene (kjent gap i sletteplanen): de står som beholdt, ikke som slettet
-    expect(count("memory_episodes")).toBeUndefined();
-    expect(plan.retained.map((r) => r.id)).toContain("person_scope_memory_gaps");
+    // hele minnekjeden står i planen: episode, vektorer, sammendrag, profil, graf og sporbare beslutninger/forpliktelser - bare den andre personens entitet og fristen står igjen
+    expect(["memory_episodes", "memory_vectors", "summaries", "memory_profiles", "entities", "relations", "decisions", "commitments"].map((t) => count(t))).toEqual([1, 2, 1, 1, 1, 1, 1, 1]);
+    expect(count("deadlines")).toBeUndefined();
+    expect(plan.retained.map((r) => r.id)).toEqual(expect.arrayContaining(["person_scope_unlinked", "person_scope_shared_data", "person_scope_tasks"]));
     expect(plan.deleted.find((d) => d.table === "memory_versions")?.class).toBe("derived");
     expect(plan.deleted.find((d) => d.table === "memory_items")?.class).toBe("content");
     expect(plan.retained.map((r) => r.id)).toContain("person_scope_knowledge");
@@ -206,60 +208,67 @@ async function tenantCounts(tables: readonly string[], tenant: string): Promise<
 const RETAINED_TABLES = (scope: ErasureScope["type"]): string[] => [...new Set(ERASURE_RETAINED.filter((r) => r.scopes === undefined || r.scopes.includes(scope)).flatMap((r) => r.tables))];
 
 describe("person- og tenant-omfang: planen sier sant om hva som slettes og hva som beholdes (mot en EKTE sletting)", () => {
-  it("person: tabellene planen lover å slette mister nøyaktig det planen teller, den andre personens data er urørt - og gapene katalogen innrømmer er virkelige", async () => {
+  it("person: tabellene planen lover å slette mister nøyaktig det planen teller, alt katalogen sier beholdes finnes fortsatt, og den andre personens data er urørt", async () => {
+    await db.adminPool.query("INSERT INTO tasks (task_id, tenant_id, owner_person_id, goal, status, contract) VALUES ('task-ms6', $1, $2, 'Oppgave med innhold', 'completed', '{}'::jsonb)", [W6.tenant, OWNER]);
     const plan = ok(await service.plan(idOf(W6), { kind: "person" }));
     const planned = Object.fromEntries(plan.deleted.map((d) => [d.table, d.count]));
-    // fiksrunde 1 (D10d, review A-I2): lenkene (`memory_links`) som henger på personens minner står NÅ i planen (de ble tidligere bare slettet av FK-kaskaden, uten å stå i plan eller kvittering)
-    expect(Object.keys(planned).sort()).toEqual(["memory_item_entities", "memory_items", "memory_links", "memory_versions", "messages", "sessions"]);
+    // fiksrunde 1 (D10d, review A-I2): lenkene (`memory_links`) som henger på personens minner står i planen (de ble tidligere bare slettet av FK-kaskaden, uten å stå i plan eller kvittering)
+    expect(Object.keys(planned).sort()).toEqual([
+      "commitments", "decisions", "entities", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_vectors", "memory_versions", "messages",
+      "relations", "sessions", "summaries", "tasks_content"
+    ]);
+    expect(planned["tasks_content"]).toBe(1);
     expect(planned["memory_links"]).toBe(1);
     expect(plan.deleted.find((d) => d.table === "memory_links")).toMatchObject({ class: "derived", count: 1 });
-    const gaps = ERASURE_RETAINED.find((r) => r.id === "person_scope_memory_gaps");
-    expect(gaps).toBeDefined();
-    const gapTables = gaps?.tables ?? [];
-    const before = await tenantCounts([...Object.keys(planned), ...gapTables, "memory_links"], W6.tenant);
-    for (const table of gapTables) expect(before[table], `seed har rader i ${table}`).toBeGreaterThan(0);
-    expect(plan.retained.map((r) => r.id)).toContain("person_scope_memory_gaps");
+    const retainedTables = RETAINED_TABLES("person");
+    const before = await tenantCounts([...Object.keys(planned), ...retainedTables, "memory_links"], W6.tenant);
 
-    const done = ok(await service.erase(idOf(W6), { kind: "person" }, { idempotencyKey: KEY(60), confirm: true, confirmPlanDigest: plan.plan_digest }));
+    const done = ok(await service.erase(idOf(W6), { kind: "person" }, { idempotencyKey: KEY(60), confirm: true, confirmPlanDigest: plan.plan_digest })) as MemoryDataErased;
     expect(done).toMatchObject({ status: "completed", scope: { type: "person", person_id: OWNER } });
+    // kvitteringen bærer den samme listen over det som beholdes (med begrunnelse) som planen
+    expect(done.retained).toEqual(plan.retained);
 
-    const after = await tenantCounts([...Object.keys(planned), ...gapTables, "memory_links"], W6.tenant);
-    for (const [table, n] of Object.entries(planned)) expect((before[table] as number) - (after[table] as number), `planlagt i ${table}`).toBe(n);
-    // den andre personens minne, økt og melding er urørt
+    const after = await tenantCounts([...Object.keys(planned), ...retainedTables, "memory_links"], W6.tenant);
+    // `tasks_content` er innhold fjernet fra en rad som beholdes (ingen tabell): raden står, målet er tømt, og det telles ikke som en slettet rad
+    for (const [table, n] of Object.entries(planned)) if (table !== "tasks_content") expect((before[table] as number) - (after[table] as number), `planlagt i ${table}`).toBe(n);
+    expect((await db.adminPool.query("SELECT goal FROM tasks WHERE task_id = 'task-ms6'")).rows).toEqual([{ goal: "[slettet]" }]);
+    expect(done.rows_deleted).toBe(Object.values(done.record_counts).reduce((a, n) => a + n, 0) - 1);
+    for (const table of retainedTables) if (planned[table] === undefined && before[table] !== undefined) expect(after[table] as number, `${table} beholdes`).toBeGreaterThanOrEqual(before[table] as number);
+    // den andre personens minne, episode, entitet, økt og melding er urørt - og fristen har ingen personkobling
     expect(await countOf("memory_items", W6.tenant, `AND owner_person_id = '${OTHER}'`)).toBe(1);
+    expect(await countOf("memory_episodes", W6.tenant, `AND owner_person_id = '${OTHER}'`)).toBe(1);
+    expect(await countOf("entities", W6.tenant)).toBe(1);
+    expect(await countOf("deadlines", W6.tenant)).toBe(1);
     expect(await countOf("sessions", W6.tenant, `AND person_id = '${OTHER}'`)).toBe(1);
     expect(await countOf("sessions", W6.tenant, `AND person_id = '${OWNER}'`)).toBe(0);
     // lenken mellom minnene forsvinner med minnet og er TALT i planen og i kvitteringen (D10d); notatet sier ærlig at en lenke utenfor omfanget bare kan slettes av kaskaden
     expect(before["memory_links"]).toBe(1);
     expect(after["memory_links"]).toBe(0);
-    expect((done as MemoryDataErased).record_counts["memory_links"]).toBe(1);
+    expect(done.record_counts["memory_links"]).toBe(1);
     expect(plan.derived_note_no).toContain("kaskade");
-    // gapet er VIRKELIG: alt katalogen sier beholdes, finnes fortsatt (ingenting er stille slettet eller stille beholdt)
-    for (const table of gapTables) expect(after[table], `${table} beholdes av person-omfanget`).toBe(before[table]);
+    expect((await audits(W6.tenant)).map((a) => a.type)).toEqual([MEMORY_DATA_AUDIT_TYPES.eraseRequested, MEMORY_DATA_AUDIT_TYPES.eraseCompleted]);
   });
 
-  it("tenant: alt i minneområdene og samtalene er borte (også det person-omfanget lot stå), og alt katalogen sier beholdes finnes fortsatt - tellerne har ikke gått ned", async () => {
-    const plan = ok(await service.plan(idOf(W6), { kind: "tenant" }));
+  it("tenant: alt i minneområdene og samtalene er borte, og alt katalogen sier beholdes finnes fortsatt - tellerne har ikke gått ned", async () => {
+    const plan = ok(await service.plan(idOf(W8), { kind: "tenant" }));
     const planned = Object.fromEntries(plan.deleted.map((d) => [d.table, d.count]));
     for (const table of ["memory_items", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "entities", "relations", "decisions", "commitments", "deadlines", "sessions", "messages"]) {
       expect(planned[table], `tenant-planen teller ${table}`).toBeGreaterThan(0);
     }
-    expect(plan.retained.map((r) => r.id)).not.toContain("person_scope_memory_gaps");
+    expect(plan.retained.map((r) => r.id)).not.toContain("person_scope_unlinked");
     const retainedTables = RETAINED_TABLES("tenant");
-    const before = await tenantCounts([...retainedTables, ...Object.keys(planned)], W6.tenant);
+    const before = await tenantCounts([...retainedTables, ...Object.keys(planned)], W8.tenant);
     // beholdt-listen er ikke tom av seg selv: disse har rader i verden
-    for (const table of ["tenants", "person_tenants", "memory_spaces", "memory_sources", "erasure_requests", "erasure_fingerprints", "audit_events"]) expect(before[table], `${table} har rader før`).toBeGreaterThan(0);
+    for (const table of ["tenants", "person_tenants", "memory_spaces", "memory_sources", "erasure_requests", "erasure_fingerprints"]) expect(before[table], `${table} har rader før`).toBeGreaterThan(0);
 
-    ok(await service.erase(idOf(W6), { kind: "tenant" }, { idempotencyKey: KEY(61), confirm: true, confirmPlanDigest: plan.plan_digest }));
+    ok(await service.erase(idOf(W8), { kind: "tenant" }, { idempotencyKey: KEY(61), confirm: true, confirmPlanDigest: plan.plan_digest }));
 
-    const after = await tenantCounts([...retainedTables, ...Object.keys(planned)], W6.tenant);
+    const after = await tenantCounts([...retainedTables, ...Object.keys(planned)], W8.tenant);
     for (const table of Object.keys(planned)) expect(after[table], `${table} er slettet av tenant-omfanget`).toBe(0);
     for (const table of retainedTables) if (before[table] !== undefined) expect(after[table] as number, `${table} beholdes`).toBeGreaterThanOrEqual(before[table] as number);
     expect(Number((await db.adminPool.query("SELECT count(*) AS n FROM people WHERE person_id = ANY($1)", [[OWNER, OTHER]])).rows[0].n)).toBe(2);
-    expect(await countOf("memory_sources", W6.tenant)).toBe(3);
-    expect((await audits(W6.tenant)).map((a) => a.type)).toEqual([
-      MEMORY_DATA_AUDIT_TYPES.eraseRequested, MEMORY_DATA_AUDIT_TYPES.eraseCompleted, MEMORY_DATA_AUDIT_TYPES.eraseRequested, MEMORY_DATA_AUDIT_TYPES.eraseCompleted
-    ]);
+    expect(await countOf("memory_sources", W8.tenant)).toBe(3);
+    expect((await audits(W8.tenant)).map((a) => a.type)).toEqual([MEMORY_DATA_AUDIT_TYPES.eraseRequested, MEMORY_DATA_AUDIT_TYPES.eraseCompleted]);
   });
 });
 
@@ -270,6 +279,8 @@ describe("idempotens", () => {
     expect(replay).toMatchObject({ status: "completed", idempotent_replay: true, plan_digest: null, scope: { type: "memory_space", memory_space: "business" } });
     expect(replay.record_counts["memory_items"]).toBe(1);
     expect(replay.note_no).toContain("allerede utført");
+    // den gjentatte kvitteringen bærer samme «beholdes»-liste for omfanget som planen
+    expect(replay.retained).toEqual(ok(await service.plan(idOf(W1), SCOPE_BUSINESS)).retained);
     expect((await audits(W1.tenant)).length).toBe(auditsBefore);
   });
 
@@ -582,7 +593,7 @@ describe("kvitteringens form", () => {
   it("returnerer kun identifikatorer, tellere og fast tekst (aldri innhold)", async () => {
     const plan = ok(await service.plan(idOf(W2), { kind: "memory_space", space: "home" }));
     const r = ok(await service.erase(idOf(W2), { kind: "memory_space", space: "home" }, { idempotencyKey: KEY(8), confirm: true, confirmPlanDigest: plan.plan_digest })) as MemoryDataErased;
-    expect(Object.keys(r).sort()).toEqual(["idempotency_key", "idempotent_replay", "note_no", "plan_digest", "record_counts", "rows_deleted", "scope", "status"]);
+    expect(Object.keys(r).sort()).toEqual(["idempotency_key", "idempotent_replay", "note_no", "plan_digest", "record_counts", "retained", "rows_deleted", "scope", "status"]);
     expect(r.rows_deleted).toBe(Object.values(r.record_counts).reduce((a, n) => a + n, 0));
   });
 });
