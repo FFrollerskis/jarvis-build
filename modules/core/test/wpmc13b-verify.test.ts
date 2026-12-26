@@ -587,22 +587,19 @@ describe("E: filsinken", () => {
   it("worker-runden spør om kvitteringen ved hver tilføying, ikke bare ved starten", async () => {
     const tenant = "t-mc13b-gate";
     await ackDb([tenant], async (own) => {
-      const inner = new FileCheckpointSink(await sinkDir());
-      await acknowledgeCheckpointSink(own.app, inner, { apply: true });
-      const written = async (): Promise<string[]> => (await inner.list(tenant, "tenant")).records.map((r) => r.to_seq);
-      // kvitteringen kommer etter at runden startet: det nye sjekkpunktet skrives likevel
+      const sink = new FileCheckpointSink(await sinkDir());
+      const signer = testSigner();
+      /** Signereren kalles mellom verifisering og innsetting: her endrer kvitteringen seg mens runden går. */
+      const during = (change: () => Promise<void>): CheckpointSigner => ({ ...signer, sign: async (message) => { await change(); return signer.sign(message); } });
+      const written = async (): Promise<string[]> => (await sink.list(tenant, "tenant")).records.map((r) => r.to_seq);
+      // kvitteringen kommer etter at runden startet: det nye sjekkpunktet skrives
       await writeRows(own, tenant, ["memory.add"]);
-      let first = true;
-      const arrived = delegating(inner, { isAcknowledged: async () => (first ? (first = false) : inner.isAcknowledged()) });
-      expect((await runAuditChainCycle(own.app, { full: false, sink: arrived })).errors).toEqual([]);
-      expect(await written()).toEqual(["1", "2"]);
+      expect(await runAuditChainCycle(own.app, { full: false, sink, signer: during(() => sink.acknowledge()) })).toMatchObject({ errors: [], checkpoints_created: 1 });
+      expect(await written()).toEqual(["2"]);
       // merket forsvinner etter at runden startet: ingenting skrives
       await writeRows(own, tenant, ["memory.add"]);
-      let asked = 0;
-      const vanished = delegating(inner, { isAcknowledged: async () => asked++ === 0 });
-      const round = await runAuditChainCycle(own.app, { full: false, sink: vanished });
-      expect(round.checkpoints_created).toBeGreaterThan(0);
-      expect(await written()).toEqual(["1", "2"]);
+      expect(await runAuditChainCycle(own.app, { full: false, sink, signer: during(() => sink.revokeAcknowledgement()) })).toMatchObject({ errors: [], checkpoints_created: 1 });
+      expect(await written()).toEqual(["2"]);
     });
   }, 120_000);
 
