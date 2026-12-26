@@ -37,6 +37,8 @@ export * from "./succession.ts";
 export * from "./vault-v2.ts";
 // WP-MC6a (HF3 MC-6 del a): Connections-register per organisasjon (modus, status, overganger, kall->tilkobling-regel, provider-verifisering). DORMANT bak JARVIS_MC_CONNECTIONS.
 export * from "./connections.ts";
+// WP-MC6b (HF3 §7/§13.3): AI-grensen (egress-port for modellkall), dormant bak JARVIS_MC_AI_EGRESS.
+export * from "./ai-egress.ts";
 // WP-MC9 del a (HF3 MC-9): agent-runtime per organisasjon og miljø (flagg, kontekst, sveipregisterets radform, lukkede koder). DORMANT bak JARVIS_MC_PER_ORG_FANOUT.
 export * from "./org-runtime.ts";
 export * from "./sweep-failures.ts";

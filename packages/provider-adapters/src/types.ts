@@ -434,6 +434,8 @@ export interface ModelProviderAdapter {
   readonly name: string;
   /** Modellen adapteren er konfigurert mot (informativt for registry/status). */
   readonly model?: string;
+  /** WP-MC6b: verten nyttelasten faktisk går til, KUN for adaptere der miljøet kan overstyre adressen (Kimi, Hermes). AI-grensen nekter en vert som ikke står i leverandørregisteret. */
+  readonly endpointHost?: string | undefined;
   /** Har adapteren nødvendig konfigurasjon (nøkkel/endepunkt) til å kunne brukes? */
   available(): boolean;
   complete(request: ModelRequest, onToken?: (token: string) => void): Promise<ModelResult>;
@@ -442,6 +444,16 @@ export interface ModelProviderAdapter {
    * ModelResult som complete (rekonstruert). Avbrudd via signal → ProviderError(cancelled).
    */
   stream?(request: ModelRequest, onEvent: StreamHandler, signal?: AbortSignal): Promise<ModelResult>;
+}
+
+/** WP-MC6b: verten i en leverandøradresse. En ukryptert eller uleselig adresse gir en verdi som aldri står i registeret (= nektet). */
+export function egressHostOf(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" ? url.hostname.toLowerCase() : "insecure-transport";
+  } catch {
+    return "unreadable-endpoint";
+  }
 }
 
 /** L9 (gjennomgang av PR #315): lengste SSE-linje vi leser. En lengre linje er en defekt eller fiendtlig strøm og avvises (fail-closed) i stedet for å bufres ubegrenset. Ekte svar-linjer er på noen få KB. */

@@ -47,6 +47,8 @@ export * from "./platform-secrets/index.ts";
 export * from "./vault-v2/index.ts";
 // WP-MC6a (HF3 MC-6 del a): connections-register per organisasjon (register, tilgangsport for Tool Gateway, invalidering, sveip, provider-verifisering). DORMANT bak JARVIS_MC_CONNECTIONS.
 export * from "./connections/index.ts";
+// WP-MC6b (HF3 §7/§13.3): AI-grensen (egress-port, leverandørregister og org-modellpolicy). DORMANT bak JARVIS_MC_AI_EGRESS.
+export * from "./ai-egress/index.ts";
 // WP-MC9 (HF3 MC-9 del a): agent-runtime per organisasjon og miljø (OrgRuntimeContext, avgjørelsestabell, sveipregister, planlegger, `sweepTargets`/`inOrgRuntime`). BUILT_UNWIRED bak JARVIS_MC_PER_ORG_FANOUT (wiring i del b).
 export * from "./org-runtime/index.ts";
 export * from "./services/erasure-ledger.ts";

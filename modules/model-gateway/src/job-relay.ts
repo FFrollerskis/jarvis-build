@@ -96,6 +96,8 @@ export interface JobRelayHost {
   adapter(): ModelProviderAdapter | undefined;
   /** Eierens pause og tilbakekall (live, fail closed ved ukjent tilstand). */
   pausedProviders(): Promise<ReadonlySet<string>>;
+  /** WP-MC6b: AI-grensen (finnes kun med flagget på). `block: true` = ingenting sendes. Kaster aldri. */
+  egress?(job: JobRelayJob): Promise<{ readonly block: boolean }>;
   monthlyLevel(tenantId: string): Promise<BudgetLevel>;
   rateLimit(tenantId: string): void;
   book(entry: JobRelayBooking): Promise<void>;
@@ -144,7 +146,8 @@ export class JobRelay {
     return run;
   }
 
-  private async gate(tenantId: string, guards: JobRelayGuards): Promise<Gate> {
+  private async gate(job: JobRelayJob, guards: JobRelayGuards): Promise<Gate> {
+    const tenantId = job.tenant_id;
     let brake: boolean;
     try {
       brake = await guards.brakeActive();
@@ -161,6 +164,7 @@ export class JobRelay {
     if (paused.has(JOB_RELAY_PROVIDER)) return { ok: false, reason: "provider_paused" };
     const adapter = this.host.adapter();
     if (adapter === undefined || !isMessagesRelayAdapter(adapter) || !adapter.available()) return { ok: false, reason: "provider_not_configured" };
+    if (this.host.egress !== undefined && (await this.host.egress(job)).block) return { ok: false, reason: "ai_egress_denied" };
     let level: BudgetLevel;
     try {
       level = await this.host.monthlyLevel(tenantId);
@@ -216,7 +220,7 @@ export class JobRelay {
    * Velger jobbens modell FØR sandboxen får noe: alle porter må være åpne og jobben må ha råd til minst ett kall. Claude-kreditten kan velge en billigere (priset) modell. Reserverer ingenting.
    */
   async plan(job: JobRelayJob, requestedModel: string, guards: JobRelayGuards): Promise<{ ok: true; model: string } | { ok: false; reason: string }> {
-    const gate = await this.gate(job.tenant_id, guards);
+    const gate = await this.gate(job, guards);
     if (!gate.ok) return gate;
     if (!this.priced(requestedModel)) return { ok: false, reason: "model_not_priced" };
     let model = requestedModel;
@@ -240,7 +244,7 @@ export class JobRelay {
 
   /** Ett kall fra jobben. `model` er billettens modell: ingen annen godtas. */
   async call(job: JobRelayJob, model: string, call: JobRelayCall, guards: JobRelayGuards): Promise<JobRelayReply> {
-    const gate = await this.gate(job.tenant_id, guards);
+    const gate = await this.gate(job, guards);
     if (!gate.ok) return refused(403, gate.reason);
     const request = call.request;
     if (request.model !== model || !this.priced(model)) return refused(400, "model_not_allowed");

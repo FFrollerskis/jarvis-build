@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { allFailedText, mustReplaceWithFailureText, partialFailureNote, summarizeToolOutcomes } from "./tool-honesty.ts";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
-import type { DataSensitivity, ModelPurpose, RouterMode } from "@jarvis/contracts";
+import type { AiEgressDenialReason, AiEgressPort, DataSensitivity, ModelPurpose, RouterMode } from "@jarvis/contracts";
 import { createHash } from "node:crypto";
 import {
   ProviderError,
@@ -114,6 +114,17 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/**
+ * WP-MC6b (HF3 §7): AI-grensen nektet å sende data til leverandøren (kun `JARVIS_MC_AI_EGRESS=enforce`). `not_configured` betyr «denne leverandøren kan ikke brukes her», så de eksisterende reservene til lokal modell gjelder.
+ * Bærer kun koder, aldri innhold.
+ */
+export class EgressDeniedError extends ProviderError {
+  constructor(provider: string, readonly egress_reason: AiEgressDenialReason) {
+    super(provider, "not_configured", `${provider}_egress_denied:${egress_reason}`);
+    this.name = "EgressDeniedError";
+  }
+}
+
 /** WP-D4 (JARVIS-033): ett mislykket leverandørforsøk (se `CompleteInput.onAttemptFailed`). Kun leverandørnavn og feilklasse - aldri innhold eller feilmelding. */
 export interface AttemptFailure {
   provider: string;
@@ -212,6 +223,11 @@ export interface GatewayOptions {
    * Satt: beslutningen tas FØR leverandørvalg for kall som kan ende hos Anthropic, og kan bare SNEVRE INN Anthropic (billigere modell, stengt) - aldri åpne noe sensitivitetsreglene har stengt. Se `claude-budget-enforcer.ts`.
    */
   claudeBudget?: ClaudeBudgetEnforcer;
+  /**
+   * WP-MC6b (HF3 §7/§13.3): AI-grensen. Utelatt (standard, `JARVIS_MC_AI_EGRESS` av) = gatewayen er identisk med main. Satt: porten spørres rett før HVERT adapterkall (og i jobbreléet) og kan bare STRENGERE - en nekting i
+   * `enforce` sender ingenting til leverandøren; `observe` endrer ingenting.
+   */
+  aiEgress?: AiEgressPort;
   /** WP-SECFIX7: frister for jobbreléet (kun tester setter dem; standard `DEFAULT_JOB_RELAY_TIMINGS`). */
   jobRelayTimings?: JobRelayTimings;
 }
@@ -497,6 +513,14 @@ export class ModelGateway {
       claudeBudget: this.opts.claudeBudget,
       adapter: () => this.byName.get(JOB_RELAY_PROVIDER),
       pausedProviders: () => this.livePauses(),
+      // WP-MC6b: kodejobbens modellkall går ut av huset herfra (leverandørnøkkelen finnes kun hos adapteren). Innholdet er kode og oppgavetekst uten erklært sensitivitet (= S2).
+      ...(this.opts.aiEgress !== undefined
+        ? { egress: (job: JobRelayJob) => this.opts.aiEgress!.authorize(
+            { tenant_id: job.tenant_id, provider_id: JOB_RELAY_PROVIDER, service: "llm", locality: "external", sensitivity: undefined },
+            { tenant_id: job.tenant_id, task_id: job.task_id, session_id: job.session_id },
+            { surface: "job_relay", purpose: "CODE" }
+          ) }
+        : {}),
       monthlyLevel: async (tenantId) => (await this.guard.evaluate(tenantId)).level,
       rateLimit: (tenantId) => this.enforceRateLimit(tenantId),
       book: (entry) => this.recordCost(
@@ -582,6 +606,33 @@ export class ModelGateway {
     if (provider !== undefined && paused.has(provider)) {
       throw new ProviderError(provider, "not_configured", `${provider}_paused_by_owner`);
     }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------
+  // WP-MC6b (HF3 §7): AI-grensen. ALT under er død kode uten `GatewayOptions.aiEgress`.
+  // -------------------------------------------------------------------------------------------------------------------
+
+  /** Et eksplisitt leverandørvalg (eier-override, verktøyrute, rådsmedlem) nektes før ruting, så svaret sier hvorfor i stedet for en rutefeil. Den bindende kontrollen er likevel i `executePlan`. */
+  private async assertEgressForExplicitProvider(input: CompleteInput, traceId: string): Promise<void> {
+    const provider = input.provider;
+    if (this.opts.aiEgress === undefined || provider === undefined) return;
+    const adapter = this.byName.get(provider);
+    if (adapter === undefined) return; // ukjent leverandør: ruteren gir sin egen feil, og ingenting sendes
+    const denial = await this.egressDenial(input, adapter, adapter.model ?? "ukjent", traceId);
+    if (denial !== null) throw denial;
+  }
+
+  /** `null` = ingen port, tillatt, eller `observe`. Ellers feilen som erstatter adapterkallet. */
+  private async egressDenial(input: CompleteInput, adapter: ModelProviderAdapter, candidateModel: string, traceId: string): Promise<EgressDeniedError | null> {
+    const port = this.opts.aiEgress;
+    if (port === undefined) return null;
+    const locality = this.registry.profileOrGeneric(adapter.name, adapter.model ?? candidateModel).locality === "local" ? "local" : "external";
+    const verdict = await port.authorize(
+      { tenant_id: input.tenant_id, provider_id: adapter.name, service: "llm", locality, sensitivity: input.sensitivity, ...(adapter.endpointHost !== undefined ? { endpoint_host: adapter.endpointHost } : {}) },
+      { tenant_id: input.tenant_id, session_id: input.session_id, task_id: input.task_id, trace_id: traceId },
+      { surface: "model_gateway", ...(input.purpose !== undefined ? { purpose: input.purpose } : {}) }
+    );
+    return verdict.block ? new EgressDeniedError(adapter.name, verdict.reason ?? "egress_unavailable") : null;
   }
 
   /**
@@ -790,6 +841,7 @@ export class ModelGateway {
 
     const paused = await this.livePauses();
     this.assertNotPaused(input.provider, paused);
+    await this.assertEgressForExplicitProvider(input, traceId);
     // WP-B4 (D-476): Claude-kreditten tar sin beslutning FØR leverandørvalg. `undefined` (av, eller kallet kan ikke nå Anthropic) = alt under er som før.
     const pacing = await this.beginPacing(input, paused, traceId, started, this.pacingRounds.get(rawInput));
     try {
@@ -866,6 +918,15 @@ export class ModelGateway {
         console.error(JSON.stringify({ msg: "restricted_media_blocked", provider: adapter.name }));
         lastError = new ProviderError(adapter.name, "bad_request", `${adapter.name}_restricted_media_blocked`);
         this.notifyAttemptFailed(input, adapter.name, "restricted_media_blocked", isCritic);
+        failedProviders.push(candidate.provider);
+        continue;
+      }
+      // WP-MC6b: AI-grensen - den bindende kontrollen, rett før ethvert adapterkall (etter ruteren, rådgiveren og fallbacken), så ingen kandidatvei går utenom den. Ved et nei sendes ingenting, ingen kostrad skrives og helsen
+      // røres ikke (leverandøren har ikke feilet).
+      const egress = await this.egressDenial(input, adapter, candidate.model, traceId);
+      if (egress !== null) {
+        lastError = egress;
+        this.notifyAttemptFailed(input, adapter.name, "egress_denied", isCritic);
         failedProviders.push(candidate.provider);
         continue;
       }
@@ -1176,6 +1237,7 @@ export class ModelGateway {
     }
     const paused = await this.livePauses();
     this.assertNotPaused(input.provider, paused);
+    await this.assertEgressForExplicitProvider(input, traceId);
     // WP-B4 (D-476): se `completeInner`.
     const pacing = await this.beginPacing(input, paused, traceId, started, this.pacingRounds.get(rawInput));
     try {

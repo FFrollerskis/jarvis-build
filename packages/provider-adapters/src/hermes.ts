@@ -7,6 +7,7 @@ import {
   extractProviderErrorCode,
   firstNonEmptyEnv,
   ProviderError,
+  egressHostOf,
   sanitizeEndpointForDiagnostics,
   textOnly,
   type ModelProviderAdapter,
@@ -60,6 +61,11 @@ export class HermesAdapter implements ModelProviderAdapter {
     private readonly baseUrl: string = envOrDefault("JARVIS_HERMES_URL", "https://inference-api.nousresearch.com"),
     private readonly timeoutMs: number = envPositiveInt("JARVIS_MODEL_TIMEOUT_MS", 60_000)
   ) {}
+
+  /** WP-MC6b: verten nyttelasten går til (JARVIS_HERMES_URL kan overstyre den). */
+  get endpointHost(): string {
+    return egressHostOf(this.baseUrl);
+  }
 
   available(): boolean {
     return Boolean(this.apiKey);
