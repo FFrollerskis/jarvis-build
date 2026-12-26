@@ -15,6 +15,7 @@ helse-, posisjons-, syn-, familie- og situasjonsdata og private ekspertpakker. I
   verktøyjournalen, kildepekere, revisjon, kvitteringer, identitetsrader og sikkerhetskopier.
 - Katalogversjonen er ny: en plandigest laget før oppdateringen godtas ikke (be om en ny plan).
 - Øktene slettes: eieren må logge inn på nytt etterpå.
+- Minneområde-omfanget beholder samtalene (økter og meldinger har ikke noe område); planen og kvitteringen sier det (`conversation_history`).
 
 ### Slettinger etter en gjenoppretting
 - `BackupService.restore` krever valget `erasureLedger` (`database`, `backup` eller `none`), utfører fullførte slettinger som sikkerhetskopien ikke har, i restorens egen transaksjon, og registrerer det

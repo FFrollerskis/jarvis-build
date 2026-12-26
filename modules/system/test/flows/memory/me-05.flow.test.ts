@@ -148,6 +148,8 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     expect(planRes.status, planRes.text).toBe(200);
     const digest = (planRes.body as { data: { plan_digest: string } }).data.plan_digest;
     expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    // Planen sier uttrykkelig at samtalene beholdes ved dette omfanget (de har ikke noe minneområde).
+    expect((planRes.body as { data: PlanView }).data.retained.map((r) => r.id)).toContain("conversation_history");
     // Planen er en tørrkjøring: ingenting er borte.
     expect((await items(owner)).length).toBeGreaterThanOrEqual(2);
     expect((await runtimeRows(system, owner, "memory_episodes")).length).toBeGreaterThanOrEqual(2);

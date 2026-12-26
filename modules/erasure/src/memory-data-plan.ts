@@ -36,7 +36,7 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
 export type ErasureRetainedId =
   | "append_only_evidence" | "deletion_ledger" | "identity_scaffold" | "memory_source_pointers" | "tasks_and_tool_state" | "external_traces" | "backups" | "crm_core"
   | "identity_links_and_devices" | "secret_pointers_and_recovery" | "infra_and_deploy_journal" | "owner_policies_and_markers" | "short_lived_operational_state"
-  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_shared_data" | "tenant_row";
+  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_shared_data" | "conversation_history" | "tenant_row";
 
 export interface ErasureRetainedEntry {
   id: ErasureRetainedId;
@@ -120,6 +120,11 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "modules/erasure/src/plan.ts (WP-G3: gravsteinene bevisst utenfor planen); modules/erasure/test/d395-erasure-coverage.test.ts (OPERATIONAL)"
   },
   {
+    id: "conversation_history", tables: ["messages", "sessions"],
+    reason_no: "Samtalene (økter og meldinger) hører ikke til noe minneområde og beholdes ved dette omfanget. Person- eller tenant-omfanget sletter dem.",
+    doc: "docs/DATA_ERASURE.md §3", scopes: ["memory_space"]
+  },
+  {
     id: "person_scope_knowledge", tables: ["knowledge_documents", "knowledge_embeddings", "knowledge_entities", "knowledge_links", "knowledge_sync_state"],
     reason_no: "Kunnskapsdokumenter (med vektorer, entiteter, lenker og synk-tilstand) har ingen personkolonne: en sletting på person-nivå kan ikke treffe en bestemt persons dokumenter (kun kilde-, dokument- eller områdenivå).",
     doc: "docs/DATA_ERASURE.md §3, §10", scopes: ["person"]
@@ -192,7 +197,7 @@ export interface ErasurePlanView {
 
 const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
   person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata. Virksomhetens delte data, kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
-  memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under).",
+  memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under). Samtalene (økter og meldinger) hører ikke til noe område og beholdes.",
   tenant: "Sletter ALT innhold og alle domenedata i hele tenanten (alle områder), inkludert samtaler og artefakter. Selve tenanten og identitetsradene beholdes. Øktene slettes også: du må logge inn på nytt etterpå.",
   knowledge_source: "Sletter alle dokumenter fra én kunnskapskilde og det som er avledet av dem.",
   knowledge_document: "Sletter ett kunnskapsdokument og det som er avledet av det.",

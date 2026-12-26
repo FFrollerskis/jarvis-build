@@ -137,6 +137,9 @@ describe("katalogen over det som beholdes", () => {
       expect(ids(TENANT_SCOPE), id).not.toContain(id);
       expect(ids(SPACE_SCOPE), id).not.toContain(id);
     }
+    // Samtaler har ikke noe minneområde: minneområde-planen sier at de beholdes; person og tenant sletter dem.
+    expect(ids(SPACE_SCOPE)).toContain("conversation_history");
+    for (const scope of [PERSON, TENANT_SCOPE]) expect(ids(scope), scope.type).not.toContain("conversation_history");
     expect(ids(PERSON)).not.toContain("tenant_row");
     expect(ids(TENANT_SCOPE)).toContain("tenant_row");
     expect(ids(SPACE_SCOPE)).not.toContain("tenant_row");
