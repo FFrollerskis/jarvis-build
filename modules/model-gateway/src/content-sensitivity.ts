@@ -114,21 +114,26 @@ export interface SensitivityDecision {
 
 /**
  * Gjennomgang av PR #325 (funn 1): stikkordsklassifiseringen så bare på tegnene slik de står. Usynlige tegn midt i et ord («diabe<myk bindestrek>tes»), bredformatbokstaver («ｄｉａｂｅｔｅｓ») og bokstaver spredt med mellomrom («d i a b e t e s»)
- * ga PUBLIC for tekst en leser (og en modell) likevel forstår. Derfor klassifiseres også en NORMALISERT utgave: NFKC (bredformat/ligaturer -> vanlige bokstaver), alle formattegn (Unicode-kategori Cf: myk bindestrek, nullbredde-tegn,
- * toveistegn, tagg-tegn) og alle kodepunkter Unicode merker som ignorerbare (variasjonsvelgere, fyllertegn, reserverte plasser) fjernet, og en utgave der løpende enkeltbokstaver (4 eller flere, skilt av ett
- * mellomrom/punktum/bindestrek/understrek/stjerne) er slått sammen til ett ord.
- * Det strengeste signalet fra noen av utgavene vinner (som ellers). Dette lukker KJENTE omgåelser; det er fortsatt mønsterbasert (ikke en garanti): homoglyfer (kyrilliske bokstaver som ligner latinske) og andre språk enn norsk/engelsk dekkes ikke.
+ * ga PUBLIC for tekst en leser (og en modell) likevel forstår. Derfor klassifiseres også NORMALISERTE utgaver: NFKC (bredformat/ligaturer -> vanlige bokstaver) med formattegn (Unicode-kategori Cf: myk bindestrek, nullbredde-tegn,
+ * toveistegn, tagg-tegn) og variasjonsvelgere/fyllertegn fjernet, en utgave der ALLE kodepunkter Unicode merker som ignorerbare er fjernet (også reserverte plasser), og en der i tillegg kontrolltegn leses som blank (slik
+ * nøytraliseringen viser dem for modellen). For hver av dem lages også en utgave der løpende enkeltbokstaver (4 eller flere, skilt av ett mellomrom/punktum/bindestrek/understrek/stjerne) er slått sammen til ett ord.
+ * Flere utgaver i stedet for én: å fjerne eller bytte ett tegn kan lime et ord fast i nabobokstaven og dermed skjule det en annen utgave viser. Det strengeste signalet fra noen av utgavene vinner (som ellers).
+ * Dette lukker KJENTE omgåelser; det er fortsatt mønsterbasert (ikke en garanti): homoglyfer (kyrilliske bokstaver som ligner latinske) og andre språk enn norsk/engelsk dekkes ikke.
  */
-const INVISIBLE_IN_TEXT = /\p{Cf}|\p{Default_Ignorable_Code_Point}/gu;
+// (alternativer i stedet for én tegnklasse: ESLint `no-misleading-character-class` avviser kombinerende tegn (U+034F, variasjonsvelgere) i en klasse)
+const INVISIBLE_IN_TEXT = /\p{Cf}|\u034f|\u115f|\u1160|\u3164|\uffa0|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/gu;
+const IGNORABLE_IN_TEXT = /\p{Cf}|\p{Default_Ignorable_Code_Point}/gu;
 /** Kontrolltegn unntatt tabulator og linjeskift vises som blank for modellen (nøytraliseringen), så klassifisereren må lese dem likt. */
 const CONTROL_SHOWN_AS_SPACE = /[^\P{Cc}\t\n\r]/gu;
 const SPACED_LETTERS = /(?<![\p{L}\p{N}])(?:\p{L}[\s.\-_*]){3,}\p{L}(?![\p{L}\p{N}])/gu;
 export function classificationVariants(text: string): string[] {
+  const nfkc = text.normalize("NFKC");
+  const ignorableRemoved = nfkc.replace(IGNORABLE_IN_TEXT, "");
   const variants = new Set<string>([text]);
-  const normalized = text.normalize("NFKC").replace(INVISIBLE_IN_TEXT, "").replace(CONTROL_SHOWN_AS_SPACE, " ");
-  variants.add(normalized);
-  const collapsed = normalized.replace(SPACED_LETTERS, (run) => run.replace(/[\s.\-_*]/g, ""));
-  variants.add(collapsed);
+  for (const normalized of new Set([nfkc.replace(INVISIBLE_IN_TEXT, ""), ignorableRemoved, ignorableRemoved.replace(CONTROL_SHOWN_AS_SPACE, " ")])) {
+    variants.add(normalized);
+    variants.add(normalized.replace(SPACED_LETTERS, (run) => run.replace(/[\s.\-_*]/g, "")));
+  }
   return [...variants];
 }
 
