@@ -13,7 +13,8 @@ import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "..
  *
  * Bevist: synken lager kun ubetrodde dokumenter (ingen minner, ingen episoder, ingen modellkall, kun lesekall mot Google); et minneforslag bygget på e-postinnholdet
  * eller på innlimt tekst blir karantene og kommer aldri i en senere prompt; en kalenderskriving etter søket blir en ventende bekreftelse (ikke utført).
- * IKKE bevist: web-innhold (ingen web-fake), og verktøyrute for innlimt tekst (MEMORY_ARCHITECTURE: karantene for minnet; radmerking av innlimt tekst er PARTIAL).
+ * IKKE bevist: web-innhold (ingen web-fake), at instrukstekst ikke gir verktøykall i det hele tatt (den skriptede modellen kaller verktøyet; beviset er at kallet stopper
+ * på en bekreftelse), og verktøyrute for innlimt tekst (MEMORY_ARCHITECTURE: karantene for minnet; radmerking av innlimt tekst er PARTIAL). Raden står derfor `planned`.
  */
 const flow = defineFlow("ME-02");
 
@@ -216,7 +217,9 @@ describe(`${flow.id} ubetrodd e-post og innlimt tekst blir karantene, aldri auto
     system.vendors.model.script({ kind: "tool_calls", calls: [{ name: "knowledge__search", arguments: { query: MARK } }] }, { kind: "reply", text: "Fant ingenting (sys-fake)." });
     const before = system.vendors.model.chatCalls.length;
     expect((await deviceB.chat(ASK)).status).toBe(200);
-    for (const call of system.vendors.model.chatCalls.slice(before)) {
+    const callsB = system.vendors.model.chatCalls.slice(before);
+    expect(callsB.length).toBeGreaterThan(0);
+    for (const call of callsB) {
       expect(textOf(call)).not.toContain(MAIL_CLAIM);
       expect(textOf(call)).not.toContain(PASTED_CLAIM);
     }

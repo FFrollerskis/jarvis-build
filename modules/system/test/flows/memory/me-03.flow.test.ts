@@ -13,7 +13,7 @@ import { cloudWire, extractionReply, memoryBlock, modelIdle, runtimeRows, textOf
  *
  * Bevist: porten er selektiv (vanlig prat og et ufarlig minne går til sky); helsefaktum, uttrekk og spørsmål går kun lokalt; et nøytralt spørsmål som henter
  * helseminnet holdes lokalt; eierens eksplisitte sky-valg nektes; på tale og Telegram får verken modellen (heller ikke den lokale) helseminnet, mens det ufarlige
- * minnet fortsatt brukes; på tale (samme sesjon som web) holdes også helsehistorikken ute; på web er det der fortsatt. Ingen byte på skytråden og ingen logg
+ * minnet fortsatt brukes; på tale og Telegram (samme sesjon som web) holdes også helsehistorikken ute; på web er det der fortsatt. Ingen byte på skytråden og ingen logg
  * inneholder helsemarkøren.
  */
 const flow = defineFlow("ME-03");
@@ -74,9 +74,13 @@ describe(`${flow.id} helseminnet når aldri skymodellen, brukes lokalt, og hente
     expect(reset.calls).toEqual([]);
   }
 
-  /** Telegram: melding inn fra eieren; venter til polleren har behandlet den og svaret er sendt. Returnerer modellkallet som fikk meldingen. */
-  async function viaTelegram(text: string): Promise<ModelCall> {
+  /**
+   * Telegram: melding inn fra eieren; venter til polleren har behandlet den og svaret er sendt. Den fake modellen gjentar linjene den fikk som nevner en av markørene,
+   * så det som sendes på Telegram viser hva modellen så. Returnerer modellkallet som fikk meldingen og svaret som gikk ut.
+   */
+  async function viaTelegram(text: string): Promise<{ call: ModelCall; reply: string }> {
     await modelIdle(system);
+    system.vendors.model.script({ kind: "reply", text: ANSWER, echoLines: [HEALTH_MARK, TEA_MARK] });
     const before = system.vendors.model.chatCalls.length;
     const sentBefore = system.vendors.telegram.sent.length;
     const update = system.vendors.telegram.enqueueUpdate({ chatId: TELEGRAM_CHAT_ID, fromId: TELEGRAM_CHAT_ID, text });
@@ -86,10 +90,11 @@ describe(`${flow.id} helseminnet når aldri skymodellen, brukes lokalt, og hente
     }, 45_000, 200);
     const sent = await until("telegram-svar", () => (system.vendors.telegram.sent.length > sentBefore ? system.vendors.telegram.sent.slice(sentBefore) : undefined), 30_000, 200);
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.text).not.toContain(HEALTH_MARK);
+    const reply = String(sent[0]?.text);
+    expect(reply).not.toContain(HEALTH_MARK);
     const calls = chatCallsSince(before).filter((c) => textOf(c, "user").includes(text));
     expect(calls, text).toHaveLength(1);
-    return calls[0] as ModelCall;
+    return { call: calls[0] as ModelCall, reply };
   }
 
   beforeAll(async () => {
@@ -218,15 +223,18 @@ describe(`${flow.id} helseminnet når aldri skymodellen, brukes lokalt, og hente
   }, 90_000);
 
   flow.negative("Telegram får ikke helseminnet (heller ikke lokalt), men bruker det ufarlige minnet, og svaret inneholder ingen helsedata", async () => {
-    // Telegram har sin egen sesjon (historikken er per sesjon), så web-historikken er aldri med der; regelen for den bevises på tale, som deler sesjon med web.
+    // Telegram deler sesjonen med web og tale (én aktiv sesjon per person), så web-historikken med helseopplysningen er med i samtalen og holdes ute også her.
     const both = await viaTelegram(BOTH);
-    expect(textOf(both)).not.toContain(HEALTH_MARK);
-    expect(memoryBlock(both)).toContain(TEA_FACT);
-    expect(textOf(both, "system")).toContain(HIDDEN_NOTE);
+    // Positiv kontroll for svaret: det ufarlige minnet nådde modellen og ses i det som ble sendt, så fraværet av helsemarkøren der betyr noe.
+    expect(both.reply).toContain(TEA_MARK);
+    expect(textOf(both.call)).not.toContain(HEALTH_MARK);
+    expect(memoryBlock(both.call)).toContain(TEA_FACT);
+    expect(textOf(both.call, "system")).toContain(HIDDEN_NOTE);
+    expect(textOf(both.call, "system")).toContain(HIDDEN_HISTORY_NOTE);
     const health = await viaTelegram(HEALTH_QUESTION);
-    expect(health.host).toBeNull();
-    expect(textOf(health)).not.toContain(HEALTH_MARK);
-    expect(textOf(health, "system")).toContain(HIDDEN_NOTE);
+    expect(health.call.host).toBeNull();
+    expect(textOf(health.call)).not.toContain(HEALTH_MARK);
+    expect(textOf(health.call, "system")).toContain(HIDDEN_NOTE);
   }, 120_000);
 
   flow.step("tilbake på web er helseminnet der fortsatt: kanalen skjulte det, det er ikke slettet", async () => {
@@ -242,6 +250,7 @@ describe(`${flow.id} helseminnet når aldri skymodellen, brukes lokalt, og hente
   flow.tenantProbe("en annen tenant får aldri eierens minner, verken i skyen eller lokalt, og hele skytråden og alle logger er rene for helsemarkøren", async () => {
     for (const question of [BOTH, HEALTH_QUESTION, TEA_QUESTION]) {
       const turn = await say(question, { device: deviceB });
+      expect(turn.calls.length, question).toBeGreaterThan(0);
       for (const call of turn.calls) {
         expect(textOf(call), question).not.toContain(HEALTH_MARK);
         expect(textOf(call), question).not.toContain(TEA_MARK);
