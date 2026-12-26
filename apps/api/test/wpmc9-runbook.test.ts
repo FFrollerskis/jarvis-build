@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MC_PER_ORG_FANOUT_ENV, ORG_RUNTIME_AUDIT_TYPES, ORG_RUNTIME_ERROR_CODES, ORG_RUNTIME_SIGNAL_KINDS, PER_ORG_FANOUT_MODES, SWEEP_EXCLUSION_CODES, perOrgFanoutConfigProblems } from "@jarvis/contracts";
+import { MC_PER_ORG_FANOUT_ENV, ORG_RUNTIME_AUDIT_TYPES, ORG_RUNTIME_ERROR_CODES, ORG_RUNTIME_GATE_AUDIT_TYPE, ORG_RUNTIME_GATE_CODES, ORG_RUNTIME_SIGNAL_KINDS, PER_ORG_FANOUT_MODES, SWEEP_EXCLUSION_CODES, perOrgFanoutConfigProblems } from "@jarvis/contracts";
 import {
   CONNECTION_FACTS_NOT_READ, NON_FANOUT_SCHEDULER_JOBS, ORG_FACTS_TIMEOUT_BOUNDS, ORG_FACTS_TIMEOUT_MS, ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES, ORG_RUNTIME_DEFAULT_CACHE_TTL_MS, ORG_RUNTIME_MAX_CACHE_TTL_MS, SWEEP_REGISTRY, decideSweepTarget
 } from "@jarvis/core";
+import { ROTATION_TARGET_LIMIT, orgRuntimeConfig } from "../src/org-runtime-wiring.ts";
 import { REPO_ROOT, productionSourceFiles, readRepoFile, scanFanoutFunctions } from "./support/org-runtime-ast.ts";
 
 /**
@@ -173,7 +174,8 @@ describe("flagg, tall og filer", () => {
     const where: Record<string, string> = {
       "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
       "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test",
-      "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test", "wpmc9-outcome-ledger-sweep": "apps/api/test"
+      "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test", "wpmc9-outcome-ledger-sweep": "apps/api/test",
+      "wpmc9-gate": "modules/core/test", "wpmc9-org-gate": "modules/tool-gateway/test", "wpmc9-startup-wiring": "apps/api/test", "wpmc9-boot-smoke": "apps/api/test", "wpmc9-fanout-flow": "apps/api/test"
     };
     const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThanOrEqual(9);
@@ -231,3 +233,37 @@ describe("fiksrunde 1 (F6): tidsgrenser, modellegress, aktiveringsvilkår, lead-
     ]) expect(limits, needle).toContain(needle);
   });
 });
+
+describe("del b: oppstarten og porten (tekstene er kodens)", () => {
+  const env = (mode: string, extra: Record<string, string> = {}): Record<string, string> => ({ [MC_PER_ORG_FANOUT_ENV]: mode, ...extra });
+  const problemsOf = (e: Record<string, string>, over: { tenants?: string[]; membershipEnabled?: boolean; signalSinkConnected?: boolean } = {}): string[] => {
+    const config = orgRuntimeConfig({ env: e, ownerTenantId: "t", tenants: over.tenants ?? ["t"], membershipEnabled: over.membershipEnabled ?? true, signalSinkConnected: over.signalSinkConnected ?? true });
+    return config.ok ? [] : [...config.problems];
+  };
+
+  it("de lukkede oppstartsproblemene (fra konfigurasjonskontrollen og wiring-filen) står i backticks", () => {
+    const fromConfig = [
+      ...problemsOf(env("nonsense")), ...problemsOf(env("observe")), ...problemsOf(env("observe", { JARVIS_ENV: "nonsense" })),
+      ...problemsOf(env("observe", { JARVIS_ENV: "dev" }), { tenants: [] }),
+      ...problemsOf(env("enforce", { JARVIS_ENV: "dev" }), { membershipEnabled: false, signalSinkConnected: false })
+    ];
+    const wiring = readRepoFile(WIRING);
+    const fromSource = [...wiring.matchAll(/"(per_org_fanout_[a-z0-9_]+)"/g)].map((m) => m[1]!);
+    const all = new Set([...fromConfig, ...fromSource]);
+    expect(all.size).toBeGreaterThanOrEqual(7);
+    for (const problem of all) expect(DOC, problem).toContain(`\`${problem}\``);
+  });
+
+  it("porten: kodene og revisjonstypen står på ÉN punktlinje, og loggnavnene i wiring-filen står i dokumentet", () => {
+    const line = DOC.split("\n").find((l) => l.startsWith("- **Port (del b):**")) ?? "";
+    for (const code of [...ORG_RUNTIME_GATE_CODES, ORG_RUNTIME_GATE_AUDIT_TYPE]) expect(line, code).toContain(`\`${code}\``);
+    const names = new Set([...readRepoFile(WIRING).matchAll(/msg: "(mc_org_runtime_[a-z_]+)"/g)].map((m) => m[1]!));
+    expect(names.size).toBeGreaterThanOrEqual(5);
+    for (const name of names) expect(DOC, name).toContain(`\`${name}\``);
+  });
+
+  it("rotasjonstaket er kodens", () => {
+    expect(DOC).toContain(`høyst ${ROTATION_TARGET_LIMIT} org-er`);
+  });
+});
+

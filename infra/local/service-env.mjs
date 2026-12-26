@@ -95,6 +95,9 @@ export const CORE_ENV = [
   // WP-MC3 (HF3 MC-3): org-sesjoner = utvidet `session_grants` (epoke-binding), `POST /session/switch-org` og `GET /me/memberships`. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). KREVER `JARVIS_MC_MEMBERSHIP_V2=true` (ellers
   // nekter api og worker å starte). `JARVIS_MC_SWITCH_STEPUP=always` skjerper step-up til HVER org-switch (ukjent verdi stopper oppstarten når flagget er PÅ). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_ORG_SESSIONS",
+  // WP-MC9 (HF3 MC-9 del b): org-runtime per organisasjon og miljø (kontekst per sveipiterasjon, sveip-fan-out per org, porten i ToolGateway). AV som standard (tom/usatt/`off` = identisk med main); `observe` reviderer kun hva `enforce` ville utelatt eller nektet;
+  // `enforce` krever JARVIS_MC_MEMBERSHIP_V2=true. En ukjent verdi stopper api OG worker (kun koden). KREVER JARVIS_ENV og migrasjon 160/175. Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_PER_ORG_FANOUT",
   // WP-MC4b (HF3 MC-4 del b): recovery (tapt enhet, ny passnøkkel, kontogjenoppretting, succession) med uavhengig varsling, nedkjøling og godkjenning. `off` (standard; tom/usatt = off) eller `on`. En ukjent verdi, PÅ uten medlemskap v2/device trust eller en ugyldig nedkjøling
   // (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 3600 til 2592000) eller en ugyldig bekreftelsesfrist (`JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S`, 3600 til 604800) stopper api OG worker (kun koden i meldingen). KREVER migrasjon 167 (api sjekker). Rutene finnes kun i api.
   // Ingen hemmeligheter - kun flagg og tall (serverhemmeligheten `JARVIS_RECOVERY_SOURCE_KEY` står kun i api, se `SERVICE_ENV.api`).

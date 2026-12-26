@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { z } from "zod";
-import { isVaultEnvironment, type ApprovalRequestV2, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
-import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgWriteGate } from "@jarvis/core";
+import { ORG_RUNTIME_GATE_AUDIT_TYPE, isVaultEnvironment, type ApprovalRequestV2, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
+import { clipRedacted, orgRuntimeGateFailure, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgRuntimeGate, type OrgRuntimeGateVerdict, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
@@ -750,6 +750,8 @@ export interface ToolGatewayOptions {
    * spørring: identisk med main.
    */
   connections?: ConnectionGate;
+  /** WP-MC9 del b (HF3 MC-9; KUN med JARVIS_MC_PER_ORG_FANOUT=observe|enforce): org-runtimens port, se `modules/core/src/org-runtime/gate.ts`. Utelatt (flagg AV) = ingen kodevei. */
+  orgRuntime?: OrgRuntimeGate;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
   /**
@@ -1033,6 +1035,18 @@ export class ToolGateway {
       (request.jobContract.owner_person_id !== request.identity.person_id || request.jobContract.tenant_id !== request.identity.tenant_id)
     ) {
       return deny("job_identity_mismatch");
+    }
+    // WP-MC9 del b: identiteten mot iterasjonens org-kontekst og eierskap, FØR finanslåsen, parametrene og policy (et avslag bruker verken avgjørelse, godkjenning eller transport). Sikkerhetsbryterne og selvgjenopprettingen er unntatt.
+    const orgRuntime = this.options?.orgRuntime;
+    if (orgRuntime !== undefined && !isClassDExempt(definition) && !isSelfRecoveryAction(request.tool_id, request.action)) {
+      let verdict: OrgRuntimeGateVerdict;
+      try {
+        verdict = await orgRuntime.check({ identity: request.identity, tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class, job_contract: request.jobContract });
+      } catch {
+        verdict = orgRuntimeGateFailure(orgRuntime.mode);
+      }
+      if (verdict.kind === "deny") return deny(verdict.code);
+      if (verdict.kind === "would_deny") await this.auditObservation(request, definition, ORG_RUNTIME_GATE_AUDIT_TYPE, verdict.code, verdict.sweep === undefined ? {} : { sweep: verdict.sweep }, corr, undefined);
     }
     // WP-N1 (Q-64 pkt 3, K6): utførelseslås for finansverktøyene - TIDLIG (før parametervalidering, policy og transport): en nektet skytur verken bruker en policy-avgjørelse, henter noe eller får tilbakemelding om
     // parametre, og låsen er uavhengig av hva kallet inneholder. Revisjonsraden bærer kun årsakskoden.

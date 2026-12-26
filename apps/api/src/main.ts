@@ -21,6 +21,7 @@ import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -275,6 +276,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC6a (HF3 MC-6 del a): tilkoblingsregisteret (org-scopet frys/revoke i Tool Gateway, cache-invalidering via hendelseskøen, EV-17-kilden) - KUN med JARVIS_MC_CONNECTIONS=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
   const connections = await connectionsOrExit(pool, "api", process.env);
+  // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
+  const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
@@ -574,6 +577,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...vaultV2.gateway,
     // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers).
     ...connections.gateway,
+    ...orgRuntime.gateway,
     ...classCWiring.options
   });
   if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
@@ -2306,7 +2310,7 @@ porter: se docs/RUNTIME_GATES.md`;
         console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
       }
     } finally {
-      await vaultV2.rotationSweep(owner.tenant_id);
+      for (const tenantId of await orgRuntime.rotationTargets(owner.tenant_id)) await vaultV2.rotationSweep(tenantId);
     }
   });
   // WP-E1 (UA-5, JARVIS-068): deterministiske incident-produsenter - bakgrunnsjobber som gir opp, feilede utrullinger, brutte tjenestemål, sviktende tilkoblinger, mislykkede infra-handlinger og

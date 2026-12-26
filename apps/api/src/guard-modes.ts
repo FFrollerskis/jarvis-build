@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
-  MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_FINANCE_ORG_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
-  assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, financeOrgMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
+  MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_FINANCE_ORG_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_PER_ORG_FANOUT_ENV, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
+  assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, financeOrgMode, guardSwitchState, parseStepUpBindingMode, perOrgFanoutMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
 } from "@jarvis/contracts";
 import { AUDIT_CHAIN_ENV, auditChainMode, policyAuditSinkConfigFromEnv } from "@jarvis/core";
 import { budgetConfigFromEnv, claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
@@ -72,6 +72,7 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   fromMode(MC_CONNECTIONS_ENV, connectionsMode),
   fromMode(MC_RECOVERY_ENV, recoveryMode),
   fromMode(MC_FINANCE_ORG_ENV, financeOrgMode),
+  fromMode(MC_PER_ORG_FANOUT_ENV, perOrgFanoutMode),
   // WP-MC13b: revisjonskjedens jobber (kun worker; api leser ikke flagget).
   { name: AUDIT_CHAIN_ENV, processes: WORKER_ONLY, mode: (env) => modeOrInvalid(env, AUDIT_CHAIN_ENV, auditChainMode(env)) },
   fromSpec(PLATFORM_VAULT_SWITCH, BOTH),

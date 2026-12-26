@@ -14,6 +14,7 @@ import { recoveryConfigOrExit } from "./recovery-wiring.ts";
 import { createAuditChainWiring, registerAfterFirstRound, type AuditChainWiring } from "./audit-chain-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck } from "./provider-pause.ts";
@@ -164,6 +165,8 @@ const vaultV2 = await vaultV2OrExit(pool, "worker", process.env);
 // WP-MC6a (HF3 MC-6 del a): API/worker-parity for tilkoblingsregisteret (workeren kjører verktøykall og delegerte jobber, så org-scopet frys/revoke MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_CONNECTIONS eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
 // kun koden i meldingen; PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main).
 const connections = await connectionsOrExit(pool, "worker", process.env);
+// WP-MC9 del b: API/worker-parity for org-runtimens port og sveipkroker (samme oppstart som api; AV = ingenting).
+const orgRuntime = await orgRuntimeOrExit(pool, "worker", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
 // WP-MC13b (HF3 MC-13 TA2): revisjonskjedens jobber (kjeden bygges alltid av databasen). AV (standard) = `null`: ingen jobb, ingen sjekk, ingen filer. En ukjent verdi, eller `enforce` uten skrivbar sjekkpunktmappe, stopper workeren (kun koden i meldingen).
 let auditChain: AuditChainWiring | null;
 try {
@@ -333,6 +336,7 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...vaultV2.gateway,
   // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers; API/worker-parity).
   ...connections.gateway,
+  ...orgRuntime.gateway,
   ...classCWiring.options
 });
 if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));

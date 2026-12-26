@@ -89,6 +89,18 @@ export type OrgRuntimeAuditType = (typeof ORG_RUNTIME_AUDIT_TYPES)[number];
 export const ORG_RUNTIME_SIGNAL_KINDS = ["external_tenant_in_owner_tenants"] as const;
 export type OrgRuntimeSignalKind = (typeof ORG_RUNTIME_SIGNAL_KINDS)[number];
 
+/**
+ * Del b: kodene porten i `ToolGateway` kan avslå med (`enforce`) eller revidere som `would_deny` (`observe`). Lukket, og bevisst IKKE i `error-codes.ts`-registeret (som andre portkoder i gatewayen).
+ *  - `org_runtime_scope_mismatch`: kallet gjøres inne i en orgs kjøretidskontekst, men med en identitet for en ANNEN tenant.
+ *  - `org_runtime_external_owner_tenant`: identiteten tilhører en ekstern org som står i prosessens owner_tenants (PCF-3-02, gjenbrukt ved egress-grensen).
+ *  - `org_runtime_unavailable`: eierskapet lot seg ikke lese (fail closed i `enforce`).
+ */
+export const ORG_RUNTIME_GATE_CODES = ["org_runtime_scope_mismatch", "org_runtime_external_owner_tenant", "org_runtime_unavailable"] as const;
+export type OrgRuntimeGateCode = (typeof ORG_RUNTIME_GATE_CODES)[number];
+
+/** Revisjonstypen porten skriver i `observe` (i identitetens tenant, `decision: ALLOW`, `reason` = koden `enforce` ville gitt). I `enforce` er revisjonen gatewayens `tool.denied` med samme kode. */
+export const ORG_RUNTIME_GATE_AUDIT_TYPE = "org_runtime.would_deny";
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Sveipregisterets radform (dataene ligger i `modules/core/src/org-runtime/sweep-registry.ts`)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
