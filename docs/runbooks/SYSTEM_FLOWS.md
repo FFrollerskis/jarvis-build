@@ -348,8 +348,9 @@ ME-01, ME-03, ME-04, ME-05 og ME-06 er `tested` (hver grønn minst tre ganger p�
 koblede delen, men radtittelen dekker mer (ME-02: web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
 bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
 
-- **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere) og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`, startet av harnessen.
-  Etter en `pg_dump`-gjenoppretting er gjenanvendelsen av slettinger et EGET eierskritt (`docs/DATA_ERASURE.md` §8). Den logiske restoren (`BackupService`) dekkes av modultester, og NAS-kopien er ikke kjørt (`NOT VERIFIED`).
+- **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere), den ekte `migrate`-inngangen og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`,
+  startet av harnessen. Etter en `pg_dump`-gjenoppretting til en ny database stopper `migrate` til slettingene er gjenanvendt (et EGET eierskritt, `docs/DATA_ERASURE.md` §8). Gjenoppretting over samme database, en fysisk
+  kopi og en dump fra før migrasjon 317 oppdages ikke. Compose-rekkefølgen, den logiske restoren (`BackupService`, modultester) og NAS-kopien kjøres ikke her (`NOT VERIFIED` på NAS).
 
 - **Ingen klokke-fake (ME-04).** Tidssprang er simulert: rader tilbakedateres, en vektor fjernes og dagens jobbrader slettes, så jobbene kjører ved neste tikk (klokkeslett 0). Flyten tar ca. to
   minutter. Klokkeslettene i drift, sommertid og en annen oppbevaringsfrist enn standarden (60 dager) er ikke bevist.

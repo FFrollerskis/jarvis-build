@@ -61,6 +61,32 @@ export async function tablesContaining(system: System, database: string, markers
   return hits.sort();
 }
 
+/** Den ekte `migrate`-inngangen (`apps/api/src/migrate-main.ts`) mot `database`, med tjenestens env. Feiler ikke flyten: `code` er avslutningskoden. */
+export async function migrateDatabase(system: System, database: string): Promise<{ name: string; code: number | null; output: string }> {
+  cliRuns += 1;
+  const name = `migrate-restored-${cliRuns}`;
+  const cwd = join(system.tmp, `cwd-${name}`);
+  await mkdir(cwd, { recursive: true });
+  const owner = system.db.owner;
+  const env = buildServiceEnv({
+    service: "migrate",
+    profile: system.profile,
+    infra: { ...system.db.infraEnv(), JARVIS_DB_NAME: database },
+    serviceEnv: {
+      JARVIS_DB_ADMIN_USER: system.db.adminUser, JARVIS_DB_ADMIN_PASSWORD: system.db.adminPassword, ...system.db.runtimeServiceEnv(),
+      JARVIS_TENANT_ID: owner.tenantId, JARVIS_OWNER_PERSON_ID: owner.personId, JARVIS_OWNER_NAME: owner.name
+    }
+  });
+  const proc = system.procs.create({ name, service: "migrate", entry: "migrate-main.ts", args: [], env, cwd });
+  await proc.start();
+  try {
+    const exit = await proc.waitForExit(120_000);
+    return { name, code: exit.code, output: proc.output() };
+  } finally {
+    await proc.stop();
+  }
+}
+
 /** `modules/watchdog/scripts/reapply-erasures.ts` mot `database`, med den samme admin-env-en `migrate`-tjenesten har. `code` er avslutningskoden; `output` alt prosessen skrev. */
 export async function reapplyErasuresCli(system: System, database: string, args: readonly string[]): Promise<{ name: string; code: number | null; output: string }> {
   cliRuns += 1;

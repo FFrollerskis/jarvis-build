@@ -4,17 +4,18 @@ import {
   type ApiHandle, type ModelCall, type Row, type TenantSeed
 } from "../../../src/index.ts";
 import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "../../support/memory-flow.ts";
-import { backupDatabase, queryDatabase, reapplyErasuresCli, restoreDatabase, tablesContaining } from "../../support/restore-flow.ts";
+import { backupDatabase, migrateDatabase, queryDatabase, reapplyErasuresCli, restoreDatabase, tablesContaining } from "../../support/restore-flow.ts";
 
 /**
  * ME-05: eierens eksport og sletting av minne over den ekte ruten `POST /owner/memory-data` (klasse D), og gjenoppretting etterpå. Ekte api-prosess, ekte Postgres under RLS; minnene lages gjennom den vanlige
- * samtaleveien (modellen er FakeWorld). Gjenopprettingen er ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`) og eier-CLI-en `reapply-erasures`.
+ * samtaleveien (modellen er FakeWorld). Gjenopprettingen er ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`), den ekte `migrate`-inngangen og eier-CLI-en `reapply-erasures`.
  *
  * Bevist: eksporten inneholder eierens minner (aldri en annen tenants); uten eier, gyldig grant, step-up (talekanal nektes) og bekreftet slettplan skjer ingenting; med planens digest slettes minneområdet
  * (`memory_space` personal); samme nøkkel sletter ikke på nytt. En plan som ikke lenger stemmer godkjennes ikke. Personomfanget sletter nøyaktig det planen lister (samtaler, episoder, vektorer, graf og kilder
- * med), ingen rad i basen bærer innholdet etterpå, og en ny samtale finner ingenting. En kopi tatt før slettingen inneholder innholdet til CLI-en har utført slettingen på nytt og registrert det; uten journalvalg
- * eller med en eldre journal endres ingenting. En annen tenant er urørt, også i den gjenopprettede basen.
- * IKKE bevist: kopiering og gjenoppretting på NAS-en, og den logiske restoren (`BackupService`, dekket av modultester). Ved `pg_dump` er gjenanvendelsen et eget eierskritt. Tenant-omfanget kjøres ikke her.
+ * med), ingen rad i basen bærer innholdet etterpå, og en ny samtale finner ingenting. En kopi tatt før slettingen inneholder innholdet; `migrate` stopper på den gjenopprettede basen (ny database) til CLI-en har
+ * utført slettingen på nytt og registrert basen; uten journalvalg eller med en journal som ikke går forbi basen endres ingenting. En annen tenant er urørt, også i den gjenopprettede basen.
+ * IKKE bevist: kopiering og gjenoppretting på NAS-en, compose-rekkefølgen (dekket av en tekstvakt), og den logiske restoren (`BackupService`, dekket av modultester). Gjenoppretting over samme database, en
+ * fysisk kopi og en dump fra før migrasjon 317 oppdages ikke av `migrate`. Tenant-omfanget kjøres ikke her.
  */
 const flow = defineFlow("ME-05");
 
@@ -256,11 +257,17 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     expect(textOf(later[0], "user")).toBe(QUESTION);
   }, 120_000);
 
-  flow.step("en gjenoppretting fra kopien tatt før slettingen utfører slettingen på nytt før basen tas i bruk (pg_dump, pg_restore og eier-CLI-en)", async () => {
+  flow.step("en gjenoppretting fra kopien tatt før slettingen stopper migrate til slettingen er utført på nytt (pg_dump, pg_restore, migrate og eier-CLI-en)", async () => {
     await modelIdle(system);
     await restoreDatabase(system, backups.beforePerson, "jarvis_restored");
     // Positiv kontroll: kopien har fortsatt det slettede.
     expect(await tablesContaining(system, "jarvis_restored", MARKERS)).toEqual(expect.arrayContaining(["memory_episodes", "memory_items", "messages"]));
+
+    // Den ekte migreringen nekter en database som ikke er den registrerte (api og worker venter på den og starter ikke).
+    const blocked = await migrateDatabase(system, "jarvis_restored");
+    expect(blocked.code, blocked.output).toBe(1);
+    expect(blocked.output).toContain('"msg":"restored_database_not_registered"');
+    system.allowRefusedCli(blocked.name, "migrate skal avvise en gjenopprettet base før slettingene er gjenanvendt");
 
     const done = await reapplyErasuresCli(system, "jarvis_restored", ["--ledger-db", system.db.database]);
     expect(done.code, done.output).toBe(0);
@@ -271,9 +278,13 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     expect((await queryDatabase(system, "jarvis_restored", "SELECT status FROM erasure_requests WHERE tenant_id = $1", [owner.tenantId])).map((r) => r["status"])).toEqual(["completed", "completed"]);
     const trace = await queryDatabase(system, "jarvis_restored", "SELECT reason FROM audit_events WHERE tenant_id = $1 AND type = 'security.restore_erasures_reapplied'", [owner.tenantId]);
     expect(trace.map((r) => r["reason"])).toEqual(["ledger_database"]);
-  }, 150_000);
+    const accepted = await migrateDatabase(system, "jarvis_restored");
+    expect(accepted.code, accepted.output).toBe(0);
+    expect(accepted.output).toContain('"state":"registered"');
+    expect(accepted.output).toContain('"msg":"migrations_complete"');
+  }, 200_000);
 
-  flow.negative("uten et journalvalg, eller med en journal eldre enn kopien, gjennomføres ingenting og den gjenopprettede basen står som før", async () => {
+  flow.negative("uten et journalvalg, eller med en journal som ikke går forbi basen, gjennomføres ingenting og migrate slipper fortsatt ikke den gjenopprettede basen gjennom", async () => {
     await modelIdle(system);
     await restoreDatabase(system, backups.beforePerson, "jarvis_restored_stale");
     await restoreDatabase(system, backups.early, "jarvis_ledger_old");
@@ -281,9 +292,12 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     expect(missing.code, missing.output).toBe(2);
     const older = await reapplyErasuresCli(system, "jarvis_restored_stale", ["--ledger-db", "jarvis_ledger_old"]);
     expect(older.code, older.output).toBe(1);
-    expect(older.output).toContain('"reason":"restore_erasure_ledger_older_than_backup"');
+    expect(older.output).toContain('"reason":"restore_erasure_ledger_missing_newest_row"');
     for (const refused of [missing, older]) system.allowRefusedCli(refused.name, "eier-CLI-en skal avvise et manglende eller eldre journalvalg");
 
+    const blocked = await migrateDatabase(system, "jarvis_restored_stale");
+    expect(blocked.code, blocked.output).toBe(1);
+    system.allowRefusedCli(blocked.name, "migrate skal fortsatt avvise en gjenopprettet base der gjenanvendelsen er nektet");
     expect(await tablesContaining(system, "jarvis_restored_stale", MARKERS)).toEqual(expect.arrayContaining(["memory_episodes", "memory_items", "messages"]));
     expect(await queryDatabase(system, "jarvis_restored_stale", "SELECT 1 FROM audit_events WHERE type = 'security.restore_erasures_reapplied'")).toEqual([]);
   }, 150_000);
