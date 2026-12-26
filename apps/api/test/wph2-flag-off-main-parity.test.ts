@@ -34,6 +34,12 @@ const mutateBaseline = fixture<MutateBaseline>("wph2-main-mutate-baseline.json")
 const toolsBaseline = fixture<ToolsBaseline>("wph2-main-executive-tools-baseline.json");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+// WP-SECFIX20: beskrivelsen til `revoke_device` er BEVISST endret uten flagg (eieren skal se at tilbakekall tar med enhetene som er godkjent fra den). Opptaket fra main røres ikke; kun denne ene SHA-en byttes her,
+// og `main`-verdien må fortsatt være den opptaket har (en regenerering mot ny main gjør oppføringen synlig utdatert).
+const INTENDED_DESCRIPTION_CHANGES: Record<string, { main: string; now: string }> = {
+  revoke_device: { main: "c649a5a09381786f1ec1159e0f36b97c1b54bf626c4b95e42d9241ca90c5d7a4", now: "3747169d91992ca219de6fefcb1e1d30f6f6f27b1430d276bc9d13a6881d6f1f" }
+};
+
 const OWNER: IdentityContext = { person_id: "person-owner", tenant_id: "tenant-owner", memory_space_id: "business", session_id: "s-owner", device_id: "dev-owner", channel: "web", auth_strength: "signed" };
 const fakeGw = { list: () => [], health: new Map(), hasSecret: async () => true } as unknown as ToolGateway;
 const NEW_NAMES = ["run_golden_suite", "revoke_autonomy_binding"] as const;
@@ -159,7 +165,13 @@ describe("2. executive-verktøyene med flaggene AV er identiske med ren main (ha
 
   it("samme verktøy i samme rekkefølge med samme egenskaper - ingen `get_<senter>_center`, ingen `run_golden_suite`, ingen `revoke_autonomy_binding`, `get_control_center` har 30/min", () => {
     expect(toolsBaseline.baseline_sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(off.map(summarize)).toEqual(toolsBaseline.tools);
+    const expected = toolsBaseline.tools.map((tool) => {
+      const change = INTENDED_DESCRIPTION_CHANGES[tool.action];
+      if (change === undefined) return tool;
+      expect(tool.description_sha, tool.action).toBe(change.main);
+      return { ...tool, description_sha: change.now };
+    });
+    expect(off.map(summarize)).toEqual(expected);
     const actions = off.map((d) => d.action);
     for (const t of CONTROL_CENTER_READ_TOOLS) expect(actions, t.action).not.toContain(t.action);
     for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES]) expect(actions, name).not.toContain(name);
