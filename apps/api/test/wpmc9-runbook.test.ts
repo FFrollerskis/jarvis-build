@@ -1,10 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ORG_DIRECT_WRITE_AUDIT_TYPE, ORG_DIRECT_WRITE_SOURCES } from "@jarvis/core";
 import { MC_PER_ORG_FANOUT_ENV, ORG_RUNTIME_AUDIT_TYPES, ORG_RUNTIME_ERROR_CODES, ORG_RUNTIME_GATE_AUDIT_TYPE, ORG_RUNTIME_GATE_CODES, ORG_RUNTIME_SIGNAL_KINDS, PER_ORG_FANOUT_MODES, SWEEP_EXCLUSION_CODES, perOrgFanoutConfigProblems } from "@jarvis/contracts";
 import {
   CONNECTION_FACTS_NOT_READ, NON_FANOUT_SCHEDULER_JOBS, ORG_FACTS_TIMEOUT_BOUNDS, ORG_FACTS_TIMEOUT_MS, ORG_RUNTIME_DEFAULT_CACHE_MAX_ENTRIES, ORG_RUNTIME_DEFAULT_CACHE_TTL_MS, ORG_RUNTIME_MAX_CACHE_TTL_MS, SWEEP_REGISTRY, decideSweepTarget
 } from "@jarvis/core";
 import { ROTATION_TARGET_LIMIT, orgRuntimeConfig } from "../src/org-runtime-wiring.ts";
+import { UNGATED_BASELINE } from "./support/org-direct-writers.ts";
 import { REPO_ROOT, productionSourceFiles, readRepoFile, scanFanoutFunctions } from "./support/org-runtime-ast.ts";
 
 /**
@@ -175,9 +177,10 @@ describe("flagg, tall og filer", () => {
       "wpmc9-org-runtime": "packages/contracts/test", "wpmc9-scope": "modules/core/test", "wpmc9-decision": "modules/core/test", "wpmc9-install": "modules/core/test", "wpmc9-planner": "modules/core/test", "wpmc9-planner-db": "modules/core/test",
       "wpmc9-registry": "modules/core/test", "wpmc9-guards": "apps/api/test", "wpmc9-fanout": "apps/api/test", "wpmc9-runbook": "apps/api/test", "wpmc9-embedding-local": "apps/api/test",
       "wpmc9-facts": "modules/core/test", "wpmc9-facts-timeout": "modules/core/test", "wpmc9-facts-timeout-db": "modules/core/test", "wpmc9-jumps": "apps/api/test", "wpmc9-outcome-ledger-sweep": "apps/api/test",
-      "wpmc9-gate": "modules/core/test", "wpmc9-org-gate": "modules/tool-gateway/test", "wpmc9-startup-wiring": "apps/api/test", "wpmc9-boot-smoke": "apps/api/test", "wpmc9-fanout-flow": "apps/api/test"
+      "wpmc9-gate": "modules/core/test", "wpmc9-org-gate": "modules/tool-gateway/test", "wpmc9-startup-wiring": "apps/api/test", "wpmc9-boot-smoke": "apps/api/test", "wpmc9-fanout-flow": "apps/api/test",
+      "wpmc9d-org-direct-write": "modules/core/test", "wpmc9d-direct-writers": "apps/api/test", "wpmc9d-direct-writers-flow": "apps/api/test"
     };
-    const named = new Set([...DOC.matchAll(/`(wpmc9-[a-z-]+)`/g)].map((m) => m[1]!));
+    const named = new Set([...DOC.matchAll(/`(wpmc9d?-[a-z-]+)`/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThanOrEqual(9);
     for (const name of named) {
       expect(where[name], `ukjent testnavn ${name}`).toBeDefined();
@@ -267,3 +270,12 @@ describe("del b: oppstarten og porten (tekstene er kodens)", () => {
   });
 });
 
+
+describe("del d: direkte skrivere (kildene, revisjonstypen og tallet er kodens)", () => {
+  it("avsnitt 13 nevner hver kilde og revisjonstypen, og tallet uten port er inventarets grunnlinje", () => {
+    const text = DOC.slice(DOC.indexOf("## 13. Direkte skrivere (del d)"));
+    for (const source of ORG_DIRECT_WRITE_SOURCES) expect(text, source).toContain(`\`${source}\``);
+    expect(text).toContain(`\`${ORG_DIRECT_WRITE_AUDIT_TYPE}\``);
+    expect(text).toContain(`${UNGATED_BASELINE} ruter uten port`);
+  });
+});

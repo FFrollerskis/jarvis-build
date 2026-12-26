@@ -1,11 +1,11 @@
-# WP-MC9: agent-runtime per organisasjon og miljø (HF3 MC-9): org-runtime-kjernen, fan-out i sveipene (del a) og koblingen (del b)
+# WP-MC9: agent-runtime per organisasjon og miljø (HF3 MC-9): org-runtime-kjernen, fan-out i sveipene (del a), koblingen (del b) og direkte skrivere (del d)
 
-**Tilstand: BUILT_WIRED_DORMANT (del a 2026-12-17, del b 2026-12-26).** BYGGET OG TESTET MOT EKTE (EMBEDDED) POSTGRES SOM RUNTIME-ROLLEN - IKKE KJØRT MOT NAS-en, INGENTING ER `VERIFIED`.
-Del a: branch `claude/wp-mc9-org-runtime`; del b: branch `claude/wp-mc9b-runtime-wiring`. Ingen migrasjon, ingen ny tabell, rute eller verktøyhandling. `CORE_DEPENDENCY_DECISION_REQUIRED=false`: ingen leverandør, ingen SDK, ingen ny pakke (D-64 uberørt; registeret er `JARVIS_CANONICAL`).
-Uten flagget gjør ingen av delene noe: ingen databaselesing, ingen installert runtime og ingen port i ToolGateway. Alt er `DORMANT` bak `JARVIS_MC_PER_ORG_FANOUT` (standard `off`). Del c (jobbkontrakt v2, plattformgrense) er IKKE bygget.
+**Tilstand: BUILT_WIRED_DORMANT (del a 2026-12-17, del b og d 2026-12-26).** BYGGET OG TESTET MOT EKTE (EMBEDDED) POSTGRES SOM RUNTIME-ROLLEN - IKKE KJØRT MOT NAS-en, INGENTING ER `VERIFIED`.
+Del a: branch `claude/wp-mc9-org-runtime`; del b og d: branch `claude/wp-mc9b-runtime-wiring`. Ingen migrasjon, ingen ny tabell, rute eller verktøyhandling. `CORE_DEPENDENCY_DECISION_REQUIRED=false`: ingen leverandør, ingen SDK, ingen ny pakke (D-64 uberørt; registeret er `JARVIS_CANONICAL`).
+Uten flagget gjør ingen av delene noe: ingen databaselesing, ingen installert runtime og ingen port i ToolGateway. Del a og b er `DORMANT` bak `JARVIS_MC_PER_ORG_FANOUT` (standard `off`); del d (§13) ligger bak det EKSISTERENDE `JARVIS_MC_MEMBERSHIP_V2`. Del c (jobbkontrakt v2, plattformgrense) er IKKE bygget.
 Statusord: BUILT_WIRED / DORMANT / NOT VERIFIED / DEFERRED / PARTIAL.
 
-## 1. Oversikt (del a og b)
+## 1. Oversikt (del a, b og d)
 
 | Krav | Status | Kode | Test |
 |---|---|---|---|
@@ -21,12 +21,14 @@ Statusord: BUILT_WIRED / DORMANT / NOT VERIFIED / DEFERRED / PARTIAL.
 | B4 porten i ToolGateway (`orgRuntime`) | BYGGET (`DORMANT`) | `modules/core/src/org-runtime/gate.ts`, `modules/core/src/org-runtime/planner.ts`, `modules/tool-gateway/src/gateway.ts` | `wpmc9-gate` (core), `wpmc9-org-gate` (tool-gateway), `wpmc9-boot-smoke`, `wpmc9-fanout-flow` (api) |
 | B5 flagget i compose og `.env.example`, `JARVIS_ENV`-krav | BYGGET | `infra/local/service-env.mjs`, `apps/api/src/guard-modes.ts` | `wpmc9-startup-wiring`, `wpmc9-runbook` (api) |
 | C jobbkontrakt v2, port i ToolGateway, secret-ref-liste per jobb | NOT_BUILT (del c) | - | - |
-| D direkte skrivere for en org uten skrivetilgang (webhook, chat, minne) | NOT_BUILT (del d) | - | - |
+| D1-D3 skriveport for direkte skrivere (webhooks, chat, minne) for en org uten skrivetilgang (§13) | BYGGET (`DORMANT`; flagg `JARVIS_MC_MEMBERSHIP_V2`) | `modules/core/src/services/org-direct-write.ts`, `apps/api/src/mc-membership.ts`, `apps/api/src/server.ts`, tjenestene i §13 | `wpmc9d-org-direct-write` (core), `wpmc9d-direct-writers-flow` (api) |
+| D4 inventar over øvrige direkte skrivere, med ratchet | BYGGET | `apps/api/test/support/org-direct-writers.ts` | `wpmc9d-direct-writers` (api) |
 
 ## 2. Hva som er koblet, og hva som IKKE er det
 
 - **Koblet i del a:** hver av de 24 fan-out-funksjonene kaller to gjennomgangshjelpere fra `@jarvis/core`: `sweepTargets(navn, () => listXTenantIds(pool, 200))` (tenantlisten) og `inOrgRuntime(navn, tenantId, async () => { ... })` (kroppen per tenant). Uten en installert runtime er begge RENE gjennomganger: listen er uendret og kroppen kjører uendret. **Flagg AV = byte-identisk oppførsel**; det er bevist av scenarioet «uten runtime» i `wpmc9-fanout`, av at de 34 eksisterende sveiptestfilene kjører uendret mot de adopterte filene, og (del b) av at AV-grenen ikke leser databasen (`wpmc9-startup-wiring`) og at porten ikke har noen kodevei uten opsjonen (`wpmc9-org-gate`). `main.ts` er etter del a også endret av WP-MC9a (adopsjonen av EV11-jobben, §4): importen fra `outcome-ledger-wiring.ts` og kallet i den ene blokken for `evolution-outcome-ledger-sweep`, som nå kaller fan-out-funksjonen `runOutcomeLedgerSweepForAllTenants(outcomeLedger.sweep, failures, run)`; ingen `DailyScheduler`-blokk flyttes, og det finnes ingen ny.
 - **Koblet i del b:** `installOrgRuntime` kalles KUN av `apps/api/src/org-runtime-wiring.ts` (vakt i `wpmc9-guards`). `apps/api/src/main.ts` har ett kall til `orgRuntimeOrExit` (rett etter tilkoblingene, før `new ToolGateway`), sprer `...orgRuntime.gateway` inn i ToolGateway og lar den daglige vault-rotasjonsmålingen gå over `orgRuntime.rotationTargets(...)`. `apps/api/src/worker-main.ts` har samme kall og samme spredning, og ingen ny jobb. Ingen `DailyScheduler`- eller `worker.register`-endring.
+- **Koblet i del d:** skriveporten installeres av `startMcMembershipV2` (`apps/api/src/mc-membership.ts`), som både `main.ts` og `worker-main.ts` allerede kaller; ingen ny linje i de to hotspot-filene. `apps/api/src/server.ts` har kun den sentrale avbildningen av avslaget (503 for webhooks, 403 ellers) og SSE-grenen i `/chat`.
 - **Per prosess:** api = koblet (`DORMANT`); worker = koblet (`DORMANT`); voice-gateway og andre = ikke berørt.
 
 ## 3. Modellen
@@ -185,3 +187,19 @@ Alt her er generelt formulert med vilje (offentlig repo). Statusord: `PARTIAL` =
 
 **Kartlegging i `observe` (krav i byggeordren):** brief, situasjonssveip og de tre system-sveipene (`business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`) ble kjørt for en eierkontrollert org med porten i `observe`: alle verktøykall bar iterasjonens egen tenant og det ble skrevet NULL `org_runtime.would_deny` (`wpmc9-fanout-flow`). Et framtidig kall på tvers av tenant inne i en iterasjon (f.eks. et varsel til eieren i primær tenant) er et funn som må avklares før `enforce`: kallet flyttes ut av konteksten eller registeret får en eksplisitt, begrunnet tillatelse; aldri en stille unntaksregel.
 
+
+## 13. Direkte skrivere (del d)
+
+Flagg: det EKSISTERENDE `JARVIS_MC_MEMBERSHIP_V2` (ingen ny bryter; MC2-resten, Q-112 pkt 1). AV = porten er ikke installert og hvert kallsted er en ren gjennomgang (ingen spørring, ingen revisjon, uendret atferd; bevist i `wpmc9d-direct-writers-flow` scenario A).
+
+- **Porten:** `modules/core/src/services/org-direct-write.ts` (`assertOrgDirectWrite`) har SAMME avgjørelse som skriveporten i ToolGateway (`createOrgWriteGate`): `suspended`, `offboarding`, `archived`, `delete_pending` og `deleted` nektes, og en tilstand som ikke kan leses stenger (`org_write_gate_unavailable`). En tenant uten organisasjonsprofil er upåvirket. Tilstanden leses ferskt ved hvert kall.
+- **Webhooks:** porten sitter i tjenesten, ETTER signaturverifisering og tenantoppslag og FØR første skriving: stripe, vipps og neonomics (`modules/finance/src/service.ts`), wallester (`modules/finance/src/card-service.ts`), product-usage (`modules/business/src/product-usage-service.ts`) og comms (`modules/comms/src/webhooks/ingest.ts`; Meta-håndtrykket og Slack-utfordringen skriver ingenting og er uendret). Kilder: `stripe_webhook`, `vipps_webhook`, `neonomics_webhook`, `wallester_webhook`, `product_usage_webhook`, `comms_webhook`. Svaret er 503 `temporarily_unavailable` uten org-tilstand (leverandøren prøver igjen; etter reaktivering behandles nye forsøk). Feil signatur gir samme svar som før, uten revisjonsrad.
+- **Chat og minne:** `MessageStore.save` (`chat_message`) og `MemoryWriter` (`memory`: inntak, `apply`/forslag og godkjenning fra karantene). `/chat` svarer 403 `org_write_denied` uten modellkall (SSE: `error`-hendelse med samme kode). Økter og lesing er uendret. Tilbaketrekking, avvisning og sletting (`invalidate`, `rejectFromQuarantine`, erasure og `/owner/memory-data`) er bevisst IKKE stengt: de beskytter de registrerte.
+- **Revisjon:** `org.direct_write_denied` (`DENY`) i orgens tenant, `reason` = porten sin kode, payload kun `source`. En mislykket revisjon logges som `org_direct_write_audit_failed` og avslaget gjelder likevel.
+- **Inventar (D4):** `apps/api/test/support/org-direct-writers.ts` har én status for hver skrive-rute i `config/security/kill-switch-routes.json`; vakten `wpmc9d-direct-writers` feller en ny rute uten oppføring, et bevis som ikke lenger finnes, og at tallet uten port endres uten at grunnlinjen senkes. I dag: **46 ruter uten port** (kan bare gå ned). Uten egen rute: Telegram-chat og levering av bakgrunnsjobber (via `MessageStore`), business-sveipene (MC2-katalogfilteret) og retensjons-, helse- og tilkoblingssveipene (hele katalogen, bevisst).
+
+**Kjente grenser:**
+- Leverandørens retry-vindu er begrenset: er en org suspendert lenger enn det, går hendelsen tapt for Jarvis (ingen kø eller karantene-inntak; det krever tabell, migrasjon og slettedekning: forslag, ikke bygget).
+- En STOP/avmelding til en suspendert org venter på leverandørens neste forsøk. Utgående sending er uansett stengt så lenge org-en er suspendert, men går forsøkene ut, må eieren registrere avmeldingen manuelt. Om avmeldinger skal unntas som beskyttende skriving er ikke avgjort.
+- Prosesser som ikke kaller `startMcMembershipV2` (eier-CLI-verktøy) er ikke stengt. De 46 rutene uten port er `DEFERRED`, med bekreftelser, hendelser, vision, situasjonsabonnementer, familie og DAV som de største gruppene.
+- NOT VERIFIED mot NAS-en og ekte leverandører (syntetiske signaturer og embedded Postgres).
