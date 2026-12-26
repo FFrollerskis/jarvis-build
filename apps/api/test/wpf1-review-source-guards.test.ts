@@ -42,6 +42,13 @@ function findings(source: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  let aliased = false;
+  const refs = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === "ToolGateway" && !ts.isImportSpecifier(node.parent) && !ts.isTypeReferenceNode(node.parent) && !(ts.isNewExpression(node.parent) && node.parent.expression === node)) aliased = true;
+    ts.forEachChild(node, refs);
+  };
+  refs(sf);
+  if (aliased) return ["ToolGateway brukes til annet enn konstruksjon (alias)"];
   if (gateways.length !== 1) return [`forventet nøyaktig én ToolGateway, fant ${gateways.length}`];
   const options = gateways[0]!.arguments?.[5];
   if (options === undefined || !ts.isObjectLiteralExpression(options)) return ["opsjonene er ikke en objektliteral"];
