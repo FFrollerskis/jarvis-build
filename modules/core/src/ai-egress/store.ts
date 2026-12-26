@@ -176,6 +176,14 @@ export class PgAiEgressReader {
 // Visning (leserettigheten er nok)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+/** Oppstartskontroll (flagget PÅ): tabellene porten leser finnes (migrasjon 176, 181, 182). En manglende migrasjon gir en tydelig oppstartsfeil i stedet for at porten senere nekter alt. Ingen rader leses. */
+export async function assertAiEgressSchema(pool: pg.Pool): Promise<void> {
+  await pool.query(`SELECT ${REGISTRY_COLUMNS} FROM model_provider_registry LIMIT 0`);
+  await pool.query(`SELECT ${SUBPROCESSOR_COLUMNS} FROM subprocessors LIMIT 0`);
+  await pool.query(`SELECT ${POLICY_COLUMNS} FROM org_model_policies LIMIT 0`);
+  await pool.query(`SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications LIMIT 0`);
+}
+
 export async function listAiProviderRegistry(pool: pg.Pool): Promise<AiProviderRegistryRecord[]> {
   const { rows } = await pool.query(`SELECT DISTINCT ON (provider_id, service) ${REGISTRY_COLUMNS} FROM model_provider_registry ORDER BY provider_id, service, registry_version DESC`);
   return (rows as Record<string, unknown>[]).map(toRegistryRecord);

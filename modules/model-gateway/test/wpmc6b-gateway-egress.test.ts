@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
-import type { AiEgressCheck, AiEgressFacts, AiProviderRegistryRow, ProviderVerificationRow } from "@jarvis/contracts";
+import { AI_ENDPOINT_HOST_RE, type AiEgressCheck, type AiEgressFacts, type AiProviderRegistryRow, type ProviderVerificationRow } from "@jarvis/contracts";
 import { AiEgressGate, type AiEgressAuditRecord, type AiEgressFactsReader } from "@jarvis/core";
 import { ProviderError, egressHostOf, type ModelProviderAdapter, type ModelRequest, type ModelResult, type StreamEvent } from "@jarvis/provider-adapters";
 import { EgressDeniedError, MemoryTraceSink, ModelGateway, type AttemptFailure, type GatewayOptions, type ToolExecutor } from "../src/index.ts";
@@ -237,9 +237,10 @@ describe("observe", () => {
 });
 
 describe("egressHostOf", () => {
-  it("kun https gir en vert; alt annet gir en verdi som aldri står i registeret", () => {
+  it("kun https gir en vert; alt annet gir en verdi som aldri kan stå i registeret (ikke et gyldig vertsnavn)", () => {
     expect(egressHostOf("https://API.Moonshot.AI/v1")).toBe("api.moonshot.ai");
-    expect(egressHostOf("http://api.moonshot.ai")).toBe("insecure-transport");
-    expect(egressHostOf("ikke en url")).toBe("unreadable-endpoint");
+    expect(egressHostOf("http://api.moonshot.ai")).toBe("insecure_transport");
+    expect(egressHostOf("ikke en url")).toBe("unreadable_endpoint");
+    for (const sentinel of ["insecure_transport", "unreadable_endpoint"]) expect(AI_ENDPOINT_HOST_RE.test(sentinel), sentinel).toBe(false);
   });
 });

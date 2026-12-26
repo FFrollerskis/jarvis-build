@@ -14,6 +14,7 @@ import { recoveryConfigOrExit } from "./recovery-wiring.ts";
 import { createAuditChainWiring, registerAfterFirstRound, type AuditChainWiring } from "./audit-chain-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck } from "./provider-pause.ts";
@@ -185,6 +186,8 @@ try {
 }
 // WP-G4b K4 (D-484, JARVIS-115 d): samme oppstartsvakt for lokale modell-URL-er som i apps/api/src/main.ts (workeren kjører også begrenset innhold gjennom ModelGateway: minneuttrekk, sammendrag, delegerte jobber). Flagg AV = ingenting skjer.
 // FIX-1: en ikke-lokal embedding-URL for minnet KASTER (`memory_embedding_must_be_local:<kode>`, aldri URL i meldingen) og stopper oppstarten som øvrige konfigurasjonsfeil.
+// WP-MC6b: AI-grensen (API/worker-parity; AV = tomme opsjoner). Med `enforce` håndheves URL-vakten under uansett flagg.
+const aiEgress = await aiEgressOrExit(pool, "worker", process.env);
 try {
   await enforceLocalModelEndpoints(process.env, { lookup: (host) => dnsLookup(host, { all: true, verbatim: true }) });
 } catch (err) {
@@ -225,7 +228,9 @@ const gateway = new ModelGateway({
   // WP-H0 (JARVIS-087): eierens pause/tilbakekall av en modellleverandør, lest LIVE fra `owner_control_state` ved hvert kall - en pause satt via api stanser også workerens modellkall (se provider-pause.ts).
   providerPause: createProviderPauseSourceFromPool(pool),
   // WP-B4: Claude-kreditten (kun når JARVIS_CLAUDE_BUDGET_USD er satt).
-  ...(claudeBudget !== undefined ? { claudeBudget } : {})
+  ...(claudeBudget !== undefined ? { claudeBudget } : {}),
+  // WP-MC6b: AI-grensen rett før hvert modellkall (API/worker-parity; tomt objekt med flagget AV).
+  ...aiEgress.options
 });
 // JARVIS-006: hver konstruert adapter MÅ ha eksplisitt pris - ingen stille `default_rate`.
 try {
@@ -333,6 +338,8 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...vaultV2.gateway,
   // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers; API/worker-parity).
   ...connections.gateway,
+  // WP-MC6b: AI-grensen for verktøy som sender innhold til en AI-leverandør (tomt objekt med flagget AV; API/worker-parity).
+  ...aiEgress.options,
   ...classCWiring.options
 });
 if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
@@ -891,7 +898,9 @@ worker.register(
       allowedRepos: allowedReposFromEnv(process.env),
       github: { gateway: toolGateway },
       // WP-SECFIX7 (M1-M3): med reléet på leses modellnøkkelen aldri inn i sandboxen (kun en kortlevd billett på agentens egne kall).
-      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {})
+      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {}),
+      // WP-MC6b: AI-grensen for den direkte modellnøkkelen (med reléet spørres den per kall i gatewayen).
+      ...aiEgress.options
     }),
     // WP-C3: de to statiske nøklene + EN DYNAMISK kilde - kortlevde installasjonstokens (nye hver time) utstedes etter oppstart og må redigeres ut av feilmeldinger også. Review F12: kilden skjermes
     // for seg i `withSecretRedaction` (kaster `knownTokens()`, hoppes kun den over - de statiske nøklene redigeres likevel).

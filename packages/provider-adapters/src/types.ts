@@ -446,13 +446,13 @@ export interface ModelProviderAdapter {
   stream?(request: ModelRequest, onEvent: StreamHandler, signal?: AbortSignal): Promise<ModelResult>;
 }
 
-/** WP-MC6b: verten i en leverandøradresse. En ukryptert eller uleselig adresse gir en verdi som aldri står i registeret (= nektet). */
+/** WP-MC6b: verten i en leverandøradresse. En ukryptert eller uleselig adresse gir en verdi med understrek: den er ikke et gyldig vertsnavn (`AI_ENDPOINT_HOST_RE` og databasen avviser den), så den kan aldri stå i registeret (= nektet). */
 export function egressHostOf(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);
-    return url.protocol === "https:" ? url.hostname.toLowerCase() : "insecure-transport";
+    return url.protocol === "https:" ? url.hostname.toLowerCase() : "insecure_transport";
   } catch {
-    return "unreadable-endpoint";
+    return "unreadable_endpoint";
   }
 }
 
