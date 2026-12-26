@@ -901,7 +901,18 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         }
         case "voice_sample": {
           // «Test stemmen»: kort, fast tekst (aldri klientens egen tekst - ingen vei for å få Jarvis til å lese opp vilkårlig innhold).
-          activeSession()?.speakSample("Hei, dette er stemmen min. Slik høres jeg ut med de innstillingene du har valgt.");
+          const active = activeSession();
+          if (!active) {
+            return;
+          }
+          // WP-SECFIX20: opplesningen går til TTS-behandleren, så en bevist sesjon må ha en FERSK bekreftelse først (nei eller intet svar har revet sesjonen).
+          if (authorityMonitor !== null && !(await authorityMonitor.confirm())) {
+            return;
+          }
+          if (socketClosed || session !== active) {
+            return;
+          }
+          active.speakSample("Hei, dette er stemmen min. Slik høres jeg ut med de innstillingene du har valgt.");
           return;
         }
         case "replay_final": {
