@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
+import type { AiEgressPort, GitCredentialSource, IdentityContext } from "@jarvis/contracts";
 import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
@@ -256,6 +256,11 @@ export function createCodingHandler(deps: {
    * `claudeCodeCredential.secretProvider` leses ikke, sandboxen må bevise at reléet er eneste vei til modellen FØR agenten kjører, og billetten trekkes tilbake når agenten er ferdig. Uten feltet er oppførselen uendret.
    */
   modelRelay?: CodingModelRelay;
+  /**
+   * WP-MC6b (kun med JARVIS_MC_AI_EGRESS=observe|enforce): AI-grensen for DIREKTE nøkkel i sandboxen (uten `modelRelay`). Koden i repoet går da rett til modell-leverandøren utenom ModelGateway, så porten spørres FØR nøkkelen leses
+   * (`ai_egress_denied` i `enforce`). Med reléet spørres den på hvert kall i gatewayen. Utelatt (flagg AV) = uendret.
+   */
+  aiEgress?: AiEgressPort;
 }): TaskHandler {
   return async (task, ctx) => {
     // WP-SECFIX7 (M6): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
@@ -346,6 +351,16 @@ export function createCodingHandler(deps: {
     await assertModelKeyNotRevoked();
     // WP-SECFIX7 (M3): uten modellbudsjett er det ingenting å kjøre agenten på - stopp før credential og sandbox.
     if (deps.modelRelay && !(task.contract.model_budget_ore > 0)) throw new Error("coding_job_model_budget_zero");
+
+    // WP-MC6b: udeklarert sensitivitet (repoinnholdet er ikke klassifisert) regnes som S2.
+    if (deps.aiEgress && deps.claudeCodeCredential && !deps.modelRelay) {
+      const egress = await deps.aiEgress.authorize(
+        { tenant_id: task.tenant_id, provider_id: "anthropic", service: "llm", locality: "external", sensitivity: undefined },
+        { tenant_id: task.tenant_id, person_id: task.contract.owner_person_id, task_id: task.task_id },
+        { surface: "coding_agent", purpose: "CODE" }
+      );
+      if (egress.block) throw new Error("ai_egress_denied");
+    }
 
     const jobEnv: Record<string, string> = {};
     if (deps.claudeCodeCredential && !deps.modelRelay) {
