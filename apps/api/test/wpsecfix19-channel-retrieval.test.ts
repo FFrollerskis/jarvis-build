@@ -725,6 +725,21 @@ describe("WP-SECFIX19 J: kunnskapssøket klassifiserer i rangrekkefølge, med et
     }
   });
 
+  it.each([
+    ["searchHits", async (reader: KnowledgeRetriever, channel: Channel19) => (await hitsOf(reader, channel, WORD)).map(([id]) => id)],
+    ["search", async (reader: KnowledgeRetriever, channel: Channel19) => (await legacyOf(reader, channel, WORD)).map(([id]) => id)]
+  ])("bare tittelen avslører det: %s leverer dokumentet bare på eierflaten", async (_name, idsFor) => {
+    try {
+      await addDocument("kd19-tmp-tittel", `${WORD} i hagen om sommeren.`, "sensitive", { title: "Diagnose" });
+      await addDocument("kd19-tmp-vanlig", `${WORD} ved brua.`, "sensitive");
+      const reader = new KnowledgeRetriever(app, embeddings);
+      expect((await idsFor(reader, "web")).sort()).toEqual(["kd19-tmp-tittel", "kd19-tmp-vanlig"]);
+      expect(await idsFor(reader, "voice")).toEqual(["kd19-tmp-vanlig"]);
+    } finally {
+      await removeTmp();
+    }
+  });
+
   it("flere skjulte enn taket foran det åpne: høyst 100 leses, og det som ikke er klassifisert regnes som beskyttet", async () => {
     try {
       await addDocuments("tekst", 150, TEXT_HIDDEN, "sensitive");
