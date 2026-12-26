@@ -553,9 +553,9 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     control("restore_credential", "Gjenopprett ÉN navngitt, tidligere tilbakekalt credential_ref (gjennomslag til owner_controls.restore_credential)", { credential_ref: z.string() }, "revoke_credential"),
     control(
       "revoke_device",
-      "Tilbakekall ALLE utestående session_grants for ÉN navngitt enhet i EGEN tenant umiddelbart (gjennomslag til owner_controls.revoke_device - tenanten er ALLTID identity.tenant_id, ALDRI et parameter, D-175)",
+      "Tilbakekall den navngitte enheten i EGEN tenant umiddelbart: nøkkelen og alle utestående session_grants (gjennomslag til owner_controls.revoke_device - tenanten er ALLTID identity.tenant_id, ALDRI et parameter, D-175). Enheter som er lagt til ved godkjenning fra den, tas med (og videre i kjeden); svaret lister dem i also_revoked_device_ids",
       { device_id: z.string(), reason: z.string() },
-      "enheten må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device"
+      "enheten, og enhetene som tas med, må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device"
     ),
     // WP-MC4a (K6): «logg ut alle enheter». Klasse C (SAMME som `revoke_device`: aldri en egen klassifisering), men gatewayen krever selv step-up, og grensen er lav (nødknapp). Bokstavelig bekreftelse i skjemaet.
     ...(options.deviceTrust === true

@@ -129,6 +129,8 @@ class FakeCore implements CoreClient {
    * fakes/tester), og gatewayen må håndtere den fail-closed.
    */
   authorizeVoiceSession?: (evidence: unknown) => Promise<VoiceAuthorizationResult>;
+  /** WP-SECFIX20: en Core som kan autorisere kan også revalidere (grantet gjelder fortsatt). */
+  validateSession?: () => Promise<"ok">;
 
   constructor(authorize?: (evidence: unknown) => Promise<VoiceAuthorizationResult>) {
     if (authorize) {
@@ -136,6 +138,7 @@ class FakeCore implements CoreClient {
         this.seenEvidence.push(evidence);
         return authorize(evidence);
       };
+      this.validateSession = async () => "ok";
     }
   }
 

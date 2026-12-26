@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { scanForSecrets, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { KnowledgeClaimsPort } from "@jarvis/tool-gateway";
@@ -21,7 +21,7 @@ import {
   type ReduceResult
 } from "./claim-verification.ts";
 import { neutralizeUntrustedText, truncateText } from "./knowledge-hits.ts";
-import { classifyKnowledgeSensitivity, type KnowledgeSensitivity } from "./sensitivity.ts";
+import { ClassificationBudget, classifyKnowledgeSensitivity, knowledgeIsProtected, openDocumentSensitivity, type KnowledgeSensitivity } from "./sensitivity.ts";
 
 /**
  * WP-D1 (UA-2, Q-26 / D-63): persistens og orkestrering rundt den rene verifiseringslogikken i `claim-verification.ts`. Tabellene (`claim_verifications`/`claim_evidence`, migrasjon 088) HOLDER tilstanden;
@@ -569,7 +569,7 @@ export class ClaimVerificationService {
     identity: IdentityContext,
     space: MemorySpace,
     by: { claim_id?: string | undefined; claim_text?: string | undefined }
-  ): Promise<{ claim: ClaimView; evidence: ClaimEvidenceView[] } | null> {
+  ): Promise<{ claim: ClaimView; evidence: ClaimEvidenceView[]; protectedEvidence?: ReadonlySet<string> } | null> {
     const now = this.clock();
     let where: string;
     let arg: string;
@@ -593,42 +593,53 @@ export class ClaimVerificationService {
       const rows = evidence.rows as EvidenceRow[];
       // Visningen beregnes alltid fra GJENVÆRENDE evidens (se `displayedClaimStatus`) - lesing skriver ingenting.
       const derived = row.status === "UNKNOWN" ? null : reduceClaim({ status: row.status, verified_at: row.verified_at, reverify_by: row.reverify_by }, rows.map(toEngineEvidence), this.policyFor(row), now);
-      return { claim: toClaimView(row, now, derived), evidence: rows.slice(0, MAX_EVIDENCE_PER_CLAIM).map(toEvidenceView) };
+      const shown = rows.slice(0, MAX_EVIDENCE_PER_CLAIM);
+      // WP-SECFIX19: utenfor eierens kanaler merkes evidens som siterer et beskyttet kunnskapsdokument (samme avgjørelse som `knowledge.search`; et dokument som ikke finnes, regnes som beskyttet). Samme
+      // klassifiseringstak som i søket, på dokumentene i evidensens rekkefølge (nyeste først); det som ikke rekker inn, regnes som beskyttet.
+      let protectedEvidence: Set<string> | undefined;
+      if (!channelShowsProtectedData(identity.channel)) {
+        const documentIds = [...new Set(shown.flatMap((e) => (e.knowledge_document_id === null ? [] : [e.knowledge_document_id])))];
+        const sized = await client.query(
+          "SELECT knowledge_document_id, octet_length(title) + octet_length(content) AS bytes FROM knowledge_documents WHERE tenant_id = $1 AND memory_space_id = $2 AND knowledge_document_id = ANY($3::text[]) AND memory_space_id <> 'health' AND sensitivity <> 'special'",
+          [identity.tenant_id, space, documentIds]
+        );
+        const sizes = new Map((sized.rows as Array<{ knowledge_document_id: string; bytes: number }>).map((d) => [d.knowledge_document_id, d.bytes]));
+        const budget = new ClassificationBudget();
+        const open = new Set<string>();
+        for (const id of documentIds) {
+          const size = sizes.get(id);
+          if (size === undefined || !budget.take(size)) continue;
+          const doc = await client.query(
+            "SELECT title, content, canonical_uri, sensitivity FROM knowledge_documents WHERE tenant_id = $1 AND memory_space_id = $2 AND knowledge_document_id = $3",
+            [identity.tenant_id, space, id]
+          );
+          const d = doc.rows[0] as { title: string; content: string; canonical_uri: string; sensitivity: string } | undefined;
+          if (d && openDocumentSensitivity({ space, stored: d.sensitivity, title: d.title, content: d.content, uri: d.canonical_uri })) open.add(id);
+        }
+        protectedEvidence = new Set(shown.filter((e) => e.knowledge_document_id !== null && !open.has(e.knowledge_document_id)).map((e) => e.evidence_id));
+      }
+      return { claim: toClaimView(row, now, derived), evidence: shown.map(toEvidenceView), ...(protectedEvidence ? { protectedEvidence } : {}) };
     });
   }
 
   /** Rapporten `knowledge.get_claim_status` leverer (se `ClaimStatusReport`). Ukjent påstand = `UNKNOWN`, aldri en feil og aldri en gjetning. */
   async getClaimStatus(identity: IdentityContext, input: { claim?: string | undefined; claim_id?: string | undefined }): Promise<ClaimStatusReport> {
     const found = await this.getClaim(identity, identity.memory_space_id as MemorySpace, { claim_id: input.claim_id, claim_text: input.claim });
-    if (found === null) return { found: false, status: "UNKNOWN", claim: null, notice: CLAIM_NOT_FOUND_NOTICE };
-    const { claim, evidence } = found;
-    return {
-      found: true,
-      status: claim.status,
-      claim: {
-        claim_id: claim.claim_id,
-        claim_text: claim.claim_text,
-        status: claim.status,
-        reverification_due: claim.reverification_due,
-        time_sensitive: claim.time_sensitive,
-        min_independent_sources: claim.min_independent_sources,
-        independent_support: claim.independent_support,
-        has_primary_support: claim.has_primary_support,
-        contradicting_count: claim.contradicting_count,
-        confidence: claim.confidence,
-        memory_space: claim.memory_space,
-        sensitivity: claim.sensitivity,
-        trust_level: "untrusted",
-        verified_at: claim.verified_at,
-        reverify_by: claim.reverify_by,
-        researching_since: claim.researching_since,
-        promotion_status: claim.promotion_status,
-        evidence: evidence.slice(0, REPORT_EVIDENCE_MAX).map((e) => ({
-          stance: e.stance, source_ref: e.source_ref, independence_key: e.independence_key, is_primary: e.is_primary, published_at: e.published_at, retrieved_at: e.retrieved_at, excerpt: e.excerpt, retracted: e.retracted
-        }))
-      },
-      notice: CLAIM_STATUS_NOTICE
-    };
+    return found === null ? claimNotFoundReport() : claimStatusReport(found.claim, found.evidence);
+  }
+
+  /**
+   * WP-SECFIX19: rapporten slik modellen får den på kanalen (verktøyporten bruker denne). Utenfor eierens kanaler holdes en beskyttet påstand helt tilbake, og evidens som siterer et beskyttet
+   * kunnskapsdokument leveres aldri. Statusen og tellingene regnes fortsatt av all evidens.
+   */
+  async getClaimStatusForChannel(identity: IdentityContext, input: { claim?: string | undefined; claim_id?: string | undefined }): Promise<ClaimStatusReport | { withheld_count: 1; note: string }> {
+    const found = await this.getClaim(identity, identity.memory_space_id as MemorySpace, { claim_id: input.claim_id, claim_text: input.claim });
+    if (found === null) return claimNotFoundReport();
+    // Avgjørelsen om hele påstanden tas først med alle kildene (også dem som siden utelates), og igjen på det som faktisk leveres.
+    const screened = claimReportForChannel(identity.channel, claimStatusReport(found.claim, found.evidence));
+    const hidden = found.protectedEvidence;
+    if (!("claim" in screened) || hidden === undefined || hidden.size === 0) return screened;
+    return claimReportForChannel(identity.channel, claimStatusReport(found.claim, found.evidence.filter((e) => !hidden.has(e.evidence_id))));
   }
 
   /**
@@ -733,13 +744,57 @@ function optionalString(record: Record<string, unknown>, key: string): string | 
   return value;
 }
 
+const claimNotFoundReport = (): ClaimStatusReport => ({ found: false, status: "UNKNOWN", claim: null, notice: CLAIM_NOT_FOUND_NOTICE });
+
+/** Formen i `ClaimStatusReport`, av påstanden og (høyst `REPORT_EVIDENCE_MAX`) evidens. */
+function claimStatusReport(claim: ClaimView, evidence: readonly ClaimEvidenceView[]): ClaimStatusReport {
+  return {
+    found: true,
+    status: claim.status,
+    claim: {
+      claim_id: claim.claim_id,
+      claim_text: claim.claim_text,
+      status: claim.status,
+      reverification_due: claim.reverification_due,
+      time_sensitive: claim.time_sensitive,
+      min_independent_sources: claim.min_independent_sources,
+      independent_support: claim.independent_support,
+      has_primary_support: claim.has_primary_support,
+      contradicting_count: claim.contradicting_count,
+      confidence: claim.confidence,
+      memory_space: claim.memory_space,
+      sensitivity: claim.sensitivity,
+      trust_level: "untrusted",
+      verified_at: claim.verified_at,
+      reverify_by: claim.reverify_by,
+      researching_since: claim.researching_since,
+      promotion_status: claim.promotion_status,
+      evidence: evidence.slice(0, REPORT_EVIDENCE_MAX).map((e) => ({
+        stance: e.stance, source_ref: e.source_ref, independence_key: e.independence_key, is_primary: e.is_primary, published_at: e.published_at, retrieved_at: e.retrieved_at, excerpt: e.excerpt, retracted: e.retracted
+      }))
+    },
+    notice: CLAIM_STATUS_NOTICE
+  };
+}
+
+/**
+ * WP-SECFIX19: utenfor eierens kanaler leveres en beskyttet påstand (helse-rommet, `special` eller slik tekst i påstanden eller kildene) ALDRI. Svaret er den nøytrale formen skyskjermen også kjenner,
+ * aldri «ukjent» (det ville vært usant).
+ */
+function claimReportForChannel(channel: IdentityContext["channel"], report: ClaimStatusReport): ClaimStatusReport | { withheld_count: 1; note: string } {
+  const { claim } = report;
+  if (claim === null || channelShowsProtectedData(channel)) return report;
+  const texts = [claim.claim_text, ...claim.evidence.flatMap((e) => [e.source_ref, e.independence_key, e.excerpt ?? ""])];
+  return knowledgeIsProtected(claim.memory_space, claim.sensitivity, texts) ? { withheld_count: 1, note: PROTECTED_DATA_HIDDEN_NOTE } : report;
+}
+
 /**
  * Binder `ClaimVerificationService` til verktøyportens form. Space kommer ALLTID fra identiteten (aldri fra verktøyargumenter), og feil fra tjenesten (`ClaimError`) går videre som vanlige feil
  * (ToolGateway gjør dem til `tool_failed:claim_error:<årsak>`, uten innhold).
  */
 export function createKnowledgeClaimsPort(service: ClaimVerificationService, options: KnowledgeClaimsPortOptions = {}): KnowledgeClaimsPort {
   const spaceOf = (identity: IdentityContext): MemorySpace => identity.memory_space_id;
-  const read: KnowledgeClaimsPort = { getClaimStatus: (identity, input) => service.getClaimStatus(identity, input) };
+  const read: KnowledgeClaimsPort = { getClaimStatus: async (identity, input) => service.getClaimStatusForChannel(identity, input) };
   if (options.writes !== true) return read;
   return {
     ...read,

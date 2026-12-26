@@ -290,7 +290,8 @@ describe("P10 (F9-1): talte turer", () => {
     expect(spokenRows).toHaveLength(1);
     expect(spokenRows[0]).toMatchObject({ status: "quarantined", trust_level: "untrusted", evidence_episode_id: null, source_trust: "untrusted" });
     expect(String(spokenRows[0]!["source_ref"])).toBe("s-voice:spoken");
-    expect(await w.listProposals(identityOf("s-voice", "voice"))).toEqual(expect.arrayContaining([expect.objectContaining({ subject: "lev.a.kontonummer" })]));
+    // WP-SECFIX19: forslaget (et kontonummer) listes på eierflaten; utenfor den holdes beskyttede forslag unna (`wpsecfix19-channel-retrieval.test.ts`).
+    expect(await w.listProposals(identityOf("s-voice"))).toEqual(expect.arrayContaining([expect.objectContaining({ subject: "lev.a.kontonummer" })]));
     expect((await admin.query("SELECT count(*)::int AS n FROM memory_items WHERE tenant_id = $1 AND status = 'active' AND subject = 'lev.a.kontonummer'", [TENANT])).rows[0].n).toBe(0);
 
     // kontroll: eieren SKREV samme setning -> aktivt, betrodd minne med episode (kontrollen er ikke slått av for skrevet tekst)

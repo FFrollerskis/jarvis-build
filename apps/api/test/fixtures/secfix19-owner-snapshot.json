@@ -1,0 +1,184 @@
+{
+ "search_personal": {
+  "overview": [
+   "item:mi19-meds:search",
+   "item:mi19-coffee:search",
+   "item:mi19-client:search",
+   "item:mi19-stale:search",
+   "item:mi19-history:search",
+   "episode:ep19-stale:search",
+   "episode:ep19-special:search",
+   "episode:ep19-coffee:search",
+   "summary:sum19-open:search",
+   "summary:sum19-special-evidence:search",
+   "summary:sum19-no-evidence:search",
+   "summary:sum19-missing:search",
+   "summary:sum19-text:search",
+   "item:mi19-linked:link",
+   "item:mi19-press:link"
+  ],
+  "sha256": "60f2a2f0d2943aeb93761df5e51a9c7d5a39a280011ad24828039510d495b1f2"
+ },
+ "search_limit3": {
+  "overview": [
+   "item:mi19-meds:search",
+   "item:mi19-coffee:search",
+   "item:mi19-client:search",
+   "item:mi19-linked:link",
+   "item:mi19-press:link"
+  ],
+  "sha256": "a5e4d57d56b97f267f78da1718e4d737fbc147648fd04d3c1683e051f1aefed5"
+ },
+ "search_exact": {
+  "overview": [
+   "item:mi19-coffee:search",
+   "item:mi19-meds:search",
+   "item:mi19-stale:search",
+   "item:mi19-history:search",
+   "summary:sum19-text:search",
+   "item:mi19-linked:link"
+  ],
+  "sha256": "c434fbb9714b50cd08fd3813e460f054b14f7085c7c36d6e6d7a0a51c90ab3a8"
+ },
+ "search_timeref": {
+  "overview": [
+   "item:mi19-coffee:search",
+   "item:mi19-client:search",
+   "item:mi19-meds:search",
+   "item:mi19-history:search",
+   "item:mi19-stale:search",
+   "summary:sum19-open:search",
+   "summary:sum19-special-evidence:search",
+   "summary:sum19-no-evidence:search",
+   "item:mi19-history:search",
+   "item:mi19-linked:link",
+   "item:mi19-press:link"
+  ],
+  "sha256": "fc7e2092bdfb26e5c704710c0087f3c825218768dc205c20c47c70ead2bc0b34"
+ },
+ "search_health": {
+  "overview": [
+   "item:mi19-health:search",
+   "item:mi19-health-plain:search",
+   "episode:ep19-health:search",
+   "summary:sum19-health:search"
+  ],
+  "sha256": "a9b8852b4972f1410e6053be066f7e793f44353268a30399b9b5ff5cbe26e7af"
+ },
+ "context_personal": {
+  "overview": [
+   "personal",
+   "special,normal,sensitive",
+   "withheld=2 profile=true items=13"
+  ],
+  "sha256": "e7ea666a440ed5e7c6f1f8f580b97cac0dfd0af68eb09cc4ef09a2e9d1b7b434"
+ },
+ "context_upcoming": {
+  "overview": [
+   "personal",
+   "normal",
+   "withheld=1 profile=true items=0"
+  ],
+  "sha256": "02fc6ff0e9c9881a350a16addff93c81fa379d19dd65351a8ce9fcdf06dbc4c7"
+ },
+ "context_health": {
+  "overview": [
+   "health",
+   "special,normal",
+   "withheld=0 profile=true items=4"
+  ],
+  "sha256": "16442e234a4d30045faf2b6d10fa0bc15eafcdaaf8558d69b08219057df67238"
+ },
+ "hits_personal": {
+  "overview": [
+   "kd19-client:sensitive",
+   "kd19-coffee:normal",
+   "kd19-entity:sensitive",
+   "kd19-marked:special",
+   "kd19-text:special",
+   "kd19-uri:sensitive"
+  ],
+  "sha256": "856c747eb4548f3564b928f7d7104bb8434c3580563e4635bafc1abff85d81a0"
+ },
+ "hits_limit2": {
+  "overview": [
+   "kd19-client:sensitive",
+   "kd19-coffee:normal"
+  ],
+  "sha256": "ec63cc0c27f5692d91ee61d8449b5c074c0d06d01f630026c2ff16bc4d28afb8"
+ },
+ "hits_mentions": {
+  "overview": [
+   "kd19-entity:sensitive",
+   "kd19-text:special"
+  ],
+  "sha256": "e548e4a01461e6b38147b86a8d6078d5e7763d55ff40c87e76dfa9f40d426277"
+ },
+ "hits_health": {
+  "overview": [
+   "kd19-health:special"
+  ],
+  "sha256": "6960d43b559e6d043ac2b5c248d2e16740f07641dc80bfeeb2926e86ea07d30d"
+ },
+ "knowledge_search_full": {
+  "overview": [
+   "kd19-client:-",
+   "kd19-coffee:-",
+   "kd19-entity:-",
+   "kd19-marked:-",
+   "kd19-text:-",
+   "kd19-uri:-"
+  ],
+  "sha256": "334c5a2b6182d47f08caedfc9818113da34b070c547783023387c00da9dc1e53"
+ },
+ "tool_memory_search": {
+  "overview": [
+   "item:mi19-meds:search",
+   "item:mi19-coffee:search",
+   "item:mi19-client:search",
+   "item:mi19-stale:search",
+   "item:mi19-history:search",
+   "episode:ep19-stale:search",
+   "episode:ep19-special:search",
+   "episode:ep19-coffee:search",
+   "summary:sum19-open:search",
+   "summary:sum19-special-evidence:search",
+   "item:mi19-linked:link",
+   "item:mi19-press:link"
+  ],
+  "sha256": "ccfa3aa17c64e3cb15babdb95c24f746e29760dec761e0f5a74fab43a23b7d17"
+ },
+ "tool_knowledge_search": {
+  "overview": [
+   "kd19-client:sensitive",
+   "kd19-coffee:normal",
+   "kd19-entity:sensitive",
+   "kd19-marked:special",
+   "kd19-text:special",
+   "kd19-uri:sensitive"
+  ],
+  "sha256": "73257fa9a66769b162d0cc4e4b9ecd1dffa71762c8f0f7a7590315d7207ead41"
+ },
+ "tool_claim_open": {
+  "overview": [
+   "true",
+   "UNKNOWN"
+  ],
+  "sha256": "f1ca32e2c48a6c4563d2a202f60ac903300b8c93aae78baf14961250d77d8276"
+ },
+ "tool_claim_protected": {
+  "overview": [
+   "true",
+   "UNKNOWN"
+  ],
+  "sha256": "ea0f349978f8780cd8bfeb8f8dcb05b550e1ac621029312193acaaab2d675bc9"
+ },
+ "tool_list_proposals": {
+  "overview": [
+   "mi19-prop-open:3",
+   "mi19-prop-special:3",
+   "mi19-prop-stale:3"
+  ],
+  "sha256": "0655f19624b8eb4d5cb0237c00e88f4fb71ed738af2bbcf8b2762d37c206e734"
+ }
+}

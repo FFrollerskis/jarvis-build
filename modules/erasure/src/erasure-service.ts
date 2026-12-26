@@ -260,12 +260,14 @@ export class ErasureService {
       return (r.rows as Array<{ content: string }>).filter((row) => row.content.includes(sentinel)).length;
     });
 
+    // WP-SECFIX19: kontrollen teller bare rester (aldri innhold ut), så den søker som en eierflate - en kanal som holder beskyttede rader unna ville ellers skjult en rest og meldt «slettet».
+    const checkIdentity: IdentityContext = { ...identity, channel: "api" };
     const knowledgeRetriever = new KnowledgeRetriever(this.pool, this.embeddings);
-    const hybridResults = await knowledgeRetriever.search(identity, { query: sentinel, spaces: [...spaces] });
+    const hybridResults = await knowledgeRetriever.search(checkIdentity, { query: sentinel, spaces: [...spaces] });
     const hybridHits = hybridResults.filter((r) => r.content.includes(sentinel)).length;
 
     const memoryRetriever = new MemoryRetriever(this.pool, this.embeddings);
-    const memoryResults = await memoryRetriever.search(identity, { query: sentinel, spaces: [...spaces] });
+    const memoryResults = await memoryRetriever.search(checkIdentity, { query: sentinel, spaces: [...spaces] });
     const memoryHits = memoryResults.filter((r) => r.content.includes(sentinel)).length;
 
     return { fts_hits: ftsHits, vector_hits: vectorHits, hybrid_hits: hybridHits, memory_hits: memoryHits };
