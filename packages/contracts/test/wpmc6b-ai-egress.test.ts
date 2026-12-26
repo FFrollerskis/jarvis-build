@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   AI_EGRESS_TOOL_ACTIONS,
+  AI_PROVIDER_PARENTS,
   AI_SPEECH_PROCESSORS,
   AiEgressConfigError,
   AiVoiceEgressBlockSchema,
@@ -131,6 +132,28 @@ describe("WP-MC6b: effektiv org-policy", () => {
     // en nyere tillatelse for akkurat leverandøren åpner igjen
     const reopened = [policy(1, "*", "deny"), policy(2, "acme_ai", "allow")];
     expect(winner(reopened)).toBe(reopened[1]);
+  });
+
+  test("en innstramming for hovedleverandøren gjelder også underproduktene hos samme leverandør; en nyere egen rad går foran, og en tillatelse for hovedleverandøren åpner aldri", () => {
+    expect(AI_PROVIDER_PARENTS).toEqual({ openai_images: "openai", google_veo: "gemini", gemma_hosted: "gemini" });
+    for (const [child, parent] of Object.entries(AI_PROVIDER_PARENTS)) expect(effectiveAiOrgPolicy([policy(1, parent, "deny")], child)?.row.decision, child).toBe("deny");
+    const winner = (rows: AiOrgPolicyRow[]): AiOrgPolicyRow | undefined => effectiveAiOrgPolicy(rows, "openai_images")?.row;
+    const olderAllow = [policy(1, "openai_images", "allow"), policy(2, "openai", "deny")];
+    expect(winner(olderAllow)).toBe(olderAllow[1]);
+    const newerOwn = [policy(1, "openai", "deny"), policy(2, "openai_images", "allow")];
+    expect(winner(newerOwn)).toBe(newerOwn[1]);
+    const lowerCap = [policy(1, "*", "allow", "S2"), policy(2, "openai", "allow", "S1")];
+    expect(winner(lowerCap)).toBe(lowerCap[1]);
+    for (const [index, rows] of [
+      [policy(1, "*", "deny"), policy(2, "openai", "allow")],
+      [policy(1, "openai_images", "deny"), policy(2, "openai", "allow", "S2")],
+      [policy(1, "openai_images", "allow", "S0"), policy(2, "openai", "allow", "S1")]
+    ].entries()) expect(winner(rows), String(index)).toBe(rows[0]);
+    expect(effectiveAiOrgPolicy([policy(1, "openai", "deny")], "anthropic")).toBeNull();
+    expect(effectiveAiOrgPolicy([policy(1, "openai_images", "deny")], "openai")).toBeNull();
+    const facts = approved({ registry: registry({ provider_id: "openai_images", service: "image" }), verification_rows: [orgRow({ provider: "openai_images" })], org_policy: [policy(1, "openai", "deny")] });
+    expect(reasonOf(check({ provider_id: "openai_images", service: "image" }), facts)).toBe("org_policy_deny");
+    expect(reasonOf(check({ provider_id: "openai_images", service: "image" }), { ...facts, org_policy: [] })).toBe("allowed");
   });
 
   test("avgjørelsen følger regelen: «nekt alle» etter en tillatelse stenger også den leverandøren; lokale rører `*` aldri", () => {

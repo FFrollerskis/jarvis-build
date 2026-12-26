@@ -51,7 +51,7 @@ async function status(deps: AiEgressRouteDeps, tenantId: string): Promise<Record
     const policy = effectiveAiOrgPolicy(facts.org_policy, row.provider_id);
     providers.push({
       provider_id: row.provider_id, service: row.service, locality: row.locality, max_data_class: row.max_data_class, verification_status: row.verification_status, enabled: row.enabled,
-      policy: policy === null ? null : { decision: policy.row.decision, max_data_class: policy.row.max_data_class, policy_version: policy.row.policy_version, wildcard: !policy.specific },
+      policy: policy === null ? null : { provider_id: policy.row.provider_id, decision: policy.row.decision, max_data_class: policy.row.max_data_class, policy_version: policy.row.policy_version, wildcard: !policy.specific },
       ...decisions
     });
   }

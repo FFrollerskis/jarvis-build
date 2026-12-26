@@ -97,6 +97,11 @@ export const AI_ORG_POLICY_DECISIONS = ["allow", "deny"] as const;
 export type AiOrgPolicyDecision = (typeof AI_ORG_POLICY_DECISIONS)[number];
 /** `*` = standardraden for alle leverandører uten egen rad. */
 export const AI_ORG_POLICY_WILDCARD = "*";
+/** Underprodukter hos samme leverandør: org-nekt (eller tak) for hovedleverandøren gjelder også dem (kun strammere). */
+export const AI_PROVIDER_PARENTS: Readonly<Record<string, string>> = Object.freeze({ openai_images: "openai", google_veo: "gemini", gemma_hosted: "gemini" });
+export function aiProviderParent(providerId: string): string | null {
+  return Object.hasOwn(AI_PROVIDER_PARENTS, providerId) ? (AI_PROVIDER_PARENTS[providerId] as string) : null;
+}
 /** Policytak en organisasjon kan sette. S3 finnes ikke som tak: S3 går aldri til en ekstern leverandør. */
 export const AI_ORG_POLICY_MAX_CLASSES = ["S0", "S1", "S2"] as const;
 
@@ -189,15 +194,21 @@ const tightens = (row: AiOrgPolicyRow, than: AiOrgPolicyRow): boolean => than.de
 /**
  * Policyraden som gjelder: den nyeste for leverandøren, ellers den nyeste `*`-raden, ellers ingen. Unntak: en NYERE `*`-rad kan stramme inn en eldre tillatelse for leverandøren (nekte, eller sette et lavere tak), så «nekt alle» etter en tillatelse
  * virker. Den kan aldri løsne: et `deny` for leverandøren løftes kun av en nyere rad for akkurat den leverandøren.
+ * Underprodukter (`AI_PROVIDER_PARENTS`): en innstramming for hovedleverandøren gjelder også dem, med mindre underproduktet har en NYERE egen rad. En `allow` uten tak for hovedleverandøren endrer ingenting.
  */
 export function effectiveAiOrgPolicy(rows: readonly AiOrgPolicyRow[], providerId: string): { readonly row: AiOrgPolicyRow; readonly specific: boolean } | null {
   const newest = (key: string): AiOrgPolicyRow | undefined =>
     rows.filter((r) => r.provider_id === key).reduce<AiOrgPolicyRow | undefined>((best, r) => (best === undefined || r.policy_version > best.policy_version ? r : best), undefined);
   const specific = newest(providerId);
   const wildcard = newest(AI_ORG_POLICY_WILDCARD);
-  if (specific === undefined) return wildcard === undefined ? null : { row: wildcard, specific: false };
-  if (wildcard !== undefined && wildcard.policy_version > specific.policy_version && tightens(wildcard, specific)) return { row: wildcard, specific: false };
-  return { row: specific, specific: true };
+  const own = specific === undefined
+    ? (wildcard === undefined ? null : { row: wildcard, specific: false })
+    : wildcard !== undefined && wildcard.policy_version > specific.policy_version && tightens(wildcard, specific) ? { row: wildcard, specific: false } : { row: specific, specific: true };
+  const parentId = aiProviderParent(providerId);
+  const parent = parentId === null ? undefined : newest(parentId);
+  const applies = parent !== undefined && (parent.decision === "deny" || parent.max_data_class !== null)
+    && (specific === undefined || parent.policy_version > specific.policy_version) && (own === null || tightens(parent, own.row));
+  return applies ? { row: parent, specific: true } : own;
 }
 
 const VERIFICATION_REASONS: Readonly<Record<ProviderBlockReason, AiEgressDenialReason>> = Object.freeze({

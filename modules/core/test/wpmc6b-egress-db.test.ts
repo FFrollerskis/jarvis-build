@@ -221,6 +221,16 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect(await verdictReason(llm(t, "gemini", low))).toBe("allowed");
   });
 
+  it("nekt av en hovedleverandør leses også for underproduktet (samme tenant, gatens egen lesing)", async () => {
+    const t = await freshTenant();
+    await publishRegistryVersion(kit.db.admin, { provider_id: "openai_images", service: "image", verification: { status: "VERIFIED", evidence_ref: "doc:img", verification_owner: "platform_owner" } }, admin());
+    const image: AiEgressCheck = { tenant_id: t, provider_id: "openai_images", service: "image", locality: "external", sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" };
+    expect(await verdictReason(image)).toBe("allowed");
+    await appendOrgModelPolicy(kit.db.app, { tenant_id: t, provider_id: "openai", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_route" });
+    expect(await verdictReason(image)).toBe("org_policy_deny");
+    expect(await verdictReason({ ...image, tenant_id: B })).toBe("allowed");
+  });
+
   it("underdatabehandler for leverandøren må være godkjent; flyttes den til en annen leverandør teller den ikke lenger", async () => {
     const t = await freshTenant();
     await verifyProvider("gemini");

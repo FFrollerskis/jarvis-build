@@ -16,6 +16,7 @@ import {
   AiSubprocessorRowSchema,
   PROVIDER_EVIDENCE_REF_RE,
   PROVIDER_SLUG_RE,
+  aiProviderParent,
   type AiDataClass,
   type AiEgressFacts,
   type AiEgressService,
@@ -151,8 +152,10 @@ export async function readAiEgressFacts(client: pg.PoolClient, query: { readonly
   const subprocessors = await client.query(
     `SELECT * FROM (SELECT DISTINCT ON (subprocessor_id) ${SUBPROCESSOR_COLUMNS} FROM subprocessors ORDER BY subprocessor_id, version DESC) latest WHERE latest.provider_id = $1`, [query.provider_id]
   );
+  const parent = aiProviderParent(query.provider_id);
   const policy = await client.query(
-    `SELECT DISTINCT ON (provider_id) ${POLICY_COLUMNS} FROM org_model_policies WHERE tenant_id = $1 AND provider_id = ANY($2::text[]) ORDER BY provider_id, policy_version DESC`, [query.tenant_id, [query.provider_id, AI_ORG_POLICY_WILDCARD]]
+    `SELECT DISTINCT ON (provider_id) ${POLICY_COLUMNS} FROM org_model_policies WHERE tenant_id = $1 AND provider_id = ANY($2::text[]) ORDER BY provider_id, policy_version DESC`,
+    [query.tenant_id, [query.provider_id, AI_ORG_POLICY_WILDCARD, ...(parent === null ? [] : [parent])]]
   );
   const verifications = await client.query(`SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications WHERE tenant_id = $1 AND provider = $2 ORDER BY verification_id`, [query.tenant_id, query.provider_id]);
   const row = registry.rows[0] as Record<string, unknown> | undefined;
