@@ -56,7 +56,9 @@ describe("ingen utgave erstattes av en bredere: et tegn som limer ordet til nabo
     ["filskilletegn etter spredt ord", `${spaced("diabetes")}${tag(0x1c)}a b c`],
     ["reservert ignorerbart etter spredt ord", `${spaced("diabetes")}${tag(0x2065)}x`],
     ["bredformat fulgt av reservert ignorerbart", `${wide("kreft")}${tag(0x2065)}x`],
-    ["reservert tegn inne i spredt ord, linjeskille (C1) etter", `d${tag(0x2065)} ${spaced("iabetes")}${tag(0x85)}i år`]
+    ["reservert tegn inne i spredt ord, linjeskille (C1) etter", `d${tag(0x2065)} ${spaced("iabetes")}${tag(0x85)}i år`],
+    ["myk bindestrek i ordet, reservert ignorerbart etter", `kre${tag(0xad)}ft${tag(0x2065)}x`],
+    ["spredt med kontrolltegn, formattegn inntil en bokstav", "diabetes".split("").join(tag(0x01)).replace("b", `b${tag(0xfff9)}`)]
   ])("%s", (_name, text) => {
     expect(sensitivity(text)).toBe("SECRET_RESTRICTED");
   });
