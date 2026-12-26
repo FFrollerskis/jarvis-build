@@ -85,6 +85,7 @@
   },
   "pending_work": [],
   "notes": [
-    "Hendelseskonvolutt og korrelasjon ligger i core.event-contracts, feilkoder i dx.error-codes og programindeksen i program.canonical-index (alle i samme pakke)."
+    "Hendelseskonvolutt og korrelasjon ligger i core.event-contracts, feilkoder i dx.error-codes og programindeksen i program.canonical-index (alle i samme pakke).",
+    "0.23.0: enhetstype-kontrakten (device-kind) fikk kanalregelen for hvilke kanaler som viser lagrede beskyttede data (WP-SECFIX19); ingen andre kontraktfiler er endret siden forrige fingeravtrykk."
   ]
 }
