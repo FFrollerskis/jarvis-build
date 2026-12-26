@@ -276,11 +276,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC6a (HF3 MC-6 del a): tilkoblingsregisteret (org-scopet frys/revoke i Tool Gateway, cache-invalidering via hendelseskøen, EV-17-kilden) - KUN med JARVIS_MC_CONNECTIONS=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
   const connections = await connectionsOrExit(pool, "api", process.env);
-  // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
-  const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
+  // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
+  const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i worker-main.ts. Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster HER og stopper oppstarten.

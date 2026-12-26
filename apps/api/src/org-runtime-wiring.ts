@@ -251,7 +251,7 @@ export async function startOrgRuntime(args: OrgRuntimeStartupArgs): Promise<OrgR
   });
 }
 
-const CONFIG_HINT = "JARVIS_MC_PER_ORG_FANOUT må være off, observe eller enforce; med observe/enforce må JARVIS_ENV være dev, staging, prod eller recovery og migrasjon 160/175 være kjørt; enforce krever JARVIS_MC_MEMBERSHIP_V2=true og org-profil på alle business-tenanter (docs/runbooks/WPMC9_ORG_RUNTIME.md)";
+const CONFIG_HINT = "JARVIS_MC_PER_ORG_FANOUT må være off, observe eller enforce; med observe/enforce må JARVIS_ENV være dev, staging, prod eller recovery og migrasjon 160/175 være kjørt; enforce krever medlemskap v2 PÅ (runbook WPMC9 §6) og org-profil på alle business-tenanter (docs/runbooks/WPMC9_ORG_RUNTIME.md)";
 
 /** Prosess-inngangen (api og worker): en ugyldig konfigurasjon eller en manglende forutsetning avslutter prosessen (kode 1) med en tydelig melding - ingen stille delvis oppstart. */
 export async function orgRuntimeOrExit(

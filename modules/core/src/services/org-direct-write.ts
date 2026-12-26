@@ -20,7 +20,7 @@ export type OrgDirectWriteSource = (typeof ORG_DIRECT_WRITE_SOURCES)[number];
 
 export const ORG_DIRECT_WRITE_AUDIT_TYPE = "org.direct_write_denied";
 
-/** Lukket kode (`org_write_denied`); `reason` er porten sin (`org_write_denied:<tilstand>` eller `org_write_gate_unavailable`). Webhooks svarer 503 (leverandøren prøver igjen), øvrige ruter 403. */
+/** Lukket kode (`org_write_denied`); `reason` er porten sin (`org_write_denied:<tilstand>` eller `org_write_gate_unavailable`). Webhooks svarer 503 (leverandøren prøver igjen), øvrige ruter 403 (`server.ts` avgjør på kildens `_webhook`-suffiks). */
 export class OrgDirectWriteDeniedError extends Error {
   readonly code = "org_write_denied";
   constructor(readonly reason: string, readonly source: OrgDirectWriteSource) {

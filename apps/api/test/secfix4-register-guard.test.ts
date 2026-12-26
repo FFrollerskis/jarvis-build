@@ -266,10 +266,11 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
   it("HVER setTimeout i api-prosessen er enten en registrert jobb eller en kjent frist: antall referanser per fil (alle filer under apps/api/src) er festet - en ny setTimeout, også i en NY fil, feller testen til den er klassifisert", () => {
     // main.ts: 1 = oppstartskicket (registrert jobb memory-reembed-boot-kick). Øvrige: I/O-frister (fetch/guard/avbrudd), første-tikk-forsinkelser INNE i allerede registrerte jobber, og stopp-frister.
     // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (`BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
+    // org-runtime-wiring.ts: 2 = tidsgrensen for listen over rotasjonsmål (WP-MC9 del b; typen og kallet): en frist, ingen jobb.
     // audit-chain-wiring.ts: 1 = fristen for å registrere helsesjekken selv om første verifiseringsrunde henger (WP-MC13b, `AUDIT_CHAIN_FIRST_ROUND_DEADLINE_MS`): en frist, ingen jobb (rundene drives av vakthundens tikk).
     const EXPECTED_TIMEOUTS: Record<string, number> = {
       "apps/api/src/audit-chain-wiring.ts": 1, "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
-      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
+      "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/org-runtime-wiring.ts": 2, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
       "apps/api/src/server.ts": 1, "apps/api/src/vault-v2-wiring.ts": 1, "apps/api/src/watchdog-heartbeat.ts": 1, "apps/api/src/worker-registry-wiring.ts": 4
     };
     expect(perFile(/\bsetTimeout\b/g)).toEqual(EXPECTED_TIMEOUTS);
@@ -292,6 +293,8 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
       // WP-MC10: oppstartskoblingen for org-budsjettet (probe og bygging av portene); ingen planlagt kjøring
       "apps/api/src/finance-org-wiring.ts": ["startFinanceOrg"],
+      // WP-MC9: oppstartskoblingen for org-runtime (prober og porter); ingen planlagt kjøring
+      "apps/api/src/org-runtime-wiring.ts": ["startOrgRuntime"],
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],

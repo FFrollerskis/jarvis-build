@@ -924,7 +924,7 @@ export function createApiServer(deps?: ApiDeps): Server {
       // WP-MC9 del d: en direkte skriving (webhook, chat, minne) i en organisasjon uten skrivetilgang. Webhooks får 503 uten org-tilstand i svaret (leverandøren prøver igjen, V7); øvrige ruter 403 med den lukkede koden.
       if (err instanceof OrgDirectWriteDeniedError) {
         if (res.headersSent) res.end();
-        else if (path.startsWith("/webhooks/")) json(res, 503, { error: "temporarily_unavailable", request_id: requestId });
+        else if (err.source.endsWith("_webhook")) json(res, 503, { error: "temporarily_unavailable", request_id: requestId });
         else json(res, 403, { error: err.code, reason: err.reason, request_id: requestId });
         return;
       }
