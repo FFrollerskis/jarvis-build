@@ -1,11 +1,11 @@
 import type pg from "pg";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { channelShowsProtectedData, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { RetrievalGuard, type RetrievalScope } from "@jarvis/core";
 import { orTsQuery, queryTerms, withMemoryTransaction, type EmbeddingProvider } from "@jarvis/memory";
 import type { KnowledgeSourceKind } from "@jarvis/tool-gateway";
 import { documentsMentioning, loadEntitiesForDocuments, mentionTargets } from "./entity-graph.ts";
 import { extractSnippet, neutralizeUntrustedText, sourceKindOf, sourceTypeOf, truncateText, TITLE_MAX_CHARS, URI_MAX_CHARS, type KnowledgeHit } from "./knowledge-hits.ts";
-import { classifyKnowledgeSensitivity, parseKnowledgeSensitivity, parseKnowledgeTrustLevel } from "./sensitivity.ts";
+import { classifyKnowledgeSensitivity, knowledgeIsProtected, parseKnowledgeSensitivity, parseKnowledgeTrustLevel } from "./sensitivity.ts";
 
 /** UA-2 P0 §6: hvert retrieval-resultat kan spores tilbake til original kilde - aldri modellgenerert. */
 export interface KnowledgeProvenance {
@@ -45,6 +45,8 @@ export interface KnowledgeHitSearchOptions {
    * søketeksten, med lav rang), rangert etter søketeksten og deretter antall omtaler. Ingen kjent entitet = ingen treff.
    */
   mentions?: string | undefined;
+  /** WP-SECFIX19: kalles med ANTALLET treff/entitetsnavn (aldri innhold) som ble holdt unna fordi kanalen ikke får beskyttede data (`channelShowsProtectedData`). Aldri på eierens kanaler. */
+  onHiddenOnChannel?: (count: number) => void;
 }
 
 /** Hvor mange kandidater hver gren (fulltekst/vektor) henter før fusjonen. */
@@ -93,7 +95,7 @@ export class KnowledgeRetriever {
     return withMemoryTransaction(this.pool, identity.tenant_id, options.spaces, async (client) => {
       const fts = await client.query(
         `SELECT knowledge_document_id, tenant_id, memory_space_id, title, content, source_type, source_instance_id, external_id,
-                canonical_uri, content_hash, version, last_synced_at, modified_at,
+                canonical_uri, content_hash, version, last_synced_at, modified_at, sensitivity,
                 ts_rank(fts, plainto_tsquery('norwegian', $1)) AS fts_rank
          FROM knowledge_documents
          WHERE deleted = false AND fts @@ plainto_tsquery('norwegian', $1)
@@ -106,7 +108,7 @@ export class KnowledgeRetriever {
       const vecArg = pgv ? JSON.stringify(queryVector) : queryVector;
       const vec = await client.query(
         `SELECT d.knowledge_document_id, d.tenant_id, d.memory_space_id, d.title, d.content, d.source_type, d.source_instance_id, d.external_id,
-                d.canonical_uri, d.content_hash, d.version, d.last_synced_at, d.modified_at,
+                d.canonical_uri, d.content_hash, d.version, d.last_synced_at, d.modified_at, d.sensitivity,
                 ${simExpr} AS sim
          FROM knowledge_embeddings e
          JOIN knowledge_documents d ON d.knowledge_document_id = e.knowledge_document_id
@@ -117,11 +119,13 @@ export class KnowledgeRetriever {
         [vecArg, this.embeddings.model, this.embeddings.dim]
       );
 
-      const byId = new Map<string, KnowledgeSearchResult & { fts_rank: number; sim: number }>();
+      const byId = new Map<string, KnowledgeSearchResult & { fts_rank: number; sim: number; space: string; stored: unknown }>();
       const upsert = (row: Record<string, unknown>, kind: "fts" | "vec") => {
         const id = row["knowledge_document_id"] as string;
         const entry = byId.get(id) ?? {
           knowledge_document_id: id,
+          space: row["memory_space_id"] as string,
+          stored: row["sensitivity"],
           title: row["title"] as string,
           content: row["content"] as string,
           score: 0,
@@ -152,7 +156,12 @@ export class KnowledgeRetriever {
         // provenance for klienten å selv vurdere, §6).
         entry.score = 0.5 * (entry.fts_rank / maxFts) + 0.5 * entry.sim;
       }
+      // WP-SECFIX19: utenfor eierens kanaler aldri beskyttede dokumenter (og de tar ikke plass fra de åpne).
+      const restricted = !channelShowsProtectedData(identity.channel);
+      const hiddenHere = (e: { space: string; stored: unknown; title: string; content: string; provenance: KnowledgeProvenance }): boolean =>
+        restricted && knowledgeIsProtected(e.space, parseKnowledgeSensitivity(e.stored) ?? "sensitive", [e.title, e.content, e.provenance.canonical_uri]);
       return [...byId.values()]
+        .filter((e) => !hiddenHere(e))
         .sort((a, b) => b.score - a.score)
         .slice(0, limit)
         .map((entry) => ({
@@ -257,29 +266,44 @@ export class KnowledgeRetriever {
       if (scores.size === 0) return [];
 
       const maxFts = Math.max(0.001, ...[...scores.values()].map((e) => e.fts));
-      const ranked = [...scores.entries()]
+      const ordered = [...scores.entries()]
         .map(([id, e]) => ({ id, score: 0.5 * (e.fts / maxFts) + 0.5 * e.sim }))
-        .sort((a, b) => b.score - a.score || (mentionCounts?.get(b.id) ?? 0) - (mentionCounts?.get(a.id) ?? 0) || a.id.localeCompare(b.id))
-        .slice(0, limit);
+        .sort((a, b) => b.score - a.score || (mentionCounts?.get(b.id) ?? 0) - (mentionCounts?.get(a.id) ?? 0) || a.id.localeCompare(b.id));
 
-      const details = await client.query(
-        `SELECT knowledge_document_id, tenant_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
-           FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])`,
-        [ranked.map((r) => r.id)]
-      );
-      const byId = new Map(this.guard.admit(details.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#details" }).map((row) => [row["knowledge_document_id"] as string, row]));
+      // WP-SECFIX19: utenfor eierens kanaler holdes beskyttede treff unna FØR begrensningen, så de ikke tar plassen fra de åpne; detaljene leses da i bolker til nok åpne treff er funnet. Eierens kanaler leser kun den første bolken.
+      const restricted = !channelShowsProtectedData(identity.channel);
       const hits: KnowledgeHit[] = [];
-      for (const { id, score } of ranked) {
-        const row = byId.get(id);
-        if (!row) continue;
-        hits.push(this.toHit(row, score, terms));
+      let hidden = 0;
+      for (let start = 0; start < ordered.length && hits.length < limit; start += limit) {
+        const batch = ordered.slice(start, start + limit);
+        const details = await client.query(
+          `SELECT knowledge_document_id, tenant_id, memory_space_id, source_type, title, content, canonical_uri, modified_at, last_synced_at, sensitivity, trust_level
+             FROM knowledge_documents WHERE deleted = false AND knowledge_document_id = ANY($1::text[])`,
+          [batch.map((r) => r.id)]
+        );
+        const byId = new Map(this.guard.admit(details.rows as Array<Record<string, unknown>>, { ...scope, entry: "knowledge:KnowledgeRetriever.searchHits#details" }).map((row) => [row["knowledge_document_id"] as string, row]));
+        for (const { id, score } of batch) {
+          const row = byId.get(id);
+          if (!row || hits.length === limit) continue;
+          const hit = this.toHit(row, score, terms);
+          if (restricted && knowledgeIsProtected(hit.memory_space, hit.sensitivity, [hit.uri])) {
+            hidden += 1;
+            continue;
+          }
+          hits.push(hit);
+        }
+        if (!restricted) break;
       }
       // Entitetsgrafen: hvilke entiteter hvert treff nevner (tom når grafen er av/ikke bygget for dokumentet).
       const entities = await loadEntitiesForDocuments(client, identity.tenant_id, options.spaces, hits.map((h) => h.document_id), this.guard);
       for (const hit of hits) {
-        const list = entities.get(hit.document_id);
-        if (list !== undefined && list.length > 0) hit.entities = list;
+        const all = entities.get(hit.document_id) ?? [];
+        // WP-SECFIX19: beskyttede entitetsnavn (f.eks. et helseemne) vises heller ikke utenfor eierens kanaler.
+        const list = restricted ? all.filter((e) => !knowledgeIsProtected(hit.memory_space, "normal", [e.name])) : all;
+        hidden += all.length - list.length;
+        if (list.length > 0) hit.entities = list;
       }
+      if (hidden > 0) options.onHiddenOnChannel?.(hidden);
       return hits;
     });
   }

@@ -40,6 +40,11 @@ export function parseKnowledgeTrustLevel(value: unknown): KnowledgeTrustLevel | 
   return typeof value === "string" && (KNOWLEDGE_TRUST_LEVELS as readonly string[]).includes(value) ? (value as KnowledgeTrustLevel) : undefined;
 }
 
+/** WP-SECFIX19: kan innholdet ikke vises utenfor eierens kanaler? Helse-rommet, lagret `special` eller slik tekst etter dagens ordforråd (samme regel som `classifyKnowledgeSensitivity`). */
+export function knowledgeIsProtected(space: string, stored: KnowledgeSensitivity, texts: readonly string[]): boolean {
+  return classifyKnowledgeSensitivity({ memory_space: space, texts, floor: stored }).sensitivity === "special";
+}
+
 export interface KnowledgeSensitivityDecision {
   sensitivity: KnowledgeSensitivity;
   /** Kategorier (aldri tekst) som løftet nivået - samme `reasons` som `classifyContentSensitivity`. */

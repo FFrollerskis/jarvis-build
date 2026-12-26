@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { scanForSecrets, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { KnowledgeClaimsPort } from "@jarvis/tool-gateway";
@@ -21,7 +21,7 @@ import {
   type ReduceResult
 } from "./claim-verification.ts";
 import { neutralizeUntrustedText, truncateText } from "./knowledge-hits.ts";
-import { classifyKnowledgeSensitivity, type KnowledgeSensitivity } from "./sensitivity.ts";
+import { classifyKnowledgeSensitivity, knowledgeIsProtected, type KnowledgeSensitivity } from "./sensitivity.ts";
 
 /**
  * WP-D1 (UA-2, Q-26 / D-63): persistens og orkestrering rundt den rene verifiseringslogikken i `claim-verification.ts`. Tabellene (`claim_verifications`/`claim_evidence`, migrasjon 088) HOLDER tilstanden;
@@ -734,12 +734,23 @@ function optionalString(record: Record<string, unknown>, key: string): string | 
 }
 
 /**
+ * WP-SECFIX19: utenfor eierens kanaler leveres en beskyttet påstand (helse-rommet, `special` eller slik tekst i påstanden eller kildene) ALDRI. Svaret er den nøytrale formen skyskjermen også kjenner,
+ * aldri «ukjent» (det ville vært usant).
+ */
+function claimReportForChannel(channel: IdentityContext["channel"], report: ClaimStatusReport): ClaimStatusReport | { withheld_count: 1; note: string } {
+  const { claim } = report;
+  if (claim === null || channelShowsProtectedData(channel)) return report;
+  const texts = [claim.claim_text, ...claim.evidence.flatMap((e) => [e.source_ref, e.independence_key, e.excerpt ?? ""])];
+  return knowledgeIsProtected(claim.memory_space, claim.sensitivity, texts) ? { withheld_count: 1, note: PROTECTED_DATA_HIDDEN_NOTE } : report;
+}
+
+/**
  * Binder `ClaimVerificationService` til verktøyportens form. Space kommer ALLTID fra identiteten (aldri fra verktøyargumenter), og feil fra tjenesten (`ClaimError`) går videre som vanlige feil
  * (ToolGateway gjør dem til `tool_failed:claim_error:<årsak>`, uten innhold).
  */
 export function createKnowledgeClaimsPort(service: ClaimVerificationService, options: KnowledgeClaimsPortOptions = {}): KnowledgeClaimsPort {
   const spaceOf = (identity: IdentityContext): MemorySpace => identity.memory_space_id;
-  const read: KnowledgeClaimsPort = { getClaimStatus: (identity, input) => service.getClaimStatus(identity, input) };
+  const read: KnowledgeClaimsPort = { getClaimStatus: async (identity, input) => claimReportForChannel(identity.channel, await service.getClaimStatus(identity, input)) };
   if (options.writes !== true) return read;
   return {
     ...read,

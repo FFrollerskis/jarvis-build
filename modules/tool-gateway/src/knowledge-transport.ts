@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, type IdentityContext, type JsonValue, type MemorySpace } from "@jarvis/contracts";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gateway.ts";
 
 /**
@@ -42,7 +42,7 @@ export const KNOWLEDGE_UNTRUSTED_NOTICE =
 export interface KnowledgeSearchPort {
   searchHits(
     identity: IdentityContext,
-    options: { query: string; spaces: MemorySpace[]; limit?: number; source_kinds?: KnowledgeSourceKind[]; mentions?: string }
+    options: { query: string; spaces: MemorySpace[]; limit?: number; source_kinds?: KnowledgeSourceKind[]; mentions?: string; onHiddenOnChannel?: (count: number) => void }
   ): Promise<unknown[]>;
 }
 
@@ -86,14 +86,17 @@ export class KnowledgeSearchTransport implements ToolTransport {
         }
         const mentions = parameters["mentions"];
         if (mentions !== undefined && !(typeof mentions === "string" && mentions.trim().length > 0 && mentions.length <= 200)) throw new Error("invalid_parameter:mentions");
+        // WP-SECFIX19: utenfor eierens kanaler holder søket beskyttede treff unna; da følger den nøytrale linjen med resultatet.
+        let hidden = 0;
         const hits = await this.retriever.searchHits(identity, {
           query: query.trim(),
           spaces: [identity.memory_space_id],
           limit,
           ...(kind !== undefined ? { source_kinds: [kind as KnowledgeSourceKind] } : {}),
-          ...(typeof mentions === "string" ? { mentions: mentions.trim() } : {})
+          ...(typeof mentions === "string" ? { mentions: mentions.trim() } : {}),
+          onHiddenOnChannel: (count) => { hidden += count; }
         });
-        return { data: { results: hits, notice: KNOWLEDGE_UNTRUSTED_NOTICE } as unknown as JsonValue };
+        return { data: { results: hits, notice: KNOWLEDGE_UNTRUSTED_NOTICE, ...(hidden > 0 ? { note: PROTECTED_DATA_HIDDEN_NOTE } : {}) } as unknown as JsonValue };
       }
       case "get_claim_status": {
         if (!this.claims) throw new Error("knowledge_claims_not_configured");
