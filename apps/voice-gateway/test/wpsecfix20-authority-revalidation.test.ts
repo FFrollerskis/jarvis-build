@@ -292,7 +292,7 @@ describe("tilbakekalt eller ubekreftet grant river sesjonen", () => {
 });
 
 describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", () => {
-  async function sampleRig(proven = true, limits: { voiceSampleMinIntervalMs?: number } = {}) {
+  async function sampleRig(proven = true, limits: { voiceSampleMinIntervalMs?: number; authorityMaxAgeMs?: number } = {}) {
     const core = new CountingCore();
     const spoken: string[] = [];
     const tts: TtsAdapter = {
@@ -343,6 +343,13 @@ describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", 
   });
 
   const busy = (client: TestClient): number => client.errors().filter((e) => e === "voice_busy").length;
+  /** En ugyldig ramme besvares ved mottak: når svaret er her, har serveren tatt imot alt som ble sendt før den. */
+  const received = async (client: TestClient): Promise<void> => {
+    const count = (): number => client.errors().filter((e) => e === "invalid_json").length;
+    const before = count();
+    client.sendRaw("{");
+    await waitUntil(() => count() > before);
+  };
 
   it("en byge gir ett kall til Core og én opplesning; resten får voice_busy, og økten står", async () => {
     const { core, spoken, client } = await sampleRig();
@@ -387,13 +394,67 @@ describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", 
     await waitUntil(() => core.hold.length === 1);
     await sleep(50);
     client.send({ type: "voice_sample" });
-    await sleep(100);
+    await received(client);
     core.holding = false;
     for (const resolve of core.hold.splice(0)) resolve("ok");
     await waitUntil(() => spoken.length >= 1);
     await sleep(100);
     expect([core.validations, spoken.length]).toEqual([1, 1]);
     expect(busy(client)).toBe(1);
+  });
+
+  it("plassen frigis av opplesningen selv, ikke av en melding som lå foran i køen", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 1, authorityMaxAgeMs: 100 });
+    await sleep(150); // neste lydramme spør Core før den går videre
+    core.holding = true;
+    audio(client, silenceFrame());
+    await waitUntil(() => core.hold.length === 1);
+    client.send({ type: "voice_sample" }); // i køen bak lydrammen
+    await received(client);
+    core.hold.splice(0, 1)[0]!("ok"); // lydrammen er ferdig
+    await waitUntil(() => core.hold.length === 1); // nå venter opplesningen på sin bekreftelse
+    await sleep(20);
+    client.send({ type: "voice_sample" }); // den første er ikke ferdig: avvises
+    await received(client);
+    core.holding = false;
+    for (const resolve of core.hold.splice(0)) resolve("ok");
+    await waitUntil(() => spoken.length >= 1);
+    await sleep(100);
+    expect([core.validations, spoken.length, busy(client)]).toEqual([2, 1, 1]);
+  });
+
+  async function withShiftedWallClock(shiftMs: number, run: () => Promise<void>): Promise<void> {
+    const real = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + shiftMs);
+    try {
+      await run();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("avstanden måles monotont: et hopp frem i veggklokken slipper ikke neste gjennom", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 60_000 });
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => spoken.length === 1);
+    await withShiftedWallClock(300_000, async () => {
+      client.send({ type: "voice_sample" });
+      await waitUntil(() => busy(client) + spoken.length >= 2);
+      await sleep(50);
+    });
+    expect([core.validations, spoken.length]).toEqual([1, 1]);
+  });
+
+  it("avstanden måles monotont: et hopp tilbake i veggklokken låser ikke ute neste", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 50 });
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => spoken.length === 1);
+    await withShiftedWallClock(-3_600_000, async () => {
+      await sleep(120);
+      client.send({ type: "voice_sample" });
+      await waitUntil(() => busy(client) + spoken.length >= 2);
+    });
+    expect([core.validations, spoken.length]).toEqual([2, 2]);
   });
 
   it("en ubevist sesjon har intet grant å spørre om og leses opp som før", async () => {
