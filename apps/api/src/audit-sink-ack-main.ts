@@ -6,7 +6,7 @@
 // Bruk: node --experimental-transform-types src/audit-sink-ack-main.ts [--confirm] [--accept-violations]  (det siste godtar både brudd og sinkadvarsler)
 // Kode 0 = kjørt (uten --confirm: kun visning); 1 = noe stopper (brudd, sinkadvarsel eller feil); 2 = konfigurasjonsfeil.
 import { ownerConfigOrExit } from "./owner.ts";
-import { AUDIT_CHECKPOINT_DIR_ENV, FileCheckpointSink, acknowledgeCheckpointSink, assertRuntimeRoleSafe, configFromEnv, createPool, errorCode } from "@jarvis/core";
+import { AUDIT_CHECKPOINT_DIR_ENV, FileCheckpointSink, acknowledgeCheckpointSink, acknowledgementNotices, assertRuntimeRoleSafe, configFromEnv, createPool, errorCode } from "@jarvis/core";
 
 const owner = ownerConfigOrExit();
 const dir = process.env[AUDIT_CHECKPOINT_DIR_ENV];
@@ -23,9 +23,7 @@ try {
   await assertRuntimeRoleSafe(pool);
   const result = await acknowledgeCheckpointSink(pool, new FileCheckpointSink(dir), { apply, acceptViolations, personId: owner.owner_person_id });
   console.log(JSON.stringify({ msg: "audit_sink_acknowledgement", ...result }));
-  if (!apply) console.log("Ingenting er skrevet. Kjør igjen med --confirm for å kvittere og fylle sinken.");
-  else if (!result.blocked && !result.applied) console.log("Ingenting å gjøre: sinken er alt kvittert og komplett.");
-  if (result.blocked) console.log("Stoppet: se violations/warnings/errors. Brudd og sinkadvarsler godtas kun eksplisitt med --accept-violations (etter at de er undersøkt).");
+  for (const notice of acknowledgementNotices(result, apply)) console.log(notice);
   process.exitCode = result.blocked ? 1 : 0;
 } catch (err) {
   console.error(JSON.stringify({ msg: "audit_sink_acknowledgement_failed", code: errorCode(err) }));

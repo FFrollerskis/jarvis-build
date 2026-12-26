@@ -147,6 +147,8 @@ describe("den ekte workeren", () => {
       expect(refusedRun.code, refusedRun.text).toBe(1);
       expect(refusedRun.text).toContain("event_hash_mismatch");
       expect(refusedRun.text).toContain("\"applied\":false");
+      expect(refusedRun.text).toContain("Stoppet:");
+      expect(refusedRun.text.includes("Ingenting er skrevet")).toBe(args.length === 0);
       await expect(readdir(dir)).rejects.toThrow();
     }
     const accepted = await acknowledge(dir, ["--confirm", "--accept-violations"]);
