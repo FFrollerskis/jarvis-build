@@ -231,6 +231,21 @@ describe("WP-SECFIX19 D: kunnskap, påstander og forslag gjennom ToolGateway", (
     expect(docIds(await knowledge.search(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 10 }))).toEqual(OPEN_DOCS);
   });
 
+  it("kunnskapssøket: høyt rangerte beskyttede treff fyller første bolk, og de åpne leveres likevel", async () => {
+    try {
+      await admin.query(
+        `INSERT INTO knowledge_documents (knowledge_document_id, tenant_id, memory_space_id, source_type, source_instance_id, external_id, canonical_uri, title, content, content_type, content_hash, sensitivity)
+         SELECT 'kd19-bulk-' || n, $1, 'personal', 'obsidian', 'vault-19', 'kd19-bulk-' || n, 'obsidian://vault/kd19-bulk-' || n, repeat('kolibri ', 8), repeat('kolibri ', 40), 'text/markdown', 'h-bulk-' || n, 'special' FROM generate_series(1, 4) n`,
+        [T19]
+      );
+      // Forutsetningen: de beskyttede rangerer øverst.
+      expect(docIds(await knowledge.searchHits(identityFor("web"), { query: MARK19, spaces: ["personal"], limit: 4 }))).toEqual(["kd19-bulk-1", "kd19-bulk-2", "kd19-bulk-3", "kd19-bulk-4"]);
+      expect(docIds(await knowledge.searchHits(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 2 }))).toEqual(["kd19-client", "kd19-coffee"]);
+    } finally {
+      await admin.query("DELETE FROM knowledge_documents WHERE tenant_id = $1 AND knowledge_document_id LIKE 'kd19-bulk-%'", [T19]);
+    }
+  });
+
   it("påstandsstatus: den åpne uendret, den beskyttede som den nøytrale formen - aldri «ukjent»", async () => {
     const open = (await tool(identityFor("voice"), "knowledge", "get_claim_status", { claim: CLAIMS19.open })) as { found: boolean; claim: { claim_text: string } };
     expect(open.found).toBe(true);
