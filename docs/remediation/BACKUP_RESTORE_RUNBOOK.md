@@ -71,7 +71,7 @@ Skriptet starter en **engangs-Postgres-container** (samme pinnede image som comp
 
 ## Kjente begrensninger (åpne – ikke del 1)
 
-* Restore gjenoppliver **slettede data** (GDPR-sletting) – ingen mekanisme re-anvender slettinger etter restore (JARVIS-030).
+* En restore av en sikkerhetskopi tatt før en sletting inneholder fortsatt de **slettede dataene** (JARVIS-030). Etter `pg_restore` av `jarvis`-basen MÅ slettingene gjenanvendes FØR api/worker startes: `modules/watchdog/scripts/reapply-erasures.ts` (exit 0 = gjennomført og registrert; kommando og valg i [DATA_ERASURE.md](../DATA_ERASURE.md) §8). Ikke kjørt på NAS-en (`NOT VERIFIED`).
 * Migrator tar ikke backup før migrasjon og har ikke lås/checksum (JARVIS-075).
 * Ingen ekstern dead-man-watchdog (JARVIS-041); en feilet cron-kjøring varsler ingen.
 * Fullstendig katastrofe-restore til produksjon (stoppe api/worker, restore, starte) er ikke øvd og ikke skriptet her – kun *verifisering* mot scratch.

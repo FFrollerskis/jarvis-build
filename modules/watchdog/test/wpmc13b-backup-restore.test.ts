@@ -41,9 +41,11 @@ async function backupDir(pool: pg.Pool): Promise<string> {
   return dir;
 }
 
+/** Restoren legger til ett sporrad pr. tenant (gjenanvendelsen av slettinger); den holdes utenfor «kommer uendret tilbake»-sammenligningen og kontrolleres for seg. */
+const RESTORE_TRACE = "security.restore_erasures_reapplied";
 const snapshot = async (db: Mc13bDb): Promise<unknown> => ({
-  chain: (await db.admin.query("SELECT audit_id::text AS id, tenant_id, audit_domain, chain_seq::text AS seq, prev_hash, event_hash, to_char(chained_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_event_chain ORDER BY audit_id")).rows,
-  events: (await db.admin.query("SELECT audit_id::text AS id, payload::text AS payload, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_events ORDER BY audit_id")).rows,
+  chain: (await db.admin.query(`SELECT audit_id::text AS id, tenant_id, audit_domain, chain_seq::text AS seq, prev_hash, event_hash, to_char(chained_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_event_chain WHERE audit_id NOT IN (SELECT audit_id FROM audit_events WHERE type = '${RESTORE_TRACE}') ORDER BY audit_id`)).rows,
+  events: (await db.admin.query(`SELECT audit_id::text AS id, payload::text AS payload, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_events WHERE type <> '${RESTORE_TRACE}' ORDER BY audit_id`)).rows,
   checkpoints: (await db.admin.query("SELECT tenant_id, audit_domain, from_seq::text AS f, to_seq::text AS t, root_hash, genesis_legacy_max::text AS g, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_checkpoints ORDER BY 1, 2, 3")).rows,
   genesis: (await db.admin.query("SELECT tenant_id, legacy_max_audit_id::text AS m, source FROM audit_chain_genesis ORDER BY 1")).rows
 });
@@ -53,8 +55,9 @@ describe("backup og restore", () => {
     const dir = await backupDir(src.admin);
     expect((await readFile(join(dir, "audit_events.ndjson"), "utf8"))).toContain("12345678901234567890.123456789");
     const dst = await fresh("mc13b-bk-dst");
-    await new BackupService(src.admin).restore(dir, dst.admin);
+    await new BackupService(src.admin).restore(dir, dst.admin, { erasureLedger: { kind: "none" } });
     expect(await snapshot(dst)).toEqual(await snapshot(src));
+    expect((await dst.admin.query("SELECT tenant_id FROM audit_events WHERE type = $1 ORDER BY 1", [RESTORE_TRACE])).rows.map((r) => r.tenant_id)).toEqual([T_A, T_B]);
     for (const tenant of [T_A, T_B]) expect(await verifyAuditTenant(dst.app, tenant)).toMatchObject({ violation_count: 0, legacy_rows: 0 });
     await writeRows(dst, T_A, ["memory.add"]);
     const rows = (await chainRows(dst.admin, T_A)).filter((r) => r.audit_domain === "tenant");
@@ -91,7 +94,7 @@ describe("backup og restore", () => {
     const dir = await backupDir(racing);
     expect(writes).toBe(1);
     const dst = await fresh("mc13b-bk-race");
-    await new BackupService(src.admin).restore(dir, dst.admin);
+    await new BackupService(src.admin).restore(dir, dst.admin, { erasureLedger: { kind: "none" } });
     for (const tenant of [T_A, T_B]) expect((await verifyAuditTenant(dst.app, tenant)).violation_count).toBe(0);
   });
 
@@ -99,17 +102,17 @@ describe("backup og restore", () => {
     const dir = await backupDir(src.admin);
     for (const file of ["audit_chain_genesis", "audit_event_chain", "audit_checkpoints"]) await rm(join(dir, `${file}.ndjson`));
     const dst = await fresh("mc13b-bk-old");
-    await new BackupService(src.admin).restore(dir, dst.admin);
+    await new BackupService(src.admin).restore(dir, dst.admin, { erasureLedger: { kind: "none" } });
     const genesis = await dst.admin.query("SELECT tenant_id, source FROM audit_chain_genesis ORDER BY 1");
     expect(genesis.rows).toEqual([{ tenant_id: T_A, source: "restore" }, { tenant_id: T_B, source: "restore" }]);
-    const legacy = Number((await dst.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND type <> 'security.audit_chain_rebaselined'", [T_A])).rows[0].n);
+    const legacy = Number((await dst.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND type <> 'security.audit_chain_rebaselined' AND type <> 'security.restore_erasures_reapplied'", [T_A])).rows[0].n);
     const trace = await dst.admin.query("SELECT tenant_id, person_id, decision, reason, payload FROM audit_events WHERE type = 'security.audit_chain_rebaselined' ORDER BY 1");
     expect(trace.rows.map((r) => [r.tenant_id, r.person_id, r.reason])).toEqual([[T_A, "system-restore", "restore_without_chain_files"], [T_B, "system-restore", "restore_without_chain_files"]]);
     expect(trace.rows[0].payload).toEqual({ legacy_rows: legacy });
-    // sporet er selv kjedet (triggerne er på igjen for det)
-    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 1 });
-    await writeRows(dst, T_A, ["memory.add"]);
+    // sporene (kjedefiler manglet, slettinger gjenanvendt) er selv kjedet (triggerne er på igjen for dem)
     expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 2 });
+    await writeRows(dst, T_A, ["memory.add"]);
+    expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 3 });
     await dst.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
     await dst.admin.query("UPDATE audit_events SET reason = 'x' WHERE audit_id = (SELECT max(audit_id) FROM audit_events WHERE tenant_id = $1)", [T_A]);
     expect((await verifyAuditTenant(dst.app, T_A)).violations.map((v) => v.code)).toContain("event_hash_mismatch");
@@ -119,7 +122,7 @@ describe("backup og restore", () => {
     const dir = await backupDir(src.admin);
     await rm(join(dir, "audit_event_chain.ndjson"));
     const dst = await fresh("mc13b-bk-partial");
-    await expect(new BackupService(src.admin).restore(dir, dst.admin)).rejects.toThrow("restore_audit_chain_files_incomplete");
+    await expect(new BackupService(src.admin).restore(dir, dst.admin, { erasureLedger: { kind: "none" } })).rejects.toThrow("restore_audit_chain_files_incomplete");
     expect((await dst.admin.query("SELECT count(*)::int AS n FROM audit_events")).rows[0].n).toBe(0);
     expect((await dst.admin.query("SELECT count(*)::int AS n FROM tenants")).rows[0].n).toBe(0);
   });

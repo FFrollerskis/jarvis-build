@@ -51,7 +51,7 @@ describe("Tier-1 restore: sekvensene står på største verdi, og nødbremsen vi
     const dir = await mkdtemp(join(tmpdir(), "mc6a-fix1-bk-"));
     const backup = await new BackupService(src.db.admin).backup(dir);
     expect(backup.rows).toBeGreaterThan(50);
-    await new BackupService(src.db.admin).restore(dir, dst.db.admin);
+    await new BackupService(src.db.admin).restore(dir, dst.db.admin, { erasureLedger: { kind: "none" } });
     const cols = await identityColumns(dst, ["audit_events", "cost_events", "memory_versions"]);
     expect(cols.map((c) => `${c.table_name}.${c.column_name}`)).toEqual(expect.arrayContaining(["audit_events.audit_id", "cost_events.cost_id", "memory_versions.version_id"]));
     const audit = await sequenceState(dst, "audit_events", "audit_id");

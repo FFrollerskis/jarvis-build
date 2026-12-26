@@ -2,7 +2,8 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
 import pgRuntime from "pg";
-import { computeErasureFingerprint, writeAudit } from "@jarvis/core";
+import { writeAudit } from "@jarvis/core";
+import { applyErasureLedger, readErasureLedger, type ErasureLedgerSource, type ErasureReapplyReport } from "./restore-erasure.ts";
 
 /**
  * Logisk backup/restore v1 (Tier 1, DEPLOYMENT §4): app-nivå NDJSON per
@@ -15,7 +16,7 @@ import { computeErasureFingerprint, writeAudit } from "@jarvis/core";
  * manglet fra denne listen siden UA-2 P0 (reell pre-eksisterende gap - backup
  * dekket aldri knowledge-innhold i det hele tatt). `erasure_requests`/
  * `erasure_fingerprints` MÅ overleve en restore for at resurrection-
- * suppresjonen (§5) fortsatt skal virke etterpå - se `reapplyErasuresAfterRestore`.
+ * suppresjonen (§5) fortsatt skal virke etterpå - se `restore-erasure.ts`: restore gjenanvender slettingene selv.
  */
 const TIER1_TABLES = [
   // WP-MC2 (HF3 MC-2, migrasjon 160): organisasjonens varige livssyklushistorikk (append-only bevis) og den tomme, dormante forretningsenhet-strukturen følger med i backup/restore.
@@ -129,9 +130,11 @@ export class BackupService {
     const started = performance.now();
     await mkdir(targetDir, { recursive: true });
     let rows = 0;
+    // Slettejournalen leses FØR dataene: en sletting som står som fullført i sikkerhetskopien er da alltid utført i dataene som leses etterpå (restore gjenanvender resten fra en nyere journal).
+    const ledger = await this.adminPool.query("SELECT * FROM erasure_requests");
     const audit = await this.readAuditTables();
     for (const table of TIER1_TABLES) {
-      const result = audit.find((entry) => entry.table === table) ?? (await this.adminPool.query(`SELECT * FROM ${table}`));
+      const result = audit.find((entry) => entry.table === table) ?? (table === "erasure_requests" ? ledger : await this.adminPool.query(`SELECT * FROM ${table}`));
       rows += result.rows.length;
       await writeFile(join(targetDir, `${table}.ndjson`),
         result.rows.map((r) => JSON.stringify(r)).join("\n"), "utf8");
@@ -139,14 +142,20 @@ export class BackupService {
     return { tables: TIER1_TABLES.length, rows, duration_ms: performance.now() - started };
   }
 
-  /** Restore inn i en FERSK database (migrasjoner kjørt). Returnerer målt tid. */
-  async restore(sourceDir: string, targetPool: pg.Pool): Promise<{ rows: number; duration_ms: number }> {
+  /**
+   * Restore inn i en FERSK database (migrasjoner kjørt). Returnerer målt tid. Slettinger gjenanvendes i samme transaksjon fra `erasureLedger` (den nyeste slettejournalen, se `restore-erasure.ts`); feiler det, er restoren ikke fullført
+   * (alt rulles tilbake). `erasureLedger` MÅ oppgis, også når det bare finnes sikkerhetskopiens egen (`{ kind: "none" }`).
+   */
+  async restore(sourceDir: string, targetPool: pg.Pool, options: { erasureLedger: ErasureLedgerSource }): Promise<{ rows: number; duration_ms: number; erasures: ErasureReapplyReport }> {
     const started = performance.now();
     let rows = 0;
     const files = await readdir(sourceDir);
     // WP-MC13b: kjedefilene hører sammen (backupen skriver alle tre). Mangler noen av dem, er backupen ufullstendig: ingenting gjenopprettes.
     const chainFiles = ["audit_chain_genesis", "audit_event_chain", "audit_checkpoints"].filter((table) => files.includes(`${table}.ndjson`)).length;
     if (chainFiles !== 0 && chainFiles !== 3) throw new Error("restore_audit_chain_files_incomplete");
+    // Journalen leses FØR noe skrives: kan den ikke leses, gjenopprettes ingenting.
+    const erasureLedger = await readErasureLedger(options?.erasureLedger);
+    let erasures: ErasureReapplyReport;
     const client = await targetPool.connect();
     try {
       await client.query("BEGIN");
@@ -158,13 +167,14 @@ export class BackupService {
         const content = await readFile(join(sourceDir, `${table}.ndjson`), "utf8");
         // WP-MC2: kolonner av array-type (f.eks. `person_tenants.org_roles text[]`) må sendes som JS-arrayer (node-pg lager en Postgres-array-literal); JSON-tekst («[]») gir «malformed array literal» og stopper hele restoren.
         // jsonb-kolonner (objekter OG arrayer) trenger fortsatt JSON-tekst.
-        const arrayColumns = new Set(
-          ((await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND data_type = 'ARRAY'", [table])).rows as Array<{ column_name: string }>)
-            .map((r) => r.column_name)
-        );
+        const columns = (await client.query<{ column_name: string; data_type: string; is_generated: string }>(
+          "SELECT column_name, data_type, is_generated FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [table])).rows;
+        const arrayColumns = new Set(columns.filter((c) => c.data_type === "ARRAY").map((c) => c.column_name));
+        // Genererte kolonner (f.eks. `memory_items.fts`) regnes ut av databasen og kan ikke settes inn; verdien i backupfilen ignoreres.
+        const generatedColumns = new Set(columns.filter((c) => c.is_generated === "ALWAYS").map((c) => c.column_name));
         for (const line of content.split("\n").filter(Boolean)) {
           const row = JSON.parse(line) as Record<string, unknown>;
-          const cols = Object.keys(row);
+          const cols = Object.keys(row).filter((c) => !generatedColumns.has(c));
           await client.query(
             `INSERT INTO ${table} (${cols.join(",")}) OVERRIDING SYSTEM VALUE
              VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})`,
@@ -181,6 +191,7 @@ export class BackupService {
       // WP-MC13b: en backup uten kjedefiler (fra før kjeden) har revisjonsrader uten kjede: de merkes som eldre enn kjeden (genesis), ellers ville verifiseringen melde dem som brudd. Det skal etterlate et SPOR i loggen:
       // en restore der kjedefilene mangler (også fordi noen har fjernet dem) skal aldri se ut som en urørt historikk.
       if (files.includes("audit_events.ndjson") && chainFiles === 0) await recordRebaseline(client);
+      erasures = await applyErasureLedger(client, erasureLedger);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -188,7 +199,7 @@ export class BackupService {
     } finally {
       client.release();
     }
-    return { rows, duration_ms: performance.now() - started };
+    return { rows, duration_ms: performance.now() - started, erasures };
   }
 }
 
@@ -205,46 +216,6 @@ async function recordRebaseline(client: pg.PoolClient): Promise<void> {
       payload: { legacy_rows: Number(row.legacy_count) }
     });
   }
-}
-
-/**
- * Q-20 restore-erasure-kontrakt (docs/DATA_ERASURE.md §8): en backup tatt FØR
- * en purge inneholder fortsatt det opprinnelig slettede innholdet - ren
- * restore ville gjenopplivet det. Kjøres FØR systemet regnes som klart til
- * bruk etter en restore: leser HELE `erasure_fingerprints`-ledgeren (som
- * ALDRI inneholder selve innholdet, kun fingerprints - se
- * `computeErasureFingerprint`), regner ut samme fingerprint for hvert
- * RESTORERTE knowledge-dokument, og fjerner treff på nytt. Idempotent -
- * ingen feil om raden allerede mangler. Kjøres mot admin-pool (kryssgår
- * flere tenants med vilje - dette er en administrativ vedlikeholdsoperasjon,
- * ikke en normal app-runtime-sti).
- */
-export async function reapplyErasuresAfterRestore(adminPool: pg.Pool): Promise<{ removed: number }> {
-  const { rows: fingerprints } = await adminPool.query<{ tenant_id: string; fingerprint: string }>(
-    "SELECT tenant_id, fingerprint FROM erasure_fingerprints"
-  );
-  if (fingerprints.length === 0) {
-    return { removed: 0 };
-  }
-  const erased = new Set(fingerprints.map((f) => `${f.tenant_id}:${f.fingerprint}`));
-
-  const { rows: docs } = await adminPool.query<{
-    knowledge_document_id: string;
-    tenant_id: string;
-    source_type: string;
-    source_instance_id: string;
-    external_id: string;
-  }>("SELECT knowledge_document_id, tenant_id, source_type, source_instance_id, external_id FROM knowledge_documents");
-
-  let removed = 0;
-  for (const doc of docs) {
-    const fingerprint = computeErasureFingerprint(doc.tenant_id, doc.source_type, doc.source_instance_id, doc.external_id);
-    if (!erased.has(`${doc.tenant_id}:${fingerprint}`)) continue;
-    await adminPool.query("DELETE FROM knowledge_embeddings WHERE knowledge_document_id = $1", [doc.knowledge_document_id]);
-    await adminPool.query("DELETE FROM knowledge_documents WHERE knowledge_document_id = $1", [doc.knowledge_document_id]);
-    removed += 1;
-  }
-  return { removed };
 }
 
 /** Kostnadsrapport (akseptanse: synlig per modell/agent/tenant/oppgave). */

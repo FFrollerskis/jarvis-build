@@ -340,7 +340,7 @@ describe("D: Tier-1 backup -> restore -> nødbremsen virker (A-M1)", () => {
     const backup = await new BackupService(kit.db.admin).backup(dir);
     expect(backup.rows).toBeGreaterThan(50);
     dst = await ConnectionsKit.start("fix1-flow-dst", []);
-    await new BackupService(kit.db.admin).restore(dir, dst.db.admin);
+    await new BackupService(kit.db.admin).restore(dir, dst.db.admin, { erasureLedger: { kind: "none" } });
     expect(Number((await dst.db.admin.query("SELECT count(*)::int AS n FROM service_connections WHERE tenant_id = $1", [t])).rows[0].n)).toBe(4);
     await dst.db.admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, 'Eier') ON CONFLICT DO NOTHING", [OWNER]);
     await dst.db.admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [OWNER, t]);

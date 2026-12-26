@@ -677,7 +677,7 @@ export function createPrivacyCenter(deps: PrivacyCenterDeps): ControlCenterDefin
           }),
           controlItem({
             id: "restore_reapply", label: "Gjenanvendelse av slettinger etter restore", status: "UNKNOWN",
-            detail_no: "IKKE målt: om reapplyErasuresAfterRestore er kjørt etter siste restore registreres ikke noe sted. Etter en restore må slettinger gjenanvendes før systemet regnes som klart.", facts: { measured: false }
+            detail_no: "IKKE målt her: gjenopprettingen skriver security.restore_erasures_reapplied i revisjonsloggen, men dette senteret leser den ikke. En pg_dump-gjenoppretting krever at reapply-erasures kjøres før systemet regnes som klart.", facts: { measured: false }
           }),
           deps.memoryDataRoute === true
             ? controlItem({

@@ -66,7 +66,7 @@ describe("A+B: backup og restore av organisasjonsmodellen", () => {
     target.on("error", () => undefined);
     try {
       await runMigrations(target);
-      const restore = await service.restore(backupDir, target);
+      const restore = await service.restore(backupDir, target, { erasureLedger: { kind: "none" } });
       expect(restore.rows).toBe(backup.rows);
 
       for (const [table, order] of [["person_tenants", "tenant_id, person_id"], ["organizations", "tenant_id"], ["org_lifecycle_events", "tenant_id, event_id"], ["business_units", "tenant_id, business_unit_id"]] as const) {

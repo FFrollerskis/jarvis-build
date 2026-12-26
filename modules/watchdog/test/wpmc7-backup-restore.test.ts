@@ -84,7 +84,7 @@ describe("B: restoren er tapsfri og vaktene virker etterpå", () => {
     target.on("error", () => undefined);
     try {
       await runMigrations(target);
-      const restore = await service.restore(dir, target);
+      const restore = await service.restore(dir, target, { erasureLedger: { kind: "none" } });
       expect(restore.rows).toBe(backup.rows);
       const dump = async (pool: pg.Pool, table: string, order: string): Promise<string> => JSON.stringify((await pool.query(`SELECT * FROM ${table} ORDER BY ${order}`)).rows);
       expect(await dump(target, "authority_policies", "tenant_id, version")).toBe(await dump(admin, "authority_policies", "tenant_id, version"));

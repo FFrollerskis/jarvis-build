@@ -245,18 +245,26 @@ det spesifikke recovery-snapshot-steget som ville vært kontraproduktivt for net
 fikset her), samt `erasure_requests`/`erasure_fingerprints` (ledgeren MÅ overleve en restore for at
 suppresjon skal fortsette å virke).
 
-**Teknisk restore-erasure-kontrakt:** en `pg_dump`/logisk backup tatt FØR en purge inneholder fortsatt
-det opprinnelig slettede innholdet. Ren restore fra en slik backup ville gjenopplive slettet data.
-Løsning (minimal, ikke overengineert): `reapplyErasuresAfterRestore(pool)`
-(`modules/watchdog/src/backup.ts`) leser HELE `erasure_fingerprints`-ledgeren fra den restorede
-databasen og kjører `DELETE FROM knowledge_embeddings/knowledge_documents WHERE fingerprint MATCHES`
-på nytt FØR systemet regnes som klart til bruk — idempotent (ingen feil om raden allerede mangler).
-Dette dekker knowledge-erasure (den eneste kategorien med et gjenoppstår-scenario via sync, §5). For
-memory/conversation-scoped purges finnes ingen tilsvarende risiko for automatisk gjenoppliving (ingen
-sync-løkke leser dem tilbake fra en ekstern kilde) — en restore fra FØR purgen ville riktignok
-midlertidig vise innholdet igjen inntil purgen kjøres på nytt manuelt; dette er en kjent, dokumentert
-begrensning av logisk backup/restore generelt (ikke unik for Q-20), og eksplisitt utenfor "ikke bygg et
-enormt backup-system nå"-instruksen i BO-en.
+**Restore-erasure-kontrakt:** en `pg_dump` eller logisk sikkerhetskopi tatt FØR en sletting inneholder fortsatt det slettede innholdet. Etter lasting utfører gjenopprettingen derfor alle FULLFØRTE slettinger i den **nyeste slettejournalen**
+(`erasure_requests`/`erasure_fingerprints`) som sikkerhetskopien ikke allerede har med, og kopierer journalen inn (`modules/watchdog/src/restore-erasure.ts`, `modules/erasure/src/restore-reapply.ts`):
+
+- **Logisk restore (`BackupService.restore`)** krever valget `erasureLedger`: `{ kind: "database", pool }` (den gjeldende/gamle basen, admin-rolle), `{ kind: "backup", dir }` (mappen til en nyere sikkerhetskopi) eller `{ kind: "none" }` (uttrykkelig: ingen nyere journal finnes). Gjenanvendelsen skjer i restorens egen transaksjon.
+- **pg_dump-restore (NAS):** kjør `modules/watchdog/scripts/reapply-erasures.ts` mot den gjenopprettede basen FØR appen startes (kommandoen under). Exit 0 = gjennomført; 1 = ikke fullført (ingenting endret); 2 = feil bruk.
+- Samme plan som ved den opprinnelige slettingen (`planScope`), kjørt som `jarvis_app` (RLS begrenser omfanget), og etterpå skal omfanget være tomt. Kunnskapsdokumenter fjernes i tillegg på slette-fingeravtrykk (`reapplyErasuresAfterRestore`).
+- **Fail-closed:** kan journalen ikke leses, er den eldre enn sikkerhetskopiens egen, har den en ugyldig rad, eller går en sletting ikke gjennom, rulles hele gjenopprettingen tilbake og den er IKKE fullført.
+- **Registrering:** en rad per tenant i revisjonsloggen, `security.restore_erasures_reapplied` (hvilken journal, antall, id-er og tellinger; aldri innhold).
+- **Rekkefølge i sikkerhetskopien:** slettejournalen leses før dataene, så en sletting som står som fullført i kopien alltid er utført i dataene i samme kopi.
+
+```bash
+docker compose -f infra/local/docker-compose.yml run --rm -v /sti/til/nyere-sikkerhetskopi:/ledger:ro migrate \
+  node --experimental-transform-types modules/watchdog/scripts/reapply-erasures.ts --ledger-backup /ledger
+# eller, med den gamle/nyere basen på samme Postgres-server: --ledger-db <databasenavn>
+# eller, uttrykkelig uten nyere journal: --no-newer-ledger
+```
+
+`NOT VERIFIED`: kommandoen er ikke kjørt i en container på NAS-en (testet mot ekte Postgres uten Docker).
+
+**Grense:** slettinger gjort etter den nyeste journalen du har (f.eks. hele basen er tapt og nyeste sikkerhetskopi er eldre) kan ikke gjenanvendes og må utføres på nytt. `none` registreres i loggen som `ledger_none`.
 
 ## 9. Idempotency
 

@@ -84,7 +84,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   },
   {
     id: "backups", tables: ["databasens sikkerhetskopier"],
-    reason_no: "En sikkerhetskopi tatt FØR slettingen inneholder fortsatt innholdet. Gjenanvendelse av slettinger etter restore dekker kun kunnskapsdokumenter; for minne og samtaler må slettingen kjøres på nytt etter en restore. Ikke målt at dette er gjort.",
+    reason_no: "En sikkerhetskopi tatt FØR slettingen inneholder fortsatt innholdet. Ved gjenoppretting utføres fullførte slettinger på nytt fra den nyeste slettejournalen (en pg_dump-gjenoppretting krever et eget steg); uten en nyere journal enn sikkerhetskopien kan slettinger gjort etter den komme tilbake.",
     doc: "docs/DATA_ERASURE.md §8"
   },
   {

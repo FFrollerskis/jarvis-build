@@ -90,7 +90,7 @@ describe("B: restoren er tapsfri og vaktene virker etterpå", () => {
     target.on("error", () => undefined);
     try {
       await runMigrations(target);
-      const restore = await service.restore(dir, target);
+      const restore = await service.restore(dir, target, { erasureLedger: { kind: "none" } });
       expect(restore.rows).toBe(backup.rows);
       const dump = async (pool: pg.Pool, table: string, order: string): Promise<string> => JSON.stringify((await pool.query(`SELECT * FROM ${table} ORDER BY ${order}`)).rows);
       expect(await dump(target, "org_lock_policies", "tenant_id, version")).toBe(await dump(admin, "org_lock_policies", "tenant_id, version"));
@@ -120,7 +120,7 @@ describe("B: restoren er tapsfri og vaktene virker etterpå", () => {
     target.on("error", () => undefined);
     try {
       await runMigrations(target);
-      await service.restore(dir, target);
+      await service.restore(dir, target, { erasureLedger: { kind: "none" } });
       await expect(target.query("UPDATE org_lock_policies SET reason = 'endret' WHERE tenant_id = $1", [A])).rejects.toThrow(/append_only_table/);
       await expect(target.query("DELETE FROM org_lock_policies WHERE tenant_id = $1", [A])).rejects.toThrow(/append_only_table/);
       await expect(

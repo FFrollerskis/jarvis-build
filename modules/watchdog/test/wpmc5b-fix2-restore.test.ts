@@ -104,7 +104,7 @@ describe("N-L3: Tier-1-restore (BackupService) bevarer ENABLE ALWAYS, og vaktene
     const files: Record<string, number> = {};
     for (const f of ["secret_refs", "secret_ref_events"]) files[f] = (await readFile(join(dir, `${f}.ndjson`), "utf8")).split("\n").filter(Boolean).length;
     expect(files).toEqual({ secret_refs: 6, secret_ref_events: 12 });
-    await new BackupService(src.admin).restore(dir, dst.admin);
+    await new BackupService(src.admin).restore(dir, dst.admin, { erasureLedger: { kind: "none" } });
     expect(await dump(dst, SQL_REFS)).toBe(await dump(src, SQL_REFS));
     expect(await dump(dst, SQL_EVENTS)).toBe(await dump(src, SQL_EVENTS));
     expect((await dst.admin.query("SELECT (SELECT count(*) FROM secret_refs)::int AS refs, (SELECT count(*) FROM secret_ref_events)::int AS events")).rows[0]).toEqual({ refs: 6, events: 12 });
