@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { allFailedText, mustReplaceWithFailureText, partialFailureNote, summarizeToolOutcomes } from "./tool-honesty.ts";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
-import type { AiEgressDenialReason, AiEgressPort, DataSensitivity, ModelPurpose, RouterMode } from "@jarvis/contracts";
+import type { AiEgressCheck, AiEgressDenialReason, AiEgressPort, DataSensitivity, ModelPurpose, RouterMode } from "@jarvis/contracts";
 import { createHash } from "node:crypto";
 import {
   ProviderError,
@@ -612,12 +612,17 @@ export class ModelGateway {
   // WP-MC6b (HF3 §7): AI-grensen. ALT under er død kode uten `GatewayOptions.aiEgress`.
   // -------------------------------------------------------------------------------------------------------------------
 
-  /** Et eksplisitt leverandørvalg (eier-override, verktøyrute, rådsmedlem) nektes før ruting, så svaret sier hvorfor i stedet for en rutefeil. Den bindende kontrollen er likevel i `executePlan`. */
+  /**
+   * Et eksplisitt leverandørvalg (eier-override, verktøyrute, rådsmedlem) nektes før ruting, så svaret sier hvorfor i stedet for en rutefeil. Den bindende kontrollen er likevel i `executePlan`.
+   * `evaluate` (uten revisjon) avgjør om det stoppes her, og bare da `authorize` (revisjon): ellers ville et tillatt eller observert kall blitt revidert to ganger (her og i `executePlan`).
+   */
   private async assertEgressForExplicitProvider(input: CompleteInput, traceId: string): Promise<void> {
+    const port = this.opts.aiEgress;
     const provider = input.provider;
-    if (this.opts.aiEgress === undefined || provider === undefined) return;
+    if (port === undefined || provider === undefined) return;
     const adapter = this.byName.get(provider);
     if (adapter === undefined) return; // ukjent leverandør: ruteren gir sin egen feil, og ingenting sendes
+    if (!(await port.evaluate(this.egressCheckFor(input, adapter, adapter.model ?? "ukjent"))).block) return;
     const denial = await this.egressDenial(input, adapter, adapter.model ?? "ukjent", traceId);
     if (denial !== null) throw denial;
   }
@@ -626,13 +631,17 @@ export class ModelGateway {
   private async egressDenial(input: CompleteInput, adapter: ModelProviderAdapter, candidateModel: string, traceId: string): Promise<EgressDeniedError | null> {
     const port = this.opts.aiEgress;
     if (port === undefined) return null;
-    const locality = this.registry.profileOrGeneric(adapter.name, adapter.model ?? candidateModel).locality === "local" ? "local" : "external";
     const verdict = await port.authorize(
-      { tenant_id: input.tenant_id, provider_id: adapter.name, service: "llm", locality, sensitivity: input.sensitivity, ...(adapter.endpointHost !== undefined ? { endpoint_host: adapter.endpointHost } : {}) },
+      this.egressCheckFor(input, adapter, candidateModel),
       { tenant_id: input.tenant_id, session_id: input.session_id, task_id: input.task_id, trace_id: traceId },
       { surface: "model_gateway", ...(input.purpose !== undefined ? { purpose: input.purpose } : {}) }
     );
     return verdict.block ? new EgressDeniedError(adapter.name, verdict.reason ?? "egress_unavailable") : null;
+  }
+
+  private egressCheckFor(input: CompleteInput, adapter: ModelProviderAdapter, candidateModel: string): AiEgressCheck {
+    const locality = this.registry.profileOrGeneric(adapter.name, adapter.model ?? candidateModel).locality === "local" ? "local" : "external";
+    return { tenant_id: input.tenant_id, provider_id: adapter.name, service: "llm", locality, sensitivity: input.sensitivity, ...(adapter.endpointHost !== undefined ? { endpoint_host: adapter.endpointHost } : {}) };
   }
 
   /**

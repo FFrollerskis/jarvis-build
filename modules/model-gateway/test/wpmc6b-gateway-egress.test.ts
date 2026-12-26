@@ -32,7 +32,11 @@ const passed = (tenant: string, provider: string): ProviderVerificationRow => ({
 class Facts implements AiEgressFactsReader {
   verified = new Set<string>();
   denied = new Set<string>();
+  /** Godkjent i registeret, men organisasjonen har ingen provider-verifisering (skiller S1 fra S2). */
+  registryOnly = new Set<string>();
   unreadable = false;
+  /** Fakta som får evaluatoren til å kaste (ødelagte rader). */
+  corrupt = false;
   seen: Array<{ provider_id: string; service: string }> = [];
   async facts(q: { tenant_id: string; provider_id: string; service: AiEgressCheck["service"] }): Promise<AiEgressFacts> {
     if (this.unreadable) throw new Error("db");
@@ -40,8 +44,8 @@ class Facts implements AiEgressFactsReader {
     const local = q.provider_id === "local_llm" || q.provider_id === "gemma_local";
     const verified = this.verified.has(q.provider_id);
     return {
-      registry: local ? null : registryRow(q.provider_id, verified, q.provider_id === "kimi" ? ["api.moonshot.ai"] : []),
-      subprocessors: [],
+      registry: local ? null : registryRow(q.provider_id, verified || this.registryOnly.has(q.provider_id), q.provider_id === "kimi" ? ["api.moonshot.ai"] : []),
+      subprocessors: this.corrupt ? (null as never) : [],
       org_policy: this.denied.has(q.provider_id) ? [{ policy_version: 1, provider_id: q.provider_id, decision: "deny", max_data_class: null }] : [],
       verification_rows: verified ? [passed(q.tenant_id, q.provider_id)] : []
     };
@@ -124,6 +128,24 @@ describe("enforce", () => {
     expect(err).toBeInstanceOf(EgressDeniedError);
     expect((err as Error).message).toBe("anthropic_egress_denied:provider_terms_not_approved");
     expect(calls).toEqual([]);
+    expect(audit.map((a) => a.type)).toEqual(["ai_egress.denied"]); // ett nei = én revisjonsrad
+  });
+
+  it("fakta som får evaluatoren til å kaste, nekter også (egress_unavailable)", async () => {
+    facts.verified.add("anthropic");
+    facts.corrupt = true;
+    const gateway = gatewayWith([adapter("anthropic")], "enforce");
+    await expect(gateway.complete(base)).rejects.toMatchObject({ egress_reason: "egress_unavailable" });
+    expect(calls).toEqual([]);
+  });
+
+  it("jobbreléet sender udeklarert innhold (S2): registergodkjenning uten organisasjonens verifisering er ikke nok", async () => {
+    facts.registryOnly.add("anthropic");
+    const relay = adapter("anthropic", { relayMessages: async () => new Response("{}"), redactVendorText: (t: string) => t } as never);
+    const gateway = gatewayWith([relay], "enforce");
+    const job = { tenant_id: "t1", task_id: "task-3", session_id: "s-1", budget_ore: 10_000, max_calls: 5, daily_cap_ore: 0 };
+    expect(await gateway.planJobModel(job, "claude-sonnet-5-5", { brakeActive: async () => false })).toEqual({ ok: false, reason: "ai_egress_denied" });
+    expect(audit.map((a) => a.reason)).toEqual(["org_verification_missing"]);
   });
 
   it("verifisert leverandør: kallet går, og porten spurte om nøyaktig den", async () => {
@@ -233,6 +255,15 @@ describe("observe", () => {
     expect((await gateway.complete(base)).text).toBe("svar fra anthropic");
     expect(calls).toEqual(["anthropic"]);
     expect(audit.map((a) => [a.type, a.reason])).toEqual([["ai_egress.would_deny", "provider_terms_not_approved"]]);
+  });
+
+  it.each(["complete", "stream"] as const)("eksplisitt valgt leverandør (%s): kallet går og «ville nektet» revideres nøyaktig én gang", async (path) => {
+    const gateway = gatewayWith([adapter("anthropic")], "observe");
+    const input = { ...base, provider: "anthropic" };
+    const out = await (path === "complete" ? gateway.complete(input) : gateway.stream(input, () => undefined));
+    expect(out.provider).toBe("anthropic");
+    expect(calls).toEqual(["anthropic"]);
+    expect(audit.map((a) => a.type)).toEqual(["ai_egress.would_deny"]);
   });
 });
 

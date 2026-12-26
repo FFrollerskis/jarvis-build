@@ -205,6 +205,11 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     await appendOrgModelPolicy(kit.db.admin, { tenant_id: t, provider_id: "gemini", decision: "allow", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_cli" });
     expect(await verdictReason(llm(t, "gemini", low))).toBe("allowed");
     expect(await verdictReason(llm(t, "openai", low))).toBe("org_policy_deny");
+    // Flere versjoner for samme leverandør: den NYESTE gjelder, i begge retninger.
+    await appendOrgModelPolicy(kit.db.app, { tenant_id: t, provider_id: "gemini", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_route" });
+    expect(await verdictReason(llm(t, "gemini", low))).toBe("org_policy_deny");
+    await appendOrgModelPolicy(kit.db.admin, { tenant_id: t, provider_id: "gemini", decision: "allow", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_cli" });
+    expect(await verdictReason(llm(t, "gemini", low))).toBe("allowed");
   });
 
   it("underdatabehandler for leverandøren må være godkjent; flyttes den til en annen leverandør teller den ikke lenger", async () => {
