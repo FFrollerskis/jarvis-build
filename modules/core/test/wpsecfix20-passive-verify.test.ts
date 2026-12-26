@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COMPANY_LOCK_AUDIT_TYPES } from "@jarvis/contracts";
-import { CompanyLockService } from "@jarvis/core";
+import { CompanyLockService, VoiceSessionAuthority, withTenantTransaction } from "@jarvis/core";
 import { RecordingCompanyLockSignalSink } from "@jarvis/core/testing";
 import { mc3Fixtures, startMc3Db, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { newSigningCast } from "./support/wpmc4a-db.ts";
@@ -52,6 +52,20 @@ describe("passiv verify mot bedriftslåsen", () => {
     expect(await lastSeenMs(db, s.org.tenant, s.org.device)).toBe(s.t0);
     expect((await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ decision: "DENY", reason: "idle_exceeded" });
     expect((await auditOf(db, s.org.tenant, "session_grant.denied")).at(-1)).toMatchObject({ reason: "grant_company_locked", payload: { detail: "idle_exceeded" } });
+  });
+
+  it("talegatewayens rute-oppslag (`validateVoiceGrant`) bruker den passive lesingen: ja for et talegrant, «sist brukt» urørt", async () => {
+    const s = await scene("enforce");
+    const space = s.org.kind === "business" ? "business" : "personal";
+    // Grantet utstedes uten låseporten (en talekanal får ikke nytt grant i en forhøyet tenant); validering skjer mot tjenesten MED porten.
+    const issued = await withTenantTransaction(db.app, s.org.tenant, (client) => fx.services().grants.issueOn(client, {
+      tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device, session_id: s.org.session, memory_space: space, channel: "voice", auth_strength: "signed", device_key_fingerprint: s.cast.fingerprint
+    }, s.t0));
+    await setLastSeen(db, s.org.tenant, s.org.device, s.t0); // begge grantene (kilde og tale) har nå samme «sist brukt»
+    const authority = new VoiceSessionAuthority({ pool: db.app, sessions: s.svc.sessions, identity: s.svc.identity, grants: s.svc.grants, devices: s.svc.devices });
+    expect(await authority.validateVoiceGrant(issued.grant_token, s.t0 + sec(100))).toMatchObject({ ok: true });
+    const seen = await db.admin.query("SELECT DISTINCT (EXTRACT(EPOCH FROM last_seen_at) * 1000)::bigint::float8 AS ms FROM session_grants WHERE tenant_id = $1 AND device_id = $2", [s.org.tenant, s.org.device]);
+    expect(seen.rows).toEqual([{ ms: s.t0 }]);
   });
 
   it("observe: et ja uten noen skriving (ingen would_deny, ingen «sist brukt»)", async () => {

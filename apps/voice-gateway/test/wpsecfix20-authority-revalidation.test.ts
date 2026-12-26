@@ -3,8 +3,9 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUTHORITY_MAX_AGE_CAP_MS, VoiceAuthorityMonitor, type VoiceAuthorityStatus } from "../src/authority-monitor.ts";
 import { HttpCoreClient } from "../src/server.ts";
-import type { CoreClient, CoreReply, VoiceIdentity } from "../src/session.ts";
+import { VoiceSession, type CoreClient, type CoreReply, type SessionEvents, type VoiceIdentity } from "../src/session.ts";
 import { MarkerStt, type SttAdapter, type SttStream } from "../src/stt.ts";
+import type { TtsAdapter, TtsPlayback } from "../src/tts.ts";
 import type { VadAdapter, VadEvent } from "../src/vad.ts";
 import { IDENTITY, LOCAL, PROOF, ScriptedCore, TestClient, silenceFrame, sleep, speechFrame, startGateway, type RunningGateway } from "./wpv2-harness.ts";
 
@@ -400,5 +401,53 @@ describe("HttpCoreClient.validateSession", () => {
     const server = servers.pop() as Server;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     expect(await new HttpCoreClient(url, { validateTimeoutMs: 500 }).validateSession("tok-x")).toBe("unavailable");
+  });
+});
+
+describe("en revet sesjon (etter disconnect) behandler ingen lyd og melder ingenting mer", () => {
+  const idle = (): SessionEvents => ({
+    onState: () => undefined,
+    onPartial: () => undefined,
+    onFinal: () => undefined,
+    onReply: () => undefined,
+    onTtsFrame: () => undefined,
+    onTtsCancelled: () => undefined,
+    onMetrics: () => undefined,
+    onError: () => undefined,
+    onToolActivity: () => undefined
+  });
+  const tts: TtsAdapter = { name: "silent-tts", processor: LOCAL, available: () => true, synthesize: (): TtsPlayback => ({ frames: (async function* () {})(), cancel: () => undefined }) };
+  const speech = (): Buffer => Buffer.alloc(640, 1);
+  const silence = (): Buffer => Buffer.alloc(640);
+  const voiceSession = (core: CountingCore, stt: SttAdapter, events: SessionEvents): VoiceSession =>
+    new VoiceSession({ ...IDENTITY }, core, stt, tts, events, undefined, scriptedVad());
+
+  it("lyd som kommer etter disconnect når verken VAD eller STT", () => {
+    const stt = new RecordingStt();
+    const session = voiceSession(new CountingCore(), stt, idle());
+    session.disconnect();
+    session.pushAudio(speech(), 1_000);
+    session.pushAudio(speech(), 1_050);
+    expect([stt.streams, stt.frames]).toEqual([0, 0]);
+  });
+
+  it("et transkript som kommer etter disconnect gir verken `final` eller en Core-tur", async () => {
+    let finish!: (text: string) => void;
+    const slow: SttAdapter = {
+      name: "slow-stt",
+      processor: LOCAL,
+      available: () => true,
+      startStream: (): SttStream => ({ pushAudio: () => undefined, onPartial: () => undefined, end: () => new Promise<string>((resolve) => { finish = resolve; }) })
+    };
+    const finals: string[] = [];
+    const core = new CountingCore();
+    const session = voiceSession(core, slow, { ...idle(), onFinal: (text) => finals.push(text) });
+    session.pushAudio(speech(), 1_000);
+    session.pushAudio(silence(), 1_900);
+    await waitUntil(() => finish !== undefined);
+    session.disconnect();
+    finish("hei jarvis");
+    await sleep(30);
+    expect([finals, core.chatCalls]).toEqual([[], []]);
   });
 });

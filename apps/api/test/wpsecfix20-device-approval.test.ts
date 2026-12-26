@@ -304,6 +304,17 @@ describe("B3: tilbakekalling følger godkjenningen (ekte HTTP + eierens tilbakek
     expect(await grantAlive(grant)).toBe(true);
   });
 
+  it("en etterkommer som alt er tilbakekalt, tas ikke en gang til: ikke listet, ingen ny revisjonsrad", async () => {
+    const phone = await seed("iphone");
+    const watch = nextId("watch");
+    expect((await approve(phone, watch)).status).toBe(200);
+    expect((await revoke(watch)).device_id).toBe(watch);
+    const result = await revoke(phone);
+    expect(result).toEqual({ tenant_id: TENANT, device_id: phone, revoked_grants: 0 });
+    expect(await auditOf("device.revoked_via_approver", watch)).toEqual([]);
+    expect((await row(watch))?.revoked_reason).toBe("lost");
+  });
+
   it("er rotenheten alt tilbakekalt, tar et nytt tilbakekall likevel med seg levende etterkommere", async () => {
     const phone = await seed("iphone");
     const watch = nextId("watch");
