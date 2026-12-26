@@ -41,6 +41,8 @@ export interface VoiceLimits {
   /** Token bucket for alle ANDRE meldinger (start, voice_sample, replay_final, voice_settings, ugyldig JSON): billige å sende, men dyre å utføre. */
   controlPerSecond: number;
   controlBurst: number;
+  /** WP-SECFIX20: «test stemmen» gir et eget bekreftelseskall til Core. Pr. forbindelse: høyst én om gangen og minst så mange ms (monoton klokke) mellom. */
+  voiceSampleMinIntervalMs: number;
   /**
    * FIX-3 (F3): byte-rate-bøtte for DEKODET lyd per tilkobling. Legitim lyd er PCM16 16 kHz mono = 32 000 byte/s i sanntid (nettleser og
    * satellitt); 64 KiB/s er 2x sanntid, og burst 512 KiB (16 s lyd) dekker innhenting etter en nettverksstans. Før var det kun rammegrensen
@@ -105,6 +107,7 @@ export const DEFAULT_VOICE_LIMITS: Readonly<VoiceLimits> = Object.freeze({
   audioBurst: 200,
   controlPerSecond: 5,
   controlBurst: 20,
+  voiceSampleMinIntervalMs: 1_000,
   audioBytesPerSecond: 64 * 1024,
   audioByteBurst: 512 * 1024,
   maxTurnBytes: 2 * 1024 * 1024,

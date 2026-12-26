@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTHORITY_MAX_AGE_CAP_MS, VoiceAuthorityMonitor, type VoiceAuthorityStatus } from "../src/authority-monitor.ts";
+import { resolveLimits } from "../src/limits.ts";
 import { HttpCoreClient } from "../src/server.ts";
 import { VoiceSession, type CoreClient, type CoreReply, type SessionEvents, type VoiceIdentity } from "../src/session.ts";
 import { MarkerStt, type SttAdapter, type SttStream } from "../src/stt.ts";
@@ -291,7 +292,7 @@ describe("tilbakekalt eller ubekreftet grant river sesjonen", () => {
 });
 
 describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", () => {
-  async function sampleRig(proven = true) {
+  async function sampleRig(proven = true, limits: { voiceSampleMinIntervalMs?: number } = {}) {
     const core = new CountingCore();
     const spoken: string[] = [];
     const tts: TtsAdapter = {
@@ -303,7 +304,7 @@ describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", 
         return { frames: (async function* () {})(), cancel: () => undefined };
       }
     };
-    gateway = await startGateway({ core, stt: new RecordingStt(), tts, vad: scriptedVad });
+    gateway = await startGateway({ core, stt: new RecordingStt(), tts, vad: scriptedVad, limits });
     const client = await new TestClient(gateway.url).connect();
     clients.push(client);
     await (proven ? client.startProven() : client.startUnproven());
@@ -319,7 +320,7 @@ describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", 
   });
 
   it.each(["denied", "unavailable"] as const)("%s: ingenting går til TTS, sesjonen rives", async (status) => {
-    const { core, spoken, client } = await sampleRig();
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 1 });
     core.validation = status;
     client.send({ type: "voice_sample" });
     await client.waitFor((m) => m.type === "error" && m["error"] === (status === "denied" ? "voice_authority_revoked" : "voice_authority_unavailable"));
@@ -339,6 +340,60 @@ describe("«test stemmen» går til TTS-behandleren og krever fersk autoritet", 
     for (const resolve of core.hold.splice(0)) resolve("ok");
     await sleep(100);
     expect(spoken).toEqual([]);
+  });
+
+  const busy = (client: TestClient): number => client.errors().filter((e) => e === "voice_busy").length;
+
+  it("en byge gir ett kall til Core og én opplesning; resten får voice_busy, og økten står", async () => {
+    const { core, spoken, client } = await sampleRig();
+    for (let i = 0; i < 10; i++) client.send({ type: "voice_sample" });
+    await waitUntil(() => busy(client) + spoken.length >= 10);
+    await sleep(100);
+    expect([core.validations, spoken.length], "kall til Core og opplesninger").toEqual([1, 1]);
+    expect(busy(client)).toBe(9);
+    expect(client.closeEvent).toBeNull();
+    expect(client.errors().filter((e) => e !== "voice_busy")).toEqual([]);
+  });
+
+  it("standarden er minst ett sekund mellom to", () => {
+    expect(resolveLimits().voiceSampleMinIntervalMs).toBe(1_000);
+  });
+
+  it("for tidlig etter en ferdig opplesning avvises uten kall", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 60_000 });
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => spoken.length === 1);
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => busy(client) + spoken.length >= 2);
+    await sleep(50);
+    expect([core.validations, spoken.length]).toEqual([1, 1]);
+  });
+
+  it("etter avstanden slippes neste gjennom, med en ny bekreftelse", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 50 });
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => spoken.length === 1);
+    await sleep(120);
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => spoken.length === 2);
+    expect(core.validations).toBe(2);
+    expect(busy(client)).toBe(0);
+  });
+
+  it("høyst én om gangen: mens en bekreftelse er underveis avvises neste, også etter avstanden", async () => {
+    const { core, spoken, client } = await sampleRig(true, { voiceSampleMinIntervalMs: 1 });
+    core.holding = true;
+    client.send({ type: "voice_sample" });
+    await waitUntil(() => core.hold.length === 1);
+    await sleep(50);
+    client.send({ type: "voice_sample" });
+    await sleep(100);
+    core.holding = false;
+    for (const resolve of core.hold.splice(0)) resolve("ok");
+    await waitUntil(() => spoken.length >= 1);
+    await sleep(100);
+    expect([core.validations, spoken.length]).toEqual([1, 1]);
+    expect(busy(client)).toBe(1);
   });
 
   it("en ubevist sesjon har intet grant å spørre om og leses opp som før", async () => {

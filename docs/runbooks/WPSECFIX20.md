@@ -28,7 +28,7 @@ Status: **BYGGET OG KOBLET (`WIRED`)**, ikke verifisert på NAS/host (`NOT VERIF
 - VAD-en måler talepauser på når lydrammene **kom**, så en treg revalidering verken kutter eller limer sammen ytringer.
 - Tilbakekalt eller utløpt grant eller enhet, fjernet medlemskap og låst sesjon gir `voice_authority_revoked`. Får gatewayen ikke et klart svar fra Core, gir det `voice_authority_unavailable`. Begge river sesjonen (fail closed), på samme måte som ved utløp.
 - Ruten er en ren lesing (ingen ny sesjon, intet grant, ingen «sist brukt»-oppdatering: en stille, åpen mikrofon utsetter ikke bedriftslåsens inaktivitetsgrense) og har en egen rategrense (1200 per minutt per klient-IP, `voiceValidatePerIpPerMinute`), så den verken spiser av eller sultes av gatewayens øvrige kall.
-- Kostnad: ett kall per omtrent 7 sekunder per aktiv forbindelse, pluss to per ytring.
+- Kostnad: ett kall per omtrent 7 sekunder per aktiv forbindelse, pluss to per ytring. «Test stemmen» gir ett kall per opplesning: pr. forbindelse høyst én om gangen og minst 1 s mellom (ellers `voice_busy`, uten kall).
 - **API og Voice Gateway rulles ut sammen.** En ny gateway mot en eldre Core får 404 og river sesjonen (`voice_authority_unavailable`).
 
 ## 2. Rollback

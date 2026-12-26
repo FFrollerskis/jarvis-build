@@ -948,6 +948,9 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
     // FIX-3 (F3): byte-rate (dekodet PCM) ved ANKOMST, så også køen av ubehandlede meldinger er begrenset i byte, ikke bare i antall.
     const audioByteBucket = new TokenBucket(limits.audioBytesPerSecond, limits.audioByteBurst);
     const controlBucket = new TokenBucket(limits.controlPerSecond, limits.controlBurst);
+    // WP-SECFIX20: egen grense for «test stemmen» (se `voiceSampleMinIntervalMs`).
+    let sampleBusy = false;
+    let lastSampleAt = Number.NEGATIVE_INFINITY;
     const rejectFlood = (reason: string): void => {
       console.error(JSON.stringify({ msg: "voice_rate_limited", reason }));
       send({ type: "error", error: reason });
@@ -1069,6 +1072,15 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         rejectFlood("overloaded");
         return;
       }
+      if (message["type"] === "voice_sample") {
+        const now = performance.now();
+        if (sampleBusy || now - lastSampleAt < limits.voiceSampleMinIntervalMs) {
+          send({ type: "error", error: "voice_busy" }); // for tidlig: ingen kø, intet Core-kall, økten står
+          return;
+        }
+        sampleBusy = true;
+        lastSampleAt = now;
+      }
       queued += 1;
       queue = queue.then(() => {
         if (socketClosed) {
@@ -1082,6 +1094,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           })
           .finally(() => {
             queued -= 1;
+            if (message["type"] === "voice_sample") sampleBusy = false;
           });
       });
     });
