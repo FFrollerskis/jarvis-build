@@ -6,12 +6,15 @@ import type { Vendor } from "../vendor.ts";
  * Formen er tatt fra TelegramTransport og Telegram-polleren i modules/tool-gateway/src/live-transports.ts. Ingen annen metode er kjent:
  * en ukjent metode gir 404 og teller som uventet utgående trafikk.
  */
+/** Chat-typene Bot-API-et oppgir; polleren godtar kun `private`. */
+export type FakeTelegramChatType = "private" | "group" | "supergroup" | "channel";
+
 export interface FakeTelegramUpdate {
   readonly update_id: number;
   readonly message: {
     readonly message_id: number;
     readonly date: number;
-    readonly chat: { readonly id: number; readonly type: "private" };
+    readonly chat: { readonly id: number; readonly type: FakeTelegramChatType };
     readonly from: { readonly id: number; readonly is_bot: false; readonly first_name: string };
     readonly text: string;
   };
@@ -32,13 +35,13 @@ export class TelegramFake {
   #failNext: number | undefined;
 
   /** Legger en innkommende melding i køen `getUpdates` leverer. */
-  enqueueUpdate(input: { readonly chatId: number; readonly fromId: number; readonly text: string }): FakeTelegramUpdate {
+  enqueueUpdate(input: { readonly chatId: number; readonly fromId: number; readonly text: string; readonly chatType?: FakeTelegramChatType }): FakeTelegramUpdate {
     const update: FakeTelegramUpdate = {
       update_id: (this.#nextUpdateId += 1),
       message: {
         message_id: (this.#nextMessageId += 1),
         date: Math.floor(Date.now() / 1000),
-        chat: { id: input.chatId, type: "private" },
+        chat: { id: input.chatId, type: input.chatType ?? "private" },
         from: { id: input.fromId, is_bot: false, first_name: "SysFake" },
         text: input.text
       }
