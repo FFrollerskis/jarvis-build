@@ -115,11 +115,11 @@ export interface SensitivityDecision {
 /**
  * Gjennomgang av PR #325 (funn 1): stikkordsklassifiseringen så bare på tegnene slik de står. Usynlige tegn midt i et ord («diabe<myk bindestrek>tes»), bredformatbokstaver («ｄｉａｂｅｔｅｓ») og bokstaver spredt med mellomrom («d i a b e t e s»)
  * ga PUBLIC for tekst en leser (og en modell) likevel forstår. Derfor klassifiseres også en NORMALISERT utgave: NFKC (bredformat/ligaturer -> vanlige bokstaver), alle formattegn (Unicode-kategori Cf: myk bindestrek, nullbredde-tegn,
- * toveistegn, tagg-tegn) og variasjonsvelgere/fyllertegn fjernet, og en utgave der løpende enkeltbokstaver (4 eller flere, skilt av ett mellomrom/punktum/bindestrek/understrek/stjerne) er slått sammen til ett ord.
+ * toveistegn, tagg-tegn) og alle kodepunkter Unicode merker som ignorerbare (variasjonsvelgere, fyllertegn, reserverte plasser) fjernet, og en utgave der løpende enkeltbokstaver (4 eller flere, skilt av ett
+ * mellomrom/punktum/bindestrek/understrek/stjerne) er slått sammen til ett ord.
  * Det strengeste signalet fra noen av utgavene vinner (som ellers). Dette lukker KJENTE omgåelser; det er fortsatt mønsterbasert (ikke en garanti): homoglyfer (kyrilliske bokstaver som ligner latinske) og andre språk enn norsk/engelsk dekkes ikke.
  */
-// (alternativer i stedet for én tegnklasse: ESLint `no-misleading-character-class` avviser kombinerende tegn (U+034F, variasjonsvelgere) i en klasse)
-const INVISIBLE_IN_TEXT = /\p{Cf}|\u034f|\u115f|\u1160|\u3164|\uffa0|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/gu;
+const INVISIBLE_IN_TEXT = /\p{Cf}|\p{Default_Ignorable_Code_Point}/gu;
 const SPACED_LETTERS = /(?<![\p{L}\p{N}])(?:\p{L}[\s.\-_*]){3,}\p{L}(?![\p{L}\p{N}])/gu;
 export function classificationVariants(text: string): string[] {
   const variants = new Set<string>([text]);
