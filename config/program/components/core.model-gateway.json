@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/model-gateway/src/index.ts",
       "packages/contracts/src/ai-egress.ts"
     ],
-    "fingerprint": "sha256:96408c25c639f6221c2eb658950c646d53759044b605f9214520b1da37684b6f",
-    "changed_at": "2026-12-26T19:32:58.967Z"
+    "fingerprint": "sha256:2c4047f5f3dd362d5a61597c9b8d765a19dbc6276653a3401ea632a18204665f",
+    "changed_at": "2026-12-26T22:40:32.981Z"
   },
   "code_paths": [
     "modules/model-gateway"
