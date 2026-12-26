@@ -1,4 +1,5 @@
 import type { MemorySpaceAuthority } from "@jarvis/contracts";
+import type { VoiceEgressView } from "./speech-egress.ts";
 
 /**
  * WP-V2 (K4): sesjonens rutingkontekst, gitt til STT/TTS-adaptere som VALGFRITT siste argument.
@@ -14,4 +15,6 @@ import type { MemorySpaceAuthority } from "@jarvis/contracts";
 export interface SpeechCallContext {
   readonly memorySpace: string;
   readonly authority: MemorySpaceAuthority;
+  /** WP-MC6b: Core sitt siste egress-svar for sesjonen. Eksterne adaptere pakkes med porten (`speech-egress.ts`) og leser denne før hvert kall. */
+  readonly egress?: VoiceEgressView;
 }

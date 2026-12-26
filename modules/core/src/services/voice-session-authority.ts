@@ -3,6 +3,7 @@ import { withTenantTransaction } from "../db/pool.ts";
 import { authorizeProvenDevice, type DeviceAuthorityDeps } from "./device-authority.ts";
 import type { DeviceService } from "./device-service.ts";
 import type { IdentityDenialReason } from "./identity-service.ts";
+import type { VerifiedSessionGrant } from "./session-grant-service.ts";
 
 /** WP-SECFIX20: svaret på «gjelder dette talegrantet fortsatt?». Aldri en ny autoritet. */
 export type VoiceSessionValidation =
@@ -85,9 +86,9 @@ export class VoiceSessionAuthority {
   /**
    * WP-SECFIX20: gjelder et utstedt talegrant FORTSATT? Voice Gateway spør mens lyd flyter og før lyd går til STT. Ren lesing: ingen ny sesjon, intet grant, ingen «sist brukt» (en åpen mikrofon skal ikke
    * holde sesjonen aktiv). Sjekkene er grantets egen verifisering (tilbakekall, utløp, enhetens nøkkel, kanal, tillit, org, lås) og person/tenant/enhet/space-sjekken `resolveIdentity()` bruker, uten dens
-   * ALLOW-revisjon. Kun talegrant.
+   * ALLOW-revisjon. Kun talegrant. `onVerified` (WP-MC6b) får det oppløste grantet når svaret er ja (server-intern bruk for AI-grensen); det går aldri ut av Core og endrer ikke svaret.
    */
-  async validateVoiceGrant(grantToken: unknown, nowMs: number = Date.now()): Promise<VoiceSessionValidation> {
+  async validateVoiceGrant(grantToken: unknown, nowMs: number = Date.now(), onVerified?: (grant: VerifiedSessionGrant) => void): Promise<VoiceSessionValidation> {
     const verified = await this.deps.grants.verify(grantToken, nowMs, { passive: true });
     if (!verified.ok) {
       return { ok: false, reason: verified.reason };
@@ -104,7 +105,9 @@ export class VoiceSessionAuthority {
         device_id: grant.device_id
       })
     );
-    return check.ok ? { ok: true, expires_at_ms: grant.expires_at_ms } : { ok: false, reason: check.reason };
+    if (!check.ok) return { ok: false, reason: check.reason };
+    onVerified?.(grant);
+    return { ok: true, expires_at_ms: grant.expires_at_ms };
   }
 
   /**

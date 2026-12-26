@@ -1,10 +1,12 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AiVoiceEgressBlockSchema,
   MemorySpaceSchema,
   VoiceAuthorizationResultSchema,
   evaluateSpeechRouting,
   voiceAuthorityFromGrant,
+  type AiVoiceEgressBlock,
   type MemorySpaceAuthority,
   type SpeechProcessorDeclaration,
   type SpeechRoutingOutcome,
@@ -27,6 +29,7 @@ import {
   type VoiceIdentity,
   type VoiceSessionOptions
 } from "./session.ts";
+import { VoiceEgressHolder, type VoiceEgressView } from "./speech-egress.ts";
 import type { SttAdapter } from "./stt.ts";
 import { DEFAULT_TTS_SAMPLE_RATE, type TtsAdapter } from "./tts.ts";
 import type { VadAdapter } from "./vad.ts";
@@ -110,7 +113,7 @@ export class HttpCoreClient implements CoreClient {
   }
 
   /** WP-SECFIX20: ren lesing - gjelder grantet fortsatt? Alt annet enn et klart ja eller nei er `unavailable` (fail closed hos kalleren). Kaster ikke. */
-  async validateSession(grantToken: string): Promise<VoiceAuthorityStatus> {
+  async validateSession(grantToken: string, onEgress?: (block: AiVoiceEgressBlock | null) => void): Promise<VoiceAuthorityStatus> {
     try {
       const response = await fetch(`${this.baseUrl}${VALIDATE_PATH}`, {
         method: "POST",
@@ -120,8 +123,14 @@ export class HttpCoreClient implements CoreClient {
         signal: AbortSignal.timeout(this.timeouts.validateTimeoutMs ?? DEFAULT_VALIDATE_TIMEOUT_MS)
       });
       if (response.status === 200) {
-        const body = (await response.json()) as { ok?: unknown };
-        return body.ok === true ? "ok" : "unavailable";
+        const body = (await response.json()) as { ok?: unknown; egress?: unknown };
+        if (body.ok !== true) return "unavailable";
+        if (onEgress !== undefined) {
+          // WP-MC6b: ingen blokk = porten er av i Core. En blokk som ikke lar seg tolke nekter alle eksterne (fail closed).
+          const parsed = body.egress === undefined ? undefined : AiVoiceEgressBlockSchema.safeParse(body.egress);
+          onEgress(parsed === undefined ? null : parsed.success ? parsed.data : { mode: "enforce", allowed: [] });
+        }
+        return "ok";
       }
       await response.body?.cancel();
       return response.status === 401 || response.status === 403 ? "denied" : "unavailable";
@@ -610,7 +619,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
     const startTimer = setTimeout(() => closeConnection(1000, "start_timeout"), limits.startTimeoutMs);
     startTimer.unref();
 
-    const startSession = (identity: VoiceIdentity, authority: MemorySpaceAuthority, stt: SttAdapter = options.stt): void => {
+    const startSession = (identity: VoiceIdentity, authority: MemorySpaceAuthority, stt: SttAdapter = options.stt, egress?: VoiceEgressView): void => {
       session = new VoiceSession(
         identity,
         options.core,
@@ -639,7 +648,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           maxTurnBytes: limits.maxTurnBytes,
           maxPendingTurns: limits.maxPendingTurns,
           maxQueuedTtsChunks: limits.maxQueuedTtsChunks,
-          ...(options.session ?? {})
+          ...(options.session ?? {}),
+          ...(egress !== undefined ? { egress } : {})
         }
       );
       // Tillitsnivået er en del av svaret: en klient skal kunne SE at den kjører
@@ -802,8 +812,10 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
       // WP-SECFIX20: grantet revalideres mot Core mens lyd flyter og før lyd går til STT; nei eller intet svar river sesjonen. Overvåkeren tilhører NØYAKTIG denne sesjonen (et sent svar river aldri en nyere).
       const grantToken = result.grant.grant_token;
       const validate = options.core.validateSession.bind(options.core);
+      // WP-MC6b: AI-grensens svar følger autorisasjonen og fornyes ved hver revalidering, så en nekting hos eieren slår inn i den løpende sesjonen.
+      const egress = new VoiceEgressHolder(result.egress ?? null);
       const monitor: VoiceAuthorityMonitor = new VoiceAuthorityMonitor(
-        () => validate(grantToken),
+        () => validate(grantToken, (block) => egress.update(block)),
         (status) => {
           if (authorityMonitor !== monitor) return;
           session?.disconnect();
@@ -835,7 +847,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           grant_token: grant.grant_token
         },
         voiceAuthorityFromGrant(grant, Date.now()),
-        gateSttByAuthority(options.stt, monitor, () => !socketClosed && !closing && authorityMonitor === monitor)
+        gateSttByAuthority(options.stt, monitor, () => !socketClosed && !closing && authorityMonitor === monitor),
+        egress
       );
     };
 

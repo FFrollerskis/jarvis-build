@@ -20,7 +20,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  *  A. ukjent flaggverdi: api og worker nekter å starte (kode 1), verdien logges aldri.          B. worker starter med enforce og logger porten.
  *  C. enforce: chat til en ikke-registrert vert nektes FØR noe sendes (0 kall hos leverandøren); eieren godkjenner gjennom den ekte CLI-en + provider-verifisering -> samme chat går ut; `policy-set deny` stenger den igjen - uten omstart.
  *  D. observe: kallet går ut, «ville nektet» revideres.                                             E. AV: identisk atferd som uten porten (kallet går ut, ingen revisjon, ingen linje).
- * IKKE bevist her: tale-gatewayen (egen test), ekte leverandører (BLOCKED_EXTERNAL), NAS.
+ * Talesesjonen (`/voice/session/authorize` + `/validate`) bærer Core sin avgjørelse (`egress`) i de samme fasene. IKKE bevist her: tale-gatewayens håndheving (egen test), ekte leverandører (BLOCKED_EXTERNAL), NAS.
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RT_USER = "jarvis_egress_boot_rt";
@@ -141,6 +141,21 @@ async function mintGrant(baseUrl: string): Promise<string> {
   return grant.grant_token;
 }
 
+/** En ekte talesesjon gjennom api-prosessen: enhetsbevis (formål `voice_session`) -> grant + Core sin AI-grense-blokk. */
+async function voiceAuthorize(baseUrl: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const issued = await post(baseUrl, "/devices/challenge", { device_id: DEVICE, purpose: "voice_session" });
+  const challenge = issued.body["challenge"] as string;
+  const signature = signDeviceProof(deviceKey.privateKey, { purpose: "voice_session", challenge });
+  return post(baseUrl, "/voice/session/authorize", { person_id: PERSON, tenant_id: TENANT, device_id: DEVICE, memory_space: "personal", device_proof: { challenge, signature } });
+}
+
+async function voiceValidate(baseUrl: string, grant: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  return post(baseUrl, "/voice/session/validate", { grant_token: (grant["grant"] as { grant_token: string }).grant_token });
+}
+
+const voiceRows = async (): Promise<Array<{ type: string; reason: string | null; provider: unknown }>> =>
+  (await egressAudit()).filter((r) => r.action === "voice_authorize").map((r) => ({ type: r.type, reason: r.reason, provider: `${String(r.payload["provider_id"])}:${String(r.payload["service"])}` }));
+
 /** Ett ekte chatkall til `kimi` (eierens eksplisitte leverandørvalg) gjennom den ekte api-prosessen. */
 async function chat(baseUrl: string): Promise<{ status: number; body: Record<string, unknown> }> {
   return post(baseUrl, "/chat", { grant_token: await mintGrant(baseUrl), message: MESSAGE, provider: "kimi" });
@@ -260,13 +275,27 @@ describe("WP-MC6b: ekte prosesser", () => {
     expect((await chat(base)).body["routed"]).toBe("blocked");
     expect((await egressAudit()).at(-1)).toMatchObject({ reason: "org_verification_missing" });
     expect(received).toHaveLength(0);
+    // taleøkten: registeret sier openai tale er verifisert, men S2 krever organisasjonens egen verifisering -> ingen ekstern taletjeneste, og nektingen revideres ved autorisasjon
+    const voiceBefore = await voiceAuthorize(base);
+    expect(voiceBefore.status).toBe(200);
+    expect(voiceBefore.body["egress"]).toEqual({ mode: "enforce", allowed: [] });
+    expect((await voiceRows()).map((r) => r.provider).sort()).toEqual(["openai:stt", "openai:tts"]);
+    expect((await voiceRows()).every((r) => r.type === "ai_egress.denied" && r.reason === "org_verification_missing")).toBe(true);
 
     const verifications = new ProviderVerificationService(admin);
-    await verifications.seedForOrganization(TENANT, ["kimi"], "person:owner-1");
-    for (const row of await verifications.list(TENANT, { provider: "kimi" })) {
-      await verifications.start(TENANT, row.verification_id, "person:owner-1", null);
-      await verifications.pass(TENANT, row.verification_id, "person:owner-1", `doc:${row.kind}`, null);
+    await verifications.seedForOrganization(TENANT, ["kimi", "openai"], "person:owner-1");
+    for (const provider of ["kimi", "openai"]) {
+      for (const row of await verifications.list(TENANT, { provider })) {
+        await verifications.start(TENANT, row.verification_id, "person:owner-1", null);
+        await verifications.pass(TENANT, row.verification_id, "person:owner-1", `doc:${row.kind}`, null);
+      }
     }
+    const voiceAfter = await voiceAuthorize(base);
+    expect(voiceAfter.body["egress"]).toEqual({ mode: "enforce", allowed: ["openai:stt", "openai:tts"] });
+    const rowsBeforeValidate = (await egressAudit()).length;
+    const validated = await voiceValidate(base, voiceAfter.body);
+    expect(validated.status).toBe(200);
+    expect(validated.body).toMatchObject({ ok: true, egress: { mode: "enforce", allowed: ["openai:stt", "openai:tts"] } });
     const status = await cli("status", "--tenant", TENANT);
     expect(status).toContain("kimi/llm: S1: tillatt; S2: tillatt");
 
@@ -288,6 +317,12 @@ describe("WP-MC6b: ekte prosesser", () => {
     expect((await chat(base)).body["routed"]).toBe("blocked");
     expect((await egressAudit()).at(-1)).toMatchObject({ reason: "org_policy_deny" });
     expect(received).toHaveLength(1);
+    // nekting av openai slår inn ved neste revalidering av den LØPENDE taleøkten (ren lesing: ingen nye revisjonsrader)
+    await post(base, "/owner/ai-egress", { grant_token: await mintGrant(base), action: "deny", provider: "openai" });
+    const rowsAfterDeny = (await egressAudit()).length;
+    expect((await voiceValidate(base, voiceAfter.body)).body).toMatchObject({ ok: true, egress: { mode: "enforce", allowed: [] } });
+    expect((await egressAudit()).length).toBe(rowsAfterDeny);
+    expect(rowsBeforeValidate).toBeGreaterThan(0);
     expect(api.getLog()).not.toContain(FAKE_KEY);
     await killAndWait(api.child);
   }, 600_000);
@@ -314,6 +349,11 @@ describe("WP-MC6b: ekte prosesser", () => {
     const result = await chat(`http://127.0.0.1:${port}`);
     expect(String(result.body["reply"])).toContain(REPLY);
     expect(received.length).toBe(sent + 1);
+    // taleøkten uten flagget: ingen `egress` i svaret (som før)
+    const voice = await voiceAuthorize(`http://127.0.0.1:${port}`);
+    expect(voice.status).toBe(200);
+    expect(Object.keys(voice.body).sort()).toEqual(["grant", "ok"]);
+    expect(Object.keys((await voiceValidate(`http://127.0.0.1:${port}`, voice.body)).body).sort()).toEqual(["expires_at_ms", "ok"]);
     expect(await egressAudit()).toHaveLength(before);
     expect(api.getLog()).not.toContain("ai_egress");
     // ruten finnes ikke uten flagget (identisk med main)

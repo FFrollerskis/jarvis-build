@@ -1,5 +1,5 @@
 import "./normalize-env.ts";
-import { envPort } from "@jarvis/contracts";
+import { aiEgressMode, assertAiEgressConfig, envPort } from "@jarvis/contracts";
 import { DEFAULT_ECHO_WINDOW_MS } from "./echo-guard.ts";
 import { VoiceHealth } from "./health.ts";
 import { UtteranceJournal } from "./journal.ts";
@@ -7,11 +7,23 @@ import { DEFAULT_VOICE_LIMITS, ProcessSlots } from "./limits.ts";
 import { createVoiceGateway, HttpCoreClient } from "./server.ts";
 import { selectSpeechAdapters } from "./adapter-selection.ts";
 import { withLocalSttReserve, withLocalTtsReserve } from "./failover.ts";
+import { guardSttEgress, guardTtsEgress } from "./speech-egress.ts";
 import { LocalWhisperStt, OpenAiStt, RemoteWhisperStt } from "./stt.ts";
 import { LocalPiperTts, OpenAiTts } from "./tts.ts";
 import { EnergyVad } from "./vad.ts";
 
 const port = envPort("JARVIS_VOICE_PORT", 3020);
+// WP-MC6b: AI-grensen. En ugyldig verdi stopper oppstarten (aldri en stille `off`). Core sender sin egen avgjørelse med hver sesjon; strengeste vinner (se `speech-egress.ts`).
+function egressModeOrExit() {
+  try {
+    assertAiEgressConfig(process.env);
+    return aiEgressMode(process.env);
+  } catch (err) {
+    console.error(JSON.stringify({ msg: "jarvis-voice-gateway startup_failed", error: (err as Error).message }));
+    process.exit(1);
+  }
+}
+const egressMode = egressModeOrExit();
 const coreUrl = process.env["JARVIS_CORE_URL"] ?? "http://127.0.0.1:3010";
 
 /**
@@ -122,6 +134,9 @@ const health = new VoiceHealth();
 const selected = selectOrExit();
 // WP-V2 (K4): failover SKY -> LOKAL komponeres ETTER utvelgelsen (`selectSpeechAdapters` er uendret). Kun når den valgte adapteren er
 // EKSTERN og en lokal reserve faktisk er tilgjengelig (binær + modell finnes); aldri lokal -> sky. Se docs/runbooks/WPV2_VOICE_ROBUSTNESS.md.
+// WP-MC6b: eksterne adaptere pakkes FØR failover, så en nekting fra AI-grensen gir lokal reserve (lokale adaptere er uendret).
+selected.stt = guardSttEgress(selected.stt, egressMode);
+selected.tts = guardTtsEgress(selected.tts, egressMode);
 const stt = withLocalSttReserve(selected.stt, localWhisperStt, { health });
 const tts = withLocalTtsReserve(selected.tts, localPiperTts, { health });
 
@@ -148,6 +163,7 @@ server.listen(port, () => {
       tts: tts.name,
       stt_failover_reserve: stt !== selected.stt ? localWhisperStt.name : null,
       tts_failover_reserve: tts !== selected.tts ? localPiperTts.name : null,
+      ...(egressMode !== "off" ? { ai_egress: egressMode } : {}),
       tts_sample_rate: tts.sampleRate ?? 24_000,
       vad_threshold: vadThreshold,
       vad_hangover_ms: vadHangoverMs,

@@ -37,6 +37,7 @@ import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
+import { voiceEgressBlock } from "./ai-egress-voice.ts";
 import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
@@ -50,7 +51,7 @@ import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceAction
 import { channelJobViewOptions, submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
-import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type AiEgressPort, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
 // WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
 import { deviceProofBrowserSource, isDeviceProofPurpose } from "@jarvis/contracts";
 // WP-SECFIX2 (F4-4 d): hvilke verter nettleseren kan nå Voice Gateway på (CSP `connect-src`), uten jokertegn.
@@ -226,6 +227,8 @@ export interface ApiDeps {
    * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
    */
   aiEgressOwner?: AiEgressRouteDeps;
+  /** WP-MC6b: AI-grensen for talesesjoner (autorisasjon og revalidering bærer `egress`). Kun satt med flagget på. */
+  aiEgressVoice?: AiEgressPort;
   /**
    * WP-D2 (UA-3 «churn/product usage»): innkommende webhook for produktbruk-hendelser fra eierens egne produkter (`POST /webhooks/product-usage`). DORMANT: uten verdien
    * svarer ruten 404; `main.ts` setter den KUN når `JARVIS_PRODUCT_USAGE_TENANT_ID` er satt. Det finnes ingen identitet å oppløse her: autentiseringen ER HMAC-signaturen
@@ -2123,6 +2126,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // klient kan bruke til å skille «parseren knakk» fra «beviset holdt ikke».
     const body: unknown = await readBodyOrUndefined(req);
     const result = await deps.voiceAuthority.authorize(body);
+    // WP-MC6b: med AI-grensen på følger Core sin avgjørelse for denne tenanten og dette minneområdet med (Voice Gateway håndhever den før lyd/tekst går ut).
+    if (result.ok && deps.aiEgressVoice !== undefined) {
+      const { grant } = result;
+      const egress = await voiceEgressBlock(deps.aiEgressVoice, { tenant_id: grant.tenant_id, person_id: grant.person_id, device_id: grant.device_id, session_id: grant.session_id }, grant.memory_space, { audit: true });
+      return json(res, 200, { ...result, egress });
+    }
     return json(res, result.ok ? 200 : 403, result);
   }
 
@@ -2142,7 +2151,15 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (Object.keys(record ?? {}).length !== 1) {
       return json(res, 400, { error: "malformed_request", reason: "unknown_field", request_id: requestIdOf(res) });
     }
-    const result = await deps.voiceAuthority.validateVoiceGrant(token);
+    let verified: VerifiedSessionGrant | undefined;
+    const result = await deps.voiceAuthority.validateVoiceGrant(token, Date.now(), (grant) => {
+      verified = grant;
+    });
+    // WP-MC6b: fornyet avgjørelse ved hver revalidering (ren lesing, ingen revisjon), så en nekting slår inn i en løpende talesesjon.
+    if (result.ok && verified !== undefined && deps.aiEgressVoice !== undefined) {
+      const egress = await voiceEgressBlock(deps.aiEgressVoice, { tenant_id: verified.tenant_id, person_id: verified.person_id, device_id: verified.device_id }, verified.memory_space, { audit: false });
+      return json(res, 200, { ...result, egress });
+    }
     return json(res, result.ok ? 200 : 403, result.ok ? result : { ok: false, reason: clientSafeGrantReason(result.reason) });
   }
 
