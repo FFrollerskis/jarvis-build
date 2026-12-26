@@ -5,7 +5,8 @@ import { SCHEMA_CLASSES, isSchemaClass, type SchemaClass } from "./directives.ts
 /**
  * WP-MC8a: den frosne BASELINE-manifestfilen (`src/db/schema-classes.baseline.json`) for ALLE tabeller som finnes etter migrasjon
  * `frozen_through_migration` (148). Eksisterende migrasjoner er append-only og sjekksum-låst, så de kan ikke annoteres: klassene deres står her.
- * Tabeller fra NYE migrasjoner (> 148) annoteres i selve migrasjonsfilen (`directives.ts`) og kan ALDRI stå i denne filen.
+ * Tabeller fra NYE migrasjoner (> 148) annoteres i selve migrasjonsfilen (`directives.ts`) og kan aldri stå i `classes` her. Ett unntak: `definer_access` kan navngi dem, så
+ * `jarvis_definer` sin tilgang til en ny tabell også fryses i denne filen.
  *
  * Mønsteret er «baseline skal bare krympe» (som `d395-erasure-coverage` og `scope-fk-baseline`). Hva som er MEKANISK og hva som er KUN DIFF-SYNLIG:
  *  - `exceptions`: kjente brudd mot lint-reglene, hver med begrunnelse. Hvert unntak må matche et FAKTISK brudd nøyaktig (regel + tabell + detalj),
@@ -65,7 +66,10 @@ export interface Manifest {
   readonly runtime_parent_allowlist: readonly RuntimeParentEntry[];
   /** ORG_OWNED-tabeller uten lesebevis i A/B-matrisen (L4). TOM i dag; skal bare krympe (utvidelse krever endring av pinnet verdi i testkoden, synlig i diffen). */
   readonly isolation_read_exceptions: readonly IsolationReadException[];
-  /** `jarvis_definer` sin tilgang per FROSSEN tabell (privilegier og policyer `TO jarvis_definer`), frosset fra skjemaet etter migrasjon 148. Skal bare krympe (utvidelse krever endring av pinnet verdi i testkoden). */
+  /**
+   * `jarvis_definer` sin tilgang per tabell (privilegier og policyer `TO jarvis_definer`): frosset fra skjemaet etter migrasjon 148, pluss tilgang nye migrasjoner bevisst gir til tabeller de har klassifisert.
+   * Listen skal bare krympe; en utvidelse krever endring av pinnet verdi i testkoden (synlig i diffen).
+   */
   readonly definer_access: Readonly<Record<string, DefinerAccessEntry>>;
   readonly exceptions: readonly BaselineException[];
   readonly exception_ceiling: { readonly total: number; readonly per_rule: Readonly<Record<string, number>> };

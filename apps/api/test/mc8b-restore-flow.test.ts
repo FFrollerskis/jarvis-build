@@ -591,6 +591,15 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8
     });
   });
 
+  it("en visning public.schema_migrations leses aldri for kjedevernet: beviset kjører ingen kode og flagger visningen (WP-MC13b)", async () => {
+    await withMiniDb("mc8b_migrations_view_db", ["CREATE FUNCTION public.mc8b_applied() RETURNS text LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'mc8b_migrations_view_executed'; END $f$", "CREATE VIEW public.schema_migrations AS SELECT public.mc8b_applied() AS name"], async (db) => {
+      const res = await runPostRestoreIsolation(scratchRunner, db, { config: MINI });
+      expect(res.error, res.error).toBeUndefined();
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "schema_migrations" }));
+      expect(rulesOf(res)).not.toContain("audit_guard_missing");
+    });
+  });
+
   // ---- F5: innloggingsroller med BYPASSRLS/superuser utenfor runtime-gruppen ----
   it("F5: en innloggingsrolle med BYPASSRLS utenfor jarvis_app-gruppen gir privileged_login_role (B sin probe v6)", async () => {
     await exec(["CREATE ROLE mc8b_login_bypass LOGIN BYPASSRLS", "GRANT SELECT ON memory_items TO mc8b_login_bypass"]);

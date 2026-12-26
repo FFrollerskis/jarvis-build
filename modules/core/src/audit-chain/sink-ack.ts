@@ -8,8 +8,8 @@ import { verifyAuditTenant } from "./verify.ts";
 
 /**
  * WP-MC13b: EIERENS KVITTERING for en ny eller tapt sjekkpunktsink. Alle tenanter verifiseres først (database mot sink). Uten `apply` gjøres ingenting. Har en tenant brudd, eller sinken en advarsel (`sink_...`),
- * skrives ingenting med mindre eieren eksplisitt godtar det (`acceptViolations`); en tenant som ikke kan verifiseres stopper alltid. Ved skriving kvitteres sinken, manglende sjekkpunkter tilføyes, og hver
- * berørt tenant får en revisjonsrad. Poster sinken alt har overskrives aldri: en sink som motsier databasen må flyttes til side (den er bevis), ikke «rettes».
+ * skrives ingenting med mindre eieren eksplisitt godtar det (`acceptViolations`); en tenant som ikke kan verifiseres stopper alltid. Ved skriving tilføyes manglende sjekkpunkter, hver berørt tenant får en
+ * revisjonsrad, og sinken kvitteres til slutt (en avbrutt kjøring kan kjøres på nytt). Poster sinken alt har overskrives aldri: en sink som motsier databasen må flyttes til side (den er bevis), ikke «rettes».
  */
 export interface SinkAcknowledgement {
   readonly tenants: number;
@@ -62,7 +62,6 @@ export async function acknowledgeCheckpointSink(pool: pg.Pool, sink: CheckpointS
   const summary = { tenants: listed.tenants.length, violations, warnings, errors, missing: missingCount, was_acknowledged: wasAcknowledged, blocked };
   if (!options.apply || blocked) return { ...summary, written: 0, acknowledged: wasAcknowledged, applied: false };
 
-  if (!wasAcknowledged) await sink.acknowledge();
   let written = 0;
   let traces = 0;
   for (const [tenantId, records] of missing) {
@@ -78,5 +77,18 @@ export async function acknowledgeCheckpointSink(pool: pg.Pool, sink: CheckpointS
     }));
     traces += 1;
   }
+  // Kvitteringsmerket skrives SIST: feiler eller avbrytes en tilføying, er sinken fortsatt ukvittert, og neste kjøring trenger ikke --accept-violations for det som mangler.
+  if (!wasAcknowledged) await sink.acknowledge();
   return { ...summary, written, acknowledged: true, applied: !wasAcknowledged || written > 0 || traces > 0 };
+}
+
+/** Meldingene til eieren etter en kjøring. «Kvittert og komplett» sies bare når det verken er noe å skrive eller en sinkadvarsel. */
+export function acknowledgementNotices(result: Pick<SinkAcknowledgement, "blocked" | "applied" | "warnings">, apply: boolean): string[] {
+  const notices: string[] = [];
+  if (!apply) notices.push("Ingenting er skrevet. Kjør igjen med --confirm for å kvittere og fylle sinken.");
+  else if (!result.blocked && !result.applied) {
+    notices.push(result.warnings.length > 0 ? "Ingenting å skrive, men sinken har advarsler (se warnings): undersøk dem." : "Ingenting å gjøre: sinken er alt kvittert og komplett.");
+  }
+  if (result.blocked) notices.push("Stoppet: se violations/warnings/errors. Brudd og sinkadvarsler godtas kun eksplisitt med --accept-violations (etter at de er undersøkt).");
+  return notices;
 }

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner, type CheckpointSink
+  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, acknowledgementNotices, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner,
+  type CheckpointSink
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb } from "./support/mc13b-db.ts";
 
@@ -496,10 +497,59 @@ describe("E: filsinken", () => {
       expect(lost.warnings).toEqual([{ tenant_id: tenant, codes: ["sink_missing"] }]);
       expect((await sink.list(tenant, "tenant")).records).toEqual([]);
       expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, applied: true, written: 1 });
+
+      // kun et fremmed filnavn igjen: ingenting å skrive, men sinken kalles ikke komplett
+      await writeFile(join(dir, "notat.jsonl"), "");
+      const onlyName = await acknowledgeCheckpointSink(own.app, sink, { apply: true, acceptViolations: true });
+      expect(onlyName).toMatchObject({ blocked: false, applied: false, written: 0, warnings: [{ tenant_id: null, codes: ["sink_unreadable"] }] });
+      expect(acknowledgementNotices(onlyName, true).join("\n")).not.toContain("komplett");
     } finally {
       await own.stop();
     }
   }, 120_000);
+
+  it("en tilføying som feiler etterlater sinken ukvittert: neste kjøring lykkes uten --accept-violations", async () => {
+    const own = await startMc13bDb("mc13b-ack-retry");
+    try {
+      const tenants = ["t-mc13b-r1", "t-mc13b-r2"];
+      for (const tenant of tenants) {
+        await own.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'K', 'person')", [tenant]);
+        await writeRows(own, tenant, ["memory.add"]);
+        await createCheckpoints(own.app, tenant);
+      }
+      // første tilføying feiler (ingenting skrevet), deretter den andre (delvis skrevet)
+      for (const failAt of [1, 2]) {
+        const inner = new FileCheckpointSink(await sinkDir());
+        let appends = 0;
+        const failing = delegating(inner, {
+          append: async (records) => {
+            if (records.length > 0 && ++appends === failAt) throw Object.assign(new Error("x"), { code: "EIO" });
+            return inner.append(records);
+          }
+        });
+        await expect(acknowledgeCheckpointSink(own.app, failing, { apply: true })).rejects.toMatchObject({ code: "EIO" });
+        expect(await inner.isAcknowledged()).toBe(false);
+        const retry = await acknowledgeCheckpointSink(own.app, inner, { apply: true });
+        expect(retry).toMatchObject({ blocked: false, applied: true, acknowledged: true, violations: [], warnings: [] });
+        expect(await inner.isAcknowledged()).toBe(true);
+        for (const tenant of tenants) expect((await verifyAuditTenant(own.app, tenant, { sink: inner })).warnings).toEqual([]);
+      }
+    } finally {
+      await own.stop();
+    }
+  }, 120_000);
+
+  it("sluttmeldingen sier «kvittert og komplett» bare når det heller ikke finnes sinkadvarsler", () => {
+    const clean = { blocked: false, applied: false, warnings: [] };
+    expect(acknowledgementNotices(clean, true)).toEqual([expect.stringContaining("kvittert og komplett")]);
+    const warned = acknowledgementNotices({ ...clean, warnings: [{ tenant_id: null, codes: ["sink_unreadable"] }] }, true);
+    expect(warned).toEqual([expect.stringContaining("advarsler")]);
+    expect(warned.join()).not.toContain("komplett");
+    expect(acknowledgementNotices({ ...clean, applied: true }, true)).toEqual([]);
+    expect(acknowledgementNotices(clean, false)).toEqual([expect.stringContaining("Ingenting er skrevet")]);
+    expect(acknowledgementNotices({ ...clean, blocked: true }, true)).toEqual([expect.stringContaining("Stoppet")]);
+    expect(acknowledgementNotices({ ...clean, blocked: true }, false)).toEqual([expect.stringContaining("Ingenting er skrevet"), expect.stringContaining("Stoppet")]);
+  });
 
   it("en tenantliste som ikke kan leses stopper kvitteringen, også når brudd er godtatt", async () => {
     const dir = await sinkDir();
