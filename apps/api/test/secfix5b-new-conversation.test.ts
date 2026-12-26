@@ -44,7 +44,7 @@ const SESSIONS = ["s-cmd", "s-forms", "s-voice", "s-job", "s-other", "s-deleg", 
   "s-lock-text", "s-lock-old", "s-lock-guard", "s-lock-deleg", "s-variant", "s-variant-off", "s-memory", "s-memory-b", "s-memory-fail", "s-memory-vec",
   "s-extract", "s-extract-old", "s-extract-benign", "s-extract-guard", "s-extract-guard-off", "s-extract-broken", "s-restart", "s-recent-late", "s-extract-none", "s-extract-note", "s-extract-pushed", "s-extract-window",
   "s-win-mark", "s-win-mark-off", "s-win-mark-old", "s-win-taint", "s-win-long", "s-win-turnlock", "s-win-failed", "s-council-mark", "s-council-mark-off",
-  "s-tool-special", "s-tool-normal", "s-tool-off", "s-tool-cloud", "s-tool-preview"];
+  "s-tool-special", "s-tool-normal", "s-tool-off", "s-tool-cloud", "s-tool-preview", "s-extract-turn-level"];
 
 /** Ekte produksjonsdefinisjoner (samme sett som flyttestene for proveniens): førstebølgen med `support.list_tickets` (ubetrodd output) og de øvrige verktøyene flaten krever. */
 const defs: ToolDefinition[] = (() => {
@@ -597,14 +597,24 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     expect((await extractionFor(FOLLOW)).sensitivity).toBe(level);
   }, 60_000);
 
-  it("uten en grense sendes ingen min_sensitivity til uttrekket (uendret)", async () => {
+  it("uten en grense og uten et begrenset nivå sendes ingen min_sensitivity til uttrekket (uendret)", async () => {
     const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
     const id = identityOf("s-extract-none");
+    await runTurn(id, "vi ses på torsdag", [], { ingestSeen });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
+    await runTurn(id, "ta med kaffe da", [], { ingestSeen });
+    await vi.waitFor(() => expect(ingestSeen).toHaveLength(2));
+    for (const record of ingestSeen) expect(Object.keys(record.opts ?? {})).not.toContain("min_sensitivity");
+  }, 60_000);
+
+  it("uten en grense sender en begrenset tur sitt eget nivå til uttrekket (WP-SECFIX15)", async () => {
+    const ingestSeen: NonNullable<Options["ingestSeen"]> = [];
+    const id = identityOf("s-extract-turn-level");
     await runTurn(id, PAY, [], { ingestSeen });
     await vi.waitFor(() => expect(ingestSeen).toHaveLength(1));
     await runTurn(id, FOLLOW, [], { ingestSeen });
     await vi.waitFor(() => expect(ingestSeen).toHaveLength(2));
-    for (const record of ingestSeen) expect(Object.keys(record.opts ?? {})).not.toContain("min_sensitivity");
+    expect(ingestSeen.map((record) => record.opts?.min_sensitivity)).toEqual(["SECRET_RESTRICTED", "SECRET_RESTRICTED"]);
   }, 60_000);
 
   it("en rutemerknad Jarvis selv la bak et svar før grensen hever ikke uttrekket", async () => {
