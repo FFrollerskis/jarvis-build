@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
 import { containsSecret, writeAudit } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
@@ -725,6 +725,8 @@ export class MemoryWriter {
    * Går gjennom Policy Gateway (klasse B) - aldri automatisk.
    */
   async promoteFromQuarantine(identity: IdentityContext, space: MemorySpace, itemId: string): Promise<boolean> {
+    // Godkjenning kun fra eierens skriftlige flater (samme kanalliste som step-up). Verktøygatewayen avslår og reviderer; dette er det andre, uavhengige vernet.
+    if (!OWNER_STEP_UP_CHANNELS.has(identity.channel)) return false;
     const decision = await this.policy.authorize({
       identity,
       toolCall: {
