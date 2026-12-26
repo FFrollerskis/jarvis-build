@@ -383,6 +383,21 @@ describe("talepauser måles fra når lyden KOM, ikke fra når den ble behandlet 
     expect([stt.streams, stt.ends]).toEqual([1, 1]);
   });
 
+  it("en stillhetsramme som stod i køen bak en treg sjekk stemples med når den kom, ikke når den ble hentet ut", async () => {
+    const { core, stt, client } = await energyRig();
+    audio(client, speechFrame("hei "));
+    await waitUntil(() => stt.frames > 0);
+    await sleep(150);
+    core.holding = true;
+    audio(client, speechFrame("og ")); // venter på den trege bekreftelsen
+    await waitUntil(() => core.hold.length === 1);
+    audio(client, silenceFrame()); // kom rett etter talen, men behandles først når sjekken er ferdig
+    await sleep(800);
+    releaseAll(core);
+    await sleep(150);
+    expect([stt.streams, stt.ends, stt.frames], "samme ytring, ikke avsluttet").toEqual([1, 0, 3]);
+  });
+
   it("en ekte pause som kom mens vi ventet avslutter fortsatt ytringen (rammene limes ikke sammen)", async () => {
     const { core, stt, client } = await energyRig();
     await sleep(150);
