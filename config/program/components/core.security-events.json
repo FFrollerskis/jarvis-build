@@ -101,10 +101,8 @@
     },
     {
       "wp": "WP-MC13b",
-      "note": "Hash-kjedet sikkerhetslogg, signerte sjekkpunkt, retensjon og eksport er mc.security-ledger; migrasjon 165 er reservert.",
-      "reserved_migrations": [
-        "165"
-      ]
+      "note": "Hash-kjeden er bygget som mc.security-ledger (migrasjon 180; nummer 165 er ikke brukt). Signerte, eksterne sjekkpunkter, retensjon og eksport gjenstår.",
+      "reserved_migrations": []
     }
   ],
   "notes": [

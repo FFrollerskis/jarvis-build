@@ -60,6 +60,7 @@
       "163_device_trust.sql",
       "166_approvals_v2.sql",
       "168_company_lock_prompt_ledger.sql",
+      "180_audit_chain.sql",
       "250_event_envelope_outbox.sql"
     ],
     "services": [],
