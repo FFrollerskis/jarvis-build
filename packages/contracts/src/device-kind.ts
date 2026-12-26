@@ -53,6 +53,17 @@ export function deviceKindSourceIsVerified(source: unknown): boolean {
 export const OWNER_STEP_UP_CHANNELS: ReadonlySet<string> = new Set(["web", "desktop", "api", "mobile"]);
 
 /**
+ * WP-SECFIX19: DEN ENE regelen for hvilke kanaler som kan få hentet lagrede data i helse-rommet eller merket `special` (minner, sammendrag, profil, forslag, kunnskapstreff og påstander) til modellkontekst, verktøysvar og hurtigsvar.
+ * Samme mengde som eierflatene; historikkregelen (WP-SECFIX16) bruker samme funksjon. En senere, navngitt eierbeslutning endrer KUN denne.
+ */
+export function channelShowsProtectedData(channel: string): boolean {
+  return OWNER_STEP_UP_CHANNELS.has(channel);
+}
+
+/** Den korte, nøytrale linjen modellen får i stedet for det som holdes unna på en slik kanal. Uten innhold. */
+export const PROTECTED_DATA_HIDDEN_NOTE = "Noe lagret informasjon vises ikke på denne kanalen. Ikke gjett hva den inneholder.";
+
+/**
  * Enhetstype -> kanalene serveren tillater at typen autoriserer. Begrunnelsene (kodebevis i runbooken §2):
  *  - `iphone` -> mobile: iOS-appen ber om `mobile` (`apps/mobile/Sources/JarvisiOS/JarvisApp.swift`).
  *  - `mac`/`windows` -> desktop: lokal desktop-agent (kontrakt: `ChannelSchema`, D-292); ingen annen kanal.
