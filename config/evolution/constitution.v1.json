@@ -842,6 +842,10 @@
     },
     {
       "kind": "exact",
+      "value": "packages/contracts/src/learning-events.ts"
+    },
+    {
+      "kind": "exact",
       "value": "packages/contracts/src/learning-phases.ts"
     },
     {
@@ -867,6 +871,10 @@
     {
       "kind": "exact",
       "value": "packages/contracts/src/succession.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/task-family.ts"
     },
     {
       "kind": "exact",

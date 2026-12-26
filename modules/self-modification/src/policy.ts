@@ -180,7 +180,7 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/core\/src\/services\/(device-posture-service|device-trust-service|org-session-service|authority-v2-store|approval-prompt-ledger|bound-call-detail|card-keys|display-text|second-device-verifier|succession-service)\.ts$/i,
   //   Kontrakter: enhetsbevis og gjenoppretting (familier) og de navngitte vokabularene og reglene.
   /^packages\/contracts\/src\/(device-proof|recovery)[a-z0-9-]*(\.d)?\.(ts|mts|mjs|js)$/i,
-  /^packages\/contracts\/src\/(approval-v2|authority-v2|capability-registry|company-lock|connections|device-trust|finance-org|guard-switch|learning-phases|org-runtime|org-session|outcome-ledger|second-device|security-event|succession|vault-v2)\.ts$/i,
+  /^packages\/contracts\/src\/(approval-v2|authority-v2|capability-registry|company-lock|connections|device-trust|finance-org|guard-switch|learning-events|learning-phases|org-runtime|org-session|outcome-ledger|second-device|security-event|succession|task-family|vault-v2)\.ts$/i,
   //   Organisasjonsbudsjettets port og lager.
   /^modules\/finance\/src\/org-budget[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
   //   Verktøylaget: legitimasjon (familie), tekstmerking av eksterne felt, gjennomgåtte lesinger, hvelvkobling, jobbskop, overskrivingsliste og tilbakekallbare hemmeligheter.

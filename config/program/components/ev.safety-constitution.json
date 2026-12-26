@@ -26,8 +26,8 @@
       "config/evolution/constitution.v1.json",
       "modules/self-modification/src/constitution.ts"
     ],
-    "fingerprint": "sha256:f958bb398a1bc8aa8d679c42ec6da6005181ef094a2dafd1cd6c145f257362c6",
-    "changed_at": "2026-12-26T12:05:12.819Z"
+    "fingerprint": "sha256:09098b4921de6d956c0a59ae43cb942ace12dec08fe25be48592016a66eda8dc",
+    "changed_at": "2026-12-26T12:23:52.944Z"
   },
   "code_paths": [
     "apps/api/src/ev0-boot.ts",

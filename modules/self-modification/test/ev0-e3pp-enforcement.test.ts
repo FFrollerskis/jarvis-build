@@ -106,7 +106,7 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
 const EXACT: readonly string[] = [
   ...api("finance-org-wiring", "history-levels", "job-model-relay", "kill-switch-brake", "local-model-endpoints", "mc-security-events", "memory-ingest", "owner-control-targets", "provider-pause", "task-effect", "watchdog-alert-sink"),
   ...svc("device-posture-service", "device-trust-service", "org-session-service", "authority-v2-store", "approval-prompt-ledger", "bound-call-detail", "card-keys", "display-text", "second-device-verifier", "succession-service"),
-  ...contracts("approval-v2", "authority-v2", "capability-registry", "company-lock", "connections", "device-trust", "finance-org", "guard-switch", "learning-phases", "org-runtime", "org-session", "outcome-ledger", "second-device", "security-event", "succession", "vault-v2"),
+  ...contracts("approval-v2", "authority-v2", "capability-registry", "company-lock", "connections", "device-trust", "finance-org", "guard-switch", "learning-events", "learning-phases", "org-runtime", "org-session", "outcome-ledger", "second-device", "security-event", "succession", "task-family", "vault-v2"),
   "modules/knowledge/src/sensitivity.ts", "modules/knowledge/src/retriever.ts", "modules/knowledge/src/claim-service.ts",
   "modules/memory/src/retriever.ts", "modules/memory/src/memory-writer.ts", "modules/memory/src/owner-support.ts", "modules/memory/src/resensitize-sweep.ts",
   "modules/model-gateway/src/health-debt-patterns.ts",
@@ -298,7 +298,9 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/core/src/services/message-store.ts", "modules/tool-gateway/src/knowledge-transport.ts",
       "modules/expert-registry/src/service.ts", "modules/expert-registry/src/scope-resolver.ts", "modules/memory/src/export-json.ts", "modules/core/src/services/context-builder.ts",
       "modules/core/src/services/erasure-ledger.ts", "modules/erasure/src/memory-data-plan.ts", "modules/context/src/family/permissions.ts", "modules/tool-gateway/src/turn-context.ts",
-      "modules/tool-gateway/src/mesh-bridge.ts", "modules/knowledge/src/sync-state.ts"
+      "modules/tool-gateway/src/mesh-bridge.ts", "modules/knowledge/src/sync-state.ts",
+      "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
+      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts", "modules/erasure/src/erasure-service.ts"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

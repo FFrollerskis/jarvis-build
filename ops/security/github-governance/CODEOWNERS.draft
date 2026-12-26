@@ -208,6 +208,7 @@ policy.ts @PLATFORM-OPERATOR
 /packages/contracts/src/device-trust.ts @PLATFORM-OPERATOR
 /packages/contracts/src/finance-org.ts @PLATFORM-OPERATOR
 /packages/contracts/src/guard-switch.ts @PLATFORM-OPERATOR
+/packages/contracts/src/learning-events.ts @PLATFORM-OPERATOR
 /packages/contracts/src/learning-phases.ts @PLATFORM-OPERATOR
 /packages/contracts/src/org-runtime.ts @PLATFORM-OPERATOR
 /packages/contracts/src/org-session.ts @PLATFORM-OPERATOR
@@ -215,6 +216,7 @@ policy.ts @PLATFORM-OPERATOR
 /packages/contracts/src/second-device.ts @PLATFORM-OPERATOR
 /packages/contracts/src/security-event.ts @PLATFORM-OPERATOR
 /packages/contracts/src/succession.ts @PLATFORM-OPERATOR
+/packages/contracts/src/task-family.ts @PLATFORM-OPERATOR
 /packages/contracts/src/vault-v2.ts @PLATFORM-OPERATOR
 /modules/knowledge/src/sensitivity.ts @PLATFORM-OPERATOR
 /modules/knowledge/src/retriever.ts @PLATFORM-OPERATOR
