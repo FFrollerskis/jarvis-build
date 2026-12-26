@@ -42,7 +42,7 @@ describe("A: KnowledgeSearchTransport.invoke('search') - skopes ALLTID til ident
     const { port, calls } = fakePort([{ document_id: "kd-1" }]);
     const out = await new KnowledgeSearchTransport(port).invoke("search", { query: "  oppsigelse  " }, "cred", { identity: identity({ memory_space_id: "business" }) });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.options).toEqual({ query: "oppsigelse", spaces: ["business"], limit: KNOWLEDGE_DEFAULT_HITS, onHiddenOnChannel: expect.any(Function) });
+    expect(calls[0]!.options).toEqual({ query: "oppsigelse", spaces: ["business"], limit: KNOWLEDGE_DEFAULT_HITS });
     expect(out.data).toEqual({ results: [{ document_id: "kd-1" }], notice: KNOWLEDGE_UNTRUSTED_NOTICE });
   });
 

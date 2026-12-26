@@ -672,10 +672,7 @@ export class MemoryWriter {
   }
 
   /** Åpne (karantene-)forslag fra `memory.propose` for eierens space - kun lesing, kun forslag (kilde `tool`). */
-  async listProposals(
-    identity: IdentityContext,
-    options: { onHiddenOnChannel?: (count: number) => void } = {}
-  ): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
+  async listProposals(identity: IdentityContext): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
     const space = identity.memory_space_id as MemorySpace;
     // WP-SECFIX19: utenfor eierens kanaler listes aldri beskyttede forslag (helse-rommet, `special` eller slik tekst), og `total_open` teller bare dem som kan vises (hele den begrensede køen leses da, så tallet stemmer).
     const restricted = !channelShowsProtectedData(identity.channel);
@@ -693,7 +690,6 @@ export class MemoryWriter {
       const rows = result.rows as Row[];
       const isOpen = (r: Row): boolean => stricterItemSensitivity(r.sensitivity, itemSensitivity(space, { subject: r.subject, content: [r.content, ...(r.keywords ?? [])].join("\n") })) !== "special";
       const shown = restricted ? rows.filter(isOpen) : rows;
-      if (shown.length < rows.length) options.onHiddenOnChannel?.(rows.length - shown.length);
       return shown.slice(0, PROPOSALS_SHOWN).map((r) => ({
         memory_item_id: r.memory_item_id, subject: r.subject, content: r.content, type: r.type,
         proposed_at: new Date(r.observed_at).toISOString(), total_open: restricted ? shown.length : r.total_open

@@ -45,8 +45,6 @@ export interface KnowledgeHitSearchOptions {
    * søketeksten, med lav rang), rangert etter søketeksten og deretter antall omtaler. Ingen kjent entitet = ingen treff.
    */
   mentions?: string | undefined;
-  /** WP-SECFIX19: kalles med ANTALLET treff/entitetsnavn (aldri innhold) som ble holdt unna fordi kanalen ikke får beskyttede data (`channelShowsProtectedData`). Aldri på eierens kanaler. */
-  onHiddenOnChannel?: (count: number) => void;
 }
 
 /** Hvor mange kandidater hver gren (fulltekst/vektor) henter før fusjonen. */
@@ -273,7 +271,6 @@ export class KnowledgeRetriever {
       // WP-SECFIX19: utenfor eierens kanaler holdes beskyttede treff unna FØR begrensningen, så de ikke tar plassen fra de åpne; detaljene leses da i bolker til nok åpne treff er funnet. Eierens kanaler leser kun den første bolken.
       const restricted = !channelShowsProtectedData(identity.channel);
       const hits: KnowledgeHit[] = [];
-      let hidden = 0;
       for (let start = 0; start < ordered.length && hits.length < limit; start += limit) {
         const batch = ordered.slice(start, start + limit);
         const details = await client.query(
@@ -286,10 +283,7 @@ export class KnowledgeRetriever {
           const row = byId.get(id);
           if (!row || hits.length === limit) continue;
           const hit = this.toHit(row, score, terms);
-          if (restricted && knowledgeIsProtected(hit.memory_space, hit.sensitivity, [hit.uri])) {
-            hidden += 1;
-            continue;
-          }
+          if (restricted && knowledgeIsProtected(hit.memory_space, hit.sensitivity, [hit.uri])) continue;
           hits.push(hit);
         }
         if (!restricted) break;
@@ -300,10 +294,8 @@ export class KnowledgeRetriever {
         const all = entities.get(hit.document_id) ?? [];
         // WP-SECFIX19: beskyttede entitetsnavn (f.eks. et helseemne) vises heller ikke utenfor eierens kanaler.
         const list = restricted ? all.filter((e) => !knowledgeIsProtected(hit.memory_space, "normal", [e.name])) : all;
-        hidden += all.length - list.length;
         if (list.length > 0) hit.entities = list;
       }
-      if (hidden > 0) options.onHiddenOnChannel?.(hidden);
       return hits;
     });
   }
