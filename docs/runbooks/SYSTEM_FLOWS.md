@@ -345,7 +345,7 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 ### Kjente hull (SYS4: minne- og kunnskapsflyter)
 
 ME-01, ME-03, ME-04, ME-05 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-02 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
-koblede delen, men radtittelen dekker mer (ME-02: web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
+koblede delen, men radtittelen dekker mer (ME-02: e-postvedlegg og web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
 bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
 
 - **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere), den ekte `migrate`-inngangen og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`,
