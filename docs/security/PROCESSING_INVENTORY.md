@@ -314,6 +314,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen (kun eget system). Verdiene bor i leverandørens hvelv (D-35) og leses kun i minnet; ingen av de fire tabellene sendes til en ekstern behandler, og de er ikke med i den sanitære eksporten til staging.
 - **Tabeller:** `provider_verification_events`, `provider_verifications`, `service_connection_events`, `service_connections`
 
+### AI-grensen: leverandørregister, underdatabehandlere og organisasjonens modellpolicy (WP-MC6b, migrasjon 181-183; DORMANT bak `JARVIS_MC_AI_EGRESS`)
+
+- **Formål:** Plattformens metadata om hver modell-/AI-leverandør og tjeneste (lokalitet, juridisk enhet, regioner, DPA-status, overføringsgrunnlag, treningsbruk, oppbevaring, høyeste dataklasse S0-S3, verifiseringsstatus med evidensreferanse, vertene nyttelasten får gå til) og om underdatabehandlere, samt organisasjonens policy (tillat/nekt leverandør og dataklassetak, versjonert). Egress-porten leser den FØR data forlater maskinen til en modell-/AI-leverandør.
+- **Memory space/tenant:** `model_provider_registry` og `subprocessors`: plattformglobalt (klassifisert GLOBAL i MC8a; ingen tenant-/personkolonne, runtime-rollen har kun SELECT). `org_model_policies`: per tenant (ORG_OWNED; FORCE RLS med én FOR ALL-policy; runtime-rollen kan lese og kun legge til `deny`-rader fra eierruten).
+- **Datakategori:** Tekniske systemdata (leverandør-id, tjeneste, regioner, lukkede koder, evidensreferanser, vertsnavn). Eneste persondata er en pseudonym aktør-id (`person:<id>`/`system:<kilde>`) i `changed_by` og, for policyrader, valgfri `session_id`/`task_id`; ingen navn, e-post, avtaletekst eller hemmelighetsverdier.
+- **Retensjon:** Append-only i databasen selv (UPDATE/DELETE/TRUNCATE avvises av trigger, også for admin); registerradene har seedverdier fra migrasjon 183. Personsletting av aktør-id i historikken er ikke vurdert i WP-MC6b (erasure-dekning `APPEND_ONLY_EVIDENCE`).
+- **Eksterne mottakere:** Ingen (kun eget system): registeret selv sendes aldri til en ekstern behandler.
+- **Tabeller:** `model_provider_registry`, `org_model_policies`, `subprocessors`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

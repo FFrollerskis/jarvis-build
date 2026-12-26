@@ -221,7 +221,8 @@ describe("eierruten (runtime-rollen)", () => {
     const status = await route({ action: "status" });
     expect(status.status).toBe(200);
     const providers = (status.body["data"] as { providers: Array<Record<string, unknown>> }).providers;
-    expect(providers.find((r) => r["provider_id"] === "openai" && r["service"] === "stt")).toMatchObject({ s1: "allowed", s2: "data_class_above_org_policy", policy: { decision: "allow", wildcard: false } });
+    // «nekt alle» er nyere enn eierens tidligere tillatelse for openai, og stenger derfor også den
+    expect(providers.find((r) => r["provider_id"] === "openai" && r["service"] === "stt")).toMatchObject({ s1: "org_policy_deny", s2: "org_policy_deny", policy: { decision: "deny", wildcard: true } });
     expect(providers.find((r) => r["provider_id"] === "kimi")).toMatchObject({ s1: "org_policy_deny", s2: "org_policy_deny", policy: { decision: "deny", wildcard: true } });
     // organisasjonens egne rader: en annen tenant ser dem aldri
     expect((await route({ action: "status" }, identity({ tenant_id: PLATFORM }))).body).toBeDefined();

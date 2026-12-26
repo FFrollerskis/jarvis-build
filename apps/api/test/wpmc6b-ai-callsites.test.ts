@@ -24,6 +24,8 @@ function sources(): string[] {
   };
   for (const root of ["apps", "modules", "packages"]) {
     for (const pkg of readdirSync(join(REPO, root))) {
+      // Testpakken `system` (systemtestenes falske leverandørverden: den TAR IMOT kall, den sender ingen) er ikke produksjonskode; verter og fake-modell der er ikke kallsteder.
+      if (pkg === "system") continue;
       for (const sub of ["src", "scripts"]) {
         const dir = join(REPO, root, pkg, sub);
         try {
@@ -34,8 +36,7 @@ function sources(): string[] {
       }
     }
   }
-  // `modules/system/src/world` er den falske leverandørverdenen til systemtestene (den TAR IMOT kall, den sender ingen): verter og fake-modell der er ikke kallsteder.
-  return out.filter((path) => !relative(REPO, path).split("\\").join("/").startsWith("modules/system/src/world/")).sort();
+  return out.sort();
 }
 
 interface Parsed {
@@ -155,6 +156,27 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     expect(sorted["DeepgramStt"]).toBeUndefined();
     expect(sorted["DeepgramStreamingStt"]).toBeUndefined();
     expect(sorted["ElevenLabsTts"]).toBeUndefined();
+  });
+
+  it("bare de kjente filene får tak i en modelladapter (klasse eller grensesnitt fra provider-adapters): en ny fil må vurderes her", () => {
+    const found = new Set<string>();
+    for (const { file, ast } of PARSED) {
+      if (file.startsWith("packages/provider-adapters/") || file.includes("/scripts/")) continue;
+      visit(ast, (node) => {
+        if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || !node.moduleSpecifier.text.includes("provider-adapters")) return;
+        const bindings = node.importClause?.namedBindings;
+        if (bindings === undefined) return;
+        if (ts.isNamespaceImport(bindings) || bindings.elements.some((e) => e.name.text.endsWith("Adapter"))) found.add(file);
+      });
+    }
+    expect([...found].sort()).toEqual([
+      "apps/api/src/main.ts",
+      "apps/api/src/vision-runtime.ts", // kun den lokale synsmodellen, med egen streng URL-vakt (kamerabilder går gjennom ModelGateway)
+      "apps/api/src/worker-main.ts",
+      "modules/model-gateway/src/job-relay.ts",
+      "modules/model-gateway/src/mesh-smoke.ts",
+      "modules/model-gateway/src/model-gateway.ts"
+    ]);
   });
 
   it("adaptere kalles direkte bare av ModelGateway, jobbreléet og live-røyktesten", () => {

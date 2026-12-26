@@ -25,7 +25,7 @@ export interface AiEgressRuntime {
   readonly mode: AiEgressMode;
   /** Porten (`undefined` med flagget AV). */
   readonly port: AiEgressPort | undefined;
-  /** Spres i `new ModelGateway({...})`, `new ToolGateway(..., {...})` og `createCodingHandler({...})`: `{}` med flagget AV. */
+  /** Spres inn i opsjonene til ModelGateway, ToolGateway og kodejobbens håndterer: `{}` med flagget AV. (Ingen konstruktørkall som tekst her: naive kildevakter teller dem.) */
   readonly options: { readonly aiEgress?: AiEgressPort };
 }
 

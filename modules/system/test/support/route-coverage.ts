@@ -48,7 +48,7 @@ const CONSTANT_ROUTES: ReadonlyArray<{ readonly file: string; readonly constant:
 
 /** Delegerte håndterere `server.ts` kaller. En ny, ukjent håndterer er en ny rutemodul som MÅ få sin rutetabell inn i `routeInventory` (og rader i dekningsfilen) før den er kjent her. */
 export const KNOWN_DELEGATES: readonly string[] = [
-  "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
+  "handleAiEgressRoute", "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
 ];
 
 export interface RouteInventory {

@@ -20,8 +20,8 @@
       "modules/model-gateway/src/index.ts",
       "packages/contracts/src/ai-egress.ts"
     ],
-    "fingerprint": "sha256:6be62e710f8c947a0c6aae977491ef1ae692205a015e665298e28c0a145637f7",
-    "changed_at": "2026-12-26T19:12:20.645Z"
+    "fingerprint": "sha256:96408c25c639f6221c2eb658950c646d53759044b605f9214520b1da37684b6f",
+    "changed_at": "2026-12-26T19:32:58.967Z"
   },
   "code_paths": [
     "modules/model-gateway"

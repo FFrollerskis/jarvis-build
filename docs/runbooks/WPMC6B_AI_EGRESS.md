@@ -25,6 +25,8 @@ For en **ekstern** leverandør (fast rekkefølge, alt ukjent nekter): S3 går al
 
 En **lokal** leverandør forlater ikke maskinen: den nektes bare av en deaktivert registerrad eller en `deny`-rad for akkurat den leverandøren (aldri av `*`).
 
+**Hvilken policyrad gjelder:** den nyeste raden for leverandøren, ellers den nyeste `*`-raden. En **nyere** `*`-rad kan stramme inn en eldre tillatelse for leverandøren (nekte eller sette et lavere tak), så «nekt alle» virker også på leverandører du tidligere har tillatt. Den kan aldri løsne: et `deny` for leverandøren løftes bare av en nyere rad for akkurat den leverandøren.
+
 Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`).
 
 ## 3. Flagget
@@ -88,6 +90,14 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
 
 Sett `JARVIS_MC_AI_EGRESS` tom (eller fjern den) og start api, worker og voice på nytt: ingen kode leser tabellene. Migrasjonene er additive og tabellene kan stå. Ingen data endres av flagget.
 
-## 9. NOT VERIFIED
+## 9. Verifisering på NAS (NOT VERIFIED)
+
+1. `ops/nas/ai-egress.sh status --tenant tenant-<slug>` viser registeret med `NOT_VERIFIED` og hva porten avgjør (S1/S2) per leverandør.
+2. Sett `observe`, start api, worker og voice på nytt, send en vanlig melding og kontroller at svaret er som før og at `ai_egress.would_deny` står i revisjonen for den eksterne modellen.
+3. Sett `enforce`: en melding som bare kan gå til en ikke-godkjent ekstern modell gir det faste svaret fra §6 (eller svar fra lokal modell), og revisjonen har `ai_egress.denied`.
+4. Registrer én leverandør som `VERIFIED` (og provider-verifisering for S2) og kontroller at den samme meldingen nå går gjennom.
+5. Tilbake: `JARVIS_MC_AI_EGRESS` tom og ny start (§8).
+
+## 10. NOT VERIFIED
 
 Ekte leverandørkall gjennom porten, NAS-kjøring av `ai-egress.sh`, ekte Tailscale-adresser, ende-til-ende tale mot OpenAI, og selve vilkårsvurderingene (juridisk) - de er eierens.

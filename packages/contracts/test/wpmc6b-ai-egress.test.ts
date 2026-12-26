@@ -102,11 +102,41 @@ describe("WP-MC6b: låst mapping S0-S3", () => {
 });
 
 describe("WP-MC6b: effektiv org-policy", () => {
-  test("nyeste rad for leverandøren vinner over `*`, ellers nyeste `*`", () => {
-    const rows = [policy(1, "*", "allow"), policy(2, "acme_ai", "deny"), policy(3, "acme_ai", "allow", "S0"), policy(4, "*", "deny")];
+  test("nyeste rad for leverandøren vinner over en eldre `*`, ellers nyeste `*`", () => {
+    const rows = [policy(1, "*", "deny"), policy(2, "acme_ai", "deny"), policy(3, "acme_ai", "allow", "S0")];
     expect(effectiveAiOrgPolicy(rows, "acme_ai")).toEqual({ row: rows[2], specific: true });
-    expect(effectiveAiOrgPolicy(rows, "other_ai")).toEqual({ row: rows[3], specific: false });
+    expect(effectiveAiOrgPolicy(rows, "other_ai")).toEqual({ row: rows[0], specific: false });
     expect(effectiveAiOrgPolicy([], "acme_ai")).toBeNull();
+    // rekkefølgen i listen er likegyldig; versjonen avgjør
+    expect(effectiveAiOrgPolicy([...rows].reverse(), "acme_ai")).toEqual({ row: rows[2], specific: true });
+  });
+
+  test("en NYERE `*` strammer inn en tillatelse (nekt, lavere tak), men løsner aldri", () => {
+    const winner = (rows: AiOrgPolicyRow[]): AiOrgPolicyRow | undefined => effectiveAiOrgPolicy(rows, "acme_ai")?.row;
+    const denyAll = [policy(1, "acme_ai", "allow", "S2"), policy(2, "*", "deny")];
+    expect(winner(denyAll)).toBe(denyAll[1]);
+    expect(effectiveAiOrgPolicy(denyAll, "acme_ai")?.specific).toBe(false);
+    const lowerCap = [policy(1, "acme_ai", "allow", "S2"), policy(2, "*", "allow", "S1")];
+    expect(winner(lowerCap)).toBe(lowerCap[1]);
+    const uncapped = [policy(1, "acme_ai", "allow"), policy(2, "*", "allow", "S2")];
+    expect(winner(uncapped)).toBe(uncapped[1]);
+    for (const looser of [null, "S2", "S1"] as const) {
+      const rows = [policy(1, "acme_ai", "allow", "S1"), policy(2, "*", "allow", looser)];
+      expect(winner(rows), String(looser)).toBe(rows[0]);
+    }
+    for (const wildcard of [policy(2, "*", "allow"), policy(2, "*", "allow", "S0"), policy(2, "*", "deny")]) {
+      const rows = [policy(1, "acme_ai", "deny"), wildcard];
+      expect(winner(rows), JSON.stringify(wildcard)).toBe(rows[0]);
+    }
+    // en nyere tillatelse for akkurat leverandøren åpner igjen
+    const reopened = [policy(1, "*", "deny"), policy(2, "acme_ai", "allow")];
+    expect(winner(reopened)).toBe(reopened[1]);
+  });
+
+  test("avgjørelsen følger regelen: «nekt alle» etter en tillatelse stenger også den leverandøren; lokale rører `*` aldri", () => {
+    expect(reasonOf(check(), approved({ org_policy: [policy(1, "acme_ai", "allow"), policy(2, "*", "deny")] }))).toBe("org_policy_deny");
+    expect(reasonOf(check(), approved({ org_policy: [policy(1, "*", "deny"), policy(2, "acme_ai", "allow")] }))).toBe("allowed");
+    expect(reasonOf(check({ provider_id: "local_llm", locality: "local" }), approved({ registry: null, org_policy: [policy(1, "local_llm", "allow"), policy(2, "*", "deny")] }))).toBe("allowed");
   });
 });
 

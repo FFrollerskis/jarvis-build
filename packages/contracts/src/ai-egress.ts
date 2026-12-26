@@ -180,14 +180,24 @@ export type AiEgressDecision =
   | { readonly allowed: true; readonly data_class: AiDataClass }
   | { readonly allowed: false; readonly reason: AiEgressDenialReason; readonly data_class: AiDataClass };
 
-/** Policyraden som gjelder: den nyeste for leverandøren; ellers den nyeste `*`-raden; ellers ingen. En mer spesifikk rad slår alltid `*` (standardregelen for leverandører uten egen rad). */
+/** Tak som tall: ingen begrensning ligger over den høyeste klassen. */
+const classCap = (value: AiOrgPolicyRow["max_data_class"]): number => (value === null ? AI_DATA_CLASSES.length : dataClassRank(value));
+
+/** `row` er strengere enn en tillatende rad `than`: den nekter, eller setter et lavere tak. */
+const tightens = (row: AiOrgPolicyRow, than: AiOrgPolicyRow): boolean => than.decision === "allow" && (row.decision === "deny" || classCap(row.max_data_class) < classCap(than.max_data_class));
+
+/**
+ * Policyraden som gjelder: den nyeste for leverandøren, ellers den nyeste `*`-raden, ellers ingen. Unntak: en NYERE `*`-rad kan stramme inn en eldre tillatelse for leverandøren (nekte, eller sette et lavere tak), så «nekt alle» etter en tillatelse
+ * virker. Den kan aldri løsne: et `deny` for leverandøren løftes kun av en nyere rad for akkurat den leverandøren.
+ */
 export function effectiveAiOrgPolicy(rows: readonly AiOrgPolicyRow[], providerId: string): { readonly row: AiOrgPolicyRow; readonly specific: boolean } | null {
   const newest = (key: string): AiOrgPolicyRow | undefined =>
     rows.filter((r) => r.provider_id === key).reduce<AiOrgPolicyRow | undefined>((best, r) => (best === undefined || r.policy_version > best.policy_version ? r : best), undefined);
   const specific = newest(providerId);
-  if (specific !== undefined) return { row: specific, specific: true };
   const wildcard = newest(AI_ORG_POLICY_WILDCARD);
-  return wildcard === undefined ? null : { row: wildcard, specific: false };
+  if (specific === undefined) return wildcard === undefined ? null : { row: wildcard, specific: false };
+  if (wildcard !== undefined && wildcard.policy_version > specific.policy_version && tightens(wildcard, specific)) return { row: wildcard, specific: false };
+  return { row: specific, specific: true };
 }
 
 const VERIFICATION_REASONS: Readonly<Record<ProviderBlockReason, AiEgressDenialReason>> = Object.freeze({
