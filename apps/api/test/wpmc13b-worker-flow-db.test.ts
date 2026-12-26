@@ -155,7 +155,7 @@ describe("den ekte workeren", () => {
     expect(accepted.code, accepted.text).toBe(0);
     expect(accepted.text).toContain("\"applied\":true");
     expect(await readdir(dir)).toContain(".jarvis-audit-sink.json");
-    expect(await count("SELECT count(*)::text AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [BROKEN])).toBe(1);
+    expect(await count("SELECT count(*)::text AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledgement_started'", [BROKEN])).toBe(1);
   }, 180_000);
 
   it("observe: rene tenanter får sjekkpunkt og sinkfil; den manipulerte meldes i revisjonen og av vakthunden, og får ikke sjekkpunkt", async () => {

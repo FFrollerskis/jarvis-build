@@ -188,6 +188,10 @@ export class FileCheckpointSink implements CheckpointSink {
     }
   }
 
+  async revokeAcknowledgement(): Promise<void> {
+    await rm(join(this.dir, SINK_MARKER), { force: true });
+  }
+
   async checkWritable(): Promise<void> {
     await this.ensureDir();
     const probe = join(this.dir, `.probe-${process.pid}`);

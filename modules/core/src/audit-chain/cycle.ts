@@ -101,11 +101,13 @@ export async function runAuditChainCycle(pool: pg.Pool, options: AuditCycleOptio
   const findings: TenantViolations[] = [];
   const warnings: (AuditWarning & { tenant_id: string | null })[] = [];
   const verifiedTenants: string[] = [];
-  let acknowledged = false;
+  let checkpointSink: Pick<CheckpointSink, "append"> | undefined;
   if (options.sink) {
+    const sink = options.sink;
     try {
-      acknowledged = await options.sink.isAcknowledged();
-      if (!acknowledged) warnings.push({ tenant_id: null, code: "sink_unacknowledged", domain: null });
+      if (!(await sink.isAcknowledged())) warnings.push({ tenant_id: null, code: "sink_unacknowledged", domain: null });
+      // Kvitteringen spørres ved HVER tilføying, ikke én gang pr. runde: et sjekkpunkt lagret mens eieren kvitterer skrives da enten her eller av kvitteringens etterfylling.
+      checkpointSink = { append: async (records) => ((await sink.isAcknowledged()) ? sink.append(records) : 0) };
     } catch (err) {
       errors.push({ tenant_id: null, code: errorCode(err) });
     }
@@ -125,7 +127,7 @@ export async function runAuditChainCycle(pool: pg.Pool, options: AuditCycleOptio
           continue;
         }
       }
-      const made = await createCheckpoints(pool, tenantId, { ...(options.signer ? { signer: options.signer } : {}), ...(options.sink && acknowledged ? { sink: options.sink } : {}) });
+      const made = await createCheckpoints(pool, tenantId, { ...(options.signer ? { signer: options.signer } : {}), ...(checkpointSink ? { sink: checkpointSink } : {}) });
       created += made.created.length;
       if (made.violations.length > 0) findings.push({ tenant_id: tenantId, violations: made.violations, violation_count: made.violations.length });
     } catch (err) {

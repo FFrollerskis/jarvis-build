@@ -45,7 +45,10 @@ export interface SinkScopes {
  */
 export interface CheckpointSink {
   readonly sinkId: string;
-  /** Tilføyer poster som ikke alt finnes (samme grense skrives én gang). Gir antallet skrevne. */
+  /**
+   * Tilføyer poster som ikke alt finnes (samme grense skrives én gang). Gir antallet skrevne. Må virke også mot en UKVITTERT sink: kvitteringen fyller sinken før den skriver merket. Det er kalleren, ikke sinken,
+   * som lar være å skrive til en ukvittert sink.
+   */
   append(records: readonly CheckpointRecord[]): Promise<number>;
   list(tenantId: string, domain: AuditDomain): Promise<SinkListing>;
   /** Alle scope sinken har poster for (slik at en tenant som mangler i katalogen likevel etterprøves). */
@@ -53,6 +56,8 @@ export interface CheckpointSink {
   isAcknowledged(): Promise<boolean>;
   /** Kun eierens kvitteringsvei (`acknowledgeCheckpointSink`) kaller denne. */
   acknowledge(): Promise<void>;
+  /** Fjerner kvitteringen igjen: kvitteringsveien bruker den når noe etter `acknowledge` feiler, så kjøringen kan gjentas. */
+  revokeAcknowledgement(): Promise<void>;
   /** Kaster hvis sinken ikke kan skrives til (brukt ved oppstart i `enforce`). */
   checkWritable(): Promise<void>;
 }
