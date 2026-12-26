@@ -157,6 +157,7 @@ function chat(session: string, opts: ChatOptions = {}) {
   const failing = new Set<string>();
   const ingests: Array<{ text: string; opts: { recent_turns?: Array<{ content: string }>; min_sensitivity?: string } }> = [];
   const delegations: boolean[] = [];
+  const reports: string[] = [];
   const local = { up: true };
   let plan: Ask = {};
   const paid = opts.paid !== false;
@@ -212,7 +213,7 @@ function chat(session: string, opts: ChatOptions = {}) {
     ...(opts.council ? { council: councilStub } : {}),
     ...(paid ? { toolTurnRoute: ROUTE } : {}),
     newConversationAllowed: () => true,
-    costReport: { run: async () => "Rapport klar, merke-1626." },
+    costReport: { run: async () => { reports.push("cost_report"); return "Rapport klar, merke-1626."; } },
     memory: {
       contextFor: async () => "",
       contextWithMeta: async (_i: unknown, userText: string) => ({ text: "", spaces: [], sensitivities: userText.includes(MEMORY_ASK) ? ["special"] : [] }),
@@ -231,7 +232,7 @@ function chat(session: string, opts: ChatOptions = {}) {
     }
   } as never);
   return {
-    local, calls, executed, failing, ingests, delegations,
+    local, calls, executed, failing, ingests, delegations, reports,
     /** Holder modellkallet for denne meldingen til `release()`; `reached` er løst når kallet er kommet dit. */
     hold(text: string): { reached: Promise<void>; release: () => void } {
       let arrived!: () => void;
@@ -707,6 +708,55 @@ describe("B: brukerraden merkes på hvert sted en tur blir begrenset, uansett va
       expect(s.calls).toEqual([]);
       await expect(s.say(`${MEMORY_ASK}: oppsummer uka i bakgrunnen`)).rejects.toThrow("restricted_marking_failed");
       expect(s.delegations).toEqual([]);
+    });
+  });
+
+  // I testene under er stedet i navnet det første der turen blir begrenset, så en merking som mislykkes må stoppe turen akkurat der.
+  it.each([false, true])("verktøysvar: kan raden ikke merkes, går svaret ikke videre til modellen (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const hit = [{ space: "personal", sensitivity: "special", subject: "x", content: "y" }];
+      const s = chat(session, { guard, paid: false, markFails: true, outputs: new Map([["memory.search", hit]]) });
+      await expect(s.say("søk i minnet etter hytta", { tool: "memory.search" })).rejects.toThrow("restricted_marking_failed");
+      expect(s.executed).toEqual(["memory.search"]);
+      expect(s.calls).toHaveLength(1);
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user"]);
+    });
+  });
+
+  it.each([false, true])("reserven etter en skyvariant: kan raden ikke merkes, kalles den ikke (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const earlier = new MessageStore(app);
+      await earlier.save(identityOf(session, "web"), "user", "jeg har fått diagnosen migrene");
+      await earlier.save(identityOf(session, "web"), "assistant", "Notert.");
+      const s = chat(session, { guard, markFails: true });
+      await expect(s.say("vis selskapene", { failProvider: "anthropic" })).rejects.toThrow("restricted_marking_failed");
+      expect(providersOf(s.calls)).toEqual(["anthropic"]);
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user", "assistant", "user"]);
+    });
+  });
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])("rådet: kan raden ikke merkes, verken kjøres eller svares det (oppsatt %s, vakt %s)", async (council, guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard, council, markFails: true });
+      const run = vi.spyOn(councilStub, "run");
+      try {
+        await expect(s.say("bruk AI-rådet: jeg har fått diagnosen migrene, hva bør jeg gjøre?")).rejects.toThrow("restricted_marking_failed");
+        expect(run).not.toHaveBeenCalled();
+      } finally { run.mockRestore(); }
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user"]);
+    });
+  });
+
+  it.each([false, true])("hurtigkommando: kan raden ikke merkes, lages det ikke noe svar (vakt %s)", async (guard) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { guard, markFails: true });
+      await expect(s.say("run-rate")).rejects.toThrow("restricted_marking_failed");
+      expect(s.reports).toEqual([]);
+      expect((await rowsOf(session)).map((r) => r.role)).toEqual(["user"]);
     });
   });
 });
