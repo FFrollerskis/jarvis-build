@@ -7,10 +7,13 @@ import { AI_EGRESS_TOOL_ACTIONS, AI_SPEECH_PROCESSORS } from "@jarvis/contracts"
 
 /**
  * WP-MC6b, STRUKTURVAKTEN for AI-grensen: alle steder i produksjonskode (og operatørskript) der data kan gå til en modell-/AI-leverandør er kartlagt her, med begrunnelse. Et NYTT kallsted - en ny leverandørvert, en ny
- * adapterkonstruksjon, et nytt direkte adapterkall, en ny `ModelGateway`/`ToolGateway`-komposisjon uten porten eller et leverandør-SDK - gjør testen rød til det er vurdert og står her. Analysen går på TypeScript-AST-en
- * (kommentarer teller ikke, og ingen naive tekstfjernere).
+ * adapterkonstruksjon (også gjennom alias eller underklasse), en indirekte innlasting (`import()`, `require`, re-eksport), et nytt direkte adapterkall, en ny `ModelGateway`/`ToolGateway`-komposisjon uten porten eller et
+ * leverandør-SDK - gjør testen rød til det er vurdert og står her. Analysen går på TypeScript-AST-en (kommentarer teller ikke, og ingen naive tekstfjernere). Siste test er vaktens SELVTEST: hver omvei skal gi funn.
  */
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+const SOURCE = /\.(?:[cm]?[jt]s|tsx)$/;
+const NOT_SOURCE = /\.d\.[cm]?ts$|\.test\.[cm]?[jt]sx?$/;
 
 function sources(): string[] {
   const out: string[] = [];
@@ -19,7 +22,7 @@ function sources(): string[] {
       if (name === "node_modules" || name === "dist" || name === "test") continue;
       const path = join(dir, name);
       if (statSync(path).isDirectory()) walk(path);
-      else if (name.endsWith(".ts") && !name.endsWith(".d.ts") && !name.endsWith(".test.ts")) out.push(path);
+      else if (SOURCE.test(name) && !NOT_SOURCE.test(name)) out.push(path);
     }
   };
   for (const root of ["apps", "modules", "packages"]) {
@@ -43,10 +46,8 @@ interface Parsed {
   file: string;
   ast: ts.SourceFile;
 }
-const PARSED: Parsed[] = sources().map((path) => {
-  const file = relative(REPO, path).split("\\").join("/");
-  return { file, ast: ts.createSourceFile(file, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true) };
-});
+const parse = (file: string, text: string): Parsed => ({ file, ast: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true) });
+const PARSED: Parsed[] = sources().map((path) => parse(relative(REPO, path).split("\\").join("/"), readFileSync(path, "utf8")));
 
 function visit(node: ts.Node, fn: (n: ts.Node) => void): void {
   fn(node);
@@ -64,7 +65,206 @@ const count = (into: Record<string, number>, key: string): void => {
   into[key] = (into[key] ?? 0) + 1;
 };
 
+// --- oppløsning av navn: en omdøping skal ikke skjule hva som brukes ------------------------------------------------
+
+const ALIASES = new WeakMap<ts.SourceFile, Map<string, string>>();
+/** Lokalt navn -> opprinnelig navn: `import { A as B }`, `const B = A` / `const B = ns.A` og `const { A: B } = …`. */
+function aliasesOf(ast: ts.SourceFile): Map<string, string> {
+  const cached = ALIASES.get(ast);
+  if (cached !== undefined) return cached;
+  const map = new Map<string, string>();
+  const alias = (local: string, original: string): void => {
+    if (/^[A-Z]/.test(original) || original === "createCodingHandler") map.set(local, original);
+  };
+  visit(ast, (node) => {
+    if (ts.isImportSpecifier(node) && node.propertyName !== undefined) alias(node.name.text, node.propertyName.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      if (ts.isIdentifier(node.initializer)) alias(node.name.text, map.get(node.initializer.text) ?? node.initializer.text);
+      else if (ts.isPropertyAccessExpression(node.initializer)) alias(node.name.text, node.initializer.name.text);
+    }
+    if (ts.isBindingElement(node) && node.propertyName !== undefined && ts.isIdentifier(node.propertyName) && ts.isIdentifier(node.name)) alias(node.name.text, node.propertyName.text);
+  });
+  ALIASES.set(ast, map);
+  return map;
+}
+
+function nameOf(aliases: Map<string, string>, expr: ts.Expression): string | null {
+  if (ts.isIdentifier(expr)) return aliases.get(expr.text) ?? expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr)) return nameOf(aliases, expr.expression);
+  return null;
+}
+
+/** Lokale navn bundet til en modelladapter (klasse/grensesnitt) fra provider-adapters. */
+function adapterBindings(ast: ts.SourceFile): Set<string> {
+  const out = new Set<string>();
+  visit(ast, (node) => {
+    if (!ts.isImportDeclaration(node) || !fromAdapters(node.moduleSpecifier)) return;
+    const bindings = node.importClause?.namedBindings;
+    if (bindings === undefined || ts.isNamespaceImport(bindings)) return;
+    for (const e of bindings.elements) if ((e.propertyName ?? e.name).text.endsWith("Adapter")) out.add(e.name.text);
+  });
+  return out;
+}
+
+const fromAdapters = (node: ts.Node | undefined): boolean => node !== undefined && ts.isStringLiteralLike(node) && node.text.includes("provider-adapters");
+
+// --- klasser, konstruksjoner og underklasser --------------------------------------------------------------------------
+
+const AI_INTERFACES = new Set(["ModelProviderAdapter", "MessagesRelayAdapter", "SttAdapter", "TtsAdapter", "EmbeddingProvider", "AudioTranscriber", "CodingAgentAdapter"]);
+const GATEWAYS = new Set(["ModelGateway", "ToolGateway"]);
+
+const className = (node: ts.ClassLikeDeclaration): string => node.name?.text ?? (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name) ? node.parent.name.text : "(anonym)");
+const heritage = (node: ts.ClassLikeDeclaration, token: ts.SyntaxKind): ts.Expression[] => (node.heritageClauses ?? []).filter((c) => c.token === token).flatMap((c) => c.types.map((t) => t.expression));
+
+/** Alle navn i et `extends`-uttrykk (også gjennom mixin-kall), med aliaser løst opp. */
+function baseNames(aliases: Map<string, string>, expr: ts.Expression): string[] {
+  const out: string[] = [];
+  visit(expr, (n) => {
+    if (ts.isIdentifier(n)) out.push(aliases.get(n.text) ?? n.text);
+  });
+  return out;
+}
+
+/** Alle AI-klasser: implementerer et AI-grensesnitt eller arver (også indirekte) en slik klasse. */
+function aiClasses(parsed: Parsed[]): Set<string> {
+  const classes = new Set<string>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { ast } of parsed) {
+      const aliases = aliasesOf(ast);
+      visit(ast, (node) => {
+        if (!ts.isClassDeclaration(node) && !ts.isClassExpression(node)) return;
+        const name = className(node);
+        if (classes.has(name)) return;
+        const implementsAi = [...heritage(node, ts.SyntaxKind.ImplementsKeyword), ...heritage(node, ts.SyntaxKind.ExtendsKeyword)].some((e) => AI_INTERFACES.has(nameOf(aliases, e) ?? ""));
+        const extendsAi = heritage(node, ts.SyntaxKind.ExtendsKeyword).some((e) => baseNames(aliases, e).some((b) => classes.has(b)));
+        if (implementsAi || extendsAi) {
+          classes.add(name);
+          grew = true;
+        }
+      });
+    }
+  }
+  return classes;
+}
+
+function constructions(parsed: Parsed[], classes: Set<string>): Record<string, string[]> {
+  const made: Record<string, string[]> = {};
+  for (const { file, ast } of parsed) {
+    const aliases = aliasesOf(ast);
+    visit(ast, (node) => {
+      if (!ts.isNewExpression(node)) return;
+      const name = nameOf(aliases, node.expression);
+      if (name !== null && classes.has(name)) (made[name] ??= []).push(file);
+    });
+  }
+  return Object.fromEntries(Object.entries(made).sort().map(([k, v]) => [k, [...new Set(v)].sort()]));
+}
+
+/** Underklasser av en AI-klasse (`classes`) eller av en gateway: en underklasse kan omgå porten uten å synes i konstruksjonslisten over. */
+function subclasses(parsed: Parsed[], classes: Set<string>): string[] {
+  const out: string[] = [];
+  for (const { file, ast } of parsed) {
+    const aliases = aliasesOf(ast);
+    visit(ast, (node) => {
+      if (!ts.isClassDeclaration(node) && !ts.isClassExpression(node)) return;
+      for (const expr of heritage(node, ts.SyntaxKind.ExtendsKeyword)) {
+        for (const base of baseNames(aliases, expr)) if (classes.has(base) || GATEWAYS.has(base)) out.push(`${file} ${className(node)} extends ${base}`);
+      }
+    });
+  }
+  return out.sort();
+}
+
+// --- innlasting av adaptere --------------------------------------------------------------------------------------------
+
+/** Filer som importerer en modelladapter statisk (navnerom eller et importert navn som slutter på `Adapter`, uansett hva det heter lokalt). */
+function adapterImporters(parsed: Parsed[]): string[] {
+  const found = new Set<string>();
+  for (const { file, ast } of parsed) {
+    visit(ast, (node) => {
+      if (!ts.isImportDeclaration(node) || !fromAdapters(node.moduleSpecifier)) return;
+      const bindings = node.importClause?.namedBindings;
+      if (bindings === undefined) return;
+      if (ts.isNamespaceImport(bindings) || bindings.elements.some((e) => (e.propertyName ?? e.name).text.endsWith("Adapter"))) found.add(file);
+    });
+  }
+  return [...found].sort();
+}
+
+/** Alt som får tak i en adapter UTEN en statisk import: `import()`, `require`/`createRequire`, `import x = require` og re-eksport (som ville gjort adapteren tilgjengelig for andre filer). */
+function indirectAdapterLoads(parsed: Parsed[]): string[] {
+  const found = new Set<string>();
+  for (const { file, ast } of parsed) {
+    const bound = adapterBindings(ast);
+    const add = (form: string): void => void found.add(`${file} ${form}`);
+    visit(ast, (node) => {
+      if (ts.isCallExpression(node) && node.arguments.some(fromAdapters)) add("innlasting");
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && fromAdapters(node.moduleReference.expression)) add("innlasting");
+      if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+        if (fromAdapters(node.moduleSpecifier)) add("re-eksport");
+        else if (node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && node.exportClause.elements.some((e) => !e.isTypeOnly && bound.has((e.propertyName ?? e.name).text))) add("re-eksport");
+      }
+      if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression) && bound.has(node.expression.text)) add("re-eksport");
+      if (ts.isVariableStatement(node) && node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true) {
+        if (node.declarationList.declarations.some((d) => d.initializer !== undefined && ts.isIdentifier(d.initializer) && bound.has(d.initializer.text))) add("re-eksport");
+      }
+    });
+  }
+  return [...found].sort();
+}
+
+/** `import()` med et uttrykk (ikke en fast streng) kan laste hva som helst: hver fil står på lista. */
+function computedImports(parsed: Parsed[]): string[] {
+  const found = new Set<string>();
+  for (const { file, ast } of parsed) {
+    visit(ast, (node) => {
+      if (!ts.isCallExpression(node) || node.expression.kind !== ts.SyntaxKind.ImportKeyword) return;
+      const target = node.arguments[0];
+      if (target === undefined || !ts.isStringLiteralLike(target)) found.add(file);
+    });
+  }
+  return [...found].sort();
+}
+
+const SDK = /^(openai|@anthropic-ai\/|@google\/(?:generative-ai|genai)|@google-cloud\/aiplatform|@deepgram\/|elevenlabs|cohere-ai|@mistralai\/|groq-sdk|replicate|@huggingface\/|ollama$|ai$|@ai-sdk\/)/;
+
+function sdkLoads(parsed: Parsed[]): string[] {
+  const found: string[] = [];
+  for (const { file, ast } of parsed) {
+    const hit = (node: ts.Node | undefined): void => {
+      if (node !== undefined && ts.isStringLiteralLike(node) && SDK.test(node.text)) found.push(`${file} ${node.text}`);
+    };
+    visit(ast, (node) => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) hit(node.moduleSpecifier);
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) hit(node.moduleReference.expression);
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) hit(node.arguments[0]);
+    });
+  }
+  return found.sort();
+}
+
+/** Hver `new ModelGateway`/`new ToolGateway`/`createCodingHandler` (også omdøpt) med argumentteksten. */
+function compositions(parsed: Parsed[]): Array<{ site: string; args: string }> {
+  const out: Array<{ site: string; args: string }> = [];
+  for (const { file, ast } of parsed) {
+    const aliases = aliasesOf(ast);
+    visit(ast, (node) => {
+      if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return;
+      const name = nameOf(aliases, node.expression);
+      const isNew = ts.isNewExpression(node) && name !== null && GATEWAYS.has(name);
+      const isHandler = ts.isCallExpression(node) && name === "createCodingHandler";
+      if (!isNew && !isHandler) return;
+      out.push({ site: `${file} ${name}`, args: (node.arguments ?? ts.factory.createNodeArray()).map((a) => a.getText(ast)).join(",") });
+    });
+  }
+  return out;
+}
+
 const AI_VENDOR_HOSTS = /(api\.openai\.com|openai\.azure\.com|api\.anthropic\.com|api\.moonshot\.(?:ai|cn)|inference-api\.nousresearch\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|api\.deepgram\.com|api\.elevenlabs\.io|api\.dev\.runwayml\.com|api\.klingai\.com|(?:api|platform)\.higgsfield\.ai|api\.mistral\.ai|api\.cohere\.(?:com|ai)|api\.groq\.com|openrouter\.ai|api\.together\.(?:xyz|ai)|api\.replicate\.com|fal\.run|api\.stability\.ai|api\.x\.ai|api\.deepseek\.com|api\.perplexity\.ai|bedrock[a-z-]*\.[a-z0-9-]+\.amazonaws\.com|huggingface\.co|(?:speech|vision|translate|translation|texttospeech|language|documentai)\.googleapis\.com|cognitiveservices\.azure\.com|(?:transcribe|polly|textract|comprehend)[a-z-]*\.[a-z0-9-]+\.amazonaws\.com)/g;
+
+const LIVE = (file: string): boolean => file.includes("/scripts/");
 
 describe("AI-grensen: alle kallsteder er kartlagt", () => {
   it("leverandørverter står bare i de kjente filene, like mange ganger som sist vurdert", () => {
@@ -105,27 +305,11 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     });
   });
 
-  it("modell-/tale-/embedding-klasser konstrueres bare på de kjente stedene", () => {
-    const AI_INTERFACES = new Set(["ModelProviderAdapter", "MessagesRelayAdapter", "SttAdapter", "TtsAdapter", "EmbeddingProvider", "AudioTranscriber", "CodingAgentAdapter"]);
-    const classes = new Set<string>();
-    for (const { ast } of PARSED) {
-      visit(ast, (node) => {
-        if (!ts.isClassDeclaration(node) || node.name === undefined) return;
-        const heritage = (node.heritageClauses ?? []).flatMap((c) => c.types.map((t) => t.expression.getText(ast)));
-        if (heritage.some((h) => AI_INTERFACES.has(h))) classes.add(node.name.text);
-      });
-    }
+  it("modell-/tale-/embedding-klasser konstrueres bare på de kjente stedene, og ingen klasse arver en av dem", () => {
+    const classes = aiClasses(PARSED);
     for (const name of ["OpenAiAdapter", "AnthropicAdapter", "OpenAiStt", "OpenAiTts", "OpenAiEmbedding", "ClaudeCodeAgent"]) expect(classes, name).toContain(name);
-    const made: Record<string, string[]> = {};
-    for (const { file, ast } of PARSED) {
-      visit(ast, (node) => {
-        if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || !classes.has(node.expression.text)) return;
-        (made[node.expression.text] ??= []).push(file);
-      });
-    }
-    const sorted = Object.fromEntries(Object.entries(made).sort().map(([k, v]) => [k, [...new Set(v)].sort()]));
+    const sorted = constructions(PARSED, classes);
     const PROD = ["apps/api/src/main.ts", "apps/api/src/worker-main.ts"];
-    const LIVE = (file: string): boolean => file.includes("/scripts/");
     // Produksjonsstedene (uten operatørskript): adapterne til ModelGateway komponeres kun i api/worker; tale kun i voice-gateway; ingen `OpenAiEmbedding`, Deepgram eller ElevenLabs.
     const production = Object.fromEntries(Object.entries(sorted).map(([k, v]) => [k, v.filter((f) => !LIVE(f))]).filter(([, v]) => (v as string[]).length > 0));
     expect(production).toEqual({
@@ -156,20 +340,13 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     expect(sorted["DeepgramStt"]).toBeUndefined();
     expect(sorted["DeepgramStreamingStt"]).toBeUndefined();
     expect(sorted["ElevenLabsTts"]).toBeUndefined();
+    // En underklasse kunne gitt et nytt kallsted under et annet navn; gateway-underklasser omgår komposisjonskravet under.
+    expect(subclasses(PARSED.filter(({ file }) => !LIVE(file)), classes)).toEqual([]);
   });
 
-  it("bare de kjente filene får tak i en modelladapter (klasse eller grensesnitt fra provider-adapters): en ny fil må vurderes her", () => {
-    const found = new Set<string>();
-    for (const { file, ast } of PARSED) {
-      if (file.startsWith("packages/provider-adapters/") || file.includes("/scripts/")) continue;
-      visit(ast, (node) => {
-        if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || !node.moduleSpecifier.text.includes("provider-adapters")) return;
-        const bindings = node.importClause?.namedBindings;
-        if (bindings === undefined) return;
-        if (ts.isNamespaceImport(bindings) || bindings.elements.some((e) => e.name.text.endsWith("Adapter"))) found.add(file);
-      });
-    }
-    expect([...found].sort()).toEqual([
+  it("bare de kjente filene får tak i en modelladapter (klasse eller grensesnitt fra provider-adapters), og bare med statisk import", () => {
+    const own = PARSED.filter(({ file }) => !file.startsWith("packages/provider-adapters/"));
+    expect(adapterImporters(own.filter(({ file }) => !LIVE(file)))).toEqual([
       "apps/api/src/main.ts",
       "apps/api/src/vision-runtime.ts", // kun den lokale synsmodellen, med egen streng URL-vakt (kamerabilder går gjennom ModelGateway)
       "apps/api/src/worker-main.ts",
@@ -177,6 +354,10 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
       "modules/model-gateway/src/mesh-smoke.ts",
       "modules/model-gateway/src/model-gateway.ts"
     ]);
+    // Operatørskript (manuell hostkjøring som laster alt etter `.env`): den eneste indirekte innlastingen.
+    expect(indirectAdapterLoads(own)).toEqual(["modules/knowledge/scripts/ua2-p1b-a-host-run.ts innlasting"]);
+    // `import()` av et beregnet navn: kun skriptet som laster en oppgitt fil.
+    expect(computedImports(PARSED)).toEqual(["modules/connector-sdk/scripts/report.ts"]);
   });
 
   it("adaptere kalles direkte bare av ModelGateway, jobbreléet og live-røyktesten", () => {
@@ -202,22 +383,10 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
   });
 
   it("hver `new ModelGateway`/`new ToolGateway`/`createCodingHandler` i apps/*/src har porten (`aiEgress.options`)", () => {
-    const sites: string[] = [];
-    for (const { file, ast } of PARSED) {
-      if (!file.startsWith("apps/") && !/^modules\/[^/]+\/src\//.test(file)) continue;
-      if (file.includes("/scripts/")) continue;
-      visit(ast, (node) => {
-        const isNew = ts.isNewExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "ModelGateway" || node.expression.text === "ToolGateway");
-        const isHandler = ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "createCodingHandler";
-        if (!isNew && !isHandler) return;
-        const args = (node as ts.NewExpression | ts.CallExpression).arguments ?? ts.factory.createNodeArray();
-        const text = args.map((a) => a.getText(ast)).join(",");
-        const name = (node as ts.NewExpression | ts.CallExpression).expression.getText(ast);
-        expect(text, `${file}: ${name}`).toContain("...aiEgress.options");
-        sites.push(`${file} ${name}`);
-      });
-    }
-    expect(sites.sort()).toEqual([
+    const production = PARSED.filter(({ file }) => (file.startsWith("apps/") || /^modules\/[^/]+\/src\//.test(file)) && !LIVE(file));
+    const sites = compositions(production);
+    for (const { site, args } of sites) expect(args, site).toContain("...aiEgress.options");
+    expect(sites.map((s) => s.site).sort()).toEqual([
       "apps/api/src/main.ts ModelGateway",
       "apps/api/src/main.ts ToolGateway",
       "apps/api/src/worker-main.ts ModelGateway",
@@ -227,19 +396,48 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
   });
 
   it("ingen leverandør-SDK importeres (regel 3): all AI-trafikk går gjennom egne adaptere", () => {
-    const SDK = /^(openai|@anthropic-ai\/|@google\/(?:generative-ai|genai)|@google-cloud\/aiplatform|@deepgram\/|elevenlabs|cohere-ai|@mistralai\/|groq-sdk|replicate|@huggingface\/|ollama$|ai$|@ai-sdk\/)/;
-    const found: string[] = [];
-    for (const { file, ast } of PARSED) {
-      visit(ast, (node) => {
-        if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier) && SDK.test(node.moduleSpecifier.text)) found.push(`${file} ${node.moduleSpecifier.text}`);
-      });
-    }
-    expect(found).toEqual([]);
+    expect(sdkLoads(PARSED)).toEqual([]);
   });
 
   it("registrene dekker det kartlagte: medieverktøyene og talebehandlerne har hver en leverandør i registeret (migrasjon 183)", () => {
     const seed = readFileSync(join(REPO, "modules/core/src/db/migrations/183_ai_provider_registry_seed.sql"), "utf8");
     for (const a of AI_EGRESS_TOOL_ACTIONS) expect(seed, `${a.provider_id}/${a.service}`).toMatch(new RegExp(`\\('${a.provider_id}',\\s+'${a.service}'`));
     for (const p of Object.values(AI_SPEECH_PROCESSORS)) expect(seed, `${p.provider_id}/${p.service}`).toMatch(new RegExp(`\\('${p.provider_id}',\\s+'${p.service}'`));
+  });
+
+  it("selvtest: omdøping, underklasse, indirekte innlasting, re-eksport og omdøpt gateway gir hver sine funn", () => {
+    const probe = (name: string, code: string): Parsed => parse(`apps/probe/src/${name}.ts`, code);
+    const alias = probe("alias", 'import { OpenAiAdapter as Llm } from "@jarvis/provider-adapters";\nexport const a = new Llm({});');
+    const local = probe("variable", 'import { KimiAdapter } from "@jarvis/provider-adapters";\nconst K = KimiAdapter;\nexport const k = new K({});');
+    const sub = probe("subclass", 'import { AnthropicAdapter as Base } from "@jarvis/provider-adapters";\nclass Local extends Base {}\nclass Deeper extends Local {}\nexport const b = new Deeper({});');
+    const viaInterface = probe("interface", 'import type { ModelProviderAdapter as Port } from "@jarvis/provider-adapters";\nclass Own implements Port {}\nexport const o = new Own();');
+    const dynamic = probe("dynamic", 'export async function f() { const mod = await import("@jarvis/provider-adapters"); return new mod.GeminiAdapter({}); }');
+    const loader = probe("require", 'const load = createRequire(import.meta.url);\nexport const r = load("@jarvis/provider-adapters");');
+    const computed = probe("computed", "export const g = (name: string) => import(name);");
+    const forward = probe("forward", 'export { OpenAiAdapter } from "@jarvis/provider-adapters";');
+    const again = probe("again", 'import { HermesAdapter } from "@jarvis/provider-adapters";\nexport { HermesAdapter as Mine };');
+    const assigned = probe("assigned", 'import { OllamaAdapter } from "@jarvis/provider-adapters";\nexport const Fallback = OllamaAdapter;');
+    const router = probe("router", 'import { ModelGateway as Router } from "@jarvis/model-gateway";\nexport const r = new Router({});\nclass Own extends Router {}');
+    const sdk = probe("sdk", 'export const s = () => import("openai");');
+    const classes = aiClasses([...PARSED, alias, local, sub, viaInterface]);
+
+    expect(constructions([alias], classes)).toEqual({ OpenAiAdapter: ["apps/probe/src/alias.ts"] });
+    expect(constructions([local], classes)).toEqual({ KimiAdapter: ["apps/probe/src/variable.ts"] });
+    expect(constructions([sub], classes)).toEqual({ Deeper: ["apps/probe/src/subclass.ts"] });
+    expect(subclasses([sub], classes)).toEqual(["apps/probe/src/subclass.ts Deeper extends Local", "apps/probe/src/subclass.ts Local extends AnthropicAdapter"]);
+    expect(constructions([viaInterface], classes)).toEqual({ Own: ["apps/probe/src/interface.ts"] });
+    expect(constructions([dynamic], classes)).toEqual({ GeminiAdapter: ["apps/probe/src/dynamic.ts"] });
+    expect(adapterImporters([alias, sub])).toEqual(["apps/probe/src/alias.ts", "apps/probe/src/subclass.ts"]);
+    expect(indirectAdapterLoads([dynamic, loader, forward, again, assigned])).toEqual([
+      "apps/probe/src/again.ts re-eksport",
+      "apps/probe/src/assigned.ts re-eksport",
+      "apps/probe/src/dynamic.ts innlasting",
+      "apps/probe/src/forward.ts re-eksport",
+      "apps/probe/src/require.ts innlasting"
+    ]);
+    expect(computedImports([computed])).toEqual(["apps/probe/src/computed.ts"]);
+    expect(compositions([router]).map((s) => s.site)).toEqual(["apps/probe/src/router.ts ModelGateway"]);
+    expect(subclasses([router], classes)).toEqual(["apps/probe/src/router.ts Own extends ModelGateway"]);
+    expect(sdkLoads([sdk])).toEqual(["apps/probe/src/sdk.ts openai"]);
   });
 });
