@@ -285,9 +285,9 @@ export function ownerControlsToolDefinitions(transport: OwnerControlsTransport, 
     },
     {
       tool_id: "owner_controls", action: "revoke_device",
-      description: "Tilbakekall ALLE utestående session_grants for ÉN navngitt enhet (device_id) i EGEN (identity.tenant_id) tenant umiddelbart - kanonisk SessionGrantService.revokeForDeviceOn(). Enheten kan tilhøre en ANNEN person (delegat) i SAMME tenant; en enhet i en ANNEN tenant finnes ikke fra dette kallets perspektiv (D-175)",
+      description: "Tilbakekall den navngitte enheten (device_id) i EGEN (identity.tenant_id) tenant umiddelbart: nøkkelen og alle utestående session_grants - kanonisk SessionGrantService.revokeForDeviceOn(). Enheter som er lagt til ved godkjenning fra den, tas med (og videre i kjeden) og listes i also_revoked_device_ids. Enheten kan tilhøre en ANNEN person (delegat) i SAMME tenant; en enhet i en ANNEN tenant finnes ikke fra dette kallets perspektiv (D-175)",
       input_schema: record({ device_id: z.string(), reason: z.string() }), capability_class: "C", scopes: ["owner_controls.device"],
-      reversible: false, rollback_procedure: "enheten må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device", idempotent_external: true, ...common
+      reversible: false, rollback_procedure: "enheten, og enhetene som tas med, må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device", idempotent_external: true, ...common
     },
     {
       // Task #122 (D-213): klasse C - SAMME nivå som revoke_credential/

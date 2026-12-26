@@ -355,15 +355,17 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
     expect(await audits(phone2, "device.enrollment_would_deny")).toHaveLength(0); // R-B ville ikke nektet (kilden er verifisert): kun den nye regelen
   });
 
-  it("det som fortsatt er tillatt for en uverifisert/lavtillits-enhet: å opprette en ny enhet (blir legacy_unknown); å re-nøkle en eksisterende enhet krever eierens billett, også seg selv, og også for en step-up-type med uverifisert kilde mot en enhet UTEN step-up-kanal (R-B ville latt den passere)", async () => {
+  it("en uverifisert/lavtillits-enhet oppretter ingen ny enhet (WP-SECFIX20); å re-nøkle en eksisterende enhet krever eierens billett, også seg selv, og også for en step-up-type med uverifisert kilde mot en enhet UTEN step-up-kanal (R-B ville latt den passere)", async () => {
     const watch = fresh("dev-c8b-watch");
     const originalWatchKey = await addDevice(watch, "watch");
     const watchKey = generateKeyPairSync("ed25519");
     expect(await enforce.enroll(request(watch, watchKey, proofFrom(watch)))).toEqual({ ok: false, reason: "enrollment_ticket_required" });
     expect((await row(watch))?.public_key_pem?.trim()).toBe(pem(originalWatchKey).trim());
     const created = fresh("dev-c8b-new");
-    expect(await enforce.enroll(request(created, generateKeyPairSync("ed25519"), proofFrom(watch)))).toEqual({ ok: true, device_id: created, rotated: false, revoked_grants: 0 });
-    expect(await row(created)).toMatchObject({ device_kind: "legacy_unknown", device_kind_source: "unclassified" });
+    expect(await enforce.enroll(request(created, generateKeyPairSync("ed25519"), proofFrom(watch)))).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
+    expect(await row(created)).toBeUndefined();
+    const [denied] = await audits(created, "device.enrollment_denied");
+    expect(denied?.payload).toMatchObject({ rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch" });
 
     const legacyWeb = fresh("dev-c8b-legacy");
     const target = fresh("dev-c8b-target");
@@ -668,13 +670,15 @@ describe("WP-S1 K3 F: en ny enhet skrives som ren innsetting - et samtidig kappl
   }
 
   it("device_proof som «oppretter» en enhet som samtidig ble opprettet som iphone: taper (device_owned_by_other_principal), typen OG nøkkelen til den som kom først er uendret", async () => {
-    const authorizing = fresh("dev-f-watch");
-    await addDevice(authorizing, "watch");
+    // WP-SECFIX20: godkjenneren må være en verifisert type med step-up-kanal for at kappløpet i det hele tatt skal nås.
+    const authorizing = fresh("dev-f-approver");
+    await addDevice(authorizing, "mac");
     const attackerKey = generateKeyPairSync("ed25519");
     const { id, ownerKey, result } = await raceAgainstUncommittedInsert(async (deviceId) => request(deviceId, attackerKey, proofFrom(authorizing)));
     expect(result).toEqual({ ok: false, reason: "device_owned_by_other_principal" });
     expect(await row(id)).toMatchObject({ device_kind: "iphone", device_kind_source: "enrollment_ticket" });
     expect((await row(id))?.public_key_pem?.trim()).toBe(pem(ownerKey).trim());
+    expect((await adminPool.query("SELECT approved_by_device_id FROM devices WHERE device_id = $1", [id])).rows[0]?.approved_by_device_id).toBeNull();
   });
 
   it("billett uten type (ikke angitt) som «oppretter» en enhet som samtidig ble opprettet med en type: taper i stedet for å nedgradere den, og billetten er ikke brukt opp", async () => {

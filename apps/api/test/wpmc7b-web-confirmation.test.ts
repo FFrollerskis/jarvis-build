@@ -86,3 +86,24 @@ describe("dashbordet", () => {
     expect(plain.reloaded).toBe(1);
   });
 });
+
+/** WP-SECFIX20: 403 `step_up_required` vises forståelig på begge sider, knappene virker igjen og ingenting markeres utført eller avvist. */
+const STEP_UP_REQUIRED = { status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_voice_not_allowed" } };
+const STEP_UP_TEXT = "Godkjenning krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er utført, og bekreftelsen venter fortsatt.";
+
+describe("godkjenning uten eierens step-up", () => {
+  it("chat-kortet: forståelig melding (aldri «Feil: 403»)", async () => {
+    const card = await chat(STEP_UP_REQUIRED, "approve");
+    expect(card.text).toBe(STEP_UP_TEXT);
+    expect(card.buttons.map((b) => b.disabled)).toEqual([false, false]);
+    expect(card.classes).toEqual([]);
+    expect(card.title).toBe("Venter på din godkjenning");
+  });
+
+  it("dashbordet: samme melding, knappen virker igjen og listen lastes ikke på nytt som om noe ble avgjort", async () => {
+    const view = await board(STEP_UP_REQUIRED, "approve");
+    expect(view.text).toBe(STEP_UP_TEXT);
+    expect(view.button.disabled).toBe(false);
+    expect(view.reloaded).toBe(0);
+  });
+});

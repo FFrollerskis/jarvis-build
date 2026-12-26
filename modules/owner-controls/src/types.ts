@@ -38,6 +38,8 @@ export interface DeviceRevocationResult {
   tenant_id: string;
   device_id: string;
   revoked_grants: number;
+  /** WP-SECFIX20: enheter tilbakekalt i SAMME operasjon fordi denne hadde godkjent dem (transitivt). Utelatt når det ikke var noen. */
+  also_revoked_device_ids?: string[];
 }
 
 /**

@@ -78,6 +78,12 @@ describe("defineFlow: kun registrerte, testede flyter, én gang", () => {
     expect(() => define("ZZ-03", rows)).toThrow("flow_not_marked_tested:ZZ-03:blocked_external");
   });
 
+  it("godtar en planned-rad med delbevis, og bare den", () => {
+    const rows = file(row({ id: "ZZ-30", status: "planned", partialProof: true, note: "delbevis: en del av tittelen er ikke koblet" }), row({ id: "ZZ-31", status: "planned" }));
+    expect(define("ZZ-30", rows).flow.row.status).toBe("planned");
+    expect(() => define("ZZ-31", rows)).toThrow("flow_not_marked_tested:ZZ-31:planned");
+  });
+
   it("avviser at samme flyt defineres to ganger", () => {
     const rows = file(row({ id: "ZZ-04" }));
     define("ZZ-04", rows);
@@ -231,7 +237,9 @@ describe("registerskjemaet (strengt)", () => {
     ["duplikat id", () => parse(row(), row()), "duplicate_flow_id:ZZ-01"],
     ["klasse D uten negativ test", () => parse(row({ classD: true, negative: false })), "class_d_without_negative:ZZ-01"],
     ["ingen tenant-probe uten forklaring", () => parse(row({ tenantProbe: false })), "no_tenant_probe_without_note:ZZ-01"],
-    ["blocked_external uten begrunnelse", () => parse(row({ status: "blocked_external" })), "blocked_without_reason:ZZ-01"]
+    ["blocked_external uten begrunnelse", () => parse(row({ status: "blocked_external" })), "blocked_without_reason:ZZ-01"],
+    ["delbevis på en tested rad", () => parse(row({ partialProof: true, note: "delbevis uten planned" })), "partial_proof_only_planned:ZZ-01"],
+    ["delbevis uten forklaring", () => parse(row({ status: "planned", partialProof: true })), "partial_proof_without_note:ZZ-01"]
   ])("avviser %s", (_name, make, message) => {
     expect(make).toThrow(message);
   });

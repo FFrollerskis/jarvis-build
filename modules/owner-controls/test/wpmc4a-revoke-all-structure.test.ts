@@ -32,7 +32,7 @@ afterAll(async () => {
 
 /** Dekket: revoke-all endrer tabellen (kategori i `OwnerControlsService.revokeAllDevices`). */
 const COVERED: Readonly<Record<string, string>> = {
-  devices: "nøkler (revoked_at, nøkkelen fjernes, avtrykket lagres) + trust_state = revoked (databasevakten)",
+  devices: "nøkler (revoked_at, nøkkelen fjernes, avtrykket lagres) + trust_state = revoked (databasevakten); WP-SECFIX20: enheter som er rullet inn med bevis fra en tilbakekalt enhet (`approved_by_device_id`) tilbakekalles i samme transaksjon av DEN SAMME primitiven",
   session_grants: "grants (per enhet + sveip over personen/tenanten)",
   action_confirmations: "ventende/godkjente, ubrukte bekreftelser -> expired (enheten som opphav eller godkjenner)",
   device_enrollment_tickets: "ubrukte billetter -> brukt (billetten kan være innsnevret til en enhet)"

@@ -3,9 +3,9 @@ import type { FakeWorld } from "../fake-world.ts";
 import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
 
 /**
- * Google, KUN lesevei: OAuth-token-utveksling (refresh token -> access token), Gmail-lesing og Calendar-lesing. Formen er tatt fra transportene i
- * modules/tool-gateway/src/live-transports.ts (`googleTokenExchange`, `gmailListIds`, `GmailTransport.readInbox/listMessages`, `calendarListPaged`,
- * `GoogleCalendarTransport.readEvents/listEvents`), ikke gjettet. Fakens jobb er å bevise VÅR side av kontrakten (hva transporten sender og leser),
+ * Google, KUN lesevei: OAuth-token-utveksling (refresh token -> access token), Gmail-lesing, Calendar-lesing og Contacts-listing (People API). Formen er tatt fra
+ * transportene i modules/tool-gateway/src/live-transports.ts (`googleTokenExchange`, `gmailListIds`, `GmailTransport.readInbox/listMessages`, `calendarListPaged`,
+ * `GoogleCalendarTransport.readEvents/listEvents`) og modules/comms/src/contacts.ts (`GoogleContacts.list`), ikke gjettet. Fakens jobb er å bevise VÅR side av kontrakten (hva transporten sender og leser),
  * aldri å påstå hva Google faktisk gjør: det er ikke VERIFIED av en hermetisk kjøring.
  *
  * Modellert (det koden vår sender/leser):
@@ -13,9 +13,11 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * - `GET gmail.googleapis.com/gmail/v1/users/me/messages?maxResults&q[&pageToken]` -> `{ messages: [{ id }], nextPageToken? }`, og
  *   `GET .../messages/{id}?format=metadata|full` -> `{ id, threadId, labelIds, internalDate, payload: { headers, ... } }`.
  * - `GET www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents&orderBy&timeMin&timeMax&maxResults[&pageToken]` -> `{ items, nextPageToken? }`.
+ * - `GET people.googleapis.com/v1/people/me/connections?personFields&pageSize[&pageToken]` -> `{ connections, nextPageToken? }` (kun feltene koden leser: resourceName,
+ *   etag, names.displayName, emailAddresses.value, phoneNumbers.value, organizations.name). NOT VERIFIED mot Googles dokumentasjon.
  *
- * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete),
- * vedlegg, Drive, Sheets, Maps, og Googles søkespråk (`q` registreres, men postkassen filtreres ikke: hele den skriptede postkassen returneres).
+ * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete,
+ * Contacts create/update/delete), Contacts-søk og -enkeltlesing, vedlegg, Drive, Sheets, Maps, og Googles søkespråk (`q` registreres, men postkassen filtreres ikke: hele den skriptede postkassen returneres).
  * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
  * Grensen for Google: «riktig kredensial i Authorization» er bare bevist som TILSTEDEVÆRELSE (Gmail og Kalender). Et feil token i headeren (for eksempel refresh-tokenet i stedet for access-tokenet) passerer.
  * Det som sjekkes er OAuth-utvekslingen (klient-id, secret og refresh-token i kroppen), ikke hva de neste kallene bærer.
@@ -23,10 +25,12 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
 export const GOOGLE_OAUTH_HOST = "oauth2.googleapis.com";
 export const GOOGLE_GMAIL_HOST = "gmail.googleapis.com";
 export const GOOGLE_API_HOST = "www.googleapis.com";
+export const GOOGLE_PEOPLE_HOST = "people.googleapis.com";
 
 const GMAIL_MESSAGES_PATH = "/gmail/v1/users/me/messages";
 const GMAIL_MESSAGE_PATH = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/;
 const CALENDAR_EVENTS_PATH = "/calendar/v3/calendars/primary/events";
+const PEOPLE_CONNECTIONS_PATH = "/v1/people/me/connections";
 /** Gmail `internalDate` er millisekunder siden epoch (som streng på wire); en fast verdi gjør svarene deterministiske. */
 const DEFAULT_INTERNAL_DATE = 1_767_225_600_000;
 
@@ -40,6 +44,15 @@ export interface FakeGoogleMessage {
   readonly labelIds?: readonly string[];
   /** Innholdet i text/plain-delen; sendes bare for `format=full`. */
   readonly bodyText?: string;
+}
+
+export interface FakeGoogleContact {
+  /** Googles ressursnavn (`people/c<siffer>`). */
+  readonly resourceName: string;
+  readonly name?: string;
+  readonly emails?: readonly string[];
+  readonly phones?: readonly string[];
+  readonly organization?: string;
 }
 
 export interface FakeGoogleEvent {
@@ -70,6 +83,7 @@ const apiError = (status: number, message: string): WorldResponse => json(status
 export class GoogleFake {
   #mailbox: FakeGoogleMessage[] = [];
   #calendar: FakeGoogleEvent[] = [];
+  #contacts: FakeGoogleContact[] = [];
   #expected: GoogleOAuthExpectation | undefined;
   /**
    * Access tokens token-endepunktet har utstedt (kun i minnet). En flyt melder dem som kanarier før sluttkontrollen: et access token som havner i en
@@ -93,6 +107,11 @@ export class GoogleFake {
     return this;
   }
 
+  setContacts(...contacts: readonly FakeGoogleContact[]): this {
+    this.#contacts = [...contacts];
+    return this;
+  }
+
   /** Krever at token-forespørselen bærer nøyaktig disse verdiene (verdiene lagres kun i minnet, aldri i noen logg). */
   expectOAuth(expected: GoogleOAuthExpectation): this {
     this.#expected = expected;
@@ -102,6 +121,7 @@ export class GoogleFake {
   reset(): void {
     this.#mailbox = [];
     this.#calendar = [];
+    this.#contacts = [];
     this.#expected = undefined;
     this.issuedAccessTokens.length = 0;
   }
@@ -160,6 +180,25 @@ export class GoogleFake {
     });
   }
 
+  peopleConnections(request: WorldRequest): WorldResponse {
+    const params = new URLSearchParams(request.query);
+    if ((params.get("personFields") ?? "") === "") return apiError(400, "sys_fake_google_missing_person_fields");
+    const max = Math.max(1, Number(params.get("pageSize") ?? "100") || 100);
+    const token = params.get("pageToken");
+    const offset = token === null ? 0 : Number(/^sysp-(\d+)$/.exec(token)?.[1] ?? Number.NaN);
+    if (!Number.isFinite(offset)) return apiError(400, "sys_fake_google_bad_page_token");
+    const page = this.#contacts.slice(offset, offset + max).map((c) => ({
+      resourceName: c.resourceName,
+      etag: `%Sys-${c.resourceName.slice("people/".length)}`,
+      ...(c.name !== undefined ? { names: [{ displayName: c.name }] } : {}),
+      ...(c.emails !== undefined ? { emailAddresses: c.emails.map((value) => ({ value })) } : {}),
+      ...(c.phones !== undefined ? { phoneNumbers: c.phones.map((value) => ({ value })) } : {}),
+      ...(c.organization !== undefined ? { organizations: [{ name: c.organization }] } : {})
+    }));
+    const next = offset + max < this.#contacts.length ? `sysp-${offset + max}` : undefined;
+    return json(200, { connections: page, ...(next !== undefined ? { nextPageToken: next } : {}) });
+  }
+
   calendarList(request: WorldRequest): WorldResponse {
     const params = new URLSearchParams(request.query);
     const max = Math.max(1, Number(params.get("maxResults") ?? "250") || 250);
@@ -172,12 +211,12 @@ export class GoogleFake {
   }
 }
 
-/** `register(world)` for Google: returnerer styringsflaten (`setMailbox`, `setCalendar`, `expectOAuth`). */
+/** `register(world)` for Google: returnerer styringsflaten (`setMailbox`, `setCalendar`, `setContacts`, `expectOAuth`). */
 export function registerGoogle(world: FakeWorld): GoogleFake {
   const fake = new GoogleFake();
   const vendor: Vendor = {
     id: "google",
-    hosts: [GOOGLE_OAUTH_HOST, GOOGLE_GMAIL_HOST, GOOGLE_API_HOST],
+    hosts: [GOOGLE_OAUTH_HOST, GOOGLE_GMAIL_HOST, GOOGLE_API_HOST, GOOGLE_PEOPLE_HOST],
     pathPrefixes: [],
     handle(request) {
       if (request.originalHost === GOOGLE_OAUTH_HOST) return request.method === "POST" && request.path === "/token" ? fake.exchange(request) : undefined;
@@ -189,6 +228,7 @@ export function registerGoogle(world: FakeWorld): GoogleFake {
         return id === undefined ? undefined : (GoogleFake.unauthorized(request) ?? fake.gmailGet(request, decodeURIComponent(id)));
       }
       if (request.originalHost === GOOGLE_API_HOST && request.path === CALENDAR_EVENTS_PATH) return GoogleFake.unauthorized(request) ?? fake.calendarList(request);
+      if (request.originalHost === GOOGLE_PEOPLE_HOST && request.path === PEOPLE_CONNECTIONS_PATH) return GoogleFake.unauthorized(request) ?? fake.peopleConnections(request);
       return undefined;
     }
   };
