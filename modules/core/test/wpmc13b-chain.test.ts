@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, copyFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ async function migrateWithout180(admin: import("pg").Pool): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "mc13b-mig-"));
   for (const name of await readdir(MIGRATIONS)) if (!name.startsWith("180_")) await copyFile(join(MIGRATIONS, name), join(dir, name));
   await runMigrations(admin, dir);
+  await rm(dir, { recursive: true, force: true });
   // Drift en eksisterende database kan ha: en operatør har gitt appen ALLE rettigheter på nye tabeller. Migrasjon 180 skal likevel ikke gi runtime mer enn den selv gir.
   await admin.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO jarvis_app");
   await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${LEGACY_TENANT}', 'Gammel', 'person')`);
