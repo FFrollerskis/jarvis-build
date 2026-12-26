@@ -16,7 +16,11 @@ ALTER TABLE devices
   ADD CONSTRAINT devices_approver_fk FOREIGN KEY (tenant_id, approved_by_device_id) REFERENCES devices (tenant_id, device_id),
   ADD CONSTRAINT devices_approver_not_self_ck CHECK (approved_by_device_id IS DISTINCT FROM device_id);
 
-CREATE FUNCTION jarvis_devices_approver_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Låst `search_path` i funksjonens egen header (WP-SHADOW1): `devices` slås aldri opp via en midlertidig tabell.
+CREATE FUNCTION jarvis_devices_approver_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
 BEGIN
   IF NEW.approved_by_device_id IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM devices WHERE tenant_id = NEW.tenant_id AND device_id = NEW.approved_by_device_id AND person_id = NEW.person_id) THEN
