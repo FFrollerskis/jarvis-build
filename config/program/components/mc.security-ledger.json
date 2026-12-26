@@ -27,14 +27,16 @@
       "modules/core/src/audit-chain/index.ts",
       "modules/core/src/audit-chain/mode.ts",
       "modules/core/src/audit-chain/monitor.ts",
+      "modules/core/src/audit-chain/sink-ack.ts",
       "modules/core/src/audit-chain/types.ts",
       "modules/core/src/audit-chain/verify.ts"
     ],
-    "fingerprint": "sha256:8316b438c0fa54ad577a9e8419eab7208fc6e99c67156824f6674709d001539a",
-    "changed_at": "2026-12-26T07:14:25.915Z"
+    "fingerprint": "sha256:f6b7233638c8de1b3e7e55c7ba4fbb692ad79bceeea222eb465d177251ebb62f",
+    "changed_at": "2026-12-26T10:07:31.293Z"
   },
   "code_paths": [
     "apps/api/src/audit-chain-wiring.ts",
+    "apps/api/src/audit-sink-ack-main.ts",
     "modules/core/src/audit-chain"
   ],
   "state_store": {
