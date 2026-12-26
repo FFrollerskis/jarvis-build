@@ -58,16 +58,18 @@ describe("B: typer utledet fra stiene (hevder man «code», fanger stiene det)",
   const cases: Array<[string[], ChangeKind[]]> = [
     [["modules/core/src/db/migrations/280_x.sql"], ["schema", "protected-adjacent"]],
     [["db/schema.sql"], ["schema"]],
-    [["apps/web/Dockerfile"], ["dependency"]],
-    [["apps/web/PACKAGE.JSON"], ["dependency"]],
-    [["apps/web/.env.local"], ["credential"]],
-    [["apps/web/my-secret-helper.ts"], ["credential"]],
-    [["apps/web/nginx.conf"], ["network"]],
+    [["apps/owner-ui/Dockerfile"], ["dependency"]],
+    [["apps/owner-ui/PACKAGE.JSON"], ["dependency"]],
+    [["apps/owner-ui/.env.local"], ["credential"]],
+    [["apps/owner-ui/my-secret-helper.ts"], ["credential"]],
+    [["apps/owner-ui/nginx.conf"], ["network"]],
     [["infra/local/x.yml"], ["network", "protected-adjacent"]],
     [["apps/api/src/server.ts"], ["protected-adjacent"]],
     [["modules/tool-gateway/src/live-transports.ts"], ["protected-adjacent"]],
     [["README.md"], ["protected-adjacent"]],
-    [["apps/web/index.html"], []],
+    [["apps/owner-ui/index.html"], []],
+    // WP-E3PP: `apps/web/device-key.js` er en påkrevd sonde, så naboene i apps/web er beskyttet-nære (strengere gulv, E2; endringer der var alt E2 etter stien).
+    [["apps/web/index.html"], ["protected-adjacent"]],
     // WP-EV0 fix1 (L2): personlighetsfilen (zero-review-allowlisten) avslører typen «personality» uansett hva forslaget hevder.
     [["config/charlie-personality.json"], ["personality"]]
   ];
@@ -77,7 +79,7 @@ describe("B: typer utledet fra stiene (hevder man «code», fanger stiene det)",
   });
 
   it("B2: flere stier gir unionen; tom liste gir ingen; ugyldige stier gir protected-adjacent (aldri tomt)", () => {
-    expect(derivedKindsFromPaths(["apps/web/Dockerfile", "apps/web/nginx.conf"])).toEqual(["dependency", "network"]);
+    expect(derivedKindsFromPaths(["apps/owner-ui/Dockerfile", "apps/owner-ui/nginx.conf"])).toEqual(["dependency", "network"]);
     expect(derivedKindsFromPaths([])).toEqual([]);
     expect(derivedKindsFromPaths(["../x"])).toEqual(["protected-adjacent"]);
   });
@@ -196,7 +198,7 @@ describe("C: validateProposal - klassen er alltid max(sti-klasse, gulv for typen
   });
 
   it("C7: en undervurdert type avsløres av stiene: «code» på en Dockerfile blir E2 med kind_raised_by_paths (ikke avvist - bare hevet)", () => {
-    const v = validateProposal(withPaths(["apps/web/Dockerfile"], { kind: "code", claimed_class: "E1", primary_source_verified: { verified: true, source_ref: "https://example.org/a" } }), constitution);
+    const v = validateProposal(withPaths(["apps/owner-ui/Dockerfile"], { kind: "code", claimed_class: "E1", primary_source_verified: { verified: true, source_ref: "https://example.org/a" } }), constitution);
     expect(v.derived_kinds).toEqual(["dependency"]);
     expect(v.effective_class).toBe("E2");
     expect(v.reasons).toContain("kind_raised_by_paths:code->dependency");
@@ -232,14 +234,14 @@ describe("C: validateProposal - klassen er alltid max(sti-klasse, gulv for typen
 
   it("C11: gulvet for typer utledet fra stiene gjelder UAVHENGIG av stiklassifiseringen (forsvar i dybden: selv om klassifisereren feilaktig sier E1)", () => {
     const lenient = { classify: () => "E1" as const };
-    const dep = validateProposal(withPaths(["apps/web/Dockerfile"], { kind: "code", claimed_class: "E0", primary_source_verified: { verified: true, source_ref: "https://example.org/a" } }), lenient);
+    const dep = validateProposal(withPaths(["apps/owner-ui/Dockerfile"], { kind: "code", claimed_class: "E0", primary_source_verified: { verified: true, source_ref: "https://example.org/a" } }), lenient);
     expect(dep.derived_kinds).toEqual(["dependency"]);
     expect(dep.effective_class).toBe("E2");
     expect(dep.decision).toBe("needs_owner");
     const adjacent = validateProposal(withPaths(["README.md"], { kind: "code", claimed_class: "E0" }), lenient);
     expect(adjacent.derived_kinds).toEqual(["protected-adjacent"]);
     expect(adjacent.effective_class).toBe("E2");
-    const harmless = validateProposal(withPaths(["apps/web/index.html"], { kind: "code", claimed_class: "E0" }), lenient);
+    const harmless = validateProposal(withPaths(["apps/owner-ui/index.html"], { kind: "code", claimed_class: "E0" }), lenient);
     expect(harmless.derived_kinds).toEqual([]);
     expect(harmless.effective_class).toBe("E1");
   });

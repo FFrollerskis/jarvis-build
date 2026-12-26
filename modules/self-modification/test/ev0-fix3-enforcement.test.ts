@@ -21,7 +21,9 @@ type Rule = ConstitutionManifest["protected_paths"][number];
 const ruleCovers = (r: Rule, probe: string): boolean => {
   const key = protectionKey(probe);
   const v = protectionKey(r.value);
-  return r.kind === "prefix" ? key.startsWith(v) : r.kind === "exact" ? key === v : r.kind === "suffix" ? key.endsWith(v) : key === v || key.endsWith(`/${v}`);
+  // Som `matchesRule` i constitution.ts: en katalog-prefiks dekker også katalogen SELV (WP-E3PP: enkelte katalogregler er kun dekket av katalogsonden).
+  if (r.kind === "prefix") return key.startsWith(v) || (v.endsWith("/") && key === v.slice(0, -1));
+  return r.kind === "exact" ? key === v : r.kind === "suffix" ? key.endsWith(v) : key === v || key.endsWith(`/${v}`);
 };
 const byPatterns = (p: string): boolean => FORBIDDEN_PATH_PATTERNS.some((rx) => rx.test(protectionKey(p)));
 const byManifest = (p: string): boolean => manifest().protected_paths.some((r) => ruleCovers(r, p));
@@ -159,9 +161,8 @@ describe("D: DEFERRED (bevisst E2, fix3): filer som ligner håndheving men ikke 
     // `device-enrollment-service.ts` og `device-service.ts` sto her som DEFERRED, men ble E3 i fix5 (uavhengig review av fix4, F-1: nøkkelmateriale og enhetsbevis): se `ev0-fix5-enforcement.test.ts` A.
     "modules/core/src/services/session-service.ts",
     // familie-/kontekst-tillatelser: datamodell for tillatelser, ikke policy gateway
-    "modules/context/src/family/permissions.ts",
-    // visning/verktøy: leser og viser, håndhever ingenting (selve oppstartssjekken `ev0-boot.ts` er E3)
-    "ops/evolution/project-status-block.ts"
+    "modules/context/src/family/permissions.ts"
+    // `ops/evolution/project-status-block.ts` sto her, men hele `ops/evolution/` ble E3 i WP-E3PP (avhengighetsporten og statusblokken i samme tre): se `ev0-e3pp-enforcement.test.ts` A.
   ];
   /** Finnes ikke i repoet i dag (og er derfor ikke E3-sonder): GitHub leser `.github/CODEOWNERS` først (E3 ved aktivering), deretter roten og `docs/`. */
   const NOT_PRESENT_TODAY = ["CODEOWNERS", "docs/CODEOWNERS"];

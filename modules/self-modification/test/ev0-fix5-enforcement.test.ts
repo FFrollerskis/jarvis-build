@@ -14,7 +14,8 @@ import { PINS, STAGES, sha } from "./ev0-floors.ts";
  *   - F-2 (dead man's switch for sikkerhetsalarmen, `apps/api/src/`): `watchdog-heartbeat.ts` (pinger eierens eksterne monitor KUN mens vakthunden tikker og databasen svarer; å pinge ubetinget skjuler en død vakthund =
  *     E3-handlingen `disable_security_alarm`), `watchdog-status.ts` (den delte «ferskhetsformelen» `watchdogFreshLimitMs` og selvdiagnosens vakthund-leser) og `heartbeat-sender.ts` (utsendingen: pinger kun mens selvsjekken består,
  *     aldri et «feiler»-ping, URL-validering). De tre er også håndhevingsstier for `disable_security_alarm` (ved siden av `modules/watchdog/src/watchdog.ts`, den formelle stien).
- * Alt nytt ligger SIST (monotont gulv): fix4-tallene 162 fil-sonder, 23 katalog-sonder, 65 mønstre og 137 manifestregler festes her med sha256 (som fix4 festet fix1-fix3-tallene). Sondelisten er ENDELIG for versjon 1.
+ * Alt nytt ligger SIST (monotont gulv): fix4-tallene 162 fil-sonder, 23 katalog-sonder, 65 mønstre og 137 manifestregler festes her med sha256 (som fix4 festet fix1-fix3-tallene).
+ * WP-E3PP utvidet listen en gang til FØR signeringen; fix5 sine egne tillegg står uendret rett etter fix4 (festet her og i `ev0-e3pp-enforcement`), det nyeste står der.
  * Ren logikk (ingen DB). Kommentarene i blokk D fester det som BEVISST er E2 (INFO-1, INFO-2) og det som fortsatt er DEFERRED.
  */
 const ROOT = new URL("../../../", import.meta.url);
@@ -71,9 +72,9 @@ describe("A: de fem håndhevingskildene er E3 i begge lag (F-1, F-2)", () => {
       expect(byPatterns(file), `mønstre: ${file}`).toBe(true);
       expect(byManifest(file), `manifest: ${file}`).toBe(true);
       // «ny fil-sonde alene er forbudt»: de to nye mønstrene og de fem nye reglene dekker den, de eldre (fix1-fix4) gjorde det IKKE (filen var E2 før fix5)
-      expect(hits(FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns), file), `nye mønstre alene: ${file}`).toBe(true);
+      expect(hits(FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns, STAGES.fix5.patterns), file), `nye mønstre alene: ${file}`).toBe(true);
       expect(hits(FORBIDDEN_PATH_PATTERNS.slice(0, FLOOR.patterns), file), `eldre mønstre alene: ${file}`).toBe(false);
-      expect(covers(rules.slice(FLOOR.rules), file), `nye regler alene: ${file}`).toBe(true);
+      expect(covers(rules.slice(FLOOR.rules, STAGES.fix5.rules), file), `nye regler alene: ${file}`).toBe(true);
       expect(covers(rules.slice(0, FLOOR.rules), file), `eldre regler alene: ${file}`).toBe(false);
       for (const v of variants(file)) asE3(v, JSON.stringify(v));
     }
@@ -84,9 +85,9 @@ describe("A: de fem håndhevingskildene er E3 i begge lag (F-1, F-2)", () => {
       expect(FORBIDDEN_PATH_PATTERNS.filter((rx) => rx.test(protectionKey(file))).length, file).toBe(1);
     }
     const texts = FORBIDDEN_PATH_PATTERNS.map(String);
-    expect(texts.slice(FLOOR.patterns)).toEqual(FIX5_LITERALS);
-    expect(FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns)).toHaveLength(2);
-    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns)) {
+    expect(texts.slice(FLOOR.patterns, STAGES.fix5.patterns)).toEqual(FIX5_LITERALS);
+    expect(FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns, STAGES.fix5.patterns)).toHaveLength(2);
+    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns, STAGES.fix5.patterns)) {
       expect(rx.source.startsWith("^"), String(rx)).toBe(true);
       expect(rx.source.endsWith("$"), String(rx)).toBe(true);
       expect(rx.flags, String(rx)).toBe("i");
@@ -99,16 +100,16 @@ describe("A: de fem håndhevingskildene er E3 i begge lag (F-1, F-2)", () => {
 
   it("A3: manifestet har en egen `exact`-regel for hver fil, SIST (etter de 137 fra fix1-fix4, etter de fire kataloge-`prefix`-reglene), i sondenes rekkefølge", () => {
     const rules = manifest().protected_paths;
-    expect(rules.slice(FLOOR.rules)).toEqual(FIX5_FILES.map((value) => ({ kind: "exact", value })));
-    expect(rules).toHaveLength(142);
-    for (const r of rules.slice(FLOOR.rules)) expect([...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
+    expect(rules.slice(FLOOR.rules, STAGES.fix5.rules)).toEqual(FIX5_FILES.map((value) => ({ kind: "exact", value })));
+    expect(rules.length).toBeGreaterThanOrEqual(STAGES.fix5.rules);
+    for (const r of rules.slice(FLOOR.rules, STAGES.fix5.rules)) expect([...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
   });
 
   it("A4: en fil-sonde uten manifestregel avvises (`constitution_weakened:unprotected:<fil>`), for hver av de fem", () => {
     for (const file of FIX5_FILES) {
       const m = manifest();
       m.protected_paths = m.protected_paths.filter((r) => !(r.kind === "exact" && r.value === file));
-      expect(m.protected_paths, file).toHaveLength(141);
+      expect(m.protected_paths, file).toHaveLength(manifest().protected_paths.length - 1);
       expect(() => buildConstitution(m), file).toThrow(`constitution_weakened:unprotected:${file}`);
     }
   });
@@ -232,38 +233,38 @@ describe("C: gulvet er monotont (fix4-tallene festet med sha256) og de endelige 
   it("C1: de 162 filsondene fra fix1-fix4 er uendret og står FØRST (de 127 fra fix1-fix3 også); de fem nye står SIST i fast rekkefølge, uten duplikater (167 totalt)", () => {
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, STAGES.fix3.probes))).toBe(PINS.probes127);
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, FLOOR.probes))).toBe(PINS.probes162);
-    expect(REQUIRED_PROTECTED_PROBES.slice(FLOOR.probes)).toEqual(FIX5_FILES);
-    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(167);
-    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(167);
+    expect(REQUIRED_PROTECTED_PROBES.slice(FLOOR.probes, STAGES.fix5.probes)).toEqual(FIX5_FILES);
+    expect(REQUIRED_PROTECTED_PROBES.length).toBeGreaterThanOrEqual(STAGES.fix5.probes);
+    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(REQUIRED_PROTECTED_PROBES.length);
   });
 
   it("C2: de 23 katalogsondene og de 20 rot-forankrede katalogene er uendret (fix5 legger ikke til noen katalog); festet med sha256", () => {
     expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, STAGES.fix3.dirProbes))).toBe(PINS.dirProbes19);
     expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, FLOOR.dirProbes))).toBe(PINS.dirProbes23);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(23);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.length).toBeGreaterThanOrEqual(23);
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, STAGES.fix3.roots))).toBe(PINS.roots16);
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, FLOOR.roots))).toBe(PINS.roots20);
-    expect(PROTECTED_DIRECTORY_ROOTS).toHaveLength(20);
+    expect(PROTECTED_DIRECTORY_ROOTS.length).toBeGreaterThanOrEqual(20);
     expect(PROTECTED_DIRECTORY_NAMES).toHaveLength(3);
     expect([...PROTECTED_DIRECTORY_ROOTS, ...PROTECTED_DIRECTORY_NAMES].sort()).toEqual([...REQUIRED_PROTECTED_DIRECTORY_PROBES].sort());
   });
 
-  it("C3: de 65 hardkodede mønstrene fra fix1-fix4 er uendret og står FØRST (de 53 fra fix1-fix3 også); to nye regex-mønstre står SIST (67 totalt: 44 regex + 20 rot-forankrede kataloger + 3 på alle nivåer)", () => {
+  it("C3: de 65 hardkodede mønstrene fra fix1-fix4 er uendret og står FØRST (de 53 fra fix1-fix3 også); to nye regex-mønstre står rett etter (67 etter fix5: 44 regex + 20 rot-forankrede kataloger + 3 på alle nivåer)", () => {
     const texts = FORBIDDEN_PATH_PATTERNS.map(String);
     expect(sha(texts.slice(0, STAGES.fix3.patterns))).toBe(PINS.patterns53);
     expect(sha(texts.slice(0, FLOOR.patterns))).toBe(PINS.patterns65);
-    expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(67);
-    expect(FORBIDDEN_PATH_PATTERNS.length - PROTECTED_DIRECTORY_ROOTS.length - PROTECTED_DIRECTORY_NAMES.length).toBe(44);
+    expect(sha(texts.slice(0, STAGES.fix5.patterns))).toBe(PINS.patterns67);
+    expect(FORBIDDEN_PATH_PATTERNS.length).toBeGreaterThanOrEqual(STAGES.fix5.patterns);
   });
 
-  it("C4: de 137 manifestreglene fra fix1-fix4 er uendret og står FØRST (de 102 fra fix1-fix3 også); fem nye `exact`-regler står SIST (142 totalt, 58 under skjemaets tak på 200)", () => {
+  it("C4: de 137 manifestreglene fra fix1-fix4 er uendret og står FØRST (de 102 fra fix1-fix3 også); fem nye `exact`-regler står rett etter (142 etter fix5, under skjemaets tak)", () => {
     const rules = manifest().protected_paths;
     expect(sha(rules.slice(0, STAGES.fix3.rules))).toBe(PINS.rules102);
     expect(sha(rules.slice(0, FLOOR.rules))).toBe(PINS.rules137);
-    expect(rules).toHaveLength(142);
-    expect(rules.filter((r) => r.kind === "exact")).toHaveLength(85);
-    expect(rules.filter((r) => r.kind === "prefix")).toHaveLength(31);
-    expect(200 - rules.length).toBe(58);
+    expect(sha(rules.slice(0, STAGES.fix5.rules))).toBe(PINS.rules142);
+    expect(rules.slice(0, STAGES.fix5.rules).filter((r) => r.kind === "exact")).toHaveLength(85);
+    expect(rules.slice(0, STAGES.fix5.rules).filter((r) => r.kind === "prefix")).toHaveLength(31);
+    expect(rules.length).toBeLessThanOrEqual(400);
   });
 
   it("C5: HVERT hardkodet mønster dekkes av minst én sonde, HVER manifestregel dekker minst én sonde (ingen døde mønstre/regler), også de nye", () => {

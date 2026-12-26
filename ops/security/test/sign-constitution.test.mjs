@@ -339,7 +339,7 @@ describe("A2: speilet i verktøyet er identisk med kjøretiden (lister, stinøkk
     expect(accepted).toBeGreaterThan(20);
   });
 
-  it("A7: differensial - regelformer: ugyldig type, ekstra/manglende felt, tom/for lang verdi, 0 og 201 regler, ikke-objekt, ikke-liste", () => {
+  it("A7: differensial - regelformer: ugyldig type, ekstra/manglende felt, tom/for lang verdi, 0 og 401 regler, ikke-objekt, ikke-liste", () => {
     const longValue = "x".repeat(201);
     const cases = {
       ugyldig_type: (m) => { m.protected_paths.push({ kind: "regex", value: ".*" }); },
@@ -359,9 +359,14 @@ describe("A2: speilet i verktøyet er identisk med kjøretiden (lister, stinøkk
       tall_som_verdi: (m) => { m.protected_paths.push({ kind: "exact", value: 5 }); }
     };
     for (const [name, mutate] of Object.entries(cases)) parity(ready(mutate), name);
-    parity(ready((m) => { m.protected_paths = Array.from({ length: 200 }, (_, i) => ({ kind: "exact", value: `f${i}` })); }), "200 regler uten dekning");
-    parity(ready((m) => { const extra = Array.from({ length: 200 - m.protected_paths.length }, (_, i) => ({ kind: "exact", value: `g${i}` })); m.protected_paths.push(...extra); }), "nøyaktig 200 regler");
-    parity(ready((m) => { const extra = Array.from({ length: 201 - m.protected_paths.length }, (_, i) => ({ kind: "exact", value: `g${i}` })); m.protected_paths.push(...extra); }), "201 regler");
+    const padded = (n) => ready((m) => { const extra = Array.from({ length: n - m.protected_paths.length }, (_, i) => ({ kind: "exact", value: `g${i}` })); m.protected_paths.push(...extra); });
+    parity(ready((m) => { m.protected_paths = Array.from({ length: 400 }, (_, i) => ({ kind: "exact", value: `f${i}` })); }), "400 regler uten dekning");
+    parity(padded(400), "nøyaktig 400 regler");
+    parity(padded(401), "401 regler");
+    expect(repoManifest().protected_paths.length, "dagens liste har plass under taket").toBeLessThan(400);
+    expect(padded(400).protected_paths).toHaveLength(400);
+    expect(validateForSigning(padded(400)), "400 er lov").not.toContain("protected_paths_invalid");
+    expect(validateForSigning(padded(401)), "401 er over taket").toContain("protected_paths_invalid");
     expect(validateForSigning(ready(cases.tom_liste))).toContain("protected_paths_invalid");
     expect(validateForSigning(ready(cases.ugyldig_type))).toContain(`protected_path_rule_invalid:${repoManifest().protected_paths.length}`);
   });
@@ -402,6 +407,13 @@ describe("A2: speilet i verktøyet er identisk med kjøretiden (lister, stinøkk
     parity(ready((m) => { m.e1_allowlist = [personality]; m.protected_paths.push({ kind: "prefix", value: "config/" }); }), "allowlist-filen beskyttet (prefiks)");
     expect(validateForSigning(ready((m) => { m.e1_allowlist = ["apps/api/src/main.ts"]; }))).toEqual(["e1_not_in_hardcoded_allowlist:apps/api/src/main.ts"]);
     expect(validateForSigning(ready((m) => { m.protected_paths.push({ kind: "exact", value: "config/charlie-personality.json" }); }))).toEqual(["e1_path_is_protected:config/charlie-personality.json"]);
+    // E1-beskyttelsen sjekkes helt opp til regeltaket: en stor liste må ikke gjøre at kontrollen stille hoppes over.
+    const fullList = ready((m) => {
+      const extra = Array.from({ length: 399 - m.protected_paths.length }, (_, i) => ({ kind: "exact", value: `g${i}` }));
+      m.protected_paths.push(...extra, { kind: "exact", value: personality });
+    });
+    expect(fullList.protected_paths).toHaveLength(400);
+    expect(validateForSigning(fullList)).toEqual(["e1_path_is_protected:config/charlie-personality.json"]);
   });
 
   it("A10: differensial - issued_at: ekte kalenderdato (skuddår), time 0-23, minutt/sekund 0-59, UTC `Z`; verktøyet er identisk med skjemaets `datetime()` for ALLE år og månedsgrenser", () => {

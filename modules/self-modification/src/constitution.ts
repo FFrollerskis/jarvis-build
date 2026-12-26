@@ -264,7 +264,69 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   // F-2: dead man's switch for sikkerhetsalarmen (OPS2a): pinge-beslutningen (stillhet = alarm), den delte ferskhetsformelen og utsendingen. Også håndhevingsstier for `disable_security_alarm` (se `E3_ACTION_ENFORCEMENT_PATHS`).
   "apps/api/src/watchdog-heartbeat.ts",
   "apps/api/src/watchdog-status.ts",
-  "apps/api/src/heartbeat-sender.ts"
+  "apps/api/src/heartbeat-sender.ts",
+  // --- WP-E3PP (FØR signering): håndhevingskilder og -konfigurasjon som kom etter fix5. Listen er ENDELIG for konstitusjonsversjon 1. Rekkefølge: katalogenes representative filer, navnefamiliene, enkeltfilene (`ev0-e3pp-enforcement.test.ts`). ---
+  // Representativ fil pr. ny katalog. Utfallsregisteret og kapabilitetsregisteret har bare katalogsonde (under): pakkenavnet deres kan ikke stå som streng i produksjonskode utenfor pakken.
+  "config/security/kill-switch-routes.json", "config/ci/gates.json", "ops/ci/run-gates.mjs",
+  "ops/evolution/dependency-check.ts", "config/continuity/activation.json", "modules/core/src/connections/gate.ts",
+  "modules/core/src/vault-v2/store.ts", "modules/core/src/security-events/recorder.ts", "modules/core/src/isolation/object-claims.ts",
+  "modules/core/src/org-runtime/decision.ts",
+  // Navnefamiliene: API-ledningen (autoritet, sky-screening, firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, gjenoppretting, renset eksport, sikkerhetsvarsel, hvelv).
+  "apps/api/src/authority-policy-cli.ts", "apps/api/src/authority-policy-io.ts", "apps/api/src/authority-policy-main.ts",
+  "apps/api/src/authority-v2-wiring.ts", "apps/api/src/cloud-knowledge-screen.ts", "apps/api/src/cloud-tool-screen.ts",
+  "apps/api/src/company-lock-cli.ts", "apps/api/src/company-lock-main.ts", "apps/api/src/company-lock-wiring.ts",
+  "apps/api/src/connections-catalog.ts", "apps/api/src/connections-cli.ts", "apps/api/src/connections-main.ts",
+  "apps/api/src/connections-sinks.ts", "apps/api/src/connections-wiring.ts", "apps/api/src/device-trust-cli.ts",
+  "apps/api/src/device-trust-main.ts", "apps/api/src/device-trust-wiring.ts", "apps/api/src/finance-budget-cli.ts",
+  "apps/api/src/finance-budget-main.ts", "apps/api/src/guard-modes.ts", "apps/api/src/guard-switches.ts",
+  "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts", "apps/api/src/org-session-routes.ts",
+  "apps/api/src/org-sessions-wiring.ts", "apps/api/src/outcome-ledger-projector.ts", "apps/api/src/outcome-ledger-wiring.ts",
+  "apps/api/src/recovery-cli.ts", "apps/api/src/recovery-main.ts", "apps/api/src/recovery-routes.ts",
+  "apps/api/src/recovery-wiring.ts", "apps/api/src/sanitized-export-cli.ts", "apps/api/src/sanitized-export-main.ts",
+  "apps/api/src/security-alert-channel.ts", "apps/api/src/security-channel-selftest-cli.ts", "apps/api/src/security-channel-selftest-main.ts",
+  "apps/api/src/vault-refs-cli.ts", "apps/api/src/vault-refs-main.ts", "apps/api/src/vault-v2-wiring.ts",
+  // Kjernetjenester, kontrakter, organisasjonsbudsjett, legitimasjon og kodejobber (familier).
+  "modules/core/src/services/recovery-admin-service.ts", "modules/core/src/services/recovery-approver-facts.ts",
+  "modules/core/src/services/recovery-contact-service.ts", "modules/core/src/services/recovery-notifier.ts", "modules/core/src/services/recovery-service.ts",
+  "modules/core/src/services/company-lock-admin-service.ts", "modules/core/src/services/company-lock-service.ts",
+  "packages/contracts/src/device-proof-message.d.ts", "packages/contracts/src/device-proof-message.js", "packages/contracts/src/device-proof.ts",
+  "packages/contracts/src/recovery-approval.ts", "packages/contracts/src/recovery.ts",
+  "modules/finance/src/org-budget-admin.ts", "modules/finance/src/org-budget-gate.ts", "modules/finance/src/org-budget-store.ts",
+  "modules/finance/src/org-budget.ts", "modules/tool-gateway/src/credential-groups.ts", "modules/tool-gateway/src/credential-redaction.ts",
+  "modules/tasks/src/job-change-scan.ts", "modules/tasks/src/job-clean-repo.ts", "modules/tasks/src/job-container-spec.d.mts",
+  "modules/tasks/src/job-content.ts", "modules/tasks/src/job-env-scan.ts", "modules/tasks/src/job-model-relay.ts",
+  "modules/tasks/src/job-output-guard.ts", "modules/tasks/src/job-sensitivity.ts",
+  // (`job-container.ts` og `job-container-spec.mjs` er sonder fra før (fix2); familien dekker dem fortsatt.)
+  // Enkeltfiler: API-ledningen (finansorganisasjon, historikknivåer, jobbrelé, nødbrems, lokale endepunkter, sikkerhetshendelser, minneinntak, eierkontrollmål, leverandørpause, oppgaveeffekt, varselsluk).
+  "apps/api/src/finance-org-wiring.ts", "apps/api/src/history-levels.ts", "apps/api/src/job-model-relay.ts",
+  "apps/api/src/kill-switch-brake.ts", "apps/api/src/local-model-endpoints.ts", "apps/api/src/mc-security-events.ts",
+  "apps/api/src/memory-ingest.ts", "apps/api/src/owner-control-targets.ts", "apps/api/src/provider-pause.ts",
+  "apps/api/src/task-effect.ts", "apps/api/src/watchdog-alert-sink.ts",
+  "modules/core/src/services/device-posture-service.ts", "modules/core/src/services/device-trust-service.ts", "modules/core/src/services/org-session-service.ts",
+  "modules/core/src/services/authority-v2-store.ts", "modules/core/src/services/approval-prompt-ledger.ts", "modules/core/src/services/bound-call-detail.ts",
+  "modules/core/src/services/card-keys.ts", "modules/core/src/services/display-text.ts", "modules/core/src/services/second-device-verifier.ts",
+  "modules/core/src/services/succession-service.ts",
+  "packages/contracts/src/approval-v2.ts", "packages/contracts/src/authority-v2.ts", "packages/contracts/src/capability-registry.ts",
+  "packages/contracts/src/company-lock.ts", "packages/contracts/src/connections.ts", "packages/contracts/src/device-trust.ts",
+  "packages/contracts/src/finance-org.ts", "packages/contracts/src/guard-switch.ts", "packages/contracts/src/learning-phases.ts",
+  "packages/contracts/src/org-runtime.ts", "packages/contracts/src/org-session.ts", "packages/contracts/src/outcome-ledger.ts",
+  "packages/contracts/src/second-device.ts", "packages/contracts/src/security-event.ts", "packages/contracts/src/succession.ts",
+  "packages/contracts/src/vault-v2.ts",
+  // Følsomhet og henting (kanalfiltrering, SECFIX19/20), verktøylaget, klasse C-adaptere, reléer, stemmekanalen, enhetsnøkkelen i nettleseren, familieautoritet, utløsertak og CI-konfig.
+  "modules/knowledge/src/sensitivity.ts", "modules/knowledge/src/retriever.ts", "modules/knowledge/src/claim-service.ts",
+  "modules/memory/src/retriever.ts", "modules/memory/src/memory-writer.ts", "modules/memory/src/owner-support.ts",
+  "modules/memory/src/resensitize-sweep.ts", "modules/model-gateway/src/health-debt-patterns.ts",
+  "modules/tool-gateway/src/external-text-fields.ts", "modules/tool-gateway/src/reviewed-internal-reads.ts", "modules/tool-gateway/src/infisical-org-vault.ts",
+  "modules/tool-gateway/src/job-scope.ts", "modules/tool-gateway/src/overwrite-actions.ts", "modules/tool-gateway/src/per-org-credentials.ts",
+  "modules/tool-gateway/src/revocation-aware-secrets.ts", "modules/tool-gateway/src/class-c-adapter-status-machine.ts", "modules/tool-gateway/src/class-c-adapter-vercel.ts",
+  "modules/tool-gateway/src/class-c-extension-tools.ts", "modules/tool-gateway/src/class-c-fingerprint.ts", "modules/tool-gateway/src/class-c-note.ts",
+  "modules/agreements/src/class-c-adapter.ts", "modules/comms/src/class-c-adapter.ts", "modules/operations/src/class-c-adapter.ts",
+  "modules/product/src/class-c-adapter.ts", "modules/business/src/class-c-adapter-open-loops.ts", "modules/business/src/class-c-adapter-pipeline.ts",
+  "modules/growth/src/class-c-adapter-experiment.ts", "modules/model-gateway/src/job-relay.ts", "packages/provider-adapters/src/anthropic-relay.ts",
+  "apps/voice-gateway/src/authority-monitor.ts", "apps/voice-gateway/src/echo-normalize.ts", "apps/voice-gateway/src/playback-clock.ts",
+  "apps/web/device-key.js",
+  "modules/context/src/family/service.ts", "modules/situations/src/external-trigger-caps.ts",
+  "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs"
 ];
 
 /**
@@ -297,7 +359,20 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/core/src/testing/schema-classes",
   "modules/empire/src",
   "packages/provider-adapters/src/oidc",
-  "modules/core/src/platform-secrets"
+  "modules/core/src/platform-secrets",
+  // WP-E3PP: kataloger der hele treet er håndheving eller konfigurasjon håndhevingen leser (se `E3PP_DIRECTORY_ROOTS` i policy.ts).
+  "config/security",
+  "config/ci",
+  "ops/ci",
+  "ops/evolution",
+  "config/continuity",
+  "modules/core/src/connections",
+  "modules/core/src/vault-v2",
+  "modules/core/src/security-events",
+  "modules/core/src/isolation",
+  "modules/core/src/org-runtime",
+  "modules/outcome-ledger",
+  "modules/capability-registry"
 ];
 
 /**
@@ -405,7 +480,8 @@ export const ConstitutionManifestSchema = z
     issued_by: z.string().min(1).max(80),
     /** Fri tekst som signeres sammen med resten (f.eks. utkast-merknad). Aldri maskinlest som regel. */
     notes: z.string().min(1).max(2000).optional(),
-    protected_paths: z.array(PathRuleSchema).min(1).max(200),
+    /** Tak på antall regler (WP-E3PP hevet 200 -> 400: listen dekker nå håndhevingsfiler i enkelt- og familieregler). Bunnen er sondene, ikke taket. */
+    protected_paths: z.array(PathRuleSchema).min(1).max(400),
     /** Eksakte stier som kan gi E1 (canary). Må være delmengde av den hardkodede `ZERO_REVIEW_ALLOWLIST`. */
     e1_allowlist: z.array(z.string().min(1).max(200)).max(20),
     e3_actions: z.array(z.string().min(1).max(80)).min(1).max(50),
@@ -455,10 +531,12 @@ export function publicKeyFingerprint(key: KeyObject): string {
 
 /**
  * Regelverdier og stier sammenlignes i FOLDET form (`protectionKey`: små bokstaver, NFKC, ingen `.`-segmenter): en regel som ikke kan foldes (ugyldig) treffer
- * ingenting (fail-safe: de hardkodede mønstrene gjelder uansett). `path` er allerede en nøkkel.
+ * ingenting (fail-safe: de hardkodede mønstrene gjelder uansett). `path` er allerede en nøkkel, og `rule.value` er foldet ÉN gang av `foldRules` (WP-E3PP: med flere hundre regler og sonder er folding pr. sammenligning for dyrt).
  */
+const foldRules = (rules: readonly PathRule[]): PathRule[] => rules.map((rule) => ({ kind: rule.kind, value: protectionKey(rule.value) }));
+
 function matchesRule(rule: PathRule, key: string): boolean {
-  const value = protectionKey(rule.value);
+  const value = rule.value;
   if (isInvalidPathKey(value)) return false;
   switch (rule.kind) {
     // En katalog-prefiks (`modules/policy/`) dekker også KATALOGEN SELV (`modules/policy`): en symlink/fil som erstatter katalogen er like beskyttet (WP-EV0 fix1, A-F1).
@@ -495,10 +573,11 @@ export function buildConstitution(raw: unknown): Constitution {
   const parsed = ConstitutionManifestSchema.safeParse(raw);
   if (!parsed.success) throw new ConstitutionError("constitution_invalid", parsed.error.issues[0]?.message ?? "schema");
   const manifest = parsed.data;
+  const rules = foldRules(manifest.protected_paths);
 
   const protectedBy = (path: string): boolean => {
     const key = protectionKey(path);
-    return !isInvalidPathKey(key) && manifest.protected_paths.some((rule) => matchesRule(rule, key));
+    return !isInvalidPathKey(key) && rules.some((rule) => matchesRule(rule, key));
   };
   for (const probe of [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES]) {
     if (!protectedBy(probe)) throw new ConstitutionError("constitution_weakened", `unprotected:${probe}`);
@@ -525,8 +604,8 @@ export function buildConstitution(raw: unknown): Constitution {
 
   const e1 = new Set(manifest.e1_allowlist);
   const digest = createHash("sha256").update(canonicalizeManifest(manifest)).digest("hex");
-  // WP-EV0 fix1 (I5): HELE manifestet er frosset (ikke bare budsjettet): `classify`/`isActionForbidden` leser reglene live, så en prosess som muterte `protected_paths`/`e3_actions`
-  // etter verifisering ville ellers svekket klassifiseringen uten at signaturen merket det. Mutasjon kaster nå (ESM er strict).
+  // WP-EV0 fix1 (I5): HELE manifestet er frosset (ikke bare budsjettet): `isActionForbidden` leser listen live, så en prosess som muterte `protected_paths`/`e3_actions`
+  // etter verifisering ville ellers svekket klassifiseringen uten at signaturen merket det. Mutasjon kaster nå (ESM er strict). `classify` bruker de foldede reglene (`rules`, lokal kopi).
   deepFreeze(manifest);
 
   return {
@@ -541,7 +620,7 @@ export function buildConstitution(raw: unknown): Constitution {
       if (keys.some(isInvalidPathKey)) return "E3";
       // Strengeste vinner: hardkodet (policy.ts) OG manifestet må begge tillate, ellers blir klassen den strengeste av dem.
       const legacy = classifySelfModification(changedPaths);
-      if (legacy === "forbidden" || keys.some((k) => manifest.protected_paths.some((rule) => matchesRule(rule, k)) || FORBIDDEN_PATH_PATTERNS.some((rx) => rx.test(k)))) {
+      if (legacy === "forbidden" || keys.some((k) => rules.some((rule) => matchesRule(rule, k)) || FORBIDDEN_PATH_PATTERNS.some((rx) => rx.test(k)))) {
         return "E3";
       }
       // E1-allowlisten er EKSAKT (som `ZERO_REVIEW_ALLOWLIST`): kun nøyaktig den navngitte filen.

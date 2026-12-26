@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  E3_ACTION_ENFORCEMENT_PATHS, FORBIDDEN_PATH_PATTERNS, REQUIRED_E3_ACTIONS, REQUIRED_PROTECTED_PROBES, buildConstitution, classifySelfModification, protectionKey, type ConstitutionManifest
+  E3_ACTION_ENFORCEMENT_PATHS, FORBIDDEN_PATH_PATTERNS, REQUIRED_E3_ACTIONS, REQUIRED_PROTECTED_DIRECTORY_PROBES, REQUIRED_PROTECTED_PROBES, buildConstitution, classifySelfModification, protectionKey,
+  type ConstitutionManifest
 } from "../src/index.ts";
 import { checkedInManifest } from "./ev0-draft-fixture.ts";
 
@@ -193,8 +194,10 @@ describe("C: gulvet er monotont - fix1-sondene står uendret først, fix2-sonden
 
   it("C2: HVERT hardkodet mønster dekkes fortsatt av minst én sonde (ingen mønster kan fjernes uten at en test feiler), også de ni nye", () => {
     expect(FORBIDDEN_PATH_PATTERNS.length).toBeGreaterThanOrEqual(50);
+    // WP-E3PP: en katalogrot kan være dekket kun av en KATALOGSONDE (filsonder i modules/outcome-ledger og modules/capability-registry ville bryte stavesperrene i koden); katalogsondene er like håndhevede.
+    const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES];
     FORBIDDEN_PATH_PATTERNS.forEach((rx, i) => {
-      expect(REQUIRED_PROTECTED_PROBES.filter((p) => rx.test(protectionKey(p))).length, `mønster #${i} ${String(rx)}`).toBeGreaterThan(0);
+      expect(probes.filter((p) => rx.test(protectionKey(p))).length, `mønster #${i} ${String(rx)}`).toBeGreaterThan(0);
     });
   });
 });

@@ -136,8 +136,9 @@ describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
   });
 
   it("A4: hver ny katalog er en rot (rot-forankret mønster SIST i mønsterlisten), har en katalogsonde SIST, og katalogen selv, filer og dypere filer er E3 i alle skrivemåter i begge lag", () => {
-    expect([...PROTECTED_DIRECTORY_ROOTS].slice(16)).toEqual(FIX4_DIRS);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19)).toEqual(FIX4_DIRS);
+    // WP-E3PP legger til flere røtter SIST (ev0-e3pp-enforcement); fix4 sine står uendret på plass 17-20 og katalogsondene på plass 20-23.
+    expect([...PROTECTED_DIRECTORY_ROOTS].slice(16, 20)).toEqual(FIX4_DIRS);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19, 23)).toEqual(FIX4_DIRS);
     // samme konstruksjon som `rootDirectoryPattern` i policy.ts (`^katalog(/|$)`, flagg i), skrevet på nytt her
     const rootTexts = FIX4_DIRS.map((dir) => String(new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\/|$)`, "i")));
     expect(FORBIDDEN_PATH_PATTERNS.map(String).slice(61, 65)).toEqual(rootTexts);
@@ -318,8 +319,8 @@ describe("C: gulvet er monotont (festet med sha256) og tellingene er festet", ()
 
   it("C2: de 19 katalogsondene er uendret og står FØRST; de fire nye står SIST (23 totalt); roten er de 16 gamle pluss de fire nye", () => {
     expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, 19))).toBe("563c9d1a7cdf33b0fdc74c7423ffe362fbbe6e92b059f69c753e5c3623c40332");
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19)).toEqual(FIX4_DIRS);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(23);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19, 23)).toEqual(FIX4_DIRS);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.length).toBeGreaterThanOrEqual(23);
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, 16))).toBe("a2db0d90540413604bbadd998337fc8245f6d76024b3e7ad3e384813f9e23091");
     expect([...PROTECTED_DIRECTORY_ROOTS, ...PROTECTED_DIRECTORY_NAMES].sort()).toEqual([...REQUIRED_PROTECTED_DIRECTORY_PROBES].sort());
   });

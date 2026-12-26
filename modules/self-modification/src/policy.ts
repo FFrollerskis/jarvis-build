@@ -38,8 +38,21 @@ const FIX1_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
  */
 const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets"]);
 
-/** Alle rot-forankrede beskyttede kataloger: fix1 først, fix4 sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
-export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS]);
+/**
+ * WP-E3PP (FØR eierens signering): kataloger der HELE treet er håndheving eller konfigurasjon håndhevingen leser, og som kom med `main` etter fix-runde 5 (eller ble vurdert på nytt). En NY fil her er E3 uten ny sonde.
+ *   - `config/security`, `config/ci`, `config/continuity`: registrene, pinnene og aktiveringsfilene som porter og nødbrems leser.
+ *   - `ops/ci`, `ops/evolution`: CI-porten selv og avhengighetsporten/statusblokken den kjører (testene ligger i samme tre).
+ *   - `modules/core/src/{connections,vault-v2,security-events,isolation,org-runtime}`: eksterne koblinger og gate, hemmelighetsreferanser og eksport, sikkerhetshendelser/varsling, leietakerisolasjon og organisasjonens kjøretidsbeslutning.
+ *   - `modules/outcome-ledger`, `modules/capability-registry`: uforanderlig utfallsregister og kapabilitetsregisterets autoritet/risiko (inkludert importgraf- og stolpevaktene deres).
+ */
+const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
+  "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
+  "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
+  "modules/outcome-ledger", "modules/capability-registry"
+]);
+
+/** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
+export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS, ...E3PP_DIRECTORY_ROOTS]);
 
 /** WP-EV0 fix1 (A-F2): kataloger som er beskyttet på ALLE nivåer (git-metadata, Claude-/hook-oppsett): en nestet `.claude/settings.json` styrer også verktøyene. */
 export const PROTECTED_DIRECTORY_NAMES: readonly string[] = Object.freeze([".git", ".claude", ".husky"]);
@@ -155,7 +168,40 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/core\/src\/services\/(device-enrollment-service|device-service)\.ts$/i,
   //   Dead man's switch for sikkerhetsalarmen (F-2): `watchdog-heartbeat` pinger eierens eksterne monitor KUN mens vakthunden tikker og databasen svarer (stillhet = alarm; å pinge ubetinget skjuler en død vakthund = E3-handlingen
   //   `disable_security_alarm`), `watchdog-status` har den DELTE ferskhetsformelen (`watchdogFreshLimitMs`) og selvdiagnosens vakthund-leser, `heartbeat-sender` er utsendingen (kun mens selvsjekken består, aldri et «feiler»-ping, URL-validering).
-  /^apps\/api\/src\/(heartbeat-sender|watchdog-heartbeat|watchdog-status)\.ts$/i
+  /^apps\/api\/src\/(heartbeat-sender|watchdog-heartbeat|watchdog-status)\.ts$/i,
+  // WP-E3PP (FØR signering): håndhevingskilder som kom etter fix5 (autoritet, godkjenning, identitet/enheter/sesjoner, nødbrems/pause, leietakerisolasjon, hemmeligheter, sikkerhetshendelser, CI-porter). Alt står SIST, så de 67 mønstrene
+  // fra fix1-fix5 står uendret FØRST (festet med sha256 i `ev0-e3pp-enforcement.test.ts`). Navnefamiliene (`<mappe>/<prefiks>*`) dekker også NYE filer med samme navneledd; enkeltfilene navngis. Tester, dokumenter og samme navn i en annen mappe treffes ikke.
+  //   API-ledningen: familiene (autoritet, kobling/CLI for firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, gjenoppretting, renset eksport, sikkerhetsvarsel, hvelv) og de navngitte filene
+  //   (nødbrems for ruter og kjøringer, sikkerhetshendelser, lokalitetsvakt, egresstrustede endepunkter, eierkontrollens mål, leverandørpause, historikk- og minnenivåer, jobbreléet, varselsluken).
+  /^apps\/api\/src\/(authority-|cloud-|company-lock-|connections-|device-trust-|finance-budget-|guard-|memory-data|org-session|outcome-ledger-|recovery-|sanitized-export-|security-|vault-)[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  /^apps\/api\/src\/(finance-org-wiring|history-levels|job-model-relay|kill-switch-brake|local-model-endpoints|mc-security-events|memory-ingest|owner-control-targets|provider-pause|task-effect|watchdog-alert-sink)\.ts$/i,
+  //   Kjernetjenestene: gjenoppretting og firmalås (familier), enhetstillit, organisasjonsøkt, autoritetslager, godkjenningskort og andreenhetsverifisering, arverekkefølge.
+  /^modules\/core\/src\/services\/(recovery|company-lock)-[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  /^modules\/core\/src\/services\/(device-posture-service|device-trust-service|org-session-service|authority-v2-store|approval-prompt-ledger|bound-call-detail|card-keys|display-text|second-device-verifier|succession-service)\.ts$/i,
+  //   Kontrakter: enhetsbevis og gjenoppretting (familier) og de navngitte vokabularene og reglene.
+  /^packages\/contracts\/src\/(device-proof|recovery)[a-z0-9-]*(\.d)?\.(ts|mts|mjs|js)$/i,
+  /^packages\/contracts\/src\/(approval-v2|authority-v2|capability-registry|company-lock|connections|device-trust|finance-org|guard-switch|learning-phases|org-runtime|org-session|outcome-ledger|second-device|security-event|succession|vault-v2)\.ts$/i,
+  //   Organisasjonsbudsjettets port og lager.
+  /^modules\/finance\/src\/org-budget[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  //   Verktøylaget: legitimasjon (familie), tekstmerking av eksterne felt, gjennomgåtte lesinger, hvelvkobling, jobbskop, overskrivingsliste og tilbakekallbare hemmeligheter.
+  /^modules\/tool-gateway\/src\/(credential-[a-z0-9-]*\.(ts|mts|mjs|js)|(external-text-fields|reviewed-internal-reads|infisical-org-vault|job-scope|overwrite-actions|per-org-credentials|revocation-aware-secrets)\.ts)$/i,
+  //   Domeneeide klasse C-adaptere med eget navneledd (`class-c-adapter.ts` og tool-gatewayens `class-c-*` er dekket fra før).
+  /^modules\/(business\/src\/class-c-adapter-(open-loops|pipeline)|growth\/src\/class-c-adapter-experiment)\.ts$/i,
+  //   Kodejobbene (familie): containerflagg, renholdt repo, endrings- og miljøskanning, utdatavakt, modellrelé og følsomhetsmerking.
+  /^modules\/tasks\/src\/job-[a-z0-9-]*(\.d)?\.(ts|mts|mjs|js)$/i,
+  //   Følsomhet, kanalfiltrering ved henting og minneskriving (SECFIX19/20), og lagring av påstander.
+  /^modules\/(knowledge\/src\/(sensitivity|retriever|claim-service)|memory\/src\/(retriever|memory-writer|owner-support|resensitize-sweep))\.ts$/i,
+  //   Helse-/gjeldsmønstrene (lokalitet), jobbreléet og modelleverandørens relé.
+  /^(modules\/model-gateway\/src\/(health-debt-patterns|job-relay)|packages\/provider-adapters\/src\/anthropic-relay)\.ts$/i,
+  //   Stemmekanalen (myndighetsvakt: revalidering mens lyd flyter, ekkonormalisering, avspillingsklokke) og nettleserens ikke-eksporterbare enhetsnøkkel.
+  /^apps\/(voice-gateway\/src\/(authority-monitor|echo-normalize|playback-clock)\.ts|web\/device-key\.js)$/i,
+  //   Familieautoritet (samtykke og tilbakekalling) og taket på eksterne utløsere.
+  /^modules\/(context\/src\/family\/service|situations\/src\/external-trigger-caps)\.ts$/i,
+  //   CI-konfig: systemtestenes konfig (alle nivåer) og vurderingen som avgjør om aktiveringsporten består.
+  /(^|\/)vitest\.system\.config\.[cm]?[jt]s$/i,
+  /^ops\/acceptance\/jx-activation\.mjs$/i,
+  // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.
+  ...E3PP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];
 
 /**

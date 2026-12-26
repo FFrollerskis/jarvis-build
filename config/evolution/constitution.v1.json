@@ -591,6 +591,434 @@
     {
       "kind": "exact",
       "value": "apps/api/src/heartbeat-sender.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "config/security/"
+    },
+    {
+      "kind": "prefix",
+      "value": "config/ci/"
+    },
+    {
+      "kind": "prefix",
+      "value": "ops/ci/"
+    },
+    {
+      "kind": "prefix",
+      "value": "ops/evolution/"
+    },
+    {
+      "kind": "prefix",
+      "value": "config/continuity/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/connections/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/vault-v2/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/security-events/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/isolation/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/org-runtime/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/outcome-ledger/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/capability-registry/"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/authority-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/cloud-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/company-lock-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/connections-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/device-trust-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/finance-budget-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/guard-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/memory-data"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/org-session"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/outcome-ledger-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/recovery-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/sanitized-export-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/security-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/vault-"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/services/recovery-"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/services/company-lock-"
+    },
+    {
+      "kind": "prefix",
+      "value": "packages/contracts/src/device-proof"
+    },
+    {
+      "kind": "prefix",
+      "value": "packages/contracts/src/recovery"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/finance/src/org-budget"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/tool-gateway/src/credential-"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/tasks/src/job-"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/finance-org-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/history-levels.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/job-model-relay.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/kill-switch-brake.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/local-model-endpoints.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/mc-security-events.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/memory-ingest.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/owner-control-targets.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/provider-pause.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/task-effect.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/watchdog-alert-sink.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/device-posture-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/device-trust-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/org-session-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/authority-v2-store.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/approval-prompt-ledger.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/bound-call-detail.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/card-keys.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/display-text.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/second-device-verifier.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/succession-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/approval-v2.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/authority-v2.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/capability-registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/company-lock.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/connections.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/device-trust.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/finance-org.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/guard-switch.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/learning-phases.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/org-runtime.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/org-session.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/outcome-ledger.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/second-device.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/security-event.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/succession.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/vault-v2.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/sensitivity.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/retriever.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/claim-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/retriever.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/memory-writer.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/owner-support.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/resensitize-sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/health-debt-patterns.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/external-text-fields.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/reviewed-internal-reads.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/infisical-org-vault.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/job-scope.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/overwrite-actions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/per-org-credentials.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/revocation-aware-secrets.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-adapter-status-machine.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-adapter-vercel.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-extension-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-fingerprint.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-note.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/agreements/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/operations/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/product/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/class-c-adapter-open-loops.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/class-c-adapter-pipeline.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/class-c-adapter-experiment.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/job-relay.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/anthropic-relay.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/authority-monitor.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/echo-normalize.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/playback-clock.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/web/device-key.js"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/context/src/family/service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/external-trigger-caps.ts"
+    },
+    {
+      "kind": "basename",
+      "value": "vitest.system.config.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/jx-activation.mjs"
     }
   ],
   "budget_caps": {

@@ -43,7 +43,8 @@ const NEW_PROTECTED_FILES = [
 const NEAR_MISSES = [
   "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/class-d-pipeline.test.ts", "apps/api/src/step-up-helper.ts",
   "apps/api/src/server.ts", "modules/core/src/services/message-store.ts", "modules/core/src/services/audit-writer.ts.bak", "modules/core/src/db/pool.tsx",
-  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/definitions.ts", "ops/evolution/dependency-check.ts", "ops/acceptance/record-evidence.mjs",
+  // WP-E3PP: hele `ops/evolution/` er nå E3 (selvendringsverktøyene), så den nære bommen er en søskenmappe med samme filnavn.
+  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/definitions.ts", "ops/evolution-x/dependency-check.ts", "ops/acceptance/record-evidence.mjs",
   "docs/runbooks/WPP3_SMALL_FIXES.md", "docs/ARCHITECTURE.md", "docs/SECURITY_MODEL.md.bak", "config/charlie-personality.json.bak", "apps/web/index.html"
 ];
 
@@ -161,8 +162,10 @@ describe("C: invarianter mellom hardkodede mønstre, sonder og signert manifest"
   });
 
   it("C2: HVERT hardkodet mønster dekkes av minst én påkrevd sonde (ingen mønster er en «ukontrollert» regel som kan fjernes uten at en test feiler)", () => {
+    // WP-E3PP: noen kataloger dekkes kun av en KATALOGSONDE (filsonder der ville bryte stavesperrene i koden); de håndheves like strengt.
+    const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES];
     FORBIDDEN_PATH_PATTERNS.forEach((rx, i) => {
-      const hit = REQUIRED_PROTECTED_PROBES.filter((probe) => rx.test(protectionKey(probe)));
+      const hit = probes.filter((probe) => rx.test(protectionKey(probe)));
       expect(hit.length, `mønster #${i} ${String(rx)}`).toBeGreaterThan(0);
     });
   });
