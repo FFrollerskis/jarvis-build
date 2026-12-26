@@ -313,3 +313,5 @@ aa21cac962b74198e5f9594801624d09aafff21d:modules/tool-gateway/test/wpsecfix12-pr
 #  - config/system/flows.json (commit 7c5525f4, linje 43): CO-07-raden lister bare navn og faste verdier for brytere; regelen tok bryteren for svarsveipet, som står rett etter navnet på en
 #    Twilio-innstilling i listen, for en verdi. Historikken omskrives ikke (aldri force push), derfor fingeravtrykk.
 7c5525f48705ad494796d69fede658b303ce7235:config/system/flows.json:generic-api-key:43
+#  - samme treff i d6924a5e (samme rad endret på nytt). Rekkefølgen i listen er endret i neste commit, så linjen ikke slår ut igjen.
+d6924a5ebfab063cb1ba89a188c0b05639690c5d:config/system/flows.json:generic-api-key:43
