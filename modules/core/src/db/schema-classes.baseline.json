@@ -375,6 +375,33 @@
         "audit_events_definer_tenant_ids|P|SELECT|using=true|check=-"
       ]
     },
+    "audit_event_chain": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): kjederaden kan være det eneste sporet etter en tenant uten rad i tenants og uten revisjonsrader; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_event_chain_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
+    "audit_checkpoints": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): sjekkpunktet kan være det eneste sporet etter en tenant uten rad i tenants, uten revisjonsrader og uten kjede; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_checkpoints_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
+    "audit_chain_genesis": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): genesis kan være det eneste sporet etter en tenant uten rad i tenants med kun rader eldre enn kjeden; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_chain_genesis_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
     "approvals": {
       "reason": "Retensjon (073, D-395 JARVIS-074): prune_operational_data leser nonce/expires_at og sletter utløpte godkjenninger (policyene begrenser til rader eldre enn 7 dager).",
       "privileges": [

@@ -194,10 +194,10 @@ describe("N2: en policy rettet mot en ROLLE jarvis_definer arver gjennom (en for
   const policy = (name: string, to: string, table = "tasks", using = "tenant_id IS NOT NULL", kind = "PERMISSIVE", cmd = "SELECT"): string => `CREATE POLICY ${name} ON ${table} AS ${kind} FOR ${cmd} TO ${to} USING (${using});`;
   const Q19 = `CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; ${policy("q19", "q_dpar")}`;
 
-  it("kontroll: `definer_access` i manifestet (9 tabeller) er NØYAKTIG det katalogen leser: ingen manifestendring følger av fiksen", async () => {
+  it("kontroll: `definer_access` i manifestet (12 tabeller) er NØYAKTIG det katalogen leser: ingen manifestendring følger av fiksen", async () => {
     const { catalog } = await lintAfter("");
     expect(catalog.definerAccess.map((a) => a.table)).toEqual(Object.keys(MANIFEST.definer_access).sort());
-    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(9);
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(12);
     for (const a of catalog.definerAccess) {
       expect(a.privileges, a.table).toEqual(MANIFEST.definer_access[a.table]?.privileges);
       expect(a.policies, a.table).toEqual(MANIFEST.definer_access[a.table]?.policies);
@@ -368,7 +368,7 @@ describe("N1: medlemmer av jarvis_app som ikke er runtime-identiteter (ren admin
   it("roller som mangler: uten runtime-rolle og/eller uten DEFINER-rolle kaster katalogutdraget ikke (parameterindeksene for definer-policyene), og det som finnes leses fortsatt", async () => {
     const both = await extractCatalog(admin);
     expect(both.runtimeRoleRecord?.name).toBe("jarvis_app");
-    expect(both.definerAccess.length).toBe(9);
+    expect(both.definerAccess.length).toBe(12);
     const noRuntime = await extractCatalog(admin, { runtimeRole: "no_such_runtime_role" });
     expect(noRuntime.runtimeRoleRecord).toBeNull();
     expect(noRuntime.runtimeMembers).toEqual([]);

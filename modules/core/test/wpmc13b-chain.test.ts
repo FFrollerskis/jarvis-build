@@ -291,6 +291,35 @@ describe("C: samtidighet (mange skrivere, ingen hull, ingen gafler)", () => {
     }
   }, 60_000);
 
+  it("noteringen skjer FØR raden settes inn: også med umiddelbare constraint-triggere tas kjedelåsene i fast rekkefølge", async () => {
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-note-a', 'NA', 'person'), ('t-note-b', 'NB', 'person')");
+    const [first, second] = (await db.admin.query("SELECT t FROM unnest($1::text[]) AS t ORDER BY hashtextextended('jarvis_audit_chain:' || t, 0)", [["t-note-a", "t-note-b"]])).rows.map((r) => r.t as string) as [string, string];
+    const holder = await db.admin.connect();
+    const writer = await db.admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jarvis_audit_chain:' || $1, 0))", [first]);
+      const pid = (await writer.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      await writer.query("BEGIN");
+      await writer.query("SET CONSTRAINTS ALL IMMEDIATE");
+      // én setning med radene i MOTSATT rekkefølge av låsrekkefølgen
+      const done = writer.query("INSERT INTO audit_events (tenant_id, person_id, type) VALUES ($1, 'p', 'memory.add'), ($2, 'p', 'memory.add')", [second, first]).then(() => "ok", (e: { code?: string }) => e.code ?? "feil");
+      await until(async () => (await advisoryWaiters()) === 1);
+      expect((await db.admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = $1", [pid])).rows[0].n).toBe(0);
+      await holder.query("ROLLBACK");
+      expect(await done).toBe("ok");
+      await writer.query("COMMIT");
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release(true);
+      writer.release(true);
+    }
+    for (const tenant of [first, second]) {
+      linked(await chainRows(db.admin, tenant));
+      expect(await verifyAuditTenant(db.app, tenant)).toMatchObject({ violation_count: 0, checked: 1 });
+    }
+  }, 60_000);
+
   it("kjeding skjer ved COMMIT: en åpen transaksjon holder ingen lås for andre skrivere i samme tenant", async () => {
     expect((await db.admin.query("SELECT tgdeferrable, tginitdeferred FROM pg_trigger WHERE tgname = 'audit_events_chain_trg'")).rows[0]).toEqual({ tgdeferrable: true, tginitdeferred: true });
     const open = await db.app.connect();

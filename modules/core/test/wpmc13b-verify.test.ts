@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner
+  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner, type CheckpointSink
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb } from "./support/mc13b-db.ts";
 
@@ -59,6 +59,20 @@ async function sinkDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "mc13b-sink-"));
   dirs.push(dir);
   return dir;
+}
+
+/** En sink som videresender til filsinken, med enkelte metoder byttet ut. */
+function delegating(inner: FileCheckpointSink, over: Partial<CheckpointSink>): CheckpointSink {
+  return {
+    sinkId: inner.sinkId,
+    append: (records) => inner.append(records),
+    list: (tenantId, domain) => inner.list(tenantId, domain),
+    scopes: () => inner.scopes(),
+    isAcknowledged: () => inner.isAcknowledged(),
+    acknowledge: () => inner.acknowledge(),
+    checkWritable: () => inner.checkWritable(),
+    ...over
+  };
 }
 
 /** Omskriver kjeden fra `fromSeq` slik den ville sett ut hvis radene alltid hadde hatt dagens innhold (angriperen har databaseadmin). */
@@ -152,6 +166,20 @@ describe("A: inngrep i radene og i kjeden oppdages", () => {
       admin.release();
     }
     expect(await codes(tenant)).toEqual(expect.arrayContaining(["invalid_audit_id", "legacy_mismatch"]));
+  });
+
+  it("id 0 meldes som ugyldig id (identitetskolonnen starter på 1)", async () => {
+    const tenant = await tenantWith(2);
+    const admin = await db.admin.connect();
+    try {
+      await admin.query("SET session_replication_role = replica");
+      await admin.query("INSERT INTO audit_events (audit_id, tenant_id, person_id, type) OVERRIDING SYSTEM VALUE VALUES (0, $1, 'p', 'memory.add')", [tenant]);
+    } finally {
+      await admin.query("RESET session_replication_role");
+      admin.release();
+    }
+    const verified = await verifyAuditTenant(db.app, tenant);
+    expect(verified.violations).toContainEqual({ code: "invalid_audit_id", domain: null, chain_seq: null, audit_id: "0" });
   });
 
   it("en flyttet genesisgrense (skjuler rader) oppdages, og en grense under de kjedede radene gir sjekkpunkt-avvik", async () => {
@@ -411,14 +439,14 @@ describe("E: filsinken", () => {
     await attack("UPDATE audit_events SET reason = 'x' WHERE audit_id = $1", [await idAt(tenant, 1)]);
     const refused = await acknowledgeCheckpointSink(db.app, sink, { apply: true });
     expect(refused.violations.map((v) => v.tenant_id)).toContain(tenant);
-    expect(refused).toMatchObject({ written: 0, acknowledged: false });
+    expect(refused).toMatchObject({ written: 0, acknowledged: false, blocked: true, applied: false });
     expect(await sink.isAcknowledged()).toBe(false);
     expect((await sink.list(tenant, "tenant")).records).toEqual([]);
     expect(await rows()).toBe(0);
 
     // eksplisitt godtatt: skrives, og sporet bærer kodene
     const accepted = await acknowledgeCheckpointSink(db.app, sink, { apply: true, acceptViolations: true, personId: "p-eier" });
-    expect(accepted).toMatchObject({ errors: [], acknowledged: true });
+    expect(accepted).toMatchObject({ errors: [], acknowledged: true, blocked: false, applied: true });
     expect(accepted.written).toBeGreaterThanOrEqual(2);
     expect((await sink.list(tenant, "tenant")).records.map((r) => r.to_seq)).toEqual(["2", "3"]);
     const trace = (await db.admin.query("SELECT person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [tenant])).rows;
@@ -427,8 +455,97 @@ describe("E: filsinken", () => {
 
     // på nytt: ingenting å skrive; godtar eieren bruddet igjen, spores det
     const again = await acknowledgeCheckpointSink(db.app, sink, { apply: true, acceptViolations: true });
-    expect(again).toMatchObject({ was_acknowledged: true, missing: 0, written: 0, acknowledged: true });
+    expect(again).toMatchObject({ was_acknowledged: true, missing: 0, written: 0, acknowledged: true, blocked: false, applied: true });
     expect(await rows()).toBe(2);
+  });
+
+  it("eierens kvittering viser sinkadvarsler og kvitterer dem ikke usett; «applied» er kun sant når noe faktisk skrives", async () => {
+    const own = await startMc13bDb("mc13b-ack");
+    try {
+      const tenant = "t-mc13b-ack";
+      await own.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'K', 'person')", [tenant]);
+      await writeRows(own, tenant, ["memory.add"]);
+      await createCheckpoints(own.app, tenant);
+      const dir = await sinkDir();
+      const sink = new FileCheckpointSink(dir);
+      const file = join(dir, `${Buffer.from(tenant).toString("base64url")}.tenant.jsonl`);
+      const traces = async (): Promise<unknown[]> =>
+        (await own.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged' ORDER BY audit_id", [tenant])).rows.map((r) => r.payload);
+
+      expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ blocked: false, applied: true, written: 1, warnings: [] });
+      // alt på plass: ingenting skrives, og det meldes ærlig
+      expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ blocked: false, applied: false, written: 0, acknowledged: true });
+
+      // halv linje og fremmed filnavn: vises, og stopper til de er eksplisitt godtatt
+      await appendFile(file, "{kuttet\n");
+      await writeFile(join(dir, "notat.jsonl"), "");
+      for (const apply of [false, true]) {
+        const refused = await acknowledgeCheckpointSink(own.app, sink, { apply });
+        expect(refused).toMatchObject({ blocked: true, applied: false, written: 0, violations: [] });
+        expect(refused.warnings).toEqual([{ tenant_id: null, codes: ["sink_unreadable"] }, { tenant_id: tenant, codes: ["sink_unreadable"] }]);
+      }
+      expect(await traces()).toHaveLength(1);
+      expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, applied: true });
+      expect((await traces()).at(-1)).toEqual({ checkpoints_written: 0, accepted_warning_codes: ["sink_unreadable"] });
+
+      // tapt fil på en kvittert sink: varsles, og fylles kun etter eksplisitt godtakelse
+      await unlink(join(dir, "notat.jsonl"));
+      await unlink(file);
+      const lost = await acknowledgeCheckpointSink(own.app, sink, { apply: true });
+      expect(lost).toMatchObject({ blocked: true, applied: false, written: 0 });
+      expect(lost.warnings).toEqual([{ tenant_id: tenant, codes: ["sink_missing"] }]);
+      expect((await sink.list(tenant, "tenant")).records).toEqual([]);
+      expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, applied: true, written: 1 });
+    } finally {
+      await own.stop();
+    }
+  }, 120_000);
+
+  it("en tenantliste som ikke kan leses stopper kvitteringen, også når brudd er godtatt", async () => {
+    const dir = await sinkDir();
+    const inner = new FileCheckpointSink(dir);
+    const failing = delegating(inner, { scopes: async () => { throw Object.assign(new Error("x"), { code: "EACCES" }); } });
+    const result = await acknowledgeCheckpointSink(db.app, failing, { apply: true, acceptViolations: true });
+    expect(result.errors).toEqual([{ tenant_id: null, code: "EACCES" }]);
+    expect(result).toMatchObject({ blocked: true, applied: false, written: 0, acknowledged: false });
+    expect(await inner.isAcknowledged()).toBe(false);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("et sjekkpunkt som skrives til sinken mens verifiseringen pågår varsles ikke: sinken leses en gang til", async () => {
+    const tenant = await tenantWith(2);
+    const inner = new FileCheckpointSink(await sinkDir());
+    await inner.acknowledge();
+    await createCheckpoints(db.app, tenant, { sink: inner });
+    // første lesing (før øyeblikksbildet) ser ingenting, andre lesing ser postene
+    const seen = new Set<string>();
+    const late = delegating(inner, {
+      list: async (tenantId, domain) => {
+        if (seen.has(domain)) return inner.list(tenantId, domain);
+        seen.add(domain);
+        return { records: [], unreadable: 0 };
+      }
+    });
+    expect((await verifyAuditTenant(db.app, tenant, { sink: late })).warnings).toEqual([]);
+    const never = delegating(inner, { list: async () => ({ records: [], unreadable: 0 }) });
+    expect((await verifyAuditTenant(db.app, tenant, { sink: never })).warnings).toEqual([{ code: "sink_missing", domain: "tenant" }]);
+  });
+
+  it("et sjekkpunkt med annen genesis-digest meldes, både i databasen og i sinken", async () => {
+    const tenant = await tenantWith(2);
+    const dir = await sinkDir();
+    const sink = new FileCheckpointSink(dir);
+    await sink.acknowledge();
+    await createCheckpoints(db.app, tenant, { sink });
+    expect(await codes(tenant, { sink })).toEqual([]);
+    await attack("UPDATE audit_checkpoints SET genesis_digest = repeat('f', 64) WHERE tenant_id = $1", [tenant]);
+    expect(await codes(tenant)).toEqual(["genesis_inconsistent@2"]);
+    await attack("UPDATE audit_checkpoints SET genesis_digest = repeat('0', 64) WHERE tenant_id = $1", [tenant]);
+    expect(await codes(tenant, { sink })).toEqual([]);
+    const file = join(dir, `${Buffer.from(tenant).toString("base64url")}.tenant.jsonl`);
+    const text = await readFile(file, "utf8");
+    await writeFile(file, text.replace(/"genesis_digest":"0{64}"/, `"genesis_digest":"${"e".repeat(64)}"`));
+    expect(await codes(tenant, { sink })).toEqual(["genesis_inconsistent@2"]);
   });
 
   it("kun navn Jarvis kan ha skrevet leses, og symlenker og mapper andre kan skrive i avvises", async () => {

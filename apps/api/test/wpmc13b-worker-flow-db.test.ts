@@ -146,10 +146,12 @@ describe("den ekte workeren", () => {
       const refusedRun = await acknowledge(dir, args);
       expect(refusedRun.code, refusedRun.text).toBe(1);
       expect(refusedRun.text).toContain("event_hash_mismatch");
+      expect(refusedRun.text).toContain("\"applied\":false");
       await expect(readdir(dir)).rejects.toThrow();
     }
     const accepted = await acknowledge(dir, ["--confirm", "--accept-violations"]);
     expect(accepted.code, accepted.text).toBe(0);
+    expect(accepted.text).toContain("\"applied\":true");
     expect(await readdir(dir)).toContain(".jarvis-audit-sink.json");
     expect(await count("SELECT count(*)::text AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [BROKEN])).toBe(1);
   }, 180_000);

@@ -295,8 +295,10 @@ LANGUAGE sql VOLATILE SET search_path = pg_catalog, public, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION jarvis_audit_chain_rebaseline() FROM PUBLIC;
 
--- Tenant-oppramsing for kjedens runder: unionen av `tenants` og tenant-id-ene i revisjonsradene (en rad kan bære en tenant uten rad i `tenants`), keyset-sidedelt (`p_after` = siste id, NULL = fra start). Gir KUN id-er.
--- jarvis-definer: jarvis_list_audit_tenant_ids(text,integer) reason="WP-MC13b: revisjonskjedens runder må finne alle tenant-id-er med revisjonsrader, også uten rad i tenants; returnerer kun tenant_id, sidedelt."
+-- Tenant-oppramsing for kjedens runder: unionen av `tenants`, tenant-id-ene i revisjonsradene (en rad kan bære en tenant uten rad i `tenants`) og i kjede-, sjekkpunkt- og genesistabellene (hver av dem kan være det eneste
+-- gjenværende sporet etter en tenant uten rad og uten revisjonsrader), keyset-sidedelt (`p_after` = siste id, NULL = fra start). Gir KUN id-er. De tre tabellene har FORCE RLS: eieren (`jarvis_definer`) får egne SELECT-policyer
+-- på `tenant_id` lenger ned.
+-- jarvis-definer: jarvis_list_audit_tenant_ids(text,integer) reason="WP-MC13b: revisjonskjedens runder må finne alle tenant-id-er med revisjonsrader eller kjedespor, også uten rad i tenants; returnerer kun tenant_id, sidedelt."
 CREATE FUNCTION jarvis_list_audit_tenant_ids(p_after text, p_limit integer) RETURNS TABLE(tenant_id text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -305,7 +307,9 @@ DECLARE
   remaining integer := least(greatest(coalesce(p_limit, 500), 1), 1000);
 BEGIN
   IF last_id IS NULL THEN
-    IF EXISTS (SELECT 1 FROM public.tenants t WHERE t.tenant_id = '') OR EXISTS (SELECT 1 FROM public.audit_events e WHERE e.tenant_id = '') THEN
+    IF EXISTS (SELECT 1 FROM public.tenants t WHERE t.tenant_id = '') OR EXISTS (SELECT 1 FROM public.audit_events e WHERE e.tenant_id = '')
+       OR EXISTS (SELECT 1 FROM public.audit_event_chain c WHERE c.tenant_id = '') OR EXISTS (SELECT 1 FROM public.audit_checkpoints k WHERE k.tenant_id = '')
+       OR EXISTS (SELECT 1 FROM public.audit_chain_genesis g WHERE g.tenant_id = '') THEN
       tenant_id := '';
       RETURN NEXT;
       remaining := remaining - 1;
@@ -316,7 +320,10 @@ BEGIN
     -- ett indeksoppslag pr. kilde og steg (ingen gjennomlesing av hele revisjonsloggen)
     next_id := least(
       (SELECT t.tenant_id FROM public.tenants t WHERE t.tenant_id > last_id ORDER BY t.tenant_id LIMIT 1),
-      (SELECT e.tenant_id FROM public.audit_events e WHERE e.tenant_id > last_id ORDER BY e.tenant_id LIMIT 1));
+      (SELECT e.tenant_id FROM public.audit_events e WHERE e.tenant_id > last_id ORDER BY e.tenant_id LIMIT 1),
+      (SELECT c.tenant_id FROM public.audit_event_chain c WHERE c.tenant_id > last_id ORDER BY c.tenant_id LIMIT 1),
+      (SELECT k.tenant_id FROM public.audit_checkpoints k WHERE k.tenant_id > last_id ORDER BY k.tenant_id LIMIT 1),
+      (SELECT g.tenant_id FROM public.audit_chain_genesis g WHERE g.tenant_id > last_id ORDER BY g.tenant_id LIMIT 1));
     EXIT WHEN next_id IS NULL;
     tenant_id := next_id;
     RETURN NEXT;
@@ -351,6 +358,11 @@ CREATE POLICY audit_chain_genesis_tenant ON audit_chain_genesis
 -- rettighetene gis, så en tidligere `ALTER DEFAULT PRIVILEGES` aldri kan gi bredere tilgang (en no-op uten drift).
 REVOKE ALL ON TABLE audit_event_chain, audit_checkpoints, audit_chain_genesis FROM PUBLIC;
 REVOKE ALL ON TABLE audit_event_chain, audit_checkpoints, audit_chain_genesis FROM jarvis_app, jarvis_definer;
+-- Tenant-oppramsingen (over) leser kun `tenant_id` i de tre tabellene: kolonnerettighet og egen SELECT-policy for definer-rollen (samme mønster som for `audit_events`).
+GRANT SELECT (tenant_id) ON audit_event_chain, audit_checkpoints, audit_chain_genesis TO jarvis_definer;
+CREATE POLICY audit_event_chain_definer_tenant_ids ON audit_event_chain FOR SELECT TO jarvis_definer USING (true);
+CREATE POLICY audit_checkpoints_definer_tenant_ids ON audit_checkpoints FOR SELECT TO jarvis_definer USING (true);
+CREATE POLICY audit_chain_genesis_definer_tenant_ids ON audit_chain_genesis FOR SELECT TO jarvis_definer USING (true);
 GRANT SELECT, INSERT ON audit_event_chain TO jarvis_app;
 GRANT SELECT, INSERT ON audit_checkpoints TO jarvis_app;
 GRANT SELECT ON audit_chain_genesis TO jarvis_app;

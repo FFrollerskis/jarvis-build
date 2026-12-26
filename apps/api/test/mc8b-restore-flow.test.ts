@@ -228,6 +228,7 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
     { name: "revisjonskjedens trigger på audit_events slått av (WP-MC13b)", apply: ["ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg"], revert: ["ALTER TABLE audit_events ENABLE TRIGGER audit_events_chain_trg"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_events", detail: /^audit_events_chain_trg:weakened$/ }] },
     { name: "append-only-vernet på audit_events gjort til ordinær trigger (virker ikke under replica)", apply: ["ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only"], revert: ["ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_events", detail: /^audit_events_append_only:weakened$/ }] },
     { name: "vakten på sjekkpunktene borte (omdøpt)", apply: ["ALTER TRIGGER audit_checkpoints_guard_trg ON audit_checkpoints RENAME TO mc8b_renamed_guard"], revert: ["ALTER TRIGGER mc8b_renamed_guard ON audit_checkpoints RENAME TO audit_checkpoints_guard_trg"], rules: ["audit_guard_missing"], exact: true, detail: [{ rule: "audit_guard_missing", table: "audit_checkpoints", detail: /^audit_checkpoints_guard_trg:missing$/ }] },
+    { name: "kjedetabellen borte (omdøpt) mens migrasjon 180 står som anvendt: vernet kreves fortsatt (WP-MC13b)", apply: ["ALTER TABLE audit_event_chain RENAME TO mc8b_chain_gone"], revert: ["ALTER TABLE mc8b_chain_gone RENAME TO audit_event_chain"], rules: ["audit_guard_missing"], detail: [{ rule: "audit_guard_missing", table: "audit_event_chain", detail: /^audit_event_chain_(stamp_trg|no_update_delete|no_truncate):missing$/ }] },
     { name: "tabellen eies av innloggingsrollen", apply: [`ALTER TABLE cost_events OWNER TO ${LOGIN}`], revert: ["ALTER TABLE cost_events OWNER TO postgres"], rules: ["app_dangerous_privilege", "owner_is_runtime"], exact: true, detail: [{ rule: "owner_is_runtime", table: "cost_events", detail: new RegExp(`^${LOGIN}$`) }] },
     { name: "visning i public (omgår RLS med eierens rettigheter)", apply: ["CREATE VIEW public.mc8b_leaky AS SELECT * FROM audit_events"], revert: ["DROP VIEW public.mc8b_leaky"], rules: ["unmanaged_relation"], exact: true, detail: [{ rule: "unmanaged_relation", table: "mc8b_leaky", detail: /^public\.mc8b_leaky:v$/ }] },
     { name: "innloggingsrollen er medlem av superuser-rollen", apply: [`GRANT postgres TO ${LOGIN}`], revert: [`REVOKE postgres FROM ${LOGIN}`], rules: ["runtime_parent_not_allowlisted", "runtime_role_unsafe"], detail: [{ rule: "runtime_role_unsafe", table: null, detail: /^parent:postgres:SUPERUSER/ }] },
@@ -313,6 +314,29 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
       }
     } finally {
       await exec(m.revert);
+    }
+  });
+
+  it("kjedevernet kreves når kjeden finnes ELLER migrasjon 180 står som anvendt; uten begge (en backup fra før kjeden) kreves det ikke", async () => {
+    const guards = async (): Promise<string[]> =>
+      ((await runPostRestoreIsolation(scratchRunner, scratchDb)).violations ?? []).filter((v) => v.rule === "audit_guard_missing").map((v) => `${v.table}:${v.detail}`);
+    const row = (await scratchPool.query("DELETE FROM schema_migrations WHERE name = '180_audit_chain.sql' RETURNING name, checksum")).rows[0] as { name: string; checksum: string | null };
+    try {
+      // kjeden finnes, raden i migrasjonstabellen er borte: vernet kreves fortsatt
+      await exec(["ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg"]);
+      try {
+        expect(await guards()).toEqual(["audit_events:audit_events_chain_trg:weakened"]);
+      } finally {
+        await exec(["ALTER TABLE audit_events ENABLE TRIGGER audit_events_chain_trg"]);
+      }
+      await exec(["ALTER TABLE audit_event_chain RENAME TO mc8b_chain_gone"]);
+      try {
+        expect(await guards()).toEqual([]);
+      } finally {
+        await exec(["ALTER TABLE mc8b_chain_gone RENAME TO audit_event_chain"]);
+      }
+    } finally {
+      await scratchPool.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [row.name, row.checksum]);
     }
   });
 

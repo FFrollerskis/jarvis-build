@@ -252,7 +252,19 @@ WHERE t.cls = 'ORG_OWNED' AND t.tbl <> 'tenants'
     WHERE k.conrelid = t.oid AND k.contype = 'f' AND a.attnum = ANY (k.conkey)
       AND (k.confrelid = to_regclass('public.tenants') OR (cardinality(k.conkey) > 1 AND EXISTS (SELECT 1 FROM iso_tbl r WHERE r.oid = k.confrelid AND r.cls = 'ORG_OWNED'))));
 
--- ---- 5b. revisjonskjedens vern (WP-MC13b, migrasjon 180): finnes kjeden, skal vernetriggerne finnes og være på (append-only-vernet også under replica, altså ENABLE ALWAYS) ---------------------------------
+-- ---- 5b. revisjonskjedens vern (WP-MC13b, migrasjon 180): er migrasjon 180 anvendt (står i schema_migrations), eller finnes kjeden, skal vernetriggerne finnes og være på (append-only-vernet også under replica,
+-- altså ENABLE ALWAYS): en droppet kjedetabell skjuler ikke vernet. schema_migrations leses kun når den er en vanlig tabell (en visning kunne kjørt kode som superbruker). ------------------------------------------
+CREATE TEMP TABLE iso_chain (expected boolean NOT NULL) ON COMMIT DROP;
+DO $iso$
+DECLARE
+  v_applied boolean := false;
+BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL AND (SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass('public.schema_migrations')) IN ('r', 'p') THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE name = ''180_audit_chain.sql'')' INTO v_applied;
+  END IF;
+  INSERT INTO iso_chain VALUES (v_applied OR to_regclass('public.audit_event_chain') IS NOT NULL);
+END
+$iso$;
 INSERT INTO iso_v
 SELECT 'audit_guard_missing', x.tbl, x.name || CASE WHEN t.oid IS NULL THEN ':missing' ELSE ':weakened' END
 FROM (VALUES
@@ -262,7 +274,7 @@ FROM (VALUES
   ('audit_chain_genesis', 'audit_chain_genesis_no_update_delete', true), ('audit_chain_genesis', 'audit_chain_genesis_no_truncate', true)
 ) AS x(tbl, name, always)
 LEFT JOIN pg_trigger t ON t.tgrelid = to_regclass(format('public.%I', x.tbl)) AND t.tgname = x.name AND NOT t.tgisinternal
-WHERE to_regclass('public.audit_event_chain') IS NOT NULL
+WHERE (SELECT expected FROM iso_chain)
   AND (t.oid IS NULL OR t.tgenabled::text <> ALL (CASE WHEN x.always THEN ARRAY['A'] ELSE ARRAY['O', 'A'] END));
 
 -- ---- 6. ATFERD: som runtime-rollen, med ekte tenant-kontekster, en tenant som ikke finnes og en tom kontekst -------------------------------------------------

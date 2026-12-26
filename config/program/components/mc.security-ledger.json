@@ -31,8 +31,8 @@
       "modules/core/src/audit-chain/types.ts",
       "modules/core/src/audit-chain/verify.ts"
     ],
-    "fingerprint": "sha256:f6b7233638c8de1b3e7e55c7ba4fbb692ad79bceeea222eb465d177251ebb62f",
-    "changed_at": "2026-12-26T10:07:31.293Z"
+    "fingerprint": "sha256:3af68398eb9c7e98e779dfacd81965b5c92233220ccf0aaf24066fdc8046210b",
+    "changed_at": "2026-12-26T11:50:00.749Z"
   },
   "code_paths": [
     "apps/api/src/audit-chain-wiring.ts",

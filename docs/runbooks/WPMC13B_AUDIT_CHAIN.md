@@ -21,7 +21,7 @@ for det. `CORE_DEPENDENCY_DECISION_REQUIRED=false`. `HARD_EXTERNAL_BLOCKER`: ing
 - `audit_chain_genesis` fryser hvor kjeden starter: rader med lavere eller lik `audit_id` er eldre enn kjeden. Genesis lagrer også antall og en digest over de eldre radene, og hvert sjekkpunkt tar med digesten: endres, fjernes eller tilføyes en eldre rad, meldes `legacy_mismatch`. Radene er likevel ikke beskyttet fra før migrasjonen.
 - `audit_events`, kjede, sjekkpunkter og genesis avviser UPDATE, DELETE og TRUNCATE også for admin (triggere med `ENABLE ALWAYS`, gjelder også under `session_replication_role = replica`). Runtime-rollen kan bare lese og sette inn kjede og sjekkpunkter, og bare lese genesis.
 - Skrivere skal være `READ COMMITTED` (alle revisjonsskrivere er det i dag; de eneste `REPEATABLE READ`-brukerne bare leser). Under en annen isolasjon får COMMIT en serialiseringsfeil (`40001`) når en annen lenke er bekreftet i mellomtiden, og transaksjonen må kjøres på nytt.
-- Tenantlisten for rundene hentes fra `tenants` og revisjonsradene (også tenanter uten rad i `tenants`) med den sidedelte `SECURITY DEFINER`-funksjonen `jarvis_list_audit_tenant_ids`, som bare returnerer `tenant_id`.
+- Tenantlisten for rundene hentes fra `tenants`, revisjonsradene og kjede-, sjekkpunkt- og genesisradene (også tenanter uten rad i `tenants` og uten revisjonsrader igjen) med den sidedelte `SECURITY DEFINER`-funksjonen `jarvis_list_audit_tenant_ids`, som bare returnerer `tenant_id` (`jarvis_definer` har kun `SELECT (tenant_id)` på de fire tabellene).
 - Migrasjon 180 krever en rolle som ser alle revisjonsrader (superbruker eller `BYPASSRLS`; standard for `migrate`-tjenesten). Ellers stopper den med `audit_chain_genesis_requires_rls_bypass`.
 - En ny kolonne på `audit_events` må inn i en ny hash-versjon (en kolonnevakt-test feller en glemt kolonne). En senere migrasjon som setter inn revisjonsrader og etterpå gjør `ALTER TABLE audit_events` i samme fil, feiler («pending trigger events»): sett inn til slutt.
 
@@ -29,6 +29,7 @@ for det. `CORE_DEPENDENCY_DECISION_REQUIRED=false`. `HARD_EXTERNAL_BLOCKER`: ing
 
 - En databaseadministrator kan slå av triggerne og regne om HELE kjeden, klippe halen eller flytte genesis. Bare eksterne, signerte sjekkpunkter utenfor databasen beviser noe mot det. Sjekkpunkter i databasen avslører en klippet hale bare så lenge de ikke også er fjernet.
 - Filsinken ligger på samme vert: den som når filsystemet (samme bruker eller root), kan endre den. Den er ikke uforanderlig (ingen WORM) og ikke på en egen konto.
+- **Kort sagt:** den som har BÅDE databaseadmin og skrivetilgang til sinkfilene, kan omskrive historikken i begge uten at noe varsles. Bare ekstern forankring (signerte sjekkpunkter med en nøkkel utenfor verten, eller uforanderlig lagring på en egen konto) hindrer det. Den er ikke bygget (eierspørsmål, §10 (1)).
 - Sinken beviser bare noe etter at den er kvittert og så lenge den ligger på varig lagring utenfor databasen: en sink som er tapt eller tømt varsles, men kan ikke rekonstruere det den inneholdt.
 - Rader fra før migrasjon 180 er ikke beskyttet.
 - Ikke kjedet: `policy_decisions`, `cost_events`, `events`, `approvals`, `security_events`, `platform_secret_audit` og de øvrige journalene (`evolution_change_ledger` har sin egen kjede).
@@ -47,7 +48,7 @@ Ingen modus blokkerer handlinger. Andre startkoder: `audit_chain_dir_required` (
 
 Ingen egne timere: vakthundens tikk starter en forfallen runde i bakgrunnen og svarer straks med siste status. Sjekken registreres når første fulle runde er ferdig, senest 60 sekunder etter oppstart (da viser den «ikke verifisert ennå» eller «utdatert»). En runde går gjennom tenantlisten sidevis, opptil 100 000 tenanter; flere gir «dekket ikke alle tenanter». Hver spørring i verifiseringen har `lock_timeout` 30 s.
 
-Et funn står til en FULL runde har verifisert den tenanten uten brudd; korte runder og runder som feiler, fjerner det aldri. Tenant-id-er med uvanlige tegn vises i varsler som en kort hash.
+Et funn står til en FULL runde har verifisert den tenanten uten brudd; korte runder og runder som feiler, fjerner det aldri. Etter en runde med feil (også en kort, f.eks. når sinken ikke kan skrives) er neste forfalte runde full, og statusen blir ikke grønn før en full runde har lyktes. Tenant-id-er med uvanlige tegn vises i varsler som en kort hash.
 
 **Ved brudd:** logglinjen `audit_chain_violation` (tenant og koder); en revisjonsrad `security.audit_chain_violation` (DENY) i berørt tenant (kun koder, sekvens og revisjons-ID, aldri innhold); et kritisk varsel gjennom vakthundens nødvarsel (samme melding tidligst hver 6. time);
 og en hendelse `watchdog:audit_chain` hvis `JARVIS_INCIDENT_PRODUCERS_ENABLED=true`. Funnet står til en full runde er ren. Den fulle runden lager ikke sjekkpunkt for en tenant med funn; de korte rundene sjekkpunkter fortsatt NYE rader (vern mot at også de klippes).
@@ -68,14 +69,14 @@ Statusmeldingene: «revisjonskjeden har avvik (...)» (kritisk), «revisjonsveri
    ```
 
    Repoets compose har ikke noe slikt volum.
-4. **Kvitter sinken.** En ny (eller tapt og gjenopprettet) sink er ikke kvittert: worker skriver ingenting dit og varsler `sink_unacknowledged`. Kjør i den løpende worker-containeren (samme bruker og miljø; NOT VERIFIED i container), først uten `--confirm` (viser tenanter, brudd og hvor mange sjekkpunkter som mangler), deretter med:
+4. **Kvitter sinken.** En ny (eller tapt og gjenopprettet) sink er ikke kvittert: worker skriver ingenting dit og varsler `sink_unacknowledged`. Kjør i den løpende worker-containeren (samme bruker og miljø; NOT VERIFIED i container), først uten `--confirm` (viser tenanter, brudd, sinkadvarsler, feil og hvor mange sjekkpunkter som mangler), deretter med:
 
    ```sh
    docker compose exec worker node --experimental-transform-types apps/api/src/audit-sink-ack-main.ts
    docker compose exec worker node --experimental-transform-types apps/api/src/audit-sink-ack-main.ts --confirm
    ```
 
-   Kvitteringen verifiserer alle tenanter, skriver en markørfil (`.jarvis-audit-sink.json`), tilføyer manglende sjekkpunkter og skriver en revisjonsrad `security.audit_sink_acknowledged` i hver tenant den rørte. Den stopper ved brudd (godtas bare med `--accept-violations` etter undersøkelse) og ved feil. Kode 0 = kjørt, 1 = stoppet, 2 = konfigurasjonsfeil.
+   Kvitteringen verifiserer alle tenanter, skriver en markørfil (`.jarvis-audit-sink.json`), tilføyer manglende sjekkpunkter og skriver en revisjonsrad `security.audit_sink_acknowledged` i hver tenant den rørte. Den stopper ved feil, og ved brudd eller sinkadvarsler (`sink_missing`, `sink_unreadable`): disse godtas bare med `--accept-violations` etter at de er undersøkt (godtatte koder per tenant står i revisjonsraden; et ukjent filnavn gir ingen rad, så flytt fila til side som bevis). `applied` er `true` bare når noe faktisk ble skrevet eller kvittert. Kode 0 = kjørt, 1 = stoppet, 2 = konfigurasjonsfeil.
 5. **Håndhev** (`enforce`) først etter noen døgn uten uforklarte funn.
 6. **Tilbake:** sett flagget til `off` (kjeden bygges fortsatt; det er ufarlig). Migrasjonen rulles ikke tilbake. Skulle selve kjedetriggeren hindre skriving (skal ikke skje), er nødtiltaket som admin `ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg;`.
    Rader skrevet mens den er av, meldes varig som `unchained_event`; slå den på igjen med `ENABLE TRIGGER` og dokumenter hvorfor. Isolasjonsbeviset (§7) melder `audit_guard_missing` så lenge en vernetrigger er av; append-only-triggerne må slås på med `ENABLE ALWAYS TRIGGER`.
@@ -94,7 +95,7 @@ Statusmeldingene: «revisjonskjeden har avvik (...)» (kritisk), «revisjonsveri
 | `invalid_audit_id` | En revisjonsrad har en ID som databasens teller ikke kan ha gitt (null eller negativ) |
 | `checkpoint_gap`, `checkpoint_mismatch`, `checkpoint_beyond_head` | Sjekkpunktene henger ikke sammen, stemmer ikke med kjeden, eller går lenger enn kjeden (avkortet) |
 | `signature_invalid` | Signaturen på et sjekkpunkt stemmer ikke (kun med signerer) |
-| `sink_mismatch`, `sink_beyond_head` | Filsinken har en annen rot (historikken skrevet om), eller går lenger enn kjeden (avkortet, eller en eldre kopi gjenopprettet) |
+| `sink_mismatch`, `sink_beyond_head` | Filsinken har en annen rot (historikken skrevet om), eller går lenger enn kjeden (avkortet, eller en eldre kopi gjenopprettet). Behandles som databasebrudd (punkt 3) |
 
 Advarsler:
 
@@ -108,8 +109,11 @@ Advarsler:
 
 1. **Bevar bevisene:** ta en kopi av databasen og sinkmappen. Ikke «reparer», slett eller rediger noe.
 2. Les logglinjene og revisjonsraden. Finn årsaken: planlagt vedlikehold som admin, en restore, eller et angrep. Ved mistanke om angrep: følg break-glass-runbooken (`docs/runbooks/EV0_BREAK_GLASS.md`).
-3. Det finnes ingen automatisk reparasjon og ingen måte å kvittere et kjent databasebrudd på: det varsles til databasen er gjenopprettet fra en god kopi (åpent eierspørsmål, §10).
-   Funn som bare gjelder sinken løses i sinken: `sink_unacknowledged` og `sink_missing` med kvitteringen (§5 punkt 4); `sink_mismatch`, `sink_beyond_head` og en varig `sink_unreadable` (f.eks. en halv linje) ved å flytte den gamle mappen til side som bevis, peke på en ny tom mappe og kvittere den.
+3. **Databasebrudd** er alle bruddkodene over, også `sink_mismatch` og `sink_beyond_head`: sinken er beviset mot databasen, som kan være avkortet eller omskrevet. Det finnes ingen automatisk reparasjon og ingen måte å kvittere et kjent databasebrudd på: det varsles til databasen er gjenopprettet fra en god kopi (åpent eierspørsmål, §10). Bytt ALDRI sinkmappe for å få varselet bort; det gjøres bare når årsaken er kjent og dokumentert (restore av en eldre kopi, §7).
+   **Sinksaker** er kun `sink_unacknowledged`, `sink_missing` og en varig `sink_unreadable`. Undersøk dem og ta kopi av mappen før du kvitterer: en tapt, avkortet eller ødelagt fil kan også være spor etter et inngrep, og kvitteringen kan ikke bevise noe om det sinken har mistet.
+   - `sink_unacknowledged` og `sink_missing`: kvitteringen (§5 punkt 4). `sink_missing` krever `--accept-violations`.
+   - `sink_unreadable` (f.eks. en halv linje): kjør først kvitteringen UTEN `--confirm` mot den gamle mappen. Viser den et brudd (også `sink_mismatch` eller `sink_beyond_head`), er det et databasebrudd. Er det bare sinken, flytt mappen til side som bevis, pek på en ny, tom mappe og kvitter den. Ved usikker mappe eller symlenke: finn ut hvem som endret den, og rett rettighetene.
+
    Funnet forsvinner først når en full runde har verifisert tenanten rent (ved omstart av worker eller i døgnrunden).
 4. **Verifiser på nytt** ved å starte worker (full runde ved oppstart). Status i databasen (som admin):
 
@@ -122,9 +126,9 @@ Advarsler:
 ## 7. Backup, gjenoppretting og sink-rotasjon
 
 - Appens backup (Tier 1) tar med kjede, sjekkpunkter og genesis, lest i samme øyeblikksbilde som revisjonsradene. En restore av en kopi UTEN kjedefiler (fra før migrasjon 180) kaller `jarvis_audit_chain_rebaseline()`: radene merkes som eldre enn kjeden, og hver berørt tenant får en kjedet revisjonsrad `security.audit_chain_rebaselined` (`restore_without_chain_files`) - en restore der noen har fjernet kjedefilene skal aldri se ut som urørt historikk. Mangler bare NOEN av de tre kjedefilene, avvises hele restoren (`restore_audit_chain_files_incomplete`).
-- Isolasjonsbeviset etter restore (`nas-restore-verify.sh`) kjenner unntaket for de tre tabellene (ingen FK til `tenants`, D-537) kun så lenge runtime-rollen verken kan endre, slette eller tømme dem; mister de vakten, blir beviset rødt. Det melder også `audit_guard_missing` når en av de 12 vernetriggerne mangler eller er slått av. Det verifiserer IKKE hash-kjeden (PARTIAL): gjør det med kvitterings-CLI-en uten `--confirm` mot den gjenopprettede databasen (skriver ingenting; NOT VERIFIED på NAS).
+- Isolasjonsbeviset etter restore (`nas-restore-verify.sh`) kjenner unntaket for de tre tabellene (ingen FK til `tenants`, D-537) kun så lenge runtime-rollen verken kan endre, slette eller tømme dem; mister de vakten, blir beviset rødt. Det melder også `audit_guard_missing` når en av de 12 vernetriggerne mangler eller er slått av, så lenge kjeden finnes eller migrasjon 180 står som anvendt (også når en kjedetabell mangler). Det verifiserer IKKE hash-kjeden (PARTIAL): gjør det med kvitterings-CLI-en uten `--confirm` mot den gjenopprettede databasen (skriver ingenting; NOT VERIFIED på NAS).
 - `pg_dump -Fc` / `pg_restore` (ops-backupen) bevarer kjeden: prøvd lokalt mot PostgreSQL 16 (0 funn, triggerne på, ny skriving fortsetter kjeden). Løpet på NAS-en er NOT VERIFIED.
-- Gjenoppretter du en kopi som er eldre enn filsinken, melder verifiseringen `sink_beyond_head` og senere `sink_mismatch`. Det er riktig: historikk mangler. Flytt den gamle sinkmappen til side som bevis, pek variabelen på en ny, tom mappe og kvitter den (§5 punkt 4).
+- Gjenoppretter du en kopi som er eldre enn filsinken, melder verifiseringen `sink_beyond_head` og senere `sink_mismatch`. Det er riktig: historikk mangler. Kun da, når restoren er dokumentert (hvilken kopi, når og av hvem) og kvitteringen uten `--confirm` mot den gamle mappen ikke viser andre brudd: flytt den gamle sinkmappen til side som bevis, pek variabelen på en ny, tom mappe og kvitter den (§5 punkt 4). Viser den andre brudd, er det et databasebrudd (§6).
 
 ## 8. Oppbevaring og personvern (TA3)
 
@@ -144,6 +148,8 @@ Advarsler:
 Bulkskriving i ÉN transaksjon: 10 000 rader ca. 1,0 s, 20 000 rader ca. 1,9 s, 100 000 rader ca. 9 s i commit-fasen (omtrent 90 µs pr. rad). Full verifisering: 30 100 rader på 0,4 s.
 
 Låsen pr. tenant holdes gjennom commit (med disk-synk), så commit for samme tenant går etter hverandre. På tregere disk blir taket lavere (NOT VERIFIED på NAS). En transaksjon med mange revisjonsrader holder låsen mens radene kjedes (andre venter; `lock_timeout` er 30 s, som tilsvarer i størrelsesorden 300 000 rader i én transaksjon). Dagens skrivestier holder seg langt under: følsomhetsoppdateringen av minnet tar høyst 5 000 rader pr. kjøring, avstemmingen av verktøyjournalen skriver i porsjoner og øvrige løkker er små.
+
+**Kjent grense:** én transaksjon som skriver revisjon i svært mange tenanter får omtrent kvadratisk tid i commit-fasen (målt 500 / 1 500 / 8 000 tenanter: 0,5 / 3,9 / 103 s). Ingen kodevei gjør det i dag.
 
 ## 10. NOT VERIFIED og åpne spørsmål
 

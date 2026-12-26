@@ -67,7 +67,7 @@ describe("runbook-vakt", () => {
     expect(RUNBOOK).not.toMatch(/kan ikke overskrides \(`manifest_invalid`\), tabeller/);
     expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
     expect(MANIFEST.isolation_read_exceptions).toEqual([]);
-    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(9);
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(12);
   });
 
   it("fiks-runde 2 (N1-N3): runbooken dokumenterer sitert identifikator som feil lukket, definer-policyer via foreldre, brukbare/ignorerte/SUPERUSER-medlemmer, den kjente atferden og at manifestet er uendret", () => {
@@ -93,9 +93,10 @@ describe("runbook-vakt", () => {
       expect(RUNBOOK, needle).toContain(needle);
     }
     // Manifestet er uendret av fiks-runde 2: de frosne tallene og listene er de samme.
-    // WP-MC13b (migrasjon 180) har SIDEN lagt til én tabell i `definer_access` (`audit_events`: kun SELECT(tenant_id), for revisjonskjedens tenant-oppramsing) og én DEFINER-funksjon.
+    // WP-MC13b (migrasjon 180) har SIDEN lagt til fire tabeller i `definer_access` (`audit_events`, `audit_event_chain`, `audit_checkpoints`, `audit_chain_genesis`: kun SELECT(tenant_id), for revisjonskjedens
+    // tenant-oppramsing) og én DEFINER-funksjon.
     // WP-MC2 (migrasjon 160) har SIDEN krympet baselinen med to unntak (tenant-først-indeks lagt til på `organizations` og `person_tenants`: 29 -> 27, ratchet-taket er senket tilsvarende i `mc8a-baseline-ratchet.test.ts`).
-    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(9);
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(12);
     expect(MANIFEST.exceptions).toHaveLength(27);
     expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
   });

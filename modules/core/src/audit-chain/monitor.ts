@@ -6,8 +6,9 @@ import type { CheckpointSigner, CheckpointSink } from "./types.ts";
 
 /**
  * WP-MC13b (TA2): tidsplanen rundt syklusene i worker. Ingen egne timere: hvert kall til `check()` (vakthundens tikk) starter en forfallen syklus i BAKGRUNNEN og svarer straks med sist kjente status. Sjekkpunkter og
- * verifisering av nye rader minst hver `checkpointIntervalMs` (standard 30 min), full verifisering minst hver `fullIntervalMs` (standard 24 t); `begin()` kjører den første fulle runden. En full runde med feil
- * gjentas ved neste forfall av sjekkpunkt. Et funn står til en senere FULL runde har verifisert den tenanten rent (verken den korte runden eller en full runde som feilet kan friskmelde en ødelagt kjede).
+ * verifisering av nye rader minst hver `checkpointIntervalMs` (standard 30 min), full verifisering minst hver `fullIntervalMs` (standard 24 t); `begin()` kjører den første fulle runden. Etter en runde med feil (full
+ * eller kort) er neste forfalte runde FULL, og feilen står til en full runde har lyktes. Et funn står til en senere FULL runde har verifisert den tenanten rent (verken den korte runden eller en full runde som feilet
+ * kan friskmelde en ødelagt kjede).
  */
 export interface AuditChainStatus {
   readonly ok: boolean;
@@ -98,7 +99,9 @@ export class AuditChainMonitor {
     if (this.inFlight) return this.inFlight;
     const at = this.now();
     const sinceStart = this.lastStartedAt === null ? Number.POSITIVE_INFINITY : at - this.lastStartedAt;
-    const fullDue = this.lastFull === null || at - this.lastFull.startedAt >= this.fullIntervalMs || (this.lastFull.result.errors.length > 0 && sinceStart >= this.checkpointIntervalMs);
+    // En runde med feil, også en kort (f.eks. sinken kunne ikke skrives), gjør neste forfalte runde FULL: en senere kort runde uten nye rader beviser ingenting, så bare en full runde kan friskmelde.
+    const retry = (this.lastFull?.result.errors.length ?? 0) > 0 || (this.lastShort?.result.errors.length ?? 0) > 0;
+    const fullDue = this.lastFull === null || at - this.lastFull.startedAt >= this.fullIntervalMs || (retry && sinceStart >= this.checkpointIntervalMs);
     if (fullDue && sinceStart >= Math.min(this.checkpointIntervalMs, this.fullIntervalMs)) return this.launch(true);
     if (sinceStart >= this.checkpointIntervalMs) return this.launch(false);
     return null;
