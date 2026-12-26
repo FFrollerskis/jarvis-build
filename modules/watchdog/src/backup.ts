@@ -199,7 +199,7 @@ async function recordRebaseline(client: pg.PoolClient): Promise<void> {
   const rebased = await client.query<{ tenant_id: string; legacy_count: string }>("SELECT tenant_id, legacy_count::text AS legacy_count FROM audit_chain_genesis WHERE source = 'restore' ORDER BY tenant_id");
   for (const row of rebased.rows) {
     await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [row.tenant_id]);
-    await writeAudit(client, { tenant_id: row.tenant_id, person_id: "system" }, {
+    await writeAudit(client, { tenant_id: row.tenant_id, person_id: "system-restore" }, {
       type: "security.audit_chain_rebaselined",
       reason: "restore_without_chain_files",
       payload: { legacy_rows: Number(row.legacy_count) }

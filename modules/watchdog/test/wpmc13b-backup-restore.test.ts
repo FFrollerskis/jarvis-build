@@ -104,7 +104,7 @@ describe("backup og restore", () => {
     expect(genesis.rows).toEqual([{ tenant_id: T_A, source: "restore" }, { tenant_id: T_B, source: "restore" }]);
     const legacy = Number((await dst.admin.query("SELECT count(*) AS n FROM audit_events WHERE tenant_id = $1 AND type <> 'security.audit_chain_rebaselined'", [T_A])).rows[0].n);
     const trace = await dst.admin.query("SELECT tenant_id, person_id, decision, reason, payload FROM audit_events WHERE type = 'security.audit_chain_rebaselined' ORDER BY 1");
-    expect(trace.rows.map((r) => [r.tenant_id, r.person_id, r.reason])).toEqual([[T_A, "system", "restore_without_chain_files"], [T_B, "system", "restore_without_chain_files"]]);
+    expect(trace.rows.map((r) => [r.tenant_id, r.person_id, r.reason])).toEqual([[T_A, "system-restore", "restore_without_chain_files"], [T_B, "system-restore", "restore_without_chain_files"]]);
     expect(trace.rows[0].payload).toEqual({ legacy_rows: legacy });
     // sporet er selv kjedet (triggerne er på igjen for det)
     expect(await verifyAuditTenant(dst.app, T_A)).toMatchObject({ violation_count: 0, legacy_rows: legacy, checked: 1 });
