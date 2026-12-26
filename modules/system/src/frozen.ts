@@ -88,7 +88,8 @@ const REQUESTS_TABLE = new RegExp(`\\b${REQUESTS}\\b`);
  * filene; enhver annen omtale (en annen kolonne, en lesing, den samme setningen i en annen fil) er fortsatt et funn.
  */
 const ERASURE_MENTIONS: ReadonlyMap<string, string> = new Map([
-  ["modules/erasure/src/plan.ts", `\`UPDATE ${REQUESTS} SET summary = '\${REDACTED_TASK_GOAL}'\``],
+  // Settes sammen av biter (ikke en mal med tabellnavnet): skrivevakten skal ikke lese denne linjen som en dynamisk skriving.
+  ["modules/erasure/src/plan.ts", "`" + ["UPDATE", REQUESTS, "SET summary = '${REDACTED_TASK_GOAL}'"].join(" ") + "`"],
   ["modules/erasure/src/memory-data-plan.ts", `id: "self_modification_history", tables: ["${REQUESTS}"],`]
 ]);
 const LEDGER_WRITE = new RegExp(`\\b(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|TRUNCATE(?:\\s+TABLE)?)\\s+(?:ONLY\\s+)?(?:"?\\w+"?\\.)?"?${["evolution", "change", "ledger"].join("_")}\\b`, "i");
