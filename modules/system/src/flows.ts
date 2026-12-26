@@ -7,6 +7,7 @@ import { FLOWS_JSON_PATH, PROFILES_DIR } from "./paths.ts";
 /**
  * Flytregisteret (`config/system/flows.json`): ÉN rad per systemflyt, validert her. En rad med `status: "tested"` har en testfil under
  * `modules/system/test/flows/**` som kaller `defineFlow("<id>")`; `planned` kan bare gå ned (se test/guard/flows.guard.test.ts).
+ * Unntak: en `planned`-rad med `partialProof: true` har en testfil som beviser den delen som ER koblet; raden teller fortsatt som ikke testet.
  */
 
 /** Forkortelsene fra flytmatrisen: hvilke ytre grenser flyten trenger en fake for (en fake finnes først når vendor-filen finnes). */
@@ -35,6 +36,8 @@ export const FlowRowSchema = z
     /** Flyten har en kryss-tenant-probe (A ser aldri B), registrert med `flow.tenantProbe(...)`; false krever en forklaring i `note`. */
     tenantProbe: z.boolean(),
     status: z.enum(FLOW_STATUSES),
+    /** Delbevis: raden er `planned` (radtittelen dekker mer enn det som er koblet), men flytfilen for den koblede delen finnes og kjører. `note` MÅ si hva som mangler. */
+    partialProof: z.literal(true).optional(),
     note: z.string().min(8).max(240).optional()
   })
   .strict();
@@ -55,7 +58,9 @@ export const FlowsFileSchema = z
       if (row.classD && !row.negative) ctx.addIssue({ code: "custom", message: `class_d_without_negative:${row.id}` });
       if (!row.tenantProbe && (row.note === undefined || row.note.length === 0)) ctx.addIssue({ code: "custom", message: `no_tenant_probe_without_note:${row.id}` });
       if (row.status === "blocked_external" && (row.note === undefined || row.note.length === 0)) ctx.addIssue({ code: "custom", message: `blocked_without_reason:${row.id}` });
-      if (row.status === "tested" && !existsSync(join(PROFILES_DIR, `${row.profile}.env`))) ctx.addIssue({ code: "custom", message: `tested_flow_profile_missing:${row.id}:${row.profile}` });
+      if (row.partialProof && row.status !== "planned") ctx.addIssue({ code: "custom", message: `partial_proof_only_planned:${row.id}` });
+      if (row.partialProof && (row.note === undefined || row.note.length === 0)) ctx.addIssue({ code: "custom", message: `partial_proof_without_note:${row.id}` });
+      if ((row.status === "tested" || row.partialProof) && !existsSync(join(PROFILES_DIR, `${row.profile}.env`))) ctx.addIssue({ code: "custom", message: `tested_flow_profile_missing:${row.id}:${row.profile}` });
     }
   });
 
@@ -181,13 +186,14 @@ export function createFlow(row: FlowRow, runner: FlowRunner = vitestRunner): Flo
 const definedIds = new Set<string>();
 
 /**
- * Hver flytfil starter med `const flow = defineFlow("<id>")`. Raden MÅ finnes i registeret med `status: "tested"`; en fil kan ikke definere
- * en flyt som er `planned`/`blocked_external`, og samme id kan ikke defineres to ganger. Forpliktelsene (`negative`, `tenantProbe`) følger raden.
+ * Hver flytfil starter med `const flow = defineFlow("<id>")`. Raden MÅ finnes i registeret med `status: "tested"` (eller `planned` med
+ * `partialProof`); en fil kan ikke definere andre `planned`/`blocked_external`-flyter, og samme id kan ikke defineres to ganger.
+ * Forpliktelsene (`negative`, `tenantProbe`) følger raden.
  */
 export function defineFlow(id: string, rows: FlowsFile = loadFlows(), runner: FlowRunner = vitestRunner): FlowDefinition {
   const row = rows.flows.find((r) => r.id === id);
   if (row === undefined) throw new Error(`flow_not_registered:${id}`);
-  if (row.status !== "tested") throw new Error(`flow_not_marked_tested:${id}:${row.status}`);
+  if (row.status !== "tested" && !(row.status === "planned" && row.partialProof)) throw new Error(`flow_not_marked_tested:${id}:${row.status}`);
   if (definedIds.has(id)) throw new Error(`flow_defined_twice:${id}`);
   definedIds.add(id);
   return createFlow(row, runner);

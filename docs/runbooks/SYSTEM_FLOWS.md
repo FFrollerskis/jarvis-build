@@ -74,7 +74,8 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 ## 5. Slik legger du til en flyt
 
 1. Finn raden i `config/system/flows.json` og sett `status: "tested"`; fyll `flagsOn`, `fakes`, `negative`, `tenantProbe`.
-   Klasse D-flyter MÅ ha negativ test; `tenantProbe: false` krever forklaring i `note`.
+   Klasse D-flyter MÅ ha negativ test; `tenantProbe: false` krever forklaring i `note`. Er bare en del av radtittelen koblet, blir raden
+   stående `planned` med `partialProof: true` og en `note` om hva som mangler: flytfilen for den koblede delen kjører da som vanlig, og id-en pinnes i `partialProofIds`.
 2. Lag `modules/system/test/flows/<gruppe>/<id i små bokstaver>.flow.test.ts` (mal: `core/ch-01.flow.test.ts`). Filen har nøyaktig ett
    `const flow = defineFlow("<ID>");` (bokstavelig id) og skriver testene som `flow.step("navn", async () => { ... })`,
    `flow.negative("navn", ...)` og `flow.tenantProbe("navn", ...)`, hver som en ren setning direkte i `describe`-kroppen. Disse kallene
@@ -105,7 +106,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
    `afterAll` FØR `system.stop()`. Siden under test får enhets-id-en sin satt i `localStorage` før skriptene kjører, så billetten fra `issueEnrollmentTicket({ kind: "web_browser" })` er bundet til den.
    Kjøres som OS-bruker `postgres` (som alle flyter): `pnpm test:system -- modules/system/test/flows/control/ui-04.flow.test.ts`. Rapporter ANTALL kjørte tester, ikke «grønn».
 
-**Ratchetene er eksakte.** `planned`-tallet, settet av `tested`/`blocked_external`-rader, listene over rader uten negativ test og uten
+**Ratchetene er eksakte.** `planned`-tallet, settet av `tested`/`blocked_external`-rader og av delbevis, listene over rader uten negativ test og uten
 tenant-probe og en digest over (id, status, klasse, N/T-flagg) er pinnet i `flows.guard.test.ts` med `toBe`/`toEqual`; en endring, også
 en forbedring, må skje samtidig i registeret og i vakten, så ingen rad flytter seg stille. Det samme gjelder `UNFAKED_HOSTS_MAX`.
 
@@ -330,7 +331,8 @@ MC-01, MC-02 og MC-03 er `tested` (hver grønn tre ganger på rad). Flytene ligg
 
 ### Kjente hull (SYS5: kommunikasjonsflyter)
 
-CO-01, CO-02, CO-03, CO-04, CO-05 og CO-07 er `tested` (hver grønn tre ganger på rad). Flytene ligger i `test/flows/comms/`. CO-06 står `planned`: samtaler (`start_call`, klasse D) er koblet, men eierflaten har ingen forhåndsvisning av
+CO-01, CO-02, CO-04 og CO-05 er `tested` (hver grønn tre ganger på rad). CO-03 og CO-07 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den koblede delen, men radtittelen dekker mer (under).
+Flytene ligger i `test/flows/comms/`. CO-06 står `planned`: samtaler (`start_call`, klasse D) er koblet, men eierflaten har ingen forhåndsvisning av
 samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs en egen pakke med en produksjonsendring før raden kan settes `tested`.
 
 - **Klokka.** CO-02, CO-05 og CO-07 fyrer intervallene med `proc.fireIntervals` og daterer rader bakover i databasen (Postgres-klokken flyttes ikke). Klokkeslettet for briefen (07:00), timerperiodene og sommertid er ikke bevist.
