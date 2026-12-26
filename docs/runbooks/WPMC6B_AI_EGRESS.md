@@ -27,7 +27,11 @@ En **lokal** leverandør forlater ikke maskinen: den nektes bare av en deaktiver
 
 **Hvilken policyrad gjelder:** den nyeste raden for leverandøren, ellers den nyeste `*`-raden. En **nyere** `*`-rad kan stramme inn en eldre tillatelse for leverandøren (nekte eller sette et lavere tak), så «nekt alle» virker også på leverandører du tidligere har tillatt. Den kan aldri løsne: et `deny` for leverandøren løftes bare av en nyere rad for akkurat den leverandøren.
 
-Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`).
+**Underprodukter** (`openai_images` hos `openai`; `google_veo` og `gemma_hosted` hos `gemini`): en `deny` eller et lavere tak for hovedleverandøren gjelder også dem, med mindre underproduktet har en nyere egen rad. Kun strammere.
+
+**Modellnavn:** et navn som slutter på `-cloud`/`:cloud` regnes som eksternt, også hos en «lokal» leverandør (Ollama sin navnekonvensjon for sky-modeller, **NOT VERIFIED** mot leverandørdokumentasjon). For minne-embeddingen nekter `enforce` å starte med et slikt navn (`observe` logger det).
+
+Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`). Ventetiden er avgrenset: `enforce` høyst 1,5 s på fakta og 0,5 s på revisjonen (samlet 2 s, under talegatewayens 3 s), `observe` høyst 250 ms på hver; serveren avbryter en ventende faktalesing.
 
 ## 3. Flagget
 
@@ -55,9 +59,17 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
      --verification VERIFIED --evidence <referanse> --owner <ansvarlig> [--expires <ISO>]
    ```
 
-   Underdatabehandlere: `subprocessor-set` (en ikke-godkjent rad for leverandøren stopper S2).
-2. **For S2** (personlig/forretning) trengs i tillegg organisasjonens provider-verifisering: `ops/nas/connections.sh provider-seed|provider-set` (gjelder også OpenAI tale).
-3. **Organisasjonens egne regler** (kan bare stramme inn utover registeret):
+   Underdatabehandlere: `subprocessor-set` (en ikke-godkjent rad for leverandøren stopper S2). Endres juridisk enhet, DPA, overføringsgrunnlag, treningsbruk, oppbevaring, nullretensjon, region eller vert (eller heves taket) uten `--verification` i samme kommando, blir en `VERIFIED` rad `NOT_VERIFIED`; det samme for en underdatabehandler når leverandør, rolle, sted eller overføringsvurdering endres. Dry-run og `status` viser alle vilkårsfeltene.
+2. **For S2** (personlig/forretning) trengs i tillegg organisasjonens provider-verifisering (gjelder også OpenAI tale). Den har to rader, **juridisk og teknisk**, og **begge** må gå `not_started` → `pending` → `passed` (eller eierens uttrykkelige `waived`):
+
+   ```bash
+   ops/nas/connections.sh provider-seed --tenant tenant-<slug> --providers <slug> --confirm tenant-<slug>
+   ops/nas/connections.sh provider-list --tenant tenant-<slug>     # pver_-id-ene for de to radene
+   ops/nas/connections.sh provider-set --tenant tenant-<slug> --verification <pver_id> --to pending --confirm <pver_id>
+   ops/nas/connections.sh provider-set --tenant tenant-<slug> --verification <pver_id> --to passed --evidence <referanse> [--expires <ISO>] --confirm <pver_id>
+   ```
+
+3. **Organisasjonens egne regler** (kan bare stramme inn utover registeret). `--provider` må være `*` eller en leverandør i registeret; et ukjent navn (skrivefeil) avvises (`unknown_provider`, ruten: `provider_unknown`) og skriver ingenting:
 
    ```bash
    ops/nas/ai-egress.sh policy-set --tenant tenant-<slug> --provider <slug|'*'> --decision deny --reason owner_decision
@@ -73,10 +85,10 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
 
 ## 6. Atferd ved nekt
 
-- Chat: et fast norsk svar (`routed: blocked`, aldri 500) når ingen annen modell kunne svare; reserverekkefølgen prøver lokale modeller først.
+- Chat: et fast norsk svar (`routed: blocked`, aldri 500) når ingen annen modell kunne svare; reserverekkefølgen prøver lokale modeller først. Svarer en reserve, sier merknaden at kallet ble **nektet av AI-egress-regelen** (ikke at leverandøren var utilgjengelig).
 - Kodejobber: jobbreléet svarer `ai_egress_denied`; den direkte nøkkelveien stopper før nøkkelen hentes.
 - Bilde/video: verktøykallet nektes (`ai_egress_denied`) før hemmeligheten hentes.
-- Tale: lokal reserve (whisper/piper) brukes når den finnes, uten at sky-leverandøren regnes som syk; ellers får klienten `speech_egress_denied_stt`/`_tts` én gang per sesjon. Core sender avgjørelsen med autorisasjonen og hver revalidering, så en nekting slår inn i en løpende sesjon.
+- Tale: lokal reserve (whisper/piper) brukes når den finnes, uten at sky-leverandøren regnes som syk; ellers får klienten `speech_egress_denied_stt`/`_tts` én gang per sesjon (talesiden viser en lesbar forklaring). Core sender avgjørelsen med autorisasjonen og hver revalidering, så en nekting slår inn i en løpende sesjon.
 
 ## 7. Kjente begrensninger
 
@@ -85,10 +97,14 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
 - Operatørskript under `*/scripts/` (live-prøver) går utenom porten og skal bare brukes med syntetisk innhold.
 - En ny leverandør eller tjeneste krever kode og migrasjon (D-64); CLI-en oppretter aldri nye leverandører.
 - Voice Gateway-blokken er så fersk som siste revalidering (samme intervall som grantet).
+- **Utgående telefonsamtaler** leses opp av Twilio sin egen talesyntese (`<Say voice="Polly.Liv">` i `modules/comms/src/adapters.ts`): manuset går dit utenom porten.
+- **«Lokal» avgjøres av leverandør og URL.** En loopback-proxy (eller annen videresender på egen maskin eller eget nett) som sender innholdet videre ut, kan porten ikke oppdage; kjør ikke slike foran en «lokal» leverandør. Modellnavnregelen for `-cloud`/`:cloud` (§2) dekker kun den navnekonvensjonen.
 
 ## 8. Tilbakerulling
 
 Sett `JARVIS_MC_AI_EGRESS` tom (eller fjern den) og start api, worker og voice på nytt: ingen kode leser tabellene. Migrasjonene er additive og tabellene kan stå. Ingen data endres av flagget.
+
+**Backup:** de tre tabellene er med i Tier-1-backupen (`modules/watchdog/src/backup.ts`). En restore inn i en fersk database hopper over startradene (versjon 1) migrasjon 183 alt har lagt, og laster senere versjoner og organisasjonenes regler.
 
 ## 9. Verifisering på NAS (NOT VERIFIED)
 
