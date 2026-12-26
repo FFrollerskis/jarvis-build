@@ -101,7 +101,7 @@ describe("enforce", () => {
     expect(calls).toEqual(["local_llm"]);
     expect(failures).toEqual([{ provider: "anthropic", kind: "egress_denied" }]);
     expect(audit.map((a) => [a.type, a.reason, a.payload["provider_id"]])).toEqual([["ai_egress.denied", "provider_terms_not_approved", "anthropic"]]);
-    expect(gateway.health.details("anthropic")?.failures ?? 0).toBe(0);
+    expect(gateway.health.details("anthropic", true).failures).toBe(0);
   });
 
   it.each(["complete", "stream"] as const)("kun skyleverandører (%s): EgressDeniedError, og ingen adapter kalles", async (path) => {
@@ -167,12 +167,12 @@ describe("enforce", () => {
     facts.verified.add("anthropic");
     let round = 0;
     const toolAdapter = adapter("anthropic", {
-      complete: async (request) => {
+      complete: async (request): Promise<ModelResult> => {
         calls.push("anthropic");
         round += 1;
         const last = request.tool_exchanges?.length ?? 0;
         return last === 0
-          ? { text: "", usage: { input_tokens: 1, output_tokens: 1 }, provider: "anthropic", model: MODELS["anthropic"]!, finish_reason: "tool_calls", tool_calls: [{ tool_call_id: "c1", tool_name: "ping", arguments: {} }] }
+          ? { text: "", usage: { input_tokens: 1, output_tokens: 1 }, provider: "anthropic", model: MODELS["anthropic"]!, finish_reason: "tool_calls", tool_calls: [{ tool_call_id: "c1", tool_name: "ping", arguments: {}, provider: "anthropic", model: MODELS["anthropic"]! }] }
           : { text: "ferdig", usage: { input_tokens: 1, output_tokens: 1 }, provider: "anthropic", model: MODELS["anthropic"]!, finish_reason: "stop" };
       }
     });
@@ -180,7 +180,7 @@ describe("enforce", () => {
     const executor: ToolExecutor = {
       execute: async (call) => {
         facts.denied.add("anthropic"); // eieren nekter leverandøren midt i turen
-        return { tool_call_id: call.tool_call_id, tool_name: call.tool_name, content: "pong" };
+        return { tool_call_id: call.tool_call_id, tool_name: call.tool_name, execution_id: "exec-1", success: true, output: "pong", at: "2026-01-01T00:00:00.000Z" };
       }
     };
     const run = gateway.completeWithTools({ ...base, provider: "anthropic" }, { tools: [{ name: "ping", description: "ping", input_schema: { type: "object", properties: {} } }], executor });
