@@ -1,4 +1,4 @@
-import { OWNER_STEP_UP_CHANNELS, envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
 import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
@@ -354,7 +354,7 @@ export interface ChatReply {
 //      eller påvirke denne suffiksen - det er selve poenget med to-lags-
 //      modellen (D-208: eieren nektet eksplisitt full ugjennomgått
 //      selvpatching av sikkerhetskritisk atferd).
-function buildSystemPrompt(personality: PersonalityConfig, context: { surface: Surface; catalog: string } = { surface: "web_chat", catalog: "" }): string {
+function buildSystemPrompt(personality: PersonalityConfig, context: { surface: Surface; catalog: string; channel: IdentityContext["channel"] }): string {
   const cosmetic =
     `Du er Charlie - Tobias og familien sin egen AI, kjønnsnøytral, med en ekte personlighet: ` +
     `${personality.tone_descriptors.join(", ")}. ${personality.style_notes} `;
@@ -387,20 +387,24 @@ function buildSystemPrompt(personality: PersonalityConfig, context: { surface: S
       "Du kan ALDRI: betale, slette permanent, slå sammen kode (merge), styre servere, endre sikkerhets-/eierinnstillinger eller handle via Telegram - " +
       "slike ting gjør Tobias selv i dashbordet. "
     : "";
-  return cosmetic + voiceStyle + capabilities + MEMORY_RULES + SAFETY_CRITICAL_SUFFIX;
+  return cosmetic + voiceStyle + capabilities + memoryRules(channelShowsProtectedData(context.channel)) + SAFETY_CRITICAL_SUFFIX;
 }
 
 /**
  * D-386: modellen får vite HVORDAN minnet virker, så den verken dikter opp evner eller nekter for dem: det den forteller er
  * lagret automatisk; «husk at …» lagres uttrykkelig; «hva vet du om …»/«husker du …» skal bruke memory.search når blokken
  * ikke dekker spørsmålet; Telegram lagrer ikke; er noe ikke i blokken eller søket, si det ærlig i stedet for å gjette.
+ * WP-SECFIX19: utenfor eierens kanaler kan søket være tomt fordi noe er holdt unna, så modellen skal ikke påstå at det ikke er lagret.
  */
-const MEMORY_RULES =
+const memoryRules = (ownerChannel: boolean): string =>
   "Minne: det Tobias forteller deg i chat og tale lagres automatisk som minner (verbatim og som fakta), og en kort profil " +
   "pluss de mest relevante minnene for denne meldingen ligger i blokken «Profil»/«Relevant minne» over når de finnes - bruk dem " +
   "og oppgi kilden når du siterer dem. Sier Tobias «husk at …», bekreft kort at det er lagret. Spør han «hva vet du om …», " +
   "«husker du …» eller om noe fra en tidligere samtale som IKKE står i blokken, bruk verktøyet memory.search før du svarer - " +
-  "og finner du ingenting, si ærlig at du ikke har det lagret. Sier han at noe ikke lenger stemmer, bekreft at det oppdateres. " +
+  (ownerChannel
+    ? "og finner du ingenting, si ærlig at du ikke har det lagret. "
+    : "og finner du ingenting, si at du ikke finner det på denne kanalen og at det kan sjekkes i appen. ") +
+  "Sier han at noe ikke lenger stemmer, bekreft at det oppdateres. " +
   "Via Telegram lagres ingenting. ";
 
 const SAFETY_CRITICAL_SUFFIX =
@@ -694,14 +698,14 @@ export class ConversationEngine {
       const personality = this.loadPersonality();
       // D-383: katalogen over tjenester på denne flaten + hvordan handlinger fungerer; D-382: tale får en egen, muntlig stil.
       const catalog = this.deps.tools?.catalog?.(surface) ?? "";
-      const systemPrompt = buildSystemPrompt(personality, { surface, catalog });
+      const systemPrompt = buildSystemPrompt(personality, { surface, catalog, channel: identity.channel });
       // WP-SECFIX16: en kort, sann linje når meldinger er utelatt på denne kanalen (tom på eierflatene).
       const channelNote = visible.hidden > 0 ? `\n\n${HIDDEN_ON_CHANNEL_NOTE}` : "";
       const system = `${memoryContext ? `${systemPrompt}\n\n${memoryContext}` : systemPrompt}${channelNote}`;
       // Gjennomgang nr. 2 av WP-A (D-451): faller en verktøytur tilbake til et svar UTEN verktøy (D-380), skal prompten ikke lenger si «kall verktøyet med en gang» og liste tjenester som ikke er vedlagt - en liten modell diktet ellers opp
       // verktøysvar. Fallbacken får samme persona og minne, men uten katalogen og med en ærlig linje om at verktøy ikke er tilgjengelige.
       const systemWithoutTools = (): string => {
-        const base = buildSystemPrompt(personality, { surface, catalog: "" });
+        const base = buildSystemPrompt(personality, { surface, catalog: "", channel: identity.channel });
         const honest = "Verktøy er IKKE tilgjengelige i dette svaret: du kan ikke slå opp, hente eller utføre noe nå. Ber Tobias om noe som krever et verktøy, si det ærlig i stedet for å gjette eller dikte opp et resultat.";
         return `${memoryContext ? `${base}\n\n${memoryContext}\n\n${honest}` : `${base}\n\n${honest}`}${channelNote}`;
       };

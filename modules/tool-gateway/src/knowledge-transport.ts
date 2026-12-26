@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type JsonValue, type MemorySpace } from "@jarvis/contracts";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gateway.ts";
 
 /**
@@ -93,7 +93,8 @@ export class KnowledgeSearchTransport implements ToolTransport {
           ...(kind !== undefined ? { source_kinds: [kind as KnowledgeSourceKind] } : {}),
           ...(typeof mentions === "string" ? { mentions: mentions.trim() } : {})
         });
-        return { data: { results: hits, notice: KNOWLEDGE_UNTRUSTED_NOTICE } as unknown as JsonValue };
+        // WP-SECFIX19: utenfor eierens kanaler holder søket beskyttede treff unna, og den nøytrale linjen følger ALLTID med (samme form uansett).
+        return { data: { results: hits, notice: KNOWLEDGE_UNTRUSTED_NOTICE, ...(channelShowsProtectedData(identity.channel) ? {} : { note: PROTECTED_DATA_HIDDEN_NOTE }) } as unknown as JsonValue };
       }
       case "get_claim_status": {
         if (!this.claims) throw new Error("knowledge_claims_not_configured");

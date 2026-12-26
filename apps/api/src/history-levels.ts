@@ -3,7 +3,7 @@
  *  1. På en annen kanal enn eierflatene får modellen ikke begrensede meldinger som er skrevet et annet sted.
  *  2. Et svar bygget på data fra en tilkoblet tjeneste holder senere turer på minst PRIVATE (se `toolResultCarriesOwnerData`).
  */
-import { OWNER_STEP_UP_CHANNELS, type IdentityContext } from "@jarvis/contracts";
+import { channelShowsProtectedData, type IdentityContext } from "@jarvis/contracts";
 import type { MessageStore } from "@jarvis/core";
 import { withholdSensitiveMessages } from "@jarvis/model-gateway";
 import { stripSystemNotes } from "./tool-turn-route.ts";
@@ -27,7 +27,7 @@ export interface ChannelRow {
  * `withholdSensitiveMessages`), så et utelatt svar aldri kan gjengis delvis. Meldinger skrevet på samme kanal beholdes alltid og starter ingen utelatelse.
  */
 export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityContext["channel"], rows: ReadonlyArray<T>): { rows: T[]; hidden: number } {
-  if (OWNER_STEP_UP_CHANNELS.has(channel)) return { rows: [...rows], hidden: 0 };
+  if (channelShowsProtectedData(channel)) return { rows: [...rows], hidden: 0 };
   const own = (row: T): boolean => row.channel === channel;
   const view = rows.map((row) => ({
     role: row.role,

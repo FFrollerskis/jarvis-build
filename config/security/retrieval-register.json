@@ -23,11 +23,11 @@
       "id": "memory:MemoryRetriever.search",
       "kind": "retriever",
       "file": "modules/memory/src/retriever.ts",
-      "symbols": ["MemoryRetriever.search"],
-      "guard_entries": ["memory:MemoryRetriever.search", "memory:MemoryRetriever.search#versions", "memory:MemoryRetriever.search#versions_item", "memory:MemoryRetriever.search#conflict_versions", "memory:MemoryRetriever.search#final"],
+      "symbols": ["MemoryRetriever.search", "MemoryRetriever.openItemIds", "MemoryRetriever.openCandidates"],
+      "guard_entries": ["memory:MemoryRetriever.search", "memory:MemoryRetriever.search#versions", "memory:MemoryRetriever.search#versions_item", "memory:MemoryRetriever.search#conflict_versions", "memory:MemoryRetriever.search#final", "memory:MemoryRetriever.search#protected_items", "memory:MemoryRetriever.search#protected_summaries"],
       "scope": ["tenant", "space", "person"],
       "status": "WIRED",
-      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
+      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "memory:MemoryRetriever.contextWithMeta",
@@ -91,21 +91,21 @@
       "id": "knowledge:KnowledgeRetriever.search",
       "kind": "retriever",
       "file": "modules/knowledge/src/retriever.ts",
-      "symbols": ["KnowledgeRetriever.search"],
+      "symbols": ["KnowledgeRetriever.search", "KnowledgeRetriever.searchOpen"],
       "guard_entries": ["knowledge:KnowledgeRetriever.search"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
-      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "knowledge:KnowledgeRetriever.searchHits",
       "kind": "retriever",
       "file": "modules/knowledge/src/retriever.ts",
-      "symbols": ["KnowledgeRetriever.searchHits"],
-      "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#details"],
+      "symbols": ["KnowledgeRetriever.searchHits", "KnowledgeRetriever.openReader"],
+      "guard_entries": ["knowledge:KnowledgeRetriever.searchHits", "knowledge:KnowledgeRetriever.searchHits#mentions", "knowledge:KnowledgeRetriever.searchHits#fts", "knowledge:KnowledgeRetriever.searchHits#vector", "knowledge:KnowledgeRetriever.searchHits#open", "knowledge:KnowledgeRetriever.searchHits#details"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
-      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"]
+      "tests": ["modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts", "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "knowledge:entity-graph.documentsMentioning",

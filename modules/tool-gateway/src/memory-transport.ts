@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { JsonValue } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { MemoryRetriever, MemoryWriter, MemoryType } from "@jarvis/memory";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gateway.ts";
 
@@ -41,6 +41,13 @@ import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gat
  */
 type ProposalWriter = Pick<MemoryWriter, "propose" | "listProposals" | "promoteFromQuarantine" | "rejectFromQuarantine">;
 
+/**
+ * WP-SECFIX19: listen som svar. Utenfor eierens kanaler følger den nøytrale linjen ALLTID med, i samme form uansett om noe ble holdt unna, så formen ikke avhenger av hva som er lagret.
+ */
+function resultForChannel(channel: IdentityContext["channel"], results: readonly unknown[]): JsonValue {
+  return (channelShowsProtectedData(channel) ? results : { results, note: PROTECTED_DATA_HIDDEN_NOTE }) as unknown as JsonValue;
+}
+
 export class MemorySearchTransport implements ToolTransport {
   constructor(private readonly retriever: MemoryRetriever, private readonly writer?: ProposalWriter) {}
 
@@ -64,7 +71,7 @@ export class MemorySearchTransport implements ToolTransport {
           query,
           ...(typeof limit === "number" ? { limit } : {})
         });
-        return { data: items as unknown as JsonValue };
+        return { data: resultForChannel(identity.channel, items) };
       }
       case "propose": {
         if (!this.writer) throw new Error("memory_proposals_not_configured");
@@ -94,7 +101,7 @@ export class MemorySearchTransport implements ToolTransport {
       }
       case "list_proposals": {
         if (!this.writer) throw new Error("memory_proposals_not_configured");
-        return { data: (await this.writer.listProposals(identity)) as unknown as JsonValue };
+        return { data: resultForChannel(identity.channel, await this.writer.listProposals(identity)) };
       }
       case "approve_proposal":
       case "reject_proposal": {
