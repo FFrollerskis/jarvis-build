@@ -120,12 +120,14 @@ describe("Google-fake: Calendar", () => {
     expect(page2.nextPageToken).toBeUndefined();
   });
 
-  it("skriving (insert/patch/delete) og alt annet på www.googleapis.com (Drive) er uhåndtert og teller som uventet utgående trafikk", async () => {
+  it("skriving (Calendar insert/patch/delete, Drive opplasting/sletting) og alt annet på www.googleapis.com er uhåndtert og teller som uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;
     expect((await call(API, "/calendar/v3/calendars/primary/events", { method: "POST", body: "{}" })).status).toBe(404);
     expect((await call(API, "/calendar/v3/calendars/primary/events/e1", { method: "DELETE" })).status).toBe(404);
-    expect((await call(API, "/drive/v3/files")).status).toBe(404);
-    expect(world.unexpectedEgress().length - before).toBe(3);
+    expect((await call(API, "/upload/drive/v3/files?uploadType=multipart", { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await call(API, "/drive/v3/files/f1", { method: "DELETE" })).status).toBe(404);
+    expect((await call(API, "/drive/v3/files/f1/permissions")).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(5);
   });
 
   it("autorisasjonsheaderen lagres aldri i klartekst i forespørselsloggen", async () => {
@@ -134,5 +136,38 @@ describe("Google-fake: Calendar", () => {
     const logged = world.requests("google").at(-1);
     expect(logged?.headers["authorization"]).toBe("<masked>");
     expect(logged?.vendor).toBe("google");
+  });
+});
+
+describe("Google-fake: Drive (kun lesing)", () => {
+  const files = [
+    { id: "doc1", name: "Notat", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-01-05T09:00:00.000Z", parentId: "folder-a", content: "Innhold i dokumentet" },
+    { id: "txt1", name: "notes.txt", mimeType: "text/plain", modifiedTime: "2026-01-06T09:00:00.000Z", parentId: "folder-a", content: "rå tekst" },
+    { id: "txt2", name: "annet.txt", mimeType: "text/plain", modifiedTime: "2026-01-07T09:00:00.000Z", parentId: "folder-b", content: "annen mappe" }
+  ];
+  const list = (q: string, extra = ""): string => `/drive/v3/files?q=${encodeURIComponent(q)}${extra}`;
+  const names = async (res: Response): Promise<string[]> => ((await res.json()) as { files: { id: string }[] }).files.map((f) => f.id);
+
+  it("lister filene i en mappe (eller alle) med paginering, og krever autorisasjonsheader", async () => {
+    vendors.google.setDrive(...files);
+    expect((await call(API, list("trashed=false"), { auth: false })).status).toBe(401);
+    expect(await names(await call(API, list("trashed=false")))).toEqual(["doc1", "txt1", "txt2"]);
+    const page1 = (await (await call(API, list("'folder-a' in parents and trashed=false", "&pageSize=1"))).json()) as { files: unknown[]; nextPageToken?: string };
+    expect(page1.files).toEqual([{ id: "doc1", name: "Notat", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-01-05T09:00:00.000Z", size: "20" }]);
+    expect(await names(await call(API, list("'folder-a' in parents and trashed=false", `&pageSize=1&pageToken=${page1.nextPageToken as string}`)))).toEqual(["txt1"]);
+    expect((await call(API, list("name contains 'x'"))).status).toBe(400);
+  });
+
+  it("export gjelder kun Google-egne dokumenter og alt=media kun andre filer; ukjent fil og uten autorisasjon avvises", async () => {
+    vendors.google.setDrive(...files);
+    const exported = await call(API, "/drive/v3/files/doc1/export?mimeType=text%2Fplain");
+    expect([exported.status, await exported.text()]).toEqual([200, "Innhold i dokumentet"]);
+    const media = await call(API, "/drive/v3/files/txt1?alt=media&supportsAllDrives=true");
+    expect([media.status, await media.text()]).toEqual([200, "rå tekst"]);
+    expect((await call(API, "/drive/v3/files/doc1?alt=media")).status).toBe(400);
+    expect((await call(API, "/drive/v3/files/txt1/export?mimeType=text%2Fplain")).status).toBe(400);
+    expect((await call(API, "/drive/v3/files/txt1")).status).toBe(400);
+    expect((await call(API, "/drive/v3/files/finnes-ikke?alt=media")).status).toBe(404);
+    expect((await call(API, "/drive/v3/files/txt1?alt=media", { auth: false })).status).toBe(401);
   });
 });
