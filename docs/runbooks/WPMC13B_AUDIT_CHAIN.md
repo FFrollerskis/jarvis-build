@@ -98,6 +98,7 @@ Advarsler: `sink_missing` (sinken mangler eldre poster), `sink_unreadable` (en l
 ## 7. Backup, gjenoppretting og sink-rotasjon
 
 - Appens backup (Tier 1) tar med kjede, sjekkpunkter og genesis, lest i samme øyeblikksbilde som revisjonsradene. En restore av en kopi fra før migrasjon 180 kaller `jarvis_audit_chain_rebaseline()`: radene merkes som eldre enn kjeden.
+- Isolasjonsbeviset etter restore (`nas-restore-verify.sh`) kjenner unntaket for de tre tabellene (ingen FK til `tenants`, D-537) kun så lenge runtime-rollen verken kan endre, slette eller tømme dem; mister de vakten, blir beviset rødt.
 - `pg_dump -Fc` / `pg_restore` (ops-backupen) bevarer kjeden: prøvd lokalt mot PostgreSQL 16 (0 funn, triggerne på, ny skriving fortsetter kjeden). Løpet på NAS-en er NOT VERIFIED.
 - Gjenoppretter du en kopi som er eldre enn filsinken, melder verifiseringen `sink_beyond_head` og senere `sink_mismatch`. Det er riktig: historikk mangler. Flytt den gamle sinkmappen til side som bevis og pek variabelen på en ny, tom mappe.
 

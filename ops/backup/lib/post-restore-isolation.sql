@@ -14,6 +14,7 @@
 --     trusted_roles     roller en `true`-policy kan være rettet mot uten brudd, og roller hvis SECURITY DEFINER-funksjoner utenfor baselinen flagges selv uten superuser/BYPASSRLS (default jarvis_definer; samme som MC8a
 --                       `trustedPolicyRoles`). Preamblen setter den ALLTID selv: en omgivelsesinnstilling (`ALTER DATABASE .. SET`) i den gjenopprettede databasen skal aldri kunne endre dommen.
 --     parent_allowlist  roller runtime-rollen har lov til å være medlem av (default ingen; MC8a `runtime_parent_allowlist`)
+--     append_only_evidence  append-only bevistabeller unntatt `tenant_fk_missing` så lenge ingen runtime-rolle har UPDATE (heller ikke per kolonne), DELETE eller TRUNCATE på dem (MC8a `appendOnlyEvidenceTables`; default ingen)
 --
 -- Regelnavnene er MC8a-lintens (modules/core/src/testing/schema-classes/rules.ts) der regelen finnes der, med samme `table`/`detail`-format, slik at manifestets
 -- baseline-unntak (`exceptions`) kan brukes uendret av kalleren. Eneste regel som ikke finnes i MC8a-linten: `cross_tenant_read` (ATFERD, ikke struktur).
@@ -244,6 +245,8 @@ INSERT INTO iso_v
 SELECT 'tenant_fk_missing', t.tbl, ''
 FROM iso_tbl t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = 'tenant_id' AND a.attnum > 0 AND NOT a.attisdropped
 WHERE t.cls = 'ORG_OWNED' AND t.tbl <> 'tenants'
+  AND NOT (t.tbl = ANY (coalesce(string_to_array(nullif(current_setting('jarvis_restore.append_only_evidence', true), ''), ','), ARRAY[]::text[]))
+    AND NOT EXISTS (SELECT 1 FROM iso_roles r WHERE NOT r.rolsuper AND (has_any_column_privilege(r.oid, t.oid, 'UPDATE') OR has_table_privilege(r.oid, t.oid, 'DELETE') OR has_table_privilege(r.oid, t.oid, 'TRUNCATE'))))
   AND NOT EXISTS (
     SELECT 1 FROM pg_constraint k
     WHERE k.conrelid = t.oid AND k.contype = 'f' AND a.attnum = ANY (k.conkey)

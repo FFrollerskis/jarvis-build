@@ -178,6 +178,7 @@ describe("fiksrunde 1 (F3 til F6): oppsett, rekkefølge og avbrudd", () => {
     expect(preamble).toContain(`SET jarvis_restore.definer_allowlist = '${signatures.join(";")}';`);
     expect(preamble).toContain("SET jarvis_restore.event_trigger_baseline = '';");
     expect(preamble).toContain("SET jarvis_restore.privileged_login_baseline = '';");
+    expect(preamble).toContain("SET jarvis_restore.append_only_evidence = 'audit_chain_genesis,audit_checkpoints,audit_event_chain';");
     expect(EVENT_TRIGGER_BASELINE).toEqual([]);
     expect(PRIVILEGED_LOGIN_BASELINE).toEqual([]);
   });
