@@ -6,6 +6,7 @@ import { MemoryTraceSink, ModelGateway, classifyContentSensitivity } from "@jarv
 import type { ModelProviderAdapter, ModelRequest } from "@jarvis/provider-adapters";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
 import { AI_EGRESS_DENIED_REPLY, ConversationEngine, type ConversationDeps } from "../src/conversation.ts";
+import { reserveModelNote, stripSystemNotes } from "../src/tool-turn-route.ts";
 
 /**
  * WP-MC6b (K3, K4): det eieren ser når AI-grensen sier nei. Ekte `ConversationEngine` + `ModelGateway` + `AiEgressGate`; fakta og adaptere er falske (ingen nettverk). Uverifisert sky i `enforce`: fast, tydelig svar (aldri 500),
@@ -83,6 +84,25 @@ describe("chat med AI-grensen", () => {
     expect(out.routed).toBe("model");
     expect(out.reply).toContain("svar fra local_llm");
     expect(h.calls).toEqual(["local_llm"]);
+  });
+
+  it("merknaden sier at kallet ble nektet av AI-egress-regelen, ikke at leverandøren var utilgjengelig", async () => {
+    const h = harness("enforce", { local: true });
+    const out = await h.engine.handle(identity, ROUTINE);
+    // gemma-kjeden er ikke konfigurert i dette oppsettet (ekte «ikke tilgjengelig»); anthropic ble nektet av porten.
+    expect(out.reply).toContain("(Reservemodell brukt: gemma_local og gemma_hosted var ikke tilgjengelige og kallet til anthropic ble nektet av AI-egress-regelen, så svaret kom fra den lokale modellen local_llm.)");
+    expect(out.reply).not.toMatch(/anthropic[^,]*ikke tilgjengelig/);
+  });
+
+  it("merknaden skiller nektede fra utilgjengelige leverandører, i alle former, og er byte-identisk uten nekt", () => {
+    const refused = new Set(["anthropic", "openai"]);
+    const mixed = reserveModelNote(["gemma_hosted", "anthropic"], "local_llm", false, [], refused);
+    expect(mixed).toBe("\n\n(Reservemodell brukt: gemma_hosted var ikke tilgjengelig og kallet til anthropic ble nektet av AI-egress-regelen, så svaret kom fra den lokale modellen local_llm.)");
+    expect(reserveModelNote(["anthropic", "openai"], "local_llm", false, [], refused)).toBe("\n\n(Reservemodell brukt: kallene til anthropic og openai ble nektet av AI-egress-regelen, så svaret kom fra den lokale modellen local_llm.)");
+    expect(reserveModelNote(["anthropic"], "anthropic", true, ["gemma_hosted"], refused)).toBe("\n\n(Reservemodell brukt: kallet til anthropic ble nektet av AI-egress-regelen i en runde, så en del av svaret kom fra skymodellen gemma_hosted.)");
+    expect(reserveModelNote(["gemma_local", "gemma_hosted"], "local_llm", false, [], new Set())).toBe(reserveModelNote(["gemma_local", "gemma_hosted"], "local_llm", false));
+    expect(classifyContentSensitivity({ texts: [mixed] }).sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY");
+    expect(stripSystemNotes(`Svaret.${mixed}`)).toBe("Svaret.");
   });
 
   it("enforce med verifisert leverandør og observe: skyen svarer som før", async () => {

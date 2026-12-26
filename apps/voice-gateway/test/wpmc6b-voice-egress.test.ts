@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AiVoiceEgressBlock, SpeechProcessorDeclaration, VoiceAuthorizationResult } from "@jarvis/contracts";
 import { withLocalSttReserve, withLocalTtsReserve } from "../src/failover.ts";
@@ -307,6 +308,36 @@ describe("gatewayen med Core sin avgjørelse", () => {
     await utter(client, "hei");
     await client.waitFor((m) => m.type === "tts_frame");
     expect([stt.ends, tts.texts.length > 0, client.errors()]).toEqual([1, true, []]);
+  });
+});
+
+describe("talesiden (web/voice.html, kjørt i vm)", () => {
+  const html = readFileSync(fileURLToPath(new URL("../../web/voice.html", import.meta.url)), "utf8");
+  const region = (name: string): string => {
+    const match = new RegExp(`// @wpv2-begin ${name}\\n([\\s\\S]*?)// @wpv2-end ${name}`).exec(html);
+    if (!match) throw new Error(`mangler markør-region ${name}`);
+    return match[1] as string;
+  };
+  const statusFor = (error: string): string => {
+    const context = vm.createContext({ setTimeout: () => 0, Date, String, Math, Number, JSON, Uint8Array, Int16Array, Float32Array, AudioContext: class {} });
+    const prelude = `
+      let playbackCtx = null; let nextPlaybackTime = 0; const pendingPlaybackSources = []; let ttsLevel = 0; let ttsSampleRate = 24000;
+      const techLogEl = { textContent: "" }; const statusEl = { textContent: "" }; const liveEl = { textContent: "" }; const enrollPanel = { style: {} };
+      const appendTurn = () => undefined; const showMetrics = () => undefined; const showBlockPanel = () => undefined;
+      const VOICE_AUTHORITY_DENIAL_TEXT = {}; const stopConversation = () => undefined;`;
+    const code = [prelude, region("tech-log"), region("tts-guard"), region("playback"), region("handle-server-message"), "globalThis.run = (e) => { handleServerMessage({ type: \"error\", error: e }); return statusEl.textContent; };"].join("\n");
+    vm.runInContext(code, context);
+    return (context as unknown as { run(e: string): string }).run(error);
+  };
+
+  it("nekt i AI-grensen vises som lesbar tekst, ikke som rå feilkode; andre feil er uendret", () => {
+    for (const direction of ["stt", "tts"]) {
+      const shown = statusFor(`speech_egress_denied_${direction}`);
+      expect(shown).toContain("AI-egress-regelen nektet");
+      expect(shown).not.toContain("speech_egress_denied");
+    }
+    expect(statusFor("speech_egress_denied_stt")).not.toBe(statusFor("speech_egress_denied_tts"));
+    expect(statusFor("tts_error")).toBe("Feil: tts_error");
   });
 });
 

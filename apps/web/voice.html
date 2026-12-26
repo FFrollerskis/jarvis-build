@@ -600,6 +600,15 @@
         const error = String(msg.error || "");
         if (error.startsWith("speech_routing_denied_stt:")) { showBlockPanel("stt"); break; }
         if (error.startsWith("speech_routing_denied_tts:")) { showBlockPanel("tts"); break; }
+        // WP-MC6b: AI-egress-regelen stoppet sendingen (enforce). Lesbar tekst, uten detaljer; samtalen fortsetter.
+        if (error === "speech_egress_denied_stt") {
+          statusEl.textContent = "AI-egress-regelen nektet talegjenkjenning, så det du sa ble ikke oppfattet. Eieren kan se og endre reglene i AI-registeret.";
+          break;
+        }
+        if (error === "speech_egress_denied_tts") {
+          statusEl.textContent = "AI-egress-regelen nektet tale fra teksten, så svaret vises bare som tekst.";
+          break;
+        }
         if (error.startsWith("voice_authority_denied:")) {
           const reason = error.split(":")[1];
           statusEl.textContent = "Autorisasjon avvist: " + (VOICE_AUTHORITY_DENIAL_TEXT[reason] || reason);

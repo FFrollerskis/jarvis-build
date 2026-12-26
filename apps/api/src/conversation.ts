@@ -813,6 +813,7 @@ export class ConversationEngine {
       // WP-D4 (JARVIS-033): standardkjeden (hard liste, failover inne i gatewayen - hver port gjelder per medlem) og sporet over hvem som feilet før noen svarte, til merknaden bak svaret.
       const chat = this.deps.chatCandidates ?? DEFAULT_CHAT_CANDIDATES;
       const reserveFailed = new Set<string>();
+      const egressRefused = new Set<string>(); // WP-MC6b: de av dem porten nektet (merknaden sier «nektet», ikke «ikke tilgjengelig»)
       const input: CompleteInput = {
         tenant_id: identity.tenant_id,
         session_id: identity.session_id,
@@ -824,7 +825,7 @@ export class ConversationEngine {
           : usingDefaultGemmaPreference
             ? { providerPreference: toolsToCloud && toolRoute ? [toolRoute.provider] : [...chat.chain], preferenceFailover: true }
             : {}),
-        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); },
+        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); if (failure.kind === "egress_denied") egressRefused.add(failure.provider); },
         ...(provider === undefined && override?.mode !== undefined ? { mode: override.mode } : {}),
         ...(override?.paid_models_allowed !== undefined ? { paid_models_allowed: override.paid_models_allowed } : {}),
         // D-382: tale skal være kort (TTS-latens og muntlig form) - teksten styres av prompten, taket er et sikkerhetsnett.
@@ -1058,7 +1059,7 @@ export class ConversationEngine {
       const earlierCloud = (Array.isArray(roundProviders) ? roundProviders.filter((p): p is string => typeof p === "string") : []).filter((name) => name !== result.provider && servedByCloudModel({ provider: name }));
       const reserveFailedBeforeAnswer = [...reserveFailed].filter((name) => name !== result.provider);
       const reserveUsed = reserveFailedBeforeAnswer.length > 0 || (reserveFailed.size > 0 && earlierCloud.length > 0);
-      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud) : "";
+      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud, egressRefused) : "";
       if (reserveUsed) console.log(JSON.stringify({ msg: "wpd4_chat_reserve_used", failed: reserveFailedBeforeAnswer.length > 0 ? reserveFailedBeforeAnswer : [...reserveFailed], served: result.provider, cloud: servedByCloudModel(result), ...(earlierCloud.length > 0 ? { earlier_cloud: earlierCloud } : {}) }));
       // WP-B4 (D-476): svaret kom fra lokal modell fordi Claude-kreditten stengte Anthropic - sagt rett ut (aldri en usynlig nedgradering). Da droppes den generelle «Reservemodell brukt: anthropic var ikke tilgjengelig»-merknaden,
       // som ville vært misvisende (Anthropic var tilgjengelig, men stengt av kreditten). Uten Claude-kreditten er `budgetNote` alltid tom og strengen under er identisk med før.
