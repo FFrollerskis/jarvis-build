@@ -284,6 +284,20 @@ describe("idempotens", () => {
     expect((await audits(W1.tenant)).length).toBe(auditsBefore);
   });
 
+  it("kvitteringen viser listen over det beholdte slik den ble lagret, og sier fra når den ikke ble lagret", async () => {
+    const ledgerId = memoryDataLedgerId(W1.tenant, KEY(1));
+    const params = { idempotencyKey: KEY(1), confirm: false, confirmPlanDigest: undefined };
+    const current = ok(await service.plan(idOf(W1), SCOPE_BUSINESS)).retained;
+    expect((await db.adminPool.query("SELECT retained FROM erasure_requests WHERE request_id = $1", [ledgerId])).rows).toEqual([{ retained: current }]);
+    await db.adminPool.query(`UPDATE erasure_requests SET retained = '[{"id":"lagret_den_gangen","tables":[],"reason_no":"r"}]'::jsonb WHERE request_id = $1`, [ledgerId]);
+    expect(ok(await service.erase(idOf(W1), SCOPE_BUSINESS, params)).retained.map((r) => r.id)).toEqual(["lagret_den_gangen"]);
+    await db.adminPool.query("UPDATE erasure_requests SET retained = NULL WHERE request_id = $1", [ledgerId]);
+    const old = ok(await service.erase(idOf(W1), SCOPE_BUSINESS, params));
+    expect(old.retained).toEqual([]);
+    expect(old.note_no).toContain("ikke lagret den gangen");
+    await db.adminPool.query("UPDATE erasure_requests SET retained = $2 WHERE request_id = $1", [ledgerId, JSON.stringify(current)]);
+  });
+
   it("samme nøkkel med et ANNET omfang avvises (`idempotency_key_scope_mismatch`) - kvitteringen for ett omfang kan aldri brukes som kvittering for et annet", async () => {
     const r = await service.erase(idOf(W1), { kind: "person" }, { idempotencyKey: KEY(1), confirm: true, confirmPlanDigest: ok(await service.plan(idOf(W1), { kind: "person" })).plan_digest });
     expect(r).toMatchObject({ ok: false, status: 409, error: "idempotency_key_scope_mismatch" });

@@ -412,6 +412,8 @@ describe("reapply-erasures for en database gjenopprettet med pg_dump", () => {
     const report = JSON.parse(accepted.stdout.trim().split("\n").pop()!) as { ledger_newest_at: string; target_newest_at: string };
     expect(Date.parse(report.ledger_newest_at)).toBeGreaterThan(Date.parse(report.target_newest_at));
     await expectErasuresReapplied(target);
+    // Kvitteringens liste over det beholdte følger med journalen inn i den gjenopprettede basen.
+    expect(await count(target, "SELECT count(*)::int AS n FROM erasure_requests WHERE retained IS NOT NULL")).toBeGreaterThan(0);
     expect(await registered(target)).toBe(1);
   });
 

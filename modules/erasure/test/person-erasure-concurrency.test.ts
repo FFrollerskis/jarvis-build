@@ -295,6 +295,23 @@ describe("sletting og pågående skriving", { timeout: 120_000 }, () => {
     expect(await orphanVectors()).toBe(0);
   });
 
+  it("dagssammendrag: en sletting mellom sammendrag og ugyldiggjøring gir ingen ugyldiggjøring", async () => {
+    const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    await say("person-cc-f", "zzccbetween", { type: "episodic", observed_at: old });
+    let pending: (() => Promise<void>) | undefined = async () => { expect((await erasePerson("person-cc-d")).status).toBe("completed"); };
+    const interrupted = {
+      async invalidate(...args: Parameters<MemoryWriter["invalidate"]>) {
+        const hook = pending;
+        pending = undefined;
+        if (hook) await hook();
+        return writer.invalidate(...args);
+      }
+    } as unknown as MemoryWriter;
+    const swept = await runMemoryRetentionSweepForAllTenants(app, interrupted, new SummaryService(app, { embeddings }), 60);
+    expect(swept.failed.map((f) => f.error)).toEqual(["erasure_completed_during_write"]);
+    expect(await count("SELECT count(*)::int AS n FROM memory_items WHERE owner_person_id = 'person-cc-f' AND type = 'episodic' AND status = 'active'")).toBe(1);
+  });
+
   it("en ugyldiggjøring med et merke fra før en sletting gjør ingenting", async () => {
     await say("person-cc-k", "zzccinvalid");
     const itemId = (await admin.query<{ id: string }>("SELECT memory_item_id AS id FROM memory_items WHERE owner_person_id = 'person-cc-k'")).rows[0]!.id;
