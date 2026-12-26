@@ -277,8 +277,14 @@ describe("WP-MC6b: ekte prosesser", () => {
     expect(received).toHaveLength(1);
     expect(received[0]).toContain("fjellturer");
 
-    // (4) organisasjonens policy stenger igjen
-    await cli("policy-set", "--tenant", TENANT, "--provider", "kimi", "--decision", "deny", "--reason", "owner_decision", "--confirm", TENANT);
+    // (4) eierens rute (signert web-sesjon = step-up): status viser at det er åpent, og `deny` stenger igjen
+    const ownerStatus = await post(base, "/owner/ai-egress", { grant_token: await mintGrant(base), action: "status" });
+    expect(ownerStatus.status).toBe(200);
+    const providers = (ownerStatus.body["data"] as { providers: Array<Record<string, unknown>> }).providers;
+    expect(providers.find((r) => r["provider_id"] === "kimi")).toMatchObject({ s1: "allowed", s2: "allowed", verification_status: "VERIFIED" });
+    const closed = await post(base, "/owner/ai-egress", { grant_token: await mintGrant(base), action: "deny", provider: "kimi" });
+    expect(closed.status).toBe(200);
+    expect(closed.body["data"]).toMatchObject({ provider_id: "kimi", decision: "deny", policy_version: 1 });
     expect((await chat(base)).body["routed"]).toBe("blocked");
     expect((await egressAudit()).at(-1)).toMatchObject({ reason: "org_policy_deny" });
     expect(received).toHaveLength(1);
@@ -310,6 +316,8 @@ describe("WP-MC6b: ekte prosesser", () => {
     expect(received.length).toBe(sent + 1);
     expect(await egressAudit()).toHaveLength(before);
     expect(api.getLog()).not.toContain("ai_egress");
+    // ruten finnes ikke uten flagget (identisk med main)
+    expect((await post(`http://127.0.0.1:${port}`, "/owner/ai-egress", { grant_token: await mintGrant(`http://127.0.0.1:${port}`), action: "status" })).status).toBe(404);
     await killAndWait(api.child);
   }, 300_000);
 });

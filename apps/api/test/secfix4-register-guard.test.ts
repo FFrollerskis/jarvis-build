@@ -116,7 +116,7 @@ describe("SECFIX4 register: form og innhold", () => {
 /** Rute-literaler: alle sti-lignende strenger i filene som definerer ruter. Alt som ikke er en ren GET-side MÅ stå i registeret som POST. */
 const ROUTE_FILES = [
   "apps/api/src/server.ts", "apps/api/src/vision-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
-  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts"
+  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts", "apps/api/src/ai-egress-route.ts"
 ];
 // WP-UI1 (UI1a): `/owner` er eier-flatens side (GET); katalogen `POST /owner/surfaces` står i registeret (klasse read).
 const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/owner", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
@@ -292,6 +292,8 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
       // WP-MC10: oppstartskoblingen for org-budsjettet (probe og bygging av portene); ingen planlagt kjøring
       "apps/api/src/finance-org-wiring.ts": ["startFinanceOrg"],
+      // WP-MC6b: oppstartskoblingen for AI-grensen (flagg, migrasjonssjekk og bygging av porten); ingen planlagt kjøring
+      "apps/api/src/ai-egress-wiring.ts": ["startAiEgress"],
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],

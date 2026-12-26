@@ -15,7 +15,7 @@ og kunnskapssynken i workeren (`knowledge-sync-runner`) hoppes over med bremsen 
 
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
-| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 136 ruter, 51 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 137 ruter, 51 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar, intet svar innen fristen på 3 sekunder) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect`. Fristen (`BRAKE_READ_TIMEOUT_MS`) er en fast konstant uten miljøvariabel. Avslaget kommer etter lesefristen (3 s) pluss høyst revisjonsfristen (`BRAKE_AUDIT_DEADLINE_MS`, 2 s; også en fast konstant uten miljøvariabel), altså høyst ca. 5 s, uansett om poolen er mettet (`SECFIX4b`): revisjonsraden for avslaget er best-effort og kan utebli (logglinjen `effect_route_audit_deadline_missed`; skrivingen går videre i bakgrunnen og raden kan komme sent); fail closed gjelder uansett (ingen bivirkning, 503). En planlagt kjøring venter høyst lesefristen på lesingen |
 | Planlagte kjøringer i api-prosessen og worker-containeren | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` (og `underBrakeDaily` for de daglige jobbene) i `apps/api/src/main.ts`, `apps/api/src/comms-wiring.ts` (svar-sveipet), `executiveDrainTick` i `apps/api/src/kill-switch-brake.ts` (dreneringen, startet fra `main.ts` og fra `worker-main.ts`) og `shouldRun` på kunnskapssynken (`worker-main.ts`) |
@@ -82,10 +82,10 @@ Gjennomgått, ingen flere: hendelsesregisteret (tre ruter: rader i Jarvis' egen 
 registrerer eierens manuelle avgjørelse og kaller aldri en leverandør; en eventuell ny kjøring går uansett gjennom gatewayen), helseinnmating (én: enhetssignert inntak av egne data), og familiens lister, listepunkter og hendelser (fire: delt innhold uten endring av hvem som har tilgang; en «på vegne av»-handling krever en delegering, og den kan ikke gis under bremsen).
 Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med bremsen på, med vilje; om den skal bremses er eierens beslutning (§7).
 
-### 3.3 `stop` (9): virker alltid
+### 3.3 `stop` (10): virker alltid
 
 `/vision/cameras/remove`, `/situations/signals/subscriptions/remove`, `/personal/family/invitation/revoke`, `/personal/family/invitation/decline`, `/personal/family/member/remove`, `/personal/family/leave`,
-`/personal/family/share/revoke`, `/personal/family/delegation/revoke`, `/personal/family/event/cancel`.
+`/personal/family/share/revoke`, `/personal/family/delegation/revoke`, `/personal/family/event/cancel`, `/owner/ai-egress` (AI-grensen, WP-MC6b: status og kun innstramming; finnes kun med `JARVIS_MC_AI_EGRESS` PÅ).
 
 ### 3.4 `exempt` (9): virker alltid, `why` i registeret
 

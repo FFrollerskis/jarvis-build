@@ -37,6 +37,7 @@ import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
+import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { handleOwnerUiCatalogRoute } from "./owner-ui/routes.ts";
@@ -221,6 +222,10 @@ export interface ApiDeps {
    * `main.ts` setter den KUN med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`. Aldri et modellverktøy.
    */
   memoryData?: MemoryDataApiDeps;
+  /**
+   * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
+   */
+  aiEgressOwner?: AiEgressRouteDeps;
   /**
    * WP-D2 (UA-3 «churn/product usage»): innkommende webhook for produktbruk-hendelser fra eierens egne produkter (`POST /webhooks/product-usage`). DORMANT: uten verdien
    * svarer ruten 404; `main.ts` setter den KUN når `JARVIS_PRODUCT_USAGE_TENANT_ID` er satt. Det finnes ingen identitet å oppløse her: autentiseringen ER HMAC-signaturen
@@ -1650,6 +1655,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       requestId: () => requestIdOf(res)
     });
     if (handled) return;
+  }
+
+  // WP-MC6b: `POST /owner/ai-egress` finnes KUN når `deps.aiEgressOwner` er satt; ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant, eier og step-up (ai-egress-route.ts).
+  if (deps.aiEgressOwner !== undefined && req.method === "POST" && url.pathname === "/owner/ai-egress") {
+    await handleAiEgressRoute(deps.aiEgressOwner, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    return;
   }
 
   // WP-H3 (JARVIS-060): `POST /owner/memory-data` finnes KUN når `deps.memoryData` er satt (JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse (memory-data-routes.ts).
