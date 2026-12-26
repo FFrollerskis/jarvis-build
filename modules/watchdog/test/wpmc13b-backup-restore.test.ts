@@ -44,8 +44,8 @@ async function backupDir(pool: pg.Pool): Promise<string> {
 /** Restoren legger til ett sporrad pr. tenant (gjenanvendelsen av slettinger); den holdes utenfor «kommer uendret tilbake»-sammenligningen og kontrolleres for seg. */
 const RESTORE_TRACE = "security.restore_erasures_reapplied";
 const snapshot = async (db: Mc13bDb): Promise<unknown> => ({
-  chain: (await db.admin.query(`SELECT audit_id::text AS id, tenant_id, audit_domain, chain_seq::text AS seq, prev_hash, event_hash, to_char(chained_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_event_chain WHERE audit_id NOT IN (SELECT audit_id FROM audit_events WHERE type = '${RESTORE_TRACE}') ORDER BY audit_id`)).rows,
-  events: (await db.admin.query(`SELECT audit_id::text AS id, payload::text AS payload, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_events WHERE type <> '${RESTORE_TRACE}' ORDER BY audit_id`)).rows,
+  chain: (await db.admin.query(`SELECT audit_id::text AS id, tenant_id, audit_domain, chain_seq::text AS seq, prev_hash, event_hash, to_char(chained_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at FROM audit_event_chain WHERE audit_id NOT IN (SELECT audit_id FROM audit_events WHERE type = '${RESTORE_TRACE}') ORDER BY audit_id`)).rows,
+  events: (await db.admin.query(`SELECT audit_id::text AS id, payload::text AS payload, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at FROM audit_events WHERE type <> '${RESTORE_TRACE}' ORDER BY audit_id`)).rows,
   checkpoints: (await db.admin.query("SELECT tenant_id, audit_domain, from_seq::text AS f, to_seq::text AS t, root_hash, genesis_legacy_max::text AS g, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') AS at FROM audit_checkpoints ORDER BY 1, 2, 3")).rows,
   genesis: (await db.admin.query("SELECT tenant_id, legacy_max_audit_id::text AS m, source FROM audit_chain_genesis ORDER BY 1")).rows
 });
