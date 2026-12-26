@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COMPANY_LOCK_AUDIT_TYPES } from "@jarvis/contracts";
-import { CompanyLockService, VoiceSessionAuthority, withTenantTransaction } from "@jarvis/core";
+import { CompanyLockService, DeviceTrustService, VoiceSessionAuthority, withTenantTransaction } from "@jarvis/core";
 import { RecordingCompanyLockSignalSink } from "@jarvis/core/testing";
 import { mc3Fixtures, startMc3Db, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
-import { newSigningCast } from "./support/wpmc4a-db.ts";
+import { mc4aHelpers, newSigningCast } from "./support/wpmc4a-db.ts";
 import { ageDevices, auditOf, lastSeenMs, setLastSeen } from "./support/wpmc4b-db.ts";
 
 /**
@@ -75,5 +75,21 @@ describe("passiv verify mot bedriftslåsen", () => {
     expect(await lastSeenMs(db, s.org.tenant, s.org.device)).toBe(s.t0);
     expect((await s.svc.grants.verify(s.token, s.t0 + sec(400))).ok).toBe(true);
     expect(await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.would_deny)).toHaveLength(1);
+  });
+});
+
+describe("passiv verify og enhetstillit i observe", () => {
+  it("et ja skriver ingen `device.trust_would_deny` og bruker ikke opp vinduet for en vanlig verify", async () => {
+    const h = mc4aHelpers(db, "sf20pv");
+    const cast = await newSigningCast(db, "sf20pv");
+    const org = await fx.addOrg(cast, { deviceKind: "web_browser" });
+    const source = await fx.sourceGrant(fx.services(), cast, org);
+    await h.forceState(org.device, "limited", "owner", "owner_downgraded", `person:${cast.person}`);
+    const observe = fx.services({ grantOpts: { deviceTrust: new DeviceTrustService(db.app, { mode: "observe" }) } });
+    const wouldDeny = async () => auditOf(db, org.tenant, "device.trust_would_deny");
+    for (let i = 0; i < 2; i += 1) expect((await observe.grants.verify(source.token, Date.now(), { passive: true })).ok).toBe(true);
+    expect(await wouldDeny()).toEqual([]);
+    expect((await observe.grants.verify(source.token)).ok).toBe(true);
+    expect(await wouldDeny()).toHaveLength(1);
   });
 });

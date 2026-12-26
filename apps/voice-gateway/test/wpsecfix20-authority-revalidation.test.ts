@@ -233,6 +233,31 @@ describe("tilbakekalt eller ubekreftet grant river sesjonen", () => {
     expect(scripted.authorizeCalls).toEqual([]);
   });
 
+  it.each([
+    ["forbindelsen lukkes", async (client: TestClient): Promise<void> => {
+      client.close();
+      await client.waitClosed();
+    }],
+    ["en ny sesjon erstatter den gamle", async (client: TestClient): Promise<void> => {
+      client.send({ type: "start", identity: IDENTITY, device_proof: PROOF });
+      await waitUntil(() => client.messages.filter((m) => m.type === "started").length === 2);
+    }]
+  ])("%s mens den siste bekreftelsen (før avslutning) er underveis: STT avsluttes aldri", async (_title, tearDown) => {
+    const { core, stt, client } = await provenRig();
+    audio(client, speechFrame("hemmelig"));
+    await waitUntil(() => stt.frames > 0);
+    core.holding = true;
+    audio(client, silenceFrame());
+    await waitUntil(() => core.hold.length === 1);
+    core.holding = false;
+    await tearDown(client);
+    await sleep(50);
+    for (const resolve of core.hold.splice(0)) resolve("ok");
+    await sleep(100);
+    expect(stt.ends).toBe(0);
+    expect(core.chatCalls).toEqual([]);
+  });
+
   it("et sent svar fra forrige sesjon river ikke den nye på samme forbindelse", async () => {
     const { core, stt, client } = await provenRig();
     core.holding = true;
