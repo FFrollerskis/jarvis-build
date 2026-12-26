@@ -15,9 +15,13 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * - `GET www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents&orderBy&timeMin&timeMax&maxResults[&pageToken]` -> `{ items, nextPageToken? }`.
  * - `GET people.googleapis.com/v1/people/me/connections?personFields&pageSize[&pageToken]` -> `{ connections, nextPageToken? }` (kun feltene koden leser: resourceName,
  *   etag, names.displayName, emailAddresses.value, phoneNumbers.value, organizations.name). NOT VERIFIED mot Googles dokumentasjon.
+ * - Drive, kun lesing (`GoogleDriveTransport`): `GET www.googleapis.com/drive/v3/files?q&fields&pageSize&spaces[&pageToken]` -> `{ files: [{ id, name, mimeType, modifiedTime, size }], nextPageToken? }`
+ *   (`q` forstås kun som `trashed=false`, eventuelt med `'<mappe>' in parents and` foran), `GET .../files/{id}/export?mimeType` (Google-dokumenter) og `GET .../files/{id}?alt=media` (rå filer).
+ *   NOT VERIFIED mot Googles dokumentasjon.
  *
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete,
- * Contacts create/update/delete), Contacts-søk og -enkeltlesing, vedlegg, Drive, Sheets, Maps, og Googles søkespråk (`q` registreres, men postkassen filtreres ikke: hele den skriptede postkassen returneres).
+ * Contacts create/update/delete, Drive opplasting/endring/sletting/deling), Contacts-søk og -enkeltlesing, vedlegg, Drive-metadata og -tillatelser, Sheets, Maps, og Googles søkespråk (Gmails `q` registreres,
+ * men postkassen filtreres ikke: hele den skriptede postkassen returneres).
  * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
  * Grensen for Google: «riktig kredensial i Authorization» er bare bevist som TILSTEDEVÆRELSE (Gmail og Kalender). Et feil token i headeren (for eksempel refresh-tokenet i stedet for access-tokenet) passerer.
  * Det som sjekkes er OAuth-utvekslingen (klient-id, secret og refresh-token i kroppen), ikke hva de neste kallene bærer.
@@ -31,6 +35,9 @@ const GMAIL_MESSAGES_PATH = "/gmail/v1/users/me/messages";
 const GMAIL_MESSAGE_PATH = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/;
 const CALENDAR_EVENTS_PATH = "/calendar/v3/calendars/primary/events";
 const PEOPLE_CONNECTIONS_PATH = "/v1/people/me/connections";
+const DRIVE_FILES_PATH = "/drive/v3/files";
+const DRIVE_FILE_PATH = /^\/drive\/v3\/files\/([^/]+?)(\/export)?$/;
+const DRIVE_QUERY = /^(?:'([^']+)' in parents and )?trashed=false$/;
 /** Gmail `internalDate` er millisekunder siden epoch (som streng på wire); en fast verdi gjør svarene deterministiske. */
 const DEFAULT_INTERNAL_DATE = 1_767_225_600_000;
 
@@ -67,6 +74,17 @@ export interface FakeGoogleEvent {
   readonly htmlLink?: string;
 }
 
+/** Én fil i den skriptede Drive-en. `content` er det `export` (Google-dokumenter) og `alt=media` (rå filer) returnerer. */
+export interface FakeDriveFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly modifiedTime: string;
+  /** Mappen filen ligger i. */
+  readonly parentId: string;
+  readonly content: string;
+}
+
 /**
  * Hva token-endepunktet godtar. Uten en forventning godtas enhver ikke-tom trippel; med en avvises alt annet som `invalid_grant`/`invalid_client`.
  * `refreshToken` kan være flere verdier (en connector per refresh token: e-post og kalender har hver sin referanse).
@@ -84,6 +102,7 @@ export class GoogleFake {
   #mailbox: FakeGoogleMessage[] = [];
   #calendar: FakeGoogleEvent[] = [];
   #contacts: FakeGoogleContact[] = [];
+  #drive: FakeDriveFile[] = [];
   #expected: GoogleOAuthExpectation | undefined;
   /**
    * Access tokens token-endepunktet har utstedt (kun i minnet). En flyt melder dem som kanarier før sluttkontrollen: et access token som havner i en
@@ -112,6 +131,11 @@ export class GoogleFake {
     return this;
   }
 
+  setDrive(...files: readonly FakeDriveFile[]): this {
+    this.#drive = [...files];
+    return this;
+  }
+
   /** Krever at token-forespørselen bærer nøyaktig disse verdiene (verdiene lagres kun i minnet, aldri i noen logg). */
   expectOAuth(expected: GoogleOAuthExpectation): this {
     this.#expected = expected;
@@ -122,6 +146,7 @@ export class GoogleFake {
     this.#mailbox = [];
     this.#calendar = [];
     this.#contacts = [];
+    this.#drive = [];
     this.#expected = undefined;
     this.issuedAccessTokens.length = 0;
   }
@@ -199,6 +224,32 @@ export class GoogleFake {
     return json(200, { connections: page, ...(next !== undefined ? { nextPageToken: next } : {}) });
   }
 
+  driveList(request: WorldRequest): WorldResponse {
+    const params = new URLSearchParams(request.query);
+    const match = DRIVE_QUERY.exec(params.get("q") ?? "");
+    if (match === null) return apiError(400, "sys_fake_google_drive_query_not_modelled");
+    const folder = match[1];
+    const max = Math.max(1, Number(params.get("pageSize") ?? "100") || 100);
+    const token = params.get("pageToken");
+    const offset = token === null ? 0 : Number(/^sysp-(\d+)$/.exec(token)?.[1] ?? Number.NaN);
+    if (!Number.isFinite(offset)) return apiError(400, "sys_fake_google_bad_page_token");
+    const all = folder === undefined ? this.#drive : this.#drive.filter((f) => f.parentId === folder);
+    const files = all.slice(offset, offset + max).map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime, size: String(Buffer.byteLength(f.content, "utf8")) }));
+    const next = offset + max < all.length ? `sysp-${offset + max}` : undefined;
+    return json(200, { files, ...(next !== undefined ? { nextPageToken: next } : {}) });
+  }
+
+  /** `export` (kun Google-egne dokumenttyper) eller `alt=media` (kun andre filer): feil kombinasjon er en 400, ikke en gjetning om hva Google gjør. */
+  driveRead(request: WorldRequest, id: string, exported: boolean): WorldResponse {
+    const file = this.#drive.find((f) => f.id === id);
+    if (file === undefined) return apiError(404, "sys_fake_google_drive_file_not_found");
+    const params = new URLSearchParams(request.query);
+    const native = file.mimeType.startsWith("application/vnd.google-apps.");
+    const mime = exported ? params.get("mimeType") : params.get("alt") === "media" ? file.mimeType : null;
+    if (mime === null || exported !== native) return apiError(400, "sys_fake_google_drive_read_not_modelled");
+    return { status: 200, headers: { "content-type": mime }, body: file.content };
+  }
+
   calendarList(request: WorldRequest): WorldResponse {
     const params = new URLSearchParams(request.query);
     const max = Math.max(1, Number(params.get("maxResults") ?? "250") || 250);
@@ -211,7 +262,7 @@ export class GoogleFake {
   }
 }
 
-/** `register(world)` for Google: returnerer styringsflaten (`setMailbox`, `setCalendar`, `setContacts`, `expectOAuth`). */
+/** `register(world)` for Google: returnerer styringsflaten (`setMailbox`, `setCalendar`, `setContacts`, `setDrive`, `expectOAuth`). */
 export function registerGoogle(world: FakeWorld): GoogleFake {
   const fake = new GoogleFake();
   const vendor: Vendor = {
@@ -227,7 +278,13 @@ export function registerGoogle(world: FakeWorld): GoogleFake {
         const id = GMAIL_MESSAGE_PATH.exec(request.path)?.[1];
         return id === undefined ? undefined : (GoogleFake.unauthorized(request) ?? fake.gmailGet(request, decodeURIComponent(id)));
       }
-      if (request.originalHost === GOOGLE_API_HOST && request.path === CALENDAR_EVENTS_PATH) return GoogleFake.unauthorized(request) ?? fake.calendarList(request);
+      if (request.originalHost === GOOGLE_API_HOST) {
+        if (request.path === CALENDAR_EVENTS_PATH) return GoogleFake.unauthorized(request) ?? fake.calendarList(request);
+        if (request.path === DRIVE_FILES_PATH) return GoogleFake.unauthorized(request) ?? fake.driveList(request);
+        const file = DRIVE_FILE_PATH.exec(request.path);
+        if (file !== null) return GoogleFake.unauthorized(request) ?? fake.driveRead(request, decodeURIComponent(file[1] as string), file[2] !== undefined);
+        return undefined;
+      }
       if (request.originalHost === GOOGLE_PEOPLE_HOST && request.path === PEOPLE_CONNECTIONS_PATH) return GoogleFake.unauthorized(request) ?? fake.peopleConnections(request);
       return undefined;
     }

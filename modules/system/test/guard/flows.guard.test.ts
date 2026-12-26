@@ -26,15 +26,15 @@ const PINNED = {
   /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
   rowsDigest: "69ee790a6d631d0ebb0ffd5334007ce5da906554d49e2ffd294625f15b2845cc",
   /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
-  plannedMax: 60,
+  plannedMax: 55,
   /** P1-flyter som fortsatt er `planned` (nøyaktig). */
-  p1PlannedMax: 15,
+  p1PlannedMax: 12,
   /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
   /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
-  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "CO-01", "CO-02", "CO-04", "CO-05", "EV-02", "MC-01", "MC-02", "MC-03", "MC-04", "PO-02", "PO-05", "UI-04", "XX-01"],
+  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "CO-01", "CO-02", "CO-04", "CO-05", "EV-02", "MC-01", "MC-02", "MC-03", "MC-04", "ME-01", "ME-02", "ME-03", "ME-04", "ME-06", "PO-02", "PO-05", "UI-04", "XX-01"],
   /** `planned`-rader med delbevis (`partialProof`): NØYAKTIG disse har en flytfil uten å være `tested` (radtittelen dekker mer enn det som er koblet). */
-  partialProofIds: ["CO-03", "CO-07"],
+  partialProofIds: ["CO-03", "CO-07", "KN-01", "ME-05"],
   /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
   noTenantProbeIds: ["EV-02", "EV-03", "EV-04", "MC-09", "OP-01", "OP-03", "OP-06", "OP-14", "OP-15", "UI-02", "VO-02", "XX-01", "XX-02", "XX-04"],
   noNegativeIds: ["BZ-01", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],

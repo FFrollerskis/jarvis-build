@@ -342,6 +342,19 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 - **CO-07:** møter gir forslag og oppfølginger, ikke minne. Lydtranskripsjon er ikke koblet.
 - **Fakene** (Slack, Twilio, Contacts-listing) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
+### Kjente hull (SYS4: minne- og kunnskapsflyter)
+
+ME-01, ME-02, ME-03, ME-04 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-05 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
+koblede delen, men radtittelen dekker mer (ME-05: sletting brukes ikke på nytt etter en gjenoppretting; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
+
+- **Ingen klokke-fake (ME-04).** Tidssprang er simulert: rader tilbakedateres, en vektor fjernes og dagens jobbrader slettes, så jobbene kjører ved neste tikk (klokkeslett 0). Flyten tar ca. to
+  minutter. Klokkeslettene i drift, sommertid og en annen oppbevaringsfrist enn standarden (60 dager) er ikke bevist.
+- **Modellen og embeddingen er lokale erstatninger.** Uttrekk, sammendrag og verktøykall er skriptet, og embeddingen er den lokale hash-embedderen: kvaliteten på ekte uttrekk, sammendrag og
+  semantisk søk bevises ikke.
+- **Kanalregelen** er vist for web, tale og Telegram. Desktop, mobil og api-kanalen deler listen i kontrakten og dekkes av modultester, ikke av flytene.
+- **To lag, ett bevis.** Nivået på det som læres i en helsetur settes både av turen og av minneteksten selv: en feil i bare ett av lagene gir fortsatt riktig resultat her. Lagene er enhetstestet hver for seg.
+- **Google-fakens Drive** modellerer kun lesing (listing med to `q`-former, eksport og `alt=media`) og er `NOT VERIFIED` mot dokumentasjonen; skriving og deling er umodellert (uventet egress).
+
 ### Kjente hull (ruter)
 
 Rutetabellen (`test/fixtures/baseline-routes.json`, 84 ruter) har tre lag, og ingen av dem er total alene:
