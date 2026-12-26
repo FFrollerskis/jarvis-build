@@ -20,8 +20,9 @@ export interface AuditChainConfig {
 }
 
 export class AuditChainConfigError extends Error {
-  constructor(readonly code: "audit_chain_flag_invalid" | "audit_chain_dir_invalid" | "audit_chain_dir_required") {
-    super(code);
+  /** `detail` er kun en feilkode (f.eks. `EACCES`), aldri en verdi eller en sti. */
+  constructor(readonly code: "audit_chain_flag_invalid" | "audit_chain_dir_invalid" | "audit_chain_dir_required" | "audit_chain_dir_unwritable", detail?: string) {
+    super(detail === undefined ? code : `${code}:${detail}`);
     this.name = "AuditChainConfigError";
   }
 }

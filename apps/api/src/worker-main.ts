@@ -11,6 +11,7 @@ import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryConfigOrExit } from "./recovery-wiring.ts";
+import { createAuditChainWiring, type AuditChainWiring } from "./audit-chain-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
@@ -163,6 +164,13 @@ const vaultV2 = await vaultV2OrExit(pool, "worker", process.env);
 // WP-MC6a (HF3 MC-6 del a): API/worker-parity for tilkoblingsregisteret (workeren kjører verktøykall og delegerte jobber, så org-scopet frys/revoke MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_CONNECTIONS eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
 // kun koden i meldingen; PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main).
 const connections = await connectionsOrExit(pool, "worker", process.env);
+// WP-MC13b (HF3 MC-13 TA2): revisjonskjedens jobber (kjeden bygges alltid av databasen). AV (standard) = `null`: ingen jobb, ingen sjekk, ingen filer. En ukjent verdi, eller `enforce` uten skrivbar sjekkpunktmappe, stopper workeren (kun koden i meldingen).
+let auditChain: AuditChainWiring | null;
+try {
+  auditChain = await createAuditChainWiring(process.env, pool);
+} catch (err) {
+  failStartup(err);
+}
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 
@@ -749,6 +757,11 @@ watchdog.register(costWarningCheck(pool, owner.tenant_id, budgetConfigFromEnv().
 if (parseIncidentProducerConfig(process.env).enabled) {
   const watchdogIncidents = createWatchdogIncidentBridge({ pool, tenantId: owner.tenant_id });
   watchdog.setObserver((report) => watchdogIncidents.observe(report));
+}
+// WP-MC13b: sjekken registreres først når første fulle runde er ferdig (en ufullført runde skal aldri friskmelde eller lukke en hendelse). Verifiseringen kjører i bakgrunnen og stopper aldri et tikk.
+if (auditChain !== null) {
+  const { monitor, check } = auditChain;
+  void monitor.begin().then(() => watchdog.register(check));
 }
 // SECFIX4b: vakthundens tikk, vakthundens hjerteslag (under) og kostnadsvarselet (under) står BEVISST UTENFOR nødbremsen (register: exempt, med begrunnelse). Overvåking og varsling må virke også med bryteren på (stillhet er alarmen), og
 // `costExplosionCheck` er selv en av de sjekkene som slår bryteren på. Legg aldri `underBrake`/`executiveDrainTick` rundt disse; vakten secfix4-worker-register-guard feller det.
