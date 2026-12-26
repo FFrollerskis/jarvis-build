@@ -63,7 +63,14 @@ const DIRS: ReadonlyArray<readonly [dir: string, probe: string | null]> = [
   ["modules/core/src/isolation", "modules/core/src/isolation/object-claims.ts"],
   ["modules/core/src/org-runtime", "modules/core/src/org-runtime/decision.ts"],
   ["modules/outcome-ledger", null],
-  ["modules/capability-registry", null]
+  ["modules/capability-registry", null],
+  // WP-MC13b (flettet inn i samme pakke): hash-kjeden over revisjonsradene.
+  ["modules/core/src/audit-chain", "modules/core/src/audit-chain/verify.ts"],
+  // Kompletthetsgjennomgangen: slettingen (irreversibel) og koden CI-porten for programindeksen kjører.
+  ["modules/erasure/src", "modules/erasure/src/erasure-service.ts"],
+  ["packages/contracts/src/program", "packages/contracts/src/program/gates.ts"],
+  // Skrivesiden mot annonse- og søkeplattformene: mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal.
+  ["modules/growth/src/write", "modules/growth/src/write/tool-factory.ts"]
 ];
 
 const api = (...names: string[]): string[] => names.map((n) => `apps/api/src/${n}.ts`);
@@ -99,7 +106,8 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
   {
     prefix: "modules/tasks/src/job-",
     files: ["change-scan.ts", "clean-repo.ts", "container-spec.d.mts", "container-spec.mjs", "container.ts", "content.ts", "env-scan.ts", "model-relay.ts", "output-guard.ts", "sensitivity.ts"].map((s) => `modules/tasks/src/job-${s}`)
-  }
+  },
+  { prefix: "apps/api/src/platform-secrets-", files: api("platform-secrets-cli", "platform-secrets-main", "platform-secrets-runtime") }
 ];
 
 /** Enkeltfiler, i den rekkefølgen reglene står i manifestet (etter familiene). */
@@ -117,7 +125,39 @@ const EXACT: readonly string[] = [
   "modules/model-gateway/src/job-relay.ts", "packages/provider-adapters/src/anthropic-relay.ts",
   "apps/voice-gateway/src/authority-monitor.ts", "apps/voice-gateway/src/echo-normalize.ts", "apps/voice-gateway/src/playback-clock.ts", "apps/web/device-key.js",
   "modules/context/src/family/service.ts", "modules/situations/src/external-trigger-caps.ts",
-  "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs"
+  "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs",
+  ...api("audit-chain-wiring", "audit-sink-ack-main"),
+  // Kompletthetsgjennomgangen: hele filer der en håndhevingsavgjørelse tas. Modellagene, talekanalen og kontraktene deres.
+  ...["router", "model-gateway", "capability-registry", "pricing"].map((n) => `modules/model-gateway/src/${n}.ts`),
+  ...["types", "anthropic", "gemma", "gemini", "openai", "kimi", "hermes", "hermes-tools", "openai-compat-tools", "local-llm", "ollama", "tool-result-envelope"].map((n) => `packages/provider-adapters/src/${n}.ts`),
+  "apps/voice-gateway/src/stt.ts", "apps/voice-gateway/src/tts.ts", "apps/voice-gateway/src/failover.ts",
+  "packages/contracts/scripts/program-index.ts", ...contracts("speech", "github-repo"),
+  // Verktøylaget: risikoklasser, taint og bekreftelse, finansinnhold, modellskop, sensur, utfall, GitHub og tokens, kritiske handlinger.
+  ...tg("integrations", "mesh-bridge", "turn-context", "owner-stated-memory", "finance-withheld", "model-scope", "vendor-text", "transport-errors", "github-repo-lock"),
+  ...tg("cloudflare-tools", "infisical-tools", "postgres-ops-tools", "home-assistant", "github-app-auth", "github-token-provider", "oauth-refresh", "personal/home-critical", "personal/car-critical"),
+  // Situasjonsmotoren og penger.
+  ...["service", "domain-pause", "signal-types", "advisory-lock", "transport", "assist"].map((n) => `modules/situations/src/${n}.ts`),
+  ...["card-service", "service", "vendor-registry", "state-machine"].map((n) => `modules/finance/src/${n}.ts`),
+  // Minne, familie, kunnskap og syn.
+  ...["spaces", "extraction", "embedding", "summaries"].map((n) => `modules/memory/src/${n}.ts`),
+  "modules/context/src/family/permissions.ts", "modules/context/src/family/types.ts",
+  "modules/knowledge/src/knowledge-hits.ts", "modules/knowledge/src/entity-llm.ts", "modules/knowledge/src/ocr-provider.ts", "modules/vision/src/classifier.ts",
+  // Utgående kommunikasjon, ledelsesverktøy, kodejobber og leietakerlisten.
+  ...["funnel", "tools", "channels", "optout", "owner-actions", "webhooks/ingest"].map((n) => `modules/comms/src/${n}.ts`),
+  "modules/executive/src/finance-withheld.ts", "modules/executive/src/transport.ts", "modules/executive/src/control-center/tools.ts",
+  ...["coding", "git-auth", "host-job-runner"].map((n) => `modules/tasks/src/${n}.ts`), ...svc("tenant-catalog"),
+  // API-pakken: samtalemotoren, jobbenes og delegeringens følsomhet, eieridentiteten og oppsettet.
+  ...api("conversation", "chat-jobs", "executive", "owner", "seed"),
+  // Andre runde av søket etter hele filer med håndheving.
+  "modules/model-gateway/src/model-catalog.ts", "modules/model-gateway/src/council.ts",
+  ...tg("call-signal", "control-target-http", "cloud-control-tools", "postgres-ops-transport", "infisical-transport"),
+  "modules/knowledge/src/claim-verification.ts", "modules/memory/src/profile.ts",
+  "modules/consent/src/service.ts", "modules/consent/src/types.ts",
+  "modules/support/src/email-ingress.ts", ...svc("erasure-ledger"),
+  "modules/tasks/src/process-exec.ts", "modules/comms/src/config.ts",
+  ...api("personal-dav", "vision-runtime"),
+  // Private ruters eier-/step-up-regler, kilderettigheter, gjenopprettingsstrategiene og den låste regresjonssuiten.
+  ...api("personal-routes", "personal-finance-read"), "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", ...api("golden-suite")
 ];
 
 /** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`; CI-konfigfilen i roten er `basename` som de andre gate-konfigene). */
@@ -237,11 +277,18 @@ describe("C: navngitte filer i blandede mapper", () => {
   });
 
   it("C3: nære navn er vanlig kode (E2): sikkerhetskopi, annet navneledd foran, ekstra navneledd og samme filnavn i en annen mappe", () => {
+    // Revisjonsfilenavn dekkes av det generelle revisjonsmønsteret fra før: nærliggende navn med samme ledd er E3 med vilje (bare `exact`-regelen i manifestet gjelder det nøyaktige navnet).
+    const auditNamed = new Set(api("audit-chain-wiring", "audit-sink-ack-main"));
     for (const file of EXACT) {
       const dir = file.includes("/") ? `${parentOf(file)}/` : "";
-      const near = [`${file}.bak`, `${dir}x-${nameOf(file)}`];
+      const near = [`${file}.bak`];
+      const x = `${dir}x-${nameOf(file)}`;
+      if (auditNamed.has(file)) {
+        expect(byManifest(x), `manifest alene: ${x}`).toBe(false);
+        asE3(x);
+      } else near.push(x);
       // `class-c-*` i tool-gateway er en flat familie fra før (fix4): et ekstra navneledd ligger fortsatt i familien.
-      if (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/")) near.push(file.replace(/\.(ts|mjs|js)$/, "-extra.$1"));
+      if (!auditNamed.has(file) && (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/"))) near.push(file.replace(/\.(ts|mjs|js)$/, "-extra.$1"));
       // gate-konfigen i roten er `basename` (alle nivåer), de andre gjelder kun sin mappe
       if (file !== "vitest.system.config.ts") near.push(`zz/${file}`);
       for (const p of near) asE2(p);
@@ -297,10 +344,14 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/finance-actions.ts", "apps/web/index.html",
       "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/core/src/services/message-store.ts", "modules/tool-gateway/src/knowledge-transport.ts",
       "modules/expert-registry/src/service.ts", "modules/expert-registry/src/scope-resolver.ts", "modules/memory/src/export-json.ts", "modules/core/src/services/context-builder.ts",
-      "modules/core/src/services/erasure-ledger.ts", "modules/erasure/src/memory-data-plan.ts", "modules/context/src/family/permissions.ts", "modules/tool-gateway/src/turn-context.ts",
-      "modules/tool-gateway/src/mesh-bridge.ts", "modules/knowledge/src/sync-state.ts",
+      "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/executive/src/service.ts", "modules/tool-gateway/src/personal/action-executor.ts",
+      "modules/situations/src/subscriptions.ts", "modules/conversation-graph/src/service.ts",
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
-      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts", "modules/erasure/src/erasure-service.ts"
+      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts",
+      // Transportene utfører handlinger som alt er godkjent; visning, datakatalog og oppsett avgjør ingen rettighet.
+      "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/connector-registry.ts", "apps/api/src/tool-turn-route.ts",
+      "modules/tool-gateway/src/personal/flags.ts", "packages/contracts/src/job.ts", "packages/contracts/src/model.ts",
+      "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/scripted.ts"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

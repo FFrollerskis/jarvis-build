@@ -218,7 +218,7 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
 
   it("B5: søskenfiler som BEVISST er E2: sesjonstjenesten (kun kontinuitet), innrullings-CLI-et, kallepunktene (INFO-2) og vakthund-broen som skriver tikk-raden", () => {
     for (const p of [
-      "modules/core/src/services/session-service.ts", "modules/context/src/family/permissions.ts", "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
+      "modules/core/src/services/session-service.ts", "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
       "apps/api/src/main.ts", "apps/api/src/server.ts", "apps/api/src/worker-main.ts", "modules/incidents/src/producers/watchdog.ts"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
@@ -264,7 +264,7 @@ describe("C: gulvet er monotont (fix4-tallene festet med sha256) og de endelige 
     expect(sha(rules.slice(0, STAGES.fix5.rules))).toBe(PINS.rules142);
     expect(rules.slice(0, STAGES.fix5.rules).filter((r) => r.kind === "exact")).toHaveLength(85);
     expect(rules.slice(0, STAGES.fix5.rules).filter((r) => r.kind === "prefix")).toHaveLength(31);
-    expect(rules.length).toBeLessThanOrEqual(400);
+    expect(rules.length).toBeLessThanOrEqual(800);
   });
 
   it("C5: HVERT hardkodet mønster dekkes av minst én sonde, HVER manifestregel dekker minst én sonde (ingen døde mønstre/regler), også de nye", () => {

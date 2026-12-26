@@ -159,9 +159,8 @@ describe("D: DEFERRED (bevisst E2, fix3): filer som ligner håndheving men ikke 
   const DEFERRED_FILES = [
     // sesjonstjenesten: kun samtalekontinuitet (en sesjons-ID er aldri bevis); selve autoriteten (`identity-service`, `device-authority`, `session-grant-service` m.fl.) er E3.
     // `device-enrollment-service.ts` og `device-service.ts` sto her som DEFERRED, men ble E3 i fix5 (uavhengig review av fix4, F-1: nøkkelmateriale og enhetsbevis): se `ev0-fix5-enforcement.test.ts` A.
-    "modules/core/src/services/session-service.ts",
-    // familie-/kontekst-tillatelser: datamodell for tillatelser, ikke policy gateway
-    "modules/context/src/family/permissions.ts"
+    "modules/core/src/services/session-service.ts"
+    // (`modules/context/src/family/permissions.ts` sto her, men ble E3 i WP-E3PP (kompletthetsgjennomgangen): se `ev0-e3pp-enforcement.test.ts`.)
     // `ops/evolution/project-status-block.ts` sto her, men hele `ops/evolution/` ble E3 i WP-E3PP (avhengighetsporten og statusblokken i samme tre): se `ev0-e3pp-enforcement.test.ts` A.
   ];
   /** Finnes ikke i repoet i dag (og er derfor ikke E3-sonder): GitHub leser `.github/CODEOWNERS` først (E3 ved aktivering), deretter roten og `docs/`. */

@@ -208,10 +208,9 @@ describe("D: DEFERRED (bevisst E2): filer med Authority-ord i navnet som IKKE h�
     "apps/api/src/control-center/authority.ts", // skrivebeskyttet visning av autoritet (leser tilstand, håndhever ingenting)
     "modules/connector-sdk/src/guard.ts", "modules/connector-sdk/src/manifest.ts", // CI-vakt/skjema for connector-manifester (en test-port, ikke kjøretidshåndheving)
     "modules/tool-gateway/src/policy-denied.ts", // typet feilklasse (ingen beslutning)
-    "modules/model-gateway/src/model-gateway.ts", "modules/model-gateway/src/capability-registry.ts", // ruting/registerdata; budsjett og personvern håndheves i de E3-klassifiserte vaktene den kaller
-    "modules/core/src/services/business-tenant-provisioning.ts", "modules/core/src/services/tenant-catalog.ts", // eier-initiert provisjonering / RLS-trygg opptelling
+    // (`model-gateway.ts`, `capability-registry.ts`, `tenant-catalog.ts` og `packages/contracts/src/program/` sto her, men ble E3 i WP-E3PP (kompletthetsgjennomgangen): se `ev0-e3pp-enforcement.test.ts`.)
+    "modules/core/src/services/business-tenant-provisioning.ts", // eier-initiert provisjonering
     "modules/business/src/credential.ts", "packages/contracts/src/git-credential.ts", // sentinel uten hemmelighet / rent typekontrakt
-    "packages/contracts/src/program/gates.ts", "packages/contracts/src/program/gate-recorder.ts", "packages/contracts/src/program/gate-events.ts", // programport-bokføring (BUILT_UNWIRED), ingen kjøretidseffekt
     "apps/api/src/provision-business-tenant-cli.ts", "apps/api/src/provision-business-tenant-main.ts", "ops/nas/provision-business-tenant.sh",
     "ops/acceptance/nas-ua0-gate.sh", "ops/acceptance/nas-hf1-hf2-gate.sh", "ops/acceptance/record-gate-evidence.mjs", // akseptanse-evidens målt av eieren, ikke en kjøretidsgrind
     "modules/business/scripts/q27-tenant-enumeration-live.ts", "modules/tool-gateway/scripts/live-verify.ts", "modules/model-gateway/scripts/d106-live-verify.ts",

@@ -270,7 +270,7 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "config/security/kill-switch-routes.json", "config/ci/gates.json", "ops/ci/run-gates.mjs",
   "ops/evolution/dependency-check.ts", "config/continuity/activation.json", "modules/core/src/connections/gate.ts",
   "modules/core/src/vault-v2/store.ts", "modules/core/src/security-events/recorder.ts", "modules/core/src/isolation/object-claims.ts",
-  "modules/core/src/org-runtime/decision.ts",
+  "modules/core/src/org-runtime/decision.ts", "modules/core/src/audit-chain/verify.ts", "modules/erasure/src/erasure-service.ts", "packages/contracts/src/program/gates.ts", "modules/growth/src/write/tool-factory.ts",
   // Navnefamiliene: API-ledningen (autoritet, sky-screening, firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, gjenoppretting, renset eksport, sikkerhetsvarsel, hvelv).
   "apps/api/src/authority-policy-cli.ts", "apps/api/src/authority-policy-io.ts", "apps/api/src/authority-policy-main.ts",
   "apps/api/src/authority-v2-wiring.ts", "apps/api/src/cloud-knowledge-screen.ts", "apps/api/src/cloud-tool-screen.ts",
@@ -297,6 +297,8 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/tasks/src/job-content.ts", "modules/tasks/src/job-env-scan.ts", "modules/tasks/src/job-model-relay.ts",
   "modules/tasks/src/job-output-guard.ts", "modules/tasks/src/job-sensitivity.ts",
   // (`job-container.ts` og `job-container-spec.mjs` er sonder fra før (fix2); familien dekker dem fortsatt.)
+  // Operatør-CLI-en for plattformhemmeligheter (familie; kompletthetsgjennomgangen).
+  "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
   // Enkeltfiler: API-ledningen (finansorganisasjon, historikknivåer, jobbrelé, nødbrems, lokale endepunkter, sikkerhetshendelser, minneinntak, eierkontrollmål, leverandørpause, oppgaveeffekt, varselsluk).
   "apps/api/src/finance-org-wiring.ts", "apps/api/src/history-levels.ts", "apps/api/src/job-model-relay.ts",
   "apps/api/src/kill-switch-brake.ts", "apps/api/src/local-model-endpoints.ts", "apps/api/src/mc-security-events.ts",
@@ -326,7 +328,48 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "apps/voice-gateway/src/authority-monitor.ts", "apps/voice-gateway/src/echo-normalize.ts", "apps/voice-gateway/src/playback-clock.ts",
   "apps/web/device-key.js",
   "modules/context/src/family/service.ts", "modules/situations/src/external-trigger-caps.ts",
-  "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs"
+  "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs",
+  // WP-MC13b: revisjonskjedens ledning i api-pakken (oppstart/sink og eierens sink-kvittering). Mønsteret for revisjonsfiler dekker dem alt; her får de egne manifestregler og sonder.
+  "apps/api/src/audit-chain-wiring.ts", "apps/api/src/audit-sink-ack-main.ts",
+  // WP-E3PP, fiksrunde etter uavhengig kompletthetsgjennomgang: hele filer der en håndhevingsavgjørelse tas (samme rekkefølge som `exact`-reglene i manifestet).
+  // Modellagene: ruting, gateway, leverandørregister, priser og leverandøradaptere (inkl. dataenvelopen rundt verktøyoutput).
+  "modules/model-gateway/src/router.ts", "modules/model-gateway/src/model-gateway.ts", "modules/model-gateway/src/capability-registry.ts", "modules/model-gateway/src/pricing.ts",
+  "packages/provider-adapters/src/types.ts", "packages/provider-adapters/src/anthropic.ts", "packages/provider-adapters/src/gemma.ts", "packages/provider-adapters/src/gemini.ts",
+  "packages/provider-adapters/src/openai.ts", "packages/provider-adapters/src/kimi.ts", "packages/provider-adapters/src/hermes.ts", "packages/provider-adapters/src/hermes-tools.ts",
+  "packages/provider-adapters/src/openai-compat-tools.ts", "packages/provider-adapters/src/local-llm.ts", "packages/provider-adapters/src/ollama.ts", "packages/provider-adapters/src/tool-result-envelope.ts",
+  // Talekanalen, programindeks-CLI-en og kontraktene for talerutingen og repo-låsen.
+  "apps/voice-gateway/src/stt.ts", "apps/voice-gateway/src/tts.ts", "apps/voice-gateway/src/failover.ts",
+  "packages/contracts/scripts/program-index.ts", "packages/contracts/src/speech.ts", "packages/contracts/src/github-repo.ts",
+  // Verktøylaget: risikoklasser i verktøydefinisjonene, taint og bekreftelse, finansinnhold, modellskop, sensur, utfall, GitHub og tokens, kritiske handlinger.
+  "modules/tool-gateway/src/integrations.ts", "modules/tool-gateway/src/mesh-bridge.ts", "modules/tool-gateway/src/turn-context.ts", "modules/tool-gateway/src/owner-stated-memory.ts",
+  "modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/model-scope.ts", "modules/tool-gateway/src/vendor-text.ts", "modules/tool-gateway/src/transport-errors.ts",
+  "modules/tool-gateway/src/github-repo-lock.ts", "modules/tool-gateway/src/cloudflare-tools.ts", "modules/tool-gateway/src/infisical-tools.ts", "modules/tool-gateway/src/postgres-ops-tools.ts",
+  "modules/tool-gateway/src/home-assistant.ts", "modules/tool-gateway/src/github-app-auth.ts", "modules/tool-gateway/src/github-token-provider.ts", "modules/tool-gateway/src/oauth-refresh.ts",
+  "modules/tool-gateway/src/personal/home-critical.ts", "modules/tool-gateway/src/personal/car-critical.ts",
+  // Situasjonsmotoren og penger.
+  "modules/situations/src/service.ts", "modules/situations/src/domain-pause.ts", "modules/situations/src/signal-types.ts", "modules/situations/src/advisory-lock.ts",
+  "modules/situations/src/transport.ts", "modules/situations/src/assist.ts",
+  "modules/finance/src/card-service.ts", "modules/finance/src/service.ts", "modules/finance/src/vendor-registry.ts", "modules/finance/src/state-machine.ts",
+  // Minne, familie, kunnskap og syn.
+  "modules/memory/src/spaces.ts", "modules/memory/src/extraction.ts", "modules/memory/src/embedding.ts", "modules/memory/src/summaries.ts",
+  "modules/context/src/family/permissions.ts", "modules/context/src/family/types.ts",
+  "modules/knowledge/src/knowledge-hits.ts", "modules/knowledge/src/entity-llm.ts", "modules/knowledge/src/ocr-provider.ts", "modules/vision/src/classifier.ts",
+  // Utgående kommunikasjon, ledelsesverktøy, kodejobber og leietakerlisten.
+  "modules/comms/src/funnel.ts", "modules/comms/src/tools.ts", "modules/comms/src/channels.ts", "modules/comms/src/optout.ts", "modules/comms/src/owner-actions.ts", "modules/comms/src/webhooks/ingest.ts",
+  "modules/executive/src/finance-withheld.ts", "modules/executive/src/transport.ts", "modules/executive/src/control-center/tools.ts",
+  "modules/tasks/src/coding.ts", "modules/tasks/src/git-auth.ts", "modules/tasks/src/host-job-runner.ts", "modules/core/src/services/tenant-catalog.ts",
+  // API-pakken: samtalemotoren, jobbenes og delegeringens følsomhet, eieridentiteten og oppsettet.
+  "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/executive.ts", "apps/api/src/owner.ts", "apps/api/src/seed.ts",
+  // Andre runde av søket etter hele filer med håndheving: modellvalg og råd, verktøylagets avbrudd og vern, kunnskaps- og minnetillit, samtykke, e-postinntak og sletting, jobbkjøring, kommunikasjonskonfig og to ruter med egne vakter.
+  "modules/model-gateway/src/model-catalog.ts", "modules/model-gateway/src/council.ts",
+  "modules/tool-gateway/src/call-signal.ts", "modules/tool-gateway/src/control-target-http.ts", "modules/tool-gateway/src/cloud-control-tools.ts", "modules/tool-gateway/src/postgres-ops-transport.ts", "modules/tool-gateway/src/infisical-transport.ts",
+  "modules/knowledge/src/claim-verification.ts", "modules/memory/src/profile.ts",
+  "modules/consent/src/service.ts", "modules/consent/src/types.ts",
+  "modules/support/src/email-ingress.ts", "modules/core/src/services/erasure-ledger.ts",
+  "modules/tasks/src/process-exec.ts", "modules/comms/src/config.ts",
+  "apps/api/src/personal-dav.ts", "apps/api/src/vision-runtime.ts",
+  // Private ruters eier-/step-up-regler, kilderettigheter, gjenopprettingsstrategiene og den låste regresjonssuiten.
+  "apps/api/src/personal-routes.ts", "apps/api/src/personal-finance-read.ts", "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", "apps/api/src/golden-suite.ts"
 ];
 
 /**
@@ -372,7 +415,11 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/core/src/isolation",
   "modules/core/src/org-runtime",
   "modules/outcome-ledger",
-  "modules/capability-registry"
+  "modules/capability-registry",
+  "modules/core/src/audit-chain",
+  "modules/erasure/src",
+  "packages/contracts/src/program",
+  "modules/growth/src/write"
 ];
 
 /**
@@ -480,8 +527,8 @@ export const ConstitutionManifestSchema = z
     issued_by: z.string().min(1).max(80),
     /** Fri tekst som signeres sammen med resten (f.eks. utkast-merknad). Aldri maskinlest som regel. */
     notes: z.string().min(1).max(2000).optional(),
-    /** Tak på antall regler (WP-E3PP hevet 200 -> 400: listen dekker nå håndhevingsfiler i enkelt- og familieregler). Bunnen er sondene, ikke taket. */
-    protected_paths: z.array(PathRuleSchema).min(1).max(400),
+    /** Tak på antall regler (WP-E3PP hevet 200 -> 800: listen dekker nå håndhevingsfiler enkeltvis og i familier, og et minimalt manifest med én regel pr. sonde må få plass). Bunnen er sondene, ikke taket. */
+    protected_paths: z.array(PathRuleSchema).min(1).max(800),
     /** Eksakte stier som kan gi E1 (canary). Må være delmengde av den hardkodede `ZERO_REVIEW_ALLOWLIST`. */
     e1_allowlist: z.array(z.string().min(1).max(200)).max(20),
     e3_actions: z.array(z.string().min(1).max(80)).min(1).max(50),

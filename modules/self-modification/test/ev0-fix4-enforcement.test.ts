@@ -271,7 +271,7 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "modules/core/src/services/org-profiles.ts", "modules/core/src/services/membership.ts", "modules/core/src/services/x-membership-service.ts", "modules/core/src/services/org-service.ts",
       "modules/core/src/services/platform-role.ts.bak", "modules/core/src/services/platform-roles.ts", "modules/core/src/services/platform.ts", "modules/core/src/services/x-platform-role.ts", "modules/core/src/services/platform-role-extra.ts", "modules/core/src/services/platform_role.ts",
       "modules/tool-gateway/src/infisical-platform-provider.ts.bak", "modules/tool-gateway/src/infisical-platform-providers.ts", "modules/tool-gateway/src/infisical-provider.ts", "modules/tool-gateway/src/infisical-platform-provider-extra.ts", "modules/tool-gateway/src/x-infisical-platform-provider.ts",
-      "apps/api/src/platform-vault-wiring.ts.bak", "apps/api/src/platform-vault-wirings.ts", "apps/api/src/platform-vault.ts", "apps/api/src/platform-vault-wiring-extra.ts", "apps/api/src/x-platform-vault-wiring.ts", "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
+      "apps/api/src/platform-vault-wiring.ts.bak", "apps/api/src/platform-vault-wirings.ts", "apps/api/src/platform-vault.ts", "apps/api/src/platform-vault-wiring-extra.ts", "apps/api/src/x-platform-vault-wiring.ts", "apps/api/src/platform-secret-cli.ts", "apps/api/src/x-platform-secrets-cli.ts",
       "modules/core/scripts/check-schema-classes.mjs", "modules/core/scripts/check-schema-class.ts", "modules/core/scripts/check-schema-classes-extra.ts"
     ]) asE2(p);
   });
@@ -288,7 +288,7 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "modules/empire/test/tiers.test.ts", "modules/empire/test/tier-change.test.ts", "modules/empire/test/public-surface.test.ts", "modules/empire/test/support/fixtures.ts", "modules/empire/tsconfig.json", "modules/empire/README.md", "modules/empire/src.md",
       "modules/empire/src-notes/a.ts", "modules/empire2/src/a.ts", "modules/other/src/verify-grant.ts", "docs/runbooks/WPMCE0_EMPIRE_CORE.md",
       // MC1a: resten av provider-adapters og testene
-      "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/openai.ts", "packages/provider-adapters/src/types.ts", "packages/provider-adapters/src/oidc.ts", "packages/provider-adapters/src/oidc-extra/jws.ts",
+      "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/scripted.ts", "packages/provider-adapters/src/oidc.ts", "packages/provider-adapters/src/oidc-extra/jws.ts",
       "packages/provider-adapters/test/wpmc1a-oidc-http.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-jwks-cache.test.ts", "packages/provider-adapters/test/support/oidc-harness.ts", "packages/provider-adapters/tsconfig.json",
       "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts",
       // MC5a: testene og testhjelperne ved siden av, og nære katalognavn (entall, uten `-secrets`)
@@ -366,13 +366,11 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     // WP-MC2: eier-kjørt administrasjons-CLI og feilklassifisering (håndhevingen ligger i org-lifecycle/membership-service og DB-vaktene)
     "apps/api/src/org-admin-cli.ts", "apps/api/src/org-admin-main.ts", "modules/tool-gateway/src/tool-failure.ts",
     // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
-    // WP-PGA: programindeks-/portbokføring i rapportmodus (dataene `config/program/` er E3)
-    "packages/contracts/src/program/gates.ts", "packages/contracts/src/program/gate-recorder.ts", "packages/contracts/src/program/gate-events.ts", "packages/contracts/src/program/frozen-rules.ts",
-    "packages/contracts/src/program/mode.ts", "packages/contracts/src/program/scan.ts", "packages/contracts/scripts/program-index.ts",
+    // (WP-PGA sin programindeks-/portbokføring (`packages/contracts/src/program/` og `scripts/program-index.ts`) sto her, men ble E3 i WP-E3PP: se `ev0-e3pp-enforcement.test.ts`.)
     // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B i `device-enrollment-service` og enhetsbeviset i `device-service` ble E3 i fix5)
     "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
-    // WP-MC5a: eier-kjørt plattform-CLI (kun metadata, tørrkjøring uten --confirm, ingen kommando leser/skriver/viser en verdi) og dens prosess-inngang/-oppkobling; rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
-    "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts", "ops/nas/platform-secrets.sh",
+    // WP-MC5a: eier-kjørt plattform-skript (TS-CLI-en `apps/api/src/platform-secrets-*` sto her, men ble E3 i WP-E3PP); rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
+    "ops/nas/platform-secrets.sh",
     // eldre blandede tjenestefiler med enkeltfunksjoner som ligner håndheving (ikke vurdert av tidligere runder; funnet ved innholdsskann etter kryptoprimitiver)
     "modules/business/src/product-usage-sources.ts", "modules/finance/src/banking-service.ts",
     // driftsskript (SQL) utenfor migrasjonskatalogen
@@ -388,13 +386,16 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     }
   });
 
-  it("D2: WP-EX0ac (modules/expertise): kun portene (`*-gate.ts`, E3 siden fix2) og `package.json` er E3; resten av kunnskapspakke-biblioteket er DEFERRED (E2) og hver fil er E2 i begge lag", () => {
+  it("D2: WP-EX0ac (modules/expertise): portene (`*-gate.ts`, E3 siden fix2), `package.json` og kilderettighetene (WP-E3PP) er E3; resten av kunnskapspakke-biblioteket er DEFERRED (E2) og hver fil er E2 i begge lag", () => {
     const files = filesIn("modules/expertise/src");
     expect(files.length).toBeGreaterThan(15);
     const gates = files.filter((f) => /-gate\.ts$/.test(f));
     expect(gates).toEqual(["modules/expertise/src/compile-gate.ts", "modules/expertise/src/eval-gate.ts", "modules/expertise/src/publication-gate.ts"]);
     for (const f of gates) asE3(f);
-    for (const f of files.filter((x) => !gates.includes(x))) {
+    // Løftet til E3 i WP-E3PP (strammere): kilderettighetene (`rights.ts`) avgjør hva som kan lagres og deles videre.
+    const lifted = ["modules/expertise/src/rights.ts"];
+    for (const f of lifted) asE3(f);
+    for (const f of files.filter((x) => !gates.includes(x) && !lifted.includes(x))) {
       expect(byPatterns(f), `mønstre alene: ${f}`).toBe(false);
       expect(byManifest(f), `manifest alene: ${f}`).toBe(false);
       asE2(f);

@@ -642,6 +642,22 @@
     },
     {
       "kind": "prefix",
+      "value": "modules/core/src/audit-chain/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/erasure/src/"
+    },
+    {
+      "kind": "prefix",
+      "value": "packages/contracts/src/program/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/growth/src/write/"
+    },
+    {
+      "kind": "prefix",
       "value": "apps/api/src/authority-"
     },
     {
@@ -723,6 +739,10 @@
     {
       "kind": "prefix",
       "value": "modules/tasks/src/job-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/platform-secrets-"
     },
     {
       "kind": "exact",
@@ -1027,6 +1047,414 @@
     {
       "kind": "exact",
       "value": "ops/acceptance/jx-activation.mjs"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/audit-chain-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/audit-sink-ack-main.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/router.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/model-gateway.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/capability-registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/pricing.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/anthropic.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/gemma.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/gemini.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/openai.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/kimi.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/hermes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/hermes-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/openai-compat-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/local-llm.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/ollama.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/tool-result-envelope.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/stt.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/tts.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/failover.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/scripts/program-index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/speech.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/github-repo.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/integrations.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/mesh-bridge.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/turn-context.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/owner-stated-memory.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/finance-withheld.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/model-scope.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/vendor-text.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/transport-errors.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/github-repo-lock.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/cloudflare-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/infisical-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/postgres-ops-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/home-assistant.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/github-app-auth.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/github-token-provider.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/oauth-refresh.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/personal/home-critical.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/personal/car-critical.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/domain-pause.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/signal-types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/advisory-lock.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/assist.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/card-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/vendor-registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/state-machine.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/spaces.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/extraction.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/embedding.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/summaries.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/context/src/family/permissions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/context/src/family/types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/knowledge-hits.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/entity-llm.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/ocr-provider.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/classifier.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/funnel.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/channels.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/optout.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/owner-actions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/webhooks/ingest.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/finance-withheld.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/control-center/tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/coding.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/git-auth.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/host-job-runner.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/tenant-catalog.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/conversation.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/chat-jobs.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/executive.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/owner.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/seed.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/model-catalog.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/council.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/call-signal.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/control-target-http.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/cloud-control-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/postgres-ops-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/infisical-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/claim-verification.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/profile.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/consent/src/service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/consent/src/types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/support/src/email-ingress.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/erasure-ledger.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/process-exec.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/config.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/personal-dav.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/vision-runtime.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/personal-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/personal-finance-read.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/rights.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/incidents/src/recovery.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/golden-suite.ts"
     }
   ],
   "budget_caps": {

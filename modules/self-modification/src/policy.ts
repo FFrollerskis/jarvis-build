@@ -44,11 +44,15 @@ const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src
  *   - `ops/ci`, `ops/evolution`: CI-porten selv og avhengighetsporten/statusblokken den kjører (testene ligger i samme tre).
  *   - `modules/core/src/{connections,vault-v2,security-events,isolation,org-runtime}`: eksterne koblinger og gate, hemmelighetsreferanser og eksport, sikkerhetshendelser/varsling, leietakerisolasjon og organisasjonens kjøretidsbeslutning.
  *   - `modules/outcome-ledger`, `modules/capability-registry`: uforanderlig utfallsregister og kapabilitetsregisterets autoritet/risiko (inkludert importgraf- og stolpevaktene deres).
+ *   - `modules/core/src/audit-chain` (WP-MC13b, flettet inn i samme pakke): hash-kjeden over revisjonsradene, sjekkpunkter, verifisering, varsel og filsink.
+ *   - `modules/erasure/src` (kompletthetsgjennomgangen): slettingen (omfang, plan, leietakerkontekst og utførelse; irreversibel).
+ *   - `packages/contracts/src/program`: koden CI-porten for programindeksen kjører.
+ *   - `modules/growth/src/write`: skrivesiden mot annonse- og søkeplattformene (mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal).
  */
 const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
   "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
   "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
-  "modules/outcome-ledger", "modules/capability-registry"
+  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write"
 ]);
 
 /** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
@@ -200,6 +204,36 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   CI-konfig: systemtestenes konfig (alle nivåer) og vurderingen som avgjør om aktiveringsporten består.
   /(^|\/)vitest\.system\.config\.[cm]?[jt]s$/i,
   /^ops\/acceptance\/jx-activation\.mjs$/i,
+  // WP-E3PP, fiksrunde etter uavhengig kompletthetsgjennomgang (FØR signering): hele filer der en håndhevingsavgjørelse faktisk tas (ofte blandet med vanlig kode; å skille den ut kan gjøres senere).
+  // Navngitte filer, forankret (`^` og `$`), kun `.ts`: tester, dokumenter og samme navn i en annen mappe treffes ikke. Navnefamilien er operatør-CLI-en for plattformhemmeligheter.
+  //   Modellagene: ruting og følsomhetsgate, gatewayen, leverandørregisteret (lokalitet), prisene budsjettet regner med, og leverandøradapterne (sky og lokale, inkl. dataenvelopen rundt verktøyoutput).
+  /^modules\/model-gateway\/src\/(router|model-gateway|capability-registry|pricing|model-catalog|council)\.ts$/i,
+  /^packages\/provider-adapters\/src\/(types|anthropic|gemma|gemini|openai|kimi|hermes|hermes-tools|openai-compat-tools|local-llm|ollama|tool-result-envelope)\.ts$/i,
+  //   Talekanalen (hvor en lydbehandler står og når en reserve får brukes) og kontraktene for talerutingen og repo-låsen.
+  /^apps\/voice-gateway\/src\/(stt|tts|failover)\.ts$/i,
+  /^packages\/contracts\/(scripts\/program-index|src\/(speech|github-repo))\.ts$/i,
+  //   Verktøylaget: risikoklasse/step-up/autonomi i verktøydefinisjonene, taint og bekreftelse, tilbakeholdt finansinnhold, modellskop, sensur av leverandørtekst, «utfall ukjent», GitHub-legitimasjon og -lås, tilbakekalte tokens og kritiske handlinger.
+  /^modules\/tool-gateway\/src\/(integrations|mesh-bridge|turn-context|owner-stated-memory|finance-withheld|model-scope|vendor-text|transport-errors|github-repo-lock|cloudflare-tools|infisical-tools|postgres-ops-tools|home-assistant|github-app-auth|github-token-provider|oauth-refresh|call-signal|control-target-http|cloud-control-tools|postgres-ops-transport|infisical-transport)\.ts$/i,
+  /^modules\/tool-gateway\/src\/personal\/(home-critical|car-critical)\.ts$/i,
+  //   Situasjonsmotoren: autonomi, pause, låsen pausen bygger på, signalregler, hjelpen som avgjør lokalt/sky og verktøyene for eierens autonomivalg.
+  /^modules\/situations\/src\/(service|domain-pause|signal-types|advisory-lock|transport|assist)\.ts$/i,
+  //   Penger: kort- og betalingstjenesten, overgangene og leverandørbindingen (annonseplattformenes skriveside er en katalogrot nedenfor).
+  /^modules\/finance\/src\/(card-service|service|vendor-registry|state-machine)\.ts$/i,
+  //   Kilderettigheter (hva som kan lagres og deles videre) og gjenopprettingsstrategiene (hva Jarvis selv får gjøre, og mot hvilket mål).
+  /^modules\/(expertise\/src\/rights|incidents\/src\/recovery)\.ts$/i,
+  //   Minne, familietilgang, kunnskap og syn: romisolasjon, uttrekk og lokalitet, hvem som får handle for hvem, nøytralisering og hvilke innhold som bare får gå til en lokal modell.
+  /^modules\/(memory\/src\/(spaces|extraction|embedding|summaries|profile)|context\/src\/family\/(permissions|types))\.ts$/i,
+  /^modules\/(knowledge\/src\/(knowledge-hits|entity-llm|ocr-provider|claim-verification)|vision\/src\/classifier)\.ts$/i,
+  //   Samtykke (deterministisk håndheving), e-postinntak (ubetrodd avsender og mottakerregel) og slettingens undertrykking i kjernen.
+  /^modules\/(consent\/src\/(service|types)|support\/src\/email-ingress|core\/src\/services\/erasure-ledger)\.ts$/i,
+  //   Utgående kommunikasjon (rørledning, verktøy, avmelding og mottakernormalisering, eierhandlinger, webhook-inntak), ledelsesverktøyene og kodejobbenes legitimasjon og isolasjon.
+  /^modules\/comms\/src\/(funnel|tools|channels|optout|owner-actions|webhooks\/ingest|config)\.ts$/i,
+  /^modules\/executive\/src\/(finance-withheld|transport|control-center\/tools)\.ts$/i,
+  /^modules\/(tasks\/src\/(coding|git-auth|host-job-runner|process-exec)|core\/src\/services\/tenant-catalog)\.ts$/i,
+  //   API-pakken: samtalemotoren, bakgrunnsjobbenes og delegeringens følsomhet, eieridentiteten, oppsettet (produksjonsvernet), DAV-rutenes stoppvakt, bildeklassifisererens lokalitetsvakt,
+  //   eier-/step-up-reglene for de private rutene (familie, helse, økonomi), den låste regresjonssuiten selvforbedring måles mot, og operatør-CLI-en for plattformhemmeligheter (familie).
+  /^apps\/api\/src\/(conversation|chat-jobs|executive|owner|seed|personal-dav|vision-runtime|personal-routes|personal-finance-read|golden-suite)\.ts$/i,
+  /^apps\/api\/src\/platform-secrets-[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
   // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.
   ...E3PP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];
