@@ -35,8 +35,13 @@ const TIER1_TABLES = [
   "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints",
   // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168): KONFIGURASJONEN som strammer sikkerheten følger med i backup/restore, ellers ville en restore stille løse den: de versjonerte lock-tersklene (`org_lock_policies`; uten dem faller en skjerpet organisasjon tilbake til kode-standarden),
   // gjenopprettingskontaktene (pekere, aldri verdier) og succession-oppsettet (aktivering og custodians). Selve forløpene (`recovery_requests`, godkjenninger, varsler, `succession_capabilities`, `approval_prompt_events`) er flyktig bevis med revisjonsloggen (`audit_events`) som varig spor: en restore starter uten åpne forløp (fail closed).
-  "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians"
+  "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians",
+  // WP-MC6b (HF3 §7, migrasjon 181/182): AI-grensen følger med, ellers ville en restore stille åpne igjen det eieren har nektet (`org_model_policies`, append-only) og miste registerets godkjenninger og underdatabehandlerne (se `MIGRATION_SEEDED_TABLES`).
+  "org_model_policies", "model_provider_registry", "subprocessors"
 ];
+
+/** WP-MC6b: startradene (versjon 1) legges av migrasjon 183 også i en fersk database og kan ikke slettes (append-only), så restoren hopper over rader som alt finnes; senere versjoner lastes. Kun disse to tabellene. */
+const MIGRATION_SEEDED_TABLES: ReadonlySet<string> = new Set(["model_provider_registry", "subprocessors"]);
 
 /** Navn fra katalogen/den faste tabelllisten: kun enkle identifikatorer interpoleres i SQL (aldri data fra backupfilene). */
 const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
@@ -167,7 +172,7 @@ export class BackupService {
           const cols = Object.keys(row);
           await client.query(
             `INSERT INTO ${table} (${cols.join(",")}) OVERRIDING SYSTEM VALUE
-             VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})`,
+             VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})${MIGRATION_SEEDED_TABLES.has(table) ? " ON CONFLICT DO NOTHING" : ""}`,
             cols.map((c) => {
               const v = row[c];
               if (Array.isArray(v) && arrayColumns.has(c)) return v;
