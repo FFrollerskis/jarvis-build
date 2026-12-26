@@ -5,6 +5,7 @@ import {
   ClaudeBudgetBlockedError,
   CouncilAutoTriggerLimiter,
   CouncilSynthesisError,
+  EgressDeniedError,
   IncompleteCouncilError,
   LocalModelUnavailableError,
   classifyContentSensitivity,
@@ -238,6 +239,9 @@ const JOB_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder et svar fra en bakgrunns
 
 /** WP-SECFIX16: det samme når historikken inneholder svar bygget på data fra tilkoblede tjenester. Samme krav som over. */
 const CONNECTOR_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder svar bygget på tilkoblede tjenester, så den sendes ikke til gratis skymodell, og ingen modell kunne ta denne forespørselen. Prøv igjen om litt uten å velge en bestemt modell, eller skriv «ny samtale» for å fortsette uten dem.";
+
+/** WP-MC6b: AI-grensen (egress-porten i enforce) stoppet den eksterne modellen og ingen annen svarte. Samme krav som over (teksten lagres i samtalen; uten leverandørnavn og kategoriord). */
+export const AI_EGRESS_DENIED_REPLY = "Reglene for AI-grensen tillater ikke å sende dette til en ekstern modell, og ingen annen modell kunne ta forespørselen. Eieren kan se og endre reglene i AI-registeret.";
 
 /**
  * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, syntesen feilet eller var ugyldig, eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
@@ -1082,6 +1086,13 @@ export class ConversationEngine {
         await this.saveAssistant(identity, noLocalReply, marker, turn);
         onToken?.(noLocalReply);
         return { reply: noLocalReply, routed: "blocked" };
+      }
+      // WP-MC6b: AI-grensen sa nei (enforce) og ingen annen modell svarte: et tydelig svar, aldri en 500. Kun når ingenting er strømmet eller utført (ellers behandles feilen som før).
+      if (err instanceof EgressDeniedError && signal?.aborted !== true && partial.trim() === "" && !toolsExecuted) {
+        console.warn(JSON.stringify({ msg: "ai_egress_chat_denied", provider: err.provider, reason: err.egress_reason }));
+        await this.saveAssistant(identity, AI_EGRESS_DENIED_REPLY, marker, turn);
+        onToken?.(AI_EGRESS_DENIED_REPLY);
+        return { reply: AI_EGRESS_DENIED_REPLY, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,

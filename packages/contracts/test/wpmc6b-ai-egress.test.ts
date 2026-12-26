@@ -90,7 +90,7 @@ describe("WP-MC6b: flagget JARVIS_MC_AI_EGRESS", () => {
 describe("WP-MC6b: låst mapping S0-S3", () => {
   test("hver DataSensitivity har sin faste klasse; udeklarert er S2 og ukjent er S3", () => {
     expect(DataSensitivitySchema.options.map((s) => [s, aiDataClassFor(s)])).toEqual([
-      ["PUBLIC_OR_LOW_SENSITIVITY", "S0"],
+      ["PUBLIC_OR_LOW_SENSITIVITY", "S1"],
       ["PRIVATE", "S2"],
       ["BUSINESS_CONFIDENTIAL", "S2"],
       ["SECRET_RESTRICTED", "S3"]
@@ -145,7 +145,8 @@ describe("WP-MC6b: avgjørelsen", () => {
 
   test("dataklasse over leverandørens tak eller org-taket nekter", () => {
     expect(reasonOf(check(), approved({ registry: registry({ max_data_class: "S1" }) }))).toBe("data_class_above_provider");
-    expect(reasonOf(check({ sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }), approved({ registry: registry({ max_data_class: "S0" }) }))).toBe("allowed");
+    expect(reasonOf(check({ sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }), approved({ registry: registry({ max_data_class: "S0" }) }))).toBe("data_class_above_provider");
+    expect(reasonOf(check({ sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }), approved({ registry: registry({ max_data_class: "S1" }) }))).toBe("allowed");
     expect(reasonOf(check(), approved({ org_policy: [policy(1, "*", "allow", "S1")] }))).toBe("data_class_above_org_policy");
     expect(reasonOf(check(), approved({ org_policy: [policy(1, "acme_ai", "allow", "S2")] }))).toBe("allowed");
   });
@@ -158,9 +159,12 @@ describe("WP-MC6b: avgjørelsen", () => {
     expect(reasonOf(check(), approved({ registry: registry({ verification_expires_at: "2026-07-01T00:00:00.000Z" }) }))).toBe("allowed");
   });
 
-  test("S0 krever ingen verifisering", () => {
-    const facts = approved({ registry: registry({ verification_status: "NOT_VERIFIED" }), verification_rows: [] });
-    expect(reasonOf(check({ sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }), facts)).toBe("allowed");
+  test("S1 (lavsensitivt) krever godkjent leverandør i registeret, men ikke organisasjonens verifisering eller underdatabehandlere", () => {
+    const low = { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" as const };
+    expect(reasonOf(check(low), approved({ registry: registry({ verification_status: "NOT_VERIFIED" }) }))).toBe("provider_terms_not_approved");
+    expect(reasonOf(check(low), approved({ registry: registry({ verification_expires_at: "2026-05-31T23:59:59.000Z" }) }))).toBe("provider_terms_not_approved");
+    const sub = { subprocessor_id: "sub_one", provider_id: "acme_ai", verification_status: "NOT_VERIFIED" as const, verification_expires_at: null };
+    expect(reasonOf(check(low), approved({ verification_rows: [], subprocessors: [sub] }))).toBe("allowed");
   });
 
   test("underdatabehandlere for leverandøren må være godkjent; andres teller ikke", () => {

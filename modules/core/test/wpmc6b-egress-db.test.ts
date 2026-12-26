@@ -63,7 +63,7 @@ describe("A: registeret (seed, vakter, rettigheter)", () => {
     expect(external.filter((r) => r.verification_status !== "VERIFIED").every((r) => r.verification_status === "NOT_VERIFIED" && r.evidence_ref === null && r.dpa_status === "NOT_VERIFIED")).toBe(true);
     for (const id of ["openai", "anthropic", "gemini", "gemma_hosted", "kimi", "hermes"]) expect(external.some((r) => r.provider_id === id && r.service === "llm"), id).toBe(true);
     for (const id of ["local_llm", "gemma_local", "ollama", "local_vision"]) expect(rows.find((r) => r.provider_id === id && r.service === "llm")?.locality, id).toBe("local");
-    expect(rows.find((r) => r.provider_id === "gemma_hosted")?.max_data_class).toBe("S0");
+    expect(rows.find((r) => r.provider_id === "gemma_hosted")?.max_data_class).toBe("S1");
     expect(external.every((r) => r.max_data_class !== "S3")).toBe(true);
     expect((await listSubprocessors(kit.db.app)).map((s) => s.subprocessor_id).sort()).toEqual(["cloudflare", "telegram"]);
   });
@@ -187,13 +187,15 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect(await verdictReason(llm(t, "anthropic"))).toBe("allowed");
     const other = await freshTenant();
     expect(await verdictReason(llm(other, "anthropic"))).toBe("org_verification_missing");
-    // S0 trenger ingen verifisering; S3 går aldri ut.
+    // S1 (lavsensitivt) trenger kun godkjent leverandør i registeret (ikke org-verifisering); S3 går aldri ut.
     expect(await verdictReason(llm(other, "anthropic", { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }))).toBe("allowed");
     expect(await verdictReason(llm(t, "anthropic", { sensitivity: "SECRET_RESTRICTED" }))).toBe("restricted_never_external");
   });
 
-  it("org-nekt slår inn umiddelbart (ingen cache), også for S0, og `*` rammer alle skyleverandører uten egen rad", async () => {
+  it("org-nekt slår inn umiddelbart (ingen cache), også for lavsensitivt, og `*` rammer alle skyleverandører uten egen rad", async () => {
     const t = await freshTenant();
+    await verifyProvider("openai");
+    await verifyProvider("gemini");
     const low = { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" as const };
     expect(await verdictReason(llm(t, "openai", low))).toBe("allowed");
     await appendOrgModelPolicy(kit.db.app, { tenant_id: t, provider_id: "*", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_route" });
@@ -236,6 +238,7 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
 
   it("Kimi: en overstyrt vert utenfor registeret nektes", async () => {
     const t = await freshTenant();
+    await verifyProvider("kimi");
     const low = { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" as const };
     expect(await verdictReason(llm(t, "kimi", { ...low, endpoint_host: "api.moonshot.ai" }))).toBe("allowed");
     expect(await verdictReason(llm(t, "kimi", { ...low, endpoint_host: "kimi.proxy.example" }))).toBe("endpoint_not_registered");
@@ -270,7 +273,8 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     ]);
     // Tillatt = verken revisjon eller logg.
     const before = log.length;
-    // (openai/llm er deaktivert av en tidligere test i fila; anthropic er uberørt her.)
+    // (openai/llm er deaktivert av en tidligere test i fila; anthropic godkjennes her.)
+    await verifyProvider("anthropic");
     expect((await gate("enforce", kit.db.app, log).authorize(llm(t, "anthropic", { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }), { tenant_id: t }, { surface: "model_gateway" })).allowed).toBe(true);
     expect(log.length).toBe(before);
     expect((await kit.auditRows(t, "ai_egress.denied")).length).toBe(1);
@@ -281,7 +285,7 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     const broken = new pg.Pool({ host: "127.0.0.1", port: 1, database: "x", user: "x", password: "x", connectionTimeoutMillis: 500 });
     broken.on("error", () => undefined);
     try {
-      expect(await gate("enforce", broken).evaluate(llm(t, "openai", { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }))).toEqual({ block: true, allowed: false, reason: "egress_unavailable", data_class: "S0" });
+      expect(await gate("enforce", broken).evaluate(llm(t, "openai", { sensitivity: "PUBLIC_OR_LOW_SENSITIVITY" }))).toEqual({ block: true, allowed: false, reason: "egress_unavailable", data_class: "S1" });
       expect(await gate("enforce", broken).evaluate({ ...llm(t, "local_llm"), locality: "local" })).toEqual({ block: false, allowed: true, data_class: "S2" });
       expect((await gate("observe", broken).evaluate(llm(t, "openai"))).block).toBe(false);
     } finally {

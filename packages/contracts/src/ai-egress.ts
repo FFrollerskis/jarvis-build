@@ -8,8 +8,10 @@
  *
  * Flagget `JARVIS_MC_AI_EGRESS`: `off` (standard) = ingen port; `observe` = beregner og logger «ville nektet» uten å blokkere; `enforce` = nekter før nyttelasten sendes. En feil i porten i `enforce` er NEKT (fail closed).
  *
- * MAPPING (låst; endring krever egen beslutning): HF3 S0-S3 mot `DataSensitivity`. S1 («intern») har ingen egen `DataSensitivity`-verdi - et tak på S1 slipper derfor i praksis kun S0.
- *   PUBLIC_OR_LOW_SENSITIVITY -> S0, PRIVATE -> S2, BUSINESS_CONFIDENTIAL -> S2, SECRET_RESTRICTED -> S3, udeklarert -> S2 (aldri S0).
+ * MAPPING (låst; endring krever egen beslutning): HF3 S0-S3 mot `DataSensitivity`. `PUBLIC_OR_LOW_SENSITIVITY` blander S0 (publisert) og S1 (intern), og klassifisereren kan ikke skille dem - den regnes derfor som S1 (strengest). S0 har ingen produsent i dag.
+ *   PUBLIC_OR_LOW_SENSITIVITY -> S1, PRIVATE -> S2, BUSINESS_CONFIDENTIAL -> S2, SECRET_RESTRICTED -> S3, udeklarert -> S2.
+ * KRAV per klasse for eksterne: S0 registeret/org-policyen må tillate; S1 krever i tillegg at leverandøren er godkjent i registeret («godkjent provider»); S2 krever i tillegg godkjente underdatabehandlere og organisasjonens egen
+ * verifisering (DPA/vilkår/region/lagring); S3 går aldri ut.
  */
 import { z } from "zod";
 import { DataSensitivitySchema, type DataSensitivity } from "./model.ts";
@@ -62,7 +64,7 @@ export const AiDataClassSchema = z.enum(AI_DATA_CLASSES);
 
 /** Låst mapping (se filhodet). En ny `DataSensitivity`-verdi gir typefeil her til den er plassert bevisst. */
 export const AI_DATA_CLASS_BY_SENSITIVITY: Readonly<Record<DataSensitivity, AiDataClass>> = Object.freeze({
-  PUBLIC_OR_LOW_SENSITIVITY: "S0",
+  PUBLIC_OR_LOW_SENSITIVITY: "S1",
   PRIVATE: "S2",
   BUSINESS_CONFIDENTIAL: "S2",
   SECRET_RESTRICTED: "S3"
@@ -77,7 +79,9 @@ export function aiDataClassFor(sensitivity: unknown): AiDataClass {
 
 const dataClassRank = (value: AiDataClass): number => AI_DATA_CLASSES.indexOf(value);
 
-/** Fra og med denne klassen kreves godkjent verifisering (HF3 §13.3: S2/S3 personopplysninger). */
+/** Fra og med denne klassen må leverandøren være godkjent i registeret (`VERIFIED`, ikke utløpt). */
+export const AI_EGRESS_APPROVAL_FROM: AiDataClass = "S1";
+/** Fra og med denne klassen kreves i tillegg godkjente underdatabehandlere og organisasjonens egen verifisering (HF3 §13.3: S2/S3 personopplysninger). */
 export const AI_EGRESS_VERIFICATION_FROM: AiDataClass = "S2";
 
 export const AI_EGRESS_SERVICES = ["llm", "stt", "tts", "image", "video", "embedding"] as const;
@@ -229,8 +233,8 @@ export function evaluateAiEgress(check: AiEgressCheck, facts: AiEgressFacts, now
   if (dataClassRank(data_class) > dataClassRank(registry.max_data_class)) return deny("data_class_above_provider");
   if (policy !== null && policy.row.max_data_class !== null && dataClassRank(data_class) > dataClassRank(policy.row.max_data_class)) return deny("data_class_above_org_policy");
 
+  if (dataClassRank(data_class) >= dataClassRank(AI_EGRESS_APPROVAL_FROM) && !approvalHolds(registry.verification_status, registry.verification_expires_at, now)) return deny("provider_terms_not_approved");
   if (dataClassRank(data_class) >= dataClassRank(AI_EGRESS_VERIFICATION_FROM)) {
-    if (!approvalHolds(registry.verification_status, registry.verification_expires_at, now)) return deny("provider_terms_not_approved");
     const subs = facts.subprocessors.filter((s) => s.provider_id === check.provider_id);
     if (subs.some((s) => !approvalHolds(s.verification_status, s.verification_expires_at, now))) return deny("subprocessor_not_approved");
     const org = providerVerificationBlocks(facts.verification_rows, { tenant_id: check.tenant_id, provider: check.provider_id, fn: "ai_data_egress", now });

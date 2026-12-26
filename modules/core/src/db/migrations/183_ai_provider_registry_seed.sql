@@ -2,7 +2,7 @@
 --
 -- INGEN juridisk status påstås: alt er `NOT_VERIFIED` unntatt det eieren alt har verifisert (D-226, 2026-09-22: OpenAI tale-til-tekst og tekst-til-tale - region, databehandleravtale, ingen trening, inntil 30 dagers oppbevaring), med referanse til beslutningen.
 -- Lokale leverandører (egen maskin/eget nett) trenger ingen verifisering. `max_data_class` er et TAK for hva leverandøren kan få etter verifisering - ikke en tillatelse (S2 krever i tillegg VERIFIED registerrad og organisasjonens egen provider-verifisering; S3 går aldri ut).
--- Gratis-tier (gemma_hosted) har tak S0 (D-79/D-81: PRIVATE/BUSINESS_CONFIDENTIAL aldri til gratis-tier). Endring av en rad = ny versjon (CLI `ops/nas/ai-egress.sh`), aldri UPDATE.
+-- Gratis-tier (gemma_hosted) har tak S1 (D-80/D-81: lavsensitivt kan gå til gratis-tier, PRIVATE/BUSINESS_CONFIDENTIAL = S2 aldri). Endring av en rad = ny versjon (CLI `ops/nas/ai-egress.sh`), aldri UPDATE.
 
 INSERT INTO model_provider_registry
   (provider_id, service, registry_version, locality, display_name, max_data_class, endpoint_hosts, changed_by, change_reason)
@@ -10,7 +10,7 @@ VALUES
   ('openai',        'llm',       1, 'external', 'OpenAI chat',                 'S2', '{}',                                  'system:seed', 'seeded'),
   ('anthropic',     'llm',       1, 'external', 'Anthropic chat',              'S2', '{}',                                  'system:seed', 'seeded'),
   ('gemini',        'llm',       1, 'external', 'Google Gemini chat',          'S2', '{}',                                  'system:seed', 'seeded'),
-  ('gemma_hosted',  'llm',       1, 'external', 'Gemma hosted (free tier)',    'S0', '{}',                                  'system:seed', 'seeded'),
+  ('gemma_hosted',  'llm',       1, 'external', 'Gemma hosted (free tier)',    'S1', '{}',                                  'system:seed', 'seeded'),
   ('kimi',          'llm',       1, 'external', 'Kimi chat',                   'S2', '{api.moonshot.ai}',                   'system:seed', 'seeded'),
   ('hermes',        'llm',       1, 'external', 'Hermes chat',                 'S2', '{inference-api.nousresearch.com}',    'system:seed', 'seeded'),
   ('local_llm',     'llm',       1, 'local',    'Local model server',          'S3', '{}',                                  'system:seed', 'seeded'),
