@@ -2113,6 +2113,11 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // WP-SECFIX20: Voice Gateway spør om et talegrant FORTSATT gjelder (mens lyd flyter og før STT). Ren lesing i Core: ingen ny sesjon, intet grant, ingen «sist brukt»; identiteten kommer KUN fra grantet.
     const body = await readBodyOrUndefined(req);
     const record = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+    // Samme kode som de andre grant-rutene: identitet i kroppen avvises FØR formkontrollen (identiteten kommer kun fra grantet).
+    const forbidden = FORBIDDEN_IDENTITY_BODY_KEYS.find((key) => record !== undefined && key in record);
+    if (forbidden !== undefined) {
+      return json(res, 400, { error: "identity_field_forbidden", field: forbidden, request_id: requestIdOf(res) });
+    }
     const token = record?.["grant_token"];
     if (typeof token !== "string" || token.length === 0) {
       return json(res, 401, { error: "grant_required", request_id: requestIdOf(res) });

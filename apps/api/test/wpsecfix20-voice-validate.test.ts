@@ -187,9 +187,20 @@ describe("POST /voice/session/validate", () => {
       const r = await post(baseUrl, "/voice/session/validate", body);
       expect([r.status, r.body["error"]], JSON.stringify(body)).toEqual([401, "grant_required"]);
     }
-    const extra = await post(baseUrl, "/voice/session/validate", { grant_token: "x", person_id: PERSON });
-    expect([extra.status, extra.body["error"]]).toEqual([400, "malformed_request"]);
+    const extra = await post(baseUrl, "/voice/session/validate", { grant_token: "x", ekstra: "y" });
+    expect([extra.status, extra.body["error"], extra.body["reason"]]).toEqual([400, "malformed_request", "unknown_field"]);
     expect((await fetch(`${baseUrl}/voice/session/validate`)).status).toBe(404);
+  });
+
+  it("identitetsfelt i kroppen avvises som på de andre grant-rutene (samme kode), før form- og grant-kontrollen", async () => {
+    const grant = await grantFrom("c-ok");
+    for (const field of ["tenant_id", "person_id", "device_id", "session_id", "memory_space"]) {
+      for (const body of [{ grant_token: grant.token, [field]: "annen" }, { [field]: "annen" }, { grant_token: "x", [field]: "annen", ekstra: 1 }]) {
+        const r = await post(baseUrl, "/voice/session/validate", body);
+        expect([r.status, r.body["error"], r.body["field"]], JSON.stringify(body)).toEqual([400, "identity_field_forbidden", field]);
+      }
+    }
+    expect((await validate(grant.token)).status).toBe(200);
   });
 
   it("egen rategrense: revalideringen spiser ikke av den generelle bøtta, og sultes ikke av den", async () => {
