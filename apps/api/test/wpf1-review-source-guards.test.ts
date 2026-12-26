@@ -10,21 +10,35 @@ import { securityGatewayOptions } from "../src/security-gateway-wiring.ts";
  * WP-F1, uavhengig review (PR #321) F4: api og worker MÅ alltid bygge produksjonsgatewayen med `classDPipeline: { enforce: true, ... }` (resten av klasse D-pipelinen - fersk lesing,
  * etterbetingelse, idempotensnøkkel, varsler - er avhengig av flagget; selve step-up-kravet håndheves nå uavhengig av det). Valget settes i den beskyttede `security-gateway-wiring.ts`
  * (sammen med credential-bindingen); vakten leser `main.ts` og `worker-main.ts` med TypeScript-parseren og krever at resultatet spres SIST i gatewayens opsjoner, fra den importerte funksjonen.
+ * Navnene `securityGatewayOptions` og `ToolGateway` bindes NØYAKTIG én gang i hver fil (av den ene importen), så ingen lokal deklarasjon eller parameter kan skygge for dem.
  */
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const WIRING = "securityGatewayOptions";
+/** Den eneste tillatte bindingen av hvert navn i en rotfil. */
+const BINDINGS: ReadonlyArray<readonly [string, string]> = [[WIRING, "import:./security-gateway-wiring.ts"], ["ToolGateway", "import:@jarvis/tool-gateway"]];
+
+/** Alle bindinger av `name` i filen: en import som `import:<modul>` (`:<eksportnavn>` ved omdøping), ellers nodetypen (variabel, parameter, destrukturering, funksjon, klasse). */
+function bindingsOf(sf: ts.SourceFile, name: string): string[] {
+  const out: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const named = (node as { name?: ts.Node }).name;
+    if (named !== undefined && ts.isIdentifier(named) && named.text === name) {
+      if (ts.isImportSpecifier(node)) out.push(`import:${(node.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text}${node.propertyName === undefined ? "" : `:${node.propertyName.getText(sf)}`}`);
+      else if (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)
+        || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) out.push(ts.SyntaxKind[node.kind] as string);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
 
 /** Vaktens funn for én rotfil (tom liste = riktig kobling). */
 function findings(source: string): string[] {
   const sf = ts.createSourceFile("root.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const gateways: ts.NewExpression[] = [];
-  let imported = false;
   const visit = (node: ts.Node): void => {
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "ToolGateway") gateways.push(node);
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === "./security-gateway-wiring.ts") {
-      const named = node.importClause?.namedBindings;
-      imported ||= named !== undefined && ts.isNamedImports(named) && named.elements.some((e) => e.name.text === WIRING && e.propertyName === undefined);
-    }
     ts.forEachChild(node, visit);
   };
   visit(sf);
@@ -32,7 +46,10 @@ function findings(source: string): string[] {
   const options = gateways[0]!.arguments?.[5];
   if (options === undefined || !ts.isObjectLiteralExpression(options)) return ["opsjonene er ikke en objektliteral"];
   const out: string[] = [];
-  if (!imported) out.push(`${WIRING} importeres ikke fra security-gateway-wiring.ts`);
+  for (const [name, only] of BINDINGS) {
+    const found = bindingsOf(sf, name);
+    if (found.length !== 1 || found[0] !== only) out.push(`${name} må bindes nøyaktig én gang, av ${only} (fant ${found.join(", ") || "ingen"})`);
+  }
   const last = options.properties.at(-1);
   const isWiring = (e: ts.Expression): boolean => ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === WIRING;
   if (last === undefined || !ts.isSpreadAssignment(last) || !isWiring(last.expression)) out.push(`siste opsjon er ikke ...${WIRING}(...)`);
@@ -52,6 +69,8 @@ describe("produksjonsgatewayen i api og worker bygges alltid med klasse D-pipeli
     expect([...options.credentialBinding.internalRefs]).toEqual([BUSINESS_INTERNAL_CREDENTIAL_REF]);
     expect(Object.keys(options).sort()).toEqual(["classDPipeline", "credentialBinding"]);
     expect(securityGatewayOptions({ classD: { approvalSummary: true }, owner_person_id: "p", owner_tenants: [] }).classDPipeline).toEqual({ enforce: true, approvalSummary: true });
+    // inndata kan aldri slå av `enforce`, uansett hva den bærer
+    expect(securityGatewayOptions({ classD: { enforce: false } as never, owner_person_id: "p", owner_tenants: [] }).classDPipeline).toEqual({ enforce: true });
   });
 
   for (const file of ["main.ts", "worker-main.ts"]) {
@@ -67,5 +86,9 @@ describe("produksjonsgatewayen i api og worker bygges alltid med klasse D-pipeli
     expect(findings(main.replace(spread, "\n"))).not.toEqual([]);
     expect(findings(main.replace(spread, (m) => `${m.trimEnd()},\n    classDPipeline: { enforce: false }\n`))).not.toEqual([]);
     expect(findings(main.replace("./security-gateway-wiring.ts", "./annen-kobling.ts"))).not.toEqual([]);
+    // en annen binding av de samme navnene (lokal variabel, parameter, annen importkilde) gir funn
+    expect(findings(`${main}\nfunction skygge() {\n  const ${WIRING} = () => ({});\n  return ${WIRING};\n}\n`)).not.toEqual([]);
+    expect(findings(`${main}\nconst skygge = (${WIRING}: () => object) => ${WIRING}();\n`)).not.toEqual([]);
+    expect(findings(main.replace('from "@jarvis/tool-gateway";', 'from "./annen-gateway.ts";'))).not.toEqual([]);
   });
 });

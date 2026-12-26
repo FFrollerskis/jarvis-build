@@ -1714,6 +1714,10 @@
     },
     {
       "kind": "exact",
+      "value": "modules/memory/src/vectors.ts"
+    },
+    {
+      "kind": "exact",
       "value": "modules/expertise/src/authority-keys.ts"
     },
     {

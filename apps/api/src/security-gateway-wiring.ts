@@ -13,7 +13,7 @@ export function securityGatewayOptions(input: {
   readonly owner_tenants: readonly string[];
 }): { classDPipeline: ClassDPipelineOptions; credentialBinding: CredentialBinding } {
   return {
-    classDPipeline: { enforce: true, ...input.classD },
+    classDPipeline: { ...input.classD, enforce: true }, // `enforce` SIST: inndata kan aldri slå pipelinen av
     credentialBinding: { owner_person_id: input.owner_person_id, owner_tenants: input.owner_tenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) }
   };
 }

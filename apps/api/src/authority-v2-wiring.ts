@@ -47,7 +47,7 @@ export interface AuthorityV2Runtime {
   readonly policy: { authorityV2?: AuthorityV2Gate };
   /** Valg til `new SessionGrantService(pool, { ...opts, ...runtime.grants })`: `{}` uten `enforce` (observe endrer aldri atferd). */
   readonly grants: { policyVersion?: PolicyVersionSource };
-  /** Valg til `classDPipeline: { enforce: true, ...runtime.classD }`: `{}` uten `enforce`. */
+  /** Valg til `classDPipeline: { ...runtime.classD, enforce: true }`: `{}` uten `enforce`. */
   readonly classD: { approvalSummary?: true };
   /** Kobler MC-4a-tilliten på v1-godkjennerregisteret (`PgDeviceRegistry.approverFor`); en no-op med flagget AV. Kalles ÉN gang ved oppstart, før noen forespørsel. */
   applyToDevices(registry: PgDeviceRegistry): void;

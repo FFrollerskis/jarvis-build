@@ -177,7 +177,7 @@ const EXACT: readonly string[] = [
   "modules/business/src/business-event-sync.ts", "modules/business/src/credential.ts",
   ...["adapters", "contacts", "holidays", "store", "transport", "webhooks/parsers"].map((n) => `modules/comms/src/${n}.ts`),
   "modules/conversation-graph/src/normalize.ts", "modules/growth/src/state-machine.ts", "modules/agreements/src/state-machine.ts",
-  "modules/incidents/src/cloudflare-recovery.ts", "modules/incidents/src/infra-execution.ts",
+  "modules/incidents/src/cloudflare-recovery.ts", "modules/incidents/src/infra-execution.ts", "modules/memory/src/vectors.ts",
   ...["authority-keys", "canonical", "evidence", "pack-schema", "primitives", "provenance", "scope"].map((n) => `modules/expertise/src/${n}.ts`),
   ...["council-limiter", "mesh-verification", "tool-honesty", "council-proposal", "override-parser"].map((n) => `modules/model-gateway/src/${n}.ts`),
   "modules/situations/src/types.ts", "modules/tasks/src/pr-publisher.ts",

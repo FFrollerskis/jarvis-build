@@ -426,6 +426,7 @@ vitest.system.config.ts @PLATFORM-OPERATOR
 /modules/agreements/src/state-machine.ts @PLATFORM-OPERATOR
 /modules/incidents/src/cloudflare-recovery.ts @PLATFORM-OPERATOR
 /modules/incidents/src/infra-execution.ts @PLATFORM-OPERATOR
+/modules/memory/src/vectors.ts @PLATFORM-OPERATOR
 /modules/expertise/src/authority-keys.ts @PLATFORM-OPERATOR
 /modules/expertise/src/canonical.ts @PLATFORM-OPERATOR
 /modules/expertise/src/evidence.ts @PLATFORM-OPERATOR

@@ -223,8 +223,8 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/finance\/src\/(card-service|service|vendor-registry|state-machine)\.ts$/i,
   //   Kilderettigheter (hva som kan lagres og deles videre) og gjenopprettingsstrategiene (hva Jarvis selv får gjøre, og mot hvilket mål).
   /^modules\/(expertise\/src\/rights|incidents\/src\/recovery)\.ts$/i,
-  //   Minne, familietilgang, kunnskap og syn: romisolasjon, uttrekk og lokalitet, hvem som får handle for hvem, nøytralisering og hvilke innhold som bare får gå til en lokal modell.
-  /^modules\/(memory\/src\/(spaces|extraction|embedding|summaries|profile)|context\/src\/family\/(permissions|types))\.ts$/i,
+  //   Minne, familietilgang, kunnskap og syn: romisolasjon, uttrekk og lokalitet, vektorlagerets likhets-SQL, hvem som får handle for hvem, nøytralisering og hvilke innhold som bare får gå til en lokal modell.
+  /^modules\/(memory\/src\/(spaces|extraction|embedding|summaries|profile|vectors)|context\/src\/family\/(permissions|types))\.ts$/i,
   /^modules\/(knowledge\/src\/(knowledge-hits|entity-llm|ocr-provider|claim-verification)|vision\/src\/classifier)\.ts$/i,
   //   Samtykke (deterministisk håndheving), e-postinntak (ubetrodd avsender og mottakerregel) og slettingens undertrykking i kjernen.
   /^modules\/(consent\/src\/(service|types)|support\/src\/email-ingress|core\/src\/services\/erasure-ledger)\.ts$/i,

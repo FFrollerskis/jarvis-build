@@ -48,7 +48,7 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /\.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants, \.\.\.companyLock\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.authorityV2\.policy,/g)).toBe(1);
     expect(count(MAIN, /\.\.\.securityGatewayOptions\(\{ classD: authorityV2\.classD, /g)).toBe(1);
-    expect(count(GATEWAY_WIRING, /classDPipeline: \{ enforce: true, \.\.\.input\.classD \}/g)).toBe(1);
+    expect(count(GATEWAY_WIRING, /classDPipeline: \{ \.\.\.input\.classD, enforce: true \}/g)).toBe(1);
     expect(count(MAIN, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);
     expect(MAIN.indexOf("new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity)")).toBeLessThan(MAIN.indexOf("authorityV2.applyToDevices(deviceRegistry);"));
     // grants, policy, classD, applyToDevices + WP-MC7b sin signeringsinngang (kun modusen, kun `enforce`) - ingen annen bruk (ingen rå lesing av delene andre steder)
