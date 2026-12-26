@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { z } from "zod";
-import { isVaultEnvironment, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
+import { isVaultEnvironment, type ApprovalRequestV2, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
 import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
@@ -687,7 +687,8 @@ export function jobContractAllows(allowed: readonly string[], toolId: string, ac
 
 export type ToolResult =
   | { ok: true; external_id?: string; data?: JsonValue; output_trust: TrustLevel; deduplicated: boolean; notified?: boolean }
-  | { ok: false; reason: string };
+  // WP-MC7b: `approval_request` er satt KUN når Policy Gateway avslo fordi en v2-godkjenning mangler (`enforce`). Kalleren viser den kun til forespørreren; modellveien leser bare `reason`/`data`.
+  | { ok: false; reason: string; approval_request?: ApprovalRequestV2 };
 
 /**
  * Tool Gateway: eneste vei til eksterne systemer.
@@ -1104,7 +1105,9 @@ export class ToolGateway {
     });
     policyDecisionId = decision.decision_id;
     if (decision.decision !== "ALLOW") {
-      return deny(decision.reason);
+      const denied = await deny(decision.reason);
+      // WP-MC7b: det som skal signeres følger avslaget til forespørreren (aldri revisjonssporet); uendret `{ ok, reason }` ellers.
+      return denied.ok || decision.approval_request === undefined ? denied : { ...denied, approval_request: decision.approval_request };
     }
     if (definition.parameterAuthorizer) {
       const paramDecision = definition.parameterAuthorizer(request.parameters, request.identity);

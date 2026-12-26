@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+
+/**
+ * WP-MC7b: bekreftelseskortene (chat-siden og dashbordet) sier forståelig hva som skjedde når serveren krever signatur (409 med `approval_request`, `approval_required`) og når nei-et kom mens en godkjenning var under behandling.
+ * Siden har ingen DOM-motor i testmiljøet, så de ekte funksjonene hentes ut av HTML-kilden og kjøres i en vm mot en liten fake.
+ */
+const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
+const index = readFileSync(`${WEB_DIR}index.html`, "utf8");
+const dashboard = readFileSync(`${WEB_DIR}dashboard.html`, "utf8");
+
+function slice(source: string, from: string, to: string): string {
+  const start = source.indexOf(from);
+  const end = source.indexOf(to, start + from.length);
+  if (start < 0 || end < 0) throw new Error(`fant ikke ${from} .. ${to}`);
+  return source.slice(start, end);
+}
+
+const APPROVAL_REQUIRED = {
+  status: 409,
+  body: { ok: false, data: { confirmation_id: "c-1", decision: "approve", executed: false, tool: "finance_stripe.submit_refund", result: { ok: false, reason: "approval_required" } }, approval_request: { contract_version: 2 } }
+};
+const rejection = (inProgress: boolean) => ({ status: 200, body: { ok: true, data: { confirmation_id: "c-1", decision: "reject", ...(inProgress ? { approval_in_progress: true } : {}) } } });
+type Answer = { status: number; body: unknown };
+const fetchOf = (answer: Answer) => async () => ({ ok: answer.status < 400, status: answer.status, json: async () => answer.body });
+const globals = (answer: Answer) => ({ ensureGrant: async () => ({ grant_token: "g" }), fetch: fetchOf(answer), String, JSON, Object, Error });
+
+async function chat(answer: Answer, decision: "approve" | "reject") {
+  const buttons = [{ disabled: false }, { disabled: false }];
+  const parts: Record<string, { textContent: string }> = { ".result": { textContent: "" }, ".title": { textContent: "Venter på din godkjenning" } };
+  const classes: string[] = [];
+  const card = { dataset: { confirmId: "c-1" }, querySelector: (selector: string) => parts[selector], querySelectorAll: () => buttons, classList: { add: (name: string) => { classes.push(name); } } };
+  const context = vm.createContext({ ...globals(answer), card });
+  await vm.runInContext(`${slice(index, "async function decideConfirmation(card, decision) {", 'log.addEventListener("click"')}\ndecideConfirmation(card, ${JSON.stringify(decision)});`, context);
+  return { text: parts[".result"]!.textContent, title: parts[".title"]!.textContent, buttons, classes };
+}
+
+async function board(answer: Answer, decision: "approve" | "reject") {
+  const result = { textContent: "" };
+  let listener: ((event: unknown) => void) | undefined;
+  const button = { disabled: false, dataset: { confirmId: "c-1" } };
+  let reloaded = 0;
+  const context = vm.createContext({
+    ...globals(answer),
+    confirmationsEl: { addEventListener: (_type: string, fn: (event: unknown) => void) => { listener = fn; } },
+    confirmationsResultEl: result,
+    loadConfirmations: () => { reloaded += 1; }
+  });
+  vm.runInContext(`${slice(dashboard, "async function confirmationsCall(action, parameters) {", "function renderConfirmations(data) {")}
+${slice(dashboard, 'confirmationsEl.addEventListener("click", (e) => {', "/** D-421")}`, context);
+  listener!({ target: { closest: (selector: string) => (selector.includes(decision) ? button : null) } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { text: result.textContent, button, reloaded };
+}
+
+describe("chat-kortet", () => {
+  it("krever signatur: forståelig melding med `approval_required` (aldri «Feil: 409»), knappene virker igjen og kortet markeres verken utført eller avvist", async () => {
+    const card = await chat(APPROVAL_REQUIRED, "approve");
+    expect(card.text).toBe("Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.");
+    expect(card.buttons.map((b) => b.disabled)).toEqual([false, false]);
+    expect(card.classes).toEqual([]);
+    expect(card.title).toBe("Venter på din godkjenning");
+  });
+
+  it("nei under behandling sier at handlingen likevel kan ha blitt utført; et vanlig nei er som før", async () => {
+    const busy = await chat(rejection(true), "reject");
+    expect(busy.text).toBe("Avvist. En godkjenning var allerede under behandling, så handlingen kan likevel ha blitt utført.");
+    expect(busy.classes).toEqual(["rejected"]);
+    expect((await chat(rejection(false), "reject")).text).toBe("Avvist.");
+  });
+});
+
+describe("dashbordet", () => {
+  it("krever signatur: samme forståelige melding, knappen virker igjen", async () => {
+    const view = await board(APPROVAL_REQUIRED, "approve");
+    expect(view.text).toBe("Krever signert godkjenning (approval_required): ingenting er utført, og bekreftelsen venter fortsatt.");
+    expect(view.button.disabled).toBe(false);
+  });
+
+  it("nei under behandling sier det; et vanlig nei er som før", async () => {
+    expect((await board(rejection(true), "reject")).text).toBe("Avvist. En godkjenning var allerede under behandling, så handlingen kan likevel ha blitt utført.");
+    const plain = await board(rejection(false), "reject");
+    expect(plain.text).toBe("Avvist.");
+    expect(plain.reloaded).toBe(1);
+  });
+});

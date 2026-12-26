@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RECOVERY_AUDIT_TYPES, RECOVERY_CANCEL_TOKEN_RE, RECOVERY_CONFIRM_TOKEN_RE, RECOVERY_RATE_DEFAULTS, recoveryContactSecretKey, type RecoveryInitiationChannel } from "@jarvis/contracts";
-import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryNotifier, RecoveryService, withTenantTransaction, type RecoveryServiceOptions } from "@jarvis/core";
+import { ConfirmationStore, DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryNotifier, RecoveryService, withTenantTransaction, type RecoveryServiceOptions } from "@jarvis/core";
 import { FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
@@ -141,6 +141,28 @@ describe("A: start", () => {
     await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "s" });
     const status = async (id: string) => (await admin.query("SELECT status FROM action_confirmations WHERE confirmation_id = $1", [id])).rows[0].status as string;
     expect([await status(pending), await status(approved), await status(consumed), await status(others)]).toEqual(["expired", "expired", "consumed", "pending"]);
+  });
+
+  it("WP-MC7b: et kort under behandling (tatt, ikke utført) utløper også, så gjenoppretting aldri gjenoppliver det; et utført kort er urørt", async () => {
+    const w = await world();
+    const store = new ConfirmationStore(app);
+    const who = { tenant_id: w.org.tenant, person_id: w.cast.person, device_id: w.org.device };
+    const take = async (n: number): Promise<string> => {
+      const created = await store.requestPending({ tool_id: "tool_x", action: "act_a", parameters: { n } }, who, ["wpmc7b"]);
+      expect(await store.approveAndTake(who, created.confirmation_id)).not.toBeNull();
+      return created.confirmation_id;
+    };
+    const inFlight = await take(1);
+    const executed = await take(2);
+    await store.recordResult(who, executed, { ok: true });
+    // en annen persons kort under behandling (org-eieren) røres ikke
+    const otherWho = { tenant_id: w.org.tenant, person_id: w.owner.person, device_id: w.org.device };
+    const others = await store.requestPending({ tool_id: "tool_x", action: "act_a", parameters: { n: 3 } }, otherWho, ["wpmc7b"]);
+    expect(await store.approveAndTake(otherWho, others.confirmation_id)).not.toBeNull();
+    await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "s" });
+    const status = async (id: string) => (await admin.query("SELECT status FROM action_confirmations WHERE confirmation_id = $1", [id])).rows[0].status as string;
+    expect([await status(inFlight), await status(executed), await status(others.confirmation_id)]).toEqual(["expired", "consumed", "consumed"]);
+    expect(await store.restoreUnexecuted(who, inFlight)).toBe(false);
   });
 
   it("succession og ugyldig input startes aldri her (ingen rad, ingen nedgradering)", async () => {

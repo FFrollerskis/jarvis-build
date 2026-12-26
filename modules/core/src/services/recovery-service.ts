@@ -37,6 +37,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit, type AuditSubject } from "./audit-writer.ts";
+import { CONFIRMATION_IN_FLIGHT_SQL } from "./confirmation-store.ts";
 import type { RecoveryNotifier } from "./recovery-notifier.ts";
 
 /**
@@ -155,7 +156,7 @@ INSERT INTO recovery_attempts (tenant_id, attempt_id, at, via, subject_ref, sour
 /** Enhetens tillit for en autentisert start (`deviceTrusted`): kun en `trusted`, ikke tilbakekalt enhet som tilhører personen. */
 const DEVICE_TRUST_SQL = "SELECT trust_state FROM devices WHERE tenant_id = $1 AND device_id = $2 AND person_id = $3 AND revoked_at IS NULL";
 const PRUNE_ATTEMPTS_SQL = `DELETE FROM recovery_attempts WHERE tenant_id = $1 AND at < clock_timestamp() - make_interval(hours => ${RECOVERY_ATTEMPT_RETENTION_HOURS})`;
-const EXPIRE_CONFIRMATIONS_SQL = "UPDATE action_confirmations SET status = 'expired' WHERE tenant_id = $1 AND person_id = $2 AND status IN ('pending', 'approved') AND consumed_at IS NULL";
+const EXPIRE_CONFIRMATIONS_SQL = `UPDATE action_confirmations SET status = 'expired' WHERE tenant_id = $1 AND person_id = $2 AND ((status IN ('pending', 'approved') AND consumed_at IS NULL) OR (${CONFIRMATION_IN_FLIGHT_SQL}))`;
 const INSERT_REQUEST_SQL = `INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, source_ref, cooling_off_s, expires_at, confirm_deadline, correlation, last_reason_code, succession_trigger, proof_kind, proof_ref)
   VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(secs => $8::int), CASE WHEN $5 = 'unauthenticated_web' THEN clock_timestamp() + make_interval(secs => $13::int) ELSE NULL END, $9, 'requested', $10, $11, $12)`;
 /** En autentisert/operatør-/succession-start avløser en UBEKREFTET uautentisert forespørsel (som aldri har rørt en enhet): en angriper kan ikke holde «én åpen» og dermed sperre en nødstart. */

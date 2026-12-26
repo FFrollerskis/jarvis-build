@@ -258,6 +258,16 @@ function matchingThresholds(policy: AuthorityPolicy, binding: ApprovalBinding | 
 }
 
 /**
+ * WP-MC7b: kravene til godkjenningen utover rolle og grense: distinkt enhet og lengste levetid (policyskjemaet holder den innenfor det faste taket). ÉN kilde for verifikatoren (`resolveApprover`) og for det klienten får
+ * (`approval_request`), så de aldri spriker.
+ */
+export function approvalRequirements(policy: AuthorityPolicy, binding: ApprovalBinding | null, pc1: boolean): { readonly distinct_device_required: boolean; readonly max_ttl_ms: number } {
+  const distinctDevice =
+    policy.approval.distinct_device_always || matchingThresholds(policy, binding).some((threshold) => threshold.require_distinct_device) || (pc1 && policy.cross_entity.require_distinct_device);
+  return { distinct_device_required: distinctDevice, max_ttl_ms: policy.approval.max_ttl_ms };
+}
+
+/**
  * Godkjenner-siden av resolveren (rolle og grense, verifikasjonsrekkefølge trinn «rolle/grense»): godkjennerens roller MÅ gi myndighet i policyen (kun-lese-rollen og roller utenfor policyens liste gir aldri), og ÉN av rollene
  * MÅ oppfylle ALLE treffende terskelregler; beløpet MÅ være innenfor godkjennerens grense (valutaen lik; uten satt grense kun hvis policyen ikke krever en). Beløpet kommer fra den FORVENTEDE bindingen (parametrene), ikke fra godkjenningen.
  */
@@ -280,7 +290,5 @@ export function resolveApprover(input: ApproverAuthorityInput): ApproverAuthorit
     }
   }
 
-  const distinctDevice =
-    input.policy.approval.distinct_device_always || thresholds.some((threshold) => threshold.require_distinct_device) || (input.pc1 && input.policy.cross_entity.require_distinct_device);
-  return { ok: true, distinct_device_required: distinctDevice, max_ttl_ms: input.policy.approval.max_ttl_ms };
+  return { ok: true, ...approvalRequirements(input.policy, input.binding, input.pc1) };
 }
