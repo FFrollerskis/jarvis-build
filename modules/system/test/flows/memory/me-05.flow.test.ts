@@ -107,6 +107,10 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
 
     const unconfirmed = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY });
     expect([unconfirmed.status, (unconfirmed.body as { error?: string }).error]).toEqual([409, "confirmation_required"]);
+    // Riktig plandigest UTEN uttrykkelig bekreftelse er heller ikke nok.
+    const plan = await data(deviceA, { action: "erasure_plan", ...SPACE });
+    const digestOnly = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: false, confirm_plan_digest: (plan.body as { data: { plan_digest: string } }).data.plan_digest });
+    expect([digestOnly.status, (digestOnly.body as { error?: string }).error]).toEqual([409, "confirmation_required"]);
     const wrongDigest = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: true, confirm_plan_digest: "0".repeat(64) });
     expect([wrongDigest.status, (wrongDigest.body as { error?: string }).error]).toEqual([409, "plan_changed"]);
 
