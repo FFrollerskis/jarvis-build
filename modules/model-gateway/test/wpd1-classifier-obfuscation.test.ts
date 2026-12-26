@@ -32,7 +32,9 @@ describe("omgåelser av helseordet «diabetes» klassifiseres som helse (SECRET_
     ["reservert plass i tagg-blokken (U+E0000)", `dia${tag(0xe0000)}betes`],
     ["reservert plass etter variasjonsvelgerne (U+E01F0)", `dia${tag(0xe01f0)}betes`],
     ["ignorerbart spesialtegn (U+FFF0)", `dia${tag(0xfff0)}betes`],
-    ["mongolsk variasjonsvelger (U+180B)", `dia${tag(0x180b)}betes`]
+    ["mongolsk variasjonsvelger (U+180B)", `dia${tag(0x180b)}betes`],
+    ["spredt med kontrolltegn", "diabetes".split("").join(tag(0x01))],
+    ["spredt med C1-kontrolltegn", "diabetes".split("").join(tag(0x85))]
   ];
   it.each(cases)("%s", (_name, word) => {
     expect(sensitivity(`Pasienten har ${word} type 2 og går til kontroll`)).toBe("SECRET_RESTRICTED");

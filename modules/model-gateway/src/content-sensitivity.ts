@@ -120,10 +120,12 @@ export interface SensitivityDecision {
  * Det strengeste signalet fra noen av utgavene vinner (som ellers). Dette lukker KJENTE omgåelser; det er fortsatt mønsterbasert (ikke en garanti): homoglyfer (kyrilliske bokstaver som ligner latinske) og andre språk enn norsk/engelsk dekkes ikke.
  */
 const INVISIBLE_IN_TEXT = /\p{Cf}|\p{Default_Ignorable_Code_Point}/gu;
+/** Kontrolltegn unntatt tabulator og linjeskift vises som blank for modellen (nøytraliseringen), så klassifisereren må lese dem likt. */
+const CONTROL_SHOWN_AS_SPACE = /[^\P{Cc}\t\n\r]/gu;
 const SPACED_LETTERS = /(?<![\p{L}\p{N}])(?:\p{L}[\s.\-_*]){3,}\p{L}(?![\p{L}\p{N}])/gu;
 export function classificationVariants(text: string): string[] {
   const variants = new Set<string>([text]);
-  const normalized = text.normalize("NFKC").replace(INVISIBLE_IN_TEXT, "");
+  const normalized = text.normalize("NFKC").replace(INVISIBLE_IN_TEXT, "").replace(CONTROL_SHOWN_AS_SPACE, " ");
   variants.add(normalized);
   const collapsed = normalized.replace(SPACED_LETTERS, (run) => run.replace(/[\s.\-_*]/g, ""));
   variants.add(collapsed);
