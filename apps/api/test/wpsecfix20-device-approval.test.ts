@@ -15,8 +15,10 @@ import {
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { MemoryTraceSink, ModelGateway } from "@jarvis/model-gateway";
-import { OwnerControlsService, revokeAllDevices } from "@jarvis/owner-controls";
-import { InMemoryDeviceRegistry, KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
+import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions } from "@jarvis/executive";
+import { OwnerControlsService, OwnerControlsTransport, ownerControlsToolDefinitions, revokeAllDevices } from "@jarvis/owner-controls";
+import { InfraExecutionGate, InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
+import { ToolGateway, type SecretProvider } from "@jarvis/tool-gateway";
 import { ScriptedAdapter } from "@jarvis/provider-adapters";
 import { InProcessWorker, PgTaskQueue, TaskService } from "@jarvis/tasks";
 import { ConversationEngine } from "../src/conversation.ts";
@@ -337,6 +339,27 @@ describe("B3: tilbakekalling følger godkjenningen (ekte HTTP + eierens tilbakek
     expect(result.totals).toMatchObject({ devices_revoked: 2, grants_revoked: 2 });
     expect((await row(watch))?.revoked).toBe(true);
     expect((await row(phone))?.revoked).toBe(true);
+  });
+});
+
+describe("verktøykjeden bak /executive/mutate (executive -> owner_controls) bærer listen til dashbord, chat og tale", () => {
+  it("result.data.also_revoked_device_ids kommer uendret gjennom begge gatewaylagene", async () => {
+    const phone = await seed("iphone");
+    const watch = nextId("watch");
+    expect((await approve(phone, watch)).status).toBe(200);
+    const policy = new PolicyGateway({
+      devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(), infraGate: new InfraExecutionGate(), authority: { owner_person_id: OWNER, owner_tenants: [TENANT] }
+    });
+    const secrets: SecretProvider = { name: "fake", get: async () => "fake" };
+    const toolGateway = new ToolGateway(app, policy, secrets);
+    for (const tool of ownerControlsToolDefinitions(new OwnerControlsTransport(ownerControls, toolGateway))) toolGateway.register(tool);
+    for (const tool of executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(toolGateway)))) toolGateway.register(tool);
+    const identity = new IdentityService(app).buildContext({
+      person_id: OWNER, tenant_id: TENANT, memory_space: "personal", session_id: "sess-sf20b-chain", device_id: phone, channel: "web", auth_strength: "signed"
+    });
+    const result = await toolGateway.execute({ identity, tool_id: "executive", action: "revoke_device", parameters: { device_id: phone, reason: "lost" } });
+    expect(result).toMatchObject({ ok: true, data: { device_id: phone, also_revoked_device_ids: [watch] } });
+    expect(await row(watch)).toMatchObject({ revoked: true });
   });
 });
 
