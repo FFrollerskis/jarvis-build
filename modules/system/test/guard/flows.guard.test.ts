@@ -24,24 +24,26 @@ import { analyzeFlowFile } from "../support/flow-file-rules.ts";
 const PINNED = {
   totalRows: 79,
   /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
-  rowsDigest: "f09f35a4e29e22dfc85f0e92d4206df58a05ef55bb54e6a62ffd93ff2cc9c343",
+  rowsDigest: "69ee790a6d631d0ebb0ffd5334007ce5da906554d49e2ffd294625f15b2845cc",
   /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
-  plannedMax: 64,
+  plannedMax: 60,
   /** P1-flyter som fortsatt er `planned` (nøyaktig). */
-  p1PlannedMax: 17,
+  p1PlannedMax: 15,
   /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
   /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
-  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "EV-02", "MC-01", "MC-02", "MC-03", "MC-04", "PO-02", "PO-05", "UI-04", "XX-01"],
+  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "CO-01", "CO-02", "CO-04", "CO-05", "EV-02", "MC-01", "MC-02", "MC-03", "MC-04", "PO-02", "PO-05", "UI-04", "XX-01"],
+  /** `planned`-rader med delbevis (`partialProof`): NØYAKTIG disse har en flytfil uten å være `tested` (radtittelen dekker mer enn det som er koblet). */
+  partialProofIds: ["CO-03", "CO-07"],
   /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
   noTenantProbeIds: ["EV-02", "EV-03", "EV-04", "MC-09", "OP-01", "OP-03", "OP-06", "OP-14", "OP-15", "UI-02", "VO-02", "XX-01", "XX-02", "XX-04"],
-  noNegativeIds: ["BZ-01", "CO-03", "CO-07", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],
+  noNegativeIds: ["BZ-01", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],
   /** Harnessens selvkontroll er den eneste flytfilen som ikke hører til en rad i matrisen (matrisen er planens flyter og er lukket). */
   selfCheckFile: "modules/system/test/flows/core/sys-selfcheck.flow.test.ts"
 };
 
 /** Forkortelsen i flytmatrisen (`fakes`) -> leverandør-id i FakeWorld. En tested flyt kan bare bruke fakes som finnes. */
-const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github", ST: "stripe" };
+const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github", ST: "stripe", SL: "slack", TW: "twilio" };
 
 const FLOWS_DIR = join(SYSTEM_PKG_DIR, "test", "flows");
 
@@ -93,6 +95,7 @@ describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)",
     expect(idsOf(byStatus("blocked_external"))).toEqual([...PINNED.blockedExternalIds].sort());
     expect(idsOf(byStatus("tested")), "settet av tested-flyter endret seg: legg den nye flyten til i testedIds (og senk plannedMax)").toEqual([...PINNED.testedIds].sort());
     expect(byStatus("tested").length + byStatus("planned").length + byStatus("blocked_external").length).toBe(rows.length);
+    expect(idsOf(rows.filter((r) => r.partialProof)), "settet av planned-rader med delbevis endret seg: krever eksplisitt godkjenning").toEqual([...PINNED.partialProofIds].sort());
   });
 
   it("flyter uten tenant-probe og flyter uten negativ test er nøyaktig de pinnede ID-ene (en sidelengs bytte mellom to rader fanges)", () => {
@@ -113,9 +116,9 @@ describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)",
     for (const row of rows) for (const entry of row.flagsOn) expect(known.has(flagName(entry)), `${row.id}: ${flagName(entry)} står ikke i SERVICE_ENV`).toBe(true);
   });
 
-  it("en tested flyt bruker bare fakes som finnes som registrert leverandør, og hver registrert leverandør har en forkortelse", () => {
+  it("en tested flyt (og et delbevis) bruker bare fakes som finnes som registrert leverandør, og hver registrert leverandør har en forkortelse", () => {
     const registered = Object.keys(VENDOR_REGISTRARS);
-    for (const row of byStatus("tested")) {
+    for (const row of rows.filter((r) => r.status === "tested" || r.partialProof)) {
       for (const fake of row.fakes) {
         const vendor = IMPLEMENTED_FAKES[fake];
         expect(vendor, `${row.id}: fake ${fake} finnes ikke ennå`).toBeDefined();
@@ -129,9 +132,10 @@ describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)",
 describe("flytfilene (test/flows/**) følger registeret (syntakstre, ikke regex)", () => {
   const files = flowFiles();
   const testedIds = byStatus("tested").map((r) => r.id);
+  const fileIds = [...testedIds, ...rows.filter((r) => r.partialProof).map((r) => r.id)];
   const analyzed = files.map((file) => ({ file, facts: analyzeFlowFile(file.raw, file.rel) }));
 
-  it("hver fil er en `<id>.flow.test.ts` med nøyaktig én defineFlow-literal (eller selvkontrollen), og hver tested rad har nøyaktig én fil", () => {
+  it("hver fil er en `<id>.flow.test.ts` med nøyaktig én defineFlow-literal (eller selvkontrollen), og hver tested rad (og hvert delbevis) har nøyaktig én fil", () => {
     const defined = new Map<string, string[]>();
     const selfChecks: string[] = [];
     for (const { file, facts } of analyzed) {
@@ -145,8 +149,8 @@ describe("flytfilene (test/flows/**) følger registeret (syntakstre, ikke regex)
       expect(file.rel.endsWith(`/${id.toLowerCase()}.flow.test.ts`), `${file.rel}: filnavnet skal være ${id.toLowerCase()}.flow.test.ts`).toBe(true);
       defined.set(id, [...(defined.get(id) ?? []), file.rel]);
     }
-    for (const id of testedIds) expect(defined.get(id), `${id} er «tested» men har ingen flytfil`).toHaveLength(1);
-    for (const id of defined.keys()) expect(testedIds, `${id} har en flytfil men raden er ikke «tested»`).toContain(id);
+    for (const id of fileIds) expect(defined.get(id), `${id} er «tested» eller delbevist men har ingen flytfil`).toHaveLength(1);
+    for (const id of defined.keys()) expect(fileIds, `${id} har en flytfil men raden er verken «tested» eller delbevist`).toContain(id);
     expect(selfChecks, "harnessens selvkontroll: nøyaktig én fil, på den pinnede stien").toEqual([PINNED.selfCheckFile]);
   });
 

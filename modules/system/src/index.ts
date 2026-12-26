@@ -13,7 +13,7 @@ export { FakeWorld } from "./world/fake-world.ts";
 export { NON_EGRESS_HOSTS, VENDOR_HOSTS } from "./world/hosts.ts";
 export { registerAllVendors, type WorldVendors } from "./world/vendors/index.ts";
 export type { ModelCall, ModelMessage, ModelStep, ModelToolCall } from "./world/vendors/model.ts";
-export type { FakeGoogleEvent, FakeGoogleMessage } from "./world/vendors/google.ts";
+export type { FakeGoogleContact, FakeGoogleEvent, FakeGoogleMessage } from "./world/vendors/google.ts";
 export type { FakeGithubIssue, FakeGithubPull, FakeGithubRepo, FakeGithubRequest } from "./world/vendors/github.ts";
 export { OwnerDevice, parseSse, type AuthorizeOutcome, type ChatResult, type HttpResult, type OwnerDeviceKind, type SseEvent } from "./owner-device.ts";
 export { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
